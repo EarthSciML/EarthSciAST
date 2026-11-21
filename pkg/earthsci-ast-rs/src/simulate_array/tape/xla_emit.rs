@@ -1165,6 +1165,24 @@ impl<'a> Emitter<'a> {
                 self.pred_to_f64(p)
             }
             UnCode::RoundF32 => Err(self.err("the XLA emitter does not lower binary32 reads")),
+            // XLA has no gamma opcode at all (not even in CHLO), and the
+            // natural decomposition exp(lgamma(x)) would silently drop the
+            // sign of Γ(x) on negative non-integers — the same reason the
+            // Julia Reactant emitter refuses a traced `gamma`. This is a hard
+            // error by the file's ruling (never a fallback): a model that
+            // reaches a gamma instruction gets a named refusal, not wrong
+            // numbers. `loggamma` refuses too: the emitter has no CHLO path
+            // (CHLO lgamma exists, but this emitter builds only StableHLO
+            // primitives).
+            UnCode::Gamma | UnCode::LogGamma => Err(self.err(format!(
+                "op `{}`: XLA has no gamma/lgamma opcode, and exp(lgamma(x)) \
+                 would lose the sign of Γ on negative non-integers; refusing \
+                 rather than emitting a wrong program",
+                match op {
+                    UnCode::Gamma => "gamma",
+                    _ => "loggamma",
+                }
+            ))),
             UnCode::Unknown => Err(self.err(
                 "unary operator resolved to UnCode::Unknown (the interpreter's NaN \
                  sentinel); refusing rather than emitting a silent NaN",

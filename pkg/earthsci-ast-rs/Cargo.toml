@@ -172,6 +172,13 @@ smallvec = { version = "1.11", features = ["serde"] }
 num-bigint = "0.4"
 num-rational = "0.4"
 num-traits = "0.2"
+# The gamma functions (esm-spec §4.2 `gamma` / `loggamma`). Rust's std has no
+# gamma at all (unlike C's <math.h> or Python's math module), so the binding
+# uses libm: the pure-Rust port of the musl libm, which is what this crate's
+# other elementwise transcendentals already build on through num-traits
+# (wasm-safe, f32 + f64 entry points, deterministic — `f64::tgamma` /
+# `f64::lgamma` and the `f`-suffixed f32 forms).
+libm = "0.2"
 # ryu: the shortest round-tripping digits of a float, with a decimal tie
 # broken to the even last digit as Julia's Ryu, Python's `repr`, Go's
 # `strconv` and JavaScript write it (std's `{:e}` / `Display` take the upper

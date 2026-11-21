@@ -988,6 +988,7 @@ dependencies = [
  "indexmap",
  "js-sys",
  "jsonschema",
+ "libm",
  "ndarray",
  "num-bigint 0.4.8",
  "num-rational",

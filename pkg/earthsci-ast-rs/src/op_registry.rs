@@ -264,6 +264,11 @@ named_ops! {
         Asinh = "asinh",
         Acosh = "acosh",
         Atanh = "atanh",
+        /// Γ(x) and ln|Γ(x)| (esm-spec §4.2). The binding evaluates them with
+        /// `libm::tgamma` / `libm::lgamma` (see `scalar_ops.rs` for why libm
+        /// rather than `f64::gamma` — Rust's std has no gamma at all).
+        Gamma = "gamma",
+        LogGamma = "loggamma",
     }
 }
 
@@ -979,8 +984,8 @@ mod tests {
     const SCALAR: &[&str] = &[
         "+", "-", "*", "/", "^", "neg", "exp", "log", "log10", "sqrt", "abs", "sign", "floor",
         "ceil", "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh", "asinh",
-        "acosh", "atanh", "atan2", "min", "max", "ifelse", "==", "!=", "<", "<=", ">", ">=", "and",
-        "or", "not",
+        "acosh", "atanh", "gamma", "loggamma", "atan2", "min", "max", "ifelse", "==", "!=", "<",
+        "<=", ">", ">=", "and", "or", "not",
     ];
     /// Core ops pinned by their own tests rather than by the two lists above:
     /// the deprecated `pow` (not a `broadcast.fn`) and the engine-internal
@@ -1051,8 +1056,8 @@ mod tests {
     fn builtin_function_names_are_core_and_nothing_widened() {
         const BUILTIN: &[&str] = &[
             "exp", "log", "log10", "sqrt", "abs", "sign", "sin", "cos", "tan", "asin", "acos",
-            "atan", "atan2", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh", "min", "max",
-            "floor", "ceil", "ifelse", "Pre",
+            "atan", "atan2", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh", "gamma",
+            "loggamma", "min", "max", "floor", "ceil", "ifelse", "Pre",
         ];
         for name in BUILTIN {
             assert!(

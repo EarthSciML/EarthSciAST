@@ -1269,7 +1269,9 @@ fn propagate_operator_dim(
             | F::Tanh
             | F::Asinh
             | F::Acosh
-            | F::Atanh,
+            | F::Atanh
+            | F::Gamma
+            | F::LogGamma,
         ) => propagate_transcendental_dim(op, env, findings),
         CoreOp::Unary(F::Sqrt) => propagate_sqrt_dim(op, env, findings),
         // abs/floor/ceil preserve dimensions; `Pre` is an initial-value
@@ -4807,8 +4809,8 @@ mod tests {
         // The strict transcendentals and the inverse circular functions refuse a
         // dimensionless-but-SCALED argument, and the message names the repair.
         for name in [
-            "log", "ln", "log10", "exp", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh", "asin",
-            "acos", "atan",
+            "log", "ln", "log10", "exp", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh",
+            "gamma", "loggamma", "asin", "acos", "atan",
         ] {
             let found = errors(&op(name, vec![Expr::Variable("c".into())]));
             assert_eq!(found.len(), 1, "{name}(c [ppm]) must be refused");
@@ -5180,7 +5182,7 @@ mod tests {
         assert!(errs(&branch, one).is_empty(), "{:?}", errs(&branch, one));
         // Observed declaration and pure-number argument.
         assert!(errs(&var("theta"), one).is_empty());
-        for f in ["exp", "log", "sinh", "atanh", "asin", "atan"] {
+        for f in ["exp", "log", "sinh", "atanh", "gamma", "loggamma", "asin", "atan"] {
             assert!(errs(&op(f, vec![var("theta")]), None).is_empty(), "{f}");
         }
         // The scale is KEPT: deg is a scale mismatch, and so is rad against %.

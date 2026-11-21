@@ -231,6 +231,49 @@ pub(crate) fn acosh<F: Elem>(x: F) -> F {
 pub(crate) fn atanh<F: Elem>(x: F) -> F {
     x.atanh()
 }
+
+/// Γ(x) and ln|Γ(x)| (esm-spec §4.2) at the element type.
+///
+/// Rust's std has no gamma function, so these dispatch to the `libm` crate —
+/// the pure-Rust musl port, which is what this crate's other elementwise
+/// transcendentals already build on through num-traits: wasm-safe,
+/// deterministic, with both the f64 entry points (`libm::tgamma` /
+/// `libm::lgamma`) and the f32 ones (`libm::tgammaf` / `libm::lgammaf`), the
+/// latter used here so a binary32 lane is the f32 libm value, not the binary64
+/// one rounded afterwards (this file's convention, see the module docs).
+/// `libm::lgamma` is log|Γ(x)| — exactly the format's `loggamma`.
+pub(crate) trait GammaFn: Elem {
+    fn gamma(self) -> Self;
+    fn loggamma(self) -> Self;
+}
+impl GammaFn for f64 {
+    #[inline(always)]
+    fn gamma(self) -> f64 {
+        libm::tgamma(self)
+    }
+    #[inline(always)]
+    fn loggamma(self) -> f64 {
+        libm::lgamma(self)
+    }
+}
+impl GammaFn for f32 {
+    #[inline(always)]
+    fn gamma(self) -> f32 {
+        libm::tgammaf(self)
+    }
+    #[inline(always)]
+    fn loggamma(self) -> f32 {
+        libm::lgammaf(self)
+    }
+}
+#[inline(always)]
+pub(crate) fn gamma<F: Elem + GammaFn>(x: F) -> F {
+    x.gamma()
+}
+#[inline(always)]
+pub(crate) fn loggamma<F: Elem + GammaFn>(x: F) -> F {
+    x.loggamma()
+}
 /// Logical negation: 1 for a zero operand, else 0.
 #[inline(always)]
 pub(crate) fn not<F: Elem>(x: F) -> F {
@@ -296,6 +339,8 @@ macro_rules! with_un_kernel {
             UnCode::Asinh => $apply!(|x: f64| k::w(k::asinh::<$ty>(k::n(x)))),
             UnCode::Acosh => $apply!(|x: f64| k::w(k::acosh::<$ty>(k::n(x)))),
             UnCode::Atanh => $apply!(|x: f64| k::w(k::atanh::<$ty>(k::n(x)))),
+            UnCode::Gamma => $apply!(|x: f64| k::w(k::gamma::<$ty>(k::n(x)))),
+            UnCode::LogGamma => $apply!(|x: f64| k::w(k::loggamma::<$ty>(k::n(x)))),
             UnCode::Not => $apply!(|x: f64| k::w(k::not::<$ty>(k::n(x)))),
             UnCode::RoundF32 => $apply!(|x: f64| f64::from(x as f32)),
             UnCode::Unknown => $apply!(|_: f64| f64::NAN),
