@@ -1750,13 +1750,14 @@ func TestUnitsV2_TrigReturnsAnAngle(t *testing.T) {
 		t.Error("sin(kg) must still be rejected")
 	}
 
-	// The STRICT dimensionless-argument set is exactly these ten — no more (an
-	// angle argument is legal for sin/cos/tan) and no fewer (sqrt is not a
+	// The STRICT dimensionless-argument set is exactly these eleven — no more
+	// (an angle argument is legal for sin/cos/tan) and no fewer (sqrt is not a
 	// transcendental at all; it halves). Each takes a pure number and returns a
 	// pure number, and each rejects a dimensioned argument.
 	for _, op := range []string{
 		"ln", "log", "log10", "exp",
 		"sinh", "cosh", "tanh", "asinh", "acosh", "atanh",
+		"gamma", "loggamma",
 	} {
 		u, err := PropagateDimension(ExprNode{Op: op, Args: []any{"ratio"}}, env)
 		if err != nil || u == nil || !u.Dim.IsDimensionless() {

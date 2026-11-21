@@ -64,6 +64,7 @@ var evaluableCoreOps = map[string]struct{}{
 	// Elementary
 	"sin": {}, "cos": {}, "tan": {}, "asin": {}, "acos": {}, "atan": {}, "atan2": {},
 	"sinh": {}, "cosh": {}, "tanh": {}, "asinh": {}, "acosh": {}, "atanh": {},
+	"gamma": {}, "loggamma": {},
 	"exp": {}, "log": {}, "log10": {}, "sqrt": {}, "abs": {}, "sign": {},
 	"floor": {}, "ceil": {}, "min": {}, "max": {},
 	// Constants

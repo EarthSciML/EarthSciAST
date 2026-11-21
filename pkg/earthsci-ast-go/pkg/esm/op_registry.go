@@ -79,6 +79,7 @@ var scalarOperators = map[string]struct{}{
 	"abs": {}, "sign": {}, "floor": {}, "ceil": {},
 	"sin": {}, "cos": {}, "tan": {}, "asin": {}, "acos": {}, "atan": {},
 	"sinh": {}, "cosh": {}, "tanh": {}, "asinh": {}, "acosh": {}, "atanh": {},
+	"gamma": {}, "loggamma": {},
 	"atan2": {}, "min": {}, "max": {},
 	// Comparisons, logic and the pointwise conditional (§4.2).
 	"==": {}, "!=": {}, "<": {}, "<=": {}, ">": {}, ">=": {},

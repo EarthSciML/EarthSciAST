@@ -1979,6 +1979,7 @@ func (ut unitTyper) propagateNode(node ExprNode, env map[string]Unit) (*Unit, er
 		return &Unit{Dim: radDim(), Scale: 1}, nil
 
 	case "sinh", "cosh", "tanh", "asinh", "acosh", "atanh",
+		"gamma", "loggamma",
 		"exp", "log", "log10", "ln":
 		// The remaining transcendentals: a dimensionless argument, a dimensionless
 		// result. (A hyperbolic argument is a pure number, not an angle.)
