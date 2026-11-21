@@ -43,8 +43,8 @@ except ImportError:  # pragma: no cover - direct pytest invocation
     from conftest import FIXTURES_ROOT
 
 
-#: The ops whose argument esm-spec §4.8.3 requires to be dimensionless — the ten
-#: strict transcendentals and the three inverse circular functions.
+#: The ops whose argument esm-spec §4.8.3 requires to be dimensionless — the
+#: eleven strict transcendentals and the three inverse circular functions.
 STRICT_ARGUMENT_OPS = (
     "ln",
     "log",
@@ -56,6 +56,8 @@ STRICT_ARGUMENT_OPS = (
     "asinh",
     "acosh",
     "atanh",
+    "gamma",
+    "loggamma",
     "asin",
     "acos",
     "atan",

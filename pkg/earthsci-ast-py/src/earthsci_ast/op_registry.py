@@ -271,6 +271,25 @@ _ALL: tuple[OpSpec, ...] = (
     OpSpec("acosh", "elementary", "unary", arity_bounds=(1, 1)),
     OpSpec("atanh", "elementary", "unary", arity_bounds=(1, 1)),
     OpSpec(
+        "gamma",
+        "elementary",
+        "unary",
+        arity_bounds=(1, 1),
+        note="Γ(x), the gamma function (esm-spec §4.2). Evaluated by the "
+        "binding's standard-library gamma (`scipy.special.gamma` on arrays, "
+        "`math.gamma` on scalars); at a non-positive integer the pole is "
+        "binding-defined (±Inf or NaN).",
+    ),
+    OpSpec(
+        "loggamma",
+        "elementary",
+        "unary",
+        arity_bounds=(1, 1),
+        note="ln|Γ(x)|, the log-gamma function (esm-spec §4.2). Evaluated by "
+        "the binding's standard-library log-gamma (`scipy.special.gammaln` on "
+        "arrays, `math.lgamma` on scalars).",
+    ),
+    OpSpec(
         "min",
         "elementary",
         "nary",

@@ -381,6 +381,20 @@ def _resolve_symbol(name: str, ctx: EvalContext) -> float | np.ndarray:
         raise NumpyInterpreterError(f"Unresolved symbol: {name!r}") from exc
 
 
+#: scipy is NOT a base dependency (esm-libraries-spec §2.5.9 keeps the solver
+#: optional), and `gamma`/`loggamma` are the only elementary functions numpy
+#: does not carry — numpy 2.x removed even `np.math`. The special-functions
+#: module is therefore imported LAZILY, on the first evaluation of either op:
+#: the base install stays scipy-free, and a document that uses `gamma` on a
+#: machine without scipy fails at the evaluation with a message naming the
+#: missing package rather than at import of the whole binding.
+@functools.lru_cache(maxsize=None)
+def _scipy_special():
+    from scipy import special  # noqa: PLC0415 - optional dependency, lazy
+
+    return special
+
+
 # Unary elementary op -> numpy ufunc. VALUES local (op_registry is a numpy-free
 # leaf); the KEY SET is DERIVED from the registry's unary-elementary ops just
 # below, so it cannot drift. Building the live dict by iterating that key set
@@ -403,6 +417,8 @@ _SCALAR_FUNCS_IMPL: dict[str, Callable] = {
     "asinh": np.arcsinh,
     "acosh": np.arccosh,
     "atanh": np.arctanh,
+    "gamma": lambda x: _scipy_special().gamma(x),
+    "loggamma": lambda x: _scipy_special().gammaln(x),
     "floor": np.floor,
     "ceil": np.ceil,
     "sign": np.sign,

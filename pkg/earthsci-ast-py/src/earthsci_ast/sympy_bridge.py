@@ -50,8 +50,35 @@ from .flatten import FlattenedSystem
 # Module-mapping handed to every :func:`_lambdify` call in this tier (which is
 # every lambdify in it — there are no bare ``sp.lambdify`` call sites left) so
 # the ``_ess_numeric_abs`` calls emitted by ``_expr_to_sympy`` resolve to
-# ``numpy.abs`` at runtime.
-_LAMBDIFY_MODULES = [{"_ess_numeric_abs": np.abs}, "numpy"]
+# ``numpy.abs`` at runtime, and the ``gamma`` / ``lgamma`` calls the printer
+# emits for the ``gamma`` / ``loggamma`` ops resolve to scipy's ufuncs (the
+# bare ``math.gamma`` / ``math.lgamma`` lambdify would otherwise fall back to
+# are scalar-only, so an array operand would raise). scipy is imported LAZILY
+# (the first evaluation of either op): the base install stays scipy-free, and
+# a document that uses `gamma` on a machine without scipy fails at evaluation
+# with a message naming the missing package.
+def _scipy_gamma(x):
+    from scipy.special import gamma as _gamma  # noqa: PLC0415 - optional dep
+
+    return _gamma(x)
+
+
+def _scipy_loggamma(x):
+    from scipy.special import gammaln as _gammaln  # noqa: PLC0415 - optional dep
+
+    return _gammaln(x)
+
+
+_LAMBDIFY_MODULES = [
+    {
+        "_ess_numeric_abs": np.abs,
+        "gamma": _scipy_gamma,
+        # the printer spells `loggamma` as `lgamma` (SymPy's numpy known
+        # function name), so the dict key is the printed name, not the op.
+        "lgamma": _scipy_loggamma,
+    },
+    "numpy",
+]
 
 
 def _unbalanced(detail: str) -> SimulationError:

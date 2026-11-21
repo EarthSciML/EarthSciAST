@@ -420,6 +420,8 @@ class TestSection04ExpressionAST:
             "asinh",
             "acosh",
             "atanh",
+            "gamma",
+            "loggamma",
             "min",
             "max",
             "floor",

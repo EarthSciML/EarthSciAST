@@ -1209,6 +1209,8 @@ _DIMENSIONLESS_ARG_FUNCS = frozenset(
         "asinh",
         "acosh",
         "atanh",
+        "gamma",
+        "loggamma",
     }
 )
 
