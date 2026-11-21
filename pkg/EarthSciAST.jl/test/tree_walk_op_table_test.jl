@@ -41,6 +41,7 @@ const _OT_ARITY = Dict{String, Int}(
     "asin" => 1, "acos" => 1, "atan" => 1, "atan2" => 2,
     "sinh" => 1, "cosh" => 1, "tanh" => 1,
     "asinh" => 1, "acosh" => 1, "atanh" => 1,
+    "gamma" => 1, "loggamma" => 1,
     "max" => 2, "min" => 2, "floor" => 1, "ceil" => 1,
     "<" => 2, "<=" => 2, ">" => 2, ">=" => 2, "==" => 2, "!=" => 2,
     "and" => 2, "or" => 2, "not" => 1, "ifelse" => 3,

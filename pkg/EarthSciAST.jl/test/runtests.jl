@@ -155,6 +155,7 @@ const GROUPS = [
         "stencil_indexed_contraction_test.jl",
         "cross_eq_class_emission_test.jl",
         "scalar_ops_test.jl",
+        "gamma_loggamma_test.jl",
         "scalar_batch_test.jl",
         "oop_merge_test.jl",
         "tree_walk_iip_generic_test.jl",

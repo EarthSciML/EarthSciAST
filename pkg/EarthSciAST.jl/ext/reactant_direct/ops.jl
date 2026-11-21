@@ -88,6 +88,9 @@ const _DE_UNARY_CHLO = Dict{Symbol, Any}(
     :asin => _chlo.asin, :acos => _chlo.acos, :atan => _chlo.atan,
     :asinh => _chlo.asinh, :acosh => _chlo.acosh, :atanh => _chlo.atanh,
     :sinh => _chlo.sinh, :cosh => _chlo.cosh,
+    # CHLO's `lgamma` is log|Γ(x)| — the same function the registry's
+    # `loggamma` row names, including on negative non-integers.
+    :loggamma => _chlo.lgamma,
 )
 const _DE_COMPARE = Dict{Symbol, String}(
     :< => "LT", :<= => "LE", :> => "GT", :>= => "GE", :(==) => "EQ", :!= => "NE",
@@ -225,6 +228,16 @@ let T = _DE_OPS
     end
     T[:atan2] = (ctx, op, c) -> _de_bin(ctx, _hlo.atan2, c[1], c[2])
     T[:log10] = (ctx, op, c) -> _de_log10(ctx, c[1])
+    # `gamma` has no StableHLO or CHLO opcode, and the natural decomposition
+    # exp(lgamma(x)) silently loses the sign of Γ on negative non-integers
+    # (CHLO lgamma is log|Γ|). A host-static gamma subtree still const-folds
+    # exactly (`_scalar_op` → SpecialFunctions.gamma); a traced one refuses.
+    T[:gamma] = (ctx, op, c) -> _de_refuse(
+        ctx, "the operator `gamma`",
+        "neither StableHLO nor CHLO has a gamma opcode, and exp(lgamma(x)) " *
+            "loses the sign of Γ(x) on negative non-integers; refuse rather " *
+            "than emit a wrong-sign program."
+    )
     for tbl in (_DE_UNARY, _DE_UNARY_CHLO), (op, f) in tbl
         T[op] = (ctx, op, c) -> _de_un(ctx, f, c[1])
     end

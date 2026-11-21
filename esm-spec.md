@@ -1199,7 +1199,9 @@ raise), exactly like the out-of-domain behavior of `acosh`/`atanh`. At other
 `x < 0` the library value is used where the binding's library provides one —
 Γ(x) is finite and sign-alternating there, and `loggamma(x) = ln|Γ(x)|` is
 finite — but a binding whose library refuses negative arguments may return
-`NaN`, and a conforming document SHOULD keep gamma arguments positive.
+`NaN` or raise (Julia's `SpecialFunctions.loggamma` throws a `DomainError`
+where Γ(x) < 0, as its own documentation says), and a conforming document
+SHOULD keep gamma arguments positive.
 
 #### Conditionals
 

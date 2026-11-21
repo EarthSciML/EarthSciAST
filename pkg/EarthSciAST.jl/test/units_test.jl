@@ -293,7 +293,7 @@ using Unitful
         # The STRICT dimensionless-argument set is the remaining transcendentals.
         for op in (
                 "ln", "log", "log10", "exp", "sinh", "cosh", "tanh",
-                "asinh", "acosh", "atanh",
+                "asinh", "acosh", "atanh", "gamma", "loggamma",
             )
             @test !isempty(F(OpExpr(op, E[VarExpr("m")]), vu))
             @test isempty(F(OpExpr(op, E[VarExpr("ratio")]), vu))

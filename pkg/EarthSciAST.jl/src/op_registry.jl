@@ -323,6 +323,17 @@ const _OP_TABLE = _OpSpec[
         "atanh"; shape = :unary, arity = 1:1, category = :elementary, fn = atanh,
         dimclass = :transcendental, builtin = true, stencil = true, xcse = true
     ),
+    # Γ(x) / ln|Γ(x)|: strict transcendentals (esm-spec §4.8.3) with binding-
+    # defined behavior at non-positive integers (the SpecialFunctions poles) —
+    # `gamma`/`loggamma` are NaN or ±Inf there, never a finite number.
+    _op(
+        "gamma"; shape = :unary, arity = 1:1, category = :elementary, fn = gamma,
+        dimclass = :transcendental, builtin = true, stencil = true, xcse = true
+    ),
+    _op(
+        "loggamma"; shape = :unary, arity = 1:1, category = :elementary, fn = loggamma,
+        dimclass = :transcendental, builtin = true, stencil = true, xcse = true
+    ),
     _op(
         "exp"; shape = :unary, arity = 1:1, category = :elementary, fn = exp,
         dimclass = :transcendental, builtin = true,

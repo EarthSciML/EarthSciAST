@@ -13,6 +13,7 @@
 using Test
 using EarthSciAST
 using JSON3
+using SpecialFunctions: gamma, loggamma
 
 const ESM = EarthSciAST
 
@@ -59,6 +60,7 @@ const ESM = EarthSciAST
                 "<", "<=", ">", ">=", "==", "!=", "and", "or", "not", "ifelse",
                 "sin", "cos", "tan", "asin", "acos", "atan", "atan2",
                 "sinh", "cosh", "tanh", "asinh", "acosh", "atanh",
+                "gamma", "loggamma",
                 "exp", "log", "log10", "sqrt", "abs", "sign", "floor", "ceil",
                 "min", "max", "pi", "π", "e", "Pre",
             ]
@@ -171,6 +173,7 @@ const ESM = EarthSciAST
                 "exp", "log", "log10", "sqrt", "abs", "sign",
                 "sin", "cos", "tan", "asin", "acos", "atan", "atan2",
                 "sinh", "cosh", "tanh", "asinh", "acosh", "atanh",
+                "gamma", "loggamma",
                 "min", "max", "floor", "ceil", "ifelse", "Pre",
             ]
         )
@@ -187,6 +190,7 @@ const ESM = EarthSciAST
             [
                 "exp", "log", "ln", "log10", "log2", "expm1",
                 "tanh", "sinh", "cosh", "asinh", "acosh", "atanh",
+                "gamma", "loggamma",
             ]
         )
         # `sqrt` must never be transcendental: it halves its argument's
@@ -222,6 +226,7 @@ const ESM = EarthSciAST
             ("asin", asin), ("acos", acos),
             ("sinh", sinh), ("cosh", cosh), ("tanh", tanh),
             ("asinh", asinh), ("acosh", acosh), ("atanh", atanh),
+            ("gamma", gamma), ("loggamma", loggamma),
             ("exp", exp), ("log", log), ("log10", log10),
             ("sqrt", sqrt), ("abs", abs), ("sign", sign),
             ("floor", floor), ("ceil", ceil),
@@ -243,7 +248,8 @@ end
                 "+", "*", "-", "neg", "/", "^", "pow", "atan2",
                 "<", "<=", ">", ">=", "==", "!=", "and", "or", "not", "ifelse",
                 "sin", "cos", "tan", "asin", "acos", "sinh", "cosh", "tanh",
-                "asinh", "acosh", "atanh", "exp", "log", "log10", "sqrt", "abs",
+                "asinh", "acosh", "atanh", "gamma", "loggamma",
+                "exp", "log", "log10", "sqrt", "abs",
                 "sign", "floor", "ceil", "atan", "min", "max", "pi", "π", "e", "Pre",
             ]
         )
