@@ -224,7 +224,7 @@ def cmpKw : List (String × Kw) :=
   [("<", .lt), ("<=", .le), (">", .gt), (">=", .ge), ("==", .eq), ("!=", .ne)]
 
 /-- Core operators in the call form. -/
-def callOps : List String := ["sign", "atan2", "asinh", "acosh", "atanh", "Pre", "enum"]
+def callOps : List String := ["sign", "atan2", "asinh", "acosh", "atanh", "gamma", "loggamma", "Pre", "enum"]
 
 /-- Core operators with no notation of their own that print in the call form, their
 fields as named arguments after `;` (when no field annotates the node). -/
@@ -239,7 +239,7 @@ def coreOps : List String :=
   "<", "<=", ">", ">=", "==", "!=", "and", "or", "not", "true", "false", "ifelse",
   "exp", "log", "log10", "sqrt", "abs", "sign", "floor", "ceil",
   "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh",
-  "asinh", "acosh", "atanh", "atan2", "min", "max",
+  "asinh", "acosh", "atanh", "gamma", "loggamma", "atan2", "min", "max",
   "D", "ic", "Pre", "enum", "const",
   "faq", "makearray", "index", "broadcast", "reshape", "transpose", "concat",
   "apply_operator"]

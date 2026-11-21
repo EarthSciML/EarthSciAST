@@ -40,7 +40,7 @@ CLOSED_CORE = {
     "<","<=",">",">=","==","!=","and","or","not","ifelse",
     "D","ic",
     "exp","log","log10","sqrt","abs","sign","sin","cos","tan","asin","acos","atan","atan2",
-    "sinh","cosh","tanh","asinh","acosh","atanh","min","max","floor","ceil",
+    "sinh","cosh","tanh","asinh","acosh","atanh","gamma","loggamma","min","max","floor","ceil",
     "Pre","const","true",
     "faq","makearray","index","broadcast","reshape","transpose","concat",
     "apply_expression_template","enum",

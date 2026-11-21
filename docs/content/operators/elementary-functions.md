@@ -1,6 +1,6 @@
 ---
 title: "Elementary functions"
-description: "The 23 scalar mathematical functions."
+description: "The 25 scalar mathematical functions."
 ---
 
 All of these are elementwise: applied to an array operand they act per element.
@@ -225,6 +225,50 @@ Their real-valued domains follow the usual conventions: `acosh` requires `x ≥ 
 and `atanh` requires `|x| < 1`. Behaviour outside the domain is **binding-defined**
 — most propagate their native `NaN`, some raise — and is not fixed by the
 specification. The same is true of `asin`/`acos` outside `[-1, 1]`.
+
+## Gamma
+
+`gamma` is Γ(x), the gamma function, and `loggamma` is ln|Γ(x)|. Both are
+unary, classed as transcendental, so both require a dimensionless argument and
+return a dimensionless result.
+
+**LaTeX**
+```latex
+\Gamma(\mathit{relvar})
+```
+**JSON**
+```json
+{ "op": "gamma", "args": ["relvar"] }
+```
+
+The ratio of two gammas — the CAM MG2 microphysics gamma-ratio term — is
+written with `loggamma`, which stays finite where Γ overflows:
+
+**LaTeX**
+```latex
+\exp(\operatorname{loggamma}(\mathit{relvar} + a) - \operatorname{loggamma}(\mathit{relvar}))
+```
+**JSON**
+```json
+{
+  "op": "exp",
+  "args": [
+    { "op": "-",
+      "args": [
+        { "op": "loggamma", "args": [{ "op": "+", "args": ["relvar", "a"] }] },
+        { "op": "loggamma", "args": ["relvar"] }
+      ] }
+  ]
+}
+```
+
+Both are defined for `x > 0`. `loggamma`'s absolute value extends it to every
+real `x` that is not a pole; at a non-positive integer (`0`, `-1`, `-2`, …)
+both functions have a pole and the result is **binding-defined** (most bindings
+propagate their native `±Inf` or `NaN`, some raise), like the out-of-domain
+behavior of `acosh`/`atanh`. At other `x < 0` the library value is used where
+the binding's library provides one — Γ(x) is finite and sign-alternating there
+— but a binding whose library refuses negative arguments may return `NaN`.
 
 ## Rounding and sign
 

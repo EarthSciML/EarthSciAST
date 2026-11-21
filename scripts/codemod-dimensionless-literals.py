@@ -135,6 +135,8 @@ _TYPED_ALL_ARGS = frozenset(
         "asinh",
         "acosh",
         "atanh",
+        "gamma",
+        "loggamma",
         "sin",
         "cos",
         "tan",
