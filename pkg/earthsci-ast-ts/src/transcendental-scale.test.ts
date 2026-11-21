@@ -40,6 +40,8 @@ const STRICT_ARGUMENT_OPS = [
   'asinh',
   'acosh',
   'atanh',
+  'gamma',
+  'loggamma',
   'asin',
   'acos',
   'atan',

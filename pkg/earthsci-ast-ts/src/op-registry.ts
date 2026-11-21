@@ -14,6 +14,16 @@
  * specially by their consumers and carry no `evaluate`.
  */
 
+// Γ(x) and ln|Γ(x)| (esm-spec §4.2). JavaScript has no gamma function at all,
+// so the binding uses the @stdlib/math-base-special packages: tiny, zero
+// dependency, and the same algorithms the other scientific JS stacks reach
+// (a Lanczos-style Γ and the standard log-Γ). `gammaln` is log|Γ(x)| — exactly
+// the format's `loggamma`. (The analytic derivatives used by
+// `analysis/differentiation.ts` need the digamma package, which that file
+// imports itself: d/dx Γ(x) = Γ(x)·ψ(x), d/dx ln|Γ(x)| = ψ(x).)
+import gammaFn from '@stdlib/math-base-special-gamma'
+import gammalnFn from '@stdlib/math-base-special-gammaln'
+
 /** Inclusive arity bounds; `max: null` means unbounded. */
 export interface OpArity {
   min: number
@@ -266,6 +276,18 @@ export const OPS: Record<string, OpInfo> = {
       if (args[0] <= -1 || args[0] >= 1) throw new Error('atanh argument must be in (-1, 1)')
       return Math.atanh(args[0])
     },
+  },
+  gamma: {
+    arity: { min: 1, max: 1 },
+    scalar: true,
+    cost: 30,
+    evaluate: (args) => gammaFn(args[0]),
+  },
+  loggamma: {
+    arity: { min: 1, max: 1 },
+    scalar: true,
+    cost: 30,
+    evaluate: (args) => gammalnFn(args[0]),
   },
 
   // ---- rounding / selection ----------------------------------------------

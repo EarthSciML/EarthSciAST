@@ -97,6 +97,15 @@ const UNARY_DERIVATIVE_RULES: Record<string, UnaryDerivativeRule> = {
   }),
   // d/dx (atanh(u)) = u'/(1-u²)
   atanh: (u, du) => ({ op: '/', args: [du, { op: '-', args: [1, { op: '^', args: [u, 2] }] }] }),
+  // d/dx (Γ(u)) = Γ(u) · ψ(u) · u', with ψ the digamma function. The
+  // `digamma` node is an OPEN-tier operator — it carries no registry row and
+  // no evaluator, exactly like `grad`/`div`/`laplacian` — so a derivative
+  // that contains one is a symbolic result for further rewriting, not
+  // something the scalar runner evaluates directly (the digamma package is a
+  // dependency so a downstream evaluator MAY map it).
+  gamma: (u, du) => ({ op: '*', args: [{ op: 'gamma', args: [u] }, { op: '*', args: [{ op: 'digamma', args: [u] }, du] }] }),
+  // d/dx (ln|Γ(u)|) = ψ(u) · u' (the digamma function is ψ(x) = d/dx ln Γ(x)).
+  loggamma: (u, du) => ({ op: '*', args: [{ op: 'digamma', args: [u] }, du] }),
   // d/dx (√u) = u'/(2√u)
   sqrt: (u, du) => ({ op: '/', args: [du, { op: '*', args: [2, { op: 'sqrt', args: [u] }] }] }),
   // d/dx (|u|) = u' * sign(u)
