@@ -1,0 +1,53 @@
+{
+  "esm": "1.0.0",
+  "metadata": {
+    "name": "UnitsGammaDimensioned",
+    "description": "Invalid file demonstrating gamma and loggamma of dimensional quantities",
+    "authors": [
+      "EarthSciML Authors and Contributors"
+    ],
+    "created": "2026-11-21T00:00:00Z"
+  },
+  "models": {
+    "BadUnitsModel": {
+      "variables": {
+        "mass": {
+          "type": "parameter",
+          "units": "kg",
+          "default": 10.0,
+          "description": "Mass"
+        },
+        "invalid_gamma": {
+          "type": "unknown",
+          "units": "1",
+          "description": "Invalid: gamma of dimensional quantity"
+        },
+        "invalid_loggamma": {
+          "type": "unknown",
+          "units": "1",
+          "description": "Invalid: loggamma of dimensional quantity"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "invalid_gamma",
+          "rhs": {
+            "op": "gamma",
+            "args": [
+              "mass"
+            ]
+          }
+        },
+        {
+          "lhs": "invalid_loggamma",
+          "rhs": {
+            "op": "loggamma",
+            "args": [
+              "mass"
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

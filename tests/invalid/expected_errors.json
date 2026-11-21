@@ -2040,6 +2040,35 @@
     ],
     "is_valid": false
   },
+  "units_gamma_dimensioned.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/models/BadUnitsModel/variables/invalid_gamma",
+        "code": "unit_inconsistency",
+        "message": "Transcendental function argument must be dimensionless, got units 'kg'",
+        "details": {
+          "operation": "transcendental",
+          "function": "gamma",
+          "argument_units": "kg",
+          "variable": "invalid_gamma"
+        }
+      },
+      {
+        "path": "/models/BadUnitsModel/variables/invalid_loggamma",
+        "code": "unit_inconsistency",
+        "message": "Transcendental function argument must be dimensionless, got units 'kg'",
+        "details": {
+          "operation": "transcendental",
+          "function": "loggamma",
+          "argument_units": "kg",
+          "variable": "invalid_loggamma"
+        }
+      }
+    ],
+    "is_valid": false,
+    "notes": "gamma / loggamma (esm-spec §4.2) are strict transcendentals: a dimensional argument is a provable inconsistency (Γ(kg) has no meaning). Julia's validator reports both findings; the other bindings follow the same rule."
+  },
   "units_invalid_logarithm.esm": {
     "schema_errors": [],
     "structural_errors": [

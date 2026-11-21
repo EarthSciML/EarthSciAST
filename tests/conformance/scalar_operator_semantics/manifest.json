@@ -237,6 +237,35 @@
         ]
       },
       "named_exclusions": []
+    },
+    {
+      "id": "gamma_loggamma",
+      "path": "fixtures/gamma_loggamma.esm",
+      "model": "GammaLogGamma",
+      "golden": "golden/gamma_loggamma.json",
+      "tags": [
+        "scalar",
+        "operators",
+        "esm-spec-4.2",
+        "gamma",
+        "static-evaluation"
+      ],
+      "note": "Authored here. The `gamma` / `loggamma` elementary functions (esm-spec §4.2), added across all five bindings together: Γ(0.5) = √π, Γ(5) = 24, Γ(1e-3), Γ(10.3), loggamma(200) = ln(199!), and the MG2 ratio identity exp(loggamma(x+a) − loggamma(x)) vs the direct quotient. Positive arguments only: the behavior at x ≤ 0 is binding-defined (poles at non-positive integers; negative non-integers take the library value, and Julia's loggamma raises a DomainError where Γ(x) < 0), so those pins live in each binding's own tests.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": []
     }
   ]
 }
