@@ -2067,7 +2067,7 @@
       }
     ],
     "is_valid": false,
-    "notes": "gamma / loggamma (esm-spec §4.2) are strict transcendentals: a dimensional argument is a provable inconsistency (Γ(kg) has no meaning). Julia's validator reports both findings; the other bindings follow the same rule."
+    "notes": "gamma / loggamma (esm-spec \u00a74.2) are strict transcendentals: a dimensional argument is a provable inconsistency (\u0393(kg) has no meaning). Julia's validator reports both findings; the other bindings follow the same rule."
   },
   "units_invalid_logarithm.esm": {
     "schema_errors": [],
@@ -4403,5 +4403,34 @@
     "is_valid": false,
     "resolver_error_code": "variable_bounds_version_too_old",
     "notes": "Rejected at load with `variable_bounds_version_too_old` at `/models/M/variables/x/lb` (esm-spec \u00a76.3.2, version gate): bounds arrive at esm 2.1.0 and this document declares 2.0.0. Gated before schema validation, so the author sees the version hint rather than an unknown-property error."
+  },
+  "units_erf_dimensioned.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/models/BadUnitsModel/variables/invalid_erf",
+        "code": "unit_inconsistency",
+        "message": "Transcendental function argument must be dimensionless, got units 'kg'",
+        "details": {
+          "operation": "transcendental",
+          "function": "erf",
+          "argument_units": "kg",
+          "variable": "invalid_erf"
+        }
+      },
+      {
+        "path": "/models/BadUnitsModel/variables/invalid_erfc",
+        "code": "unit_inconsistency",
+        "message": "Transcendental function argument must be dimensionless, got units 'kg'",
+        "details": {
+          "operation": "transcendental",
+          "function": "erfc",
+          "argument_units": "kg",
+          "variable": "invalid_erfc"
+        }
+      }
+    ],
+    "is_valid": false,
+    "notes": "erf / erfc (esm-spec \u00a74.2) are strict transcendentals: a dimensional argument is a provable inconsistency (erf(kg) has no meaning \u2014 the integrand e^(-t^2) is built from powers and exponentials of the argument). Julia's validator reports both findings; the other bindings follow the same rule."
   }
 }

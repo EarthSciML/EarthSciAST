@@ -512,7 +512,7 @@ def operators(g):
     # The call tier.
     E(
         "call_tier",
-        "sign, atan2, asinh, acosh, atanh, gamma and loggamma print in the call form.",
+        "sign, atan2, asinh, acosh, atanh, gamma, loggamma, erf and erfc print in the call form.",
         op(
             "+",
             op("sign", "x"),
@@ -522,6 +522,8 @@ def operators(g):
             op("atanh", "x"),
             op("gamma", "x"),
             op("loggamma", "x"),
+            op("erf", "x"),
+            op("erfc", "x"),
         ),
     )
     E("pre", "Pre in the call form.", op("Pre", "x"))

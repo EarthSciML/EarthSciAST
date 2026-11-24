@@ -250,7 +250,36 @@
         "gamma",
         "static-evaluation"
       ],
-      "note": "Authored here. The `gamma` / `loggamma` elementary functions (esm-spec §4.2), added across all five bindings together: Γ(0.5) = √π, Γ(5) = 24, Γ(1e-3), Γ(10.3), loggamma(200) = ln(199!), and the MG2 ratio identity exp(loggamma(x+a) − loggamma(x)) vs the direct quotient. Positive arguments only: the behavior at x ≤ 0 is binding-defined (poles at non-positive integers; negative non-integers take the library value, and Julia's loggamma raises a DomainError where Γ(x) < 0), so those pins live in each binding's own tests.",
+      "note": "Authored here. The `gamma` / `loggamma` elementary functions (esm-spec \u00a74.2), added across all five bindings together: \u0393(0.5) = \u221a\u03c0, \u0393(5) = 24, \u0393(1e-3), \u0393(10.3), loggamma(200) = ln(199!), and the MG2 ratio identity exp(loggamma(x+a) \u2212 loggamma(x)) vs the direct quotient. Positive arguments only: the behavior at x \u2264 0 is binding-defined (poles at non-positive integers; negative non-integers take the library value, and Julia's loggamma raises a DomainError where \u0393(x) < 0), so those pins live in each binding's own tests.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": []
+    },
+    {
+      "id": "erf_erfc",
+      "path": "fixtures/erf_erfc.esm",
+      "model": "ErfErfc",
+      "golden": "golden/erf_erfc.json",
+      "tags": [
+        "scalar",
+        "operators",
+        "esm-spec-4.2",
+        "erf",
+        "static-evaluation"
+      ],
+      "note": "Authored here. The `erf` / `erfc` elementary functions (esm-spec \u00a74.2), added across all five bindings together: erf(0.5), erf(1), erf(2), erf(1e-3), erfc(0.5), erfc(10) (the tail the identity 1 - erf loses to rounding), the complement identity erf + erfc = 1, and \u2014 unlike the gamma fixture \u2014 NEGATIVE arguments: both functions are defined for every real argument, with erf(-x) = -erf(x) and erfc(-x) = 2 - erfc(x) as shared pins, not per-binding ones.",
       "required": {
         "julia": [
           "interpreter",

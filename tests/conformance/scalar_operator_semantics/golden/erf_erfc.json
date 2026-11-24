@@ -1,0 +1,67 @@
+{
+  "fixture": "erf_erfc",
+  "reference_binding": "julia",
+  "reference_compiler": "interpreter",
+  "assertions": [
+    {
+      "test_id": "erf_erfc_values",
+      "assertion_idx": 1,
+      "variable": "erf_half",
+      "actual": 0.5204998778130465
+    },
+    {
+      "test_id": "erf_erfc_values",
+      "assertion_idx": 2,
+      "variable": "erf_one",
+      "actual": 0.8427007929497149
+    },
+    {
+      "test_id": "erf_erfc_values",
+      "assertion_idx": 3,
+      "variable": "erf_two",
+      "actual": 0.9953222650189527
+    },
+    {
+      "test_id": "erf_erfc_values",
+      "assertion_idx": 4,
+      "variable": "erf_thousandth",
+      "actual": 0.0011283787909692365
+    },
+    {
+      "test_id": "erf_erfc_values",
+      "assertion_idx": 5,
+      "variable": "erfc_half",
+      "actual": 0.4795001221869535
+    },
+    {
+      "test_id": "erf_erfc_values",
+      "assertion_idx": 6,
+      "variable": "erfc_ten",
+      "actual": 2.088487583762545e-45
+    },
+    {
+      "test_id": "erf_erfc_values",
+      "assertion_idx": 7,
+      "variable": "erfc_neg_one",
+      "actual": 1.842700792949715
+    },
+    {
+      "test_id": "erf_erfc_values",
+      "assertion_idx": 8,
+      "variable": "erf_neg_half",
+      "actual": -0.5204998778130465
+    },
+    {
+      "test_id": "erf_erfc_values",
+      "assertion_idx": 9,
+      "variable": "complement_sum",
+      "actual": 1.0
+    },
+    {
+      "test_id": "erf_erfc_values",
+      "assertion_idx": 10,
+      "variable": "probe",
+      "actual": 2.0884875837625443e-45
+    }
+  ]
+}
