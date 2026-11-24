@@ -354,7 +354,7 @@ var prCmpKw = []opKw{
 }
 
 // prCallOps is `Math.callOps`: core operators in the call form.
-var prCallOps = []string{"sign", "atan2", "asinh", "acosh", "atanh", "gamma", "loggamma", "Pre", "enum"}
+var prCallOps = []string{"sign", "atan2", "asinh", "acosh", "atanh", "gamma", "loggamma", "erf", "erfc", "Pre", "enum"}
 
 // prFieldCallOps is `Math.fieldCallOps`: core operators with no notation of
 // their own that print in the call form, their fields as named arguments after
@@ -376,8 +376,8 @@ var prCoreOps = map[string]bool{
 	"log": true, "log10": true, "sqrt": true, "abs": true, "sign": true, "floor": true,
 	"ceil": true, "sin": true, "cos": true, "tan": true, "asin": true, "acos": true,
 	"atan": true, "sinh": true, "cosh": true, "tanh": true, "asinh": true, "acosh": true,
-	"atanh": true, "gamma": true, "loggamma": true, "atan2": true, "min": true, "max": true,
-	"D": true, "ic": true,
+	"atanh": true, "gamma": true, "loggamma": true, "erf": true, "erfc": true, "atan2": true,
+	"min": true, "max": true, "D": true, "ic": true,
 	"Pre": true, "enum": true, "const": true, "faq": true, "makearray": true,
 	"index": true, "broadcast": true, "reshape": true, "transpose": true, "concat": true,
 	"apply_operator": true,
