@@ -290,6 +290,27 @@ _ALL: tuple[OpSpec, ...] = (
         "arrays, `math.lgamma` on scalars).",
     ),
     OpSpec(
+        "erf",
+        "elementary",
+        "unary",
+        arity_bounds=(1, 1),
+        note="erf(x), the error function (esm-spec §4.2). Evaluated by the "
+        "binding's standard-library error function (`scipy.special.erf` on "
+        "arrays and scalars alike; `math.erf` exists only on Python ≥ 3.12, "
+        "below the binding's floor, so scipy carries the scalar path too). "
+        "Defined for every real argument.",
+    ),
+    OpSpec(
+        "erfc",
+        "elementary",
+        "unary",
+        arity_bounds=(1, 1),
+        note="erfc(x) = 1 − erf(x), the complementary error function "
+        "(esm-spec §4.2). Evaluated by the binding's standard library "
+        "(`scipy.special.erfc`); the numerically safe spelling of the tail — "
+        "the identity erf(x) = 1 − erfc(x) loses the tail to rounding.",
+    ),
+    OpSpec(
         "min",
         "elementary",
         "nary",

@@ -356,6 +356,8 @@ _UNARY_SYMPY_IMPL: dict[str, tuple] = {
     "atanh": (sp.atanh, "atanh"),
     "gamma": (sp.gamma, "gamma"),
     "loggamma": (sp.loggamma, "loggamma"),
+    "erf": (sp.erf, "erf"),
+    "erfc": (sp.erfc, "erfc"),
     "not": (sp.Not, "not"),
 }
 
@@ -731,6 +733,8 @@ _FROM_SYMPY_UNARY: dict[str, str] = {
     "atanh": "atanh",
     "gamma": "gamma",
     "loggamma": "loggamma",
+    "erf": "erf",
+    "erfc": "erfc",
     "sign": "sign",
     "floor": "floor",
     "ceiling": "ceil",

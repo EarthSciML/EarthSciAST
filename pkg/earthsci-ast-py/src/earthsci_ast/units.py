@@ -1211,6 +1211,8 @@ _DIMENSIONLESS_ARG_FUNCS = frozenset(
         "atanh",
         "gamma",
         "loggamma",
+        "erf",
+        "erfc",
     }
 )
 

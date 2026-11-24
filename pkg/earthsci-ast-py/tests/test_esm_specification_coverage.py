@@ -422,6 +422,8 @@ class TestSection04ExpressionAST:
             "atanh",
             "gamma",
             "loggamma",
+            "erf",
+            "erfc",
             "min",
             "max",
             "floor",
