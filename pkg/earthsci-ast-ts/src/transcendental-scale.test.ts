@@ -42,6 +42,8 @@ const STRICT_ARGUMENT_OPS = [
   'atanh',
   'gamma',
   'loggamma',
+  'erf',
+  'erfc',
   'asin',
   'acos',
   'atan',

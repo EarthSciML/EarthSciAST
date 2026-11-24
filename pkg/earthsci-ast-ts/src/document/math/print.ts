@@ -354,6 +354,8 @@ export const CALL_OPS: readonly string[] = [
   'atanh',
   'gamma',
   'loggamma',
+  'erf',
+  'erfc',
   'Pre',
   'enum',
 ]
@@ -421,6 +423,8 @@ export const CORE_OPS: readonly string[] = [
   'atanh',
   'gamma',
   'loggamma',
+  'erf',
+  'erfc',
   'atan2',
   'min',
   'max',

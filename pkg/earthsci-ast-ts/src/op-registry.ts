@@ -23,6 +23,8 @@
 // imports itself: d/dx Γ(x) = Γ(x)·ψ(x), d/dx ln|Γ(x)| = ψ(x).)
 import gammaFn from '@stdlib/math-base-special-gamma'
 import gammalnFn from '@stdlib/math-base-special-gammaln'
+import erfFn from '@stdlib/math-base-special-erf'
+import erfcFn from '@stdlib/math-base-special-erfc'
 
 /** Inclusive arity bounds; `max: null` means unbounded. */
 export interface OpArity {
@@ -288,6 +290,18 @@ export const OPS: Record<string, OpInfo> = {
     scalar: true,
     cost: 30,
     evaluate: (args) => gammalnFn(args[0]),
+  },
+  erf: {
+    arity: { min: 1, max: 1 },
+    scalar: true,
+    cost: 30,
+    evaluate: (args) => erfFn(args[0]),
+  },
+  erfc: {
+    arity: { min: 1, max: 1 },
+    scalar: true,
+    cost: 30,
+    evaluate: (args) => erfcFn(args[0]),
   },
 
   // ---- rounding / selection ----------------------------------------------

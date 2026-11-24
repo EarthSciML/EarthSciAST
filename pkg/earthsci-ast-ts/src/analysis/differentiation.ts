@@ -106,6 +106,42 @@ const UNARY_DERIVATIVE_RULES: Record<string, UnaryDerivativeRule> = {
   gamma: (u, du) => ({ op: '*', args: [{ op: 'gamma', args: [u] }, { op: '*', args: [{ op: 'digamma', args: [u] }, du] }] }),
   // d/dx (ln|Γ(u)|) = ψ(u) · u' (the digamma function is ψ(x) = d/dx ln Γ(x)).
   loggamma: (u, du) => ({ op: '*', args: [{ op: 'digamma', args: [u] }, du] }),
+  // d/dx (erf(u)) = (2/√π)·e^(−u²)·u' — a CLOSED form in the evaluable core
+  // (unlike the gamma pair's digamma, no open-tier node is needed), so a
+  // derivative containing one stays fully evaluable. The 2/√π factor is a
+  // numeric literal, like the Math.LN10 in log10's rule above.
+  erf: (u, du) => ({
+    op: '*',
+    args: [
+      {
+        op: '*',
+        args: [
+          { op: '/', args: [2, Math.sqrt(Math.PI)] },
+          { op: 'exp', args: [{ op: '-', args: [{ op: '^', args: [u, 2] }] }] },
+        ],
+      },
+      du,
+    ],
+  }),
+  // d/dx (erfc(u)) = −(2/√π)·e^(−u²)·u' = −d/dx erf(u).
+  erfc: (u, du) => ({
+    op: '*',
+    args: [
+      {
+        op: '-',
+        args: [
+          {
+            op: '*',
+            args: [
+              { op: '/', args: [2, Math.sqrt(Math.PI)] },
+              { op: 'exp', args: [{ op: '-', args: [{ op: '^', args: [u, 2] }] }] },
+            ],
+          },
+        ],
+      },
+      du,
+    ],
+  }),
   // d/dx (√u) = u'/(2√u)
   sqrt: (u, du) => ({ op: '/', args: [du, { op: '*', args: [2, { op: 'sqrt', args: [u] }] }] }),
   // d/dx (|u|) = u' * sign(u)

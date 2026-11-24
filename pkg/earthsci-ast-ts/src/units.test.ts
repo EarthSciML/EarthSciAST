@@ -534,6 +534,8 @@ describe('Unit parsing and dimensional analysis', () => {
           'atanh',
           'gamma',
           'loggamma',
+          'erf',
+          'erfc',
         ]) {
           for (const arg of ['theta_deg', 'mass']) {
             const r = checkDimensions({ op, args: [arg] }, bindings)
