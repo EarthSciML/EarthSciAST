@@ -35,7 +35,7 @@ using ThreadingUtilities: ThreadingUtilities
 using RuntimeGeneratedFunctions
 using SHA: SHA
 using Serialization: Serialization
-using SpecialFunctions: gamma, loggamma
+using SpecialFunctions: gamma, loggamma, erf, erfc
 using Tullio
 
 # The tree-walk codegen tier (tree_walk/codegen_kernel.jl) compiles emitted

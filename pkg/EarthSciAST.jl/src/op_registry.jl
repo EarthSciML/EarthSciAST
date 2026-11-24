@@ -334,6 +334,16 @@ const _OP_TABLE = _OpSpec[
         "loggamma"; shape = :unary, arity = 1:1, category = :elementary, fn = loggamma,
         dimclass = :transcendental, builtin = true, stencil = true, xcse = true
     ),
+    # erf(x) / erfc(x): strict transcendentals (esm-spec §4.8.3) defined for
+    # EVERY real argument — no poles, no binding-defined x ≤ 0 behavior.
+    _op(
+        "erf"; shape = :unary, arity = 1:1, category = :elementary, fn = erf,
+        dimclass = :transcendental, builtin = true, stencil = true, xcse = true
+    ),
+    _op(
+        "erfc"; shape = :unary, arity = 1:1, category = :elementary, fn = erfc,
+        dimclass = :transcendental, builtin = true, stencil = true, xcse = true
+    ),
     _op(
         "exp"; shape = :unary, arity = 1:1, category = :elementary, fn = exp,
         dimclass = :transcendental, builtin = true,

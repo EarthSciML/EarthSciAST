@@ -238,6 +238,21 @@ let T = _DE_OPS
             "loses the sign of Γ(x) on negative non-integers; refuse rather " *
             "than emit a wrong-sign program."
     )
+    # `erf`/`erfc` have no StableHLO or CHLO opcode either, and every
+    # decomposition of erf from primitives is a polynomial approximation a
+    # binding would have to hand-write and justify (Cody CALERF is exactly the
+    # hand-built tree EqESM's CLUBB lane replaces with these ops). A
+    # host-static erf/erfc subtree still const-folds exactly
+    # (`_scalar_op` → SpecialFunctions.erf/erfc); a traced one refuses.
+    for (op, name) in ((:erf, "erf"), (:erfc, "erfc"))
+        T[op] = (ctx, op, c) -> _de_refuse(
+            ctx, "the operator `$name`",
+            "neither StableHLO nor CHLO has an error-function opcode, and " *
+                "the primitive decomposition would be a hand-written " *
+                "polynomial approximation (Cody CALERF); refuse rather than " *
+                "emit an approximation the document did not ask for."
+        )
+    end
     for tbl in (_DE_UNARY, _DE_UNARY_CHLO), (op, f) in tbl
         T[op] = (ctx, op, c) -> _de_un(ctx, f, c[1])
     end

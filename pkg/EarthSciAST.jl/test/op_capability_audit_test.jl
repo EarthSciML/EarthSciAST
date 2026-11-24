@@ -56,7 +56,7 @@ const ESM = EarthSciAST
                 :exp, :log, :log10,
                 :sin, :cos, :tan, :asin, :acos, :atan, :atan2,
                 :sinh, :cosh, :tanh, :asinh, :acosh, :atanh,
-                :gamma, :loggamma,
+                :gamma, :loggamma, :erf, :erfc,
                 :sqrt, :^, :pow,
             ]
         )
