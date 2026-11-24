@@ -137,6 +137,8 @@ _TYPED_ALL_ARGS = frozenset(
         "atanh",
         "gamma",
         "loggamma",
+        "erf",
+        "erfc",
         "sin",
         "cos",
         "tan",

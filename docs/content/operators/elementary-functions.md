@@ -1,6 +1,6 @@
 ---
 title: "Elementary functions"
-description: "The 25 scalar mathematical functions."
+description: "The 27 scalar mathematical functions."
 ---
 
 All of these are elementwise: applied to an array operand they act per element.
@@ -234,7 +234,7 @@ return a dimensionless result.
 
 **LaTeX**
 ```latex
-\Gamma(\mathit{relvar})
+\operatorname{gamma}(\mathit{relvar})
 ```
 **JSON**
 ```json
@@ -269,6 +269,29 @@ propagate their native `±Inf` or `NaN`, some raise), like the out-of-domain
 behavior of `acosh`/`atanh`. At other `x < 0` the library value is used where
 the binding's library provides one — Γ(x) is finite and sign-alternating there
 — but a binding whose library refuses negative arguments may return `NaN`.
+
+## Error functions
+
+`erf` is the error function, erf(x) = (2/√π)∫₀ˣ e^(−t²) dt, and `erfc` is the
+complementary error function, erfc(x) = 1 − erf(x). Both are unary, classed as
+transcendental, so both require a dimensionless argument and return a
+dimensionless result.
+
+**LaTeX**
+```latex
+\operatorname{erf}(\mathit{relvar})
+```
+**JSON**
+```json
+{ "op": "erf", "args": ["relvar"] }
+```
+
+Both are defined for **every real argument** — unlike `gamma` there are no
+poles and no binding-defined behavior at x ≤ 0; erf(−x) = −erf(x) and
+erfc(−x) = 2 − erfc(x). `erfc` is the numerically safe spelling of the tail:
+the identity `erf(x) = 1 − erfc(x)` loses the tail to rounding once
+erfc(x) < 1e−16 (erfc(6) ≈ 2.2e−17), while `erfc` itself stays accurate until
+it underflows (erfc(27) ≈ 5e−318).
 
 ## Rounding and sign
 
