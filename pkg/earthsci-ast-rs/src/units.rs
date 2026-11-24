@@ -1271,7 +1271,9 @@ fn propagate_operator_dim(
             | F::Acosh
             | F::Atanh
             | F::Gamma
-            | F::LogGamma,
+            | F::LogGamma
+            | F::Erf
+            | F::Erfc,
         ) => propagate_transcendental_dim(op, env, findings),
         CoreOp::Unary(F::Sqrt) => propagate_sqrt_dim(op, env, findings),
         // abs/floor/ceil preserve dimensions; `Pre` is an initial-value

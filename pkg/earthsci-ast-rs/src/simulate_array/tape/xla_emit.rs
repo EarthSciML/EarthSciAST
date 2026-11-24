@@ -1183,6 +1183,21 @@ impl<'a> Emitter<'a> {
                     _ => "loggamma",
                 }
             ))),
+            // XLA has no error-function opcode either, and the only primitive
+            // decomposition is a hand-written polynomial approximation (Cody
+            // CALERF — the tree EqESM's CLUBB lane stops hand-building by
+            // using these ops). Same hard-error ruling as gamma: a model that
+            // reaches an erf/erfc instruction gets a named refusal, not an
+            // approximation the document did not ask for.
+            UnCode::Erf | UnCode::Erfc => Err(self.err(format!(
+                "op `{}`: XLA has no erf/erfc opcode, and the primitive \
+                 decomposition would be a hand-written polynomial \
+                 approximation; refusing rather than emitting one",
+                match op {
+                    UnCode::Erf => "erf",
+                    _ => "erfc",
+                }
+            ))),
             UnCode::Unknown => Err(self.err(
                 "unary operator resolved to UnCode::Unknown (the interpreter's NaN \
                  sentinel); refusing rather than emitting a silent NaN",

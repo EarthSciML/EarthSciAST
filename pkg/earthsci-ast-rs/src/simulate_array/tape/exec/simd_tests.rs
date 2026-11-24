@@ -534,6 +534,8 @@ fn dispatch_arms_match_the_kernel_tables() {
         U::Atanh,
         U::Gamma,
         U::LogGamma,
+        U::Erf,
+        U::Erfc,
         U::Not,
         U::Unknown,
     ];

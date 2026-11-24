@@ -1340,6 +1340,8 @@ pub(crate) enum UnCode {
     Atanh,
     Gamma,
     LogGamma,
+    Erf,
+    Erfc,
     Not,
     /// Narrow a context-adopting value at a binary32 read in the tape.
     RoundF32,
@@ -1384,6 +1386,8 @@ impl UnCode {
             F::Atanh => UnCode::Atanh,
             F::Gamma => UnCode::Gamma,
             F::LogGamma => UnCode::LogGamma,
+            F::Erf => UnCode::Erf,
+            F::Erfc => UnCode::Erfc,
         }
     }
 }
@@ -1455,7 +1459,7 @@ mod kernel_equivalence_tests {
     const UN_OPS: &[&str] = &[
         "exp", "log", "log10", "sqrt", "abs", "sign", "floor", "ceil", "sin", "cos",
         "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh",
-        "gamma", "loggamma",
+        "gamma", "loggamma", "erf", "erfc",
         "not", "no_such_op",
     ];
 
@@ -1605,9 +1609,12 @@ mod kernel_equivalence_tests {
                 ("atanh", xf().atanh() as f64),
                 // Rust's f32 has no gamma methods; the binding's kernels are
                 // libm's f32 entry points, so the "native" reference here is
-                // libm itself (same_bits is exact).
+                // libm itself (same_bits is exact). Same for the error
+                // functions: std has no erf/erfc either.
                 ("gamma", libm::tgammaf(xf()) as f64),
                 ("loggamma", libm::lgammaf(xf()) as f64),
+                ("erf", libm::erff(xf()) as f64),
+                ("erfc", libm::erfcf(xf()) as f64),
                 ("not", (xf() == 0.0) as i32 as f64),
             ];
             for &(op, want) in cases {
@@ -5866,6 +5873,8 @@ mod evaluability_gate_tests {
             "atanh",
             "gamma",
             "loggamma",
+            "erf",
+            "erfc",
             "atan2",
             "min",
             "max",

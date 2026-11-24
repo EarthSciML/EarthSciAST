@@ -269,6 +269,11 @@ named_ops! {
         /// rather than `f64::gamma` — Rust's std has no gamma at all).
         Gamma = "gamma",
         LogGamma = "loggamma",
+        /// The error function and its complement (esm-spec §4.2), evaluated
+        /// with `libm::erf` / `libm::erfc` — Rust's std has no error
+        /// functions either, so libm carries them like the gamma pair.
+        Erf = "erf",
+        Erfc = "erfc",
     }
 }
 
@@ -984,8 +989,8 @@ mod tests {
     const SCALAR: &[&str] = &[
         "+", "-", "*", "/", "^", "neg", "exp", "log", "log10", "sqrt", "abs", "sign", "floor",
         "ceil", "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh", "asinh",
-        "acosh", "atanh", "gamma", "loggamma", "atan2", "min", "max", "ifelse", "==", "!=", "<",
-        "<=", ">", ">=", "and", "or", "not",
+        "acosh", "atanh", "gamma", "loggamma", "erf", "erfc", "atan2", "min", "max", "ifelse",
+        "==", "!=", "<", "<=", ">", ">=", "and", "or", "not",
     ];
     /// Core ops pinned by their own tests rather than by the two lists above:
     /// the deprecated `pow` (not a `broadcast.fn`) and the engine-internal
@@ -1057,7 +1062,7 @@ mod tests {
         const BUILTIN: &[&str] = &[
             "exp", "log", "log10", "sqrt", "abs", "sign", "sin", "cos", "tan", "asin", "acos",
             "atan", "atan2", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh", "gamma",
-            "loggamma", "min", "max", "floor", "ceil", "ifelse", "Pre",
+            "loggamma", "erf", "erfc", "min", "max", "floor", "ceil", "ifelse", "Pre",
         ];
         for name in BUILTIN {
             assert!(
