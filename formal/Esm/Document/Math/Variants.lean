@@ -352,7 +352,8 @@ theorem refuse_removed_call (c : Ctx) (n : String) (hn : removedOps.contains n =
     · rfl
     · simp only [callOps, removedOps, List.contains_cons, List.contains_nil, Bool.or_false,
         Bool.or_eq_true, beq_iff_eq] at h hn
-      rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> simp at hn
+      -- `callOps` is `sign atan2 asinh acosh atanh gamma loggamma erf erfc Pre enum`.
+      rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> simp at hn
   have hn' : n ∈ removedOps := by simpa using hn
   have hco' : n ∉ callOps := by simpa using hco
   have hneg : n ≠ "neg" := by rintro rfl; exact absurd hn (by decide)
