@@ -126,19 +126,20 @@ enum LaneTime {
 ///
 /// Calls may alternate between forcing sets (a lane pool whose lanes
 /// straddle a forcing refresh evaluates some stages on the old set and some
-/// on the new one), so the context keeps a primed slab per live set
-/// ([`TapeCtx::keep_segments`]), and returning to a set swaps its slab back
-/// in rather than computing its SEGMENT values over the domain again. A
-/// set's slab is dropped once no clone of the set is left: its epoch can
-/// never be passed again.
+/// on the new one), so the context keeps the SEGMENT values of the last few
+/// sets it left ([`TapeCtx::keep_segments`], least recently used dropped
+/// first), and returning to one exchanges its values back in rather than
+/// computing them over the domain again. A set's values are also dropped,
+/// at the next gather, once no clone of the set is left: its epoch can never
+/// be passed again.
 struct Shared {
     state: std::sync::Mutex<SharedState>,
 }
 
 struct SharedState {
     ctx: Box<TapeCtx>,
-    /// The sets whose SEGMENT results the context may keep, by epoch, while
-    /// some clone of each is alive.
+    /// The sets the context holds SEGMENT values for, by epoch, with what
+    /// tells whether some clone of each is alive.
     sets: Vec<(u64, std::sync::Weak<[Arc<[f64]>]>)>,
 }
 
@@ -156,7 +157,8 @@ impl Shared {
     }
 
     /// The context, ready for a call on `forcing`: its primed sections
-    /// forgotten if a call panicked in it, and `forcing` recorded.
+    /// forgotten if a call panicked in it, the values of dropped sets
+    /// released, and `forcing` recorded.
     fn lock(&self, forcing: &ForcingSet) -> std::sync::MutexGuard<'_, SharedState> {
         let mut g = match self.state.lock() {
             Ok(g) => g,
@@ -167,6 +169,7 @@ impl Shared {
                 g
             }
         };
+        g.forget_dropped();
         let epoch = forcing.epoch();
         if !g.sets.iter().any(|s| s.0 == epoch) {
             g.sets.push((epoch, forcing.liveness()));
@@ -176,11 +179,13 @@ impl Shared {
 }
 
 impl SharedState {
-    /// Drop the kept slab of every set no clone of which is left.
+    /// Drop the kept values of every set no clone of which is left, and
+    /// forget every set the context no longer holds values for.
     fn forget_dropped(&mut self) {
         let SharedState { ctx, sets } = self;
         sets.retain(|s| s.1.strong_count() > 0);
         ctx.retain_segments(|e| sets.iter().any(|s| s.0 == e));
+        sets.retain(|s| ctx.holds_segment(s.0));
     }
 }
 
@@ -2778,7 +2783,7 @@ mod tests {
                 .lock()
                 .unwrap()
                 .ctx
-                .kept_segments()
+                .primed_segments()
                 .len()
         };
         let u: Vec<f64> = (0..nlon * nlat).map(|i| 0.5 + 0.01 * i as f64).collect();
@@ -2865,6 +2870,58 @@ mod tests {
             w[0].to_bits(),
             "the reused context's value"
         );
+        // Many live sets (a driver holding a week of forcing windows) keep
+        // no more than the bound, and each still evaluates bit for bit.
+        let many: Vec<ForcingSet> = (0..6)
+            .map(|s| fa.replace(k, buf(3.0 + s as f64)).expect("replace"))
+            .collect();
+        for round in 0..2 {
+            for fs in &many {
+                lanes
+                    .gather_lane_inputs(&mut inputs, &p, 0.0, fs, &[1, 1], 1)
+                    .expect("gather");
+                lanes
+                    .eval_gathered_times_into(
+                        &lu,
+                        &la,
+                        &inputs,
+                        &p,
+                        &[0.0],
+                        &[1, 1],
+                        1,
+                        &mut ld,
+                        &mut ws,
+                    )
+                    .expect("gathered");
+                let w = whole(0.0, fs);
+                assert_eq!(ld[0].to_bits(), w[0].to_bits(), "round {round}");
+                assert!(kept() <= 3, "kept {} slabs", kept());
+            }
+        }
+        assert!(
+            lanes.inner.shared.state.lock().unwrap().sets.len() <= 3,
+            "the live-set list follows what the context holds"
+        );
+        // With exports active an exchange would skip the SEGMENT section's
+        // publishes, so every switch runs the section again.
+        lanes
+            .inner
+            .shared
+            .state
+            .lock()
+            .unwrap()
+            .ctx
+            .set_exports_active(true);
+        let before_x = section_primes();
+        for call in 0..4 {
+            let fs = &many[call % 2];
+            lanes
+                .gather_lane_inputs(&mut inputs, &p, 0.0, fs, &[1, 1], 1)
+                .expect("gather");
+        }
+        let after_x = section_primes();
+        assert_eq!(after_x.0 - before_x.0, 0);
+        assert_eq!(after_x.1 - before_x.1, 4, "no exchange while exporting");
     }
 }
 
