@@ -89,6 +89,18 @@ fn test_unknown_variable_reference() {
     );
 }
 
+/// A free name in an explicit initial condition's right-hand side that is not
+/// a conventional coordinate (`x`, `y`, `z`, `lon`, `lat`, `lev`) is an
+/// undefined variable, in a migrated `initialization_equations` entry too.
+#[test]
+fn test_undefined_variable_in_initialization_equation() {
+    assert_fixture_structurally_rejected(
+        "undefined_variable_in_initialization_equation",
+        include_str!("../../../tests/invalid/undefined_variable_in_initialization_equation.esm"),
+        StructuralErrorCode::UndefinedVariable,
+    );
+}
+
 /// Test undefined species in reactions
 #[test]
 fn test_undefined_species() {

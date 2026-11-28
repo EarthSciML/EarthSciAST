@@ -1606,6 +1606,11 @@ fn document_declared_names(esm_file: &EsmFile) -> HashSet<String> {
     names
 }
 
+/// The spatial coordinate names an explicit initial condition's right-hand
+/// side may read without declaring them (Julia `_CONVENTIONAL_COORDINATE_NAMES`,
+/// Go `conventionalCoordinateNames`).
+const CONVENTIONAL_COORDINATE_NAMES: [&str; 6] = ["x", "y", "z", "lon", "lat", "lev"];
+
 /// The symbols that are in scope in every model's expressions WITHOUT appearing
 /// in its `variables` map (esm-spec §4.9.1). None of these is an
 /// `undefined_variable`, and each rule here exists because rejecting one of them
@@ -1675,10 +1680,18 @@ fn implicitly_declared_symbols(esm_file: &EsmFile) -> HashSet<String> {
             for eq in &model.equations {
                 // An explicit initial condition's right-hand side (either
                 // spelling) is a COORDINATE EXPRESSION (§11.4, §4.9.1 (iii)):
-                // its free symbols name spatial coordinates, e.g. an ignition
-                // front at `x < x0`.
+                // a free conventional axis name in it names a spatial
+                // coordinate, e.g. an ignition front at `x < x0`. Any other
+                // free name is an undefined variable, which a migrated
+                // `initialization_equations` entry must still report
+                // (esm-spec §11.4.4), as the Julia and Go checkers do.
                 if let Some((_, rhs)) = crate::initialization::explicit_form(eq) {
-                    collect_bare_symbols(rhs, &mut symbols);
+                    let mut bare = HashSet::new();
+                    collect_bare_symbols(rhs, &mut bare);
+                    symbols.extend(
+                        bare.into_iter()
+                            .filter(|s| CONVENTIONAL_COORDINATE_NAMES.contains(&s.as_str())),
+                    );
                 }
                 collect_coordinate_symbols(&eq.lhs, &mut symbols);
                 collect_coordinate_symbols(&eq.rhs, &mut symbols);
