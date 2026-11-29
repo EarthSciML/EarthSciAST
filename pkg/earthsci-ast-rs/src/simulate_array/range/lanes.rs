@@ -3031,11 +3031,7 @@ mod tests {
                 .expect("lanes at mixed times");
             for l in 0..cap {
                 let w = whole(ts[l]);
-                assert_eq!(
-                    ld[l].to_bits(),
-                    w[at[l]].to_bits(),
-                    "call {call}, lane {l}"
-                );
+                assert_eq!(ld[l].to_bits(), w[at[l]].to_bits(), "call {call}, lane {l}");
             }
         }
     }
