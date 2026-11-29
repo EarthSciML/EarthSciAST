@@ -1,0 +1,319 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "GammaLogGamma",
+    "description": "The `gamma` (Γ(x)) and `loggamma` (ln|Γ(x)|) elementary functions of esm-spec §4.2, on their own document. One observed per op, each reading declared PARAMETERS rather than folded literals, with its value pinned in an inline `tests` block. The arithmetic pins: Γ(0.5) = √π, Γ(5) = 24 = 4!, Γ(1e-3) ≈ 1000 − γ, Γ(10.3), and loggamma(200) = ln(199!). `loggamma` is the numerically safe spelling of a gamma RATIO (the CAM MG2 microphysics computes its gamma-ratio term as exp(loggamma(x+a) − loggamma(x))), so the fixture also pins that identity against the direct quotient at x = 1e-3, a = 2.5, where the direct form is still finite. Only POSITIVE arguments appear here: the spec leaves the behavior at x ≤ 0 binding-defined (poles at non-positive integers; negative non-integers take the library value), so those pins live per binding, not in the shared fixture. The tolerance band is the category's `algebraic` class (rtol 1e-13): two correct bindings differ only in the last bits of a library gamma.",
+    "authors": [
+      "EarthSciML Authors and Contributors"
+    ],
+    "tags": [
+      "conformance",
+      "scalar_operator_semantics",
+      "inline-test",
+      "gamma",
+      "esm-spec-4.2"
+    ],
+    "license": "MIT"
+  },
+  "models": {
+    "GammaLogGamma": {
+      "variables": {
+        "half": {
+          "type": "parameter",
+          "units": "1",
+          "default": 0.5,
+          "description": "0.5 — Γ(1/2) = √π"
+        },
+        "one": {
+          "type": "parameter",
+          "units": "1",
+          "default": 1.0,
+          "description": "1 — Γ(1) = 1, loggamma(1) = 0"
+        },
+        "five": {
+          "type": "parameter",
+          "units": "1",
+          "default": 5.0,
+          "description": "5 — Γ(5) = 4! = 24"
+        },
+        "thousandth": {
+          "type": "parameter",
+          "units": "1",
+          "default": 0.001,
+          "description": "1e-3 — Γ(x) ≈ 1/x near the pole, so Γ(1e-3) ≈ 1000 − γ"
+        },
+        "ten_point_three": {
+          "type": "parameter",
+          "units": "1",
+          "default": 10.3,
+          "description": "10.3 — an ordinary interior argument"
+        },
+        "two_hundred": {
+          "type": "parameter",
+          "units": "1",
+          "default": 200.0,
+          "description": "200 — loggamma(200) = ln(199!), far beyond where Γ(200) itself overflows a double"
+        },
+        "two_point_five": {
+          "type": "parameter",
+          "units": "1",
+          "default": 2.5,
+          "description": "2.5 — the shift a in the ratio identity Γ(x+a)/Γ(x) = exp(loggamma(x+a) − loggamma(x))"
+        },
+        "gamma_half": {
+          "type": "unknown",
+          "units": "1",
+          "description": "Γ(0.5) = √π."
+        },
+        "gamma_five": {
+          "type": "unknown",
+          "units": "1",
+          "description": "Γ(5) = 4! = 24, exactly."
+        },
+        "gamma_thousandth": {
+          "type": "unknown",
+          "units": "1",
+          "description": "Γ(1e-3), the near-pole behavior."
+        },
+        "gamma_ten_point_three": {
+          "type": "unknown",
+          "units": "1",
+          "description": "Γ(10.3), an interior value."
+        },
+        "loggamma_half": {
+          "type": "unknown",
+          "units": "1",
+          "description": "ln Γ(0.5) = ln √π."
+        },
+        "loggamma_one": {
+          "type": "unknown",
+          "units": "1",
+          "description": "ln Γ(1) = ln 1 = 0."
+        },
+        "loggamma_two_hundred": {
+          "type": "unknown",
+          "units": "1",
+          "description": "ln Γ(200) = ln(199!), finite where Γ(200) overflows."
+        },
+        "gamma_ratio_log": {
+          "type": "unknown",
+          "units": "1",
+          "description": "The MG2 spelling of a gamma ratio: exp(loggamma(x+a) − loggamma(x)) at x = 1e-3, a = 2.5."
+        },
+        "gamma_ratio_direct": {
+          "type": "unknown",
+          "units": "1",
+          "description": "The same ratio computed directly as Γ(x+a)/Γ(x); the two readings must agree to the last few ulps where both are finite."
+        },
+        "probe": {
+          "type": "unknown",
+          "units": "1",
+          "default": 0.0,
+          "description": "Integrates the log-space ratio, so the value is read as well as computed."
+        }
+      },
+      "equations": [
+        {
+          "lhs": "gamma_half",
+          "rhs": {
+            "op": "gamma",
+            "args": [
+              "half"
+            ]
+          }
+        },
+        {
+          "lhs": "gamma_five",
+          "rhs": {
+            "op": "gamma",
+            "args": [
+              "five"
+            ]
+          }
+        },
+        {
+          "lhs": "gamma_thousandth",
+          "rhs": {
+            "op": "gamma",
+            "args": [
+              "thousandth"
+            ]
+          }
+        },
+        {
+          "lhs": "gamma_ten_point_three",
+          "rhs": {
+            "op": "gamma",
+            "args": [
+              "ten_point_three"
+            ]
+          }
+        },
+        {
+          "lhs": "loggamma_half",
+          "rhs": {
+            "op": "loggamma",
+            "args": [
+              "half"
+            ]
+          }
+        },
+        {
+          "lhs": "loggamma_one",
+          "rhs": {
+            "op": "loggamma",
+            "args": [
+              "one"
+            ]
+          }
+        },
+        {
+          "lhs": "loggamma_two_hundred",
+          "rhs": {
+            "op": "loggamma",
+            "args": [
+              "two_hundred"
+            ]
+          }
+        },
+        {
+          "lhs": "gamma_ratio_log",
+          "rhs": {
+            "op": "exp",
+            "args": [
+              {
+                "op": "-",
+                "args": [
+                  {
+                    "op": "loggamma",
+                    "args": [
+                      {
+                        "op": "+",
+                        "args": [
+                          "thousandth",
+                          "two_point_five"
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "op": "loggamma",
+                    "args": [
+                      "thousandth"
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "lhs": "gamma_ratio_direct",
+          "rhs": {
+            "op": "/",
+            "args": [
+              {
+                "op": "gamma",
+                "args": [
+                  {
+                    "op": "+",
+                    "args": [
+                      "thousandth",
+                      "two_point_five"
+                    ]
+                  }
+                ]
+              },
+              {
+                "op": "gamma",
+                "args": [
+                  "thousandth"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "probe"
+            ],
+            "wrt": "t"
+          },
+          "rhs": "gamma_ratio_log"
+        }
+      ],
+      "tests": [
+        {
+          "id": "gamma_loggamma_values",
+          "description": "The two operators at positive arguments, plus the ratio identity. The band is the category's algebraic class (rtol 1e-13, atol 1e-300): two correct bindings differ only in the last bits of their library gamma/log-gamma.",
+          "time_span": {
+            "start": 0.0,
+            "end": 1.0
+          },
+          "tolerance": {
+            "rel": 1e-13,
+            "abs": 1e-300
+          },
+          "assertions": [
+            {
+              "variable": "gamma_half",
+              "time": 0.0,
+              "expected": 1.7724538509055159
+            },
+            {
+              "variable": "gamma_five",
+              "time": 0.0,
+              "expected": 24.0
+            },
+            {
+              "variable": "gamma_thousandth",
+              "time": 0.0,
+              "expected": 999.4237724845956
+            },
+            {
+              "variable": "gamma_ten_point_three",
+              "time": 0.0,
+              "expected": 716430.6890623764
+            },
+            {
+              "variable": "loggamma_half",
+              "time": 0.0,
+              "expected": 0.5723649429247001
+            },
+            {
+              "variable": "loggamma_one",
+              "time": 0.0,
+              "expected": 0.0
+            },
+            {
+              "variable": "loggamma_two_hundred",
+              "time": 0.0,
+              "expected": 857.9336698258574
+            },
+            {
+              "variable": "gamma_ratio_log",
+              "time": 0.0,
+              "expected": 0.0013310427609763765
+            },
+            {
+              "variable": "gamma_ratio_direct",
+              "time": 0.0,
+              "expected": 0.0013310427609763765
+            },
+            {
+              "variable": "probe",
+              "time": 1.0,
+              "expected": 0.0013310427609763765,
+              "tolerance": {
+                "rel": 1e-09,
+                "abs": 1e-11
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -35,7 +35,7 @@ from typing import Any, Callable
 
 import numpy as np
 
-from . import broad_phase, op_registry, recurrence
+from . import broad_phase, op_registry, recurrence, special_functions
 from . import compiler as _compiler
 from .cadence import Partition
 from .cadence import partition as _partition_model
@@ -402,6 +402,12 @@ _SCALAR_FUNCS_IMPL: dict[str, Callable] = {
     "asinh": np.arcsinh,
     "acosh": np.arccosh,
     "atanh": np.arctanh,
+    # numpy has no special functions: the standard library on a scalar,
+    # scipy (or the standard library elementwise) on an array.
+    "gamma": special_functions.gamma,
+    "loggamma": special_functions.loggamma,
+    "erf": special_functions.erf,
+    "erfc": special_functions.erfc,
     "floor": np.floor,
     "ceil": np.ceil,
     "sign": np.sign,

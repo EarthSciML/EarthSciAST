@@ -14,6 +14,16 @@
  * specially by their consumers and carry no `evaluate`.
  */
 
+// Γ(x) and ln|Γ(x)| (esm-spec §4.2). JavaScript has no gamma function at all,
+// so the binding uses the @stdlib/math-base-special packages: tiny, zero
+// dependency, and the same algorithms the other scientific JS stacks reach
+// (a Lanczos-style Γ and the standard log-Γ). `gammaln` is log|Γ(x)| — exactly
+// the format's `loggamma`.
+import gammaFn from '@stdlib/math-base-special-gamma'
+import gammalnFn from '@stdlib/math-base-special-gammaln'
+import erfFn from '@stdlib/math-base-special-erf'
+import erfcFn from '@stdlib/math-base-special-erfc'
+
 /** Inclusive arity bounds; `max: null` means unbounded. */
 export interface OpArity {
   min: number
@@ -267,6 +277,30 @@ export const OPS: Record<string, OpInfo> = {
       return Math.atanh(args[0])
     },
   },
+  gamma: {
+    arity: { min: 1, max: 1 },
+    scalar: true,
+    cost: 30,
+    evaluate: (args) => gammaFn(args[0]),
+  },
+  loggamma: {
+    arity: { min: 1, max: 1 },
+    scalar: true,
+    cost: 30,
+    evaluate: (args) => gammalnFn(args[0]),
+  },
+  erf: {
+    arity: { min: 1, max: 1 },
+    scalar: true,
+    cost: 30,
+    evaluate: (args) => erfFn(args[0]),
+  },
+  erfc: {
+    arity: { min: 1, max: 1 },
+    scalar: true,
+    cost: 30,
+    evaluate: (args) => erfcFn(args[0]),
+  },
 
   // ---- rounding / selection ----------------------------------------------
   min: {
@@ -399,54 +433,10 @@ export function isRewriteTargetDerivative(node: { op: string; wrt?: string }): b
 export const REWRITE_TARGET_DERIVATIVE_ARITY: OpArity = { min: 1, max: null }
 
 /**
- * The core operators (esm-spec §4.2): the closed, evaluable set every
- * binding's evaluator implements. Every other `op` names a defined operator
- * (§9.6.12), given by definitions. Pinned to the Julia reference's op registry
- * (`_op_spec(op) !== nothing`), the deprecated word spellings `pow` and `neg`
- * included. `partial`, `integral` and `apply_operator` are not core ops.
+ * The core ops that have no {@link OPS} row: the array/tensor, literal and
+ * form ops, whose consumers handle them structurally.
  */
-export const CORE_OPS: ReadonlySet<string> = new Set([
-  '+',
-  '-',
-  '*',
-  '/',
-  '^',
-  'pow',
-  'neg',
-  '<',
-  '<=',
-  '>',
-  '>=',
-  '==',
-  '!=',
-  'and',
-  'or',
-  'not',
-  'ifelse',
-  'Pre',
-  'sin',
-  'cos',
-  'tan',
-  'asin',
-  'acos',
-  'atan',
-  'atan2',
-  'sinh',
-  'cosh',
-  'tanh',
-  'asinh',
-  'acosh',
-  'atanh',
-  'exp',
-  'log',
-  'log10',
-  'sqrt',
-  'abs',
-  'sign',
-  'floor',
-  'ceil',
-  'min',
-  'max',
+const STRUCTURAL_CORE_OPS: readonly string[] = [
   'index',
   'makearray',
   'faq',
@@ -457,14 +447,23 @@ export const CORE_OPS: ReadonlySet<string> = new Set([
   'false',
   'const',
   'enum',
-  'D',
   'ic',
   'broadcast',
   'reshape',
   'transpose',
   'concat',
   'distinct',
-])
+]
+
+/**
+ * The core operators (esm-spec §4.2): the closed, evaluable set every
+ * binding's evaluator implements. Every other `op` names a defined operator
+ * (§9.6.12), given by definitions. Every {@link OPS} row is a core op (the
+ * deprecated word spellings `pow` and `neg` included), so the set is derived
+ * from the table plus {@link STRUCTURAL_CORE_OPS} and a new row can never be
+ * missing from it. `partial`, `integral` and `apply_operator` are not core ops.
+ */
+export const CORE_OPS: ReadonlySet<string> = new Set([...Object.keys(OPS), ...STRUCTURAL_CORE_OPS])
 
 /**
  * Whether `op` names a core operator (esm-spec §4.2). Every other op names a

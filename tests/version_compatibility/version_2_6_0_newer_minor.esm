@@ -2,7 +2,7 @@
   "esm": "2.6.0",
   "metadata": {
     "name": "Version_2_6_0_NewerMinor",
-    "description": "Test file with version 2.6.0 - a newer minor of the supported major 2: loaded with a warning by a 2.5.0 library",
+    "description": "Test file with version 2.6.0 - the library's own version (it was a newer minor while the library was 2.5.0; the file name is historical)",
     "authors": [
       "ESM Format Team"
     ],

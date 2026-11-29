@@ -1165,6 +1165,31 @@ impl<'a> Emitter<'a> {
                 self.pred_to_f64(p)
             }
             UnCode::RoundF32 => Err(self.err("the XLA emitter does not lower binary32 reads")),
+            // XLA's `Erf` opcode, which the `xla` crate binds: a library
+            // implementation of the error function, evaluated in f64.
+            UnCode::Erf => self.wrap(a.erf(), "erf"),
+            // The `xla` crate binds no `erfc`, and 1 - erf(x) loses the tail
+            // to rounding (erfc(10) ≈ 2.1e-45 becomes 0) — the very thing
+            // `erfc` exists to avoid. A hard error by this file's ruling
+            // (never a fallback).
+            UnCode::Erfc => Err(self.err(
+                "op `erfc`: the `xla` crate binds no erfc operation, and \
+                 1 - erf(x) would lose the tail to rounding; refusing rather \
+                 than emitting a wrong program",
+            )),
+            // XLA has no gamma opcode. exp(lgamma(x)) would drop the sign of
+            // Γ(x) on negative non-integers (the reason the Julia Reactant
+            // emitter refuses a traced `gamma` too), and the `xla` crate binds
+            // no lgamma operation anyway, so `loggamma` refuses as well.
+            UnCode::Gamma => Err(self.err(
+                "op `gamma`: XLA has no gamma opcode, and exp(lgamma(x)) would \
+                 lose the sign of Γ on negative non-integers; refusing rather \
+                 than emitting a wrong program",
+            )),
+            UnCode::LogGamma => Err(self.err(
+                "op `loggamma`: the `xla` crate binds no lgamma operation; \
+                 refusing rather than emitting an approximation",
+            )),
             UnCode::Unknown => Err(self.err(
                 "unary operator resolved to UnCode::Unknown (the interpreter's NaN \
                  sentinel); refusing rather than emitting a silent NaN",

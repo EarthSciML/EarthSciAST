@@ -677,7 +677,14 @@ pub fn kind_of(o: &str) -> OpK {
             F::Abs => OpK::Un(Kw::Abs),
             F::Floor => OpK::Un(Kw::Floor),
             F::Ceil => OpK::Un(Kw::Ceil),
-            F::Sign | F::Asinh | F::Acosh | F::Atanh => OpK::Call,
+            F::Sign
+            | F::Asinh
+            | F::Acosh
+            | F::Atanh
+            | F::Gamma
+            | F::LogGamma
+            | F::Erf
+            | F::Erfc => OpK::Call,
         },
         CoreOp::Compare(c) => OpK::Cmp(match c {
             C::Lt => Kw::Lt,

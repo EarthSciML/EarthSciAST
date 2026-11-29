@@ -7981,7 +7981,11 @@ operators, not core ops.
 (an entry writing `"defines": "exp"`) are each refused with
 `operator_defines_core_op` (`error.json`, `error_explicit_defines.json`);
 `compound_rule_exempt.esm` (a rule keyed `exp` whose `match` is rooted at
-`sqrt`) loads. Every binding that loads documents MUST assert all three.
+`sqrt`) loads; `pre_2_6_gamma.esm` (an esm 2.5.0 entry keyed `gamma`, a name
+that became a core op at 2.6.0) is refused with `operator_defines_core_op`
+(`error_pre_2_6_gamma.json`) — a pre-2.6.0 definition of a new core op's name
+does not keep its old meaning.
+Every binding that loads documents MUST assert all four.
 
 **Emitted rules are reference-only** *(esm 2.4.0, esm-spec §9.6.1 `reference_only`, §9.6.4
 rule 5)*. `tests/conformance/expression_templates/reference_only_round_trip/`: `fixture.esm`
@@ -8079,6 +8083,7 @@ ever emitted it, and the code had zero real coverage.
 | `variable_bound_circular` | Structural | A variable's `lb` or `ub` refers to the variable itself, or to an observed whose definition depends on it, transitively through observed definitions (esm-spec §6.3.2 rule 3). Pointer: the offending bound. Fixtures: `tests/invalid/variable_bound_circular_self.esm`, `tests/invalid/variable_bound_circular_observed.esm`. |
 | `variable_bounds_inverted` | Structural | Both bounds of a variable are numbers and `lb > ub` (esm-spec §6.3.2 rule 4); `lb == ub` is legal. Pointer: the variable, e.g. `/models/M/variables/x`. Fixture: `tests/invalid/variable_bounds_inverted.esm`. An unresolved bound reference is `undefined_variable` at the bound (`tests/invalid/variable_bound_unresolved.esm`). |
 | `variable_bounds_version_too_old` | Structural | A file declaring `esm` below 2.1.0 carries `lb` or `ub` on a variable (esm-spec §6.3.2). Rejected at load, before schema validation, at the first such field; each file is held to its own declared version. Fixture: `tests/invalid/variable_bounds_version_too_old.esm`. |
+| `special_function_version_too_old` | Structural | A file declaring `esm` below 2.6.0 has an expression node whose `op` is `gamma`, `loggamma`, `erf` or `erfc` (esm-spec §4.2 "Version gate"). Rejected at load, at the first such node in pre-order; each file is held to its own declared version, and saving raises the version to 2.6.0. Fixture: `tests/invalid/special_function_version_too_old.esm` (`resolver_only`). |
 | `enum_duplicate_value` | Load | Two symbols of ONE `enums` entry map to the same integer (esm-spec §9.3, §5.26.5). Raised on the block itself, whether or not an `enum` op names either symbol; `0` is a value like any other. Values MAY coincide across different enums. Hard error in every binding. Fixtures: `tests/invalid/enum_duplicate_value.esm`, `tests/invalid/enum_duplicate_zero_value.esm` (`resolver_only`). |
 | `E_NO_DAE_SUPPORT` | DAE | A model's equations contain algebraic equations alongside differential ones, and DAE support is disabled in the binding (RFC §12). The error message must name at least one algebraic-equation path and the enabling knob. |
 | `E_TREEWALK_RECUR_UNAVAILABLE` | Runtime | A causal self-read (esm-spec §4.3.1.1) named a position outside the recurrence axis, or a cell the sweep has not published yet. Fail-closed: never the §5.5.5 zero ghost, and never a bare NaN (a `max(x, 0)` in the body would launder one). See §5.19.4. |

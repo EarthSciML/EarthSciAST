@@ -450,8 +450,8 @@ order decides which code a document old for two reasons reports. Each file is
 held to its own declared version (esm-spec §4.7): the gates run on a document as
 authored, before anything is mounted into it. The `solver.external` and
 `solver.time_span` gates apply to the root alone (§2.2.6, §2.2.7 "Mounting");
-`faq` is checked at the op-spelling boundary of every document read
-(`_prepare_document_ops!`).
+`faq` and the special functions are checked at the op-spelling boundary of
+every document read (`_prepare_document_ops!`).
 """
 const _VERSION_GATES = (
     # §9.6.5: expression templates and their references (RFC §5.4).
@@ -508,7 +508,31 @@ const _VERSION_GATES = (
             code = ERROR_CODES.FAQ_VERSION_TOO_OLD, path = first(offs)
         )
     ),
+    # §4.2 "Version gate": the four special functions arrive at esm 2.6.0.
+    special_functions = _VersionGate(
+        (2, 6, 0), (:wire,), d -> _found(_find_special_function_path(d)),
+        (declared, offs) -> ParseError(
+            "[E_SPECIAL_FUNCTION_VERSION_TOO_OLD] special_function_version_too_old at " *
+                "$(first(offs)): the special functions `gamma`, `loggamma`, `erf` and " *
+                "`erfc` arrive at esm 2.6.0; file declares $(declared). " *
+                "Raise the declared version.";
+            code = ERROR_CODES.SPECIAL_FUNCTION_VERSION_TOO_OLD, path = first(offs)
+        )
+    ),
 )
+
+# The ops esm 2.6.0 adds to the evaluable core (esm-spec §4.2 "Version gate").
+const _SPECIAL_FUNCTION_OPS = ("gamma", "loggamma", "erf", "erfc")
+
+# Path of the first node (pre-order) whose `op` is a special function, or `nothing`.
+_find_special_function_path(node) =
+    _find_json_path(
+    n -> any(k -> haskey(n, k) && get(n, k, nothing) in _SPECIAL_FUNCTION_OPS, (:op, "op")),
+    node, ""
+)
+
+# The op-spelling-boundary gates, in the order they are checked.
+const _WIRE_GATES = (:faq, :special_functions)
 
 # The pointers `gate` finds in `doc` when `doc` declares a version below the
 # gate's; empty otherwise.
@@ -745,11 +769,12 @@ Settle expression-node `op` spellings for ONE document, in four steps:
    (`_rewrite_deprecated_ops!`, esm-spec §4.2 "Deprecated ops").
    A model declaring `"system_kind": "pde"` gets one `deprecated_system_kind`
    warning for the document (`_warn_deprecated_system_kind`, esm 2.4.0).
-4. The `faq` version gate: `faq` arrives at esm 1.1.0 (esm-spec §2.2.4, the
-   rule the top-level `solver` block follows). With `gate = false`
-   (post-inlining: a 1.0.0 parent whose mounted child uses `faq`), the declared
-   version is raised to the 1.1.0 floor instead, the same rule `emit` applies
-   (docs/content/rfcs/faq-node-rename.md §5.5).
+4. The op version gates (`_WIRE_GATES`): `faq` arrives at esm 1.1.0
+   (esm-spec §2.2.4, the rule the top-level `solver` block follows) and
+   `gamma` / `loggamma` / `erf` / `erfc` at 2.6.0 (§4.2 "Version gate"). With
+   `gate = false` (post-inlining: an older parent whose mounted child uses one),
+   the declared version is raised to the highest floor that applies instead,
+   the same rule `emit` applies (docs/content/rfcs/faq-node-rename.md §5.5).
 """
 function _prepare_document_ops!(doc; gate::Bool = true)::Nothing
     at = _find_op_path(doc, "arrayop")
@@ -771,13 +796,21 @@ function _prepare_document_ops!(doc; gate::Bool = true)::Nothing
     # (`gate = false`) sees the same models again and must not warn twice.
     gate && _warn_deprecated_system_kind(doc)
     if gate
-        _check_version_gate(_VERSION_GATES.faq, doc)
+        for g in _WIRE_GATES
+            _check_version_gate(getfield(_VERSION_GATES, g), doc)
+        end
         return nothing
     end
-    isempty(_version_gate_offences(_VERSION_GATES.faq, doc)) && return nothing
+    raised = nothing
+    for g in _WIRE_GATES
+        gate_g = getfield(_VERSION_GATES, g)
+        isempty(_version_gate_offences(gate_g, doc)) && continue
+        (raised === nothing || gate_g.since > raised) && (raised = gate_g.since)
+    end
+    raised === nothing && return nothing
     for key in (:esm, "esm")
         if haskey(doc, key)
-            doc[key] = "1.1.0"
+            doc[key] = join(raised, ".")
             break
         end
     end

@@ -999,3 +999,64 @@ fn geometry_and_data_subscript_gathers_lower() {
         }
     }
 }
+
+/// A one-state document whose tendency is `-op(x) * c`, with `x` a parameter.
+fn special_function_doc(op: &str, x: f64) -> String {
+    format!(
+        r#"{{
+        "esm": "2.6.0",
+        "metadata": {{"name": "XlaSpecial"}},
+        "models": {{"M": {{
+            "variables": {{
+                "x": {{"type": "parameter", "units": "1", "default": {x}}},
+                "c": {{"type": "unknown", "units": "1", "default": 1.0}}
+            }},
+            "equations": [
+                {{"lhs": {{"op": "D", "args": ["c"], "wrt": "t"}},
+                  "rhs": {{"op": "-", "args": [{{"op": "*", "args": [
+                      {{"op": "{op}", "args": ["x"]}}, "c"]}}]}}}}
+            ]
+        }}}}
+    }}"#
+    )
+}
+
+/// `erf` lowers to XLA's `Erf` opcode and agrees with the interpreter (libm)
+/// at the transcendental band; `erfc`, `gamma` and `loggamma`, which have no
+/// primitive the `xla` crate binds, are refused naming the op.
+#[test]
+fn special_functions_lower_or_refuse_by_name() {
+    if !runtime_available() {
+        return;
+    }
+    for x in [-2.0, -0.5, 1.0e-3, 0.5, 1.0, 3.0] {
+        let file = load_string(&special_function_doc("erf", x)).expect("loads");
+        let compiled = Rc::new(ArrayCompiled::from_file(&file).expect("compiles"));
+        let program = CompiledRhs::compile(&compiled).expect("erf lowers");
+        let params: HashMap<String, f64> = HashMap::new();
+        let mut oracle = oracle(&compiled, &params);
+        let want = oracle.eval(&[1.0], 0.0);
+        let got = program
+            .eval(&[1.0], oracle.params(), 0.0)
+            .expect("compiled eval");
+        assert!(
+            within("transcendental", got[0], want[0], want[0].abs()),
+            "erf({x}): compiled {:e} vs interpreter {:e}",
+            got[0],
+            want[0]
+        );
+    }
+    for op in ["erfc", "gamma", "loggamma"] {
+        let file = load_string(&special_function_doc(op, 0.5)).expect("loads");
+        let compiled = Rc::new(ArrayCompiled::from_file(&file).expect("compiles"));
+        match CompiledRhs::compile(&compiled) {
+            Ok(_) => panic!("{op} lowered, but the xla crate binds no primitive for it"),
+            Err(CompileRhsError::Refused(e)) => assert!(
+                e.reason.contains(&format!("op `{op}`")),
+                "{op}: refusal does not name the op: {}",
+                e.reason
+            ),
+            Err(CompileRhsError::Runtime(m)) => panic!("xla runtime: {m}"),
+        }
+    }
+}

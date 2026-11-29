@@ -235,6 +235,90 @@ pub(crate) fn acosh<F: Elem>(x: F) -> F {
 pub(crate) fn atanh<F: Elem>(x: F) -> F {
     x.atanh()
 }
+
+/// Γ(x) and ln|Γ(x)| (esm-spec §4.2) at the element type.
+///
+/// Rust's std has no gamma function, so these dispatch to the `libm` crate —
+/// the pure-Rust musl port, which is what this crate's other elementwise
+/// transcendentals already build on through num-traits: wasm-safe,
+/// deterministic, with both the f64 entry points (`libm::tgamma` /
+/// `libm::lgamma`) and the f32 ones (`libm::tgammaf` / `libm::lgammaf`), the
+/// latter used here so a binary32 lane is the f32 libm value, not the binary64
+/// one rounded afterwards (this file's convention, see the module docs).
+/// `libm::lgamma` is log|Γ(x)| — exactly the format's `loggamma`.
+pub(crate) trait GammaFn: Elem {
+    fn gamma(self) -> Self;
+    fn loggamma(self) -> Self;
+}
+impl GammaFn for f64 {
+    #[inline(always)]
+    fn gamma(self) -> f64 {
+        libm::tgamma(self)
+    }
+    #[inline(always)]
+    fn loggamma(self) -> f64 {
+        libm::lgamma(self)
+    }
+}
+impl GammaFn for f32 {
+    #[inline(always)]
+    fn gamma(self) -> f32 {
+        libm::tgammaf(self)
+    }
+    #[inline(always)]
+    fn loggamma(self) -> f32 {
+        libm::lgammaf(self)
+    }
+}
+#[inline(always)]
+pub(crate) fn gamma<F: Elem + GammaFn>(x: F) -> F {
+    x.gamma()
+}
+#[inline(always)]
+pub(crate) fn loggamma<F: Elem + GammaFn>(x: F) -> F {
+    x.loggamma()
+}
+
+/// erf(x) and erfc(x) (esm-spec §4.2) at the element type.
+///
+/// Rust's std has no error functions either (unlike C's <math.h>), so these
+/// dispatch to the same `libm` crate the gamma pair builds on — f64
+/// `libm::erf` / `libm::erfc`, f32 `libm::erff` / `libm::erfcf`, so a binary32
+/// lane is the f32 libm value, not the binary64 one rounded afterwards (this
+/// file's convention). Both are defined for every real argument; `erfc` stays
+/// accurate deep into the tail (erfc(27) is a subnormal or 0, library-defined).
+pub(crate) trait ErfFn: Elem {
+    fn erf(self) -> Self;
+    fn erfc(self) -> Self;
+}
+impl ErfFn for f64 {
+    #[inline(always)]
+    fn erf(self) -> f64 {
+        libm::erf(self)
+    }
+    #[inline(always)]
+    fn erfc(self) -> f64 {
+        libm::erfc(self)
+    }
+}
+impl ErfFn for f32 {
+    #[inline(always)]
+    fn erf(self) -> f32 {
+        libm::erff(self)
+    }
+    #[inline(always)]
+    fn erfc(self) -> f32 {
+        libm::erfcf(self)
+    }
+}
+#[inline(always)]
+pub(crate) fn erf<F: Elem + ErfFn>(x: F) -> F {
+    x.erf()
+}
+#[inline(always)]
+pub(crate) fn erfc<F: Elem + ErfFn>(x: F) -> F {
+    x.erfc()
+}
 /// Logical negation: 1 for a zero operand, else 0.
 #[inline(always)]
 pub(crate) fn not<F: Elem>(x: F) -> F {
@@ -300,6 +384,10 @@ macro_rules! with_un_kernel {
             UnCode::Asinh => $apply!(|x: f64| k::w(k::asinh::<$ty>(k::n(x)))),
             UnCode::Acosh => $apply!(|x: f64| k::w(k::acosh::<$ty>(k::n(x)))),
             UnCode::Atanh => $apply!(|x: f64| k::w(k::atanh::<$ty>(k::n(x)))),
+            UnCode::Gamma => $apply!(|x: f64| k::w(k::gamma::<$ty>(k::n(x)))),
+            UnCode::LogGamma => $apply!(|x: f64| k::w(k::loggamma::<$ty>(k::n(x)))),
+            UnCode::Erf => $apply!(|x: f64| k::w(k::erf::<$ty>(k::n(x)))),
+            UnCode::Erfc => $apply!(|x: f64| k::w(k::erfc::<$ty>(k::n(x)))),
             UnCode::Not => $apply!(|x: f64| k::w(k::not::<$ty>(k::n(x)))),
             UnCode::RoundF32 => $apply!(|x: f64| f64::from(x as f32)),
             UnCode::Unknown => $apply!(|_: f64| f64::NAN),

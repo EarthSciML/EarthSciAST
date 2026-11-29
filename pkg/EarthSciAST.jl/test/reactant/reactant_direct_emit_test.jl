@@ -196,6 +196,38 @@ function _de_log10doc()
     return _de_doc("LG", vars, eqs)
 end
 
+# `erf`, `erfc` and `loggamma` lower to CHLO; `gamma` has no opcode.
+function _de_specialdoc()
+    vars = Dict{String, Any}(
+        "k_sf" => _de_param(0.5),
+        "e" => _de_state(default = 0.75)
+    )
+    eqs = Any[
+        Dict{String, Any}(
+            "lhs" => _de_Dt("e"),
+            "rhs" => _de_o(
+                "*", "k_sf",
+                _de_o(
+                    "+", _de_o("erf", "e"), _de_o("erfc", "e"),
+                    _de_o("loggamma", _de_o("+", "e", 2.0))
+                )
+            )
+        ),
+    ]
+    d = _de_doc("SF", vars, eqs)
+    d["esm"] = "2.6.0"      # the special functions arrive at 2.6.0
+    return d
+end
+
+function _de_gammadoc()
+    d = _de_doc(
+        "G", Dict{String, Any}("y" => _de_state(default = 2.0)),
+        Any[Dict{String, Any}("lhs" => _de_Dt("y"), "rhs" => _de_o("gamma", "y"))]
+    )
+    d["esm"] = "2.6.0"
+    return d
+end
+
 # ---- harness -----------------------------------------------------------------
 
 _de_dev(p::NamedTuple) = NamedTuple{keys(p)}(map(RX_DE.ConcreteRNumber, values(p)))
@@ -1117,6 +1149,30 @@ end
         d, cd_ = _de_compare("log10", fo, fi!, p, samples)
         # `log10` is a `log` and a `divide`, never a `log10` op (there is none).
         @test get(cd_, "log", 0) >= 1
+    end
+
+    @testset "`erf`, `erfc`, `loggamma` lower to CHLO; `gamma` refuses" begin
+        fo, u0, p, _, _ = EarthSciAST.Internal.build(_de_specialdoc(); form = :oop)
+        fi!, _, _, _, _ = EarthSciAST.Internal.build(_de_specialdoc())
+        samples = [([0.75], 0.0), ([-1.5], 0.0), ([3.0], 1.0)]
+        d, cd_ = _de_compare("special", fo, fi!, p, samples; rtol = 1.0e-13)
+        @test get(cd_, "erf", 0) >= 1
+        @test get(cd_, "erfc", 0) >= 1
+        @test get(cd_, "lgamma", 0) >= 1
+
+        fg, ug, pg, _, vg = EarthSciAST.Internal.build(_de_gammadoc(); form = :oop)
+        dg = EXT_DE.direct_rhs(fg; var_map = vg)
+        err = nothing
+        try
+            RX_DE.@compile sync = true dg(
+                RX_DE.ConcreteRArray(copy(ug)), _de_dev(pg), RX_DE.ConcreteRNumber(0.0)
+            )
+        catch e
+            err = e
+        end
+        de = _de_unwrap(err)
+        @test de isa ESM_DE.DirectEmitError
+        @test occursin("`gamma`", de.construct)
     end
 
     # A template call's body that reads its argument more than once, nested:

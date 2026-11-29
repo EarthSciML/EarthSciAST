@@ -1,0 +1,5 @@
+{
+  "code": "operator_defines_core_op",
+  "stage": "load",
+  "description": "esm-spec §9.6.12 and §4.2 'Version gate': an esm 2.5.0 document's match-less entry `gamma` defines (by inference from its key) a name that became a core op at 2.6.0. Refused at load whatever the declared version; bindings assert this code and that the message names the definition and the core op."
+}

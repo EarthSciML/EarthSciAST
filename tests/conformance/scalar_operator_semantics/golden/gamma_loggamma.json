@@ -1,0 +1,67 @@
+{
+  "fixture": "gamma_loggamma",
+  "reference_binding": "julia",
+  "reference_compiler": "interpreter",
+  "assertions": [
+    {
+      "test_id": "gamma_loggamma_values",
+      "assertion_idx": 1,
+      "variable": "gamma_half",
+      "actual": 1.772453850905516
+    },
+    {
+      "test_id": "gamma_loggamma_values",
+      "assertion_idx": 2,
+      "variable": "gamma_five",
+      "actual": 24.0
+    },
+    {
+      "test_id": "gamma_loggamma_values",
+      "assertion_idx": 3,
+      "variable": "gamma_thousandth",
+      "actual": 999.4237724845955
+    },
+    {
+      "test_id": "gamma_loggamma_values",
+      "assertion_idx": 4,
+      "variable": "gamma_ten_point_three",
+      "actual": 716430.6890623764
+    },
+    {
+      "test_id": "gamma_loggamma_values",
+      "assertion_idx": 5,
+      "variable": "loggamma_half",
+      "actual": 0.5723649429247001
+    },
+    {
+      "test_id": "gamma_loggamma_values",
+      "assertion_idx": 6,
+      "variable": "loggamma_one",
+      "actual": 0.0
+    },
+    {
+      "test_id": "gamma_loggamma_values",
+      "assertion_idx": 7,
+      "variable": "loggamma_two_hundred",
+      "actual": 857.9336698258574
+    },
+    {
+      "test_id": "gamma_loggamma_values",
+      "assertion_idx": 8,
+      "variable": "gamma_ratio_log",
+      "actual": 0.0013310427609763765
+    },
+    {
+      "test_id": "gamma_loggamma_values",
+      "assertion_idx": 9,
+      "variable": "gamma_ratio_direct",
+      "actual": 0.0013310427609763765
+    },
+    {
+      "test_id": "gamma_loggamma_values",
+      "assertion_idx": 10,
+      "variable": "probe",
+      "actual": 0.001331042760976376
+    }
+  ]
+}

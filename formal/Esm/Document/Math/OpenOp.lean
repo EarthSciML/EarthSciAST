@@ -169,7 +169,9 @@ theorem callOps_core {n : String} (h : coreOps.contains n = false) : callOps.con
   · rfl
   · exfalso; simp only [callOps, List.contains_cons, List.contains_nil, Bool.or_false,
       Bool.or_eq_true, beq_iff_eq] at hc
-    rcases hc with rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> exact absurd h (by decide)
+    -- `callOps` is `sign atan2 asinh acosh atanh gamma loggamma erf erfc Pre enum`.
+    rcases hc with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
+      exact absurd h (by decide)
 
 /-- What the call form's condition gives the reader. -/
 theorem callForm_facts {o : String} {fs : List (String × Json)} (h : callFormOK o fs = true) :

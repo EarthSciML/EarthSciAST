@@ -85,3 +85,48 @@ def _floored(esm: str, bound: dict | None = None) -> str:
 )
 def test_the_save_floor_takes_the_highest_and_never_lowers(esm, bound, want):
     assert _floored(esm, bound) == want
+
+
+def _special_function_doc(esm: str) -> dict:
+    return {
+        "esm": esm,
+        "metadata": {"name": "built"},
+        "models": {
+            "M": {
+                "variables": {
+                    "x": {"type": "parameter", "units": "1", "default": 0.5},
+                    "c": {"type": "unknown", "units": "1", "default": 1.0},
+                },
+                "equations": [
+                    {
+                        "lhs": {"op": "D", "args": ["c"], "wrt": "t"},
+                        "rhs": {"op": "*", "args": [{"op": "gamma", "args": ["x"]}, "c"]},
+                    }
+                ],
+            }
+        },
+    }
+
+
+def test_special_functions_arrive_at_2_6_0():
+    """esm-spec §4.2 "Version gate": `gamma`, `loggamma`, `erf` and `erfc` in a
+    document declaring esm below 2.6.0 are refused at load, at the first node."""
+    fname = "special_function_version_too_old.esm"
+    with pytest.raises(Exception) as excinfo:
+        load_path(INVALID_DIR / fname)
+    assert getattr(excinfo.value, "code", None) == _EXPECTED[fname]["resolver_error_code"]
+    assert "/models/M/equations/0/rhs/args/0/args/0" in str(excinfo.value)
+    with pytest.raises(Exception) as excinfo:
+        load_document(_special_function_doc("2.5.0"))
+    assert getattr(excinfo.value, "code", None) == "special_function_version_too_old"
+    assert "`gamma`" in str(excinfo.value)
+    load_document(_special_function_doc("2.6.0"))
+
+
+@pytest.mark.parametrize(
+    ("esm", "want"), [("1.0.0", "2.6.0"), ("2.5.0", "2.6.0"), ("2.7.0", "2.7.0")]
+)
+def test_the_save_floor_covers_the_special_functions(esm, want):
+    doc = _special_function_doc(esm)
+    _raise_esm_floors(doc)
+    assert doc["esm"] == want

@@ -244,6 +244,11 @@ TIME_ORIGIN_INVALID = "time_origin_invalid"
 # (esm-spec §4.8.5), raised as ``ConstUnitsError`` from ``units.py``.
 CONST_UNITS_VERSION_TOO_OLD = "const_units_version_too_old"
 
+# `gamma`, `loggamma`, `erf` or `erfc` in a document declaring esm < 2.6.0
+# (esm-spec §4.2 "Version gate"), raised at load as a ``ParseError`` carrying
+# this ``code`` from ``parse.prepare_document_ops``.
+SPECIAL_FUNCTION_VERSION_TOO_OLD = "special_function_version_too_old"
+
 # Variable bounds `lb` / `ub` (esm-spec §6.3.2). The version gate is raised at
 # load as ``VariableBoundsError`` from ``variable_bounds.py``; the other three
 # are structural findings at the bound's (or, for an inverted pair, the

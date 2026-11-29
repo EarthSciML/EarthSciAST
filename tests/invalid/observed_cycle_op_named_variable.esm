@@ -1,0 +1,53 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "ObservedCycleOpNamedVariable",
+    "description": "INVALID (esm-spec §4.1, §4.9.6): the observeds `gamma` and `erf` — variables that share their names with core ops — read each other, closing the cycle gamma -> erf -> gamma. Every binding MUST reject it in `validate` with `observed_cycle` at /models/M. A checker that skipped bare op names when it collected an equation's dependencies sees no edge at all and misses the cycle."
+  },
+  "domain": {
+    "independent_variable": "t"
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "a": {
+          "type": "parameter",
+          "units": "1",
+          "default": 0.5
+        },
+        "gamma": {
+          "type": "unknown",
+          "units": "1",
+          "description": "Reads erf."
+        },
+        "erf": {
+          "type": "unknown",
+          "units": "1",
+          "description": "Reads gamma, closing the cycle."
+        }
+      },
+      "equations": [
+        {
+          "lhs": "gamma",
+          "rhs": {
+            "op": "*",
+            "args": [
+              2,
+              "erf"
+            ]
+          }
+        },
+        {
+          "lhs": "erf",
+          "rhs": {
+            "op": "+",
+            "args": [
+              "gamma",
+              "a"
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

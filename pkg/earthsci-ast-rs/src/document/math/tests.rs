@@ -504,6 +504,21 @@ fn call_form_reads_only_what_the_printer_writes() {
     );
 }
 
+/// A variable named like an op and a call of that op are different things on
+/// both surfaces (esm-spec §4.1): `gamma * gamma(x)` reads back as the
+/// variable `gamma` times the call, and `erf` alone is the variable.
+#[test]
+fn op_name_as_variable_is_a_name() {
+    let sy = sym(&["gamma", "erf", "x"]);
+    let call = mk_node("gamma", vec![s("x")], vec![]);
+    let e = mk_node("*", vec![s("gamma"), call.clone()], vec![]);
+    round_trips(&sy, &e);
+    assert_ne!(print_latex(&sy, &s("gamma")), print_latex(&sy, &call));
+    assert_ne!(print_typst(&sy, &s("gamma")), print_typst(&sy, &call));
+    round_trips(&sy, &s("erf"));
+    round_trips(&sy, &mk_node("erf", vec![s("erf")], vec![]));
+}
+
 #[test]
 fn bare_template_name() {
     let sy = Sym {

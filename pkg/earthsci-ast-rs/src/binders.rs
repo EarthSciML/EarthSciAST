@@ -243,13 +243,13 @@ fn rename_walk(
     }
 }
 
-/// Every bare (non-dotted, non-builtin) variable reference in `expr`, at any
+/// Every bare (non-dotted) variable reference in `expr`, at any
 /// depth and regardless of binders, added to `out`.
 pub(crate) fn collect_bare_symbols<S: BuildHasher>(expr: &Expr, out: &mut HashSet<String, S>) {
     collect_symbols_where(expr, &|name| !name.contains('.'), out);
 }
 
-/// Every non-builtin variable reference in `expr`, dotted or not, at any depth
+/// Every variable reference in `expr`, dotted or not, at any depth
 /// and regardless of binders, added to `out`: the walk of
 /// [`collect_bare_symbols`] over a model whose own names are qualified (a
 /// flattened system).
@@ -264,7 +264,7 @@ fn collect_symbols_where<S: BuildHasher>(
 ) {
     match expr {
         Expr::Variable(name) => {
-            if keep(name) && !crate::op_registry::is_builtin_function_name(name) {
+            if keep(name) {
                 out.insert(name.clone());
             }
         }

@@ -264,6 +264,16 @@ named_ops! {
         Asinh = "asinh",
         Acosh = "acosh",
         Atanh = "atanh",
+        /// Γ(x) and ln|Γ(x)| (esm-spec §4.2). The binding evaluates them with
+        /// `libm::tgamma` / `libm::lgamma` (see `scalar_ops.rs` for why libm
+        /// rather than `f64::gamma` — Rust's std has no gamma at all).
+        Gamma = "gamma",
+        LogGamma = "loggamma",
+        /// The error function and its complement (esm-spec §4.2), evaluated
+        /// with `libm::erf` / `libm::erfc` — Rust's std has no error
+        /// functions either, so libm carries them like the gamma pair.
+        Erf = "erf",
+        Erfc = "erfc",
     }
 }
 
@@ -356,19 +366,15 @@ pub struct OpInfo {
     /// result (esm-spec §4.2 "arithmetic, elementary functions, comparisons").
     /// See [`is_scalar_operator`].
     pub scalar: bool,
-    /// A **built-in function head**: legal as a bare leaf in VARIABLE position
-    /// even though no variable declares it. See [`is_builtin_function_name`].
-    pub function_head: bool,
     /// For a DEPRECATED spelling (esm-spec §4.2 "Deprecated ops"), the
     /// operator the loader rewrites it to.
     pub replaced_by: Option<CoreOp>,
 }
 
-const fn row(arity: Arity, scalar: bool, function_head: bool) -> OpInfo {
+const fn row(arity: Arity, scalar: bool) -> OpInfo {
     OpInfo {
         arity,
         scalar,
-        function_head,
         replaced_by: None,
     }
 }
@@ -377,7 +383,6 @@ const fn deprecated(arity: Arity, scalar: bool, replacement: OtherOp) -> OpInfo 
     OpInfo {
         arity,
         scalar,
-        function_head: false,
         replaced_by: Some(CoreOp::Other(replacement)),
     }
 }
@@ -437,49 +442,49 @@ impl CoreOp {
         use Arity::{Any, AtLeast, Between, Exact};
         use OtherOp as O;
         match self {
-            Self::Unary(_) => row(Exact(1), true, true),
-            Self::Compare(_) => row(Exact(2), true, false),
+            Self::Unary(_) => row(Exact(1), true),
+            Self::Compare(_) => row(Exact(2), true),
             Self::Other(o) => match o {
                 // `+`/`*` are n-ary; `-` is unary OR binary; `/` and `^` are
                 // strictly binary.
-                O::Add | O::Mul => row(AtLeast(1), true, false),
-                O::Sub => row(Between(1, 2), true, false),
-                O::Div | O::Pow => row(Exact(2), true, false),
+                O::Add | O::Mul => row(AtLeast(1), true),
+                O::Sub => row(Between(1, 2), true),
+                O::Div | O::Pow => row(Exact(2), true),
                 // The deprecated spellings stay in the core so an AST built in
                 // code still evaluates, by the same kernels as their
                 // replacements; the loader rewrites every authored use.
                 O::PowWord => deprecated(Exact(2), false, O::Pow),
                 O::Neg => deprecated(Exact(1), true, O::Sub),
-                O::Precision => row(Exact(1), false, false),
-                O::Atan2 => row(Exact(2), true, true),
+                O::Precision => row(Exact(1), false),
+                O::Atan2 => row(Exact(2), true),
                 // "n-ary with arity >= 2 … Conforming bindings MUST reject
                 // `min`/`max` nodes with fewer than two arguments." (§4.2)
-                O::Min | O::Max => row(AtLeast(2), true, true),
-                O::Ifelse => row(Exact(3), true, true),
-                O::And | O::Or => row(AtLeast(2), true, false),
-                O::Not => row(Exact(1), true, false),
+                O::Min | O::Max => row(AtLeast(2), true),
+                O::Ifelse => row(Exact(3), true),
+                O::And | O::Or => row(AtLeast(2), true),
+                O::Not => row(Exact(1), true),
                 // The STRUCTURAL time derivative is strictly unary. A SPATIAL
                 // `D` never reaches an arity check (`check_node` reports it as
                 // unlowered first), so it may carry trailing auxiliary
                 // boundary operands (§4.2 "Arity of `D`").
-                O::D | O::Ic => row(Exact(1), false, false),
-                O::Pre => row(Exact(1), false, true),
+                O::D | O::Ic => row(Exact(1), false),
+                O::Pre => row(Exact(1), false),
                 // "`args` MUST be empty `[]`" (§4.2). `true` is an always-true
                 // join/`filter` predicate (§4.3); `false` its counterpart.
-                O::Const | O::True | O::False => row(Exact(0), false, false),
+                O::Const | O::True | O::False => row(Exact(0), false),
                 // Lowered at load time (§4.5): `[enum_name, symbol]`.
-                O::Enum => row(Exact(2), false, false),
+                O::Enum => row(Exact(2), false),
                 // Expanded at load time (§9.6); its operands live in `bindings`.
-                O::ApplyExpressionTemplate => row(Any, false, false),
+                O::ApplyExpressionTemplate => row(Any, false),
                 // `faq` and `makearray` carry their real operands in `expr` /
                 // `values`, so their `args` arity is open.
-                O::Faq | O::Makearray => row(Any, false, false),
+                O::Faq | O::Makearray => row(Any, false),
                 // "`args[0]` is the array; `args[1..]` are the index
                 // expressions."
-                O::Index | O::Broadcast | O::Concat => row(AtLeast(1), false, false),
-                O::Reshape | O::Transpose => row(Exact(1), false, false),
+                O::Index | O::Broadcast | O::Concat => row(AtLeast(1), false),
+                O::Reshape | O::Transpose => row(Exact(1), false),
                 // Operand shapes are checked by its build-time evaluator.
-                O::Distinct => row(Any, false, false),
+                O::Distinct => row(Any, false),
             },
         }
     }
@@ -535,20 +540,6 @@ pub fn arity_of(op: &str) -> Option<Arity> {
 #[must_use]
 pub fn is_core_op(op: &str) -> bool {
     CoreOp::from_name(op).is_some()
-}
-
-/// Is `name` a **built-in function head** — always legal as a bare leaf in
-/// VARIABLE position even though no variable declares it (esm-spec §4.2's
-/// named elementary functions and reductions, `ifelse`, and the event op
-/// `Pre`)?
-///
-/// This is the excuse list the crate's two undefined-variable gates share:
-/// [`crate::structural`]'s reference checks and the array compiler's
-/// free-variable check ([`crate::simulate_array`]) skip these names instead of
-/// reporting an undefined variable. The column is [`OpInfo::function_head`].
-#[must_use]
-pub fn is_builtin_function_name(name: &str) -> bool {
-    CoreOp::from_name(name).is_some_and(|c| c.info().function_head)
 }
 
 /// Is `op` a **scalar operator** — one whose meaning is a POINTWISE map from
@@ -979,8 +970,8 @@ mod tests {
     const SCALAR: &[&str] = &[
         "+", "-", "*", "/", "^", "neg", "exp", "log", "log10", "sqrt", "abs", "sign", "floor",
         "ceil", "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh", "asinh",
-        "acosh", "atanh", "atan2", "min", "max", "ifelse", "==", "!=", "<", "<=", ">", ">=", "and",
-        "or", "not",
+        "acosh", "atanh", "gamma", "loggamma", "erf", "erfc", "atan2", "min", "max", "ifelse",
+        "==", "!=", "<", "<=", ">", ">=", "and", "or", "not",
     ];
     /// Core ops pinned by their own tests rather than by the two lists above:
     /// the deprecated `pow` (not a `broadcast.fn`) and the engine-internal
@@ -1039,37 +1030,6 @@ mod tests {
             names.len(),
             SCALAR.len() + NOT_SCALAR.len() + UNPARTITIONED.len()
         );
-    }
-
-    /// The built-in-function-head excuse set, pinned exactly: the named
-    /// elementary functions and reductions, `ifelse`, and `Pre`. Every name is
-    /// a core op (the set only CLASSIFIES registry ops), and the
-    /// identifier-shaped core spellings the undefined-variable gates have
-    /// never excused stay excluded — widening the set would silently pass a
-    /// genuinely undeclared variable carrying one of those names.
-    #[test]
-    fn builtin_function_names_are_core_and_nothing_widened() {
-        const BUILTIN: &[&str] = &[
-            "exp", "log", "log10", "sqrt", "abs", "sign", "sin", "cos", "tan", "asin", "acos",
-            "atan", "atan2", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh", "min", "max",
-            "floor", "ceil", "ifelse", "Pre",
-        ];
-        for name in BUILTIN {
-            assert!(
-                is_builtin_function_name(name),
-                "`{name}` must be an excused built-in function head"
-            );
-            assert!(is_core_op(name), "`{name}` is excused but not a core op");
-        }
-        for name in [
-            "neg", "ln", "and", "or", "not", "D", "ic", "const", "true", "faq", "index", "expp",
-            "t",
-        ] {
-            assert!(
-                !is_builtin_function_name(name),
-                "`{name}` must not be excused as a built-in function head"
-            );
-        }
     }
 
     /// `pow` and `false` are evaluable-core ops: `pow` is the DEPRECATED word

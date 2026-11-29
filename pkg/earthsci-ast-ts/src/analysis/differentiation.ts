@@ -22,8 +22,13 @@ export class NonDifferentiableExpressionError extends EsmDiagnosticError {
   constructor(
     public readonly op: string,
     public readonly variable: string,
+    reason?: string,
   ) {
-    super(ERROR_CODES.ANALYSIS, `No differentiation rule for operator '${op}' (d/d${variable})`)
+    super(
+      ERROR_CODES.ANALYSIS,
+      `No differentiation rule for operator '${op}' (d/d${variable})` +
+        (reason ? `: ${reason}` : ''),
+    )
     this.name = 'NonDifferentiableExpressionError'
   }
 }
@@ -97,6 +102,41 @@ const UNARY_DERIVATIVE_RULES: Record<string, UnaryDerivativeRule> = {
   }),
   // d/dx (atanh(u)) = u'/(1-u²)
   atanh: (u, du) => ({ op: '/', args: [du, { op: '-', args: [1, { op: '^', args: [u, 2] }] }] }),
+  // d/dx (erf(u)) = (2/√π)·e^(−u²)·u' — a CLOSED form in the evaluable core,
+  // so a derivative containing one stays fully evaluable. The 2/√π factor is a
+  // numeric literal, like the Math.LN10 in log10's rule above.
+  erf: (u, du) => ({
+    op: '*',
+    args: [
+      {
+        op: '*',
+        args: [
+          { op: '/', args: [2, Math.sqrt(Math.PI)] },
+          { op: 'exp', args: [{ op: '-', args: [{ op: '^', args: [u, 2] }] }] },
+        ],
+      },
+      du,
+    ],
+  }),
+  // d/dx (erfc(u)) = −(2/√π)·e^(−u²)·u' = −d/dx erf(u).
+  erfc: (u, du) => ({
+    op: '*',
+    args: [
+      {
+        op: '-',
+        args: [
+          {
+            op: '*',
+            args: [
+              { op: '/', args: [2, Math.sqrt(Math.PI)] },
+              { op: 'exp', args: [{ op: '-', args: [{ op: '^', args: [u, 2] }] }] },
+            ],
+          },
+        ],
+      },
+      du,
+    ],
+  }),
   // d/dx (√u) = u'/(2√u)
   sqrt: (u, du) => ({ op: '/', args: [du, { op: '*', args: [2, { op: 'sqrt', args: [u] }] }] }),
   // d/dx (|u|) = u' * sign(u)
@@ -173,6 +213,17 @@ function computeDerivative(expr: Expr, variable: string): Expr {
     // Single-argument elementary functions share the rule table above. An
     // arity mismatch (e.g. sin with two arguments) is non-differentiable — it
     // must throw, NOT fabricate 0, so isDifferentiable() reports it honestly.
+    // d/dx Γ(u) = Γ(u)·ψ(u)·u' and d/dx ln|Γ(u)| = ψ(u)·u' need the digamma
+    // function ψ, which is not an op of the format, so no evaluator could run
+    // the result. Refuse unless the argument does not depend on `variable`.
+    if ((expr.op === 'gamma' || expr.op === 'loggamma') && args.length === 1) {
+      if (!freeVariables(args[0]).has(variable)) return 0
+      throw new NonDifferentiableExpressionError(
+        expr.op,
+        variable,
+        'its derivative needs the digamma function, which is not an operator of the format',
+      )
+    }
     const unaryRule = UNARY_DERIVATIVE_RULES[expr.op]
     if (unaryRule) {
       if (args.length !== 1) {

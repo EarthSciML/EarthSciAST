@@ -886,7 +886,7 @@
       "class": "semantic",
       "phase": 2,
       "area": "units",
-      "note": "log, log10, exp, sinh, cosh, tanh, asinh, acosh, atanh require a dimensionless scale-1 argument."
+      "note": "log, log10, exp, sinh, cosh, tanh, asinh, acosh, atanh, gamma, loggamma, erf, erfc require a dimensionless scale-1 argument."
     },
     {
       "id": "spec.4.8.3.angle-converted-on-evaluation",

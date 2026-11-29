@@ -950,6 +950,10 @@ function computeDimensions(
     case 'asinh':
     case 'acosh':
     case 'atanh':
+    case 'gamma':
+    case 'loggamma':
+    case 'erf':
+    case 'erfc':
       // STRICTLY DIMENSIONLESS argument, dimensionless result. There is no angle
       // reading of `exp`'s or `log`'s argument, and the HYPERBOLIC functions take
       // a hyperbolic angle — a pure number, not a circular `rad`. A dimensional

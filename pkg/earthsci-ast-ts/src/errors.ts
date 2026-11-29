@@ -412,6 +412,9 @@ export const ERROR_CODES = {
   // `variable_bounds_version_too_old` — a model variable carries `lb` or `ub`
   //   in a file declaring esm < 2.1.0 (esm-spec §6.3.2, version gate).
   VARIABLE_BOUNDS_VERSION_TOO_OLD: 'variable_bounds_version_too_old',
+  // `special_function_version_too_old` — a `gamma`, `loggamma`, `erf` or
+  //   `erfc` node in a file declaring esm < 2.6.0 (esm-spec §4.2, version gate).
+  SPECIAL_FUNCTION_VERSION_TOO_OLD: 'special_function_version_too_old',
   // `solver_time_span_invalid` — `solver.time_span` is no interval: `end` not
   //   after `start`, a timestamp naming no calendar day, or an unreadable time
   //   origin (esm-spec §2.2.7).

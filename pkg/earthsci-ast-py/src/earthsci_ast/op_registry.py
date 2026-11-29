@@ -271,6 +271,49 @@ _ALL: tuple[OpSpec, ...] = (
     OpSpec("acosh", "elementary", "unary", arity_bounds=(1, 1)),
     OpSpec("atanh", "elementary", "unary", arity_bounds=(1, 1)),
     OpSpec(
+        "gamma",
+        "elementary",
+        "unary",
+        arity_bounds=(1, 1),
+        note="Γ(x), the gamma function (esm-spec §4.2). Evaluated by the "
+        "standard library (`math.gamma` on scalars; `scipy.special.gamma`, "
+        "or `math.gamma` elementwise without scipy, on arrays); at a "
+        "non-positive integer the pole is "
+        "binding-defined (±Inf or NaN).",
+    ),
+    OpSpec(
+        "loggamma",
+        "elementary",
+        "unary",
+        arity_bounds=(1, 1),
+        note="ln|Γ(x)|, the log-gamma function (esm-spec §4.2). Evaluated by "
+        "the standard library (`math.lgamma` on scalars; "
+        "`scipy.special.gammaln`, or `math.lgamma` elementwise without scipy, "
+        "on arrays).",
+    ),
+    OpSpec(
+        "erf",
+        "elementary",
+        "unary",
+        arity_bounds=(1, 1),
+        note="erf(x), the error function (esm-spec §4.2). Evaluated by the "
+        "standard library (`math.erf` on scalars; `scipy.special.erf`, or "
+        "`math.erf` elementwise without scipy, on arrays). Defined for every "
+        "real argument.",
+    ),
+    OpSpec(
+        "erfc",
+        "elementary",
+        "unary",
+        arity_bounds=(1, 1),
+        note="erfc(x) = 1 − erf(x), the complementary error function "
+        "(esm-spec §4.2). Evaluated by the binding's standard library "
+        "(`math.erfc` on scalars; `scipy.special.erfc`, or `math.erfc` "
+        "elementwise without scipy, on arrays); the numerically safe "
+        "spelling of the tail — "
+        "the identity erf(x) = 1 − erfc(x) loses the tail to rounding.",
+    ),
+    OpSpec(
         "min",
         "elementary",
         "nary",

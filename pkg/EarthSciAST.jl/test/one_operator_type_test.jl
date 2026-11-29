@@ -72,6 +72,8 @@ _oot_code(e) = e === nothing ? nothing : (hasproperty(e, :code) ? String(e.code)
                 ("operator_arity_mismatch", "fixture.esm", "error.json"),
                 ("operator_defines_core_op", "fixture.esm", "error.json"),
                 ("operator_defines_core_op", "explicit_defines.esm", "error_explicit_defines.json"),
+                # An esm 2.5.0 definition of `gamma`, a core op from 2.6.0.
+                ("operator_defines_core_op", "pre_2_6_gamma.esm", "error_pre_2_6_gamma.json"),
             ]
             want = JSON3.read(read(_oot(dir, errf), String))
             err = _oot_err(() -> load_path(_oot(dir, fix)))

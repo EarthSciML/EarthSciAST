@@ -33,6 +33,7 @@ import sympy as sp
 from sympy.logic.boolalg import Boolean
 from sympy.printing.numpy import NumPyPrinter
 
+from . import special_functions
 from .error_handling import ErrorCode
 from .esm_types import ExprNode
 
@@ -48,10 +49,26 @@ from .expression import (  # noqa: F401
 from .flatten import FlattenedSystem
 
 # Module-mapping handed to every :func:`_lambdify` call in this tier (which is
-# every lambdify in it — there are no bare ``sp.lambdify`` call sites left) so
-# the ``_ess_numeric_abs`` calls emitted by ``_expr_to_sympy`` resolve to
-# ``numpy.abs`` at runtime.
-_LAMBDIFY_MODULES = [{"_ess_numeric_abs": np.abs}, "numpy"]
+# every lambdify in it — there are no bare ``sp.lambdify`` call sites left).
+# The opaque placeholders ``_expr_to_sympy`` emits resolve here:
+# ``_ess_numeric_abs`` to ``numpy.abs`` and ``_ess_loggamma`` (ln|Γ|) to the
+# binding's log-gamma. numpy has no ``gamma`` / ``erf`` / ``erfc``, and
+# ``polygamma`` is what SymPy writes for the derivative of ``gamma`` /
+# ``loggamma``; all of them resolve to :mod:`.special_functions` (the standard
+# library on scalars, scipy or the standard library elementwise on arrays;
+# polygamma needs scipy).
+_LAMBDIFY_MODULES = [
+    {
+        "_ess_numeric_abs": np.abs,
+        "_ess_loggamma": special_functions.loggamma,
+        "gamma": special_functions.gamma,
+        "erf": special_functions.erf,
+        "erfc": special_functions.erfc,
+        "polygamma": special_functions.polygamma,
+        "digamma": special_functions.digamma,
+    },
+    "numpy",
+]
 
 
 def _unbalanced(detail: str) -> SimulationError:
@@ -251,7 +268,45 @@ def _lambdify(
         }
     )
     cse_arg: Any = _boolean_aware_cse(printer) if cse else False
-    return sp.lambdify(args, expr, modules=modules, printer=printer, cse=cse_arg)
+    # Every symbol becomes a private name before printing. A model variable
+    # may share its name with a function the printer writes bare (esm-spec
+    # §4.1: op names and variable names are distinct namespaces), and lambdify
+    # binds each symbol's NAME in the generated module's namespace, over the
+    # module functions: a parameter `gamma` beside `gamma(x)`, or `exp` beside
+    # `exp(x)`, would otherwise call the parameter. ``dummify`` alone renames
+    # only the parameters, not those namespace entries.
+    symbols: set[sp.Symbol] = set()
+    _collect_symbols(args, symbols)
+    _collect_symbols(expr, symbols)
+    private = {s: sp.Dummy() for s in symbols}
+    return sp.lambdify(
+        _rename_symbols(args, private),
+        _rename_symbols(expr, private),
+        modules=modules,
+        printer=printer,
+        cse=cse_arg,
+    )
+
+
+def _collect_symbols(obj: Any, out: set[sp.Symbol]) -> None:
+    """Add the symbols of a lambdify argument or expression (nested lists and
+    tuples of SymPy objects) to ``out``."""
+    if isinstance(obj, (list, tuple)):
+        for item in obj:
+            _collect_symbols(item, out)
+    elif isinstance(obj, sp.Symbol):
+        out.add(obj)
+    elif isinstance(obj, sp.Basic) or hasattr(obj, "free_symbols"):
+        out.update(s for s in obj.free_symbols if isinstance(s, sp.Symbol))
+
+
+def _rename_symbols(obj: Any, private: dict[sp.Symbol, sp.Symbol]) -> Any:
+    """``obj`` with every symbol replaced by its private name."""
+    if isinstance(obj, (list, tuple)):
+        return type(obj)(_rename_symbols(item, private) for item in obj)
+    if hasattr(obj, "xreplace"):
+        return obj.xreplace(private)
+    return obj
 
 
 def _topo_sort(names: list[str], deps: dict[str, list[str]], label: str) -> list[str]:

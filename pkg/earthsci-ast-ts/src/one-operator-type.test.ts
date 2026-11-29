@@ -115,6 +115,7 @@ describe('one operator type (esm 2.4.0, esm-spec §9.6.12)', () => {
       ['operator_arity_mismatch', 'fixture.esm', 'error.json'],
       ['operator_defines_core_op', 'fixture.esm', 'error.json'],
       ['operator_defines_core_op', 'explicit_defines.esm', 'error_explicit_defines.json'],
+      ['operator_defines_core_op', 'pre_2_6_gamma.esm', 'error_pre_2_6_gamma.json'],
     ])('%s / %s', (dir, fix, errf) => {
       const want = JSON.parse(fs.readFileSync(conf(dir, errf), 'utf-8')) as { code: string }
       const err = errorOf(() => loadPath(conf(dir, fix)))
