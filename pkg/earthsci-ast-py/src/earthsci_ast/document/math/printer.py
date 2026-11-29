@@ -28,7 +28,7 @@ from __future__ import annotations
 from typing import Any, NamedTuple
 
 from ...esm_types import NODE_ANNOTATION_KEYS
-from ..value import MISSING, Dec, Obj, look, num_wf
+from ..value import MISSING, Dec, Obj, jbeq, look, num_wf
 from . import token as K
 from . import units as U
 from .expr import (
@@ -923,7 +923,7 @@ def faq_cand(kvs: list):
         return None
     if not args:
         marked, st = False, []
-    elif args == bases(e):
+    elif jbeq(args, bases(e)):
         marked, st = True, []
     elif all(type(a) is str for a in args):
         marked, st = False, list(args)
@@ -938,7 +938,7 @@ def faq_form(kvs: Obj):
     f = faq_cand(kvs)
     if f is None:
         return None
-    return f if faq_json(f) == kvs else None
+    return f if jbeq(faq_json(f), kvs) else None
 
 
 def range_ok(j: Any) -> bool:
@@ -1238,7 +1238,7 @@ def mk_form(kvs: Obj):
     m = mk_cand(kvs)
     if m is None:
         return None
-    return m if mk_json(m) == kvs else None
+    return m if jbeq(mk_json(m), kvs) else None
 
 
 def mk_ok(m: MkForm) -> bool:
@@ -1773,7 +1773,7 @@ def lift_ok(e: Any, q: Any, rows: list) -> bool:
             return False
         if type(v) is list and len(v) == 2 and not (is_e(v[0]) and is_e(v[1])):
             return False
-    return unlift(q, rows) == e
+    return jbeq(unlift(q, rows), e)
 
 
 def def_rows_toks(c: Ctx, rows: list) -> list:

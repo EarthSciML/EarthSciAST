@@ -97,3 +97,120 @@ pub fn parse_typst(s: &Sym, text: &str) -> Option<Json> {
     let cs: Vec<char> = text.chars().collect();
     typst::lex(&cs).and_then(|toks| parse_toks(Sf::Typst, s, &toks))
 }
+
+// ## A template body (RoundTripTypst.lean / RoundTripLatex.lean, "A template body")
+
+/// `Math.replaceFirst` (Print.lean): replace the first occurrence of `pat` by
+/// `rep`.
+pub fn replace_first(pat: &str, rep: &str, s: &str) -> Option<String> {
+    s.find(pat)
+        .map(|i| format!("{}{}{}", &s[..i], rep, &s[i + pat.len()..]))
+}
+
+/// `Math.defEq` (Print.lean): the stand-in equation `y = b` a template body is
+/// printed through. A template whose body is a `faq` with output indices is
+/// written in the defining form, `f(u)_s := …, s ∈ S`: the defining form of
+/// `y = b` with the template's head for `y` and `:=` for `=`.
+pub fn def_eq(b: &Json) -> Json {
+    Json::Obj(vec![
+        (
+            "args".to_string(),
+            Json::Arr(vec![Json::Str("y".to_string()), b.clone()]),
+        ),
+        ("op".to_string(), Json::Str("==".to_string())),
+    ])
+}
+
+/// `Math.defBody` (Print.lean): the body of a stand-in equation `y = b`.
+pub fn def_body(j: &Json) -> Option<Json> {
+    match j {
+        Json::Obj(kvs) => match kvs.as_slice() {
+            [(ka, Json::Arr(xs)), (ko, Json::Str(o))]
+                if ka == "args" && ko == "op" && o == "==" =>
+            {
+                match xs.as_slice() {
+                    [Json::Str(y), b] if y == "y" => Some(b.clone()),
+                    _ => None,
+                }
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The defining-form text of a template body: the stand-in equation's text
+/// with its leading `y` dropped and the first ` = ` replaced by ` rep `.
+fn def_text(print_eqn: fn(&Sym, &Json) -> String, rep: &str, s: &Sym, b: &Json) -> Option<String> {
+    let t = print_eqn(s, &def_eq(b));
+    let r = t.strip_prefix('y')?;
+    if !r.starts_with('_') {
+        return None;
+    }
+    replace_first(" = ", &format!(" {rep} "), r)
+}
+
+/// A template body read back: an expression, or the defining form.
+fn parse_body(
+    parse: fn(&Sym, &str) -> Option<Json>,
+    rep: &str,
+    s: &Sym,
+    text: &str,
+) -> Option<Json> {
+    if let Some(v) = parse(s, text) {
+        return Some(v);
+    }
+    if !text.starts_with('_') {
+        return None;
+    }
+    let e = replace_first(&format!(" {rep} "), " = ", text)?;
+    def_body(&parse(s, &format!("y{e}"))?)
+}
+
+/// A template body, in the defining form when it has one that reads back,
+/// otherwise as any expression.
+fn print_body(
+    print_: fn(&Sym, &Json) -> String,
+    print_eqn: fn(&Sym, &Json) -> String,
+    parse: fn(&Sym, &str) -> Option<Json>,
+    rep: &str,
+    s: &Sym,
+    b: &Json,
+) -> String {
+    if let Some(t) = def_text(print_eqn, rep, s, b)
+        && parse_body(parse, rep, s, &t).is_some_and(|v| print::jbeq(&v, b))
+    {
+        return t;
+    }
+    print_(s, b)
+}
+
+/// `Math.printTypstBody` (RoundTripTypst.lean): a template body, in the
+/// defining form (`_s := …, s ∈ S`) when it has one that reads back.
+pub fn print_typst_body(s: &Sym, b: &Json) -> String {
+    print_body(print_typst, print_typst_eqn, parse_typst, ":=", s, b)
+}
+
+/// `Math.parseTypstBody` (RoundTripTypst.lean): a template body, an expression
+/// or the defining form.
+pub fn parse_typst_body(s: &Sym, text: &str) -> Option<Json> {
+    parse_body(parse_typst, ":=", s, text)
+}
+
+/// `Math.printLatexBody` (RoundTripLatex.lean): a template body, in the
+/// defining form (`_{s} \coloneqq …`) when it has one that reads back.
+pub fn print_latex_body(s: &Sym, b: &Json) -> String {
+    print_body(
+        print_latex,
+        print_latex_eqn,
+        parse_latex,
+        "\\coloneqq",
+        s,
+        b,
+    )
+}
+
+/// `Math.parseLatexBody` (RoundTripLatex.lean).
+pub fn parse_latex_body(s: &Sym, text: &str) -> Option<Json> {
+    parse_body(parse_latex, "\\coloneqq", s, text)
+}

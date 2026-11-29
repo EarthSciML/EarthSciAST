@@ -510,8 +510,7 @@ func mdTmRaw(t *Tm[string]) []rune {
 		out = append(out, prEscT(name)...)
 		out = append(out, '}', '(')
 		out = mdParamsTxt(t.Params, out)
-		out = pushS(out, mdTmDef)
-		return pushS(out, t.Body)
+		return mdTmTail(t.Body, out)
 	}
 	out = pushS(out, mdRuleHeadL)
 	out = append(out, prEscT(name)...)
@@ -520,6 +519,60 @@ func mdTmRaw(t *Tm[string]) []rune {
 	out = pushS(out, t.Lhs)
 	out = pushS(out, mdRuleArrow)
 	return pushS(out, t.Body)
+}
+
+// mdTmTail is `Md.tmTail`: what follows a template's parameters:
+// `) \coloneqq ` and the body, or `)` and a body in the defining form, which
+// starts with its output subscript (`_{s} \coloneqq …`, mathPrintLatexBody).
+func mdTmTail(b string, out []rune) []rune {
+	if strings.HasPrefix(b, "_") {
+		out = append(out, ')')
+	} else {
+		out = pushS(out, mdTmDef)
+	}
+	return pushS(out, b)
+}
+
+// mdSubLen is `Md.subLen`: the length of a defining form's output subscript
+// after its `_`: up to the first space outside braces (`{s}`, `{s, t}`), a
+// backslash escaping the character after it.
+func mdSubLen(s []rune) int {
+	d, i := 0, 0
+	for i < len(s) {
+		c := s[i]
+		if c == '\\' {
+			i = min(i+2, len(s))
+			continue
+		}
+		switch {
+		case c == '{':
+			d++
+		case c == '}':
+			d = max(d-1, 0)
+		case c == ' ' && d == 0:
+			return i
+		}
+		i++
+	}
+	return i
+}
+
+// mdDefEnd is `Md.defEnd`: the end of a template's parameters:
+// `) \coloneqq `, or `)` before a defining form's head
+// `_<subscript> \coloneqq ` (an output subscript, then the defining
+// ` \coloneqq `); the rest from where the body starts. Any other `)_` is not
+// a template's head, so a display such as `\operatorname{f}(x)_{s} = y`
+// stays an equation.
+func mdDefEnd(s []rune) ([]rune, bool) {
+	if r, ok := textAfterS(mdTmDef, s); ok {
+		return r, true
+	}
+	if len(s) >= 2 && s[0] == ')' && s[1] == '_' {
+		if n := mdSubLen(s[2:]); n != 0 && textPreS(mdTmDef[1:], s[2+n:]) {
+			return s[1:], true
+		}
+	}
+	return nil, false
 }
 
 // mdPName is `Md.pName`: one parameter, up to the next `,` or `)`.
@@ -533,11 +586,12 @@ func mdPName(lim *Lim, s []rune) (string, []rune, bool) {
 	return n, rest, true
 }
 
-// mdPParams is `Md.pParams`: the parameters after `(`, up to `) \coloneqq `.
+// mdPParams is `Md.pParams`: the parameters after `(`, up to `) \coloneqq `
+// (or `)` before a defining form's `_`).
 func mdPParams(lim *Lim, s []rune) ([]string, []rune, bool) {
 	out := []string{}
 	for {
-		if r, ok := textAfterS(mdTmDef, s); ok {
+		if r, ok := mdDefEnd(s); ok {
 			return out, r, true
 		}
 		n, r, ok := mdPName(lim, s)
@@ -545,7 +599,7 @@ func mdPParams(lim *Lim, s []rune) ([]string, []rune, bool) {
 			return nil, nil, false
 		}
 		out = append(out, n)
-		if r1, ok := textAfterS(mdTmDef, r); ok {
+		if r1, ok := mdDefEnd(r); ok {
 			return out, r1, true
 		}
 		r1, ok := cutPrefix(r, ", ")

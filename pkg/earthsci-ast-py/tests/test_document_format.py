@@ -255,6 +255,38 @@ def test_printing_does_not_mutate_the_document():
     assert _typed(esm) == before
 
 
+def test_jbeq_compares_by_type():
+    """``Math.jbeq``: the read-back checks compare values by exact type at every
+    level, unlike ``==`` (``True == 1``, ``1 == 1.0``)."""
+    from earthsci_ast.document.value import Dec, Obj, jbeq
+
+    one = Dec(False, "1", 0)
+    assert jbeq(1, 1) and jbeq(one, Dec(False, "1", 0)) and jbeq("a", "a")
+    assert not jbeq(True, 1) and not jbeq(1, True) and not jbeq(1, 1.0)
+    assert not jbeq(1, one) and not jbeq(None, False) and not jbeq("1", 1)
+    assert not jbeq([True], [1]) and not jbeq([1], [1.0])
+    assert not jbeq(Obj([("a", True)]), Obj([("a", 1)]))
+    assert not jbeq(Obj([("a", 1), ("b", 2)]), Obj([("b", 2), ("a", 1)]))
+    assert not jbeq(Obj([]), []) and not jbeq([], Obj([]))
+    assert jbeq(Obj([("a", [1, Obj([("b", "c")])])]), Obj([("a", [1, Obj([("b", "c")])])]))
+
+
+def test_template_head_needs_the_defining_marker():
+    """A template's parameters end at ``)_`` only before an output subscript and
+    the defining ``:=`` (``\\coloneqq``); any other ``)_`` stays an equation."""
+    from earthsci_ast.document.source.markdown import tm_lex
+    from earthsci_ast.document.source.typst import tm_lex_t
+
+    assert tm_lex_t('op("f")(x)_s := u_s, s in C') is not None
+    assert tm_lex_t('op("f")(x)_(s, t) := u_(s, t), s in C, t in C') is not None
+    assert tm_lex_t('op("f")(x)_s = y') is None
+    assert tm_lex_t('op("f")(x)_s') is None
+    assert tm_lex_t('op("f")(x)_ := y') is None
+    assert tm_lex(r"\operatorname{f}(x)_{s} \coloneqq u_{s}, s \in C") is not None
+    assert tm_lex(r"\operatorname{f}(x)_{s, t} \coloneqq u_{s, t}") is not None
+    assert tm_lex(r"\operatorname{f}(x)_{s} = y") is None
+
+
 def _corpus() -> list:
     """The ``.esm`` files under ``tests/`` that are JSON objects."""
     out = []

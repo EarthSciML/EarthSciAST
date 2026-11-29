@@ -348,10 +348,46 @@ def paramsTxt : List String → List Char
   | [] => []
   | p :: ps => nameLatex p ++ ps.flatMap (fun q => ',' :: ' ' :: nameLatex q)
 
+/-- What follows a template's parameters: `) \coloneqq ` and the body, or `)` and a body in
+the defining form, which starts with its output subscript (`_{s} \coloneqq …`,
+`Math.printLatexBody`). -/
+def tmTail (b : List Char) : List Char :=
+  match b with
+  | '_' :: _ => ')' :: b
+  | _ => tmDef ++ b
+
+/-- The length of a defining form's output subscript after its `_`: up to the first space
+outside braces (`{s}`, `{s, t}`), a backslash escaping the character after it. `d` is the
+brace depth. -/
+def subLen : Nat → List Char → Nat
+  | _, [] => 0
+  | d, c :: r =>
+    if c == '\\' then
+      match r with
+      | _ :: r' => 2 + subLen d r'
+      | [] => 1
+    else if c == '{' then 1 + subLen (d + 1) r
+    else if c == '}' then 1 + subLen (d - 1) r
+    else if c == ' ' && d == 0 then 0
+    else 1 + subLen d r
+
+/-- The end of a template's parameters: `) \coloneqq `, or `)` before a defining form's
+head `_<subscript> \coloneqq ` (`_{s} \coloneqq …`): an output subscript, then the
+defining ` \coloneqq `. Any other `)_` is not a template's head, so a display such as
+`\operatorname{f}(x)_{s} = y` stays an equation. -/
+def defEnd (s : List Char) : Option (List Char) :=
+  match after tmDef s with
+  | some r => some r
+  | none =>
+    match s with
+    | ')' :: '_' :: r =>
+      if subLen 0 r != 0 && pre tmDef.tail (r.drop (subLen 0 r)) then some ('_' :: r) else none
+    | _ => none
+
 /-- The math text of a template or rule display (one line). -/
 def tmRaw (t : Tm String) : List Char :=
   match t.lhs with
-  | none => tmHeadL ++ escT t.name.toList ++ '}' :: '(' :: paramsTxt t.params ++ tmDef ++ t.body.toList
+  | none => tmHeadL ++ escT t.name.toList ++ '}' :: '(' :: paramsTxt t.params ++ tmTail t.body.toList
   | some l => ruleHeadL ++ escT t.name.toList ++ '}' :: ruleSep ++ l.toList ++ ruleArrow ++ t.body.toList
 
 /-- One parameter: a name, up to the next `,` or `)`. -/
@@ -364,12 +400,12 @@ def pName (s : List Char) : Option (String × List Char) :=
 def pParams : Nat → List Char → Option (List String × List Char)
   | 0, _ => none
   | f + 1, s =>
-    match after tmDef s with
+    match defEnd s with
     | some r => some ([], r)
     | none =>
       match pName s with
       | some (n, r) =>
-        match after tmDef r with
+        match defEnd r with
         | some r' => some ([n], r')
         | none =>
           match r with

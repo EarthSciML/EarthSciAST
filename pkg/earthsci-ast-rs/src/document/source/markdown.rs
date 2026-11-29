@@ -475,8 +475,7 @@ pub fn tm_raw(t: &Tm<String>) -> Vec<char> {
             out.extend(esc_t(&name));
             out.extend(['}', '(']);
             params_txt(&t.params, &mut out);
-            push_s(&mut out, TM_DEF);
-            out.extend(t.body.chars());
+            tm_tail(&t.body, &mut out);
         }
         Some(l) => {
             push_s(&mut out, RULE_HEAD_L);
@@ -491,6 +490,57 @@ pub fn tm_raw(t: &Tm<String>) -> Vec<char> {
     out
 }
 
+/// `Md.tmTail`: `) \coloneqq ` and the body, or `)` and a body in the
+/// defining form (it starts with its output subscript).
+pub fn tm_tail(b: &str, out: &mut Vec<char>) {
+    if b.starts_with('_') {
+        out.push(')');
+    } else {
+        push_s(out, TM_DEF);
+    }
+    out.extend(b.chars());
+}
+
+/// `Md.subLen`: the length of a defining form's output subscript after its
+/// `_`: up to the first space outside braces (`{s}`, `{s, t}`), a backslash
+/// escaping the character after it.
+pub fn sub_len(s: &[char]) -> usize {
+    let mut d = 0usize;
+    let mut j = 0;
+    while j < s.len() {
+        match s[j] {
+            '\\' => {
+                j += if j + 1 < s.len() { 2 } else { 1 };
+                continue;
+            }
+            '{' => d += 1,
+            '}' => d = d.saturating_sub(1),
+            ' ' if d == 0 => break,
+            _ => {}
+        }
+        j += 1;
+    }
+    j
+}
+
+/// `Md.defEnd`: the end of a template's parameters, `) \coloneqq ` or `)`
+/// before a defining form's head `_<subscript> \coloneqq ` (an output
+/// subscript, then the defining ` \coloneqq `); the text the body starts at.
+/// Any other `)_` is not a template's head, so a display such as
+/// `\operatorname{f}(x)_{s} = y` stays an equation.
+pub fn def_end(s: &[char]) -> Option<&[char]> {
+    if let Some(r) = after_s(TM_DEF, s) {
+        return Some(r);
+    }
+    match s {
+        [')', b @ ..] if b.first() == Some(&'_') => {
+            let n = sub_len(&b[1..]);
+            (n != 0 && pre_s(&TM_DEF[1..], &b[1 + n..])).then_some(b)
+        }
+        _ => None,
+    }
+}
+
 /// `Md.pName`: one parameter, up to the next `,` or `)`.
 pub fn p_name(s: &[char]) -> Option<(String, &[char])> {
     let (a, rest) = take_while(s, |c| c != ',' && c != ')');
@@ -500,16 +550,17 @@ pub fn p_name(s: &[char]) -> Option<(String, &[char])> {
     }
 }
 
-/// `Md.pParams`: the parameters after `(`, up to `) \coloneqq `.
+/// `Md.pParams`: the parameters after `(`, up to `) \coloneqq ` (or `)`
+/// before a defining form's `_`).
 pub fn p_params(mut s: &[char]) -> Option<(Vec<String>, &[char])> {
     let mut out = Vec::new();
     loop {
-        if let Some(r) = after_s(TM_DEF, s) {
+        if let Some(r) = def_end(s) {
             return Some((out, r));
         }
         let (n, r) = p_name(s)?;
         out.push(n);
-        if let Some(r1) = after_s(TM_DEF, r) {
+        if let Some(r1) = def_end(r) {
             return Some((out, r1));
         }
         match r {

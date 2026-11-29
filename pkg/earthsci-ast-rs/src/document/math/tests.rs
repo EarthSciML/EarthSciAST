@@ -669,3 +669,34 @@ fn wide_constant_matrix() {
     let cs: Vec<char> = "\\begin{array}{}".chars().collect();
     assert_eq!(latex::lex(&cs), None);
 }
+
+#[test]
+fn jbeq_is_structural_and_strict() {
+    use super::print::jbeq;
+    let one_dec = Json::Num(JNum::Dec {
+        neg: false,
+        digits: vec![1],
+        e10: 0,
+    });
+    // Distinct kinds never compare equal, whatever their value.
+    assert!(!jbeq(&Json::Bool(true), &int(1)));
+    assert!(!jbeq(&Json::Bool(false), &int(0)));
+    assert!(!jbeq(&int(1), &one_dec));
+    assert!(!jbeq(&s("1"), &int(1)));
+    assert!(!jbeq(&Json::Null, &Json::Bool(false)));
+    assert!(jbeq(&one_dec, &one_dec.clone()));
+    // Arrays and objects compare entry by entry, objects in key order.
+    let a = Json::Arr(vec![int(1), Json::Arr(vec![Json::Bool(true)])]);
+    assert!(jbeq(&a, &a.clone()));
+    assert!(!jbeq(&a, &Json::Arr(vec![int(1), Json::Arr(vec![int(1)])])));
+    let o = Json::Obj(vec![("a".into(), int(1)), ("b".into(), a.clone())]);
+    assert!(jbeq(&o, &o.clone()));
+    assert!(!jbeq(
+        &o,
+        &Json::Obj(vec![("b".into(), a), ("a".into(), int(1))])
+    ));
+    assert!(!jbeq(
+        &o,
+        &Json::Obj(vec![("a".into(), one_dec), ("b".into(), Json::Null)])
+    ));
+}

@@ -775,55 +775,61 @@ theorem cookDoc_rawDoc (pr : Sym → MC → MR) (ck : Sym → MR → Option (Lis
 
 /-! ## A container's math printer and reader, entry by entry -/
 
-/-- Print a math entry with the container's equation printer and expression printer. -/
-def prMx (prE : Sym → Eqn → String) (prR : Sym → Json → String) (S : Sym) : MC → MR
+/-- Print a math entry with the container's equation printer, expression printer and
+template-body printer (`prD`: a template's body, not a rule's, may print in the defining
+form). -/
+def prMx (prE : Sym → Eqn → String) (prR prD : Sym → Json → String) (S : Sym) : MC → MR
   | .eq r e => .eq r (prE S e)
   | .rxn x => .rxn { x with rate := prR S x.rate }
   | .plot a => .plot a
-  | .tm t => .tm { t with lhs := t.lhs.map (prR (t.mscope S)), body := prR (t.scope S) t.body }
+  | .tm t =>
+    .tm { t with
+      lhs := t.lhs.map (prR (t.mscope S))
+      body := match t.lhs with | none => prD (t.scope S) t.body | some _ => prR (t.scope S) t.body }
 
-theorem prMx_heads (prE : Sym → Eqn → String) (prR : Sym → Json → String) (S : Sym) :
-    HeadsKept (prMx prE prR S) := by
+theorem prMx_heads (prE : Sym → Eqn → String) (prR prD : Sym → Json → String) (S : Sym) :
+    HeadsKept (prMx prE prR prD S) := by
   intro m
   cases m with
   | tm t => cases hl : t.lhs <;> simp [prMx, Mx.head, Tm.ps, hl]
   | _ => rfl
 
 /-- Read a math entry with the container's equation reader and expression reader. -/
-def ckMx (ckE : Sym → String → Option (List Eqn)) (ckR : Sym → String → Option Json) (S : Sym) :
+def ckMx (ckE : Sym → String → Option (List Eqn)) (ckR ckD : Sym → String → Option Json) (S : Sym) :
     MR → Option (List MC)
   | .eq r raw => (ckE S raw).map (fun es => es.map (.eq r))
   | .rxn x => (ckR S x.rate).map (fun j => [.rxn { x with rate := j }])
   | .plot a => some [.plot a]
   | .tm t =>
     match t.lhs with
-    | none => (ckR (t.scope S) t.body).map (fun b => [.tm { t with lhs := none, body := b }])
+    | none => (ckD (t.scope S) t.body).map (fun b => [.tm { t with lhs := none, body := b }])
     | some l =>
       match ckR (t.mscope S) l, ckR (t.scope S) t.body with
       | some l', some b => some [.tm { t with lhs := some l', body := b }]
       | _, _ => none
 
-theorem ckMx_prMx (prE : Sym → Eqn → String) (prR : Sym → Json → String)
-    (ckE : Sym → String → Option (List Eqn)) (ckR : Sym → String → Option Json) (S : Sym)
+theorem ckMx_prMx (prE : Sym → Eqn → String) (prR prD : Sym → Json → String)
+    (ckE : Sym → String → Option (List Eqn)) (ckR ckD : Sym → String → Option Json) (S : Sym)
     (m : MC) (hE : ∀ r e, m = .eq r e → ckE S (prE S e) = some [e])
     (hR : ∀ x, m = .rxn x → ckR S (prR S x.rate) = some x.rate)
     (hT : ∀ t, m = .tm t → ckR (t.scope S) (prR (t.scope S) t.body) = some t.body ∧
+      ckD (t.scope S) (prD (t.scope S) t.body) = some t.body ∧
       ∀ l, t.lhs = some l → ckR (t.mscope S) (prR (t.mscope S) l) = some l) :
-    ckMx ckE ckR S (prMx prE prR S m) = some [m] := by
+    ckMx ckE ckR ckD S (prMx prE prR prD S m) = some [m] := by
   cases m with
   | eq r e => simp [prMx, ckMx, hE r e rfl]
   | rxn x => simp [prMx, ckMx, hR x rfl]
   | plot a => rfl
   | tm t =>
-    obtain ⟨hb, hl⟩ := hT t rfl
+    obtain ⟨hb, hd, hl⟩ := hT t rfl
     obtain ⟨n, ps, lhs, body, as⟩ := t
     cases lhs with
     | none =>
-      have e : Tm.scope S (⟨n, ps, none, prR (Tm.scope S ⟨n, ps, none, body, as⟩) body, as⟩ : Tm String) =
+      have e : Tm.scope S (⟨n, ps, none, prD (Tm.scope S ⟨n, ps, none, body, as⟩) body, as⟩ : Tm String) =
           Tm.scope S (⟨n, ps, none, body, as⟩ : Tm Json) := rfl
       simp only [prMx, ckMx, Option.map_none, e]
-      simp only at hb
-      rw [hb]; rfl
+      simp only at hd
+      rw [hd]; rfl
     | some l =>
       have e : Tm.scope S (⟨n, ps, some (prR (Tm.mscope S ⟨n, ps, some l, body, as⟩) l),
           prR (Tm.scope S ⟨n, ps, some l, body, as⟩) body, as⟩ : Tm String) =

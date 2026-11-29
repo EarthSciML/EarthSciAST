@@ -217,6 +217,46 @@ describe('document format fixtures', () => {
   }
 })
 
+describe('a subscripted call is not a template head', () => {
+  // `f(x)_s` followed by anything but the defining marker (`:=`, `\coloneqq`)
+  // is an equation, not a template in the defining form.
+  const doc = (display: string, format: DocumentFormat): string => {
+    const d = {
+      esm: '2.3.0',
+      metadata: { name: 'm' },
+      index_sets: { s: { size: 2 } },
+      models: {
+        M: {
+          variables: { x: { type: 'state' }, y: { type: 'state' } },
+          equations: [{ lhs: 'y', rhs: 'x' }],
+        },
+      },
+    }
+    const text = printDocument(d, format)
+    const old = format === 'typst' ? '$ y = x $' : '$$\ny = x\n$$'
+    expect(text).toContain(old)
+    return text.replace(old, () => display)
+  }
+  const cases: [DocumentFormat, string][] = [
+    ['typst', '$ op("f")(x)_s = y $'],
+    ['markdown', '$$\n\\operatorname{f}(x)_{s} = y\n$$'],
+  ]
+  for (const [format, display] of cases) {
+    it(`${format}: ${display} reads as an equation`, () => {
+      const back = parseDocument(doc(display, format), format) as {
+        models: { M: { equations: { lhs: unknown; rhs: unknown }[]; operators?: unknown } }
+      }
+      expect(back.models.M.equations).toHaveLength(1)
+      expect(back.models.M.equations[0].lhs).toEqual({
+        op: 'index',
+        args: [{ op: 'f', args: ['x'] }, 's'],
+      })
+      expect(back.models.M.equations[0].rhs).toBe('y')
+      expect(back.models.M.operators).toBeUndefined()
+    })
+  }
+})
+
 describe('document format integers past 2^53', () => {
   const doc = (k: unknown, rhs: unknown): Record<string, unknown> => ({
     esm: '2.3.0',

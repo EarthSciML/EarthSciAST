@@ -396,8 +396,7 @@ function tm_raw(t::Tm)
         append!(out, DMath.esc_t(name))
         push!(out, '}', '(')
         params_txt(t.params, out)
-        append!(out, TM_DEF)
-        append!(out, t.body)
+        tm_tail(t.body, out)
     else
         append!(out, RULE_HEAD_L)
         append!(out, DMath.esc_t(name))
@@ -408,6 +407,55 @@ function tm_raw(t::Tm)
         append!(out, t.body)
     end
     return out
+end
+
+"""`Md.tmTail`: `) \\coloneqq ` and the body, or `)` and a body in the defining
+form (it starts with its output subscript)."""
+function tm_tail(b, out::Vector{Char})
+    if !isempty(b) && first(b) == '_'
+        push!(out, ')')
+    else
+        append!(out, TM_DEF)
+    end
+    append!(out, b)
+    return out
+end
+
+"""`Md.subLen`: the length of a defining form's output subscript at the start of
+`s` (after its `_`): up to the first space outside braces (`{s}`, `{s, t}`), a
+backslash escaping the character after it."""
+function sub_len(s::Chars)
+    d, i, len = 0, 1, length(s)
+    while i <= len
+        c = s[i]
+        if c == '\\'
+            i += i < len ? 2 : 1
+            continue
+        elseif c == '{'
+            d += 1
+        elseif c == '}'
+            d = max(d - 1, 0)
+        elseif c == ' ' && d == 0
+            break
+        end
+        i += 1
+    end
+    return i - 1
+end
+
+"""`Md.defEnd`: the end of a template's parameters, `) \\coloneqq ` or `)` before
+a defining form's head `_<subscript> \\coloneqq `; the rest, the body, after it.
+Any other `)_` is not a template's head, so a display such as
+`\\operatorname{f}(x)_{s} = y` stays an equation."""
+function def_end(s::Chars)
+    r = after_s(TM_DEF, s)
+    r === nothing || return r
+    if starts(s, ")_")
+        b = drop(s, 2)
+        n = sub_len(b)
+        (n != 0 && starts(drop(b, n), SubString(TM_DEF, 2))) && return drop(s, 1)
+    end
+    return nothing
 end
 
 """`Md.pName`: one parameter, up to the next `,` or `)`."""
@@ -421,13 +469,13 @@ end
 function p_params(s::Chars)
     out = String[]
     while true
-        r0 = after_s(TM_DEF, s)
+        r0 = def_end(s)
         r0 === nothing || return out, r0
         x = p_name(s)
         x === nothing && return nothing
         n, r = x
         push!(out, n)
-        r1 = after_s(TM_DEF, r)
+        r1 = def_end(r)
         r1 === nothing || return out, r1
         (at(r) == ',' && at(r, 2) == ' ') || return nothing
         s = drop(r, 2)

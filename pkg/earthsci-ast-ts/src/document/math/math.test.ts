@@ -5,7 +5,7 @@
  */
 
 import { describe, expect, it } from 'vitest'
-import { fromPlain, jarr, jint, jobj, jstr, type Json } from '../json.js'
+import { fromPlain, jarr, jbool, jint, jnum, jobj, jstr, type Json } from '../json.js'
 import { losslessJsonParse } from '../../numeric-literal.js'
 import { readFixture } from '../../test-helpers.js'
 import {
@@ -19,7 +19,7 @@ import {
 } from './index.js'
 import { render as latexRender } from './latex.js'
 import { dNode } from './parse.js'
-import { keyToks, mkNode, node } from './print.js'
+import { jbeq, keyToks, mkNode, node } from './print.js'
 import {
   latex as unitsLatex,
   parseLatex as unitsParseLatex,
@@ -430,5 +430,56 @@ describe('math: array notation reads only what it prints', () => {
       ['value', jarr([row(1)])],
     ])
     roundL(printLatex(sy, mu))
+  })
+})
+
+describe('jbeq', () => {
+  // The template-body read-back check compares with it: equal values of
+  // different kinds, or objects with their keys in another order, differ.
+  const one: Json = jint(1)
+  const oneDec: Json = jnum({ k: 'dec', neg: false, digits: [1], e10: 0 })
+  it('tells booleans, integers, decimals and strings apart', () => {
+    expect(jbeq(jbool(true), one)).toBe(false)
+    expect(jbeq(one, jbool(true))).toBe(false)
+    expect(jbeq(one, oneDec)).toBe(false)
+    expect(jbeq(one, jstr('1'))).toBe(false)
+    expect(jbeq(one, jint(1))).toBe(true)
+    expect(jbeq(oneDec, jnum({ k: 'dec', neg: false, digits: [1], e10: 0 }))).toBe(true)
+  })
+  it('compares arrays and objects element by element, keys in order', () => {
+    expect(jbeq(jarr([jarr([one])]), jarr([jarr([jint(1)])]))).toBe(true)
+    expect(jbeq(jarr([jarr([one])]), jarr([jarr([oneDec])]))).toBe(false)
+    expect(jbeq(jarr([one]), jarr([one, one]))).toBe(false)
+    const ab = jobj([
+      ['a', one],
+      ['b', jobj([['c', jbool(true)]])],
+    ])
+    expect(
+      jbeq(
+        ab,
+        jobj([
+          ['a', jint(1)],
+          ['b', jobj([['c', jbool(true)]])],
+        ]),
+      ),
+    ).toBe(true)
+    expect(
+      jbeq(
+        ab,
+        jobj([
+          ['b', jobj([['c', jbool(true)]])],
+          ['a', one],
+        ]),
+      ),
+    ).toBe(false)
+    expect(
+      jbeq(
+        ab,
+        jobj([
+          ['a', one],
+          ['b', jobj([['c', one]])],
+        ]),
+      ),
+    ).toBe(false)
   })
 })

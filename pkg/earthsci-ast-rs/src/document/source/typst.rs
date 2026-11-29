@@ -396,9 +396,65 @@ pub fn tm_raw_t(t: &Tm<String>) -> Vec<char> {
     out.extend(quote(true, &t.name));
     push_s(&mut out, TM_PAR);
     params_t(&t.params, &mut out);
-    push_s(&mut out, TM_DEF_T);
-    out.extend(t.body.chars());
+    tm_tail_t(&t.body, &mut out);
     out
+}
+
+/// `Typ.tmTailT`: `) := ` and the body, or `)` and a body in the defining form
+/// (it starts with its output subscript).
+pub fn tm_tail_t(b: &str, out: &mut Vec<char>) {
+    if b.starts_with('_') {
+        out.push(')');
+    } else {
+        push_s(out, TM_DEF_T);
+    }
+    out.extend(b.chars());
+}
+
+/// `Typ.subLenT`: the length of a defining form's output subscript after its
+/// `_`: up to the first space outside parentheses and string literals (`s`,
+/// `(s, t)`, `italic("ab")`).
+pub fn sub_len_t(s: &[char]) -> usize {
+    let mut d = 0usize;
+    let mut q = false;
+    let mut j = 0;
+    while j < s.len() {
+        let c = s[j];
+        if q {
+            if c == '\\' {
+                j += if j + 1 < s.len() { 2 } else { 1 };
+                continue;
+            }
+            q = c != '"';
+        } else {
+            match c {
+                '"' => q = true,
+                '(' => d += 1,
+                ')' => d = d.saturating_sub(1),
+                ' ' if d == 0 => break,
+                _ => {}
+            }
+        }
+        j += 1;
+    }
+    j
+}
+
+/// `Typ.defEndT`: the end of a template's parameters, `) := ` or `)` before a
+/// defining form's head `_<subscript> := ` (an output subscript, then the
+/// defining ` := `); the text the body starts at. Any other `)_` is not a
+/// template's head, so a display such as `op("f")(x)_s = y` stays an equation.
+pub fn def_end_t(s: &[char]) -> Option<&[char]> {
+    if let Some(r) = after_s(TM_DEF_T, s) {
+        return Some(r);
+    }
+    match s {
+        [')', b @ ..] if b.first() == Some(&'_') => {
+            let n = sub_len_t(&b[1..]);
+            (n != 0 && pre_s(&TM_DEF_T[1..], &b[1 + n..])).then_some(b)
+        }
+        _ => None,
+    }
 }
 
 /// `Typ.nameLenT`: the length of a parameter name's Typst math: up to the
@@ -454,16 +510,17 @@ pub fn p_name_t(s: &[char]) -> Option<(String, &[char])> {
     }
 }
 
-/// `Typ.pParamsT`: the parameters up to `) := `.
+/// `Typ.pParamsT`: the parameters up to `) := ` (or `)` before a defining
+/// form's `_`).
 pub fn p_params_t(mut s: &[char]) -> Option<(Vec<String>, &[char])> {
     let mut out = Vec::new();
     loop {
-        if let Some(r) = after_s(TM_DEF_T, s) {
+        if let Some(r) = def_end_t(s) {
             return Some((out, r));
         }
         let (n, r) = p_name_t(s)?;
         out.push(n);
-        if let Some(r1) = after_s(TM_DEF_T, r) {
+        if let Some(r1) = def_end_t(r) {
             return Some((out, r1));
         }
         match r {

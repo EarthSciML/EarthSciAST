@@ -171,6 +171,22 @@ def wfm(j: Any) -> bool:
     return True
 
 
+def jbeq(a: Any, b: Any) -> bool:
+    """``Math.jbeq``: structural equality of two values, by exact type at every
+    level (Python's ``==`` has ``True == 1``, ``1 == 1.0`` and a :class:`Dec`
+    equal to a plain tuple)."""
+    t = type(a)
+    if t is not type(b):
+        return False
+    if t is list:
+        return len(a) == len(b) and all(jbeq(x, y) for x, y in zip(a, b))
+    if t is Obj:
+        return len(a) == len(b) and all(ka == kb and jbeq(x, y) for (ka, x), (kb, y) in zip(a, b))
+    if t is Dec:
+        return a.neg is b.neg and a.digits == b.digits and a.e10 == b.e10
+    return a == b
+
+
 class _Missing:
     __slots__ = ()
 

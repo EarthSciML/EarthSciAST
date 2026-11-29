@@ -1020,6 +1020,64 @@ def operators(g):
         "A template applied with no bindings and no known parameter list: its bare name.",
         op("+", tmpl("duo_tile_map"), "x"),
     )
+    col_total = faq(
+        op("*", idx("u", "k", "s"), idx("dz", "k")),
+        {"k": {"from": "S"}, "s": {"from": "C"}},
+        output_idx=["s"],
+    )
+    g.printed(
+        a,
+        "template_defining_form",
+        "A template whose body is a faq with output indices: the defining form, the output "
+        "indices on the head and their ranges after the body (Typst total(u)_s := sum_(k in S) "
+        "…, s in C; LaTeX with \\coloneqq).",
+        expr_doc(
+            tmpl("total", u="w"),
+            ("w", "dz"),
+            index_sets=SETS,
+            templates={"total": {"params": ["u"], "body": col_total}},
+        ),
+        math=True,
+    )
+    g.printed(
+        a,
+        "rule_bracket_form",
+        "A rule's body keeps the bracket form; only a template (no match) has the defining form.",
+        expr_doc(
+            "w",
+            ("w", "dz"),
+            index_sets=SETS,
+            templates={
+                "total_rule": {
+                    "params": ["u"],
+                    "match": op("D", "u", wrt="t"),
+                    "body": col_total,
+                }
+            },
+        ),
+    )
+    g.printed(
+        a,
+        "template_defining_form_fallback",
+        "A template whose body is a faq with an output index the defining form cannot carry "
+        "(no range row for it), so it would not read back: the body prints in the bracket "
+        "form after := (\\coloneqq).",
+        expr_doc(
+            tmpl("total", u="w"),
+            ("w", "dz"),
+            index_sets=SETS,
+            templates={
+                "total": {
+                    "params": ["u"],
+                    "body": faq(
+                        op("*", idx("u", "k", "s"), idx("dz", "k")),
+                        {"k": {"from": "S"}},
+                        output_idx=["s"],
+                    ),
+                }
+            },
+        ),
+    )
     g.printed(
         a,
         "template_zero_params",
@@ -1278,6 +1336,65 @@ def variants(g):
         dN,
         typ,
         [("(dif N)/(dif t)", "(d N)/(d t)")],
+    )
+
+    total = expr_doc(
+        tmpl("total", u="w"),
+        ("w", "dz"),
+        index_sets=SETS,
+        templates={
+            "total": {
+                "params": ["u"],
+                "body": faq(
+                    op("*", idx("u", "k", "s"), idx("dz", "k")),
+                    {"k": {"from": "S"}, "s": {"from": "C"}},
+                    output_idx=["s"],
+                ),
+            }
+        },
+    )
+    V(
+        "template_bracket_form_typst",
+        "A template whose body is a faq with output indices, in the bracket form after := "
+        "that the printer wrote before the defining form: still read.",
+        total,
+        typ,
+        [
+            (
+                'op("total")(u)_s := sum_(k in S) u_(k, s) italic("dz")_k, s in C',
+                'op("total")(u) := lr([sum_(k in S) u_(k, s) italic("dz")_k])_(s in C)',
+            )
+        ],
+    )
+    V(
+        "template_bracket_form_latex",
+        "The LaTeX bracket form of a template body after \\coloneqq: still read.",
+        total,
+        md,
+        [
+            (
+                r"\operatorname{total}(u)_{s} \coloneqq \sum_{k \in S} u_{k, s} \mathit{dz}_{k}, s \in C",
+                r"\operatorname{total}(u) \coloneqq "
+                r"\left[\sum_{k \in S} u_{k, s} \mathit{dz}_{k}\right]_{s \in C}",
+            )
+        ],
+    )
+    fs = expr_doc("y", ("x", "s", "y"), lhs=idx(op("f", "x"), "s"))
+    V(
+        "call_subscript_equation_typst",
+        'op("f")(x)_s = y: a template-like head with a subscript but no := after it is an '
+        "equation, not a template.",
+        fs,
+        typ,
+        [('op("f")(x)[s] = y', 'op("f")(x)_s = y')],
+    )
+    V(
+        "call_subscript_equation_latex",
+        "\\operatorname{f}(x)_{s} = y: a template-like head with a subscript but no "
+        "\\coloneqq after it is an equation, not a template.",
+        fs,
+        md,
+        [(r"\operatorname{f}(x)[s] = y", r"\operatorname{f}(x)_{s} = y")],
     )
 
     ex = expr_doc(op("exp", "x"), ("x",))

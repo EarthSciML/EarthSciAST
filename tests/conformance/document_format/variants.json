@@ -85,6 +85,42 @@
       "canonical": "#import \"@preview/esm:0.1.0\": *\n#show: esm-document.with(esm: \"2.4.0\", name: \"fixture\")\n\n#model(\"M\")\n\n#var($N$)\n\n#param($k$)\n\n$ (dif N)/(dif t) = -k N $\n"
     },
     {
+      "id": "template_bracket_form_typst",
+      "kind": "variant",
+      "description": "A template whose body is a faq with output indices, in the bracket form after := that the printer wrote before the defining form: still read.",
+      "surface": "typst",
+      "input": "#import \"@preview/esm:0.1.0\": *\n#show: esm-document.with(esm: \"2.4.0\", name: \"fixture\")\n\n#esm-block(\"index_sets\", (\n  C: (\n    kind: \"interval\",\n    size: 2,\n  ),\n  S: (\n    kind: \"interval\",\n    size: 3,\n  ),\n))\n\n#model(\"M\")\n\n#param($italic(\"dz\")$)\n\n#param($w$)\n\n#var($y$)\n\n$ y = op(\"total\")(w) $\n\n$ op(\"total\")(u) := lr([sum_(k in S) u_(k, s) italic(\"dz\")_k])_(s in C) $\n",
+      "esm": {"esm": "2.4.0", "index_sets": {"C": {"kind": "interval", "size": 2}, "S": {"kind": "interval", "size": 3}}, "metadata": {"name": "fixture"}, "models": {"M": {"equations": [{"lhs": "y", "rhs": {"args": [], "bindings": {"u": "w"}, "name": "total", "op": "apply_operator"}}], "operators": {"total": {"body": {"args": [], "expr": {"args": [{"args": ["u", "k", "s"], "op": "index"}, {"args": ["dz", "k"], "op": "index"}], "op": "*"}, "op": "faq", "output_idx": ["s"], "ranges": {"k": {"from": "S"}, "s": {"from": "C"}}}, "params": ["u"]}}, "variables": {"dz": {"type": "parameter"}, "w": {"type": "parameter"}, "y": {"type": "unknown"}}}}},
+      "canonical": "#import \"@preview/esm:0.1.0\": *\n#show: esm-document.with(esm: \"2.4.0\", name: \"fixture\")\n\n#esm-block(\"index_sets\", (\n  C: (\n    kind: \"interval\",\n    size: 2,\n  ),\n  S: (\n    kind: \"interval\",\n    size: 3,\n  ),\n))\n\n#model(\"M\")\n\n#param($italic(\"dz\")$)\n\n#param($w$)\n\n#var($y$)\n\n$ y = op(\"total\")(w) $\n\n$ op(\"total\")(u)_s := sum_(k in S) u_(k, s) italic(\"dz\")_k, s in C $\n"
+    },
+    {
+      "id": "template_bracket_form_latex",
+      "kind": "variant",
+      "description": "The LaTeX bracket form of a template body after \\coloneqq: still read.",
+      "surface": "markdown",
+      "input": "---\nesm: \"2.4.0\"\nname: \"fixture\"\n---\n\n```esm:index_sets\nC:\n  kind: \"interval\"\n  size: 2\nS:\n  kind: \"interval\"\n  size: 3\n```\n\n::model[M]\n\n:param[$\\mathit{dz}$]{}\n\n:param[$w$]{}\n\n:var[$y$]{}\n\n$$\ny = \\operatorname{total}(w)\n$$\n\n$$\n\\operatorname{total}(u) \\coloneqq \\left[\\sum_{k \\in S} u_{k, s} \\mathit{dz}_{k}\\right]_{s \\in C}\n$$\n",
+      "esm": {"esm": "2.4.0", "index_sets": {"C": {"kind": "interval", "size": 2}, "S": {"kind": "interval", "size": 3}}, "metadata": {"name": "fixture"}, "models": {"M": {"equations": [{"lhs": "y", "rhs": {"args": [], "bindings": {"u": "w"}, "name": "total", "op": "apply_operator"}}], "operators": {"total": {"body": {"args": [], "expr": {"args": [{"args": ["u", "k", "s"], "op": "index"}, {"args": ["dz", "k"], "op": "index"}], "op": "*"}, "op": "faq", "output_idx": ["s"], "ranges": {"k": {"from": "S"}, "s": {"from": "C"}}}, "params": ["u"]}}, "variables": {"dz": {"type": "parameter"}, "w": {"type": "parameter"}, "y": {"type": "unknown"}}}}},
+      "canonical": "---\nesm: \"2.4.0\"\nname: \"fixture\"\n---\n\n```esm:index_sets\nC:\n  kind: \"interval\"\n  size: 2\nS:\n  kind: \"interval\"\n  size: 3\n```\n\n::model[M]\n\n:param[$\\mathit{dz}$]{}\n\n:param[$w$]{}\n\n:var[$y$]{}\n\n$$\ny = \\operatorname{total}(w)\n$$\n\n$$\n\\operatorname{total}(u)_{s} \\coloneqq \\sum_{k \\in S} u_{k, s} \\mathit{dz}_{k}, s \\in C\n$$\n"
+    },
+    {
+      "id": "call_subscript_equation_typst",
+      "kind": "variant",
+      "description": "op(\"f\")(x)_s = y: a template-like head with a subscript but no := after it is an equation, not a template.",
+      "surface": "typst",
+      "input": "#import \"@preview/esm:0.1.0\": *\n#show: esm-document.with(esm: \"2.4.0\", name: \"fixture\")\n\n#model(\"M\")\n\n#param($s$)\n\n#param($x$)\n\n#param($y$)\n\n$ op(\"f\")(x)_s = y $\n",
+      "esm": {"esm": "2.4.0", "metadata": {"name": "fixture"}, "models": {"M": {"equations": [{"lhs": {"args": [{"args": ["x"], "op": "f"}, "s"], "op": "index"}, "rhs": "y"}], "variables": {"s": {"type": "parameter"}, "x": {"type": "parameter"}, "y": {"type": "parameter"}}}}},
+      "canonical": "#import \"@preview/esm:0.1.0\": *\n#show: esm-document.with(esm: \"2.4.0\", name: \"fixture\")\n\n#model(\"M\")\n\n#param($s$)\n\n#param($x$)\n\n#param($y$)\n\n$ op(\"f\")(x)[s] = y $\n"
+    },
+    {
+      "id": "call_subscript_equation_latex",
+      "kind": "variant",
+      "description": "\\operatorname{f}(x)_{s} = y: a template-like head with a subscript but no \\coloneqq after it is an equation, not a template.",
+      "surface": "markdown",
+      "input": "---\nesm: \"2.4.0\"\nname: \"fixture\"\n---\n\n::model[M]\n\n:param[$s$]{}\n\n:param[$x$]{}\n\n:param[$y$]{}\n\n$$\n\\operatorname{f}(x)_{s} = y\n$$\n",
+      "esm": {"esm": "2.4.0", "metadata": {"name": "fixture"}, "models": {"M": {"equations": [{"lhs": {"args": [{"args": ["x"], "op": "f"}, "s"], "op": "index"}, "rhs": "y"}], "variables": {"s": {"type": "parameter"}, "x": {"type": "parameter"}, "y": {"type": "parameter"}}}}},
+      "canonical": "---\nesm: \"2.4.0\"\nname: \"fixture\"\n---\n\n::model[M]\n\n:param[$s$]{}\n\n:param[$x$]{}\n\n:param[$y$]{}\n\n$$\n\\operatorname{f}(x)[s] = y\n$$\n"
+    },
+    {
       "id": "upright_e_latex",
       "kind": "variant",
       "description": "\\mathrm{e}^{x} reads as exp.",
