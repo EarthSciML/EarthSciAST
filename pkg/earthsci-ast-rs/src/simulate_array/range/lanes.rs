@@ -2915,8 +2915,8 @@ mod tests {
         assert_eq!(after_x.1 - before_x.1, 4, "no exchange while exporting");
     }
 
-    /// An observed of `t` declared with no shape, `E = faq_{i,j} cos(t + i
-    /// + 0.5 j)` over `lon x lat`, in a document that also declares index
+    /// An observed of `t` declared with no shape,
+    /// `E = faq_{i,j} cos(t + i + 0.5 j)` over `lon x lat`, in a document that also declares index
     /// sets of `lon`'s and `lat`'s sizes (`gf_lon`, `ring_y`): no axis of
     /// `E` can be named by its size alone, only by the axes the build
     /// inferred for it.
