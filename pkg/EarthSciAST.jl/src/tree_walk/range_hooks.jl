@@ -25,9 +25,23 @@ _range_state_boxes!(::_AnySpec, array_var_info) = array_var_info
 # `nothing` to leave the observed inlined.
 _range_observed_box(::_AnySpec, name, dims) = (ones(Int, length(dims)), copy(dims))
 
+# The full extents of a materialized array observed (`nothing` to leave it
+# inlined), from its definition `def` and declared `shape`.
+_range_observed_dims(::_AnySpec, name, def, shape, index_sets, derived_extents) =
+    _materialized_obs_dims(def, shape, index_sets, derived_extents)
+
 # The fill equations of a materialized array observed over its block `box`.
 _range_fill_equations(::_AnySpec, name, def, dims, box) =
     _materialized_fill_equations(name, def, dims)
+
+# The live buffers a lane program refills for every chunk of lanes
+# (range/lanes.jl): each lane's global indices, its time and its pre-gathered
+# inputs. They are per-call inputs like the state, so no cadence tier memoizes
+# a value that reads one: their names (`_range_lane_inputs`, for the observed
+# fill levels) and whether a gather's buffer is one of them
+# (`_range_is_lane_buffer`, for the scalar prelude).
+_range_lane_inputs(::_AnySpec) = ()
+_range_is_lane_buffer(::_AnySpec, buf) = false
 
 # The document and build options (`BuildOptions`) the front door
 # (`_front_door`) hands the build, recorded so a restriction re-lowers without

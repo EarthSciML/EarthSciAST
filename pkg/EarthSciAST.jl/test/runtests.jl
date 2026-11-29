@@ -106,6 +106,7 @@ const GROUPS = [
         "strip_and_expose_conformance_test.jl",
         "conformance_provider_forcing_test.jl",
         "conformance_ic_at_start_test.jl",
+        "conformance_ic_system_test.jl",
         "percell_route_refusal_test.jl",
         "percell_license_test.jl",
         "observed_program_test.jl",
@@ -260,6 +261,7 @@ const GROUPS = [
         "observed_materialization_test.jl",
         "gated_sibling_loaders_test.jl",
         "build_inspection_test.jl",
+        "setup_select_dynamic_test.jl",
         "observed_field_static_test.jl",
         "inline_tests_test.jl",
         "pde_inline_scalar_slot_collision_test.jl",
@@ -303,6 +305,7 @@ const GROUPS = [
         "template_array_calls_test.jl",
         "template_views_test.jl",
         "template_refs_compile_cases_test.jl",
+        "nested_reference_calls_test.jl",
         "expanded_model_seam_test.jl",
     ],
     :fixtures => [
@@ -318,6 +321,9 @@ _selected(group::Symbol) = isempty(_SELECTED) || String(group) in _SELECTED
 function _run_file(path::String)
     name = Symbol("Test_", replace(splitext(basename(path))[1], r"[^A-Za-z0-9_]" => "_"))
     m = Core.eval(Main, Expr(:module, true, name, Expr(:block)))
+    if basename(path) in ("cadence_refresh_test.jl", "concurrent_build_test.jl")
+        Core.eval(m, :(const _BATCH_TWO_THREAD_TESTS = true))
+    end
     return Base.include(m, path)
 end
 

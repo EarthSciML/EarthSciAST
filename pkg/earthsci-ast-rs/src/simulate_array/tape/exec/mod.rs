@@ -555,6 +555,111 @@ pub(in crate::simulate_array) struct TapeCtx {
     forcing_epoch: u64,
     /// The params slice the last call ran with (`None` before the first).
     last_params: Option<Vec<f64>>,
+    /// The SEGMENT values of other forcing epochs primed under the current
+    /// parameters, when the context keeps them ([`TapeCtx::keep_segments`]).
+    segments: Option<SegmentStore>,
+}
+
+/// How many other forcing epochs' SEGMENT values a context keeps
+/// ([`TapeCtx::keep_segments`]): the set on the other side of a forcing
+/// refresh, with one to spare. Past it the least recently used is dropped, so
+/// a caller holding many live sets (or a context whose own counter only ever
+/// moves on) keeps no more than this.
+const KEPT_SEGMENTS: usize = 2;
+
+/// The SEGMENT values of the other forcing epochs a context primed under its
+/// current parameters (see [`TapeCtx::keep_segments`]). The context's slab
+/// holds the epoch it last primed; each kept entry holds what the slab's
+/// SEGMENT ranges held when the context last left another epoch. A call on a
+/// kept epoch exchanges those ranges with the entry (which then holds the
+/// epoch the slab held), so returning to an epoch allocates nothing. The
+/// SEGMENT section is a function of the parameters and the forcing alone, so
+/// the exchanged-in values are, bit for bit, what running the section again
+/// would write.
+struct SegmentStore {
+    /// The slab ranges, in the program's own layout, of the SEGMENT section's
+    /// dedicated storages: the values a later section reads that depend on
+    /// the forcing. The rest of the slab is the CONST section's (the same
+    /// for every epoch under one parameter vector) or a section's scratch.
+    ranges: Vec<std::ops::Range<usize>>,
+    /// The parameter epoch every kept entry was primed under.
+    param_epoch: u64,
+    /// `(forcing epoch, its values of `ranges`, concatenated)`, least
+    /// recently used first; at most [`KEPT_SEGMENTS`].
+    kept: Vec<(u64, Vec<f64>)>,
+}
+
+impl SegmentStore {
+    fn new(prog: &TapeProgram) -> Self {
+        let mut spans: Vec<std::ops::Range<usize>> = prog
+            .slab
+            .storages
+            .iter()
+            .filter(|s| s.dedicated && s.cadence == Cadence::Segment && s.elems > 0)
+            .map(|s| s.offset..s.offset + s.elems)
+            .collect();
+        spans.sort_by_key(|r| r.start);
+        let mut ranges: Vec<std::ops::Range<usize>> = Vec::with_capacity(spans.len());
+        for r in spans {
+            match ranges.last_mut() {
+                Some(m) if m.end >= r.start => m.end = m.end.max(r.end),
+                _ => ranges.push(r),
+            }
+        }
+        SegmentStore {
+            ranges,
+            param_epoch: 0,
+            kept: Vec::new(),
+        }
+    }
+
+    /// Make `slab` the one primed for `forcing_epoch` if an entry is kept
+    /// for it under `param_epoch`, keeping the values it replaces under
+    /// `primed`, the epoch the slab held; `false` (and nothing moved)
+    /// otherwise.
+    fn swap_in(
+        &mut self,
+        param_epoch: u64,
+        primed: u64,
+        forcing_epoch: u64,
+        slab: &mut [f64],
+    ) -> bool {
+        if self.param_epoch != param_epoch {
+            return false;
+        }
+        let Some(k) = self.kept.iter().position(|e| e.0 == forcing_epoch) else {
+            return false;
+        };
+        let (_, mut vals) = self.kept.remove(k);
+        let mut at = 0;
+        for r in &self.ranges {
+            let n = r.len();
+            slab[r.clone()].swap_with_slice(&mut vals[at..at + n]);
+            at += n;
+        }
+        self.kept.push((primed, vals));
+        true
+    }
+
+    /// Keep `slab`'s SEGMENT values, primed for `primed` under
+    /// `param_epoch`, before the SEGMENT section runs again over them for
+    /// another epoch, dropping the least recently used entry when full.
+    fn keep(&mut self, param_epoch: u64, primed: u64, slab: &[f64]) {
+        if self.param_epoch != param_epoch {
+            self.param_epoch = param_epoch;
+            self.kept.clear();
+        }
+        let mut vals = if self.kept.len() >= KEPT_SEGMENTS {
+            self.kept.remove(0).1
+        } else {
+            Vec::with_capacity(self.ranges.iter().map(|r| r.len()).sum())
+        };
+        vals.clear();
+        for r in &self.ranges {
+            vals.extend_from_slice(&slab[r.clone()]);
+        }
+        self.kept.push((primed, vals));
+    }
 }
 
 impl TapeCtx {
@@ -568,7 +673,52 @@ impl TapeCtx {
             param_epoch: 0,
             forcing_epoch: 1,
             last_params: None,
+            segments: None,
         }
+    }
+
+    /// Keep the SEGMENT values of up to [`KEPT_SEGMENTS`] other forcing
+    /// epochs this context primes under its current parameters, so a call
+    /// that returns to one exchanges its values back in instead of running
+    /// the SEGMENT section again: for a context shared by calls that
+    /// alternate between forcing sets. Each entry holds the slab's SEGMENT
+    /// ranges only; the least recently used is dropped past the bound, and
+    /// [`Self::retain_segments`] drops entries sooner. Not used while
+    /// exports are active ([`Self::set_exports_active`]) or a call plan has
+    /// moved the slab: an exchange skips the SEGMENT section, its `Export`
+    /// publishes included.
+    pub(crate) fn keep_segments(&mut self) {
+        if self.segments.is_none() {
+            self.segments = Some(SegmentStore::new(&self.prog));
+        }
+    }
+
+    /// Drop the kept entry of every forcing epoch `keep` refuses.
+    pub(crate) fn retain_segments(&mut self, mut keep: impl FnMut(u64) -> bool) {
+        if let Some(store) = &mut self.segments {
+            store.kept.retain(|e| keep(e.0));
+        }
+    }
+
+    /// Whether this context holds SEGMENT values primed for `forcing_epoch`
+    /// under its current parameters: in its slab, or kept.
+    pub(crate) fn holds_segment(&self, forcing_epoch: u64) -> bool {
+        self.exec.primed_forcing_epoch == forcing_epoch
+            || self
+                .segments
+                .as_ref()
+                .is_some_and(|s| s.kept.iter().any(|e| e.0 == forcing_epoch))
+    }
+
+    /// The forcing epochs this context holds primed: its slab's, then every
+    /// kept entry's (least recently used first).
+    #[cfg(test)]
+    pub(crate) fn primed_segments(&self) -> Vec<u64> {
+        let mut out = vec![self.exec.primed_forcing_epoch];
+        if let Some(s) = &self.segments {
+            out.extend(s.kept.iter().map(|e| e.0));
+        }
+        out
     }
 
     /// Invalidate the SEGMENT section: the driver calls this after refreshing
@@ -592,6 +742,9 @@ impl TapeCtx {
         self.last_params = None;
         self.exec.primed_param_epoch = 0;
         self.exec.primed_forcing_epoch = 0;
+        if let Some(store) = &mut self.segments {
+            store.kept.clear();
+        }
         self.exec.scratch.funcs.clear();
         #[cfg(not(target_arch = "wasm32"))]
         for p in &mut self.exec.peers {
@@ -897,9 +1050,22 @@ pub(in crate::simulate_array) fn run_tape_inputs(
     }
     let (param_epoch, forcing_epoch) = (ctx.param_epoch, ctx.forcing_epoch);
     let TapeCtx {
-        prog, exec, mirror, ..
+        prog,
+        exec,
+        mirror,
+        segments,
+        ..
     } = ctx;
     let prog = &**prog;
+    // Kept SEGMENT values are ranges of the program's own layout, which a
+    // call plan may grow and move; and an exchange skips the section's
+    // `Export` publishes, which an active reader would miss.
+    #[cfg(not(target_arch = "wasm32"))]
+    let segments = segments
+        .as_mut()
+        .filter(|_| exec.plan.is_none() && !exec.exports_active);
+    #[cfg(target_arch = "wasm32")]
+    let segments = segments.as_mut().filter(|_| !exec.exports_active);
     #[cfg(not(target_arch = "wasm32"))]
     {
         let (ways, threads) = if exec.serial {
@@ -966,13 +1132,29 @@ pub(in crate::simulate_array) fn run_tape_inputs(
         exec.primed_forcing_epoch = forcing_epoch;
         #[cfg(test)]
         SECTION_PRIMES.with(|c| c.set((c.get().0 + 1, c.get().1)));
+        if let Some(store) = segments {
+            store.param_epoch = param_epoch;
+            store.kept.clear();
+        }
         run_range(&env, 0..prime_end, exec, dy);
         refill_primed(prog, exec);
     } else if exec.primed_forcing_epoch != forcing_epoch {
-        exec.primed_forcing_epoch = forcing_epoch;
-        #[cfg(test)]
-        SECTION_PRIMES.with(|c| c.set((c.get().0, c.get().1 + 1)));
-        run_range(&env, const_end..prime_end, exec, dy);
+        let primed = std::mem::replace(&mut exec.primed_forcing_epoch, forcing_epoch);
+        let swapped = match segments {
+            Some(store) => {
+                let swapped = store.swap_in(param_epoch, primed, forcing_epoch, &mut exec.slab);
+                if !swapped && primed != 0 {
+                    store.keep(param_epoch, primed, &exec.slab);
+                }
+                swapped
+            }
+            None => false,
+        };
+        if !swapped {
+            #[cfg(test)]
+            SECTION_PRIMES.with(|c| c.set((c.get().0, c.get().1 + 1)));
+            run_range(&env, const_end..prime_end, exec, dy);
+        }
         refill_primed(prog, exec);
     }
     // With nothing reading the published observeds, the output-only tail of

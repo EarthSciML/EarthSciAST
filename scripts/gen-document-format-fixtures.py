@@ -312,19 +312,41 @@ class Gen:
             text = text.replace(old, new)
         return text
 
-    def variant(self, area, cid, description, doc, surface, edits=(), text=None, reads_as=None):
+    def variant(
+        self,
+        area,
+        cid,
+        description,
+        doc,
+        surface,
+        edits=(),
+        text=None,
+        reads_as=None,
+        read_unmigrated=False,
+    ):
         """A hand-written spelling: the printed text with `edits` applied (or `text`), which
-        must read as `reads_as` (default: the document itself)."""
+        must read as `reads_as` (default: the document itself).
+
+        `read_unmigrated`: the input spells the deprecated `initialization_equations`
+        (a container the printer no longer writes), which a reader returns as read; the
+        expected document is `doc` itself, already written in canonical form except for
+        that field, and is checked as a JSON value against what esm-lean reads. The
+        `canonical` text is the printer's text for it, migrated (esm-spec §11.4.4)."""
         self._id(cid)
         esm = self.lean.canon(doc)
         canonical = self.lean.print(surface, esm)
         source = text if text is not None else self._edit(cid, canonical, edits)
         if source == canonical:
             raise SystemExit(f"{cid}: the variant input is the canonical text")
-        expect = self.lean.canon(reads_as) if reads_as is not None else esm
         got = self.lean.parse(surface, source)
         if got is None:
             raise SystemExit(f"{cid}: esm-lean refuses the variant input:\n{source}")
+        if read_unmigrated:
+            if json.loads(enc(got)) != doc:
+                raise SystemExit(f"{cid}: the variant reads as\n{enc(got)}\nnot\n{enc(doc)}")
+            expect = got
+        else:
+            expect = self.lean.canon(reads_as) if reads_as is not None else esm
         if not same(got, expect):
             raise SystemExit(f"{cid}: the variant reads as\n{enc(got)}\nnot\n{enc(expect)}")
         canon_expect = self.lean.print(surface, expect)
@@ -727,6 +749,106 @@ def operators(g):
         index_sets=dict(
             SETS, R={"kind": "ragged", "of": ["S"], "offsets": "off", "values": "vals"}
         ),
+    )
+    E(
+        "faq_set_upright",
+        'A word-named index set is upright in Typst (k in upright("lev")), as is the set '
+        "of a ragged range; an output index's range row too. LaTeX prints it as a name.",
+        faq(
+            op("*", idx("u", "k", "s"), idx("q", "k", "m")),
+            {"k": {"from": "lev"}, "m": {"from": "bins", "of": ["k"]}, "s": {"from": "tracer"}},
+            output_idx=["s"],
+        ),
+        names=("u", "q"),
+        index_sets={
+            "lev": {"kind": "interval", "size": 3},
+            "tracer": {"kind": "interval", "size": 2},
+            "bins": {"kind": "ragged", "of": ["lev"], "offsets": "off", "values": "vals"},
+        },
+    )
+    E(
+        "faq_set_upright_dotted",
+        "Each segment of a scoped set name follows the set rule on its own: a word segment "
+        'is upright (upright("lev")"."upright("top")), a letter keeps its name form '
+        '(a"."upright("bins")).',
+        faq(
+            op("*", idx("u", "k"), idx("q", "k", "m")),
+            {"k": {"from": "lev.top"}, "m": {"from": "a.bins", "of": ["k"]}},
+        ),
+        names=("u", "q"),
+        index_sets={
+            "lev.top": {"kind": "interval", "size": 3},
+            "a.bins": {"kind": "ragged", "of": ["lev.top"], "offsets": "off", "values": "vals"},
+        },
+    )
+    E(
+        "faq_defining_bare",
+        "An equation x = faq whose faq reduces nothing and carries nothing else: the defining "
+        "form is the body alone, y_i = w_i, i in S.",
+        faq(idx("w", "i"), {"i": {"from": "S"}}, output_idx=["i"]),
+        names=("w",),
+        index_sets=SETS,
+    )
+    E(
+        "faq_bracket_derivative",
+        "Output indices on a right side whose left side is not a name (here a derivative): "
+        "the bracket form, [ … ]_(i in S).",
+        faq(idx("w", "i", "j"), {"i": {"from": "S"}, "j": {"from": "C"}}, output_idx=["i"]),
+        names=("w",),
+        index_sets=SETS,
+        lhs=op("D", "y", wrt="t"),
+    )
+    E(
+        "faq_bracket_limits_noreduce",
+        "A \\limits faq with output indices that reduces nothing keeps the bracket form: "
+        "y_j = limits(sum) w_j, j in C would read as a sum.",
+        faq(idx("w", "j"), {"j": {"from": "C"}}, output_idx=["j"], args=["w"]),
+        names=("w",),
+        index_sets=SETS,
+    )
+    E(
+        "faq_bracket_reduction_body",
+        "A faq with output indices whose body is itself a reduction and that reduces nothing "
+        "else keeps the bracket form: y_j = sum sum_(i in S) …, j in C would read as two sums.",
+        faq(
+            faq(idx("w", "i", "j"), {"i": {"from": "S"}}),
+            {"j": {"from": "C"}},
+            output_idx=["j"],
+        ),
+        names=("w",),
+        index_sets=SETS,
+    )
+    E(
+        "faq_bracket_output_filter_only",
+        "A filter on a faq that reduces nothing keeps the bracket form: "
+        "y_j = sum_(j > 1) w_j, j in C would read as a sum over j.",
+        faq(idx("w", "j"), {"j": {"from": "C"}}, output_idx=["j"], filter=op(">", "j", 1)),
+        names=("w",),
+        index_sets=SETS,
+    )
+    E(
+        "faq_defining_unranged_output",
+        "An output index with no range stays on the left side with no row: "
+        "y_(i, j) = sum_(k in S) w_(i, j, k), i in S.",
+        faq(
+            idx("w", "i", "j", "k"),
+            {"i": {"from": "S"}, "k": {"from": "S"}},
+            output_idx=["i", "j"],
+        ),
+        names=("w",),
+        index_sets=SETS,
+    )
+    E(
+        "faq_set_shapes",
+        "A set named by a subscript shape (x_i) or a formula (NO) prints as that name, not "
+        "upright text.",
+        op(
+            "+",
+            faq(idx("w", "i"), {"i": {"from": "x_i"}}),
+            faq(idx("w", "j"), {"j": {"from": "NO"}}),
+        ),
+        names=("w",),
+        index_sets={"x_i": {"kind": "interval", "size": 3}, "NO": {"kind": "interval", "size": 2}},
     )
     E(
         "faq_call_semiring",
@@ -1612,6 +1734,75 @@ def documents(g):
         document(models={"Box": box_model(description="The box model.")}),
     )
     P(
+        "description_verbatim",
+        "A description whose text is safe to typeset as Typst markup is written verbatim in "
+        "Typst, #description[...]: code spans, nested brackets, lists and an underscore "
+        "inside a word are kept as written.",
+        document(
+            models={
+                "Box": box_model(
+                    description="Mixes `q` over [lev, [tracer]]; see grids/column_1d.\n- one\n- two"
+                )
+            }
+        ),
+    )
+    P(
+        "description_string",
+        "A description that is not safe to typeset as Typst markup (here a * for "
+        "multiplication, a $, a #, an @, an underscore outside a word, a // and a <) is "
+        'written in Typst as a string, #description("...").',
+        document(
+            models={"Box": box_model(description='Loss is k * c, $5 per #2 @ x_ y // "z" <a>')}
+        ),
+    )
+    V(
+        "description_escaped",
+        "A Typst description written with its markup characters escaped by a backslash, as "
+        "earlier documents were, reads as the unescaped text.",
+        document(models={"Box": box_model(description="First-order *loss* [x]")}),
+        typ,
+        [
+            (
+                '#description("First-order *loss* [x]")',
+                "#description[First\\-order \\*loss\\* \\[x\\]]",
+            )
+        ],
+    )
+    P(
+        "description_string_shorthand",
+        "A description with a Typst shorthand (here ~, -- and ...) or a bracket inside a "
+        "code span is written in Typst as a string: as markup it would typeset differently "
+        "from the text, or not compile.",
+        document(models={"Box": box_model(description="Valid for ~10--20 km... see index [`]`].")}),
+    )
+    V(
+        "description_raw_span",
+        "In a hand-written Typst description, a code span's characters are literal (a "
+        "backslash or bracket inside one is kept as written), and outside one \\u{...} is a "
+        "code point.",
+        document(models={"Box": box_model(description="Use `\\n` or `]` here, caf\u00e9.")}),
+        typ,
+        [
+            (
+                '#description("Use `\\\\n` or `]` here, caf\u00e9.")',
+                "#description[Use `\\n` or `]` here, caf\\u{e9}.]",
+            )
+        ],
+    )
+    V(
+        "description_like_prose",
+        "A line that only starts like a description opener (here #description-note[...]) is "
+        "prose, which the reader skips.",
+        document(models={"Box": box_model(description="The box model.")}),
+        typ,
+        [
+            (
+                "#description[The box model.]",
+                "#description-note[An aside.]\n\n#description[The box model.]",
+            )
+        ],
+    )
+    P(
         "declarations",
         "Variables and parameters are :var and :param directives (Typst #var, #param), "
         "the other fields attributes; a list-valued field is a quoted flow collection.",
@@ -1770,19 +1961,132 @@ def documents(g):
             },
         ),
     )
-    P(
+    # The deprecated initialization_equations (esm-spec §11.4.4): the canonical form, and
+    # so the printers, rewrite them, so the printer never writes an initialization
+    # container for a document the loader reads. Each case keeps the document as written.
+    g.printed(
+        a,
         "initialization",
-        "Initialization equations sit in an initialization container, one per equation.",
+        "Initialization equations of a model with a time derivative print as ic equations "
+        "among its equations: an unknown w as ic(w), D(w) as ic(D(w)), a parameter kept.",
         document(
             models={
                 "M": box_model(
                     initialization_equations=[
                         {"lhs": "c", "rhs": 1},
-                        {"lhs": "u", "rhs": op("*", 2, "c")},
+                        {"lhs": op("D", "c", wrt="t"), "rhs": op("-", op("*", "u", "c"))},
                     ]
                 )
             }
         ),
+        written=True,
+    )
+    g.printed(
+        a,
+        "initialization_scoped",
+        "The migration reaches scoped unknowns (an inline subsystem's, a reaction system's "
+        "species), index operands, the arguments an operator call binds, and the "
+        "initialization equations of an inline subsystem.",
+        document(
+            models={
+                "M": box_model(
+                    variables={
+                        "c": {"type": "unknown", "units": "kg/m^3", "default": 0},
+                        "u": {"type": "parameter", "units": "m/s", "default": 1},
+                        "v": {"type": "unknown", "shape": ["x"]},
+                    },
+                    equations=[
+                        {"lhs": op("D", "c", wrt="t"), "rhs": op("-", op("*", "u", "c"))},
+                        {"lhs": op("D", "v", wrt="t"), "rhs": 0},
+                    ],
+                    operators={"loss": {"params": ["r", "w"], "body": op("-", op("*", "r", "w"))}},
+                    subsystems={
+                        "S": {
+                            "variables": {"w": {"type": "unknown"}, "k": {"type": "parameter"}},
+                            "equations": [{"lhs": op("D", "w", wrt="t"), "rhs": "k"}],
+                            "initialization_equations": [{"lhs": "w", "rhs": "k"}],
+                        }
+                    },
+                    initialization_equations=[
+                        {"lhs": "c", "rhs": op("+", "S.w", "R.NO")},
+                        {"lhs": idx("v", 1), "rhs": tmpl("loss", r="u", w="c")},
+                    ],
+                )
+            },
+            reaction_systems={"R": {"species": {"NO": {"default": 0}}, "reactions": []}},
+            index_sets={"x": {"kind": "interval", "size": 2}},
+        ),
+        written=True,
+    )
+    g.printed(
+        a,
+        "initialization_guesses",
+        "Initialization equations of a model with no time derivative print as guesses "
+        "entries; a guess the model already has is kept.",
+        document(
+            models={
+                "M": {
+                    "variables": {
+                        "x": {"type": "unknown"},
+                        "y": {"type": "unknown"},
+                        "k": {"type": "parameter", "default": 4},
+                    },
+                    "equations": [
+                        {"lhs": op("*", "x", "y"), "rhs": "k"},
+                        {"lhs": "x", "rhs": "y"},
+                    ],
+                    "guesses": {"x": 3},
+                    "initialization_equations": [
+                        {"lhs": "x", "rhs": 2},
+                        {"lhs": "y", "rhs": op("*", 2, "k")},
+                    ],
+                }
+            }
+        ),
+        written=True,
+    )
+    g.printed(
+        a,
+        "initialization_parameter",
+        "Below esm 2.5.0, an initial condition of a parameter (ic(k) among the equations, "
+        "k or ic(k) among the initialization equations) prints as the parameter's default.",
+        document(
+            models={
+                "M": box_model(
+                    variables={
+                        "c": {"type": "unknown", "units": "kg/m^3", "default": 0},
+                        "u": {"type": "parameter", "units": "m/s", "default": 1},
+                        "k": {"type": "parameter", "default": 5},
+                    },
+                    equations=[
+                        {"lhs": op("D", "c", wrt="t"), "rhs": op("-", op("*", "u", "k", "c"))},
+                        {"lhs": op("ic", "k"), "rhs": 3},
+                    ],
+                    initialization_equations=[
+                        {"lhs": "u", "rhs": 2},
+                        {"lhs": "c", "rhs": 1},
+                    ],
+                )
+            }
+        ),
+        written=True,
+    )
+    g.printed(
+        a,
+        "initialization_refused",
+        "A document whose initialization equation the loader refuses (no time derivative, "
+        "left-hand side not a bare unknown) is not migrated: it prints its initialization "
+        "container.",
+        document(
+            models={
+                "M": {
+                    "variables": {"x": {"type": "unknown"}, "k": {"type": "parameter"}},
+                    "equations": [{"lhs": op("*", "x", "x"), "rhs": "k"}],
+                    "initialization_equations": [{"lhs": op("*", 2, "x"), "rhs": 1}],
+                }
+            }
+        ),
+        written=True,
     )
     P(
         "constraints",
@@ -1930,6 +2234,38 @@ def documents(g):
                     guesses={"c": op("+", "u", 1)},
                 )
             }
+        ),
+    )
+    P(
+        "block_math_comparison_faq",
+        "An == in a path block is a comparison, not an equation: a faq with output indices "
+        "on its right side keeps the bracket form, never the defining form y_i = …, i in S.",
+        document(
+            models={
+                "M": box_model(
+                    variables={
+                        "c": {"type": "unknown", "units": "kg/m^3", "default": 0},
+                        "u": {"type": "parameter", "units": "m/s", "default": 1},
+                        "w": {"type": "parameter"},
+                        "y": {"type": "parameter"},
+                    },
+                    discrete_events=[
+                        {
+                            "name": "match",
+                            "trigger": {
+                                "type": "condition",
+                                "expression": op(
+                                    "==",
+                                    "y",
+                                    faq(idx("w", "i"), {"i": {"from": "S"}}, output_idx=["i"]),
+                                ),
+                            },
+                            "affects": [{"lhs": "c", "rhs": 0}],
+                        }
+                    ],
+                )
+            },
+            index_sets=SETS,
         ),
     )
     P(
@@ -2150,18 +2486,24 @@ def documents(g):
             "M": box_model(
                 initialization_equations=[
                     {"lhs": "c", "rhs": 1},
-                    {"lhs": "u", "rhs": op("*", 2, "c")},
+                    {"lhs": op("D", "c", wrt="t"), "rhs": 0},
                 ]
             )
         }
     )
+    # The printer no longer writes the container (the canonical form migrates the field),
+    # so the input is written by hand; the reader returns the field as read.
     V(
         "container_several_displays",
         "An initialization container holding several displays, blank "
-        "lines between, reads as consecutive initialization equations.",
+        "lines between, reads as consecutive initialization equations "
+        "(the deprecated field, as read; the printer writes them migrated).",
         init,
         md,
-        [("$$\n:::\n\n:::initialization\n$$", "$$\n\n$$")],
+        (),
+        text=g.lean.print(md, g.lean.canon(document(models={"M": box_model()})))
+        + "\n:::initialization\n$$\nc = 1\n$$\n\n$$\n\\frac{\\mathrm{d} c}{\\mathrm{d} t} = 0\n$$\n:::\n",
+        read_unmigrated=True,
     )
     V(
         "coefficient_one_markdown",
@@ -2572,10 +2914,11 @@ def refusals(g):
     R(
         "unclosed_container",
         "An initialization container with no closing :::.",
-        document(models={"M": box_model(initialization_equations=[{"lhs": "c", "rhs": 1}])}),
+        None,
         md,
         "parse_error",
-        [("c = 1\n$$\n:::", "c = 1\n$$")],
+        text=g.lean.print(md, g.lean.canon(document(models={"M": box_model()})))
+        + "\n:::initialization\n$$\nc = 1\n$$\n",
     )
     R(
         "reaction_table",
@@ -2625,6 +2968,87 @@ def refusals(g):
         "parse_error",
         [("limits(sum)_(i in S) w_i", "limits(sum)_(i in S)^({f}) w_i")],
     )
+    # The defining form of an equation x = faq reads only what the printer writes: each
+    # left-side subscript a name or 1, no name twice, each row the range of one of them,
+    # and a right-side reduction ranging over an index of its own, not an output index.
+    dfn = expr_doc(
+        faq(idx("w", "i", "j"), {"i": {"from": "S"}, "j": {"from": "C"}}, output_idx=["j"]),
+        ("w",),
+        index_sets=SETS,
+    )
+    R(
+        "defining_out_expression",
+        "A left-side subscript that is an expression is no output index.",
+        dfn,
+        typ,
+        "parse_error",
+        [("$ y_j = ", "$ y_(j + 1) = ")],
+    )
+    R(
+        "defining_out_number",
+        "A left-side subscript that is a number other than 1 is no output index.",
+        dfn,
+        md,
+        "parse_error",
+        [("y_{j} = ", "y_{2} = ")],
+    )
+    R(
+        "defining_out_twice",
+        "A name twice among the left side's subscripts is refused.",
+        dfn,
+        typ,
+        "parse_error",
+        [("$ y_j = ", "$ y_(j, j) = ")],
+    )
+    R(
+        "defining_row_not_output",
+        "A range row after the right side for a name not among the left side's subscripts "
+        "is refused (it would be a hidden reduction).",
+        dfn,
+        typ,
+        "parse_error",
+        [(", j in C $", ", k in C $")],
+    )
+    R(
+        "defining_row_twice",
+        "Two range rows for one output index are refused.",
+        dfn,
+        md,
+        "parse_error",
+        [(r", j \in C", r", j \in C, j \in S")],
+    )
+    R(
+        "defining_sum_no_range",
+        "A right-side reduction with no range of its own is refused in the defining form.",
+        dfn,
+        typ,
+        "parse_error",
+        [("sum_(i in S) w_(i, j)", "sum w_(i, j)")],
+    )
+    R(
+        "defining_limits_no_range",
+        "A \\limits reduction with no range of its own is refused in the defining form.",
+        dfn,
+        md,
+        "parse_error",
+        [(r"\sum_{i \in S} w_{i, j}", r"\sum\limits w_{i, j}")],
+    )
+    R(
+        "defining_sum_filter_only",
+        "A right-side reduction with only a filter is refused in the defining form.",
+        dfn,
+        typ,
+        "parse_error",
+        [("sum_(i in S) w_(i, j)", "sum_(j > 1) w_(i, j)")],
+    )
+    R(
+        "defining_sum_over_output",
+        "A right-side reduction ranging over an output index is refused.",
+        dfn,
+        md,
+        "parse_error",
+        [(r"y_{j} = \sum_{i \in S}", r"y_{j, i} = \sum_{i \in S}")],
+    )
     bset = expr_doc(
         faq(
             idx("w", "i", "j"),
@@ -2634,6 +3058,8 @@ def refusals(g):
         ),
         ("w", "f"),
         index_sets=SETS,
+        # a derivative on the left keeps the bracket form (only `x = faq` has a defining form)
+        lhs=op("D", "y", wrt="t"),
     )
     R(
         "bracket_inner_set",
@@ -2682,6 +3108,8 @@ def refusals(g):
         ),
         ("w",),
         index_sets=SETS,
+        # a derivative on the left keeps the bracket form (only `x = faq` has a defining form)
+        lhs=op("D", "y", wrt="t"),
     )
     R(
         "bracket_set_limits",
@@ -2801,6 +3229,40 @@ def refusals(g):
             (r"\begin{bmatrix}", r"\left[\begin{array}{cc}"),
             (r"\end{bmatrix}", r" \end{array}\right]"),
         ],
+    )
+    st = expr_doc(
+        faq(idx("w", "i"), {"i": {"from": "lev"}}),
+        ("w",),
+        index_sets={"lev": {"kind": "interval", "size": 3}},
+    )
+    for cid, spelled, why in [
+        ("letter", "a", "a letter prints as a name (a), never upright"),
+        ("greek", "alpha", "a Greek name prints as its symbol (alpha)"),
+        ("euler", "e", "a letter prints as a name, never upright"),
+        ("subscript_shape", "x_i", 'the x_i shape prints x_(upright("i"))'),
+        ("formula", "NO2", 'a formula prints upright("NO")_2'),
+        ("empty", "", "an empty name is no name"),
+        ("digit_start", "2lev", "a name starts with a letter or _"),
+        ("space", "le v", "a name is an identifier"),
+        ("non_ascii", "l\u00e9v", "a name is an ASCII identifier"),
+    ]:
+        R(
+            f"set_upright_{cid}_typst",
+            "An upright set name is read only as the printer writes one, a word that would "
+            f"otherwise print italic: {why}.",
+            st,
+            typ,
+            "parse_error",
+            [('upright("lev")', f'upright("{spelled}")')],
+        )
+    R(
+        "set_upright_dotted_letter_typst",
+        "Each segment of an upright scoped set name is read by the set rule: a letter "
+        "segment is never upright.",
+        st,
+        typ,
+        "parse_error",
+        [('upright("lev")', 'upright("lev")"."upright("a")')],
     )
     return a
 

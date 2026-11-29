@@ -66,8 +66,9 @@ position: scalar `faq` (empty `output_idx`) is expanded inline;
 `index(faq(...), k...)` and `index(makearray(...), k...)` are
 resolved at build time, and so are `index(reshape|transpose|concat(...), k...)`
 (each is a gather of its operand) and `broadcast` (lowered to its `fn`). A bare
-`reshape`, `transpose` or `concat` outside an `index` is refused at build with
-`unevaluable_operator`.
+`transpose` defining a declared array observed uses the same per-cell gather.
+In scalar positions, a bare `reshape`, `transpose` or `concat` is refused at
+build with `unevaluable_operator`.
 
 The returned `f!` closure reads `u`, the captured parameter vector
 `p` (a NamedTuple keyed by parameter name), and `t`, and writes
@@ -432,10 +433,11 @@ function _front_door(
         if _tmpl_reg !== nothing
             # The pre-passes read the model as the build does: references
             # compiled as calls, with the template table in the build state
-            # (`_tpl_prepare_model!`, on a copy and against a copy of the
-            # registry; the impl prepares its own from `file`).
+            # (`_tpl_prepare_model!`, on a copy; the template table registers
+            # into a copy of the registry of its own, and the impl prepares its
+            # own from `file`).
             model = _expansion_copy(model)
-            model, _ = _tpl_prepare_model!(model, copy(_tmpl_reg), file.index_sets, Dict{String, Int}(); refuse = false)
+            model, _ = _tpl_prepare_model!(model, _tmpl_reg, file.index_sets, Dict{String, Int}(); refuse = false)
         end
     end
 

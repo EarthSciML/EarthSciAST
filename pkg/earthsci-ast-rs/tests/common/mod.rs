@@ -193,6 +193,14 @@ pub struct LinearProvider {
     /// Row-major.
     pub base: Vec<f64>,
     pub slope: f64,
+    /// A provider primed at this time (`primed_at`): it holds the record in
+    /// effect there before any refresh ([`DataProvider::sample`]), lists the
+    /// time among its refresh times and answers "unchanged" for the record it
+    /// last delivered, the primed one first, as EarthSciIO's providers do for
+    /// a run window that starts between two records.
+    pub primed_at: Option<f64>,
+    /// The time of the record last delivered (primed providers only).
+    pub last: Option<f64>,
 }
 
 impl LinearProvider {
@@ -218,6 +226,8 @@ impl LinearProvider {
                 .collect(),
             base,
             slope: p["slope"].as_f64().unwrap(),
+            primed_at: p["primed_at"].as_f64(),
+            last: p["primed_at"].as_f64(),
         }
     }
 
@@ -230,14 +240,33 @@ impl LinearProvider {
 
 impl DataProvider for LinearProvider {
     fn sample(&mut self) -> Result<ArrayD<f64>, ProviderError> {
+        if let Some(t) = self.primed_at {
+            return Ok(self.at(t));
+        }
         assert!(self.slope == 0.0, "only a const provider is materialized");
         Ok(self.at(0.0))
     }
     fn refresh(&mut self, t: f64) -> Result<Option<ArrayD<f64>>, ProviderError> {
+        if self.primed_at.is_some() {
+            if self.last == Some(t) {
+                return Ok(None);
+            }
+            self.last = Some(t);
+        }
         Ok(Some(self.at(t)))
     }
     fn refresh_times(&self) -> Vec<f64> {
-        self.times.clone()
+        let mut out = self.times.clone();
+        if let Some(t) = self.primed_at
+            && !out.contains(&t)
+        {
+            out.push(t);
+            out.sort_by(f64::total_cmp);
+        }
+        out
+    }
+    fn primed(&self) -> bool {
+        self.primed_at.is_some()
     }
 }
 
@@ -426,4 +455,41 @@ pub fn read_old_spellings(doc: &mut Value) {
         }
     }
     walk(doc, false, None);
+}
+
+/// `expected`, a document as written, with each model (at any `subsystems`
+/// depth) that carries the deprecated `initialization_equations` brought to
+/// what `loaded` (the same document after a load) holds there: the field
+/// removed and the model's `equations`, `guesses` and `variables` taken from
+/// `loaded`. The rewrite itself (esm-spec §11.4.4) is the loader's, pinned
+/// by the `ic_system` conformance manifest's loads; a round trip compares
+/// everything else.
+#[allow(dead_code)]
+pub fn adopt_migrated_models(expected: &mut Value, loaded: &Value) {
+    fn model(e: &mut Value, l: &Value) {
+        let Some(o) = e.as_object_mut() else { return };
+        if let Some(Value::Object(subs)) = o.get_mut("subsystems") {
+            for (k, sub) in subs.iter_mut() {
+                model(sub, &l["subsystems"][k.as_str()]);
+            }
+        }
+        if o.remove("initialization_equations").is_none() {
+            return;
+        }
+        for field in ["equations", "guesses", "variables"] {
+            match l.get(field) {
+                Some(v) => {
+                    o.insert(field.to_string(), v.clone());
+                }
+                None => {
+                    o.remove(field);
+                }
+            }
+        }
+    }
+    if let Some(Value::Object(models)) = expected.get_mut("models") {
+        for (k, m) in models.iter_mut() {
+            model(m, &loaded["models"][k.as_str()]);
+        }
+    }
 }

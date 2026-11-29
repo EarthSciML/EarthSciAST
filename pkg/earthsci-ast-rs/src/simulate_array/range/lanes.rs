@@ -16,7 +16,12 @@
 //! non-state array whose subscripts depend on the lane's cell alone into a
 //! per-lane buffer: [`LaneProgram::gather_lane_inputs`] fills the buffers once
 //! per batch, and [`LaneProgram::eval_gathered_into`] runs the program with
-//! those reads replaced by reads of the buffers.
+//! those reads replaced by reads of the buffers. A plain call gathers for
+//! itself and runs the same program, so a call's work is proportional to its
+//! lanes: the whole-domain values the hoisted reads reach (state-free
+//! observeds of the data) live once per lane program, in the gather
+//! program's context, computed once per parameter vector and forcing set
+//! and shared by every workspace.
 
 use super::forcing::{ForcingSet, ForcingSlot, RhsError, shape};
 use super::tile::{declined_error, plain_precision, refused, shell};
@@ -72,14 +77,18 @@ pub struct LaneProgram {
 
 struct LaneInner {
     id: u64,
-    main: Arc<TapeProgram>,
-    pre: Arc<TapeProgram>,
-    gather: Arc<TapeProgram>,
-    /// The forcing slot each forcing load of `main`, `pre` and `gather`
-    /// reads.
-    slot_of: [Vec<u32>; 3],
-    /// The programs for a batch whose lanes are at different times.
-    timed: Timed,
+    /// The rules rewritten over the lane axis, every hoisted read taken
+    /// from its lane buffer: what every call runs.
+    prog: Arc<TapeProgram>,
+    /// The gather program's context, which every gather of this program
+    /// and its clones runs in (see [`Shared`]). The gather program has one
+    /// rule per hoisted read, and the whole-domain state-free observeds
+    /// those reads reach.
+    shared: Shared,
+    /// The forcing slot each forcing load of `prog` and `gather` reads.
+    slot_of: [Vec<u32>; 2],
+    /// How `prog` reads the time (U19).
+    timing: LaneTime,
     blocks: Blocks,
     layout: LaneLayout,
     default_set: ForcingSet,
@@ -94,6 +103,92 @@ struct LaneInner {
     precision: crate::precision::Precision,
 }
 
+/// How a lane program reads `t` (U19).
+enum LaneTime {
+    /// Every rule reads `t` per lane, and every observed that depends on
+    /// it is computed per lane: one program serves every batch, its lanes
+    /// at one time or at several.
+    PerLane,
+    /// No rule reads `t`, or some state-free observed that depends on it
+    /// has no lane form: that observed (with every observed of `t` it
+    /// reads) stays whole-domain, evaluated at the call's one time, so a
+    /// batch's lanes must share one time. The reason, when there is one,
+    /// is the error a batch at mixed times returns.
+    Once(Option<String>),
+}
+
+/// The gather program's context, shared by every workspace and lane input
+/// of one lane program (and its clones): it holds the whole-domain values
+/// of the state-free observeds the hoisted reads reach, computed once per
+/// parameter vector and forcing set (the tape's CONST and SEGMENT
+/// sections), so no workspace holds a whole-domain array. A gather is a
+/// short critical section: it reads each hoisted value at each lane's cell.
+///
+/// Calls may alternate between forcing sets (a lane pool whose lanes
+/// straddle a forcing refresh evaluates some stages on the old set and some
+/// on the new one), so the context keeps the SEGMENT values of the last few
+/// sets it left ([`TapeCtx::keep_segments`], least recently used dropped
+/// first), and returning to one exchanges its values back in rather than
+/// computing them over the domain again. A set's values are also dropped,
+/// at the next gather, once no clone of the set is left: its epoch can never
+/// be passed again.
+struct Shared {
+    state: std::sync::Mutex<SharedState>,
+}
+
+struct SharedState {
+    ctx: Box<TapeCtx>,
+    /// The sets the context holds SEGMENT values for, by epoch, with what
+    /// tells whether some clone of each is alive.
+    sets: Vec<(u64, std::sync::Weak<[Arc<[f64]>]>)>,
+}
+
+impl Shared {
+    fn new(gather: &Arc<TapeProgram>) -> Self {
+        let mut ctx = TapeCtx::new(Arc::clone(gather));
+        ctx.set_serial();
+        ctx.keep_segments();
+        Shared {
+            state: std::sync::Mutex::new(SharedState {
+                ctx: Box::new(ctx),
+                sets: Vec::new(),
+            }),
+        }
+    }
+
+    /// The context, ready for a call on `forcing`: its primed sections
+    /// forgotten if a call panicked in it, the values of dropped sets
+    /// released, and `forcing` recorded.
+    fn lock(&self, forcing: &ForcingSet) -> std::sync::MutexGuard<'_, SharedState> {
+        let mut g = match self.state.lock() {
+            Ok(g) => g,
+            Err(poisoned) => {
+                self.state.clear_poison();
+                let mut g = poisoned.into_inner();
+                g.ctx.invalidate_sections();
+                g
+            }
+        };
+        g.forget_dropped();
+        let epoch = forcing.epoch();
+        if !g.sets.iter().any(|s| s.0 == epoch) {
+            g.sets.push((epoch, forcing.liveness()));
+        }
+        g
+    }
+}
+
+impl SharedState {
+    /// Drop the kept values of every set no clone of which is left, and
+    /// forget every set the context no longer holds values for.
+    fn forget_dropped(&mut self) {
+        let SharedState { ctx, sets } = self;
+        sets.retain(|s| s.1.strong_count() > 0);
+        ctx.retain_segments(|e| sets.iter().any(|s| s.0 == e));
+        sets.retain(|s| ctx.holds_segment(s.0));
+    }
+}
+
 impl std::fmt::Debug for LaneProgram {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LaneProgram")
@@ -104,6 +199,13 @@ impl std::fmt::Debug for LaneProgram {
     }
 }
 
+/// A gather's per-lane buffers: its state (the cells, after room for the
+/// values) and the values it writes, one run of `capacity` per hoisted read.
+pub(super) struct GatherBufs {
+    state: Vec<f64>,
+    values: Vec<f64>,
+}
+
 /// The per-lane buffers of a lane program's pre-gather plan: one run of
 /// `capacity` values per hoisted read. Filled by
 /// [`LaneProgram::gather_lane_inputs`], read by
@@ -112,17 +214,15 @@ impl std::fmt::Debug for LaneProgram {
 pub struct LaneInputs {
     owner: u64,
     forcing: Option<ForcingSet>,
-    values: Vec<f64>,
-    state: Vec<f64>,
+    bufs: GatherBufs,
     /// The gather's parameters, rounded to their precisions.
     ingress: Ingress,
-    ctx: Box<TapeCtx>,
 }
 
 impl std::fmt::Debug for LaneInputs {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LaneInputs")
-            .field("len", &self.values.len())
+            .field("len", &self.bufs.values.len())
             .finish()
     }
 }
@@ -130,31 +230,12 @@ impl std::fmt::Debug for LaneInputs {
 impl LaneInputs {
     /// The gathered values: hoisted read `k`'s lanes at `k * capacity ..`.
     pub fn values(&self) -> &[f64] {
-        &self.values
+        &self.bufs.values
     }
 }
 
-/// A lane program's programs for a batch at mixed times (U19). `main` and
-/// `pre` evaluate every lane at the call's one time; a batch whose lanes'
-/// times all equal runs them too.
-enum Timed {
-    /// No rule reads `t`: `main` and `pre` serve every batch.
-    Same,
-    /// The rules rewritten with `t` and every observed that depends on it
-    /// read per lane, and the forcing slots of their loads.
-    Own {
-        main: Arc<TapeProgram>,
-        pre: Arc<TapeProgram>,
-        slot_of: [Vec<u32>; 2],
-    },
-    /// Some observed that depends on `t` has no lane form: why, for the
-    /// error a batch at mixed times returns.
-    Unavailable(String),
-}
-
-const MAIN: usize = 0;
-const PRE: usize = 1;
-const GATHER: usize = 2;
+const PROG: usize = 0;
+const GATHER: usize = 1;
 
 impl LaneProgram {
     /// The lane layout (RFC U3 §6): each variable a column-major block whose
@@ -179,29 +260,30 @@ impl LaneProgram {
         self.inner.default_set.slots()
     }
 
+    fn gather_bufs(&self) -> GatherBufs {
+        let inner = &*self.inner;
+        GatherBufs {
+            state: vec![0.0; inner.capacity * (inner.n_inputs + inner.sets.len())],
+            values: vec![0.0; inner.capacity * inner.n_inputs],
+        }
+    }
+
     /// Buffers for [`Self::eval_into`] and [`Self::eval_gathered_into`].
     pub fn new_workspace(&self) -> RhsWorkspace {
         let inner = &*self.inner;
         let n = inner.blocks.u_len
             + inner.blocks.aux_len
             + inner.capacity * (inner.sets.len() + 1 + inner.n_inputs);
-        let serial = |t: &Arc<TapeProgram>| {
-            let mut ctx = TapeCtx::new(Arc::clone(t));
-            ctx.set_serial();
-            Box::new(ctx)
-        };
+        let mut ctx = TapeCtx::new(Arc::clone(&inner.prog));
+        ctx.set_serial();
         RhsWorkspace {
             owner: inner.id,
             state: vec![0.0; n],
             dy: Vec::new(),
             ingress: Default::default(),
             exec: WsExec::Lanes {
-                main: serial(&inner.main),
-                pre: serial(&inner.pre),
-                timed: match &inner.timed {
-                    Timed::Own { main, pre, .. } => Some((serial(main), serial(pre))),
-                    Timed::Same | Timed::Unavailable(_) => None,
-                },
+                ctx: Box::new(ctx),
+                gather: self.gather_bufs(),
             },
             _not_sync: std::marker::PhantomData,
         }
@@ -300,16 +382,11 @@ impl LaneProgram {
 
     /// The pre-gather plan's buffers, unfilled.
     pub fn lane_inputs(&self) -> LaneInputs {
-        let inner = &*self.inner;
-        let mut ctx = TapeCtx::new(Arc::clone(&inner.gather));
-        ctx.set_serial();
         LaneInputs {
-            owner: inner.id,
+            owner: self.inner.id,
             forcing: None,
-            values: vec![0.0; inner.capacity * inner.n_inputs],
-            state: vec![0.0; inner.capacity * (inner.n_inputs + inner.sets.len())],
+            bufs: self.gather_bufs(),
             ingress: Ingress::default(),
-            ctx: Box::new(ctx),
         }
     }
 
@@ -337,12 +414,35 @@ impl LaneProgram {
             return Err(shape("p", inner.n_params, p.len()));
         }
         check_forcing(forcing, &inner.default_set)?;
-        self.write_cells(&mut inputs.state, inner.capacity * inner.n_inputs, cells, n)?;
+        let at = inner.capacity * inner.n_inputs;
+        self.write_cells(&mut inputs.bufs.state, at, cells, n)?;
         let (_, _, p) = inner.inputs.rounded(&mut inputs.ingress, &[], &[], p);
+        self.gather(&mut inputs.bufs, p, t, forcing)?;
+        // Kept so the evaluation reads the set these inputs came from (a
+        // clone is reference counts, not an allocation).
+        inputs.forcing = Some(forcing.clone());
+        Ok(())
+    }
+
+    /// Run the gather for the cells already in `bufs.state`, with `p`
+    /// rounded, in the shared context.
+    fn gather(
+        &self,
+        bufs: &mut GatherBufs,
+        p: &[f64],
+        t: f64,
+        forcing: &ForcingSet,
+    ) -> Result<(), RhsError> {
+        let inner = &*self.inner;
+        if inner.n_inputs == 0 {
+            return Ok(());
+        }
         let _precision = crate::precision::enter(inner.precision);
+        let mut shared = inner.shared.lock(forcing);
+        let ctx = &mut shared.ctx;
         let scope = crate::simulate_array::FaultScope::enter();
         let call = CallInputs {
-            state: &inputs.state,
+            state: &bufs.state,
             params: p,
             forcing: ForcingView::Slots {
                 bufs: forcing.bufs(),
@@ -352,12 +452,10 @@ impl LaneProgram {
             t,
             declared: &inner.declared,
         };
-        run_tape_inputs(&mut inputs.ctx, &call, &mut inputs.values, false);
-        tape_fault(scope, &mut inputs.ctx)?;
-        // Kept so the evaluation reads the set these inputs came from (a
-        // clone is reference counts, not an allocation).
-        inputs.forcing = Some(forcing.clone());
-        Ok(())
+        run_tape_inputs(ctx, &call, &mut bufs.values, false);
+        let out = tape_fault(scope, ctx);
+        shared.forget_dropped();
+        out
     }
 
     /// [`Self::eval_into`] with every hoisted read taken from `inputs`, and
@@ -386,7 +484,7 @@ impl LaneProgram {
         self.run(
             u,
             aux,
-            Some(&inputs.values),
+            Some(&inputs.bufs.values),
             p,
             t,
             None,
@@ -426,7 +524,7 @@ impl LaneProgram {
         self.run(
             u,
             aux,
-            Some(&inputs.values),
+            Some(&inputs.bufs.values),
             p,
             t,
             Some(ts),
@@ -438,6 +536,8 @@ impl LaneProgram {
         )
     }
 
+    /// One call: the lanes' inputs into the workspace's state, a gather of
+    /// the hoisted reads unless `gathered` holds them, then the program.
     #[allow(clippy::too_many_arguments)]
     fn run(
         &self,
@@ -457,26 +557,22 @@ impl LaneProgram {
         check_lengths(&inner.blocks, u, aux, du, p, inner.n_params)?;
         check_owner(ws, inner.id)?;
         check_forcing(forcing, &inner.default_set)?;
-        let (nu, na) = (inner.blocks.u_len, inner.blocks.aux_len);
-        let mut ingress = std::mem::take(&mut ws.ingress);
-        let (u, aux, p) = inner.inputs.rounded(&mut ingress, u, aux, p);
-        ws.state[..nu].copy_from_slice(u);
-        ws.state[nu..nu + na].copy_from_slice(aux);
-        let mut state = std::mem::take(&mut ws.state);
-        let res = self.write_cells(&mut state, nu + na, cells, n);
         // U19: each lane's time; a padding lane takes lane 1's. A batch
         // whose lanes' times all equal (bit for bit) is the one-time call
         // at that time.
-        let tat = nu + na + inner.capacity * inner.sets.len();
-        let (t, mixed) = match ts {
-            None => (t, false),
+        let t = match ts {
+            None => t,
             Some(ts) if ts.len() >= n && ts.len() <= inner.capacity => {
                 let t0 = ts.first().copied().unwrap_or(t);
-                (t0, ts[..n].iter().any(|x| x.to_bits() != t0.to_bits()))
+                let mixed = ts[..n].iter().any(|x| x.to_bits() != t0.to_bits());
+                if let (true, LaneTime::Once(Some(why))) = (mixed, &inner.timing) {
+                    return Err(RhsError::MixedTimes {
+                        detail: why.clone(),
+                    });
+                }
+                t0
             }
             Some(ts) => {
-                ws.state = state;
-                ws.ingress = ingress;
                 return Err(shape(
                     "ts (one time per lane, between n and the capacity)",
                     n,
@@ -484,59 +580,82 @@ impl LaneProgram {
                 ));
             }
         };
-        let own = match (&inner.timed, mixed) {
-            (Timed::Own { slot_of, .. }, true) => Some(slot_of),
-            (Timed::Unavailable(why), true) => {
-                ws.state = state;
-                ws.ingress = ingress;
-                return Err(RhsError::MixedTimes {
-                    detail: why.clone(),
-                });
-            }
-            _ => None,
-        };
-        if let (Some(ts), Some(_)) = (ts, own) {
-            let times = &mut state[tat..tat + inner.capacity];
-            for (l, x) in times.iter_mut().enumerate() {
-                *x = if l < n { ts[l] } else { t };
-            }
-        }
-        let at = tat + inner.capacity;
-        if let Some(g) = gathered {
-            state[at..at + g.len()].copy_from_slice(g);
-        }
-        ws.state = state;
-        res?;
-        let WsExec::Lanes { main, pre, timed } = &mut ws.exec else {
-            unreachable!("a lane workspace runs lane tapes");
-        };
-        let (ctx, slot_of) = match (own, timed) {
-            (Some(slot_of), Some((tmain, tpre))) => {
-                if gathered.is_some() {
-                    (tpre, &slot_of[1])
-                } else {
-                    (tmain, &slot_of[0])
-                }
-            }
-            _ if gathered.is_some() => (pre, &inner.slot_of[PRE]),
-            _ => (main, &inner.slot_of[MAIN]),
-        };
-        let _precision = crate::precision::enter(inner.precision);
-        let scope = crate::simulate_array::FaultScope::enter();
-        let call = CallInputs {
-            state: &ws.state,
-            params: p,
-            forcing: ForcingView::Slots {
-                bufs: forcing.bufs(),
-                slot_of,
-            },
-            forcing_epoch: Some(forcing.epoch()),
-            t,
-            declared: &inner.declared,
-        };
-        run_tape_inputs(ctx, &call, du, false);
+        let mut ingress = std::mem::take(&mut ws.ingress);
+        let (u, aux, p) = inner.inputs.rounded(&mut ingress, u, aux, p);
+        let out = self
+            .fill(u, aux, gathered, p, t, ts, forcing, cells, n, ws)
+            .and_then(|()| {
+                let WsExec::Lanes { ctx, .. } = &mut ws.exec else {
+                    unreachable!("a lane workspace runs a lane tape");
+                };
+                let _precision = crate::precision::enter(inner.precision);
+                let scope = crate::simulate_array::FaultScope::enter();
+                let call = CallInputs {
+                    state: &ws.state,
+                    params: p,
+                    forcing: ForcingView::Slots {
+                        bufs: forcing.bufs(),
+                        slot_of: &inner.slot_of[PROG],
+                    },
+                    forcing_epoch: Some(forcing.epoch()),
+                    t,
+                    declared: &inner.declared,
+                };
+                run_tape_inputs(ctx, &call, du, false);
+                tape_fault(scope, ctx)
+            });
         ws.ingress = ingress;
-        tape_fault(scope, ctx)
+        out
+    }
+
+    /// Write a call's lane state into `ws.state`: `u` and `aux` (rounded),
+    /// the cells, each lane's time and the hoisted values, gathered here
+    /// (with `p` rounded) unless `gathered` holds them.
+    #[allow(clippy::too_many_arguments)]
+    fn fill(
+        &self,
+        u: &[f64],
+        aux: &[f64],
+        gathered: Option<&[f64]>,
+        p: &[f64],
+        t: f64,
+        ts: Option<&[f64]>,
+        forcing: &ForcingSet,
+        cells: &[i32],
+        n: usize,
+        ws: &mut RhsWorkspace,
+    ) -> Result<(), RhsError> {
+        let inner = &*self.inner;
+        let (nu, na) = (inner.blocks.u_len, inner.blocks.aux_len);
+        let cap = inner.capacity;
+        let state = &mut ws.state;
+        state[..nu].copy_from_slice(u);
+        state[nu..nu + na].copy_from_slice(aux);
+        self.write_cells(state, nu + na, cells, n)?;
+        let tat = nu + na + cap * inner.sets.len();
+        for (l, x) in state[tat..tat + cap].iter_mut().enumerate() {
+            *x = match ts {
+                Some(ts) if l < n => ts[l],
+                _ => t,
+            };
+        }
+        let at = tat + cap;
+        let len = cap * inner.n_inputs;
+        match gathered {
+            Some(g) => state[at..at + len].copy_from_slice(g),
+            None => {
+                let WsExec::Lanes { gather, .. } = &mut ws.exec else {
+                    unreachable!("a lane workspace runs a lane tape");
+                };
+                let d = inner.sets.len();
+                // The gather reads the cells after its values' room.
+                gather.state[len..len + cap * d]
+                    .copy_from_slice(&state[nu + na..nu + na + cap * d]);
+                self.gather(gather, p, t, forcing)?;
+                state[at..at + len].copy_from_slice(&gather.values);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -552,18 +671,16 @@ struct Rewriter<'a> {
     /// A rewrite for lanes each at its own time: `t` reads the lane's time.
     timed: bool,
     /// The observeds that depend on a state or on `t`, which no hoisted
-    /// read mentions: the gather program, shared by the one-time and the
-    /// per-lane-times programs, computes neither.
+    /// read mentions: the gather program computes neither.
     no_hoist: &'a HashSet<String>,
     sets: &'a [String],
     sizes: &'a HashMap<String, i64>,
     cells: bool,
     capacity: i64,
     rule: String,
-    /// The hoisted non-state reads of the pre-gather plan.
+    /// The hoisted non-state reads of the pre-gather plan, each replaced
+    /// by a read of its lane buffer.
     gathers: Vec<Expr>,
-    /// Replace each hoisted read by its lane buffer.
-    pre: bool,
 }
 
 /// The symbols in force while rewriting: the original output symbols that
@@ -783,8 +900,7 @@ impl Rewriter<'_> {
                 // (and on no other symbol) is one value per lane: hoisted.
                 // A read that involves the time, or an observed that depends
                 // on a state or on the time, is not one value per cell, so it
-                // is not hoisted (U19); the one-time and per-lane-times
-                // rewrites then hoist the same reads.
+                // is not hoisted (U19).
                 let by_cell = read_mentions_lane(&read)
                     && !mentions(&read, &mut |x| {
                         sc.is_loop(x) || x == "t" || x == LANE_T || self.no_hoist.contains(x)
@@ -799,17 +915,7 @@ impl Rewriter<'_> {
                         self.gathers.len() - 1
                     }
                 };
-                if self.pre {
-                    return Ok(Expr::operator(ExpressionNode {
-                        op: "index".to_string(),
-                        args: vec![
-                            Expr::Variable(input_var(k)),
-                            Expr::Variable(LANE.to_string()),
-                        ],
-                        ..Default::default()
-                    }));
-                }
-                Ok(read)
+                Ok(lane_index(&input_var(k)))
             }
             Expr::Operator(m) if m.op == "makearray" => self.makearray_read(node, m, sc),
             Expr::Operator(m)
@@ -834,6 +940,33 @@ impl Rewriter<'_> {
         let (Some(regions), Some(values)) = (m.regions.as_ref(), m.values.as_ref()) else {
             return self.refuse("holds a makearray with no regions");
         };
+        // A region that covers only part of a lane set along the axis a lane
+        // subscript runs on (a coefficient that exists only at the surface,
+        // region 1..1 along `lev`): which regions hold a lane's element
+        // depends on the lane's cell, so the read is lowered to region
+        // membership instead, each lane taking the value of the last region
+        // that holds its cell (esm-spec §4.3.2) and 0 where none does.
+        let partial = regions.iter().any(|region| {
+            region.iter().zip(subs).any(|(b, s)| match s {
+                Expr::Variable(x) => sc.lane_set(x).is_some_and(|set| {
+                    let n = self.sizes.get(set).copied().unwrap_or(-1);
+                    crate::types::region_bounds(b).is_none_or(|[lo, hi]| lo != 1 || hi != n)
+                }),
+                _ => false,
+            })
+        });
+        if partial {
+            let lane_of: Vec<Option<String>> = subs
+                .iter()
+                .map(|s| match s {
+                    Expr::Variable(x) => sc.lane_set(x).map(str::to_string),
+                    _ => None,
+                })
+                .collect();
+            let lowered = membership_read(regions, values, subs, &lane_of, self.axes, self.sizes)
+                .map_err(|why| refused(format!("lane: rule `{}` {why}", self.rule)))?;
+            return self.expr(&lowered, sc);
+        }
         // Per axis: the lane set it runs along, if any.
         let mut lane_axes: Vec<Option<String>> = Vec::with_capacity(subs.len());
         let mut inner_subs = Vec::new();
@@ -1054,24 +1187,16 @@ impl Rewriter<'_> {
     /// symbols), rewritten in that scope. Any other range of the `faq` (a
     /// contraction) stays a scalar `faq` over it, with the `faq`'s filter;
     /// with no contraction, a filter selects the body where it holds and
-    /// the reduction's identity elsewhere, as the array `faq`'s element is. A `faq` carrying a `key`,
-    /// `args`, `join` or `distinct` is refused: those name the output
-    /// indices too, and are not rewritten here.
+    /// the reduction's identity elsewhere, as the array `faq`'s element is.
+    /// The node's scoped fields must pass [`lane_faq_fields_ok`].
     fn faq_at(
         &mut self,
         f: &ExpressionNode,
         binds: Vec<(String, OutBind)>,
         sc: &LScope,
     ) -> RResult<Expr> {
-        if f.key.is_some()
-            || !f.args.is_empty()
-            || f.join.as_ref().is_some_and(|j| !j.is_empty())
-            || f.distinct == Some(true)
-        {
-            return self.refuse(
-                "reads an array faq that carries a `key`, `args`, `join` or `distinct`, which a \
-                 lane does not rewrite",
-            );
+        if !lane_faq_fields_ok(f) {
+            return self.refuse(format!("reads an array faq that {LANE_FAQ_FIELDS_REFUSAL}"));
         }
         let Some(body) = f.expr.as_deref() else {
             return self.refuse("reads an array faq with no body");
@@ -1171,6 +1296,10 @@ struct Rewritten {
     rhs: Vec<RhsRule>,
     observed: Vec<AlgebraicRule>,
     gathers: Vec<Expr>,
+    /// The state-free observeds of `t` a per-lane-times rewrite found no
+    /// lane form for, and why: the rewrite is to be run again with them
+    /// whole-domain ([`Timing::new`]).
+    fallen: Vec<(String, String)>,
 }
 
 /// Which observeds a rewrite computes per lane, and how it reads `t`.
@@ -1183,26 +1312,34 @@ struct Timing {
     lane_scalars: HashSet<String>,
     /// The observeds a lane computes for itself.
     dependent: HashSet<String>,
+    /// The observeds that depend on a state.
+    state: HashSet<String>,
 }
 
 impl Timing {
     /// The one-time rewrite (`timed` false: every lane at the call's `t`)
     /// computes per lane the observeds that depend on a state; the
     /// per-lane-times rewrite also those that depend on `t`, 0-d ones
-    /// included.
+    /// included, except the state-free ones in `whole`, which stay
+    /// whole-domain. `observed` is the program's observed rules in their
+    /// lane forms ([`lane_forms`]).
     fn new(
         compiled: &ProgramModel,
+        observed: &[AlgebraicRule],
         axes: &HashMap<String, Vec<Option<String>>>,
         timed: bool,
+        whole: &HashSet<String>,
     ) -> Self {
-        let dependent = if timed {
+        let state = super::tile::state_dependent(compiled);
+        let mut dependent = if timed {
             lane_dependent(compiled)
         } else {
-            super::tile::state_dependent(compiled)
+            state.clone()
         };
+        dependent.retain(|v| !whole.contains(v));
         let mut lane_vars: HashSet<String> = compiled.var_shapes.keys().cloned().collect();
         let mut lane_scalars = HashSet::new();
-        for rule in &compiled.observed_rules {
+        for rule in observed {
             match rule {
                 AlgebraicRule::ArrayLoop { var, .. } if dependent.contains(var) => {
                     lane_vars.insert(var.clone());
@@ -1222,13 +1359,231 @@ impl Timing {
             lane_vars,
             lane_scalars,
             dependent,
+            state,
         }
     }
+}
+
+/// The program's observed rules in their lane forms: a wholesale array
+/// observed of `t` or of a state, `x = faq{output_idx…}` (a rule the
+/// compiler keeps whole, the `faq` its body), becomes the loop over its
+/// output that reads the `faq` at the loop's symbols, `x[o…] =
+/// index(faq{…}, o…)`, which the rewrite reads at the lane's cell (an array
+/// `faq` read, API_SPEC §5.8). Every other rule is unchanged.
+fn lane_forms(
+    compiled: &ProgramModel,
+    dependent: &HashSet<String>,
+    axes: &HashMap<String, Vec<Option<String>>>,
+    sizes: &HashMap<String, i64>,
+) -> Vec<AlgebraicRule> {
+    compiled
+        .observed_rules
+        .iter()
+        .map(|rule| match rule {
+            AlgebraicRule::Scalar { var, body, .. } if dependent.contains(var) => {
+                wholesale_loop(var, body, axes, sizes)
+                    .or_else(|| elementwise_loop(var, body, axes, sizes))
+                    .unwrap_or_else(|| rule.clone())
+            }
+            _ => rule.clone(),
+        })
+        .collect()
+}
+
+/// `var = e`, `e` elementwise over arrays aligned by index-set name (esm-spec
+/// §4.3.4: `x = 5e-7 * n`), as the loop `var[o…] = e[o…]`: each bare array
+/// operand read at the loop symbols of its own sets. `None` when `e` holds
+/// anything but elementwise operators, scalars and arrays whose sets are
+/// each one of `var`'s, or `var`'s sets do not all span their index sets.
+fn elementwise_loop(
+    var: &str,
+    body: &Expr,
+    axes: &HashMap<String, Vec<Option<String>>>,
+    sizes: &HashMap<String, i64>,
+) -> Option<AlgebraicRule> {
+    let var_axes = axes.get(var).filter(|a| !a.is_empty())?;
+    let sets: Vec<&str> = var_axes
+        .iter()
+        .map(|a| a.as_deref())
+        .collect::<Option<_>>()?;
+    let output_ranges: Vec<(i64, i64)> = sets
+        .iter()
+        .map(|s| sizes.get(*s).map(|&n| (1, n)))
+        .collect::<Option<_>>()?;
+    let loops: Vec<String> = (0..sets.len()).map(|d| format!("__whole{d}")).collect();
+    fn at(
+        e: &Expr,
+        sets: &[&str],
+        loops: &[String],
+        axes: &HashMap<String, Vec<Option<String>>>,
+    ) -> Option<Expr> {
+        match e {
+            Expr::Number(_) | Expr::Integer(_) => Some(e.clone()),
+            Expr::Variable(v) => match axes.get(v).filter(|a| !a.is_empty()) {
+                None => Some(e.clone()),
+                Some(a) => {
+                    let mut args = vec![e.clone()];
+                    for set in a {
+                        let d = sets.iter().position(|s| Some(*s) == set.as_deref())?;
+                        args.push(Expr::Variable(loops[d].clone()));
+                    }
+                    Some(op_node("index", args))
+                }
+            },
+            // A scalar literal with a unit.
+            Expr::Operator(n)
+                if n.op == "const"
+                    && n.args.is_empty()
+                    && n.value.as_ref().is_some_and(|v| v.is_number()) =>
+            {
+                Some(e.clone())
+            }
+            Expr::Operator(n)
+                if n.op != "broadcast" && crate::op_registry::is_elementwise_node(n) =>
+            {
+                let mut ok = true;
+                let out = n.map_children(&mut |c| {
+                    at(c, sets, loops, axes).unwrap_or_else(|| {
+                        ok = false;
+                        c.clone()
+                    })
+                });
+                ok.then(|| Expr::operator(out))
+            }
+            _ => None,
+        }
+    }
+    let body = at(body, &sets, &loops, axes)?;
+    Some(AlgebraicRule::ArrayLoop {
+        var: var.to_string(),
+        output_idx_names: loops,
+        output_ranges,
+        body: std::sync::Arc::new(body),
+    })
+}
+
+/// The index set each output axis of the array `faq` `body` runs over: the
+/// set a range is `from`; for a range `[1, n]`, the one set of length `n`
+/// the body reads the output index along (as a subscript of a variable
+/// whose axes are known). `None` when an axis has no such set (one read
+/// only at an offset, or bare, or along two sets of that length) or the
+/// output indices repeat (a diagonal, not an array of that rank).
+fn faq_output_sets(
+    body: &Expr,
+    sizes: &HashMap<String, i64>,
+    axes: &HashMap<String, Vec<Option<String>>>,
+) -> Option<Vec<String>> {
+    let Expr::Operator(f) = body else {
+        return None;
+    };
+    let outs = f.output_idx.as_deref().filter(|o| !o.is_empty())?;
+    let ranges = f.ranges.as_ref()?;
+    if f.op != "faq" || outs.iter().collect::<HashSet<_>>().len() != outs.len() {
+        return None;
+    }
+    outs.iter()
+        .map(|o| match ranges.get(o)? {
+            crate::types::RangeSpec::IndexSetRef { from, of: None } => Some(from.clone()),
+            crate::types::RangeSpec::Interval([1, n]) => {
+                let mut read = HashSet::new();
+                if let Some(e) = f.expr.as_deref() {
+                    subscript_sets(e, o, axes, &mut read);
+                }
+                read.retain(|s| sizes.get(s) == Some(n));
+                let mut read = read.into_iter();
+                match (read.next(), read.next()) {
+                    (Some(k), None) => Some(k),
+                    _ => None,
+                }
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The index sets `e` reads the loop symbol `o` along: the axis of each
+/// `index(v, …)` subscript that is `o` itself, `v` a variable with known
+/// axes. A nested binder of `o` hides it.
+fn subscript_sets(
+    e: &Expr,
+    o: &str,
+    axes: &HashMap<String, Vec<Option<String>>>,
+    out: &mut HashSet<String>,
+) {
+    let Expr::Operator(n) = e else {
+        return;
+    };
+    if n.ranges.as_ref().is_some_and(|r| r.contains_key(o)) {
+        return;
+    }
+    if n.op == "index"
+        && let Some(Expr::Variable(v)) = n.args.first()
+        && let Some(a) = axes.get(v)
+    {
+        for (d, s) in n.args[1..].iter().enumerate() {
+            if matches!(s, Expr::Variable(x) if x == o)
+                && let Some(Some(set)) = a.get(d)
+            {
+                out.insert(set.clone());
+            }
+        }
+    }
+    n.any_child(&mut |c| {
+        subscript_sets(c, o, axes, out);
+        false
+    });
+}
+
+/// `var = f`, `f` an array `faq` over the whole of each of `var`'s axes, as
+/// the loop `var[o…] = index(f, o…)`; `None` for any other body.
+fn wholesale_loop(
+    var: &str,
+    body: &Expr,
+    axes: &HashMap<String, Vec<Option<String>>>,
+    sizes: &HashMap<String, i64>,
+) -> Option<AlgebraicRule> {
+    let Expr::Operator(f) = body else {
+        return None;
+    };
+    let outs = f.output_idx.as_deref()?;
+    let var_axes = axes.get(var)?;
+    if f.op != "faq" || outs.is_empty() || outs.len() != var_axes.len() {
+        return None;
+    }
+    let ranges = f.ranges.as_ref()?;
+    let mut output_ranges = Vec::with_capacity(outs.len());
+    for (o, set) in outs.iter().zip(var_axes) {
+        let n = match ranges.get(o)? {
+            crate::types::RangeSpec::IndexSetRef { from, of: None }
+                if set.as_deref() == Some(from.as_str()) =>
+            {
+                *sizes.get(from)?
+            }
+            crate::types::RangeSpec::Interval([1, hi]) => *hi,
+            _ => return None,
+        };
+        output_ranges.push((1, n));
+    }
+    let loops: Vec<String> = (0..outs.len()).map(|d| format!("__whole{d}")).collect();
+    let read = Expr::operator(ExpressionNode {
+        op: "index".to_string(),
+        args: std::iter::once(body.clone())
+            .chain(loops.iter().map(|l| Expr::Variable(l.clone())))
+            .collect(),
+        ..Default::default()
+    });
+    Some(AlgebraicRule::ArrayLoop {
+        var: var.to_string(),
+        output_idx_names: loops,
+        output_ranges,
+        body: std::sync::Arc::new(read),
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
 fn rewrite(
     compiled: &ProgramModel,
+    lane_rules: &[AlgebraicRule],
     axes: &HashMap<String, Vec<Option<String>>>,
     timing: &Timing,
     no_hoist: &HashSet<String>,
@@ -1236,8 +1591,6 @@ fn rewrite(
     sizes: &HashMap<String, i64>,
     cells: bool,
     capacity: i64,
-    pre: bool,
-    seed: Vec<Expr>,
 ) -> RResult<Rewritten> {
     let (lane_vars, dependent) = (&timing.lane_vars, &timing.dependent);
     let mut rw = Rewriter {
@@ -1251,8 +1604,7 @@ fn rewrite(
         cells,
         capacity,
         rule: String::new(),
-        gathers: seed,
-        pre,
+        gathers: Vec::new(),
     };
     // The lane box of a rule writing `var` over `syms`/`ranges`.
     let lane_box = |rw: &Rewriter,
@@ -1300,6 +1652,69 @@ fn rewrite(
         }
         Ok((sc, out_syms, out_ranges))
     };
+    // The observeds first: a per-lane-times rewrite that finds no lane form
+    // for a state-free observed of `t` records it and goes on, and the
+    // caller runs it again with that observed whole-domain.
+    let mut observed = Vec::new();
+    let mut fallen = Vec::new();
+    for (rule, lane_rule) in compiled.observed_rules.iter().zip(lane_rules) {
+        let var = match rule {
+            AlgebraicRule::Scalar { var, .. }
+            | AlgebraicRule::ArrayLoop { var, .. }
+            | AlgebraicRule::Recurrence { var, .. } => var,
+        };
+        if !dependent.contains(var) {
+            observed.push(rule.clone());
+            continue;
+        }
+        rw.rule = var.clone();
+        let lane = match lane_rule {
+            AlgebraicRule::ArrayLoop {
+                output_idx_names,
+                output_ranges,
+                body,
+                ..
+            } if lane_vars.contains(var) => lane_box(&rw, var, output_idx_names, output_ranges)
+                .and_then(|(sc, syms, ranges)| {
+                    Ok(AlgebraicRule::ArrayLoop {
+                        var: var.clone(),
+                        output_idx_names: syms,
+                        output_ranges: ranges,
+                        body: std::sync::Arc::new(rw.expr(body, &sc)?),
+                    })
+                }),
+            AlgebraicRule::Scalar { body, .. }
+                if !timing.timed && axes.get(var).is_none_or(Vec::is_empty) =>
+            {
+                rw.expr(body, &LScope::default()).and_then(|body| {
+                    if mentions(&body, &mut |x| x.starts_with("__cell_") || x == LANE) {
+                        return rw.refuse("is a scalar observed that reads the lane state");
+                    }
+                    Ok(rule.clone())
+                })
+            }
+            AlgebraicRule::Scalar { body, .. } if axes.get(var).is_none_or(Vec::is_empty) => {
+                // A scalar observed that depends on a state or on `t` holds
+                // one value per lane (U19).
+                rw.expr(body, &LScope::default())
+                    .map(|body| AlgebraicRule::ArrayLoop {
+                        var: var.clone(),
+                        output_idx_names: vec![LANE.to_string()],
+                        output_ranges: vec![(1, capacity)],
+                        body: std::sync::Arc::new(body),
+                    })
+            }
+            _ => rw.refuse("is an observed of a state or of `t` with no lane form"),
+        };
+        match lane {
+            Ok(r) => observed.push(r),
+            Err(why) if timing.timed && !timing.state.contains(var) => {
+                fallen.push((var.clone(), observed_has_no_lane_form(var, &why)));
+                observed.push(rule.clone());
+            }
+            Err(e) => return Err(e),
+        }
+    }
     let mut rhs = Vec::new();
     for rule in &compiled.rhs_rules {
         let RhsRule::ArrayLoop {
@@ -1346,61 +1761,11 @@ fn rewrite(
             filter,
         });
     }
-    let mut observed = Vec::new();
-    for rule in &compiled.observed_rules {
-        let var = match rule {
-            AlgebraicRule::Scalar { var, .. }
-            | AlgebraicRule::ArrayLoop { var, .. }
-            | AlgebraicRule::Recurrence { var, .. } => var,
-        };
-        if !dependent.contains(var) {
-            observed.push(rule.clone());
-            continue;
-        }
-        rw.rule = var.clone();
-        match rule {
-            AlgebraicRule::ArrayLoop {
-                output_idx_names,
-                output_ranges,
-                body,
-                ..
-            } if lane_vars.contains(var) => {
-                let (sc, syms, ranges) = lane_box(&rw, var, output_idx_names, output_ranges)?;
-                let body = rw.expr(body, &sc)?;
-                observed.push(AlgebraicRule::ArrayLoop {
-                    var: var.clone(),
-                    output_idx_names: syms,
-                    output_ranges: ranges,
-                    body: std::sync::Arc::new(body),
-                });
-            }
-            AlgebraicRule::Scalar { body, .. }
-                if !timing.timed && axes.get(var).is_none_or(Vec::is_empty) =>
-            {
-                let body = rw.expr(body, &LScope::default())?;
-                if mentions(&body, &mut |x| x.starts_with("__cell_") || x == LANE) {
-                    return rw.refuse("is a scalar observed that reads the lane state");
-                }
-                observed.push(rule.clone());
-            }
-            AlgebraicRule::Scalar { body, .. } if axes.get(var).is_none_or(Vec::is_empty) => {
-                // A scalar observed that depends on a state or on `t` holds
-                // one value per lane (U19).
-                let body = rw.expr(body, &LScope::default())?;
-                observed.push(AlgebraicRule::ArrayLoop {
-                    var: var.clone(),
-                    output_idx_names: vec![LANE.to_string()],
-                    output_ranges: vec![(1, capacity)],
-                    body: std::sync::Arc::new(body),
-                });
-            }
-            _ => return rw.refuse("is a state-dependent observed with no lane form"),
-        }
-    }
     Ok(Rewritten {
         rhs,
         observed,
         gathers: rw.gathers,
+        fallen,
     })
 }
 
@@ -1436,6 +1801,82 @@ fn lane_dependent(compiled: &ProgramModel) -> HashSet<String> {
     dep
 }
 
+/// The reason a lane rewrite refused, without the `compiler_refused_rule`
+/// framing (which names a state derivative and suggests another compiler):
+/// as a [`RhsError::MixedTimes`] detail it says why a batch must share one
+/// time, not why a build failed.
+fn refusal_reason(e: &SimulateError) -> String {
+    match e {
+        SimulateError::Compile(crate::compile_error::CompileError::CompilerRefusedRule {
+            reason,
+            ..
+        }) => reason.clone(),
+        e => e.to_string(),
+    }
+}
+
+/// Why the observed `var` of `t` has no lane form, naming it as an observed.
+fn observed_has_no_lane_form(var: &str, e: &SimulateError) -> String {
+    let reason = refusal_reason(e);
+    match reason.strip_prefix(&format!("lane: rule `{var}` ")) {
+        Some(why) => format!("the observed `{var}` {why}"),
+        None => format!("the observed `{var}` has no lane form: {reason}"),
+    }
+}
+
+/// The per-lane-times rewrite (U19), run again with each state-free
+/// observed of `t` it finds no lane form for whole-domain, together with
+/// every observed of `t` that one reads (a whole-domain rule reads whole
+/// arrays), until none falls. The rewrite and how its program reads `t`;
+/// the error of a rewrite that cannot be per lane at all.
+fn per_lane_times(
+    compiled: &ProgramModel,
+    of_t: &HashSet<String>,
+    mut rewrite_with: impl FnMut(&HashSet<String>) -> RResult<Rewritten>,
+) -> Result<(Rewritten, LaneTime), String> {
+    let bodies: HashMap<&str, &Expr> = compiled
+        .observed_rules
+        .iter()
+        .map(|r| match r {
+            AlgebraicRule::Scalar { var, body, .. }
+            | AlgebraicRule::ArrayLoop { var, body, .. }
+            | AlgebraicRule::Recurrence { var, body, .. } => (var.as_str(), &**body),
+        })
+        .collect();
+    let mut whole: HashSet<String> = HashSet::new();
+    let mut why: Vec<String> = Vec::new();
+    let fall = |var: String, whole: &mut HashSet<String>| {
+        let mut stack = vec![var];
+        while let Some(v) = stack.pop() {
+            if !whole.insert(v.clone()) {
+                continue;
+            }
+            if let Some(body) = bodies.get(v.as_str()) {
+                for x in crate::expression::free_variables(body) {
+                    if of_t.contains(&x) && !whole.contains(&x) {
+                        stack.push(x);
+                    }
+                }
+            }
+        }
+    };
+    loop {
+        let rw = rewrite_with(&whole).map_err(|e| refusal_reason(&e))?;
+        if rw.fallen.is_empty() {
+            let timing = if whole.is_empty() {
+                LaneTime::PerLane
+            } else {
+                LaneTime::Once(Some(why.join("; ")))
+            };
+            return Ok((rw, timing));
+        }
+        for (var, msg) in rw.fallen {
+            why.push(msg);
+            fall(var, &mut whole);
+        }
+    }
+}
+
 pub(super) fn build(
     prog: &RhsProgram,
     kind: &LaneKind,
@@ -1463,7 +1904,7 @@ pub(super) fn build(
     // Every axis's index-set name (the decomposition is empty: lanes cut
     // nothing, they only name sets).
     let infos = var_infos(prog, &Decomposition::default());
-    let axes: HashMap<String, Vec<Option<String>>> = infos
+    let mut axes: HashMap<String, Vec<Option<String>>> = infos
         .iter()
         .map(|(k, v)| {
             (
@@ -1478,6 +1919,29 @@ pub(super) fn build(
             )
         })
         .collect();
+    // An observed declared with no shape has the axes the build gave it
+    // (an array observed the planner writes `x = faq{…}` or `x = 5e-7 * n`
+    // for), which the rewrite reads by index-set name. One with no axes
+    // recorded anywhere that is defined whole by an array `faq` (a
+    // derivative the planner writes) has those its output runs over.
+    for rule in &compiled.observed_rules {
+        let var = observed_var(rule);
+        if !axes.get(var).is_none_or(Vec::is_empty) {
+            continue;
+        }
+        // The shape table names an axis it inferred without a set after
+        // the variable (`x___r1`): the `faq`'s own sets replace those.
+        let table = prog.inner.shapes.axes(var);
+        let named = table.is_some_and(|a| a.iter().all(|s| sizes.contains_key(s)));
+        let from_faq = match rule {
+            AlgebraicRule::Scalar { body, .. } if !named => faq_output_sets(body, &sizes, &axes),
+            _ => None,
+        };
+        let found = from_faq.or_else(|| table.map(<[String]>::to_vec));
+        if let Some(a) = found {
+            axes.insert(var.to_string(), a.into_iter().map(Some).collect());
+        }
+    }
     // Every state in `u` and `aux` carries every lane set; for `cells` the
     // lane sets are exactly the written variables' index sets.
     for name in prog.inner.writes.iter().chain(&prog.inner.aux) {
@@ -1497,44 +1961,40 @@ pub(super) fn build(
             )));
         }
     }
-    // Two rewrites (U19): the one-time program, every lane at the call's
-    // `t`, computes per lane only the observeds that depend on a state, as
-    // a lane program did before lanes had times of their own; the
-    // per-lane-times program also those that depend on `t`. When no rule
-    // reads `t` the two are the same program. A document whose
-    // `t`-dependent observeds have no lane form still builds: a batch at
-    // mixed times is then an error naming why.
+    // U19: the program reads `t` per lane and computes per lane every
+    // observed that depends on a state or on `t`, so one program serves
+    // every batch, at one time or at several, and no observed of `t` is
+    // computed over the whole domain per call. A state-free observed of `t`
+    // with no lane form stays whole-domain (with every observed of `t` it
+    // reads), one value per call; the program then serves a batch at one
+    // time only, and a batch at mixed times is an error naming why.
     let no_hoist = lane_dependent(compiled);
-    let once = Timing::new(compiled, &axes, false);
+    let lane_rules = lane_forms(compiled, &no_hoist, &axes, &sizes);
     let cap = capacity as i64;
-    // The per-lane-times rewrite hoists every read the one-time rewrite
-    // does (the same rules, rewritten alike) and also those of the
-    // observeds it computes per lane, so it goes first and the one-time
-    // rewrite numbers its hoisted reads after it: one gather program
-    // serves both.
-    let rewrite_with = |timing: &Timing, pre: bool, seed: Vec<Expr>| {
+    let rewrite_with = |timed: bool, whole: &HashSet<String>| {
+        let timing = Timing::new(compiled, &lane_rules, &axes, timed, whole);
         rewrite(
-            compiled, &axes, timing, &no_hoist, &sets, &sizes, cells_mode, cap, pre, seed,
+            compiled,
+            &lane_rules,
+            &axes,
+            &timing,
+            &no_hoist,
+            &sets,
+            &sizes,
+            cells_mode,
+            cap,
         )
     };
-    let timed = if reads_t(compiled) {
-        let timing = Timing::new(compiled, &axes, true);
-        match (
-            rewrite_with(&timing, false, Vec::new()),
-            rewrite_with(&timing, true, Vec::new()),
-        ) {
-            (Ok(m), Ok(p)) => Some(Ok((m, p))),
-            (Err(e), _) | (_, Err(e)) => Some(Err(e.to_string())),
-        }
+    let (rw, timing) = if reads_t(compiled) {
+        per_lane_times(compiled, &no_hoist, |whole| rewrite_with(true, whole)).or_else(|why| {
+            Ok::<_, SimulateError>((
+                rewrite_with(false, &HashSet::new())?,
+                LaneTime::Once(Some(why)),
+            ))
+        })?
     } else {
-        None
+        (rewrite_with(false, &HashSet::new())?, LaneTime::Once(None))
     };
-    let (seed_main, seed_pre) = match &timed {
-        Some(Ok((m, p))) => (m.gathers.clone(), p.gathers.clone()),
-        _ => (Vec::new(), Vec::new()),
-    };
-    let main = rewrite_with(&once, false, seed_main)?;
-    let pre = rewrite_with(&once, true, seed_pre)?;
 
     // The lane layout: u, then aux, each block `[capacity, inner…]`.
     let mut entries = Vec::new();
@@ -1575,7 +2035,8 @@ pub(super) fn build(
     }
     let layout = Blocks::build(entries);
 
-    // The internal state: u, aux, the lane cells, then the hoisted inputs.
+    // The internal state: u, aux, the lane cells, each lane's time, then
+    // the hoisted inputs.
     let mut var_shapes: IndexMap<String, VarShape> = IndexMap::new();
     for v in &layout.vars {
         let flat_offset = match v.input {
@@ -1606,15 +2067,14 @@ pub(super) fn build(
         );
         *at += capacity;
     };
+    let n_inputs = rw.gathers.len();
     let mut at = layout.u_len + layout.aux_len;
     for s in &sets {
         add(&mut var_shapes, cell_var(s), &mut at);
     }
     add(&mut var_shapes, LANE_T.to_string(), &mut at);
-    let mut pre_shapes = var_shapes.clone();
-    let mut pre_at = at;
-    for k in 0..pre.gathers.len() {
-        add(&mut pre_shapes, input_var(k), &mut pre_at);
+    for k in 0..n_inputs {
+        add(&mut var_shapes, input_var(k), &mut at);
     }
     let held: HashSet<String> = prog
         .inner
@@ -1623,6 +2083,7 @@ pub(super) fn build(
         .cloned()
         .chain(sets.iter().map(|s| cell_var(s)))
         .chain(std::iter::once(LANE_T.to_string()))
+        .chain((0..n_inputs).map(input_var))
         .collect();
     let empty = TileLowering {
         states: Vec::new(),
@@ -1634,40 +2095,12 @@ pub(super) fn build(
         c.build_tile_tape(&empty)
             .map_err(|d| declined_error(&d, "lane"))
     };
-    let mut pre_held = held.clone();
-    pre_held.extend((0..pre.gathers.len()).map(input_var));
-    let n_inputs = main.gathers.len();
-    let build_pair = |main: Rewritten, pre: Rewritten| -> Result<_, SimulateError> {
-        let main_tape = build_tape(&shell(
-            compiled,
-            var_shapes.clone(),
-            main.rhs,
-            main.observed,
-            held.clone(),
-        ))?;
-        let pre_tape = build_tape(&shell(
-            compiled,
-            pre_shapes.clone(),
-            pre.rhs,
-            pre.observed,
-            pre_held.clone(),
-        ))?;
-        let slot_of = [
-            slot_map(&main_tape, &prog.inner.slots)?,
-            slot_map(&pre_tape, &prog.inner.slots)?,
-        ];
-        Ok((Arc::new(main_tape), Arc::new(pre_tape), slot_of))
-    };
-    let gathers = main.gathers.clone();
-    let (main_tape, pre_tape, [main_slots, pre_slots]) = build_pair(main, pre)?;
-    let timed = match timed {
-        None => Timed::Same,
-        Some(Ok((m, p))) => {
-            let (main, pre, slot_of) = build_pair(m, p)?;
-            Timed::Own { main, pre, slot_of }
-        }
-        Some(Err(why)) => Timed::Unavailable(why),
-    };
+    let gathers = rw.gathers;
+    // Only the observeds the rewritten rules read: a state-free observed
+    // every read of which is hoisted lives in the gather program alone.
+    let roots: Vec<&Expr> = rw.rhs.iter().flat_map(rhs_exprs).collect();
+    let observed = reached(roots, rw.observed);
+    let lane_tape = build_tape(&shell(compiled, var_shapes, rw.rhs, observed, held))?;
 
     // The gather program: one rule per hoisted read, writing its lanes.
     let mut gshapes: IndexMap<String, VarShape> = IndexMap::new();
@@ -1695,19 +2128,15 @@ pub(super) fn build(
             filter: None,
         })
         .collect();
-    let gobserved: Vec<AlgebraicRule> = compiled
-        .observed_rules
-        .iter()
-        .filter(|r| {
-            let var = match r {
-                AlgebraicRule::Scalar { var, .. }
-                | AlgebraicRule::ArrayLoop { var, .. }
-                | AlgebraicRule::Recurrence { var, .. } => var,
-            };
-            !no_hoist.contains(var)
-        })
-        .cloned()
-        .collect();
+    let gobserved = reached(
+        gathers.iter().collect(),
+        compiled
+            .observed_rules
+            .iter()
+            .filter(|r| !no_hoist.contains(observed_var(r)))
+            .cloned()
+            .collect(),
+    );
     let gheld: HashSet<String> = sets.iter().map(|s| cell_var(s)).collect();
     let gather_tape = if n_inputs == 0 {
         build_tape(&shell(compiled, gshapes, Vec::new(), Vec::new(), gheld))?
@@ -1716,18 +2145,17 @@ pub(super) fn build(
     };
     let inputs = InputPrecisions::new(&layout, &compiled.param_names, &compiled.precision);
     let slot_of = [
-        main_slots,
-        pre_slots,
+        slot_map(&lane_tape, &prog.inner.slots)?,
         slot_map(&gather_tape, &prog.inner.slots)?,
     ];
+    let gather = Arc::new(gather_tape);
     Ok(LaneProgram {
         inner: Arc::new(LaneInner {
             id: next_program_id(),
-            main: main_tape,
-            pre: pre_tape,
-            gather: Arc::new(gather_tape),
+            prog: Arc::new(lane_tape),
+            shared: Shared::new(&gather),
             slot_of,
-            timed,
+            timing,
             layout: layout.lane_public(&sets, capacity),
             blocks: layout,
             default_set: prog.default_forcing(),
@@ -1741,4 +2169,882 @@ pub(super) fn build(
             precision,
         }),
     })
+}
+
+fn observed_var(rule: &AlgebraicRule) -> &str {
+    match rule {
+        AlgebraicRule::Scalar { var, .. }
+        | AlgebraicRule::ArrayLoop { var, .. }
+        | AlgebraicRule::Recurrence { var, .. } => var,
+    }
+}
+
+/// The expressions of a right-hand-side rule.
+fn rhs_exprs(rule: &RhsRule) -> Vec<&Expr> {
+    match rule {
+        RhsRule::ArrayLoop { body, filter, .. } => {
+            std::iter::once(&**body).chain(filter.as_deref()).collect()
+        }
+        RhsRule::Scalar { body, .. } | RhsRule::IndexedScalar { body, .. } => vec![body],
+    }
+}
+
+/// The rules of `observed` (in dependency order) that `roots` read,
+/// directly or through other observeds, in their order.
+fn reached(roots: Vec<&Expr>, observed: Vec<AlgebraicRule>) -> Vec<AlgebraicRule> {
+    let mut need: HashSet<String> = HashSet::new();
+    for e in roots {
+        need.extend(crate::expression::free_variables(e));
+    }
+    let mut keep = vec![false; observed.len()];
+    for (k, rule) in observed.iter().enumerate().rev() {
+        if !need.contains(observed_var(rule)) {
+            continue;
+        }
+        keep[k] = true;
+        let body = match rule {
+            AlgebraicRule::Scalar { body, .. }
+            | AlgebraicRule::ArrayLoop { body, .. }
+            | AlgebraicRule::Recurrence { body, .. } => body,
+        };
+        need.extend(crate::expression::free_variables(body));
+    }
+    observed
+        .into_iter()
+        .zip(keep)
+        .filter_map(|(r, k)| k.then_some(r))
+        .collect()
+}
+
+fn op_node(op: &str, args: Vec<Expr>) -> Expr {
+    Expr::operator(ExpressionNode {
+        op: op.to_string(),
+        args,
+        ..Default::default()
+    })
+}
+/// Whether a lane may read the array `faq` `f` by its body alone: no `key`,
+/// `join` or `distinct` (those are scoped to the node and name its output
+/// indices), and an `args` list, if any, that names only operand arrays —
+/// variables, none of them an index the node binds. Such a list is the
+/// arrays the body reads (esm-spec §4.3.1) and changes nothing. One rule for
+/// every array `faq` a lane reads: a whole-array right-hand side, an observed
+/// defined whole, and a `makearray` region value.
+fn lane_faq_fields_ok(f: &ExpressionNode) -> bool {
+    let bound = |n: &str| {
+        f.ranges.as_ref().is_some_and(|r| r.contains_key(n))
+            || f.output_idx
+                .as_ref()
+                .is_some_and(|o| o.iter().any(|x| x == n))
+    };
+    f.key.is_none()
+        && f.join.as_ref().is_none_or(|j| j.is_empty())
+        && f.distinct != Some(true)
+        && f.args
+            .iter()
+            .all(|a| matches!(a, Expr::Variable(v) if !bound(v)))
+}
+
+/// What a lane says when [`lane_faq_fields_ok`] fails.
+const LANE_FAQ_FIELDS_REFUSAL: &str = "carries a `key`, a `join`, `distinct`, or `args` that are \
+     not only the names of its operand arrays, which a lane does not rewrite";
+
+/// `index(makearray(regions, values), subs…)` as region membership:
+/// `ifelse(in_k, value_k at subs, …ifelse(in_1, value_1 at subs, 0))`, the
+/// last region holding the element winning (esm-spec §4.3.2). The assembled
+/// array must start at 1 along every axis, so a subscript is the element's
+/// coordinate. A region value is a scalar expression (the same at every
+/// element) or an array `faq` whose output indices span either every
+/// dimension of its region or only its non-singleton ones, each over a unit
+/// stride range exactly as long as its region dimension; it is read at
+/// `sub − lo + start` on each dimension it spans. A `faq` value whose
+/// fields fail [`lane_faq_fields_ok`], one whose contraction runs over a set
+/// of an output index, and one whose contraction (or any nested binder)
+/// would capture a subscript are refused too. Anything else is an error,
+/// which the caller refuses.
+///
+/// Inside a region one cell thick along a lane set (`lo == hi`), the lane's
+/// coordinate there is `lo`, so a read of a state or array observed at the
+/// literal `lo` on that axis is the read at the lane's own subscript, and is
+/// written so (the lane rewrite reads a state only at its lane's cell).
+fn membership_read(
+    regions: &[Vec<[RegionBound; 2]>],
+    values: &[Expr],
+    subs: &[Expr],
+    lane_of: &[Option<String>],
+    axes: &HashMap<String, Vec<Option<String>>>,
+    sizes: &HashMap<String, i64>,
+) -> Result<Expr, String> {
+    use crate::types::RangeSpec;
+    let int = |k: i64| Expr::Integer(k);
+    // Every region's numeric bounds, checked before any is lowered.
+    let mut all_bounds: Vec<Vec<[i64; 2]>> = Vec::with_capacity(regions.len());
+    for region in regions {
+        if region.len() != subs.len() {
+            return Err("reads a makearray at the wrong rank".into());
+        }
+        let mut bounds = Vec::with_capacity(region.len());
+        for b in region {
+            let Some(lh) = crate::types::region_bounds(b) else {
+                return Err("holds a makearray with a symbolic region bound".into());
+            };
+            bounds.push(lh);
+        }
+        all_bounds.push(bounds);
+    }
+    for d in 0..subs.len() {
+        if all_bounds
+            .iter()
+            .map(|b| b[d][0])
+            .min()
+            .is_some_and(|o| o != 1)
+        {
+            return Err("holds a makearray that does not start at 1".into());
+        }
+    }
+    // The names the subscripts mention: a binder of one of them in a region
+    // value would capture the subscript once it is substituted in.
+    let sub_names: HashSet<String> = subs
+        .iter()
+        .flat_map(|e| crate::binders::free_names(e, crate::binders::Binders::BODY))
+        .collect();
+    let range_bounds = |r: &RangeSpec| match r {
+        RangeSpec::Interval([lo, hi]) => Some((*lo, *hi)),
+        RangeSpec::IndexSetRef { from, of: None } => sizes.get(from).map(|&n| (1, n)),
+        _ => None,
+    };
+    let mut out = Expr::Number(0.0);
+    for (bounds, value) in all_bounds.iter().zip(values) {
+        let mut conds = Vec::new();
+        for (s, [lo, hi]) in subs.iter().zip(bounds) {
+            if lo == hi {
+                conds.push(op_node("==", vec![s.clone(), int(*lo)]));
+            } else {
+                conds.push(op_node(">=", vec![s.clone(), int(*lo)]));
+                conds.push(op_node("<=", vec![s.clone(), int(*hi)]));
+            }
+        }
+        let read = match value {
+            Expr::Operator(f)
+                if f.op == "faq" && f.output_idx.as_ref().is_some_and(|o| !o.is_empty()) =>
+            {
+                if !lane_faq_fields_ok(f) {
+                    return Err(format!(
+                        "holds a faq region value that {LANE_FAQ_FIELDS_REFUSAL}"
+                    ));
+                }
+                let outs = f.output_idx.as_deref().unwrap_or_default();
+                let dims: Vec<usize> = if outs.len() == bounds.len() {
+                    (0..bounds.len()).collect()
+                } else {
+                    (0..bounds.len())
+                        .filter(|&d| bounds[d][0] != bounds[d][1])
+                        .collect()
+                };
+                if dims.len() != outs.len() {
+                    return Err("holds a faq region value that does not fit its region".into());
+                }
+                // The value's element at the read: its body with each output
+                // index renamed to the subscript, shifted onto the value's
+                // own range (`sub - lo + start`). Each output range must be
+                // exactly as long as its region dimension, so the shifted
+                // subscript stays inside it.
+                let ranges = f.ranges.clone().unwrap_or_default();
+                let mut renames: HashMap<String, Expr> = HashMap::new();
+                for (o, &d) in outs.iter().zip(&dims) {
+                    let [lo, hi] = bounds[d];
+                    let Some((start, end)) = ranges.get(o).and_then(range_bounds) else {
+                        return Err(format!(
+                            "holds a faq region value whose axis `{o}` does not run over a unit \
+                             stride range"
+                        ));
+                    };
+                    if end - start != hi - lo {
+                        return Err(format!(
+                            "holds a faq region value whose axis `{o}` does not run over its \
+                             region {lo}..{hi}"
+                        ));
+                    }
+                    let shift = start - lo;
+                    renames.insert(
+                        o.clone(),
+                        if shift == 0 {
+                            subs[d].clone()
+                        } else {
+                            op_node("+", vec![subs[d].clone(), int(shift)])
+                        },
+                    );
+                }
+                let contracted: HashMap<String, RangeSpec> = ranges
+                    .iter()
+                    .filter(|(k, _)| !outs.contains(k))
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect();
+                if contracted.keys().any(|k| sub_names.contains(k)) {
+                    return Err("holds a faq region value whose contraction rebinds a \
+                                subscript"
+                        .into());
+                }
+                for r in contracted.values() {
+                    let parents = match r {
+                        RangeSpec::IndexSetRef { of: Some(of), .. }
+                        | RangeSpec::RaggedDyn { of, .. } => of.as_slice(),
+                        _ => &[],
+                    };
+                    if parents.iter().any(|p| outs.contains(p)) {
+                        return Err("holds a faq region value whose contraction runs over a \
+                                    set of one of its output indices"
+                            .into());
+                    }
+                }
+                let Some(body) = f.expr.as_deref() else {
+                    return Err("holds a faq region value with no body".into());
+                };
+                let body = rename_free(body, &renames, &sub_names)?;
+                if contracted.is_empty() && f.filter.is_none() {
+                    body
+                } else {
+                    let mut g = (**f).clone();
+                    g.output_idx = None;
+                    g.ranges = Some(contracted);
+                    g.expr = Some(Box::new(body));
+                    if let Some(fl) = f.filter.as_deref() {
+                        g.filter = Some(Box::new(rename_free(fl, &renames, &sub_names)?));
+                    }
+                    Expr::operator(g)
+                }
+            }
+            Expr::Operator(f) if f.op == "faq" || f.op == "makearray" => {
+                return Err("holds an array region value a lane cannot read".into());
+            }
+            _ => value.clone(),
+        };
+        // The lane sets this region is one cell thick along: (set, lo, sub).
+        // Retargeted after the rename, so a subscript it writes in is not
+        // renamed again.
+        let thin: Vec<(&str, i64, &Expr)> = (0..subs.len())
+            .filter_map(|d| {
+                let set = lane_of[d].as_deref()?;
+                (bounds[d][0] == bounds[d][1]).then_some((set, bounds[d][0], &subs[d]))
+            })
+            .collect();
+        let read = retarget_thin(&read, &thin, axes, &HashSet::new())?;
+        let cond = if conds.len() == 1 {
+            conds.pop().expect("one")
+        } else {
+            op_node("and", conds)
+        };
+        out = op_node("ifelse", vec![cond, read, out]);
+    }
+    Ok(out)
+}
+
+/// `e` with every `index(v, …)` whose subscript on an axis of lane set `set`
+/// is the literal `lo` of a `thin` entry read at that entry's subscript
+/// instead ([`membership_read`]). `bound` holds the names the binders
+/// enclosing `e` bind; writing a subscript in under a binder of one of its
+/// names would capture it, which is an error.
+fn retarget_thin(
+    e: &Expr,
+    thin: &[(&str, i64, &Expr)],
+    axes: &HashMap<String, Vec<Option<String>>>,
+    bound: &HashSet<String>,
+) -> Result<Expr, String> {
+    if thin.is_empty() {
+        return Ok(e.clone());
+    }
+    let Expr::Operator(n) = e else {
+        return Ok(e.clone());
+    };
+    let mut inner = bound.clone();
+    if let Some(r) = n.ranges.as_ref() {
+        inner.extend(r.keys().cloned());
+    }
+    let mut err = None;
+    let mut out = ExpressionNode::clone(n).map_children(&mut |c: &Expr| match retarget_thin(
+        c, thin, axes, &inner,
+    ) {
+        Ok(x) => x,
+        Err(m) => {
+            err.get_or_insert(m);
+            c.clone()
+        }
+    });
+    if let Some(m) = err {
+        return Err(m);
+    }
+    if out.op == "index"
+        && let Some(Expr::Variable(v)) = out.args.first()
+        && let Some(ax) = axes.get(v)
+    {
+        for (p, a) in ax.iter().enumerate() {
+            let Some(set) = a.as_deref() else { continue };
+            let Some(arg) = out.args.get_mut(p + 1) else {
+                continue;
+            };
+            let Some((_, _, sub)) = thin
+                .iter()
+                .find(|(s, lo, _)| *s == set && matches!(arg, Expr::Integer(k) if k == lo))
+            else {
+                continue;
+            };
+            if crate::binders::free_names(sub, crate::binders::Binders::BODY)
+                .iter()
+                .any(|x| bound.contains(x))
+            {
+                return Err(
+                    "holds a region value whose binder would capture a lane subscript".into(),
+                );
+            }
+            *arg = (*sub).clone();
+        }
+    }
+    Ok(Expr::operator(out))
+}
+
+/// `e` with each free variable of `renames` replaced, capture-avoiding: a
+/// nested binder of a renamed name shadows it below, and one that binds a
+/// name `free` (the replacements' own names) where a renamed name is free
+/// would capture it, which is an error.
+fn rename_free(
+    e: &Expr,
+    renames: &HashMap<String, Expr>,
+    free: &HashSet<String>,
+) -> Result<Expr, String> {
+    match e {
+        Expr::Variable(v) => Ok(renames.get(v).cloned().unwrap_or_else(|| e.clone())),
+        Expr::Operator(n) => {
+            let bound: Vec<String> = n
+                .ranges
+                .as_ref()
+                .map(|r| r.keys().cloned().collect())
+                .unwrap_or_default();
+            let active: HashMap<String, Expr> = renames
+                .iter()
+                .filter(|(k, _)| !bound.contains(k))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            if active.is_empty() {
+                return Ok(e.clone());
+            }
+            if !bound.is_empty() && bound.iter().any(|b| free.contains(b)) {
+                let names = crate::binders::free_names(e, crate::binders::Binders::BODY);
+                if active.keys().any(|k| names.contains(k)) {
+                    return Err(
+                        "holds a region value whose nested binder would capture a subscript".into(),
+                    );
+                }
+            }
+            let mut err = None;
+            let out = n.map_children(&mut |c: &Expr| match rename_free(c, &active, free) {
+                Ok(x) => x,
+                Err(m) => {
+                    err.get_or_insert(m);
+                    c.clone()
+                }
+            });
+            match err {
+                Some(m) => Err(m),
+                None => Ok(Expr::operator(out)),
+            }
+        }
+        _ => Ok(e.clone()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// A pointwise loss over `nlon x 3 x 2` reading a whole-domain observed
+    /// of the data (each cell sums over the whole `lon` axis), an array
+    /// observed of `t` that reads it, and one of `t` declared with no shape
+    /// (`E = 0.5 S`).
+    fn data_and_time_program(nlon: i64) -> RhsProgram {
+        let r3 = json!({"i": {"from": "lon"}, "j": {"from": "lat"}, "l": {"from": "lev"}});
+        let ix = |v: &str, s: &[&str]| {
+            let mut args = vec![json!(v)];
+            args.extend(s.iter().map(|x| json!(x)));
+            json!({"op": "index", "args": args})
+        };
+        let doc = json!({
+            "esm": "1.2.0",
+            "metadata": {"name": "lane_cost", "authors": ["test"]},
+            "index_sets": {
+                "lon": {"kind": "interval", "size": nlon},
+                "lat": {"kind": "interval", "size": 3},
+                "lev": {"kind": "interval", "size": 2}
+            },
+            "models": {"M": {
+                "variables": {
+                    "A": {"type": "unknown", "units": "1", "shape": ["lon", "lat", "lev"],
+                          "default": 1.0},
+                    "C": {"type": "unknown", "units": "1", "shape": ["lon", "lat"]},
+                    "S": {"type": "unknown", "units": "1", "shape": ["lon", "lat", "lev"]},
+                    "E": {"type": "unknown", "units": "1"},
+                    "k": {"type": "parameter", "units": "1/s", "default": 0.1}
+                },
+                "equations": [
+                    {"lhs": "C", "rhs": {"op": "faq", "args": [], "output_idx": ["i", "j"],
+                        "ranges": {"i": {"from": "lon"}, "j": {"from": "lat"}},
+                        "expr": {"op": "faq", "args": [], "output_idx": [],
+                            "ranges": {"m": {"from": "lon"}},
+                            "expr": {"op": "/", "args": [
+                                {"op": "+", "args": [1.0, {"op": "*", "args": [0.1, "m", "j"]}]},
+                                {"op": "+", "args": ["i", "m"]}]}}}},
+                    {"lhs": "S", "rhs": {"op": "faq", "args": [], "output_idx": ["i", "j", "l"],
+                        "ranges": r3,
+                        "expr": {"op": "*", "args": [
+                            {"op": "cos", "args": [{"op": "+", "args": ["t", "i", "l"]}]},
+                            ix("C", &["i", "j"])]}}},
+                    {"lhs": "E", "rhs": {"op": "*", "args": [0.5, "S"]}},
+                    {"lhs": {"op": "faq", "args": [], "output_idx": ["i", "j", "l"], "ranges": r3,
+                             "expr": {"op": "D", "args": [ix("A", &["i", "j", "l"])], "wrt": "t"}},
+                     "rhs": {"op": "faq", "args": [], "output_idx": ["i", "j", "l"], "ranges": r3,
+                        "expr": {"op": "+", "args": [
+                            {"op": "*", "args": [{"op": "-", "args": ["k"]},
+                                ix("E", &["i", "j", "l"]), ix("A", &["i", "j", "l"])]},
+                            {"op": "*", "args": [
+                                {"op": "const", "args": [], "value": 0.01, "units": "1/s"},
+                                ix("C", &["i", "j"])]}]}}}
+                ]
+            }}
+        });
+        let prob = crate::esm_problem(
+            crate::ProblemInput::Json(&doc),
+            (0.0, 1.0),
+            crate::ProblemOptions {
+                compiler: Some(crate::Compiler::Native),
+                ..Default::default()
+            },
+        )
+        .expect("builds");
+        crate::rhs_program(&prob).expect("program")
+    }
+
+    /// The elements a call of `t` writes: every instruction past the
+    /// sections primed once per parameter vector and forcing epoch.
+    fn per_call_elements(t: &TapeProgram) -> usize {
+        let start = (t.n_const + t.n_segment) as usize;
+        let tables = t.slot_tables();
+        let mut n = 0;
+        for ins in &t.instrs[start..] {
+            ins.for_each_def(&tables, |s| {
+                let d = &t.tables.slots[s as usize];
+                n += if d.scalar {
+                    1
+                } else {
+                    d.shape.iter().product()
+                };
+            });
+        }
+        n
+    }
+
+    /// A lane call's work and a workspace's storage do not grow with the
+    /// domain: an observed of `t` is computed per lane, and the whole-domain
+    /// observed of the data lives once, in the shared gather context.
+    #[test]
+    fn a_lane_call_costs_its_lanes_not_the_domain() {
+        let measure = |nlon: i64| {
+            let prog = data_and_time_program(nlon);
+            let lanes = prog
+                .lanes(
+                    LaneKind::Cells {
+                        sets: vec!["lon".into(), "lat".into(), "lev".into()],
+                    },
+                    4,
+                )
+                .expect("lanes");
+            let inner = &*lanes.inner;
+            assert!(matches!(inner.timing, LaneTime::PerLane));
+            let gather = Arc::clone(&inner.shared.state.lock().unwrap().ctx.prog);
+            (
+                per_call_elements(&inner.prog),
+                inner.prog.slab.total_elems,
+                per_call_elements(&gather),
+                gather.slab.total_elems,
+            )
+        };
+        let (small, large) = (measure(6), measure(60));
+        assert!(small.0 > 0);
+        assert_eq!(small.0, large.0, "a lane call's work grows with the domain");
+        assert_eq!(small.1, large.1, "a lane workspace grows with the domain");
+        assert_eq!(small.2, large.2, "a gather's work grows with the domain");
+        // The shared gather context holds the whole-domain observed.
+        assert!(large.3 > small.3);
+    }
+
+    /// A pointwise decay forced by `G = faq_m F[m, j]`, a whole-domain
+    /// state-free observed of the forcing buffer `F[lon, lat]` (each cell
+    /// sums over the whole `lon` axis): the gather program's SEGMENT
+    /// section computes it.
+    fn forced_observed_program(nlon: i64) -> RhsProgram {
+        let refresh =
+            json!({"kind": "schedule", "interval": 60.0, "handler": {"handler_id": "reload"}});
+        let r2 = json!({"i": {"from": "lon"}, "j": {"from": "lat"}});
+        let ix = |v: &str, s: &[&str]| {
+            let mut args = vec![json!(v)];
+            args.extend(s.iter().map(|x| json!(x)));
+            json!({"op": "index", "args": args})
+        };
+        let doc = json!({
+            "esm": "2.0.0",
+            "metadata": {"name": "lane_forced", "authors": ["test"]},
+            "index_sets": {
+                "lon": {"kind": "interval", "size": nlon},
+                "lat": {"kind": "interval", "size": 3}
+            },
+            "models": {"M": {
+                "variables": {
+                    "A": {"type": "unknown", "units": "1", "shape": ["lon", "lat"],
+                          "default": 1.0},
+                    "G": {"type": "unknown", "units": "1", "shape": ["lon", "lat"]},
+                    "F": {"type": "parameter", "units": "1", "shape": ["lon", "lat"],
+                          "default": 0.25, "update": refresh},
+                    "k": {"type": "parameter", "units": "1/s", "default": 0.1}
+                },
+                "equations": [
+                    {"lhs": "G", "rhs": {"op": "faq", "args": [], "output_idx": ["i", "j"],
+                        "ranges": r2,
+                        "expr": {"op": "faq", "args": [], "output_idx": [],
+                            "ranges": {"m": {"from": "lon"}},
+                            "expr": {"op": "*", "args": [ix("F", &["m", "j"]),
+                                {"op": "+", "args": [1.0, "i"]}]}}}},
+                    {"lhs": {"op": "faq", "args": [], "output_idx": ["i", "j"], "ranges": r2,
+                             "expr": {"op": "D", "args": [ix("A", &["i", "j"])], "wrt": "t"}},
+                     "rhs": {"op": "faq", "args": [], "output_idx": ["i", "j"], "ranges": r2,
+                        "expr": {"op": "+", "args": [
+                            {"op": "*", "args": [{"op": "-", "args": ["k"]}, ix("A", &["i", "j"])]},
+                            {"op": "*", "args": [{"op": "cos", "args": ["t"]},
+                                ix("G", &["i", "j"])]}]}}}
+                ]
+            }}
+        });
+        let prob = crate::esm_problem(
+            crate::ProblemInput::Json(&doc),
+            (0.0, 1.0),
+            crate::ProblemOptions {
+                compiler: Some(crate::Compiler::Native),
+                ..Default::default()
+            },
+        )
+        .expect("builds");
+        crate::rhs_program(&prob).expect("program")
+    }
+
+    /// Calls that alternate between forcing sets (a lane pool straddling a
+    /// forcing refresh) compute the whole-domain observeds of the data once
+    /// per set, not once per switch, and every lane still equals the
+    /// whole-domain program at its cell and time, bit for bit. A dropped
+    /// set's kept slab is dropped.
+    #[test]
+    fn alternating_forcing_sets_prime_the_gather_once_per_set() {
+        use crate::simulate_array::tape::section_primes;
+        let (nlon, nlat) = (5usize, 3usize);
+        let prog = forced_observed_program(nlon as i64);
+        let k = prog
+            .forcing_slots()
+            .iter()
+            .position(|s| s.name.ends_with("F"))
+            .expect("a slot for F");
+        let fa = prog.default_forcing();
+        let buf =
+            |s: f64| -> Arc<[f64]> { (0..nlon * nlat).map(|i| s + 0.125 * i as f64).collect() };
+        let fb = fa.replace(k, buf(1.0)).expect("replace");
+        let p = prog
+            .parameter_vector(&std::collections::HashMap::new())
+            .expect("p");
+        let cap = 4;
+        let lanes = prog
+            .lanes(
+                LaneKind::Cells {
+                    sets: vec!["lon".into(), "lat".into()],
+                },
+                cap,
+            )
+            .expect("lanes");
+        assert!(lanes.n_lane_inputs() > 0);
+        let kept = || {
+            lanes
+                .inner
+                .shared
+                .state
+                .lock()
+                .unwrap()
+                .ctx
+                .primed_segments()
+                .len()
+        };
+        let u: Vec<f64> = (0..nlon * nlat).map(|i| 0.5 + 0.01 * i as f64).collect();
+        // The whole-domain value of lane cell (i, j) at time t with set fs.
+        let whole = |t: f64, fs: &ForcingSet| -> Vec<f64> {
+            let mut ws = prog.new_workspace();
+            let mut du = vec![f64::NAN; u.len()];
+            prog.eval_into(&u, &[], &p, t, fs, &mut du, &mut ws)
+                .expect("whole");
+            du
+        };
+        let mut ws = lanes.new_workspace();
+        let mut inputs = lanes.lane_inputs();
+        let lay = lanes.layout().clone();
+        let mut ld = vec![0.0; lay.u_len];
+        let mut lu = vec![0.0; lay.u_len];
+        let la = vec![0.0; lay.aux_len];
+        for call in 0..8usize {
+            let fs = if call % 2 == 0 { &fa } else { &fb };
+            let mut cells = Vec::new();
+            for l in 0..cap {
+                let c = (call * 7 + l * 4) % (nlon * nlat);
+                let (i, j) = (c % nlon, c / nlon);
+                cells.extend([1 + i as i32, 1 + j as i32]);
+                lu[l] = u[c];
+            }
+            let ts: Vec<f64> = (0..cap)
+                .map(|l| 0.1 * call as f64 + 0.03 * l as f64)
+                .collect();
+            if call % 4 < 2 {
+                lanes
+                    .eval_times_into(&lu, &la, &p, &ts, fs, &cells, cap, &mut ld, &mut ws)
+                    .expect("lanes");
+            } else {
+                lanes
+                    .gather_lane_inputs(&mut inputs, &p, ts[0], fs, &cells, cap)
+                    .expect("gather");
+                lanes
+                    .eval_gathered_times_into(
+                        &lu, &la, &inputs, &p, &ts, &cells, cap, &mut ld, &mut ws,
+                    )
+                    .expect("gathered");
+            }
+            for l in 0..cap {
+                let c = (call * 7 + l * 4) % (nlon * nlat);
+                let w = whole(ts[l], fs);
+                assert_eq!(
+                    ld[l].to_bits(),
+                    w[c].to_bits(),
+                    "call {call}, lane {l}, cell {c}"
+                );
+            }
+        }
+        assert_eq!(kept(), 2, "a primed slab per set");
+        // Count the gather's primes alone: alternate the sets again, on the
+        // gather only.
+        let before_g = section_primes();
+        for call in 0..6 {
+            let fs = if call % 2 == 0 { &fa } else { &fb };
+            lanes
+                .gather_lane_inputs(&mut inputs, &p, 0.0, fs, &[1, 1], 1)
+                .expect("gather");
+        }
+        let after_g = section_primes();
+        assert_eq!(
+            (after_g.0 - before_g.0, after_g.1 - before_g.1),
+            (0, 0),
+            "a gather on a set already primed re-ran a primed section"
+        );
+        // A dropped set's context serves the next set: still two contexts.
+        drop(fb);
+        let fc = fa.replace(k, buf(2.0)).expect("replace");
+        lanes
+            .gather_lane_inputs(&mut inputs, &p, 0.0, &fc, &[1, 1], 1)
+            .expect("gather");
+        assert_eq!(kept(), 2, "a dropped set's slab is dropped");
+        let w = whole(0.0, &fc);
+        lu[0] = u[0];
+        lanes
+            .eval_gathered_times_into(&lu, &la, &inputs, &p, &[0.0], &[1, 1], 1, &mut ld, &mut ws)
+            .expect("gathered");
+        assert_eq!(
+            ld[0].to_bits(),
+            w[0].to_bits(),
+            "the reused context's value"
+        );
+        // Many live sets (a driver holding a week of forcing windows) keep
+        // no more than the bound, and each still evaluates bit for bit.
+        let many: Vec<ForcingSet> = (0..6)
+            .map(|s| fa.replace(k, buf(3.0 + s as f64)).expect("replace"))
+            .collect();
+        for round in 0..2 {
+            for fs in &many {
+                lanes
+                    .gather_lane_inputs(&mut inputs, &p, 0.0, fs, &[1, 1], 1)
+                    .expect("gather");
+                lanes
+                    .eval_gathered_times_into(
+                        &lu,
+                        &la,
+                        &inputs,
+                        &p,
+                        &[0.0],
+                        &[1, 1],
+                        1,
+                        &mut ld,
+                        &mut ws,
+                    )
+                    .expect("gathered");
+                let w = whole(0.0, fs);
+                assert_eq!(ld[0].to_bits(), w[0].to_bits(), "round {round}");
+                assert!(kept() <= 3, "kept {} slabs", kept());
+            }
+        }
+        assert!(
+            lanes.inner.shared.state.lock().unwrap().sets.len() <= 3,
+            "the live-set list follows what the context holds"
+        );
+        // With exports active an exchange would skip the SEGMENT section's
+        // publishes, so every switch runs the section again.
+        lanes
+            .inner
+            .shared
+            .state
+            .lock()
+            .unwrap()
+            .ctx
+            .set_exports_active(true);
+        let before_x = section_primes();
+        for call in 0..4 {
+            let fs = &many[call % 2];
+            lanes
+                .gather_lane_inputs(&mut inputs, &p, 0.0, fs, &[1, 1], 1)
+                .expect("gather");
+        }
+        let after_x = section_primes();
+        assert_eq!(after_x.0 - before_x.0, 0);
+        assert_eq!(after_x.1 - before_x.1, 4, "no exchange while exporting");
+    }
+}
+
+#[cfg(test)]
+mod membership_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn e(v: serde_json::Value) -> Expr {
+        serde_json::from_value(v).expect("expression")
+    }
+
+    /// `membership_read` over the lane subscript `i` (lane set `lev`, 4
+    /// cells) and, for rank 2, the loop symbol `j`.
+    fn lower(regions: serde_json::Value, values: Vec<serde_json::Value>) -> Result<Expr, String> {
+        let regions: Vec<Vec<[RegionBound; 2]>> = serde_json::from_value(regions).expect("regions");
+        let rank = regions[0].len();
+        let subs: Vec<Expr> = ["i", "j"][..rank].iter().map(|s| e(json!(s))).collect();
+        let lane_of: Vec<Option<String>> = (0..rank)
+            .map(|d| (d == 0).then(|| "lev".to_string()))
+            .collect();
+        let axes = HashMap::from([("x".to_string(), vec![Some("lev".to_string())])]);
+        let sizes = HashMap::from([("lev".to_string(), 4)]);
+        let values: Vec<Expr> = values.into_iter().map(e).collect();
+        membership_read(&regions, &values, &subs, &lane_of, &axes, &sizes)
+    }
+
+    fn faq(
+        output: &[&str],
+        ranges: serde_json::Value,
+        body: serde_json::Value,
+    ) -> serde_json::Value {
+        json!({"op": "faq", "args": [], "output_idx": output, "ranges": ranges, "expr": body})
+    }
+
+    #[test]
+    fn faq_value_shifted_onto_its_own_range() {
+        let v = faq(
+            &["a"],
+            json!({"a": [1, 2]}),
+            json!({"op": "index", "args": ["B", "a"]}),
+        );
+        let out = lower(json!([[[1, 1]], [[2, 3]]]), vec![json!(0.5), v]).expect("lowers");
+        let s = serde_json::to_string(&out).unwrap();
+        assert!(s.contains(r#"{"op":"+","args":["i",-1]}"#), "{s}");
+    }
+
+    #[test]
+    fn faq_value_shorter_than_its_region_is_refused() {
+        let v = faq(
+            &["a"],
+            json!({"a": [1, 2]}),
+            json!({"op": "index", "args": ["B", "a"]}),
+        );
+        let err = lower(json!([[[1, 4]]]), vec![v]).unwrap_err();
+        assert!(err.contains("does not run over its region"), "{err}");
+    }
+
+    #[test]
+    fn strided_output_range_is_refused() {
+        let v = faq(
+            &["a"],
+            json!({"a": [1, 2, 7]}),
+            json!({"op": "index", "args": ["B", "a"]}),
+        );
+        let err = lower(json!([[[1, 4]]]), vec![v]).unwrap_err();
+        assert!(err.contains("unit stride"), "{err}");
+    }
+
+    #[test]
+    fn contraction_rebinding_a_subscript_is_refused() {
+        let body = json!({"op": "*", "args": [
+            {"op": "index", "args": ["B", "a"]},
+            {"op": "index", "args": ["C", "j"]}]});
+        let v = faq(&["a"], json!({"a": [1, 4], "j": [1, 3]}), body);
+        let err = lower(json!([[[1, 4], [1, 1]]]), vec![v]).unwrap_err();
+        assert!(err.contains("rebinds a subscript"), "{err}");
+    }
+
+    #[test]
+    fn faq_value_with_distinct_is_refused() {
+        let mut v = faq(
+            &["a"],
+            json!({"a": [1, 4]}),
+            json!({"op": "index", "args": ["B", "a"]}),
+        );
+        v["distinct"] = json!(true);
+        let err = lower(json!([[[1, 4]]]), vec![v]).unwrap_err();
+        assert!(err.contains("distinct"), "{err}");
+    }
+
+    #[test]
+    fn faq_value_with_an_operand_args_list_lowers() {
+        // The same rule as a whole-array right-hand side: an `args` list of
+        // operand names changes nothing; one naming a bound index is refused.
+        let mut v = faq(
+            &["a"],
+            json!({"a": [1, 4]}),
+            json!({"op": "index", "args": ["B", "a"]}),
+        );
+        v["args"] = json!(["B"]);
+        let plain = faq(
+            &["a"],
+            json!({"a": [1, 4]}),
+            json!({"op": "index", "args": ["B", "a"]}),
+        );
+        assert_eq!(
+            lower(json!([[[1, 4]]]), vec![v.clone()]).expect("lowers"),
+            lower(json!([[[1, 4]]]), vec![plain]).expect("lowers")
+        );
+        v["args"] = json!(["B", "a"]);
+        let err = lower(json!([[[1, 4]]]), vec![v.clone()]).unwrap_err();
+        assert!(err.contains("operand arrays"), "{err}");
+        v["args"] = json!([{"op": "+", "args": ["B", 1]}]);
+        let err = lower(json!([[[1, 4]]]), vec![v]).unwrap_err();
+        assert!(err.contains("operand arrays"), "{err}");
+    }
+
+    #[test]
+    fn regions_not_starting_at_one_are_refused() {
+        let err = lower(json!([[[2, 2]], [[3, 4]]]), vec![json!(1.0), json!(2.0)]).unwrap_err();
+        assert!(err.contains("does not start at 1"), "{err}");
+    }
+
+    #[test]
+    fn thin_retarget_under_a_capturing_binder_is_refused() {
+        // A value with a sum over `i` inside it: writing the lane subscript
+        // `i` in for `x[1]` under that sum would be captured.
+        let sum = json!({"op": "faq", "args": [], "ranges": {"i": [1, 3]}, "expr": {"op": "*",
+            "args": [{"op": "index", "args": ["x", 1]}, {"op": "index", "args": ["B", "i"]}]}});
+        let v = json!({"op": "+", "args": [1.0, sum]});
+        let err = lower(json!([[[1, 1]]]), vec![v]).unwrap_err();
+        assert!(err.contains("capture"), "{err}");
+    }
 }
