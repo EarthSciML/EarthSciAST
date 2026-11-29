@@ -786,3 +786,11 @@ func canonicalErrorCode(code string) string {
 	}
 	return code
 }
+
+// --- Diagnostic code: the §4.2 special-function version gate (raised via
+// newETErr at the wire boundary; special_function_gate.go). ---
+const (
+	// CodeSpecialFunctionVersionTooOld: a document declaring esm < 2.6.0 has
+	// an expression node whose `op` is gamma, loggamma, erf or erfc.
+	CodeSpecialFunctionVersionTooOld = "special_function_version_too_old"
+)

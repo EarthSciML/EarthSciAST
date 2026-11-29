@@ -1133,7 +1133,8 @@ func declaredEsmBelow(jsonStr string, wantMajor, wantMinor int) (declared string
 //     silently and fail much later as `unlowered_operator`, or never. This runs
 //     before schema validation, which would otherwise report the removed fields
 //     first.
-//  2. The `faq` version gate: `faq` arrives at esm 1.1.0 (esm-spec §2.2.4).
+//  2. The version gates on ops: `faq` arrives at esm 1.1.0 (esm-spec §2.2.4),
+//     and gamma, loggamma, erf and erfc at 2.6.0 (esm-spec §4.2).
 //  3. The esm-2.4.0 old spellings (`expression_templates`,
 //     `expression_template_imports`, `apply_expression_template`, a spatial
 //     `D`, `δ`, `∂`) are read as the new names (readOldSpellings, esm-spec
@@ -1152,6 +1153,10 @@ func prepareDocumentOps(jsonStr string) (string, error) {
 		return "", fmt.Errorf(
 			"faq_version_too_old: the `faq` op arrives at esm 1.1.0; file declares %s. "+
 				"Raise the declared version. See docs/content/rfcs/faq-node-rename.md", declared)
+	}
+	// esm 2.6.0: gamma, loggamma, erf and erfc (esm-spec §4.2 "Version gate").
+	if err := rejectSpecialFunctionsPreV26(jsonStr); err != nil {
+		return "", err
 	}
 	// esm 2.4.0: the old field and op spellings, read as the new names
 	// (esm-spec §9.6.12), before the `neg` / `pow` rewrite.

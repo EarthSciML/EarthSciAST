@@ -391,7 +391,7 @@ var arithOpTable = map[string]arithOp{
 	}},
 	// erf(x) / erfc(x) (esm-spec §4.2): Go's math package carries both, and
 	// both are defined for every real argument (no poles).
-	"erf": unaryMath(math.Erf),
+	"erf":  unaryMath(math.Erf),
 	"erfc": unaryMath(math.Erfc),
 	"sign": {1, 1, func(a []float64) (float64, error) {
 		switch {
