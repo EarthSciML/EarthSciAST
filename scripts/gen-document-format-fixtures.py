@@ -2100,23 +2100,40 @@ def documents(g):
             }
         ),
     )
+    tdesc = document(
+        models={
+            "M": box_model(
+                operators={
+                    "loss": {
+                        "params": ["r", "v"],
+                        "body": op("-", op("*", "r", "v")),
+                        "description": "First-order loss.",
+                    }
+                }
+            )
+        }
+    )
     P(
         "template_description",
-        "A template with other fields sits in a template container "
-        "directive holding them (Typst #template).",
-        document(
-            models={
-                "M": box_model(
-                    operators={
-                        "loss": {
-                            "params": ["r", "v"],
-                            "body": op("-", op("*", "r", "v")),
-                            "description": "First-order loss.",
-                        }
-                    }
-                )
-            }
-        ),
+        "A template with other fields sits in an operator container "
+        "directive holding them (Typst #operator).",
+        tdesc,
+    )
+    V(
+        "template_container_old_spelling_md",
+        "The container's spelling before esm 2.4.0 renamed expression templates to "
+        "defined operators, :::template{, is still read; the printer writes :::operator{.",
+        tdesc,
+        md,
+        [(":::operator{", ":::template{")],
+    )
+    V(
+        "template_container_old_spelling_typst",
+        "The wrapper's spelling before esm 2.4.0 renamed expression templates to "
+        "defined operators, #template(, is still read; the printer writes #operator(.",
+        tdesc,
+        typ,
+        [("#operator(", "#template(")],
     )
     P(
         "definition_defines_units",

@@ -42,7 +42,8 @@ The constructs (`Esm.Document.Source.RItem`), and where they may appear:
 * at the start of a line: a template, a display whose math is
   `\operatorname{f}(a, b) \coloneqq body`, or a rule,
   `\text{rule } \operatorname{r}: \; lhs \Rightarrow rhs`; with other fields the display sits in a
-  container `:::template{key=value …}` or `:::rule{key=value …}` closed by `:::`;
+  container `:::operator{key=value …}` (the old spelling `:::template{` is still read) or
+  `:::rule{key=value …}` closed by `:::`;
 * at the start of a line: a subsystem included by reference,
   `::subsystem[Name]{ref="…" key=value …}`;
 * at the start of a line: a plot directive `::plot{key=value …}` on one line, an analysis
@@ -330,11 +331,15 @@ then its body: `$$`, `\operatorname{f}(a, b) \coloneqq body` on one line, `$$`. 
 `\text{rule } \operatorname{r}: \; lhs \Rightarrow rhs`. The header (the name, the parameters
 as names under the empty symbol table) and the rule's split at its arrow are read here, by
 the lexer; only the body and the left-hand side are math. With other fields the display is
-wrapped in a container directive whose attributes hold them, `:::template{description="…"}`
+wrapped in a container directive whose attributes hold them, `:::operator{description="…"}`
 or `:::rule{params='["u"]' priority=1}`, closed by a line `:::` (attributes after the
-closing `$$` would keep remark-math from closing the display). -/
+closing `$$` would keep remark-math from closing the display). The old spelling
+`:::template{` reads the same, and is never printed. -/
 
-def dTmpl : List Char := ":::template{".toList
+def dTmpl : List Char := ":::operator{".toList
+/-- The spelling of `dTmpl` before esm 2.4.0 renamed expression templates to defined
+operators (decided 2026-11-29): still read, never printed. -/
+def dTmplOld : List Char := ":::template{".toList
 def dRuleC : List Char := ":::rule{".toList
 
 def tmHeadL : List Char := "\\operatorname{".toList
@@ -419,7 +424,8 @@ def mathAt (f : Nat) (u : List Char) : Option (RItem × List Char) :=
     | none => none
   else none
 
-/-- A template or rule with other fields, after `:::template{` or `:::rule{`: the
+/-- A template or rule with other fields, after `:::operator{` (or the old `:::template{`)
+or `:::rule{`: the
 attributes, the display, and the closing `:::` line. -/
 def tmContAt (f : Nat) (u : List Char) : Option (RItem × List Char) :=
   match pAttrs f u with
@@ -539,7 +545,7 @@ def contAt (f : Nat) (s : List Char) : Option (List RItem × List Char) :=
 /-- A block construct starts here (at the start of a line). -/
 def blockOpen (s : List Char) : Bool :=
   pre fenceEsm s || pre dd s || pre dModel s || pre dRs s || pre dPlot s || pre dSub s ||
-    pre dTmpl s || pre dRuleC s
+    pre dTmpl s || pre dTmplOld s || pre dRuleC s
 
 /-- A declaration starts here. -/
 def declOpen (s : List Char) : Bool :=
@@ -554,6 +560,7 @@ def blockAt (f : Nat) (s : List Char) : Option (RItem × List Char) :=
   else if pre dPlot s then plotAt f (s.drop 7)
   else if pre dSub s then subAt f (s.drop 12)
   else if pre dTmpl s then tmContAt f (s.drop 12)
+  else if pre dTmplOld s then tmContAt f (s.drop 12)
   else if pre dRuleC s then tmContAt f (s.drop 8)
   else dirAt .rs (s.drop 18)
 
@@ -1405,6 +1412,9 @@ theorem pre_sb_dr (X : List Char) : pre dSub (dRs ++ X) = false := by simp [dSub
 theorem pre_tm_dr (X : List Char) : pre dTmpl (dRs ++ X) = false ∧ pre dRuleC (dRs ++ X) = false := by
   simp [dTmpl, dRuleC, dRs, pre]
 
+theorem pre_tmOld_dr (X : List Char) : pre dTmplOld (dRs ++ X) = false := by
+  simp [dTmplOld, dRs, pre]
+
 theorem keyMd_ne_desc (k : String) : keyMd k ≠ descInfo := by
   intro h
   have := parseKeyMd_keyMd k
@@ -1449,7 +1459,7 @@ theorem lex_comp (K : Kind) (n : String) (hn : itemOK (.comp K n) = true) (bol :
     · simp [itemMd, blockOpen, pre_append]
   | rs =>
     apply lex_block_step g bol _ t _ (by simp [itemMd, dRs]) _ hbol
-    · simp only [itemMd, List.append_assoc, blockAt, pre_fe_dr, pre_rx_dr, pre_dd_dr, pre_dm_dr, pre_pl_dr, pre_sb_dr, (pre_tm_dr _).1, (pre_tm_dr _).2,
+    · simp only [itemMd, List.append_assoc, blockAt, pre_fe_dr, pre_rx_dr, pre_dd_dr, pre_dm_dr, pre_pl_dr, pre_sb_dr, (pre_tm_dr _).1, (pre_tm_dr _).2, pre_tmOld_dr,
         Bool.false_eq_true, ite_false]
       rw [show (18 : Nat) = dRs.length from rfl, List.drop_left, dirAt]
       simp only [List.cons_append, List.nil_append, htw, List.drop_left]
@@ -1482,7 +1492,7 @@ theorem lex_decl (d : Decl) (hk : d.kind ≠ .sub) (hd : itemOK (.decl d) = true
   simp only [itemMd, hk, ite_false]
   simp only at hk
   apply lex_decl_step g bol _ t _ (by simp [declMd])
-  · cases k <;> simp [declMd, dkw, blockOpen, fenceEsm, dd, dModel, dRs, dPlot, dSub, dTmpl, dRuleC, pre] at hk ⊢
+  · cases k <;> simp [declMd, dkw, blockOpen, fenceEsm, dd, dModel, dRs, dPlot, dSub, dTmpl, dTmplOld, dRuleC, pre] at hk ⊢
   · cases k <;> simp [declMd, dkw, declOpen, pre] at hk ⊢
   · have hb := declBody_declMd g ⟨k, n, as⟩ hd t hg
     simp only [List.cons_append, List.append_assoc] at hb
@@ -1526,7 +1536,7 @@ theorem lex_code (body t : List Char) (hb : body ≠ []) (hc : '`' ∉ body) (bo
     | cons b bs => exact ⟨b, bs, rfl⟩
   have hb1 : b ≠ '`' := fun e => hc (by simp [e])
   have hop : blockOpen ('`' :: (b :: bs ++ '`' :: t)) = false := by
-    simp [blockOpen, fenceEsm, dd, dModel, dRs, dPlot, dSub, dTmpl, dRuleC, pre, Ne.symm hb1]
+    simp [blockOpen, fenceEsm, dd, dModel, dRs, dPlot, dSub, dTmpl, dTmplOld, dRuleC, pre, Ne.symm hb1]
   have hdo : declOpen ('`' :: (b :: bs ++ '`' :: t)) = false := by simp [declOpen, pre]
   have htb : pre tableOpen ('`' :: (b :: bs ++ '`' :: t)) = false := by simp [tableOpen, pre]
   have hco : contOpen ('`' :: (b :: bs ++ '`' :: t)) = false := by
@@ -2151,7 +2161,7 @@ theorem lex_table (cols : List String) (hc : ∀ k ∈ cols, isIdent k.toList = 
     | cons c r => exact ⟨c, r, rfl⟩
   rw [hcr] at htab ⊢
   have hb : blockOpen (c :: r) = false := by
-    rw [← hcr]; simp [tableText, tableOpen, blockOpen, fenceEsm, dd, dModel, dRs, dPlot, dSub, dTmpl, dRuleC, pre]
+    rw [← hcr]; simp [tableText, tableOpen, blockOpen, fenceEsm, dd, dModel, dRs, dPlot, dSub, dTmpl, dTmplOld, dRuleC, pre]
   have hdo : declOpen (c :: r) = false := by
     rw [← hcr]; simp [tableText, tableOpen, declOpen, pre]
   have hto : pre tableOpen (c :: r) = true := by

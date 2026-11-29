@@ -36,7 +36,9 @@ pub const O_INIT: &str = "#initialization[";
 pub const O_CONS: &str = "#constraints[";
 pub const O_PLOT: &str = "#plot(";
 pub const O_SUB: &str = "#subsystem(";
-pub const O_TMPL: &str = "#template(";
+pub const O_TMPL: &str = "#operator(";
+/// `Typ.oTmplOld`: the spelling before esm 2.4.0, still read and never printed.
+pub const O_TMPL_OLD: &str = "#template(";
 pub const O_RULE: &str = "#rule(";
 
 /// `Typ.oRole`.
@@ -595,7 +597,7 @@ pub fn block_open(s: &[char]) -> bool {
     desc_open(s)
         || [
             O_BLOCK, O_MODEL, O_RS, O_EQ, O_CE, O_RXN, O_INIT, O_CONS, O_PLOT, O_SUB, O_TMPL,
-            O_RULE,
+            O_TMPL_OLD, O_RULE,
         ]
         .iter()
         .any(|o| pre_s(o, s))
@@ -670,7 +672,8 @@ pub fn eq_at(u: &[char]) -> Option<(RItem, &[char])> {
     }
 }
 
-/// `Typ.tmplAtT`: a template with other fields, after `#template(`.
+/// `Typ.tmplAtT`: a template with other fields, after `#operator(` (or the old
+/// `#template(`).
 pub fn tmpl_at_t(u: &[char]) -> Option<(RItem, &[char])> {
     let (as_, u1) = p_args_first(u)?;
     let u2 = after(&['[', '$', ' '], u1)?;
@@ -772,6 +775,8 @@ pub fn block_at(s: &[char]) -> Option<(RItem, &[char])> {
         sub_at_t(d(O_SUB))
     } else if pre_s(O_TMPL, s) {
         tmpl_at_t(d(O_TMPL))
+    } else if pre_s(O_TMPL_OLD, s) {
+        tmpl_at_t(d(O_TMPL_OLD))
     } else if pre_s(O_RULE, s) {
         rule_at_t(d(O_RULE))
     } else {

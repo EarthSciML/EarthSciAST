@@ -370,7 +370,9 @@ end
 
 # ## Templates and rules
 
-const D_TMPL = ":::template{"
+const D_TMPL = ":::operator{"
+# `Md.dTmplOld`: the spelling before esm 2.4.0, still read and never printed.
+const D_TMPL_OLD = ":::template{"
 const D_RULE_C = ":::rule{"
 const TM_HEAD_L = "\\operatorname{"
 const TM_DEF = ") \\coloneqq "
@@ -492,8 +494,8 @@ function math_at(u::Chars)
     return REqn(string_of(b)), rest
 end
 
-"""`Md.tmContAt`: a template or rule with other fields, after `:::template{`
-or `:::rule{`."""
+"""`Md.tmContAt`: a template or rule with other fields, after `:::operator{`
+(or the old `:::template{`) or `:::rule{`."""
 function tm_cont_at(u::Chars)
     x = p_attrs(u)
     x === nothing && return nothing
@@ -639,7 +641,8 @@ end
 """`Md.blockOpen`: a block construct starts here."""
 block_open(s::Chars) =
     pre_s(FENCE_ESM, s) || pre_s(DD, s) || pre_s(D_MODEL, s) || pre_s(D_RS, s) ||
-    pre_s(D_PLOT, s) || pre_s(D_SUBSYS, s) || pre_s(D_TMPL, s) || pre_s(D_RULE_C, s)
+    pre_s(D_PLOT, s) || pre_s(D_SUBSYS, s) || pre_s(D_TMPL, s) ||
+    pre_s(D_TMPL_OLD, s) || pre_s(D_RULE_C, s)
 
 """`Md.declOpen`: a declaration starts here."""
 decl_open(s::Chars) = pre_s(":var[", s) || pre_s(":param[", s) || pre_s(":species[", s)
@@ -653,6 +656,7 @@ function block_at(s::Chars)
     pre_s(D_PLOT, s) && return plot_at(sdrop(s, length(D_PLOT)))
     pre_s(D_SUBSYS, s) && return sub_at(sdrop(s, length(D_SUBSYS)))
     pre_s(D_TMPL, s) && return tm_cont_at(sdrop(s, length(D_TMPL)))
+    pre_s(D_TMPL_OLD, s) && return tm_cont_at(sdrop(s, length(D_TMPL_OLD)))
     pre_s(D_RULE_C, s) && return tm_cont_at(sdrop(s, length(D_RULE_C)))
     return dir_at(K_RS, sdrop(s, length(D_RS)))
 end

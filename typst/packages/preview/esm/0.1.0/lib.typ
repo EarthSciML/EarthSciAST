@@ -416,15 +416,15 @@
 /// A constraint equation.
 #let constraints(body) = _labelled("constraint", body, (:))
 
-/// An expression template with fields besides its definition: a numbered
-/// figure (referenced as `@label` when a label follows it), the description its
+/// A defined operator with fields besides its definition: a numbered figure
+/// (referenced as `@label` when a label follows it), the description its
 /// caption.
-#let template(..attrs, body) = {
+#let operator(..attrs, body) = {
   let a = attrs.named()
   let desc = a.at("description", default: none)
   figure(
     kind: _template-kind,
-    supplement: [Template],
+    supplement: [Operator],
     numbering: "1",
     caption: if desc != none { show-value(desc) },
     {
@@ -435,6 +435,10 @@
     },
   )
 }
+
+/// `operator` under its name before esm 2.4.0 renamed expression templates to
+/// defined operators, so a document printed before then still compiles.
+#let template = operator
 
 /// A rewrite rule: `lhs ⇒ rhs` under its name, then its fields, as a numbered
 /// figure, the description its caption.

@@ -479,7 +479,10 @@ func mdFenceAt(lim *Lim, u []rune) (RItem, []rune, bool) {
 // ## Templates and rules
 
 const (
-	mdDTmpl     = ":::template{"
+	mdDTmpl = ":::operator{"
+	// mdDTmplOld is `Md.dTmplOld`: the spelling before esm 2.4.0, still read
+	// and never printed.
+	mdDTmplOld  = ":::template{"
 	mdDRuleC    = ":::rule{"
 	mdTmHeadL   = "\\operatorname{"
 	mdTmDef     = ") \\coloneqq "
@@ -643,7 +646,7 @@ func mdMathAt(lim *Lim, u []rune) (RItem, []rune, bool) {
 }
 
 // mdTmContAt is `Md.tmContAt`: a template or rule with other fields, after
-// `:::template{` or `:::rule{`.
+// `:::operator{` (or the old `:::template{`) or `:::rule{`.
 func mdTmContAt(lim *Lim, u []rune) (RItem, []rune, bool) {
 	as, r, ok := mdPAttrs(lim, u)
 	if !ok || len(r) == 0 || r[0] != '\n' {
@@ -841,7 +844,8 @@ func mdBlockOpen(s []rune) bool {
 		return textPreS(mdDD, s)
 	case ':':
 		return textPreS(mdDModel, s) || textPreS(mdDRs, s) || textPreS(mdDPlot, s) ||
-			textPreS(mdDSub, s) || textPreS(mdDTmpl, s) || textPreS(mdDRuleC, s)
+			textPreS(mdDSub, s) || textPreS(mdDTmpl, s) || textPreS(mdDTmplOld, s) ||
+			textPreS(mdDRuleC, s)
 	}
 	return false
 }
@@ -869,7 +873,7 @@ func mdBlockAt(lim *Lim, s []rune) (RItem, []rune, bool) {
 		return mdPlotAt(lim, dropN(s, 7))
 	case textPreS(mdDSub, s):
 		return mdSubAt(lim, dropN(s, 12))
-	case textPreS(mdDTmpl, s):
+	case textPreS(mdDTmpl, s), textPreS(mdDTmplOld, s):
 		return mdTmContAt(lim, dropN(s, 12))
 	case textPreS(mdDRuleC, s):
 		return mdTmContAt(lim, dropN(s, 8))

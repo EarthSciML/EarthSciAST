@@ -30,7 +30,10 @@ const (
 	stypOCons    = "#constraints["
 	stypOPlot    = "#plot("
 	stypOSub     = "#subsystem("
-	stypOTmpl    = "#template("
+	stypOTmpl    = "#operator("
+	// stypOTmplOld is `Typ.oTmplOld`: the spelling before esm 2.4.0, still
+	// read and never printed.
+	stypOTmplOld = "#template("
 	stypORule    = "#rule("
 )
 
@@ -706,7 +709,7 @@ func stypLabelOk(sl []rune) bool {
 
 var stypBlockOpeners = []string{
 	stypODesc + "[", stypODesc + "(", stypOBlock, stypOModel, stypORs, stypOEq, stypOCe, stypORxn, stypOInit,
-	stypOCons, stypOPlot, stypOSub, stypOTmpl, stypORule,
+	stypOCons, stypOPlot, stypOSub, stypOTmpl, stypOTmplOld, stypORule,
 }
 
 // stypBlockOpen is `Typ.blockOpen`. A description opens a block only as
@@ -825,7 +828,7 @@ func stypEqAt(lim *Lim, u []rune) (RItem, []rune, bool) {
 }
 
 // stypTmplAtT is `Typ.tmplAtT`: a template with other fields, after
-// `#template(`.
+// `#operator(` (or the old `#template(`).
 func stypTmplAtT(lim *Lim, u []rune) (RItem, []rune, bool) {
 	as, u1, ok := stypPArgsFirst(lim, u)
 	if !ok {
@@ -965,6 +968,8 @@ func stypBlockAt(lim *Lim, s []rune) (RItem, []rune, bool) {
 		return stypSubAtT(lim, d(stypOSub))
 	case textPreS(stypOTmpl, s):
 		return stypTmplAtT(lim, d(stypOTmpl))
+	case textPreS(stypOTmplOld, s):
+		return stypTmplAtT(lim, d(stypOTmplOld))
 	case textPreS(stypORule, s):
 		return stypRuleAtT(lim, d(stypORule))
 	}

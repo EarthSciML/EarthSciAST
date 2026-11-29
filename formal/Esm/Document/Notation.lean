@@ -471,8 +471,8 @@ def skeleton : List SkeletonRow := [
     markdown := r"one line per reaction, $$\ce{A + B ->[{$k$}] C}$$ {#id key=value}",
     typst := "one line per reaction, #ce[A + B ->[$k$] C] <id>; with other fields #reaction(key: value)[#ce[…]] <id>" },
   { field := "operators (without match), of a component or of the document; defines, units and any other field are attributes (units, an expression, as its JSON value)", home := .templateDefinition,
-    markdown := r#"$$, \operatorname{f}(a, b) \coloneqq body on one line, then $$; with other fields (description) the display sits in a container directive holding them, :::template{description="…"} … :::"#,
-    typst := r#"$ op("f")(a, b) := body $; with other fields #template(description: "…")[$ op("f")(a, b) := body $]"# },
+    markdown := r#"$$, \operatorname{f}(a, b) \coloneqq body on one line, then $$; with other fields (description) the display sits in a container directive holding them, :::operator{description="…"} … ::: (the old spelling :::template{…} is still read)"#,
+    typst := r#"$ op("f")(a, b) := body $; with other fields #operator(description: "…")[$ op("f")(a, b) := body $] (the old spelling #template(…)[…] is still read)"# },
   { field := "operators (with match), of a component or of the document", home := .ruleDirective,
     markdown := r#"$$, \text{rule } \operatorname{r}: \; lhs \Rightarrow rhs on one line, then $$; params, where, priority and any other field in a container directive around it, :::rule{params='["u"]' priority=1} … :::"#,
     typst := r#"#rule("r", $lhs$, $rhs$, params: ("u",), priority: 1, …)"# },
@@ -579,9 +579,12 @@ def topExprPaths : List (List Seg) := [
   2026-11-15). The symbol table takes each template's parameter list from its header, never
   from its math.
 * Every other field is an attribute. Markdown: the display sits in a container directive,
-  `:::template{description="…"}` or `:::rule{params='["u"]' priority=1}`, then the display,
+  `:::operator{description="…"}` or `:::rule{params='["u"]' priority=1}`, then the display,
   then a line `:::` (attributes after the closing `$$` would keep remark-math from closing
-  the display). Typst: named arguments (a template with fields is `#template(…)[$ … $]`).
+  the display). Typst: named arguments (a template with fields is `#operator(…)[$ … $]`).
+  The containers were `:::template{` and `#template(` until esm 2.4.0 renamed expression
+  templates to defined operators; the readers still take the old spellings, and the
+  printers write only the new ones (decided 2026-11-29).
 * A template or rule prints natively only when its header reads back as written (checked
   by printing it and reading it back) and its math has no `$` or line break; otherwise the
   whole `operators` field is one path block. A display whose math would read as

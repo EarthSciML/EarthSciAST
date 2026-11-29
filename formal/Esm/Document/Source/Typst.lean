@@ -38,7 +38,8 @@ The constructs (`Esm.Document.Source.RItem`), and where they may appear:
 * at the start of a line: `#subsystem("Name", ref: "…", …)`, a subsystem included by
   reference;
 * at the start of a line: a template, `$ op("f")(a, b) := body $` (wrapped as
-  `#template(key: value, …)[$ … $]` with other fields), or a rule,
+  `#operator(key: value, …)[$ … $]` with other fields; the old spelling `#template(` is
+  still read), or a rule,
   `#rule("r", $lhs$, $rhs$, key: value, …)`;
 * at the start of a line: `#plot(key: value, …)`, an analysis with exactly one plot: the
   analysis's fields, the plot as the argument `plot`;
@@ -77,7 +78,10 @@ def oInit : List Char := "#initialization[".toList
 def oCons : List Char := "#constraints[".toList
 def oPlot : List Char := "#plot(".toList
 def oSub : List Char := "#subsystem(".toList
-def oTmpl : List Char := "#template(".toList
+def oTmpl : List Char := "#operator(".toList
+/-- The spelling of `oTmpl` before esm 2.4.0 renamed expression templates to defined
+operators (decided 2026-11-29): still read, never printed. -/
+def oTmplOld : List Char := "#template(".toList
 def oRule : List Char := "#rule(".toList
 
 theorem oCe_l : oCe = ['#', 'c', 'e', '['] := rfl
@@ -86,7 +90,8 @@ theorem oInit_l : oInit = ['#', 'i', 'n', 'i', 't', 'i', 'a', 'l', 'i', 'z', 'a'
 theorem oCons_l : oCons = ['#', 'c', 'o', 'n', 's', 't', 'r', 'a', 'i', 'n', 't', 's', '['] := rfl
 theorem oPlot_l : oPlot = ['#', 'p', 'l', 'o', 't', '('] := rfl
 theorem oSub_l : oSub = ['#', 's', 'u', 'b', 's', 'y', 's', 't', 'e', 'm', '('] := rfl
-theorem oTmpl_l : oTmpl = ['#', 't', 'e', 'm', 'p', 'l', 'a', 't', 'e', '('] := rfl
+theorem oTmpl_l : oTmpl = ['#', 'o', 'p', 'e', 'r', 'a', 't', 'o', 'r', '('] := rfl
+theorem oTmplOld_l : oTmplOld = ['#', 't', 'e', 'm', 'p', 'l', 'a', 't', 'e', '('] := rfl
 theorem oRule_l : oRule = ['#', 'r', 'u', 'l', 'e', '('] := rfl
 
 /-- The opener of the equation container of a role. -/
@@ -345,7 +350,8 @@ def rxnAtT (F : Nat) (u : List Char) : Option (RItem × List Char) :=
 /-! ## Templates and rules
 
 A template is a display whose math starts with its header, `$ op("f")(a, b) := body $`;
-with other fields it is wrapped, `#template(key: value, …)[$ op("f")(a, b) := body $]`. A
+with other fields it is wrapped, `#operator(key: value, …)[$ op("f")(a, b) := body $]`
+(the old spelling `#template(…)[…]` reads the same, and is never printed). A
 rule is `#rule("r", $lhs$, $rhs$, key: value, …)`. The header (the name, the parameters
 as names under the empty symbol table) is read here, by the lexer; only the body and
 the left-hand side are math. -/
@@ -464,7 +470,7 @@ def descOpen (s : List Char) : Bool := pre (oDesc ++ ['[']) s || pre (oDesc ++ [
 
 def blockOpen (s : List Char) : Bool :=
   descOpen s || pre oBlock s || pre oModel s || pre oRs s || pre oEq s || pre oCe s || pre oRxn s ||
-    pre oInit s || pre oCons s || pre oPlot s || pre oSub s || pre oTmpl s || pre oRule s
+    pre oInit s || pre oCons s || pre oPlot s || pre oSub s || pre oTmpl s || pre oTmplOld s || pre oRule s
 
 def declOpen (s : List Char) : Bool := pre oVar s || pre oParam s || pre oSpecies s
 
@@ -506,7 +512,7 @@ def eqAt (u : List Char) : Option (RItem × List Char) :=
     else none
   | _ => none
 
-/-- A template with other fields, after `#template(`. -/
+/-- A template with other fields, after `#operator(` (or the old `#template(`). -/
 def tmplAtT (F : Nat) (u : List Char) : Option (RItem × List Char) :=
   match pArgsFirst F F u with
   | some (as, u1) =>
@@ -583,6 +589,7 @@ def blockAt (F : Nat) (s : List Char) : Option (RItem × List Char) :=
   else if pre oPlot s then plotAtT F (s.drop oPlot.length)
   else if pre oSub s then subAtT F (s.drop oSub.length)
   else if pre oTmpl s then tmplAtT F (s.drop oTmpl.length)
+  else if pre oTmplOld s then tmplAtT F (s.drop oTmplOld.length)
   else if pre oRule s then ruleAtT F (s.drop oRule.length)
   else eqAt (s.drop oEq.length)
 
@@ -865,6 +872,9 @@ theorem pre_new_eq (X : List Char) :
 theorem pre_tm_eq (X : List Char) : pre oTmpl (oEq ++ X) = false ∧ pre oRule (oEq ++ X) = false := by
   simp [oTmpl_l, oRule_l, oEq, pre]
 
+theorem pre_tmOld_eq (X : List Char) : pre oTmplOld (oEq ++ X) = false := by
+  simp [oTmplOld_l, oEq, pre]
+
 theorem descAt_body (s : String) (t : List Char) :
     descAt (descBody s ++ t) = some (.desc s, t) := by
   unfold descBody
@@ -943,7 +953,7 @@ theorem lex_eqnL (raw : String) (l : List Char) (hr : itemOK (.eqn raw) = true)
   apply lex_block_step g bol _ t _ (by simp [eqnLabeled, oEq]) _ hbol
   · simp only [eqnLabeled, List.append_assoc, blockAt, pre_desc_eq, pre_block_eq, pre_model_eq,
       pre_rs_eq, (pre_new_eq _).1, (pre_new_eq _).2.1, (pre_new_eq _).2.2.1, (pre_new_eq _).2.2.2.1,
-      (pre_new_eq _).2.2.2.2.1, (pre_new_eq _).2.2.2.2.2, (pre_tm_eq _).1, (pre_tm_eq _).2,
+      (pre_new_eq _).2.2.2.2.1, (pre_new_eq _).2.2.2.2.2, (pre_tm_eq _).1, (pre_tm_eq _).2, pre_tmOld_eq,
       Bool.false_eq_true, ite_false, List.drop_left, List.cons_append]
     unfold eqAt
     have htw : (raw.toList ++ ' ' :: '$' :: (l ++ '\n' :: t)).takeWhile (· != '$') =
@@ -977,7 +987,7 @@ theorem lex_decl (d : Decl) (hk : d.kind ≠ .sub) (hd : itemOK (.decl d) = true
   have eS : oSpecies = ['#', 's', 'p', 'e', 'c', 'i', 'e', 's', '('] := rfl
   apply lex_decl_step g bol _ t _ (by cases k <;> simp [declT, dkw, oVar, oParam, oSpecies, oSub_l])
   · cases k <;> simp [declT, dkw, blockOpen, descOpen, oVar, oParam, oSpecies, oDesc, oBlock, oModel,
-      oRs, oEq, oCe_l, oRxn_l, oInit_l, oCons_l, oPlot_l, oSub_l, oTmpl_l, oRule_l, pre] at hk ⊢
+      oRs, oEq, oCe_l, oRxn_l, oInit_l, oCons_l, oPlot_l, oSub_l, oTmpl_l, oTmplOld_l, oRule_l, pre] at hk ⊢
   · cases k <;> simp [declT, dkw, declOpen, oVar, oParam, oSpecies, pre] at hk ⊢
   · cases k
     all_goals first
@@ -1132,7 +1142,7 @@ theorem lex_tm (t : Tm String) (ht : itemOK (.tm t) = true) (bol : Bool) (hbol :
       apply lex_block_step g bol _ rest _ (by simp [oEq]) _ hbol
       · simp only [List.append_assoc, blockAt, pre_desc_eq, pre_block_eq, pre_model_eq,
           pre_rs_eq, (pre_new_eq _).1, (pre_new_eq _).2.1, (pre_new_eq _).2.2.1, (pre_new_eq _).2.2.2.1,
-          (pre_new_eq _).2.2.2.2.1, (pre_new_eq _).2.2.2.2.2, (pre_tm_eq _).1, (pre_tm_eq _).2,
+          (pre_new_eq _).2.2.2.2.1, (pre_new_eq _).2.2.2.2.2, (pre_tm_eq _).1, (pre_tm_eq _).2, pre_tmOld_eq,
           Bool.false_eq_true, ite_false, List.drop_left, List.cons_append]
         unfold eqAt
         have e : tmRawT ⟨n, ps, none, b, []⟩ ++ ' ' :: '$' :: '\n' :: ([] ++ rest) =
