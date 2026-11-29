@@ -150,6 +150,13 @@ fn load_errors_by_code() {
             "explicit_defines.esm",
             "error_explicit_defines.json",
         ),
+        // A pre-2.6.0 definition of a name that became a core op at 2.6.0 is
+        // refused, not read under its old meaning (esm-spec §4.2 "Version gate").
+        (
+            "operator_defines_core_op",
+            "pre_2_6_gamma.esm",
+            "error_pre_2_6_gamma.json",
+        ),
     ] {
         let want = read_json(&oot(dir).join(errf));
         let err = earthsci_ast::load_path(oot(dir).join(fix))

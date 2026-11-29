@@ -5184,7 +5184,9 @@ mod tests {
         assert!(errs(&branch, one).is_empty(), "{:?}", errs(&branch, one));
         // Observed declaration and pure-number argument.
         assert!(errs(&var("theta"), one).is_empty());
-        for f in ["exp", "log", "sinh", "atanh", "gamma", "loggamma", "asin", "atan"] {
+        for f in [
+            "exp", "log", "sinh", "atanh", "gamma", "loggamma", "asin", "atan",
+        ] {
             assert!(errs(&op(f, vec![var("theta")]), None).is_empty(), "{f}");
         }
         // The scale is KEPT: deg is a scale mismatch, and so is rad against %.

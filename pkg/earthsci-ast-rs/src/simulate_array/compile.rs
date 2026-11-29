@@ -11,7 +11,7 @@ use crate::binders::Binders;
 use crate::causal_self_read::{self, SelfReadDefect};
 use crate::faq::{effective_reduce_kind, is_faq_op, validate_oplus_spellings};
 use crate::flatten::FlattenedSystem;
-use crate::op_registry::{OpError, is_builtin_function_name};
+use crate::op_registry::OpError;
 use crate::simulate::{CompileError, SimulateError};
 use crate::types::{EsmFile, ExpressionNode, Model, ModelVariable, VariableType};
 use crate::types::{TreeOrder, component_tree};
@@ -1862,9 +1862,10 @@ fn check_expr_free_vars(
 ) -> Result<(), CompileError> {
     match expr {
         Expr::Variable(name) => {
-            // Builtins and derivative markers are always valid; `scope`
-            // decides every other name, dotted or not.
-            if is_builtin_function_name(name) || name.starts_with("d(") {
+            // Derivative markers are always valid; `scope` decides every
+            // other name, dotted or not — one spelling an op name included
+            // (esm-spec §4.1).
+            if name.starts_with("d(") {
                 return Ok(());
             }
             if scope(name) {

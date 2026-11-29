@@ -14,7 +14,6 @@
 use crate::EsmFile;
 use crate::binders::{Binders, collect_bare_symbols};
 use crate::causal_self_read::{SelfReadDefect, SelfReads, classify_self_reads, data_lag_guidance};
-use crate::op_registry::is_builtin_function_name;
 use crate::types::{HasSubsystems, TreeOrder, component_tree, subsystem_tree};
 use crate::units::{
     ComponentUnitEnv, Unit, UnitEnv, build_unit_env, equation_findings, expression_findings,
@@ -5130,11 +5129,12 @@ fn references_in_scope(
 ) {
     match expr {
         crate::Expr::Variable(var_name) => {
-            // Skip derivatives and built-in functions. The independent variable
+            // Skip derivative markers. A bare string is always a variable
+            // reference, even one spelling an op name (esm-spec §4.1). The independent variable
             // (`t`), the spatial coordinates and `_var` are NOT special-cased
             // here: they are seeded into `defined_vars` as implicitly-declared
             // symbols (esm-spec §4.9.1), so they resolve like any other name.
-            if var_name.starts_with("d(") || is_builtin_function_name(var_name) {
+            if var_name.starts_with("d(") {
                 return; // These are always valid
             }
 
@@ -5585,7 +5585,7 @@ fn remedy_for(variable: &str, trigger: Option<&crate::DiscreteEventTrigger>) -> 
 /// ordinary `undefined_variable`, reported at `path` (the containing expression
 /// FIELD, §7.1.2). The independent variable, `_var`, and the spatial coordinates
 /// are already seeded into `defined_vars` (esm-spec §4.9.1), so they resolve like
-/// any other name; built-in function heads are skipped.
+/// any other name, as is a name that spells an op (esm-spec §4.1).
 fn validate_event_ref_expression<D: DeclaredLookup + ?Sized>(
     expr: &crate::Expr,
     defined_vars: &D,
@@ -5594,7 +5594,7 @@ fn validate_event_ref_expression<D: DeclaredLookup + ?Sized>(
 ) {
     match expr {
         crate::Expr::Variable(var_name) => {
-            if !is_builtin_function_name(var_name) && !defined_vars.declares(var_name) {
+            if !defined_vars.declares(var_name) {
                 errors.push(StructuralError {
                     path: path.to_string(),
                     code: StructuralErrorCode::UndefinedVariable,
