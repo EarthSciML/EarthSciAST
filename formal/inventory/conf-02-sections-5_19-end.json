@@ -901,10 +901,10 @@
     {
       "id": "conf.5.62.core-names-fixtures",
       "section": "5.62",
-      "quote": "Every binding that loads documents MUST assert all three.",
+      "quote": "Every binding that loads documents MUST assert all four.",
       "class": "out_of_scope",
       "area": "conformance_harness",
-      "note": "The operator_defines_core_op fixtures (two refused, one compound rule exempt) are asserted by every loading binding; the reservation itself is not in the Lean model (no definition registry), a follow-up."
+      "note": "The operator_defines_core_op fixtures (three refused, one of them a pre-2.6.0 definition of gamma; one compound rule exempt) are asserted by every loading binding; the reservation itself is not in the Lean model (no definition registry), a follow-up."
     },
     {
       "id": "conf.5.60.assert-both-goldens",

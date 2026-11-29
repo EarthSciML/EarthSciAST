@@ -334,7 +334,16 @@
           "native"
         ]
       },
-      "named_exclusions": []
+      "named_exclusions": [
+        {
+          "binding": "lean",
+          "compilers": [
+            "interpreter"
+          ],
+          "code": "unsupported_construct",
+          "reason": "The scalar model's binary64 arithmetic (Lean's Float) has no gamma, log-gamma or error function, so it refuses these ops by name."
+        }
+      ]
     },
     {
       "id": "erf_erfc",
@@ -363,7 +372,16 @@
           "native"
         ]
       },
-      "named_exclusions": []
+      "named_exclusions": [
+        {
+          "binding": "lean",
+          "compilers": [
+            "interpreter"
+          ],
+          "code": "unsupported_construct",
+          "reason": "The scalar model's binary64 arithmetic (Lean's Float) has no gamma, log-gamma or error function, so it refuses these ops by name."
+        }
+      ]
     }
   ]
 }

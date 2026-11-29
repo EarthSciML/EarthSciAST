@@ -7984,8 +7984,8 @@ operators, not core ops.
 `sqrt`) loads; `pre_2_6_gamma.esm` (an esm 2.5.0 entry keyed `gamma`, a name
 that became a core op at 2.6.0) is refused with `operator_defines_core_op`
 (`error_pre_2_6_gamma.json`) — a pre-2.6.0 definition of a new core op's name
-does not keep its old meaning. Every binding that loads documents MUST assert
-all four.
+does not keep its old meaning.
+Every binding that loads documents MUST assert all four.
 
 **Emitted rules are reference-only** *(esm 2.4.0, esm-spec §9.6.1 `reference_only`, §9.6.4
 rule 5)*. `tests/conformance/expression_templates/reference_only_round_trip/`: `fixture.esm`

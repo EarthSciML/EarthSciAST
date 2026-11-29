@@ -1,7 +1,7 @@
 {
   "version_compatibility_test_matrix": {
-    "description": "Expected behavior for ESM format version compatibility testing. Re-based on esm 2.0.0 (library at 2.5.0: 2.1.0 added `lb` / `ub` variable bounds, esm-spec §6.3.2, 2.2.0 widened the pointwise lift, esm-spec §10.5, with no on-disk change, and 2.3.0 deprecated `neg` / `pow`, esm-spec §4.2, and added the canonical unit spelling, esm-spec §4.8.2, and the Markdown / Typst source formats, esm-spec §1.2, also with no on-disk change, and 2.4.0 made `grad`, `div` and `laplacian` ordinary operator names, with no on-disk change, and 2.5.0 generalized `ic` equations and deprecated `initialization_equations`, which a loader rewrites, esm-spec §11.4.4): 2.0.0 removed the operators and fields that needed code outside the expression AST (fn, function_tables/table_lookup, skolem, rank, argmin/argmax, the geometry leaves, the aggregate alias) and otherwise changed nothing, so the library implements major version 2 AND still loads major 1 (user ruling): a 1.x document that uses no removed construct loads as written, its own 1.x version gates (solver_*, const units, faq too old) still apply, and one that uses a removed construct is refused with `removed_op`, naming `python -m earthsci_ast.migrate`. Major 0 is REJECTED (the 1.0.0 break carries no deprecation path), and so is any major above 2. Each fixture declares the version it is NAMED for — these files exercise the version GATE, and a fixture restamped to the library's own version tests nothing.",
-    "library_version": "2.5.0",
+    "description": "Expected behavior for ESM format version compatibility testing. Re-based on esm 2.0.0 (library at 2.6.0: 2.1.0 added `lb` / `ub` variable bounds, esm-spec §6.3.2, 2.2.0 widened the pointwise lift, esm-spec §10.5, with no on-disk change, and 2.3.0 deprecated `neg` / `pow`, esm-spec §4.2, and added the canonical unit spelling, esm-spec §4.8.2, and the Markdown / Typst source formats, esm-spec §1.2, also with no on-disk change, and 2.4.0 made `grad`, `div` and `laplacian` ordinary operator names, with no on-disk change, and 2.5.0 generalized `ic` equations and deprecated `initialization_equations`, which a loader rewrites, esm-spec §11.4.4, and 2.6.0 added the core ops `gamma`, `loggamma`, `erf` and `erfc`, esm-spec §4.2): 2.0.0 removed the operators and fields that needed code outside the expression AST (fn, function_tables/table_lookup, skolem, rank, argmin/argmax, the geometry leaves, the aggregate alias) and otherwise changed nothing, so the library implements major version 2 AND still loads major 1 (user ruling): a 1.x document that uses no removed construct loads as written, its own 1.x version gates (solver_*, const units, faq too old) still apply, and one that uses a removed construct is refused with `removed_op`, naming `python -m earthsci_ast.migrate`. Major 0 is REJECTED (the 1.0.0 break carries no deprecation path), and so is any major above 2. Each fixture declares the version it is NAMED for — these files exercise the version GATE, and a fixture restamped to the library's own version tests nothing.",
+    "library_version": "2.6.0",
     "migration_notes": {
       "0.x_to_1.0.0": {
         "summary": "Unified variable model — `states` and `observed` collapse into one `unknown` type whose behaviour is stated by equations, the per-variable `expression` field is removed, `brownian` and `discrete` become parameters carrying a `distribution` / `update`, and `data_loaders` becomes `data_sources`, a pure ingest registry. A CLEAN BREAK: a 1.0.0 library rejects every 0.x document rather than migrating it. See esm-spec.md §6.3 and §8.5.",
@@ -49,6 +49,16 @@
         ],
         "migration_path": [
           "None needed: the loader rewrites `initialization_equations`. Write `ic` equations instead (esm-spec §11.4.3)."
+        ]
+      },
+      "2.5.0_to_2.6.0": {
+        "summary": "`gamma`, `loggamma`, `erf` and `erfc` join the evaluable core (esm-spec §4.2). Purely additive: every 2.5.0 document loads, and op names never name a variable, so a variable called `gamma` keeps working (esm-spec §4.1).",
+        "breaking_changes": [
+          "A document declaring esm below 2.6.0 that uses one of the four ops is refused at load with `special_function_version_too_old`.",
+          "A document that defines its own operator named `gamma`, `loggamma`, `erf` or `erfc` is refused at load with `operator_defines_core_op`, whatever version it declares (esm-spec §9.6.12)."
+        ],
+        "migration_path": [
+          "Declare esm 2.6.0 to use the ops; rename an operator definition that takes one of the four names."
         ]
       }
     },
@@ -143,7 +153,7 @@
         "file": "version_2_5_0_baseline.esm",
         "file_version": "2.5.0",
         "expected_behavior": "load_success",
-        "description": "Exact version match - should load successfully, with no version warning. This document uses neither generalized `ic` equations nor `initialization_equations`, so it is the 2.4.0 baseline restamped.",
+        "description": "An EARLIER minor of the supported major since the esm 2.6.0 bump, loaded without warning. It held the exact-version-match role while the library was 2.5.0; version_2_6_0_newer_minor.esm now holds that role. This document uses neither generalized `ic` equations nor `initialization_equations`, so it is the 2.4.0 baseline restamped.",
         "warnings": []
       },
       {
@@ -187,16 +197,23 @@
         "file": "version_2_5_1_major_rejection.esm",
         "file_version": "2.5.1",
         "expected_behavior": "load_success",
-        "description": "2.5.1 - the library's own minor with a newer patch: fully compatible, no warning. It was the future-major rejection while the library was 1.x and the newer-minor warning while it was 2.4.0; version_3_0_0_major_rejection.esm and version_2_6_0_newer_minor.esm took those roles.",
+        "description": "2.5.1 - an earlier minor's newer patch: fully compatible, no warning. It was the future-major rejection while the library was 1.x, the newer-minor warning while it was 2.4.0, and a newer patch of the library's own minor while it was 2.5.0.",
         "warnings": []
       },
       {
         "file": "version_2_6_0_newer_minor.esm",
         "file_version": "2.6.0",
+        "expected_behavior": "load_success",
+        "description": "Exact version match - should load successfully, with no version warning. It was the newer-minor warning while the library was 2.5.0 (the file name is historical); version_2_7_0_newer_minor.esm took that role.",
+        "warnings": []
+      },
+      {
+        "file": "version_2_7_0_newer_minor.esm",
+        "file_version": "2.7.0",
         "expected_behavior": "load_with_warning",
-        "description": "2.6.0 - a NEWER minor of the supported major 2: loaded with a warning.",
+        "description": "2.7.0 - a NEWER minor of the supported major 2: loaded with a warning.",
         "warnings": [
-          "2.6.0 is newer than the current library version 2.5.0. Some features may not be supported."
+          "2.7.0 is newer than the current library version 2.6.0. Some features may not be supported."
         ]
       },
       {
