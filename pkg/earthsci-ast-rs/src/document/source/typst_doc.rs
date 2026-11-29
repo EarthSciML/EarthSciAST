@@ -20,7 +20,9 @@ use super::typst::{
 use crate::document::json::Json;
 use crate::document::math::expr::name_ok;
 use crate::document::math::token::Sf;
-use crate::document::math::{Sym, parse_typst, print_typst, print_typst_eqn, typst};
+use crate::document::math::{
+    Sym, parse_typst, parse_typst_body, print_typst, print_typst_body, print_typst_eqn, typst,
+};
 use crate::document::strings::bare_key;
 use crate::document::typst_dict;
 
@@ -70,12 +72,24 @@ pub fn ck_t(s: &Sym, raw: &str) -> Option<Vec<Eqn>> {
 
 /// `Typ.prTx`.
 pub fn pr_tx(s: &Sym, m: &MC) -> MR {
-    pr_mx(&pr_t, &|s, j| print_typst(s, j), s, m)
+    pr_mx(
+        &pr_t,
+        &|s, j| print_typst(s, j),
+        &|s, j| print_typst_body(s, j),
+        s,
+        m,
+    )
 }
 
 /// `Typ.ckTx`.
 pub fn ck_tx(s: &Sym, m: &MR) -> Option<Vec<MC>> {
-    ck_mx(&ck_t, &|s, raw| parse_typst(s, raw), s, m)
+    ck_mx(
+        &ck_t,
+        &|s, raw| parse_typst(s, raw),
+        &|s, raw| parse_typst_body(s, raw),
+        s,
+        m,
+    )
 }
 
 /// `Typ.capsT`: the Typst container's predicates.
@@ -138,7 +152,11 @@ impl Caps for CapsT {
                     j,
                 )
             }),
-            body: print_typst(s, &t.body),
+            body: if t.lhs.is_none() {
+                print_typst_body(s, &t.body)
+            } else {
+                print_typst(s, &t.body)
+            },
             attrs: t.attrs.clone(),
         }))
     }

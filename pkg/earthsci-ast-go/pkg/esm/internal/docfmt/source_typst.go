@@ -486,8 +486,31 @@ func stypTmRawT(t *Tm[string]) []rune {
 	out = append(out, strQuote(true, t.Name)...)
 	out = pushS(out, stypTmPar)
 	out = stypParamsT(t.Params, out)
-	out = pushS(out, stypTmDefT)
-	return pushS(out, t.Body)
+	return stypTmTailT(t.Body, out)
+}
+
+// stypTmTailT is `Typ.tmTailT`: what follows a template's parameters: `) := `
+// and the body, or `)` and a body in the defining form, which starts with its
+// output subscript (`_s := …`, mathPrintTypstBody).
+func stypTmTailT(b string, out []rune) []rune {
+	if strings.HasPrefix(b, "_") {
+		out = append(out, ')')
+	} else {
+		out = pushS(out, stypTmDefT)
+	}
+	return pushS(out, b)
+}
+
+// stypDefEndT is `Typ.defEndT`: the end of a template's parameters: `) := `,
+// or `)` before a defining form's `_`; the rest from where the body starts.
+func stypDefEndT(s []rune) ([]rune, bool) {
+	if r, ok := textAfterS(stypTmDefT, s); ok {
+		return r, true
+	}
+	if len(s) >= 2 && s[0] == ')' && s[1] == '_' {
+		return s[1:], true
+	}
+	return nil, false
 }
 
 // stypNameLenT is `Typ.nameLenT`: the length of a parameter name's Typst math:
@@ -546,11 +569,12 @@ func stypPNameT(lim *Lim, s []rune) (string, []rune, bool) {
 	return n, s[k:], true
 }
 
-// stypPParamsT is `Typ.pParamsT`: the parameters up to `) := `.
+// stypPParamsT is `Typ.pParamsT`: the parameters up to `) := ` (or `)` before
+// a defining form's `_`).
 func stypPParamsT(lim *Lim, s []rune) ([]string, []rune, bool) {
 	out := []string{}
 	for {
-		if r, ok := textAfterS(stypTmDefT, s); ok {
+		if r, ok := stypDefEndT(s); ok {
 			return out, r, true
 		}
 		n, r, ok := stypPNameT(lim, s)
@@ -558,7 +582,7 @@ func stypPParamsT(lim *Lim, s []rune) ([]string, []rune, bool) {
 			return nil, nil, false
 		}
 		out = append(out, n)
-		if r1, ok := textAfterS(stypTmDefT, r); ok {
+		if r1, ok := stypDefEndT(r); ok {
 			return out, r1, true
 		}
 		r1, ok := cutPrefix(r, ", ")

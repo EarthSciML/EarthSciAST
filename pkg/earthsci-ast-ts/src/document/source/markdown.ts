@@ -265,9 +265,25 @@ const RULE_ARROW = ' \\Rightarrow '
 function tmRaw(t: Tm<string>): string {
   if (t.lhs === undefined) {
     // `Md.paramsTxt`: the parameters of a template header, separated by `, `.
-    return `${TM_HEAD_L}${escT(t.name)}}(${t.params.map(nameLatex).join(', ')}${TM_DEF}${t.body}`
+    return `${TM_HEAD_L}${escT(t.name)}}(${t.params.map(nameLatex).join(', ')}${tmTail(t.body)}`
   }
   return `${RULE_HEAD_L}${escT(t.name)}}${RULE_SEP}${t.lhs}${RULE_ARROW}${t.body}`
+}
+
+/**
+ * `Md.tmTail`: `) \coloneqq ` and the body, or `)` and a body in the defining
+ * form (it starts with its output subscript).
+ */
+const tmTail = (b: string): string => (b.startsWith('_') ? `)${b}` : `${TM_DEF}${b}`)
+
+/**
+ * `Md.defEnd`: the end of a template's parameters, `) \coloneqq ` or `)` before
+ * a defining form's `_`; the index the body starts at.
+ */
+function defEnd(cs: Chars, i: number): number | undefined {
+  const a = afterS(TM_DEF, cs, i)
+  if (a !== undefined) return a
+  return cs[i] === ')' && cs[i + 1] === '_' ? i + 1 : undefined
 }
 
 /** `Md.pName`: one parameter, up to the next `,` or `)`. */
@@ -277,16 +293,16 @@ function pName(cs: Chars, i: number): Read<string> {
   return n !== undefined && n.t === 'str' ? [n.s, e] : undefined
 }
 
-/** `Md.pParams`: the parameters after `(`, up to `) \coloneqq `. */
+/** `Md.pParams`: the parameters after `(`, up to `) \coloneqq ` (or `)` before a defining form's `_`). */
 function pParams(cs: Chars, i: number): Read<string[]> {
   const out: string[] = []
   for (;;) {
-    const a = afterS(TM_DEF, cs, i)
+    const a = defEnd(cs, i)
     if (a !== undefined) return [out, a]
     const n = pName(cs, i)
     if (n === undefined) return undefined
     out.push(n[0])
-    const b = afterS(TM_DEF, cs, n[1])
+    const b = defEnd(cs, n[1])
     if (b !== undefined) return [out, b]
     if (cs[n[1]] !== ',' || cs[n[1] + 1] !== ' ') return undefined
     i = n[1] + 2

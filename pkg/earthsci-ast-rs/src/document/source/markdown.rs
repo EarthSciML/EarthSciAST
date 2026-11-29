@@ -475,8 +475,7 @@ pub fn tm_raw(t: &Tm<String>) -> Vec<char> {
             out.extend(esc_t(&name));
             out.extend(['}', '(']);
             params_txt(&t.params, &mut out);
-            push_s(&mut out, TM_DEF);
-            out.extend(t.body.chars());
+            tm_tail(&t.body, &mut out);
         }
         Some(l) => {
             push_s(&mut out, RULE_HEAD_L);
@@ -491,6 +490,29 @@ pub fn tm_raw(t: &Tm<String>) -> Vec<char> {
     out
 }
 
+/// `Md.tmTail`: `) \coloneqq ` and the body, or `)` and a body in the
+/// defining form (it starts with its output subscript).
+pub fn tm_tail(b: &str, out: &mut Vec<char>) {
+    if b.starts_with('_') {
+        out.push(')');
+    } else {
+        push_s(out, TM_DEF);
+    }
+    out.extend(b.chars());
+}
+
+/// `Md.defEnd`: the end of a template's parameters, `) \coloneqq ` or `)`
+/// before a defining form's `_`; the text the body starts at.
+pub fn def_end(s: &[char]) -> Option<&[char]> {
+    match after_s(TM_DEF, s) {
+        Some(r) => Some(r),
+        None => match s {
+            [')', r @ ..] if r.first() == Some(&'_') => Some(r),
+            _ => None,
+        },
+    }
+}
+
 /// `Md.pName`: one parameter, up to the next `,` or `)`.
 pub fn p_name(s: &[char]) -> Option<(String, &[char])> {
     let (a, rest) = take_while(s, |c| c != ',' && c != ')');
@@ -500,16 +522,17 @@ pub fn p_name(s: &[char]) -> Option<(String, &[char])> {
     }
 }
 
-/// `Md.pParams`: the parameters after `(`, up to `) \coloneqq `.
+/// `Md.pParams`: the parameters after `(`, up to `) \coloneqq ` (or `)`
+/// before a defining form's `_`).
 pub fn p_params(mut s: &[char]) -> Option<(Vec<String>, &[char])> {
     let mut out = Vec::new();
     loop {
-        if let Some(r) = after_s(TM_DEF, s) {
+        if let Some(r) = def_end(s) {
             return Some((out, r));
         }
         let (n, r) = p_name(s)?;
         out.push(n);
-        if let Some(r1) = after_s(TM_DEF, r) {
+        if let Some(r1) = def_end(r) {
             return Some((out, r1));
         }
         match r {

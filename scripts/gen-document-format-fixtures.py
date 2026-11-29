@@ -997,6 +997,42 @@ def operators(g):
         "A template applied with no bindings and no known parameter list: its bare name.",
         op("+", tmpl("duo_tile_map"), "x"),
     )
+    col_total = faq(
+        op("*", idx("u", "k", "s"), idx("dz", "k")),
+        {"k": {"from": "S"}, "s": {"from": "C"}},
+        output_idx=["s"],
+    )
+    g.printed(
+        a,
+        "template_defining_form",
+        "A template whose body is a faq with output indices: the defining form, the output "
+        "indices on the head and their ranges after the body (Typst total(u)_s := sum_(k in S) "
+        "…, s in C; LaTeX with \\coloneqq).",
+        expr_doc(
+            tmpl("total", u="w"),
+            ("w", "dz"),
+            index_sets=SETS,
+            templates={"total": {"params": ["u"], "body": col_total}},
+        ),
+        math=True,
+    )
+    g.printed(
+        a,
+        "rule_bracket_form",
+        "A rule's body keeps the bracket form; only a template (no match) has the defining form.",
+        expr_doc(
+            "w",
+            ("w", "dz"),
+            index_sets=SETS,
+            templates={
+                "total_rule": {
+                    "params": ["u"],
+                    "match": op("D", "u", wrt="t"),
+                    "body": col_total,
+                }
+            },
+        ),
+    )
     g.printed(
         a,
         "template_zero_params",

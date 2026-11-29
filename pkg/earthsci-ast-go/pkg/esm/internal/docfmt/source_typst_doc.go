@@ -57,11 +57,13 @@ func typDocCkT(lim *Lim, s *Sym, raw string) ([]Eqn, bool) {
 }
 
 // typDocPrTx is `Typ.prTx`.
-func typDocPrTx(s *Sym, m *MC) MR { return itemsPrMx(typDocPrT, mathPrintTypst, s, m) }
+func typDocPrTx(s *Sym, m *MC) MR {
+	return itemsPrMx(typDocPrT, mathPrintTypst, mathPrintTypstBody, s, m)
+}
 
 // typDocCkTx is `Typ.ckTx`.
 func typDocCkTx(lim *Lim, s *Sym, m *MR) ([]MC, bool) {
-	return itemsCkMx(lim, typDocCkT, mathParseTypst, s, m)
+	return itemsCkMx(lim, typDocCkT, mathParseTypst, mathParseTypstBody, s, m)
 }
 
 // capsT is `Typ.capsT`: the Typst container's predicates.
@@ -98,9 +100,12 @@ func (capsT) rxn(s *Sym, x *Rxn[Json]) bool {
 func (capsT) plot(a Obj) bool { return stypArgsOk(a) }
 
 func (capsT) tm(lim *Lim, s *Sym, t *Tm[Json]) bool {
-	rt := Tm[string]{Name: t.Name, Params: t.Params, HasLhs: t.HasLhs, Body: mathPrintTypst(s, t.Body), Attrs: t.Attrs}
+	rt := Tm[string]{Name: t.Name, Params: t.Params, HasLhs: t.HasLhs, Attrs: t.Attrs}
 	if t.HasLhs {
 		rt.Lhs = mathPrintTypst(&Sym{Names: s.Names}, t.Lhs)
+		rt.Body = mathPrintTypst(s, t.Body)
+	} else {
+		rt.Body = mathPrintTypstBody(s, t.Body)
 	}
 	return stypItemOk(lim, &RItem{K: RITm, Tm: rt})
 }

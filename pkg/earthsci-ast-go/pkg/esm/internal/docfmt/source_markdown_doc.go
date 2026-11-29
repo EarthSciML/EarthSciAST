@@ -129,11 +129,13 @@ func mdDocCkMd(lim *Lim, s *Sym, raw string) ([]Eqn, bool) {
 }
 
 // mdDocPrMdx is `Md.prMdx`: a math entry's text.
-func mdDocPrMdx(s *Sym, m *MC) MR { return itemsPrMx(mdDocPrMd, mathPrintLatex, s, m) }
+func mdDocPrMdx(s *Sym, m *MC) MR {
+	return itemsPrMx(mdDocPrMd, mathPrintLatex, mathPrintLatexBody, s, m)
+}
 
 // mdDocCkMdx is `Md.ckMdx`: read a math entry's text.
 func mdDocCkMdx(lim *Lim, s *Sym, m *MR) ([]MC, bool) {
-	return itemsCkMx(lim, mdDocCkMd, mathParseLatex, s, m)
+	return itemsCkMx(lim, mdDocCkMd, mathParseLatex, mathParseLatexBody, s, m)
 }
 
 // mdDocCommentOk is `Md.commentOK`.
@@ -215,9 +217,12 @@ func (capsMd) plot(a Obj) bool {
 }
 
 func (capsMd) tm(lim *Lim, s *Sym, t *Tm[Json]) bool {
-	rt := Tm[string]{Name: t.Name, Params: t.Params, HasLhs: t.HasLhs, Body: mathPrintLatex(s, t.Body), Attrs: t.Attrs}
+	rt := Tm[string]{Name: t.Name, Params: t.Params, HasLhs: t.HasLhs, Attrs: t.Attrs}
 	if t.HasLhs {
 		rt.Lhs = mathPrintLatex(&Sym{Names: s.Names}, t.Lhs)
+		rt.Body = mathPrintLatex(s, t.Body)
+	} else {
+		rt.Body = mathPrintLatexBody(s, t.Body)
 	}
 	if !mdItemOk(lim, &RItem{K: RITm, Tm: rt}) {
 		return false

@@ -61,10 +61,12 @@ function ck_t(s::Sym, raw::AbstractString)
 end
 
 """`Typ.prTx`."""
-pr_tx(s::Sym, m) = pr_mx(pr_t, (s, j) -> DMath.print_typst(s, j), s, m)
+pr_tx(s::Sym, m) = pr_mx(pr_t, (s, j) -> DMath.print_typst(s, j), (s, j) -> DMath.print_typst_body(s, j), s, m)
 
 """`Typ.ckTx`."""
-ck_tx(s::Sym, m) = ck_mx(ck_t, (s, raw) -> DMath.parse_typst(s, raw), s, m)
+ck_tx(s::Sym, m) = ck_mx(
+    ck_t, (s, raw) -> DMath.parse_typst(s, raw), (s, raw) -> DMath.parse_typst_body(s, raw), s, m
+)
 
 """`Typ.capsT`: the Typst container's predicates."""
 struct CapsT <: Caps end
@@ -92,7 +94,8 @@ function tm(::CapsT, s::Sym, t::Tm)
     # A rule's match pattern is printed with no templates in the table.
     ms = Sym(s.names, Tuple{String, Vector{String}}[])
     lhs = t.lhs === nothing ? nothing : DMath.print_typst(ms, t.lhs)
-    return item_ok(RTm(Tm(t.name, t.params, lhs, DMath.print_typst(s, t.body), t.attrs)))
+    body = t.lhs === nothing ? DMath.print_typst_body(s, t.body) : DMath.print_typst(s, t.body)
+    return item_ok(RTm(Tm(t.name, t.params, lhs, body, t.attrs)))
 end
 
 """`Typ.headerT`."""

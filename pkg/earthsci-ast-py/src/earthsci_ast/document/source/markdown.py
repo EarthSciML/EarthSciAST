@@ -15,7 +15,15 @@ from typing import Any
 
 from .. import limits
 from .. import yaml_codec as yaml
-from ..math import EMPTY_SYM, latex, parse_latex, print_latex, print_latex_eqn
+from ..math import (
+    EMPTY_SYM,
+    latex,
+    parse_latex,
+    parse_latex_body,
+    print_latex,
+    print_latex_body,
+    print_latex_eqn,
+)
 from ..math import token as K
 from ..math.expr import Sym, name_ok
 from ..math.printer import esc_t, raw_b, unesc_t
@@ -353,8 +361,24 @@ def tm_raw(t: Tm) -> str:
     """``Md.tmRaw``: the math text of a template or rule display (one line)."""
     if t.lhs is None:
         params = ", ".join(name_latex(p) for p in t.params)
-        return TM_HEAD_L + esc_t(t.name) + "}(" + params + TM_DEF + t.body
+        return TM_HEAD_L + esc_t(t.name) + "}(" + params + _tm_tail(t.body)
     return RULE_HEAD_L + esc_t(t.name) + "}" + RULE_SEP + t.lhs + RULE_ARROW + t.body
+
+
+def _tm_tail(b: str) -> str:
+    """``Md.tmTail``: ``) \\coloneqq `` and the body, or ``)`` and a body in the
+    defining form (it starts with its output subscript)."""
+    return ")" + b if b.startswith("_") else TM_DEF + b
+
+
+def _def_end(s: str, i: int):
+    """``Md.defEnd``: the end of a template's parameters, ``) \\coloneqq `` or ``)``
+    before a defining form's ``_``; the index the body starts at."""
+    if s.startswith(TM_DEF, i):
+        return i + len(TM_DEF)
+    if s.startswith(")_", i):
+        return i + 1
+    return None
 
 
 def _p_name(s: str, i: int):
@@ -368,15 +392,17 @@ def _p_params(s: str, i: int):
     """``Md.pParams``: the parameters after ``(``, up to ``) \\coloneqq ``."""
     out: list = []
     while True:
-        if s.startswith(TM_DEF, i):
-            return out, i + len(TM_DEF)
+        e = _def_end(s, i)
+        if e is not None:
+            return out, e
         r = _p_name(s, i)
         if r is None:
             return None
         out.append(r[0])
         j = r[1]
-        if s.startswith(TM_DEF, j):
-            return out, j + len(TM_DEF)
+        e = _def_end(s, j)
+        if e is not None:
+            return out, e
         if not s.startswith(", ", j):
             return None
         i = j + 2
@@ -921,11 +947,11 @@ def ck_md(s: Sym, raw: str):
 
 
 def _pr_mdx(s: Sym, m: tuple) -> tuple:
-    return pr_mx(pr_md, print_latex, s, m)
+    return pr_mx(pr_md, print_latex, print_latex_body, s, m)
 
 
 def _ck_mdx(s: Sym, m: tuple):
-    return ck_mx(ck_md, parse_latex, s, m)
+    return ck_mx(ck_md, parse_latex, parse_latex_body, s, m)
 
 
 def comment_ok(c) -> bool:
@@ -980,7 +1006,8 @@ class CapsMd(Caps):
 
     def tm(self, s: Sym, t: Tm) -> bool:
         lhs = None if t.lhs is None else print_latex(Sym(s.names, ()), t.lhs)
-        raw = Tm(t.name, t.params, lhs, print_latex(s, t.body), t.attrs)
+        body = print_latex_body(s, t.body) if t.lhs is None else print_latex(s, t.body)
+        raw = Tm(t.name, t.params, lhs, body, t.attrs)
         return item_ok_tm(raw) and all(dq_ok(kv[1]) for kv in t.attrs)
 
 

@@ -38,10 +38,10 @@ def ckT (S : Sym) (raw : String) : Option (List Eqn) :=
 
 /-- A math entry's text: an equation's Typst math (`prT`), or a reaction with its rate
 as Typst math. -/
-def prTx : Sym → MC → MR := prMx prT (fun S j => printTypst S j)
+def prTx : Sym → MC → MR := prMx prT (fun S j => printTypst S j) (fun S j => printTypstBody S j)
 
 /-- Read a math entry's text. -/
-def ckTx : Sym → MR → Option (List MC) := ckMx ckT (fun S raw => parseTypst S raw)
+def ckTx : Sym → MR → Option (List MC) := ckMx ckT (fun S raw => parseTypst S raw) (fun S raw => parseTypstBody S raw)
 
 /-! ## What Typst spells natively -/
 
@@ -59,7 +59,7 @@ def capsT : Caps where
     (tmLexT (prT S e).toList).isNone
   rxn S x := rxnOK { x with rate := printTypst S x.rate }
   plot a := a.all argOK
-  tm S t := itemOK (.tm { t with lhs := t.lhs.map (fun j => printTypst (Esm.Document.Math.Sym.mk S.names []) j), body := printTypst S t.body })
+  tm S t := itemOK (.tm { t with lhs := t.lhs.map (fun j => printTypst (Esm.Document.Math.Sym.mk S.names []) j), body := (match t.lhs with | none => printTypstBody S t.body | some _ => printTypst S t.body) })
 
 theorem ckT_prT (S : Sym) (e : Eqn) (hc : capsT.eqn S e = true) (hl : isE e.lhs = true)
     (hr : isE e.rhs = true) : ckT S (prT S e) = some [e] := by
@@ -334,9 +334,9 @@ theorem parseTyp_printTyp (d : Json) (hd : canonDoc d = true) : parseTyp (printT
     · intro t ht
       subst ht
       simp only [mathWF, tmWF, Bool.and_eq_true] at hw
-      refine ⟨parseTypst_printTypst _ _ hw.1, fun l hl => parseTypst_printTypst _ _ ?_⟩
+      refine ⟨parseTypst_printTypst _ _ hw.1, parseTypstBody_printTypstBody _ _ hw.1, fun l hl => parseTypst_printTypst _ _ ?_⟩
       have := hw.2; rw [hl] at this; simpa using this
-  rw [cookDoc_rawDoc prTx ckTx (fun S => prMx_heads _ _ S) _
+  rw [cookDoc_rawDoc prTx ckTx (fun S => prMx_heads _ _ _ S) _
     (fun m hm => by
       have := hok.rmath m hm
       exact hck _ m this.1 this.2.1)

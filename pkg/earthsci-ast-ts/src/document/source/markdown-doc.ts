@@ -9,7 +9,16 @@
  */
 
 import { jobj, type Json } from '../json.js'
-import { latexLex, nameOk, parseLatex, printLatex, printLatexEqn, type Sym } from '../math/index.js'
+import {
+  latexLex,
+  nameOk,
+  parseLatex,
+  parseLatexBody,
+  printLatex,
+  printLatexBody,
+  printLatexEqn,
+  type Sym,
+} from '../math/index.js'
 import { chars, type Chars } from '../number.js'
 import { escChar, isIdent } from '../strings.js'
 import * as yaml from '../yaml.js'
@@ -102,10 +111,10 @@ function ckMd(s: Sym, raw: string): Eqn[] | undefined {
 }
 
 /** `Md.prMdx`: a math entry's text. */
-const prMdx = (s: Sym, m: MC): MR => prMx(prMd, printLatex, s, m)
+const prMdx = (s: Sym, m: MC): MR => prMx(prMd, printLatex, printLatexBody, s, m)
 
 /** `Md.ckMdx`: read a math entry's text. */
-const ckMdx = (s: Sym, m: MR): MC[] | undefined => ckMx(ckMd, parseLatex, s, m)
+const ckMdx = (s: Sym, m: MR): MC[] | undefined => ckMx(ckMd, parseLatex, parseLatexBody, s, m)
 
 /** `Md.commentOK`. */
 const commentOk = (c: string | undefined): boolean =>
@@ -150,7 +159,7 @@ const CAPS_MD: Caps = {
       t: {
         ...t,
         lhs: t.lhs === undefined ? undefined : printLatex({ names: s.names, templates: [] }, t.lhs),
-        body: printLatex(s, t.body),
+        body: t.lhs === undefined ? printLatexBody(s, t.body) : printLatex(s, t.body),
       },
     }) && t.attrs.every((kv) => dqOk(kv[1])),
 }

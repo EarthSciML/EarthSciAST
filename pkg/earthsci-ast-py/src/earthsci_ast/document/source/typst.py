@@ -11,7 +11,14 @@ from __future__ import annotations
 from typing import Any
 
 from .. import typst_dict
-from ..math import EMPTY_SYM, parse_typst, print_typst, print_typst_eqn
+from ..math import (
+    EMPTY_SYM,
+    parse_typst,
+    parse_typst_body,
+    print_typst,
+    print_typst_body,
+    print_typst_eqn,
+)
 from ..math import token as K
 from ..math import typst as mtypst
 from ..math.expr import Sym, name_ok
@@ -348,9 +355,24 @@ def tm_raw_t(t: Tm) -> str:
         + quote(True, t.name)
         + TM_PAR
         + ", ".join(name_typ(p) for p in t.params)
-        + TM_DEF_T
-        + t.body
+        + _tm_tail_t(t.body)
     )
+
+
+def _tm_tail_t(b: str) -> str:
+    """``Typ.tmTailT``: ``) := `` and the body, or ``)`` and a body in the defining
+    form (it starts with its output subscript)."""
+    return ")" + b if b.startswith("_") else TM_DEF_T + b
+
+
+def _def_end_t(s: str, i: int):
+    """``Typ.defEndT``: the end of a template's parameters, ``) := `` or ``)``
+    before a defining form's ``_``; the index the body starts at."""
+    if s.startswith(TM_DEF_T, i):
+        return i + len(TM_DEF_T)
+    if s.startswith(")_", i):
+        return i + 1
+    return None
 
 
 def _name_len_t(s: str, i: int) -> int:
@@ -404,15 +426,17 @@ def _p_params_t(s: str, i: int):
     """``Typ.pParamsT``: the parameters up to ``) := ``."""
     out: list = []
     while True:
-        if s.startswith(TM_DEF_T, i):
-            return out, i + len(TM_DEF_T)
+        e = _def_end_t(s, i)
+        if e is not None:
+            return out, e
         r = _p_name_t(s, i)
         if r is None:
             return None
         out.append(r[0])
         j = r[1]
-        if s.startswith(TM_DEF_T, j):
-            return out, j + len(TM_DEF_T)
+        e = _def_end_t(s, j)
+        if e is not None:
+            return out, e
         if not s.startswith(", ", j):
             return None
         i = j + 2
@@ -764,11 +788,11 @@ def ck_t(s: Sym, raw: str):
 
 
 def _pr_tx(s: Sym, m: tuple) -> tuple:
-    return pr_mx(pr_t, print_typst, s, m)
+    return pr_mx(pr_t, print_typst, print_typst_body, s, m)
 
 
 def _ck_tx(s: Sym, m: tuple):
-    return ck_mx(ck_t, parse_typst, s, m)
+    return ck_mx(ck_t, parse_typst, parse_typst_body, s, m)
 
 
 class CapsT(Caps):
@@ -804,7 +828,8 @@ class CapsT(Caps):
 
     def tm(self, s: Sym, t: Tm) -> bool:
         lhs = None if t.lhs is None else print_typst(Sym(s.names, ()), t.lhs)
-        return _item_ok_tm(Tm(t.name, t.params, lhs, print_typst(s, t.body), t.attrs))
+        body = print_typst_body(s, t.body) if t.lhs is None else print_typst(s, t.body)
+        return _item_ok_tm(Tm(t.name, t.params, lhs, body, t.attrs))
 
 
 CAPS_T = CapsT()

@@ -74,10 +74,10 @@ def ckMd (S : Sym) (raw : String) : Option (List Eqn) :=
 
 /-- A math entry's text: an equation's LaTeX (`prMd`), or a reaction with its rate as
 LaTeX. -/
-def prMdx : Sym → MC → MR := prMx prMd (fun S j => printLatex S j)
+def prMdx : Sym → MC → MR := prMx prMd (fun S j => printLatex S j) (fun S j => printLatexBody S j)
 
 /-- Read a math entry's text. -/
-def ckMdx : Sym → MR → Option (List MC) := ckMx ckMd (fun S raw => parseLatex S raw)
+def ckMdx : Sym → MR → Option (List MC) := ckMx ckMd (fun S raw => parseLatex S raw) (fun S raw => parseLatexBody S raw)
 
 /-- A comment Markdown can carry on its LaTeX comment line. -/
 def commentOK : Option String → Bool
@@ -113,7 +113,7 @@ def capsMd : Caps where
     (tmLex (prMd S e).toList).isNone
   rxn S x := rxnOK { x with rate := printLatex S x.rate }
   plot a := a.all attrOK && a.all (fun kv => dqOK kv.2)
-  tm S t := itemOK (.tm { t with lhs := t.lhs.map (fun j => printLatex (Esm.Document.Math.Sym.mk S.names []) j), body := printLatex S t.body }) &&
+  tm S t := itemOK (.tm { t with lhs := t.lhs.map (fun j => printLatex (Esm.Document.Math.Sym.mk S.names []) j), body := (match t.lhs with | none => printLatexBody S t.body | some _ => printLatex S t.body) }) &&
     t.attrs.all (fun kv => dqOK kv.2)
 
 theorem heads_sub {c : Char} : ∀ {bol : Bool} {x : List Char}, c ∈ heads bol x → c ∈ x
@@ -397,9 +397,9 @@ theorem parseMd_printMd (d : Json) (hd : canonDoc d = true) : parseMd (printMd d
     · intro t ht
       subst ht
       simp only [mathWF, tmWF, Bool.and_eq_true] at hw
-      refine ⟨parseLatex_printLatex _ _ hw.1, fun l hl => parseLatex_printLatex _ _ ?_⟩
+      refine ⟨parseLatex_printLatex _ _ hw.1, parseLatexBody_printLatexBody _ _ hw.1, fun l hl => parseLatex_printLatex _ _ ?_⟩
       have := hw.2; rw [hl] at this; simpa using this
-  rw [cookDoc_rawDoc prMdx ckMdx (fun S => prMx_heads _ _ S) _
+  rw [cookDoc_rawDoc prMdx ckMdx (fun S => prMx_heads _ _ _ S) _
     (fun m hm => by
       have := hok.rmath m hm
       exact hck _ m this.1 this.2.1)

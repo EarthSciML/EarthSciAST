@@ -1529,6 +1529,24 @@ def liftOK (e q : Json) (rows : List (String × Json)) : Bool :=
 def defRowsToks (c : Ctx) (rows : List (String × Json)) : List Tok :=
   sepBy [.kw .comma] (rows.map (rowToks c (pr c)))
 
+/-- Replace the first occurrence of `pat` by `rep`. -/
+def replaceFirst (pat rep : List Char) : List Char → Option (List Char)
+  | [] => none
+  | c :: r =>
+    if pat.isPrefixOf (c :: r) then some (rep ++ (c :: r).drop pat.length)
+    else (replaceFirst pat rep r).map (c :: ·)
+
+/-- The stand-in equation `y = b` a template body is printed through: a template whose
+body is a `faq` with output indices is written in the defining form, `f(u)_s := …, s ∈ S`
+(decided 2026-11-29), the defining form of `y = b` with the template's head for `y` and
+`:=` for `=` (`Math.printTypstBody`, `Math.printLatexBody`). -/
+def defEq (b : Json) : Json := .obj [("args", .arr [.str "y", b]), ("op", .str "==")]
+
+/-- The body of a stand-in equation `y = b`. -/
+def defBody : Json → Option Json
+  | .obj [("args", .arr [.str "y", b]), ("op", .str "==")] => some b
+  | _ => none
+
 /-- The tokens of a whole expression: an equation `x = faq` with output indices in its
 defining form when that reads back, otherwise as any expression. -/
 def print (sf : Sf) (S : Sym) (e : Json) : List Tok :=

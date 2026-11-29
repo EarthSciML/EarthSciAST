@@ -398,10 +398,14 @@ export function cookDoc(ck: (s: Sym, m: MR) => MC[] | undefined, d: Doc<MR>): Do
   return { front: d.front, desc: d.desc, blocks: d.blocks, math: rm, comps: cs }
 }
 
-/** `Source.prMx`: a math entry's text, from the equation and expression printers. */
+/**
+ * `Source.prMx`: a math entry's text, from the equation, expression and
+ * template-body printers (a template's body, not a rule's, uses `prD`).
+ */
 export function prMx(
   prE: (s: Sym, e: Eqn) => string,
   prR: (s: Sym, e: Json) => string,
+  prD: (s: Sym, e: Json) => string,
   s: Sym,
   m: MC,
 ): MR {
@@ -419,7 +423,7 @@ export function prMx(
         t: {
           ...m.t,
           lhs: m.t.lhs === undefined ? undefined : prR(tmMscope(m.t, s), m.t.lhs),
-          body: prR(sc, m.t.body),
+          body: m.t.lhs === undefined ? prD(sc, m.t.body) : prR(sc, m.t.body),
         },
       }
     }
@@ -430,6 +434,7 @@ export function prMx(
 export function ckMx(
   ckE: (s: Sym, raw: string) => Eqn[] | undefined,
   ckR: (s: Sym, raw: string) => Json | undefined,
+  ckD: (s: Sym, raw: string) => Json | undefined,
   s: Sym,
   m: MR,
 ): MC[] | undefined {
@@ -451,7 +456,7 @@ export function ckMx(
         lhs = ckR(tmMscope(m.t, s), m.t.lhs)
         if (lhs === undefined) return undefined
       }
-      const body = ckR(sc, m.t.body)
+      const body = m.t.lhs === undefined ? ckD(sc, m.t.body) : ckR(sc, m.t.body)
       if (body === undefined) return undefined
       return [{ m: 'tm', t: { ...m.t, lhs, body } }]
     }

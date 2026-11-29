@@ -359,9 +359,29 @@ function tm_raw_t(t::Tm)
     append!(out, quote_str(true, t.name))
     append!(out, TM_PAR)
     params_t(t.params, out)
-    append!(out, TM_DEF_T)
-    append!(out, t.body)
+    tm_tail_t(t.body, out)
     return out
+end
+
+"""`Typ.tmTailT`: `) := ` and the body, or `)` and a body in the defining form
+(it starts with its output subscript)."""
+function tm_tail_t(b, out::Vector{Char})
+    if !isempty(b) && first(b) == '_'
+        push!(out, ')')
+    else
+        append!(out, TM_DEF_T)
+    end
+    append!(out, b)
+    return out
+end
+
+"""`Typ.defEndT`: the end of a template's parameters, `) := ` or `)` before a
+defining form's `_`; the rest, the body, after it."""
+function def_end_t(s::Chars)
+    r = after_s(TM_DEF_T, s)
+    r === nothing || return r
+    starts(s, ")_") && return drop(s, 1)
+    return nothing
 end
 
 """`Typ.nameLenT`: the length of a parameter name's Typst math: up to the first
@@ -411,17 +431,17 @@ function p_name_t(s::Chars)
     return n isa String ? (n, drop(s, k)) : nothing
 end
 
-"""`Typ.pParamsT`: the parameters up to `) := `."""
+"""`Typ.pParamsT`: the parameters up to `) := ` (or `)` before a defining form)."""
 function p_params_t(s::Chars)
     out = String[]
     while true
-        r0 = after_s(TM_DEF_T, s)
+        r0 = def_end_t(s)
         r0 === nothing || return out, r0
         x = p_name_t(s)
         x === nothing && return nothing
         n, r = x
         push!(out, n)
-        r1 = after_s(TM_DEF_T, r)
+        r1 = def_end_t(r)
         r1 === nothing || return out, r1
         starts(r, ", ") || return nothing
         s = drop(r, 2)

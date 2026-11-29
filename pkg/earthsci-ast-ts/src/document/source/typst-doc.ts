@@ -7,7 +7,16 @@
  */
 
 import type { Json } from '../json.js'
-import { nameOk, parseTypst, printTypst, printTypstEqn, typstLex, type Sym } from '../math/index.js'
+import {
+  nameOk,
+  parseTypst,
+  parseTypstBody,
+  printTypst,
+  printTypstBody,
+  printTypstEqn,
+  typstLex,
+  type Sym,
+} from '../math/index.js'
 import { chars, type Chars } from '../number.js'
 import { bareKey } from '../strings.js'
 import * as typstDict from '../typst-dict.js'
@@ -79,10 +88,10 @@ function ckT(s: Sym, raw: string): Eqn[] | undefined {
 }
 
 /** `Typ.prTx`. */
-const prTx = (s: Sym, m: MC): MR => prMx(prT, printTypst, s, m)
+const prTx = (s: Sym, m: MC): MR => prMx(prT, printTypst, printTypstBody, s, m)
 
 /** `Typ.ckTx`. */
-const ckTx = (s: Sym, m: MR): MC[] | undefined => ckMx(ckT, parseTypst, s, m)
+const ckTx = (s: Sym, m: MR): MC[] | undefined => ckMx(ckT, parseTypst, parseTypstBody, s, m)
 
 /** `Md.commentOK`. */
 const commentOk = (c: string | undefined): boolean =>
@@ -112,7 +121,7 @@ const CAPS_T: Caps = {
       t: {
         ...t,
         lhs: t.lhs === undefined ? undefined : printTypst({ names: s.names, templates: [] }, t.lhs),
-        body: printTypst(s, t.body),
+        body: t.lhs === undefined ? printTypstBody(s, t.body) : printTypst(s, t.body),
       },
     }),
 }

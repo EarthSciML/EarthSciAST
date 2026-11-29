@@ -348,10 +348,27 @@ def paramsTxt : List String → List Char
   | [] => []
   | p :: ps => nameLatex p ++ ps.flatMap (fun q => ',' :: ' ' :: nameLatex q)
 
+/-- What follows a template's parameters: `) \coloneqq ` and the body, or `)` and a body in
+the defining form, which starts with its output subscript (`_{s} \coloneqq …`,
+`Math.printLatexBody`). -/
+def tmTail (b : List Char) : List Char :=
+  match b with
+  | '_' :: _ => ')' :: b
+  | _ => tmDef ++ b
+
+/-- The end of a template's parameters: `) \coloneqq `, or `)` before a defining form's `_`. -/
+def defEnd (s : List Char) : Option (List Char) :=
+  match after tmDef s with
+  | some r => some r
+  | none =>
+    match s with
+    | ')' :: '_' :: r => some ('_' :: r)
+    | _ => none
+
 /-- The math text of a template or rule display (one line). -/
 def tmRaw (t : Tm String) : List Char :=
   match t.lhs with
-  | none => tmHeadL ++ escT t.name.toList ++ '}' :: '(' :: paramsTxt t.params ++ tmDef ++ t.body.toList
+  | none => tmHeadL ++ escT t.name.toList ++ '}' :: '(' :: paramsTxt t.params ++ tmTail t.body.toList
   | some l => ruleHeadL ++ escT t.name.toList ++ '}' :: ruleSep ++ l.toList ++ ruleArrow ++ t.body.toList
 
 /-- One parameter: a name, up to the next `,` or `)`. -/
@@ -364,12 +381,12 @@ def pName (s : List Char) : Option (String × List Char) :=
 def pParams : Nat → List Char → Option (List String × List Char)
   | 0, _ => none
   | f + 1, s =>
-    match after tmDef s with
+    match defEnd s with
     | some r => some ([], r)
     | none =>
       match pName s with
       | some (n, r) =>
-        match after tmDef r with
+        match defEnd r with
         | some r' => some ([n], r')
         | none =>
           match r with

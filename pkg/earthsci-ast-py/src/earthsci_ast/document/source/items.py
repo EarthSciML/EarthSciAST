@@ -289,9 +289,9 @@ def cook_doc(ck: Callable, d: Doc):
     return Doc(d.front, d.desc, d.blocks, rm, cs)
 
 
-def pr_mx(pr_e: Callable, pr_r: Callable, s: Sym, m: tuple) -> tuple:
-    """``Source.prMx``: a math entry's text, from the equation and expression
-    printers."""
+def pr_mx(pr_e: Callable, pr_r: Callable, pr_d: Callable, s: Sym, m: tuple) -> tuple:
+    """``Source.prMx``: a math entry's text, from the equation, expression and
+    template-body printers (a template's body, not a rule's, uses ``pr_d``)."""
     tag = m[0]
     if tag == "eq":
         return ("eq", m[1], pr_e(s, m[2]))
@@ -302,10 +302,11 @@ def pr_mx(pr_e: Callable, pr_r: Callable, s: Sym, m: tuple) -> tuple:
     t = m[1]
     sc = t.scope(s)
     lhs = None if t.lhs is None else pr_r(t.mscope(s), t.lhs)
-    return ("tm", Tm(t.name, t.params, lhs, pr_r(sc, t.body), t.attrs))
+    body = pr_d(sc, t.body) if t.lhs is None else pr_r(sc, t.body)
+    return ("tm", Tm(t.name, t.params, lhs, body, t.attrs))
 
 
-def ck_mx(ck_e: Callable, ck_r: Callable, s: Sym, m: tuple):
+def ck_mx(ck_e: Callable, ck_r: Callable, ck_d: Callable, s: Sym, m: tuple):
     """``Source.ckMx``: read a math entry's text back (``None`` when it does not
     read)."""
     tag = m[0]
@@ -324,7 +325,7 @@ def ck_mx(ck_e: Callable, ck_r: Callable, s: Sym, m: tuple):
         lhs = ck_r(t.mscope(s), t.lhs)
         if lhs is None:
             return None
-    body = ck_r(sc, t.body)
+    body = ck_d(sc, t.body) if t.lhs is None else ck_r(sc, t.body)
     if body is None:
         return None
     return [("tm", Tm(t.name, t.params, lhs, body, t.attrs))]

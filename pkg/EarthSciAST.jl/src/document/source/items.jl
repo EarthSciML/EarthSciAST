@@ -358,32 +358,35 @@ function cook_doc(ck, d::Doc{AsText})
     return Doc{AsRead}(d.front, d.desc, d.blocks, rm, cs)
 end
 
-"""`Source.prMx`: a math entry's text, from the equation and expression
-printers."""
-pr_mx(pr_e, pr_r, s::Sym, m::MxEq) = MxEq(m.role, pr_e(s, m.a))
-pr_mx(pr_e, pr_r, s::Sym, m::MxRxn) =
+"""`Source.prMx`: a math entry's text, from the equation, expression and
+template-body printers (a template's body, not a rule's, uses `pr_d`: it may
+print in the defining form)."""
+pr_mx(pr_e, pr_r, pr_d, s::Sym, m::MxEq) = MxEq(m.role, pr_e(s, m.a))
+pr_mx(pr_e, pr_r, pr_d, s::Sym, m::MxRxn) =
     MxRxn(Rxn(m.x.id, m.x.subs, m.x.prods, pr_r(s, m.x.rate), m.x.attrs))
-pr_mx(pr_e, pr_r, s::Sym, m::MxPlot) = m
-function pr_mx(pr_e, pr_r, s::Sym, m::MxTm)
+pr_mx(pr_e, pr_r, pr_d, s::Sym, m::MxPlot) = m
+function pr_mx(pr_e, pr_r, pr_d, s::Sym, m::MxTm)
     t = m.t
     sc = scope(t, s)
     lhs = t.lhs === nothing ? nothing : pr_r(mscope(t, s), t.lhs)
-    return MxTm(Tm(t.name, t.params, lhs, pr_r(sc, t.body), t.attrs))
+    body = t.lhs === nothing ? pr_d(sc, t.body) : pr_r(sc, t.body)
+    return MxTm(Tm(t.name, t.params, lhs, body, t.attrs))
 end
 
-"""`Source.ckMx`: read a math entry's text back."""
-function ck_mx(ck_e, ck_r, s::Sym, m::MxEq)
+"""`Source.ckMx`: read a math entry's text back, with the equation, expression
+and template-body readers."""
+function ck_mx(ck_e, ck_r, ck_d, s::Sym, m::MxEq)
     es = ck_e(s, m.a)
     es === nothing && return nothing
     return Any[MxEq(m.role, e) for e in es]
 end
-function ck_mx(ck_e, ck_r, s::Sym, m::MxRxn)
+function ck_mx(ck_e, ck_r, ck_d, s::Sym, m::MxRxn)
     j = ck_r(s, m.x.rate)
     j === nothing && return nothing
     return Any[MxRxn(Rxn(m.x.id, m.x.subs, m.x.prods, j, m.x.attrs))]
 end
-ck_mx(ck_e, ck_r, s::Sym, m::MxPlot) = Any[m]
-function ck_mx(ck_e, ck_r, s::Sym, m::MxTm)
+ck_mx(ck_e, ck_r, ck_d, s::Sym, m::MxPlot) = Any[m]
+function ck_mx(ck_e, ck_r, ck_d, s::Sym, m::MxTm)
     t = m.t
     sc = scope(t, s)
     lhs = nothing
@@ -391,7 +394,7 @@ function ck_mx(ck_e, ck_r, s::Sym, m::MxTm)
         lhs = ck_r(mscope(t, s), t.lhs)
         lhs === nothing && return nothing
     end
-    body = ck_r(sc, t.body)
+    body = t.lhs === nothing ? ck_d(sc, t.body) : ck_r(sc, t.body)
     body === nothing && return nothing
     return Any[MxTm(Tm(t.name, t.params, lhs, body, t.attrs))]
 end

@@ -419,9 +419,10 @@ func itemsCookDocBlocks(lim *Lim, ckR func(*Lim, *Sym, string) (Json, bool), d *
 	return out, true
 }
 
-// itemsPrMx is `Source.prMx`: a math entry's text, from the equation and
-// expression printers.
-func itemsPrMx(prE func(*Sym, *Eqn) string, prR func(*Sym, Json) string, s *Sym, m *MC) MR {
+// itemsPrMx is `Source.prMx`: a math entry's text, from the equation,
+// expression and template-body printers (a template's body, not a rule's,
+// uses prD).
+func itemsPrMx(prE func(*Sym, *Eqn) string, prR, prD func(*Sym, Json) string, s *Sym, m *MC) MR {
 	switch m.K {
 	case MxRxn:
 		x := &m.Rxn
@@ -434,17 +435,21 @@ func itemsPrMx(prE func(*Sym, *Eqn) string, prR func(*Sym, Json) string, s *Sym,
 	case MxTm:
 		t := &m.Tm
 		sc := t.scope(s)
-		out := Tm[string]{Name: t.Name, Params: t.Params, HasLhs: t.HasLhs, Body: prR(sc, t.Body), Attrs: t.Attrs}
+		out := Tm[string]{Name: t.Name, Params: t.Params, HasLhs: t.HasLhs, Attrs: t.Attrs}
 		if t.HasLhs {
 			out.Lhs = prR(t.mscope(s), t.Lhs)
+			out.Body = prR(sc, t.Body)
+		} else {
+			out.Body = prD(sc, t.Body)
 		}
 		return MR{K: MxTm, Tm: out}
 	}
 	return MR{K: MxEq, Role: m.Role, Eq: prE(s, &m.Eq)}
 }
 
-// itemsCkMx is `Source.ckMx`: read a math entry's text back.
-func itemsCkMx(lim *Lim, ckE func(*Lim, *Sym, string) ([]Eqn, bool), ckR func(*Lim, *Sym, string) (Json, bool), s *Sym, m *MR) ([]MC, bool) {
+// itemsCkMx is `Source.ckMx`: read a math entry's text back (a template's
+// body, not a rule's, with ckD).
+func itemsCkMx(lim *Lim, ckE func(*Lim, *Sym, string) ([]Eqn, bool), ckR, ckD func(*Lim, *Sym, string) (Json, bool), s *Sym, m *MR) ([]MC, bool) {
 	switch m.K {
 	case MxRxn:
 		x := &m.Rxn
@@ -469,7 +474,11 @@ func itemsCkMx(lim *Lim, ckE func(*Lim, *Sym, string) ([]Eqn, bool), ckR func(*L
 			}
 			out.Lhs = l
 		}
-		b, ok := ckR(lim, sc, t.Body)
+		ckB := ckD
+		if t.HasLhs {
+			ckB = ckR
+		}
+		b, ok := ckB(lim, sc, t.Body)
 		if !ok {
 			return nil, false
 		}

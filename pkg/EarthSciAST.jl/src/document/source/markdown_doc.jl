@@ -111,10 +111,12 @@ function ck_md(s::Sym, raw::AbstractString)
 end
 
 """`Md.prMdx`: a math entry's text."""
-pr_mdx(s::Sym, m) = pr_mx(pr_md, (s, j) -> DMath.print_latex(s, j), s, m)
+pr_mdx(s::Sym, m) = pr_mx(pr_md, (s, j) -> DMath.print_latex(s, j), (s, j) -> DMath.print_latex_body(s, j), s, m)
 
 """`Md.ckMdx`: read a math entry's text."""
-ck_mdx(s::Sym, m) = ck_mx(ck_md, (s, raw) -> DMath.parse_latex(s, raw), s, m)
+ck_mdx(s::Sym, m) = ck_mx(
+    ck_md, (s, raw) -> DMath.parse_latex(s, raw), (s, raw) -> DMath.parse_latex_body(s, raw), s, m
+)
 
 """`Md.commentOK`."""
 comment_ok(c) = c === nothing || (!occursin('\n', c) && !occursin('$', c))
@@ -172,7 +174,8 @@ function tm(::CapsMd, s::Sym, t::Tm)
     # A rule's match pattern is printed with no templates in the table.
     ms = Sym(s.names, Tuple{String, Vector{String}}[])
     lhs = t.lhs === nothing ? nothing : DMath.print_latex(ms, t.lhs)
-    r = Tm(t.name, t.params, lhs, DMath.print_latex(s, t.body), t.attrs)
+    body = t.lhs === nothing ? DMath.print_latex_body(s, t.body) : DMath.print_latex(s, t.body)
+    r = Tm(t.name, t.params, lhs, body, t.attrs)
     return item_ok(RTm(r)) && all(kv -> dq_ok(kv.second), t.attrs)
 end
 

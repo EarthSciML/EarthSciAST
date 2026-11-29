@@ -425,11 +425,12 @@ pub fn cook_doc_counted(
     ))
 }
 
-/// `Source.prMx`: a math entry's text, from the equation and expression
-/// printers.
+/// `Source.prMx`: a math entry's text, from the equation, expression and
+/// template-body printers (a template's body, not a rule's, uses `pr_d`).
 pub fn pr_mx(
     pr_e: &dyn Fn(&Sym, &Eqn) -> String,
     pr_r: &dyn Fn(&Sym, &Json) -> String,
+    pr_d: &dyn Fn(&Sym, &Json) -> String,
     s: &Sym,
     m: &MC,
 ) -> MR {
@@ -449,17 +450,24 @@ pub fn pr_mx(
                 name: t.name.clone(),
                 params: t.params.clone(),
                 lhs: t.lhs.as_ref().map(|l| pr_r(&t.mscope(s), l)),
-                body: pr_r(&sc, &t.body),
+                body: if t.lhs.is_none() {
+                    pr_d(&sc, &t.body)
+                } else {
+                    pr_r(&sc, &t.body)
+                },
                 attrs: t.attrs.clone(),
             })
         }
     }
 }
 
-/// `Source.ckMx`: read a math entry's text back.
+/// `Source.ckMx`: read a math entry's text back, from the equation,
+/// expression and template-body readers (a template's body, not a rule's,
+/// uses `ck_d`).
 pub fn ck_mx(
     ck_e: &dyn Fn(&Sym, &str) -> Option<Vec<Eqn>>,
     ck_r: &dyn Fn(&Sym, &str) -> Option<Json>,
+    ck_d: &dyn Fn(&Sym, &str) -> Option<Json>,
     s: &Sym,
     m: &MR,
 ) -> Option<Vec<MC>> {
@@ -481,7 +489,11 @@ pub fn ck_mx(
                 None => None,
                 Some(l) => Some(ck_r(&t.mscope(s), l)?),
             };
-            let body = ck_r(&sc, &t.body)?;
+            let body = if t.lhs.is_none() {
+                ck_d(&sc, &t.body)?
+            } else {
+                ck_r(&sc, &t.body)?
+            };
             Some(vec![Mx::Tm(Tm {
                 name: t.name.clone(),
                 params: t.params.clone(),

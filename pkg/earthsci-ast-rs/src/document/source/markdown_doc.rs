@@ -20,7 +20,9 @@ use super::text::{blank, no_stop, split_line, string, until_stop};
 use crate::document::json::Json;
 use crate::document::math::expr::name_ok;
 use crate::document::math::token::Sf;
-use crate::document::math::{Sym, latex, parse_latex, print_latex, print_latex_eqn};
+use crate::document::math::{
+    Sym, latex, parse_latex, parse_latex_body, print_latex, print_latex_body, print_latex_eqn,
+};
 use crate::document::strings::{esc_char, is_ident};
 use crate::document::yaml;
 
@@ -121,12 +123,24 @@ pub fn ck_md(s: &Sym, raw: &str) -> Option<Vec<Eqn>> {
 
 /// `Md.prMdx`: a math entry's text.
 pub fn pr_mdx(s: &Sym, m: &MC) -> MR {
-    pr_mx(&pr_md, &|s, j| print_latex(s, j), s, m)
+    pr_mx(
+        &pr_md,
+        &|s, j| print_latex(s, j),
+        &|s, j| print_latex_body(s, j),
+        s,
+        m,
+    )
 }
 
 /// `Md.ckMdx`: read a math entry's text.
 pub fn ck_mdx(s: &Sym, m: &MR) -> Option<Vec<MC>> {
-    ck_mx(&ck_md, &|s, raw| parse_latex(s, raw), s, m)
+    ck_mx(
+        &ck_md,
+        &|s, raw| parse_latex(s, raw),
+        &|s, raw| parse_latex_body(s, raw),
+        s,
+        m,
+    )
 }
 
 /// `Md.commentOK`.
@@ -220,7 +234,11 @@ impl Caps for CapsMd {
                     j,
                 )
             }),
-            body: print_latex(s, &t.body),
+            body: if t.lhs.is_none() {
+                print_latex_body(s, &t.body)
+            } else {
+                print_latex(s, &t.body)
+            },
             attrs: t.attrs.clone(),
         })) && t.attrs.iter().all(|kv| dq_ok(&kv.1))
     }
