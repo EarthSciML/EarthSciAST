@@ -1642,9 +1642,10 @@ fn check_lengths<T>(
     Ok(())
 }
 
-/// The index-set name of each axis of each compiled state, from the build's
-/// shape table ([`state_axes`]); empty when it names none at the compiled
-/// rank.
+/// The index-set name of each axis of each compiled state ([`axis_set_names`]
+/// over [`ShapeTable::unstacked_axes`], else over the sets its derivative is
+/// defined on, [`derivative_sets`]); empty when none names it at the compiled
+/// extents.
 fn state_set_names(
     flat: &FlattenedSystem,
     compiled: &ProgramModel,
@@ -1656,32 +1657,77 @@ fn state_set_names(
         .iter()
         .map(|(name, vs)| {
             let extents: Vec<i64> = vs.shape.iter().map(|&n| n as i64).collect();
-            (
-                name.clone(),
-                axis_set_names(state_axes(shapes, name), &extents, &sizes),
-            )
+            let derived;
+            let named = match shapes.unstacked_axes(name) {
+                Some(a) => Some(a),
+                None => {
+                    derived = derivative_sets(flat, name);
+                    derived.as_deref()
+                }
+            };
+            (name.clone(), axis_set_names(named, &extents, &sizes))
         })
         .collect()
 }
 
-/// `name`'s axes as its flattened declaration states them, else as the build
-/// decided them where no declaration records them
-/// ([`ShapeTable::flattened_or_built_axes`]).
-fn state_axes(shapes: &ShapeTable, name: &str) -> Option<Vec<String>> {
-    shapes.flattened_or_built_axes(name).map(<[String]>::to_vec)
+/// The index sets a state declared with no shape is defined on: those of the
+/// first equation `D(name[i, …]) = …` under a `faq` whose output indices each
+/// range over a whole index set, in subscript order. The build records no
+/// axes for such a state; it sizes it from these ranges.
+fn derivative_sets(flat: &FlattenedSystem, name: &str) -> Option<Vec<String>> {
+    use crate::types::{Expr, RangeSpec};
+    flat.equations.iter().find_map(|eq| {
+        let Expr::Operator(f) = &eq.lhs else {
+            return None;
+        };
+        let (ranges, Some(Expr::Operator(d))) = (f.ranges.as_ref()?, f.expr.as_deref()) else {
+            return None;
+        };
+        if f.op != "faq" || d.op != "D" {
+            return None;
+        }
+        let Some(Expr::Operator(ix)) = d.args.first() else {
+            return None;
+        };
+        let (Some(Expr::Variable(v)), subs) = (ix.args.first(), ix.args.get(1..)?) else {
+            return None;
+        };
+        if ix.op != "index" || v != name || subs.is_empty() {
+            return None;
+        }
+        subs.iter()
+            .map(|sub| match sub {
+                Expr::Variable(i) if f.output_idx.as_ref()?.contains(i) => match ranges.get(i)? {
+                    RangeSpec::IndexSetRef { from, of: None } => Some(from.clone()),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect()
+    })
 }
 
-/// The index-set name of each axis of extents `extents`: the declared shape
-/// when it names one per axis, else, axis by axis, the one interval index set
-/// of that size when exactly one has it (a state the pointwise lift promoted
-/// carries no declared shape), else none.
+/// The index-set name of each axis of extents `extents`. `named` — the axes
+/// a variable is declared over, the build decided for it, or the build
+/// inferred from its defining equation — names them when it has one set per
+/// axis and each set of recorded size holds that axis's extent `1..=n`. A
+/// loop over part of a set (a rule defining `F[1:n-1]`) is on that set,
+/// whose cells stay the variable's domain ([`axis_spec`]); one past the
+/// set's end is not. Else, axis by axis, the one interval index set of that
+/// size names it when exactly one has it (a state the pointwise lift
+/// promoted carries no recorded axes), else none does.
 fn axis_set_names(
-    declared: Option<Vec<String>>,
+    named: Option<&[String]>,
     extents: &[i64],
     sizes: &HashMap<String, i64>,
 ) -> Vec<String> {
-    if let Some(d) = declared.filter(|d| d.len() == extents.len()) {
-        return d;
+    if let Some(named) = named.filter(|a| {
+        a.len() == extents.len()
+            && a.iter()
+                .zip(extents)
+                .all(|(s, n)| sizes.get(s).is_none_or(|m| n <= m))
+    }) {
+        return named.to_vec();
     }
     let names: Vec<Option<String>> = extents
         .iter()
@@ -1786,18 +1832,7 @@ fn var_infos(prog: &RhsProgram, dec: &Decomposition) -> HashMap<String, VarInfo>
             ),
         };
         let extents: Vec<i64> = ranges.iter().map(|r| r.1).collect();
-        // An observed declared with no shape is looped over the axes the
-        // build inferred for it, which name its axes when every one is an
-        // index set: a size other index sets share names nothing.
-        let declared = state_axes(&prog.shapes, var)
-            .filter(|d| d.len() == extents.len())
-            .or_else(|| {
-                prog.shapes
-                    .axes(var)
-                    .filter(|a| a.iter().all(|s| sizes.contains_key(s)))
-                    .map(<[String]>::to_vec)
-            });
-        let sets = axis_set_names(declared, &extents, &sizes);
+        let sets = axis_set_names(prog.shapes.unstacked_axes(var), &extents, &sizes);
         let axes = (0..ranges.len())
             .map(|d| axis_spec(dec, sets.get(d).map(String::as_str), &sizes))
             .collect();
@@ -1805,4 +1840,95 @@ fn var_infos(prog: &RhsProgram, dec: &Decomposition) -> HashMap<String, VarInfo>
         out.insert(var.clone(), VarInfo { axes, extent });
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn names(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn named_axes_hold_only_loops_that_fit_their_sets() {
+        let sizes: HashMap<String, i64> = [("x", 8), ("x_nodes", 9), ("y", 7)]
+            .into_iter()
+            .map(|(k, n)| (k.to_string(), n))
+            .collect();
+        let x = names(&["x"]);
+        // The whole set, and a loop over part of it, are on `x`.
+        assert_eq!(axis_set_names(Some(&x), &[8], &sizes), x);
+        assert_eq!(axis_set_names(Some(&x), &[7], &sizes), x);
+        // A loop past `x`'s cells is not on `x`: its size names it.
+        assert_eq!(axis_set_names(Some(&x), &[9], &sizes), names(&["x_nodes"]));
+        // A face set is named at its own size.
+        let faces = names(&["x_nodes"]);
+        assert_eq!(axis_set_names(Some(&faces), &[9], &sizes), faces);
+        // A set of no recorded size has nothing to contradict.
+        let z = names(&["z"]);
+        assert_eq!(axis_set_names(Some(&z), &[5], &sizes), z);
+        assert_eq!(axis_set_names(None, &[7], &sizes), names(&["y"]));
+        assert!(axis_set_names(None, &[5], &sizes).is_empty());
+    }
+
+    /// `F` declared over `x` and defined in two parts, `F[1:n-1]` and
+    /// `F[n]`: each rule's loop lies inside `x`, so `F` is cut along `x` over
+    /// all of `x`'s cells.
+    #[test]
+    fn an_observed_defined_over_part_of_its_set_is_cut_along_it() {
+        let n = 8;
+        let ix = |v: &str, i: serde_json::Value| json!({"op": "index", "args": [v, i]});
+        let faq = |lhs, rhs, ranges: serde_json::Value| {
+            json!({
+                "lhs": {"op": "faq", "args": [], "output_idx": ["i"], "ranges": ranges, "expr": lhs},
+                "rhs": {"op": "faq", "args": [], "output_idx": ["i"], "ranges": ranges, "expr": rhs}
+            })
+        };
+        let doc = json!({
+            "esm": "2.0.0",
+            "metadata": {"name": "split", "authors": ["test"]},
+            "index_sets": {"x": {"kind": "interval", "size": n}},
+            "models": {"M": {
+                "variables": {
+                    "u": {"type": "unknown", "units": "1", "shape": ["x"], "default": 1.0},
+                    "F": {"type": "unknown", "units": "1", "shape": ["x"]}
+                },
+                "equations": [
+                    faq(ix("F", json!("i")), json!({"op": "*", "args": [2.0, ix("u", json!("i"))]}),
+                        json!({"i": [1, n - 1]})),
+                    faq(ix("F", json!("i")), ix("u", json!(1)), json!({"i": [n, n]})),
+                    faq(json!({"op": "D", "args": [ix("u", json!("i"))], "wrt": "t"}),
+                        ix("F", json!("i")), json!({"i": {"from": "x"}}))
+                ]
+            }}
+        });
+        let prob = crate::esm_problem(
+            crate::ProblemInput::Json(&doc),
+            (0.0, 1.0),
+            crate::ProblemOptions {
+                compiler: Some(crate::Compiler::Native),
+                ..Default::default()
+            },
+        )
+        .expect("builds");
+        let prog = crate::rhs_program(&prob).expect("program");
+        let dec = Decomposition {
+            axes: vec![AxisCut {
+                index_set: "x".to_string(),
+                period: None,
+            }],
+            faces: Vec::new(),
+        };
+        let infos = var_infos(&prog, &dec);
+        for v in ["M.F", "M.u"] {
+            match infos[v].axes.as_slice() {
+                [AxisSpec::Cut { set, hi, .. }] => {
+                    assert_eq!((set.as_str(), *hi), ("x", n), "{v}")
+                }
+                other => panic!("{v}: {other:?}"),
+            }
+        }
+    }
 }

@@ -2919,13 +2919,20 @@ mod tests {
     /// `E = faq_{i,j} cos(t + i + 0.5 j)` over `lon x lat`, in a document that also declares index
     /// sets of `lon`'s and `lat`'s sizes (`gf_lon`, `ring_y`): no axis of
     /// `E` can be named by its size alone, only by the axes the build
-    /// inferred for it.
-    fn ambiguous_time_observed_program(nlon: i64) -> RhsProgram {
+    /// inferred for it. `a_shaped`: whether the state `A` is declared over
+    /// `lon x lat`, or with no shape and those axes inferred from its
+    /// equation.
+    fn ambiguous_time_observed_program(nlon: i64, a_shaped: bool) -> RhsProgram {
         let r2 = json!({"i": {"from": "lon"}, "j": {"from": "lat"}});
         let ix = |v: &str, s: &[&str]| {
             let mut args = vec![json!(v)];
             args.extend(s.iter().map(|x| json!(x)));
             json!({"op": "index", "args": args})
+        };
+        let a = if a_shaped {
+            json!({"type": "unknown", "units": "1", "shape": ["lon", "lat"], "default": 1.0})
+        } else {
+            json!({"type": "unknown", "units": "1", "default": 1.0})
         };
         let doc = json!({
             "esm": "1.2.0",
@@ -2938,8 +2945,7 @@ mod tests {
             },
             "models": {"M": {
                 "variables": {
-                    "A": {"type": "unknown", "units": "1", "shape": ["lon", "lat"],
-                          "default": 1.0},
+                    "A": a,
                     "E": {"type": "unknown", "units": "1"},
                     "k": {"type": "parameter", "units": "1/s", "default": 0.1}
                 },
@@ -2975,8 +2981,19 @@ mod tests {
     /// whole-domain program at their cell and time, bit for bit.
     #[test]
     fn an_undeclared_observed_of_t_over_ambiguous_sizes_is_per_lane() {
+        lanes_at_mixed_times_match_whole(true);
+    }
+
+    /// The same, with the state the observed feeds also declared with no
+    /// shape: its axes are those the build inferred from its equation.
+    #[test]
+    fn an_undeclared_state_over_ambiguous_sizes_is_per_lane() {
+        lanes_at_mixed_times_match_whole(false);
+    }
+
+    fn lanes_at_mixed_times_match_whole(a_shaped: bool) {
         let (nlon, nlat) = (5usize, 3usize);
-        let prog = ambiguous_time_observed_program(nlon as i64);
+        let prog = ambiguous_time_observed_program(nlon as i64, a_shaped);
         // `A` is the only state, column-major over `lon x lat`.
         let a_at = |i: usize, j: usize| i + nlon * j;
         let p = prog
