@@ -64,25 +64,14 @@ describe('negative non-integer arguments take the library value', () => {
   })
 })
 
-describe('analytic derivatives via digamma', () => {
-  // d/dx Γ(u) = Γ(u)·ψ(u)·u' and d/dx ln|Γ(u)| = ψ(u)·u'. The `digamma`
-  // node is an open-tier operator, so the derivative is a symbolic result.
-  it('differentiates gamma(u) to gamma(u)*digamma(u)*u\'', () => {
-    // du of a bare variable is the literal 1.
-    const d = differentiate({ op: 'gamma', args: ['u'] } as Expr, 'u')
-    expect(d.derivative).toEqual({
-      op: '*',
-      args: [
-        { op: 'gamma', args: ['u'] },
-        { op: '*', args: [{ op: 'digamma', args: ['u'] }, 1] },
-      ],
-    })
+describe('derivatives of the gamma pair', () => {
+  // d/dx Γ(u) and d/dx ln|Γ(u)| need the digamma function, which is not an
+  // operator of the format, so differentiation refuses them rather than emit
+  // a node no evaluator can run.
+  it.each(['gamma', 'loggamma'])('refuses d/du %s(u)', (op) => {
+    expect(() => differentiate({ op, args: ['u'] } as Expr, 'u')).toThrow(/digamma/)
   })
-  it("differentiates loggamma(u) to digamma(u)*u'", () => {
-    const d = differentiate({ op: 'loggamma', args: ['u'] } as Expr, 'u')
-    expect(d.derivative).toEqual({
-      op: '*',
-      args: [{ op: 'digamma', args: ['u'] }, 1],
-    })
+  it.each(['gamma', 'loggamma'])('d/du %s(x) is 0 when x does not depend on u', (op) => {
+    expect(differentiate({ op, args: ['x'] } as Expr, 'u').derivative).toBe(0)
   })
 })

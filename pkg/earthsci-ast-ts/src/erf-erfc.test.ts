@@ -49,7 +49,9 @@ describe('erf(x) + erfc(x) = 1', () => {
 
 describe('symmetry: erf is odd, erfc is its even complement', () => {
   it.each([0.5, 1.0, 2.0, 10.0])('x=%v', (x) => {
-    expect(Math.abs(ev('erf', -x) + ev('erf', x))).toBeLessThanOrEqual(1e-15 * Math.abs(ev('erf', x)))
+    expect(Math.abs(ev('erf', -x) + ev('erf', x))).toBeLessThanOrEqual(
+      1e-15 * Math.abs(ev('erf', x)),
+    )
     expect(Math.abs(ev('erfc', -x) - (2.0 - ev('erfc', x)))).toBeLessThanOrEqual(1e-15)
   })
 })
@@ -73,8 +75,8 @@ describe('limits and defined-everywhere', () => {
 
 describe('analytic derivatives are closed forms', () => {
   // d/dx erf(u) = (2/√π)·e^(−u²)·u' and d/dx erfc(u) = −(2/√π)·e^(−u²)·u'.
-  // Unlike the gamma pair (whose derivatives need the open-tier digamma
-  // node), these live entirely in the evaluable core.
+  // Unlike the gamma pair (whose derivatives need the digamma function, which
+  // the format lacks), these live entirely in the evaluable core.
   it("differentiates erf(u) to (2/sqrt(pi))*exp(-u^2)*u'", () => {
     const d = differentiate({ op: 'erf', args: ['u'] } as Expr, 'u')
     expect(d.derivative).toEqual({

@@ -59,7 +59,12 @@ import { ERROR_CODES, EsmDiagnosticError } from './errors.js'
 import { applyMountUrlSubstitutions, resolveDataSourceUrls } from './data-source-urls.js'
 import { loadString, validateSchema, ROOT_PATH } from './parse.js'
 import { toJson } from './serialize.js'
-import { prepareDocumentOps, raiseFaqVersionFloor, rejectVersionGatedConstructs } from './parse.js'
+import {
+  prepareDocumentOps,
+  raiseFaqVersionFloor,
+  raiseSpecialFunctionVersionFloor,
+  rejectVersionGatedConstructs,
+} from './parse.js'
 import { omittedPrecision } from './precision.js'
 import { raiseConstUnitsVersionFloor } from './solver.js'
 import { raiseVariableBoundsVersionFloor } from './variable-bounds.js'
@@ -339,6 +344,8 @@ export function resolveSubsystemRefsSync(
   raiseConstUnitsVersionFloor(file)
   // Likewise a mounted esm 2.1.0 leaf's variable bounds (esm-spec §6.3.2).
   raiseVariableBoundsVersionFloor(file)
+  // Likewise a mounted esm 2.6.0 leaf's special functions (esm-spec §4.2).
+  raiseSpecialFunctionVersionFloor(file)
 }
 
 /**
