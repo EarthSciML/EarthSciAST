@@ -30,19 +30,19 @@ _sf(op, x) = ESM._scalar_op(op, [x])
     # and scipy can differ in the last bit (e.g. gamma(0.5) is …516 here,
     # …159 in scipy).
     @test _sf(:gamma, 0.5) == gamma(0.5)
-    @test _sf(:gamma, 0.5) ≈ 1.7724538509055159 rtol = 1e-15              # √π
+    @test _sf(:gamma, 0.5) ≈ 1.7724538509055159 rtol = 1.0e-15              # √π
     @test _sf(:gamma, 5.0) == gamma(5.0)
     @test _sf(:gamma, 5.0) == 24.0
     @test _sf(:gamma, 0.001) == gamma(0.001)
-    @test _sf(:gamma, 0.001) ≈ 999.4237724845955 rtol = 1e-15
+    @test _sf(:gamma, 0.001) ≈ 999.4237724845955 rtol = 1.0e-15
     @test _sf(:gamma, 10.3) == gamma(10.3)
-    @test _sf(:gamma, 10.3) ≈ 716430.6890623764 rtol = 1e-15
+    @test _sf(:gamma, 10.3) ≈ 716430.6890623764 rtol = 1.0e-15
     @test _sf(:loggamma, 0.5) == loggamma(0.5)
-    @test _sf(:loggamma, 0.5) ≈ 0.5723649429247001 rtol = 1e-15
+    @test _sf(:loggamma, 0.5) ≈ 0.5723649429247001 rtol = 1.0e-15
     @test _sf(:loggamma, 1.0) == loggamma(1.0)
     @test _sf(:loggamma, 1.0) == 0.0
     @test _sf(:loggamma, 200.0) == loggamma(200.0)
-    @test _sf(:loggamma, 200.0) ≈ 857.9336698258574 rtol = 1e-15  # ln(199!)
+    @test _sf(:loggamma, 200.0) ≈ 857.9336698258574 rtol = 1.0e-15  # ln(199!)
 end
 
 @testset "the tree walk compiles and evaluates gamma/loggamma" begin
@@ -66,7 +66,7 @@ end
     for x in (0.001, 0.1, 0.5, 1.0, 2.0, 5.0, 10.0)
         ratio = exp(_sf(:loggamma, x + a) - _sf(:loggamma, x))
         direct = _sf(:gamma, x + a) / _sf(:gamma, x)
-        @test ratio ≈ direct rtol = 1e-14
+        @test ratio ≈ direct rtol = 1.0e-14
     end
 end
 

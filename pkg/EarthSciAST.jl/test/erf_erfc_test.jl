@@ -23,19 +23,19 @@ _sf(op, x) = ESM._scalar_op(op, [x])
 @testset "erf / erfc reference values" begin
     # The ladder must hit the binding's library bit for bit.
     @test _sf(:erf, 0.5) == erf(0.5)
-    @test _sf(:erf, 0.5) ≈ 0.5204998778130465 rtol = 1e-15
+    @test _sf(:erf, 0.5) ≈ 0.5204998778130465 rtol = 1.0e-15
     @test _sf(:erf, 1.0) == erf(1.0)
-    @test _sf(:erf, 1.0) ≈ 0.8427007929497148 rtol = 1e-15
+    @test _sf(:erf, 1.0) ≈ 0.8427007929497148 rtol = 1.0e-15
     @test _sf(:erf, 2.0) == erf(2.0)
-    @test _sf(:erf, 2.0) ≈ 0.9953222650189527 rtol = 1e-15
+    @test _sf(:erf, 2.0) ≈ 0.9953222650189527 rtol = 1.0e-15
     @test _sf(:erf, 0.001) == erf(0.001)
-    @test _sf(:erf, 0.001) ≈ 0.0011283787909692363 rtol = 1e-15
+    @test _sf(:erf, 0.001) ≈ 0.0011283787909692363 rtol = 1.0e-15
     @test _sf(:erfc, 0.5) == erfc(0.5)
-    @test _sf(:erfc, 0.5) ≈ 0.4795001221869535 rtol = 1e-15
+    @test _sf(:erfc, 0.5) ≈ 0.4795001221869535 rtol = 1.0e-15
     @test _sf(:erfc, 1.0) == erfc(1.0)
-    @test _sf(:erfc, 1.0) ≈ 0.15729920705028516 rtol = 1e-15
+    @test _sf(:erfc, 1.0) ≈ 0.15729920705028516 rtol = 1.0e-15
     @test _sf(:erfc, 10.0) == erfc(10.0)
-    @test _sf(:erfc, 10.0) ≈ 2.0884875837625446e-45 rtol = 1e-12  # the tail
+    @test _sf(:erfc, 10.0) ≈ 2.0884875837625446e-45 rtol = 1.0e-12  # the tail
 end
 
 @testset "the tree walk compiles and evaluates erf/erfc" begin
@@ -55,15 +55,15 @@ end
     # The complement identity, and the numerically safe tail: 1 − erfc(10) is
     # exactly 1.0 in doubles while erfc(10) itself is a representable 2.09e−45.
     for x in (0.001, 0.5, 1.0, 2.0, -0.5)
-        @test _sf(:erf, x) + _sf(:erfc, x) ≈ 1.0 rtol = 1e-15
+        @test _sf(:erf, x) + _sf(:erfc, x) ≈ 1.0 rtol = 1.0e-15
     end
     @test 1.0 - _sf(:erfc, 10.0) == 1.0
 end
 
 @testset "symmetry: erf is odd, erfc is its even complement" begin
     for x in (0.5, 1.0, 2.0, 10.0)
-        @test _sf(:erf, -x) ≈ -_sf(:erf, x) rtol = 1e-15
-        @test _sf(:erfc, -x) ≈ 2.0 - _sf(:erfc, x) rtol = 1e-15
+        @test _sf(:erf, -x) ≈ -_sf(:erf, x) rtol = 1.0e-15
+        @test _sf(:erfc, -x) ≈ 2.0 - _sf(:erfc, x) rtol = 1.0e-15
     end
 end
 
@@ -74,7 +74,7 @@ end
     # value, so the pin is the magnitude, not a specific double.
     @test _sf(:erf, 27.0) == 1.0
     @test _sf(:erf, -27.0) == -1.0
-    @test _sf(:erfc, 27.0) < 1e-300
+    @test _sf(:erfc, 27.0) < 1.0e-300
     @test _sf(:erf, 0.0) == 0.0
     @test _sf(:erfc, 0.0) == 1.0
     # Every real argument, including negative ones, is in domain.
