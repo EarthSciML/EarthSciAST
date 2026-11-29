@@ -2053,15 +2053,19 @@ fn lanes_read_an_array_over_another_lane_set_at_their_own_cells() {
         ]),
     );
     let prog = program(&doc, Compiler::Native);
+    // Capacity 4 fills every batch of the 12 cells; 5 leaves the last one
+    // padded.
     for (sets, ext) in [(vec!["x", "y"], [nx, ny]), (vec!["y", "x"], [ny, nx])] {
-        let lanes = prog
-            .lanes(
-                LaneKind::Cells {
-                    sets: sets.iter().map(|s| s.to_string()).collect(),
-                },
-                4,
-            )
-            .expect("lanes build");
-        assert_lanes_match(&prog, &lanes, &ext, 0.75);
+        for capacity in [4, 5] {
+            let lanes = prog
+                .lanes(
+                    LaneKind::Cells {
+                        sets: sets.iter().map(|s| s.to_string()).collect(),
+                    },
+                    capacity,
+                )
+                .expect("lanes build");
+            assert_lanes_match(&prog, &lanes, &ext, 0.75);
+        }
     }
 }

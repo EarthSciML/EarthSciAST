@@ -1359,28 +1359,34 @@ _rrt_lane_spec() = RRT._LaneSpec(
     nothing, Set{String}(), String[], Set{String}()
 )
 
+# AST builders shared by the lane testsets below.
+_rrt_ix(v, i...) = Dict("op" => "index", "args" => Any[v, i...])
+_rrt_op(o, a...) = Dict("op" => o, "args" => Any[a...])
+_rrt_faq(outs, ranges, e) = Dict(
+    "op" => "faq", "args" => Any[], "output_idx" => Any[outs...], "ranges" => ranges, "expr" => e
+)
+_rrt_st(shape) = Dict("type" => "unknown", "units" => "1", "shape" => shape, "default" => 1.0)
+_rrt_xy() = Dict("i" => Dict("from" => "x"), "j" => Dict("from" => "y"))
+# The index sets x (3) × y (4) and the lane shape of a state `u` over them.
+_rrt_xy_grid() = (Dict("x" => 3, "y" => 4), Dict("M.u" => ["x", "y"]))
+# `faq(D(u[a, b])) = index(faq{i, j}(body), a, b)` over x × y: the output
+# indices are renamed to `a`, `b`.
+_rrt_eq_ab(body) = Dict(
+    "lhs" => Dict(
+        "op" => "faq", "args" => Any[], "output_idx" => Any["a", "b"],
+        "ranges" => Dict("a" => Dict("from" => "x"), "b" => Dict("from" => "y")),
+        "expr" => Dict("op" => "D", "args" => Any[_rrt_ix("u", "a", "b")], "wrt" => "t")
+    ),
+    "rhs" => _rrt_ix(_rrt_faq(["i", "j"], _rrt_xy(), body), "a", "b")
+)
+
 # An array over lane sets carries the lane index on its first lane-set axis;
 # read where another lane set carries the reader's lane index (`w[j]` in a
 # scope whose lane index is `i`), it is read at the reader's lane, not at
 # lane 1 (reseact's latitude coordinates in its solar zenith angle).
 @testset "lanes read an array over another lane set at their own cells" begin
-    ix(v, i...) = Dict("op" => "index", "args" => Any[v, i...])
-    op(o, a...) = Dict("op" => o, "args" => Any[a...])
-    faq(outs, ranges, e) = Dict(
-        "op" => "faq", "args" => Any[], "output_idx" => Any[outs...], "ranges" => ranges, "expr" => e
-    )
-    st(shape) = Dict("type" => "unknown", "units" => "1", "shape" => shape, "default" => 1.0)
-    xy = Dict("i" => Dict("from" => "x"), "j" => Dict("from" => "y"))
-    eq_ab(body) = Dict(
-        "lhs" => Dict(
-            "op" => "faq", "args" => Any[], "output_idx" => Any["a", "b"],
-            "ranges" => Dict("a" => Dict("from" => "x"), "b" => Dict("from" => "y")),
-            "expr" => Dict("op" => "D", "args" => Any[ix("u", "a", "b")], "wrt" => "t")
-        ),
-        "rhs" => ix(faq(["i", "j"], xy, body), "a", "b")
-    )
-    sets = Dict("x" => 3, "y" => 4)
-    shapes = Dict("M.u" => ["x", "y"])
+    ix, op, faq, st = _rrt_ix, _rrt_op, _rrt_faq, _rrt_st
+    sets, shapes = _rrt_xy_grid()
     vars = Dict(
         "u" => st(["x", "y"]),
         "wy" => Dict("type" => "unknown", "units" => "1", "shape" => ["y"]),
@@ -1391,7 +1397,7 @@ _rrt_lane_spec() = RRT._LaneSpec(
     eqs = Any[
         Dict("lhs" => "wy", "rhs" => faq(["j"], Dict("j" => Dict("from" => "y")), op("*", 2.0, ix("cy", "j")))),
         Dict("lhs" => "wx", "rhs" => faq(["i"], Dict("i" => Dict("from" => "x")), op("+", 1.0, ix("cx", "i")))),
-        eq_ab(op("*", -1.0, ix("wy", "j"), ix("wx", "i"), ix("u", "i", "j"))),
+        _rrt_eq_ab(op("*", -1.0, ix("wy", "j"), ix("wx", "i"), ix("u", "i", "j"))),
     ]
     prob = _rrt_doc_of("laneotherset", sets, vars, eqs)
     for lsets in (["x", "y"], ["y", "x"]), batch in (3, 5)
@@ -1403,26 +1409,11 @@ end
 # The renaming of an array faq's output indices to the subscripts it is read
 # at, and where the faq sits in a `makearray` region (#780 review).
 @testset "lanes read an array faq at exactly its own cells" begin
-    ix(v, i...) = Dict("op" => "index", "args" => Any[v, i...])
-    op(o, a...) = Dict("op" => o, "args" => Any[a...])
-    faq(outs, ranges, e) = Dict(
-        "op" => "faq", "args" => Any[], "output_idx" => Any[outs...], "ranges" => ranges, "expr" => e
-    )
-    st(shape) = Dict("type" => "unknown", "units" => "1", "shape" => shape, "default" => 1.0)
+    ix, op, faq, st = _rrt_ix, _rrt_op, _rrt_faq, _rrt_st
     cpar = Dict("type" => "parameter", "units" => "1", "shape" => ["x"], "default" => [0.5, 1.5, 2.5])
-    xy = Dict("i" => Dict("from" => "x"), "j" => Dict("from" => "y"))
-    # `faq(D(u[a, b])) = index(faq{i, j}(body), a, b)`: the output indices are
-    # renamed to `a`, `b`.
-    eq_ab(body) = Dict(
-        "lhs" => Dict(
-            "op" => "faq", "args" => Any[], "output_idx" => Any["a", "b"],
-            "ranges" => Dict("a" => Dict("from" => "x"), "b" => Dict("from" => "y")),
-            "expr" => Dict("op" => "D", "args" => Any[ix("u", "a", "b")], "wrt" => "t")
-        ),
-        "rhs" => ix(faq(["i", "j"], xy, body), "a", "b")
-    )
-    sets = Dict("x" => 3, "y" => 4)
-    shapes = Dict("M.u" => ["x", "y"])
+    xy = _rrt_xy()
+    eq_ab = _rrt_eq_ab
+    sets, shapes = _rrt_xy_grid()
 
     # A nested faq rebinding the output index `i` keeps its own `i`.
     shadow = op(
@@ -1555,12 +1546,7 @@ end
 # :columns lanes, a band field and a contraction. Each lane equals the
 # whole-domain program at its own time, bit for bit.
 @testset "lanes at their own times read 0-d observeds of t anywhere" begin
-    ix(v, i...) = Dict("op" => "index", "args" => Any[v, i...])
-    op(o, a...) = Dict("op" => o, "args" => Any[a...])
-    faq(outs, ranges, e) = Dict(
-        "op" => "faq", "args" => Any[], "output_idx" => Any[outs...], "ranges" => ranges, "expr" => e
-    )
-    st(shape) = Dict("type" => "unknown", "units" => "1", "shape" => shape, "default" => 1.0)
+    ix, op, faq, st = _rrt_ix, _rrt_op, _rrt_faq, _rrt_st
     obs(shape = nothing) = shape === nothing ? Dict("type" => "unknown", "units" => "1") :
         Dict("type" => "unknown", "units" => "1", "shape" => shape)
     faqd(name, idx, ranges, body) = Dict(
@@ -1615,7 +1601,7 @@ end
     # B: states of different shapes in :columns lanes over x, a band field
     # (makearray of an array faq) and a contraction, all reading `k`.
     xz = Dict("i" => Dict("from" => "x"), "j" => Dict("from" => "z"))
-    xy = Dict("i" => Dict("from" => "x"), "j" => Dict("from" => "y"))
+    xy = _rrt_xy()
     sets = Dict("x" => 3, "y" => 4, "z" => 2)
     prob = _rrt_doc_of(
         "lanetB", sets, merge(k_vars, Dict("a" => st(["x", "z"]), "b" => st(["x", "y"]))),
