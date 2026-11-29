@@ -163,21 +163,12 @@ const ESM = EarthSciAST
         @test length(ESM._OP_TABLE) == length(ESM._OP_INDEX)
     end
 
-    @testset "_BUILTIN_FUNCTION_NAMES membership (pre-registry literal)" begin
-        # The reference checker's excused names, now derived from the
-        # registry's `builtin_fn` flag (the :elementary rows + ifelse/Pre).
-        # Mirrors Rust `is_builtin_function` (structural.rs) — a drift here is
-        # a cross-binding divergence, not just a Julia one.
-        @test ESM._BUILTIN_FUNCTION_NAMES == Set{String}(
-            [
-                "exp", "log", "log10", "sqrt", "abs", "sign",
-                "sin", "cos", "tan", "asin", "acos", "atan", "atan2",
-                "sinh", "cosh", "tanh", "asinh", "acosh", "atanh",
-                "gamma", "loggamma", "erf", "erfc",
-                "min", "max", "floor", "ceil", "ifelse", "Pre",
-            ]
-        )
-        @test ESM._BUILTIN_FUNCTION_NAMES isa Set{String}
+    @testset "no op name is excused as a variable (esm-spec §4.1)" begin
+        # Op names and variable names are distinct namespaces: the registry
+        # carries no "builtin function name" column, so no reference check
+        # can skip a bare `gamma` or `exp`.
+        @test !(:builtin_fn in ESM._OP_FLAG_NAMES)
+        @test !isdefined(ESM, :_BUILTIN_FUNCTION_NAMES)
     end
 
     @testset "units.jl dimensional-rule op classes (pre-registry literals)" begin

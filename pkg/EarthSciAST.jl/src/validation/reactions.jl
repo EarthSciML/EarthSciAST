@@ -96,15 +96,15 @@ function _validate_reaction_consistency_here(
         # Rate expression references. A DOTTED name (`Meteo.T`) is a qualified
         # cross-system reference and belongs to the qualified-reference resolver,
         # not here — but a BARE name that is neither a declared parameter, a
-        # declared species, the time variable, nor a builtin function can never
-        # resolve to anything, so it is flagged
+        # declared species, nor the time variable can never resolve to anything
+        # — an op name is not a variable (esm-spec §4.1) — so it is flagged
         # (`tests/invalid/undefined_parameter.esm`).
         for name in sort!(collect(_referenced_var_names(reaction.rate)))
             # (d) A DOTTED name is a SCOPED reference (`Meteo.T`) — a rate may
             # legitimately reach into another system, and it is the
             # qualified-reference resolver's job, not this one's.
             occursin('.', name) && continue
-            (name == indep || name in _BUILTIN_FUNCTION_NAMES) && continue
+            name == indep && continue
             (name in species_names || name in param_names) && continue
             _report!(
                 errors, ERROR_CODES.UNDEFINED_PARAMETER,
