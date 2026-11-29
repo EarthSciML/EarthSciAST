@@ -1,5 +1,5 @@
 {
-  "esm": "1.1.0",
+  "esm": "2.6.0",
   "metadata": {
     "name": "ErfErfc",
     "description": "The `erf` (error function) and `erfc` (complementary error function) elementary functions of esm-spec §4.2, on their own document. One observed per op, each reading declared PARAMETERS rather than folded literals, with its value pinned in an inline `tests` block. The arithmetic pins: erf(0.5), erf(1), erf(2), erf(1e-3) ≈ 2x/√π, erfc(0.5), erfc(10) ≈ 2.088e−45 (the tail that the identity erf(x) = 1 − erfc(x) loses to rounding), and erfc(−1) = 2 − erfc(1). Unlike the gamma fixture, NEGATIVE arguments appear here too: erf and erfc are defined for every real argument — no poles, no binding-defined x ≤ 0 behavior — so erf(−x) = −erf(x) and erfc(−x) = 2 − erfc(x) are shared pins, not per-binding ones. The fixture also pins the complement identity erf(x) + erfc(x) = 1 at x = 0.5. The tolerance band is the category's `algebraic` class (rtol 1e-13): two correct bindings differ only in the last bits of a library error function (erfc(10) differs by one ulp between libraries).",

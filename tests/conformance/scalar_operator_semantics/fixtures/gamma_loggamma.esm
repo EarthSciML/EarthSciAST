@@ -1,5 +1,5 @@
 {
-  "esm": "1.1.0",
+  "esm": "2.6.0",
   "metadata": {
     "name": "GammaLogGamma",
     "description": "The `gamma` (Γ(x)) and `loggamma` (ln|Γ(x)|) elementary functions of esm-spec §4.2, on their own document. One observed per op, each reading declared PARAMETERS rather than folded literals, with its value pinned in an inline `tests` block. The arithmetic pins: Γ(0.5) = √π, Γ(5) = 24 = 4!, Γ(1e-3) ≈ 1000 − γ, Γ(10.3), and loggamma(200) = ln(199!). `loggamma` is the numerically safe spelling of a gamma RATIO (the CAM MG2 microphysics computes its gamma-ratio term as exp(loggamma(x+a) − loggamma(x))), so the fixture also pins that identity against the direct quotient at x = 1e-3, a = 2.5, where the direct form is still finite. Only POSITIVE arguments appear here: the spec leaves the behavior at x ≤ 0 binding-defined (poles at non-positive integers; negative non-integers take the library value), so those pins live per binding, not in the shared fixture. The tolerance band is the category's `algebraic` class (rtol 1e-13): two correct bindings differ only in the last bits of a library gamma.",

@@ -1,6 +1,6 @@
 # ESM Format Specification
 
-**EarthSciML Abstract Syntax Tree Format — Version 2.5.0**
+**EarthSciML Abstract Syntax Tree Format — Version 2.6.0**
 
 > **2.4.0: `grad`, `div` and `laplacian` are ordinary names.** The JSON form
 > does not change. The format no longer names `grad`, `div` and `laplacian` as
@@ -821,6 +821,13 @@ ExprNode := { "op": string, "args": [Expr, ...], ...optional_fields }
 
 - **Numbers** are JSON numbers: `3.14`, `-1`, `1.8e-12`
 - **Strings** are variable/parameter references: `"O3"`, `"k1"`
+- **Op names and variable names are distinct namespaces.** An operator is named
+  only by an ExprNode's `op` field; a bare string is ALWAYS a variable
+  reference, even when it spells an op name. `"gamma"` is the variable `gamma`
+  and `{"op": "gamma", "args": ["x"]}` is the function, so a model may declare a
+  variable `gamma` and write `gamma * gamma(x)`. A checker resolves such a
+  string like any other (it is `undefined_variable` when nothing declares it)
+  and counts it in every dependency it computes.
 - **ExprNodes** are operations
 
 #### 4.1.1 Expressions as text
@@ -1180,8 +1187,8 @@ by this spec.
 `gamma` is Γ(x), the gamma function, and `loggamma` is ln|Γ(x)|, its
 natural-log-of-absolute-value. Both are unary, elementwise, and map to each
 binding's standard-library gamma / log-gamma (`SpecialFunctions.gamma` /
-`loggamma` in Julia, `scipy.special.gamma` / `gammaln` and `math.gamma` /
-`math.lgamma` in Python, `libm::tgamma` / `lgamma` in Rust, `math.Gamma` /
+`loggamma` in Julia, `math.gamma` / `math.lgamma` on scalars and
+`scipy.special.gamma` / `gammaln` on arrays in Python, `libm::tgamma` / `lgamma` in Rust, `math.Gamma` /
 `math.Lgamma` in Go, and the `@stdlib/math-base-special-{gamma,gammaln}`
 packages in TypeScript). They are NOT the `gamma` / `loggamma` "reduction"
 spellings some model codes use for a sum over an axis — this format's
@@ -1215,9 +1222,26 @@ erf(x) = 1 − erfc(x) loses the tail entirely to rounding once erfc(x) is below
 half an ulp of 1 (erfc(6) ≈ 2.2e−17, erfc(10) ≈ 2.1e−45), while `erfc` itself
 stays accurate until it underflows (erfc(27) ≈ 5e−318, the last representable
 value). Both map to each binding's standard-library error functions
-(`SpecialFunctions.erf` / `erfc` in Julia, `scipy.special.erf` / `erfc` in
-Python, `libm::erf` / `erfc` in Rust, `math.Erf` / `math.Erfc` in Go, and the
+(`SpecialFunctions.erf` / `erfc` in Julia, `math.erf` / `math.erfc` on
+scalars and `scipy.special.erf` / `erfc` on arrays in Python, `libm::erf` /
+`erfc` in Rust, `math.Erf` / `math.Erfc` in Go, and the
 `@stdlib/math-base-special-erf` / `erfc` packages in TypeScript).
+
+**Version gate.** `gamma`, `loggamma`, `erf` and `erfc` arrive at esm 2.6.0. A
+document declaring `esm` below `2.6.0` in which any expression node's `op` is
+one of the four is rejected at load with `special_function_version_too_old`,
+naming the first such node's pointer (pre-order). Like `faq_version_too_old`,
+the gate reads each file's OWN declared version (§4.7) and applies to every
+document a load reads — the root, a mounted file, an operator library, a
+coupling library — and the four ops carry a save-time version floor of 2.6.0
+(§4.7 "Save-time version floors"). A document written before 2.6.0 that
+defines its own operator named `gamma`, `loggamma`, `erf` or `erfc` does not
+keep its old meaning: the definition is refused with `operator_defines_core_op`
+(§9.6.12 "Core names are reserved"), whatever version the document declares.
+
+| Code | Trigger |
+|---|---|
+| `special_function_version_too_old` | File declares `esm` < 2.6.0 but an expression node's `op` is `gamma`, `loggamma`, `erf` or `erfc` (§4.2). |
 
 #### Conditionals
 
@@ -2169,8 +2193,9 @@ The authored `ref` round-trips verbatim; the bundle location is loader state, ne
 | a `faq` node | 1.1.0 | `faq_version_too_old` (§4.3.1) |
 | `units` on an expression node (a unit-bearing `const`) | 1.2.0 | `const_units_version_too_old` (§4.8.5) |
 | `lb` or `ub` on a variable | 2.1.0 | `variable_bounds_version_too_old` (§6.3.2) |
+| a `gamma`, `loggamma`, `erf` or `erfc` node | 2.6.0 | `special_function_version_too_old` (§4.2) |
 
-When more than one applies, the highest wins. The version is never lowered: a document that already declares a version at or above every floor that applies is saved with its declared version. The floors apply to what is saved, not to what is loaded, so loading need not raise the declared version; a binding that reports the authored version after load and one that reports the raised version are both conformant. The §9.6.4 rule 8 definition stamp (0.9.0) is a floor of the same kind. Current bindings: all five apply all three floors on save. `tests/conformance/round_trip/manifest.json` pins them with each fixture's `saved_esm`: `tests/valid/version_gate_older_mounts_newer.esm` saves as 1.2.0.
+When more than one applies, the highest wins. The version is never lowered: a document that already declares a version at or above every floor that applies is saved with its declared version. The floors apply to what is saved, not to what is loaded, so loading need not raise the declared version; a binding that reports the authored version after load and one that reports the raised version are both conformant. The §9.6.4 rule 8 definition stamp (0.9.0) is a floor of the same kind. Current bindings: all five apply all four floors on save. `tests/conformance/round_trip/manifest.json` pins them with each fixture's `saved_esm`: `tests/valid/version_gate_older_mounts_newer.esm` saves as 1.2.0.
 
 **Two mount forms, one mechanism.** A `ref` object is admissible at two attachment points: a `subsystems.<k>` entry (above), and a **top-level `models.<k>` / `reaction_systems.<k>` entry** — the schema gives each of those blocks `oneOf [<component>, SubsystemRef]`. The second form mounts the referenced component as a *top-level system* of the assembling document, under the map key, which is what lets a coupled document name its components by file and have its `coupling` endpoints (`<key>.<var>`) resolve with no rewriting. **The two forms differ only in where the mounted component lands.** Everything else this section states applies to both identically: the reference formats and `${VAR}` expansion, the single-component requirement and the `model` / `reaction_system` selector, `bindings` (§9.7.6 site 3), the §9.7.10 edge injection, the resolution-timing rule — **and the index-set merge below**. Two mount forms that merged different things would make an assembly's meaning depend on which attachment point the author happened to pick; a binding MUST NOT make them differ. Current bindings: all five mount a top-level `models.<k>` ref, and all five run the edge pipeline below at both forms, closing and folding the leaf at the mount. All five also mount the top-level `reaction_systems.<k>` form. Its entry is a `{ref}` stub when it carries a `ref` and no `species`, and its selector, for a leaf declaring several reaction systems, is `reaction_system`. It runs the same edge pipeline as `models.<k>`, closing and folding the leaf at the mount, merging its `index_sets` and applying `index_set_rename`. A leaf with no reaction system, a leaf with several and no selector, and a selector naming a reaction system the leaf does not declare are each `unresolved_subsystem_ref` at `/reaction_systems/<k>`. `tests/conformance/toplevel_reaction_system_ref/` pins the form. A binding that does not implement a mount form MUST refuse the entry with `mount_form_unsupported` (§9.6.6) at its pointer rather than load it as an empty or unresolved component; no current binding leaves a form unimplemented. A `size` naming something the leaf does not declare **merges symbolically** and is closed by the mounting document's own §9.7.6 close. A mount edge is not the last scope that could close the name: the leaf's `index_sets` merge into the mounting registry immediately afterwards, so an axis this leaf cannot size travels up rather than failing at the edge — §9.7.6 site 5's "a metaparameter an edge leaves unbound ... is closed at some enclosing document's close", applied to the axis the name sizes. This holds whatever §9.7 machinery the leaf carries. It MUST NOT depend on whether the leaf happens to declare `metaparameters`, or to import an operator library: a component's shape is not allowed to stop resolving because a shared expression was factored into a library it imports and never calls. A ROOT document has no enclosing scope, so there a still-open `size` is `metaparameter_unbound` as before. One binding cannot yet carry the symbolic half: **Julia** at a `subsystems.<k>` mount merges on its TYPED registry, whose `IndexSet.size` is `Union{Int,Nothing}`, so a still-symbolic axis aborts that mount with a raw language-level error rather than a diagnostic (**Go**'s typed registry, which had the same defect at both forms, now carries an unfolded `size` verbatim through parse → emit). WHERE the merge sits relative to the mounting document's own §9.7.6 close is a second, verdict-bearing disagreement among the bindings that do carry it: **Rust** and **Julia** merge before that close, so an assembly that also declares the metaparameter may restate the leaf's symbolic axis verbatim and still be deep-equal, while **Python**, **TypeScript** and **Go** merge after it and see the restatement already folded to a number, which is `subsystem_index_set_conflict`. Whether the edge close SHOULD be strict about a name only the assembler can bind, and which side of that merge order is right, are both open — see `docs/content/rfcs/mount-edge-index-set-renaming.md` §6.
 
@@ -5898,7 +5923,7 @@ Every `emitted.esm` golden of a fixture in which a rule fires changes under this
 - `per_instantiation_validation/` — a definition parameterized on a scalar field, two call sites, one inadmissible: rejected on the expanded-equivalent check (§9.6.9), naming the offending call site.
 - `flatten_registry_merge/` — two components referencing one stencil (dedup) and a forced non-equal collision (deterministic owner-path rename).
 - *(esm 2.4.0, one operator type, §9.6.12.)* `operator_call_by_name/` — calls of defined operators resolved to match-less definitions: a `where` before none at equal priority, `priority`, declaration order, a placeholder, an explicit reference (emitted + expanded). `operator_arity_mismatch/` — invalid at load. `placeholder_call/` — `partial` and `input_T()` with no definition load and round-trip; refused only if evaluated. `partial_wrt_param_instance/` — a `D` whose `wrt` is a parameter, decided per instance (two variants; emitted + expanded). `old_names/` — the old spellings emit exactly as the new ones (`warnings.json`). `definition_units/` — a definition's unit expression types its calls; `definition_unit_mismatch` as error and as warning (`expected.json`). `reference_only_round_trip/` — emit → load → emit is exact for a referenced rule with a `where` and for a compound rule keyed after a core operator, both emitted `reference_only` (§9.6.1). `independent_variable_wrt/` — `D(y, wrt: "s")` in a document whose independent variable is `s` is the time derivative (§4.2). `vector_calculus_import/` — importing the empty documentation library `esm:std/vector_calculus.esm` leaves `grad` a placeholder.
-- `operator_defines_core_op/` *(esm 2.4.0)* — invalid at load: an entry keyed `exp` with no `match` (`defines` inferred as the key), and, as a second document, an entry writing `"defines": "exp"` → `operator_defines_core_op`, naming the definition and the core op; a third document, valid, holds a compound rule whose `match` is rooted at `sqrt` and whose key is `exp`, which is exempt (§9.6.12 "Core names are reserved").
+- `operator_defines_core_op/` *(esm 2.4.0)* — invalid at load: an entry keyed `exp` with no `match` (`defines` inferred as the key), and, as a second document, an entry writing `"defines": "exp"` → `operator_defines_core_op`, naming the definition and the core op; a third document, valid, holds a compound rule whose `match` is rooted at `sqrt` and whose key is `exp`, which is exempt (§9.6.12 "Core names are reserved"); and a fourth, invalid, an esm 2.5.0 entry keyed `gamma` (a core op from 2.6.0) → `operator_defines_core_op`.
 - Property over **all** fixtures, all five bindings: `emit ∘ load` idempotent byte-wise.
 
 #### 9.6.8 Discretizing spatial derivatives (definitions of `partial`)

@@ -1,0 +1,101 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "OpNamedVariable",
+    "description": "VALID (esm 2.6.0, esm-spec §4.1 'Op names and variable names are distinct namespaces'): a parameter named `gamma` and an observed named `erf` beside calls of the `gamma` and `erf` ops. A bare string is always a variable reference and an op is named only by an `op` field, so `gamma * gamma(x)` multiplies the parameter by Γ(x), and `erf ~ erf(x)` defines the observed `erf` by the error function. Both names are declared and resolved like any other: a checker that skipped them as built-in function names would also drop them from the observed-dependency graph.",
+    "authors": [
+      "EarthSciAST Test Suite"
+    ],
+    "tags": [
+      "namespace",
+      "gamma",
+      "erf",
+      "valid"
+    ]
+  },
+  "domain": {
+    "independent_variable": "t"
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "x": {
+          "type": "parameter",
+          "units": "1",
+          "default": 2.5,
+          "description": "Argument of the special functions."
+        },
+        "gamma": {
+          "type": "parameter",
+          "units": "1/s",
+          "default": 0.5,
+          "description": "A rate that happens to be called gamma."
+        },
+        "erf": {
+          "type": "unknown",
+          "units": "1",
+          "description": "An observed that happens to be called erf."
+        },
+        "y": {
+          "type": "unknown",
+          "units": "1/s",
+          "description": "Reads the parameter gamma, the op gamma, and the observed erf."
+        },
+        "c": {
+          "type": "unknown",
+          "units": "1",
+          "default": 1.0,
+          "description": "State decaying at rate y."
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "c"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "-",
+            "args": [
+              {
+                "op": "*",
+                "args": [
+                  "y",
+                  "c"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "lhs": "erf",
+          "rhs": {
+            "op": "erf",
+            "args": [
+              "x"
+            ]
+          }
+        },
+        {
+          "lhs": "y",
+          "rhs": {
+            "op": "*",
+            "args": [
+              "gamma",
+              {
+                "op": "gamma",
+                "args": [
+                  "x"
+                ]
+              },
+              "erf"
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

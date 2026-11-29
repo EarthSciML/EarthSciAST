@@ -1,0 +1,53 @@
+{
+  "esm": "2.5.0",
+  "metadata": {
+    "name": "operator_defines_core_op_pre_2_6_gamma",
+    "description": "INVALID (esm 2.5.0, esm-spec §9.6.12 'Core names are reserved', §4.2 'Version gate'): a document written before `gamma` joined the core at 2.6.0 defines its own operator `gamma`. It does not keep its old meaning: the definition is refused with `operator_defines_core_op` whatever version the document declares. The operator is never called, so the `special_function_version_too_old` gate has nothing to report.",
+    "authors": [
+      "one-operator-type conformance"
+    ]
+  },
+  "models": {
+    "m": {
+      "variables": {
+        "x": {
+          "type": "unknown",
+          "units": "1",
+          "default": 0.5,
+          "description": "State"
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "x"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "-",
+            "args": [
+              "x"
+            ]
+          }
+        }
+      ],
+      "operators": {
+        "gamma": {
+          "params": [
+            "a"
+          ],
+          "body": {
+            "op": "*",
+            "args": [
+              2,
+              "a"
+            ]
+          }
+        }
+      }
+    }
+  }
+}
