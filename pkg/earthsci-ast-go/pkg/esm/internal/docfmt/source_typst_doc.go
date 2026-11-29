@@ -56,9 +56,10 @@ func typDocCkT(lim *Lim, s *Sym, raw string) ([]Eqn, bool) {
 	return typDocOneT(lim, s, false, "", cs)
 }
 
-// typDocPrTx is `Typ.prTx`.
-func typDocPrTx(s *Sym, m *MC) MR {
-	return itemsPrMx(typDocPrT, mathPrintTypst, mathPrintTypstBody, s, m)
+// typDocPrTx is `Typ.prTx`: a math entry's text, a template's body from the
+// body printer body.
+func typDocPrTx(body func(*Sym, Json) string) func(*Sym, *MC) MR {
+	return func(s *Sym, m *MC) MR { return itemsPrMx(typDocPrT, mathPrintTypst, body, s, m) }
 }
 
 // typDocCkTx is `Typ.ckTx`.
@@ -66,8 +67,9 @@ func typDocCkTx(lim *Lim, s *Sym, m *MR) ([]MC, bool) {
 	return itemsCkMx(lim, typDocCkT, mathParseTypst, mathParseTypstBody, s, m)
 }
 
-// capsT is `Typ.capsT`: the Typst container's predicates.
-type capsT struct{}
+// capsT is `Typ.capsT`: the Typst container's predicates. body is the
+// template-body printer (a bodyMemo's during a print).
+type capsT struct{ body func(*Sym, Json) string }
 
 func (capsT) frontKey(k string) bool { return strBareKey(tdictReserved, k) }
 
@@ -99,13 +101,13 @@ func (capsT) rxn(s *Sym, x *Rxn[Json]) bool {
 
 func (capsT) plot(a Obj) bool { return stypArgsOk(a) }
 
-func (capsT) tm(lim *Lim, s *Sym, t *Tm[Json]) bool {
+func (c capsT) tm(lim *Lim, s *Sym, t *Tm[Json]) bool {
 	rt := Tm[string]{Name: t.Name, Params: t.Params, HasLhs: t.HasLhs, Attrs: t.Attrs}
 	if t.HasLhs {
 		rt.Lhs = mathPrintTypst(&Sym{Names: s.Names}, t.Lhs)
 		rt.Body = mathPrintTypst(s, t.Body)
 	} else {
-		rt.Body = mathPrintTypstBody(s, t.Body)
+		rt.Body = c.body(s, t.Body)
 	}
 	return stypItemOk(lim, &RItem{K: RITm, Tm: rt})
 }
@@ -133,9 +135,10 @@ func typDocCanonSegs(its []RItem) []Seg {
 
 // typDocPrintTyp is `Typ.printTyp`: print a document as Typst.
 func typDocPrintTyp(lim *Lim, d Json) string {
-	doc := skToDoc(lim, capsT{}, d)
+	body := newBodyMemo(mathPrintTypstBody).print
+	doc := skToDoc(lim, capsT{body}, d)
 	out := typDocHeaderT(doc.Front)
-	r0 := itemsRawDoc(typDocPrTx, &doc)
+	r0 := itemsRawDoc(typDocPrTx(body), &doc)
 	raw := itemsMathifyDoc(mathPrintTypst, func(string) bool { return true }, &r0)
 	out = append(out, stypRender(typDocCanonSegs(itemsItems(&raw)))...)
 	return string(out)

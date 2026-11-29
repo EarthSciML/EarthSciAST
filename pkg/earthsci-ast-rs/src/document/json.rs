@@ -91,7 +91,7 @@ impl JNum {
 /// block, the form a container prints and reads there (`Source.mathify`,
 /// `Source.cookBlocks`). It lives only between a container's text and the
 /// skeleton; a document never holds one ([`Json::wfb`] is false on it).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Json {
     Null,
     Bool(bool),

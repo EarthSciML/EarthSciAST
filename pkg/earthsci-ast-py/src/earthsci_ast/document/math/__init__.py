@@ -30,7 +30,7 @@ from . import latex, typst
 from . import token as K
 from .expr import EMPTY_SYM, Sym
 from .parser import parse_toks
-from ..value import Obj
+from ..value import Obj, jbeq
 from .printer import Ctx, pa, print_toks
 
 __all__ = [
@@ -133,7 +133,7 @@ def _parse_body(parse, rep: str, s: Sym, text: str) -> Any:
 
 def _print_body(print_, print_eqn, parse, rep: str, s: Sym, b: Any) -> str:
     t = _def_text(print_eqn, rep, s, b)
-    if t is not None and _parse_body(parse, rep, s, t) == b:
+    if t is not None and jbeq(_parse_body(parse, rep, s, t), b):
         return t
     return print_(s, b)
 

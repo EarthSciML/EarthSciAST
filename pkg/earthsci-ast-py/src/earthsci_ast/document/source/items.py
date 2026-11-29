@@ -289,6 +289,27 @@ def cook_doc(ck: Callable, d: Doc):
     return Doc(d.front, d.desc, d.blocks, rm, cs)
 
 
+class BodyMemo:
+    """A template body's printed text, computed once per print: the container's
+    capability check (``Caps.tm``) and its printer (``prMx``) both need it, and a
+    body in the defining form is printed and read back to be chosen. Keyed by the
+    body object, which the document being printed holds for the whole print."""
+
+    __slots__ = ("pr", "memo")
+
+    def __init__(self, pr: Callable):
+        self.pr = pr
+        self.memo: dict = {}
+
+    def __call__(self, s: Sym, b: Any) -> str:
+        e = self.memo.get(id(b))
+        if e is not None and e[0] is b and (e[1] is s or e[1] == s):
+            return e[2]
+        t = self.pr(s, b)
+        self.memo[id(b)] = (b, s, t)
+        return t
+
+
 def pr_mx(pr_e: Callable, pr_r: Callable, pr_d: Callable, s: Sym, m: tuple) -> tuple:
     """``Source.prMx``: a math entry's text, from the equation, expression and
     template-body printers (a template's body, not a rule's, uses ``pr_d``)."""

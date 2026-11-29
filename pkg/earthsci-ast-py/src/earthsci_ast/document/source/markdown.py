@@ -11,7 +11,7 @@ and the text (front matter, then the constructs separated by blank lines).
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Callable
 
 from .. import limits
 from .. import yaml_codec as yaml
@@ -30,6 +30,7 @@ from ..math.printer import esc_t, raw_b, unesc_t
 from ..strings import esc_char, hex4, is_ident, parse_key, parse_quoted, print_key, read_ident
 from ..value import Obj, wf
 from .items import (
+    BodyMemo,
     RSurf,
     ck_mx,
     cook_doc,
@@ -371,13 +372,38 @@ def _tm_tail(b: str) -> str:
     return ")" + b if b.startswith("_") else TM_DEF + b
 
 
+def _sub_len(s: str, i: int) -> int:
+    """``Md.subLen``: the length of a defining form's output subscript at ``s[i]``
+    (after its ``_``): up to the first space outside braces, a backslash escaping
+    the character after it."""
+    d = 0
+    j = i
+    n = len(s)
+    while j < n:
+        c = s[j]
+        if c == "\\":
+            j += 2 if j + 1 < n else 1
+            continue
+        if c == "{":
+            d += 1
+        elif c == "}":
+            d = max(d - 1, 0)
+        elif c == " " and d == 0:
+            break
+        j += 1
+    return j - i
+
+
 def _def_end(s: str, i: int):
     """``Md.defEnd``: the end of a template's parameters, ``) \\coloneqq `` or ``)``
-    before a defining form's ``_``; the index the body starts at."""
+    before a defining form's head ``_<subscript> \\coloneqq ``; the index the body
+    starts at. Any other ``)_`` is not a template's head."""
     if s.startswith(TM_DEF, i):
         return i + len(TM_DEF)
     if s.startswith(")_", i):
-        return i + 1
+        n = _sub_len(s, i + 2)
+        if n != 0 and s.startswith(TM_DEF[1:], i + 2 + n):
+            return i + 1
     return None
 
 
@@ -946,10 +972,6 @@ def ck_md(s: Sym, raw: str):
     return _one_md(s, None, raw)
 
 
-def _pr_mdx(s: Sym, m: tuple) -> tuple:
-    return pr_mx(pr_md, print_latex, print_latex_body, s, m)
-
-
 def _ck_mdx(s: Sym, m: tuple):
     return ck_mx(ck_md, parse_latex, parse_latex_body, s, m)
 
@@ -972,6 +994,10 @@ _DESC_STOPS = ("```", " ```", "  ```", "   ```")
 
 class CapsMd(Caps):
     """``Md.capsMd``: the Markdown container's predicates."""
+
+    def __init__(self, body: Callable = print_latex_body):
+        #: The template-body printer (a :class:`BodyMemo` during a print).
+        self.body = body
 
     def front_key(self, k: str) -> bool:
         return True
@@ -1006,12 +1032,9 @@ class CapsMd(Caps):
 
     def tm(self, s: Sym, t: Tm) -> bool:
         lhs = None if t.lhs is None else print_latex(Sym(s.names, ()), t.lhs)
-        body = print_latex_body(s, t.body) if t.lhs is None else print_latex(s, t.body)
+        body = self.body(s, t.body) if t.lhs is None else print_latex(s, t.body)
         raw = Tm(t.name, t.params, lhs, body, t.attrs)
         return item_ok_tm(raw) and all(dq_ok(kv[1]) for kv in t.attrs)
-
-
-CAPS_MD = CapsMd()
 
 
 def _front_md(front: list) -> str:
@@ -1022,9 +1045,16 @@ def _front_md(front: list) -> str:
 def print_md(d: Any) -> str:
     """``Md.printMd``: print a document as Markdown. Each construct comes after a
     blank line, a declaration on a line of its own (``Md.canonSegs``)."""
-    doc = to_doc(CAPS_MD, d)
+    body = BodyMemo(print_latex_body)
+    doc = to_doc(CapsMd(body), d)
     out = [_front_md(doc.front)]
-    for it in items(mathify_doc(print_latex, yaml.plain_math_ok, raw_doc(_pr_mdx, doc))):
+    for it in items(
+        mathify_doc(
+            print_latex,
+            yaml.plain_math_ok,
+            raw_doc(lambda s, m: pr_mx(pr_md, print_latex, body, s, m), doc),
+        )
+    ):
         out.append("\n")
         out.append(item_md(it))
         if not _is_block(it):

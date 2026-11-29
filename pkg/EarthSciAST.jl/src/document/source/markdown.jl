@@ -421,12 +421,40 @@ function tm_tail(b, out::Vector{Char})
     return out
 end
 
+"""`Md.subLen`: the length of a defining form's output subscript at the start of
+`s` (after its `_`): up to the first space outside braces (`{s}`, `{s, t}`), a
+backslash escaping the character after it."""
+function sub_len(s::Chars)
+    d, i, len = 0, 1, length(s)
+    while i <= len
+        c = s[i]
+        if c == '\\'
+            i += i < len ? 2 : 1
+            continue
+        elseif c == '{'
+            d += 1
+        elseif c == '}'
+            d = max(d - 1, 0)
+        elseif c == ' ' && d == 0
+            break
+        end
+        i += 1
+    end
+    return i - 1
+end
+
 """`Md.defEnd`: the end of a template's parameters, `) \\coloneqq ` or `)` before
-a defining form's `_`; the rest, the body, after it."""
+a defining form's head `_<subscript> \\coloneqq `; the rest, the body, after it.
+Any other `)_` is not a template's head, so a display such as
+`\\operatorname{f}(x)_{s} = y` stays an equation."""
 function def_end(s::Chars)
     r = after_s(TM_DEF, s)
     r === nothing || return r
-    starts(s, ")_") && return drop(s, 1)
+    if starts(s, ")_")
+        b = drop(s, 2)
+        n = sub_len(b)
+        (n != 0 && starts(drop(b, n), SubString(TM_DEF, 2))) && return drop(s, 1)
+    end
     return nothing
 end
 

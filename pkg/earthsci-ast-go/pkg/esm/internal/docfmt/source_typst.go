@@ -501,14 +501,49 @@ func stypTmTailT(b string, out []rune) []rune {
 	return pushS(out, b)
 }
 
+// stypSubLenT is `Typ.subLenT`: the length of a defining form's output
+// subscript after its `_`: up to the first space outside parentheses and
+// string literals (`s`, `(s, t)`, `italic("ab")`).
+func stypSubLenT(s []rune) int {
+	d, q, i := 0, false, 0
+	for i < len(s) {
+		c := s[i]
+		if q {
+			if c == '\\' {
+				i = min(i+2, len(s))
+				continue
+			}
+			q = c != '"'
+		} else {
+			switch {
+			case c == '"':
+				q = true
+			case c == '(':
+				d++
+			case c == ')':
+				d = max(d-1, 0)
+			case c == ' ' && d == 0:
+				return i
+			}
+		}
+		i++
+	}
+	return i
+}
+
 // stypDefEndT is `Typ.defEndT`: the end of a template's parameters: `) := `,
-// or `)` before a defining form's `_`; the rest from where the body starts.
+// or `)` before a defining form's head `_<subscript> := ` (an output
+// subscript, then the defining ` := `); the rest from where the body starts.
+// Any other `)_` is not a template's head, so a display such as
+// `op("f")(x)_s = y` stays an equation.
 func stypDefEndT(s []rune) ([]rune, bool) {
 	if r, ok := textAfterS(stypTmDefT, s); ok {
 		return r, true
 	}
 	if len(s) >= 2 && s[0] == ')' && s[1] == '_' {
-		return s[1:], true
+		if n := stypSubLenT(s[2:]); n != 0 && textPreS(stypTmDefT[1:], s[2+n:]) {
+			return s[1:], true
+		}
 	}
 	return nil, false
 }

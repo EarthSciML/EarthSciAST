@@ -411,15 +411,49 @@ pub fn tm_tail_t(b: &str, out: &mut Vec<char>) {
     out.extend(b.chars());
 }
 
+/// `Typ.subLenT`: the length of a defining form's output subscript after its
+/// `_`: up to the first space outside parentheses and string literals (`s`,
+/// `(s, t)`, `italic("ab")`).
+pub fn sub_len_t(s: &[char]) -> usize {
+    let mut d = 0usize;
+    let mut q = false;
+    let mut j = 0;
+    while j < s.len() {
+        let c = s[j];
+        if q {
+            if c == '\\' {
+                j += if j + 1 < s.len() { 2 } else { 1 };
+                continue;
+            }
+            q = c != '"';
+        } else {
+            match c {
+                '"' => q = true,
+                '(' => d += 1,
+                ')' => d = d.saturating_sub(1),
+                ' ' if d == 0 => break,
+                _ => {}
+            }
+        }
+        j += 1;
+    }
+    j
+}
+
 /// `Typ.defEndT`: the end of a template's parameters, `) := ` or `)` before a
-/// defining form's `_`; the text the body starts at.
+/// defining form's head `_<subscript> := ` (an output subscript, then the
+/// defining ` := `); the text the body starts at. Any other `)_` is not a
+/// template's head, so a display such as `op("f")(x)_s = y` stays an equation.
 pub fn def_end_t(s: &[char]) -> Option<&[char]> {
-    match after_s(TM_DEF_T, s) {
-        Some(r) => Some(r),
-        None => match s {
-            [')', r @ ..] if r.first() == Some(&'_') => Some(r),
-            _ => None,
-        },
+    if let Some(r) = after_s(TM_DEF_T, s) {
+        return Some(r);
+    }
+    match s {
+        [')', b @ ..] if b.first() == Some(&'_') => {
+            let n = sub_len_t(&b[1..]);
+            (n != 0 && pre_s(&TM_DEF_T[1..], &b[1 + n..])).then_some(b)
+        }
+        _ => None,
     }
 }
 

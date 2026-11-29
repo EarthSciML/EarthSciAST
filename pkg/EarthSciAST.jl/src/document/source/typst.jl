@@ -375,12 +375,45 @@ function tm_tail_t(b, out::Vector{Char})
     return out
 end
 
+"""`Typ.subLenT`: the length of a defining form's output subscript at the start of
+`s` (after its `_`): up to the first space outside parentheses and string literals
+(`s`, `(s, t)`, `italic("ab")`)."""
+function sub_len_t(s::Chars)
+    d, q, i, len = 0, false, 1, length(s)
+    while i <= len
+        c = s[i]
+        if q
+            if c == '\\'
+                i += i < len ? 2 : 1
+                continue
+            end
+            q = c != '"'
+        elseif c == '"'
+            q = true
+        elseif c == '('
+            d += 1
+        elseif c == ')'
+            d = max(d - 1, 0)
+        elseif c == ' ' && d == 0
+            break
+        end
+        i += 1
+    end
+    return i - 1
+end
+
 """`Typ.defEndT`: the end of a template's parameters, `) := ` or `)` before a
-defining form's `_`; the rest, the body, after it."""
+defining form's head `_<subscript> := `; the rest, the body, after it. Any other
+`)_` is not a template's head, so a display such as `op("f")(x)_s = y` stays an
+equation."""
 function def_end_t(s::Chars)
     r = after_s(TM_DEF_T, s)
     r === nothing || return r
-    starts(s, ")_") && return drop(s, 1)
+    if starts(s, ")_")
+        b = drop(s, 2)
+        n = sub_len_t(b)
+        (n != 0 && starts(drop(b, n), SubString(TM_DEF_T, 2))) && return drop(s, 1)
+    end
     return nothing
 end
 

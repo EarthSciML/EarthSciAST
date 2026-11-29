@@ -24,6 +24,7 @@ import { escChar, isIdent } from '../strings.js'
 import * as yaml from '../yaml.js'
 import { eqExpr, eqSides } from './equation.js'
 import {
+  bodyMemo,
   ckMx,
   cookDoc,
   cookDocBlocks,
@@ -110,9 +111,6 @@ function ckMd(s: Sym, raw: string): Eqn[] | undefined {
   return oneMd(s, undefined, raw)
 }
 
-/** `Md.prMdx`: a math entry's text. */
-const prMdx = (s: Sym, m: MC): MR => prMx(prMd, printLatex, printLatexBody, s, m)
-
 /** `Md.ckMdx`: read a math entry's text. */
 const ckMdx = (s: Sym, m: MR): MC[] | undefined => ckMx(ckMd, parseLatex, parseLatexBody, s, m)
 
@@ -130,7 +128,7 @@ function dqOk(v: Json): boolean {
 }
 
 /** `Md.capsMd`: the Markdown container's predicates. */
-const CAPS_MD: Caps = {
+const capsMd = (body: (s: Sym, b: Json) => string): Caps => ({
   frontKey: () => true,
   desc: (s) => {
     const t = `${s}\n`
@@ -159,21 +157,28 @@ const CAPS_MD: Caps = {
       t: {
         ...t,
         lhs: t.lhs === undefined ? undefined : printLatex({ names: s.names, templates: [] }, t.lhs),
-        body: t.lhs === undefined ? printLatexBody(s, t.body) : printLatex(s, t.body),
+        body: t.lhs === undefined ? body(s, t.body) : printLatex(s, t.body),
       },
     }) && t.attrs.every((kv) => dqOk(kv[1])),
-}
+})
 
 /** `Md.frontMd`: the front matter. */
 const frontMd = (front: Kvs): string => `${DASHES}\n${yaml.encode(jobj(front))}${DASHES}\n`
 
 /** `Md.printMd`: print a document as Markdown. */
 export function printMd(d: Json): string {
-  const doc = toDoc(CAPS_MD, d)
+  const body = bodyMemo(printLatexBody)
+  const doc = toDoc(capsMd(body), d)
   // `Md.canonSegs` and `Md.render`: each construct after a blank line, a
   // declaration on a line of its own.
   const out: string[] = [frontMd(doc.front)]
-  for (const it of items(mathifyDoc(printLatex, yaml.plainMathOk, rawDoc(prMdx, doc)))) {
+  for (const it of items(
+    mathifyDoc(
+      printLatex,
+      yaml.plainMathOk,
+      rawDoc((s: Sym, m: MC): MR => prMx(prMd, printLatex, body, s, m), doc),
+    ),
+  )) {
     out.push('\n', itemMd(it))
     if (!isBlock(it)) out.push('\n')
   }

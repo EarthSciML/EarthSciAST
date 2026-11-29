@@ -277,13 +277,39 @@ function tmRaw(t: Tm<string>): string {
 const tmTail = (b: string): string => (b.startsWith('_') ? `)${b}` : `${TM_DEF}${b}`)
 
 /**
+ * `Md.subLen`: the length of a defining form's output subscript at `cs[i]` (after
+ * its `_`): up to the first space outside braces, a backslash escaping the
+ * character after it.
+ */
+function subLen(cs: Chars, i: number): number {
+  let d = 0
+  let j = i
+  while (j < cs.length) {
+    const c = cs[j]
+    if (c === '\\') {
+      j += j + 1 < cs.length ? 2 : 1
+      continue
+    }
+    if (c === '{') d++
+    else if (c === '}') d = Math.max(d - 1, 0)
+    else if (c === ' ' && d === 0) break
+    j++
+  }
+  return j - i
+}
+
+/**
  * `Md.defEnd`: the end of a template's parameters, `) \coloneqq ` or `)` before
- * a defining form's `_`; the index the body starts at.
+ * a defining form's head `_<subscript> \coloneqq `; the index the body starts
+ * at. Any other `)_` is not a template's head, so a display such as
+ * `\operatorname{f}(x)_{s} = y` stays an equation.
  */
 function defEnd(cs: Chars, i: number): number | undefined {
   const a = afterS(TM_DEF, cs, i)
   if (a !== undefined) return a
-  return cs[i] === ')' && cs[i + 1] === '_' ? i + 1 : undefined
+  if (cs[i] !== ')' || cs[i + 1] !== '_') return undefined
+  const n = subLen(cs, i + 2)
+  return n !== 0 && preS(TM_DEF.slice(1), cs, i + 2 + n) ? i + 1 : undefined
 }
 
 /** `Md.pName`: one parameter, up to the next `,` or `)`. */

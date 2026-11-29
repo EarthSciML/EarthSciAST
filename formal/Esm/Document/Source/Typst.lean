@@ -366,13 +366,37 @@ def tmTailT (b : List Char) : List Char :=
   | '_' :: _ => ')' :: b
   | _ => tmDefT ++ b
 
-/-- The end of a template's parameters: `) := `, or `)` before a defining form's `_`. -/
+/-- The length of a defining form's output subscript after its `_`: up to the first space
+outside parentheses and string literals (`s`, `(s, t)`, `italic("ab")`). `d` is the
+parenthesis depth, `q` whether inside a string. -/
+def subLenT : Nat → Bool → List Char → Nat
+  | _, _, [] => 0
+  | d, true, c :: r =>
+    if c == '\\' then
+      match r with
+      | _ :: r' => 2 + subLenT d true r'
+      | [] => 1
+    else 1 + subLenT d (c != '"') r
+  | d, false, c :: r =>
+    if c == '"' then 1 + subLenT d true r
+    else if c == '(' then 1 + subLenT (d + 1) false r
+    else if c == ')' then 1 + subLenT (d - 1) false r
+    else if c == ' ' && d == 0 then 0
+    else 1 + subLenT d false r
+
+/-- The end of a template's parameters: `) := `, or `)` before a defining form's head
+`_<subscript> := ` (`_s := …`, `_(s, t) := …`): an output subscript, then the defining
+` := `. Any other `)_` is not a template's head, so a display such as
+`op("f")(x)_s = y` stays an equation. -/
 def defEndT (s : List Char) : Option (List Char) :=
   match after tmDefT s with
   | some r => some r
   | none =>
     match s with
-    | ')' :: '_' :: r => some ('_' :: r)
+    | ')' :: '_' :: r =>
+      if subLenT 0 false r != 0 && pre tmDefT.tail (r.drop (subLenT 0 false r)) then
+        some ('_' :: r)
+      else none
     | _ => none
 
 /-- The math text of a template display (one line). -/

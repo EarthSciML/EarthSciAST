@@ -7,7 +7,8 @@
 
 use super::equation::{eq_expr, eq_sides};
 use super::items::{
-    RItem, Spanned, ck_mx, cook_doc, cook_doc_blocks, items, mathify_doc, pr_mx, raw_doc, unitems,
+    BodyMemo, RItem, Spanned, ck_mx, cook_doc, cook_doc_blocks, items, mathify_doc, pr_mx, raw_doc,
+    unitems,
 };
 use super::keys::Kvs;
 use super::lines::decode_text;
@@ -121,17 +122,6 @@ pub fn ck_md(s: &Sym, raw: &str) -> Option<Vec<Eqn>> {
     }
 }
 
-/// `Md.prMdx`: a math entry's text.
-pub fn pr_mdx(s: &Sym, m: &MC) -> MR {
-    pr_mx(
-        &pr_md,
-        &|s, j| print_latex(s, j),
-        &|s, j| print_latex_body(s, j),
-        s,
-        m,
-    )
-}
-
 /// `Md.ckMdx`: read a math entry's text.
 pub fn ck_mdx(s: &Sym, m: &MR) -> Option<Vec<MC>> {
     ck_mx(
@@ -167,9 +157,12 @@ pub fn dq_ok(v: &Json) -> bool {
 }
 
 /// `Md.capsMd`: the Markdown container's predicates.
-pub struct CapsMd;
+pub struct CapsMd<'a> {
+    /// The template-body printer (a [`BodyMemo`] during a print).
+    pub body: &'a dyn Fn(&Sym, &Json) -> String,
+}
 
-impl Caps for CapsMd {
+impl Caps for CapsMd<'_> {
     fn front_key(&self, _k: &str) -> bool {
         true
     }
@@ -235,7 +228,7 @@ impl Caps for CapsMd {
                 )
             }),
             body: if t.lhs.is_none() {
-                print_latex_body(s, &t.body)
+                (self.body)(s, &t.body)
             } else {
                 print_latex(s, &t.body)
             },
@@ -271,12 +264,17 @@ pub fn canon_segs(its: Vec<RItem>) -> Vec<Seg> {
 
 /// `Md.printMd`: print a document as Markdown.
 pub fn print_md(d: &Json) -> String {
-    let doc = to_doc(&CapsMd, d);
+    let memo = BodyMemo::new(print_latex_body);
+    let body = |s: &Sym, j: &Json| memo.print(s, j);
+    let doc = to_doc(&CapsMd { body: &body }, d);
     let mut out = front_md(&doc.front);
     out.extend(render(&canon_segs(items(&mathify_doc(
         &|s, j| print_latex(s, j),
         &yaml::plain_math_ok,
-        raw_doc(&pr_mdx, &doc),
+        raw_doc(
+            &|s, m| pr_mx(&pr_md, &|s, j| print_latex(s, j), &body, s, m),
+            &doc,
+        ),
     )))));
     string(&out)
 }

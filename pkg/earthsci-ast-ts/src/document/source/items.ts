@@ -398,6 +398,40 @@ export function cookDoc(ck: (s: Sym, m: MR) => MC[] | undefined, d: Doc<MR>): Do
   return { front: d.front, desc: d.desc, blocks: d.blocks, math: rm, comps: cs }
 }
 
+/** Two symbol tables with the same names and templates, in the same order. */
+function symEq(a: Sym, b: Sym): boolean {
+  return (
+    a === b ||
+    (a.names.length === b.names.length &&
+      a.names.every((n, i) => n === b.names[i]) &&
+      a.templates.length === b.templates.length &&
+      a.templates.every(
+        ([n, ps], i) =>
+          n === b.templates[i][0] &&
+          ps.length === b.templates[i][1].length &&
+          ps.every((p, k) => p === b.templates[i][1][k]),
+      ))
+  )
+}
+
+/**
+ * A template-body printer that prints each body once per print: the container's
+ * capability check (`Caps.tm`) and its printer (`prMx`) both need the text, and
+ * a body in the defining form is printed and read back to be chosen. Keyed by
+ * the body object, which the document being printed holds for the whole print;
+ * make one per print.
+ */
+export function bodyMemo(pr: (s: Sym, b: Json) => string): (s: Sym, b: Json) => string {
+  const memo = new Map<Json, readonly [Sym, string]>()
+  return (s, b) => {
+    const e = memo.get(b)
+    if (e !== undefined && symEq(e[0], s)) return e[1]
+    const t = pr(s, b)
+    memo.set(b, [s, t])
+    return t
+  }
+}
+
 /**
  * `Source.prMx`: a math entry's text, from the equation, expression and
  * template-body printers (a template's body, not a rule's, uses `prD`).

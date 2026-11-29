@@ -312,7 +312,7 @@ pub fn is_e(e: &Json) -> bool {
 
 /// `Math.Sym`: the names a document declares and the parameter list of every
 /// template in scope.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Sym {
     pub names: Vec<String>,
     pub templates: Vec<(String, Vec<String>)>,

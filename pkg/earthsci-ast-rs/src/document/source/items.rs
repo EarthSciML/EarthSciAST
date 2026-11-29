@@ -6,6 +6,9 @@
 //! at this layer; [`raw_doc`] prints them under each component's symbol table
 //! and [`cook_doc`] reads them back.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+
 use super::keys::Kvs;
 use super::skeleton::{
     COMP_EXPR_PATHS, Comp, Decl, Doc, Eqn, Kind, MC, MR, Mx, PathSeg, Role, Rxn, TOP_EXPR_PATHS,
@@ -423,6 +426,45 @@ pub fn cook_doc_counted(
         },
         Counts { top, comps },
     ))
+}
+
+/// A template body's printed text, computed once per print: the container's
+/// capability check (`Caps.tm`) and its printer (`Source.prMx`) both need it,
+/// and a body in the defining form is printed and read back to be chosen.
+/// Keyed by the body and its symbol table, so a body the skeleton has cloned
+/// or moved since the check still finds its text.
+pub struct BodyMemo {
+    pr: fn(&Sym, &Json) -> String,
+    memo: RefCell<HashMap<Json, Vec<(Sym, String)>>>,
+}
+
+impl BodyMemo {
+    /// A memo over the template-body printer `pr`.
+    pub fn new(pr: fn(&Sym, &Json) -> String) -> Self {
+        BodyMemo {
+            pr,
+            memo: RefCell::new(HashMap::new()),
+        }
+    }
+
+    /// The body `b`'s text under `s`, printed on the first request.
+    pub fn print(&self, s: &Sym, b: &Json) -> String {
+        if let Some(t) = self
+            .memo
+            .borrow()
+            .get(b)
+            .and_then(|es| es.iter().find(|e| e.0 == *s))
+        {
+            return t.1.clone();
+        }
+        let t = (self.pr)(s, b);
+        self.memo
+            .borrow_mut()
+            .entry(b.clone())
+            .or_default()
+            .push((s.clone(), t.clone()));
+        t
+    }
 }
 
 /// `Source.prMx`: a math entry's text, from the equation, expression and

@@ -358,6 +358,28 @@ function cook_doc(ck, d::Doc{AsText})
     return Doc{AsRead}(d.front, d.desc, d.blocks, rm, cs)
 end
 
+"""A template body's printed text, computed once per print: the container's
+capability check (`tm`) and its printer ([`pr_mx`](@ref)) both need it, and a body
+in the defining form is printed and read back to be chosen. Keyed by the body
+object, which the document being printed holds for the whole print, and by the
+symbol table it was printed with."""
+struct BodyMemo{F}
+    pr::F
+    memo::IdDict{Any, Tuple{Sym, String}}
+end
+BodyMemo(pr) = BodyMemo(pr, IdDict{Any, Tuple{Sym, String}}())
+
+function (m::BodyMemo)(s::Sym, b)
+    e = get(m.memo, b, nothing)
+    if e !== nothing
+        r = e[1]
+        (r === s || (r.names == s.names && r.templates == s.templates)) && return e[2]
+    end
+    t = m.pr(s, b)
+    m.memo[b] = (s, t)
+    return t
+end
+
 """`Source.prMx`: a math entry's text, from the equation, expression and
 template-body printers (a template's body, not a rule's, uses `pr_d`: it may
 print in the defining form)."""

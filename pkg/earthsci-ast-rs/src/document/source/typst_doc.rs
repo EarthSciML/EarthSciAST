@@ -5,7 +5,8 @@
 
 use super::equation::{eq_expr, eq_sides};
 use super::items::{
-    RItem, Spanned, ck_mx, cook_doc, cook_doc_blocks, items, mathify_doc, pr_mx, raw_doc, unitems,
+    BodyMemo, RItem, Spanned, ck_mx, cook_doc, cook_doc_blocks, items, mathify_doc, pr_mx, raw_doc,
+    unitems,
 };
 use super::keys::Kvs;
 use super::lines::decode_text;
@@ -70,17 +71,6 @@ pub fn ck_t(s: &Sym, raw: &str) -> Option<Vec<Eqn>> {
     }
 }
 
-/// `Typ.prTx`.
-pub fn pr_tx(s: &Sym, m: &MC) -> MR {
-    pr_mx(
-        &pr_t,
-        &|s, j| print_typst(s, j),
-        &|s, j| print_typst_body(s, j),
-        s,
-        m,
-    )
-}
-
 /// `Typ.ckTx`.
 pub fn ck_tx(s: &Sym, m: &MR) -> Option<Vec<MC>> {
     ck_mx(
@@ -93,9 +83,12 @@ pub fn ck_tx(s: &Sym, m: &MR) -> Option<Vec<MC>> {
 }
 
 /// `Typ.capsT`: the Typst container's predicates.
-pub struct CapsT;
+pub struct CapsT<'a> {
+    /// The template-body printer (a [`BodyMemo`] during a print).
+    pub body: &'a dyn Fn(&Sym, &Json) -> String,
+}
 
-impl Caps for CapsT {
+impl Caps for CapsT<'_> {
     fn front_key(&self, k: &str) -> bool {
         bare_key(typst_dict::reserved, k)
     }
@@ -153,7 +146,7 @@ impl Caps for CapsT {
                 )
             }),
             body: if t.lhs.is_none() {
-                print_typst_body(s, &t.body)
+                (self.body)(s, &t.body)
             } else {
                 print_typst(s, &t.body)
             },
@@ -186,12 +179,17 @@ pub fn canon_segs(its: Vec<RItem>) -> Vec<Seg> {
 
 /// `Typ.printTyp`: print a document as Typst.
 pub fn print_typ(d: &Json) -> String {
-    let doc = to_doc(&CapsT, d);
+    let memo = BodyMemo::new(print_typst_body);
+    let body = |s: &Sym, j: &Json| memo.print(s, j);
+    let doc = to_doc(&CapsT { body: &body }, d);
     let mut out = header_t(&doc.front);
     out.extend(render(&canon_segs(items(&mathify_doc(
         &|s, j| print_typst(s, j),
         &|_| true,
-        raw_doc(&pr_tx, &doc),
+        raw_doc(
+            &|s, m| pr_mx(&pr_t, &|s, j| print_typst(s, j), &body, s, m),
+            &doc,
+        ),
     )))));
     string(&out)
 }

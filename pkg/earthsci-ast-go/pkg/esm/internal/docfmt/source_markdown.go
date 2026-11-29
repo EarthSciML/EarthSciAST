@@ -533,15 +533,44 @@ func mdTmTail(b string, out []rune) []rune {
 	return pushS(out, b)
 }
 
+// mdSubLen is `Md.subLen`: the length of a defining form's output subscript
+// after its `_`: up to the first space outside braces (`{s}`, `{s, t}`), a
+// backslash escaping the character after it.
+func mdSubLen(s []rune) int {
+	d, i := 0, 0
+	for i < len(s) {
+		c := s[i]
+		if c == '\\' {
+			i = min(i+2, len(s))
+			continue
+		}
+		switch {
+		case c == '{':
+			d++
+		case c == '}':
+			d = max(d-1, 0)
+		case c == ' ' && d == 0:
+			return i
+		}
+		i++
+	}
+	return i
+}
+
 // mdDefEnd is `Md.defEnd`: the end of a template's parameters:
-// `) \coloneqq `, or `)` before a defining form's `_`; the rest from where
-// the body starts.
+// `) \coloneqq `, or `)` before a defining form's head
+// `_<subscript> \coloneqq ` (an output subscript, then the defining
+// ` \coloneqq `); the rest from where the body starts. Any other `)_` is not
+// a template's head, so a display such as `\operatorname{f}(x)_{s} = y`
+// stays an equation.
 func mdDefEnd(s []rune) ([]rune, bool) {
 	if r, ok := textAfterS(mdTmDef, s); ok {
 		return r, true
 	}
 	if len(s) >= 2 && s[0] == ')' && s[1] == '_' {
-		return s[1:], true
+		if n := mdSubLen(s[2:]); n != 0 && textPreS(mdTmDef[1:], s[2+n:]) {
+			return s[1:], true
+		}
 	}
 	return nil, false
 }

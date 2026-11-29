@@ -812,6 +812,14 @@
       "typst": "#import \"@preview/esm:0.1.0\": *\n#show: esm-document.with(esm: \"2.4.0\", name: \"fixture\")\n\n#esm-block(\"index_sets\", (\n  C: (\n    kind: \"interval\",\n    size: 2,\n  ),\n  S: (\n    kind: \"interval\",\n    size: 3,\n  ),\n))\n\n#model(\"M\")\n\n#param($italic(\"dz\")$)\n\n#param($w$)\n\n#var($y$)\n\n$ y = w $\n\n#rule(\"total_rule\", $(dif u)/(dif t)$, $lr([sum_(k in S) u_(k, s) italic(\"dz\")_k])_(s in C)$, params: (\n  \"u\",\n))\n"
     },
     {
+      "id": "template_defining_form_fallback",
+      "kind": "print",
+      "description": "A template whose body is a faq with an output index the defining form cannot carry (no range row for it), so it would not read back: the body prints in the bracket form after := (\\coloneqq).",
+      "esm": {"esm": "2.4.0", "index_sets": {"C": {"kind": "interval", "size": 2}, "S": {"kind": "interval", "size": 3}}, "metadata": {"name": "fixture"}, "models": {"M": {"equations": [{"lhs": "y", "rhs": {"args": [], "bindings": {"u": "w"}, "name": "total", "op": "apply_operator"}}], "operators": {"total": {"body": {"args": [], "expr": {"args": [{"args": ["u", "k", "s"], "op": "index"}, {"args": ["dz", "k"], "op": "index"}], "op": "*"}, "op": "faq", "output_idx": ["s"], "ranges": {"k": {"from": "S"}}}, "params": ["u"]}}, "variables": {"dz": {"type": "parameter"}, "w": {"type": "parameter"}, "y": {"type": "unknown"}}}}},
+      "markdown": "---\nesm: \"2.4.0\"\nname: \"fixture\"\n---\n\n```esm:index_sets\nC:\n  kind: \"interval\"\n  size: 2\nS:\n  kind: \"interval\"\n  size: 3\n```\n\n::model[M]\n\n:param[$\\mathit{dz}$]{}\n\n:param[$w$]{}\n\n:var[$y$]{}\n\n$$\ny = \\operatorname{total}(w)\n$$\n\n$$\n\\operatorname{total}(u) \\coloneqq \\left[\\sum_{k \\in S} u_{k, s} \\mathit{dz}_{k}\\right]_{s}\n$$\n",
+      "typst": "#import \"@preview/esm:0.1.0\": *\n#show: esm-document.with(esm: \"2.4.0\", name: \"fixture\")\n\n#esm-block(\"index_sets\", (\n  C: (\n    kind: \"interval\",\n    size: 2,\n  ),\n  S: (\n    kind: \"interval\",\n    size: 3,\n  ),\n))\n\n#model(\"M\")\n\n#param($italic(\"dz\")$)\n\n#param($w$)\n\n#var($y$)\n\n$ y = op(\"total\")(w) $\n\n$ op(\"total\")(u) := lr([sum_(k in S) u_(k, s) italic(\"dz\")_k])_(s) $\n"
+    },
+    {
       "id": "template_zero_params",
       "kind": "print",
       "description": "A template in scope with no parameters, applied with no bindings: its call with empty parentheses (the bare name is refused there).",

@@ -20,7 +20,7 @@ using ..SSkeleton
 using ..SSkeleton: to_doc
 import ..SSkeleton: front_key, desc, comp_name, decl_name, attr, eqn, rxn, plot, tm
 using ..SItems
-using ..SItems: canon_segs, ck_mx, cook_doc, items, mathify_doc, parse_items, pr_mx, raw_doc, unitems
+using ..SItems: BodyMemo, canon_segs, ck_mx, cook_doc, items, mathify_doc, parse_items, pr_mx, raw_doc, unitems
 using ..SLines: decode_text
 using ..SMarkdownDoc: comment_ok, with_comment
 using ..SMultiLine: cook_rows
@@ -60,8 +60,8 @@ function ck_t(s::Sym, raw::AbstractString)
     return one_t(s, nothing, cs)
 end
 
-"""`Typ.prTx`."""
-pr_tx(s::Sym, m) = pr_mx(pr_t, (s, j) -> DMath.print_typst(s, j), (s, j) -> DMath.print_typst_body(s, j), s, m)
+"""`Typ.prTx`: a math entry's text, with `body` the template-body printer."""
+pr_tx(body, s::Sym, m) = pr_mx(pr_t, (s, j) -> DMath.print_typst(s, j), body, s, m)
 
 """`Typ.ckTx`."""
 ck_tx(s::Sym, m) = ck_mx(
@@ -69,7 +69,10 @@ ck_tx(s::Sym, m) = ck_mx(
 )
 
 """`Typ.capsT`: the Typst container's predicates."""
-struct CapsT <: Caps end
+struct CapsT{F} <: Caps
+    "The template-body printer (a [`BodyMemo`](@ref) during a print)."
+    body::F
+end
 
 front_key(::CapsT, k) = bare_key(DTypstDict.reserved, k)
 desc(::CapsT, s) = true
@@ -90,11 +93,11 @@ rxn(::CapsT, s::Sym, x::Rxn) =
 
 plot(::CapsT, a) = all(arg_ok, a)
 
-function tm(::CapsT, s::Sym, t::Tm)
+function tm(c::CapsT, s::Sym, t::Tm)
     # A rule's match pattern is printed with no templates in the table.
     ms = Sym(s.names, Tuple{String, Vector{String}}[])
     lhs = t.lhs === nothing ? nothing : DMath.print_typst(ms, t.lhs)
-    body = t.lhs === nothing ? DMath.print_typst_body(s, t.body) : DMath.print_typst(s, t.body)
+    body = t.lhs === nothing ? c.body(s, t.body) : DMath.print_typst(s, t.body)
     return item_ok(RTm(Tm(t.name, t.params, lhs, body, t.attrs)))
 end
 
@@ -108,9 +111,10 @@ end
 
 """`Typ.printTyp`: print a document as Typst."""
 function print_typ(d)
-    doc = to_doc(CapsT(), d)
+    body = BodyMemo((s, j) -> DMath.print_typst_body(s, j))
+    doc = to_doc(CapsT(body), d)
     out = header_t(doc.front)
-    append!(out, render(canon_segs(items(mathify_doc((s, j) -> DMath.print_typst(s, j), Returns(true), raw_doc(pr_tx, doc))))))
+    append!(out, render(canon_segs(items(mathify_doc((s, j) -> DMath.print_typst(s, j), Returns(true), raw_doc((s, m) -> pr_tx(body, s, m), doc))))))
     return String(out)
 end
 

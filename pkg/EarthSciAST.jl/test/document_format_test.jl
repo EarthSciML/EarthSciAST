@@ -640,3 +640,28 @@ end
     end
     @test err isa EarthSciAST.ParseError && err.code == "parse_error"
 end
+
+@testset "jbeq compares JSON values by type at every level" begin
+    DF = EarthSciAST.DocumentFormats
+    DJ = DF.DJson
+    jbeq = DF.MPrint.jbeq
+    one_dec = DJ.JDec(false, UInt8[1], 0)
+    @test jbeq(DJ.JInt(1), DJ.JInt(1))
+    @test jbeq(one_dec, DJ.JDec(false, UInt8[1], 0))
+    @test jbeq(true, true) && jbeq("a", "a") && jbeq(DJ.JNULL, DJ.JNULL)
+    @test !jbeq(true, DJ.JInt(1))
+    @test !jbeq(DJ.JInt(1), one_dec)
+    @test !jbeq(DJ.JInt(1), "1")
+    @test !jbeq(1, 1.0) && !jbeq(1, true) && !jbeq(1.0, true)
+    @test !jbeq(DJ.JNULL, nothing)
+    @test jbeq(DJ.JArr(Any["a", DJ.JInt(1)]), DJ.JArr(Any["a", DJ.JInt(1)]))
+    @test !jbeq(DJ.JArr(Any["a", DJ.JInt(1)]), DJ.JArr(Any["a", true]))
+    @test !jbeq(DJ.JArr(Any["a"]), DJ.JArr(Any["a", "a"]))
+    @test !jbeq(Any[1], Any[1.0]) && !jbeq(Any[true], Any[1])
+    o(kvs...) = DJ.JObj(DJ.Kvs(collect(kvs)))
+    @test jbeq(o("x" => DJ.JArr(Any[DJ.JInt(2)])), o("x" => DJ.JArr(Any[DJ.JInt(2)])))
+    @test !jbeq(o("x" => DJ.JArr(Any[DJ.JInt(2)])), o("x" => DJ.JArr(Any[DJ.JDec(false, UInt8[2], 0)])))
+    @test !jbeq(o("x" => 1), o("x" => true))
+    @test !jbeq(o("x" => 1, "y" => 2), o("y" => 2, "x" => 1))
+    @test !jbeq(o("x" => 1), o("x" => 1, "y" => 2))
+end

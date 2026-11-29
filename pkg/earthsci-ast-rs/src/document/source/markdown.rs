@@ -501,15 +501,43 @@ pub fn tm_tail(b: &str, out: &mut Vec<char>) {
     out.extend(b.chars());
 }
 
+/// `Md.subLen`: the length of a defining form's output subscript after its
+/// `_`: up to the first space outside braces (`{s}`, `{s, t}`), a backslash
+/// escaping the character after it.
+pub fn sub_len(s: &[char]) -> usize {
+    let mut d = 0usize;
+    let mut j = 0;
+    while j < s.len() {
+        match s[j] {
+            '\\' => {
+                j += if j + 1 < s.len() { 2 } else { 1 };
+                continue;
+            }
+            '{' => d += 1,
+            '}' => d = d.saturating_sub(1),
+            ' ' if d == 0 => break,
+            _ => {}
+        }
+        j += 1;
+    }
+    j
+}
+
 /// `Md.defEnd`: the end of a template's parameters, `) \coloneqq ` or `)`
-/// before a defining form's `_`; the text the body starts at.
+/// before a defining form's head `_<subscript> \coloneqq ` (an output
+/// subscript, then the defining ` \coloneqq `); the text the body starts at.
+/// Any other `)_` is not a template's head, so a display such as
+/// `\operatorname{f}(x)_{s} = y` stays an equation.
 pub fn def_end(s: &[char]) -> Option<&[char]> {
-    match after_s(TM_DEF, s) {
-        Some(r) => Some(r),
-        None => match s {
-            [')', r @ ..] if r.first() == Some(&'_') => Some(r),
-            _ => None,
-        },
+    if let Some(r) = after_s(TM_DEF, s) {
+        return Some(r);
+    }
+    match s {
+        [')', b @ ..] if b.first() == Some(&'_') => {
+            let n = sub_len(&b[1..]);
+            (n != 0 && pre_s(&TM_DEF[1..], &b[1 + n..])).then_some(b)
+        }
+        _ => None,
     }
 }
 
