@@ -2024,3 +2024,48 @@ fn shapeless_elementwise_observeds_align_by_name_in_the_whole_domain() {
         }
     }
 }
+
+/// An array over one lane set read where another lane set carries the lane
+/// (`wy[j]` with the lane on `i`, as reseact's latitude coordinates in its
+/// solar zenith angle): every lane reads its own cell's value, with the lane
+/// sets in either order. (The Julia lane rewrite read lane 1's.)
+#[test]
+fn lanes_read_an_array_over_another_lane_set_at_their_own_cells() {
+    let (nx, ny) = (3, 4);
+    let xy = json!({"i": {"from": "x"}, "j": {"from": "y"}});
+    let doc = model(
+        json!({"x": {"kind": "interval", "size": nx}, "y": {"kind": "interval", "size": ny}}),
+        json!({
+            "u": {"type": "unknown", "units": "1", "shape": ["x", "y"], "default": 1.0},
+            "wy": {"type": "unknown", "units": "1", "shape": ["y"]},
+            "wx": {"type": "unknown", "units": "1", "shape": ["x"]},
+            "cy": {"type": "parameter", "units": "1", "shape": ["y"], "default": [1.0, 10.0, 100.0, 1000.0]},
+            "cx": {"type": "parameter", "units": "1", "shape": ["x"], "default": [2.0, 3.0, 5.0]}
+        }),
+        json!([
+            {"lhs": "wy", "rhs": faq_node(&["j"], json!({"j": {"from": "y"}}),
+                json!({"op": "*", "args": [2.0, ix("cy", vec![json!("j")])]}))},
+            {"lhs": "wx", "rhs": faq_node(&["i"], json!({"i": {"from": "x"}}),
+                json!({"op": "+", "args": [1.0, ix("cx", vec![json!("i")])]}))},
+            faq_eq(d_of(ix("u", vec![json!("i"), json!("j")])),
+                json!({"op": "*", "args": [-1.0, ix("wy", vec![json!("j")]), ix("wx", vec![json!("i")]),
+                    ix("u", vec![json!("i"), json!("j")])]}), xy, &["i", "j"])
+        ]),
+    );
+    let prog = program(&doc, Compiler::Native);
+    // Capacity 4 fills every batch of the 12 cells; 5 leaves the last one
+    // padded.
+    for (sets, ext) in [(vec!["x", "y"], [nx, ny]), (vec!["y", "x"], [ny, nx])] {
+        for capacity in [4, 5] {
+            let lanes = prog
+                .lanes(
+                    LaneKind::Cells {
+                        sets: sets.iter().map(|s| s.to_string()).collect(),
+                    },
+                    capacity,
+                )
+                .expect("lanes build");
+            assert_lanes_match(&prog, &lanes, &ext, 0.75);
+        }
+    }
+}
