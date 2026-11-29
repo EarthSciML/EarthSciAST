@@ -150,9 +150,10 @@ def params(*names, **typed):
     return v
 
 
-def expr_doc(rhs, names, lhs="y", index_sets=None, templates=None, extra_model=None):
+def expr_doc(rhs, names, lhs="y", index_sets=None, templates=None, extra_model=None, esm=None):
     """One model, M: the names as parameters, `y` (or the name a derivative on the left
-    differentiates) an unknown, and the equation lhs = rhs."""
+    differentiates) an unknown, and the equation lhs = rhs. `esm` overrides the declared
+    version, for a case whose ops arrive after ESM."""
     variables = params(*names)
     if lhs == "y":
         variables["y"] = {"type": "unknown"}
@@ -166,7 +167,10 @@ def expr_doc(rhs, names, lhs="y", index_sets=None, templates=None, extra_model=N
     top = {}
     if index_sets:
         top["index_sets"] = index_sets
-    return document(models={"M": model}, **top)
+    d = document(models={"M": model}, **top)
+    if esm is not None:
+        d["esm"] = esm
+    return d
 
 
 def op(name, *args, **fields):
@@ -534,7 +538,7 @@ def operators(g):
     # The call tier.
     E(
         "call_tier",
-        "sign, atan2, asinh, acosh, atanh, gamma, loggamma, erf and erfc print in the call form.",
+        "sign, atan2, asinh, acosh, atanh print in the call form.",
         op(
             "+",
             op("sign", "x"),
@@ -542,11 +546,26 @@ def operators(g):
             op("asinh", "x"),
             op("acosh", "x"),
             op("atanh", "x"),
+        ),
+    )
+    E(
+        "call_tier_special",
+        "gamma, loggamma, erf and erfc (esm 2.6.0) print in the call form.",
+        op(
+            "+",
             op("gamma", "x"),
             op("loggamma", "x"),
             op("erf", "x"),
             op("erfc", "x"),
         ),
+        esm="2.6.0",
+    )
+    E(
+        "op_name_as_variable",
+        "A variable named gamma is a name, distinct from the call gamma(x) (esm-spec §4.1).",
+        op("*", "gamma", op("gamma", "x")),
+        names=("gamma", "x"),
+        esm="2.6.0",
     )
     E("pre", "Pre in the call form.", op("Pre", "x"))
     E("enum", "enum in the call form, its arguments explicit names.", op("enum", "Land", "urban"))
