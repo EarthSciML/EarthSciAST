@@ -2024,3 +2024,190 @@ fn shapeless_elementwise_observeds_align_by_name_in_the_whole_domain() {
         }
     }
 }
+
+/// A tile's owned and storage range along its one cut axis.
+type TileRanges = ((i64, i64), (i64, i64));
+
+/// Every tile `owned..storage` of `prog` along the cut axis `set` (the only
+/// decomposed axis of `dec`) writes its owned rows of every state bit for bit
+/// as the whole-domain program does at `t`.
+fn tiles_match_whole(
+    prog: &RhsProgram,
+    dec: &Decomposition,
+    set: &str,
+    tiles: &[TileRanges],
+    t: f64,
+) {
+    let whole = prog.layout().clone();
+    let gu = varied(whole.u_len);
+    let p = prog
+        .parameter_vector(&Default::default())
+        .expect("defaults");
+    let fs = prog.default_forcing();
+    let mut want = vec![f64::NAN; whole.u_len];
+    let mut ws = prog.new_workspace();
+    prog.eval_into(&gu, &[], &p, t, &fs, &mut want, &mut ws)
+        .expect("whole-domain eval");
+    // Every multi-index of the box `b`, first index fastest.
+    fn each(b: &[(i64, i64)], f: &mut dyn FnMut(&[i64])) {
+        let mut g: Vec<i64> = b.iter().map(|r| r.0).collect();
+        if b.iter().any(|r| r.0 > r.1) {
+            return;
+        }
+        loop {
+            f(&g);
+            let mut d = 0;
+            loop {
+                if d == b.len() {
+                    return;
+                }
+                g[d] += 1;
+                if g[d] <= b[d].1 {
+                    break;
+                }
+                g[d] = b[d].0;
+                d += 1;
+            }
+        }
+    }
+    for &(owned, storage) in tiles {
+        let bx = TileBox {
+            owned: vec![(set.to_string(), owned.0..=owned.1)],
+            storage: vec![(set.to_string(), storage.0..=storage.1)],
+        };
+        let tile = prog.tile(dec, &bx).expect("tiles");
+        let lay = tile.layout().clone();
+        let mut u = vec![f64::NAN; lay.u_len];
+        for (b, wb) in lay.u.iter().zip(&whole.u) {
+            assert_eq!(b.name, wb.name);
+            each(&b.storage, &mut |g| {
+                if let (Some(s), Some(w)) = (b.slot(g), wb.slot(g)) {
+                    u[s] = gu[w];
+                }
+            });
+        }
+        let mut du = vec![f64::NAN; lay.u_len];
+        let mut ws = tile.new_workspace();
+        tile.eval_into(&u, &[], &p, t, &fs, &mut du, &mut ws)
+            .expect("tile eval");
+        for (b, wb) in lay.u.iter().zip(&whole.u) {
+            each(&b.owned, &mut |g| {
+                let (s, w) = (b.slot(g).unwrap(), wb.slot(g).unwrap());
+                assert_eq!(
+                    du[s].to_bits(),
+                    want[w].to_bits(),
+                    "tile {owned:?}: {}{g:?}",
+                    b.name
+                );
+            });
+        }
+    }
+}
+
+fn cut(set: &str) -> Decomposition {
+    Decomposition {
+        axes: vec![AxisCut {
+            index_set: set.to_string(),
+            period: None,
+        }],
+        faces: Vec::new(),
+    }
+}
+
+#[test]
+fn an_inferred_observed_over_shared_sizes_tiles_along_its_set() {
+    // `E` is declared with no shape and defined over `lon x lat`; `gf_lon`
+    // and `ring_y` share those sizes, so only the inferred axes name `E`'s,
+    // which makes `E` cut along `lon` like the state that reads it with a
+    // one-cell offset.
+    let (nlon, nlat) = (8, 3);
+    let r2 = json!({"i": {"from": "lon"}, "j": {"from": "lat"}});
+    let doc = model(
+        json!({
+            "lon": {"kind": "interval", "size": nlon},
+            "lat": {"kind": "interval", "size": nlat},
+            "gf_lon": {"kind": "interval", "size": nlon},
+            "ring_y": {"kind": "interval", "size": nlat}
+        }),
+        json!({
+            "A": {"type": "unknown", "units": "1", "shape": ["lon", "lat"], "default": 1.0},
+            "E": {"type": "unknown", "units": "1"},
+            "k": {"type": "parameter", "units": "1", "default": 0.1}
+        }),
+        json!([
+            {"lhs": "E", "rhs": {"op": "faq", "args": [], "output_idx": ["i", "j"], "ranges": r2,
+                "expr": {"op": "*", "args": [
+                    ix("A", vec![json!("i"), json!("j")]),
+                    {"op": "cos", "args": [{"op": "+", "args": ["t", "i", {"op": "*", "args": [0.5, "j"]}]}]}
+                ]}}},
+            faq_eq(
+                d_of(ix("A", vec![json!("i"), json!("j")])),
+                json!({"op": "*", "args": [{"op": "-", "args": ["k"]}, ix("A", vec![json!("i"), json!("j")])]}),
+                json!({"i": [1, 1], "j": {"from": "lat"}}),
+                &["i", "j"]
+            ),
+            faq_eq(
+                d_of(ix("A", vec![json!("i"), json!("j")])),
+                json!({"op": "-", "args": [
+                    ix("E", vec![json!({"op": "-", "args": ["i", 1]}), json!("j")]),
+                    {"op": "*", "args": ["k", ix("A", vec![json!("i"), json!("j")])]}
+                ]}),
+                json!({"i": [2, nlon], "j": {"from": "lat"}}),
+                &["i", "j"]
+            )
+        ]),
+    );
+    let prog = program(&doc, Compiler::Native);
+    tiles_match_whole(
+        &prog,
+        &cut("lon"),
+        "lon",
+        &[((1, 3), (1, 3)), ((4, 6), (3, 6)), ((7, 8), (6, 8))],
+        0.7,
+    );
+}
+
+/// An array over one lane set read where another lane set carries the lane
+/// (`wy[j]` with the lane on `i`, as reseact's latitude coordinates in its
+/// solar zenith angle): every lane reads its own cell's value, with the lane
+/// sets in either order. (The Julia lane rewrite read lane 1's.)
+#[test]
+fn lanes_read_an_array_over_another_lane_set_at_their_own_cells() {
+    let (nx, ny) = (3, 4);
+    let xy = json!({"i": {"from": "x"}, "j": {"from": "y"}});
+    let doc = model(
+        json!({"x": {"kind": "interval", "size": nx}, "y": {"kind": "interval", "size": ny}}),
+        json!({
+            "u": {"type": "unknown", "units": "1", "shape": ["x", "y"], "default": 1.0},
+            "wy": {"type": "unknown", "units": "1", "shape": ["y"]},
+            "wx": {"type": "unknown", "units": "1", "shape": ["x"]},
+            "cy": {"type": "parameter", "units": "1", "shape": ["y"], "default": [1.0, 10.0, 100.0, 1000.0]},
+            "cx": {"type": "parameter", "units": "1", "shape": ["x"], "default": [2.0, 3.0, 5.0]}
+        }),
+        json!([
+            {"lhs": "wy", "rhs": faq_node(&["j"], json!({"j": {"from": "y"}}),
+                json!({"op": "*", "args": [2.0, ix("cy", vec![json!("j")])]}))},
+            {"lhs": "wx", "rhs": faq_node(&["i"], json!({"i": {"from": "x"}}),
+                json!({"op": "+", "args": [1.0, ix("cx", vec![json!("i")])]}))},
+            faq_eq(d_of(ix("u", vec![json!("i"), json!("j")])),
+                json!({"op": "*", "args": [-1.0, ix("wy", vec![json!("j")]), ix("wx", vec![json!("i")]),
+                    ix("u", vec![json!("i"), json!("j")])]}), xy, &["i", "j"])
+        ]),
+    );
+    let prog = program(&doc, Compiler::Native);
+    // Capacity 4 fills every batch of the 12 cells; 5 leaves the last one
+    // padded.
+    for (sets, ext) in [(vec!["x", "y"], [nx, ny]), (vec!["y", "x"], [ny, nx])] {
+        for capacity in [4, 5] {
+            let lanes = prog
+                .lanes(
+                    LaneKind::Cells {
+                        sets: sets.iter().map(|s| s.to_string()).collect(),
+                    },
+                    capacity,
+                )
+                .expect("lanes build");
+            assert_lanes_match(&prog, &lanes, &ext, 0.75);
+        }
+    }
+}

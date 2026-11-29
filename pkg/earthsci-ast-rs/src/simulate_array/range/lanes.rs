@@ -2914,6 +2914,144 @@ mod tests {
         assert_eq!(after_x.0 - before_x.0, 0);
         assert_eq!(after_x.1 - before_x.1, 4, "no exchange while exporting");
     }
+
+    /// An observed of `t` declared with no shape,
+    /// `E = faq_{i,j} cos(t + i + 0.5 j)` over `lon x lat`, in a document that also declares index
+    /// sets of `lon`'s and `lat`'s sizes (`gf_lon`, `ring_y`): no axis of
+    /// `E` can be named by its size alone, only by the axes the build
+    /// inferred for it. `a_shaped`: whether the state `A` is declared over
+    /// `lon x lat`, or with no shape and those axes inferred from its
+    /// equation.
+    fn ambiguous_time_observed_program(nlon: i64, a_shaped: bool) -> RhsProgram {
+        let r2 = json!({"i": {"from": "lon"}, "j": {"from": "lat"}});
+        let ix = |v: &str, s: &[&str]| {
+            let mut args = vec![json!(v)];
+            args.extend(s.iter().map(|x| json!(x)));
+            json!({"op": "index", "args": args})
+        };
+        let a = if a_shaped {
+            json!({"type": "unknown", "units": "1", "shape": ["lon", "lat"], "default": 1.0})
+        } else {
+            json!({"type": "unknown", "units": "1", "default": 1.0})
+        };
+        let doc = json!({
+            "esm": "1.2.0",
+            "metadata": {"name": "lane_ambiguous", "authors": ["test"]},
+            "index_sets": {
+                "lon": {"kind": "interval", "size": nlon},
+                "lat": {"kind": "interval", "size": 3},
+                "gf_lon": {"kind": "interval", "size": nlon},
+                "ring_y": {"kind": "interval", "size": 3}
+            },
+            "models": {"M": {
+                "variables": {
+                    "A": a,
+                    "E": {"type": "unknown", "units": "1"},
+                    "k": {"type": "parameter", "units": "1/s", "default": 0.1}
+                },
+                "equations": [
+                    {"lhs": "E", "rhs": {"op": "faq", "args": [], "output_idx": ["i", "j"],
+                        "ranges": r2,
+                        "expr": {"op": "cos", "args": [{"op": "+", "args": [
+                            "t", "i", {"op": "*", "args": [0.5, "j"]}]}]}}},
+                    {"lhs": {"op": "faq", "args": [], "output_idx": ["i", "j"], "ranges": r2,
+                             "expr": {"op": "D", "args": [ix("A", &["i", "j"])], "wrt": "t"}},
+                     "rhs": {"op": "faq", "args": [], "output_idx": ["i", "j"], "ranges": r2,
+                        "expr": {"op": "+", "args": [
+                            {"op": "*", "args": [{"op": "-", "args": ["k"]}, ix("A", &["i", "j"])]},
+                            ix("E", &["i", "j"])]}}}
+                ]
+            }}
+        });
+        let prob = crate::esm_problem(
+            crate::ProblemInput::Json(&doc),
+            (0.0, 1.0),
+            crate::ProblemOptions {
+                compiler: Some(crate::Compiler::Native),
+                ..Default::default()
+            },
+        )
+        .expect("builds");
+        crate::rhs_program(&prob).expect("program")
+    }
+
+    /// An observed of `t` declared with no shape keeps its lane form when
+    /// its axes' sizes are shared by other index sets: the lane program
+    /// reads each lane's own time, and lanes at mixed times equal the
+    /// whole-domain program at their cell and time, bit for bit.
+    #[test]
+    fn an_undeclared_observed_of_t_over_ambiguous_sizes_is_per_lane() {
+        lanes_at_mixed_times_match_whole(true);
+    }
+
+    /// The same, with the state the observed feeds also declared with no
+    /// shape: its axes are those the build inferred from its equation.
+    #[test]
+    fn an_undeclared_state_over_ambiguous_sizes_is_per_lane() {
+        lanes_at_mixed_times_match_whole(false);
+    }
+
+    fn lanes_at_mixed_times_match_whole(a_shaped: bool) {
+        let (nlon, nlat) = (5usize, 3usize);
+        let prog = ambiguous_time_observed_program(nlon as i64, a_shaped);
+        // `A` is the only state, column-major over `lon x lat`.
+        let a_at = |i: usize, j: usize| i + nlon * j;
+        let p = prog
+            .parameter_vector(&std::collections::HashMap::new())
+            .expect("p");
+        let fs = prog.default_forcing();
+        let cap = 4;
+        let lanes = prog
+            .lanes(
+                LaneKind::Cells {
+                    sets: vec!["lon".into(), "lat".into()],
+                },
+                cap,
+            )
+            .expect("lanes");
+        assert!(
+            matches!(lanes.inner.timing, LaneTime::PerLane),
+            "the lane program evaluates once per call: {:?}",
+            match &lanes.inner.timing {
+                LaneTime::Once(r) => r.clone(),
+                LaneTime::PerLane => None,
+            }
+        );
+        let u: Vec<f64> = (0..nlon * nlat).map(|i| 0.5 + 0.01 * i as f64).collect();
+        let whole = |t: f64| -> Vec<f64> {
+            let mut ws = prog.new_workspace();
+            let mut du = vec![f64::NAN; u.len()];
+            prog.eval_into(&u, &[], &p, t, &fs, &mut du, &mut ws)
+                .expect("whole");
+            du
+        };
+        let mut ws = lanes.new_workspace();
+        let lay = lanes.layout().clone();
+        let mut ld = vec![0.0; lay.u_len];
+        let mut lu = vec![0.0; lay.u_len];
+        let la = vec![0.0; lay.aux_len];
+        for call in 0..4usize {
+            let mut cells = Vec::new();
+            let mut at = Vec::new();
+            for l in 0..cap {
+                let c = (call * 7 + l * 4) % (nlon * nlat);
+                let (i, j) = (c % nlon, c / nlon);
+                cells.extend([1 + i as i32, 1 + j as i32]);
+                lu[l] = u[a_at(i, j)];
+                at.push(a_at(i, j));
+            }
+            let ts: Vec<f64> = (0..cap)
+                .map(|l| 0.1 * call as f64 + 0.37 * l as f64)
+                .collect();
+            lanes
+                .eval_times_into(&lu, &la, &p, &ts, &fs, &cells, cap, &mut ld, &mut ws)
+                .expect("lanes at mixed times");
+            for l in 0..cap {
+                let w = whole(ts[l]);
+                assert_eq!(ld[l].to_bits(), w[at[l]].to_bits(), "call {call}, lane {l}");
+            }
+        }
+    }
 }
 
 #[cfg(test)]
