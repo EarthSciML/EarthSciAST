@@ -1359,6 +1359,47 @@ _rrt_lane_spec() = RRT._LaneSpec(
     nothing, Set{String}(), String[], Set{String}()
 )
 
+# An array over lane sets carries the lane index on its first lane-set axis;
+# read where another lane set carries the reader's lane index (`w[j]` in a
+# scope whose lane index is `i`), it is read at the reader's lane, not at
+# lane 1 (reseact's latitude coordinates in its solar zenith angle).
+@testset "lanes read an array over another lane set at their own cells" begin
+    ix(v, i...) = Dict("op" => "index", "args" => Any[v, i...])
+    op(o, a...) = Dict("op" => o, "args" => Any[a...])
+    faq(outs, ranges, e) = Dict(
+        "op" => "faq", "args" => Any[], "output_idx" => Any[outs...], "ranges" => ranges, "expr" => e
+    )
+    st(shape) = Dict("type" => "unknown", "units" => "1", "shape" => shape, "default" => 1.0)
+    xy = Dict("i" => Dict("from" => "x"), "j" => Dict("from" => "y"))
+    eq_ab(body) = Dict(
+        "lhs" => Dict(
+            "op" => "faq", "args" => Any[], "output_idx" => Any["a", "b"],
+            "ranges" => Dict("a" => Dict("from" => "x"), "b" => Dict("from" => "y")),
+            "expr" => Dict("op" => "D", "args" => Any[ix("u", "a", "b")], "wrt" => "t")
+        ),
+        "rhs" => ix(faq(["i", "j"], xy, body), "a", "b")
+    )
+    sets = Dict("x" => 3, "y" => 4)
+    shapes = Dict("M.u" => ["x", "y"])
+    vars = Dict(
+        "u" => st(["x", "y"]),
+        "wy" => Dict("type" => "unknown", "units" => "1", "shape" => ["y"]),
+        "wx" => Dict("type" => "unknown", "units" => "1", "shape" => ["x"]),
+        "cy" => Dict("type" => "parameter", "units" => "1", "shape" => ["y"], "default" => [1.0, 10.0, 100.0, 1000.0]),
+        "cx" => Dict("type" => "parameter", "units" => "1", "shape" => ["x"], "default" => [2.0, 3.0, 5.0]),
+    )
+    eqs = Any[
+        Dict("lhs" => "wy", "rhs" => faq(["j"], Dict("j" => Dict("from" => "y")), op("*", 2.0, ix("cy", "j")))),
+        Dict("lhs" => "wx", "rhs" => faq(["i"], Dict("i" => Dict("from" => "x")), op("+", 1.0, ix("cx", "i")))),
+        eq_ab(op("*", -1.0, ix("wy", "j"), ix("wx", "i"), ix("u", "i", "j"))),
+    ]
+    prob = _rrt_doc_of("laneotherset", sets, vars, eqs)
+    for lsets in (["x", "y"], ["y", "x"]), batch in (3, 5)
+        compared, differ = _rrt_lanes_vs_whole(prob, :cells, lsets, shapes, sets; batch = batch, chunk = 8)
+        @test compared == 12 && differ == 0
+    end
+end
+
 # The renaming of an array faq's output indices to the subscripts it is read
 # at, and where the faq sits in a `makearray` region (#780 review).
 @testset "lanes read an array faq at exactly its own cells" begin
