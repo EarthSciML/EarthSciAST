@@ -3719,7 +3719,11 @@ mod field_ic_memo_tests {
     /// `u` over `n` cells with `D(u) = -u` and `ic(u) = rhs_ic`, and a
     /// parameter `a = 0.5` the `ic` may read.
     fn with_ic(n: usize, rhs_ic: Value) -> crate::EsmFile {
-        let doc = json!({
+        load_string(&ic_doc(n, rhs_ic).to_string()).expect("loads")
+    }
+
+    fn ic_doc(n: usize, rhs_ic: Value) -> Value {
+        json!({
             "esm": "2.0.0",
             "metadata": {"name": "FieldIcMemo"},
             "index_sets": {"x": {"kind": "interval", "size": n}},
@@ -3739,8 +3743,7 @@ mod field_ic_memo_tests {
                              "expr": {"op": "-", "args": [{"op": "index", "args": ["u", "i"]}]}}},
                 ],
             }},
-        });
-        load_string(&doc.to_string()).expect("loads")
+        })
     }
 
     /// `ic(u)[i] = a · i`: a coordinate expression over the grid.
@@ -3909,7 +3912,12 @@ mod field_ic_memo_tests {
     }
 
     fn loaded(compiler: Compiler) -> crate::EsmProblem {
-        let file = with_ic(3, json!("w"));
+        // An initial condition may read only declared names: `w` is a
+        // parameter the provider serves.
+        let mut doc = ic_doc(3, json!("w"));
+        doc["models"]["M"]["variables"]["w"] =
+            json!({"type": "parameter", "units": "1", "shape": ["x"], "default": 0.0});
+        let file = load_string(&doc.to_string()).expect("loads");
         let options = ProblemOptions {
             providers: [(
                 "w".to_string(),
