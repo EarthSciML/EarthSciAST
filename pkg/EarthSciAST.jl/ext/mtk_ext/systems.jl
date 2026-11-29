@@ -22,11 +22,13 @@ _spatial_system_msg(flat::FlattenedSystem, ctor::String) =
 # `(variable name, lowered value)` pairs plus the remaining dynamic
 # equations; `_apply_ic_defaults!` folds the values into the states.
 function _split_ic_equations(flat::FlattenedSystem, L::_Lowering)
-    ic_values = Tuple{String, Any}[]
+    ic_values = Tuple{String, Any, Any}[]
+    sizes = EarthSciAST._index_set_sizes(flat.index_sets)
     dyn_equations = Equation[]
     # `field_ics` are classified OUT of `flat.equations` (esm-libraries-spec
     # §4.7.5 step 4), so they have to be read from their own field or the states
     # they seed silently fall back to their bare `default`.
+    allvars = merge(flat.state_variables, flat.observed_variables, flat.parameters)
     for (vn, rhs) in flat.field_ics
         haskey(L.vars, vn) || throw(
             SimulateError(
@@ -34,7 +36,11 @@ function _split_ic_equations(flat::FlattenedSystem, L::_Lowering)
                 ERROR_CODES.UNDEFINED_VARIABLE
             )
         )
-        push!(ic_values, (vn, _esm_to_symbolic(rhs, L)))
+        # A lower-rank right-hand side aligns by index-set name and repeats
+        # along the axes it does not carry (esm-spec §11.4.3 "Arrays").
+        aligned = EarthSciAST._ic_aligned_rhs(vn, rhs, allvars)
+        r = aligned === nothing ? rhs : aligned
+        push!(ic_values, (vn, _esm_to_symbolic(r, L), EarthSciAST._ic_cover_cells(r, sizes)))
     end
     for eq in flat.equations
         if eq.lhs isa OpExpr && (eq.lhs::OpExpr).op == "ic"
@@ -50,7 +56,7 @@ function _split_ic_equations(flat::FlattenedSystem, L::_Lowering)
             )
             push!(
                 ic_values,
-                (vn, _esm_to_symbolic(eq.rhs, L))
+                (vn, _esm_to_symbolic(eq.rhs, L), EarthSciAST._ic_cover_cells(eq.rhs, sizes))
             )
         else
             push!(dyn_equations, eq)
@@ -75,11 +81,16 @@ end
 # still index the array without one, and the initial condition never reaches
 # the system (the initialization then solves for the whole state from
 # nothing).
+#
+# An initial condition over some cells of an array (a `faq` right-hand side
+# over part of its axes, `cells` from `_ic_cover_cells`; two over disjoint
+# cells are not a conflict, esm-spec §11.4.3) sets those cells of the
+# array's default and leaves the others as they were.
 function _apply_ic_defaults!(
         var_dict::Dict{String, Any}, states,
-        ic_values::Vector{Tuple{String, Any}}
+        ic_values::Vector{Tuple{String, Any, Any}}
     )
-    for (vn, val) in ic_values
+    for (vn, val, cells) in ic_values
         old = var_dict[vn]
         if old isa Num
             new = Symbolics.setdefaultval(old, val)
@@ -87,12 +98,35 @@ function _apply_ic_defaults!(
                 states[i] === old && (states[i] = new)
             end
         else
-            new = Symbolics.setdefaultval(old, _fold_constant_array(val, size(old)))
+            def = cells === nothing ? _fold_constant_array(val, size(old)) :
+                _ic_default_cells(old, val, cells)
+            new = Symbolics.setdefaultval(old, def)
             _reindex_cells!(states, old, new)
         end
         var_dict[vn] = new
     end
     return nothing
+end
+
+# The default of the array `arr` with the cells `cells` set to the values of
+# `val`, one per cell in the same order (`_faq_cells`). A cell with no default
+# yet starts at 0.0, as the tree-walk build's does.
+function _ic_default_cells(arr, val, cells)
+    cur = Symbolics.getdefaultval(arr, nothing)
+    out = Array{Any}(cur === nothing ? fill(0.0, size(arr)) : cur)
+    xs = Symbolics.scalarize(val)
+    xs = xs isa AbstractArray ? vec(xs) : fill(xs, length(cells))
+    length(xs) == length(cells) || throw(
+        SimulateError(
+            "an initial condition sets $(length(cells)) cells but has $(length(xs)) values",
+            ERROR_CODES.UNSUPPORTED_CONSTRUCT
+        )
+    )
+    for (c, x) in zip(cells, xs)
+        v = SymUtils.unwrap_const(Symbolics.value(x))
+        out[c...] = v isa Real ? Float64(v) : x
+    end
+    return all(x -> x isa Float64, out) ? Array{Float64}(out) : out
 end
 
 # Replace every cell of `old` in `states` with the same cell of `new`, keeping
@@ -283,6 +317,31 @@ function ModelingToolkit.System(
     event_kwargs = Pair{Symbol, Any}[]
     isempty(cont_cbs) || push!(event_kwargs, :continuous_events => cont_cbs)
     isempty(disc_cbs) || push!(event_kwargs, :discrete_events => disc_cbs)
+    # esm-spec §11.4.4 "ModelingToolkit export": every initialization equation
+    # that is not an explicit initial condition becomes an `initialization_eqs`
+    # entry with each `ic(w)` written as `w` (and `ic(D(x))` as `D(x)`); the
+    # `guesses` become the system's guesses. ModelingToolkit's own consistent
+    # initialization adds a DAE's algebraic equations, so they are not exported
+    # a second time.
+    if !isempty(flat.initialization_equations)
+        init_eqs = Vector{MTKEquation}()
+        for eq in flat.initialization_equations
+            _push_lowered_equation!(
+                init_eqs,
+                _esm_to_symbolic(EarthSciAST._ic_as_state(eq.lhs), L),
+                _esm_to_symbolic(EarthSciAST._ic_as_state(eq.rhs), L)
+            )
+        end
+        push!(event_kwargs, :initialization_eqs => init_eqs)
+    end
+    if !isempty(flat.guesses)
+        g = Dict{Any, Any}()
+        for (name, val) in flat.guesses
+            haskey(var_dict, name) || continue
+            g[var_dict[name]] = val isa Real ? Float64(val) : _esm_to_symbolic(val, L)
+        end
+        isempty(g) || push!(event_kwargs, :guesses => g)
+    end
     return ModelingToolkit.System(
         eqs, L.t, dvs, parameters;
         name = sys_name, event_kwargs..., kwargs...
