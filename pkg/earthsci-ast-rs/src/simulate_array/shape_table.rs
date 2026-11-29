@@ -172,14 +172,14 @@ impl ShapeTable {
             .map(|e| e.axes.as_slice())
     }
 
-    /// `name`'s axes as the flattened system declares them, else as the
-    /// build decided them where no declaration records them
-    /// ([`Self::built_axes`]): every source but an inferred shape and a
-    /// stacked recurrence group, which the flattened system does not hold.
-    pub(crate) fn flattened_or_built_axes(&self, name: &str) -> Option<&[String]> {
+    /// `name`'s axes as the flattened system declares them, as the build
+    /// decided them, or as inferred from its defining equation: every source
+    /// but a stacked recurrence group, whose member axis is no index set of
+    /// the flattened system.
+    pub(crate) fn unstacked_axes(&self, name: &str) -> Option<&[String]> {
         self.entries
             .get(name)
-            .filter(|e| !matches!(e.source, ShapeSource::Inferred | ShapeSource::Stacked))
+            .filter(|e| e.source != ShapeSource::Stacked)
             .map(|e| e.axes.as_slice())
     }
 
@@ -402,7 +402,7 @@ mod tests {
         assert_eq!(table.source(name), Some(ShapeSource::Stacked));
         assert_eq!(table.declared(name), var.shape.as_deref());
         assert_eq!(table.axes(name), var.shape.as_deref());
-        assert_eq!(table.flattened_or_built_axes(name), None);
+        assert_eq!(table.unstacked_axes(name), None);
         assert_eq!(table.built_axes(name), None);
     }
 
