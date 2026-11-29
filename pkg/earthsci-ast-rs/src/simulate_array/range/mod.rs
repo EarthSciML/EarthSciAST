@@ -1786,7 +1786,18 @@ fn var_infos(prog: &RhsProgram, dec: &Decomposition) -> HashMap<String, VarInfo>
             ),
         };
         let extents: Vec<i64> = ranges.iter().map(|r| r.1).collect();
-        let sets = axis_set_names(state_axes(&prog.shapes, var), &extents, &sizes);
+        // An observed declared with no shape is looped over the axes the
+        // build inferred for it, which name its axes when every one is an
+        // index set: a size other index sets share names nothing.
+        let declared = state_axes(&prog.shapes, var)
+            .filter(|d| d.len() == extents.len())
+            .or_else(|| {
+                prog.shapes
+                    .axes(var)
+                    .filter(|a| a.iter().all(|s| sizes.contains_key(s)))
+                    .map(<[String]>::to_vec)
+            });
+        let sets = axis_set_names(declared, &extents, &sizes);
         let axes = (0..ranges.len())
             .map(|d| axis_spec(dec, sets.get(d).map(String::as_str), &sizes))
             .collect();
