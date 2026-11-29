@@ -69,7 +69,60 @@ jobs:
           # PyPI refuses a version that already exists; let a re-run be a no-op.
           skip-existing: true
 
-  # crates.io, npm, the Go proxy, and the command-line tools.
+  # TypeScript. Published from this workflow directly, like PyPI, so npm's
+  # trusted publisher (repository EarthSciML/EarthSciAST, workflow release.yml,
+  # environment npm) matches without relying on cross-repository reusable
+  # workflows. OIDC needs no NPM_TOKEN, and npm adds provenance automatically.
+  publish-npm:
+    needs: resolve
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment:
+      name: npm
+      url: https://www.npmjs.com/package/@earthsciml/ast
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        working-directory: pkg/earthsci-ast-ts
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.resolve.outputs.tag }}
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          registry-url: 'https://registry.npmjs.org'
+          cache: 'npm'
+          cache-dependency-path: pkg/earthsci-ast-ts/package-lock.json
+
+      # Trusted publishing needs npm >= 11.5.1.
+      - run: npm install -g npm@^11.5.1
+
+      - run: npm ci
+      - run: npm run build
+
+      - name: Publish to npm
+        env:
+          VERSION: ${{ needs.resolve.outputs.version }}
+        run: |
+          set -euo pipefail
+          NAME=$(node -p "require('./package.json').name")
+          GOT=$(node -p "require('./package.json').version")
+          if [ "$GOT" != "$VERSION" ]; then
+            echo "::error::$NAME is version $GOT, expected $VERSION."
+            exit 1
+          fi
+          # npm refuses to publish over an existing version; let a re-run be a no-op.
+          if npm view "$NAME@$VERSION" version >/dev/null 2>&1; then
+            echo "::notice::$NAME@$VERSION is already on npm — skipping."
+            exit 0
+          fi
+          npm publish
+
+  # crates.io, the Go proxy, and the command-line tools.
   publish:
     needs: resolve
     permissions:
@@ -80,7 +133,6 @@ jobs:
       version: ${{ needs.resolve.outputs.version }}
       # In dependency order: the tool pins the library exactly.
       crates: pkg/earthsci-ast-rs pkg/earthsci-ast-rs/cli
-      npm-dir: pkg/earthsci-ast-ts
       # Ships as a library only (API_SPEC.md H-5): a module tag and a proxy fetch.
       go-module-dir: pkg/earthsci-ast-go
       cli-name: esm-cli
@@ -98,7 +150,7 @@ jobs:
     secrets: inherit
 
   report:
-    needs: [ resolve, publish-pypi, publish ]
+    needs: [ resolve, publish-pypi, publish-npm, publish ]
     if: always() && needs.resolve.result == 'success'
     permissions:
       issues: write
