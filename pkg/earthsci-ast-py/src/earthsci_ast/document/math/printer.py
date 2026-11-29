@@ -279,7 +279,9 @@ FN_KW = {
 CMP_KW = {"<": K.LT, "<=": K.LE, ">": K.GT, ">=": K.GE, "==": K.EQ, "!=": K.NE}
 
 #: ``Math.callOps``: core operators in the call form.
-CALL_OPS = frozenset({"sign", "atan2", "asinh", "acosh", "atanh", "gamma", "loggamma", "erf", "erfc", "Pre", "enum"})
+CALL_OPS = frozenset(
+    {"sign", "atan2", "asinh", "acosh", "atanh", "gamma", "loggamma", "erf", "erfc", "Pre", "enum"}
+)
 
 #: ``Math.fieldCallOps``: core operators with no notation of their own that print in
 #: the call form, their fields as named arguments after ``;`` (when no field

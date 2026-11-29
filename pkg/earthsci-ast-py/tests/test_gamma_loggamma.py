@@ -1,6 +1,6 @@
 """esm-spec §4.2: the `gamma` (Γ(x)) and `loggamma` (ln|Γ(x)|) elementary
-functions, as evaluated by the binding's standard library (scipy on arrays,
-math on scalars).
+functions, as evaluated by the binding's standard library (math on scalars;
+on arrays scipy when it is installed, else math elementwise).
 
 The reference values are arithmetic: Γ(0.5) = √π, Γ(5) = 24, Γ(10.3) and
 loggamma(200) = ln(199!) are pinned here and in the shared conformance fixture
@@ -106,6 +106,39 @@ def test_poles_are_not_finite() -> None:
     for x in (0.0, -1.0, -2.0):
         assert math.isinf(_eval("gamma", x)) or math.isnan(_eval("gamma", x)), x
         assert math.isinf(_eval("loggamma", x)) or math.isnan(_eval("loggamma", x)), x
+
+
+def test_scalar_and_array_agree_at_poles_and_overflow(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`math.gamma` / `math.lgamma` raise at a pole or on overflow; the scalar
+    path returns what scipy's ufuncs return there instead, and an array
+    without scipy (math elementwise) gives the same."""
+    from earthsci_ast import special_functions
+
+    xs = np.array([0.0, -0.0, -1.0, 200.0, -0.5, 0.5])
+    want_gamma = [math.inf, -math.inf, math.nan, math.inf, -3.5449077018110318, math.sqrt(math.pi)]
+    want_lg = [
+        math.inf,
+        math.inf,
+        math.inf,
+        857.9336698258575,
+        1.2655121234846454,
+        0.5723649429247001,
+    ]
+    scalar_gamma = [_eval("gamma", float(x)) for x in xs]
+    scalar_lg = [_eval("loggamma", float(x)) for x in xs]
+    np.testing.assert_allclose(scalar_gamma, want_gamma, rtol=1e-15)
+    np.testing.assert_allclose(scalar_lg, want_lg, rtol=1e-15)
+    ctx = _array_ctx(xs=xs)
+    np.testing.assert_allclose(
+        eval_expr(ExprNode(op="gamma", args=["xs"]), ctx), want_gamma, rtol=1e-15
+    )
+    monkeypatch.setattr(special_functions, "_scipy_special", lambda: None)
+    np.testing.assert_allclose(
+        eval_expr(ExprNode(op="gamma", args=["xs"]), ctx), want_gamma, rtol=1e-15
+    )
+    np.testing.assert_allclose(
+        eval_expr(ExprNode(op="loggamma", args=["xs"]), ctx), want_lg, rtol=1e-15
+    )
 
 
 def test_negative_non_integer_arguments() -> None:

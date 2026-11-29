@@ -49,6 +49,7 @@ from .error_handling import (
     ELEMENT_TYPE_UNCARRIED,
     OPERATOR_INVALID_DEFINITION,
     REMOVED_OP,
+    SPECIAL_FUNCTION_VERSION_TOO_OLD,
     SUBSYSTEM_REF_IS_COUPLING_LIBRARY,
     SUBSYSTEM_REF_IS_OPERATOR_LIBRARY,
     UNRESOLVED_SUBSYSTEM_REF,
@@ -3842,6 +3843,38 @@ def _find_op(node: object, op: str, at: str = "") -> str | None:
     return None
 
 
+#: The ops that arrive at esm 2.6.0 (esm-spec §4.2 "Version gate").
+SPECIAL_FUNCTION_OPS = frozenset({"gamma", "loggamma", "erf", "erfc"})
+
+
+def _find_special_function(node: object, at: str = "") -> tuple[str, str] | None:
+    """Path and op of the first node (pre-order) whose ``op`` is one of
+    :data:`SPECIAL_FUNCTION_OPS`, or ``None``."""
+    if isinstance(node, dict):
+        op = node.get("op")
+        if isinstance(op, str) and op in SPECIAL_FUNCTION_OPS:
+            return at, op
+        for key, child in node.items():
+            hit = _find_special_function(child, f"{at}/{key}")
+            if hit is not None:
+                return hit
+    elif isinstance(node, list):
+        for i, child in enumerate(node):
+            hit = _find_special_function(child, f"{at}/{i}")
+            if hit is not None:
+                return hit
+    return None
+
+
+def _declares_below(data: object, version: tuple[int, int]) -> bool:
+    """Does ``data`` declare an ``esm`` version whose (major, minor) is below
+    ``version``? False when it declares none or one that does not parse."""
+    from .solver import _declared_minor
+
+    declared = _declared_minor(data) if isinstance(data, dict) else None
+    return declared is not None and declared < version
+
+
 def _version_below_v11(data: object) -> bool:
     """Does ``data`` declare an ``esm`` version below 1.1.0?"""
     if not isinstance(data, dict):
@@ -4369,6 +4402,8 @@ def prepare_document_ops(data: object) -> None:
        with one ``deprecated_op`` warning for the document naming every site.
     3. The ``faq`` version gate — ``faq`` arrives at esm 1.1.0 (esm-spec
        §2.2.4, same rule as the top-level ``solver`` block).
+    4. The special-function version gate — ``gamma``, ``loggamma``, ``erf``
+       and ``erfc`` arrive at esm 2.6.0 (esm-spec §4.2 "Version gate").
 
     It also issues the one ``deprecated_system_kind`` warning for a document
     whose models declare ``system_kind: "pde"`` (deprecated at esm 2.4.0).
@@ -4393,3 +4428,13 @@ def prepare_document_ops(data: object) -> None:
             f"declares {declared}. Raise the declared version. "
             "See docs/content/rfcs/faq-node-rename.md."
         )
+    special_at = _find_special_function(data)
+    if special_at is not None and _declares_below(data, (2, 6)):
+        path, op = special_at
+        declared = data.get("esm") if isinstance(data, dict) else None
+        error = ParseError(
+            f"special_function_version_too_old at {path}: the `{op}` op arrives at esm "
+            f"2.6.0; file declares {declared}. Raise the declared version."
+        )
+        error.code = SPECIAL_FUNCTION_VERSION_TOO_OLD
+        raise error

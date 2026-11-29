@@ -1405,7 +1405,8 @@ def _raise_esm_floors(data: object) -> None:
     """Raise an emitted document's declared ``esm`` to the lowest version that
     admits every floored construct it contains (esm-spec §4.7, "Save-time
     version floors"): a ``faq`` node 1.1.0, ``units`` on an expression node
-    1.2.0, ``lb`` / ``ub`` on a model variable 2.1.0. The highest that applies
+    1.2.0, ``lb`` / ``ub`` on a model variable 2.1.0, a ``gamma`` /
+    ``loggamma`` / ``erf`` / ``erfc`` node 2.6.0. The highest that applies
     wins and the declared version is never lowered.
 
     A document can come to contain one of these without ever spelling it: a
@@ -1416,6 +1417,7 @@ def _raise_esm_floors(data: object) -> None:
     """
     if not isinstance(data, dict):
         return
+    from .parse import _find_special_function
     from .solver import _declared_minor
     from .units import first_op_with_units
     from .variable_bounds import _first_bound_pointer
@@ -1427,6 +1429,7 @@ def _raise_esm_floors(data: object) -> None:
         ((1, 1), _contains_faq),
         ((1, 2), lambda d: first_op_with_units(d) is not None),
         ((2, 1), lambda d: _first_bound_pointer(d) is not None),
+        ((2, 6), lambda d: _find_special_function(d) is not None),
     )
     raised = max(
         (floor for floor, present in floors if floor > declared and present(data)),

@@ -33,6 +33,7 @@ import sympy as sp
 from sympy.logic.boolalg import Boolean
 from sympy.printing.numpy import NumPyPrinter
 
+from . import special_functions
 from .error_handling import ErrorCode
 from .esm_types import ExprNode
 
@@ -48,50 +49,23 @@ from .expression import (  # noqa: F401
 from .flatten import FlattenedSystem
 
 # Module-mapping handed to every :func:`_lambdify` call in this tier (which is
-# every lambdify in it — there are no bare ``sp.lambdify`` call sites left) so
-# the ``_ess_numeric_abs`` calls emitted by ``_expr_to_sympy`` resolve to
-# ``numpy.abs`` at runtime, and the ``gamma`` / ``lgamma`` / ``erf`` / ``erfc``
-# calls the printer emits for the ``gamma`` / ``loggamma`` / ``erf`` / ``erfc``
-# ops resolve to scipy's ufuncs (the bare ``math.gamma`` / ``math.lgamma``
-# lambdify would otherwise fall back to are scalar-only, so an array operand
-# would raise, and ``math.erf`` does not exist below Python 3.12, above this
-# binding's floor). scipy is imported LAZILY (the first evaluation of any of
-# these ops): the base install stays scipy-free, and a document that uses one
-# on a machine without scipy fails at evaluation with a message naming the
-# missing package.
-def _scipy_gamma(x):
-    from scipy.special import gamma as _gamma  # noqa: PLC0415 - optional dep
-
-    return _gamma(x)
-
-
-def _scipy_loggamma(x):
-    from scipy.special import gammaln as _gammaln  # noqa: PLC0415 - optional dep
-
-    return _gammaln(x)
-
-
-def _scipy_erf(x):
-    from scipy.special import erf as _erf  # noqa: PLC0415 - optional dep
-
-    return _erf(x)
-
-
-def _scipy_erfc(x):
-    from scipy.special import erfc as _erfc  # noqa: PLC0415 - optional dep
-
-    return _erfc(x)
-
-
+# every lambdify in it — there are no bare ``sp.lambdify`` call sites left).
+# The opaque placeholders ``_expr_to_sympy`` emits resolve here:
+# ``_ess_numeric_abs`` to ``numpy.abs`` and ``_ess_loggamma`` (ln|Γ|) to the
+# binding's log-gamma. numpy has no ``gamma`` / ``erf`` / ``erfc``, and
+# ``polygamma`` is what SymPy writes for the derivative of ``gamma`` /
+# ``loggamma``; all of them resolve to :mod:`.special_functions` (the standard
+# library on scalars, scipy or the standard library elementwise on arrays;
+# polygamma needs scipy).
 _LAMBDIFY_MODULES = [
     {
         "_ess_numeric_abs": np.abs,
-        "gamma": _scipy_gamma,
-        # the printer spells `loggamma` as `lgamma` (SymPy's numpy known
-        # function name), so the dict key is the printed name, not the op.
-        "lgamma": _scipy_loggamma,
-        "erf": _scipy_erf,
-        "erfc": _scipy_erfc,
+        "_ess_loggamma": special_functions.loggamma,
+        "gamma": special_functions.gamma,
+        "erf": special_functions.erf,
+        "erfc": special_functions.erfc,
+        "polygamma": special_functions.polygamma,
+        "digamma": special_functions.digamma,
     },
     "numpy",
 ]
@@ -294,7 +268,45 @@ def _lambdify(
         }
     )
     cse_arg: Any = _boolean_aware_cse(printer) if cse else False
-    return sp.lambdify(args, expr, modules=modules, printer=printer, cse=cse_arg)
+    # Every symbol becomes a private name before printing. A model variable
+    # may share its name with a function the printer writes bare (esm-spec
+    # §4.1: op names and variable names are distinct namespaces), and lambdify
+    # binds each symbol's NAME in the generated module's namespace, over the
+    # module functions: a parameter `gamma` beside `gamma(x)`, or `exp` beside
+    # `exp(x)`, would otherwise call the parameter. ``dummify`` alone renames
+    # only the parameters, not those namespace entries.
+    symbols: set[sp.Symbol] = set()
+    _collect_symbols(args, symbols)
+    _collect_symbols(expr, symbols)
+    private = {s: sp.Dummy() for s in symbols}
+    return sp.lambdify(
+        _rename_symbols(args, private),
+        _rename_symbols(expr, private),
+        modules=modules,
+        printer=printer,
+        cse=cse_arg,
+    )
+
+
+def _collect_symbols(obj: Any, out: set[sp.Symbol]) -> None:
+    """Add the symbols of a lambdify argument or expression (nested lists and
+    tuples of SymPy objects) to ``out``."""
+    if isinstance(obj, (list, tuple)):
+        for item in obj:
+            _collect_symbols(item, out)
+    elif isinstance(obj, sp.Symbol):
+        out.add(obj)
+    elif isinstance(obj, sp.Basic) or hasattr(obj, "free_symbols"):
+        out.update(s for s in obj.free_symbols if isinstance(s, sp.Symbol))
+
+
+def _rename_symbols(obj: Any, private: dict[sp.Symbol, sp.Symbol]) -> Any:
+    """``obj`` with every symbol replaced by its private name."""
+    if isinstance(obj, (list, tuple)):
+        return type(obj)(_rename_symbols(item, private) for item in obj)
+    if hasattr(obj, "xreplace"):
+        return obj.xreplace(private)
+    return obj
 
 
 def _topo_sort(names: list[str], deps: dict[str, list[str]], label: str) -> list[str]:

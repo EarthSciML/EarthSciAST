@@ -324,6 +324,38 @@ class _ess_numeric_abs(sp.Function):
         return None
 
 
+class _ess_loggamma(sp.Function):
+    """``ln|Γ(x)|``, the ``loggamma`` op (esm-spec §4.2).
+
+    SymPy's own :class:`sympy.loggamma` is the principal branch of the COMPLEX
+    log-gamma — ``loggamma(-1/2)`` is ``log(2*sqrt(pi)) - I*pi`` — which is not
+    the op: the op drops the sign of Γ on the negative non-integers and is real
+    wherever Γ is finite. This opaque function keeps the op's meaning:
+
+    * a Float argument evaluates to ``log|Γ(x)|``, and ``evalf`` of any number
+      does the same;
+    * its derivative is ``polygamma(0, x)`` (ψ(x)), which is the derivative of
+      ``ln|Γ|`` at every non-pole x;
+    * lambdify resolves it to the binding's log-gamma through the module dict
+      (``_LAMBDIFY_MODULES`` in :mod:`.sympy_bridge`), and :func:`from_sympy`
+      maps it back to ``loggamma``.
+    """
+
+    @classmethod
+    def eval(cls, arg):
+        if arg.is_Float:
+            return sp.log(sp.Abs(sp.gamma(arg)))
+        return None
+
+    def fdiff(self, argindex=1):
+        if argindex != 1:
+            raise sp.ArgumentIndexError(self, argindex)
+        return sp.polygamma(0, self.args[0])
+
+    def _eval_evalf(self, prec):
+        return sp.log(sp.Abs(sp.gamma(self.args[0])))._eval_evalf(prec)
+
+
 # Pure unary math/logical ops: each takes exactly 1 ESM argument and maps to a
 # single SymPy callable applied to it. The second tuple element is the display
 # name used in the arity error so the message text is preserved verbatim (e.g.
@@ -355,7 +387,7 @@ _UNARY_SYMPY_IMPL: dict[str, tuple] = {
     "acosh": (sp.acosh, "acosh"),
     "atanh": (sp.atanh, "atanh"),
     "gamma": (sp.gamma, "gamma"),
-    "loggamma": (sp.loggamma, "loggamma"),
+    "loggamma": (_ess_loggamma, "loggamma"),
     "erf": (sp.erf, "erf"),
     "erfc": (sp.erfc, "erfc"),
     "not": (sp.Not, "not"),
@@ -733,6 +765,7 @@ _FROM_SYMPY_UNARY: dict[str, str] = {
     "atanh": "atanh",
     "gamma": "gamma",
     "loggamma": "loggamma",
+    "_ess_loggamma": "loggamma",
     "erf": "erf",
     "erfc": "erfc",
     "sign": "sign",
@@ -824,6 +857,16 @@ def from_sympy(sympy_expr: sp.Expr) -> Expr:
             args=[from_sympy(sympy_expr.args[0])],
         )
 
+    # The derivative of `gamma` / `loggamma` is digamma (SymPy spells it
+    # `polygamma(0, x)`), which no core op spells: refuse rather than write an
+    # op nothing evaluates.
+    if func_name in ("polygamma", "digamma", "trigamma"):
+        raise UnsupportedConstructError(
+            func_name,
+            "(the derivative of `gamma` or `loggamma`; the evaluable core has no "
+            "digamma or polygamma op, esm-spec §4.2)",
+            "conversion from SymPy",
+        )
     # Boolean constants -> number.
     if sympy_expr.__class__.__name__ in ("BooleanTrue", "BooleanFalse"):
         return float(sympy_expr)

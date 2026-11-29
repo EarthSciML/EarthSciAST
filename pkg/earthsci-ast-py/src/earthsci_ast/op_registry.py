@@ -276,8 +276,9 @@ _ALL: tuple[OpSpec, ...] = (
         "unary",
         arity_bounds=(1, 1),
         note="Γ(x), the gamma function (esm-spec §4.2). Evaluated by the "
-        "binding's standard-library gamma (`scipy.special.gamma` on arrays, "
-        "`math.gamma` on scalars); at a non-positive integer the pole is "
+        "standard library (`math.gamma` on scalars; `scipy.special.gamma`, "
+        "or `math.gamma` elementwise without scipy, on arrays); at a "
+        "non-positive integer the pole is "
         "binding-defined (±Inf or NaN).",
     ),
     OpSpec(
@@ -286,8 +287,9 @@ _ALL: tuple[OpSpec, ...] = (
         "unary",
         arity_bounds=(1, 1),
         note="ln|Γ(x)|, the log-gamma function (esm-spec §4.2). Evaluated by "
-        "the binding's standard-library log-gamma (`scipy.special.gammaln` on "
-        "arrays, `math.lgamma` on scalars).",
+        "the standard library (`math.lgamma` on scalars; "
+        "`scipy.special.gammaln`, or `math.lgamma` elementwise without scipy, "
+        "on arrays).",
     ),
     OpSpec(
         "erf",
@@ -295,10 +297,9 @@ _ALL: tuple[OpSpec, ...] = (
         "unary",
         arity_bounds=(1, 1),
         note="erf(x), the error function (esm-spec §4.2). Evaluated by the "
-        "binding's standard-library error function (`scipy.special.erf` on "
-        "arrays and scalars alike; `math.erf` exists only on Python ≥ 3.12, "
-        "below the binding's floor, so scipy carries the scalar path too). "
-        "Defined for every real argument.",
+        "standard library (`math.erf` on scalars; `scipy.special.erf`, or "
+        "`math.erf` elementwise without scipy, on arrays). Defined for every "
+        "real argument.",
     ),
     OpSpec(
         "erfc",
@@ -307,7 +308,9 @@ _ALL: tuple[OpSpec, ...] = (
         arity_bounds=(1, 1),
         note="erfc(x) = 1 − erf(x), the complementary error function "
         "(esm-spec §4.2). Evaluated by the binding's standard library "
-        "(`scipy.special.erfc`); the numerically safe spelling of the tail — "
+        "(`math.erfc` on scalars; `scipy.special.erfc`, or `math.erfc` "
+        "elementwise without scipy, on arrays); the numerically safe "
+        "spelling of the tail — "
         "the identity erf(x) = 1 − erfc(x) loses the tail to rounding.",
     ),
     OpSpec(

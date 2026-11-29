@@ -1,7 +1,7 @@
 """esm-spec §4.2: the `erf` (error function) and `erfc` (complementary error
 function) elementary functions, as evaluated by the binding's standard library
-(scipy's special functions; `math.erf`/`math.erfc` exist only on Python ≥ 3.12,
-above this binding's floor, so scipy carries the scalar path too).
+(`math.erf`/`math.erfc` on scalars; on arrays `scipy.special` when scipy is
+installed, else the same `math` functions elementwise).
 
 The reference values are arithmetic: erf(0.5) = 0.5204998778130465…,
 erf(2) = 0.9953222650189527…, and erfc(10) = 2.0884875837625446…e−45 are
@@ -56,13 +56,10 @@ def test_erfc_values(x: float, want: float) -> None:
     assert _eval("erfc", x) == pytest.approx(want, rel=1e-15)
 
 
-def test_erf_matches_scipy_on_scalars() -> None:
-    from scipy.special import erf as scipy_erf
-    from scipy.special import erfc as scipy_erfc
-
+def test_erf_is_math_erf_on_scalars() -> None:
     for x in (0.001, 0.5, 1.0, 2.0, -0.5, -2.3, 10.0):
-        assert _eval("erf", x) == pytest.approx(scipy_erf(x), rel=1e-15)
-        assert _eval("erfc", x) == pytest.approx(scipy_erfc(x), rel=1e-15)
+        assert _eval("erf", x) == math.erf(x)
+        assert _eval("erfc", x) == math.erfc(x)
 
 
 def test_complement_identity() -> None:
@@ -93,7 +90,8 @@ def test_limits() -> None:
     argument, including negative ones (unlike gamma, no poles)."""
     assert _eval("erf", 27.0) == 1.0
     assert _eval("erf", -27.0) == -1.0
-    assert _eval("erfc", 27.0) == 0.0
+    assert 0.0 < _eval("erfc", 27.0) < 1e-317  # the subnormal tail survives
+    assert _eval("erfc", 30.0) == 0.0
     assert _eval("erf", 0.0) == 0.0
     assert _eval("erfc", 0.0) == 1.0
 
@@ -128,6 +126,22 @@ def test_erf_handles_arrays() -> None:
     np.testing.assert_allclose(out, [0.5204998778130465, 0.9953222650189527], rtol=1e-15)
     ec = eval_expr(ExprNode(op="erfc", args=["lg"]), ctx)
     np.testing.assert_allclose(ec, [2.0884875837625446e-45, 0.4795001221869535], rtol=1e-15)
+
+
+def test_arrays_without_scipy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """scipy is optional: without it an array goes through `math.erf` /
+    `math.erfc` elementwise, with the same values."""
+    from earthsci_ast import special_functions
+
+    monkeypatch.setattr(special_functions, "_scipy_special", lambda: None)
+    ctx = _array_ctx(xs=np.array([0.5, 2.0, -1.0]))
+    np.testing.assert_array_equal(
+        eval_expr(ExprNode(op="erf", args=["xs"]), ctx), [math.erf(v) for v in (0.5, 2.0, -1.0)]
+    )
+    np.testing.assert_array_equal(
+        eval_expr(ExprNode(op="erfc", args=["xs"]), ctx),
+        [math.erfc(v) for v in (0.5, 2.0, -1.0)],
+    )
 
 
 def test_dimensioned_argument_is_an_error() -> None:

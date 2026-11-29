@@ -35,7 +35,7 @@ from typing import Any, Callable
 
 import numpy as np
 
-from . import broad_phase, op_registry, recurrence
+from . import broad_phase, op_registry, recurrence, special_functions
 from . import compiler as _compiler
 from .cadence import Partition
 from .cadence import partition as _partition_model
@@ -380,22 +380,6 @@ def _resolve_symbol(name: str, ctx: EvalContext) -> float | np.ndarray:
         raise NumpyInterpreterError(f"Unresolved symbol: {name!r}") from exc
 
 
-#: scipy is NOT a base dependency (esm-libraries-spec §2.5.9 keeps the solver
-#: optional), and `gamma`/`loggamma`/`erf`/`erfc` are the elementary functions
-#: numpy does not carry — numpy 2.x removed even `np.math` — and `math.erf`
-#: exists only on Python ≥ 3.12, above this binding's floor, so `erf`/`erfc`
-#: use scipy on the SCALAR path too. The special-functions module is therefore
-#: imported LAZILY, on the first evaluation of any of these ops: the base
-#: install stays scipy-free, and a document that uses one on a machine without
-#: scipy fails at the evaluation with a message naming the missing package
-#: rather than at import of the whole binding.
-@functools.lru_cache(maxsize=None)
-def _scipy_special():
-    from scipy import special  # noqa: PLC0415 - optional dependency, lazy
-
-    return special
-
-
 # Unary elementary op -> numpy ufunc. VALUES local (op_registry is a numpy-free
 # leaf); the KEY SET is DERIVED from the registry's unary-elementary ops just
 # below, so it cannot drift. Building the live dict by iterating that key set
@@ -418,10 +402,12 @@ _SCALAR_FUNCS_IMPL: dict[str, Callable] = {
     "asinh": np.arcsinh,
     "acosh": np.arccosh,
     "atanh": np.arctanh,
-    "gamma": lambda x: _scipy_special().gamma(x),
-    "loggamma": lambda x: _scipy_special().gammaln(x),
-    "erf": lambda x: _scipy_special().erf(x),
-    "erfc": lambda x: _scipy_special().erfc(x),
+    # numpy has no special functions: the standard library on a scalar,
+    # scipy (or the standard library elementwise) on an array.
+    "gamma": special_functions.gamma,
+    "loggamma": special_functions.loggamma,
+    "erf": special_functions.erf,
+    "erfc": special_functions.erfc,
     "floor": np.floor,
     "ceil": np.ceil,
     "sign": np.sign,
