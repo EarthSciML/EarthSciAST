@@ -1144,10 +1144,10 @@ impl Solution {
     /// Throws for a name that is not an array variable of this solution (read
     /// a scalar with `get` or `observed`).
     pub fn field(&self, name: &str) -> Result<JsValue, JsValue> {
-        let (field_name, shape, lower, data) = match self.inner.field(name) {
-            Some(f) => (f.name, f.shape, f.lower, f.data),
-            None => self.observed_field_block(name)?,
-        };
+        let f = self.inner.field(name).ok_or_else(|| {
+            JsValue::from_str(&format!("field({name}): no array variable named '{name}'"))
+        })?;
+        let (field_name, shape, lower, data) = (f.name, f.shape, f.lower, f.data);
         let out = js_sys::Object::new();
         let set = |k: &str, v: &JsValue| js_sys::Reflect::set(&out, &JsValue::from_str(k), v);
         set("name", &JsValue::from_str(&field_name))?;
@@ -1213,42 +1213,5 @@ impl Solution {
     /// Solver provenance and step counters.
     pub fn metadata(&self) -> Result<JsValue, JsValue> {
         to_js(&metadata_json(&self.inner))
-    }
-}
-
-#[cfg(feature = "solve")]
-impl Solution {
-    /// [`Solution::field`] for an observed array: its per-cell observed names
-    /// gathered the way [`crate::Solution::field`] gathers state rows.
-    #[allow(clippy::type_complexity)]
-    fn observed_field_block(
-        &self,
-        name: &str,
-    ) -> Result<(String, Vec<usize>, Vec<i64>, Vec<f64>), JsValue> {
-        let names = self.problem.observed_variable_names();
-        let layout = crate::simulate::FieldLayout::of(
-            &names,
-            name,
-            self.inner.metadata.namespace.as_deref(),
-            None,
-        )
-        .ok_or_else(|| {
-            JsValue::from_str(&format!("field({name}): no array variable named '{name}'"))
-        })?;
-        let wanted: Vec<String> = layout.rows.iter().map(|&(r, _)| names[r].clone()).collect();
-        let rows = crate::problem::observed_trajectories(&self.problem, &self.inner, &wanted)
-            .map_err(js_err(&format!("field({name})")))?;
-        let by_name: std::collections::HashMap<String, Vec<f64>> = rows.into_iter().collect();
-        let nt = self.inner.time.len();
-        let cells = layout.n_cells();
-        let mut data = vec![f64::NAN; nt * cells];
-        for (&(_, offset), n) in layout.rows.iter().zip(&wanted) {
-            if let Some(row) = by_name.get(n) {
-                for (k, v) in row.iter().enumerate().take(nt) {
-                    data[k * cells + offset] = *v;
-                }
-            }
-        }
-        Ok((layout.name, layout.shape, layout.lower, data))
     }
 }
