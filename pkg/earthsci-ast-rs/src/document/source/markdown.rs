@@ -441,7 +441,9 @@ pub fn fence_at(u: &[char]) -> Option<(RItem, &[char])> {
 // ## Templates and rules
 
 /// `Md.dTmpl`.
-pub const D_TMPL: &str = ":::template{";
+pub const D_TMPL: &str = ":::operator{";
+/// `Md.dTmplOld`: the spelling before esm 2.4.0, still read and never printed.
+pub const D_TMPL_OLD: &str = ":::template{";
 /// `Md.dRuleC`.
 pub const D_RULE_C: &str = ":::rule{";
 /// `Md.tmHeadL`.
@@ -630,8 +632,8 @@ pub fn math_at(u: &[char]) -> Option<(RItem, &[char])> {
     }
 }
 
-/// `Md.tmContAt`: a template or rule with other fields, after `:::template{`
-/// or `:::rule{`.
+/// `Md.tmContAt`: a template or rule with other fields, after `:::operator{`
+/// (or the old `:::template{`) or `:::rule{`.
 pub fn tm_cont_at(u: &[char]) -> Option<(RItem, &[char])> {
     let (as_, r) = p_attrs(u)?;
     let ['\n', r1 @ ..] = r else { return None };
@@ -804,6 +806,7 @@ pub fn block_open(s: &[char]) -> bool {
         || pre_s(D_PLOT, s)
         || pre_s(D_SUB, s)
         || pre_s(D_TMPL, s)
+        || pre_s(D_TMPL_OLD, s)
         || pre_s(D_RULE_C, s)
 }
 
@@ -827,7 +830,7 @@ pub fn block_at(s: &[char]) -> Option<(RItem, &[char])> {
         plot_at(d(7))
     } else if pre_s(D_SUB, s) {
         sub_at(d(12))
-    } else if pre_s(D_TMPL, s) {
+    } else if pre_s(D_TMPL, s) || pre_s(D_TMPL_OLD, s) {
         tm_cont_at(d(12))
     } else if pre_s(D_RULE_C, s) {
         tm_cont_at(d(8))

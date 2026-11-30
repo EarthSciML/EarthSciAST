@@ -34,7 +34,9 @@ const O_INIT = '#initialization['
 const O_CONS = '#constraints['
 const O_PLOT = '#plot('
 const O_SUB = '#subsystem('
-const O_TMPL = '#template('
+const O_TMPL = '#operator('
+/** `Typ.oTmplOld`: the spelling before esm 2.4.0, still read and never printed. */
+const O_TMPL_OLD = '#template('
 const O_RULE = '#rule('
 
 /** `Typ.oRole`. */
@@ -487,6 +489,7 @@ const BLOCK_OPENS = [
   O_PLOT,
   O_SUB,
   O_TMPL,
+  O_TMPL_OLD,
   O_RULE,
 ]
 
@@ -553,7 +556,7 @@ function eqAt(cs: Chars, i: number): Read<RItem> {
   return [dispItem(str(cs, i, e - 1)), rest]
 }
 
-/** `Typ.tmplAtT`: a template with other fields, after `#template(`. */
+/** `Typ.tmplAtT`: a template with other fields, after `#operator(` (or the old `#template(`). */
 function tmplAtT(cs: Chars, i: number): Read<RItem> {
   const as = pArgsFirst(cs, i)
   if (as === undefined) return undefined
@@ -633,6 +636,7 @@ function blockAt(cs: Chars, i: number): Read<RItem> {
   if (at(O_PLOT)) return plotAtT(cs, i + O_PLOT.length)
   if (at(O_SUB)) return subAtT(cs, i + O_SUB.length)
   if (at(O_TMPL)) return tmplAtT(cs, i + O_TMPL.length)
+  if (at(O_TMPL_OLD)) return tmplAtT(cs, i + O_TMPL_OLD.length)
   if (at(O_RULE)) return ruleAtT(cs, i + O_RULE.length)
   return eqAt(cs, Math.min(i + O_EQ.length, cs.length))
 }

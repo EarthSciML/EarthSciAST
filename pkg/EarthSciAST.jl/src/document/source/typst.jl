@@ -38,7 +38,9 @@ const O_INIT = "#initialization["
 const O_CONS = "#constraints["
 const O_PLOT = "#plot("
 const O_SUB = "#subsystem("
-const O_TMPL = "#template("
+const O_TMPL = "#operator("
+# `Typ.oTmplOld`: the spelling before esm 2.4.0, still read and never printed.
+const O_TMPL_OLD = "#template("
 const O_RULE = "#rule("
 
 """`Typ.oRole`."""
@@ -590,7 +592,8 @@ end
 # ## The lexer
 
 const BLOCK_OPENERS = (
-    O_BLOCK, O_MODEL, O_RS, O_EQ, O_CE, O_RXN, O_INIT, O_CONS, O_PLOT, O_SUB, O_TMPL, O_RULE,
+    O_BLOCK, O_MODEL, O_RS, O_EQ, O_CE, O_RXN, O_INIT, O_CONS, O_PLOT, O_SUB, O_TMPL, O_TMPL_OLD,
+    O_RULE,
 )
 
 """`Typ.descOpen`: a description opener, `#description[` or `#description(`
@@ -663,7 +666,8 @@ function eq_at(u::Chars)
     return disp_item(view(body, 1:(length(body) - 1))), rest
 end
 
-"""`Typ.tmplAtT`: a template with other fields, after `#template(`."""
+"""`Typ.tmplAtT`: a template with other fields, after `#operator(` (or the old
+`#template(`)."""
 function tmpl_at_t(u::Chars)
     a = p_args_first(u)
     a === nothing && return nothing
@@ -755,6 +759,7 @@ function block_at(s::Chars)
     pre_s(O_PLOT, s) && return plot_at_t(d(O_PLOT))
     pre_s(O_SUB, s) && return sub_at_t(d(O_SUB))
     pre_s(O_TMPL, s) && return tmpl_at_t(d(O_TMPL))
+    pre_s(O_TMPL_OLD, s) && return tmpl_at_t(d(O_TMPL_OLD))
     pre_s(O_RULE, s) && return rule_at_t(d(O_RULE))
     return eq_at(sdrop(s, length(O_EQ)))
 end

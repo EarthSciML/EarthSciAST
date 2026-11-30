@@ -82,7 +82,9 @@ O_INIT = "#initialization["
 O_CONS = "#constraints["
 O_PLOT = "#plot("
 O_SUB = "#subsystem("
-O_TMPL = "#template("
+O_TMPL = "#operator("
+#: ``Typ.oTmplOld``: the spelling before esm 2.4.0, still read and never printed.
+O_TMPL_OLD = "#template("
 O_RULE = "#rule("
 
 O_ROLE = {INIT: O_INIT, CONS: O_CONS, EQN: O_EQ}
@@ -537,7 +539,7 @@ def _label_ok(sl: str) -> bool:
 
 _BLOCK_OPENS = (
     O_DESC + "[", O_DESC + "(", O_BLOCK, O_MODEL, O_RS, O_EQ, O_CE, O_RXN, O_INIT, O_CONS, O_PLOT, O_SUB, O_TMPL,
-    O_RULE,
+    O_TMPL_OLD, O_RULE,
 )  # fmt: skip
 
 
@@ -601,7 +603,8 @@ def _eq_at(s: str, i: int):
 
 
 def _tmpl_at_t(s: str, i: int):
-    """``Typ.tmplAtT``: a template with other fields, after ``#template(``."""
+    """``Typ.tmplAtT``: a template with other fields, after ``#operator(``
+    (or the old ``#template(``)."""
     r = p_args_first(s, i)
     if r is None or not s.startswith("[$ ", r[1]):
         return None
@@ -694,6 +697,8 @@ def _block_at(s: str, i: int):
         return _sub_at_t(s, i + len(O_SUB))
     if st(O_TMPL, i):
         return _tmpl_at_t(s, i + len(O_TMPL))
+    if st(O_TMPL_OLD, i):
+        return _tmpl_at_t(s, i + len(O_TMPL_OLD))
     if st(O_RULE, i):
         return _rule_at_t(s, i + len(O_RULE))
     return _eq_at(s, min(i + len(O_EQ), len(s)))

@@ -214,18 +214,36 @@
     {
       "id": "template_description",
       "kind": "print",
-      "description": "A template with other fields sits in a template container directive holding them (Typst #template).",
+      "description": "A template with other fields sits in an operator container directive holding them (Typst #operator).",
       "esm": {"esm": "2.4.0", "metadata": {"name": "fixture"}, "models": {"M": {"equations": [{"lhs": {"args": ["c"], "op": "D", "wrt": "t"}, "rhs": {"args": [{"args": ["u", "c"], "op": "*"}], "op": "-"}}], "operators": {"loss": {"body": {"args": [{"args": ["r", "v"], "op": "*"}], "op": "-"}, "description": "First-order loss.", "params": ["r", "v"]}}, "variables": {"c": {"default": 0, "type": "unknown", "units": "kg/m^3"}, "u": {"default": 1, "type": "parameter", "units": "m/s"}}}}},
-      "markdown": "---\nesm: \"2.4.0\"\nname: \"fixture\"\n---\n\n::model[M]\n\n:var[$c$]{default=0 units=\"kg/m^3\"}\n\n:param[$u$]{default=1 units=\"m/s\"}\n\n$$\n\\frac{\\mathrm{d} c}{\\mathrm{d} t} = -u c\n$$\n\n:::template{description=\"First-order loss.\"}\n$$\n\\operatorname{loss}(r, v) \\coloneqq -r v\n$$\n:::\n",
-      "typst": "#import \"@preview/esm:0.1.0\": *\n#show: esm-document.with(esm: \"2.4.0\", name: \"fixture\")\n\n#model(\"M\")\n\n#var($c$, default: 0, units: \"kg/m^3\")\n\n#param($u$, default: 1, units: \"m/s\")\n\n$ (dif c)/(dif t) = -u c $\n\n#template(description: \"First-order loss.\")[$ op(\"loss\")(r, v) := -r v $]\n"
+      "markdown": "---\nesm: \"2.4.0\"\nname: \"fixture\"\n---\n\n::model[M]\n\n:var[$c$]{default=0 units=\"kg/m^3\"}\n\n:param[$u$]{default=1 units=\"m/s\"}\n\n$$\n\\frac{\\mathrm{d} c}{\\mathrm{d} t} = -u c\n$$\n\n:::operator{description=\"First-order loss.\"}\n$$\n\\operatorname{loss}(r, v) \\coloneqq -r v\n$$\n:::\n",
+      "typst": "#import \"@preview/esm:0.1.0\": *\n#show: esm-document.with(esm: \"2.4.0\", name: \"fixture\")\n\n#model(\"M\")\n\n#var($c$, default: 0, units: \"kg/m^3\")\n\n#param($u$, default: 1, units: \"m/s\")\n\n$ (dif c)/(dif t) = -u c $\n\n#operator(description: \"First-order loss.\")[$ op(\"loss\")(r, v) := -r v $]\n"
+    },
+    {
+      "id": "template_container_old_spelling_md",
+      "kind": "variant",
+      "description": "The container's spelling before esm 2.4.0 renamed expression templates to defined operators, :::template{, is still read; the printer writes :::operator{.",
+      "surface": "markdown",
+      "input": "---\nesm: \"2.4.0\"\nname: \"fixture\"\n---\n\n::model[M]\n\n:var[$c$]{default=0 units=\"kg/m^3\"}\n\n:param[$u$]{default=1 units=\"m/s\"}\n\n$$\n\\frac{\\mathrm{d} c}{\\mathrm{d} t} = -u c\n$$\n\n:::template{description=\"First-order loss.\"}\n$$\n\\operatorname{loss}(r, v) \\coloneqq -r v\n$$\n:::\n",
+      "esm": {"esm": "2.4.0", "metadata": {"name": "fixture"}, "models": {"M": {"equations": [{"lhs": {"args": ["c"], "op": "D", "wrt": "t"}, "rhs": {"args": [{"args": ["u", "c"], "op": "*"}], "op": "-"}}], "operators": {"loss": {"body": {"args": [{"args": ["r", "v"], "op": "*"}], "op": "-"}, "description": "First-order loss.", "params": ["r", "v"]}}, "variables": {"c": {"default": 0, "type": "unknown", "units": "kg/m^3"}, "u": {"default": 1, "type": "parameter", "units": "m/s"}}}}},
+      "canonical": "---\nesm: \"2.4.0\"\nname: \"fixture\"\n---\n\n::model[M]\n\n:var[$c$]{default=0 units=\"kg/m^3\"}\n\n:param[$u$]{default=1 units=\"m/s\"}\n\n$$\n\\frac{\\mathrm{d} c}{\\mathrm{d} t} = -u c\n$$\n\n:::operator{description=\"First-order loss.\"}\n$$\n\\operatorname{loss}(r, v) \\coloneqq -r v\n$$\n:::\n"
+    },
+    {
+      "id": "template_container_old_spelling_typst",
+      "kind": "variant",
+      "description": "The wrapper's spelling before esm 2.4.0 renamed expression templates to defined operators, #template(, is still read; the printer writes #operator(.",
+      "surface": "typst",
+      "input": "#import \"@preview/esm:0.1.0\": *\n#show: esm-document.with(esm: \"2.4.0\", name: \"fixture\")\n\n#model(\"M\")\n\n#var($c$, default: 0, units: \"kg/m^3\")\n\n#param($u$, default: 1, units: \"m/s\")\n\n$ (dif c)/(dif t) = -u c $\n\n#template(description: \"First-order loss.\")[$ op(\"loss\")(r, v) := -r v $]\n",
+      "esm": {"esm": "2.4.0", "metadata": {"name": "fixture"}, "models": {"M": {"equations": [{"lhs": {"args": ["c"], "op": "D", "wrt": "t"}, "rhs": {"args": [{"args": ["u", "c"], "op": "*"}], "op": "-"}}], "operators": {"loss": {"body": {"args": [{"args": ["r", "v"], "op": "*"}], "op": "-"}, "description": "First-order loss.", "params": ["r", "v"]}}, "variables": {"c": {"default": 0, "type": "unknown", "units": "kg/m^3"}, "u": {"default": 1, "type": "parameter", "units": "m/s"}}}}},
+      "canonical": "#import \"@preview/esm:0.1.0\": *\n#show: esm-document.with(esm: \"2.4.0\", name: \"fixture\")\n\n#model(\"M\")\n\n#var($c$, default: 0, units: \"kg/m^3\")\n\n#param($u$, default: 1, units: \"m/s\")\n\n$ (dif c)/(dif t) = -u c $\n\n#operator(description: \"First-order loss.\")[$ op(\"loss\")(r, v) := -r v $]\n"
     },
     {
       "id": "definition_defines_units",
       "kind": "print",
-      "description": "A definition with defines and a unit expression (esm-spec 9.6.1): both are attributes of the template container, defines a string and the unit expression its JSON value.",
+      "description": "A definition with defines and a unit expression (esm-spec 9.6.1): both are attributes of the operator container, defines a string and the unit expression its JSON value.",
       "esm": {"esm": "2.4.0", "metadata": {"name": "fixture"}, "models": {"M": {"equations": [{"lhs": {"args": ["c"], "op": "D", "wrt": "t"}, "rhs": {"args": [{"args": ["u", "c"], "op": "*"}], "op": "-"}}], "operators": {"ddx_central": {"body": {"args": [{"args": ["f", "f"], "op": "-"}, "d"], "op": "/"}, "defines": "partial", "params": ["f", "d"], "units": {"args": ["f", "d"], "op": "/"}}}, "variables": {"c": {"default": 0, "type": "unknown", "units": "kg/m^3"}, "u": {"default": 1, "type": "parameter", "units": "m/s"}}}}},
-      "markdown": "---\nesm: \"2.4.0\"\nname: \"fixture\"\n---\n\n::model[M]\n\n:var[$c$]{default=0 units=\"kg/m^3\"}\n\n:param[$u$]{default=1 units=\"m/s\"}\n\n$$\n\\frac{\\mathrm{d} c}{\\mathrm{d} t} = -u c\n$$\n\n:::template{defines=\"partial\" units='{args: [\"f\", \"d\"], op: \"/\"}'}\n$$\n\\operatorname{ddx\\_central}(f, \\mathit{d}) \\coloneqq \\frac{f - f}{d}\n$$\n:::\n",
-      "typst": "#import \"@preview/esm:0.1.0\": *\n#show: esm-document.with(esm: \"2.4.0\", name: \"fixture\")\n\n#model(\"M\")\n\n#var($c$, default: 0, units: \"kg/m^3\")\n\n#param($u$, default: 1, units: \"m/s\")\n\n$ (dif c)/(dif t) = -u c $\n\n#template(defines: \"partial\", units: (\n  args: (\n    \"f\",\n    \"d\",\n  ),\n  op: \"/\",\n))[$ op(\"ddx_central\")(f, italic(\"d\")) := (f - f)/d $]\n"
+      "markdown": "---\nesm: \"2.4.0\"\nname: \"fixture\"\n---\n\n::model[M]\n\n:var[$c$]{default=0 units=\"kg/m^3\"}\n\n:param[$u$]{default=1 units=\"m/s\"}\n\n$$\n\\frac{\\mathrm{d} c}{\\mathrm{d} t} = -u c\n$$\n\n:::operator{defines=\"partial\" units='{args: [\"f\", \"d\"], op: \"/\"}'}\n$$\n\\operatorname{ddx\\_central}(f, \\mathit{d}) \\coloneqq \\frac{f - f}{d}\n$$\n:::\n",
+      "typst": "#import \"@preview/esm:0.1.0\": *\n#show: esm-document.with(esm: \"2.4.0\", name: \"fixture\")\n\n#model(\"M\")\n\n#var($c$, default: 0, units: \"kg/m^3\")\n\n#param($u$, default: 1, units: \"m/s\")\n\n$ (dif c)/(dif t) = -u c $\n\n#operator(defines: \"partial\", units: (\n  args: (\n    \"f\",\n    \"d\",\n  ),\n  op: \"/\",\n))[$ op(\"ddx_central\")(f, italic(\"d\")) := (f - f)/d $]\n"
     },
     {
       "id": "rule",

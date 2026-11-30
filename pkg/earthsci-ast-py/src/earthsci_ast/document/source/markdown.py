@@ -85,7 +85,9 @@ D_INIT = ":::initialization"
 D_CONS = ":::constraints"
 D_END = ":::"
 D_SUB = "::subsystem["
-D_TMPL = ":::template{"
+D_TMPL = ":::operator{"
+#: ``Md.dTmplOld``: the spelling before esm 2.4.0, still read and never printed.
+D_TMPL_OLD = ":::template{"
 D_RULE_C = ":::rule{"
 
 D_ROLE = {INIT: D_INIT, CONS: D_CONS, EQN: D_END}
@@ -488,7 +490,7 @@ def _math_at(s: str, i: int):
 
 def _tm_cont_at(s: str, i: int):
     """``Md.tmContAt``: a template or rule with other fields, after
-    ``:::template{`` or ``:::rule{``."""
+    ``:::operator{`` (or the old ``:::template{``) or ``:::rule{``."""
     r = p_attrs(s, i)
     if r is None:
         return None
@@ -631,7 +633,7 @@ def _cont_at(s: str, i: int):
 
 # ## The lexer
 
-_BLOCK_OPENS = (FENCE_ESM, DD, D_MODEL, D_RS, D_PLOT, D_SUB, D_TMPL, D_RULE_C)
+_BLOCK_OPENS = (FENCE_ESM, DD, D_MODEL, D_RS, D_PLOT, D_SUB, D_TMPL, D_TMPL_OLD, D_RULE_C)
 
 
 def _block_at(s: str, i: int):
@@ -649,6 +651,8 @@ def _block_at(s: str, i: int):
     if s.startswith(D_SUB, i):
         return _sub_at(s, i + 12)
     if s.startswith(D_TMPL, i):
+        return _tm_cont_at(s, i + 12)
+    if s.startswith(D_TMPL_OLD, i):
         return _tm_cont_at(s, i + 12)
     if s.startswith(D_RULE_C, i):
         return _tm_cont_at(s, i + 8)

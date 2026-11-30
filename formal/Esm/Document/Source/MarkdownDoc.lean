@@ -213,7 +213,7 @@ theorem render_append (a b : List Seg) : render (a ++ b) = render a ++ render b 
 
 theorem inert_nl (bol : Bool) (t : List Char) : Inert bol ['\n'] t := by
   refine ⟨?_, ?_, ?_, ?_, ?_, by decide, trivial⟩
-  · simp [blockOpen, fenceEsm, dd, dModel, dRs, dPlot, dSub, dTmpl, dRuleC, pre]
+  · simp [blockOpen, fenceEsm, dd, dModel, dRs, dPlot, dSub, dTmpl, dTmplOld, dRuleC, pre]
   · simp [declOpen, pre]
   · simp [tableOpen, pre]
   · simp [contOpen, dInit_l, dCons_l, pre]

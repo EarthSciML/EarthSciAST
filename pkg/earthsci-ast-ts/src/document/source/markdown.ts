@@ -253,7 +253,9 @@ function fenceAt(cs: Chars, i: number): Read<RItem> {
 
 // ## Templates and rules
 
-const D_TMPL = ':::template{'
+const D_TMPL = ':::operator{'
+/** `Md.dTmplOld`: the spelling before esm 2.4.0, still read and never printed. */
+const D_TMPL_OLD = ':::template{'
 const D_RULE_C = ':::rule{'
 const TM_HEAD_L = '\\operatorname{'
 const TM_DEF = ') \\coloneqq '
@@ -392,7 +394,8 @@ function mathAt(cs: Chars, i: number): Read<RItem> {
   return labelOk(sl) ? [{ i: 'eqn', raw: b }, rest] : undefined
 }
 
-/** `Md.tmContAt`: a template or rule with other fields, after `:::template{` or `:::rule{`. */
+/** `Md.tmContAt`: a template or rule with other fields, after `:::operator{` (or the old
+ * `:::template{`) or `:::rule{`. */
 function tmContAt(cs: Chars, i: number): Read<RItem> {
   const a = pAttrs(cs, i)
   if (a === undefined || cs[a[1]] !== '\n') return undefined
@@ -534,6 +537,7 @@ function blockOpen(cs: Chars, i: number): boolean {
     preS(D_PLOT, cs, i) ||
     preS(D_SUB, cs, i) ||
     preS(D_TMPL, cs, i) ||
+    preS(D_TMPL_OLD, cs, i) ||
     preS(D_RULE_C, cs, i)
   )
 }
@@ -551,7 +555,7 @@ function blockAt(cs: Chars, i: number): Read<RItem> {
   if (preS(D_MODEL, cs, i)) return dirAt('model', cs, d(8))
   if (preS(D_PLOT, cs, i)) return plotAt(cs, d(7))
   if (preS(D_SUB, cs, i)) return subAt(cs, d(12))
-  if (preS(D_TMPL, cs, i)) return tmContAt(cs, d(12))
+  if (preS(D_TMPL, cs, i) || preS(D_TMPL_OLD, cs, i)) return tmContAt(cs, d(12))
   if (preS(D_RULE_C, cs, i)) return tmContAt(cs, d(8))
   return dirAt('rs', cs, d(18))
 }
