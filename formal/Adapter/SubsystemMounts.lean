@@ -17,7 +17,11 @@ abbrev ScopePath := List String
 abbrev Additions := List (ScopePath × List Json)
 abbrev LowerMounted := (resolved authored : Json) → Except Failure Json
 
-private abbrev Loader := StateT (List ScopePath) (ExceptT Failure IO)
+private structure LoaderState where
+  visited : List ScopePath := []
+  expectedTargets : List ScopePath := []
+
+private abbrev Loader := StateT LoaderState (ExceptT Failure IO)
 
 private structure Source where
   path : FilePath
@@ -300,6 +304,7 @@ private partial def loadScope (context : Context) (source : Source) (stack : Lis
         let leading :: remaining := path | none
         if leading != target.name then none
         else target.path.map fun mountPath => (mountPath ++ remaining, rules)
+  modify fun state => { state with expectedTargets := rebased.map Prod.fst ++ state.expectedTargets }
   let context := {context with additions := rebased ++ context.additions}
   let target := target.map fun target =>
     {target with laterImports := atPath rebased target.path ++ target.laterImports}
@@ -336,7 +341,8 @@ private partial def loadScope (context : Context) (source : Source) (stack : Lis
 
 private partial def loadNode (context : Context) (env : Environment) (scope : ComponentScope)
     (name : String) (node : Json) (expected : Option Kind) (axes : Entries) : Loader (Json × Entries) := do
-  if let some path := scope.path then modify fun seen => path :: seen
+  if let some path := scope.path then
+    modify fun state => { state with visited := path :: state.visited }
   if let some ref := get node "ref" then
     let .str ref := ref | throw (readError s!"{name}: ref must be a string")
     if (get node "url_substitutions").isSome then
@@ -400,11 +406,11 @@ def resolve (source : FilePath) (document : Json) (lowerMounted : LowerMounted)
   let action : Loader Json := do
     let resolved ← loadScope ⟨lowerMounted, additions⟩ ⟨path, path.toString⟩ []
       document none [] (rootPrecision document)
-    let visited ← getThe (List ScopePath)
-    for (target, _) in additions do
-      unless visited.contains target do
+    let state ← getThe LoaderState
+    for target in state.expectedTargets do
+      unless state.visited.contains target do
         throw ⟨"operator_inject_target_not_component", ".".intercalate target⟩
     return resolved.document
-  (action.run []).run.map (·.map Prod.fst)
+  (action.run { expectedTargets := additions.map Prod.fst }).run.map (·.map Prod.fst)
 
 end Adapter.SubsystemMounts

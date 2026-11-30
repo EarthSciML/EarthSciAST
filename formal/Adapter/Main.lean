@@ -17,7 +17,7 @@ def usage : String :=
   "  templates <document.esm> [model [case.json]] evaluate the apply_operator equations of a document\n" ++
   "  rewrite-templates [--expanded|--emitted] <document.esm> <component> lower its expression roots\n" ++
   "  rewrite-templates [--expanded|--emitted] --document <document.esm> lower the whole document\n" ++
-  "  certify conservation <document.esm> [component] compute exact reaction conservation laws\n" ++
+  "  certify conservation <document.esm> [component] resolve local mounts and compute exact reaction conservation laws\n" ++
   "  static-assertions <doc.esm> <model> evaluate requested static assertions (JSON on stdin)\n" ++
   "  static-assertions-jsonl <model> evaluate static assertions for a stream of ESM documents\n" ++
   "  units <unit_verdicts.json> resolve every unit string in a unit-registry golden\n" ++

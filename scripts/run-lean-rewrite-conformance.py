@@ -83,6 +83,7 @@ DOCUMENTS = (
 DOCUMENT_ERRORS = (
     ("inject_coupling_entry/neg_target_unknown.esm", "operator_inject_target_unknown"),
     ("inject_coupling_entry/neg_target_is_loader.esm", "operator_inject_target_not_component"),
+    ("inject_coupling_entry/neg_nested_mount_target.esm", "operator_inject_target_not_component"),
 )
 NESTED_MOUNT_PATHS = (
     ("nested_self_import.esm", "Leaf", ("sd",)),

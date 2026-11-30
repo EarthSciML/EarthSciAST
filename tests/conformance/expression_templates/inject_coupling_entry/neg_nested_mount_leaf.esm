@@ -1,0 +1,45 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "inject_coupling_entry_neg_nested_mount_leaf",
+    "description": "Mounted component carrying an invalid descendant coupling-injection target."
+  },
+  "models": {
+    "Root": {
+      "variables": {
+        "x": {
+          "type": "unknown",
+          "units": "1",
+          "default": 0.0
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": ["x"],
+            "wrt": "t"
+          },
+          "rhs": 0.0
+        }
+      ]
+    }
+  },
+  "coupling": [
+    {
+      "type": "operator_compose",
+      "systems": ["Root", "Root.Missing"],
+      "operator_imports": {
+        "Root.Missing": [
+          {
+            "ref": "./central_D_lon_zero_grad_bc.esm",
+            "bindings": {
+              "NLON": 288,
+              "NLAT": 181
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

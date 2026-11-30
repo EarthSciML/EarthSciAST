@@ -106,6 +106,11 @@ def main():
         rejected = run(document_file, "Unknown", check=False)
         assert rejected.returncode == 1 and "unknown reaction system" in rejected.stderr
 
+    mounts = REPO / "tests/conformance/toplevel_reaction_system_ref"
+    mounted = json.loads(run(mounts / "basic.esm", "Chem").stdout)
+    inline = json.loads(run(mounts / "basic_inline.esm", "Chem").stdout)
+    assert mounted == inline
+
     undeclared = REPO / "tests/invalid/reaction_undefined_species.esm"
     rejected = run(undeclared, check=False)
     assert rejected.returncode == 1 and "unknown species 'UndefinedSpecies'" in rejected.stderr

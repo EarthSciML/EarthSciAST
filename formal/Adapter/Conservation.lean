@@ -1,4 +1,5 @@
 import Adapter.OrderedJson
+import Adapter.SubsystemMounts
 import Esm.Reactions.Conservation
 import Lean.ToExpr
 import Lean.Util.Path
@@ -123,7 +124,11 @@ private def checkInKernel (species : Nat) (columns : Array (List (Fin species ×
       | .error _ => throw (IO.userError "Lean kernel rejected the generated conservation certificate")
 
 private def certify (file : System.FilePath) (component : Option String) : IO Unit := do
-  let document ← IO.ofExcept (OrderedJson.parse (← IO.FS.readFile file))
+  let authored ← IO.ofExcept (OrderedJson.parse (← IO.FS.readFile file))
+  let resolved ← SubsystemMounts.resolve file authored (fun document _ => .ok document)
+  let document ← match resolved with
+    | .ok document => pure document
+    | .error error => throw (IO.userError s!"{error.code}: {error.detail}")
   let (name, value) ← IO.ofExcept (selectSystem document component)
   let system ← IO.ofExcept (readSystem value)
   let matrix := tendencyMatrix (fun (j : Fin system.reactions.size) => system.reactions[j])

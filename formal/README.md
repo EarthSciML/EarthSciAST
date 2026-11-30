@@ -329,7 +329,8 @@ to check the existing reaction matrices and representative conservation weights
 with Lean's kernel.
 
 Run `esm-lean certify conservation <document.esm> [component]` to compute
-conservation laws from the exact reaction stoichiometry. The result names the
+conservation laws from the exact reaction stoichiometry. Local component mounts
+are resolved before the reaction system is selected. The result names the
 reaction system and lists its species in declaration order. Each row of
 `basis` gives the weights of one conserved linear combination in that order,
 encoded as exact rational strings. The calculator interprets the canonical
@@ -338,5 +339,5 @@ row, the kernel checks that the weighted sum of the component's reaction
 tendencies is zero.
 The certificate covers each vector's conservation. Completeness of the
 generated basis and effects from couplings, constraints, and events are
-separate questions. Omit the component name for a document containing a
-single inline reaction system.
+separate questions. Omit the component name when the resolved document
+contains a single reaction system.
