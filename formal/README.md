@@ -22,6 +22,8 @@ It serves two purposes:
 | `Esm/Lib/` | Standard-library templates as ASTs, generated from `lib/*.esm` by `scripts/gen-lib-templates.py` (`--check` runs in CI) |
 | `Esm/Closed/` | Reference definitions (interpolation, calendar, keys and ranks, planar overlap) and the theorems that each standard-library template, expanded and evaluated, computes its reference |
 | `Esm/Determinism.lean` | Ordered distinct keys, dense ranks, exact equality matches and exact additive group-by (CONFORMANCE §5.5). The determinism harness compares model output on the existing producer fixtures and their input variants. |
+| `Esm/Reactions/Stoichiometry.lean` | Exact rational stoichiometry and kernel-checked conservation weights for the real mass-action ODE (§7.4) |
+| `Esm/Rewrite/FluxConservation.lean` | Exact finite-volume flux balance with nonzero cell measures and cancelling interior orientations |
 | `Esm/Document/Source/` | ESM documents as Markdown and Typst sources: the skeleton with its path-keyed fallback, the math entries (equations, initialization equations, constraints, reactions, templates and rules), the two containers, and their round-trip and prose-independence theorems (`parseMd_printMd`, `parseTyp_printTyp`) |
 | `Adapter/Main.lean` | The `esm-lean` executable used by the conformance runners (also `print-md`, `parse-md`, `print-typ`, `parse-typ`, `canon`, which generate the golden set in `tests/conformance/document_format/` through `scripts/gen-document-format-fixtures.py`; `formal-audit.py fixtures` checks it is current) |
 | `inventory/*.json` | Every normative (`MUST`) clause of the two spec files, classified |
@@ -82,14 +84,17 @@ Static `faq.join.on` gates resolve local loop symbols, interval and categorical
 index sets, and rank-one key columns, including constant computed columns.
 Self-joins honor the default side order and explicit `syms`. The evaluator
 intersects matching partners across gates while keeping the contraction order
-and the authored filter. Overlap joins and gates on ragged or derived axes
-remain open.
+and the authored filter. Static `faq.join.overlap` accepts point, rectangle,
+and ring envelopes and applies the closed, epsilon-inflated predicate. Both
+gate types use the same ordered partner traversal.
 
 The static adapter materializes derived extents and named member-factor arrays
 from top-level `distinct: true` Boolean FAQs with integer keys. Ordinary ragged
 contractions bind positions and gather the values array explicitly. A ragged
-value-invention range binds each member directly (§4.3.1). Nested and imported
-producers, provider-backed data, and broader producer join forms remain open.
+value-invention range binds each member directly (§4.3.1). Top-level overlap
+producers can use earlier materialized extents and member arrays. Direct
+equality keys on ragged or derived axes, nested and imported producers, and
+provider-backed data remain open.
 
 A full gather of an elementwise expression with known extents checks every
 subscript and uses the per-cell evaluator at the selected coordinate. An
@@ -274,6 +279,8 @@ equation or reaction roots. The loader resolves local paths and `esm:std/`
 imports, preserves the effective declaration order, and merges the renamed
 index sets before checking `where` constraints. It carries symbolic edge
 bindings through nested imports and folds structural bounds at document close.
+Library-local enum references specialize in the file that owns the reference.
+Open symbol parameters specialize at their call site.
 
 `--emitted` adds the merged index sets and the component's operator registry
 to the expression projection. It keeps authored order, registers rewritten
@@ -285,9 +292,9 @@ From the repository root, run `python3 scripts/run-lean-rewrite-conformance.py`
 to check those expression roots against the shared `expression_templates`
 fixtures and their load-time diagnostics. For emitted projections, the check
 also compares registry order and reloads the projected result byte for byte.
-The adapter covers a single selected component. URL resolution, library-local
-`enum` calls, subsystem mounts, coupling-level injection, and generated
-time-derivative entries remain separate loader work.
+The adapter covers a single selected component. URL resolution, subsystem
+mounts, coupling-level injection, and generated time-derivative entries remain
+separate loader work.
 
 `Esm/Expr/ExpansionProofs.lean` proves that successful runs of the typed
 `expandRefs` traversal are invariant under extra fuel and equivalent name
@@ -295,3 +302,18 @@ lookups. The JSON adapter is checked against the shared fixtures. General
 confluence needs a scope-aware rule for declaration preprocessing. For
 example, eagerly inlining `inner()` with free name `p` into `outer(p)` can
 capture that name when `outer` is later instantiated.
+
+## Flux and reaction conservation
+
+The flux proof covers the exact cell-measure-weighted divergence. It reduces
+the interior sum to the boundary when opposite face incidences cancel. The
+line-stencil theorem derives the cancellation directly from the two adjacent
+face samples.
+
+The reaction model distinguishes the chemical stoichiometric matrix from the
+matrix acting on the ODE, where reservoir rows are zero. A rational weight
+vector accepted against the latter matrix has zero derivative and is constant
+along a solution. The boundary theorem covers fractional substrate orders.
+Run `python3 formal/scripts/test_reaction_stoichiometry.py` after `lake build`
+to check the existing reaction matrices and representative conservation weights
+with Lean's kernel.

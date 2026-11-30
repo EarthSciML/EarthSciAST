@@ -567,7 +567,7 @@ impl TapeBuilder<'_> {
                         bounds.iter().map(|b| b.at(&cell_ix, &cur)).collect();
                     let mut bufs = plan.bufs();
                     !plan.restrict_cell(&ranges, |_, _| None, &mut bufs)
-                        || plan.walk_cell(&ranges, &mut bufs, &mut LeafSink(&mut point))
+                        || plan.walk_cell(&ranges, false, &mut bufs, &mut LeafSink(&mut point))
                 }
             };
             if declined {

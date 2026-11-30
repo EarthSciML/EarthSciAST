@@ -1824,6 +1824,7 @@ impl ArrayCompiled {
         {
             overlap_factors(body, &mut factors);
         }
+        factors.extend(self.rhs_rules.iter().flat_map(RhsRule::overlap_factors));
         if factors.is_empty() {
             return Ok(());
         }

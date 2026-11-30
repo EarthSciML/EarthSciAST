@@ -281,28 +281,18 @@ pub fn resolve_aggregate_joins(
     index_sets: &HashMap<String, IndexSet>,
     declared_shapes: impl FnOnce(&Model) -> HashMap<String, Vec<String>>,
 ) -> Result<(), CompileError> {
-    // Resolve each OVERLAP clause's two range symbols FIRST — that resolution
-    // needs the declared shapes of the model's variables, which
-    // `declared_shapes` gives as [`declared_var_shapes`] reads them. The same
-    // shapes are what let an `on` key column name a genuine DATA COLUMN (a
-    // 1-D variable over the index set its loop symbol draws from), so they
-    // are read once here and threaded into the per-node lowering too.
-    // Both passes below touch only expressions that carry a `join`; one look
-    // decides that for the whole model.
     if !model_contains_join(model) {
         return Ok(());
     }
     let var_shapes = &declared_shapes(model);
-    resolve_overlap_join_syms(model, var_shapes);
-    check_model_overlap_factor_ranks(model, var_shapes)?;
     for eq in &mut model.equations {
-        lower_expr_joins(&mut eq.lhs, index_sets, var_shapes)?;
-        lower_expr_joins(&mut eq.rhs, index_sets, var_shapes)?;
+        resolve_expr_joins(&mut eq.lhs, index_sets, var_shapes)?;
+        resolve_expr_joins(&mut eq.rhs, index_sets, var_shapes)?;
     }
     if let Some(init_eqs) = &mut model.initialization_equations {
         for eq in init_eqs {
-            lower_expr_joins(&mut eq.lhs, index_sets, var_shapes)?;
-            lower_expr_joins(&mut eq.rhs, index_sets, var_shapes)?;
+            resolve_expr_joins(&mut eq.lhs, index_sets, var_shapes)?;
+            resolve_expr_joins(&mut eq.rhs, index_sets, var_shapes)?;
         }
     }
     // Parameter-update expressions are the only Expressions still carried on a
@@ -310,34 +300,10 @@ pub fn resolve_aggregate_joins(
     // above.
     for var in model.variables.values_mut() {
         var.try_for_each_expression_mut(&mut |expr| {
-            lower_expr_joins(expr, index_sets, var_shapes)
+            resolve_expr_joins(expr, index_sets, var_shapes)
         })?;
     }
     Ok(())
-}
-
-/// [`check_overlap_factor_ranks`] over every expression of `model`.
-fn check_model_overlap_factor_ranks(
-    model: &Model,
-    var_shapes: &HashMap<String, Vec<String>>,
-) -> Result<(), CompileError> {
-    for eq in model
-        .equations
-        .iter()
-        .chain(model.initialization_equations.iter().flatten())
-    {
-        check_overlap_factor_ranks(&eq.lhs, var_shapes)?;
-        check_overlap_factor_ranks(&eq.rhs, var_shapes)?;
-    }
-    let mut out = Ok(());
-    for var in model.variables.values() {
-        var.for_each_expression(&mut |e| {
-            if out.is_ok() {
-                out = check_overlap_factor_ranks(e, var_shapes);
-            }
-        });
-    }
-    out
 }
 
 /// Resolve every `join` clause in ONE expression tree (the per-expression door
@@ -351,14 +317,12 @@ fn check_model_overlap_factor_ranks(
 /// `eval_observed` erases it on its own clone. Without this an observed's
 /// `join.on` reached the evaluator unresolved, contributing NEITHER the
 /// equality `filter` nor the gate — i.e. an unfiltered full product.
-///
-/// Call AFTER [`resolve_overlap_syms_expr`] on the same tree, matching the
-/// order [`resolve_aggregate_joins`] uses.
 pub fn resolve_expr_joins(
     expr: &mut Expr,
     index_sets: &HashMap<String, IndexSet>,
     var_shapes: &HashMap<String, Vec<String>>,
 ) -> Result<(), CompileError> {
+    resolve_overlap_syms_expr(expr, var_shapes)?;
     lower_expr_joins(expr, index_sets, var_shapes)
 }
 
@@ -463,7 +427,7 @@ fn lower_node_joins(
     // cell instead of the full product. (It used to be dropped here as a
     // numerically-inert no-op, which was true of the RESULT but left the COST
     // at `O(∏ranges)`.) Carried through verbatim, with the range symbols
-    // `resolve_overlap_join_syms` resolved still attached.
+    // the overlap resolver resolved still attached.
     //
     // A value-equality `on` gate (§5.5.8) survives for exactly the same reason,
     // additionally carrying the [`OnGate`] resolved below. Unlike the overlap
@@ -907,112 +871,44 @@ fn raw_key_expr(s: &ResolvedSide) -> Result<Expr, CompileError> {
     }
 }
 
-/// Resolve every OVERLAP join clause's two range symbols in `model`, in place.
-///
-/// An overlap gate names const-array envelope FACTORS, not loop symbols. A
-/// side's factor list fixes each factor's rank (CONFORMANCE_SPEC §5.5.6): two
-/// or four names are 1-D columns (point `[x, y]`, rect `[xmin, ymin, xmax,
-/// ymax]`), one name a `[pos, verts, coord]` ring stack. In every form a
-/// factor's FIRST axis is its position axis, so the first factor's first
-/// shape index set identifies that side's aggregate range symbol, like an
-/// `on` key column's sole axis does. That mapping needs BOTH the node's own
-/// ranges (with their `{ "from": <index set> }` linkage intact) and the
-/// model's declared variable shapes — which is why it lives here rather than
-/// inside [`lower_node_joins`], and why it must run BEFORE
-/// [`crate::faq::resolve_aggregate_ranges`] erases the linkage.
-///
-/// Mirrors the Julia `_overlap_env_sym` (`tree_walk/semiring.jl`), except
-/// that it is deliberately INFALLIBLE: a factor whose shape is unknown or of
-/// the wrong rank for its list, or an index set no range draws from, simply
-/// leaves the symbol `None`, and the enumeration driver then declines to
-/// drive that gate. The §5.5.6 errors Julia raises from the same resolver —
-/// a list of the wrong length, a factor of the wrong rank — are raised by
-/// [`check_overlap_factor_ranks`], which every caller runs beside this.
-pub fn resolve_overlap_join_syms(model: &mut Model, var_shapes: &HashMap<String, Vec<String>>) {
-    for eq in &mut model.equations {
-        resolve_overlap_syms_expr(&mut eq.lhs, var_shapes);
-        resolve_overlap_syms_expr(&mut eq.rhs, var_shapes);
-    }
-    if let Some(init_eqs) = &mut model.initialization_equations {
-        for eq in init_eqs {
-            resolve_overlap_syms_expr(&mut eq.lhs, var_shapes);
-            resolve_overlap_syms_expr(&mut eq.rhs, var_shapes);
-        }
-    }
-    for var in model.variables.values_mut() {
-        var.for_each_expression_mut(&mut |expr| resolve_overlap_syms_expr(expr, var_shapes));
-    }
-}
-
-/// Refuse an overlap clause whose envelope factor list breaks CONFORMANCE_SPEC
-/// §5.5.6: a list whose length is not 1, 2 or 4, or a factor whose declared
-/// rank does not match its list's ([`crate::broad_phase::overlap_env_rank`]).
-/// Every factor of both sides is checked, not only the first. Raised under
-/// Julia's code, [`JOIN_OVERLAP`] (its `_overlap_env_sym`).
-///
-/// A factor with no declared shape is not checked here: its rank is not known
-/// until it is evaluated, and the resolver leaves its gate undriven.
-pub fn check_overlap_factor_ranks(
-    expr: &Expr,
-    var_shapes: &HashMap<String, Vec<String>>,
-) -> Result<(), CompileError> {
-    if !contains_join(expr) {
-        return Ok(());
-    }
-    let Expr::Operator(node) = expr else {
-        return Ok(());
+/// Validate every factor on one side of an overlap clause and return its
+/// common position axis (§5.5.6). A ring stack uses its first axis just as
+/// point and rectangle columns use their only axis.
+fn overlap_position_axis<'a>(
+    env: &[String],
+    side: &str,
+    shape_of: impl Fn(&str) -> Option<&'a [String]>,
+) -> Result<&'a str, String> {
+    let Some(rank) = crate::broad_phase::overlap_env_rank(env.len()) else {
+        return Err(format!(
+            "overlap join `{side}` must name 1 (ring), 2 (point), or 4 (rectangle) factors; got {}",
+            env.len()
+        ));
     };
-    for ov in node
-        .join
-        .iter()
-        .flatten()
-        .filter_map(|c| c.overlap.as_ref())
-    {
-        for (side, env) in [("src_env", &ov.src_env), ("tgt_env", &ov.tgt_env)] {
-            let Some(rank) = crate::broad_phase::overlap_env_rank(env.len()) else {
-                return Err(CompileError::coded_build_err(
-                    JOIN_OVERLAP,
-                    format!(
-                        "E_TREEWALK_JOIN_OVERLAP: overlap join `{side}` must name 1 (a [pos, verts, \
-                     coord] ring stack), 2 (point [x, y]) or 4 (rect [xmin, ymin, xmax, ymax]) \
-                     factors; got {}: {env:?} (CONFORMANCE_SPEC §5.5.6)",
-                        env.len()
-                    ),
-                ));
-            };
-            for name in env {
-                if let Some(shape) = var_shapes.get(name)
-                    && shape.len() != rank
-                {
-                    let want = if rank == 1 {
-                        "a 1-D column"
-                    } else {
-                        "a [pos, verts, coord] 3-D ring stack"
-                    };
-                    return Err(CompileError::coded_build_err(
-                        JOIN_OVERLAP,
-                        format!(
-                            "E_TREEWALK_JOIN_OVERLAP: overlap join `{side}` factor `{name}` must be \
-                         {want} for a {}-name list, whose first shape index set names the join \
-                         range; its declared shape is {shape:?} (CONFORMANCE_SPEC §5.5.6)",
-                            env.len()
-                        ),
-                    ));
-                }
-            }
+    let mut axis = None;
+    for name in env {
+        let shape = shape_of(name).ok_or_else(|| {
+            format!("overlap join `{side}` factor `{name}` has no declared shape")
+        })?;
+        if shape.len() != rank {
+            return Err(format!(
+                "overlap join `{side}` factor `{name}` must have rank {rank} for a {}-name list; its declared shape is {shape:?}",
+                env.len()
+            ));
+        }
+        let expected = *axis.get_or_insert(shape[0].as_str());
+        if expected != shape[0] {
+            return Err(format!(
+                "overlap join `{side}` factor `{name}` uses position axis `{}`; expected `{expected}`",
+                shape[0]
+            ));
         }
     }
-    let mut out = Ok(());
-    node.for_each_child(&mut |c| {
-        if out.is_ok() {
-            out = check_overlap_factor_ranks(c, var_shapes);
-        }
-    });
-    out
+    Ok(axis.expect("an overlap envelope has at least one factor"))
 }
 
 /// Every declared variable's shape (index-set names), `shape: []` included,
-/// for [`resolve_overlap_join_syms`]. Mirrors the Julia `_declared_var_shapes`.
+/// for join resolution. Mirrors the Julia `_declared_var_shapes`.
 /// A build reads the same map from its shape table
 /// ([`crate::simulate_array::ShapeTable::declared_map`]).
 pub fn declared_var_shapes(model: &Model) -> HashMap<String, Vec<String>> {
@@ -1023,46 +919,64 @@ pub fn declared_var_shapes(model: &Model) -> HashMap<String, Vec<String>> {
         .collect()
 }
 
-/// [`resolve_overlap_join_syms`] over one expression tree.
-pub fn resolve_overlap_syms_expr(expr: &mut Expr, var_shapes: &HashMap<String, Vec<String>>) {
-    // Sharing-aware gate: only branches actually containing a `join` clause are
-    // descended (and thereby copy-on-write split); see `contains_join`.
+/// Resolve spatial gates while named range references are still available.
+fn resolve_overlap_syms_expr(
+    expr: &mut Expr,
+    var_shapes: &HashMap<String, Vec<String>>,
+) -> Result<(), CompileError> {
+    // Avoid splitting shared payloads of join-free expressions.
     if !contains_join(expr) {
-        return;
+        return Ok(());
     }
     let Some(node) = expr.node_mut() else {
-        return;
+        return Ok(());
     };
-    if node.join.is_some() {
-        let ranges = node.ranges.clone().unwrap_or_default();
-        let declared: HashSet<&str> = ranges.keys().map(String::as_str).collect();
-        // Canonically ordered, so an index set drawn twice hands `src_env` the
-        // earlier symbol and `tgt_env` the later — the same default side
-        // assignment an `on` clause gets (§5.5.8), which is what lets an overlap
-        // gate pair one relation with itself too.
-        let order = canonical_range_order(node.output_idx.as_deref().unwrap_or(&[]), &ranges);
-        let set_to_syms = set_to_syms_ordered(&ranges, &order);
-        let env_sym = |env: &[String], pick: Pick| -> Option<String> {
-            let shape = var_shapes.get(env.first()?)?;
-            if Some(shape.len()) != crate::broad_phase::overlap_env_rank(env.len()) {
-                return None;
-            }
-            // Deliberately INFALLIBLE (see [`resolve_overlap_join_syms`]): an
-            // unresolvable side leaves the symbol `None` and the driver simply
-            // declines the gate, which is safe because an overlap broad phase
-            // sits behind the author's own narrow-phase `filter`.
-            resolve_key(&shape[0], &declared, &set_to_syms, pick, Via::ColumnAxis).unwrap_or(None)
-        };
-        if let Some(joins) = &mut node.join {
-            for clause in joins.iter_mut() {
-                if let Some(ov) = &mut clause.overlap {
-                    ov.sym_src = env_sym(&ov.src_env, Pick::Left);
-                    ov.sym_tgt = env_sym(&ov.tgt_env, Pick::Right);
-                }
-            }
+    if let Some(joins) = &mut node.join {
+        for ov in joins
+            .iter_mut()
+            .filter_map(|clause| clause.overlap.as_mut())
+        {
+            let (src, tgt) = overlap_symbols(
+                ov,
+                node.output_idx.as_deref().unwrap_or_default(),
+                node.ranges.as_ref(),
+                |n| var_shapes.get(n).map(Vec::as_slice),
+            )
+            .map_err(|detail| {
+                CompileError::coded_build_err(JOIN_OVERLAP, format!("{JOIN_OVERLAP}: {detail}"))
+            })?;
+            ov.sym_src = Some(src);
+            ov.sym_tgt = Some(tgt);
         }
     }
-    node.for_each_child_mut(&mut |child| resolve_overlap_syms_expr(child, var_shapes));
+    node.try_for_each_child_mut(&mut |child| resolve_overlap_syms_expr(child, var_shapes))
+}
+
+/// Resolve the symbols before the range lowering erases the named axes.
+/// Canonical range order assigns the two sides when one range's index set is
+/// drawn twice.
+pub(crate) fn overlap_symbols<'a>(
+    clause: &crate::types::OverlapClause,
+    output: &[String],
+    ranges: Option<&HashMap<String, RangeSpec>>,
+    shape_of: impl Fn(&str) -> Option<&'a [String]>,
+) -> Result<(String, String), String> {
+    let src = overlap_position_axis(&clause.src_env, "src_env", &shape_of)?;
+    let tgt = overlap_position_axis(&clause.tgt_env, "tgt_env", shape_of)?;
+    let set_to_syms = ranges
+        .map(|ranges| set_to_syms_ordered(ranges, &canonical_range_order(output, ranges)))
+        .unwrap_or_default();
+    let resolve = |axis, side, pick| match set_to_syms.get(axis).map(Vec::as_slice) {
+        Some([only]) => Ok((*only).to_string()),
+        Some([left, right]) => Ok(if pick == 0 { *left } else { *right }.to_string()),
+        Some(symbols) => Err(format!(
+            "overlap join `{side}` position axis `{axis}` is drawn by ambiguous ranges {symbols:?}"
+        )),
+        None => Err(format!(
+            "overlap join `{side}`: no range draws position axis `{axis}`"
+        )),
+    };
+    Ok((resolve(src, "src_env", 0)?, resolve(tgt, "tgt_env", 1)?))
 }
 
 /// Resolve a join key to the loop symbol it denotes: the key itself if it is a
@@ -1328,15 +1242,18 @@ fn code_lookup(positions: &[i64], codes: &[i64], sym: &str) -> Expr {
 /// match set, which is built once, so the build bakes it and a later
 /// substitution of it is refused rather than served stale. (A cell ring
 /// computed from a grid's origin and spacing parameters is the overlap case.)
+/// `extra_factors` are envelope names from already separated derivative gates.
 /// `definition` gives an observed's defining expression; a name with none is
 /// a leaf.
 pub(crate) fn join_key_cone<'e>(
     roots: impl IntoIterator<Item = &'e Expr>,
+    extra_factors: impl IntoIterator<Item = &'e String>,
     definition: impl Fn(&str) -> Option<&'e Expr>,
 ) -> HashSet<String> {
     let mut frontier: Vec<String> = roots
         .into_iter()
         .flat_map(|r| Reads::of(r).join_names)
+        .chain(extra_factors.into_iter().cloned())
         .collect();
     let mut seen: HashSet<String> = HashSet::new();
     while let Some(name) = frontier.pop() {
@@ -1437,7 +1354,7 @@ mod tests {
                 ..Default::default()
             });
         }
-        assert!(join_key_cone([&e], |_| None).is_empty());
+        assert!(join_key_cone([&e], [], |_| None).is_empty());
         let defs: HashMap<&str, &Expr> = [("k", &e)].into_iter().collect();
         let keyed = Expr::operator(ExpressionNode {
             op: "faq".into(),
@@ -1447,7 +1364,7 @@ mod tests {
             }]),
             ..Default::default()
         });
-        let cone = join_key_cone([&keyed], |n| defs.get(n).copied());
+        let cone = join_key_cone([&keyed], [], |n| defs.get(n).copied());
         assert!(cone.contains("k") && cone.contains("x"), "{cone:?}");
     }
 
@@ -2034,7 +1951,7 @@ mod tests {
             ("tgt_poly".to_string(), ring("tgt_cells")),
         ]);
         let mut e = overlap_gated_expr(&["src_poly"], &["tgt_poly"]);
-        resolve_overlap_syms_expr(&mut e, &shapes);
+        resolve_overlap_syms_expr(&mut e, &shapes).unwrap();
         assert_eq!(overlap_syms(&e), (Some("i".into()), Some("j".into())));
 
         // The 1-D column forms still resolve.
@@ -2048,15 +1965,39 @@ mod tests {
             ("n".to_string(), col("tgt_cells")),
         ]);
         let mut e = overlap_gated_expr(&["px", "py"], &["w", "s", "e", "n"]);
-        resolve_overlap_syms_expr(&mut e, &shapes);
+        resolve_overlap_syms_expr(&mut e, &shapes).unwrap();
         assert_eq!(overlap_syms(&e), (Some("i".into()), Some("j".into())));
+    }
+
+    #[test]
+    fn overlap_position_axis_is_not_shadowed_by_a_same_named_range() {
+        let shapes = HashMap::from([
+            (
+                "src".to_string(),
+                vec!["src_cells".into(), "verts".into(), "coord".into()],
+            ),
+            (
+                "tgt".to_string(),
+                vec!["tgt_cells".into(), "verts".into(), "coord".into()],
+            ),
+        ]);
+        let mut e = overlap_gated_expr(&["src"], &["tgt"]);
+        let node = e.node_mut().unwrap();
+        let ranges = node.ranges.as_mut().unwrap();
+        let tgt = ranges.remove("j").unwrap();
+        ranges.insert("src_cells".into(), tgt);
+        node.output_idx.as_mut().unwrap()[1] = "src_cells".into();
+        resolve_overlap_syms_expr(&mut e, &shapes).unwrap();
+        assert_eq!(
+            overlap_syms(&e),
+            (Some("i".into()), Some("src_cells".into()))
+        );
     }
 
     /// A factor whose rank does not match its list's arity is an error
     /// (CONFORMANCE_SPEC §5.5.6), checked on EVERY factor of both sides, not
     /// only the first: a 1-D column named alone, a ring stack named with a
-    /// partner, a list of a length with no reading. The resolver itself stays
-    /// infallible and leaves such a gate unresolved.
+    /// partner, or a list with an unsupported length.
     #[test]
     fn an_overlap_factor_of_the_wrong_rank_is_an_error() {
         let col = || vec!["src_cells".to_string()];
@@ -2068,16 +2009,13 @@ mod tests {
             ("ring2".to_string(), ring()),
         ]);
         let rank_error = |src: &[&str], tgt: &[&str]| -> String {
-            let e = overlap_gated_expr(src, tgt);
-            let err = check_overlap_factor_ranks(&e, &shapes)
+            let mut e = overlap_gated_expr(src, tgt);
+            let err = resolve_overlap_syms_expr(&mut e, &shapes)
                 .expect_err("a wrong-rank factor must be refused");
             assert_eq!(err.code(), Some(JOIN_OVERLAP));
             err.to_string()
         };
 
-        let mut e = overlap_gated_expr(&["col"], &["ring", "ring2"]);
-        resolve_overlap_syms_expr(&mut e, &shapes);
-        assert_eq!(overlap_syms(&e), (None, None));
         let msg = rank_error(&["col"], &["ring", "ring2"]);
         assert!(msg.contains("E_TREEWALK_JOIN_OVERLAP"), "{msg}");
         assert!(msg.contains("`col`"), "{msg}");
@@ -2091,12 +2029,9 @@ mod tests {
         let msg = rank_error(&["col", "col2", "col"], &["ring"]);
         assert!(msg.contains("got 3"), "{msg}");
 
-        // Well-formed lists pass, and so does a factor with no declared shape
-        // (its rank is not known until it is evaluated).
-        let ok = overlap_gated_expr(&["col", "col2"], &["ring"]);
-        assert!(check_overlap_factor_ranks(&ok, &shapes).is_ok());
-        let unknown = overlap_gated_expr(&["undeclared"], &["ring"]);
-        assert!(check_overlap_factor_ranks(&unknown, &shapes).is_ok());
+        let mut ok = overlap_gated_expr(&["col", "col2"], &["ring"]);
+        assert!(resolve_overlap_syms_expr(&mut ok, &shapes).is_ok());
+        assert!(rank_error(&["undeclared"], &["ring"]).contains("no declared shape"));
     }
 
     /// The parameters an overlap gate's envelope factors read are build-time
@@ -2114,7 +2049,7 @@ mod tests {
         let defs: HashMap<&str, &Expr> = [("src_poly", &src_def), ("tgt_poly", &tgt_def)]
             .into_iter()
             .collect();
-        let cone = join_key_cone([&gated], |n| defs.get(n).copied());
+        let cone = join_key_cone([&gated], [], |n| defs.get(n).copied());
         for name in ["src_poly", "tgt_poly", "x0", "dx", "y0"] {
             assert!(cone.contains(name), "{name} missing from {cone:?}");
         }

@@ -172,17 +172,24 @@ pub fn envelope_vectors(
     arrays: &HashMap<String, ArrayD<f64>>,
 ) -> Result<Vec<Envelope>, String> {
     let k = env_names.len();
-    let col = |name: &str| -> Result<&ArrayD<f64>, String> {
-        arrays
-            .get(name)
-            .ok_or_else(|| format!("overlap-join env factor {name:?} not supplied in const arrays"))
-    };
-    if overlap_env_rank(k).is_none() {
+    let Some(rank) = overlap_env_rank(k) else {
         return Err(format!(
             "overlap-join env must name 1 (rings), 2 (point [x,y]), or 4 \
              (rect [xmin,ymin,xmax,ymax]) const-array factors; got {k}"
         ));
-    }
+    };
+    let col = |name: &str| -> Result<&ArrayD<f64>, String> {
+        let array = arrays.get(name).ok_or_else(|| {
+            format!("overlap-join env factor {name:?} not supplied in const arrays")
+        })?;
+        if array.ndim() != rank {
+            return Err(format!(
+                "overlap-join env factor {name:?} must have rank {rank}; got {}",
+                array.ndim()
+            ));
+        }
+        Ok(array)
+    };
     match k {
         4 => {
             let (a, b, c, d) = (
@@ -403,14 +410,9 @@ thread_local! {
 /// Is the join-gate DRIVER on for this thread? On unless
 /// [`set_join_gate_enabled`] turned it off.
 ///
-/// With it off, an aggregate carrying either kind of gate — a `join.overlap`
-/// broad phase (§5.5.6) or a value-equality `join.on` match set (§5.5.8) — walks
-/// the untouched full product and lets the `filter` decide, which is exactly the
-/// pre-driver path. That is what makes the driver's central claim DIRECTLY
-/// testable rather than by analogy: the same document, same build, gate on vs
-/// gate off, must give bit-identical numbers. It is also how the before/after
-/// benchmark measures a "before" that is the real engine on the real document
-/// rather than a hand-written stand-in.
+/// With it off, the dense evaluator walks the full product and tests spatial
+/// overlap membership before the authored filter. Equality membership remains
+/// enforced by the equality predicate already lowered into the filter.
 ///
 /// Thread-local rather than process-wide, so one test process can measure both
 /// arms — and an ARGUMENT rather than an environment switch, because a switch

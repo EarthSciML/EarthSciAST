@@ -1,0 +1,134 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "OverlapDistinct",
+    "authors": ["EarthSciML Authors and Contributors"],
+    "description": "Overlap-gated distinct production exposes sorted member keys and extent. The closed broad phase includes a point on the outer edge of cell 3, and the strict upper bound of the narrow filter rejects it. Two records in cell 2 produce a single key."
+  },
+  "index_sets": {
+    "pop_cells": {"kind": "interval", "size": 9},
+    "emis_records": {"kind": "interval", "size": 7},
+    "emis_src_cells": {"kind": "derived", "from_faq": "emis_src_cells_faq", "member_factor": "src_cell_of_ppl"}
+  },
+  "models": {
+    "Probe": {
+      "variables": {
+        "X": {
+          "type": "unknown",
+          "shape": ["emis_records"],
+          "description": "Emission-point x coordinate (overlap QUERY-side envelope factor)."
+        },
+        "Y": {
+          "type": "unknown",
+          "shape": ["emis_records"],
+          "description": "Emission-point y coordinate (overlap QUERY-side envelope factor)."
+        },
+        "W": {
+          "type": "unknown",
+          "shape": ["pop_cells"],
+          "description": "Cell west edge = envelope xmin (overlap INDEXED-side factor)."
+        },
+        "S": {
+          "type": "unknown",
+          "shape": ["pop_cells"],
+          "description": "Cell south edge = envelope ymin."
+        },
+        "E": {
+          "type": "unknown",
+          "shape": ["pop_cells"],
+          "description": "Cell east edge = envelope xmax."
+        },
+        "N": {
+          "type": "unknown",
+          "shape": ["pop_cells"],
+          "description": "Cell north edge = envelope ymax."
+        },
+        "src_cell_of_ppl": {
+          "type": "parameter",
+          "shape": ["emis_src_cells"],
+          "description": "member_factor of the derived set — the surviving cell index per invented member (Hook-1 feedback; not read during member derivation)."
+        },
+        "emis_src_cell_member": {
+          "type": "unknown",
+          "shape": ["emis_src_cells"],
+          "description": "Producer LHS (dropped from the ODE; materialised at setup)."
+        },
+        "count": {"type": "unknown", "units": "1"},
+        "member_1": {"type": "unknown", "units": "1"},
+        "member_2": {"type": "unknown", "units": "1"},
+        "member_3": {"type": "unknown", "units": "1"},
+        "member_4": {"type": "unknown", "units": "1"}
+      },
+      "equations": [
+        {"lhs": "X", "rhs": {"op": "const", "args": [], "value": [0.5, 2.5, 0.5, 4.5, 2.5, 6, 8]}},
+        {"lhs": "Y", "rhs": {"op": "const", "args": [], "value": [0.5, 0.5, 2.5, 4.5, 0.5, 0.5, 8]}},
+        {"lhs": "W", "rhs": {"op": "const", "args": [], "value": [0, 2, 4, 0, 2, 4, 0, 2, 4]}},
+        {"lhs": "S", "rhs": {"op": "const", "args": [], "value": [0, 0, 0, 2, 2, 2, 4, 4, 4]}},
+        {"lhs": "E", "rhs": {"op": "const", "args": [], "value": [2, 4, 6, 2, 4, 6, 2, 4, 6]}},
+        {"lhs": "N", "rhs": {"op": "const", "args": [], "value": [2, 2, 2, 4, 4, 4, 6, 6, 6]}},
+        {
+          "lhs": {"op": "index", "args": ["emis_src_cell_member", "m"]},
+          "rhs": {
+            "op": "faq",
+            "id": "emis_src_cells_faq",
+            "semiring": "bool_and_or",
+            "distinct": true,
+            "output_idx": ["m"],
+            "ranges": {"r": {"from": "emis_records"}, "c": {"from": "pop_cells"}},
+            "join": [{"overlap": {"src_env": ["X", "Y"], "tgt_env": ["W", "S", "E", "N"], "eps": 0.0}}],
+            "filter": {
+              "op": "*",
+              "args": [
+                {
+                  "op": "*",
+                  "args": [
+                    {"op": "<=", "args": [{"op": "index", "args": ["W", "c"]}, {"op": "index", "args": ["X", "r"]}]},
+                    {"op": "<", "args": [{"op": "index", "args": ["X", "r"]}, {"op": "index", "args": ["E", "c"]}]}
+                  ]
+                },
+                {
+                  "op": "*",
+                  "args": [
+                    {"op": "<=", "args": [{"op": "index", "args": ["S", "c"]}, {"op": "index", "args": ["Y", "r"]}]},
+                    {"op": "<", "args": [{"op": "index", "args": ["Y", "r"]}, {"op": "index", "args": ["N", "c"]}]}
+                  ]
+                }
+              ]
+            },
+            "args": ["X", "Y", "W", "S", "E", "N"],
+            "key": "c",
+            "expr": {"op": "true", "args": []}
+          }
+        },
+        {"lhs": "member_1", "rhs": {"op": "index", "args": ["src_cell_of_ppl", 1]}},
+        {"lhs": "member_2", "rhs": {"op": "index", "args": ["src_cell_of_ppl", 2]}},
+        {"lhs": "member_3", "rhs": {"op": "index", "args": ["src_cell_of_ppl", 3]}},
+        {"lhs": "member_4", "rhs": {"op": "index", "args": ["src_cell_of_ppl", 4]}},
+        {
+          "lhs": "count",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {"i": {"from": "emis_src_cells"}},
+            "semiring": "sum_product",
+            "expr": 1
+          }
+        }
+      ],
+      "tests": [
+        {
+          "id": "values",
+          "time_span": {"start": 0, "end": 0},
+          "assertions": [
+            {"variable": "count", "time": 0, "expected": 4},
+            {"variable": "member_1", "time": 0, "expected": 1},
+            {"variable": "member_2", "time": 0, "expected": 2},
+            {"variable": "member_3", "time": 0, "expected": 4},
+            {"variable": "member_4", "time": 0, "expected": 9}
+          ]
+        }
+      ]
+    }
+  }
+}

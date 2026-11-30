@@ -305,45 +305,58 @@ const A_IJ = _agg(
         @test length(unique(got)) > 1
     end
 
-    @testset "an unresolvable clause declines to the ungated sweep" begin
-        # Envelope factor not in `env` ⇒ no gate at all, and the historic values.
-        j = _agg(
-            ["i", "j"], ["i" => "S", "j" => "T"],
-            _pia(jidx("src_poly", "i"), jidx("tgt_poly", "j"));
-            join = _ovj(["not_a_factor"], ["tgt_poly"])
-        )
-        got, ref, dd, dg, dn = both_ways(j)
-        @test (dd, dg, dn) == (0, 0, 1)
-        @test bitsame(got, ref)
-        # ... and so does a factor whose shape names no loop var of this sweep.
-        j2 = _agg(
-            ["i", "j"], ["i" => "S", "j" => "T"],
-            _pia(jidx("src_poly", "i"), jidx("tgt_poly", "j"));
-            join = _ovj(["kk"], ["tgt_poly"])
-        )
-        got2, ref2, dd2, dg2, dn2 = both_ways(j2)
-        @test (dd2, dg2, dn2) == (0, 0, 1)
-        @test bitsame(got2, ref2)
-        # ... and so does a single env factor of the WRONG RANK. A 1-name env is
-        # a `[pos, verts, coord]` ring stack; handing the broad-phase primitive
-        # a 1-D array there would throw, so the gate declines instead and the
-        # document still builds.
-        env3 = merge(copy(ENV0), Dict{String, Any}("flat_src" => Float64[1, 2, 3, 4]))
-        sh3 = copy(SHAPES); sh3["flat_src"] = ["S"]
-        j3 = _agg(
-            ["i", "j"], ["i" => "S", "j" => "T"],
-            _pia(jidx("src_poly", "i"), jidx("tgt_poly", "j"));
-            join = _ovj(["flat_src"], ["tgt_poly"])
-        )
-        rhs3 = EA.expression_from_json(j3)
-        got3, counts3 = EA.Internal.counting() do
-            EA._materialize_geom_array(rhs3, env3, nothing, IDX, sh3)
+    @testset "unresolvable overlap clauses raise a coded error" begin
+        body = _pia(jidx("src_poly", "i"), jidx("tgt_poly", "j"))
+        bad_buffer = merge(ENV0, Dict{String, Any}("src_poly" => [1.0, 2.0, 3.0]))
+        for (name, env, sh, detail) in [
+                ("not_a_factor", ENV0, SHAPES, "not_a_factor"),
+                ("kk", ENV0, merge(SHAPES, Dict("kk" => ["K", "verts", "xy"])), "position axis 'K'"),
+                ("src_poly", bad_buffer, SHAPES, "expected rank 3"),
+            ]
+            j = _agg(
+                ["i", "j"], ["i" => "S", "j" => "T"], body;
+                join = _ovj([name], ["tgt_poly"])
+            )
+            failure = try
+                EA._materialize_geom_array(EA.expression_from_json(j), copy(env), nothing, IDX, sh)
+                nothing
+            catch err
+                err
+            end
+            @test failure isa EA.TreeWalkError
+            @test failure.code == "E_TREEWALK_JOIN_OVERLAP"
+            @test occursin(detail, sprint(showerror, failure))
         end
-        @test _drives(counts3) == (0, 0, 1)
-        ref3 = EA._with_compiler_plan(EA._compiler_plan(:interpreter)) do
-            EA._materialize_geom_array(rhs3, env3, nothing, IDX, sh3)
+    end
+
+    @testset "nested overlap reductions visit candidate pairs" begin
+        inner = _agg(
+            String[], ["i" => "S", "j" => "T"], 1.0;
+            join = _ovj(["src_poly"], ["tgt_poly"])
+        )
+        outer = _agg(["k"], ["k" => "K"], inner)
+        rhs = EA.expression_from_json(outer)
+        idx = merge(IDX, Dict("K" => 65))
+        got, counts = EA.Internal.counting() do
+            EA._materialize_geom_array(rhs, copy(ENV0), nothing, idx, SHAPES)
         end
-        @test bitsame(got3, ref3)
+        ref, dense_counts = EA.Internal.counting() do
+            EA._with_compiler_plan(EA._compiler_plan(:interpreter)) do
+                EA._materialize_geom_array(rhs, copy(ENV0), nothing, idx, SHAPES)
+            end
+        end
+        @test got == ref == fill(4.0, 65)
+        @test counts[:geom_nested_overlap_visits] == 4 * 65
+        @test dense_counts[:geom_nested_overlap_visits] == 8 * 65
+    end
+
+    @testset "a driver still applies subsequent overlap gates" begin
+        env = merge(ENV0, Dict{String, Any}("shifted_tgt" => ENV0["tgt_poly"] .+ 20.0))
+        sh = merge(SHAPES, Dict("shifted_tgt" => SHAPES["tgt_poly"]))
+        joins = vcat(_ovj(["src_poly"], ["tgt_poly"]), _ovj(["src_poly"], ["shifted_tgt"]))
+        body = _agg(["i", "j"], ["i" => "S", "j" => "T"], 7.0; join = joins, reduce = "prod")
+        got = EA._materialize_geom_array(EA.expression_from_json(body), env, nothing, IDX, sh)
+        @test all(==(1.0), got)
     end
 
     @testset "a document with no overlap clause is untouched" begin

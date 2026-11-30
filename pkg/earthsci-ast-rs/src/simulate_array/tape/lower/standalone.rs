@@ -63,7 +63,13 @@ pub(in crate::simulate_array) fn eval_standalone_rule(
     ops: Option<&crate::operator_refs::Instances>,
 ) -> Result<ndarray::ArrayD<f64>, StandaloneError> {
     let prog = build_standalone_program(rule, inputs, param_names, const_arrays, pipeline, ops)
-        .map_err(|b| StandaloneError::Declined(b.reason))?;
+        .map_err(|b| {
+            if b.code == Some(crate::join::JOIN_OVERLAP) {
+                StandaloneError::Fault(format!("{}: {}", crate::join::JOIN_OVERLAP, b.reason))
+            } else {
+                StandaloneError::Declined(b.reason)
+            }
+        })?;
     run_standalone_program(prog, rule, param_names, params, t)
 }
 

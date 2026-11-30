@@ -1,0 +1,112 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "static_overlap_ring_stacks",
+    "description": "Rank-3 ring envelope factors resolve against their first axes. All pair terms are nonzero and there is no narrow filter. The first cell pair is admitted by its bounding boxes even though the actual triangle and rectangle do not intersect; the second target includes an edge-touching source. The fourth target is disjoint.",
+    "authors": ["EarthSciML Authors and Contributors"]
+  },
+  "index_sets": {
+    "source_cells": {"kind": "interval", "size": 4},
+    "target_cells": {"kind": "interval", "size": 4},
+    "triangles": {"kind": "interval", "size": 3},
+    "quadrilaterals": {"kind": "interval", "size": 4},
+    "coordinate": {"kind": "interval", "size": 2}
+  },
+  "models": {
+    "Probe": {
+      "variables": {
+        "source_rings": {"type": "unknown", "shape": ["source_cells", "triangles", "coordinate"]},
+        "target_rings": {
+          "type": "unknown",
+          "shape": [
+            "target_cells",
+            "quadrilaterals",
+            "coordinate"
+          ]
+        },
+        "ring_by_target": {"type": "unknown", "units": "1", "shape": ["target_cells"]},
+        "ring_by_source": {"type": "unknown", "units": "1", "shape": ["source_cells"]},
+        "ring_total": {"type": "unknown", "units": "1"}
+      },
+      "equations": [
+        {
+          "lhs": "source_rings",
+          "rhs": {
+            "op": "const",
+            "args": [],
+            "value": [
+              [[0, 0], [1, 0], [0, 1]],
+              [[3, 0], [4, 0], [3, 1]],
+              [[7, 8], [8, 8], [7, 9]],
+              [[40, 40], [41, 40], [40, 41]]
+            ]
+          }
+        },
+        {
+          "lhs": "target_rings",
+          "rhs": {
+            "op": "const",
+            "args": [],
+            "value": [
+              [[0.75, 0.75], [1.25, 0.75], [1.25, 1.25], [0.75, 1.25]],
+              [[4, 0], [5, 0], [5, 1], [4, 1]],
+              [[0.5, 0], [3.5, 0], [3.5, 1], [0.5, 1]],
+              [[20, 20], [21, 20], [21, 21], [20, 21]]
+            ]
+          }
+        },
+        {
+          "lhs": "ring_by_target",
+          "rhs": {
+            "op": "faq",
+            "args": ["source_rings", "target_rings"],
+            "output_idx": ["j"],
+            "ranges": {"i": {"from": "source_cells"}, "j": {"from": "target_cells"}},
+            "join": [{"overlap": {"src_env": ["source_rings"], "tgt_env": ["target_rings"]}}],
+            "expr": {"op": "+", "args": [{"op": "*", "args": [10, "i"]}, "j"]}
+          }
+        },
+        {
+          "lhs": "ring_by_source",
+          "rhs": {
+            "op": "faq",
+            "args": ["source_rings", "target_rings"],
+            "output_idx": ["i"],
+            "ranges": {"i": {"from": "source_cells"}, "j": {"from": "target_cells"}},
+            "join": [{"overlap": {"src_env": ["source_rings"], "tgt_env": ["target_rings"]}}],
+            "expr": {"op": "+", "args": [{"op": "*", "args": [10, "i"]}, "j"]}
+          }
+        },
+        {
+          "lhs": "ring_total",
+          "rhs": {
+            "op": "faq",
+            "args": ["source_rings", "target_rings"],
+            "output_idx": [],
+            "ranges": {"i": {"from": "source_cells"}, "j": {"from": "target_cells"}},
+            "join": [{"overlap": {"src_env": ["source_rings"], "tgt_env": ["target_rings"]}}],
+            "expr": {"op": "+", "args": [{"op": "*", "args": [10, "i"]}, "j"]}
+          }
+        }
+      ],
+      "tolerance": {"rel": 0, "abs": 0},
+      "tests": [
+        {
+          "id": "probe",
+          "time_span": {"start": 0, "end": 1},
+          "assertions": [
+            {"variable": "ring_by_target[1]", "time": 0, "expected": 11},
+            {"variable": "ring_by_target[2]", "time": 0, "expected": 22},
+            {"variable": "ring_by_target[3]", "time": 0, "expected": 36},
+            {"variable": "ring_by_target[4]", "time": 0, "expected": 0},
+            {"variable": "ring_by_source[1]", "time": 0, "expected": 24},
+            {"variable": "ring_by_source[2]", "time": 0, "expected": 45},
+            {"variable": "ring_by_source[3]", "time": 0, "expected": 0},
+            {"variable": "ring_by_source[4]", "time": 0, "expected": 0},
+            {"variable": "ring_total", "time": 0, "expected": 69}
+          ]
+        }
+      ]
+    }
+  }
+}

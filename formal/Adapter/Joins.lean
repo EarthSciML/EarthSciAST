@@ -1,9 +1,9 @@
-import Esm.Expr.Core
+import Esm.Expr.Join
 import Lean.Data.Json
 
-/-! Document-local resolution of `faq.join.on` (CONFORMANCE §5.5.8). The
-adapter resolves the wire names. The expression evaluator owns the gates and
-the accumulation order. -/
+/-! Document-local resolution of FAQ equality and overlap joins
+(CONFORMANCE §§5.5.6, 5.5.8). The adapter resolves the wire names. The
+expression evaluator builds the gates and owns the accumulation order. -/
 
 namespace Adapter.Joins
 
@@ -41,8 +41,11 @@ private partial def freeReads (sets : Json) (bound : List String) (expr : Json) 
     let clauses := (expr.getObjValD "join").getArr?.toOption.getD #[]
     let keys := clauses.toList.flatMap fun clause =>
       (clause.getObjValD "on").getArr?.toOption.getD #[] |>.toList.flatMap strings
+    let factors := clauses.toList.flatMap fun clause =>
+      let overlap := clause.getObjValD "overlap"
+      strings (overlap.getObjValD "src_env") ++ strings (overlap.getObjValD "tgt_env")
     args.toList.flatMap (freeReads sets scope) ++ values.toList.flatMap (freeReads sets scope) ++
-      rangeReads ++ (keys.filter (fun name => !scope.contains name)) ++
+      rangeReads ++ (keys.filter (fun name => !scope.contains name)) ++ factors ++
       (fields (expr.getObjValD "bindings")).flatMap (fun (_, value) => freeReads sets scope value) ++
       freeReads sets scope (expr.getObjValD "filter") ++ freeReads sets scope (expr.getObjValD "expr")
   | _ => []
@@ -120,28 +123,87 @@ private def side (scope : Scope) (ranges : RangesByName) (key : String)
     throw s!"join_key_not_constant: {key} reads state or the independent variable"
   return some ⟨symbol, .column key (scope.declaredData.contains key)⟩
 
-def resolve (scope : Scope) (node : Json) : Except String (List JoinPair) := do
+private def resolveOn (scope : Scope) (ranges : RangesByName) (clause : Json) :
+    Except String (List JoinGate) := do
+  if (fields clause).any (fun (name, _) => name != "on" && name != "syms") then
+    throw "unsupported_construct: unknown equality join field"
+  let (left, right) ← match clause.getObjVal? "syms" with
+    | .error _ => pure (none, none)
+    | .ok value => do
+      let #[.str a, .str b] ← value.getArr? | throw "join syms requires two range symbols"
+      for symbol in [a, b] do
+        unless (ranges.lookup symbol).isSome do throw s!"join_syms_unknown_symbol: {symbol}"
+      pure (some a, some b)
+  let pairs ← (← clause.getObjVal? "on").getArr?
+  if pairs.isEmpty then throw "join on requires at least one pair"
+  let mut result := []
+  for pair in pairs do
+    let #[.str a, .str b] ← pair.getArr? | throw "join on requires pairs of key names"
+    let some l ← side scope ranges a left false | throw s!"join_key_unresolved: {a}"
+    if let some r ← side scope ranges b right true then
+      let pair : JoinPair := ⟨l, r⟩
+      unless pair.positional do result := JoinGate.on pair :: result
+  return result.reverse
+
+private def overlapSide (scope : Scope) (ranges : RangesByName) (overlap : Json)
+    (field : String) (right : Bool) : Except String OverlapSide := do
+  let names ← (← (← overlap.getObjVal? field).getArr?).toList.mapM (·.getStr?)
+  let (factors, rank) : EnvelopeSource × Nat ← match names with
+    | [ring] => pure (.ring ring, 3)
+    | [x, y] => pure (.point x y, 1)
+    | [xmin, ymin, xmax, ymax] => pure (.rectangle xmin ymin xmax ymax, 1)
+    | _ => throw s!"{field} requires 1, 2 or 4 factors, got {names.length}"
+  let axes ← names.mapM fun name => do
+    let some shape := scope.shapes.lookup name
+      | throw s!"{field} factor {name} has no declared shape"
+    unless shape.length == rank do
+      throw s!"{field} factor {name} requires rank {rank}, got {shape.length}"
+    if scope.nonconstant.contains name then
+      throw s!"{field} factor {name} reads state or the independent variable"
+    let axis :: _ := shape | throw s!"{field} factor {name} has no position axis"
+    return axis
+  let axis :: rest := axes | throw s!"{field} requires a position axis"
+  unless rest.all (· == axis) do
+    throw s!"{field} factors must share their first shape axis, got {axes}"
+  let some (symbol, range) ← chooseRange axis none true right (candidates axis ranges)
+    | throw s!"{field} position axis {axis} is not drawn by any FAQ range"
+  if (range.getObjVal? "of").isOk then
+    throw s!"{field} position axis {axis} requires a whole index-set range"
+  return ⟨symbol, factors⟩
+
+private def resolveOverlap (scope : Scope) (ranges : RangesByName) (clause overlap : Json) :
+    Except String OverlapGate := do
+  unless (fields clause).map Prod.fst == ["overlap"] do
+    throw "overlap clauses cannot contain on or syms"
+  let fields ← overlap.getObj?
+  for (name, _) in fields.toArray do
+    unless ["src_env", "tgt_env", "eps"].contains name do
+      throw s!"unknown overlap field {name}"
+  let source ← overlapSide scope ranges overlap "src_env" false
+  let target ← overlapSide scope ranges overlap "tgt_env" true
+  let eps ← (overlap.getObjVal? "eps").toOption.mapM (·.getNum?)
+  let mantissa := eps.map (·.mantissa) |>.getD 0
+  unless mantissa ≥ 0 do throw "eps must be nonnegative"
+  return ⟨source, target, mantissa, eps.map (·.exponent) |>.getD 0⟩
+
+private def checkedOverlap (scope : Scope) (ranges : RangesByName) (clause value : Json) :
+    Except String OverlapGate :=
+  (resolveOverlap scope ranges clause value).mapError (fun error => s!"E_TREEWALK_JOIN_OVERLAP: {error}")
+
+/-- Resolve an overlap clause of a producer, retaining the node's range order
+and the same structural checks used for an ordinary FAQ. -/
+def overlap (scope : Scope) (node clause value : Json) : Except String OverlapGate :=
+  checkedOverlap scope (visitOrder node (fields (node.getObjValD "ranges"))) clause value
+
+def resolve (scope : Scope) (node : Json) : Except String (List JoinGate) := do
   let ranges := visitOrder node (fields (node.getObjValD "ranges"))
   let clauses ← (← node.getObjVal? "join").getArr?
-  let mut result := []
-  for clause in clauses do
-    if (fields clause).any (fun (name, _) => name != "on" && name != "syms") then
-      throw "unsupported_construct: join clause outside equality joins"
-    let (left, right) ← match clause.getObjVal? "syms" with
-      | .error _ => pure (none, none)
-      | .ok value => do
-        let #[.str a, .str b] ← value.getArr? | throw "join syms requires two range symbols"
-        for symbol in [a, b] do
-          unless (ranges.lookup symbol).isSome do throw s!"join_syms_unknown_symbol: {symbol}"
-        pure (some a, some b)
-    let pairs ← (← clause.getObjVal? "on").getArr?
-    if pairs.isEmpty then throw "join on requires at least one pair"
-    for pair in pairs do
-      let #[.str a, .str b] ← pair.getArr? | throw "join on requires pairs of key names"
-      let some l ← side scope ranges a left false | throw s!"join_key_unresolved: {a}"
-      if let some r ← side scope ranges b right true then
-        let pair : JoinPair := ⟨l, r⟩
-        unless pair.positional do result := pair :: result
-  return result.reverse
+  let gates ← clauses.toList.mapM fun clause =>
+    match clause.getObjVal? "overlap" with
+    | .ok overlap => do
+      let gate ← checkedOverlap scope ranges clause overlap
+      return [JoinGate.overlap gate]
+    | .error _ => resolveOn scope ranges clause
+  return gates.flatten
 
 end Adapter.Joins

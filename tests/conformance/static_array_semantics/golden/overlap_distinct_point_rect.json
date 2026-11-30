@@ -1,0 +1,37 @@
+{
+  "fixture": "overlap_distinct_point_rect",
+  "reference_binding": "julia",
+  "reference_compiler": "interpreter",
+  "assertions": [
+    {
+      "test_id": "values",
+      "assertion_idx": 1,
+      "variable": "count",
+      "actual": 4.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 2,
+      "variable": "member_1",
+      "actual": 1.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 3,
+      "variable": "member_2",
+      "actual": 2.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 4,
+      "variable": "member_3",
+      "actual": 4.0
+    },
+    {
+      "test_id": "values",
+      "assertion_idx": 5,
+      "variable": "member_4",
+      "actual": 9.0
+    }
+  ]
+}

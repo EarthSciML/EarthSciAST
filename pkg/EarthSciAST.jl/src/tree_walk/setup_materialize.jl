@@ -380,7 +380,7 @@ end
 function _materialize_setup_wholearray(
         rhs::OpExpr, env::AbstractDict,
         index_sets, derived_extents,
-        shape_sets::Vector{String}
+        shape_sets::Vector{String}, var_shapes::AbstractDict = Dict{String, Vector{String}}()
     )
     exts = _setup_wholearray_extents(rhs, shape_sets, index_sets, derived_extents)
     if rhs.op == "reshape"
@@ -391,7 +391,7 @@ function _materialize_setup_wholearray(
             )
         )
         src = _setup_source_array(
-            rhs.args[1], env, index_sets, derived_extents
+            rhs.args[1], env, index_sets, derived_extents, var_shapes
         )
         length(src) == prod(exts) || throw(
             TreeWalkError(
@@ -433,17 +433,17 @@ end
 # already-materialized setup / const array in `env`, or an inline array producer
 # (an aggregate map / a nested makearray) materialized in place.
 function _setup_source_array(
-        src, env, index_sets, derived_extents
+        src, env, index_sets, derived_extents, var_shapes
     )
     if src isa VarExpr && haskey(env, src.name) && env[src.name] isa AbstractArray
         return env[src.name]
     elseif src isa OpExpr && _is_faq_op(src.op) &&
             src.output_idx !== nothing && !isempty(src.output_idx)
-        return _materialize_geom_array(src, env, index_sets, derived_extents)
+        return _materialize_geom_array(src, env, index_sets, derived_extents, var_shapes)
     elseif src isa OpExpr && _is_setup_wholearray_op(src)
         return _materialize_setup_wholearray(
             src, env, index_sets, derived_extents,
-            String[]
+            String[], var_shapes
         )
     end
     throw(
@@ -608,7 +608,7 @@ function _materialize_geometry_setup(
             # general build-time array pipeline against the materialized `env`.
             _materialize_setup_wholearray(
                 rhs, env, index_sets, derived_extents,
-                get(var_shapes, n, String[])
+                get(var_shapes, n, String[]), var_shapes
             )
         elseif _is_setup_general_map(rhs)
             # A promoted PER-CELL PHYSICS lookup (fuel/moisture/wind over the fire

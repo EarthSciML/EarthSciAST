@@ -16,6 +16,7 @@ SPEC.loader.exec_module(INLINE)
 BINARY = INLINE.REPO_ROOT / "formal" / ".lake" / "build" / "bin" / "esm-lean"
 REFUSAL_CODES = {
     "E_TREEWALK_CONSTARRAY_OOB",
+    "E_TREEWALK_JOIN_OVERLAP",
     "array_shape_mismatch",
     "float32_unsupported",
     "indexed_definition_unsupported_form",

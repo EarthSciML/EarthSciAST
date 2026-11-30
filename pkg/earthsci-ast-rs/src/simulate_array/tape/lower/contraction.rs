@@ -44,7 +44,7 @@ impl<'m> TapeBuilder<'m> {
             bail_tape!("aggregate: nested body depends on an enclosing bound index `{name}`");
         }
         // A join gate drives the contraction: the tuple-list form.
-        if spec.has_drivable_overlap() {
+        if spec.has_join_gate() {
             return self.lower_tuple_contraction(&Contraction::of(&spec), &spec.ranges, spec.join);
         }
         let level = self.enter_fault_level(Some(bx));
@@ -90,7 +90,7 @@ impl<'m> TapeBuilder<'m> {
                 self.leave_fault_level(level);
                 return v;
             }
-            if spec.has_drivable_overlap() || node.key.is_some() || node.distinct == Some(true) {
+            if spec.has_join_gate() || node.key.is_some() || node.distinct == Some(true) {
                 bail_tape!("aggregate: a gated or keyed rank-0 output that reads its tuple list");
             }
             return self.lower_nested_scalar_in_tuples(node, spec, bx);
@@ -101,7 +101,7 @@ impl<'m> TapeBuilder<'m> {
             self.leave_fault_level(level);
             return v;
         }
-        if spec.has_drivable_overlap() || node.key.is_some() || node.distinct == Some(true) {
+        if spec.has_join_gate() || node.key.is_some() || node.distinct == Some(true) {
             bail_tape!("aggregate: a gated or keyed rank-0 output that reads its enclosing box");
         }
         if !bx.cnames.is_empty() {

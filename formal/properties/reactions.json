@@ -1,0 +1,36 @@
+{
+  "properties": [
+    {
+      "id": "P-reaction-rhs-stoichiometric-matrix",
+      "defined_by": "formal/Esm/Reactions/Stoichiometry.lean",
+      "statement": "The §7.4 species tendencies equal the stoichiometric matrix applied to the vector of mass-action rates.",
+      "lean_statement": "∀ {Species ReactionId : Type} [DecidableEq Species] [Fintype ReactionId] (reactions : ReactionId → Esm.Reactions.Reaction Species) (reservoir : Species → Bool) (rate : ReactionId → ℝ) (state : Species → ℝ), Esm.Reactions.rhs reactions reservoir rate state = Matrix.mulVec (fun i j => (Esm.Reactions.tendencyMatrix reactions reservoir i j : ℝ)) (fun j => Esm.Reactions.massAction (reactions j) (rate j) state)",
+      "status": "proven",
+      "theorem": "Esm.Reactions.rhs_eq_mulVec"
+    },
+    {
+      "id": "P-reaction-reservoir-derivative",
+      "defined_by": "formal/Esm/Reactions/Stoichiometry.lean",
+      "statement": "A reservoir species has zero tendency.",
+      "lean_statement": "∀ {Species ReactionId : Type} [DecidableEq Species] [Fintype ReactionId] (reactions : ReactionId → Esm.Reactions.Reaction Species) (reservoir : Species → Bool) (rate : ReactionId → ℝ) (state : Species → ℝ) (i : Species), reservoir i = true → Esm.Reactions.rhs reactions reservoir rate state i = 0",
+      "status": "proven",
+      "theorem": "Esm.Reactions.rhs_reservoir"
+    },
+    {
+      "id": "P-reaction-certified-conservation-on-interval",
+      "defined_by": "formal/Esm/Reactions/Stoichiometry.lean",
+      "statement": "A rational weight vector accepted by the exact stoichiometric certificate checker gives the same weighted concentration at the endpoints of every solution interval.",
+      "lean_statement": "∀ {Species ReactionId : Type} [DecidableEq Species] [Fintype Species] [Fintype ReactionId] [DecidableEq ReactionId] (reactions : ReactionId → Esm.Reactions.Reaction Species) (reservoir : Species → Bool) (weights : Species → ℚ) (rate : ℝ → ReactionId → ℝ) (state : ℝ → Species → ℝ) (start finish : ℝ), start ≤ finish → Esm.Reactions.checkConservation (Esm.Reactions.tendencyMatrix reactions reservoir) weights = true → (∀ t ∈ Set.Icc start finish, ∀ i, HasDerivAt (fun s => state s i) (Esm.Reactions.rhs reactions reservoir (rate t) (state t) i) t) → Finset.sum Finset.univ (fun i => (weights i : ℝ) * state finish i) = Finset.sum Finset.univ (fun i => (weights i : ℝ) * state start i)",
+      "status": "proven",
+      "theorem": "Esm.Reactions.conservation_on_interval"
+    },
+    {
+      "id": "P-reaction-boundary-tendency-nonnegative",
+      "defined_by": "formal/Esm/Reactions/Stoichiometry.lean",
+      "statement": "A zero-valued species has a nonnegative mass-action tendency in a nonnegative state with nonnegative effective rates, including fractional stoichiometry.",
+      "lean_statement": "∀ {Species ReactionId : Type} [DecidableEq Species] [Fintype ReactionId] (reactions : ReactionId → Esm.Reactions.Reaction Species) (reservoir : Species → Bool) (rate : ReactionId → ℝ) (state : Species → ℝ) (i : Species), (∀ j, 0 ≤ rate j) → (∀ k, 0 ≤ state k) → state i = 0 → 0 ≤ Esm.Reactions.rhs reactions reservoir rate state i",
+      "status": "proven",
+      "theorem": "Esm.Reactions.rhs_nonneg_at_zero"
+    }
+  ]
+}

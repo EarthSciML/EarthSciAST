@@ -376,10 +376,22 @@ enum RhsRule {
         /// Optional `filter` predicate (§5.3): combinations for which it is
         /// false contribute the additive identity 0̄. `None` ⇒ no gating.
         filter: Option<Box<Expr>>,
+        overlap: Vec<crate::types::JoinClause>,
     },
 }
 
 impl RhsRule {
+    fn overlap_factors(&self) -> impl Iterator<Item = &String> {
+        let overlap = match self {
+            RhsRule::ArrayLoop { overlap, .. } => overlap.as_slice(),
+            _ => &[],
+        };
+        overlap
+            .iter()
+            .filter_map(|c| c.overlap.as_ref())
+            .flat_map(|ov| ov.src_env.iter().chain(&ov.tgt_env))
+    }
+
     /// The state variable the rule writes the derivative of.
     fn state<'a>(&'a self, var_shapes: &'a IndexMap<String, VarShape>) -> Option<&'a str> {
         match self {

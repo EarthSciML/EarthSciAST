@@ -25,11 +25,9 @@
 //!
 //! Both only ever replace a dim's ascending source by an ascending,
 //! duplicate-free SUBSEQUENCE of it, and the walk stays the odometer (first dim
-//! outermost, last fastest). Every tuple dropped fails some gate, and every
-//! gate is also decided by the node's `filter` (an `on` gate's equality is
-//! lowered into it; an overlap gate is a superset of the author's narrow
-//! phase), so the admitted terms — and the order they fold in — are exactly
-//! those of the full product.
+//! outermost, last fastest). Every tuple dropped fails some gate. The walk
+//! visits the same tuples in the same order as a full product that tests
+//! spatial membership and the filter, including lowered `on` equalities.
 
 use std::borrow::Cow;
 
@@ -356,8 +354,9 @@ enum Place {
     PinTgt(usize),
     /// Both contracted, on different dims: one of the plan's [`Link`]s.
     Linked,
-    /// Both on one contracted dim, or a symbol this node does not bind:
-    /// nothing a pair list can drive (the lowered `filter` still applies it).
+    /// Both symbols refer to one contracted dimension.
+    Diagonal(usize),
+    /// A symbol outside this node's output and contracted dimensions.
     Inert,
 }
 
@@ -397,6 +396,7 @@ impl<'a> GatePlan<'a> {
                     links.push(Link::new(a, b, index));
                     Place::Linked
                 }
+                (GateAxis::Contracted(d), GateAxis::Contracted(_)) => Place::Diagonal(d),
                 _ => Place::Inert,
             };
             placed.push((index, place));
@@ -463,6 +463,16 @@ impl<'a> GatePlan<'a> {
                         return false;
                     }
                 }
+                Place::Diagonal(d) => {
+                    let (lo, hi) = ranges[d];
+                    let admitted = index
+                        .pairs()
+                        .filter_map(|(l, r)| (l == r && (lo..=hi).contains(&l)).then_some(l))
+                        .collect();
+                    if !intersect_restriction(&mut restrict[d], Restriction::Owned(admitted)) {
+                        return false;
+                    }
+                }
                 Place::Linked | Place::Inert => {}
             }
         }
@@ -481,6 +491,7 @@ impl<'a> GatePlan<'a> {
     pub(super) fn walk_cell(
         &self,
         ranges: &[(i64, i64)],
+        reverse: bool,
         bufs: &mut CellBufs<'a>,
         sink: &mut impl TupleSink,
     ) -> bool {
@@ -490,6 +501,23 @@ impl<'a> GatePlan<'a> {
             scratch,
             pairs,
         } = bufs;
+        // A suffix window has exactly one contracted dim. Its retained
+        // candidates are consumed in the same descending order as the full
+        // range, including for semirings where reassociation changes bits.
+        if reverse && let &[(lo, hi)] = ranges {
+            let source = match &restrict[0] {
+                Some(values) => DimSrc::List(values),
+                None => DimSrc::Range(lo, hi),
+            };
+            for i in (0..source.len()).rev() {
+                let value = source.at(i);
+                sink.bind(0, value);
+                if !sink.leaf(&[value]) {
+                    return false;
+                }
+            }
+            return true;
+        }
         // The PAIRS shape: two contracted dims, both unrestricted, and every
         // link between them. The most selective link's pair list then binds
         // the whole tuple, so the walk goes straight to the matches instead of
@@ -791,7 +819,7 @@ mod tests {
         let mut bufs = plan.bufs();
         assert!(plan.restrict_cell(&ranges, |_, _| None, &mut bufs));
         let mut sink = Collect(Vec::new());
-        assert!(plan.walk_cell(&ranges, &mut bufs, &mut sink));
+        assert!(plan.walk_cell(&ranges, false, &mut bufs, &mut sink));
         let mut want = Vec::new();
         for x in 1..=3 {
             for y in 1..=3 {

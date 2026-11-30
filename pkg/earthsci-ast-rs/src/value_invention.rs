@@ -43,9 +43,7 @@ use serde_json::{Map, Value};
 use crate::broad_phase::OverlapIndex;
 use crate::cadence;
 use crate::relational::{self, Key};
-use crate::types::{
-    Expr, ExpressionNode, IndexSet, JoinClause, Model, ModelVariable, RangeSpec, VariableType,
-};
+use crate::types::{Expr, ExpressionNode, IndexSet, Model, ModelVariable, RangeSpec, VariableType};
 
 /// A value-invention build-time materialisation error (the Rust analog of
 /// Julia's `TreeWalkError` value-invention codes).
@@ -757,30 +755,14 @@ fn overlap_candidate_set(
         .filter_map(|n| Some((n.clone(), ctx.const_arrays.get(n)?.clone())))
         .collect();
     let src_envs = crate::broad_phase::envelope_vectors(src_env, &envelopes)
-        .map_err(ValueInventionError::new)?;
+        .map_err(|e| ValueInventionError::with_code(crate::join::JOIN_OVERLAP, e))?;
     let tgt_envs = crate::broad_phase::envelope_vectors(tgt_env, &envelopes)
-        .map_err(ValueInventionError::new)?;
+        .map_err(|e| ValueInventionError::with_code(crate::join::JOIN_OVERLAP, e))?;
     let pairs = crate::broad_phase::broad_phase_candidates(&src_envs, &tgt_envs, eps);
     // Broad-phase pairs are 0-based positions; the enumeration bindings are
     // 1-based (`vi_range_values` binds interval/categorical position p to p), so
     // the index shifts them to 1-based to match.
     Ok(OverlapIndex::from_zero_based(&pairs))
-}
-
-/// Structural arity check on an overlap-clause env-factor list (1 rings /
-/// 2 points / 4 rectangle bounds), mirroring Julia's `_valid_env_arity`.
-fn overlap_env_names<'c>(
-    names: &'c [String],
-    field: &str,
-) -> Result<&'c [String], ValueInventionError> {
-    if crate::broad_phase::overlap_env_rank(names.len()).is_none() {
-        return err(format!(
-            "join `overlap` `{field}` must name 1 (rings), 2 (point [x,y]), or 4 \
-             (rect [xmin,ymin,xmax,ymax]) factors; got {}",
-            names.len()
-        ));
-    }
-    Ok(names)
 }
 
 /// Resolve an aggregate's `join` clauses into [`ViJoinGate`]s ONCE against
@@ -789,22 +771,24 @@ fn overlap_env_names<'c>(
 /// single [`ViJoinGate::Overlap`] whose broad-phase candidate set is built here.
 /// Mirrors Julia's `_vi_resolve_join`.
 fn vi_resolve_join(
-    join: &[JoinClause],
+    node: &ExpressionNode,
     producer_ranges: &Ranges,
     ctx: &ViCtx,
 ) -> Result<Vec<ViJoinGate>, ValueInventionError> {
     let mut gates: Vec<ViJoinGate> = Vec::new();
-    for clause in join {
+    for clause in node.join.iter().flatten() {
         if let Some(ov) = &clause.overlap {
-            let src_env = overlap_env_names(&ov.src_env, "src_env")?;
-            let tgt_env = overlap_env_names(&ov.tgt_env, "tgt_env")?;
-            let eps = ov.eps.unwrap_or(0.0);
-            // `src_env`/`tgt_env` name const-array envelope FACTORS; each factor's
-            // 1-D shape index set names one join range (like an `on` key column).
-            // All factors of one side share that index set, so the first names it.
-            let sym_l = vi_join_index_sym(&src_env[0], producer_ranges, ctx)?;
-            let sym_r = vi_join_index_sym(&tgt_env[0], producer_ranges, ctx)?;
-            let index = overlap_candidate_set(src_env, tgt_env, ctx, eps)?;
+            let (sym_l, sym_r) = crate::join::overlap_symbols(
+                ov,
+                node.output_idx.as_deref().unwrap_or_default(),
+                node.ranges.as_ref(),
+                |name| ctx.variables.get(name).and_then(|var| var.shape.as_deref()),
+            )
+            .map_err(|e| {
+                ValueInventionError::with_code(crate::join::JOIN_OVERLAP, e.to_string())
+            })?;
+            let index =
+                overlap_candidate_set(&ov.src_env, &ov.tgt_env, ctx, ov.eps.unwrap_or(0.0))?;
             gates.push(ViJoinGate::Overlap {
                 sym_l,
                 sym_r,
@@ -940,6 +924,9 @@ where
         .collect();
     let mut bindings = Bindings::default();
     for (pl, pr) in pairs {
+        if sym_l == sym_r && pl != pr {
+            continue;
+        }
         // A candidate pair holds 1-based range POSITIONS; for an interval /
         // categorical range `vi_range_values` binds position p to the value p, so
         // binding the gated symbols directly reproduces exactly the tuple the full
@@ -1767,7 +1754,7 @@ fn vi_materialize_producer(
     let gates = if join.is_empty() {
         Vec::new()
     } else {
-        vi_resolve_join(join, &ranges, ctx)?
+        vi_resolve_join(node, &ranges, ctx)?
     };
     let column = format!(
         "the `key` of producer '{}'",
@@ -1780,6 +1767,9 @@ fn vi_materialize_producer(
     let key = Compiled::new(key, ctx, &ranges);
     let mut members: Vec<Key> = Vec::new();
     vi_enumerate_join(&ranges, &gates, ctx, |bindings| {
+        if !gates.is_empty() && !vi_join_ok(&gates, ctx, bindings)? {
+            return Ok(());
+        }
         if let Some(f) = &filter {
             let pass = match f.eval(ctx, bindings)? {
                 Val::Bool(b) => b,
@@ -1790,9 +1780,6 @@ fn vi_materialize_producer(
             if !pass {
                 return Ok(());
             }
-        }
-        if !gates.is_empty() && !vi_join_ok(&gates, ctx, bindings)? {
-            return Ok(());
         }
         members.push(key_of(key.eval(ctx, bindings)?, bindings, &column)?);
         Ok(())
