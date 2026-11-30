@@ -136,15 +136,54 @@ pub(super) fn select(
             stack.extend(crate::expression::free_variables(&eq.lhs));
         }
     }
-    while let Some(name) = stack.pop() {
-        if !cone.insert(name.clone()) {
-            continue;
+    let reach = |stack: &mut Vec<String>, cone: &mut HashSet<String>| {
+        while let Some(name) = stack.pop() {
+            if !cone.insert(name.clone()) {
+                continue;
+            }
+            for &k in definers.get(name.as_str()).into_iter().flatten() {
+                stack.extend(crate::expression::free_variables(&equations[k].rhs));
+                stack.extend(crate::expression::free_variables(&equations[k].lhs));
+            }
         }
-        for &k in definers.get(name.as_str()).into_iter().flatten() {
-            stack.extend(crate::expression::free_variables(&equations[k].rhs));
-            stack.extend(crate::expression::free_variables(&equations[k].lhs));
+    };
+    reach(&mut stack, &mut cone);
+    let live_state = |name: &str| writes.iter().any(|w| w == name) || cone.contains(name);
+    let kept_states: HashSet<String> = flat
+        .state_variables
+        .keys()
+        .filter(|n| live_state(n))
+        .cloned()
+        .collect();
+    // A kept state's initial condition — its explicit `ic` (`field_ics`) or an
+    // initialization equation whose left-hand side names it, both filed apart
+    // from `equations` — is evaluated at the start of the run and may read
+    // observeds over parameters (esm-spec §11.4.2): those stay too, or the
+    // build of the selection has no definition for them. A template reference
+    // carries its body's free names as bindings (`close_template_bodies`), so
+    // they are read here too. Such an equation reads no state's trajectory
+    // (`ic_reads_state`), so the kept states do not change.
+    let kept_init: Vec<bool> = flat
+        .initialization_equations
+        .iter()
+        .map(|eq| {
+            crate::expression::free_variables(&eq.lhs)
+                .iter()
+                .any(|n| kept_states.contains(n))
+        })
+        .collect();
+    for (name, rhs) in &flat.field_ics {
+        if kept_states.contains(name) {
+            stack.extend(crate::expression::free_variables(rhs));
         }
     }
+    for (eq, &keep) in flat.initialization_equations.iter().zip(&kept_init) {
+        if keep {
+            stack.extend(crate::expression::free_variables(&eq.lhs));
+            stack.extend(crate::expression::free_variables(&eq.rhs));
+        }
+    }
+    reach(&mut stack, &mut cone);
     let mut kept_eqs = Vec::new();
     let mut kept_contribs = Vec::new();
     let mut kept_lifted = Vec::new();
@@ -165,11 +204,80 @@ pub(super) fn select(
         out.equation_lifted = kept_lifted;
     }
     out.state_variables
-        .retain(|name, _| writes.contains(name) || cone.contains(name));
+        .retain(|name, _| kept_states.contains(name));
     out.observed_variables.retain(|name, _| cone.contains(name));
     out.algebraic_variables
         .retain(|name, _| writes.contains(name) || cone.contains(name));
-    out.field_ics
-        .retain(|(name, _)| out.state_variables.contains_key(name));
+    out.field_ics.retain(|(name, _)| kept_states.contains(name));
+    let mut keep = kept_init.iter();
+    out.initialization_equations
+        .retain(|_| *keep.next().unwrap_or(&false));
+    if out.initialization_origins.len() == kept_init.len() {
+        let mut keep = kept_init.iter();
+        out.initialization_origins
+            .retain(|_| *keep.next().unwrap_or(&false));
+    }
     Ok((out, writes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// A kept state's start that reads an observed no derivative reads —
+    /// through an explicit `ic`, a template body, or an initialization
+    /// equation — keeps that observed and its definition.
+    #[test]
+    fn a_kept_start_keeps_the_observeds_it_reads() {
+        let neg = |v: &str| json!({"op": "-", "args": [v]});
+        let d = |v: &str| json!({"op": "D", "args": [v], "wrt": "t"});
+        let ic = |v: &str| json!({"op": "ic", "args": [v]});
+        let starts = [
+            json!({"lhs": ic("x"), "rhs": "x0"}),
+            json!({"lhs": ic("x"), "rhs": {
+                "op": "apply_expression_template", "name": "start",
+                "bindings": {"s": 1.0}, "args": []
+            }}),
+            json!({"lhs": {"op": "*", "args": [2.0, ic("x")]},
+                   "rhs": {"op": "*", "args": [2.0, "x0"]}}),
+        ];
+        for start in starts {
+            let doc = json!({
+                "esm": "2.5.0",
+                "metadata": {"name": "m", "authors": ["test"]},
+                "models": {"K": {
+                    "expression_templates": {
+                        "start": {"params": ["s"], "body": {"op": "*", "args": ["s", "x0"]}}
+                    },
+                    "variables": {
+                        "x": {"type": "unknown"},
+                        "x0": {"type": "unknown"},
+                        "k": {"type": "parameter", "default": 90.0}
+                    },
+                    "equations": [
+                        {"lhs": d("x"), "rhs": neg("x")},
+                        start,
+                        {"lhs": "x0", "rhs": {"op": "*", "args": [0.01, "k"]}}
+                    ]
+                }}
+            });
+            let file = crate::parse::load_string(&doc.to_string()).expect("loads");
+            let flat = crate::flatten::flatten(&file).expect("flattens");
+            let (sel, writes) = select(&flat, &RhsSelection::default()).expect("selects");
+            assert_eq!(writes, vec!["K.x".to_string()], "{start}");
+            assert!(sel.observed_variables.contains_key("K.x0"), "{start}");
+            assert!(
+                sel.equations
+                    .iter()
+                    .any(|eq| defined_name(&eq.lhs) == Some("K.x0")),
+                "{start}"
+            );
+            assert_eq!(
+                sel.field_ics.len() + sel.initialization_equations.len(),
+                1,
+                "{start}"
+            );
+        }
+    }
 }

@@ -137,16 +137,41 @@ function _select_flat(
     reach!(collect(roots))
     R = Set{String}(n for n in reached if haskey(states, n))
     live_states = union(W, R)
-    # A kept state's field initial condition (`flat.field_ics`, filed apart
-    # from `equations`) is evaluated at the start of the run and may read
-    # observeds over parameters (esm-spec §11.4.2): those stay too, or the
-    # build of the selection has no definition for them. An `ic` reads no
-    # state (`ic_reads_state`), so the live states do not change.
-    ic_reads = Set{String}()
-    for (s, rhs) in flat.field_ics
-        s in live_states && _referenced_var_names(rhs, ic_reads)
+    # A kept state's initial condition — its explicit `ic` (`flat.field_ics`)
+    # or an initialization equation `_select_init` keeps, both filed apart from
+    # `equations` — is evaluated at the start of the run and may read
+    # observeds over parameters (esm-spec §11.4.2), directly or through a
+    # template body: those stay too, or the build of the selection has no
+    # definition for them. Such an equation reads no state's trajectory
+    # (`ic_reads_state`, refused here as the start of the run would, since a
+    # state it reaches would otherwise be dropped while its readers stay), so
+    # the live states do not change.
+    ic_eqs = Equation[
+        Equation(OpExpr("ic", ASTExpr[VarExpr(s)]), rhs)
+            for (s, rhs) in flat.field_ics if s in live_states
+    ]
+    append!(ic_eqs, _select_init(flat.initialization_equations, live_states))
+    if !isempty(ic_eqs)
+        ic_eqs = _tpl_augmented_equations(ic_eqs, flat.template_registry)
+        obs = Dict{String, ASTExpr}()
+        for (n, ds) in defs
+            # The refusal reads only the names a definition reads, so an
+            # observed defined region by region is all its pieces at once.
+            haskey(flat.observed_variables, n) &&
+                (obs[n] = length(ds) == 1 ? only(ds) : OpExpr("+", ds))
+        end
+        _refuse_ic_trajectory_reads(
+            ic_eqs,
+            Set{String}(n for n in keys(states) if !haskey(flat.observed_variables, n)),
+            obs; error = (code, msg) -> SimulateError("[$(code)] " * msg, code)
+        )
+        ic_reads = Set{String}()
+        for eq in ic_eqs
+            _referenced_var_names(eq.lhs, ic_reads)
+            _referenced_var_names(eq.rhs, ic_reads)
+        end
+        reach!(collect(setdiff(ic_reads, reached)))
     end
-    reach!(collect(setdiff(ic_reads, reached)))
     live = union(reached, live_states)
     # ---- drop what no kept rule reaches ----
     eqs2 = Equation[]
