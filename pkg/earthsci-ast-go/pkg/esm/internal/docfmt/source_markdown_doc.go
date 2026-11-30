@@ -128,12 +128,15 @@ func mdDocCkMd(lim *Lim, s *Sym, raw string) ([]Eqn, bool) {
 	return mdDocOneMd(lim, s, false, "", cs)
 }
 
-// mdDocPrMdx is `Md.prMdx`: a math entry's text.
-func mdDocPrMdx(s *Sym, m *MC) MR { return itemsPrMx(mdDocPrMd, mathPrintLatex, s, m) }
+// mdDocPrMdx is `Md.prMdx`: a math entry's text, a template's body from the
+// body printer body.
+func mdDocPrMdx(body func(*Sym, Json) string) func(*Sym, *MC) MR {
+	return func(s *Sym, m *MC) MR { return itemsPrMx(mdDocPrMd, mathPrintLatex, body, s, m) }
+}
 
 // mdDocCkMdx is `Md.ckMdx`: read a math entry's text.
 func mdDocCkMdx(lim *Lim, s *Sym, m *MR) ([]MC, bool) {
-	return itemsCkMx(lim, mdDocCkMd, mathParseLatex, s, m)
+	return itemsCkMx(lim, mdDocCkMd, mathParseLatex, mathParseLatexBody, s, m)
 }
 
 // mdDocCommentOk is `Md.commentOK`.
@@ -160,8 +163,9 @@ func mdDocDqOk(v Json) bool {
 	return true
 }
 
-// capsMd is `Md.capsMd`: the Markdown container's predicates.
-type capsMd struct{}
+// capsMd is `Md.capsMd`: the Markdown container's predicates. body is the
+// template-body printer (a bodyMemo's during a print).
+type capsMd struct{ body func(*Sym, Json) string }
 
 var mdDocDescStops = [][]rune{[]rune("```"), []rune(" ```"), []rune("  ```"), []rune("   ```")}
 
@@ -214,10 +218,13 @@ func (capsMd) plot(a Obj) bool {
 	return true
 }
 
-func (capsMd) tm(lim *Lim, s *Sym, t *Tm[Json]) bool {
-	rt := Tm[string]{Name: t.Name, Params: t.Params, HasLhs: t.HasLhs, Body: mathPrintLatex(s, t.Body), Attrs: t.Attrs}
+func (c capsMd) tm(lim *Lim, s *Sym, t *Tm[Json]) bool {
+	rt := Tm[string]{Name: t.Name, Params: t.Params, HasLhs: t.HasLhs, Attrs: t.Attrs}
 	if t.HasLhs {
 		rt.Lhs = mathPrintLatex(&Sym{Names: s.Names}, t.Lhs)
+		rt.Body = mathPrintLatex(s, t.Body)
+	} else {
+		rt.Body = c.body(s, t.Body)
 	}
 	if !mdItemOk(lim, &RItem{K: RITm, Tm: rt}) {
 		return false
@@ -256,9 +263,10 @@ func mdDocCanonSegs(its []RItem) []Seg {
 
 // mdDocPrintMd is `Md.printMd`: print a document as Markdown.
 func mdDocPrintMd(lim *Lim, d Json) string {
-	doc := skToDoc(lim, capsMd{}, d)
+	body := newBodyMemo(mathPrintLatexBody).print
+	doc := skToDoc(lim, capsMd{body}, d)
 	out := mdDocFrontMd(doc.Front)
-	r0 := itemsRawDoc(mdDocPrMdx, &doc)
+	r0 := itemsRawDoc(mdDocPrMdx(body), &doc)
 	raw := itemsMathifyDoc(mathPrintLatex, yamlPlainMathOK, &r0)
 	out = append(out, mdRender(mdDocCanonSegs(itemsItems(&raw)))...)
 	return string(out)

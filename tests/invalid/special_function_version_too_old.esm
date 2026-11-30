@@ -1,0 +1,51 @@
+{
+  "esm": "2.5.0",
+  "metadata": {
+    "name": "special_function_version_too_old",
+    "description": "`erf` in a document declaring esm 2.5.0. The four special functions `gamma`, `loggamma`, `erf` and `erfc` arrive at esm 2.6.0, so this MUST be rejected at load with `special_function_version_too_old` at /models/M/equations/0/rhs/args/0/args/0 (esm-spec §4.2 'Version gate')."
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "x": {
+          "type": "parameter",
+          "units": "1",
+          "default": 0.5
+        },
+        "c": {
+          "type": "unknown",
+          "units": "1",
+          "default": 1.0
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "c"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "-",
+            "args": [
+              {
+                "op": "*",
+                "args": [
+                  {
+                    "op": "erf",
+                    "args": [
+                      "x"
+                    ]
+                  },
+                  "c"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

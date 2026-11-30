@@ -22,7 +22,7 @@ using ..SSkeleton
 using ..SSkeleton: to_doc
 import ..SSkeleton: front_key, desc, comp_name, decl_name, attr, eqn, rxn, plot, tm
 using ..SItems
-using ..SItems: canon_segs, ck_mx, cook_doc, items, mathify_doc, parse_items, pr_mx, raw_doc, unitems
+using ..SItems: BodyMemo, canon_segs, ck_mx, cook_doc, items, mathify_doc, parse_items, pr_mx, raw_doc, unitems
 using ..SLines: decode_text
 using ..SMarkdown: DASHES, FENCE, attr_ok, item_ok, lex,
     name_latex, render, rxn_ok, tm_lex
@@ -110,11 +110,13 @@ function ck_md(s::Sym, raw::AbstractString)
     return one_md(s, nothing, cs)
 end
 
-"""`Md.prMdx`: a math entry's text."""
-pr_mdx(s::Sym, m) = pr_mx(pr_md, (s, j) -> DMath.print_latex(s, j), s, m)
+"""`Md.prMdx`: a math entry's text, with `body` the template-body printer."""
+pr_mdx(body, s::Sym, m) = pr_mx(pr_md, (s, j) -> DMath.print_latex(s, j), body, s, m)
 
 """`Md.ckMdx`: read a math entry's text."""
-ck_mdx(s::Sym, m) = ck_mx(ck_md, (s, raw) -> DMath.parse_latex(s, raw), s, m)
+ck_mdx(s::Sym, m) = ck_mx(
+    ck_md, (s, raw) -> DMath.parse_latex(s, raw), (s, raw) -> DMath.parse_latex_body(s, raw), s, m
+)
 
 """`Md.commentOK`."""
 comment_ok(c) = c === nothing || (!occursin('\n', c) && !occursin('$', c))
@@ -135,7 +137,10 @@ function dq_ok(v)
 end
 
 """`Md.capsMd`: the Markdown container's predicates."""
-struct CapsMd <: Caps end
+struct CapsMd{F} <: Caps
+    "The template-body printer (a [`BodyMemo`](@ref) during a print)."
+    body::F
+end
 
 front_key(::CapsMd, k) = true
 
@@ -168,11 +173,12 @@ rxn(::CapsMd, s::Sym, x::Rxn) =
 
 plot(::CapsMd, a) = all(attr_ok, a) && all(kv -> dq_ok(kv.second), a)
 
-function tm(::CapsMd, s::Sym, t::Tm)
+function tm(c::CapsMd, s::Sym, t::Tm)
     # A rule's match pattern is printed with no templates in the table.
     ms = Sym(s.names, Tuple{String, Vector{String}}[])
     lhs = t.lhs === nothing ? nothing : DMath.print_latex(ms, t.lhs)
-    r = Tm(t.name, t.params, lhs, DMath.print_latex(s, t.body), t.attrs)
+    body = t.lhs === nothing ? c.body(s, t.body) : DMath.print_latex(s, t.body)
+    r = Tm(t.name, t.params, lhs, body, t.attrs)
     return item_ok(RTm(r)) && all(kv -> dq_ok(kv.second), t.attrs)
 end
 
@@ -188,9 +194,10 @@ end
 
 """`Md.printMd`: print a document as Markdown."""
 function print_md(d)
-    doc = to_doc(CapsMd(), d)
+    body = BodyMemo((s, j) -> DMath.print_latex_body(s, j))
+    doc = to_doc(CapsMd(body), d)
     out = front_md(doc.front)
-    append!(out, render(canon_segs(items(mathify_doc((s, j) -> DMath.print_latex(s, j), DYaml.plain_math_ok, raw_doc(pr_mdx, doc))))))
+    append!(out, render(canon_segs(items(mathify_doc((s, j) -> DMath.print_latex(s, j), DYaml.plain_math_ok, raw_doc((s, m) -> pr_mdx(body, s, m), doc))))))
     return String(out)
 end
 

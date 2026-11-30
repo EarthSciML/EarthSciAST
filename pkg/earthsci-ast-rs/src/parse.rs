@@ -1889,14 +1889,16 @@ pub(crate) fn prepare_document_ops_scanned(
     // document: it finds the first removed op node and the first `faq` node
     // (looked for only when the declared version is below 1.1.0, the one case
     // the gate can fire), in pre-order.
-    use crate::version_gates::{FAQ, VARIABLE_BOUNDS, VERSIONED};
+    use crate::version_gates::{FAQ, SPECIAL_FUNCTIONS, VARIABLE_BOUNDS, VERSIONED};
     let faq_too_old = VERSIONED[FAQ].predates(value);
+    let special_too_old = VERSIONED[SPECIAL_FUNCTIONS].predates(value);
     let esm_declared = value
         .get("esm")
         .and_then(|v| v.as_str())
         .map(str::to_string);
     let mut scan = OpScan {
         want_faq: faq_too_old,
+        want_special: special_too_old,
         ..OpScan::default()
     };
     scan_document_ops(value, &crate::json_visit::JsonPath::Root(""), &mut scan);
@@ -1931,11 +1933,22 @@ pub(crate) fn prepare_document_ops_scanned(
     //    it while declaring less is rejected — the same rule the top-level
     //    `solver` block follows (esm-spec §2.2.4).
     if let Some(path) = scan.faq
-        && let Some(esm) = esm_declared
+        && let Some(esm) = &esm_declared
     {
         return Err(EsmError::SchemaDiagnostic {
             code: VERSIONED[FAQ].code,
-            message: VERSIONED[FAQ].message(&esm, &path),
+            message: VERSIONED[FAQ].message(esm, &path),
+            findings: Vec::new(),
+        });
+    }
+    //    `gamma`, `loggamma`, `erf` and `erfc` arrive at esm 2.6.0 (esm-spec
+    //    §4.2 "Version gate").
+    if let Some(path) = scan.special
+        && let Some(esm) = &esm_declared
+    {
+        return Err(EsmError::SchemaDiagnostic {
+            code: VERSIONED[SPECIAL_FUNCTIONS].code,
+            message: VERSIONED[SPECIAL_FUNCTIONS].message(esm, &path),
             findings: Vec::new(),
         });
     }
@@ -2101,6 +2114,8 @@ fn function_tables_path(value: &serde_json::Value) -> Option<String> {
 struct OpScan {
     /// Look for authored `faq` nodes at all.
     want_faq: bool,
+    /// Look for authored `gamma` / `loggamma` / `erf` / `erfc` nodes at all.
+    want_special: bool,
     /// The first removed op node. A removed op is not deprecated: without this
     /// check it is a perfectly well-formed identifier and would fall into the
     /// OPEN rewrite-target tier (esm-spec §4.2), loading silently and failing
@@ -2108,6 +2123,8 @@ struct OpScan {
     removed: Option<Removed>,
     /// The path of the first `"op": "faq"` node.
     faq: Option<String>,
+    /// The path of the first special-function node.
+    special: Option<String>,
     /// See [`AuthoredFacts`].
     op_with_units: Option<String>,
     /// Every node the walk rewrote from a deprecated spelling, as its RFC 6901
@@ -2205,6 +2222,13 @@ fn scan_document_ops(
                 }
                 Some("faq") if scan.want_faq && scan.faq.is_none() => {
                     scan.faq = Some(at.to_string());
+                }
+                Some(op)
+                    if scan.want_special
+                        && scan.special.is_none()
+                        && crate::version_gates::SPECIAL_FUNCTION_OPS.contains(&op) =>
+                {
+                    scan.special = Some(at.to_string());
                 }
                 _ => {}
             }

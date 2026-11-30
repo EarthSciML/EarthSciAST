@@ -1,0 +1,42 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "UndefinedVariableNamedLikeOp",
+    "description": "INVALID (esm-spec §4.1, §4.9): the bare string `gamma` is a variable reference, and no variable `gamma` is declared, so it is an `undefined_variable` — the op `gamma` does not declare it. A checker that excused bare op names as built-in functions would pass this document."
+  },
+  "models": {
+    "TestModel": {
+      "variables": {
+        "x": {
+          "type": "unknown",
+          "units": "1",
+          "default": 1.0
+        },
+        "k": {
+          "type": "parameter",
+          "units": "1/s",
+          "default": 0.1
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "x"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              "k",
+              "x",
+              "gamma"
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

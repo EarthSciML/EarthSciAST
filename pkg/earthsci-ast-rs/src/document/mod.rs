@@ -638,4 +638,75 @@ mod tests {
         assert!(at("/models/M/equations/2").contains("3 k"));
         assert!(at("/models/M/operators/loss").contains("coloneqq"));
     }
+
+    #[test]
+    fn only_a_defining_head_ends_a_templates_parameters_at_its_subscript() {
+        use source::markdown::def_end;
+        use source::typst::def_end_t;
+        let cs = |t: &str| t.chars().collect::<Vec<char>>();
+        for t in [
+            ")_{s} \\coloneqq b",
+            ")_{s, t} \\coloneqq b",
+            ")_s \\coloneqq b",
+            ")_{a\\ b} \\coloneqq b",
+        ] {
+            assert_eq!(def_end(&cs(t)), Some(&cs(t)[1..]), "{t:?}");
+        }
+        for t in [")_{s} = y", ")_ \\coloneqq b", ")_{s \\coloneqq b", ")_{s}"] {
+            assert_eq!(def_end(&cs(t)), None, "{t:?}");
+        }
+        for t in [
+            ")_s := b",
+            ")_(s, t) := b",
+            ")_italic(\"a b\") := b",
+            ")_italic(\"a\\\" b\") := b",
+        ] {
+            assert_eq!(def_end_t(&cs(t)), Some(&cs(t)[1..]), "{t:?}");
+        }
+        for t in [")_s = y", ")_ := b", ")_(s := b", ")_s"] {
+            assert_eq!(def_end_t(&cs(t)), None, "{t:?}");
+        }
+    }
+
+    #[test]
+    fn an_applied_template_with_a_subscript_is_an_equation() {
+        let decls_md = "::model[M]\n\n:param[$s$]{}\n\n:param[$x$]{}\n\n:var[$y$]{}\n\n";
+        let decls_typ = "#model(\"M\")\n\n#param($s$)\n\n#param($x$)\n\n#var($y$)\n\n";
+        let md_text = format!(
+            "---\nesm: \"2.4.0\"\nname: \"fixture\"\n---\n\n{decls_md}$$\n\\operatorname{{f}}(x)_{{s}} = y\n$$\n"
+        );
+        let typ_text = format!(
+            "#import \"@preview/esm:0.1.0\": *\n#show: esm-document.with(esm: \"2.4.0\", name: \"fixture\")\n\n{decls_typ}$ op(\"f\")(x)_s = y $\n"
+        );
+        for d in [parse_markdown(&md_text), parse_typst(&typ_text)] {
+            let d = d.expect("read");
+            let m = &d["models"]["M"];
+            assert!(m.get("operators").is_none(), "{d}");
+            let eqs = m["equations"].as_array().expect("equations");
+            assert_eq!(eqs.len(), 1, "{d}");
+            assert_eq!(eqs[0]["rhs"], serde_json::json!("y"), "{d}");
+        }
+    }
+
+    #[test]
+    fn a_body_memo_prints_each_body_once_per_symbol_table() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static PRINTS: AtomicUsize = AtomicUsize::new(0);
+        fn pr(_: &math::Sym, b: &json::Json) -> String {
+            PRINTS.fetch_add(1, Ordering::Relaxed);
+            format!("{b:?}")
+        }
+        let memo = source::items::BodyMemo::new(pr);
+        let s = math::Sym::default();
+        let b = json::Json::int(1);
+        let t = memo.print(&s, &b);
+        assert_eq!(memo.print(&s, &b.clone()), t);
+        assert_eq!(PRINTS.load(Ordering::Relaxed), 1);
+        let s2 = math::Sym {
+            names: vec!["k".into()],
+            templates: vec![],
+        };
+        assert_eq!(memo.print(&s2, &b), t);
+        assert_eq!(PRINTS.load(Ordering::Relaxed), 2);
+    }
 }

@@ -504,6 +504,21 @@ fn call_form_reads_only_what_the_printer_writes() {
     );
 }
 
+/// A variable named like an op and a call of that op are different things on
+/// both surfaces (esm-spec §4.1): `gamma * gamma(x)` reads back as the
+/// variable `gamma` times the call, and `erf` alone is the variable.
+#[test]
+fn op_name_as_variable_is_a_name() {
+    let sy = sym(&["gamma", "erf", "x"]);
+    let call = mk_node("gamma", vec![s("x")], vec![]);
+    let e = mk_node("*", vec![s("gamma"), call.clone()], vec![]);
+    round_trips(&sy, &e);
+    assert_ne!(print_latex(&sy, &s("gamma")), print_latex(&sy, &call));
+    assert_ne!(print_typst(&sy, &s("gamma")), print_typst(&sy, &call));
+    round_trips(&sy, &s("erf"));
+    round_trips(&sy, &mk_node("erf", vec![s("erf")], vec![]));
+}
+
 #[test]
 fn bare_template_name() {
     let sy = Sym {
@@ -653,4 +668,35 @@ fn wide_constant_matrix() {
     assert_eq!(latex::lex(&cs), Some(vec![Tok::Carr(3)]));
     let cs: Vec<char> = "\\begin{array}{}".chars().collect();
     assert_eq!(latex::lex(&cs), None);
+}
+
+#[test]
+fn jbeq_is_structural_and_strict() {
+    use super::print::jbeq;
+    let one_dec = Json::Num(JNum::Dec {
+        neg: false,
+        digits: vec![1],
+        e10: 0,
+    });
+    // Distinct kinds never compare equal, whatever their value.
+    assert!(!jbeq(&Json::Bool(true), &int(1)));
+    assert!(!jbeq(&Json::Bool(false), &int(0)));
+    assert!(!jbeq(&int(1), &one_dec));
+    assert!(!jbeq(&s("1"), &int(1)));
+    assert!(!jbeq(&Json::Null, &Json::Bool(false)));
+    assert!(jbeq(&one_dec, &one_dec.clone()));
+    // Arrays and objects compare entry by entry, objects in key order.
+    let a = Json::Arr(vec![int(1), Json::Arr(vec![Json::Bool(true)])]);
+    assert!(jbeq(&a, &a.clone()));
+    assert!(!jbeq(&a, &Json::Arr(vec![int(1), Json::Arr(vec![int(1)])])));
+    let o = Json::Obj(vec![("a".into(), int(1)), ("b".into(), a.clone())]);
+    assert!(jbeq(&o, &o.clone()));
+    assert!(!jbeq(
+        &o,
+        &Json::Obj(vec![("b".into(), a), ("a".into(), int(1))])
+    ));
+    assert!(!jbeq(
+        &o,
+        &Json::Obj(vec![("a".into(), one_dec), ("b".into(), Json::Null)])
+    ));
 }

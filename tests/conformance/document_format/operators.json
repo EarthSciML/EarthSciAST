@@ -254,11 +254,29 @@
     {
       "id": "call_tier",
       "kind": "print",
-      "description": "sign, atan2, asinh, acosh and atanh print in the call form.",
+      "description": "sign, atan2, asinh, acosh, atanh print in the call form.",
       "esm": {"esm": "2.4.0", "metadata": {"name": "fixture"}, "models": {"M": {"equations": [{"lhs": "y", "rhs": {"args": [{"args": ["x"], "op": "sign"}, {"args": ["a", "x"], "op": "atan2"}, {"args": ["x"], "op": "asinh"}, {"args": ["x"], "op": "acosh"}, {"args": ["x"], "op": "atanh"}], "op": "+"}}], "variables": {"a": {"type": "parameter"}, "x": {"type": "parameter"}, "y": {"type": "unknown"}}}}},
       "math": {"latex": "y = \\operatorname{sign}(x) + \\operatorname{atan2}(a, x) + \\operatorname{asinh}(x) + \\operatorname{acosh}(x) + \\operatorname{atanh}(x)", "typst": "y = op(\"sign\")(x) + op(\"atan2\")(a, x) + op(\"asinh\")(x) + op(\"acosh\")(x) + op(\"atanh\")(x)"},
       "markdown": "---\nesm: \"2.4.0\"\nname: \"fixture\"\n---\n\n::model[M]\n\n:param[$a$]{}\n\n:param[$x$]{}\n\n:var[$y$]{}\n\n$$\ny = \\operatorname{sign}(x) + \\operatorname{atan2}(a, x) + \\operatorname{asinh}(x) + \\operatorname{acosh}(x) + \\operatorname{atanh}(x)\n$$\n",
       "typst": "#import \"@preview/esm:0.1.0\": *\n#show: esm-document.with(esm: \"2.4.0\", name: \"fixture\")\n\n#model(\"M\")\n\n#param($a$)\n\n#param($x$)\n\n#var($y$)\n\n$ y = op(\"sign\")(x) + op(\"atan2\")(a, x) + op(\"asinh\")(x) + op(\"acosh\")(x) + op(\"atanh\")(x) $\n"
+    },
+    {
+      "id": "call_tier_special",
+      "kind": "print",
+      "description": "gamma, loggamma, erf and erfc (esm 2.6.0) print in the call form.",
+      "esm": {"esm": "2.6.0", "metadata": {"name": "fixture"}, "models": {"M": {"equations": [{"lhs": "y", "rhs": {"args": [{"args": ["x"], "op": "gamma"}, {"args": ["x"], "op": "loggamma"}, {"args": ["x"], "op": "erf"}, {"args": ["x"], "op": "erfc"}], "op": "+"}}], "variables": {"x": {"type": "parameter"}, "y": {"type": "unknown"}}}}},
+      "math": {"latex": "y = \\operatorname{gamma}(x) + \\operatorname{loggamma}(x) + \\operatorname{erf}(x) + \\operatorname{erfc}(x)", "typst": "y = op(\"gamma\")(x) + op(\"loggamma\")(x) + op(\"erf\")(x) + op(\"erfc\")(x)"},
+      "markdown": "---\nesm: \"2.6.0\"\nname: \"fixture\"\n---\n\n::model[M]\n\n:param[$x$]{}\n\n:var[$y$]{}\n\n$$\ny = \\operatorname{gamma}(x) + \\operatorname{loggamma}(x) + \\operatorname{erf}(x) + \\operatorname{erfc}(x)\n$$\n",
+      "typst": "#import \"@preview/esm:0.1.0\": *\n#show: esm-document.with(esm: \"2.6.0\", name: \"fixture\")\n\n#model(\"M\")\n\n#param($x$)\n\n#var($y$)\n\n$ y = op(\"gamma\")(x) + op(\"loggamma\")(x) + op(\"erf\")(x) + op(\"erfc\")(x) $\n"
+    },
+    {
+      "id": "op_name_as_variable",
+      "kind": "print",
+      "description": "A variable named gamma is a name, distinct from the call gamma(x) (esm-spec §4.1).",
+      "esm": {"esm": "2.6.0", "metadata": {"name": "fixture"}, "models": {"M": {"equations": [{"lhs": "y", "rhs": {"args": ["gamma", {"args": ["x"], "op": "gamma"}], "op": "*"}}], "variables": {"gamma": {"type": "parameter"}, "x": {"type": "parameter"}, "y": {"type": "unknown"}}}}},
+      "math": {"latex": "y = \\gamma \\operatorname{gamma}(x)", "typst": "y = gamma op(\"gamma\")(x)"},
+      "markdown": "---\nesm: \"2.6.0\"\nname: \"fixture\"\n---\n\n::model[M]\n\n:param[$\\gamma$]{}\n\n:param[$x$]{}\n\n:var[$y$]{}\n\n$$\ny = \\gamma \\operatorname{gamma}(x)\n$$\n",
+      "typst": "#import \"@preview/esm:0.1.0\": *\n#show: esm-document.with(esm: \"2.6.0\", name: \"fixture\")\n\n#model(\"M\")\n\n#param($gamma$)\n\n#param($x$)\n\n#var($y$)\n\n$ y = gamma op(\"gamma\")(x) $\n"
     },
     {
       "id": "pre",
@@ -793,6 +811,31 @@
       "math": {"latex": "y = \\operatorname{duo\\_tile\\_map} + x", "typst": "y = op(\"duo_tile_map\") + x"},
       "markdown": "---\nesm: \"2.4.0\"\nname: \"fixture\"\n---\n\n::model[M]\n\n:param[$x$]{}\n\n:var[$y$]{}\n\n$$\ny = \\operatorname{duo\\_tile\\_map} + x\n$$\n",
       "typst": "#import \"@preview/esm:0.1.0\": *\n#show: esm-document.with(esm: \"2.4.0\", name: \"fixture\")\n\n#model(\"M\")\n\n#param($x$)\n\n#var($y$)\n\n$ y = op(\"duo_tile_map\") + x $\n"
+    },
+    {
+      "id": "template_defining_form",
+      "kind": "print",
+      "description": "A template whose body is a faq with output indices: the defining form, the output indices on the head and their ranges after the body (Typst total(u)_s := sum_(k in S) …, s in C; LaTeX with \\coloneqq).",
+      "esm": {"esm": "2.4.0", "index_sets": {"C": {"kind": "interval", "size": 2}, "S": {"kind": "interval", "size": 3}}, "metadata": {"name": "fixture"}, "models": {"M": {"equations": [{"lhs": "y", "rhs": {"args": [], "bindings": {"u": "w"}, "name": "total", "op": "apply_operator"}}], "operators": {"total": {"body": {"args": [], "expr": {"args": [{"args": ["u", "k", "s"], "op": "index"}, {"args": ["dz", "k"], "op": "index"}], "op": "*"}, "op": "faq", "output_idx": ["s"], "ranges": {"k": {"from": "S"}, "s": {"from": "C"}}}, "params": ["u"]}}, "variables": {"dz": {"type": "parameter"}, "w": {"type": "parameter"}, "y": {"type": "unknown"}}}}},
+      "math": {"latex": "y = \\operatorname{total}(w)", "typst": "y = op(\"total\")(w)"},
+      "markdown": "---\nesm: \"2.4.0\"\nname: \"fixture\"\n---\n\n```esm:index_sets\nC:\n  kind: \"interval\"\n  size: 2\nS:\n  kind: \"interval\"\n  size: 3\n```\n\n::model[M]\n\n:param[$\\mathit{dz}$]{}\n\n:param[$w$]{}\n\n:var[$y$]{}\n\n$$\ny = \\operatorname{total}(w)\n$$\n\n$$\n\\operatorname{total}(u)_{s} \\coloneqq \\sum_{k \\in S} u_{k, s} \\mathit{dz}_{k}, s \\in C\n$$\n",
+      "typst": "#import \"@preview/esm:0.1.0\": *\n#show: esm-document.with(esm: \"2.4.0\", name: \"fixture\")\n\n#esm-block(\"index_sets\", (\n  C: (\n    kind: \"interval\",\n    size: 2,\n  ),\n  S: (\n    kind: \"interval\",\n    size: 3,\n  ),\n))\n\n#model(\"M\")\n\n#param($italic(\"dz\")$)\n\n#param($w$)\n\n#var($y$)\n\n$ y = op(\"total\")(w) $\n\n$ op(\"total\")(u)_s := sum_(k in S) u_(k, s) italic(\"dz\")_k, s in C $\n"
+    },
+    {
+      "id": "rule_bracket_form",
+      "kind": "print",
+      "description": "A rule's body keeps the bracket form; only a template (no match) has the defining form.",
+      "esm": {"esm": "2.4.0", "index_sets": {"C": {"kind": "interval", "size": 2}, "S": {"kind": "interval", "size": 3}}, "metadata": {"name": "fixture"}, "models": {"M": {"equations": [{"lhs": "y", "rhs": "w"}], "operators": {"total_rule": {"body": {"args": [], "expr": {"args": [{"args": ["u", "k", "s"], "op": "index"}, {"args": ["dz", "k"], "op": "index"}], "op": "*"}, "op": "faq", "output_idx": ["s"], "ranges": {"k": {"from": "S"}, "s": {"from": "C"}}}, "match": {"args": ["u"], "op": "D", "wrt": "t"}, "params": ["u"]}}, "variables": {"dz": {"type": "parameter"}, "w": {"type": "parameter"}, "y": {"type": "unknown"}}}}},
+      "markdown": "---\nesm: \"2.4.0\"\nname: \"fixture\"\n---\n\n```esm:index_sets\nC:\n  kind: \"interval\"\n  size: 2\nS:\n  kind: \"interval\"\n  size: 3\n```\n\n::model[M]\n\n:param[$\\mathit{dz}$]{}\n\n:param[$w$]{}\n\n:var[$y$]{}\n\n$$\ny = w\n$$\n\n:::rule{params='[\"u\"]'}\n$$\n\\text{rule } \\operatorname{total\\_rule}: \\; \\frac{\\mathrm{d} u}{\\mathrm{d} t} \\Rightarrow \\left[\\sum_{k \\in S} u_{k, s} \\mathit{dz}_{k}\\right]_{s \\in C}\n$$\n:::\n",
+      "typst": "#import \"@preview/esm:0.1.0\": *\n#show: esm-document.with(esm: \"2.4.0\", name: \"fixture\")\n\n#esm-block(\"index_sets\", (\n  C: (\n    kind: \"interval\",\n    size: 2,\n  ),\n  S: (\n    kind: \"interval\",\n    size: 3,\n  ),\n))\n\n#model(\"M\")\n\n#param($italic(\"dz\")$)\n\n#param($w$)\n\n#var($y$)\n\n$ y = w $\n\n#rule(\"total_rule\", $(dif u)/(dif t)$, $lr([sum_(k in S) u_(k, s) italic(\"dz\")_k])_(s in C)$, params: (\n  \"u\",\n))\n"
+    },
+    {
+      "id": "template_defining_form_fallback",
+      "kind": "print",
+      "description": "A template whose body is a faq with an output index the defining form cannot carry (no range row for it), so it would not read back: the body prints in the bracket form after := (\\coloneqq).",
+      "esm": {"esm": "2.4.0", "index_sets": {"C": {"kind": "interval", "size": 2}, "S": {"kind": "interval", "size": 3}}, "metadata": {"name": "fixture"}, "models": {"M": {"equations": [{"lhs": "y", "rhs": {"args": [], "bindings": {"u": "w"}, "name": "total", "op": "apply_operator"}}], "operators": {"total": {"body": {"args": [], "expr": {"args": [{"args": ["u", "k", "s"], "op": "index"}, {"args": ["dz", "k"], "op": "index"}], "op": "*"}, "op": "faq", "output_idx": ["s"], "ranges": {"k": {"from": "S"}}}, "params": ["u"]}}, "variables": {"dz": {"type": "parameter"}, "w": {"type": "parameter"}, "y": {"type": "unknown"}}}}},
+      "markdown": "---\nesm: \"2.4.0\"\nname: \"fixture\"\n---\n\n```esm:index_sets\nC:\n  kind: \"interval\"\n  size: 2\nS:\n  kind: \"interval\"\n  size: 3\n```\n\n::model[M]\n\n:param[$\\mathit{dz}$]{}\n\n:param[$w$]{}\n\n:var[$y$]{}\n\n$$\ny = \\operatorname{total}(w)\n$$\n\n$$\n\\operatorname{total}(u) \\coloneqq \\left[\\sum_{k \\in S} u_{k, s} \\mathit{dz}_{k}\\right]_{s}\n$$\n",
+      "typst": "#import \"@preview/esm:0.1.0\": *\n#show: esm-document.with(esm: \"2.4.0\", name: \"fixture\")\n\n#esm-block(\"index_sets\", (\n  C: (\n    kind: \"interval\",\n    size: 2,\n  ),\n  S: (\n    kind: \"interval\",\n    size: 3,\n  ),\n))\n\n#model(\"M\")\n\n#param($italic(\"dz\")$)\n\n#param($w$)\n\n#var($y$)\n\n$ y = op(\"total\")(w) $\n\n$ op(\"total\")(u) := lr([sum_(k in S) u_(k, s) italic(\"dz\")_k])_(s) $\n"
     },
     {
       "id": "template_zero_params",

@@ -287,7 +287,7 @@ class TestSharedFixtures:
             "version_0_1_0_pre_break.esm",
             "version_0_0_1_pre_break.esm",
             "version_0_9_0_last_pre_break.esm",
-            "version_2_5_1_major_rejection.esm",
+            "version_2_7_0_newer_minor.esm",
             "version_12_34_56_large_numbers.esm",
         ],
     )

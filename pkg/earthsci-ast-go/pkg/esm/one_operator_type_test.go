@@ -137,6 +137,8 @@ func TestOneOperatorType_LoadErrorsByCode(t *testing.T) {
 		{"operator_arity_mismatch", "fixture.esm", "error.json"},
 		{"operator_defines_core_op", "fixture.esm", "error.json"},
 		{"operator_defines_core_op", "explicit_defines.esm", "error_explicit_defines.json"},
+		// esm 2.5.0 defining `gamma`, a core op from 2.6.0: refused, not kept.
+		{"operator_defines_core_op", "pre_2_6_gamma.esm", "error_pre_2_6_gamma.json"},
 	} {
 		t.Run(c.dir+"/"+c.fixture, func(t *testing.T) {
 			var want struct{ Code string }

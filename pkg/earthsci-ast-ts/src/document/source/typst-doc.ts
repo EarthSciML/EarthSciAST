@@ -7,12 +7,22 @@
  */
 
 import type { Json } from '../json.js'
-import { nameOk, parseTypst, printTypst, printTypstEqn, typstLex, type Sym } from '../math/index.js'
+import {
+  nameOk,
+  parseTypst,
+  parseTypstBody,
+  printTypst,
+  printTypstBody,
+  printTypstEqn,
+  typstLex,
+  type Sym,
+} from '../math/index.js'
 import { chars, type Chars } from '../number.js'
 import { bareKey } from '../strings.js'
 import * as typstDict from '../typst-dict.js'
 import { eqExpr, eqSides } from './equation.js'
 import {
+  bodyMemo,
   ckMx,
   cookDoc,
   cookDocBlocks,
@@ -78,18 +88,15 @@ function ckT(s: Sym, raw: string): Eqn[] | undefined {
   return oneT(s, undefined, raw)
 }
 
-/** `Typ.prTx`. */
-const prTx = (s: Sym, m: MC): MR => prMx(prT, printTypst, s, m)
-
 /** `Typ.ckTx`. */
-const ckTx = (s: Sym, m: MR): MC[] | undefined => ckMx(ckT, parseTypst, s, m)
+const ckTx = (s: Sym, m: MR): MC[] | undefined => ckMx(ckT, parseTypst, parseTypstBody, s, m)
 
 /** `Md.commentOK`. */
 const commentOk = (c: string | undefined): boolean =>
   c === undefined || (!c.includes('\n') && !c.includes('$'))
 
 /** `Typ.capsT`: the Typst container's predicates. */
-const CAPS_T: Caps = {
+const capsT = (body: (s: Sym, b: Json) => string): Caps => ({
   frontKey: (k) => bareKey(typstDict.reserved, k),
   desc: () => true,
   compName: () => true,
@@ -112,17 +119,24 @@ const CAPS_T: Caps = {
       t: {
         ...t,
         lhs: t.lhs === undefined ? undefined : printTypst({ names: s.names, templates: [] }, t.lhs),
-        body: printTypst(s, t.body),
+        body: t.lhs === undefined ? body(s, t.body) : printTypst(s, t.body),
       },
     }),
-}
+})
 
 /** `Typ.printTyp`: print a document as Typst. */
 export function printTyp(d: Json): string {
-  const doc = toDoc(CAPS_T, d)
+  const body = bodyMemo(printTypstBody)
+  const doc = toDoc(capsT(body), d)
   // `Typ.headerT`, `Typ.canonSegs` and `Typ.render`: each construct after a blank line.
   const out: string[] = [`${HEADER}${argsFirstT(doc.front)})\n`]
-  for (const it of items(mathifyDoc(printTypst, () => true, rawDoc(prTx, doc)))) {
+  for (const it of items(
+    mathifyDoc(
+      printTypst,
+      () => true,
+      rawDoc((s: Sym, m: MC): MR => prMx(prT, printTypst, body, s, m), doc),
+    ),
+  )) {
     out.push('\n', itemT(it))
     if (!isBlock(it)) out.push('\n')
   }

@@ -298,6 +298,9 @@ diagnostic_code_registry! {
     /// `lb` or `ub` on a model variable in a document declaring `esm` < 2.1.0
     /// (esm-spec §6.3.2).
     VARIABLE_BOUNDS_VERSION_TOO_OLD = "variable_bounds_version_too_old";
+    /// A `gamma`, `loggamma`, `erf` or `erfc` node in a document declaring
+    /// `esm` < 2.6.0 (esm-spec §4.2 "Version gate").
+    SPECIAL_FUNCTION_VERSION_TOO_OLD = "special_function_version_too_old";
     /// An `inject` whose target names a data LOADER rather than a component.
     OPERATOR_INJECT_TARGET_IS_LOADER = "operator_inject_target_is_loader";
     /// An `inject` whose target resolves to something that is not a component.
@@ -980,6 +983,7 @@ mod error_code_tests {
             "solver_time_span_invalid",
             "solver_time_span_version_too_old",
             "solver_version_too_old",
+            "special_function_version_too_old",
             "stripped_problem_not_solvable",
             "subsystem_index_set_conflict",
             "subsystem_index_set_rename_unknown_name",

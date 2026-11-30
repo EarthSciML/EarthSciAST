@@ -106,6 +106,11 @@ pub(crate) const SOLVER_TIME_SPAN: usize = 5;
 pub(crate) const CONST_UNITS: usize = 6;
 /// Index of the variable bounds gate.
 pub(crate) const VARIABLE_BOUNDS: usize = 7;
+/// Index of the special-function (`gamma`, `loggamma`, `erf`, `erfc`) gate.
+pub(crate) const SPECIAL_FUNCTIONS: usize = 8;
+
+/// The ops that arrive at esm 2.6.0 (esm-spec §4.2 "Version gate").
+pub(crate) const SPECIAL_FUNCTION_OPS: [&str; 4] = ["gamma", "loggamma", "erf", "erfc"];
 
 /// Every version-gated construct, in the order a document's gates run.
 ///
@@ -119,11 +124,12 @@ pub(crate) const VARIABLE_BOUNDS: usize = 7;
 /// | `solver.time_span` | 1.3.0 | yes | no | no | no | no |
 /// | `units` on an expression node | 1.2.0 | yes | yes | yes | no | yes |
 /// | variable `lb` / `ub` | 2.1.0 | yes | yes | no | no | yes |
+/// | `gamma` / `loggamma` / `erf` / `erfc` op | 2.6.0 | yes | yes | yes | yes | yes |
 ///
 /// `solver.external` and `solver.time_span` describe one run of the root, so
 /// a mounted document's are not refused for their version (esm-spec §2.2.6,
 /// §2.2.7 "Mounting"). A library holds no `solver` block and no variables.
-pub(crate) static VERSIONED: [VersionGate; 8] = [
+pub(crate) static VERSIONED: [VersionGate; 9] = [
     VersionGate {
         construct: "`faq` op",
         min: (1, 1),
@@ -252,6 +258,23 @@ pub(crate) static VERSIONED: [VersionGate; 8] = [
             )
         },
     },
+    VersionGate {
+        construct: "`gamma` / `loggamma` / `erf` / `erfc` op",
+        min: (2, 6),
+        code: codes::SPECIAL_FUNCTION_VERSION_TOO_OLD,
+        kinds: EVERY_DOCUMENT,
+        group: Group::Wire,
+        floor: true,
+        find: first_special_function_path,
+        from_facts: None,
+        message: |esm, path| {
+            format!(
+                "special_function_version_too_old at {path}: the ops `gamma`, `loggamma`, \
+                 `erf` and `erfc` arrive at esm 2.6.0; file declares {esm}. Raise the \
+                 declared version."
+            )
+        },
+    },
 ];
 
 /// A document's declared `esm` string and its `(major, minor)`, or `None`
@@ -357,13 +380,23 @@ pub(crate) fn raise_emit_floors(value: &mut Value) {
 
 /// The pre-order path of the first `"op": "faq"` node.
 fn first_faq_path(view: &Value) -> Option<String> {
+    first_op_path(view, |op| op == "faq")
+}
+
+/// The pre-order path of the first `gamma` / `loggamma` / `erf` / `erfc` node.
+fn first_special_function_path(view: &Value) -> Option<String> {
+    first_op_path(view, |op| SPECIAL_FUNCTION_OPS.contains(&op))
+}
+
+/// The pre-order path of the first node whose `op` satisfies `wanted`.
+fn first_op_path(view: &Value, wanted: impl Fn(&str) -> bool) -> Option<String> {
     let mut found = None;
     crate::json_visit::visit_values(view, &mut |path, v| {
         if found.is_none()
             && v.as_object()
                 .and_then(|o| o.get("op"))
                 .and_then(Value::as_str)
-                == Some("faq")
+                .is_some_and(&wanted)
         {
             found = Some(path.to_string());
         }
@@ -430,6 +463,10 @@ mod tests {
             VERSIONED[VARIABLE_BOUNDS].code,
             codes::VARIABLE_BOUNDS_VERSION_TOO_OLD
         );
+        assert_eq!(
+            VERSIONED[SPECIAL_FUNCTIONS].code,
+            codes::SPECIAL_FUNCTION_VERSION_TOO_OLD
+        );
     }
 
     /// Every construct that can reach a document through a mount — it is
@@ -440,7 +477,8 @@ mod tests {
         for gate in &VERSIONED {
             let crosses = matches!(gate.code, c if c == codes::FAQ_VERSION_TOO_OLD
                 || c == codes::CONST_UNITS_VERSION_TOO_OLD
-                || c == codes::VARIABLE_BOUNDS_VERSION_TOO_OLD);
+                || c == codes::VARIABLE_BOUNDS_VERSION_TOO_OLD
+                || c == codes::SPECIAL_FUNCTION_VERSION_TOO_OLD);
             assert_eq!(gate.floor, crosses, "{}", gate.construct);
         }
     }
@@ -522,5 +560,68 @@ mod tests {
         });
         raise_emit_floors(&mut newer);
         assert_eq!(newer["esm"], "2.3.0");
+    }
+
+    /// A document declaring esm below 2.6.0 that came to contain `erf` (by a
+    /// mount) is saved as 2.6.0; one already at or above is left alone.
+    #[test]
+    fn emit_floor_covers_special_functions() {
+        let mut doc = json!({
+            "esm": "2.5.0",
+            "models": { "M": { "variables": {}, "equations": [
+                { "lhs": "x", "rhs": { "op": "erf", "args": ["y"] } }
+            ] } }
+        });
+        raise_emit_floors(&mut doc);
+        assert_eq!(doc["esm"], "2.6.0");
+
+        let mut plain = json!({
+            "esm": "2.5.0",
+            "models": { "M": { "equations": [{ "lhs": "x", "rhs": "erf" }] } }
+        });
+        raise_emit_floors(&mut plain);
+        assert_eq!(plain["esm"], "2.5.0", "a variable named erf is not the op");
+    }
+
+    /// Each of the four ops is refused below 2.6.0 at its own pointer, by every
+    /// kind of document a load reads, and loads at 2.6.0.
+    #[test]
+    fn special_functions_are_gated_at_2_6_0() {
+        for op in SPECIAL_FUNCTION_OPS {
+            let doc = |esm: &str| {
+                json!({
+                    "esm": esm,
+                    "metadata": { "name": "m" },
+                    "models": { "M": {
+                        "variables": {
+                            "x": { "type": "parameter", "units": "1", "default": 0.5 },
+                            "y": { "type": "unknown", "units": "1" }
+                        },
+                        "equations": [{ "lhs": "y", "rhs": { "op": op, "args": ["x"] } }]
+                    } }
+                })
+                .to_string()
+            };
+            let e = crate::parse::load_string(&doc("2.5.0")).expect_err("refused below 2.6.0");
+            let msg = e.to_string();
+            assert!(
+                msg.contains(codes::SPECIAL_FUNCTION_VERSION_TOO_OLD)
+                    && msg.contains("/models/M/equations/0/rhs"),
+                "{op}: {msg}"
+            );
+            crate::parse::load_string(&doc("2.6.0"))
+                .unwrap_or_else(|e| panic!("{op} at 2.6.0: {e}"));
+        }
+
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/invalid/special_function_version_too_old.esm");
+        let e = crate::load_path(&fixture).expect_err("the shared fixture is refused");
+        assert!(
+            e.to_string()
+                .contains(codes::SPECIAL_FUNCTION_VERSION_TOO_OLD)
+                && e.to_string()
+                    .contains("/models/M/equations/0/rhs/args/0/args/0"),
+            "{e}"
+        );
     }
 }

@@ -306,7 +306,52 @@ const SEP_D = ', $'
 
 /** `Typ.tmRawT`: the math text of a template display (one line). */
 const tmRawT = (t: Tm<string>): string =>
-  `${TM_OP}${quote(true, t.name)}${TM_PAR}${t.params.map(nameTyp).join(', ')}${TM_DEF_T}${t.body}`
+  `${TM_OP}${quote(true, t.name)}${TM_PAR}${t.params.map(nameTyp).join(', ')}${tmTailT(t.body)}`
+
+/**
+ * `Typ.tmTailT`: `) := ` and the body, or `)` and a body in the defining form
+ * (it starts with its output subscript).
+ */
+const tmTailT = (b: string): string => (b.startsWith('_') ? `)${b}` : `${TM_DEF_T}${b}`)
+
+/**
+ * `Typ.subLenT`: the length of a defining form's output subscript at `cs[i]`
+ * (after its `_`): up to the first space outside parentheses and string literals.
+ */
+function subLenT(cs: Chars, i: number): number {
+  let d = 0
+  let q = false
+  let j = i
+  while (j < cs.length) {
+    const c = cs[j]
+    if (q) {
+      if (c === '\\') {
+        j += j + 1 < cs.length ? 2 : 1
+        continue
+      }
+      q = c !== '"'
+    } else if (c === '"') q = true
+    else if (c === '(') d++
+    else if (c === ')') d = Math.max(d - 1, 0)
+    else if (c === ' ' && d === 0) break
+    j++
+  }
+  return j - i
+}
+
+/**
+ * `Typ.defEndT`: the end of a template's parameters, `) := ` or `)` before a
+ * defining form's head `_<subscript> := `; the index the body starts at. Any
+ * other `)_` is not a template's head, so a display such as `op("f")(x)_s = y`
+ * stays an equation.
+ */
+function defEndT(cs: Chars, i: number): number | undefined {
+  const a = afterS(TM_DEF_T, cs, i)
+  if (a !== undefined) return a
+  if (cs[i] !== ')' || cs[i + 1] !== '_') return undefined
+  const n = subLenT(cs, i + 2)
+  return n !== 0 && preS(TM_DEF_T.slice(1), cs, i + 2 + n) ? i + 1 : undefined
+}
 
 /**
  * `Typ.nameLenT`: the length of a parameter name's Typst math: up to the first
@@ -359,16 +404,16 @@ function pNameT(cs: Chars, i: number): Read<string> {
   return n !== undefined && n.t === 'str' ? [n.s, i + k] : undefined
 }
 
-/** `Typ.pParamsT`: the parameters up to `) := `. */
+/** `Typ.pParamsT`: the parameters up to `) := ` (or `)` before a defining form's `_`). */
 function pParamsT(cs: Chars, i: number): Read<string[]> {
   const out: string[] = []
   for (;;) {
-    const a = afterS(TM_DEF_T, cs, i)
+    const a = defEndT(cs, i)
     if (a !== undefined) return [out, a]
     const n = pNameT(cs, i)
     if (n === undefined) return undefined
     out.push(n[0])
-    const b = afterS(TM_DEF_T, cs, n[1])
+    const b = defEndT(cs, n[1])
     if (b !== undefined) return [out, b]
     if (cs[n[1]] !== ',' || cs[n[1] + 1] !== ' ') return undefined
     i = n[1] + 2

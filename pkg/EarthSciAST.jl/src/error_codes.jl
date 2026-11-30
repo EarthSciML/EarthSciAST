@@ -413,6 +413,10 @@ const ERROR_CODES = (
     # version `faq` arrives at; refused at the wire boundary (CONFORMANCE_SPEC
     # §7, esm-spec §4.2 "The `faq` tag").
     FAQ_VERSION_TOO_OLD = "faq_version_too_old",
+    # A document uses `gamma`, `loggamma`, `erf` or `erfc` while declaring esm
+    # below 2.6.0, the version they arrive at; refused at the wire boundary like
+    # `faq_version_too_old` (esm-spec §4.2 "Version gate").
+    SPECIAL_FUNCTION_VERSION_TOO_OLD = "special_function_version_too_old",
     # A Markdown or Typst source text is not an ESM document: an unknown word,
     # an ambiguous juxtaposition, an unbalanced delimiter, an unclosed display,
     # container or directive, and every other malformed input the document

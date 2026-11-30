@@ -4,12 +4,21 @@
 # over the count measured on each Julia minor version. The count depends on the
 # flags the package images were built with, so it is taken only under the
 # default ones (`Pkg.test` adds `--check-bounds=yes` before Julia 1.13).
+#
+# The Julia 1.13 limit grew from 2450 to 2950 when `gamma`, `loggamma`, `erf`
+# and `erfc` joined the evaluable core (2026-11-25): each is a shaped unary
+# registry row, so each adds an arm to the generated scalar-operator ladder
+# (`tree_walk/op_ladder.jl`) that the precompile workload compiles — and every
+# compiled ladder arm calls a function that importing ForwardDiff later
+# extends with Dual methods. Measured on 1.13.3 at default flags: 2239
+# instances before the four ops, 2458 with them. 2950 keeps the ~20% headroom
+# the limit is defined to carry.
 using Test
 using EarthSciAST
 using OrdinaryDiffEqTsit5: Tsit5
 using SciMLBase
 
-const _INVALIDATION_LIMITS = Dict(v"1.12" => 2500, v"1.13" => 2450)
+const _INVALIDATION_LIMITS = Dict(v"1.12" => 2500, v"1.13" => 2950)
 
 @testset "solver stack invalidations" begin
     limit = get(_INVALIDATION_LIMITS, VersionNumber(VERSION.major, VERSION.minor), nothing)

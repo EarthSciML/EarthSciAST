@@ -2056,6 +2056,35 @@
     ],
     "is_valid": false
   },
+  "units_gamma_dimensioned.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/models/BadUnitsModel/variables/invalid_gamma",
+        "code": "unit_inconsistency",
+        "message": "Transcendental function argument must be dimensionless, got units 'kg'",
+        "details": {
+          "operation": "transcendental",
+          "function": "gamma",
+          "argument_units": "kg",
+          "variable": "invalid_gamma"
+        }
+      },
+      {
+        "path": "/models/BadUnitsModel/variables/invalid_loggamma",
+        "code": "unit_inconsistency",
+        "message": "Transcendental function argument must be dimensionless, got units 'kg'",
+        "details": {
+          "operation": "transcendental",
+          "function": "loggamma",
+          "argument_units": "kg",
+          "variable": "invalid_loggamma"
+        }
+      }
+    ],
+    "is_valid": false,
+    "notes": "gamma / loggamma (esm-spec \u00a74.2) are strict transcendentals: a dimensional argument is a provable inconsistency (\u0393(kg) has no meaning). Julia's validator reports both findings; the other bindings follow the same rule."
+  },
   "units_invalid_logarithm.esm": {
     "schema_errors": [],
     "structural_errors": [
@@ -4390,5 +4419,70 @@
     "is_valid": false,
     "resolver_error_code": "variable_bounds_version_too_old",
     "notes": "Rejected at load with `variable_bounds_version_too_old` at `/models/M/variables/x/lb` (esm-spec \u00a76.3.2, version gate): bounds arrive at esm 2.1.0 and this document declares 2.0.0. Gated before schema validation, so the author sees the version hint rather than an unknown-property error."
+  },
+  "units_erf_dimensioned.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/models/BadUnitsModel/variables/invalid_erf",
+        "code": "unit_inconsistency",
+        "message": "Transcendental function argument must be dimensionless, got units 'kg'",
+        "details": {
+          "operation": "transcendental",
+          "function": "erf",
+          "argument_units": "kg",
+          "variable": "invalid_erf"
+        }
+      },
+      {
+        "path": "/models/BadUnitsModel/variables/invalid_erfc",
+        "code": "unit_inconsistency",
+        "message": "Transcendental function argument must be dimensionless, got units 'kg'",
+        "details": {
+          "operation": "transcendental",
+          "function": "erfc",
+          "argument_units": "kg",
+          "variable": "invalid_erfc"
+        }
+      }
+    ],
+    "is_valid": false,
+    "notes": "erf / erfc (esm-spec \u00a74.2) are strict transcendentals: a dimensional argument is a provable inconsistency (erf(kg) has no meaning \u2014 the integrand e^(-t^2) is built from powers and exponentials of the argument). Julia's validator reports both findings; the other bindings follow the same rule."
+  },
+  "undefined_variable_named_like_op.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/models/TestModel/equations/0/rhs",
+        "code": "undefined_variable",
+        "message": "Variable 'gamma' referenced in equation is not declared",
+        "details": {
+          "variable": "gamma",
+          "equation_index": 0,
+          "expected_in": "variables"
+        }
+      }
+    ],
+    "is_valid": false,
+    "notes": "esm-spec \u00a74.1: op names and variable names are distinct namespaces. The bare string `gamma` is a variable reference and nothing declares it; the core op `gamma` does not excuse it."
+  },
+  "observed_cycle_op_named_variable.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/models/M",
+        "code": "observed_cycle"
+      }
+    ],
+    "is_valid": false,
+    "notes": "esm-spec \u00a74.1, \u00a74.9.6: the observeds `gamma` and `erf` read each other. Their names are also core op names, which does not take them out of the dependency graph. Pinned by (code, path) only, as observed_cycle_array_elementwise.esm is."
+  },
+  "special_function_version_too_old.esm": {
+    "resolver_only": true,
+    "schema_errors": [],
+    "structural_errors": [],
+    "is_valid": false,
+    "resolver_error_code": "special_function_version_too_old",
+    "notes": "Rejected at load with `special_function_version_too_old` at `/models/M/equations/0/rhs/args/0/args/0` (esm-spec \u00a74.2 'Version gate'): `gamma`, `loggamma`, `erf` and `erfc` arrive at esm 2.6.0 and this document declares 2.5.0."
   }
 }

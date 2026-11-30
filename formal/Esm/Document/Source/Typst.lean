@@ -365,9 +365,49 @@ def paramsT : List String → List Char
   | [] => []
   | p :: ps => nameTyp p ++ ps.flatMap (fun q => ',' :: ' ' :: nameTyp q)
 
+/-- What follows a template's parameters: `) := ` and the body, or `)` and a body in the
+defining form, which starts with its output subscript (`_s := …`, `Math.printTypstBody`). -/
+def tmTailT (b : List Char) : List Char :=
+  match b with
+  | '_' :: _ => ')' :: b
+  | _ => tmDefT ++ b
+
+/-- The length of a defining form's output subscript after its `_`: up to the first space
+outside parentheses and string literals (`s`, `(s, t)`, `italic("ab")`). `d` is the
+parenthesis depth, `q` whether inside a string. -/
+def subLenT : Nat → Bool → List Char → Nat
+  | _, _, [] => 0
+  | d, true, c :: r =>
+    if c == '\\' then
+      match r with
+      | _ :: r' => 2 + subLenT d true r'
+      | [] => 1
+    else 1 + subLenT d (c != '"') r
+  | d, false, c :: r =>
+    if c == '"' then 1 + subLenT d true r
+    else if c == '(' then 1 + subLenT (d + 1) false r
+    else if c == ')' then 1 + subLenT (d - 1) false r
+    else if c == ' ' && d == 0 then 0
+    else 1 + subLenT d false r
+
+/-- The end of a template's parameters: `) := `, or `)` before a defining form's head
+`_<subscript> := ` (`_s := …`, `_(s, t) := …`): an output subscript, then the defining
+` := `. Any other `)_` is not a template's head, so a display such as
+`op("f")(x)_s = y` stays an equation. -/
+def defEndT (s : List Char) : Option (List Char) :=
+  match after tmDefT s with
+  | some r => some r
+  | none =>
+    match s with
+    | ')' :: '_' :: r =>
+      if subLenT 0 false r != 0 && pre tmDefT.tail (r.drop (subLenT 0 false r)) then
+        some ('_' :: r)
+      else none
+    | _ => none
+
 /-- The math text of a template display (one line). -/
 def tmRawT (t : Tm String) : List Char :=
-  tmOp ++ quote true t.name ++ tmPar ++ paramsT t.params ++ tmDefT ++ t.body.toList
+  tmOp ++ quote true t.name ++ tmPar ++ paramsT t.params ++ tmTailT t.body.toList
 
 /-- The length of a parameter name's Typst math: up to the first `,` or `)` outside
 parentheses and string literals, since a name prints with both (`italic("Ea")`,
@@ -399,12 +439,12 @@ def pNameT (s : List Char) : Option (String × List Char) :=
 def pParamsT : Nat → List Char → Option (List String × List Char)
   | 0, _ => none
   | f + 1, s =>
-    match after tmDefT s with
+    match defEndT s with
     | some r => some ([], r)
     | none =>
       match pNameT s with
       | some (n, r) =>
-        match after tmDefT r with
+        match defEndT r with
         | some r' => some ([n], r')
         | none =>
           match r with

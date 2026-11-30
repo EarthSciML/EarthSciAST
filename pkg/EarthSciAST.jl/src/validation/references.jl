@@ -429,20 +429,10 @@ function _check_component_references!(
     return errors
 end
 
-"""
-Bare names that are always in scope inside an expression even when they are not
-declared model variables: the elementary math functions and reductions the AST
-spells as operator (`OpExpr`) names. They normally appear as `OpExpr.op`, not as
-`VarExpr` leaves, but a bare occurrence (e.g. a partially-applied builtin) must
-not be mis-reported as an undefined variable. Mirrors Rust
-`is_builtin_function` (structural.rs) so the same names are excused across
-bindings.
-
-DERIVED from the op registry's `builtin_fn` flag (src/op_registry.jl): the
-`:elementary` rows plus `ifelse`/`Pre`. Membership is pinned literal-for-
-literal by test/op_registry_test.jl.
-"""
-const _BUILTIN_FUNCTION_NAMES = _ops_with(:builtin_fn)
+# Op names and variable names are distinct namespaces (esm-spec §4.1): an op is
+# named only by an `OpExpr`'s `op`, and a bare `VarExpr` is ALWAYS a variable
+# reference — `gamma` is checked like any other name, never excused because the
+# core op `gamma` exists.
 
 # Every bare name inside a SUBSCRIPT expression. `index(u, i+1)` is index space,
 # so `i` is a loop index; the arithmetic around it is the stencil offset.
@@ -547,7 +537,7 @@ matching Rust `for_each_child` / Go `validateExprNodeChildren`:
    scope is reported as `undefined_variable`. In scope = a name in `scope`
    (the enclosing model/system's declared variables/parameters, its equation
    LHS targets, and the document `index_sets` names), the time variable `t`, a
-   derivative form (`d(…)`), a builtin function name, or an index symbol BOUND
+   derivative form (`d(…)`), or an index symbol BOUND
    by an enclosing node (see [`_bound_index_symbols`]). Dotted `A.b` references
    are left to the qualified-reference resolver and never flagged here. When
    `scope === nothing` (event / coupling call sites) the bare-variable check is
@@ -680,7 +670,7 @@ end
 # Flag a bare `VarExpr` name that is not in scope as `undefined_variable`.
 # No-op when `scope === nothing` (scoped resolution not requested), for a dotted
 # (qualified) reference (handled by the qualified-reference resolver), for a
-# derivative form, or for a builtin function name.
+# derivative form. An op name is not excused (esm-spec §4.1).
 #
 # The independent variable is not special-cased: it is credited into `scope`
 # from the document (`_indep_var`, which a document may rename), together with
@@ -692,7 +682,7 @@ function _check_bare_variable!(
     )
     scope === nothing && return errors
     occursin('.', name) && return errors
-    (startswith(name, "d(") || name in _BUILTIN_FUNCTION_NAMES) && return errors
+    startswith(name, "d(") && return errors
     if !(scope isa _RefScope ? _in_ref_scope(name, scope) : name in scope)
         _report!(
             errors, ERROR_CODES.UNDEFINED_VARIABLE,

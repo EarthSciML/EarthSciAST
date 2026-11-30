@@ -381,6 +381,18 @@ var arithOpTable = map[string]arithOp{
 	"asinh": unaryMath(math.Asinh),
 	"acosh": unaryMath(math.Acosh),
 	"atanh": unaryMath(math.Atanh),
+	// Γ(x) and ln|Γ(x)| (esm-spec §4.2). `math.Lgamma` returns (log|Γ|, sign);
+	// the format's `loggamma` is the log-of-absolute-value, so the first
+	// return is the value.
+	"gamma": unaryMath(math.Gamma),
+	"loggamma": {1, 1, func(a []float64) (float64, error) {
+		lg, _ := math.Lgamma(a[0])
+		return lg, nil
+	}},
+	// erf(x) / erfc(x) (esm-spec §4.2): Go's math package carries both, and
+	// both are defined for every real argument (no poles).
+	"erf":  unaryMath(math.Erf),
+	"erfc": unaryMath(math.Erfc),
 	"sign": {1, 1, func(a []float64) (float64, error) {
 		switch {
 		case a[0] > 0:

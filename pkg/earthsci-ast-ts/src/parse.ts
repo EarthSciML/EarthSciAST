@@ -1037,20 +1037,46 @@ function rejectRemovedV02Blocks(view: unknown): void {
 
 /** Path of the first node carrying `"op": <op>`, or `null`. */
 function findOp(node: unknown, op: string, at = ''): string | null {
+  return findOpIn(node, (o) => o === op, at)?.at ?? null
+}
+
+/** The pre-order pointer and op of the first node whose `op` satisfies `want`. */
+function findOpIn(
+  node: unknown,
+  want: (op: unknown) => boolean,
+  at = '',
+): { at: string; op: string } | null {
   if (Array.isArray(node)) {
     for (let i = 0; i < node.length; i++) {
-      const hit = findOp(node[i], op, `${at}/${i}`)
+      const hit = findOpIn(node[i], want, `${at}/${i}`)
       if (hit !== null) return hit
     }
   } else if (node !== null && typeof node === 'object') {
     const obj = node as Record<string, unknown>
-    if (obj.op === op) return at
+    if (want(obj.op)) return { at, op: String(obj.op) }
     for (const k of Object.keys(obj)) {
-      const hit = findOp(obj[k], op, `${at}/${k}`)
+      const hit = findOpIn(obj[k], want, `${at}/${k}`)
       if (hit !== null) return hit
     }
   }
   return null
+}
+
+/**
+ * The special functions, which arrive at esm 2.6.0 (esm-spec §4.2 "Version
+ * gate"); a file declaring less that uses one is refused with
+ * `special_function_version_too_old`.
+ */
+export const SPECIAL_FUNCTION_OPS: ReadonlySet<string> = new Set([
+  'gamma',
+  'loggamma',
+  'erf',
+  'erfc',
+])
+
+/** The first special-function node in `doc` (pre-order), or null. */
+export function findSpecialFunctionOp(doc: unknown): { at: string; op: string } | null {
+  return findOpIn(doc, (o) => typeof o === 'string' && SPECIAL_FUNCTION_OPS.has(o))
 }
 
 /**
@@ -1175,12 +1201,17 @@ export function findRemovedConstruct(doc: unknown): { path: string; message: str
 
 /** Does `doc` declare an `esm` version below 1.1.0? */
 function declaredBelowV11(doc: unknown): boolean {
+  return declaredBelow(doc, 1, 1)
+}
+
+/** Whether `doc` declares an `esm` version below `major.minor`. */
+function declaredBelow(doc: unknown, wantMajor: number, wantMinor: number): boolean {
   if (doc === null || typeof doc !== 'object') return false
   const esm = (doc as Record<string, unknown>).esm
   if (typeof esm !== 'string') return false
   const [major, minor] = esm.split('.').map((x) => Number.parseInt(x, 10))
   if (Number.isNaN(major) || Number.isNaN(minor)) return false
-  return major < 1 || (major === 1 && minor < 1)
+  return major < wantMajor || (major === wantMajor && minor < wantMinor)
 }
 
 /**
@@ -1260,6 +1291,25 @@ export function raiseFaqVersionFloor(doc: unknown): void {
   if (!declaredBelowV11(doc)) return
   if (findOp(doc, 'faq') === null) return
   ;(doc as Record<string, unknown>).esm = '1.1.0'
+}
+
+/**
+ * Whether `doc` CONTAINS a special-function node (`gamma`, `loggamma`, `erf`,
+ * `erfc`) but declares an `esm` below 2.6.0, so an emitter must raise the
+ * version to 2.6.0 for the document to read back (esm-spec §4.7 "Save-time
+ * version floors").
+ */
+export function needsSpecialFunctionVersionFloor(doc: unknown): boolean {
+  return declaredBelow(doc, 2, 6) && findSpecialFunctionOp(doc) !== null
+}
+
+/**
+ * Raise a RESOLVED document's declared `esm` to 2.6.0 when it carries a special
+ * function but declares less (a mounted 2.6.0 leaf's `gamma`, say) — the
+ * special-function counterpart of {@link raiseFaqVersionFloor}. FLOOR only.
+ */
+export function raiseSpecialFunctionVersionFloor(doc: unknown): void {
+  if (needsSpecialFunctionVersionFloor(doc)) (doc as Record<string, unknown>).esm = '2.6.0'
 }
 
 /**
@@ -1428,7 +1478,8 @@ export interface PrepareDocumentOpsOptions {
  *    `console.warn`, naming every rewritten node (esm-spec §4.2 "Deprecated
  *    ops").
  * 3. The `faq` version gate, on the AUTHORED form — `faq` arrives at esm 1.1.0
- *    (esm-spec §2.2.4).
+ *    (esm-spec §2.2.4) — and the special-function gate: `gamma`, `loggamma`,
+ *    `erf` and `erfc` arrive at esm 2.6.0 (esm-spec §4.2 "Version gate").
  *
  * Between steps 2 and 3, a model declaring the deprecated `"system_kind":
  * "pde"` (esm 2.4.0) draws ONE `deprecated_system_kind` warning for the
@@ -1464,6 +1515,16 @@ export function prepareDocumentOps(doc: unknown, options?: PrepareDocumentOpsOpt
       `faq_version_too_old at ${faqAt}: the \`faq\` op arrives at esm 1.1.0; file declares ` +
         `${String(declared)}. Raise the declared version. ` +
         `See docs/content/rfcs/faq-node-rename.md.`,
+    )
+  }
+  const special = declaredBelow(doc, 2, 6) ? findSpecialFunctionOp(doc) : null
+  if (special !== null) {
+    const declared = (doc as Record<string, unknown>).esm
+    throw new ParseError(
+      `special_function_version_too_old at ${special.at}: the \`${special.op}\` op arrives at ` +
+        `esm 2.6.0; file declares ${String(declared)}. Raise the declared version.`,
+      undefined,
+      ERROR_CODES.SPECIAL_FUNCTION_VERSION_TOO_OLD,
     )
   }
 }

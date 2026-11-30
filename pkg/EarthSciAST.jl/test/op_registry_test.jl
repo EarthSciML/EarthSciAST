@@ -13,6 +13,7 @@
 using Test
 using EarthSciAST
 using JSON3
+using SpecialFunctions: gamma, loggamma, erf, erfc
 
 const ESM = EarthSciAST
 
@@ -59,6 +60,7 @@ const ESM = EarthSciAST
                 "<", "<=", ">", ">=", "==", "!=", "and", "or", "not", "ifelse",
                 "sin", "cos", "tan", "asin", "acos", "atan", "atan2",
                 "sinh", "cosh", "tanh", "asinh", "acosh", "atanh",
+                "gamma", "loggamma", "erf", "erfc",
                 "exp", "log", "log10", "sqrt", "abs", "sign", "floor", "ceil",
                 "min", "max", "pi", "π", "e", "Pre",
             ]
@@ -161,20 +163,12 @@ const ESM = EarthSciAST
         @test length(ESM._OP_TABLE) == length(ESM._OP_INDEX)
     end
 
-    @testset "_BUILTIN_FUNCTION_NAMES membership (pre-registry literal)" begin
-        # The reference checker's excused names, now derived from the
-        # registry's `builtin_fn` flag (the :elementary rows + ifelse/Pre).
-        # Mirrors Rust `is_builtin_function` (structural.rs) — a drift here is
-        # a cross-binding divergence, not just a Julia one.
-        @test ESM._BUILTIN_FUNCTION_NAMES == Set{String}(
-            [
-                "exp", "log", "log10", "sqrt", "abs", "sign",
-                "sin", "cos", "tan", "asin", "acos", "atan", "atan2",
-                "sinh", "cosh", "tanh", "asinh", "acosh", "atanh",
-                "min", "max", "floor", "ceil", "ifelse", "Pre",
-            ]
-        )
-        @test ESM._BUILTIN_FUNCTION_NAMES isa Set{String}
+    @testset "no op name is excused as a variable (esm-spec §4.1)" begin
+        # Op names and variable names are distinct namespaces: the registry
+        # carries no "builtin function name" column, so no reference check
+        # can skip a bare `gamma` or `exp`.
+        @test !(:builtin_fn in ESM._OP_FLAG_NAMES)
+        @test !isdefined(ESM, :_BUILTIN_FUNCTION_NAMES)
     end
 
     @testset "units.jl dimensional-rule op classes (pre-registry literals)" begin
@@ -187,6 +181,7 @@ const ESM = EarthSciAST
             [
                 "exp", "log", "ln", "log10", "log2", "expm1",
                 "tanh", "sinh", "cosh", "asinh", "acosh", "atanh",
+                "gamma", "loggamma", "erf", "erfc",
             ]
         )
         # `sqrt` must never be transcendental: it halves its argument's
@@ -222,6 +217,8 @@ const ESM = EarthSciAST
             ("asin", asin), ("acos", acos),
             ("sinh", sinh), ("cosh", cosh), ("tanh", tanh),
             ("asinh", asinh), ("acosh", acosh), ("atanh", atanh),
+            ("gamma", gamma), ("loggamma", loggamma),
+            ("erf", erf), ("erfc", erfc),
             ("exp", exp), ("log", log), ("log10", log10),
             ("sqrt", sqrt), ("abs", abs), ("sign", sign),
             ("floor", floor), ("ceil", ceil),
@@ -243,7 +240,8 @@ end
                 "+", "*", "-", "neg", "/", "^", "pow", "atan2",
                 "<", "<=", ">", ">=", "==", "!=", "and", "or", "not", "ifelse",
                 "sin", "cos", "tan", "asin", "acos", "sinh", "cosh", "tanh",
-                "asinh", "acosh", "atanh", "exp", "log", "log10", "sqrt", "abs",
+                "asinh", "acosh", "atanh", "gamma", "loggamma", "erf", "erfc",
+                "exp", "log", "log10", "sqrt", "abs",
                 "sign", "floor", "ceil", "atan", "min", "max", "pi", "π", "e", "Pre",
             ]
         )

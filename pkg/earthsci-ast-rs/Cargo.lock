@@ -990,6 +990,7 @@ dependencies = [
  "indexmap",
  "js-sys",
  "jsonschema 0.63.0",
+ "libm",
  "ndarray",
  "num-bigint 0.4.8",
  "num-rational",

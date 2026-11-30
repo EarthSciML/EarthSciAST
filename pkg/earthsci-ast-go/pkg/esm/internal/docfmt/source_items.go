@@ -419,9 +419,94 @@ func itemsCookDocBlocks(lim *Lim, ckR func(*Lim, *Sym, string) (Json, bool), d *
 	return out, true
 }
 
-// itemsPrMx is `Source.prMx`: a math entry's text, from the equation and
-// expression printers.
-func itemsPrMx(prE func(*Sym, *Eqn) string, prR func(*Sym, Json) string, s *Sym, m *MC) MR {
+// bodyKey identifies a template body for bodyMemo. A non-empty array or
+// object is keyed by its backing array and length: the document being printed
+// holds it, unchanged, for the whole print, so two bodies sharing them are the
+// same value. Any other value is keyed by its type and contents.
+type bodyKey struct {
+	obj *KV
+	arr *Json
+	n   int
+	tag byte
+	val string
+}
+
+func bodyKeyOf(b Json) bodyKey {
+	switch x := b.(type) {
+	case Obj:
+		if len(x) > 0 {
+			return bodyKey{obj: &x[0], n: len(x)}
+		}
+		return bodyKey{tag: 'o'}
+	case []Json:
+		if len(x) > 0 {
+			return bodyKey{arr: &x[0], n: len(x)}
+		}
+		return bodyKey{tag: 'a'}
+	case nil:
+		return bodyKey{tag: 'z'}
+	case bool:
+		return bodyKey{tag: 'b', val: Render(x)}
+	case JNum:
+		return bodyKey{tag: 'n', val: Render(x)}
+	case string:
+		return bodyKey{tag: 's', val: x}
+	case Math:
+		return bodyKey{tag: 'm', val: x.Text}
+	}
+	return bodyKey{tag: '?', val: Render(b)}
+}
+
+type bodyMemoEntry struct {
+	s *Sym
+	t string
+}
+
+// bodyMemo is a template body's printed text, computed once per print: the
+// container's capability check (`Caps.tm`) and its printer (`prMx`) both need
+// it, and a body in the defining form is printed and read back to be chosen.
+// An entry is reused only under an equal symbol table.
+type bodyMemo struct {
+	pr   func(*Sym, Json) string
+	memo map[bodyKey]bodyMemoEntry
+}
+
+func newBodyMemo(pr func(*Sym, Json) string) *bodyMemo {
+	return &bodyMemo{pr: pr, memo: map[bodyKey]bodyMemoEntry{}}
+}
+
+// print is the body printer, through the memo.
+func (m *bodyMemo) print(s *Sym, b Json) string {
+	k := bodyKeyOf(b)
+	if e, ok := m.memo[k]; ok && symEqual(e.s, s) {
+		return e.t
+	}
+	t := m.pr(s, b)
+	m.memo[k] = bodyMemoEntry{s, t}
+	return t
+}
+
+// symEqual is equality of two symbol tables.
+func symEqual(a, b *Sym) bool {
+	if a == b {
+		return true
+	}
+	if !stringsEqual(a.Names, b.Names) || len(a.Templates) != len(b.Templates) {
+		return false
+	}
+	for i := range a.Templates {
+		x, y := &a.Templates[i], &b.Templates[i]
+		if x.Name != y.Name || !stringsEqual(x.Params, y.Params) {
+			return false
+		}
+	}
+	return true
+}
+
+// itemsPrMx is `Source.prMx`: a math entry's text, from the equation,
+// expression and template-body printers (a template's body, not a rule's,
+// uses prD).
+func itemsPrMx(prE func(*Sym, *Eqn) string, prR, prD func(*Sym, Json) string, s *Sym, m *MC) MR {
 	switch m.K {
 	case MxRxn:
 		x := &m.Rxn
@@ -434,17 +519,21 @@ func itemsPrMx(prE func(*Sym, *Eqn) string, prR func(*Sym, Json) string, s *Sym,
 	case MxTm:
 		t := &m.Tm
 		sc := t.scope(s)
-		out := Tm[string]{Name: t.Name, Params: t.Params, HasLhs: t.HasLhs, Body: prR(sc, t.Body), Attrs: t.Attrs}
+		out := Tm[string]{Name: t.Name, Params: t.Params, HasLhs: t.HasLhs, Attrs: t.Attrs}
 		if t.HasLhs {
 			out.Lhs = prR(t.mscope(s), t.Lhs)
+			out.Body = prR(sc, t.Body)
+		} else {
+			out.Body = prD(sc, t.Body)
 		}
 		return MR{K: MxTm, Tm: out}
 	}
 	return MR{K: MxEq, Role: m.Role, Eq: prE(s, &m.Eq)}
 }
 
-// itemsCkMx is `Source.ckMx`: read a math entry's text back.
-func itemsCkMx(lim *Lim, ckE func(*Lim, *Sym, string) ([]Eqn, bool), ckR func(*Lim, *Sym, string) (Json, bool), s *Sym, m *MR) ([]MC, bool) {
+// itemsCkMx is `Source.ckMx`: read a math entry's text back (a template's
+// body, not a rule's, with ckD).
+func itemsCkMx(lim *Lim, ckE func(*Lim, *Sym, string) ([]Eqn, bool), ckR, ckD func(*Lim, *Sym, string) (Json, bool), s *Sym, m *MR) ([]MC, bool) {
 	switch m.K {
 	case MxRxn:
 		x := &m.Rxn
@@ -469,7 +558,11 @@ func itemsCkMx(lim *Lim, ckE func(*Lim, *Sym, string) ([]Eqn, bool), ckR func(*L
 			}
 			out.Lhs = l
 		}
-		b, ok := ckR(lim, sc, t.Body)
+		ckB := ckD
+		if t.HasLhs {
+			ckB = ckR
+		}
+		b, ok := ckB(lim, sc, t.Body)
 		if !ok {
 			return nil, false
 		}

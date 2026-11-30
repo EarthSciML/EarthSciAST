@@ -361,9 +361,62 @@ function tm_raw_t(t::Tm)
     append!(out, quote_str(true, t.name))
     append!(out, TM_PAR)
     params_t(t.params, out)
-    append!(out, TM_DEF_T)
-    append!(out, t.body)
+    tm_tail_t(t.body, out)
     return out
+end
+
+"""`Typ.tmTailT`: `) := ` and the body, or `)` and a body in the defining form
+(it starts with its output subscript)."""
+function tm_tail_t(b, out::Vector{Char})
+    if !isempty(b) && first(b) == '_'
+        push!(out, ')')
+    else
+        append!(out, TM_DEF_T)
+    end
+    append!(out, b)
+    return out
+end
+
+"""`Typ.subLenT`: the length of a defining form's output subscript at the start of
+`s` (after its `_`): up to the first space outside parentheses and string literals
+(`s`, `(s, t)`, `italic("ab")`)."""
+function sub_len_t(s::Chars)
+    d, q, i, len = 0, false, 1, length(s)
+    while i <= len
+        c = s[i]
+        if q
+            if c == '\\'
+                i += i < len ? 2 : 1
+                continue
+            end
+            q = c != '"'
+        elseif c == '"'
+            q = true
+        elseif c == '('
+            d += 1
+        elseif c == ')'
+            d = max(d - 1, 0)
+        elseif c == ' ' && d == 0
+            break
+        end
+        i += 1
+    end
+    return i - 1
+end
+
+"""`Typ.defEndT`: the end of a template's parameters, `) := ` or `)` before a
+defining form's head `_<subscript> := `; the rest, the body, after it. Any other
+`)_` is not a template's head, so a display such as `op("f")(x)_s = y` stays an
+equation."""
+function def_end_t(s::Chars)
+    r = after_s(TM_DEF_T, s)
+    r === nothing || return r
+    if starts(s, ")_")
+        b = drop(s, 2)
+        n = sub_len_t(b)
+        (n != 0 && starts(drop(b, n), SubString(TM_DEF_T, 2))) && return drop(s, 1)
+    end
+    return nothing
 end
 
 """`Typ.nameLenT`: the length of a parameter name's Typst math: up to the first
@@ -413,17 +466,17 @@ function p_name_t(s::Chars)
     return n isa String ? (n, drop(s, k)) : nothing
 end
 
-"""`Typ.pParamsT`: the parameters up to `) := `."""
+"""`Typ.pParamsT`: the parameters up to `) := ` (or `)` before a defining form)."""
 function p_params_t(s::Chars)
     out = String[]
     while true
-        r0 = after_s(TM_DEF_T, s)
+        r0 = def_end_t(s)
         r0 === nothing || return out, r0
         x = p_name_t(s)
         x === nothing && return nothing
         n, r = x
         push!(out, n)
-        r1 = after_s(TM_DEF_T, r)
+        r1 = def_end_t(r)
         r1 === nothing || return out, r1
         starts(r, ", ") || return nothing
         s = drop(r, 2)

@@ -67,7 +67,6 @@ struct _OpSpec
     mtk_known::Bool
     array_producer::Bool
     self_indexed::Bool
-    builtin_fn::Bool
     xcse_expensive::Bool
     shape_remap::Bool
 end
@@ -82,12 +81,12 @@ _op(
     ws4::Bool = false, cse::Bool = false, stencil::Bool = false,
     geo::Bool = false, known::Bool = false,
     arrprod::Bool = false, selfidx::Bool = false,
-    builtin::Bool = false, xcse::Bool = false, remap::Bool = false
+    xcse::Bool = false, remap::Bool = false
 ) =
     _OpSpec(
     name, arity, category, fn, shape, lazy, value, dimclass,
     ws4, cse, stencil, geo, known,
-    arrprod, selfidx, builtin, xcse, remap
+    arrprod, selfidx, xcse, remap
 )
 
 """
@@ -102,7 +101,6 @@ The membership-flag fields of [`_OpSpec`](@ref), one per derived const set:
 - `:mtk_known`          → `_KNOWN_OPS`                    (ext/mtk_ext/export.jl)
 - `:array_producer`     → `_ARRAY_PRODUCER_OPS`           (shape_promotion.jl)
 - `:self_indexed`       → `_SELF_INDEXED_OPS`             (shape_promotion.jl)
-- `:builtin_fn`         → `_BUILTIN_FUNCTION_NAMES`       (validation/references.jl)
 - `:xcse_expensive`     → `_XCSE_EXPENSIVE_OPS`           (tree_walk/xcse.jl)
 - `:shape_remap`        → `_SHAPE_REMAP_OPS`              (tree_walk/shape_ops.jl) and
                           `_LIFT_WHOLE_ARRAY_OPS`         (pointwise_lift.jl): the ops
@@ -111,7 +109,7 @@ The membership-flag fields of [`_OpSpec`](@ref), one per derived const set:
 const _OP_FLAG_NAMES =
     (
     :ws4_foldable, :cse_opaque, :stencil_elementwise, :geo_eval, :mtk_known,
-    :array_producer, :self_indexed, :builtin_fn, :xcse_expensive, :shape_remap,
+    :array_producer, :self_indexed, :xcse_expensive, :shape_remap,
 )
 
 """
@@ -137,9 +135,6 @@ hand:
   array-producing nodes for the shape-promotion / pointwise-lift rewrites,
   and the nodes that carry their own indexing (the producers plus `index`),
   which the leaf-indexing rewrites never descend into.
-- `_BUILTIN_FUNCTION_NAMES` (src/validation/references.jl) — bare names the reference
-  checker excuses as always-in-scope builtins (mirrors Rust
-  `is_builtin_function`, structural.rs).
 - `_XCSE_EXPENSIVE_OPS` (src/tree_walk/xcse.jl) — the cross-kernel CSE cost
   gate: closed-function calls and the transcendental / power-class elementary
   ops. Bare arithmetic, comparisons and min/max are not worth a store and K
@@ -245,126 +240,145 @@ const _OP_TABLE = _OpSpec[
     #    previous-value marker, a pass-through on the tree-walk path) ──
     _op(
         "ifelse"; shape = :select, lazy = 2, arity = 3:3, category = :control, ws4 = true,
-        stencil = true, geo = true, known = true, builtin = true
+        stencil = true, geo = true, known = true
     ),
     _op(
-        "Pre"; shape = :passthrough, arity = 1:1, category = :control, stencil = true, known = true,
-        builtin = true
+        "Pre"; shape = :passthrough, arity = 1:1, category = :control, stencil = true, known = true
     ),
 
     # ── Elementary functions, in `_eval_node_op` / `_eval_acc_op` ladder-arm
     #    order (the derived `_UNARY_ELEMENTWISE_OPS` table preserves this
     #    order). `atan` is 1-or-2-ary (NOT mechanical-unary); `atan2` is the
     #    explicit 2-ary spelling. ──
-    #    All elementary rows are `builtin` (reference-checker excused names).
     #    `dim_class`: circular ops take an angle, inverse-circular ops return
     #    one, transcendentals demand a dimensionless argument; `sqrt` (halves
     #    its dimension) and the dimension-preserving `abs`/`sign`/`floor`/
     #    `ceil`/`min`/`max` have bespoke rules, not a class (units.jl).
     _op(
         "sin"; shape = :unary, arity = 1:1, category = :elementary, fn = sin,
-        dimclass = :circular, builtin = true,
+        dimclass = :circular,
         ws4 = true, stencil = true, geo = true, known = true, xcse = true
     ),
     _op(
         "cos"; shape = :unary, arity = 1:1, category = :elementary, fn = cos,
-        dimclass = :circular, builtin = true,
+        dimclass = :circular,
         ws4 = true, stencil = true, geo = true, known = true, xcse = true
     ),
     _op(
         "tan"; shape = :unary, arity = 1:1, category = :elementary, fn = tan,
-        dimclass = :circular, builtin = true,
+        dimclass = :circular,
         ws4 = true, stencil = true, known = true, xcse = true
     ),
     _op(
         "asin"; shape = :unary, arity = 1:1, category = :elementary, fn = asin,
-        dimclass = :inverse_circular, builtin = true,
+        dimclass = :inverse_circular,
         ws4 = true, stencil = true, known = true, xcse = true
     ),
     _op(
         "acos"; shape = :unary, arity = 1:1, category = :elementary, fn = acos,
-        dimclass = :inverse_circular, builtin = true,
+        dimclass = :inverse_circular,
         ws4 = true, stencil = true, known = true, xcse = true
     ),
     _op(
         "atan"; shape = :atan, arity = 1:2, category = :elementary, fn = atan,
-        dimclass = :inverse_circular, builtin = true,
+        dimclass = :inverse_circular,
         ws4 = true, stencil = true, known = true, xcse = true
     ),
     _op(
         "atan2"; shape = :binary, arity = 2:2, category = :elementary, fn = atan,
-        dimclass = :inverse_circular, builtin = true,
+        dimclass = :inverse_circular,
         stencil = true, geo = true, xcse = true
     ),
     _op(
         "sinh"; shape = :unary, arity = 1:1, category = :elementary, fn = sinh,
-        dimclass = :transcendental, builtin = true,
+        dimclass = :transcendental,
         ws4 = true, stencil = true, known = true, xcse = true
     ),
     _op(
         "cosh"; shape = :unary, arity = 1:1, category = :elementary, fn = cosh,
-        dimclass = :transcendental, builtin = true,
+        dimclass = :transcendental,
         ws4 = true, stencil = true, known = true, xcse = true
     ),
     _op(
         "tanh"; shape = :unary, arity = 1:1, category = :elementary, fn = tanh,
-        dimclass = :transcendental, builtin = true,
+        dimclass = :transcendental,
         ws4 = true, stencil = true, known = true, xcse = true
     ),
     _op(
         "asinh"; shape = :unary, arity = 1:1, category = :elementary, fn = asinh,
-        dimclass = :transcendental, builtin = true, stencil = true, xcse = true
+        dimclass = :transcendental, stencil = true, xcse = true
     ),
     _op(
         "acosh"; shape = :unary, arity = 1:1, category = :elementary, fn = acosh,
-        dimclass = :transcendental, builtin = true, stencil = true, xcse = true
+        dimclass = :transcendental, stencil = true, xcse = true
     ),
     _op(
         "atanh"; shape = :unary, arity = 1:1, category = :elementary, fn = atanh,
-        dimclass = :transcendental, builtin = true, stencil = true, xcse = true
+        dimclass = :transcendental, stencil = true, xcse = true
+    ),
+    # Γ(x) / ln|Γ(x)|: strict transcendentals (esm-spec §4.8.3) with binding-
+    # defined behavior at non-positive integers (the SpecialFunctions poles) —
+    # `gamma`/`loggamma` are NaN or ±Inf there, never a finite number.
+    _op(
+        "gamma"; shape = :unary, arity = 1:1, category = :elementary, fn = gamma,
+        dimclass = :transcendental, stencil = true, xcse = true
+    ),
+    _op(
+        "loggamma"; shape = :unary, arity = 1:1, category = :elementary, fn = loggamma,
+        dimclass = :transcendental, stencil = true, xcse = true
+    ),
+    # erf(x) / erfc(x): strict transcendentals (esm-spec §4.8.3) defined for
+    # EVERY real argument — no poles, no binding-defined x ≤ 0 behavior.
+    _op(
+        "erf"; shape = :unary, arity = 1:1, category = :elementary, fn = erf,
+        dimclass = :transcendental, stencil = true, xcse = true
+    ),
+    _op(
+        "erfc"; shape = :unary, arity = 1:1, category = :elementary, fn = erfc,
+        dimclass = :transcendental, stencil = true, xcse = true
     ),
     _op(
         "exp"; shape = :unary, arity = 1:1, category = :elementary, fn = exp,
-        dimclass = :transcendental, builtin = true,
+        dimclass = :transcendental,
         ws4 = true, stencil = true, known = true, xcse = true
     ),
     _op(
         "log"; shape = :unary, arity = 1:1, category = :elementary, fn = log,
-        dimclass = :transcendental, builtin = true,
+        dimclass = :transcendental,
         ws4 = true, stencil = true, known = true, xcse = true
     ),
     _op(
         "log10"; shape = :unary, arity = 1:1, category = :elementary, fn = log10,
-        dimclass = :transcendental, builtin = true,
+        dimclass = :transcendental,
         ws4 = true, stencil = true, known = true, xcse = true
     ),
     _op(
-        "sqrt"; shape = :unary, arity = 1:1, category = :elementary, fn = sqrt, builtin = true,
+        "sqrt"; shape = :unary, arity = 1:1, category = :elementary, fn = sqrt,
         ws4 = true, stencil = true, geo = true, known = true, xcse = true
     ),
     _op(
-        "abs"; shape = :unary, arity = 1:1, category = :elementary, fn = abs, builtin = true,
+        "abs"; shape = :unary, arity = 1:1, category = :elementary, fn = abs,
         ws4 = true, stencil = true, geo = true, known = true
     ),
     _op(
-        "sign"; shape = :unary, arity = 1:1, category = :elementary, fn = sign, builtin = true,
+        "sign"; shape = :unary, arity = 1:1, category = :elementary, fn = sign,
         ws4 = true, stencil = true
     ),
     _op(
-        "floor"; shape = :unary, arity = 1:1, category = :elementary, fn = floor, builtin = true,
+        "floor"; shape = :unary, arity = 1:1, category = :elementary, fn = floor,
         ws4 = true, stencil = true, geo = true
     ),
     _op(
-        "ceil"; shape = :unary, arity = 1:1, category = :elementary, fn = ceil, builtin = true,
+        "ceil"; shape = :unary, arity = 1:1, category = :elementary, fn = ceil,
         ws4 = true, stencil = true, geo = true
     ),
     _op(
         "min"; shape = :minmax, arity = 2:typemax(Int), category = :elementary, fn = min,
-        builtin = true, ws4 = true, stencil = true, geo = true, known = true
+        ws4 = true, stencil = true, geo = true, known = true
     ),
     _op(
         "max"; shape = :minmax, arity = 2:typemax(Int), category = :elementary, fn = max,
-        builtin = true, ws4 = true, stencil = true, geo = true, known = true
+        ws4 = true, stencil = true, geo = true, known = true
     ),
 
     # ── Niladic constants (`true`/`false` have no shape: `_compile_op` and

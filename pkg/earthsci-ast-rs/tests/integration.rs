@@ -225,6 +225,8 @@ mod observed_field_static;
 mod observed_trajectory;
 #[path = "one_operator_type.rs"]
 mod one_operator_type;
+#[path = "op_name_namespace.rs"]
+mod op_name_namespace;
 #[path = "operator_compose_merge_conformance.rs"]
 mod operator_compose_merge_conformance;
 #[path = "operator_validation.rs"]

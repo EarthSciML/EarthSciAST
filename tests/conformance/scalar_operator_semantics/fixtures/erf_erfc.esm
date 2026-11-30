@@ -1,0 +1,281 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "ErfErfc",
+    "description": "The `erf` (error function) and `erfc` (complementary error function) elementary functions of esm-spec §4.2, on their own document. One observed per op, each reading declared PARAMETERS rather than folded literals, with its value pinned in an inline `tests` block. The arithmetic pins: erf(0.5), erf(1), erf(2), erf(1e-3) ≈ 2x/√π, erfc(0.5), erfc(10) ≈ 2.088e−45 (the tail that the identity erf(x) = 1 − erfc(x) loses to rounding), and erfc(−1) = 2 − erfc(1). Unlike the gamma fixture, NEGATIVE arguments appear here too: erf and erfc are defined for every real argument — no poles, no binding-defined x ≤ 0 behavior — so erf(−x) = −erf(x) and erfc(−x) = 2 − erfc(x) are shared pins, not per-binding ones. The fixture also pins the complement identity erf(x) + erfc(x) = 1 at x = 0.5. The tolerance band is the category's `algebraic` class (rtol 1e-13): two correct bindings differ only in the last bits of a library error function (erfc(10) differs by one ulp between libraries).",
+    "authors": [
+      "EarthSciML Authors and Contributors"
+    ],
+    "tags": [
+      "conformance",
+      "scalar_operator_semantics",
+      "inline-test",
+      "erf",
+      "erfc",
+      "esm-spec-4.2"
+    ],
+    "license": "MIT"
+  },
+  "models": {
+    "ErfErfc": {
+      "variables": {
+        "half": {
+          "type": "parameter",
+          "units": "1",
+          "default": 0.5,
+          "description": "0.5 — erf(0.5) = 0.5204998778130465…"
+        },
+        "one": {
+          "type": "parameter",
+          "units": "1",
+          "default": 1.0,
+          "description": "1 — erf(1) = 0.8427007929497148…"
+        },
+        "two": {
+          "type": "parameter",
+          "units": "1",
+          "default": 2.0,
+          "description": "2 — erf(2) = 0.9953222650189527…"
+        },
+        "thousandth": {
+          "type": "parameter",
+          "units": "1",
+          "default": 0.001,
+          "description": "1e-3 — erf(x) ≈ 2x/√π near 0, so erf(1e-3) ≈ 0.0011283788…"
+        },
+        "ten": {
+          "type": "parameter",
+          "units": "1",
+          "default": 10.0,
+          "description": "10 — erfc(10) ≈ 2.088e−45, the tail the identity 1 − erfc loses to rounding"
+        },
+        "neg_one": {
+          "type": "parameter",
+          "units": "1",
+          "default": -1.0,
+          "description": "−1 — erf(−1) = −erf(1), erfc(−1) = 2 − erfc(1): negative arguments are ordinary here"
+        },
+        "erf_half": {
+          "type": "unknown",
+          "units": "1",
+          "description": "erf(0.5) = 0.5204998778130465…"
+        },
+        "erf_one": {
+          "type": "unknown",
+          "units": "1",
+          "description": "erf(1) = 0.8427007929497148…"
+        },
+        "erf_two": {
+          "type": "unknown",
+          "units": "1",
+          "description": "erf(2) = 0.9953222650189527…"
+        },
+        "erf_thousandth": {
+          "type": "unknown",
+          "units": "1",
+          "description": "erf(1e-3), the near-zero behavior ≈ 2x/√π."
+        },
+        "erfc_half": {
+          "type": "unknown",
+          "units": "1",
+          "description": "erfc(0.5) = 1 − erf(0.5)."
+        },
+        "erfc_ten": {
+          "type": "unknown",
+          "units": "1",
+          "description": "erfc(10) ≈ 2.088e−45: the direct tail read that 1 − erf(10) would round to 0."
+        },
+        "erfc_neg_one": {
+          "type": "unknown",
+          "units": "1",
+          "description": "erfc(−1) = 2 − erfc(1): the even-complement symmetry on a negative argument."
+        },
+        "erf_neg_half": {
+          "type": "unknown",
+          "units": "1",
+          "description": "erf(−0.5) = −erf(0.5): the odd symmetry on a negative argument."
+        },
+        "complement_sum": {
+          "type": "unknown",
+          "units": "1",
+          "description": "erf(0.5) + erfc(0.5), which must be exactly 1 to the tolerance."
+        },
+        "probe": {
+          "type": "unknown",
+          "units": "1",
+          "default": 0.0,
+          "description": "Integrates erfc(10), so the tail value is read as well as computed."
+        }
+      },
+      "equations": [
+        {
+          "lhs": "erf_half",
+          "rhs": {
+            "op": "erf",
+            "args": [
+              "half"
+            ]
+          }
+        },
+        {
+          "lhs": "erf_one",
+          "rhs": {
+            "op": "erf",
+            "args": [
+              "one"
+            ]
+          }
+        },
+        {
+          "lhs": "erf_two",
+          "rhs": {
+            "op": "erf",
+            "args": [
+              "two"
+            ]
+          }
+        },
+        {
+          "lhs": "erf_thousandth",
+          "rhs": {
+            "op": "erf",
+            "args": [
+              "thousandth"
+            ]
+          }
+        },
+        {
+          "lhs": "erfc_half",
+          "rhs": {
+            "op": "erfc",
+            "args": [
+              "half"
+            ]
+          }
+        },
+        {
+          "lhs": "erfc_ten",
+          "rhs": {
+            "op": "erfc",
+            "args": [
+              "ten"
+            ]
+          }
+        },
+        {
+          "lhs": "erfc_neg_one",
+          "rhs": {
+            "op": "erfc",
+            "args": [
+              "neg_one"
+            ]
+          }
+        },
+        {
+          "lhs": "erf_neg_half",
+          "rhs": {
+            "op": "erf",
+            "args": [
+              {
+                "op": "-",
+                "args": [
+                  "half"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "lhs": "complement_sum",
+          "rhs": {
+            "op": "+",
+            "args": [
+              "erf_half",
+              "erfc_half"
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "probe"
+            ],
+            "wrt": "t"
+          },
+          "rhs": "erfc_ten"
+        }
+      ],
+      "tests": [
+        {
+          "id": "erf_erfc_values",
+          "description": "The two operators at positive and negative arguments, the complement identity, and the direct tail read. The band is the category's algebraic class (rtol 1e-13, atol 1e-300): two correct bindings differ only in the last bits of their library error functions (erfc(10) differs by one ulp between libraries).",
+          "time_span": {
+            "start": 0.0,
+            "end": 1.0
+          },
+          "tolerance": {
+            "rel": 1e-13,
+            "abs": 1e-300
+          },
+          "assertions": [
+            {
+              "variable": "erf_half",
+              "time": 0.0,
+              "expected": 0.5204998778130465
+            },
+            {
+              "variable": "erf_one",
+              "time": 0.0,
+              "expected": 0.8427007929497148
+            },
+            {
+              "variable": "erf_two",
+              "time": 0.0,
+              "expected": 0.9953222650189527
+            },
+            {
+              "variable": "erf_thousandth",
+              "time": 0.0,
+              "expected": 0.0011283787909692363
+            },
+            {
+              "variable": "erfc_half",
+              "time": 0.0,
+              "expected": 0.4795001221869535
+            },
+            {
+              "variable": "erfc_ten",
+              "time": 0.0,
+              "expected": 2.0884875837625446e-45
+            },
+            {
+              "variable": "erfc_neg_one",
+              "time": 0.0,
+              "expected": 1.8427007929497148
+            },
+            {
+              "variable": "erf_neg_half",
+              "time": 0.0,
+              "expected": -0.5204998778130465
+            },
+            {
+              "variable": "complement_sum",
+              "time": 0.0,
+              "expected": 1.0
+            },
+            {
+              "variable": "probe",
+              "time": 1.0,
+              "expected": 2.0884875837625446e-45,
+              "tolerance": {
+                "rel": 1e-09,
+                "abs": 1e-11
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

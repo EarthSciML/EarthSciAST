@@ -919,7 +919,7 @@ mod op_dispatch_equivalence {
     const UNARY: &[&str] = &[
         "exp", "log", "log10", "sqrt", "abs", "sign", "floor", "ceil", "sin",
         "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh", "asinh",
-        "acosh", "atanh", "not",
+        "acosh", "atanh", "gamma", "loggamma", "erf", "erfc", "not",
     ];
 
     /// Every listed operator lands in its family, and its kernel code resolves to the same element kernel the per-cell

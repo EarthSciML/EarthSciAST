@@ -27,8 +27,9 @@ abstract type _LoadDiagnostic <: EarthSciASTError end
 
 A document that cannot be read: malformed JSON, a value the typed coercion
 cannot accept, or a construct refused by name at the wire boundary
-(`removed_op`, `faq_version_too_old`, `ic_in_reaction_system`). An ordinary
-parse failure has an empty `code`; a refusal that is also a pinned finding
+(`removed_op`, `faq_version_too_old`, `special_function_version_too_old`,
+`ic_in_reaction_system`). An ordinary parse failure has an empty `code`; a
+refusal that is also a pinned finding
 carries its `code` and `path`, which [`load_failure_structural_error`](@ref)
 renders. After the common fields (see `_LoadDiagnostic`) comes
 `original_error`, the underlying exception, if any.

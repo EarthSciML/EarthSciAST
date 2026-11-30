@@ -1,0 +1,53 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "UnitsErfDimensioned",
+    "description": "Invalid file demonstrating erf and erfc of dimensional quantities",
+    "authors": [
+      "EarthSciML Authors and Contributors"
+    ],
+    "created": "2026-11-23T00:00:00Z"
+  },
+  "models": {
+    "BadUnitsModel": {
+      "variables": {
+        "mass": {
+          "type": "parameter",
+          "units": "kg",
+          "default": 10.0,
+          "description": "Mass"
+        },
+        "invalid_erf": {
+          "type": "unknown",
+          "units": "1",
+          "description": "Invalid: erf of dimensional quantity"
+        },
+        "invalid_erfc": {
+          "type": "unknown",
+          "units": "1",
+          "description": "Invalid: erfc of dimensional quantity"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "invalid_erf",
+          "rhs": {
+            "op": "erf",
+            "args": [
+              "mass"
+            ]
+          }
+        },
+        {
+          "lhs": "invalid_erfc",
+          "rhs": {
+            "op": "erfc",
+            "args": [
+              "mass"
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

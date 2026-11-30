@@ -37,11 +37,13 @@ using Unitful
 
 include("testutils.jl")
 
-# The ops whose argument esm-spec §4.8.3 requires to be dimensionless — the ten
-# strict transcendentals and the three inverse circular functions.
+# The ops whose argument esm-spec §4.8.3 requires to be dimensionless — the
+# thirteen strict transcendentals (plus the `ln` alias spelling) and the three
+# inverse circular functions.
 const _STRICT_ARGUMENT_OPS = (
     "ln", "log", "log10", "exp",
     "sinh", "cosh", "tanh", "asinh", "acosh", "atanh",
+    "gamma", "loggamma", "erf", "erfc",
     "asin", "acos", "atan",
 )
 

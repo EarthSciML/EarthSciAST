@@ -8,16 +8,24 @@ of a line (a declaration anywhere) and otherwise drops one character of prose.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Callable
 
 from .. import typst_dict
-from ..math import EMPTY_SYM, parse_typst, print_typst, print_typst_eqn
+from ..math import (
+    EMPTY_SYM,
+    parse_typst,
+    parse_typst_body,
+    print_typst,
+    print_typst_body,
+    print_typst_eqn,
+)
 from ..math import token as K
 from ..math import typst as mtypst
 from ..math.expr import Sym, name_ok
 from ..strings import bare_key, is_ident, parse_quoted, quote, read_ident
 from ..value import wf
 from .items import (
+    BodyMemo,
     RSurf,
     ck_mx,
     cook_doc,
@@ -350,9 +358,54 @@ def tm_raw_t(t: Tm) -> str:
         + quote(True, t.name)
         + TM_PAR
         + ", ".join(name_typ(p) for p in t.params)
-        + TM_DEF_T
-        + t.body
+        + _tm_tail_t(t.body)
     )
+
+
+def _tm_tail_t(b: str) -> str:
+    """``Typ.tmTailT``: ``) := `` and the body, or ``)`` and a body in the defining
+    form (it starts with its output subscript)."""
+    return ")" + b if b.startswith("_") else TM_DEF_T + b
+
+
+def _sub_len_t(s: str, i: int) -> int:
+    """``Typ.subLenT``: the length of a defining form's output subscript at
+    ``s[i]`` (after its ``_``): up to the first space outside parentheses and
+    string literals."""
+    d = 0
+    q = False
+    j = i
+    n = len(s)
+    while j < n:
+        c = s[j]
+        if q:
+            if c == "\\":
+                j += 2 if j + 1 < n else 1
+                continue
+            q = c != '"'
+        elif c == '"':
+            q = True
+        elif c == "(":
+            d += 1
+        elif c == ")":
+            d = max(d - 1, 0)
+        elif c == " " and d == 0:
+            break
+        j += 1
+    return j - i
+
+
+def _def_end_t(s: str, i: int):
+    """``Typ.defEndT``: the end of a template's parameters, ``) := `` or ``)``
+    before a defining form's head ``_<subscript> := ``; the index the body starts
+    at. Any other ``)_`` is not a template's head."""
+    if s.startswith(TM_DEF_T, i):
+        return i + len(TM_DEF_T)
+    if s.startswith(")_", i):
+        n = _sub_len_t(s, i + 2)
+        if n != 0 and s.startswith(TM_DEF_T[1:], i + 2 + n):
+            return i + 1
+    return None
 
 
 def _name_len_t(s: str, i: int) -> int:
@@ -406,15 +459,17 @@ def _p_params_t(s: str, i: int):
     """``Typ.pParamsT``: the parameters up to ``) := ``."""
     out: list = []
     while True:
-        if s.startswith(TM_DEF_T, i):
-            return out, i + len(TM_DEF_T)
+        e = _def_end_t(s, i)
+        if e is not None:
+            return out, e
         r = _p_name_t(s, i)
         if r is None:
             return None
         out.append(r[0])
         j = r[1]
-        if s.startswith(TM_DEF_T, j):
-            return out, j + len(TM_DEF_T)
+        e = _def_end_t(s, j)
+        if e is not None:
+            return out, e
         if not s.startswith(", ", j):
             return None
         i = j + 2
@@ -768,16 +823,16 @@ def ck_t(s: Sym, raw: str):
     return _one_t(s, None, raw)
 
 
-def _pr_tx(s: Sym, m: tuple) -> tuple:
-    return pr_mx(pr_t, print_typst, s, m)
-
-
 def _ck_tx(s: Sym, m: tuple):
-    return ck_mx(ck_t, parse_typst, s, m)
+    return ck_mx(ck_t, parse_typst, parse_typst_body, s, m)
 
 
 class CapsT(Caps):
     """``Typ.capsT``: the Typst container's predicates."""
+
+    def __init__(self, body: Callable = print_typst_body):
+        #: The template-body printer (a :class:`BodyMemo` during a print).
+        self.body = body
 
     def front_key(self, k: str) -> bool:
         return bare_key(typst_dict.reserved, k)
@@ -809,10 +864,8 @@ class CapsT(Caps):
 
     def tm(self, s: Sym, t: Tm) -> bool:
         lhs = None if t.lhs is None else print_typst(Sym(s.names, ()), t.lhs)
-        return _item_ok_tm(Tm(t.name, t.params, lhs, print_typst(s, t.body), t.attrs))
-
-
-CAPS_T = CapsT()
+        body = self.body(s, t.body) if t.lhs is None else print_typst(s, t.body)
+        return _item_ok_tm(Tm(t.name, t.params, lhs, body, t.attrs))
 
 
 def _is_block(it: tuple) -> bool:
@@ -826,9 +879,14 @@ def _any_math(_t: str) -> bool:
 
 def print_typ(d: Any) -> str:
     """``Typ.printTyp``: print a document as Typst."""
-    doc = to_doc(CAPS_T, d)
+    body = BodyMemo(print_typst_body)
+    doc = to_doc(CapsT(body), d)
     out = [HEADER + args_first_t(doc.front) + ")\n"]
-    for it in items(mathify_doc(print_typst, _any_math, raw_doc(_pr_tx, doc))):
+    for it in items(
+        mathify_doc(
+            print_typst, _any_math, raw_doc(lambda s, m: pr_mx(pr_t, print_typst, body, s, m), doc)
+        )
+    ):
         out.append("\n")
         out.append(item_t(it))
         if not _is_block(it):

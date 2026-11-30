@@ -280,7 +280,7 @@ const FN_KW = (
 const CMP_KW = (("<", KLt), ("<=", KLe), (">", KGt), (">=", KGe), ("==", KEq), ("!=", KNe))
 
 """`Math.callOps`: core operators in the call form."""
-const CALL_OPS = ("sign", "atan2", "asinh", "acosh", "atanh", "Pre", "enum")
+const CALL_OPS = ("sign", "atan2", "asinh", "acosh", "atanh", "gamma", "loggamma", "erf", "erfc", "Pre", "enum")
 
 """`Math.fieldCallOps`: core operators with no notation of their own that print
 in the call form, their fields as named arguments after `;` (when no field
@@ -299,7 +299,7 @@ const CORE_OPS = Set{String}(
         "+", "-", "*", "/", "^", "pow", "neg", "<", "<=", ">", ">=", "==", "!=", "and", "or",
         "not", "true", "false", "ifelse", "exp", "log", "log10", "sqrt", "abs", "sign", "floor",
         "ceil", "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh", "asinh",
-        "acosh", "atanh", "atan2", "min", "max", "D", "ic", "Pre", "enum", "const", "faq",
+        "acosh", "atanh", "gamma", "loggamma", "erf", "erfc", "atan2", "min", "max", "D", "ic", "Pre", "enum", "const", "faq",
         "makearray", "index", "broadcast", "reshape", "transpose", "concat",
         "apply_operator",
     ]
@@ -882,8 +882,17 @@ unit_toks(l::Vector{Factor}) = Tok[TUnits(l)]
 
 # ## Reductions (`faq`)
 
-"""`Math.jbeq`: structural equality of JSON values."""
-jbeq(a, b) = a == b
+"""`Math.jbeq`: structural equality of JSON values, by exact type at every level
+(Julia's `==` has `true == 1`, `1 == 1.0` and `JArr`/`JObj` comparing their
+entries by `==`). A JSON array is a `JArr` or a vector of values."""
+jbeq(a, b) = typeof(a) === typeof(b) && a == b
+jbeq(a::AbstractString, b::AbstractString) = a == b
+jbeq(a::JArr, b::JArr) = jbeq(a.xs, b.xs)
+jbeq(a::AbstractVector, b::AbstractVector) =
+    length(a) == length(b) && all(i -> jbeq(a[i], b[i]), eachindex(a, b))
+jbeq(a::JObj, b::JObj) =
+    length(a.kvs) == length(b.kvs) &&
+    all(i -> a.kvs[i].first == b.kvs[i].first && jbeq(a.kvs[i].second, b.kvs[i].second), eachindex(a.kvs, b.kvs))
 
 """`Math.idxBase`: the array an `index` node reads, when it names one."""
 function idx_base(kvs)
