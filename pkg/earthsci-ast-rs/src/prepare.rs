@@ -2335,19 +2335,9 @@ impl<'o> BuildState<'o> {
     /// `{ "from": <index set> }` linkage (`eval_observed` resolves ranges on its
     /// own clone, which erases it):
     ///
-    /// * an OVERLAP gate's two range symbols — without this the dense evaluator
-    ///   cannot tell which loop symbol each envelope side runs over and declines
-    ///   to let the gate drive: correct, but back at `O(∏ranges)`. The
-    ///   resolution is infallible (an unresolvable gate simply stays undriven),
-    ///   but a factor list of the wrong length or a factor of the wrong rank is
-    ///   refused ([`crate::join::check_overlap_factor_ranks`]).
-    /// * a value-equality `on` clause, into its `filter` predicate plus the
-    ///   drivable [`crate::join::OnGate`] (CONFORMANCE_SPEC §5.5.8). This one is
-    ///   NOT optional: `join.on` is the semantics, not an optimisation, and an
-    ///   unresolved clause reached the evaluator contributing neither the
-    ///   predicate nor the gate — an unfiltered full product, silently. A
-    ///   genuinely unresolvable key column is a build error, as it is on the
-    ///   compiled path.
+    /// A spatial gate resolves each side's declared position axis to its
+    /// range symbol. An equality gate resolves to its exact predicate plus a
+    /// drivable index. Invalid spatial or equality references fail the build.
     fn collect_observed_defs(&mut self) -> Result<(), SimulateError> {
         let mut defs = observed_defs(&self.model);
         {
@@ -2362,9 +2352,6 @@ impl<'o> BuildState<'o> {
                 &self.extents,
             ));
             for e in defs.values_mut() {
-                crate::join::resolve_overlap_syms_expr(e, &var_shapes);
-                crate::join::check_overlap_factor_ranks(e, &var_shapes)
-                    .map_err(|e| stage_err("resolve join", e))?;
                 crate::join::resolve_expr_joins(e, &self.index_sets, &var_shapes)
                     .map_err(|e| stage_err("resolve join", e))?;
             }

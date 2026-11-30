@@ -1,5 +1,6 @@
 import Adapter.OrderedJson
 import Adapter.LibraryPath
+import Adapter.LibraryEnums
 import Esm.Rewrite.BodyGraph
 import Esm.Rewrite.Imports
 import Esm.Rewrite.Metaparameters
@@ -120,19 +121,6 @@ private def checkBodies (definitions : Entries) : Except Failure Unit := do
     return (name, edges)
   (Esm.Rewrite.BodyGraph.checkGraph graph).mapError fun (code, detail) => ⟨code, detail⟩
 
-private partial def containsEnum : Json → Bool
-  | .arr items => items.any containsEnum
-  | .obj fields => (fields.lookup "op").any (fun value => string? value == some "enum") ||
-      fields.any (fun (key, value) => key != "attrs" && containsEnum value)
-  | _ => false
-
-private def checkEnumScope (source : FilePath) (definitions : Entries) : Except Failure Unit := do
-  -- These calls must resolve in the library's own instance scope before
-  -- crossing the edge. Passing through the importer would change their meaning.
-  for (name, declaration) in definitions do
-    if (get declaration "body").any containsEnum then
-      throw ⟨"unsupported_construct", s!"library-local enum resolution in {source}, definition {name}"⟩
-
 private structure Prepared where
   raw : Json
   edge : Edge
@@ -162,6 +150,20 @@ private def mergeEdges (importerNames : List String) (prepared : List Prepared) 
     let imported ← applyEdge importerNames edge
     liftResult (merge merged imported)
 
+private def mergeLibrary (document : Json) (path : FilePath) (prepared : List Prepared) : Loader Exports := do
+  let localExports := exports document
+  let enums := (get document "enums").getD .null
+  liftResult (LibraryEnums.checkBlock path.toString enums)
+  let localDefinitions ← liftResult (LibraryEnums.lowerOwnBodies path.toString enums localExports.definitions)
+  let names := localExports.metaparameters.map Prod.fst ++ prepared.flatMap plannedMetaNames
+  let imported ← mergeEdges names prepared
+  let all ← liftResult (merge imported { localExports with definitions := localDefinitions })
+  liftMeta (Metaparameters.validateNames all.asDocument)
+  liftResult (checkBodies all.definitions)
+  let definitions ← liftResult (LibraryEnums.specializeOwnCalls path.toString enums all.definitions
+    (localDefinitions.map Prod.fst))
+  return { all with definitions }
+
 mutual
 
 private partial def prepareEdges (stack : List String) (source : FilePath) (scope : Json) :
@@ -184,13 +186,7 @@ private partial def loadLibrary (stack : List String) (source : FilePath) (ref :
     | throw ⟨"operator_import_not_library", path.toString⟩
   liftResult (checkVersion document path)
   let prepared ← prepareEdges (identity :: stack) path document
-  let localExports := exports document
-  liftResult (checkEnumScope path localExports.definitions)
-  let names := localExports.metaparameters.map Prod.fst ++ prepared.flatMap plannedMetaNames
-  let imported ← mergeEdges names prepared
-  let all ← liftResult (merge imported localExports)
-  liftMeta (Metaparameters.validateNames all.asDocument)
-  liftResult (checkBodies all.definitions)
+  let all ← mergeLibrary document path prepared
   modify fun cache => cache.insert identity all
   return all
 
@@ -205,12 +201,7 @@ private def resolveRootLibrary (stack : List String) (source : FilePath) (docume
   unless forbidden.isEmpty do
     throw ⟨"operator_library_illegal_payload", ", ".intercalate forbidden⟩
   let prepared ← prepareEdges stack source document
-  let localExports := exports document
-  let names := localExports.metaparameters.map Prod.fst ++ prepared.flatMap plannedMetaNames
-  let imported ← mergeEdges names prepared
-  let all ← liftResult (merge imported localExports)
-  liftMeta (Metaparameters.validateNames all.asDocument)
-  liftResult (checkBodies all.definitions)
+  let all ← mergeLibrary document source prepared
   -- Generic library loading leaves exported metaparameters open.
   return Metaparameters.clearDeferred
     (updateEntries

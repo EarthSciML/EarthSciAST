@@ -322,6 +322,16 @@ pub(super) fn collect_expr_var_refs(expr: &Expr, out: &mut HashSet<String>) {
             out.insert(name.clone());
         }
         Expr::Operator(node) => {
+            // Envelope factors are variable references encoded as names on
+            // the join clause. They still order the rule after their values.
+            for ov in node
+                .join
+                .iter()
+                .flatten()
+                .filter_map(|clause| clause.overlap.as_ref())
+            {
+                out.extend(ov.src_env.iter().chain(&ov.tgt_env).cloned());
+            }
             node.for_each_child(&mut |child| collect_expr_var_refs(child, out));
         }
         Expr::Number(_) | Expr::Integer(_) => {}
@@ -736,12 +746,18 @@ fn evaluate_rhs_per_cell(
                 contract_dims,
                 reduce,
                 filter,
+                overlap,
             } => {
                 let vs = &var_shapes[var_name];
                 let filter = filter.as_deref();
 
                 stats.scalar_rules += 1;
                 let mut ctx = env.ctx(observed_arrays);
+                let Some(gates) =
+                    resolve_placed_join_gates(overlap, output_idx_names, contract_names, &ctx)
+                else {
+                    return;
+                };
                 FaqCells::new(
                     output_idx_names,
                     output_ranges,
@@ -751,7 +767,7 @@ fn evaluate_rhs_per_cell(
                     *reduce,
                     filter,
                     Some(var_name.as_str()),
-                    &[],
+                    &gates,
                 )
                 .walk(&mut ctx, |_, v, ctx| {
                     // Address the destination through the LHS index

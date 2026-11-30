@@ -1,0 +1,164 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "static_overlap_points_and_rectangles",
+    "description": "Closed point/rectangle envelope admission without a narrow filter. Edge contact qualifies with default eps. With eps=0.25, gaps of 0.5 in one or both coordinates qualify after inflating both envelopes. Pairs disjoint on only one axis do not qualify. A target without matches has the additive identity.",
+    "authors": ["EarthSciML Authors and Contributors"]
+  },
+  "index_sets": {
+    "points": {
+      "kind": "interval",
+      "size": 7
+    },
+    "boxes": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "Probe": {
+      "variables": {
+        "px": {"type": "unknown", "shape": ["points"]},
+        "py": {"type": "unknown", "shape": ["points"]},
+        "west": {"type": "unknown", "shape": ["boxes"]},
+        "south": {"type": "unknown", "shape": ["boxes"]},
+        "east": {"type": "unknown", "shape": ["boxes"]},
+        "north": {"type": "unknown", "shape": ["boxes"]},
+        "weights": {"type": "unknown", "shape": ["points"]},
+        "point_exact": {"type": "unknown", "units": "1", "shape": ["boxes"]},
+        "point_inflated": {"type": "unknown", "units": "1", "shape": ["boxes"]},
+        "point_by_source": {"type": "unknown", "units": "1", "shape": ["points"]},
+        "point_pairs": {"type": "unknown", "units": "1", "shape": ["points", "boxes"]},
+        "point_total": {"type": "unknown", "units": "1"}
+      },
+      "equations": [
+        {"lhs": "px", "rhs": {"op": "const", "args": [], "value": [0.5, 1, 1.5, 3.5, 4.5, 0.5, 10]}},
+        {"lhs": "py", "rhs": {"op": "const", "args": [], "value": [0.5, 1, 0.5, 0.5, 1.5, 4, 0.5]}},
+        {"lhs": "west", "rhs": {"op": "const", "args": [], "value": [0, 3, 20]}},
+        {"lhs": "south", "rhs": {"op": "const", "args": [], "value": [0, 0, 20]}},
+        {"lhs": "east", "rhs": {"op": "const", "args": [], "value": [1, 4, 21]}},
+        {"lhs": "north", "rhs": {"op": "const", "args": [], "value": [1, 1, 21]}},
+        {"lhs": "weights", "rhs": {"op": "const", "args": [], "value": [1, 2, 4, 8, 16, 32, 64]}},
+        {
+          "lhs": "point_exact",
+          "rhs": {
+            "op": "faq",
+            "args": ["px", "py", "west", "south", "east", "north"],
+            "output_idx": ["j"],
+            "ranges": {"i": {"from": "points"}, "j": {"from": "boxes"}},
+            "join": [
+              {
+                "overlap": {
+                  "src_env": ["px", "py"],
+                  "tgt_env": ["west", "south", "east", "north"]
+                }
+              }
+            ],
+            "expr": {"op": "index", "args": ["weights", "i"]}
+          }
+        },
+        {
+          "lhs": "point_inflated",
+          "rhs": {
+            "op": "faq",
+            "args": ["px", "py", "west", "south", "east", "north"],
+            "output_idx": ["j"],
+            "ranges": {"i": {"from": "points"}, "j": {"from": "boxes"}},
+            "join": [
+              {
+                "overlap": {
+                  "src_env": ["px", "py"],
+                  "tgt_env": ["west", "south", "east", "north"],
+                  "eps": 0.25
+                }
+              }
+            ],
+            "expr": {"op": "index", "args": ["weights", "i"]}
+          }
+        },
+        {
+          "lhs": "point_by_source",
+          "rhs": {
+            "op": "faq",
+            "args": ["px", "py", "west", "south", "east", "north"],
+            "output_idx": ["i"],
+            "ranges": {"i": {"from": "points"}, "j": {"from": "boxes"}},
+            "join": [
+              {
+                "overlap": {
+                  "src_env": ["px", "py"],
+                  "tgt_env": ["west", "south", "east", "north"],
+                  "eps": 0.25
+                }
+              }
+            ],
+            "expr": {"op": "index", "args": ["weights", "i"]}
+          }
+        },
+        {
+          "lhs": "point_pairs",
+          "rhs": {
+            "op": "faq",
+            "args": ["px", "py", "west", "south", "east", "north"],
+            "output_idx": ["i", "j"],
+            "ranges": {"i": {"from": "points"}, "j": {"from": "boxes"}},
+            "join": [
+              {
+                "overlap": {
+                  "src_env": ["px", "py"],
+                  "tgt_env": ["west", "south", "east", "north"],
+                  "eps": 0.25
+                }
+              }
+            ],
+            "expr": {"op": "+", "args": [{"op": "*", "args": [10, "i"]}, "j"]}
+          }
+        },
+        {
+          "lhs": "point_total",
+          "rhs": {
+            "op": "faq",
+            "args": ["px", "py", "west", "south", "east", "north"],
+            "output_idx": [],
+            "ranges": {"i": {"from": "points"}, "j": {"from": "boxes"}},
+            "join": [
+              {
+                "overlap": {
+                  "src_env": ["px", "py"],
+                  "tgt_env": ["west", "south", "east", "north"],
+                  "eps": 0.25
+                }
+              }
+            ],
+            "expr": {"op": "index", "args": ["weights", "i"]}
+          }
+        }
+      ],
+      "tolerance": {"rel": 0, "abs": 0},
+      "tests": [
+        {
+          "id": "probe",
+          "time_span": {"start": 0, "end": 1},
+          "assertions": [
+            {"variable": "point_exact[1]", "time": 0, "expected": 3},
+            {"variable": "point_exact[2]", "time": 0, "expected": 8},
+            {"variable": "point_exact[3]", "time": 0, "expected": 0},
+            {"variable": "point_inflated[1]", "time": 0, "expected": 7},
+            {"variable": "point_inflated[2]", "time": 0, "expected": 24},
+            {"variable": "point_inflated[3]", "time": 0, "expected": 0},
+            {"variable": "point_by_source[3]", "time": 0, "expected": 4},
+            {"variable": "point_by_source[5]", "time": 0, "expected": 16},
+            {"variable": "point_by_source[6]", "time": 0, "expected": 0},
+            {"variable": "point_by_source[7]", "time": 0, "expected": 0},
+            {"variable": "point_pairs[2,1]", "time": 0, "expected": 21},
+            {"variable": "point_pairs[3,1]", "time": 0, "expected": 31},
+            {"variable": "point_pairs[3,2]", "time": 0, "expected": 0},
+            {"variable": "point_pairs[5,2]", "time": 0, "expected": 52},
+            {"variable": "point_pairs[7,2]", "time": 0, "expected": 0},
+            {"variable": "point_total", "time": 0, "expected": 31}
+          ]
+        }
+      ]
+    }
+  }
+}

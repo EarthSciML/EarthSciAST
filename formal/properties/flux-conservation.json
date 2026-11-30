@@ -1,0 +1,20 @@
+{
+  "properties": [
+    {
+      "id": "P-finite-volume-boundary-flux",
+      "defined_by": "formal/Esm/Rewrite/FluxConservation.lean",
+      "statement": "The measure-weighted sum of flux-form divergences is the net boundary flux when interior face orientations cancel.",
+      "lean_statement": "∀ {Cell Face : Type} [Fintype Cell] [Fintype Face] [DecidableEq Face] (measure : Cell → ℝ) (orientation : Cell → Face → ℝ) (flux : Face → ℝ) (boundary : Finset Face), (∀ cell, measure cell ≠ 0) → (∀ face ∉ boundary, Finset.sum Finset.univ (fun cell => orientation cell face) = 0) → Finset.sum Finset.univ (fun cell => measure cell * Esm.Rewrite.FluxConservation.divergence measure orientation flux cell) = Finset.sum boundary (fun face => Finset.sum Finset.univ (fun cell => orientation cell face) * flux face)",
+      "status": "proven",
+      "theorem": "Esm.Rewrite.FluxConservation.boundary_flux"
+    },
+    {
+      "id": "P-finite-volume-line-telescopes",
+      "defined_by": "formal/Esm/Rewrite/FluxConservation.lean",
+      "statement": "The measure-weighted divergence on a line of cells telescopes to the flux difference between its ends.",
+      "lean_statement": "∀ (cells : Nat) (measure flux : Nat → ℝ), (∀ i < cells, measure i ≠ 0) → Finset.sum (Finset.range cells) (fun i => measure i * ((flux (i + 1) - flux i) / measure i)) = flux cells - flux 0",
+      "status": "proven",
+      "theorem": "Esm.Rewrite.FluxConservation.line_boundary_flux"
+    }
+  ]
+}

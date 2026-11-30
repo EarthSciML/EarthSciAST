@@ -773,6 +773,13 @@ impl<'m> TapeBuilder<'m> {
         let Some(spec) = faq_spec(node) else {
             return Ok(LV::Lit(f64::NAN)); // eval_faq's missing-body sentinel
         };
+        // A prefix scan cannot apply spatial membership, so handle gates
+        // before selecting an ungated lowering.
+        if spec.has_join_gate() {
+            let v =
+                self.lower_tuple_contraction(&Contraction::of(&spec), &spec.ranges, spec.join)?;
+            return Ok(self.reorigin_to_one(v));
+        }
         let static_ranges = static_contract_ranges(&spec.contract_dims);
         if let Some(scan) = detect_prefix_scan(
             spec.idx_names,
@@ -783,13 +790,6 @@ impl<'m> TapeBuilder<'m> {
             spec.filter,
         ) {
             let v = self.lower_prefix_scan(&Contraction::of(&spec), &spec.ranges, scan)?;
-            return Ok(self.reorigin_to_one(v));
-        }
-        // A join gate drives the contraction (`eval_faq` resolves its gates
-        // for everything but a prefix scan): the tuple-list form.
-        if spec.has_drivable_overlap() {
-            let v =
-                self.lower_tuple_contraction(&Contraction::of(&spec), &spec.ranges, spec.join)?;
             return Ok(self.reorigin_to_one(v));
         }
         if spec.ranges.is_empty() {

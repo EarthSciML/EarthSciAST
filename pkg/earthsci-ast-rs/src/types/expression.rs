@@ -487,13 +487,8 @@ pub struct OverlapClause {
         serialize_with = "serialize_canonical_eps"
     )]
     pub eps: Option<f64>,
-    /// The aggregate range symbol the `src_env` axis runs over, resolved at
-    /// build time by [`crate::join::resolve_overlap_join_syms`] while each
-    /// range still carries its `{ "from": <index set> }` linkage. `None` until
-    /// then, and `None` for a clause whose env factors could not be traced to a
-    /// loop symbol — the enumeration driver then declines to drive and the
-    /// evaluator walks the full product, exactly as it did before the gate
-    /// became a driver.
+    /// The aggregate symbol for `src_env`'s position axis. The join resolver
+    /// sets it while ranges still carry their named index-set references.
     ///
     /// NOT part of the wire form: `#[serde(skip)]` keeps every document's
     /// parse -> emit round trip byte-identical.

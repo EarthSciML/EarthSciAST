@@ -423,14 +423,13 @@ end
 # (`_overlap_env_rank`, CONFORMANCE_SPEC §5.5.6): 2 or 4 names are 1-D columns,
 # 1 name a `[pos, verts, coord]` RING stack. In both forms a factor's FIRST axis
 # is its position axis, so the first factor's first shape index set names the
-# range — the rule the setup path's `_geo_overlap_gate` also uses. Unlike that
-# path, which declines to the ungated sweep on a mismatch, this throws.
+# range in both RHS expansion and setup geometry. Every factor on that side
+# must have the same position axis.
 # `var_shapes` maps a factor name to its declared shape (index-set names).
 function _overlap_env_sym(
         env_names::AbstractVector, ranges::AbstractDict,
         sym_to_set::AbstractDict, var_shapes::AbstractDict,
-        pick = :left,
-        order::Union{Nothing, Vector{String}} = nothing
+        pick = :left, order::Union{Nothing, Vector{String}} = nothing
     )
     isempty(env_names) && throw(
         TreeWalkError(
@@ -448,6 +447,7 @@ function _overlap_env_sym(
                 "(CONFORMANCE_SPEC §5.5.6)"
         )
     )
+    position_axis = nothing
     for f in env_names
         fname = String(f)
         shape = get(var_shapes, fname, nothing)
@@ -460,12 +460,33 @@ function _overlap_env_sym(
                     "shape=$(shape === nothing ? "<unknown>" : shape)"
             )
         )
+        axis = String(shape[1])
+        if position_axis === nothing
+            position_axis = axis
+        elseif axis != position_axis
+            throw(
+                TreeWalkError(
+                    "E_TREEWALK_JOIN_OVERLAP",
+                    "overlap join env factor '$fname' has position axis '$axis'; expected '$position_axis'"
+                )
+            )
+        end
     end
-    shape = var_shapes[String(env_names[1])]
-    return _join_sym_for_key(
-        String(shape[1]), ranges, sym_to_set, pick, order,
-        :column_axis
+    ordered_ranges = order === nothing ? _canonical_range_order(nothing, ranges) : order
+    candidates = String[s for s in ordered_ranges if get(sym_to_set, s, nothing) == position_axis]
+    isempty(candidates) && throw(
+        TreeWalkError(
+            "E_TREEWALK_JOIN_OVERLAP",
+            "overlap join position axis '$position_axis' is not drawn by any FAQ range"
+        )
     )
+    length(candidates) <= 2 || throw(
+        TreeWalkError(
+            "E_TREEWALK_JOIN_AMBIGUOUS_KEY",
+            "overlap join position axis '$position_axis' is drawn by more than two FAQ ranges: $candidates"
+        )
+    )
+    return pick === :right ? last(candidates) : first(candidates)
 end
 
 # An overlap gate's envelope factors MUST be build-time data (CONFORMANCE_SPEC
@@ -474,9 +495,12 @@ end
 # handed) is most often a live forcing array, so say that instead of letting
 # `_envelope_vectors` raise a bare `KeyError`.
 function _require_build_time_env(env_names::AbstractVector, arrays::AbstractDict)
+    rank = _overlap_env_rank(length(env_names))
+    npos = nothing
     for f in env_names
         fname = String(f)
-        haskey(arrays, fname) || throw(
+        factor = get(arrays, fname, nothing)
+        factor isa AbstractArray || throw(
             TreeWalkError(
                 "E_TREEWALK_JOIN_OVERLAP",
                 "overlap join env factor '$fname' is not build-time data: an " *
@@ -485,8 +509,59 @@ function _require_build_time_env(env_names::AbstractVector, arrays::AbstractDict
                     "state (CONFORMANCE_SPEC §5.5.6)"
             )
         )
+        ndims(factor) == rank || throw(
+            TreeWalkError(
+                "E_TREEWALK_JOIN_OVERLAP",
+                "overlap join env factor '$fname' is $(ndims(factor))-D; expected rank $rank"
+            )
+        )
+        if npos === nothing
+            npos = size(factor, 1)
+        elseif size(factor, 1) != npos
+            throw(
+                TreeWalkError(
+                    "E_TREEWALK_JOIN_OVERLAP",
+                    "overlap join env factor '$fname' has $(size(factor, 1)) positions; expected $npos"
+                )
+            )
+        end
+        if rank == 3 && npos != 0 && (size(factor, 2) == 0 || size(factor, 3) < 2)
+            throw(
+                TreeWalkError(
+                    "E_TREEWALK_JOIN_OVERLAP",
+                    "overlap join ring factor '$fname' needs vertices with at least two coordinates"
+                )
+            )
+        end
+        all(x -> x isa Real && isfinite(x), factor) || throw(
+            TreeWalkError(
+                "E_TREEWALK_JOIN_OVERLAP",
+                "overlap join env factor '$fname' must contain finite real coordinates"
+            )
+        )
     end
     return nothing
+end
+
+function _resolved_overlap_index(clause::_OverlapJoinSpec, arrays::AbstractDict)
+    isfinite(clause.eps) && clause.eps >= 0 || throw(
+        TreeWalkError(
+            "E_TREEWALK_JOIN_OVERLAP", "overlap join eps must be finite and nonnegative"
+        )
+    )
+    src, tgt = map((clause.src_env, clause.tgt_env)) do names
+        _require_build_time_env(names, arrays)
+        envs = _envelope_vectors(names, arrays)
+        for (i, (xmin, ymin, xmax, ymax)) in enumerate(envs)
+            xmin <= xmax && ymin <= ymax || throw(
+                TreeWalkError(
+                    "E_TREEWALK_JOIN_OVERLAP", "overlap join envelope $i of $names has inverted bounds"
+                )
+            )
+        end
+        return envs
+    end
+    return _OverlapIndex(_overlap_candidate_set(src, tgt; eps = clause.eps))
 end
 
 # Resolve every join clause of an aggregate node into `_JoinGate`s (RFC §5.3). Operates on the node's ORIGINAL ranges (index-set `{from}` refs
@@ -526,16 +601,10 @@ function _resolve_join_gates_for(
                 clause.tgt_env, ranges, sym_to_set, var_shapes,
                 :right, order
             )
-            _require_build_time_env(clause.src_env, const_arrays)
-            _require_build_time_env(clause.tgt_env, const_arrays)
-            cands = _overlap_candidate_set(
-                clause.src_env, clause.tgt_env, const_arrays;
-                eps = clause.eps
-            )
             push!(
                 gates, _JoinGate(
                     sym_l, sym_r, Dict{Int, Int}(), Dict{Int, Int}(),
-                    _OverlapIndex(cands)
+                    _resolved_overlap_index(clause, const_arrays)
                 )
             )
         else                           # clause :: an `on` pair list (`_OnJoinSpec`)

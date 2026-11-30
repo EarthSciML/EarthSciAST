@@ -1304,9 +1304,7 @@ pub(crate) fn build_instances(
     let extents = extents.clone();
     crate::operator_refs::Instances::new(registry)
         .with_rewrite(move |e| {
-            crate::join::resolve_overlap_syms_expr(e, &declared_shapes);
-            crate::join::check_overlap_factor_ranks(e, &declared_shapes)
-                .and_then(|()| crate::join::resolve_expr_joins(e, &sets, &declared_shapes))
+            crate::join::resolve_expr_joins(e, &sets, &declared_shapes)
                 .map_err(|err| err.to_string())
         })
         .with_rewrite(move |e| {
@@ -3666,6 +3664,7 @@ fn lower_faq_derivative(
         contract_dims,
         reduce,
         filter,
+        overlap,
     } = d;
     if !var_shapes.contains_key(&var) {
         return Err(CompileError::build_err(format!(
@@ -3690,6 +3689,7 @@ fn lower_faq_derivative(
         contract_dims,
         reduce,
         filter,
+        overlap,
     });
     Ok(())
 }
@@ -3834,6 +3834,7 @@ fn lower_wholearray_producer_lift(
         // None)`, which only obscured that there is no node to read it off.)
         reduce: ReduceKind::Sum,
         filter: None,
+        overlap: Vec::new(),
     });
     Ok(())
 }
@@ -3885,6 +3886,7 @@ fn lower_wholearray_percell(
             contract_dims: Vec::new(),
             reduce: ReduceKind::Sum,
             filter: None,
+            overlap: Vec::new(),
         });
         return Ok(());
     }
@@ -5883,6 +5885,7 @@ pub(super) struct DerivArrayop {
     reduce: ReduceKind,
     /// Optional §5.3 filter predicate gating the contraction.
     filter: Option<Box<Expr>>,
+    overlap: Vec<crate::types::JoinClause>,
 }
 
 pub(super) fn extract_derivative_faq(lhs: &Expr, rhs: &Expr) -> Option<DerivArrayop> {
@@ -5924,7 +5927,7 @@ pub(super) fn extract_derivative_faq(lhs: &Expr, rhs: &Expr) -> Option<DerivArra
     // RHS body: assume rhs is also faq with body, or pass through as
     // scalar-valued expr that evaluates at each tuple.
     // Also extract contracted (reduction) indices and the semiring ⊕ reducer.
-    let (rhs_body, contract_names, contract_dims, reduce, filter) = match rhs {
+    let (rhs_body, contract_names, contract_dims, reduce, filter, overlap) = match rhs {
         Expr::Operator(rnode) if is_faq_op(&rnode.op) => {
             let b = rnode.expr.as_ref().map(|b| b.as_ref().clone())?;
             // Declining (rather than reporting) an out-of-enum ⊕ spelling is
@@ -5949,9 +5952,23 @@ pub(super) fn extract_derivative_faq(lhs: &Expr, rhs: &Expr) -> Option<DerivArra
             }
             // §5.3 filter rides on the RHS aggregate; carry it into the rule so
             // the contraction gates on it (otherwise it would be silently lost).
-            (b, c_names, c_dims, rop, rnode.filter.clone())
+            let overlap = rnode
+                .join
+                .iter()
+                .flatten()
+                .filter(|clause| clause.overlap.is_some())
+                .cloned()
+                .collect();
+            (b, c_names, c_dims, rop, rnode.filter.clone(), overlap)
         }
-        other => (other.clone(), Vec::new(), Vec::new(), ReduceKind::Sum, None),
+        other => (
+            other.clone(),
+            Vec::new(),
+            Vec::new(),
+            ReduceKind::Sum,
+            None,
+            Vec::new(),
+        ),
     };
     Some(DerivArrayop {
         var: var_name,
@@ -5963,6 +5980,7 @@ pub(super) fn extract_derivative_faq(lhs: &Expr, rhs: &Expr) -> Option<DerivArra
         contract_dims,
         reduce,
         filter,
+        overlap,
     })
 }
 
@@ -6025,10 +6043,9 @@ pub(super) fn extract_algebraic_faq(lhs: &Expr, rhs: &Expr) -> Option<AlgebraicA
         .collect();
     let rhs_body = match rhs {
         Expr::Operator(rnode) if is_faq_op(&rnode.op) => {
-            // This elementwise (non-contracting) fast path does not apply a
-            // `filter`. Bail rather than silently drop it — a filtered
-            // definition must be compiled by a path that honors §5.3.
-            if rnode.filter.is_some() {
+            // The elementwise shortcut extracts the cell expression.
+            // Keep the whole RHS when it must apply a filter or a join.
+            if rnode.filter.is_some() || rnode.join.iter().flatten().any(|c| c.overlap.is_some()) {
                 return None;
             }
             rnode.expr.as_ref().map(|b| b.as_ref().clone())?

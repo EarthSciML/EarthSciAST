@@ -578,6 +578,120 @@
     "gather",
     "ifelse"
    ]
+  },
+  {
+   "id": "static_overlap_points_and_rectangles",
+   "path": "differential/shaped/static_overlap_points_and_rectangles.esm",
+   "model": "Probe",
+   "note": "Default closed boundary, two-sided eps inflation, all output orientations, and disjoint pairs with nonzero terms.",
+   "tags": [
+    "static",
+    "faq",
+    "join",
+    "overlap"
+   ],
+   "required": {
+    "julia": [
+     "interpreter",
+     "native"
+    ],
+    "python": [
+     "interpreter",
+     "native"
+    ],
+    "rust": [
+     "interpreter",
+     "native"
+    ]
+   },
+   "named_exclusions": [],
+   "golden": "golden/static_overlap_points_and_rectangles.json"
+  },
+  {
+   "id": "static_overlap_ring_stacks",
+   "path": "differential/shaped/static_overlap_ring_stacks.esm",
+   "model": "Probe",
+   "note": "Rank-three envelope factors use the first axis and their bounding boxes; the gate admits a broad-phase false positive without a narrow filter.",
+   "tags": [
+    "static",
+    "faq",
+    "join",
+    "overlap"
+   ],
+   "required": {
+    "julia": [
+     "interpreter",
+     "native"
+    ],
+    "python": [
+     "interpreter",
+     "native"
+    ],
+    "rust": [
+     "interpreter",
+     "native"
+    ]
+   },
+   "named_exclusions": [],
+   "golden": "golden/static_overlap_ring_stacks.json"
+  },
+  {
+   "id": "static_overlap_unresolved_axis",
+   "path": "fixtures/static_overlap_unresolved_axis.esm",
+   "model": "Probe",
+   "note": "A declared rank-one envelope factor uses an axis that neither range binds. The gate must refuse the build instead of contracting four pairs.",
+   "tags": [
+    "static",
+    "faq",
+    "join",
+    "overlap"
+   ],
+   "required": {
+    "julia": [
+     "interpreter",
+     "native"
+    ],
+    "python": [
+     "interpreter",
+     "native"
+    ],
+    "rust": [
+     "interpreter",
+     "native"
+    ]
+   },
+   "named_exclusions": [],
+   "expected_fault": {
+    "code": "E_TREEWALK_JOIN_OVERLAP"
+   }
+  },
+  {
+   "id": "overlap_distinct_point_rect",
+   "path": "fixtures/overlap_distinct_point_rect.esm",
+   "model": "Probe",
+   "note": "The overlap gate and a strict narrow filter produce the sorted derived members 1, 2, 4, 9 and make them visible downstream.",
+   "tags": [
+    "static",
+    "faq",
+    "join",
+    "overlap"
+   ],
+   "required": {
+    "julia": [
+     "interpreter",
+     "native"
+    ],
+    "python": [
+     "interpreter",
+     "native"
+    ],
+    "rust": [
+     "interpreter",
+     "native"
+    ]
+   },
+   "named_exclusions": [],
+   "golden": "golden/overlap_distinct_point_rect.json"
   }
  ]
 }

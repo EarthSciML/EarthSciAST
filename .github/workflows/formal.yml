@@ -62,6 +62,7 @@ on:
       - 'scripts/run-canonical-lean.py'
       - 'scripts/run-lean-rewrite-conformance.py'
       - 'tests/conformance/expression_templates/**'
+      - 'tests/conformance/reactions/**'
       - 'tests/invalid/template_imports/**'
       - 'tests/invalid/expected_errors.json'
       - 'tests/conformance/canonical/**'
@@ -113,6 +114,7 @@ on:
       - 'scripts/run-canonical-lean.py'
       - 'scripts/run-lean-rewrite-conformance.py'
       - 'tests/conformance/expression_templates/**'
+      - 'tests/conformance/reactions/**'
       - 'tests/invalid/template_imports/**'
       - 'tests/invalid/expected_errors.json'
       - 'tests/conformance/canonical/**'
@@ -190,6 +192,9 @@ jobs:
 
     - name: Audit registry against the build
       run: python3 scripts/formal-audit.py registry --lean
+
+    - name: Check exact reaction stoichiometry
+      run: python3 formal/scripts/test_reaction_stoichiometry.py
 
     - name: Score the model on the determinism tier
       env:

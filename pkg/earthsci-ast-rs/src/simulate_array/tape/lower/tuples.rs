@@ -38,7 +38,7 @@
 
 use super::*;
 use crate::broad_phase::OverlapIndex;
-use crate::simulate_array::eval::{EqSides, narrow_reach, reach_of};
+use crate::simulate_array::eval::{EqSides, folds_from_the_top, narrow_reach, reach_of};
 use crate::simulate_array::gate_walk::{GatePlan, TupleSink};
 use crate::types::JoinClause;
 
@@ -1101,14 +1101,16 @@ impl TapeBuilder<'_> {
             if ranges.is_empty() {
                 bail_tape!("aggregate: a rank-0 join gate");
             }
-            let mask_slot = this.emit_const_data(&shape, &lo, keep, false)?;
+            let mask = LV::Arr(this.emit_const_data(&shape, &lo, keep, false)?);
             this.fault.lazy_depth += 1;
             this.push_scope();
-            let term = this.lower_filtered(body, filter, &bx, LV::Lit(identity));
+            let term = this.reached_where(&mask, true, |b| {
+                b.lower_filtered(body, filter, &bx, LV::Lit(identity))
+            });
             this.pop_scope();
             this.fault.lazy_depth -= 1;
             let term = term?.unwrap_or(LV::Lit(identity));
-            this.emit_select(LV::Arr(mask_slot), term, LV::Lit(identity))
+            this.emit_select(mask, term, LV::Lit(identity))
         };
         let r = dense(self);
         super::after_decline(compact_decline, r)
@@ -1476,14 +1478,17 @@ impl TapeBuilder<'_> {
         let mut cheapest: Option<(usize, EqSides)> = None;
         for (clause_ix, clause) in join.iter().enumerate() {
             if let Some(ov) = &clause.overlap {
+                let error = |detail| Bail::coded(crate::join::JOIN_OVERLAP, detail);
                 let (Some(sym_src), Some(sym_tgt)) = (&ov.sym_src, &ov.sym_tgt) else {
-                    continue;
+                    return Err(error(
+                        "overlap join has unresolved position ranges".to_string(),
+                    ));
                 };
                 let mut arrays: HashMap<String, ndarray::ArrayD<f64>> = HashMap::new();
                 for name in ov.src_env.iter().chain(ov.tgt_env.iter()) {
                     let Some((shape, vals)) = self.known_named(name) else {
-                        bail_tape!(
-                            "aggregate: overlap join gate factor `{name}` is not build-time data{}",
+                        return Err(error(format!(
+                            "overlap join factor `{name}` is not build-time data{}",
                             if self.is_function {
                                 format!(
                                     " (in an operator definition's body; {})",
@@ -1496,20 +1501,15 @@ impl TapeBuilder<'_> {
                             } else {
                                 String::new()
                             }
-                        );
+                        )));
                     };
                     let a =
                         ndarray::ArrayD::from_shape_vec(ndarray::IxDyn(&shape), (*vals).clone())
-                            .map_err(|e| {
-                                Bail::new(format!(
-                                    "aggregate: overlap join gate factor `{name}`: {e}"
-                                ))
-                            })?;
+                            .map_err(|e| error(format!("overlap join factor `{name}`: {e}")))?;
                     arrays.insert(name.clone(), a);
                 }
                 let env = |names: &[String]| {
-                    crate::broad_phase::envelope_vectors(names, &arrays)
-                        .map_err(|e| Bail::new(format!("aggregate: overlap join gate: {e}")))
+                    crate::broad_phase::envelope_vectors(names, &arrays).map_err(error)
                 };
                 let (src, tgt) = (env(&ov.src_env)?, env(&ov.tgt_env)?);
                 let pairs =
@@ -2253,8 +2253,10 @@ fn visit_tuples(spec: &TupleSpec<'_>, v: &mut impl VisitTuples) -> LResult<bool>
         contract_names,
         bounds,
         gates,
+        filter,
         ..
     } = spec;
+    let reverse = folds_from_the_top(idx_names, contract_names, filter);
     let nc = contract_names.len();
     // The cell-independent plan (built once, not per cell), and each gate's
     // output position for the symbols a cell binds.
@@ -2316,7 +2318,7 @@ fn visit_tuples(spec: &TupleSpec<'_>, v: &mut impl VisitTuples) -> LResult<bool>
         );
         if admitted {
             let mut sink = PushSink { cell: &cell, v };
-            if !plan.walk_cell(&cell_ranges, &mut bufs, &mut sink) {
+            if !plan.walk_cell(&cell_ranges, reverse, &mut bufs, &mut sink) {
                 return Ok(false);
             }
         }

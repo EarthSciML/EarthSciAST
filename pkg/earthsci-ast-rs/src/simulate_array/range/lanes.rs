@@ -1727,6 +1727,7 @@ fn rewrite(
             contract_dims,
             reduce,
             filter,
+            overlap,
         } = rule
         else {
             return Err(refused(
@@ -1734,6 +1735,9 @@ fn rewrite(
             ));
         };
         rw.rule = format!("D({var_name})");
+        if !overlap.is_empty() {
+            return rw.refuse("uses an overlap join");
+        }
         let identity = lhs_idx_exprs.len() == output_idx_names.len()
             && lhs_idx_exprs
                 .iter()
@@ -1759,6 +1763,7 @@ fn rewrite(
             contract_dims: contract_dims.clone(),
             reduce: *reduce,
             filter,
+            overlap: Vec::new(),
         });
     }
     Ok(Rewritten {
@@ -2126,6 +2131,7 @@ pub(super) fn build(
             contract_dims: Vec::new(),
             reduce: crate::faq::ReduceKind::Sum,
             filter: None,
+            overlap: Vec::new(),
         })
         .collect();
     let gobserved = reached(

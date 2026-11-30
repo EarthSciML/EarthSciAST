@@ -1,4 +1,5 @@
 import Adapter.OrderedJson
+import Adapter.LibraryEnums
 import Esm.Rewrite.BodyGraph
 import Adapter.OperatorImports
 import Esm.Rewrite.Definitions
@@ -79,6 +80,7 @@ private structure Scope where
   arities : DefinitionArities
   shapes : ShapeEnv
   independent : String
+  enums : Json
   deriving Inhabited
 
 private def referenceNameField (items : Values) (key : String) : Bool :=
@@ -233,7 +235,11 @@ private partial def expandTree (mode : Projection) (scope : Scope) (arguments : 
         some ⟨currentInstance, Doc.render (.obj bindings), depth, remaining⟩
       if let some key := key then
         if (← get).completed.contains key then return ⟨tree, targets⟩
-      let lowered ← lowerTree scope passed rule.body depth name
+      let symbols := instanceArgs.filterMap fun (param, arg) =>
+        match arg.literal with | some (.str symbol) => some (param, symbol) | _ => none
+      let body ← (LibraryEnums.lowerBody scope.enums rule.params symbols rule.body).mapError fun error =>
+        (⟨error.code, s!"{name}: {error.detail}"⟩ : Failure)
+      let lowered ← lowerTree scope passed body depth name
       let remaining + 1 := remaining
         | throw ⟨"operator_body_expansion_too_deep", name⟩
       modify fun state => { state with active := currentInstance :: active }
@@ -473,7 +479,9 @@ private def project (document : Json) (componentName : String) (mode : Projectio
     throw ⟨"unsupported_construct", "subsystems require load resolution"⟩
   let rules ← readRules document component
   let arities ← (buildDefinitionArities rules).mapError fun error => ⟨error.code, error.detail⟩
-  let scope := ⟨rules, arities, shapes component, (Doc.docIndependentVariable document).getD "t"⟩
+  let scope := ⟨rules, arities, shapes component, (Doc.docIndependentVariable document).getD "t",
+    (field document "enums").getD .null⟩
+  (LibraryEnums.checkBlock componentName scope.enums).mapError fun error => ⟨error.code, error.detail⟩
   validateRegistry scope
   let collections := if (models.lookup componentName).isSome then
       [("equations", ["lhs", "rhs"]), ("initialization_equations", ["lhs", "rhs"])]

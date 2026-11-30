@@ -1,3 +1,4 @@
+import Adapter.Joins
 import Adapter.LibraryPath
 import Lean.Data.Json
 import Esm.Expr.Template
@@ -66,7 +67,7 @@ partial def constOf (j : Json) : Except String Const :=
 
 /-- A JSON Expression (§4.1) as an `Ast`. A node field outside the modelled
 slice is refused, not dropped. -/
-partial def astOf (j : Json) (resolveJoin : Option (Json → Except String (List JoinPair)) := none) :
+partial def astOf (j : Json) (resolveJoin : Option (Json → Except String (List JoinGate)) := none) :
     Except String Ast := do
   let parse := fun value => astOf value resolveJoin
   match j with
@@ -159,9 +160,9 @@ partial def astOf (j : Json) (resolveJoin : Option (Json → Except String (List
       let filter ← (j.getObjVal? "filter").toOption.mapM parse
       if (j.getObjVal? "join").isOk then
         let some resolve := resolveJoin | throw "faq node field join is outside the modelled slice"
-        let pairs ← resolve j
-        if !pairs.isEmpty then
-          return .faqJoin out red ranges pairs (filter.getD (.node "true" [])) body args
+        let gates ← resolve j
+        if !gates.isEmpty then
+          return .faqJoin out red ranges gates (filter.getD (.node "true" [])) body args
       match filter with
       | some p => return .faqWhere out red ranges p body args
       | none => return .faq out red ranges body args
@@ -315,12 +316,18 @@ private def lookupVI (env : Env Float) (name : String) : Except VIFail (Val Floa
   | some value => pure value
   | none => throw (.missing name)
 
-private def viMembers (data env : Env Float) (range : VIRange) : Except VIFail (List (Val Float)) := do
+private def viDenseRange (range : VIRange) : Option (FaqRange Float) := do
+  if range.parents.isSome then none else
+    some (range.symbol, fun env => do
+      unless (env.lookup (setKey range.set)).isSome do throw (.unbound (setKey range.set))
+      return indices 1 (← setSize range.set env))
+
+private def viMembers (data env : Env Float) (dense : List (FaqRange Float)) (range : VIRange) :
+    Except VIFail (List (Val Float)) := do
   match range.parents with
   | none =>
-    unless (env.lookup (setKey range.set)).isSome do throw (.missing (setKey range.set))
-    let size ← viEval (setSize range.set env)
-    return (List.range size.toNat).map (fun i => .num (Float.ofNat (i + 1)))
+    let some visit := dense.lookup range.symbol | throw (.error s!"missing range {range.symbol}")
+    return (← viEval (visit env)).map (fun i => .num (Lits.ofDec i 0))
   | some parents =>
     let some (.raggedSet rank lengths values) := data.lookup (raggedSetKey range.set)
       | throw (.error s!"faq ragged set {range.set}: missing backing factor declarations")
@@ -330,12 +337,14 @@ private def viMembers (data env : Env Float) (range : VIRange) : Except VIFail (
       viEval (do asInt (← asNum value))
     viEval (raggedMembers (← lookupVI data lengths) (← lookupVI data values) parents)
 
-private def foldVIRanges (data : Env Float) (step : Env Float → List Float → Except VIFail (List Float)) :
+private def foldVIRanges (data : Env Float) (dense : List (FaqRange Float))
+    (step : Env Float → List Float → Except VIFail (List Float)) :
     List VIRange → Env Float → List Float → Except VIFail (List Float)
   | [], env, keys => step env keys
   | range :: rest, env, keys => do
-    let members ← viMembers data env range
-    members.foldlM (fun acc member => foldVIRanges data step rest ((range.symbol, member) :: env) acc) keys
+    let members ← viMembers data env dense range
+    members.foldlM (fun acc member =>
+      foldVIRanges data dense step rest ((range.symbol, member) :: env) acc) keys
 
 /-- The index set of a rank-1 variable (its `shape`), or none. -/
 def shape1 (vars : Json) (name : String) : Option String :=
@@ -343,12 +352,12 @@ def shape1 (vars : Json) (name : String) : Option String :=
   | .arr #[.str s] => some s
   | _ => none
 
-/-- §9.6.6 value invention, the `distinct` form a derived index set is produced
-by: a `bool_and_or` `faq` with `distinct: true`, ranges over whole interval or
-materialized derived sets or over ragged members, body `true`, an optional `filter` and optional `join` `on`
-clauses (each column a rank-1 variable over the set one range draws from), and
-an integer-valued `key`. Every index tuple, in any order, whose join
-equalities and filter hold contributes its key; a NaN key is
+/-- §9.6.6 value invention: a `bool_and_or` `faq` with `distinct: true`,
+ranges over whole interval or materialized derived sets or over ragged
+members, body `true`, an optional `filter`, and an integer-valued `key`.
+Overlap joins between whole sets use the FAQ's candidate driver. Equality
+clauses on rank-one columns with distinct axes test their rows. Each
+admitted tuple that passes the filter contributes its key; a NaN key is
 `value_invention_key_out_of_range`; `-0.0` is `+0.0`; the members are the
 distinct keys in ascending order. -/
 def materialize (scope : List (String × Template)) (env : Env Float) (vars sets rhs : Json) :
@@ -376,10 +385,22 @@ def materialize (scope : List (String × Template)) (env : Env Float) (vars sets
   let mut conds : List Ast := []
   if let .ok f := rhs.getObjVal? "filter" then
     unless isTrue f do conds := conds ++ [← parse f]
-  if let .ok (.arr clauses) := rhs.getObjVal? "join" then
+  let mut overlapGates : List JoinGate := []
+  if let .ok join := rhs.getObjVal? "join" then
+    let clauses ← join.getArr?.mapError VIFail.error
+    let shapes := (vars.getObj?.toOption.map (·.toArray.toList)).getD [] |>.filterMap
+      fun (name, decl) => do
+        let shape ← (decl.getObjValD "shape").getArr?.toOption
+        let axes ← shape.toList.mapM (·.getStr?.toOption)
+        return (name, axes)
+    let joinScope : Joins.Scope := ⟨sets, shapes, [], []⟩
     for c in clauses do
+      if let .ok overlap := c.getObjVal? "overlap" then
+        let gate ← (Joins.overlap joinScope rhs c overlap).mapError VIFail.error
+        overlapGates := .overlap gate :: overlapGates
+        continue
       let fields := (c.getObj?.toOption.map (·.toArray.toList.map (·.1))).getD []
-      unless fields == ["on"] do throw (.skip "join clause other than on")
+      unless fields == ["on"] do throw (.skip "distinct faq equality join requires an on clause")
       let some (.arr pairs) := (c.getObjVal? "on").toOption | throw (.skip "join on")
       for pr in pairs do
         let some #[.str a, .str b] := pr.getArr?.toOption | throw (.skip "join on pair")
@@ -391,12 +412,15 @@ def materialize (scope : List (String × Template)) (env : Env Float) (vars sets
         let ka ← symFor a
         let kb ← symFor b
         conds := conds ++ [.node "==" [.node "index" [.var a, .var ka], .node "index" [.var b, .var kb]]]
+  let dense := ranges.filterMap viDenseRange
+  let candidates ← viEval (joinPartners overlapGates.reverse dense env)
+  let dense := driveJoinRanges candidates [] dense
   let ev (a : Ast) (e : Env Float) : Except VIFail Float :=
     match eval a e with
     | .ok (.num x) => pure x
     | .ok _ => throw (.error "not a scalar")
     | .error err => viEval (.error err)
-  let keys ← foldVIRanges env (fun e keys => do
+  let keys ← foldVIRanges env dense (fun e keys => do
     let mut keep := true
     for c in conds do
       if keep then keep := truthy (← ev c e)

@@ -55,6 +55,7 @@ EMITTED = (
 )
 IMPORTS = (
     "import_diamond",
+    "import_library_enum",
     "import_rebind_keyed_factors",
     "import_rename_diamond",
     "import_rename_integral_axis",
@@ -72,6 +73,8 @@ ERRORS = (
     ("nonterminating_rewrite", "fixture.esm", "error.json"),
     ("operator_arity_mismatch", "fixture.esm", "error.json"),
     ("operator_defines_core_op", "fixture.esm", "error.json"),
+    ("import_library_enum_undeclared", "fixture.esm", "error.json"),
+    ("import_library_enum_undeclared", "fixture_importer_declares.esm", "error.json"),
     ("import_where_rename_unknown_index_set", "fixture.esm", "error.json"),
     ("rewrite_depth_through_bodies", "chain_depth_65.esm", "error_chain_depth_65.json"),
 )
@@ -284,6 +287,12 @@ def main():
     args = parser.parse_args()
     cases = [
         *((name, "fixture.esm", "expanded.esm", "expanded") for name in EXPANDED + IMPORTS),
+        (
+            "import_library_enum",
+            "fixture_importer_redeclares.esm",
+            "expanded_importer_redeclares.esm",
+            "expanded",
+        ),
         *((name, "fixture.esm", "emitted.esm", "roots") for name in ROOTS),
         *((name, "fixture.esm", "emitted.esm", "emitted") for name in EMITTED),
         *(

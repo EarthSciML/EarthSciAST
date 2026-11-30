@@ -77,6 +77,7 @@ struct _GeoAggSpec
     slots::Vector{Int}
     exts::Vector{Int}
     gates::Union{Nothing, Vector{_GeoSlotGate}}
+    overlaps::Union{Nothing, Vector{_GeoOverlapGate}}
     filter::Union{Nothing, _Node}
     body::_Node
     op::Symbol
@@ -290,6 +291,7 @@ function _geo_compile_agg(expr::OpExpr, g::_GeoCompileCtx)::_Node
     end
     inner = _GeoCompileCtx(g.ctx, scope, setof, g.nslots, g.memo)
     gates = _geo_slot_gates(expr, inner)
+    overlaps = _geo_overlap_gates(expr, g.ctx, scope, nothing)
     filt = expr.filter === nothing ? nothing : _geo_compile(expr.filter, inner)
     body = _geo_compile(expr.expr_body, inner)
     oplus, zero = _aggregate_oplus_identity(expr.semiring, expr.reduce)
@@ -299,13 +301,14 @@ function _geo_compile_agg(expr::OpExpr, g::_GeoCompileCtx)::_Node
             "a nested `faq` reducing with '$(oplus)' has no setup-time geometry form"
         )
     )
-    if oplus == "+" && zero === 0.0 && length(slots) == 1 && gates === nothing && filt === nothing
+    if oplus == "+" && zero === 0.0 && length(slots) == 1 &&
+            gates === nothing && overlaps === nothing && filt === nothing
         cnt = _geo_count_node(body, slots[1], exts[1])
         cnt === nothing || return cnt
     end
     return _mknode(
         kind = _NK_OP, op = :geo_agg,
-        payload = _GeoAggSpec(slots, exts, gates, filt, body, Symbol(oplus), zero)
+        payload = _GeoAggSpec(slots, exts, gates, overlaps, filt, body, Symbol(oplus), zero)
     )
 end
 
@@ -400,7 +403,7 @@ end
 # join arm.
 function _geo_slot_gates(expr, g::_GeoCompileCtx)
     rg = _resolve_geo_join_gates(expr, g.ctx, g.setof)
-    rg === nothing && return nothing
+    (rg === nothing || isempty(rg)) && return nothing
     gates = _GeoSlotGate[]
     for jg in rg
         sA = get(g.scope, jg.lvA, 0)
@@ -539,6 +542,7 @@ function _geo_eval_agg(spec::_GeoAggSpec, u, p, t, ::Type{T})::Float64 where {T}
         @inbounds for k in eachindex(slots)
             u[slots[k]] = Float64(tup[k])
         end
+        _geo_ov_ok(spec.overlaps, u) || continue
         if gates !== nothing
             ok = true
             for gt in gates
@@ -964,9 +968,19 @@ function _geo_cg_agg(g::_GeoCG, n::_Node)
     sets = Any[:(u[$(sp.slots[i])] = Float64($(ks[i]))) for i in eachindex(ks)]
     _is_numeric_reducer(sp.op) || _decline(:unsupported_op, "⊕ = $(sp.op)")
     fold = :($acc = $(_reducer_fnsym(sp.op))($acc, _v))
+    gate = if sp.overlaps === nothing
+        nothing
+    else
+        i = get!(g.src_ix, sp.overlaps) do
+            push!(g.srcs, sp.overlaps)
+            length(g.srcs)
+        end
+        :(_geo_ov_ok(srcs[$i], u) || continue)
+    end
     inner = quote
         $(sets...)
         $(resets...)
+        $gate
         $(filt === nothing ? nothing : :($filt != 0 || continue))
         _v = $body
         $fold
@@ -1054,10 +1068,11 @@ function _geo_shape_key(body::_Node)
         elseif n.op === :geo_agg
             sp = pl::_GeoAggSpec
             push!(
-                key, :agg, Tuple(sp.slots), Tuple(sp.exts), sp.gates === nothing,
+                key, :agg, Tuple(sp.slots), Tuple(sp.exts), sp.gates === nothing, sp.overlaps === nothing,
                 sp.op, reinterpret(UInt64, sp.zero), sp.filter === nothing
             )
             sp.gates === nothing || push!(key, :obj, get!(objs, sp.gates, length(objs) + 1))
+            sp.overlaps === nothing || push!(key, :obj, get!(objs, sp.overlaps, length(objs) + 1))
             sp.filter === nothing || visit(sp.filter)
             visit(sp.body)
         else

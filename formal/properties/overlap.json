@@ -1,0 +1,52 @@
+{
+  "properties": [
+    {
+      "id": "P-overlap-closed-candidate-membership",
+      "clauses": ["conf.5.5.6.spatial-index-equals-brute-force"],
+      "statement": "A pair is a candidate exactly when its two rows exist and their inflated envelopes satisfy the closed intersection predicate.",
+      "lean_statement": "∀ {α : Type} (le : α → α → Bool) (sub add : α → α → α) (eps : α) (queries cells : List (Int × Esm.Expr.Envelope α)) (i j : Int), (i, j) ∈ Esm.Expr.overlapCandidates le sub add eps queries cells ↔ ∃ q c, (i, q) ∈ queries ∧ (j, c) ∈ cells ∧ (q.inflate sub add eps).intersects le (c.inflate sub add eps) = true",
+      "status": "proven",
+      "theorem": "Esm.Expr.mem_overlapCandidates"
+    },
+    {
+      "id": "P-overlap-candidates-sorted-by-position",
+      "clauses": ["conf.5.5.6.spatial-index-equals-brute-force"],
+      "statement": "The exact candidate enumeration orders results by source position, then by target position.",
+      "lean_statement": "∀ {α : Type} (le : α → α → Bool) (sub add : α → α → α) (eps : α) (queries cells : List (Int × Esm.Expr.Envelope α)), (Esm.Expr.overlapCandidates le sub add eps queries cells).Pairwise (fun a b => a.1 < b.1 ∨ a.1 = b.1 ∧ a.2 ≤ b.2)",
+      "status": "proven",
+      "theorem": "Esm.Expr.overlapCandidates_sorted"
+    },
+    {
+      "id": "P-overlap-ring-envelope-contains-vertices",
+      "clauses": ["conf.5.5.6.spatial-index-equals-brute-force"],
+      "statement": "The exact envelope computed from a nonempty ring contains each of its vertices.",
+      "lean_statement": "∀ (vertices : List (ℝ × ℝ)) (box : Esm.Expr.Envelope ℝ) (p : ℝ × ℝ), Esm.Expr.Envelope.ring min max vertices = some box → p ∈ vertices → box.containsPoint p",
+      "status": "proven",
+      "theorem": "Esm.Expr.ring_envelope_contains_vertex"
+    },
+    {
+      "id": "P-overlap-candidates-admit-common-points",
+      "clauses": ["conf.5.5.6.spatial-index-equals-brute-force"],
+      "statement": "When two real envelopes share a point, including a boundary point, their pair is a candidate at every nonnegative inflation.",
+      "lean_statement": "∀ (eps : ℝ) (queries cells : List (Int × Esm.Expr.Envelope ℝ)) (i j : Int) (q c : Esm.Expr.Envelope ℝ) (p : ℝ × ℝ), 0 ≤ eps → (i, q) ∈ queries → (j, c) ∈ cells → q.containsPoint p → c.containsPoint p → (i, j) ∈ Esm.Expr.overlapCandidates (fun a b : ℝ => decide (a ≤ b)) (· - ·) (· + ·) eps queries cells",
+      "status": "proven",
+      "theorem": "Esm.Expr.overlapCandidates_conservative"
+    },
+    {
+      "id": "P-overlap-candidates-monotone-in-inflation",
+      "clauses": ["conf.5.5.6.spatial-index-equals-brute-force"],
+      "statement": "Increasing the real inflation width preserves every existing candidate pair.",
+      "lean_statement": "∀ (initial enlarged : ℝ) (queries cells : List (Int × Esm.Expr.Envelope ℝ)) (i j : Int), initial ≤ enlarged → (i, j) ∈ Esm.Expr.overlapCandidates (fun a b : ℝ => decide (a ≤ b)) (· - ·) (· + ·) initial queries cells → (i, j) ∈ Esm.Expr.overlapCandidates (fun a b : ℝ => decide (a ≤ b)) (· - ·) (· + ·) enlarged queries cells",
+      "status": "proven",
+      "theorem": "Esm.Expr.overlapCandidates_monotone"
+    },
+    {
+      "id": "P-overlap-unmatched-output-uses-fold-identity",
+      "clauses": ["conf.5.5.6.overlap-identity-fill"],
+      "statement": "When a bound source output position has no partners on the first contracted target axis, the driven fold returns the seeded identity without evaluating any tuple.",
+      "lean_statement": "∀ {α : Type} [Esm.Expr.Lits α] (gate : Esm.Expr.JoinPartners) (reverse : Bool) (step : Esm.Expr.Val α → Esm.Expr.Env α → Except Esm.Expr.EvalError (Esm.Expr.Val α)) (env : Esm.Expr.Env α) (bounds : Esm.Expr.Env α → Except Esm.Expr.EvalError (List Int)) (rest : List (Esm.Expr.FaqRange α)) (identity : Esm.Expr.Val α) (entry : α) (position : Int), gate.left ≠ gate.right → env.lookup gate.left = some (.num entry) → Esm.Expr.Lits.toInt? entry = some position → (gate.rightByLeft.getD position {}).order = [] → Esm.Expr.faqFold reverse step (Esm.Expr.driveJoinRanges [gate] [gate.left] ((gate.right, bounds) :: rest)) env identity = .ok identity",
+      "status": "proven",
+      "theorem": "Esm.Expr.faqFold_unmatched_right"
+    }
+  ]
+}

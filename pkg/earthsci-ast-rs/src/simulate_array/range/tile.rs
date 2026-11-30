@@ -504,8 +504,14 @@ pub(super) fn clip_rules(
                 contract_dims,
                 reduce,
                 filter,
+                overlap,
             } => {
                 let rule_name = format!("D({var_name})");
+                if !overlap.is_empty() {
+                    return Err(refused(format!(
+                        "tile restriction: rule `{rule_name}` uses an overlap join"
+                    )));
+                }
                 let info = &vars[var_name];
                 let Some(shifts) = lhs_constant_shifts(lhs_idx_exprs, output_idx_names) else {
                     return Err(refused(format!(
@@ -553,6 +559,7 @@ pub(super) fn clip_rules(
                     contract_dims: contract_dims.clone(),
                     reduce: *reduce,
                     filter,
+                    overlap: Vec::new(),
                 });
             }
         }

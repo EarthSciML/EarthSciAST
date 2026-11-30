@@ -577,6 +577,201 @@ fn both_gated_symbols_contracted_drives_from_the_candidate_pairs() {
     assert_eq!(visits, 6);
 }
 
+#[test]
+fn removing_the_overlap_driver_preserves_membership_without_a_narrow_filter() {
+    use earthsci_ast::Compiler;
+    use earthsci_ast::extension::broad_phase::set_join_gate_enabled;
+
+    let (mut vars, mut eqs) = pir_vars();
+    vars.insert(
+        "hits".into(),
+        json!({"type": "unknown", "shape": ["points"]}),
+    );
+    eqs.push(json!({"lhs": {
+        "op": "faq",
+        "args": ["hits"],
+        "output_idx": ["r"],
+        "ranges": {"r": {"from": "points"}},
+        "expr": ix("hits", "r")
+    }, "rhs": {
+        "op": "faq",
+        "reduce": "+",
+        "output_idx": ["r"],
+        "ranges": {"r": {"from": "points"}, "c": {"from": "cells"}},
+        "join": overlap_clause(),
+        "args": [],
+        "expr": 1
+    }}));
+    vars.insert(
+        "guard".into(),
+        json!({"type": "parameter", "shape": ["one"]}),
+    );
+    vars.insert(
+        "pair".into(),
+        json!({"type": "unknown", "shape": ["points", "cells"]}),
+    );
+    // A dense pointwise mask still leaves rejected cells unreachable. If the
+    // filter ran at source position 4, its const-array gather would fault.
+    eqs.push(json!({"lhs": "pair", "rhs": {
+        "op": "faq",
+        "reduce": "+",
+        "output_idx": ["r", "c"],
+        "ranges": {"r": {"from": "points"}, "c": {"from": "cells"}},
+        "join": overlap_clause(),
+        "args": [],
+        "filter": {"op": "index", "args": ["guard", {
+            "op": "ifelse", "args": [{"op": "==", "args": ["r", 4]}, 0, 1]
+        }]},
+        "expr": 1
+    }}));
+    let doc = json!({
+        "esm": "2.0.0",
+        "metadata": {"name": "overlap_membership_without_filter"},
+        "index_sets": pir_index_sets(),
+        "models": {"Probe": {"variables": vars, "equations": eqs}}
+    });
+    for (compiler, enabled) in [
+        (Compiler::Native, true),
+        (Compiler::Native, false),
+        (Compiler::Interpreter, true),
+        (Compiler::Interpreter, false),
+    ] {
+        let mut arrays = pir_arrays();
+        arrays.insert("guard".into(), arr1(&[1.0]));
+        let previous = set_join_gate_enabled(enabled);
+        let result = esm_problem(
+            &doc,
+            (0.0, 0.0),
+            ProblemOptions {
+                compiler: Some(compiler),
+                model_name: Some("Probe".into()),
+                const_arrays: arrays,
+                ..Default::default()
+            },
+        );
+        set_join_gate_enabled(previous);
+        let problem = result.expect("build metadata-only envelope dependencies");
+        let got = observed_field(&problem, "hits").expect("hits materialized");
+        assert_eq!(
+            got.iter().copied().collect::<Vec<_>>(),
+            [1.0, 1.0, 2.0, 0.0, 2.0]
+        );
+        let pair = observed_field(&problem, "pair").expect("pairs materialized");
+        assert_eq!(pair.sum(), 6.0);
+        assert_eq!(pair[[3, 0]], 0.0);
+    }
+}
+
+#[test]
+fn overlap_preserves_the_fold_order_of_a_reverse_window() {
+    use earthsci_ast::Compiler;
+    use earthsci_ast::extension::broad_phase::set_join_gate_enabled;
+
+    let (mut vars, mut eqs) = pir_vars();
+    vars.insert(
+        "terms".into(),
+        json!({"type": "parameter", "shape": ["cells"]}),
+    );
+    vars.insert(
+        "suffix".into(),
+        json!({"type": "unknown", "shape": ["points"]}),
+    );
+    eqs.push(json!({"lhs": "suffix", "rhs": {
+        "op": "faq",
+        "reduce": "+",
+        "output_idx": ["r"],
+        "ranges": {"r": {"from": "points"}, "c": {"from": "cells"}},
+        "join": overlap_clause(),
+        "args": [],
+        "filter": {"op": ">=", "args": ["c", "r"]},
+        "expr": ix("terms", "c")
+    }}));
+    let doc = json!({
+        "esm": "2.0.0",
+        "metadata": {"name": "overlap_reverse_window"},
+        "index_sets": {
+            "points": {"kind": "interval", "size": 3},
+            "cells": {"kind": "interval", "size": 3}
+        },
+        "models": {"Probe": {"variables": vars, "equations": eqs}}
+    });
+    for (compiler, enabled) in [
+        (Compiler::Native, true),
+        (Compiler::Interpreter, true),
+        (Compiler::Interpreter, false),
+    ] {
+        let arrays = HashMap::from([
+            ("px".into(), arr1(&[1.0, 1.0, 4.0])),
+            ("py".into(), arr1(&[1.0, 1.0, 4.0])),
+            ("src_W".into(), arr1(&[0.0; 3])),
+            ("src_S".into(), arr1(&[0.0; 3])),
+            ("src_E".into(), arr1(&[2.0, 2.0, 3.0])),
+            ("src_N".into(), arr1(&[2.0, 2.0, 3.0])),
+            ("terms".into(), arr1(&[1e16, -1e16, 1.0])),
+        ]);
+        let previous = set_join_gate_enabled(enabled);
+        let result = esm_problem(
+            &doc,
+            (0.0, 0.0),
+            ProblemOptions {
+                compiler: Some(compiler),
+                model_name: Some("Probe".into()),
+                const_arrays: arrays,
+                ..Default::default()
+            },
+        );
+        set_join_gate_enabled(previous);
+        let problem = result.expect("build overlap-gated suffix");
+        let got = observed_field(&problem, "suffix").expect("suffix materialized");
+        assert_eq!(got.iter().copied().collect::<Vec<_>>(), [0.0, -1e16, 0.0]);
+    }
+}
+
+#[test]
+fn native_indexed_derivative_keeps_overlap_membership() {
+    let (mut vars, mut eqs) = pir_vars();
+    vars.insert(
+        "u".into(),
+        json!({"type": "unknown", "shape": ["points"], "default": 0.0}),
+    );
+    eqs.push(json!({
+        "lhs": {
+            "op": "faq",
+            "args": ["u"],
+            "output_idx": ["r"],
+            "ranges": {"r": {"from": "points"}},
+            "expr": {"op": "D", "args": [ix("u", "r")], "wrt": "t"}
+        },
+        "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": ["r"],
+            "ranges": {"r": {"from": "points"}, "c": {"from": "cells"}},
+            "join": overlap_clause(),
+            "expr": "c"
+        }
+    }));
+    let doc = json!({
+        "esm": "2.0.0",
+        "metadata": {"name": "overlap_derivative"},
+        "index_sets": pir_index_sets(),
+        "models": {"Probe": {"variables": vars, "equations": eqs}}
+    });
+    let problem = esm_problem(
+        &doc,
+        (0.0, 1.0),
+        ProblemOptions {
+            compiler: Some(earthsci_ast::Compiler::Native),
+            model_name: Some("Probe".into()),
+            const_arrays: pir_arrays(),
+            ..Default::default()
+        },
+    )
+    .expect("build indexed derivative");
+    let mut rhs = problem.debug_solve_rhs().expect("native RHS");
+    assert_eq!(rhs.eval(&[0.0; 5], 0.0), [1.0, 2.0, 3.0, 0.0, 7.0]);
+}
+
 /// BOTH gated symbols already bound (they are the aggregate's two OUTPUT
 /// indices) ⇒ a single membership test per cell. A rejected cell is never
 /// visited and must read as the semiring identity — the §5.5.6 IDENTITY FILL,
@@ -643,4 +838,47 @@ fn both_gated_symbols_bound_is_a_membership_test_with_identity_fill() {
     // Only the 6 candidate positions evaluate the body at all; the other 14 are
     // filled with the additive identity without a visit.
     assert_eq!(visits, 6);
+}
+
+#[test]
+fn ring_overlap_resolves_producer_position_axes() {
+    use earthsci_ast::{Key, materialize_value_invention};
+
+    let model = serde_json::json!({
+        "index_sets": {
+            "sources": {"kind": "interval", "size": 2},
+            "targets": {"kind": "interval", "size": 2},
+            "verts": {"kind": "interval", "size": 3},
+            "coord": {"kind": "interval", "size": 2},
+            "hits": {"kind": "derived", "from_faq": "ring_hits"}
+        },
+        "variables": {
+            "src": {"type": "parameter", "shape": ["sources", "verts", "coord"]},
+            "tgt": {"type": "parameter", "shape": ["targets", "verts", "coord"]},
+            "hit": {"type": "unknown", "shape": ["hits"]}
+        },
+        "equations": [{
+            "lhs": {"op": "index", "args": ["hit", "p"]},
+            "rhs": {
+                "op": "faq", "id": "ring_hits", "semiring": "bool_and_or",
+                "distinct": true, "output_idx": ["p"],
+                "ranges": {"i": {"from": "sources"}, "j": {"from": "targets"}},
+                "join": [{"overlap": {"src_env": ["src"], "tgt_env": ["tgt"]}}],
+                "key": "i",
+                "expr": {"op": "true", "args": []}
+            }
+        }]
+    });
+    let triangle = |x: f64| [x, x, x + 1.0, x, x, x + 1.0];
+    let rings = |a, b| {
+        let values = triangle(a).into_iter().chain(triangle(b)).collect();
+        ArrayD::from_shape_vec(IxDyn(&[2, 3, 2]), values).unwrap()
+    };
+    let arrays = HashMap::from([
+        ("src".into(), rings(0.0, 4.0)),
+        ("tgt".into(), rings(1.0, 8.0)),
+    ]);
+    let result =
+        materialize_value_invention(&model, &arrays, &HashMap::new(), &HashMap::new()).unwrap();
+    assert_eq!(result.members["ring_hits"], [Key::Int(1)]);
 }

@@ -48,8 +48,8 @@ The evaluator covers the scalar operations and the array operations below:
   results and NaN counted as a nonzero admitted term.
 
 The model infers an omitted range from a bare subscript into a known array.
-Ragged contractions visit each parent's positions in order. Resolved equality
-joins admit only matching positions and preserve the FAQ's visiting order.
+Ragged contractions visit each parent's positions in order. Resolved join
+gates admit only matching positions and preserve the FAQ's visiting order.
 Signed zeros are
 preserved at `Float`. The exact `Num` and `Bin64` types do not distinguish the
 zero signs.
@@ -211,9 +211,9 @@ inductive Ast where
   `args`. -/
   | faqWhere (outputIdx : List OutputIndex) (reduce : String) (ranges : Ranges) (filter : Ast)
       (expr : Ast) (args : List Ast)
-  /-- `faq` with resolved equality joins and a separate authored filter. -/
+  /-- `faq` with resolved join gates and a separate authored filter. -/
   | faqJoin (outputIdx : List OutputIndex) (reduce : String) (ranges : Ranges)
-      (pairs : List JoinPair) (filter expr : Ast) (args : List Ast)
+      (gates : List JoinGate) (filter expr : Ast) (args : List Ast)
   /-- `apply_operator`: the template `name` with its `bindings`
   (§9.6.2). It denotes its expansion (§9.6.4 rule 2); `eval` refuses it, and
   `Esm.Expr.expandRefs` replaces it by that expansion. -/
@@ -957,19 +957,81 @@ private def joinRows (side : JoinSide) (ranges : List (FaqRange α)) (env : Env 
         | _ => throw (.typeError s!"join key column {name} has a non-scalar cell")
       return key.map fun key => (i, key)
 
-private def joinPartners (pairs : List JoinPair) (ranges : List (FaqRange α)) (env : Env α) :
+private def overlapFactor (env : Env α) (name : String) (rank : Nat) :
+    Except EvalError (List Nat × Array (Val α)) := do
+  -- Factor names refer to the declaration even if an outer range borrows
+  -- the same spelling for a scalar index.
+  let value := env.findSome? fun (key, v) =>
+    if key == name && v.rank != 0 then some v else none
+  let some value := value.orElse fun _ => env.lookup name | throw (.unbound name)
+  let some (dims, cells) := value.arrayData
+    | throw (.typeError s!"overlap factor {name} must have rank {rank}")
+  unless dims.length == rank do throw (.typeError s!"overlap factor {name} must have rank {rank}")
+  return (dims, cells.toArray)
+
+private def overlapValue (factor : List Nat × Array (Val α)) (index : List Int) :
+    Except EvalError α := do
+  let position ← indexOffset 0 factor.1 index
+  let some value := factor.2[position]? | throw .shapeMismatch
+  asNum value
+
+private def overlapRows (side : OverlapSide) (ranges : List (FaqRange α)) (env : Env α) :
+    Except EvalError (List Int × List (Int × Envelope α)) := do
+  let some bounds := ranges.lookup side.symbol
+    | throw (.typeError s!"overlap has no range for {side.symbol}")
+  let positions ← bounds env
+  let rows ← match side.factors with
+    | .ring name => do
+      let factor ← overlapFactor env name 3
+      let [_, numberOfVertices, coordinates] := factor.1 | throw .shapeMismatch
+      unless coordinates ≥ 2 do
+        throw (.typeError s!"overlap ring factor {name} needs two coordinates per vertex")
+      if numberOfVertices == 0 && !positions.isEmpty then
+        throw (.typeError s!"overlap ring factor {name} needs at least one vertex")
+      positions.filterMapM fun i => do
+        let points ← (List.range numberOfVertices).mapM fun j => do
+          let vertex : Int := (j : Int) + 1
+          return (← overlapValue factor [i, vertex, 1], ← overlapValue factor [i, vertex, 2])
+        return (Envelope.ring fmin fmax points).map fun box => (i, box)
+    | factors => do
+      let columns ← factors.names.mapM fun name => overlapFactor env name 1
+      let first :: rest := columns | throw (.typeError "overlap has no coordinate factors")
+      unless rest.all (fun column => column.1 == first.1) do throw .shapeMismatch
+      positions.mapM fun i => do
+        let coordinates ← columns.mapM fun factor => overlapValue factor [i]
+        match coordinates with
+        | [x, y] => return (i, Envelope.point x y)
+        | [xmin, ymin, xmax, ymax] => return (i, ⟨xmin, ymin, xmax, ymax⟩)
+        | _ => throw (.typeError "overlap needs two or four coordinate factors")
+  return (positions, rows)
+
+/-- Prepare the candidate tables once in the gate factors' build-time scope. -/
+def joinPartners (gates : List JoinGate) (ranges : List (FaqRange α)) (env : Env α) :
     Except EvalError (List JoinPartners) :=
-  pairs.mapM fun p => do
-    return JoinPartners.ofKeys le p (← joinRows p.left ranges env) (← joinRows p.right ranges env)
+  gates.mapM fun
+    | .on pair => do
+      return JoinPartners.ofKeys le pair (← joinRows pair.left ranges env)
+        (← joinRows pair.right ranges env)
+    | .overlap gate => do
+      unless gate.source.symbol != gate.target.symbol do
+        throw (.typeError "overlap needs distinct source and target ranges")
+      let eps : α := Lits.ofDec gate.epsMantissa gate.epsExponent
+      unless gate.epsMantissa ≥ 0 && !isNaN eps && (Lits.infinitySign eps).isNone do
+        throw (.typeError "overlap eps must be finite and nonnegative")
+      let (sourceOrder, sources) ← overlapRows gate.source ranges env
+      let (targetOrder, targets) ← overlapRows gate.target ranges env
+      let candidates := overlapCandidates le sub add eps sources targets
+      return JoinPartners.ofOverlapCandidates gate.source.symbol gate.target.symbol
+        sourceOrder targetOrder candidates
 
 private def boundPosition (env : Env α) (name : String) : Except EvalError Int := do
   let some v := env.lookup name | throw (.unbound name)
   asInt (← asNum v)
 
-/-- Once one side is bound, its partner list supplies the later range. Each
-list follows that range's original order, so intersecting lists retains the
-same order as the undriven product. -/
-private def driveJoinRanges (gates : List JoinPartners) (bound : List String) :
+/-- Once one side is bound, its partner list supplies the later range. Active
+positions also restrict the first of two contracted overlap axes. Each list
+follows its range's original order, preserving the undriven fold order. -/
+def driveJoinRanges (gates : List JoinPartners) (bound : List String) :
     List (FaqRange α) → List (FaqRange α)
   | [] => []
   | (name, bounds) :: rest =>
@@ -977,21 +1039,45 @@ private def driveJoinRanges (gates : List JoinPartners) (bound : List String) :
       if name == gate.left && bound.contains gate.right then some (gate.right, gate.leftByRight)
       else if name == gate.right && bound.contains gate.left then some (gate.left, gate.rightByLeft)
       else none
+    let active := gates.filterMap fun gate =>
+      if name == gate.left && !bound.contains gate.right then gate.leftActive
+      else if name == gate.right && !bound.contains gate.left then gate.rightActive
+      else none
     let next := match partners with
-      | [] => bounds
+      | [] => match active with
+        | [] => bounds
+        | first :: others => fun _ =>
+          pure (first.order.filter fun i => others.all fun allowed => allowed.members.contains i)
       | (first, firstTable) :: others => fun env => do
         let candidates := (firstTable.getD (← boundPosition env first) {}).order
-        others.foldlM (fun keep (other, table) => do
+        let keep ← others.foldlM (fun keep (other, table) => do
           let allowed := (table.getD (← boundPosition env other) {}).members
           return keep.filter allowed.contains) candidates
+        return keep.filter fun i => active.all fun allowed => allowed.members.contains i
     (name, next) :: driveJoinRanges gates (name :: bound) rest
 
-private def joinGateMatches (gates : List JoinPartners) (env : Env α) :
+/-- Test candidate membership for ranges that already have bound positions. -/
+def joinGateMatches (gates : List JoinPartners) (env : Env α) :
     Except EvalError Bool :=
   gates.allM fun gate => do
     let left ← boundPosition env gate.left
     let right ← boundPosition env gate.right
     return (gate.rightByLeft.getD left {}).members.contains right
+
+omit [Scalar α] [Elem α] in
+/-- A bound left position with no right partners contributes the seeded
+identity, without reading any term of the remaining contracted ranges. -/
+theorem faqFold_unmatched_right (gate : JoinPartners) (reverse : Bool)
+    (step : Val α → Env α → Except EvalError (Val α)) (env : Env α)
+    (bounds : Env α → Except EvalError (List Int)) (rest : List (FaqRange α))
+    (identity : Val α) (entry : α) (position : Int) (distinct : gate.left ≠ gate.right)
+    (bound : env.lookup gate.left = some (.num entry)) (decoded : Lits.toInt? entry = some position)
+    (empty : (gate.rightByLeft.getD position {}).order = []) :
+    faqFold reverse step (driveJoinRanges [gate] [gate.left] ((gate.right, bounds) :: rest))
+      env identity = .ok identity := by
+  simp [driveJoinRanges, Ne.symm distinct]
+  apply faqFold_empty_range
+  simp [boundPosition, bound, asNum, asInt, decoded, empty, bind, Except.bind]
 
 /-- Evaluate a rectangular output box in output-axis order. Each cell folds
 its admitted contracted tuples using the same evaluator as the scalar case. -/

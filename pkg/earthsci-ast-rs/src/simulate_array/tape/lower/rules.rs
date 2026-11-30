@@ -526,6 +526,7 @@ impl<'m> TapeBuilder<'m> {
                 contract_dims,
                 reduce,
                 filter,
+                overlap,
             } => {
                 let vs = &self.var_shapes[var_name];
                 // A constant per-axis shift places the output box as one
@@ -553,7 +554,11 @@ impl<'m> TapeBuilder<'m> {
                     reduce: *reduce,
                     filter: filter.as_deref(),
                 };
-                let v = self.lower_faq(&c, output_ranges)?;
+                let v = if overlap.is_empty() {
+                    self.lower_faq(&c, output_ranges)?
+                } else {
+                    self.lower_tuple_contraction(&c, output_ranges, Some(overlap))?
+                };
                 let s = self.ensure_slot(&v);
                 let var_ix = tape_index(
                     *self

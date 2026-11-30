@@ -1950,6 +1950,7 @@ pub(crate) mod fault_code {
         CONSTARRAY_OOB,
         FILTER_UNALIGNED,
         INDEX_ON_SCALAR,
+        JOIN_OVERLAP,
         NESTED_BOX_MISMATCH,
         RECUR_UNAVAILABLE,
         UNBOUND_NAME,
@@ -3555,12 +3556,13 @@ trait Retained {
     fn in_use(&self) -> bool;
 }
 
-impl Retained for Option<Rc<crate::broad_phase::OverlapIndex>> {
+impl Retained for Rc<crate::broad_phase::OverlapIndex> {
     fn retained_pairs(&self) -> usize {
-        self.as_ref().map_or(0, |ix| ix.resident_pairs())
+        self.resident_pairs()
     }
+
     fn in_use(&self) -> bool {
-        self.as_ref().is_some_and(|ix| Rc::strong_count(ix) > 1)
+        Rc::strong_count(self) > 1
     }
 }
 
@@ -3597,12 +3599,10 @@ struct CacheEntry<V> {
 ///
 /// # Why it can only change COST
 ///
-/// A gate is a pure optimisation in both directions: [`resolve_join_gates`] is
-/// free to decline one entirely (the lowered `filter` then computes the same
-/// answer over the full product), and rebuilding one from the same inputs
-/// yields the same match set, since it is a pure function of the key columns.
-/// So an eviction — like a run with [`crate::broad_phase::set_join_gate_enabled`]
-/// off — can make a document slower and can never make it answer differently.
+/// Rebuilding an index from the same inputs yields the same match set, since
+/// it is a pure function of its factors. The lowered equality filter permits
+/// declining an equality index. A spatial index is used to enforce overlap
+/// membership even when the driver is disabled.
 ///
 /// # The policy
 ///
@@ -3757,7 +3757,7 @@ type GateKey = (Vec<String>, Vec<String>, u64, usize, usize, u64);
 
 thread_local! {
     /// The spatial-overlap gate cache, bounded by [`gate_cache_pair_budget`].
-    static GATE_CACHE: RefCell<GateCache<GateKey, Option<Rc<crate::broad_phase::OverlapIndex>>>> =
+    static GATE_CACHE: RefCell<GateCache<GateKey, Rc<crate::broad_phase::OverlapIndex>>> =
         RefCell::new(GateCache::new());
 }
 
@@ -3766,11 +3766,14 @@ thread_local! {
 /// side's POSITION count — the first factor's first axis, which is the
 /// envelope count for a 1-D column and for a `[pos, verts, coord]` ring stack
 /// alike, and is what the selectivity estimate divides by — and a fingerprint
-/// of every factor's shape and values. `None` when a factor is not array data
-/// here, which declines the gate.
-fn overlap_cache_key(ov: &crate::types::OverlapClause, eps: f64, ctx: &EvalCtx) -> Option<GateKey> {
+/// of every factor's shape and values.
+fn overlap_cache_key(
+    ov: &crate::types::OverlapClause,
+    eps: f64,
+    ctx: &EvalCtx,
+) -> Result<GateKey, String> {
     let mut fp: u64 = 0xcbf2_9ce4_8422_2325;
-    let mut positions = |names: &[String]| -> Option<usize> {
+    let mut positions = |names: &[String]| -> Result<usize, String> {
         let mut n = None;
         for name in names {
             let len = with_named_array(name, ctx, |a| {
@@ -3780,14 +3783,15 @@ fn overlap_cache_key(ov: &crate::types::OverlapClause, eps: f64, ctx: &EvalCtx) 
                 }
                 column_fingerprint(a, &mut fp);
                 a.shape().first().copied().unwrap_or(1)
-            })?;
+            })
+            .ok_or_else(|| format!("overlap join factor `{name}` is not array data"))?;
             n.get_or_insert(len);
         }
-        n
+        n.ok_or_else(|| "overlap join envelope has no factors".to_string())
     };
     let nsrc = positions(&ov.src_env)?;
     let ntgt = positions(&ov.tgt_env)?;
-    Some((
+    Ok((
         ov.src_env.clone(),
         ov.tgt_env.clone(),
         eps.to_bits(),
@@ -3811,18 +3815,9 @@ fn overlap_cache_key(ov: &crate::types::OverlapClause, eps: f64, ctx: &EvalCtx) 
 /// conjunction, [`reduce_contraction_gated`] can INTERSECT their partner sets
 /// instead of driving on one and testing the rest per leaf.
 ///
-/// Returns an empty vector — and the caller then walks the untouched full
-/// product — when no clause resolves: when an overlap clause's range symbols
-/// were not resolved at build time ([`crate::join::resolve_overlap_join_syms`]),
-/// when an envelope factor is not array data in this context, or when an `on`
-/// gate's key columns cannot be read as exact-equality keys here.
-///
-/// Declining is always SAFE. For an overlap gate the candidate set is a
-/// conservative superset behind the author's narrow `filter`, so the full
-/// product yields the same terms. For an `on` gate — which is EXACT, and has no
-/// author-supplied narrow phase — safety comes from `crate::join` having ALSO
-/// lowered the equality into `filter` (§5.5.8); the full product then applies
-/// the identical predicate.
+/// Spatial overlap membership determines admission even when the driver is
+/// disabled. Equality indexes may be declined because the lowered equality
+/// filter admits exactly the same tuples.
 ///
 /// **On Julia's "Hook 1b".** The Julia reference resolves its gates at BUILD
 /// time out of a `const_arrays` registry, so an envelope factor living on a
@@ -3835,15 +3830,7 @@ fn overlap_cache_key(ov: &crate::types::OverlapClause, eps: f64, ctx: &EvalCtx) 
 /// `ctx.observed_arrays` (the prepare front door and the compiled observed
 /// pipeline both evaluate observeds in dependency order). The ordering
 /// constraint the hook exists to satisfy is satisfied structurally.
-pub(super) fn resolve_join_gates(join: &[JoinClause], ctx: &EvalCtx) -> Vec<JoinGate> {
-    // The driver switch ([`crate::broad_phase::set_join_gate_enabled`], a
-    // thread-local a test sets around one evaluation). Declining here is the
-    // pre-driver path exactly: the full product, decided by `filter`. It is what
-    // makes "the driver changes cost, never an answer" a directly testable
-    // claim on the SAME document rather than an argument.
-    if !crate::broad_phase::join_gate_enabled() {
-        return Vec::new();
-    }
+fn resolve_join_gates(join: &[JoinClause], ctx: &EvalCtx) -> Result<Vec<JoinGate>, String> {
     let mut gates: Vec<JoinGate> = Vec::new();
     // An upper bound on how many DISTINCT positions each gated symbol can still
     // take, given the gates resolved so far: a gate with `m` pairs leaves at
@@ -3863,12 +3850,10 @@ pub(super) fn resolve_join_gates(join: &[JoinClause], ctx: &EvalCtx) -> Vec<Join
             continue;
         };
         let (Some(sym_src), Some(sym_tgt)) = (&ov.sym_src, &ov.sym_tgt) else {
-            continue;
+            return Err("overlap join has unresolved position ranges".to_string());
         };
         let eps = ov.eps.unwrap_or(0.0);
-        let Some(key) = overlap_cache_key(ov, eps, ctx) else {
-            continue;
-        };
+        let key = overlap_cache_key(ov, eps, ctx)?;
         let (nsrc, ntgt) = (key.3, key.4);
         let budget = crate::broad_phase::gate_cache_pair_budget();
         let cached = GATE_CACHE.with(|c| c.borrow_mut().get_within_budget(&key, budget));
@@ -3879,23 +3864,25 @@ pub(super) fn resolve_join_gates(join: &[JoinClause], ctx: &EvalCtx) -> Vec<Join
                 // one, so the two are never resident at once (issue #418).
                 GATE_CACHE.with(|c| c.borrow_mut().evict_to_budget(budget));
                 crate::broad_phase::bump_gate_index_builds();
-                let built = build_overlap_index(&ov.src_env, &ov.tgt_env, eps, ctx).map(Rc::new);
-                GATE_CACHE.with(|c| c.borrow_mut().insert(key, built.clone()));
+                let built = Rc::new(build_overlap_index(&ov.src_env, &ov.tgt_env, eps, ctx)?);
+                GATE_CACHE.with(|c| c.borrow_mut().insert(key, Rc::clone(&built)));
                 built
             }
         };
-        if let Some(index) = index {
-            narrow_reach(&mut reach, sym_src, index.len());
-            narrow_reach(&mut reach, sym_tgt, index.len());
-            gates.push(JoinGate {
-                sym_src: sym_src.clone(),
-                sym_tgt: sym_tgt.clone(),
-                index,
-                n_src: nsrc,
-                n_tgt: ntgt,
-                clause_ix,
-            });
-        }
+        narrow_reach(&mut reach, sym_src, index.len());
+        narrow_reach(&mut reach, sym_tgt, index.len());
+        gates.push(JoinGate {
+            sym_src: sym_src.clone(),
+            sym_tgt: sym_tgt.clone(),
+            index,
+            n_src: nsrc,
+            n_tgt: ntgt,
+            clause_ix,
+        });
+    }
+
+    if !crate::broad_phase::join_gate_enabled() {
+        return Ok(gates);
     }
 
     // --- value-equality clauses, PRICED BEFORE THEY ARE BUILT --------------
@@ -4069,7 +4056,7 @@ pub(super) fn resolve_join_gates(join: &[JoinClause], ctx: &EvalCtx) -> Vec<Join
     // document and the data -- never of `join`'s iteration order or of how many
     // gates happened to tie.
     gates.sort_by(JoinGate::selectivity_cmp);
-    gates
+    Ok(gates)
 }
 
 /// Both sides of an `on` gate as the planner carries them: `(positions, keys)`
@@ -4151,23 +4138,20 @@ fn build_overlap_index(
     tgt_env: &[String],
     eps: f64,
     ctx: &EvalCtx,
-) -> Option<crate::broad_phase::OverlapIndex> {
+) -> Result<crate::broad_phase::OverlapIndex, String> {
     let mut arrays: HashMap<String, ArrayD<f64>> = HashMap::new();
     for name in src_env.iter().chain(tgt_env.iter()) {
         if arrays.contains_key(name) {
             continue;
         }
-        match lookup_variable(name, ctx) {
-            Value::Array(a) => {
-                arrays.insert(name.clone(), *a);
-            }
-            Value::Scalar(_) => return None,
-        }
+        let array = with_named_array(name, ctx, Clone::clone)
+            .ok_or_else(|| format!("overlap join factor `{name}` is not array data"))?;
+        arrays.insert(name.clone(), array);
     }
-    let src = crate::broad_phase::envelope_vectors(src_env, &arrays).ok()?;
-    let tgt = crate::broad_phase::envelope_vectors(tgt_env, &arrays).ok()?;
+    let src = crate::broad_phase::envelope_vectors(src_env, &arrays)?;
+    let tgt = crate::broad_phase::envelope_vectors(tgt_env, &arrays)?;
     let pairs = crate::broad_phase::broad_phase_candidates(&src, &tgt, eps);
-    Some(crate::broad_phase::OverlapIndex::from_zero_based(&pairs))
+    Ok(crate::broad_phase::OverlapIndex::from_zero_based(&pairs))
 }
 
 // --------------------------------------------------------------------------- //
@@ -4525,6 +4509,31 @@ pub(super) fn reduce_contraction_gated<'g>(
     bufs: &mut CellBufs<'g>,
     ctx: &mut EvalCtx,
 ) -> f64 {
+    let reverse = spec
+        .cell
+        .is_some_and(|cell| folds_from_the_top(cell.names, spec.contract_names, spec.filter));
+    if !crate::broad_phase::join_gate_enabled() {
+        let mut sink = EvalSink {
+            spec,
+            ctx,
+            acc: spec.reduce.identity(),
+        };
+        if reverse && let &[(lo, hi)] = ranges {
+            for value in (lo..=hi).rev() {
+                sink.bind(0, value);
+                sink.overlap_leaf(gates, &[value]);
+            }
+        } else {
+            let mut tuples = CartesianTuples::new(ranges);
+            while let Some(tuple) = tuples.next() {
+                for (d, &value) in tuple.iter().enumerate() {
+                    sink.bind(d, value);
+                }
+                sink.overlap_leaf(gates, tuple);
+            }
+        }
+        return sink.acc;
+    }
     let reduce = spec.reduce;
     // Phase 1, the empty-range guard and the propagation, shared with the
     // tape builder ([`super::gate_walk`]).
@@ -4549,7 +4558,7 @@ pub(super) fn reduce_contraction_gated<'g>(
         ctx,
         acc: reduce.identity(),
     };
-    plan.walk_cell(ranges, bufs, &mut sink);
+    plan.walk_cell(ranges, reverse, bufs, &mut sink);
     sink.acc
 }
 
@@ -4560,6 +4569,20 @@ struct EvalSink<'s, 'r, 'c, 'e> {
     spec: &'s ReduceSpec<'r>,
     ctx: &'c mut EvalCtx<'e>,
     acc: f64,
+}
+
+impl EvalSink<'_, '_, '_, '_> {
+    fn overlap_leaf(&mut self, gates: &[(JoinGate, GatePlacement)], tuple: &[i64]) {
+        if gates.iter().all(|(gate, _)| {
+            let binds = &self.ctx.loop_binds;
+            binds
+                .get(&gate.sym_src)
+                .zip(binds.get(&gate.sym_tgt))
+                .is_some_and(|(&src, &tgt)| gate.index.contains(src, tgt))
+        }) {
+            self.leaf(tuple);
+        }
+    }
 }
 
 impl TupleSink for EvalSink<'_, '_, '_, '_> {
@@ -4984,22 +5007,10 @@ pub(super) struct ArrayOpSpec<'n> {
 }
 
 impl ArrayOpSpec<'_> {
-    /// Does this aggregate carry a join GATE whose range symbols were resolved
-    /// at build time — an OVERLAP gate (§5.5.6) or a value-equality `on` gate
-    /// (§5.5.8) — i.e. one the driver can act on?
-    ///
-    /// The tape lowering consults this and declines: they evaluate the FULL product as shifted whole-array slices,
-    /// which is bit-identical but reinstates exactly the `O(∏ranges)` cost the
-    /// gate exists to remove.
-    pub(super) fn has_drivable_overlap(&self) -> bool {
-        self.join.is_some_and(|j| {
-            j.iter().any(|c| {
-                c.on_gate.is_some()
-                    || c.overlap
-                        .as_ref()
-                        .is_some_and(|o| o.sym_src.is_some() && o.sym_tgt.is_some())
-            })
-        })
+    /// Whether this aggregate requires gate-aware lowering.
+    pub(super) fn has_join_gate(&self) -> bool {
+        self.join
+            .is_some_and(|j| j.iter().any(|c| c.on_gate.is_some() || c.overlap.is_some()))
     }
 }
 
@@ -5062,6 +5073,34 @@ pub(super) fn faq_spec(node: &ExpressionNode) -> Option<ArrayOpSpec<'_>> {
     })
 }
 
+/// Resolve a FAQ's candidate sets before the authored filter or body runs.
+pub(super) fn resolve_placed_join_gates(
+    join: &[JoinClause],
+    idx_names: &[String],
+    contract_names: &[String],
+    ctx: &EvalCtx,
+) -> Option<Vec<(JoinGate, GatePlacement)>> {
+    if join.is_empty() {
+        return Some(Vec::new());
+    }
+    match resolve_join_gates(join, ctx) {
+        Ok(gates) => Some(
+            gates
+                .into_iter()
+                .map(|gate| {
+                    let place = gate_placement(&gate, idx_names, contract_names);
+                    (gate, place)
+                })
+                .collect(),
+        ),
+        Err(detail) => {
+            let code = fault_code::JOIN_OVERLAP;
+            latch_fault(code, format!("{code}: {detail}"));
+            None
+        }
+    }
+}
+
 pub(super) fn eval_faq(node: &ExpressionNode, ctx: &mut EvalCtx) -> Value {
     // Standalone faq (embedded as an expression, not as the top-level
     // of an equation LHS/RHS). Build the output array by iterating
@@ -5082,19 +5121,17 @@ pub(super) fn eval_faq(node: &ExpressionNode, ctx: &mut EvalCtx) -> Value {
     // §5.24: resolve EVERY drivable clause and drive on the most SELECTIVE one,
     // not on whichever the author typed first. `resolve_join_gates` returns them
     // already ordered, ties broken by document position, so the choice is a pure
-    // function of the document and the data — and it can only change the node's
-    // COST, because every clause is also lowered into `filter` (§5.5.8) and the
-    // driven walk is an order-preserving subsequence of the filtered product.
-    let gates: Vec<(JoinGate, GatePlacement)> = spec
-        .join
-        .map(|j| resolve_join_gates(j, &*ctx))
-        .unwrap_or_default()
-        .into_iter()
-        .map(|g| {
-            let place = gate_placement(&g, spec.idx_names, &spec.contract_names);
-            (g, place)
-        })
-        .collect();
+    // function of the document and the data. The driven walk preserves the
+    // relative order of tuples admitted by spatial membership and the filter,
+    // which includes any lowered equality predicates (§5.5.8).
+    let Some(gates) = resolve_placed_join_gates(
+        spec.join.unwrap_or_default(),
+        spec.idx_names,
+        &spec.contract_names,
+        ctx,
+    ) else {
+        return Value::Scalar(f64::NAN);
+    };
     let ArrayOpSpec {
         idx_names,
         ranges,
@@ -5206,14 +5243,18 @@ impl<'s> FaqCells<'s> {
         gates: &'s [(JoinGate, GatePlacement)],
     ) -> Self {
         let static_ranges = static_contract_ranges(contract_dims);
-        let scan = detect_prefix_scan(
-            idx_names,
-            ranges,
-            contract_names,
-            static_ranges.as_deref(),
-            body,
-            filter,
-        );
+        let scan = if gates.is_empty() {
+            detect_prefix_scan(
+                idx_names,
+                ranges,
+                contract_names,
+                static_ranges.as_deref(),
+                body,
+                filter,
+            )
+        } else {
+            None
+        };
         FaqCells {
             idx_names,
             ranges,
@@ -6123,10 +6164,10 @@ mod gate_cache_budget_tests {
     use super::*;
 
     /// A gate index of `n` pairs.
-    fn ix(n: i64) -> Option<Rc<crate::broad_phase::OverlapIndex>> {
-        Some(Rc::new(crate::broad_phase::OverlapIndex::from_owned_pairs(
+    fn ix(n: i64) -> Rc<crate::broad_phase::OverlapIndex> {
+        Rc::new(crate::broad_phase::OverlapIndex::from_owned_pairs(
             (1..=n).map(|i| (i, i)).collect(),
-        )))
+        ))
     }
 
     /// What one [`ix`] of `n` pairs costs the budget. Read from the index
@@ -6138,7 +6179,7 @@ mod gate_cache_budget_tests {
         ix(n).retained_pairs()
     }
 
-    type Cache = GateCache<u32, Option<Rc<crate::broad_phase::OverlapIndex>>>;
+    type Cache = GateCache<u32, Rc<crate::broad_phase::OverlapIndex>>;
 
     /// The price is the whole index, not its pair count: the two columns plus
     /// the dense run table a contiguous 1..=n span earns.
@@ -6200,8 +6241,8 @@ mod gate_cache_budget_tests {
     #[test]
     fn a_declined_gate_costs_no_budget() {
         let u = cost(100);
-        let mut c: Cache = GateCache::new();
-        c.insert(1, ix(100));
+        let mut c: GateCache<u32, Option<EqGateEntry>> = GateCache::new();
+        c.insert(1, Some((ix(100), 100, 100)));
         c.insert(2, None);
         assert_eq!(c.pairs, u);
         c.evict_to_budget(u);

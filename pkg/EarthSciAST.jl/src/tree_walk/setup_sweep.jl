@@ -127,13 +127,8 @@ function _resolve_geo_join_gates(expr, ctx::_GeoCtx, setof)
         expr.output_idx, expr.ranges === nothing ? Dict{String, Any}() : expr.ranges
     )
     for clause in expr.join
-        # Only bin-equality (key-column-pair) clauses resolve HERE. An
-        # `overlap` clause is a `_OverlapJoinSpec` (not a pair vector) and is
-        # handled separately, at the TOP-LEVEL sweep, by `_geo_overlap_gate` /
-        # `_geo_overlap_drive` below — because its candidate set does not just
-        # gate, it DRIVES enumeration, which this per-tuple gate cannot express.
-        # (A nested `:geo_agg` therefore still ignores an overlap clause; no
-        # shipped template puts one there. See the block above.)
+        # The overlap path resolves candidate sets separately, so it can use
+        # the same membership test with or without a candidate driver.
         clause isa AbstractVector || continue
         csyms = _clause_syms(clause)
         pick_l = csyms === nothing ? :left : csyms[1]
@@ -175,10 +170,12 @@ end
 # Failure handling matches the runtime: an unrecognized reduce spelling or
 # semiring name fails with the same E_TREEWALK codes rather than degrading to
 # the additive fold.
+_geo_reduce_spelling(reduce) = reduce == "sum" ? "+" : reduce == "prod" ? "*" : reduce
+
 function _geo_reduce_fold(reduce_spec, semiring_spec)
     oplus = if reduce_spec !== nothing
         # `reduce` shorthand, plus the geometry-only projection spellings.
-        reduce_spec == "sum" ? "+" : reduce_spec == "prod" ? "*" : reduce_spec
+        _geo_reduce_spelling(reduce_spec)
     elseif semiring_spec !== nothing
         # A `semiring` name resolves ⊕ through the same closed registry as the
         # runtime — unknown names fail closed here too.
@@ -297,10 +294,8 @@ end
 # (a `min`/`prod` fold, a body not zero off the overlap) both compilers give the
 # gated answer (`geom_overlap_drive_test.jl`).
 #
-# SCOPE: the TOP-LEVEL materialization sweep only. A nested `:geo_agg` in the body
-# keeps its ungated behaviour (`_geo_compile_agg` still routes through
-# `_resolve_geo_join_gates`); no shipped template puts an overlap clause on a
-# nested aggregate, and gating one would need its own drive plan.
+# Nested geometry reductions use the same membership test. They retain the
+# dense contraction's iteration order.
 
 # The clause is part of the document's meaning, so every compiler applies it.
 # Off (`compiler=:interpreter`), the gate is applied as a per-tuple membership
@@ -312,9 +307,7 @@ _geom_overlap_drive_disabled() = !_compiler_plan_now().geom_overlap_gate
 # whose enumeration was driven from the candidate set (the O(#candidates) path);
 # `:geom_overlap_gate_only` for one where a gate resolved but
 # `_overlap_drive_plan` declined to drive it, so the sweep stayed dense with a
-# per-tuple membership test; `:geom_overlap_none` for one with no usable
-# overlap clause. A silently-declining drive shows up as no
-# `:geom_overlap_drive`.
+# per-tuple membership test; `:geom_overlap_none` for one with no overlap clause.
 
 # A resolved setup-time OVERLAP gate: the shared `_JoinGate` (so it can be
 # handed straight to `_overlap_drive_plan`) plus the frame slots its two range
@@ -329,6 +322,12 @@ end
 # the tuple's two gated positions must be a candidate pair. `nothing` ⇒ no
 # overlap gate, which admits everything and compiles away.
 @inline _geo_ov_ok(::Nothing, u) = true
+@inline function _geo_ov_ok(gates::Vector{_GeoOverlapGate}, u)
+    for gate in gates
+        _geo_ov_ok(gate, u) || return false
+    end
+    return true
+end
 @inline function _geo_ov_ok(ov::_GeoOverlapGate, u)
     @inbounds return (Int(u[ov.slot_l]), Int(u[ov.slot_r])) in
         (ov.gate.candidates::_OverlapIndex)
@@ -348,71 +347,43 @@ function _geo_overlap_index(clause::_OverlapJoinSpec, env::AbstractDict, cache)
         hit = get(cache, key, nothing)
         hit === nothing || return hit::_OverlapIndex
     end
-    oi = _OverlapIndex(
-        _overlap_candidate_set(
-            clause.src_env, clause.tgt_env, env;
-            eps = clause.eps
-        )
-    )
+    oi = _resolved_overlap_index(clause, env)
     cache === nothing || (cache[key] = oi)
     return oi
 end
 
-# Resolve this aggregate's FIRST usable `overlap` clause against the sweep's
-# lexical scope. Declines (⇒ `nothing`, the ungated sweep) when
-# either env-factor list does not map to a loop var in scope, or when a named
-# envelope factor is not a materialized array in `env`; every compiler declines
-# alike, so the compilers agree there.
-#
-# The env-factor → loop-var rule is the setup path's own `_geo_loopvar_for`
-# (the same one the bin-equality `on` keys use): the FIRST factor's FIRST shape
-# axis names the range, which holds for every env form because a factor's first
-# axis is always its position axis (`_overlap_env_rank`). The factor ranks are
-# checked below against `_overlap_env_rank`, the rule `_overlap_env_sym` in
-# tree_walk/join_gates.jl (the right-hand side's resolver) also checks. The two
-# differ in what a mismatch does: here it declines to the ungated sweep, which
-# computes the same values; the right-hand side throws `E_TREEWALK_JOIN_OVERLAP`.
-function _geo_overlap_gate(faq, ctx::_GeoCtx, setof, scope, cache)
+# Resolve every authored overlap clause in this node's local range scope.
+# Missing or unusable factors are errors before a tuple can be evaluated.
+function _geo_overlap_gates(faq, ctx::_GeoCtx, scope, cache)
     faq.join === nothing && return nothing
+    ranges = faq.ranges === nothing ? Dict{String, Any}() : faq.ranges
+    setof = Dict{String, String}(s => r.from for (s, r) in ranges if r isa IndexSetRef)
+    order = _canonical_range_order(faq.output_idx, ranges)
+    gates = nothing
     for clause in faq.join
         clause isa _OverlapJoinSpec || continue
-        isempty(clause.src_env) && continue
-        isempty(clause.tgt_env) && continue
-        order = _canonical_range_order(
-            faq.output_idx, faq.ranges === nothing ? Dict{String, Any}() : faq.ranges
-        )
-        sym_l = _geo_loopvar_for(String(clause.src_env[1]), setof, ctx.var_shapes, :left, order)
-        sym_r = _geo_loopvar_for(String(clause.tgt_env[1]), setof, ctx.var_shapes, :right, order)
-        (sym_l === nothing || sym_r === nothing) && continue
-        sym_l == sym_r && continue                # a self-join cannot drive
-        sl = get(scope, sym_l, 0)
-        sr = get(scope, sym_r, 0)
-        (sl == 0 || sr == 0) && continue
-        # Every envelope factor must be a materialized array of the rank
-        # `_envelope_vectors_from_cols` expects for that list length: 1 name is a
-        # `[pos, verts, coord]` RING stack (3-D), 2 or 4 names are per-position
-        # columns (1-D). A factor of another rank declines the drive here, and
-        # the sweep runs ungated, rather than letting `broad_phase_candidates`
-        # throw.
-        _geo_env_ok(names) = begin
-            want = _overlap_env_rank(length(names))
-            want === nothing && return false
-            for f in names
-                a = get(ctx.env, String(f), nothing)
-                (a isa AbstractArray && ndims(a) == want) || return false
-            end
-            true
-        end
-        (_geo_env_ok(clause.src_env) && _geo_env_ok(clause.tgt_env)) || continue
+        sym_l = _overlap_env_sym(clause.src_env, ranges, setof, ctx.var_shapes, :left, order)
+        sym_r = _overlap_env_sym(clause.tgt_env, ranges, setof, ctx.var_shapes, :right, order)
         oi = _geo_overlap_index(clause, ctx.env, cache)
-        return _GeoOverlapGate(
-            _JoinGate(
-                sym_l, sym_r, Dict{Int, Int}(),
-                Dict{Int, Int}(), oi
-            ), sl, sr
+        for (sym, names) in ((sym_l, clause.src_env), (sym_r, clause.tgt_env))
+            expected = _geo_index_extent(ranges[sym], ctx.index_sets, ctx.derived_extents)
+            actual = size(ctx.env[first(names)], 1)
+            actual == expected || throw(
+                TreeWalkError(
+                    "E_TREEWALK_JOIN_OVERLAP",
+                    "overlap join factors $names have $actual positions; FAQ range '$sym' has $expected"
+                )
+            )
+        end
+        gates === nothing && (gates = _GeoOverlapGate[])
+        push!(
+            gates, _GeoOverlapGate(
+                _JoinGate(sym_l, sym_r, Dict{Int, Int}(), Dict{Int, Int}(), oi),
+                scope[sym_l], scope[sym_r]
+            )
         )
     end
-    return nothing
+    return gates
 end
 
 # What the shared planner decided for THIS sweep. `pos_*` are 1-based positions,
@@ -446,6 +417,7 @@ function _geo_overlap_drive(
         cexts::Vector{Int} = _geo_contract_extents(faq, contract, index_sets, derived_extents)
     )
     g = ov.gate
+    g.sym_l == g.sym_r && return nothing
     nout = length(out)
     if isempty(contract)
         # A pure MAP: both gated symbols are free, so the planner returns the
@@ -566,7 +538,7 @@ function _geom_sweep_pairs_map!(
         pairs::Vector{Tuple{Int, Int}},
         pos_l::Int, pos_r::Int,
         restpos::NTuple{K, Int},
-        restidx::CartesianIndices{K}
+        restidx::CartesianIndices{K}, ov = nothing
     ) where {N, K}
     ix = zeros(Int, N)
     eL = size(arr, pos_l)
@@ -582,6 +554,7 @@ function _geom_sweep_pairs_map!(
                 ix[restpos[d]] = R[d]
                 u[restpos[d]] = Float64(R[d])
             end
+            _geo_ov_ok(ov, u) || continue
             _geo_gate_ok(gates, filt, u) || continue
             v = _geo_body_eval(body, u)
             @inbounds arr[CartesianIndex(ntuple(d -> ix[d], Val(N)))] = v
@@ -606,7 +579,7 @@ function _geom_sweep_restrict_contract!(
         u::Vector{Float64}, oi::_OverlapIndex,
         side::Symbol, pos_o::Int,
         cexts::NTuple{M, Int}, gc::Int, nout::Int,
-        init::Float64, fold::F
+        init::Float64, fold::F, ov = nothing
     ) where {N, M, F}
     canonical = gates !== nothing && !isempty(gates)
     for I in CartesianIndices(arr)
@@ -628,6 +601,7 @@ function _geom_sweep_restrict_contract!(
                     index = C[canonical ? M + 1 - k : k]
                     u[nout + k] = Float64(k == gc ? vals[index] : index)
                 end
+                _geo_ov_ok(ov, u) || continue
                 _geo_gate_ok(gates, filt, u) || continue
                 acc = fold(acc, _geo_body_eval(body, u))
             end
@@ -721,46 +695,28 @@ function _geo_body_callable(body, filt, kernel_cache, fr::_GeoFrame)
     return (kbody === nothing ? body : kbody), filt
 end
 
-# How the sweep is driven: `(drive, dov, ovdense)` — the candidate drive
-# (`_GeoOverlapDrive`) or `nothing` for the dense product, the gate whose
-# candidate index a driven sweep reads, and the overlap gate a dense sweep
-# tests per tuple (`nothing` when there is none or the sweep is driven).
-#
-# The OVERLAP broad phase (see `_geo_overlap_gate` above): resolve the gate,
-# then ask the SHARED planner (`_overlap_drive_plan`, src/broad_phase.jl) which
-# symbol(s) its candidate set drives. Only the two shapes the
-# conservative-regrid templates produce are driven; anything else keeps the
-# dense sweep with the membership test applied per tuple, which is the same
-# admitted set at the full product's cost. With no overlap gate, a
-# bin-equality (`on`) gate drives instead, through the same two sweep shapes
-# (`_geo_equality_drive`).
-function _geo_choose_drive(faq, fr::_GeoFrame, gates, ctx::_GeoCtx, index_sets, derived_extents, ov_cache, eq_cache)
-    ov = _geo_overlap_gate(faq, ctx, fr.setof, fr.scope, ov_cache)
-    drive = ov === nothing || _geom_overlap_drive_disabled() ? nothing :
-        _geo_overlap_drive(
-            ov, fr.out, fr.contract, fr.exts, index_sets, derived_extents, faq;
-            cexts = fr.cexts
-        )
-    ovdense = drive === nothing ? ov : nothing     # gate per tuple only if not driven
-    if ov === nothing
-        _count!(:geom_overlap_none)
-    elseif drive === nothing
-        _count!(:geom_overlap_gate_only)
-    else
-        _count!(:geom_overlap_drive)
+# Choose at most one candidate driver. The sweep tests every remaining
+# overlap gate, and all gates stay active when enumeration is dense.
+function _geo_choose_drive(faq, fr::_GeoFrame, gates, overlaps, index_sets, derived_extents, eq_cache)
+    if overlaps !== nothing
+        ov = first(overlaps)
+        drive = _geom_overlap_drive_disabled() ? nothing :
+            _geo_overlap_drive(
+                ov, fr.out, fr.contract, fr.exts, index_sets, derived_extents, faq;
+                cexts = fr.cexts
+            )
+        _count!(drive === nothing ? :geom_overlap_gate_only : :geom_overlap_drive)
+        pending = drive !== nothing && length(overlaps) == 1 ? nothing : overlaps
+        return drive, ov, pending
     end
-    dov = ov
-    if ov === nothing
-        eq = _geo_equality_drive(
-            gates, fr.out, fr.contract, fr.exts, index_sets,
-            derived_extents, faq; eq_cache = eq_cache, cexts = fr.cexts
-        )
-        if eq !== nothing
-            dov, drive = eq
-            _count!(:geom_eq_drive)
-        end
-    end
-    return drive, dov, ovdense
+    _count!(:geom_overlap_none)
+    eq = _geo_equality_drive(
+        gates, fr.out, fr.contract, fr.exts, index_sets,
+        derived_extents, faq; eq_cache = eq_cache, cexts = fr.cexts
+    )
+    eq === nothing && return nothing, nothing, nothing
+    _count!(:geom_eq_drive)
+    return eq[2], eq[1], nothing
 end
 
 # Materialize a geometry-derived array observed (e.g. `area[p]`, `A_ij[i,j]`) by
@@ -789,14 +745,21 @@ function _materialize_geom_array(
     ctx = _GeoCtx(env, index_sets, derived_extents, var_shapes)
     g = _GeoCompileCtx(ctx, fr.scope, fr.setof, fr.nslots)
     gates = _geo_slot_gates(faq, g)
+    overlaps = _geo_overlap_gates(faq, ctx, fr.scope, ov_cache)
     filt = faq.filter === nothing ? nothing : _geo_compile(faq.filter, g)
     body, filt = _geo_body_callable(_geo_compile(faq.expr_body, g), filt, kernel_cache, fr)
-    drive, dov, ovdense = _geo_choose_drive(
-        faq, fr, gates, ctx, index_sets, derived_extents, ov_cache, eq_cache
+    drive, dov, pending = _geo_choose_drive(
+        faq, fr, gates, overlaps, index_sets, derived_extents, eq_cache
     )
     u = zeros(Float64, fr.nslots[])
-    # A candidate-driven MAP writes only the cells its pairs reach.
-    arr = _zeros_f64(fr.exts...; sparse = drive !== nothing && isempty(fr.contract))
+    # A candidate-driven map writes only the cells its pairs reach.
+    identity = isempty(fr.contract) && overlaps !== nothing ?
+        _aggregate_oplus_identity(faq.semiring, _geo_reduce_spelling(faq.reduce))[2] : 0.0
+    arr = if identity === 0.0
+        _zeros_f64(fr.exts...; sparse = drive !== nothing && isempty(fr.contract))
+    else
+        fill(Float64(identity), fr.exts...)
+    end
     if isempty(fr.contract)
         if drive !== nothing
             rp = Tuple(drive.restpos)
@@ -804,10 +767,10 @@ function _materialize_geom_array(
                 arr, body, gates, filt, u,
                 _overlap_sorted_pairs(dov.gate.candidates::_OverlapIndex),
                 drive.pos_l, drive.pos_r, rp,
-                CartesianIndices(map(k -> fr.exts[k], rp))
+                CartesianIndices(map(k -> fr.exts[k], rp)), pending
             )
         else
-            _geom_sweep_map!(arr, body, gates, filt, u, ovdense)
+            _geom_sweep_map!(arr, body, gates, filt, u, pending)
         end
     else
         init, fold = _geo_reduce_fold(faq.reduce, faq.semiring)
@@ -817,13 +780,13 @@ function _materialize_geom_array(
                 dov.gate.candidates::_OverlapIndex,
                 drive.side, drive.pos_l,
                 Tuple(fr.cexts), drive.pos_r, length(fr.out),
-                Float64(init), fold
+                Float64(init), fold, pending
             )
         else
             _geom_sweep_contract!(
                 arr, body, gates, filt, u,
                 CartesianIndices(Tuple(fr.cexts)), Float64(init), fold,
-                ovdense
+                pending
             )
         end
     end

@@ -85,7 +85,7 @@ def subst (σ : Bindings) : Ast → Ast
       (subst σ body) (substList σ args)
   | .faqJoin out red rs pairs p body args =>
     .faqJoin (out.map (fun i => i.mapSymbol (fieldSub σ))) (fieldSub σ red) (substRanges σ rs)
-      (pairs.map (JoinPair.mapNames (fieldSub σ))) (subst σ p) (subst σ body) (substList σ args)
+      (pairs.map (JoinGate.mapNames (fieldSub σ))) (subst σ p) (subst σ body) (substList σ args)
   | .apply n bs => .apply n (substBinds σ bs)
 
 def substList (σ : Bindings) : List Ast → List Ast
