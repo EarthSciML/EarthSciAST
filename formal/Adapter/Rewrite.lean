@@ -1,12 +1,12 @@
 import Adapter.OrderedJson
+import Adapter.CouplingRewrite
 import Adapter.LibraryEnums
 import Esm.Rewrite.BodyGraph
-import Adapter.OperatorImports
+import Adapter.SubsystemMounts
 import Esm.Rewrite.Definitions
 import Esm.Rewrite.Match
 
-/-! Component-local rewrite conformance. The adapter exposes the lowered expression
-roots and an explicit expanded view for scoring against the existing goldens. -/
+/-! Reference-preserving and expanded rewrite views of components and documents. -/
 
 namespace Adapter.Rewrite
 
@@ -293,12 +293,14 @@ private def shapes (component : Json) : ShapeEnv :=
 private abbrev InstanceNames := Std.HashMap InstanceKey String
 private abbrev InstanceGroups := Std.HashMap String (List InstanceKey)
 
-private def components (document : Json) : Values :=
-  fields ((field document "models").getD .null) ++ fields ((field document "reaction_systems").getD .null)
+private def operatorEntries (component : Json) : Values :=
+  fields ((field component "operators").getD .null)
 
-private def authoredOperatorNames (document : Json) (componentName : String) : List String :=
-  let component := ((components document).lookup componentName).getD .null
-  (fields ((field component "operators").getD .null)).map Prod.fst
+private def authoredOperatorNames (authored : Option Json) (resolved : Json) : List String :=
+  let component := match authored with
+    | some component => if (field component "ref").isSome then resolved else component
+    | none => resolved
+  (operatorEntries component).map Prod.fst
 
 private def putField (items : Values) (key : String) (value : Json) : Values :=
   if (items.lookup key).isSome then items.map fun (k, v) => (k, if k == key then value else v)
@@ -470,56 +472,155 @@ private def emitProjection (scope : Scope) (component : Json) (authored : List S
   let registry := authoredEntries ++ (names.filterMap fun name => (placement.entries[name]?).map (name, ·))
   return if registry.isEmpty then roots else .obj (putField (fields roots) "operators" (.obj registry))
 
-private def project (document : Json) (componentName : String) (mode : Projection) (authoredNames : List String) :
-    Except Failure Json := do
-  let models := fields ((field document "models").getD .null)
-  let some component := (components document).lookup componentName
-    | throw ⟨"invalid_document", s!"unknown component {componentName}"⟩
-  if (field component "subsystems").isSome then
-    throw ⟨"unsupported_construct", "subsystems require load resolution"⟩
+private def fromImports (error : Imports.Failure) : Failure := ⟨error.code, error.detail⟩
+
+private structure ScopeProjection where
+  component : Json
+  transforms : List (Nat × Json)
+
+private def projectScope (document component : Json) (path : CouplingRewrite.ScopePath) (reaction : Bool)
+    (mode : Projection) (authoredNames : List String) (incoming : List CouplingRewrite.Transform) :
+    Except Failure ScopeProjection := do
   let rules ← readRules document component
   let arities ← (buildDefinitionArities rules).mapError fun error => ⟨error.code, error.detail⟩
   let scope := ⟨rules, arities, shapes component, (Doc.docIndependentVariable document).getD "t",
     (field document "enums").getD .null⟩
-  (LibraryEnums.checkBlock componentName scope.enums).mapError fun error => ⟨error.code, error.detail⟩
+  (LibraryEnums.checkBlock (".".intercalate path) scope.enums).mapError fromImports
   validateRegistry scope
-  let collections := if (models.lookup componentName).isSome then
-      [("equations", ["lhs", "rhs"]), ("initialization_equations", ["lhs", "rhs"])]
-    else [("reactions", ["rate"]), ("constraint_equations", ["lhs", "rhs"])]
-  let action : Expansion (List (String × TreeView)) :=
-    (collections.filter fun (key, _) => (field component key).isSome).mapM
+  let collections := if reaction then [("reactions", ["rate"]), ("constraint_equations", ["lhs", "rhs"])]
+    else [("equations", ["lhs", "rhs"]), ("initialization_equations", ["lhs", "rhs"])]
+  let action : Expansion (List (String × TreeView) × List TreeView) := do
+    let roots ← (collections.filter fun (key, _) => (field component key).isSome).mapM
       fun (collection, expressions) => projectItems scope component mode collection expressions
-  let (projected, state) ← action.run {}
-  let tree := Json.obj (projected.map fun (key, view) => (key, view.tree))
-  if mode == .emitted then
-    let view := ⟨tree, projected.flatMap (·.2.targets)⟩
-    let emitted ← emitProjection scope component authoredNames view state
-    let emitted := match field document "index_sets" with
-      | some indexSets => .obj (putField (fields emitted) "index_sets" indexSets)
-      | none => emitted
-    return .obj ((fields (Doc.spellRules false emitted)).map fun (key, value) =>
+    return (roots, ← incoming.mapM fun transform => lowerRoot scope mode transform.body)
+  let ((roots, transforms), state) ← action.run {}
+  let tree := Json.obj ((roots.map fun (key, view) => (key, view.tree)) ++
+    [("coupling", .arr (transforms.map (·.tree)))])
+  let targets := roots.flatMap (·.2.targets) ++ transforms.zipIdx.flatMap fun (view, index) =>
+    view.targets.map fun (path, target) => ("coupling" :: toString index :: path, target)
+  let result ← if mode == .emitted then emitProjection scope component authoredNames ⟨tree, targets⟩ state
+    else pure tree
+  let .arr lowered := (field result "coupling").getD (.arr [])
+    | throw ⟨"invalid_document", "invalid lowered coupling projection"⟩
+  return ⟨Imports.remove result "coupling", (incoming.map (·.index)).zip lowered⟩
+
+private def applyScopeProjection (mode : Projection) (component projection : Json) : Json :=
+  let original := if mode == .roots then component else Imports.remove component "operators"
+  (fields projection).foldl (fun current (key, value) => Imports.set current key value) original
+
+private partial def projectTree (document component : Json) (authored : Option Json)
+    (path : CouplingRewrite.ScopePath) (reaction : Bool) (mode : Projection) (inherited : Values)
+    (transforms : List CouplingRewrite.Transform) : Except Failure ScopeProjection := do
+  let own := operatorEntries component
+  let visible := own ++ inherited.filter (fun (name, _) => (own.lookup name).isNone)
+  let withScope := Imports.set component "operators" (.obj visible)
+  let lowered ← projectScope document withScope path reaction mode (authoredOperatorNames authored component)
+    (transforms.filter (fun transform => transform.target == path))
+  let component := applyScopeProjection mode component lowered.component
+  let some subsystems := field component "subsystems" | return { lowered with component }
+  let children ← (fields subsystems).mapM fun (name, child) => do
+    let raw := authored >>= (CouplingRewrite.findChild · name)
+    let reaction := (field child "species").isSome
+    -- The mount loader already lowered a referenced leaf in its own scope
+    -- plus its edge injections. Only inline children still see this scope.
+    let inherited := if raw.any (fun child => (field child "ref").isNone) then visible else []
+    let lower ← projectTree document child raw (path ++ [name]) reaction mode inherited transforms
+    return (name, lower)
+  let component := Imports.set component "subsystems" (.obj (children.map fun (name, lower) => (name, lower.component)))
+  return ⟨component, lowered.transforms ++ children.flatMap (·.2.transforms)⟩
+
+private partial def sortEmitted : Json → Json
+  | .arr values => .arr (values.map sortEmitted)
+  | .obj entries => .obj (Source.sortKeys (entries.map fun (key, value) =>
       (key, if key == "operators" then .obj ((fields value).map fun (name, entry) => (name, sortJson entry))
-        else sortJson value))
-  return Doc.spellRules false tree
+        else sortEmitted value)))
+  | leaf => leaf
+
+private partial def carriesOperators (component : Json) : Bool :=
+  !((operatorEntries component).isEmpty) ||
+    (fields ((field component "subsystems").getD .null)).any fun (_, child) => carriesOperators child
+
+/-- Emitted registries use the §9.6.12 spelling. Keep any declared version
+at or above that format's floor. -/
+private def stampRegistryVersion (document : Json) : Json :=
+  if !(CouplingRewrite.components document).any (carriesOperators ∘ Prod.snd) then document
+  else
+    let atLeast240 := match (field document "esm" >>= Imports.string?).map (·.splitOn ".") with
+      | some (major :: minor :: _) => match major.toNat?, minor.toNat? with
+        | some a, some b => a > 2 || (a == 2 && b ≥ 4)
+        | _, _ => false
+      | _ => false
+    if atLeast240 then document else Imports.set document "esm" (.str "2.4.0")
+
+private def projectDocument (document authored : Json) (mode : Projection) : Except Failure Json := do
+  let transforms ← (CouplingRewrite.transforms document).mapError fromImports
+  let mut rewritten : List (Nat × Json) := []
+  let mut result := document
+  for collection in ["models", "reaction_systems"] do
+    if let some block := field document collection then
+      let children ← (fields block).mapM fun (name, component) => do
+        let raw := field authored collection >>= (field · name)
+        let lower ← projectTree document component raw [name] (collection == "reaction_systems") mode [] transforms
+        return (name, lower)
+      result := Imports.set result collection (.obj (children.map fun (name, lower) => (name, lower.component)))
+      rewritten := rewritten ++ children.flatMap (·.2.transforms)
+  if let some (.arr couplings) := field document "coupling" then
+    result := Imports.set result "coupling" (.arr (couplings.zipIdx.map fun (entry, index) =>
+      match rewritten.lookup index with
+      | some transform => Imports.set entry "transform" transform
+      | none => entry))
+  let normalized := Doc.spellRules false result
+  return if mode == .emitted then sortEmitted (stampRegistryVersion normalized) else normalized
+
+def lowerMounted (resolved authored : Json) : Except Imports.Failure Json :=
+  (projectDocument resolved authored .emitted).mapError fun error => ⟨error.code, error.detail⟩
+
+private def project (document authored : Json) (componentName : String) (mode : Projection) :
+    Except Failure Json := do
+  let some component := CouplingRewrite.findComponent document [componentName]
+    | throw ⟨"invalid_document", s!"unknown component {componentName}"⟩
+  let reaction := (field document "reaction_systems" >>= (field · componentName)).isSome
+  let incoming ← (CouplingRewrite.transforms document).mapError fromImports
+  let authoredNames := authoredOperatorNames (CouplingRewrite.findComponent authored [componentName]) component
+  let lowered ← projectScope document component [componentName] reaction mode authoredNames
+    (incoming.filter (·.target == [componentName]))
+  let projection := if mode == .emitted then match field document "index_sets" with
+    | some indexSets => Imports.set lowered.component "index_sets" indexSets
+    | none => lowered.component
+    else lowered.component
+  let normalized := Doc.spellRules false projection
+  return if mode == .emitted then sortEmitted normalized else normalized
+
+private inductive Target where
+  | component (name : String)
+  | document
 
 def main (args : List String) : IO UInt32 := do
-  let options : Option (String × String × Projection) := match args with
-    | [file, component] => some (file, component, .roots)
-    | ["--expanded", file, component] => some (file, component, .expanded)
-    | ["--emitted", file, component] => some (file, component, .emitted)
+  let options : Option (String × Target × Projection) := match args with
+    | ["--document", file] => some (file, .document, .emitted)
+    | ["--expanded", "--document", file] => some (file, .document, .expanded)
+    | ["--emitted", "--document", file] => some (file, .document, .emitted)
+    | [file, component] => some (file, .component component, .roots)
+    | ["--expanded", file, component] => some (file, .component component, .expanded)
+    | ["--emitted", file, component] => some (file, .component component, .emitted)
     | _ => none
-  let some (file, component, mode) := options
-    | IO.eprintln "usage: esm-lean rewrite-templates [--expanded|--emitted] <document.esm> <component>"; return 2
+  let some (file, target, mode) := options
+    | IO.eprintln "usage: esm-lean rewrite-templates [--expanded|--emitted] (<document.esm> <component> | --document <document.esm>)"; return 2
   let input ← IO.FS.readFile file
   let result : Except Failure Json ← match OrderedJson.parse input with
     | .error error => pure (.error ⟨"invalid_document", error⟩)
     | .ok raw => do
-      let document := Doc.spellRules false raw (omitFaqDefaults := false)
-      let authored := authoredOperatorNames document component
-      let resolved ← OperatorImports.resolve (System.FilePath.mk file) document
-      pure do
-        let document ← resolved.mapError fun error => ⟨error.code, error.detail⟩
-        project document component mode authored
+      let authored := Doc.spellRules false raw (omitFaqDefaults := false)
+      let source ← IO.FS.realPath (System.FilePath.mk file)
+      match CouplingRewrite.collect source authored with
+      | .error error => pure (.error (fromImports error))
+      | .ok (additions, document) =>
+        let resolved ← SubsystemMounts.resolve source document lowerMounted additions
+        pure do
+          let document ← resolved.mapError fromImports
+          match target with
+          | .document => projectDocument document authored mode
+          | .component component => project document authored component mode
   match result with
   | .ok output => IO.println (Doc.render output); return 0
   | .error error =>

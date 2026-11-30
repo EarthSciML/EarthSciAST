@@ -25,6 +25,14 @@
       "theorem": "Esm.Reactions.conservation_on_interval"
     },
     {
+      "id": "P-reaction-sparse-certificate-sound",
+      "defined_by": "formal/Esm/Reactions/Conservation.lean",
+      "statement": "Each vector accepted by the sparse certificate checker on each column's nonzero coefficients is accepted by the exact left-kernel checker on the whole matrix.",
+      "lean_statement": "∀ {species reactions : Nat} (matrix : Matrix (Fin species) (Fin reactions) ℚ) (basis : Array (Array ℚ)), Esm.Reactions.checkSparseBasis species (Array.ofFn (Esm.Reactions.sparseColumn matrix)) basis = true → ∀ (weights : Array ℚ), weights ∈ basis → Esm.Reactions.checkConservation matrix (fun i => weights[i.val]!) = true",
+      "status": "proven",
+      "theorem": "Esm.Reactions.checkSparseBasis_sound"
+    },
+    {
       "id": "P-reaction-boundary-tendency-nonnegative",
       "defined_by": "formal/Esm/Reactions/Stoichiometry.lean",
       "statement": "A zero-valued species has a nonnegative mass-action tendency in a nonnegative state with nonnegative effective rates, including fractional stoichiometry.",

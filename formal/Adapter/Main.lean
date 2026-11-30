@@ -6,6 +6,7 @@ import Adapter.Doc
 import Adapter.Expressions
 import Adapter.CanonicalExpr
 import Adapter.Rewrite
+import Adapter.Conservation
 
 /-! The `esm-lean` adapter: `esm-lean <mode> <args>…`. Each mode reads the same
 fixture files the binding adapters read and prints the same result JSON. -/
@@ -15,6 +16,8 @@ def usage : String :=
   "modes:\n" ++
   "  templates <document.esm> [model [case.json]] evaluate the apply_operator equations of a document\n" ++
   "  rewrite-templates [--expanded|--emitted] <document.esm> <component> lower its expression roots\n" ++
+  "  rewrite-templates [--expanded|--emitted] --document <document.esm> lower the whole document\n" ++
+  "  certify conservation <document.esm> [component] compute exact reaction conservation laws\n" ++
   "  static-assertions <doc.esm> <model> evaluate requested static assertions (JSON on stdin)\n" ++
   "  static-assertions-jsonl <model> evaluate static assertions for a stream of ESM documents\n" ++
   "  units <unit_verdicts.json> resolve every unit string in a unit-registry golden\n" ++
@@ -32,6 +35,7 @@ def main (args : List String) : IO UInt32 := do
   | "determinism" :: rest => Adapter.Determinism.main rest
   | "templates" :: rest => Adapter.Templates.main rest
   | "rewrite-templates" :: rest => Adapter.Rewrite.main rest
+  | "certify" :: "conservation" :: rest => Adapter.Conservation.main rest
   | "static-assertions" :: rest => Adapter.Static.main rest
   | "static-assertions-jsonl" :: rest => Adapter.Static.batch rest
   | "units" :: rest => Adapter.Units.main rest

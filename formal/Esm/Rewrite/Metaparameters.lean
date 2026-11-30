@@ -229,11 +229,11 @@ private def foldSize (strict : Bool) : Json → Except Error Json
     return (key, value))
   | value => .ok value
 
-private partial def foldDocument (strict : Bool) : Json → Except Error Json
+private partial def foldDocument (strict strictAxes : Bool) : Json → Except Error Json
   | node@(.arr [.math "metaparameter", _]) => do
     let _ ← foldSite node strict
     return node
-  | .arr items => .arr <$> items.mapM (foldDocument strict)
+  | .arr items => .arr <$> items.mapM (foldDocument strict strictAxes)
   | .obj entries => do
     let op := match entries.lookup "op" with | some (.str name) => name | _ => ""
     .obj <$> entries.mapM fun (key, value) => do
@@ -241,22 +241,31 @@ private partial def foldDocument (strict : Bool) : Json → Except Error Json
       if key == "index_sets" then
         if let .obj items := value then
           return (key, .obj (← items.mapM fun (name, decl) => do
-            return (name, ← foldSize strict decl)))
+            return (name, ← foldSize strictAxes decl)))
       if key == "ranges" && (op == "faq" || op == "aggregate") then
         if let .obj items := value then
           return (key, .obj (← items.mapM fun (name, range) => do
             let range ← match range with
             | .arr _ => mapItems (fun site => foldSite site) range
-            | _ => foldDocument strict range
+            | _ => foldDocument strict strictAxes range
             return (name, range)))
       if key == "regions" && op == "makearray" then
         return (key, ← mapItems (mapItems foldBounds) value)
       if nameKeyed key then
         if let .obj items := value then
           return (key, .obj (← items.mapM fun (name, item) => do
-            return (name, ← foldDocument strict item)))
-      return (key, ← foldDocument strict value)
+            return (name, ← foldDocument strict strictAxes item)))
+      return (key, ← foldDocument strict strictAxes value)
   | value => .ok value
+
+/-- Fold axes landing in a mounting registry against that registry's
+already closed metaparameter environment. -/
+def foldIndexSets (axes values : Bindings) (strict : Bool := false) :
+    Except Error Bindings :=
+  axes.mapM fun (name, axis) => do
+    let some size := field axis "size" | return (name, axis)
+    let size ← foldSite (substitute size values) strict
+    return (name, .obj (setField (fields axis) "size" size))
 
 /-- Check binding values in the importer's scope. Import edges preserve the
     value's syntax for substitution. A subsystem edge passes `strict` and
@@ -301,7 +310,7 @@ def instantiate (document : Json) (bindings : Bindings)
   let substituted := substitute document replacements
   let substituted := if (field document "metaparameters").isSome then
     .obj (setField (fields substituted) "metaparameters" (.obj remaining)) else substituted
-  return (← foldDocument false substituted, pending)
+  return (← foldDocument false false substituted, pending)
 
 /-- At the final JSON boundary, keep the imported expression but erase its
     internal scope tag. -/
@@ -312,9 +321,9 @@ partial def clearDeferred : Json → Json
   | value => value
 
 /-- Close a root scope from explicit values and defaults. A mount can keep unknown
-    index-set sizes open for the enclosing document by passing `strict := false`. -/
+    index-set sizes open for the enclosing document while checking other sites. -/
 def close (document : Json) (overrides : Bindings := []) (strict : Bool := true)
-    (deferredBindings : List Json := []) :
+    (deferredBindings : List Json := []) (deferAxisSizes : Bool := false) :
     Except Error (Json × Bindings) := do
   validateNames document
   let declared := declarations document
@@ -325,7 +334,7 @@ def close (document : Json) (overrides : Bindings := []) (strict : Bool := true)
     return (name, int (← integerLiteral value))
   for binding in deferredBindings do
     let _ ← foldSite (substitute binding values) strict
-  let folded ← foldDocument strict (substitute document values)
+  let folded ← foldDocument strict (strict && !deferAxisSizes) (substitute document values)
   return (if strict then clearDeferred folded else folded, values)
 
 end Esm.Rewrite.Metaparameters

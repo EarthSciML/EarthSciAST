@@ -280,6 +280,14 @@ with a pending question among its own clauses.
 - Problem: Stated unconditionally, but a few lines later `syms` is 'REQUIRED for the |C| >= 3 case' and overrides the default, so the rejection must apply only when no `syms` is present; the table under 'two refusals' says so, this bullet does not.
 - Ruling: (pending)
 
+## Q-116 CONFORMANCE_SPEC.md §5.5.8 — direct equality keys on ragged and derived ranges
+- Phase 3. The inventory entry is `conf.5.5.8.key-column-polymorphic`.
+- §5.5.8 lists loop symbols and their index sets as key names and assigns key values for categorical and interval sets. May a direct key name a ragged or derived range too? If it may, which value does it compare? Ordinary ragged ranges bind positions within each parent row. A `distinct` producer instead binds the actual members (esm-spec §4.3.1). A position can repeat across parent rows, so a ragged match set also needs a rule for identifying the parent tuple. Derived ranges have dense positions and can expose their sorted keys in a `member_factor` array (CONFORMANCE_SPEC §5.5.6).
+- The separate data-column spelling names a declared rank-one build-time array. Its stored values give the keys once the array and its axis are materialized. For a ragged set, the padded `values` factor has parent axes plus a slot axis, so that factor itself lacks the rank-one shape required by §5.5.8.
+- Static probes distinguish the possible readings. Summing matched IDs against the derived keys `[1, 2, 4, 9]` gives 16 using members and 10 using positions. For ragged lengths `[2, 1, 0]` and member rows `[[4, 2], [3, 0], [0, 0]]`, summing `member * matching_id` over each parent gives `[20, 9, 0]` using members and `[8, 3, 0]` using positions. Native Julia, Python and Rust and the Lean adapter declined both the loop symbol and the index-set name for each kind. Julia reports `E_TREEWALK_JOIN_KEY_KIND`. All four returned the member-based values using the explicit filters `index(src_cell_of_ppl, d) == j` and `index(values, i, k) == j`. The shared ragged scatter tier also tests an equality filter over a gathered member. [Ragged scatter fixture](../tests/conformance/faq_equality_scatter/fixtures/ragged_contracted_parent.esm)
+- With `on: [["src_cell_of_ppl", "j"]]` over the produced axis, native Python and Rust returned 16. Julia again reported `E_TREEWALK_JOIN_KEY_KIND`, and Lean refused the derived axis. All four returned 16 when the key column was a computed observed on a separate interval of length four, with each row reading `index(src_cell_of_ppl, r)`. The derived source is the [overlap distinct fixture](../tests/conformance/static_array_semantics/fixtures/overlap_distinct_point_rect.esm).
+- Pending ruling on the legality of the direct spellings and, if excluded, the diagnostic and phase of refusal.
+
 ## Q-39 CONFORMANCE_SPEC.md §5.8.5: bin key integer
 - Clauses: `conf.5.8.5.bin-key-integer`
 - Phase: 3

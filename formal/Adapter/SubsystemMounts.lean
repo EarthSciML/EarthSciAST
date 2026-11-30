@@ -1,0 +1,410 @@
+import Adapter.OperatorImports
+import Adapter.CouplingRewrite
+import Esm.Document.Source.MarkdownDoc
+import Esm.Document.Source.TypstDoc
+
+/-! Local subsystem mounts (esm-spec §4.7 and §9.7.10). Close and lower each
+file in its own vocabulary, then rename and merge its axes at the edge. -/
+
+namespace Adapter.SubsystemMounts
+
+open Esm.Document (Json)
+open Esm.Rewrite
+open Esm.Rewrite.Imports
+open System (FilePath)
+
+abbrev ScopePath := List String
+abbrev Additions := List (ScopePath × List Json)
+abbrev LowerMounted := (resolved authored : Json) → Except Failure Json
+
+private abbrev Loader := StateT (List ScopePath) (ExceptT Failure IO)
+
+private structure Source where
+  path : FilePath
+  identity : String
+
+private inductive Kind where
+  | model | reaction
+  deriving BEq
+
+private def sectionName : Kind → String
+  | .model => "models"
+  | .reaction => "reaction_systems"
+
+private def kindOf (component : Json) : Kind :=
+  if (get component "species").isSome || (get component "reactions").isSome then .reaction
+  else .model
+
+private structure Target where
+  kind : Kind
+  name : String
+  path : Option ScopePath
+  edgeImports : List Json
+  laterImports : List Json
+  inheritedRules : Entries
+  inheritedAxes : Entries
+
+private structure FileScope where
+  document : Json
+  ownAxes : List String
+
+private structure ComponentScope where
+  path : Option ScopePath
+  ownInjection : List Json := []
+  inheritedRules : Entries := []
+
+private def childScope (scope : ComponentScope) (name : String) : ComponentScope :=
+  { path := scope.path.map (· ++ [name]), inheritedRules := scope.inheritedRules }
+
+private def liftResult {α : Type} (result : Except Failure α) : Loader α :=
+  match result with
+  | .ok value => pure value
+  | .error error => throw error
+
+private def liftMeta {α : Type} (result : Except Metaparameters.Error α) : Loader α :=
+  liftResult (result.mapError fun error => ⟨error.code, error.detail⟩)
+
+private def readError (detail : String) : Failure :=
+  ⟨"unresolved_subsystem_ref", detail⟩
+
+private def canonicalPath (path : FilePath) : IO (Except Failure FilePath) := do
+  try return .ok (← IO.FS.realPath path)
+  catch error => return .error (readError s!"{path}: {error}")
+
+private def resolveRef (source : Source) (ref : String) : Loader Source := do
+  let relative := FilePath.mk ref
+  let ref ← if source.identity.startsWith "esm:" && !ref.startsWith "esm:" && !relative.isAbsolute then
+    match relative.components.filter (· != ".") with
+    | [name] => pure ("esm:std/" ++ name)
+    | _ => throw (readError ref)
+  else pure ref
+  if ref.contains ':' && !ref.startsWith "esm:" then
+    throw (readError s!"URL refs are unavailable: {ref}")
+  let result ← (LibraryPath.resolve (source.path.parent.getD ".") ref).run
+  let path ← liftResult (result.mapError readError)
+  let canonical ← liftResult (← canonicalPath path)
+  return ⟨canonical, if ref.startsWith "esm:" then ref else canonical.toString⟩
+
+private def required (value : Option Json) (detail : String) : Except String Json :=
+  match value with
+  | some value => .ok value
+  | none => .error detail
+
+private def readDocument (source : Source) : IO (Except Failure Json) := do
+  try
+    let input ← IO.FS.readFile source.path
+    let parsed := match source.path.extension with
+      | some "md" => required (Esm.Document.Source.Md.parseMd input) "invalid ESM Markdown"
+      | some "typ" => required (Esm.Document.Source.Typ.parseTyp input) "invalid ESM Typst"
+      | _ => OrderedJson.parse input
+    return parsed.map (Doc.spellRules false · (omitFaqDefaults := false))
+      |>.mapError (fun error => readError s!"{source.path}: {error}")
+  catch error => return .error (readError s!"{source.path}: {error}")
+
+private def selectComponent (source : Source) (document edge : Json) (expected : Option Kind) :
+    Loader (Kind × String) := do
+  if (get document "operators").isSome then
+    throw ⟨"subsystem_ref_is_operator_library", source.path.toString⟩
+  if (get document "coupling_roles").isSome || (get document "kind" >>= string?) == some "coupling_library" then
+    throw ⟨"subsystem_ref_is_coupling_library", source.path.toString⟩
+  unless (get document "esm" >>= string?).isSome && (get document "metadata").isSome &&
+      (get document "kind").isNone do
+    throw (readError s!"{source.path}: expected a component file with esm and metadata")
+  let components := [Kind.model, .reaction].flatMap fun kind =>
+    (entries document (sectionName kind)).map fun (name, _) => (kind, name)
+  let model := get edge "model"
+  let reaction := get edge "reaction_system"
+  if model.isSome && reaction.isSome then throw (readError s!"{source.path}: multiple component selectors")
+  if let some (kind, selector) := (model.map (Kind.model, ·)).orElse (fun _ => reaction.map (Kind.reaction, ·)) then
+    let .str name := selector | throw (readError s!"{source.path}: component selector must be a string")
+    if expected.any (· != kind) || !components.contains (kind, name) then
+      throw (readError s!"{source.path}: unknown component {name}")
+    return (kind, name)
+  let candidates := components.filter fun (kind, _) => expected.all (· == kind)
+  match candidates with
+  | [(kind, name)] =>
+    if expected.any (· != kind) then throw (readError s!"{source.path}: component has the wrong kind")
+    return (kind, name)
+  | [] => throw (readError s!"{source.path}: no model or reaction system")
+  | _ =>
+    if expected == some .reaction then throw (readError s!"{source.path}: multiple reaction systems")
+    throw ⟨"ambiguous_subsystem_ref", source.path.toString⟩
+
+private def imports (node : Json) : Except Failure (List Json) :=
+  match get node "operator_imports" with
+  | none => .ok []
+  | some (.arr rules) => .ok rules
+  | _ => .error ⟨"invalid_document", "operator_imports must be an array"⟩
+
+private def anchorImport (source : Source) (item : Json) : Except Failure Json := do
+  let some (.str ref) := get item "ref"
+    | throw ⟨"invalid_document", "mount operator import has no ref"⟩
+  let path := FilePath.mk ref
+  if ref.contains ':' || path.isAbsolute then return item
+  if source.identity.startsWith "esm:" then
+    match path.components.filter (· != ".") with
+    | [name] => return set item "ref" (.str ("esm:std/" ++ name))
+    | _ => throw ⟨"operator_import_unresolved", ref⟩
+  return set item "ref" (.str ((source.path.parent.getD ".") / path).toString)
+
+private def atPath (additions : Additions) (path : Option ScopePath) : List Json :=
+  additions.flatMap fun (target, rules) => if some target == path then rules else []
+
+private def scopeFor (additions : Additions) (mount : Option Target) (kind : Kind) (name : String) :
+    ComponentScope :=
+  let (path, injected, inheritedRules) := match mount with
+    | none => (some [name], [], [])
+    | some target =>
+      if target.kind == kind && target.name == name then
+        (target.path, target.edgeImports ++ target.laterImports, target.inheritedRules)
+      else (none, [], [])
+  -- The edge has already picked up its target's coupling injections. Do not
+  -- pick them up a second time when entering the physical file at its alias.
+  { path, ownInjection := if mount.isSome then injected else atPath additions path, inheritedRules }
+
+private def childWithAdditions (additions : Additions) (scope : ComponentScope) (name : String) :
+    ComponentScope :=
+  let child := childScope scope name
+  { child with ownInjection := atPath additions child.path }
+
+private def updateEntries (node : Json) (key : String) (values : Entries) : Json :=
+  if values.isEmpty && (get node key).isNone then node else set node key (.obj values)
+
+private partial def decorate (additions : Additions) (scope : ComponentScope) (node : Json) :
+    Except Failure Json := do
+  if (get node "ref").isSome then return node
+  let injected := scope.ownInjection
+  let node ← if injected.isEmpty then pure node
+    else pure (set node "operator_imports" (.arr ((← imports node) ++ injected)))
+  let children ← (entries node "subsystems").mapM fun (name, child) => do
+    return (name, ← decorate additions (childWithAdditions additions scope name) child)
+  return updateEntries node "subsystems" children
+
+private def readRenames (edge : Json) : Except Failure Renames := do
+  let .obj authored := (get edge "index_set_rename").getD (.obj [])
+    | throw ⟨"operator_import_rename_invalid", "index_set_rename"⟩
+  authored.mapM fun (name, value) => do
+    let .str target := value | throw ⟨"operator_import_rename_invalid", name⟩
+    unless validIdentifier target do throw ⟨"operator_import_rename_invalid", target⟩
+    return (name, target)
+
+private def checkRenames (renames : Renames) (ownAxes : List String) (allAxes : Entries) :
+    Except Failure Unit := do
+  for (name, _) in renames do
+    unless ownAxes.contains name do throw ⟨"subsystem_index_set_rename_unknown_name", name⟩
+  let targets := allAxes.map fun (name, _) => (renames.lookup name).getD name
+  unless targets.eraseDups.length == targets.length do
+    throw ⟨"operator_import_rename_collision", ", ".intercalate targets⟩
+
+private partial def matchedDependencies (registry : Entries) (seen pending : List String) : List String :=
+  match pending with
+  | [] => seen
+  | name :: rest =>
+    if seen.contains name then matchedDependencies registry seen rest
+    else
+      let body := registry.lookup name >>= (get · "body")
+      let dependencies := body.map (fun value => (referenceSites value).filterMap (get · "name" >>= string?))
+      matchedDependencies registry (name :: seen) (dependencies.getD [] ++ rest)
+
+private def inheritedMatches (own inherited : Entries) : Entries :=
+  let sources := own.filterMap fun (name, rule) =>
+    if (get rule "match").isSome then some name else none
+  let keep := matchedDependencies own [] sources
+  own.filter (fun (name, _) => keep.contains name) ++
+    inherited.filter (fun (name, _) => (own.lookup name).isNone)
+
+private def renameKey (renames : Renames) (name : String) : String :=
+  (renames.lookup name).getD name
+
+private def renameAxes (renames : Renames) (axes : Entries) : Entries :=
+  if renames.isEmpty then axes else axes.map fun (name, axis) =>
+    (renameKey renames name, renameAxisDeclaration renames axis)
+
+private def appendVisible (own inherited : Entries) : Entries :=
+  own ++ inherited.filter (fun (key, _) => (own.lookup key).isNone)
+
+private partial def renameComponent (renames : Renames) : Json → Json
+  | .arr values => .arr (values.map (renameComponent renames))
+  | node@(.obj fields) =>
+    if (get node "op").isSome then renameExpressionAxes renames node
+    else .obj (fields.map fun (name, value) => (name,
+      match name with
+      | "operators" => .obj ((objectFields value).map fun (key, decl) =>
+          (key, renameDefinitionAxes renames key decl))
+      | "coords" => .obj ((objectFields value).map fun (key, item) => (renameKey renames key, item))
+      | "shape" => renameShape renames value
+      | "gated_by" =>
+        match value with | .str axis => .str (renameKey renames axis) | _ => value
+      | "variables" | "parameters" | "subsystems" | "species" =>
+        .obj ((objectFields value).map fun (key, item) => (key, renameComponent renames item))
+      | "attrs" | "metadata" | "description" => value
+      | _ => renameComponent renames value))
+  | value => value
+
+private def comparableAxis (axis : Json) : Json :=
+  match get axis "records" with
+  | some (.bool false) => remove axis "records"
+  | _ => axis
+
+private def mergeAxes (earlier later : Entries) : Except Failure Entries :=
+  later.foldlM (init := earlier) fun merged (name, axis) => do
+    match merged.lookup name with
+    | none => return merged ++ [(name, axis)]
+    | some previous =>
+      unless sameValue (comparableAxis previous) (comparableAxis axis) do
+        throw ⟨"subsystem_index_set_conflict", name⟩
+      return merged
+
+private def declaredPrecision (document : Json) : Option Json :=
+  get document "domain" >>= (get · "element_type")
+
+private def rootPrecision (document : Json) : Option Json :=
+  match (get document "esm" >>= string?).map (·.splitOn ".") with
+  | some (major :: minor :: _) =>
+    if major.toNat?.any (· < 2) || (major == "2" && minor.toNat?.any (· < 4)) then
+      some (.str "Float64")
+    else none
+  | _ => none
+
+private partial def carryPrecision (kind : Kind) (name : String) (precision component : Json) :
+    Except Failure Json := do
+  if kind == .reaction then throw ⟨"element_type_uncarried", name⟩
+  let declarations := (entries component "variables").map fun (key, decl) =>
+    (key, if (get decl "element_type").isSome then decl else set decl "element_type" precision)
+  let children ← (entries component "subsystems").mapM fun (key, child) => do
+    return (key, ← carryPrecision (kindOf child) (s!"{name}.{key}") precision child)
+  return updateEntries (updateEntries component "variables" declarations) "subsystems" children
+
+private structure Context where
+  lowerMounted : LowerMounted
+  additions : Additions
+
+private structure Environment where
+  source : Source
+  stack : List String
+  values : Metaparameters.Bindings
+  precision : Option Json
+  enums : Json
+  inheritedAxes : Entries
+
+mutual
+
+private partial def loadScope (context : Context) (source : Source) (stack : List String)
+    (authored : Json) (target : Option Target) (overrides : Metaparameters.Bindings)
+    (parentPrecision : Option Json) : Loader FileScope := do
+  let (authoredAdditions, original) ← liftResult (CouplingRewrite.collect source.path authored)
+  let rebased := match target with
+    | none => authoredAdditions
+    | some target =>
+      authoredAdditions.filterMap fun (path, rules) => do
+        let leading :: remaining := path | none
+        if leading != target.name then none
+        else target.path.map fun mountPath => (mountPath ++ remaining, rules)
+  let context := {context with additions := rebased ++ context.additions}
+  let target := target.map fun target =>
+    {target with laterImports := atPath rebased target.path ++ target.laterImports}
+  let mut prepared := original
+  for kind in [Kind.model, .reaction] do
+    let key := sectionName kind
+    let components ← (entries original key).mapM fun (name, node) => do
+      return (name, ← liftResult (decorate context.additions
+        (scopeFor context.additions target kind name) node))
+    prepared := updateEntries prepared key components
+  let (closed, values) ← liftResult (← OperatorImports.resolveScope source.path prepared overrides (deferAxisSizes := true))
+  let ownAxes := (entries closed "index_sets").map Prod.fst
+  let precision := (declaredPrecision closed).orElse fun _ => parentPrecision
+  let inheritedAxes := target.map (·.inheritedAxes) |>.getD []
+  let env : Environment :=
+    ⟨source, source.identity :: stack, values, precision, (get closed "enums").getD .null, inheritedAxes⟩
+  let mut axes := entries closed "index_sets"
+  let mut resolved := closed
+  for kind in [Kind.model, .reaction] do
+    let key := sectionName kind
+    let mut components := []
+    for (name, node) in entries closed key do
+      let scope := scopeFor context.additions target kind name
+      let (component, nextAxes) ← loadNode context env scope name node (some kind) axes
+      components := components ++ [(name, component)]
+      axes := nextAxes
+    resolved := updateEntries resolved key components
+  let folded ← liftMeta (Metaparameters.foldIndexSets axes values (strict := target.isNone))
+  let hasAxes := (get resolved "index_sets").isSome || !folded.isEmpty
+  let withAxes := updateEntries resolved "index_sets" (appendVisible folded inheritedAxes)
+  let lowered ← if target.isSome then liftResult (context.lowerMounted withAxes authored) else pure withAxes
+  let result := if hasAxes then set lowered "index_sets" (.obj folded) else remove lowered "index_sets"
+  return ⟨result, ownAxes⟩
+
+private partial def loadNode (context : Context) (env : Environment) (scope : ComponentScope)
+    (name : String) (node : Json) (expected : Option Kind) (axes : Entries) : Loader (Json × Entries) := do
+  if let some path := scope.path then modify fun seen => path :: seen
+  if let some ref := get node "ref" then
+    let .str ref := ref | throw (readError s!"{name}: ref must be a string")
+    if (get node "url_substitutions").isSome then
+      throw (readError s!"{name}: url_substitutions are unavailable in the rewrite adapter")
+    let source ← resolveRef env.source ref
+    if env.stack.contains source.identity then
+      throw (readError (" → ".intercalate (env.stack.reverse ++ [source.identity])))
+    let authored ← liftResult (← readDocument source)
+    let (kind, targetName) ← selectComponent source authored node expected
+    let explicit ← liftResult (imports node >>= List.mapM (anchorImport env.source))
+    let values ← liftMeta (Metaparameters.edgeBindings node (env.values.map Prod.fst) env.values (strict := true))
+    let renames ← liftResult (readRenames node)
+    -- Interpret an ancestor rule at this leaf using the leaf's spelling for
+    -- renamed axes. The outgoing component is rewritten in the opposite direction.
+    let incomingNames := renames.map Prod.swap
+    let inheritedRules := if incomingNames.isEmpty then scope.inheritedRules
+      else scope.inheritedRules.map fun (name, rule) => (name, renameDefinitionAxes incomingNames name rule)
+    let inheritedAxes := if inheritedRules.isEmpty then []
+      else renameAxes incomingNames (appendVisible axes env.inheritedAxes)
+    let target : Target := ⟨kind, targetName, scope.path, explicit, scope.ownInjection,
+      inheritedRules, inheritedAxes⟩
+    let mounted ← loadScope context source env.stack authored (some target) values env.precision
+    let some component := (entries mounted.document (sectionName kind)).lookup targetName
+      | throw (readError s!"{source.path}: lowering lost {targetName}")
+    let incoming := entries mounted.document "index_sets"
+    liftResult (checkRenames renames mounted.ownAxes incoming)
+    let incoming := renameAxes renames incoming
+    let incoming ← liftMeta (Metaparameters.foldIndexSets incoming env.values)
+    let axes ← liftResult (mergeAxes axes incoming)
+    let component := if renames.isEmpty then component else renameComponent renames component
+    let component ← match declaredPrecision authored with
+      | some precision =>
+        if env.precision.any (sameValue precision) then pure component
+        else liftResult (carryPrecision kind name precision component)
+      | none => pure component
+    let component := if expected.isSome then remove component "tests" else component
+    return (component, axes)
+  let own := entries node "operators"
+  let transferable := inheritedMatches own scope.inheritedRules
+  let transferable ← liftResult (LibraryEnums.lowerOwnBodies env.source.path.toString env.enums transferable)
+  let scope := {scope with inheritedRules := transferable}
+  let mut children := []
+  let mut axes := axes
+  for (childName, child) in entries node "subsystems" do
+    let childScope := childWithAdditions context.additions scope childName
+    let (child, nextAxes) ← loadNode context env childScope childName child none axes
+    children := children ++ [(childName, child)]
+    axes := nextAxes
+  let visible := own ++ transferable.filter (fun (name, _) => (own.lookup name).isNone)
+  let node := updateEntries node "operators" visible
+  return (updateEntries node "subsystems" children, axes)
+
+end
+
+/-- Load local mount edges and their operator imports. The hook lowers an
+external file in its lexical vocabulary before splicing a selected component. -/
+def resolve (source : FilePath) (document : Json) (lowerMounted : LowerMounted)
+    (additions : Additions := []) : IO (Except Failure Json) := do
+  let path ← try IO.FS.realPath source
+    catch error => return .error (readError s!"{source}: {error}")
+  let action : Loader Json := do
+    let resolved ← loadScope ⟨lowerMounted, additions⟩ ⟨path, path.toString⟩ []
+      document none [] (rootPrecision document)
+    let visited ← getThe (List ScopePath)
+    for (target, _) in additions do
+      unless visited.contains target do
+        throw ⟨"operator_inject_target_not_component", ".".intercalate target⟩
+    return resolved.document
+  (action.run []).run.map (·.map Prod.fst)
+
+end Adapter.SubsystemMounts
