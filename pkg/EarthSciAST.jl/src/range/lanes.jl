@@ -1105,6 +1105,7 @@ function _lane_carried(op::RhsProgram, kind::Symbol, S::Vector{String}, shapes, 
                 "zero (API_SPEC §5.8, \"Lanes\")"
         )
     end
+    through(via) = via === nothing ? "" : " through the observed '$via'"
     for eq in eqs
         tgt = _d_target(eq.lhs)
         if tgt === nothing
@@ -1113,8 +1114,7 @@ function _lane_carried(op::RhsProgram, kind::Symbol, S::Vector{String}, shapes, 
             for side in (eq.lhs, eq.rhs)
                 st, via = hit(side)
                 st === nothing && continue
-                throw(refuse(st, "an equation of the operator reads it" *
-                    (via === nothing ? "" : " through the observed '$via'")))
+                throw(refuse(st, "an equation of the operator reads it" * through(via)))
             end
             continue
         end
@@ -1126,8 +1126,7 @@ function _lane_carried(op::RhsProgram, kind::Symbol, S::Vector{String}, shapes, 
         end
         st, via = hit(eq.rhs)
         st === nothing && continue
-        throw(refuse(st, "the rule '$rule' reads it" *
-            (via === nothing ? "" : " through the observed '$via'")))
+        throw(refuse(st, "the rule '$rule' reads it" * through(via)))
     end
     return carried, union(carried, keys(taint))
 end
