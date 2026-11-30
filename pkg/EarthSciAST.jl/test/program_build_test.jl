@@ -341,6 +341,120 @@ end
     end
 end
 
+# A field `ic` whose right-hand side reads an observed that no equation of
+# motion reads: the whole-model program's selection keeps that observed, so
+# the program build evaluates the `ic` as the default build does
+# (esm-spec §11.4.2). Bare and `faq` spellings.
+function _pbt_ic_observed_doc(faq_ic::Bool)
+    ic_rhs = faq_ic ? Dict(
+            "op" => "faq", "args" => Any[], "output_idx" => Any["i", "j"],
+            "ranges" => Dict("i" => Dict("from" => "lev"), "j" => Dict("from" => "bin")),
+            "expr" => Dict("op" => "index", "args" => Any["aw0", "i"])
+        ) : "aw0"
+    return Dict{String, Any}(
+        "esm" => "2.5.0",
+        "metadata" => Dict("name" => "m"),
+        "index_sets" => Dict(
+            "lev" => Dict("kind" => "interval", "size" => 2),
+            "bin" => Dict("kind" => "interval", "size" => 3)
+        ),
+        "models" => Dict(
+            "K" => Dict(
+                "variables" => Dict(
+                    "aw" => Dict("type" => "unknown", "shape" => ["lev", "bin"]),
+                    "aw0" => Dict("type" => "unknown", "shape" => ["lev"]),
+                    "rh" => Dict("type" => "parameter", "shape" => ["lev"], "default" => [90.0, 80.0])
+                ),
+                "equations" => Any[
+                    Dict(
+                        "lhs" => Dict("op" => "D", "args" => ["aw"], "wrt" => "t"),
+                        "rhs" => Dict(
+                            "op" => "faq", "args" => Any[], "output_idx" => Any["i", "j"],
+                            "ranges" => Dict("i" => Dict("from" => "lev"), "j" => Dict("from" => "bin")),
+                            "expr" => Dict("op" => "-", "args" => Any[Dict("op" => "index", "args" => Any["aw", "i", "j"])])
+                        )
+                    ),
+                    Dict("lhs" => Dict("op" => "ic", "args" => ["aw"]), "rhs" => ic_rhs),
+                    Dict(
+                        "lhs" => "aw0",
+                        "rhs" => Dict(
+                            "op" => "faq", "args" => Any[], "output_idx" => Any["i"],
+                            "ranges" => Dict("i" => Dict("from" => "lev")),
+                            "expr" => Dict("op" => "*", "args" => Any[0.01, Dict("op" => "index", "args" => Any["rh", "i"])])
+                        )
+                    ),
+                ]
+            )
+        )
+    )
+end
+
+@testset "program_build: a field ic that reads an observed" begin
+    for faq_ic in (false, true)
+        base = esm_problem(_pbt_ic_observed_doc(faq_ic), (0.0, 1.0); compiler = :native)
+        shared = esm_problem(_pbt_ic_observed_doc(faq_ic), (0.0, 1.0); compiler = :native, program_build = true)
+        @test shared.u0 == base.u0 == [0.9, 0.8, 0.9, 0.8, 0.9, 0.8]
+    end
+end
+
+# The same for a scalar state whose start reads the observed `x0` only through
+# a template body (`:template`) or an initialization equation that is not an
+# explicit `ic` (`:init`); `:state` has `x0` read the state `y`, which the
+# selection refuses as the start of the run does.
+function _pbt_ic_scalar_doc(kind::Symbol)
+    vars = Dict{String, Any}(
+        "x" => Dict("type" => "unknown"),
+        "x0" => Dict("type" => "unknown"),
+        "k" => Dict("type" => "parameter", "default" => 90.0)
+    )
+    eqs = Any[Dict("lhs" => Dict("op" => "D", "args" => ["x"], "wrt" => "t"), "rhs" => jop("-", "x"))]
+    x0_rhs = jop("*", 0.01, "k")
+    model = Dict{String, Any}("variables" => vars, "equations" => eqs)
+    if kind === :template
+        model["expression_templates"] = Dict(
+            "start" => Dict("params" => ["s"], "body" => jop("*", "s", "x0"))
+        )
+        push!(
+            eqs, Dict(
+                "lhs" => Dict("op" => "ic", "args" => ["x"]),
+                "rhs" => Dict(
+                    "op" => "apply_expression_template", "name" => "start",
+                    "bindings" => Dict("s" => 1.0), "args" => Any[]
+                )
+            )
+        )
+    else
+        # `y` starts at 1: the `ic(y)` read makes `:init`'s equation for `x`
+        # an initialization equation in solved form, not an explicit `ic`.
+        vars["y"] = Dict("type" => "unknown")
+        push!(eqs, Dict("lhs" => Dict("op" => "D", "args" => ["y"], "wrt" => "t"), "rhs" => jop("-", "y")))
+        push!(eqs, Dict("lhs" => Dict("op" => "ic", "args" => ["y"]), "rhs" => 1.0))
+        x_rhs = kind === :init ? jop("*", "x0", Dict("op" => "ic", "args" => ["y"])) : "x0"
+        push!(eqs, Dict("lhs" => Dict("op" => "ic", "args" => ["x"]), "rhs" => x_rhs))
+        kind === :state && (x0_rhs = jop("*", 0.01, "y"))
+    end
+    push!(eqs, Dict("lhs" => "x0", "rhs" => x0_rhs))
+    return Dict{String, Any}(
+        "esm" => "2.5.0", "metadata" => Dict("name" => "m"), "models" => Dict("K" => model)
+    )
+end
+
+@testset "program_build: a scalar start that reads an observed indirectly" begin
+    for kind in (:template, :init)
+        base = esm_problem(_pbt_ic_scalar_doc(kind), (0.0, 1.0); compiler = :native)
+        shared = esm_problem(_pbt_ic_scalar_doc(kind), (0.0, 1.0); compiler = :native, program_build = true)
+        @test shared.u0 == base.u0
+        @test 0.9 in base.u0
+    end
+    err = try
+        esm_problem(_pbt_ic_scalar_doc(:state), (0.0, 1.0); compiler = :native, program_build = true)
+        nothing
+    catch e
+        e
+    end
+    @test err isa EarthSciAST.EarthSciASTError && occursin("ic_reads_state", sprint(showerror, err))
+end
+
 # Counting const providers, and gated ones that serve a selection.
 mutable struct _PbtGated
     full::Array{Float64, 3}
