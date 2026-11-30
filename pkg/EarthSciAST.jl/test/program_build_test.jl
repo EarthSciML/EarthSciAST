@@ -341,6 +341,62 @@ end
     end
 end
 
+# A field `ic` whose right-hand side reads an observed that no equation of
+# motion reads: the whole-model program's selection keeps that observed, so
+# the program build evaluates the `ic` as the default build does
+# (esm-spec §11.4.2). Bare and `faq` spellings.
+function _pbt_ic_observed_doc(faq_ic::Bool)
+    ic_rhs = faq_ic ? Dict(
+            "op" => "faq", "args" => Any[], "output_idx" => Any["i", "j"],
+            "ranges" => Dict("i" => Dict("from" => "lev"), "j" => Dict("from" => "bin")),
+            "expr" => Dict("op" => "index", "args" => Any["aw0", "i"])
+        ) : "aw0"
+    return Dict{String, Any}(
+        "esm" => "2.5.0",
+        "metadata" => Dict("name" => "m"),
+        "index_sets" => Dict(
+            "lev" => Dict("kind" => "interval", "size" => 2),
+            "bin" => Dict("kind" => "interval", "size" => 3)
+        ),
+        "models" => Dict(
+            "K" => Dict(
+                "variables" => Dict(
+                    "aw" => Dict("type" => "unknown", "shape" => ["lev", "bin"]),
+                    "aw0" => Dict("type" => "unknown", "shape" => ["lev"]),
+                    "rh" => Dict("type" => "parameter", "shape" => ["lev"], "default" => [90.0, 80.0])
+                ),
+                "equations" => Any[
+                    Dict(
+                        "lhs" => Dict("op" => "D", "args" => ["aw"], "wrt" => "t"),
+                        "rhs" => Dict(
+                            "op" => "faq", "args" => Any[], "output_idx" => Any["i", "j"],
+                            "ranges" => Dict("i" => Dict("from" => "lev"), "j" => Dict("from" => "bin")),
+                            "expr" => Dict("op" => "-", "args" => Any[Dict("op" => "index", "args" => Any["aw", "i", "j"])])
+                        )
+                    ),
+                    Dict("lhs" => Dict("op" => "ic", "args" => ["aw"]), "rhs" => ic_rhs),
+                    Dict(
+                        "lhs" => "aw0",
+                        "rhs" => Dict(
+                            "op" => "faq", "args" => Any[], "output_idx" => Any["i"],
+                            "ranges" => Dict("i" => Dict("from" => "lev")),
+                            "expr" => Dict("op" => "*", "args" => Any[0.01, Dict("op" => "index", "args" => Any["rh", "i"])])
+                        )
+                    ),
+                ]
+            )
+        )
+    )
+end
+
+@testset "program_build: a field ic that reads an observed" begin
+    for faq_ic in (false, true)
+        base = esm_problem(_pbt_ic_observed_doc(faq_ic), (0.0, 1.0); compiler = :native)
+        shared = esm_problem(_pbt_ic_observed_doc(faq_ic), (0.0, 1.0); compiler = :native, program_build = true)
+        @test shared.u0 == base.u0 == [0.9, 0.8, 0.9, 0.8, 0.9, 0.8]
+    end
+end
+
 # Counting const providers, and gated ones that serve a selection.
 mutable struct _PbtGated
     full::Array{Float64, 3}

@@ -121,19 +121,32 @@ function _select_flat(
         end
     end
     reached = Set{String}()
-    todo = collect(roots)
-    while !isempty(todo)
-        n = pop!(todo)
-        n in reached && continue
-        push!(reached, n)
-        for d in get(defs, n, ASTExpr[])
-            for r in _referenced_var_names(d)
-                r in reached || push!(todo, r)
+    function reach!(todo)
+        while !isempty(todo)
+            n = pop!(todo)
+            n in reached && continue
+            push!(reached, n)
+            for d in get(defs, n, ASTExpr[])
+                for r in _referenced_var_names(d)
+                    r in reached || push!(todo, r)
+                end
             end
         end
+        return reached
     end
+    reach!(collect(roots))
     R = Set{String}(n for n in reached if haskey(states, n))
     live_states = union(W, R)
+    # A kept state's field initial condition (`flat.field_ics`, filed apart
+    # from `equations`) is evaluated at the start of the run and may read
+    # observeds over parameters (esm-spec §11.4.2): those stay too, or the
+    # build of the selection has no definition for them. An `ic` reads no
+    # state (`ic_reads_state`), so the live states do not change.
+    ic_reads = Set{String}()
+    for (s, rhs) in flat.field_ics
+        s in live_states && _referenced_var_names(rhs, ic_reads)
+    end
+    reach!(collect(setdiff(ic_reads, reached)))
     live = union(reached, live_states)
     # ---- drop what no kept rule reaches ----
     eqs2 = Equation[]
