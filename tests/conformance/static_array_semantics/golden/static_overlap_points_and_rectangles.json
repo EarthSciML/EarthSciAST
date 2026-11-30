@@ -98,6 +98,30 @@
       "assertion_idx": 16,
       "variable": "point_total",
       "actual": 31.0
+    },
+    {
+      "test_id": "probe",
+      "assertion_idx": 17,
+      "variable": "diagonal_map[1]",
+      "actual": 0.0
+    },
+    {
+      "test_id": "probe",
+      "assertion_idx": 18,
+      "variable": "diagonal_map[2]",
+      "actual": 2.0
+    },
+    {
+      "test_id": "probe",
+      "assertion_idx": 19,
+      "variable": "diagonal_map[3]",
+      "actual": 0.0
+    },
+    {
+      "test_id": "probe",
+      "assertion_idx": 20,
+      "variable": "diagonal_total",
+      "actual": 106.0
     }
   ]
 }

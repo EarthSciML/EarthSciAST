@@ -1013,8 +1013,6 @@ def joinPartners (gates : List JoinGate) (ranges : List (FaqRange α)) (env : En
       return JoinPartners.ofKeys le pair (← joinRows pair.left ranges env)
         (← joinRows pair.right ranges env)
     | .overlap gate => do
-      unless gate.source.symbol != gate.target.symbol do
-        throw (.typeError "overlap needs distinct source and target ranges")
       let eps : α := Lits.ofDec gate.epsMantissa gate.epsExponent
       unless gate.epsMantissa ≥ 0 && !isNaN eps && (Lits.infinitySign eps).isNone do
         throw (.typeError "overlap eps must be finite and nonnegative")

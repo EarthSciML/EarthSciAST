@@ -294,8 +294,8 @@ end
 # (a `min`/`prod` fold, a body not zero off the overlap) both compilers give the
 # gated answer (`geom_overlap_drive_test.jl`).
 #
-# Nested geometry reductions use the same membership test. They retain the
-# dense contraction's iteration order.
+# Nested geometry reductions also drive two contracted axes from candidate
+# pairs in the dense contraction's iteration order.
 
 # The clause is part of the document's meaning, so every compiler applies it.
 # Off (`compiler=:interpreter`), the gate is applied as a per-tuple membership

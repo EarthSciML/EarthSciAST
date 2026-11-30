@@ -3469,8 +3469,8 @@ def _eval_faq_overlap_driven(
     if ov is None:
         return _decline(tier, "no join clause resolved to an overlap gate")
     axis_of = {s: a for a, s in enumerate(all_syms)}
-    if ov.sym_l == ov.sym_r or ov.sym_l not in axis_of or ov.sym_r not in axis_of:
-        return _decline(tier, "the overlap gate's two symbols are not two distinct range axes")
+    if ov.sym_l not in axis_of or ov.sym_r not in axis_of:
+        return _decline(tier, "an overlap symbol has no range axis")
     if any(len(set(r)) != len(r) for r in all_ranges):
         return _decline(tier, "a range repeats a value, so a candidate has no unique position")
     n_out = int(np.prod(out_shape, dtype=np.int64))
@@ -3478,15 +3478,18 @@ def _eval_faq_overlap_driven(
         return np.full(out_shape, empty_zero, dtype=float)
 
     # Candidate pairs -> axis indices of the two gated symbols.
+    left_axis, right_axis = axis_of[ov.sym_l], axis_of[ov.sym_r]
     pairs = ov.candidates.pair_array()
-    fl, il = _value_positions(all_ranges[axis_of[ov.sym_l]], pairs[:, 0])
-    fr, ir = _value_positions(all_ranges[axis_of[ov.sym_r]], pairs[:, 1])
+    if left_axis == right_axis:
+        pairs = pairs[pairs[:, 0] == pairs[:, 1]]
+    fl, il = _value_positions(all_ranges[left_axis], pairs[:, 0])
+    fr, ir = _value_positions(all_ranges[right_axis], pairs[:, 1])
     keep = fl & fr
     il, ir = il[keep], ir[keep]
     # Product with every other axis, then sort into the per-cell walk's order.
     ndim = len(all_syms)
     cols: list[np.ndarray] = [np.empty(0, dtype=np.int64)] * ndim
-    other = [a for a in range(ndim) if a not in (axis_of[ov.sym_l], axis_of[ov.sym_r])]
+    other = [a for a in range(ndim) if a not in (left_axis, right_axis)]
     reps = int(np.prod([len(all_ranges[a]) for a in other], dtype=np.int64))
     if il.size * reps > _CONTRACTION_BOX_CAP:
         return _decline(
@@ -3494,8 +3497,9 @@ def _eval_faq_overlap_driven(
             f"{il.size * reps} candidate entries, over the {_CONTRACTION_BOX_CAP}-entry "
             f"materialization cap",
         )
-    cols[axis_of[ov.sym_l]] = np.repeat(il, reps)
-    cols[axis_of[ov.sym_r]] = np.repeat(ir, reps)
+    cols[left_axis] = np.repeat(il, reps)
+    if left_axis != right_axis:
+        cols[right_axis] = np.repeat(ir, reps)
     if other:
         grid = np.indices([len(all_ranges[a]) for a in other]).reshape(len(other), reps)
         for k, a in enumerate(other):
@@ -4011,10 +4015,6 @@ def _resolve_overlap_join(
         tgt_env = list(ov.get("tgt_env") or [])
         sym_l = _overlap_env_sym(src_env, sym_to_set, ctx, order)
         sym_r = _overlap_env_sym(tgt_env, sym_to_set, ctx, order, right=True)
-        if sym_l == sym_r:
-            raise NumpyInterpreterError(
-                f"overlap sides must resolve to distinct ranges, got {sym_l!r}"
-            )
         candidates = broad_phase.overlap_candidate_index(
             broad_phase.envelope_vectors_from_cols(
                 src_env, [_overlap_env_array(name, ctx) for name in src_env]

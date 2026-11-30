@@ -29,7 +29,10 @@
         "point_inflated": {"type": "unknown", "units": "1", "shape": ["boxes"]},
         "point_by_source": {"type": "unknown", "units": "1", "shape": ["points"]},
         "point_pairs": {"type": "unknown", "units": "1", "shape": ["points", "boxes"]},
-        "point_total": {"type": "unknown", "units": "1"}
+        "point_total": {"type": "unknown", "units": "1"},
+        "diagonal_x": {"type": "unknown", "shape": ["points"]},
+        "diagonal_map": {"type": "unknown", "units": "1", "shape": ["points"]},
+        "diagonal_total": {"type": "unknown", "units": "1"}
       },
       "equations": [
         {"lhs": "px", "rhs": {"op": "const", "args": [], "value": [0.5, 1, 1.5, 3.5, 4.5, 0.5, 10]}},
@@ -132,6 +135,29 @@
             ],
             "expr": {"op": "index", "args": ["weights", "i"]}
           }
+        },
+        {"lhs": "diagonal_x", "rhs": {"op": "const", "args": [], "value": [1, 1, 0.5, 3.5, 7, 0.5, 10]}},
+        {
+          "lhs": "diagonal_map",
+          "rhs": {
+            "op": "faq",
+            "args": ["px", "py", "diagonal_x"],
+            "output_idx": ["i"],
+            "ranges": {"i": {"from": "points"}},
+            "join": [{"overlap": {"src_env": ["px", "py"], "tgt_env": ["diagonal_x", "py"]}}],
+            "expr": {"op": "index", "args": ["weights", "i"]}
+          }
+        },
+        {
+          "lhs": "diagonal_total",
+          "rhs": {
+            "op": "faq",
+            "args": ["px", "py", "diagonal_x"],
+            "output_idx": [],
+            "ranges": {"i": {"from": "points"}},
+            "join": [{"overlap": {"src_env": ["px", "py"], "tgt_env": ["diagonal_x", "py"]}}],
+            "expr": {"op": "index", "args": ["weights", "i"]}
+          }
         }
       ],
       "tolerance": {"rel": 0, "abs": 0},
@@ -155,7 +181,11 @@
             {"variable": "point_pairs[3,2]", "time": 0, "expected": 0},
             {"variable": "point_pairs[5,2]", "time": 0, "expected": 52},
             {"variable": "point_pairs[7,2]", "time": 0, "expected": 0},
-            {"variable": "point_total", "time": 0, "expected": 31}
+            {"variable": "point_total", "time": 0, "expected": 31},
+            {"variable": "diagonal_map[1]", "time": 0, "expected": 0},
+            {"variable": "diagonal_map[2]", "time": 0, "expected": 2},
+            {"variable": "diagonal_map[3]", "time": 0, "expected": 0},
+            {"variable": "diagonal_total", "time": 0, "expected": 106}
           ]
         }
       ]

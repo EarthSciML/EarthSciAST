@@ -78,6 +78,7 @@ struct _GeoAggSpec
     exts::Vector{Int}
     gates::Union{Nothing, Vector{_GeoSlotGate}}
     overlaps::Union{Nothing, Vector{_GeoOverlapGate}}
+    pairs::Union{Nothing, Vector{Tuple{Int, Int}}}
     filter::Union{Nothing, _Node}
     body::_Node
     op::Symbol
@@ -292,6 +293,7 @@ function _geo_compile_agg(expr::OpExpr, g::_GeoCompileCtx)::_Node
     inner = _GeoCompileCtx(g.ctx, scope, setof, g.nslots, g.memo)
     gates = _geo_slot_gates(expr, inner)
     overlaps = _geo_overlap_gates(expr, g.ctx, scope, nothing)
+    pairs = _geo_nested_overlap_pairs(overlaps, slots, gates !== nothing && !isempty(gates))
     filt = expr.filter === nothing ? nothing : _geo_compile(expr.filter, inner)
     body = _geo_compile(expr.expr_body, inner)
     oplus, zero = _aggregate_oplus_identity(expr.semiring, expr.reduce)
@@ -308,7 +310,7 @@ function _geo_compile_agg(expr::OpExpr, g::_GeoCompileCtx)::_Node
     end
     return _mknode(
         kind = _NK_OP, op = :geo_agg,
-        payload = _GeoAggSpec(slots, exts, gates, overlaps, filt, body, Symbol(oplus), zero)
+        payload = _GeoAggSpec(slots, exts, gates, overlaps, pairs, filt, body, Symbol(oplus), zero)
     )
 end
 
@@ -529,8 +531,20 @@ function _geo_gather_from(src, c::Vector{_Node}, u, p, t, ::Type{T})::Float64 wh
     return Float64(arr[idxs...])
 end
 
-# Nested scalar aggregate (`:geo_agg`): the product loop — write the loop
-# slots, join-gate then filter, fold the body.
+# Return pairs in slot order and in the same visiting order as the dense fold.
+function _geo_nested_overlap_pairs(overlaps, slots, canonical)
+    (overlaps === nothing || length(slots) != 2 || _geom_overlap_drive_disabled()) &&
+        return nothing
+    driver = findfirst(g -> g.slot_l != g.slot_r, overlaps)
+    driver === nothing && return nothing
+    gate = overlaps[driver]
+    pairs = _overlap_sorted_pairs(gate.gate.candidates::_OverlapIndex)
+    source_first = gate.slot_l == slots[1]
+    source_first == canonical || (pairs = sort(pairs; by = reverse))
+    return source_first ? pairs : map(reverse, pairs)
+end
+
+# Nested scalar aggregate: bind each tuple, test the gates and filter, and fold.
 function _geo_eval_agg(spec::_GeoAggSpec, u, p, t, ::Type{T})::Float64 where {T}
     acc = spec.zero
     op = spec.op
@@ -538,7 +552,13 @@ function _geo_eval_agg(spec::_GeoAggSpec, u, p, t, ::Type{T})::Float64 where {T}
     gates = spec.gates
     filt = spec.filter
     body = spec.body
-    for tup in _agg_tuples(map(e -> 1:e, spec.exts), gates !== nothing && !isempty(gates))
+    if spec.overlaps !== nothing
+        visits = spec.pairs === nothing ? prod(spec.exts) : length(spec.pairs)
+        _count!(:geom_nested_overlap_visits, visits)
+    end
+    canonical = gates !== nothing && !isempty(gates)
+    tuples = spec.pairs === nothing ? _agg_tuples(map(e -> 1:e, spec.exts), canonical) : spec.pairs
+    for tup in tuples
         @inbounds for k in eachindex(slots)
             u[slots[k]] = Float64(tup[k])
         end
@@ -985,10 +1005,23 @@ function _geo_cg_agg(g::_GeoCG, n::_Node)
         _v = $body
         $fold
     end
-    # `Iterators.product` runs the first slot fastest: it is the innermost loop.
-    loop = inner
-    for i in eachindex(ks)
-        loop = Expr(:for, :($(ks[i]) = 1:$(sp.exts[i])), loop)
+    visits = nothing
+    if sp.pairs === nothing
+        # `Iterators.product` runs the first slot fastest, as the innermost loop.
+        loop = inner
+        for i in eachindex(ks)
+            loop = Expr(:for, :($(ks[i]) = 1:$(sp.exts[i])), loop)
+        end
+        if sp.overlaps !== nothing
+            visits = :(_count!(:geom_nested_overlap_visits, $(prod(sp.exts))))
+        end
+    else
+        i = get!(g.src_ix, sp.pairs) do
+            push!(g.srcs, sp.pairs)
+            length(g.srcs)
+        end
+        loop = Expr(:for, :($(Expr(:tuple, ks...)) = srcs[$i]), inner)
+        visits = :(_count!(:geom_nested_overlap_visits, length(srcs[$i])))
     end
     # The memo locals of this nest's level are declared here, outside its loops.
     decls = Any[]
@@ -998,6 +1031,7 @@ function _geo_cg_agg(g::_GeoCG, n::_Node)
     return quote
         let $acc = $(sp.zero)
             $(decls...)
+            $visits
             $loop
             $acc
         end

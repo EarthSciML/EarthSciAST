@@ -329,14 +329,25 @@ const A_IJ = _agg(
         end
     end
 
-    @testset "overlap membership survives nested geometry compilation" begin
+    @testset "nested overlap reductions visit candidate pairs" begin
         inner = _agg(
             String[], ["i" => "S", "j" => "T"], 1.0;
             join = _ovj(["src_poly"], ["tgt_poly"])
         )
         outer = _agg(["k"], ["k" => "K"], inner)
-        got = EA._materialize_geom_array(EA.expression_from_json(outer), copy(ENV0), nothing, IDX, SHAPES)
-        @test got == fill(4.0, 3)
+        rhs = EA.expression_from_json(outer)
+        idx = merge(IDX, Dict("K" => 65))
+        got, counts = EA.Internal.counting() do
+            EA._materialize_geom_array(rhs, copy(ENV0), nothing, idx, SHAPES)
+        end
+        ref, dense_counts = EA.Internal.counting() do
+            EA._with_compiler_plan(EA._compiler_plan(:interpreter)) do
+                EA._materialize_geom_array(rhs, copy(ENV0), nothing, idx, SHAPES)
+            end
+        end
+        @test got == ref == fill(4.0, 65)
+        @test counts[:geom_nested_overlap_visits] == 4 * 65
+        @test dense_counts[:geom_nested_overlap_visits] == 8 * 65
     end
 
     @testset "a driver still applies subsequent overlap gates" begin

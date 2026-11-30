@@ -137,6 +137,7 @@ private def positionsOf (order : List Int) : JoinPositions :=
 visiting order for accumulation and record the eligible starting positions. -/
 def JoinPartners.ofOverlapCandidates (left right : String) (leftOrder rightOrder : List Int)
     (candidates : List (Int × Int)) : JoinPartners :=
+  let candidates := if left == right then candidates.filter (fun (l, r) => l == r) else candidates
   let leftRanks := leftOrder.zipIdx.foldl (fun (m : Std.HashMap Int Nat) (i, rank) =>
     m.insert i rank) {}
   let rightRanks := rightOrder.zipIdx.foldl (fun (m : Std.HashMap Int Nat) (i, rank) =>

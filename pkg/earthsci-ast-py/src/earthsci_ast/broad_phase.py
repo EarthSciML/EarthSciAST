@@ -561,7 +561,7 @@ def overlap_drive_plan(
     * ``("pairs", sym_l, sym_r, pairs)`` — both gated symbols are free: bind
       them together from the candidate ``pairs``, product the rest.
     * ``("restrict", sym, vals)`` — one gated symbol is free and the other is
-      bound: the free one enumerates only ``vals``.
+      bound, or both sides name the same free symbol: visit only ``vals``.
 
     ``valuesof(sym)`` supplies a free symbol's full value range; it is consulted
     only for the ``"restrict"`` shape (to prove the restriction is
@@ -575,6 +575,10 @@ def overlap_drive_plan(
     l_sym, r_sym = gate.sym_l, gate.sym_r
     lf = l_sym in free_syms
     rf = r_sym in free_syms
+    if lf and l_sym == r_sym:
+        diagonal = [left for left, right in oi.sorted_pairs() if left == right]
+        vals = overlap_restrict(valuesof(l_sym), diagonal)
+        return ("none",) if vals is None else ("restrict", l_sym, vals)
     if lf and rf:
         return ("pairs", l_sym, r_sym, oi.sorted_pairs())
     if lf or rf:

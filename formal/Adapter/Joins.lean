@@ -181,8 +181,6 @@ private def resolveOverlap (scope : Scope) (ranges : RangesByName) (clause overl
       throw s!"unknown overlap field {name}"
   let source ← overlapSide scope ranges overlap "src_env" false
   let target ← overlapSide scope ranges overlap "tgt_env" true
-  if source.symbol == target.symbol then
-    throw s!"overlap sides need distinct range symbols, both resolve to {source.symbol}"
   let eps ← (overlap.getObjVal? "eps").toOption.mapM (·.getNum?)
   let mantissa := eps.map (·.mantissa) |>.getD 0
   unless mantissa ≥ 0 do throw "eps must be nonnegative"

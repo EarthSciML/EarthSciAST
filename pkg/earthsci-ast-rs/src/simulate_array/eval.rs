@@ -6301,7 +6301,7 @@ mod gate_cache_budget_tests {
         let at_insert = c.pairs;
 
         // Force the lazy `tgt` adjacency.
-        let ix = held.as_ref().expect("an index");
+        let ix = held.as_ref();
         assert!(!ix.tgt_adjacency_built());
         ix.partners(crate::broad_phase::Side::Tgt, 1);
         assert!(ix.tgt_adjacency_built());
