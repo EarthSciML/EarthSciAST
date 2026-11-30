@@ -2278,7 +2278,7 @@ def documents(g):
     P(
         "definition_defines_units",
         "A definition with defines and a unit expression (esm-spec 9.6.1): both are "
-        "attributes of the template container, defines a string and the unit expression "
+        "attributes of the operator container, defines a string and the unit expression "
         "its JSON value.",
         document(
             models={
