@@ -85,11 +85,24 @@ jobs:
       # plotted. A broken model in the documentation fails here, on
       # tag builds too.
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: pkg/earthsci-narrative
+          workspaces: |
+            pkg/earthsci-narrative
+            pkg/earthsci-ast-rs
       - name: Build narrative pages
         run: cargo run --manifest-path pkg/earthsci-narrative/Cargo.toml --bin esm-narrative -- build
+
+      # The browser build of the Rust binding and the `@preview/esm` Typst
+      # package, into docs/static/ (served at /ast/wasm/ and /ast/typst/,
+      # versioned with the docs). Used by earthsci.dev's live demo.
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-pack
+      - name: Build browser assets
+        run: scripts/build-docs-wasm.sh
 
       - name: Download extracted docstrings
         continue-on-error: true

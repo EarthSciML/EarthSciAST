@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# Build the browser assets the docs site serves, into docs/static/ (ignored by
+# git; the docs workflow runs this before bundling, so they are versioned with
+# the docs and served from earthsci.dev):
+#
+#   docs/static/wasm/      earthsci_ast.js + earthsci_ast_bg.wasm (+ .d.ts):
+#                          the Rust binding built with `--features wasm` for
+#                          `wasm-pack --target web` (an ES module; call its
+#                          default export `init()` before any other export).
+#                          Served at /ast/wasm/ (latest release) and
+#                          /ast/<version>/wasm/ (`dev`, `vX.Y.Z`).
+#   docs/static/typst/     the `@preview/esm:0.1.0` Typst package as a
+#                          package directory (preview/esm/0.1.0/...; use it
+#                          as `typst compile --package-path`), the
+#                          packages.typst.org-style tarball
+#                          (preview/esm-0.1.0.tar.gz) and files.json listing
+#                          every file. Served at /ast/typst/.
+#
+# Needs wasm-pack and the wasm32-unknown-unknown target.
+set -euo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd)"
+static="$root/docs/static"
+
+# --- the Rust binding -------------------------------------------------------
+rm -rf "$static/wasm"
+# getrandom (through faer's rand) needs its wasm backend selected by cfg.
+RUSTFLAGS='--cfg getrandom_backend="wasm_js"' \
+  wasm-pack build "$root/pkg/earthsci-ast-rs" --release --target web \
+  --out-dir "$static/wasm" --out-name earthsci_ast --no-pack -- --features wasm
+rm -f "$static/wasm/.gitignore"
+cat >"$static/wasm/README.md" <<'README'
+# EarthSciAST in the browser and in Node
+
+`earthsci_ast.js` is an ES module (wasm-bindgen `--target web`); every export
+is documented in `earthsci_ast.d.ts`. Initialise it once before calling
+anything else.
+
+Browser:
+
+    import init, * as esm from "/ast/wasm/earthsci_ast.js";
+    await init();  // fetches earthsci_ast_bg.wasm next to the module
+
+Node (18+; `fetch` cannot read a file: URL, so pass the bytes):
+
+    import { readFile } from "node:fs/promises";
+    import init, * as esm from "./wasm/earthsci_ast.js";
+    await init({ module_or_path: await readFile(new URL("./wasm/earthsci_ast_bg.wasm", import.meta.url)) });
+
+Then, for example:
+
+    const typ = esm.print_document(jsonText, "typst");
+    const { document, diagnostics } = esm.parse_document(typ, "typst");
+    const prob = esm.Problem.build(jsonText, 0, 1, "{}", "{}");
+    const sol = prob.solve(JSON.stringify({ alg: "erk", outputPoints: 60 }));
+    const { shape, time, data } = sol.field("u");  // row-major [time, ...shape]
+    sol.free(); prob.free();  // wasm handles are not garbage collected
+README
+wasm="$static/wasm/earthsci_ast_bg.wasm"
+echo "built $wasm ($(wc -c <"$wasm" | tr -d ' ') bytes, $(gzip -9c "$wasm" | wc -c | tr -d ' ') gzipped)"
+
+# --- the Typst package ------------------------------------------------------
+# Laid out as a Typst package directory, so the folder works as is with
+# `typst compile --package-path docs/static/typst` (and a mirror of it with
+# typst.ts): `preview/<name>/<version>/...`, plus the packages.typst.org-style
+# tarball `preview/<name>-<version>.tar.gz` and `files.json`, every file's
+# path relative to docs/static/typst/.
+rm -rf "$static/typst"
+for pkg in "$root"/typst/packages/preview/*/*/; do
+  version="$(basename "$pkg")"
+  name="$(basename "$(dirname "$pkg")")"
+  mkdir -p "$static/typst/preview/$name"
+  cp -R "$pkg" "$static/typst/preview/$name/$version"
+  tar -czf "$static/typst/preview/$name-$version.tar.gz" -C "$pkg" .
+  echo "packaged @preview/$name:$version"
+done
+(cd "$static/typst" && find . -type f ! -name files.json | sed 's|^\./||' | LC_ALL=C sort |
+  python3 -c 'import json, sys; print(json.dumps([l.strip() for l in sys.stdin], indent=2))' >files.json)

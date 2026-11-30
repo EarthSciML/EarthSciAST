@@ -468,6 +468,139 @@ impl Solution {
     }
 }
 
+impl Solution {
+    /// The whole trajectory of an ARRAY state variable as one block: its rows
+    /// `name[i,j,…]` gathered by index, so a host need not parse row names or
+    /// know the order the runtime stores cells in.
+    ///
+    /// `name` resolves as [`Solution::get`] resolves a row name (exact, then
+    /// the solution's namespace stripped, then a unique dotted tail), applied
+    /// to the part before the `[`. `None` when no row names an element of it.
+    /// A scalar state is not a field; read it with [`Solution::get`].
+    pub fn field(&self, name: &str) -> Option<SolutionField> {
+        let layout = FieldLayout::of(
+            &self.state_variable_names,
+            name,
+            self.metadata.namespace.as_deref(),
+        )?;
+        let nt = self.time.len();
+        let cells = layout.n_cells();
+        let mut data = vec![f64::NAN; nt * cells];
+        for &(row, offset) in &layout.rows {
+            for (k, v) in self.state[row].iter().enumerate().take(nt) {
+                data[k * cells + offset] = *v;
+            }
+        }
+        Some(SolutionField {
+            name: layout.name,
+            shape: layout.shape,
+            lower: layout.lower,
+            data,
+        })
+    }
+}
+
+/// One array variable's trajectory ([`Solution::field`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SolutionField {
+    /// The variable's name as the solution's rows spell it.
+    pub name: String,
+    /// The extent of each axis, in the order the row names write indices.
+    pub shape: Vec<usize>,
+    /// The smallest index on each axis (1 for an index set counted from 1):
+    /// element `[i, j]` is at `[i - lower[0], j - lower[1]]` in the block.
+    pub lower: Vec<i64>,
+    /// Row-major (C order) over `[time, ...shape]`: the value of element
+    /// `idx` at output time `k` is `data[k * cells + flat(idx)]`, where
+    /// `cells` is the product of `shape` and `flat` is row-major over it, the
+    /// last axis fastest. An element with no row (a hole in the index set) is
+    /// `NaN`.
+    pub data: Vec<f64>,
+}
+
+/// Where each row of an array variable goes in its [`SolutionField`] block.
+pub(crate) struct FieldLayout {
+    pub(crate) name: String,
+    pub(crate) shape: Vec<usize>,
+    pub(crate) lower: Vec<i64>,
+    /// `(row index, row-major offset within one time slice)`.
+    pub(crate) rows: Vec<(usize, usize)>,
+}
+
+impl FieldLayout {
+    pub(crate) fn n_cells(&self) -> usize {
+        self.shape.iter().product()
+    }
+
+    /// The layout of the array variable `name` among the row names `names`
+    /// (`V[i,j,…]`, integer indices), resolved as the doc of
+    /// [`Solution::field`] says.
+    pub(crate) fn of(names: &[String], name: &str, namespace: Option<&str>) -> Option<Self> {
+        let cells: Vec<(usize, &str, Vec<i64>)> = names
+            .iter()
+            .enumerate()
+            .filter_map(|(row, n)| {
+                let inner = n.strip_suffix(']')?;
+                let open = inner.rfind('[')?;
+                let idx = inner[open + 1..]
+                    .split(',')
+                    .map(|s| s.trim().parse::<i64>().ok())
+                    .collect::<Option<Vec<_>>>()?;
+                Some((row, &inner[..open], idx))
+            })
+            .collect();
+        let bases: std::collections::BTreeSet<&str> = cells.iter().map(|c| c.1).collect();
+        let base: &str = if bases.contains(name) {
+            name
+        } else if let Some(rest) = namespace
+            .and_then(|ns| name.strip_prefix(ns))
+            .and_then(|r| r.strip_prefix('.'))
+            .filter(|r| bases.contains(r))
+        {
+            rest
+        } else {
+            let tails: Vec<&str> = bases
+                .iter()
+                .copied()
+                .filter(|b| b.rsplit_once('.').is_some_and(|(_, t)| t == name))
+                .collect();
+            match tails.as_slice() {
+                [one] => one,
+                _ => return None,
+            }
+        };
+        let mine: Vec<&(usize, &str, Vec<i64>)> = cells.iter().filter(|c| c.1 == base).collect();
+        let rank = mine.first()?.2.len();
+        if mine.iter().any(|c| c.2.len() != rank) {
+            return None;
+        }
+        let lower: Vec<i64> = (0..rank)
+            .map(|a| mine.iter().map(|c| c.2[a]).min().unwrap())
+            .collect();
+        let upper: Vec<i64> = (0..rank)
+            .map(|a| mine.iter().map(|c| c.2[a]).max().unwrap())
+            .collect();
+        let shape: Vec<usize> = (0..rank)
+            .map(|a| (upper[a] - lower[a] + 1) as usize)
+            .collect();
+        let rows = mine
+            .iter()
+            .map(|c| {
+                let offset = (0..rank).fold(0usize, |acc, a| {
+                    acc * shape[a] + (c.2[a] - lower[a]) as usize
+                });
+                (c.0, offset)
+            })
+            .collect();
+        Some(FieldLayout {
+            name: base.to_string(),
+            shape,
+            lower,
+            rows,
+        })
+    }
+}
+
 impl std::ops::Index<&str> for Solution {
     type Output = [f64];
 

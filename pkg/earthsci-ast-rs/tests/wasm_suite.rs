@@ -348,3 +348,73 @@ inline_tier!(
     inline_pde_reference_dimension_names,
     "pde_inline_reference_dimension_names"
 );
+
+// --- in-memory references (the browser host's load path) ---------------------
+
+/// A document importing a template library the host fetched itself: no
+/// filesystem, so the only way the ref resolves is through the sources.
+#[wasm_bindgen_test]
+fn refs_resolve_from_in_memory_sources() {
+    use earthsci_ast::{Sources, missing_refs, resolve_refs};
+    let doc = r#"{
+      "esm": "2.0.0",
+      "metadata": { "name": "importer", "description": "imports a library" },
+      "models": { "M": {
+        "operator_imports": [ { "ref": "${LIB}/template_import_lib.esm" } ],
+        "variables": { "x": { "type": "unknown", "units": "1", "default": 1.0 },
+                       "y": { "type": "unknown", "units": "1" } },
+        "equations": [
+          { "lhs": { "op": "D", "args": ["x"], "wrt": "t" }, "rhs": { "op": "-", "args": ["x"] } },
+          { "lhs": "y", "rhs": { "op": "scale_by_n", "args": ["x"] } }
+        ] } }
+    }"#;
+    let mut sources = Sources::new();
+    sources.insert_var("LIB", "https://example.org/lib");
+    assert_eq!(
+        missing_refs(doc, "/m.esm", &sources),
+        vec!["https://example.org/lib/template_import_lib.esm"]
+    );
+    sources.insert_file(
+        "https://example.org/lib/template_import_lib.esm",
+        include_str!("../../../tests/valid/template_import_lib.esm"),
+    );
+    assert!(missing_refs(doc, "/m.esm", &sources).is_empty());
+    let file = resolve_refs(doc, "/m.esm", &sources, &Default::default()).expect("resolves");
+    let text = to_json(&file).unwrap();
+    assert!(!text.contains("operator_imports"));
+    load_string(&text).expect("self-contained");
+}
+
+#[wasm_bindgen_test]
+fn an_array_state_reads_as_a_field() {
+    let file = load_string(HEAT_1D).expect("load 1D heat");
+    let u0 = [
+        0.5877852522924731,
+        0.9510565162951535,
+        0.9510565162951536,
+        0.5877852522924732,
+    ]
+    .iter()
+    .enumerate()
+    .map(|(i, v)| (format!("u[{}]", i + 1), *v))
+    .collect();
+    let prob = earthsci_ast::esm_problem(
+        &file,
+        (0.0, 0.1),
+        earthsci_ast::ProblemOptions {
+            u0,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let mut opts = SolveOptions::default();
+    opts.sample_evenly(0.0, 0.1, 3);
+    let sol = earthsci_ast::solve(&prob, &opts).unwrap();
+    let field = sol.field("u").expect("u is an array state");
+    assert_eq!(field.shape, vec![4]);
+    assert_eq!(field.data.len(), 3 * 4);
+    assert_eq!(
+        field.data[4 * 2 + 1],
+        *find_state(&sol, "u[2]").last().unwrap()
+    );
+}

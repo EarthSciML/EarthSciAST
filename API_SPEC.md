@@ -2587,7 +2587,7 @@ reading that as a gap.
 
 ## 7. Extension seams
 
-641 symbols. They are enumerated in `api-surface.json` with
+645 symbols. They are enumerated in `api-surface.json` with
 `"tier": "extension"`; this section says what the families are and why each is
 allowed to differ.
 
@@ -2598,6 +2598,7 @@ allowed to differ.
 | Julia MTK/Catalyst export | Julia | `mtk2esm`, `mtk2esm_gaps`, `GapReport` — migration tooling for one host ecosystem. |
 | Rust `intern` | Rust | Hash-consing of expression subtrees. Performance-shaped, not semantics-shaped. |
 | Rust `simulate_array` | Rust | The native-only spatial/PDE backend. Its surface tracks the backend, not the format. |
+| Rust in-memory sources | Rust | `Sources`, `missing_refs` and `resolve_refs` load a document whose `ref`s are held in memory, for a host with no filesystem (the browser build, `src/wasm.rs`, where the host fetches each file itself); `SolutionField` (`Solution::field`) gathers an array state's rows into one row-major block for drawing it. Host plumbing for the wasm surface, not format semantics. |
 | Runtime I/O | Julia, Python, Rust | Providers, refresh callbacks, sinks, checkpoints. The concrete implementations live in EarthSciIO; these are the protocol the host binds to. |
 | Go diagnostic codes | Go | The `Code*` / `Error*` / `Role*` / `SystemKind*` constants. Their *values* are conformance-pinned by the shared fixture corpus; their Go *identifiers* are not. |
 | TypeScript analysis | TypeScript | The complexity/CSE/differentiation toolkit under `src/analysis/`. A TypeScript-only authoring aid. |

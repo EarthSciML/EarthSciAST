@@ -24,6 +24,16 @@
 //! Within a [`ParseCacheScope`] (one per top-level load), each file is read and
 //! parsed once; later reads of the same identity get a clone of the parsed
 //! document. Outside a scope every read goes to the file.
+//!
+//! # In-memory sources
+//!
+//! Within a [`SourcesScope`] the reader reads from a [`Sources`] map instead of
+//! the filesystem: a host with no filesystem (the browser build, `src/wasm.rs`)
+//! fetches the files itself and hands them over by path. A ref then resolves
+//! lexically (no symlinks to follow), a path or URL the map does not hold is
+//! [`RefError::Missing`] and is remembered, so the host can ask which files to
+//! fetch next ([`Sources::missing`]), and `${VAR}` expands from the map's
+//! variables before the process environment.
 
 use serde_json::Value;
 use std::cell::RefCell;
@@ -36,8 +46,9 @@ pub(crate) struct Located {
     pub(crate) identity: PathBuf,
     /// The directory the file's own relative refs resolve against.
     pub(crate) dir: PathBuf,
-    /// The bundled text, for a standard-library file.
-    bundled: Option<&'static str>,
+    /// The text, when it is not read from the filesystem: a standard-library
+    /// file's bundled text, or an in-memory source's ([`SourcesScope`]).
+    text: Option<std::borrow::Cow<'static, str>>,
     /// The format the file is read in: the extension of the path as the ref
     /// spells it (esm-spec §1.2.1), never of the target a symlink resolves
     /// to, which `identity` is.
@@ -160,11 +171,16 @@ pub(crate) fn locate(expanded: &str, base: &Path) -> Result<Located, RefError> {
                 dir: parent_dir(&identity, base),
                 format: source_format(&identity),
                 identity,
-                bundled: Some(text),
+                text: Some(std::borrow::Cow::Borrowed(text)),
             })
         }
         Some(Err(why)) => Err(RefError::Bundled(why)),
         None => {
+            if let Some(found) =
+                SOURCES.with(|s| s.borrow().as_ref().map(|s| s.locate(expanded, base)))
+            {
+                return found;
+            }
             if is_remote(expanded) {
                 return Err(RefError::Remote);
             }
@@ -177,7 +193,7 @@ pub(crate) fn locate(expanded: &str, base: &Path) -> Result<Located, RefError> {
                 dir: parent_dir(&identity, base),
                 format: source_format(&joined),
                 identity,
-                bundled: None,
+                text: None,
             })
         }
     }
@@ -202,7 +218,7 @@ pub(crate) fn read(located: &Located) -> Result<Value, RefError> {
     {
         return Ok(hit);
     }
-    let parsed = match located.bundled {
+    let parsed = match &located.text {
         Some(text) => parse(text, located)?,
         None => {
             let text =
@@ -366,6 +382,162 @@ pub(crate) fn lexical_normalize(path: &Path) -> PathBuf {
         }
     }
     out
+}
+
+/// Documents held in memory, read in place of the filesystem within a
+/// [`SourcesScope`] (see the module docs).
+///
+/// A path is a key as the host spells it, put in one form ([`Sources::key`]):
+/// an `http(s)://` URL with its path's `.` and `..` segments collapsed, or an
+/// absolute `/`-rooted path likewise collapsed (a relative path is taken as
+/// rooted at `/`). A relative ref resolves against its document's directory in
+/// that same form, so `"${ROOT}/grids/a.esm"` with `ROOT = "/esd"` and
+/// `"../grids/a.esm"` read from `/esd/problems/p.esm` are both `/esd/grids/a.esm`.
+#[derive(Debug, Default, Clone)]
+pub struct Sources {
+    files: HashMap<String, std::rc::Rc<str>>,
+    vars: HashMap<String, String>,
+    missing: RefCell<std::collections::BTreeSet<String>>,
+}
+
+impl Sources {
+    /// No files and no variables.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Add (or replace) the document at `path`.
+    pub fn insert_file(&mut self, path: &str, text: impl Into<std::rc::Rc<str>>) {
+        self.files.insert(Self::key(path), text.into());
+    }
+
+    /// Set the variable `name` a `${name}` token in a ref expands to. It is
+    /// consulted before the process environment.
+    pub fn insert_var(&mut self, name: impl Into<String>, value: impl Into<String>) {
+        self.vars.insert(name.into(), value.into());
+    }
+
+    /// Whether the document at `path` is held.
+    pub fn contains(&self, path: &str) -> bool {
+        self.files.contains_key(&Self::key(path))
+    }
+
+    /// The text of the document at `path`, if held.
+    pub fn get(&self, path: &str) -> Option<&str> {
+        self.files.get(&Self::key(path)).map(|t| &**t)
+    }
+
+    /// The paths a read inside a [`SourcesScope`] over these sources asked for
+    /// and did not find, sorted, in key form.
+    pub fn missing(&self) -> Vec<String> {
+        self.missing.borrow().iter().cloned().collect()
+    }
+
+    /// The key form of `path` (see the type docs).
+    pub fn key(path: &str) -> String {
+        if is_remote(path) {
+            let (scheme, rest) = path.split_once("://").expect("remote");
+            let (authority, tail) = rest.split_once('/').unwrap_or((rest, ""));
+            format!("{scheme}://{authority}{}", collapse(tail))
+        } else {
+            collapse(path)
+        }
+    }
+
+    /// The key a ref (already `${VAR}`-expanded) read from a document whose
+    /// directory is `base` names.
+    pub fn join(base: &Path, expanded: &str) -> String {
+        if is_remote(expanded) || expanded.starts_with('/') {
+            return Self::key(expanded);
+        }
+        let base = base.to_string_lossy();
+        Self::key(&format!("{}/{expanded}", base.trim_end_matches('/')))
+    }
+
+    pub(crate) fn var(&self, name: &str) -> Option<&str> {
+        self.vars.get(name).map(String::as_str)
+    }
+
+    fn locate(&self, expanded: &str, base: &Path) -> Result<Located, RefError> {
+        let key = Self::join(base, expanded);
+        let identity = PathBuf::from(&key);
+        match self.files.get(&key) {
+            Some(text) => Ok(Located {
+                dir: parent_dir(&identity, base),
+                format: source_format(&identity),
+                identity,
+                text: Some(std::borrow::Cow::Owned(text.to_string())),
+            }),
+            None => {
+                self.missing.borrow_mut().insert(key);
+                Err(RefError::Missing {
+                    path: identity,
+                    err: std::io::Error::new(
+                        std::io::ErrorKind::NotFound,
+                        "not among the in-memory sources",
+                    ),
+                })
+            }
+        }
+    }
+}
+
+/// `path`'s `/`-separated segments with `.` dropped and `..` popping its
+/// parent, rooted at `/` (a `..` above the root is dropped, as a URL resolver
+/// does).
+fn collapse(path: &str) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    for seg in path.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                out.pop();
+            }
+            s => out.push(s),
+        }
+    }
+    format!("/{}", out.join("/"))
+}
+
+thread_local! {
+    static SOURCES: RefCell<Option<std::rc::Rc<Sources>>> = const { RefCell::new(None) };
+}
+
+/// Reads through `sources` instead of the filesystem on the current thread
+/// while alive. Scopes do not nest: a new one replaces the outer one until it
+/// drops.
+pub(crate) struct SourcesScope {
+    previous: Option<std::rc::Rc<Sources>>,
+}
+
+impl SourcesScope {
+    /// Read through `sources` until the guard drops.
+    pub(crate) fn on(sources: std::rc::Rc<Sources>) -> Self {
+        let previous = SOURCES.with(|s| s.borrow_mut().replace(sources));
+        SourcesScope { previous }
+    }
+}
+
+impl Drop for SourcesScope {
+    fn drop(&mut self) {
+        let previous = self.previous.take();
+        SOURCES.with(|s| *s.borrow_mut() = previous);
+    }
+}
+
+/// The value of `${name}` from the in-memory sources, when a [`SourcesScope`]
+/// is open and they set it.
+pub(crate) fn source_var(name: &str) -> Option<String> {
+    SOURCES.with(|s| {
+        s.borrow()
+            .as_ref()
+            .and_then(|s| s.var(name).map(str::to_string))
+    })
+}
+
+/// Whether a [`SourcesScope`] is open.
+pub(crate) fn reading_sources() -> bool {
+    SOURCES.with(|s| s.borrow().is_some())
 }
 
 #[cfg(test)]
