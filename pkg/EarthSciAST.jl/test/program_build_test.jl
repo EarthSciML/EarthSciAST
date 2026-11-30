@@ -397,6 +397,81 @@ end
     end
 end
 
+# A field `ic(aw) ~ aw0` whose observed `aw0 = rh * c` over `lev` is written
+# elementwise (no `faq`), over parameters (EarthSciAST#841): `aw` over
+# `lev × bin` (the start repeats along `bin`) or over `lev`, `aw0`'s own shape,
+# at any sizes, size-1 index sets included. `elementwise = false` writes `aw0`
+# as the `faq` it denotes, the control.
+function _pbt_ic_elementwise_doc(nlev::Int, nbin::Int, rh::Vector{Float64}; with_bin::Bool, elementwise::Bool = true)
+    shape = with_bin ? Any["lev", "bin"] : Any["lev"]
+    idx = with_bin ? Any["i", "j"] : Any["i"]
+    ranges = with_bin ? Dict("i" => Dict("from" => "lev"), "j" => Dict("from" => "bin")) :
+        Dict("i" => Dict("from" => "lev"))
+    aw0 = elementwise ? jop("*", "rh", "c") : Dict(
+            "op" => "faq", "args" => Any[], "output_idx" => Any["i"],
+            "ranges" => Dict("i" => Dict("from" => "lev")),
+            "expr" => jop("*", Dict("op" => "index", "args" => Any["rh", "i"]), "c")
+        )
+    return Dict{String, Any}(
+        "esm" => "2.5.0",
+        "metadata" => Dict("name" => "m"),
+        "index_sets" => Dict(
+            "lev" => Dict("kind" => "interval", "size" => nlev),
+            "bin" => Dict("kind" => "interval", "size" => nbin)
+        ),
+        "models" => Dict(
+            "K" => Dict(
+                "variables" => Dict(
+                    "aw" => Dict("type" => "unknown", "shape" => shape),
+                    "aw0" => Dict("type" => "unknown", "shape" => ["lev"]),
+                    "rh" => Dict("type" => "parameter", "shape" => ["lev"], "default" => rh),
+                    "c" => Dict("type" => "parameter", "default" => 0.01)
+                ),
+                "equations" => Any[
+                    Dict(
+                        "lhs" => Dict("op" => "D", "args" => ["aw"], "wrt" => "t"),
+                        "rhs" => Dict(
+                            "op" => "faq", "args" => Any[], "output_idx" => idx, "ranges" => ranges,
+                            "expr" => jop("-", Dict("op" => "index", "args" => Any["aw", idx...]))
+                        )
+                    ),
+                    Dict("lhs" => Dict("op" => "ic", "args" => ["aw"]), "rhs" => "aw0"),
+                    Dict("lhs" => "aw0", "rhs" => aw0),
+                ]
+            )
+        )
+    )
+end
+
+@testset "a field ic that reads an elementwise observed (EarthSciAST#841)" begin
+    for (nlev, nbin) in ((1, 1), (2, 3), (3, 2)), with_bin in (true, false)
+        rh = nlev == 1 ? [36.5] : collect(90.0 .- 10.0 .* (0:(nlev - 1)))
+        expected = repeat(rh .* 0.01, with_bin ? nbin : 1)
+        for program_build in (false, true), elementwise in (true, false)
+            prob = esm_problem(
+                _pbt_ic_elementwise_doc(nlev, nbin, rh; with_bin, elementwise), (0.0, 1.0);
+                compiler = :native, program_build = program_build
+            )
+            @test prob.u0 == expected
+        end
+    end
+    # An elementwise observed that reads a state is no start-of-run value.
+    doc = _pbt_ic_elementwise_doc(2, 3, [90.0, 80.0]; with_bin = true)
+    m = doc["models"]["K"]
+    m["variables"]["s"] = Dict("type" => "unknown", "default" => 1.0)
+    push!(m["equations"], Dict("lhs" => jop("D", "s"; wrt = "t"), "rhs" => 0.0))
+    m["equations"][3]["rhs"] = jop("*", "rh", "s")
+    for program_build in (false, true)
+        err = try
+            esm_problem(doc, (0.0, 1.0); compiler = :native, program_build = program_build)
+            nothing
+        catch e
+            e
+        end
+        @test err isa EarthSciAST.EarthSciASTError && occursin("ic_reads_state", sprint(showerror, err))
+    end
+end
+
 # The same for a scalar state whose start reads the observed `x0` only through
 # a template body (`:template`) or an initialization equation that is not an
 # explicit `ic` (`:init`); `:state` has `x0` read the state `y`, which the
