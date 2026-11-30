@@ -12,13 +12,43 @@
 //! 3. [`resolve_refs`] loads the document through the sources and returns it
 //!    self-contained: mounts, template imports and coupling imports resolved,
 //!    so it loads, validates and builds with no file access at all.
+//!
+//! The round that finds nothing missing has already loaded the document; that
+//! load is kept ([`LAST_LOAD`]) and handed to the `resolve_refs` call that
+//! follows with the same inputs, so an edit costs one load, not two.
 
 use crate::ref_reader::{Sources, SourcesScope, decode_document};
 use crate::{EsmError, EsmFile};
 use serde_json::Value;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::rc::Rc;
+
+/// A load [`missing_refs`] ran that found every file, with the inputs it ran
+/// on, for [`resolve_refs`] to take instead of loading again.
+struct LastLoad {
+    doc_text: String,
+    doc_path: String,
+    sources: Sources,
+    file: EsmFile,
+}
+
+impl LastLoad {
+    fn matches(&self, doc_text: &str, doc_path: &str, sources: &Sources) -> bool {
+        self.doc_path == doc_path
+            && self.doc_text == doc_text
+            && self.sources.same_contents(sources)
+    }
+}
+
+thread_local! {
+    /// The one load kept between a [`missing_refs`] round and the
+    /// [`resolve_refs`] call after it. Keyed by the document, its path and
+    /// the sources' files and variables (not the process environment, which
+    /// a host with in-memory sources does not use for `${VAR}`).
+    static LAST_LOAD: RefCell<Option<LastLoad>> = const { RefCell::new(None) };
+}
 
 /// The files `doc_text` (the document at `doc_path`) reaches by reference,
 /// directly or through files it reaches, that `sources` does not hold, in
@@ -34,10 +64,18 @@ use std::rc::Rc;
 /// ref and a document that does not decode name nothing here; [`resolve_refs`]
 /// reports them.
 pub fn missing_refs(doc_text: &str, doc_path: &str, sources: &Sources) -> Vec<String> {
+    if LAST_LOAD.with(|c| {
+        c.borrow()
+            .as_ref()
+            .is_some_and(|l| l.matches(doc_text, doc_path, sources))
+    }) {
+        return Vec::new();
+    }
     let root_key = Sources::key(doc_path);
     let Ok(root) = decode_document(doc_text, Path::new(&root_key)) else {
         return Vec::new();
     };
+    let original = sources;
     let sources = Rc::new(sources.clone());
     let _scope = SourcesScope::on(sources.clone());
 
@@ -69,8 +107,18 @@ pub fn missing_refs(doc_text: &str, doc_path: &str, sources: &Sources) -> Vec<St
         }
     }
     if missing.is_empty() {
-        let _ = load(doc_text, doc_path, &BTreeMap::new());
+        let loaded = load(doc_text, doc_path, &BTreeMap::new());
         missing.extend(sources.missing());
+        let kept = match loaded {
+            Ok(file) if missing.is_empty() => Some(LastLoad {
+                doc_text: doc_text.to_string(),
+                doc_path: doc_path.to_string(),
+                sources: original.clone(),
+                file,
+            }),
+            _ => None,
+        };
+        LAST_LOAD.with(|c| *c.borrow_mut() = kept);
     }
     missing.into_iter().collect()
 }
@@ -94,8 +142,24 @@ pub fn resolve_refs(
     sources: &Sources,
     metaparameters: &BTreeMap<String, i64>,
 ) -> Result<EsmFile, EsmError> {
+    // The load the last `missing_refs` round ran on these same inputs, if
+    // any: it bound no metaparameters, so it serves only a call binding none.
+    let kept = LAST_LOAD.with(|c| {
+        let mut c = c.borrow_mut();
+        if metaparameters.is_empty()
+            && c.as_ref()
+                .is_some_and(|l| l.matches(doc_text, doc_path, sources))
+        {
+            c.take().map(|l| l.file)
+        } else {
+            None
+        }
+    });
     let _scope = SourcesScope::on(Rc::new(sources.clone()));
-    let mut file = load(doc_text, doc_path, metaparameters)?;
+    let mut file = match kept {
+        Some(file) => file,
+        None => load(doc_text, doc_path, metaparameters)?,
+    };
     if crate::coupling_imports::has_coupling_import(&file) {
         let expanded = crate::coupling_imports::expand_coupling_imports(&file, &Default::default())
             .map_err(EsmError::schema)?;

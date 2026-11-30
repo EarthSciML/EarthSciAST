@@ -1131,10 +1131,14 @@ impl Solution {
     /// `data` is row-major (C order) over `[time.length, ...shape]`: frame `k`
     /// is `data.subarray(k * cells, (k + 1) * cells)` with `cells` the product
     /// of `shape`, and within a frame the LAST axis varies fastest. The axes
-    /// are the variable's declared `shape`, in order (`u` with shape `["x",
+    /// are the variable's axes, in its declared order (`u` with shape `["x",
     /// "y"]` gives `shape = [nx, ny]`, element `u[i, j]` at
     /// `(i - lower[0]) * ny + (j - lower[1])`); `lower` is each axis's first
-    /// index, 1 for an index set counted from 1. `name` resolves like
+    /// index, 1 for an index set counted from 1. Both are read from the
+    /// solution's rows (`u[i,j]`): each axis spans the smallest to the largest
+    /// index a row holds, which is the declared extent whenever every cell
+    /// has a row; a cell inside that span with no row is `NaN`. `name`
+    /// resolves like
     /// [`Solution::get`]: a state, or an array observed the solve recorded —
     /// an array observed must be named in the solve's `outputObserved` option.
     /// Throws for a name that is not an array variable of this solution (read
@@ -1222,7 +1226,13 @@ impl Solution {
         name: &str,
     ) -> Result<(String, Vec<usize>, Vec<i64>, Vec<f64>), JsValue> {
         let names = self.problem.observed_variable_names();
-        let layout = crate::simulate::FieldLayout::of(&names, name, None).ok_or_else(|| {
+        let layout = crate::simulate::FieldLayout::of(
+            &names,
+            name,
+            self.inner.metadata.namespace.as_deref(),
+            None,
+        )
+        .ok_or_else(|| {
             JsValue::from_str(&format!("field({name}): no array variable named '{name}'"))
         })?;
         let wanted: Vec<String> = layout.rows.iter().map(|&(r, _)| names[r].clone()).collect();

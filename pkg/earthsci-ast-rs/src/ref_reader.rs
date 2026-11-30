@@ -48,11 +48,29 @@ pub(crate) struct Located {
     pub(crate) dir: PathBuf,
     /// The text, when it is not read from the filesystem: a standard-library
     /// file's bundled text, or an in-memory source's ([`SourcesScope`]).
-    text: Option<std::borrow::Cow<'static, str>>,
+    text: Option<Text>,
     /// The format the file is read in: the extension of the path as the ref
     /// spells it (esm-spec §1.2.1), never of the target a symlink resolves
     /// to, which `identity` is.
     format: Option<crate::DocumentFormat>,
+}
+
+/// A located file's text held in memory: borrowed from the bundle, or shared
+/// with the [`Sources`] map (never copied, since a located file is often only
+/// probed for its identity).
+enum Text {
+    Bundled(&'static str),
+    Shared(std::rc::Rc<str>),
+}
+
+impl std::ops::Deref for Text {
+    type Target = str;
+    fn deref(&self) -> &str {
+        match self {
+            Text::Bundled(t) => t,
+            Text::Shared(t) => t,
+        }
+    }
 }
 
 /// Why a reference could not be read.
@@ -171,7 +189,7 @@ pub(crate) fn locate(expanded: &str, base: &Path) -> Result<Located, RefError> {
                 dir: parent_dir(&identity, base),
                 format: source_format(&identity),
                 identity,
-                text: Some(std::borrow::Cow::Borrowed(text)),
+                text: Some(Text::Bundled(text)),
             })
         }
         Some(Err(why)) => Err(RefError::Bundled(why)),
@@ -454,6 +472,12 @@ impl Sources {
         Self::key(&format!("{}/{expanded}", base.trim_end_matches('/')))
     }
 
+    /// Whether `self` and `other` hold the same files and variables (what a
+    /// load through either reads; the `missing` record is not compared).
+    pub(crate) fn same_contents(&self, other: &Sources) -> bool {
+        self.files == other.files && self.vars == other.vars
+    }
+
     pub(crate) fn var(&self, name: &str) -> Option<&str> {
         self.vars.get(name).map(String::as_str)
     }
@@ -466,10 +490,15 @@ impl Sources {
                 dir: parent_dir(&identity, base),
                 format: source_format(&identity),
                 identity,
-                text: Some(std::borrow::Cow::Owned(text.to_string())),
+                text: Some(Text::Shared(text.clone())),
             }),
             None => {
-                self.missing.borrow_mut().insert(key);
+                // A ref whose `${VAR}` is unset names no file a host could
+                // fetch; it fails here as unresolved, but is not reported as
+                // missing (the host would fetch it, fail, and ask again).
+                if !key.contains("${") {
+                    self.missing.borrow_mut().insert(key);
+                }
                 Err(RefError::Missing {
                     path: identity,
                     err: std::io::Error::new(

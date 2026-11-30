@@ -24,7 +24,7 @@ static="$root/docs/static"
 # --- the Rust binding -------------------------------------------------------
 rm -rf "$static/wasm"
 # getrandom (through faer's rand) needs its wasm backend selected by cfg.
-RUSTFLAGS='--cfg getrandom_backend="wasm_js"' \
+RUSTFLAGS="${RUSTFLAGS:-} --cfg getrandom_backend=\"wasm_js\"" \
   wasm-pack build "$root/pkg/earthsci-ast-rs" --release --target web \
   --out-dir "$static/wasm" --out-name earthsci_ast --no-pack -- --features wasm
 rm -f "$static/wasm/.gitignore"

@@ -474,14 +474,22 @@ impl Solution {
     /// know the order the runtime stores cells in.
     ///
     /// `name` resolves as [`Solution::get`] resolves a row name (exact, then
-    /// the solution's namespace stripped, then a unique dotted tail), applied
-    /// to the part before the `[`. `None` when no row names an element of it.
-    /// A scalar state is not a field; read it with [`Solution::get`].
+    /// the survivor of an `operator_compose` rename
+    /// ([`SolutionMetadata::merged_variable_renames`]), then the solution's
+    /// namespace stripped, then a unique dotted tail), applied to the part
+    /// before the `[`. `None` when no row names an element of it. A scalar
+    /// state is not a field; read it with [`Solution::get`].
+    ///
+    /// A solution carries row names, not the variable's declared index sets,
+    /// so each axis spans the indices its rows hold, smallest to largest
+    /// ([`SolutionField::shape`]); for a state every cell of which is a row,
+    /// that is the declared shape.
     pub fn field(&self, name: &str) -> Option<SolutionField> {
         let layout = FieldLayout::of(
             &self.state_variable_names,
             name,
             self.metadata.namespace.as_deref(),
+            Some(&self.metadata.merged_variable_renames),
         )?;
         let nt = self.time.len();
         let cells = layout.n_cells();
@@ -505,10 +513,13 @@ impl Solution {
 pub struct SolutionField {
     /// The variable's name as the solution's rows spell it.
     pub name: String,
-    /// The extent of each axis, in the order the row names write indices.
+    /// The extent of each axis, in the order the row names write indices:
+    /// from the smallest to the largest index a row holds on that axis (the
+    /// declared extent whenever the rows cover the index set's ends).
     pub shape: Vec<usize>,
-    /// The smallest index on each axis (1 for an index set counted from 1):
-    /// element `[i, j]` is at `[i - lower[0], j - lower[1]]` in the block.
+    /// The smallest index a row holds on each axis (1 for an index set counted
+    /// from 1): element `[i, j]` is at `[i - lower[0], j - lower[1]]` in the
+    /// block.
     pub lower: Vec<i64>,
     /// Row-major (C order) over `[time, ...shape]`: the value of element
     /// `idx` at output time `k` is `data[k * cells + flat(idx)]`, where
@@ -534,8 +545,14 @@ impl FieldLayout {
 
     /// The layout of the array variable `name` among the row names `names`
     /// (`V[i,j,…]`, integer indices), resolved as the doc of
-    /// [`Solution::field`] says.
-    pub(crate) fn of(names: &[String], name: &str, namespace: Option<&str>) -> Option<Self> {
+    /// [`Solution::field`] says. `renames` maps a name an `operator_compose`
+    /// match deleted onto its survivor, consulted after the exact match.
+    pub(crate) fn of(
+        names: &[String],
+        name: &str,
+        namespace: Option<&str>,
+        renames: Option<&HashMap<String, String>>,
+    ) -> Option<Self> {
         let cells: Vec<(usize, &str, Vec<i64>)> = names
             .iter()
             .enumerate()
@@ -552,6 +569,11 @@ impl FieldLayout {
         let bases: std::collections::BTreeSet<&str> = cells.iter().map(|c| c.1).collect();
         let base: &str = if bases.contains(name) {
             name
+        } else if let Some(survivor) = renames
+            .and_then(|m| m.get(name))
+            .filter(|s| bases.contains(s.as_str()))
+        {
+            survivor
         } else if let Some(rest) = namespace
             .and_then(|ns| name.strip_prefix(ns))
             .and_then(|r| r.strip_prefix('.'))

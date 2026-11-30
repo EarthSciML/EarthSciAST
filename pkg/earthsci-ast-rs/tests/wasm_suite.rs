@@ -444,3 +444,29 @@ fn a_requested_array_observed_reads_as_a_field() {
     let at = 6 + 2 * 2 + 1;
     assert!((flux.data[at] - 0.001 * c.data[at] * 23.0).abs() < 1e-12);
 }
+
+/// The JS `Solution.field` reads a recorded array observed and an array
+/// state by bare or qualified name: `Grid.flux` as well as `flux`.
+#[cfg(feature = "wasm")]
+#[wasm_bindgen_test]
+fn the_js_solution_reads_fields_by_bare_or_qualified_name() {
+    let json = include_str!("fixtures/output/array_observed_grid.esm");
+    let prob = earthsci_ast::wasm::Problem::build(json, 0.0, 10.0, "{}", "{}")
+        .unwrap_or_else(|_| panic!("builds"));
+    let sol = prob
+        .solve(r#"{"outputPoints": 3, "outputObserved": ["flux"]}"#, None)
+        .unwrap_or_else(|_| panic!("solves"));
+    let shape = |v: wasm_bindgen::JsValue| {
+        let s = js_sys::Reflect::get(&v, &"shape".into()).unwrap();
+        js_sys::Array::from(&s)
+            .iter()
+            .map(|x| x.as_f64().unwrap())
+            .collect::<Vec<_>>()
+    };
+    for name in ["flux", "Grid.flux", "c", "Grid.c"] {
+        let f = sol
+            .field(name)
+            .unwrap_or_else(|e| panic!("field({name}): {e:?}"));
+        assert_eq!(shape(f), vec![3.0, 2.0], "{name}");
+    }
+}

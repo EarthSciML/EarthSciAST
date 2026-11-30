@@ -276,3 +276,75 @@ fn a_requested_array_observed_reads_as_a_field() {
     let unrequested = earthsci_ast::solve(&prob, &earthsci_ast::SolveOptions::default()).unwrap();
     assert!(unrequested.field("flux").is_none());
 }
+
+/// A ref whose `${VAR}` is unset names no file the host could fetch, so it is
+/// never reported missing (the host would fetch it, fail and loop); the load
+/// reports it.
+#[test]
+fn an_unset_variable_ref_is_never_reported_missing() {
+    let doc = importer("${ROOT}/grids/a.esm").to_string();
+    let sources = Sources::new();
+    let missing = missing_refs(&doc, "/esd/problems/p.esm", &sources);
+    assert!(
+        missing.iter().all(|p| !p.contains("${")),
+        "an unexpanded path is not fetchable: {missing:?}"
+    );
+    assert!(missing.is_empty(), "{missing:?}");
+    let err = resolve_refs(&doc, "/esd/problems/p.esm", &sources, &Default::default())
+        .expect_err("the unset variable is the load's error");
+    assert!(err.to_string().contains("ROOT"), "{err}");
+}
+
+/// `resolve_refs` after the `missing_refs` round that found nothing missing
+/// reuses that round's load only for the very same inputs: a different
+/// document, a changed file or a metaparameter binding is loaded afresh.
+#[test]
+fn resolve_refs_reuses_the_last_round_only_for_the_same_inputs() {
+    let doc = importer("/lib/template_import_lib.esm").to_string();
+    let mut sources = Sources::new();
+    sources.insert_file("/lib/template_import_lib.esm", LIB);
+    assert!(missing_refs(&doc, "/m/m.esm", &sources).is_empty());
+    let reused = resolve_refs(&doc, "/m/m.esm", &sources, &Default::default()).unwrap();
+    let fresh = resolve_refs(&doc, "/m/m.esm", &sources, &Default::default()).unwrap();
+    assert_eq!(to_json(&reused).unwrap(), to_json(&fresh).unwrap());
+
+    // Another document at the same path after the round: not the kept load.
+    assert!(missing_refs(&doc, "/m/m.esm", &sources).is_empty());
+    let mut other = importer("/lib/template_import_lib.esm");
+    other["metadata"]["name"] = json!("edited");
+    let edited = resolve_refs(
+        &other.to_string(),
+        "/m/m.esm",
+        &sources,
+        &Default::default(),
+    )
+    .unwrap();
+    assert_eq!(edited.metadata.name.as_deref(), Some("edited"));
+
+    // A file changed after the round: the change is read.
+    assert!(missing_refs(&doc, "/m/m.esm", &sources).is_empty());
+    let mut changed = Sources::new();
+    changed.insert_file("/lib/template_import_lib.esm", "{ not json");
+    assert!(resolve_refs(&doc, "/m/m.esm", &changed, &Default::default()).is_err());
+}
+
+/// A name an `operator_compose` match folded into a survivor reads the
+/// survivor's field, as `Solution::get` reads its row.
+#[test]
+fn a_renamed_array_state_reads_as_its_survivors_field() {
+    let mut metadata = earthsci_ast::SolutionMetadata::default();
+    metadata
+        .merged_variable_renames
+        .insert("B.u".to_string(), "A.u".to_string());
+    let sol = earthsci_ast::Solution {
+        time: vec![0.0],
+        state: vec![vec![1.0], vec![2.0]],
+        state_variable_names: ["A.u[1]", "A.u[2]"].map(String::from).to_vec(),
+        retcode: earthsci_ast::ReturnCode::Success,
+        metadata,
+    };
+    let f = sol.field("B.u").expect("B.u moved into A.u");
+    assert_eq!(f.name, "A.u");
+    assert_eq!(f.data, vec![1.0, 2.0]);
+    assert!(sol.field("C.u").is_none());
+}
