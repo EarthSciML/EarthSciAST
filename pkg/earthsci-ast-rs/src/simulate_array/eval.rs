@@ -5073,14 +5073,25 @@ pub(super) fn faq_spec(node: &ExpressionNode) -> Option<ArrayOpSpec<'_>> {
     })
 }
 
-/// Resolve a FAQ's candidate sets before the authored filter or body runs.
+/// Resolve candidate sets for a FAQ with reachable tuples.
 pub(super) fn resolve_placed_join_gates(
     join: &[JoinClause],
     idx_names: &[String],
+    output_ranges: &[(i64, i64)],
     contract_names: &[String],
+    contract_dims: &[ContractDim],
     ctx: &EvalCtx,
 ) -> Option<Vec<(JoinGate, GatePlacement)>> {
-    if join.is_empty() {
+    // An empty output box has no cells, and an empty contracted range folds
+    // to the identity in every cell. Ingested zero-row tables may have no
+    // materialized envelope columns, so do not read them in either case.
+    if join.is_empty()
+        || output_ranges
+            .iter()
+            .copied()
+            .chain(contract_dims.iter().filter_map(ContractDim::static_bound))
+            .any(|(lo, hi)| hi < lo)
+    {
         return Some(Vec::new());
     }
     match resolve_join_gates(join, ctx) {
@@ -5127,7 +5138,9 @@ pub(super) fn eval_faq(node: &ExpressionNode, ctx: &mut EvalCtx) -> Value {
     let Some(gates) = resolve_placed_join_gates(
         spec.join.unwrap_or_default(),
         spec.idx_names,
+        &spec.ranges,
         &spec.contract_names,
+        &spec.contract_dims,
         ctx,
     ) else {
         return Value::Scalar(f64::NAN);

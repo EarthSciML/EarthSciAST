@@ -753,9 +753,14 @@ fn evaluate_rhs_per_cell(
 
                 stats.scalar_rules += 1;
                 let mut ctx = env.ctx(observed_arrays);
-                let Some(gates) =
-                    resolve_placed_join_gates(overlap, output_idx_names, contract_names, &ctx)
-                else {
+                let Some(gates) = resolve_placed_join_gates(
+                    overlap,
+                    output_idx_names,
+                    output_ranges,
+                    contract_names,
+                    contract_dims,
+                    &ctx,
+                ) else {
                     return;
                 };
                 FaqCells::new(
