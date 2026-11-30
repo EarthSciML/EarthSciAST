@@ -2211,3 +2211,87 @@ fn lanes_read_an_array_over_another_lane_set_at_their_own_cells() {
         }
     }
 }
+
+/// #840: a document with a state over other index sets than the lane sets.
+/// `a(x)` decays (`D(a[i]) = -k·a[i]`); `b(x, z)` is carried (`D(b) = 0`)
+/// unless `b_rhs` gives its rows.
+fn carried_doc(a_rhs: serde_json::Value, b_rhs: Option<serde_json::Value>) -> serde_json::Value {
+    let x = json!({"i": {"from": "x"}});
+    let xz = json!({"i": {"from": "x"}, "j": {"from": "z"}});
+    let b_eq = match b_rhs {
+        Some(r) => faq_eq(
+            d_of(ix("b", vec![json!("i"), json!("j")])),
+            r,
+            xz,
+            &["i", "j"],
+        ),
+        None => json!({"lhs": d_of(json!("b")), "rhs": 0.0}),
+    };
+    model(
+        json!({"x": {"kind": "interval", "size": 4}, "z": {"kind": "interval", "size": 3}}),
+        json!({
+            "a": {"type": "unknown", "units": "1", "shape": ["x"], "default": 1.0},
+            "b": {"type": "unknown", "units": "1", "shape": ["x", "z"], "default": 2.0},
+            "k": {"type": "parameter", "units": "1", "default": 0.5}
+        }),
+        json!([
+            faq_eq(d_of(ix("a", vec![json!("i")])), a_rhs, x, &["i"]),
+            b_eq
+        ]),
+    )
+}
+
+fn cells_x() -> LaneKind {
+    LaneKind::Cells {
+        sets: vec!["x".to_string()],
+    }
+}
+
+/// #840: `cells` lanes over `x` leave out a state over `x × z` that no lane
+/// rule reads and whose rows are zero (`D(b) = 0`): the layout holds `a`
+/// alone, and `a`'s rows are bitwise those of the whole-domain program.
+#[test]
+fn cell_lanes_leave_out_a_carried_state_over_other_sets() {
+    let a_rhs = json!({"op": "*", "args": [-1.0, "k", ix("a", vec![json!("i")])]});
+    for b_rhs in [None, Some(json!(0.0))] {
+        let prog = program(&carried_doc(a_rhs.clone(), b_rhs), Compiler::Native);
+        for capacity in [8, 3] {
+            let lanes = prog.lanes(cells_x(), capacity).expect("lanes over x");
+            let lay = lanes.layout();
+            let names: Vec<&str> = lay
+                .u
+                .iter()
+                .chain(&lay.aux)
+                .map(|b| b.name.as_str())
+                .collect();
+            assert_eq!(names, ["M.a"], "the layout holds `a` only");
+            assert_eq!(lay.u_len, capacity);
+            assert_lanes_match(&prog, &lanes, &[4], 0.75);
+        }
+    }
+}
+
+/// #840: a state over other index sets that a lane rule reads, or whose own
+/// rows are not zero, is still refused, by the state and the rule.
+#[test]
+fn cell_lanes_refuse_a_state_over_other_sets_a_rule_reads() {
+    let a_reads_b = json!({"op": "+", "args": [
+        {"op": "*", "args": [-1.0, "k", ix("a", vec![json!("i")])]},
+        ix("b", vec![json!("i"), json!(2)])]});
+    let a_rhs = json!({"op": "*", "args": [-1.0, "k", ix("a", vec![json!("i")])]});
+    let b_decays = json!({"op": "*", "args": [-1.0, "k", ix("b", vec![json!("i"), json!("j")])]});
+    for (doc, rule) in [
+        (carried_doc(a_reads_b, None), "D(M.a)"),
+        (carried_doc(a_rhs.clone(), Some(b_decays)), "D(M.b)"),
+        (carried_doc(a_rhs, Some(json!(1.0))), "D(M.b)"),
+    ] {
+        let prog = program(&doc, Compiler::Native);
+        let Err(SimulateError::RangeRestriction { code, message: msg }) = prog.lanes(cells_x(), 4)
+        else {
+            panic!("{rule}: expected range_box_invalid");
+        };
+        assert_eq!(code, "range_box_invalid", "{msg}");
+        assert!(msg.contains("`M.b`"), "names the state: {msg}");
+        assert!(msg.contains(&format!("`{rule}`")), "names the rule: {msg}");
+    }
+}

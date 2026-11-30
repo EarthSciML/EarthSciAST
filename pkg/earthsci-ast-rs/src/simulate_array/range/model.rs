@@ -120,6 +120,49 @@ impl ProgramModel {
         }
     }
 
+    /// A copy of this model with only the rules `keep_rhs` and
+    /// `keep_observed` keep: a lane program's model without the rules of the
+    /// states it carries (API_SPEC §5.8, "Lanes").
+    pub(in crate::simulate_array) fn keeping_rules(
+        &self,
+        keep_rhs: impl Fn(&RhsRule) -> bool,
+        keep_observed: impl Fn(&AlgebraicRule) -> bool,
+    ) -> ProgramModel {
+        ProgramModel {
+            runtime_mode: self.runtime_mode,
+            rewrites: self.rewrites,
+            merged_renames: self.merged_renames.clone(),
+            var_shapes: self.var_shapes.clone(),
+            state_defaults: self.state_defaults.clone(),
+            param_names: self.param_names.clone(),
+            param_index: self.param_index.clone(),
+            param_defaults: self.param_defaults.clone(),
+            observed_rules: self
+                .observed_rules
+                .iter()
+                .filter(|r| keep_observed(r))
+                .cloned()
+                .collect(),
+            rhs_rules: self
+                .rhs_rules
+                .iter()
+                .filter(|r| keep_rhs(r))
+                .cloned()
+                .collect(),
+            n_states: self.n_states,
+            data_fed: self.data_fed.clone(),
+            index_sets: self.index_sets.clone(),
+            const_scope: Arc::clone(&self.const_scope),
+            operators: Arc::clone(&self.operators),
+            precision: self.precision.clone(),
+            declared_names: self.declared_names.clone(),
+            forcing_decls: self.forcing_decls.clone(),
+            declared_forcing_shapes: self.declared_forcing_shapes.clone(),
+            forcing_defaults: self.forcing_defaults.clone(),
+            unvalued_shaped_params: self.unvalued_shaped_params.clone(),
+        }
+    }
+
     /// An [`ArrayCompiled`] over this model with `var_shapes`, the given rules
     /// and `held`, and empty caches: the input a tape build reads.
     pub(in crate::simulate_array) fn shell(
