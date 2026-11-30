@@ -292,16 +292,26 @@ From the repository root, run `python3 scripts/run-lean-rewrite-conformance.py`
 to check those expression roots against the shared `expression_templates`
 fixtures and their load-time diagnostics. For emitted projections, the check
 also compares registry order and reloads the projected result byte for byte.
-The adapter covers a single selected component. URL resolution, subsystem
-mounts, coupling-level injection, and generated time-derivative entries remain
-separate loader work.
+
+Use `esm-lean rewrite-templates --emitted --document <document.esm>` to lower
+equation and reaction roots across a document, including local subsystem
+mounts and coupling-scoped operators. The output keeps the document envelope,
+lowers expression-valued `variable_map` transforms for inline receivers, and
+materializes surviving operator references in their owning component.
+`--expanded --document` expands the references for inspection. The shared
+whole-document cases check the coupling transforms, local mount resolution,
+and byte-for-byte reloads. Transforms using operators owned by a file-mounted
+receiver, URL resolution, and generated time-derivative entries remain open.
 
 `Esm/Expr/ExpansionProofs.lean` proves that successful runs of the typed
 `expandRefs` traversal are invariant under extra fuel and equivalent name
-lookups. The JSON adapter is checked against the shared fixtures. General
-confluence needs a scope-aware rule for declaration preprocessing. For
-example, eagerly inlining `inner()` with free name `p` into `outer(p)` can
-capture that name when `outer` is later instantiated.
+lookups. If each authored body reference strictly decreases a rank, fuel
+greater than the rank of each input reference suffices, and every successful
+result is reference-free. This fuel bounds typed reference expansion. The
+JSON rewrite adapter checks its separate 64-pass rewrite budget against the
+shared fixtures. General confluence needs a scope-aware rule for declaration
+preprocessing. For example, eagerly inlining `inner()` with free name `p`
+into `outer(p)` can capture that name when `outer` is later instantiated.
 
 ## Flux and reaction conservation
 
@@ -317,3 +327,17 @@ along a solution. The boundary theorem covers fractional substrate orders.
 Run `python3 formal/scripts/test_reaction_stoichiometry.py` after `lake build`
 to check the existing reaction matrices and representative conservation weights
 with Lean's kernel.
+
+Run `esm-lean certify conservation <document.esm> [component]` to compute
+conservation laws from the exact reaction stoichiometry. Local component mounts
+are resolved before the reaction system is selected. The result names the
+reaction system and lists its species in declaration order. Each row of
+`basis` gives the weights of one conserved linear combination in that order,
+encoded as exact rational strings. The calculator interprets the canonical
+decimal stoichiometric coefficients as exact rationals. For each reported
+row, the kernel checks that the weighted sum of the component's reaction
+tendencies is zero.
+The certificate covers each vector's conservation. Completeness of the
+generated basis and effects from couplings, constraints, and events are
+separate questions. Omit the component name when the resolved document
+contains a single reaction system.

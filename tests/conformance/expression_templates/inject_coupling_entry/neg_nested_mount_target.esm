@@ -1,0 +1,12 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "inject_coupling_entry_neg_nested_mount_target",
+    "description": "NEGATIVE: a coupling injection authored inside a mounted document targets a nonexistent descendant and must be rejected."
+  },
+  "models": {
+    "Mounted": {
+      "ref": "./neg_nested_mount_leaf.esm"
+    }
+  }
+}

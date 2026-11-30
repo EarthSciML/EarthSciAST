@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import difflib
 import json
 import subprocess
 import tempfile
@@ -11,6 +12,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CORPUS = ROOT / "tests/conformance/expression_templates"
+NESTED_MOUNTS = ROOT / "tests/fixtures/mount_edge_injection_nested"
+REACTION_MOUNTS = ROOT / "tests/conformance/toplevel_reaction_system_ref"
 INVALID = ROOT / "tests/invalid"
 DEFAULT_ADAPTER = ROOT / "formal/.lake/build/bin/esm-lean"
 EXPANDED = (
@@ -67,6 +70,26 @@ IMPORTS = (
     "metaparam_axis_name_collision",
     "metaparam_structural_field_collision",
     "rewrite_shared_by_unreached_entry",
+)
+DOCUMENTS = (
+    ("coupling_transform_expression", "expanded"),
+    ("coupling_transform_expression", "emitted"),
+    ("coupling_transform_rule_and_import", "expanded"),
+    ("coupling_transform_rule_and_import", "emitted"),
+    ("inject_coupling_entry", "expanded"),
+    ("inject_subsystem_ref", "expanded"),
+    ("mount_host_rule", "expanded"),
+)
+DOCUMENT_ERRORS = (
+    ("inject_coupling_entry/neg_target_unknown.esm", "operator_inject_target_unknown"),
+    ("inject_coupling_entry/neg_target_is_loader.esm", "operator_inject_target_not_component"),
+    ("inject_coupling_entry/neg_nested_mount_target.esm", "operator_inject_target_not_component"),
+)
+NESTED_MOUNT_PATHS = (
+    ("nested_self_import.esm", "Leaf", ("sd",)),
+    ("nested_model_mount.esm", "L", ("sd",)),
+    ("nested_subsystem_mount.esm", "Root", ("L", "sd")),
+    ("nested_depth2_mount.esm", "Root", ("L", "mid", "deep")),
 )
 ERRORS = (
     ("constraint_unknown_index_set", "fixture.esm", "error.json"),
@@ -161,8 +184,80 @@ def check_emitted(adapter, golden, result, emitted_bytes):
         raise AssertionError(f"reload changed emitted projection: {reloaded.stdout.decode()}")
 
 
+def check_document(adapter, name, mode):
+    directory = CORPUS / name
+    command = ("rewrite-templates", f"--{mode}", "--document")
+    actual = run(adapter, *command, directory / "fixture.esm")
+    if actual.returncode:
+        raise AssertionError(actual.stderr.decode().strip())
+    golden = run(adapter, "canon", directory / f"{mode}.esm")
+    if golden.returncode:
+        raise AssertionError(golden.stderr.decode().strip())
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "resolved.esm"
+        path.write_bytes(actual.stdout)
+        normalized = run(adapter, "canon", path)
+        reloaded = run(adapter, *command, path)
+    if normalized.returncode:
+        raise AssertionError(normalized.stderr.decode().strip())
+    expected_doc = json.loads(golden.stdout)
+    actual_doc = json.loads(normalized.stdout)
+    if mode == "expanded":
+        # Expanded goldens recorded the format revision current when produced.
+        expected_doc.pop("esm")
+        actual_doc.pop("esm")
+    if actual_doc != expected_doc:
+        expected_lines = json.dumps(expected_doc, indent=2, sort_keys=True).splitlines()
+        actual_lines = json.dumps(actual_doc, indent=2, sort_keys=True).splitlines()
+        diff = difflib.unified_diff(expected_lines, actual_lines, "expected", "actual", lineterm="")
+        raise AssertionError("\n".join(diff))
+    if reloaded.returncode:
+        raise AssertionError(f"reload: {reloaded.stderr.decode().strip()}")
+    if reloaded.stdout != actual.stdout:
+        raise AssertionError("reload changed whole-document bytes")
+
+
+def check_nested_mount(adapter, fixture, model, path):
+    actual = run(adapter, "rewrite-templates", "--expanded", "--document", NESTED_MOUNTS / fixture)
+    if actual.returncode:
+        raise AssertionError(actual.stderr.decode().strip())
+    target = json.loads(actual.stdout)["models"][model]
+    for subsystem in path:
+        target = target["subsystems"][subsystem]
+    expected = [{"lhs": "y", "rhs": {"op": "*", "args": [2, "x_in"]}}]
+    if target["equations"] != expected:
+        raise AssertionError(f"expected {expected!r}, got {target['equations']!r}")
+
+
+def check_reaction_mounts(adapter):
+    cases = json.loads((REACTION_MOUNTS / "expected.json").read_bytes())
+    command = ("rewrite-templates", "--emitted", "--document")
+    for fixture, inline in cases["loads"].items():
+        actual = run(adapter, *command, REACTION_MOUNTS / fixture)
+        expected = run(adapter, *command, REACTION_MOUNTS / inline)
+        if actual.returncode or expected.returncode:
+            raise AssertionError(
+                f"{fixture}: {(actual.stderr or expected.stderr).decode().strip()}"
+            )
+        actual_doc = json.loads(actual.stdout)
+        expected_doc = json.loads(expected.stdout)
+        for key in ("models", "reaction_systems"):
+            if actual_doc.get(key) != expected_doc.get(key):
+                raise AssertionError(f"{fixture}: mounted {key} differ from {inline}")
+    for fixture in cases["load_errors"]:
+        actual = run(adapter, *command, REACTION_MOUNTS / fixture)
+        try:
+            check_error(actual, "unresolved_subsystem_ref")
+        except (AssertionError, KeyError, ValueError) as error:
+            raise AssertionError(f"{fixture}: {error}") from error
+
+
 def compare_error(adapter, fixture, diagnostic):
     actual = rewrite(adapter, fixture, "expanded")
+    check_error(actual, diagnostic)
+
+
+def check_error(actual, diagnostic):
     if actual.returncode != 1 or json.loads(actual.stderr)["code"] != diagnostic:
         raise AssertionError(f"expected {diagnostic}, got {actual.stderr.decode().strip()}")
 
@@ -312,6 +407,24 @@ def main():
             compare(args.adapter, CORPUS / name, fixture, expected, mode)
         except (AssertionError, ValueError) as error:
             failed.append(f"{name}/{expected} ({mode}): {error}")
+    for name, mode in DOCUMENTS:
+        try:
+            check_document(args.adapter, name, mode)
+        except (AssertionError, KeyError, ValueError) as error:
+            failed.append(f"{name} (whole document, {mode}): {error}")
+    for fixture, model, path in NESTED_MOUNT_PATHS:
+        try:
+            check_nested_mount(args.adapter, fixture, model, path)
+        except (AssertionError, KeyError, ValueError) as error:
+            failed.append(f"{fixture} (nested mount): {error}")
+    for fixture, diagnostic in DOCUMENT_ERRORS:
+        try:
+            actual = run(
+                args.adapter, "rewrite-templates", "--expanded", "--document", CORPUS / fixture
+            )
+            check_error(actual, diagnostic)
+        except (AssertionError, KeyError, ValueError) as error:
+            failed.append(f"{fixture} (whole-document diagnostic): {error}")
     errors = [
         (CORPUS / name / fixture, json.loads((CORPUS / name / expected).read_bytes())["code"])
         for name, fixture, expected in ERRORS
@@ -327,6 +440,7 @@ def main():
         except (AssertionError, ValueError) as error:
             failed.append(f"{fixture.relative_to(ROOT)}: {error}")
     checks = {
+        "top-level reaction mounts": check_reaction_mounts,
         "shared body DAG": check_shared_bodies,
         "unused definition's imported dependency": check_imported_dependency_of_unused_definition,
         "unused symbolic import binding": check_unused_symbolic_import_binding,
@@ -338,7 +452,14 @@ def main():
             failed.append(f"{name}: {error}")
     for failure in failed:
         print(failure)
-    total = len(cases) + len(errors) + len(checks)
+    total = (
+        len(cases)
+        + len(DOCUMENTS)
+        + len(NESTED_MOUNT_PATHS)
+        + len(DOCUMENT_ERRORS)
+        + len(errors)
+        + len(checks)
+    )
     print(f"Lean rewrite conformance: {total - len(failed)}/{total} passed")
     return bool(failed)
 

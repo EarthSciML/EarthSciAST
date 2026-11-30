@@ -23,6 +23,30 @@
       "lean_statement": "∀ (outer inner parameter : String), outer ≠ inner → ∀ (coefficient : Int) (exponent : Nat), Esm.Expr.expandRefs [(outer, ⟨[parameter], .apply inner .nil⟩), (inner, ⟨[], .var parameter⟩)] 2 (.apply outer (.cons parameter (.num coefficient exponent) .nil)) = .ok (.var parameter)",
       "status": "proven",
       "theorem": "Esm.Expr.expandRefs_preserves_nested_free_name"
+    },
+    {
+      "id": "P-expansion-reference-free-substitution-preserves-edges",
+      "defined_by": "formal/Esm/Expr/Template.lean",
+      "statement": "Substituting bindings without template references preserves the exact list of references authored in the body, including references in nested call bindings.",
+      "lean_statement": "∀ (bindings : Esm.Expr.Bindings), (∀ name value, bindings.lookup name = some value → Esm.Expr.referenceNames value = []) → ∀ (term : Esm.Expr.Ast), Esm.Expr.referenceNames (Esm.Expr.subst bindings term) = Esm.Expr.referenceNames term",
+      "status": "proven",
+      "theorem": "Esm.Expr.referenceNames_subst"
+    },
+    {
+      "id": "P-expansion-ranked-body-graph-well-founded",
+      "defined_by": "formal/Esm/Expr/ExpansionProofs.lean",
+      "statement": "A rank that strictly decreases on every authored body-reference edge certifies that the template reference graph is well founded.",
+      "lean_statement": "∀ (lib : List (String × Esm.Expr.Template)) (rank : String → Nat), Esm.Expr.RankedTemplateBodies lib rank → WellFounded (Esm.Expr.TemplateBodyReference lib)",
+      "status": "proven",
+      "theorem": "Esm.Expr.rankedTemplateBodies_wellFounded"
+    },
+    {
+      "id": "P-expansion-ranked-budget-cannot-exhaust",
+      "defined_by": "formal/Esm/Expr/Template.lean",
+      "statement": "If every body-reference edge strictly lowers its rank and the fuel exceeds the rank of every input reference, typed `expandRefs` expansion cannot run out of fuel. Any successful expansion is reference-free. Undefined templates and invalid binding names may still return their own errors.",
+      "lean_statement": "∀ (lib : List (String × Esm.Expr.Template)) (rank : String → Nat), Esm.Expr.RankedTemplateBodies lib rank → ∀ (fuel : Nat) (term : Esm.Expr.Ast), (∀ name ∈ Esm.Expr.referenceNames term, rank name < fuel) → Esm.Expr.expandRefs lib fuel term ≠ .error .tooDeep ∧ ∀ result, Esm.Expr.expandRefs lib fuel term = .ok result → Esm.Expr.referenceNames result = []",
+      "status": "proven",
+      "theorem": "Esm.Expr.expandRefs_ranked"
     }
   ]
 }

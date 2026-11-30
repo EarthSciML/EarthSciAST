@@ -19,6 +19,7 @@ import Esm.Rewrite.Match
 import Esm.Rewrite.Imports
 import Esm.Rewrite.Metaparameters
 import Esm.Reactions.Stoichiometry
+import Esm.Reactions.Conservation
 import Esm.Lib.Interp
 import Esm.Closed.Interp.TemplateAst
 import Esm.Lib.Calendar

@@ -26,17 +26,18 @@ from typing import Dict, List, Optional
 
 import numpy as np
 import pytest
+from conftest import FIXTURES_ROOT
 
+from earthsci_ast.data_sources.provider import (
+    LoadDataProvider,
+    Provider,
+    build_default_provider,
+)
 from earthsci_ast.flatten import LoaderField, flatten
 from earthsci_ast.parse import load_path
 from earthsci_ast.problem import ReturnCode, esm_problem, solve
 from earthsci_ast.simulation import (
     _provider_array,
-)
-from earthsci_ast.data_sources.provider import (
-    LoadDataProvider,
-    Provider,
-    build_default_provider,
 )
 
 _FIXTURE = Path(__file__).resolve().parent / "fixtures" / "loader_injection" / "loader_consumer.esm"
@@ -156,6 +157,40 @@ def test_const_materialized_once_discrete_refreshed_per_boundary() -> None:
     assert calls["U"] == [0.0, 1.0]
     assert result.nfev > 10
     assert len(calls["U"]) < result.nfev
+
+
+def test_data_fed_reaction_parameter_reaches_native_rhs() -> None:
+    document = load_path(FIXTURES_ROOT / "valid" / "reaction_system_only.esm")
+    flat = flatten(document)
+    parameter = "PureChemistry.jO3"
+    authored = next(
+        p for p in document.reaction_systems["PureChemistry"].parameters if p.name == "jO3"
+    )
+    update = flat.parameters[parameter].update
+    assert update is not None
+    assert update == authored.update
+    assert update.kind == "data"
+    assert update.source == "PhotolysisRates"
+    assert update.from_source is not None
+    assert update.from_source.file_variable == "jO3"
+    field = next(field for field in flat.loader_fields if field.name == parameter)
+    assert (field.subkey, field.var, field.cadence) == ("PhotolysisRates", "jO3", "const")
+
+    # With only O3 initially present, the supplied rate contributes exactly to
+    # O3 photolysis. Build from the flattened result so the source declaration
+    # cannot supply a missing update or replace the authored default.
+    initial = dict.fromkeys(flat.state_variables, 0.0)
+    initial["PureChemistry.O3"] = 2.0
+    for rate, tendency in [(0.125, 0.25), (0.375, 0.75)]:
+        providers = {field.name: lambda _: np.asarray(0.0) for field in flat.loader_fields}
+        providers[parameter] = lambda _, rate=rate: np.asarray(rate)
+        problem = esm_problem(flat, (0.0, 1.0), u0=initial, providers=providers, compiler="native")
+        build = problem.build
+        assert build is not None
+        tendencies = dict(zip(build.state_names, build.rhs_function(0.0, build.y0), strict=True))
+        assert tendencies["PureChemistry.O"] == tendency
+        assert tendencies["PureChemistry.O2"] == tendency
+        assert tendencies["PureChemistry.O3"] == -tendency
 
 
 def test_boundaries_come_from_refresh_times_not_frequency() -> None:

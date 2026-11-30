@@ -70,11 +70,16 @@ private def earlierThanImports (document : Json) : Bool :=
 private def components (document : Json) : List (String × Entries) :=
   ["models", "reaction_systems"].map fun key => (key, entries document key)
 
+private partial def hasComponentImports (node : Json) : Bool :=
+  if (get node "ref").isSome then false
+  else (get node "operator_imports").isSome ||
+    (entries node "subsystems").any (fun (_, child) => hasComponentImports child)
+
 private def checkVersion (document : Json) (source : FilePath) : Except Failure Unit := do
   let usesImports := (get document "operators").isSome || (get document "operator_imports").isSome ||
     (get document "metaparameters").isSome ||
     (components document).any (fun (_, nodes) =>
-      nodes.any fun (_, node) => (get node "operator_imports").isSome)
+      nodes.any fun (_, node) => hasComponentImports node)
   if usesImports && earlierThanImports document then
     throw ⟨"operator_import_version_too_old", source.toString⟩
 
@@ -209,41 +214,68 @@ private def resolveRootLibrary (stack : List String) (source : FilePath) (docume
         "index_sets" all.axes)
       "metaparameters" all.metaparameters)
 
-private def resolveRoot (source : FilePath) (document : Json) : Loader Json := do
+private partial def prepareComponents (stack : List String) (source : FilePath)
+    (path : List String) (component : Json) : Loader (List (List String × List Prepared)) := do
+  if (get component "ref").isSome then return []
+  let own ← prepareEdges stack source component
+  let children ← (entries component "subsystems").mapM fun (name, child) =>
+    prepareComponents stack source (path ++ ["subsystems", name]) child
+  return (path, own) :: children.flatten
+
+private def componentAt (document : Json) : List String → Json
+  | [] => document
+  | key :: rest => componentAt ((get document key).getD .null) rest
+
+private def replaceComponent (document : Json) : List String → Json → Json
+  | [], replacement => replacement
+  | key :: rest, replacement =>
+    set document key (replaceComponent ((get document key).getD .null) rest replacement)
+
+private def resolveRoot (source : FilePath) (document : Json)
+    (overrides : Metaparameters.Bindings) (deferAxisSizes : Bool) :
+    Loader (Json × Metaparameters.Bindings) := do
   let source ← liftResult (← canonicalFile source)
   liftResult (checkVersion document source)
   let stack := [source.toString]
-  if (get document "operators").isSome then return ← resolveRootLibrary stack source document
+  if (get document "operators").isSome then
+    return ((← resolveRootLibrary stack source document), [])
   if (get document "operator_imports").isSome then
     throw (invalid "top-level operator_imports requires an operator library")
   let sections ← (components document).mapM fun (key, values) => do
-    let members ← values.mapM fun (name, component) => do
-      return (name, component, ← prepareEdges stack source component)
-    return (key, members)
+    let plans ← values.mapM fun (name, component) =>
+      prepareComponents stack source [key, name] component
+    return plans.flatten
+  let plans := sections.flatten
   let localExports := exports document
-  let allPrepared := sections.flatMap fun (_, members) => members.flatMap fun (_, _, edges) => edges
-  let names := localExports.metaparameters.map Prod.fst ++ allPrepared.flatMap plannedMetaNames
+  let names := localExports.metaparameters.map Prod.fst ++
+    plans.flatMap fun (_, edges) => edges.flatMap plannedMetaNames
   let mut globalExports := localExports
   let mut resolved := document
-  for (key, members) in sections do
-    let mut updated : Entries := []
-    for (name, component, edges) in members do
-      let imported ← mergeEdges names edges
-      let definitions ← liftResult
-        (mergeEntries "operator_import_name_conflict" imported.definitions (entries component "operators"))
-      globalExports ← liftResult (merge globalExports {imported with definitions := []})
-      let component := updateEntries (remove component "operator_imports") "operators" definitions
-      updated := updated ++ [(name, component)]
-    resolved := updateEntries resolved key updated
+  for (path, edges) in plans do
+    let component := componentAt resolved path
+    let imported ← mergeEdges names edges
+    let definitions ← liftResult
+      (mergeEntries "operator_import_name_conflict" imported.definitions (entries component "operators"))
+    globalExports ← liftResult (merge globalExports {imported with definitions := []})
+    let component := updateEntries (remove component "operator_imports") "operators" definitions
+    resolved := replaceComponent resolved path component
   let withExports := updateEntries (updateEntries resolved "index_sets" globalExports.axes)
     "metaparameters" globalExports.metaparameters
-  let (closed, _) ← liftMeta (Metaparameters.close withExports
-    (deferredBindings := globalExports.deferredBindings))
-  return closed
+  let (closed, bindings) ← liftMeta (Metaparameters.close withExports overrides
+    (deferredBindings := globalExports.deferredBindings) (deferAxisSizes := deferAxisSizes))
+  return (Metaparameters.clearDeferred closed, bindings)
+
+/-- Resolve one file's imports, including imports on its authored inline
+subsystems. References are left to the mount stage, which needs the closed
+metaparameter values when interpreting the next edge. -/
+def resolveScope (source : FilePath) (document : Json)
+    (overrides : Metaparameters.Bindings := []) (deferAxisSizes : Bool := false) :
+    IO (Except Failure (Json × Metaparameters.Bindings)) :=
+  ((resolveRoot source document overrides deferAxisSizes).run {}).run.map (·.map Prod.fst)
 
 /-- Resolve imports of an ordered, canonicalized document against its file.
 A component retains its effective definitions in declaration order. -/
 def resolve (source : FilePath) (document : Json) : IO (Except Failure Json) :=
-  ((resolveRoot source document).run {}).run.map (·.map Prod.fst)
+  (resolveScope source document).map (·.map Prod.fst)
 
 end Adapter.OperatorImports

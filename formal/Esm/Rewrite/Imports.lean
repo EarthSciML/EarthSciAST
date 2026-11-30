@@ -281,6 +281,19 @@ private def rewriteExports (mapping : Mapping) (value : Exports) : StateM Names 
     return (renamed mapping.axes name, ← rewriteAxis mapping axis)
   return {value with definitions, axes}
 
+/-- Rewrite an axis reference in a mounted component using the same
+simultaneous expression substitution as operator-library imports. -/
+def renameExpressionAxes (renames : Renames) (expression : Json) : Json :=
+  ((renameExpr {axes := renames} [] expression).run {}).1
+
+/-- Axis renaming of a definition retains its key and binding names. -/
+def renameDefinitionAxes (renames : Renames) (name : String) (declaration : Json) : Json :=
+  ((rewriteDefinition {axes := renames} name name declaration).run {}).1
+
+/-- Rename a declaration's axis references while preserving keyed factor names. -/
+def renameAxisDeclaration (renames : Renames) (declaration : Json) : Json :=
+  ((rewriteAxis {axes := renames} declaration).run {}).1
+
 private def checkRebind (edge : Edge) (declared targets : List String) (seen : Names) :
     Except Failure Unit := do
   let inputs := names edge.rebind

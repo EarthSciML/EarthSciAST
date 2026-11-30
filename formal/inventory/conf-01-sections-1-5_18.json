@@ -508,7 +508,7 @@
       "class": "semantic",
       "phase": 3,
       "area": "arrays",
-      "note": "An on key resolves first to a node loop symbol or range index set, else to a build-time-constant 1-D data column on one of the node's ranges, else is a build error (except the degenerate right-key case)."
+      "note": "An on key resolves first to a node loop symbol or range index set, else to a build-time-constant 1-D data column on one of the node's ranges, else is a build error (except the degenerate right-key case). Direct keys have defined values for interval IDs and categorical members. See Q-116 for direct ragged and derived names and for the distinct case of a declared materialized data column."
     },
     {
       "id": "conf.5.5.8.three-candidates-rejected",
