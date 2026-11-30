@@ -1162,7 +1162,7 @@ function _lane_front(front, dropped::Set{String})
         )
     end
     models = OrderedDict{String, Model}(k => prune(m) for (k, m) in file.models)
-    return (_reconstruct_fields(file; models = models), model_name, recorded)
+    return (reconstruct(file; models = models), model_name, recorded)
 end
 
 """
