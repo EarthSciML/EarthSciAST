@@ -390,7 +390,11 @@ pub fn simulate_inputs(json_str: &str) -> Result<JsValue, JsValue> {
 ///   model's `default`s).
 /// - `opts_str`: JSON object, all fields optional —
 ///   `{ "alg": "bdf"|"sdirk"|"erk", "abstol": f64, "reltol": f64,
-///      "maxiters": u32, "outputPoints": u32 }`. `maxiters` caps accepted
+///      "maxiters": u32, "outputPoints": u32, "outputObserved": string[] }`.
+///   `outputObserved` names observed variables (bare or qualified) whose
+///   values the solve records at every output time; an ARRAY-valued observed
+///   is only readable (`Solution.field`, `Solution.observed`) when named here,
+///   and its cells are appended to the state rows as `name[i,j,…]`. `maxiters` caps accepted
 ///   integrator steps and leaves the run uncapped when omitted. `outputPoints` samples the
 ///   solution at that many evenly spaced times in `[t0, t_end]` (nice for
 ///   plotting); omit it to get the solver's natural step grid. The names are
@@ -528,6 +532,13 @@ fn parse_solve_options(
     }
     if let Some(n) = opts_json.get("outputPoints").and_then(|v| v.as_u64()) {
         opts.sample_evenly(t0, t_end, n as usize);
+    }
+    // Array-valued observeds are appended to the solution as per-cell rows
+    // only when asked for (`SolveOptions::output_observed`); read them back
+    // with `Solution.field` / `observed`. Names may be bare or qualified.
+    if let Some(v) = opts_json.get("outputObserved") {
+        opts.output_observed =
+            serde_json::from_value(v.clone()).map_err(js_err("outputObserved parse error"))?;
     }
 
     // Positional `(fraction, t, step)` rather than an options object: this fires
@@ -793,6 +804,17 @@ mod tests {
         assert_eq!(graph.nodes[0].id, "SimpleModel");
 
         println!("✓ New WASM export functions compile and core functionality works");
+    }
+
+    #[cfg(feature = "solve")]
+    #[test]
+    fn solve_options_take_output_observed() {
+        let opts =
+            parse_solve_options(r#"{"outputObserved": ["flux", "Grid.c2"]}"#, 0.0, 1.0, None)
+                .unwrap_or_else(|_| panic!("parses"));
+        assert_eq!(opts.output_observed, vec!["flux", "Grid.c2"]);
+        let none = parse_solve_options("", 0.0, 1.0, None).unwrap_or_else(|_| panic!("parses"));
+        assert!(none.output_observed.is_empty());
     }
 
     /// `parse_document` reports a text that does not read instead of throwing,
@@ -1113,9 +1135,10 @@ impl Solution {
     /// "y"]` gives `shape = [nx, ny]`, element `u[i, j]` at
     /// `(i - lower[0]) * ny + (j - lower[1])`); `lower` is each axis's first
     /// index, 1 for an index set counted from 1. `name` resolves like
-    /// [`Solution::get`]: a state first, then an observed. Throws for a name
-    /// that is not an array variable of this solution (read a scalar with
-    /// `get` or `observed`).
+    /// [`Solution::get`]: a state, or an array observed the solve recorded —
+    /// an array observed must be named in the solve's `outputObserved` option.
+    /// Throws for a name that is not an array variable of this solution (read
+    /// a scalar with `get` or `observed`).
     pub fn field(&self, name: &str) -> Result<JsValue, JsValue> {
         let (field_name, shape, lower, data) = match self.inner.field(name) {
             Some(f) => (f.name, f.shape, f.lower, f.data),

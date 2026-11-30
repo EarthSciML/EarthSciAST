@@ -235,3 +235,44 @@ fn a_two_dimensional_field_is_row_major() {
     }
     assert!(sol.field("k").is_none(), "a scalar is not a field");
 }
+
+/// An array OBSERVED the solve was asked to record reads as a field too, in
+/// the same layout as a state. The fixture's `flux[i,j] = k * c[i,j] * (i +
+/// 10*j)` weights every cell differently and asymmetrically, so a transposed
+/// or column-major block fails.
+#[test]
+fn a_requested_array_observed_reads_as_a_field() {
+    let prob = earthsci_ast::esm_problem(
+        earthsci_ast::ProblemInput::Path(std::path::Path::new(
+            "tests/fixtures/output/array_observed_grid.esm",
+        )),
+        (0.0, 10.0),
+        earthsci_ast::ProblemOptions {
+            rhs: earthsci_ast::Rhs::Always,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let mut opts = earthsci_ast::SolveOptions {
+        output_observed: vec!["flux".to_string()],
+        ..Default::default()
+    };
+    opts.sample_evenly(0.0, 10.0, 4);
+    let sol = earthsci_ast::solve(&prob, &opts).unwrap();
+    let flux = sol.field("flux").expect("a requested observed is a field");
+    let c = sol.field("c").expect("c is an array state");
+    assert_eq!(flux.shape, vec![3, 2]);
+    assert_eq!(flux.shape, c.shape);
+    for k in 0..sol.time.len() {
+        for i in 0..3 {
+            for j in 0..2 {
+                let at = k * 6 + i * 2 + j;
+                let want = 0.001 * c.data[at] * ((i + 1) + 10 * (j + 1)) as f64;
+                assert!((flux.data[at] - want).abs() <= 1e-12 * want.abs().max(1.0));
+            }
+        }
+    }
+
+    let unrequested = earthsci_ast::solve(&prob, &earthsci_ast::SolveOptions::default()).unwrap();
+    assert!(unrequested.field("flux").is_none());
+}

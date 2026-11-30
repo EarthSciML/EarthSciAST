@@ -418,3 +418,29 @@ fn an_array_state_reads_as_a_field() {
         *find_state(&sol, "u[2]").last().unwrap()
     );
 }
+
+#[wasm_bindgen_test]
+fn a_requested_array_observed_reads_as_a_field() {
+    let file = load_string(include_str!("fixtures/output/array_observed_grid.esm")).unwrap();
+    let prob = earthsci_ast::esm_problem(
+        &file,
+        (0.0, 10.0),
+        earthsci_ast::ProblemOptions {
+            rhs: earthsci_ast::Rhs::Always,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let opts = SolveOptions {
+        output_observed: vec!["flux".to_string()],
+        saveat: Some(vec![0.0, 10.0]),
+        ..Default::default()
+    };
+    let sol = earthsci_ast::solve(&prob, &opts).unwrap();
+    let flux = sol.field("flux").expect("a requested observed is a field");
+    let c = sol.field("c").unwrap();
+    assert_eq!(flux.shape, vec![3, 2]);
+    // Cell (i, j) = (3, 2), last frame: weight 3 + 10*2.
+    let at = 6 + 2 * 2 + 1;
+    assert!((flux.data[at] - 0.001 * c.data[at] * 23.0).abs() < 1e-12);
+}

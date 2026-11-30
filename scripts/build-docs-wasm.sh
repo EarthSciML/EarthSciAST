@@ -51,8 +51,10 @@ Then, for example:
     const typ = esm.print_document(jsonText, "typst");
     const { document, diagnostics } = esm.parse_document(typ, "typst");
     const prob = esm.Problem.build(jsonText, 0, 1, "{}", "{}");
-    const sol = prob.solve(JSON.stringify({ alg: "erk", outputPoints: 60 }));
+    // An array OBSERVED is only recorded when named in outputObserved.
+    const sol = prob.solve(JSON.stringify({ alg: "erk", outputPoints: 60, outputObserved: ["eta"] }));
     const { shape, time, data } = sol.field("u");  // row-major [time, ...shape]
+    const eta = sol.field("eta");                   // same layout
     sol.free(); prob.free();  // wasm handles are not garbage collected
 README
 wasm="$static/wasm/earthsci_ast_bg.wasm"
@@ -70,7 +72,14 @@ for pkg in "$root"/typst/packages/preview/*/*/; do
   name="$(basename "$(dirname "$pkg")")"
   mkdir -p "$static/typst/preview/$name"
   cp -R "$pkg" "$static/typst/preview/$name/$version"
-  tar -czf "$static/typst/preview/$name-$version.tar.gz" -C "$pkg" .
+  # Bare entry names (`lib.typ`, never `./lib.typ`), as Universe tarballs
+  # store them: typst.ts refuses a `./` entry as outside the project root.
+  tarball="$static/typst/preview/$name-$version.tar.gz"
+  (cd "$pkg" && find . -type f | sed 's|^\./||' | LC_ALL=C sort | tar -czf "$tarball" -T -)
+  if tar -tzf "$tarball" | grep -q '^\./'; then
+    echo "error: $tarball has ./-prefixed entries" >&2
+    exit 1
+  fi
   echo "packaged @preview/$name:$version"
 done
 (cd "$static/typst" && find . -type f ! -name files.json | sed 's|^\./||' | LC_ALL=C sort |
