@@ -729,12 +729,23 @@ function _fold_elementwise_array_observeds(equations::Vector{Equation}, model::M
     isempty(targets) && return (equations, Set{String}())
 
     # Drop each folded definition and substitute its fully-resolved RHS into
-    # every remaining reader (sharing-preserving, as above).
+    # every remaining reader (sharing-preserving, as above). An `ic` right-hand
+    # side is not such a reader: it is evaluated once, at the start of the run,
+    # in a scope where each observed it reads is evaluated as a whole field from
+    # its definition and read by name (`_ic_plan`, esm-spec §11.4.2). Its
+    # whole-array body substituted there is no form the field-`ic` seed reads:
+    # bare, it is neither a loaded field nor a coordinate expression, and under
+    # the `faq` an alignment wrote over the target's shape (`_ic_aligned_rhs`)
+    # it is an `index` of an expression.
     folded = Set{String}(keys(targets))
     out = Equation[]
     for eq in equations
         lhs = eq.lhs
         if lhs isa VarExpr && lhs.name in folded
+            continue
+        end
+        if lhs isa OpExpr && (lhs::OpExpr).op == "ic"
+            push!(out, eq)
             continue
         end
         push!(

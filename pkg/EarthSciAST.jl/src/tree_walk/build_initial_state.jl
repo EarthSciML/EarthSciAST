@@ -188,6 +188,8 @@ function _ic_plan(
     for (_, r) in rhss
         union!(reads, _referenced_var_names(r))
     end
+    arrayvars = nothing    # built on first need, with `var_shapes`
+    var_shapes = nothing
     for n in order
         def = defs()[n]
         union!(reads, _referenced_var_names(def))
@@ -202,6 +204,24 @@ function _ic_plan(
                         "$(v.shape) does not resolve to extents"
                 )
             )
+            # An elementwise definition (`aw0 = rh * c`, operators over whole
+            # arrays and scalars, esm-spec §4.3.4) is the `faq` over the
+            # observed's declared shape it denotes, each array operand read at
+            # the cell aligned by index-set name, over the resolved extents: the
+            # field evaluator reads a cell of an array producer, not of a bare
+            # array name.
+            if !_is_array_producer(def)
+                if arrayvars === nothing
+                    arrayvars = Set{String}(m for (m, w) in model.variables if _is_array_shape(w.shape))
+                    var_shapes = Dict{String, Vector{String}}(
+                        m => String[String(s) for s in w.shape]
+                            for (m, w) in model.variables if w.shape !== nothing
+                    )
+                end
+                def = _lift_to_faq(
+                    def, String[String(s) for s in v.shape], arrayvars, var_shapes; bounds = exts
+                )
+            end
         end
         push!(steps, (n, _ic_bind_start_time(def), exts))
     end
