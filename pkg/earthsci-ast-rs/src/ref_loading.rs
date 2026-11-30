@@ -1299,7 +1299,12 @@ fn absolutize_nested_refs(value: &mut Value, base_dir: &Path) {
                     || r.starts_with("http://")
                     || r.starts_with("https://")
                     || crate::stdlib::is_std_ref(&r);
-                if !is_abs {
+                if !is_abs && crate::ref_reader::reading_sources() {
+                    map.insert(
+                        "ref".to_string(),
+                        Value::String(crate::ref_reader::Sources::join(base_dir, &r)),
+                    );
+                } else if !is_abs {
                     let joined = base_dir.join(&r);
                     let abs = joined
                         .canonicalize()
@@ -1857,7 +1862,11 @@ pub(crate) fn expand_env_refs(ref_str: &str) -> Cow<'_, str> {
         let after = &rest[start + 2..];
         match after.find('}') {
             Some(end) if is_env_var_name(&after[..end]) => {
-                match std::env::var(&after[..end]) {
+                let name = &after[..end];
+                match crate::ref_reader::source_var(name)
+                    .ok_or(())
+                    .or_else(|()| std::env::var(name))
+                {
                     Ok(value) => out.push_str(&value),
                     // Unset: keep the whole token, so the ref fails unresolved.
                     Err(_) => out.push_str(&rest[start..start + 3 + end]),

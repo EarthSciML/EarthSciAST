@@ -93,6 +93,160 @@ pub fn parse_math(text: &str, names_json: &str, format: &str) -> Result<String, 
     serde_json::to_string(&expr).map_err(js_err("Serialization error"))
 }
 
+/// Print a whole document (JSON text) as a Markdown or Typst source document
+/// ([`crate::print_document`]). `format` is `"markdown"` or `"typst"`.
+/// Throws when `json` is not a JSON object.
+#[wasm_bindgen]
+pub fn print_document(json: &str, format: &str) -> Result<String, JsValue> {
+    let doc: serde_json::Value = serde_json::from_str(json).map_err(js_err("Parse error"))?;
+    let serde_json::Value::Object(doc) = doc else {
+        return Err(JsValue::from_str(
+            "Parse error: a document is a JSON object",
+        ));
+    };
+    Ok(crate::print_document(&doc, math_format(format)?))
+}
+
+/// Read a whole document written in `format` — `"markdown"`, `"typst"` or
+/// `"json"` — without throwing on what the text says: an editor calls this on
+/// every keystroke, and a text that does not read is the normal case there.
+///
+/// Returns `{ document: string | null, diagnostics: Diagnostic[] }`, where
+/// `document` is the document as JSON text (canonical form for Markdown and
+/// Typst, the text itself for JSON) or `null` when it does not read, and
+/// `Diagnostic = { severity: "error", code: string, message: string,
+/// line?: number, column?: number }` (1-based). The Markdown and Typst readers
+/// refuse a text as a whole and report no position; JSON does. Throws only for
+/// an unknown `format`.
+#[wasm_bindgen]
+pub fn parse_document(text: &str, format: &str) -> Result<JsValue, JsValue> {
+    let report = document_read_report(text, format).map_err(|m| JsValue::from_str(&m))?;
+    // `document: null` must arrive as `null`, not as a missing key.
+    let serializer = serde_wasm_bindgen::Serializer::new()
+        .serialize_maps_as_objects(true)
+        .serialize_missing_as_null(true);
+    serde::Serialize::serialize(&report, &serializer).map_err(js_err("Serialization error"))
+}
+
+/// [`parse_document`]'s result as a JSON value; `Err` only for an unknown
+/// format.
+pub(crate) fn document_read_report(text: &str, format: &str) -> Result<serde_json::Value, String> {
+    let diagnostic = |code: &str, message: String, at: Option<(usize, usize)>| {
+        let mut d = serde_json::json!({ "severity": "error", "code": code, "message": message });
+        if let Some((line, column)) = at {
+            d["line"] = line.into();
+            d["column"] = column.into();
+        }
+        d
+    };
+    let read = match format {
+        "json" => match serde_json::from_str::<serde_json::Value>(text) {
+            Ok(serde_json::Value::Object(_)) => Ok(text.to_string()),
+            Ok(_) => Err(diagnostic(
+                crate::diagnostic::codes::PARSE_ERROR,
+                "a document is a JSON object".to_string(),
+                None,
+            )),
+            Err(e) => Err(diagnostic(
+                crate::diagnostic::codes::PARSE_ERROR,
+                e.to_string(),
+                Some((e.line(), e.column())),
+            )),
+        },
+        "markdown" | "typst" => {
+            let format = if format == "markdown" {
+                crate::DocumentFormat::Markdown
+            } else {
+                crate::DocumentFormat::Typst
+            };
+            match crate::parse_document(text, format) {
+                Ok(doc) => Ok(doc.to_string()),
+                Err(e) => Err(diagnostic(e.code, e.message, None)),
+            }
+        }
+        other => {
+            return Err(format!(
+                "Format error: `{other}` is not `markdown`, `typst` or `json`"
+            ));
+        }
+    };
+    Ok(match read {
+        Ok(doc) => serde_json::json!({ "document": doc, "diagnostics": [] }),
+        Err(d) => serde_json::json!({ "document": null, "diagnostics": [d] }),
+    })
+}
+
+/// In-memory sources from a `{path: text}` JSON object and a `{NAME: value}`
+/// JSON object (either may be empty text).
+fn parse_sources(files_json: &str, vars_json: &str) -> Result<crate::Sources, JsValue> {
+    let map = |s: &str, what: &str| -> Result<indexmap::IndexMap<String, String>, JsValue> {
+        let s = s.trim();
+        if s.is_empty() {
+            return Ok(Default::default());
+        }
+        serde_json::from_str(s).map_err(js_err(&format!("{what} parse error")))
+    };
+    let mut sources = crate::Sources::new();
+    for (path, text) in map(files_json, "Files")? {
+        sources.insert_file(&path, text);
+    }
+    for (name, value) in map(vars_json, "Vars")? {
+        sources.insert_var(name, value);
+    }
+    Ok(sources)
+}
+
+/// The files a document reaches by reference, transitively, that the host has
+/// not supplied yet ([`crate::missing_refs`]).
+///
+/// `doc_text` is the document at `doc_path` (its extension picks the reader:
+/// `.md` Markdown, `.typ` Typst, anything else JSON). `files_json` is a JSON
+/// object `{path: text}` of the files fetched so far, and `vars_json` a JSON
+/// object `{NAME: value}` that `${NAME}` in a ref expands to. Paths are
+/// absolute (`/esd/grids/a.esm`; a relative one is taken as rooted at `/`) or
+/// `http(s)` URLs; `.` and `..` are collapsed. Returns the missing paths in
+/// that form, sorted; fetch them, add them to the files and call again until
+/// the list is empty, then call [`resolve_refs`]. Never throws for what the
+/// document says: an error the load would report is left to `resolve_refs`.
+#[wasm_bindgen]
+pub fn missing_refs(
+    doc_text: &str,
+    doc_path: &str,
+    files_json: &str,
+    vars_json: &str,
+) -> Result<Vec<String>, JsValue> {
+    let sources = parse_sources(files_json, vars_json)?;
+    Ok(crate::missing_refs(doc_text, doc_path, &sources))
+}
+
+/// The document at `doc_path`, loaded with every reference read from the
+/// supplied files and returned self-contained, as JSON text
+/// ([`crate::resolve_refs`]): ready for [`validate`], [`solve`],
+/// [`Problem::build`] and every other export that takes a document, with no
+/// file access. Arguments as [`missing_refs`], plus `metaparameters_json`,
+/// an optional JSON object `{NAME: integer}` binding the document's open
+/// metaparameters (a grid's `NX`, say; esm-spec §9.7.6) — omit it or pass
+/// `""` for the defaults. Throws the load's error (a file still missing is the
+/// ordinary unresolved-ref error, naming it).
+#[wasm_bindgen]
+pub fn resolve_refs(
+    doc_text: &str,
+    doc_path: &str,
+    files_json: &str,
+    vars_json: &str,
+    metaparameters_json: Option<String>,
+) -> Result<String, JsValue> {
+    let sources = parse_sources(files_json, vars_json)?;
+    let metaparameters: std::collections::BTreeMap<String, i64> =
+        match metaparameters_json.as_deref().map(str::trim) {
+            None | Some("") => Default::default(),
+            Some(s) => serde_json::from_str(s).map_err(js_err("Metaparameters parse error"))?,
+        };
+    let file = crate::resolve_refs(doc_text, doc_path, &sources, &metaparameters)
+        .map_err(js_err("Load error"))?;
+    rust_to_json(&file).map_err(js_err("Save error"))
+}
+
 /// Substitute expressions in ESM file (WASM version)
 #[wasm_bindgen]
 pub fn substitute(json_str: &str, bindings_str: &str) -> Result<String, JsValue> {
@@ -236,7 +390,11 @@ pub fn simulate_inputs(json_str: &str) -> Result<JsValue, JsValue> {
 ///   model's `default`s).
 /// - `opts_str`: JSON object, all fields optional —
 ///   `{ "alg": "bdf"|"sdirk"|"erk", "abstol": f64, "reltol": f64,
-///      "maxiters": u32, "outputPoints": u32 }`. `maxiters` caps accepted
+///      "maxiters": u32, "outputPoints": u32, "outputObserved": string[] }`.
+///   `outputObserved` names observed variables (bare or qualified) whose
+///   values the solve records at every output time; an ARRAY-valued observed
+///   is only readable (`Solution.field`, `Solution.observed`) when named here,
+///   and its cells are appended to the state rows as `name[i,j,…]`. `maxiters` caps accepted
 ///   integrator steps and leaves the run uncapped when omitted. `outputPoints` samples the
 ///   solution at that many evenly spaced times in `[t0, t_end]` (nice for
 ///   plotting); omit it to get the solver's natural step grid. The names are
@@ -374,6 +532,13 @@ fn parse_solve_options(
     }
     if let Some(n) = opts_json.get("outputPoints").and_then(|v| v.as_u64()) {
         opts.sample_evenly(t0, t_end, n as usize);
+    }
+    // Array-valued observeds are appended to the solution as per-cell rows
+    // only when asked for (`SolveOptions::output_observed`); read them back
+    // with `Solution.field` / `observed`. Names may be bare or qualified.
+    if let Some(v) = opts_json.get("outputObserved") {
+        opts.output_observed =
+            serde_json::from_value(v.clone()).map_err(js_err("outputObserved parse error"))?;
     }
 
     // Positional `(fraction, t, step)` rather than an options object: this fires
@@ -639,6 +804,40 @@ mod tests {
         assert_eq!(graph.nodes[0].id, "SimpleModel");
 
         println!("✓ New WASM export functions compile and core functionality works");
+    }
+
+    #[cfg(feature = "solve")]
+    #[test]
+    fn solve_options_take_output_observed() {
+        let opts =
+            parse_solve_options(r#"{"outputObserved": ["flux", "Grid.c2"]}"#, 0.0, 1.0, None)
+                .unwrap_or_else(|_| panic!("parses"));
+        assert_eq!(opts.output_observed, vec!["flux", "Grid.c2"]);
+        let none = parse_solve_options("", 0.0, 1.0, None).unwrap_or_else(|_| panic!("parses"));
+        assert!(none.output_observed.is_empty());
+    }
+
+    /// `parse_document` reports a text that does not read instead of throwing,
+    /// with a position where the reader has one (JSON).
+    #[test]
+    fn document_read_report_never_throws_on_the_text() {
+        let doc = serde_json::json!({ "esm": "2.0.0", "metadata": { "name": "D" } });
+        let md = crate::print_document(doc.as_object().unwrap(), crate::DocumentFormat::Markdown);
+        let ok = document_read_report(&md, "markdown").unwrap();
+        assert_eq!(ok["diagnostics"], serde_json::json!([]));
+        let back: serde_json::Value =
+            serde_json::from_str(ok["document"].as_str().unwrap()).unwrap();
+        assert_eq!(back["metadata"]["name"], "D");
+
+        let bad = document_read_report("::model[\n", "typst").unwrap();
+        assert!(bad["document"].is_null());
+        assert_eq!(bad["diagnostics"][0]["code"], "parse_error");
+
+        let json = document_read_report("{\n  \"esm\": ,\n}", "json").unwrap();
+        assert!(json["document"].is_null());
+        assert_eq!(json["diagnostics"][0]["line"], 2);
+
+        assert!(document_read_report("", "yaml").is_err());
     }
 }
 
@@ -923,6 +1122,43 @@ impl Solution {
             .get(name)
             .map(|v| v.to_vec())
             .ok_or_else(|| JsValue::from_str(&format!("no state variable named '{name}'")))
+    }
+
+    /// One ARRAY variable's whole trajectory, for drawing it frame by frame:
+    /// `{ name: string, shape: number[], lower: number[], time: Float64Array,
+    /// data: Float64Array }`.
+    ///
+    /// `data` is row-major (C order) over `[time.length, ...shape]`: frame `k`
+    /// is `data.subarray(k * cells, (k + 1) * cells)` with `cells` the product
+    /// of `shape`, and within a frame the LAST axis varies fastest. The axes
+    /// are the variable's axes, in its declared order (`u` with shape `["x",
+    /// "y"]` gives `shape = [nx, ny]`, element `u[i, j]` at
+    /// `(i - lower[0]) * ny + (j - lower[1])`); `lower` is each axis's first
+    /// index, 1 for an index set counted from 1. Both are read from the
+    /// solution's rows (`u[i,j]`): each axis spans the smallest to the largest
+    /// index a row holds, which is the declared extent whenever every cell
+    /// has a row; a cell inside that span with no row is `NaN`. `name`
+    /// resolves like
+    /// [`Solution::get`]: a state, or an array observed the solve recorded —
+    /// an array observed must be named in the solve's `outputObserved` option.
+    /// Throws for a name that is not an array variable of this solution (read
+    /// a scalar with `get` or `observed`).
+    pub fn field(&self, name: &str) -> Result<JsValue, JsValue> {
+        let f = self.inner.field(name).ok_or_else(|| {
+            JsValue::from_str(&format!("field({name}): no array variable named '{name}'"))
+        })?;
+        let (field_name, shape, lower, data) = (f.name, f.shape, f.lower, f.data);
+        let out = js_sys::Object::new();
+        let set = |k: &str, v: &JsValue| js_sys::Reflect::set(&out, &JsValue::from_str(k), v);
+        set("name", &JsValue::from_str(&field_name))?;
+        set("shape", &to_js(&shape)?)?;
+        set("lower", &to_js(&lower)?)?;
+        set(
+            "time",
+            &js_sys::Float64Array::from(self.inner.time.as_slice()).into(),
+        )?;
+        set("data", &js_sys::Float64Array::from(data.as_slice()).into())?;
+        Ok(out.into())
     }
 
     /// One OBSERVED variable's trajectory over the output grid.

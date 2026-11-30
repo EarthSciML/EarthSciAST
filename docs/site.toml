@@ -3,7 +3,10 @@ title = "EarthSciAST"
 description = "The EarthSciML Abstract Syntax Tree format: schema, operators, coupling, and five language bindings."
 repo = "EarthSciML/EarthSciAST"
 # Built by the caller workflow (.github/workflows/docs.yml) before bundling.
-prebuild = ["cargo run --manifest-path pkg/earthsci-narrative/Cargo.toml --bin esm-narrative -- build"]
+prebuild = [
+  "cargo run --manifest-path pkg/earthsci-narrative/Cargo.toml --bin esm-narrative -- build",
+  "scripts/build-docs-wasm.sh",
+]
 
 [[nav]]
 title = "File structure"

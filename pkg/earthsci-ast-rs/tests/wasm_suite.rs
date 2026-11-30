@@ -348,3 +348,125 @@ inline_tier!(
     inline_pde_reference_dimension_names,
     "pde_inline_reference_dimension_names"
 );
+
+// --- in-memory references (the browser host's load path) ---------------------
+
+/// A document importing a template library the host fetched itself: no
+/// filesystem, so the only way the ref resolves is through the sources.
+#[wasm_bindgen_test]
+fn refs_resolve_from_in_memory_sources() {
+    use earthsci_ast::{Sources, missing_refs, resolve_refs};
+    let doc = r#"{
+      "esm": "2.0.0",
+      "metadata": { "name": "importer", "description": "imports a library" },
+      "models": { "M": {
+        "operator_imports": [ { "ref": "${LIB}/template_import_lib.esm" } ],
+        "variables": { "x": { "type": "unknown", "units": "1", "default": 1.0 },
+                       "y": { "type": "unknown", "units": "1" } },
+        "equations": [
+          { "lhs": { "op": "D", "args": ["x"], "wrt": "t" }, "rhs": { "op": "-", "args": ["x"] } },
+          { "lhs": "y", "rhs": { "op": "scale_by_n", "args": ["x"] } }
+        ] } }
+    }"#;
+    let mut sources = Sources::new();
+    sources.insert_var("LIB", "https://example.org/lib");
+    assert_eq!(
+        missing_refs(doc, "/m.esm", &sources),
+        vec!["https://example.org/lib/template_import_lib.esm"]
+    );
+    sources.insert_file(
+        "https://example.org/lib/template_import_lib.esm",
+        include_str!("../../../tests/valid/template_import_lib.esm"),
+    );
+    assert!(missing_refs(doc, "/m.esm", &sources).is_empty());
+    let file = resolve_refs(doc, "/m.esm", &sources, &Default::default()).expect("resolves");
+    let text = to_json(&file).unwrap();
+    assert!(!text.contains("operator_imports"));
+    load_string(&text).expect("self-contained");
+}
+
+#[wasm_bindgen_test]
+fn an_array_state_reads_as_a_field() {
+    let file = load_string(HEAT_1D).expect("load 1D heat");
+    let u0 = [
+        0.5877852522924731,
+        0.9510565162951535,
+        0.9510565162951536,
+        0.5877852522924732,
+    ]
+    .iter()
+    .enumerate()
+    .map(|(i, v)| (format!("u[{}]", i + 1), *v))
+    .collect();
+    let prob = earthsci_ast::esm_problem(
+        &file,
+        (0.0, 0.1),
+        earthsci_ast::ProblemOptions {
+            u0,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let mut opts = SolveOptions::default();
+    opts.sample_evenly(0.0, 0.1, 3);
+    let sol = earthsci_ast::solve(&prob, &opts).unwrap();
+    let field = sol.field("u").expect("u is an array state");
+    assert_eq!(field.shape, vec![4]);
+    assert_eq!(field.data.len(), 3 * 4);
+    assert_eq!(
+        field.data[4 * 2 + 1],
+        *find_state(&sol, "u[2]").last().unwrap()
+    );
+}
+
+#[wasm_bindgen_test]
+fn a_requested_array_observed_reads_as_a_field() {
+    let file = load_string(include_str!("fixtures/output/array_observed_grid.esm")).unwrap();
+    let prob = earthsci_ast::esm_problem(
+        &file,
+        (0.0, 10.0),
+        earthsci_ast::ProblemOptions {
+            rhs: earthsci_ast::Rhs::Always,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let opts = SolveOptions {
+        output_observed: vec!["flux".to_string()],
+        saveat: Some(vec![0.0, 10.0]),
+        ..Default::default()
+    };
+    let sol = earthsci_ast::solve(&prob, &opts).unwrap();
+    let flux = sol.field("flux").expect("a requested observed is a field");
+    let c = sol.field("c").unwrap();
+    assert_eq!(flux.shape, vec![3, 2]);
+    // Cell (i, j) = (3, 2), last frame: weight 3 + 10*2.
+    let at = 6 + 2 * 2 + 1;
+    assert!((flux.data[at] - 0.001 * c.data[at] * 23.0).abs() < 1e-12);
+}
+
+/// The JS `Solution.field` reads a recorded array observed and an array
+/// state by bare or qualified name: `Grid.flux` as well as `flux`.
+#[cfg(feature = "wasm")]
+#[wasm_bindgen_test]
+fn the_js_solution_reads_fields_by_bare_or_qualified_name() {
+    let json = include_str!("fixtures/output/array_observed_grid.esm");
+    let prob = earthsci_ast::wasm::Problem::build(json, 0.0, 10.0, "{}", "{}")
+        .unwrap_or_else(|_| panic!("builds"));
+    let sol = prob
+        .solve(r#"{"outputPoints": 3, "outputObserved": ["flux"]}"#, None)
+        .unwrap_or_else(|_| panic!("solves"));
+    let shape = |v: wasm_bindgen::JsValue| {
+        let s = js_sys::Reflect::get(&v, &"shape".into()).unwrap();
+        js_sys::Array::from(&s)
+            .iter()
+            .map(|x| x.as_f64().unwrap())
+            .collect::<Vec<_>>()
+    };
+    for name in ["flux", "Grid.flux", "c", "Grid.c"] {
+        let f = sol
+            .field(name)
+            .unwrap_or_else(|e| panic!("field({name}): {e:?}"));
+        assert_eq!(shape(f), vec![3.0, 2.0], "{name}");
+    }
+}

@@ -149,6 +149,8 @@ mod ic_at_start_conformance;
 mod ic_system_conformance;
 #[path = "ifelse_shape_at_build.rs"]
 mod ifelse_shape_at_build;
+#[path = "in_memory_sources.rs"]
+mod in_memory_sources;
 #[path = "index_set_member_factor.rs"]
 mod index_set_member_factor;
 #[path = "index_sets_document_scope.rs"]

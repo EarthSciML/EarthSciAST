@@ -118,6 +118,9 @@ conformance-results/
 **/api-data.json
 docs/generated/
 docs/content/generated/
+# Browser assets built by scripts/build-docs-wasm.sh for the docs bundle.
+docs/static/wasm/
+docs/static/typst/
 docs/public/
 docs/.hugo_build.lock
 

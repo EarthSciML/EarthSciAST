@@ -146,6 +146,7 @@ pub(crate) mod reference_resolution;
 pub(crate) mod relational;
 pub(crate) mod serialize;
 pub(crate) mod solver;
+pub(crate) mod sources;
 pub(crate) mod stdlib;
 pub(crate) mod structural;
 pub(crate) mod substitute;
@@ -295,10 +296,12 @@ pub use ref_loading::{
     mount_edge_errors, resolve_subsystem_refs, resolve_subsystem_refs_raw,
     resolve_subsystem_refs_with_metaparameters,
 };
+pub use ref_reader::Sources;
 pub use reference_resolution::{
     EdgeKind, ReferenceEdge, ReferenceGraph, ReferenceResolutionError, ReferenceVertex, VertexKind,
     build_reference_graph, resolve_references,
 };
+pub use sources::{missing_refs, resolve_refs};
 // Deprecated alias of `build_reference_graph`, kept for one minor per
 // API_SPEC.md §10 (§8 item 17 folded the registry into a trailing argument).
 #[allow(deprecated)]
@@ -403,7 +406,8 @@ pub use inline_tests::{
 };
 pub use simulate::{
     Alg, DEFAULT_ABSTOL, DEFAULT_RELTOL, Flow, IntegratorPrecision, Progress, ProgressFn,
-    ReturnCode, SimulateError, Solution, SolutionMetadata, SolveOptions, compile_array,
+    ReturnCode, SimulateError, Solution, SolutionField, SolutionMetadata, SolveOptions,
+    compile_array,
 };
 
 // The EsmProblem / `solve` surface. `simulate` is deleted in all its forms.
