@@ -1167,6 +1167,10 @@ fn resolve_for_compile(
     runtime_array_parameters: bool,
     operators: crate::operator_refs::OperatorRegistry,
 ) -> Result<ResolvedModel, CompileError> {
+    // A reference to an array literal is that literal (esm-spec §9.6.4 rule
+    // 2): read as one written inline from here on, so a variable it defines
+    // is a const-array factor, as the literal's would be.
+    inline_const_array_references_in_model(&mut model, &operators);
     // Lower every SHAPED parameter whose value the document supplies —
     // inline array data, or one scalar broadcast over the grid (esm-spec
     // §6.3 / §6.6.2) — into the `const`-observed channel this runtime
@@ -1293,6 +1297,37 @@ fn resolve_for_compile(
 /// expression of the model before it evaluates one: its `join` clauses
 /// ([`crate::join::resolve_expr_joins`], against `declared_shapes`), then its
 /// ranges ([`crate::faq::resolve_expr_ranges_with_extents`]).
+/// Every reference to an array literal in `model` replaced by the literal
+/// ([`crate::operator_refs::inline_const_array_references`]): its equations,
+/// its initialization equations and the expressions its variables carry.
+fn inline_const_array_references_in_model(
+    model: &mut Model,
+    registry: &crate::operator_refs::OperatorRegistry,
+) {
+    if !registry
+        .iter()
+        .any(|(n, _)| registry.const_array_literal(n).is_some())
+    {
+        return;
+    }
+    let inline = |e: &mut Expr| {
+        if let Some(x) = crate::operator_refs::inline_const_array_references(e, registry) {
+            *e = x;
+        }
+    };
+    for eq in &mut model.equations {
+        inline(&mut eq.lhs);
+        inline(&mut eq.rhs);
+    }
+    for eq in model.initialization_equations.iter_mut().flatten() {
+        inline(&mut eq.lhs);
+        inline(&mut eq.rhs);
+    }
+    for var in model.variables.values_mut() {
+        var.for_each_expression_mut(&mut |e| inline(e));
+    }
+}
+
 pub(crate) fn build_instances(
     registry: crate::operator_refs::OperatorRegistry,
     index_sets: &HashMap<String, IndexSet>,
@@ -1302,7 +1337,16 @@ pub(crate) fn build_instances(
     let sets = index_sets.clone();
     let sets2 = index_sets.clone();
     let extents = extents.clone();
+    let reg = registry.clone();
     crate::operator_refs::Instances::new(registry)
+        // An instance body reads a reference to an array literal as the
+        // literal, as the model's expressions do.
+        .with_rewrite(move |e| {
+            if let Some(x) = crate::operator_refs::inline_const_array_references(e, &reg) {
+                *e = x;
+            }
+            Ok(())
+        })
         .with_rewrite(move |e| {
             crate::join::resolve_expr_joins(e, &sets, &declared_shapes)
                 .map_err(|err| err.to_string())

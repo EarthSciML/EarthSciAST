@@ -2352,6 +2352,13 @@ impl<'o> BuildState<'o> {
                 &self.extents,
             ));
             for e in defs.values_mut() {
+                // A reference to an array literal is the literal (esm-spec
+                // §9.6.4 rule 2), as the compiled model reads it.
+                if let Some(x) =
+                    crate::operator_refs::inline_const_array_references(e, &self.operators)
+                {
+                    *e = x;
+                }
                 crate::join::resolve_expr_joins(e, &self.index_sets, &var_shapes)
                     .map_err(|e| stage_err("resolve join", e))?;
             }

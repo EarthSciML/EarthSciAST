@@ -720,6 +720,33 @@ impl OperatorRegistry {
         self.get(r.name)
     }
 
+    /// The array literal a reference to `name` denotes, when the body of
+    /// `name` is an array-valued `const`, directly or as a reference to a
+    /// definition whose body is one. By esm-spec §9.6.4 rule 2 such a
+    /// reference is that literal wherever it is read (an `index` base, an
+    /// array parameter's binding, a whole array, an elementwise operand), out
+    /// -of-range policy included (CONFORMANCE_SPEC §5.5.5). The node is the
+    /// definition's own, shared by every site.
+    pub fn const_array_literal(&self, name: &str) -> Option<Arc<ExpressionNode>> {
+        let mut name = name;
+        // The definition graph is acyclic (§9.7.3); the bound only guards an
+        // unvalidated registry.
+        for _ in 0..=self.len() {
+            match self.get(name)?.body.as_ref()? {
+                Expr::Operator(b) if b.op == "const" => {
+                    return b
+                        .value
+                        .as_ref()
+                        .is_some_and(|v| v.array().is_some())
+                        .then(|| Arc::clone(b));
+                }
+                Expr::Operator(b) if b.op == APPLY_OP => name = b.name.as_deref()?,
+                _ => return None,
+            }
+        }
+        None
+    }
+
     /// Every entry, in registry order.
     pub fn iter(&self) -> impl Iterator<Item = (&String, &Arc<Definition>)> {
         self.entries.iter()
@@ -821,6 +848,42 @@ pub fn has_reference(e: &Expr) -> bool {
         Expr::Operator(node) => node.op == APPLY_OP || node.any_child(&mut has_reference),
         _ => false,
     }
+}
+
+/// `e` with every reference to a definition whose value is an array literal
+/// replaced by that literal ([`OperatorRegistry::const_array_literal`]),
+/// bindings included; `None` when `e` holds no such reference. A build reads
+/// the literal as it reads one written inline, which is what the reference
+/// denotes (esm-spec §9.6.4 rule 2).
+pub(crate) fn inline_const_array_references(e: &Expr, registry: &OperatorRegistry) -> Option<Expr> {
+    let Expr::Operator(node) = e else {
+        return None;
+    };
+    if node.op == APPLY_OP
+        && let Some(lit) = node
+            .name
+            .as_deref()
+            .and_then(|n| registry.const_array_literal(n))
+    {
+        return Some(Expr::Operator(lit));
+    }
+    // The rewritten children, by address: `map_children` hands back the
+    // node's own children, though not in `for_each_child`'s order (a binding
+    // map is walked sorted by one, in map order by the other).
+    let mut changed: HashMap<usize, Expr> = HashMap::new();
+    node.for_each_child(&mut |c| {
+        if let Some(x) = inline_const_array_references(c, registry) {
+            changed.insert(std::ptr::from_ref(c) as usize, x);
+        }
+    });
+    if changed.is_empty() {
+        return None;
+    }
+    Some(Expr::Operator(Arc::new(node.map_children(&mut |c| {
+        changed
+            .remove(&(std::ptr::from_ref(c) as usize))
+            .unwrap_or_else(|| c.clone())
+    }))))
 }
 
 /// Call `f` on every reference in `e`, outermost first, including references

@@ -549,15 +549,10 @@ impl<'m> TapeBuilder<'m> {
                 params.push((p.clone(), kind));
                 continue;
             }
-            let lv = match b {
-                // A reference whose value is an array literal is that whole
-                // array wherever it is read: passed as an array argument,
-                // read in the function as the oracle reads the binding.
-                Expr::Operator(r) if self.reference_to_const_array(r) => {
-                    self.lower_call_wholesale(r)
-                }
-                _ if wholesale => self.lower_wholesale(b),
-                _ => self.lower_expr(b, abx),
+            let lv = if wholesale {
+                self.lower_wholesale(b)
+            } else {
+                self.lower_expr(b, abx)
             }
             .map_err(|e| {
                 Bail::new(format!(

@@ -50,24 +50,6 @@ impl<'m> TapeBuilder<'m> {
         })
     }
 
-    /// Whether `node` is an operator reference whose instance body is an
-    /// array-valued `const` (directly, or through further references): its
-    /// value is that literal wherever it is read, with nothing of the call's
-    /// box in it.
-    pub(super) fn reference_to_const_array(&self, node: &Arc<ExpressionNode>) -> bool {
-        if node.op != crate::operator_refs::APPLY_OP {
-            return false;
-        }
-        let Some(inst) = self.ops.and_then(|ops| ops.instance_of_node(node).ok()) else {
-            return false;
-        };
-        match &inst.body {
-            Expr::Operator(b) if b.op == "const" => matches!(eval_const(b), Value::Array(_)),
-            Expr::Operator(b) => self.reference_to_const_array(b),
-            _ => false,
-        }
-    }
-
     /// Lower an `index` gather, classifying each axis with the shared axis
     /// analyses ([`classify_axis_role`]). Everything is static except the
     /// source data.
@@ -138,13 +120,6 @@ impl<'m> TapeBuilder<'m> {
             // Likewise an elementwise combination one of whose operands is a
             // shape op (the bare `a + reshape(b, [1, 3])` spelling).
             base @ Expr::Operator(_) if mentions_shape_op(base) => self.lower_wholesale(base)?,
-            // A reference whose value is an array literal is that literal at
-            // every cell, as the oracle's call evaluates it: called once,
-            // whole-array, then read at the subscripts. Over the box, its
-            // body would be the literal in an elementwise position.
-            Expr::Operator(r) if self.reference_to_const_array(r) => {
-                self.lower_call_wholesale(r)?
-            }
             base => self.lower_expr(base, bx)?,
         };
         let n = node.args.len() - 1;
@@ -1216,9 +1191,6 @@ impl<'m> TapeBuilder<'m> {
                         Value::Array(a) => self.const_literal_array(lit, &a, Some(bx))?,
                         Value::Scalar(s) => LV::Lit(s),
                     },
-                    Expr::Operator(r) if self.reference_to_const_array(r) => {
-                        self.lower_call_wholesale(r)?
-                    }
                     other => self.lower_expr(other, bx)?,
                 };
                 let Some((shape, origin)) = self.lv_box(&lv) else {

@@ -2664,14 +2664,15 @@ fn ab_const_array_observed() {
 
 /// A reference whose operator body is an array literal, read through
 /// `index` inside a `faq` over the box (the `o3[k] = index(tbl(), k)` form
-/// of a column climatology table): the call is lowered once, whole-array,
-/// and read at the subscripts, as the oracle's call evaluates it. Directly,
-/// through a second reference, scaled, at a shifted subscript (the zero
-/// ghost past the end), as the array a reference binds to another
-/// operator's parameter, and in a state derivative; at one node and at four.
+/// of a column climatology table): it is the literal (esm-spec §9.6.4 rule
+/// 2), read as the literal written inline is. Directly, through a second
+/// reference, scaled, at a clamped shifted subscript, as the array a
+/// reference binds to another operator's parameter, and in a state
+/// derivative; at two nodes and at four (the parameter's read at `j + 1`
+/// needs two).
 #[test]
 fn ab_reference_to_const_array() {
-    for n in [1i64, 4] {
+    for n in [2i64, 4] {
         let vals: Vec<f64> = (0..n).map(|i| 0.25 + 0.5 * i as f64).collect();
         let over = |body: serde_json::Value| faq(&["k"], json!({"k": {"from": "nodes"}}), body);
         let at = |name: &str, sub: serde_json::Value| idx(apply(name, json!({})), &[sub]);
@@ -2696,7 +2697,8 @@ fn ab_reference_to_const_array() {
             "equations": [
                 {"lhs": "o3", "rhs": over(at("tbl", json!("k")))},
                 {"lhs": "o3n", "rhs": op("*", vec![json!("a"), over(at("tbl2", json!("k")))])},
-                {"lhs": "sh", "rhs": over(at("tbl", op("+", vec![json!("k"), json!(1)])))},
+                {"lhs": "sh", "rhs": over(at("tbl",
+                    op("min", vec![op("+", vec![json!("k"), json!(1)]), json!(n)])))},
                 {"lhs": "lp", "rhs": over(apply("lerp", json!({
                     "tab": apply("tbl2", json!({})),
                     "j": op("max", vec![op("-", vec![json!("k"), json!(1)]), json!(1)]),

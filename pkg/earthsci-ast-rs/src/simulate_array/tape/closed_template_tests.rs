@@ -790,3 +790,57 @@ fn a_call_inside_an_unrolled_contraction_matches_the_oracle() {
     ));
     assert!(count_where(&prog, |x| matches!(x, Instr::Call { .. })) > 0);
 }
+
+/// An axis and table passed to `linear` by reference to an operator whose
+/// body is the array literal (`axis = ax()`) are the literal (esm-spec §9.6.4
+/// rule 2): the call takes them as it takes the literal written inline, so
+/// the sorted axis is still searched by a sorted count, and `dy` is the
+/// inline version's bit for bit (and the oracle's).
+#[test]
+fn a_sorted_axis_passed_by_reference_matches_the_inline_axis() {
+    let ax = json!([0.5, 1.0, 1.5, 2.25, 3.0, 4.5, 6.0, 7.5]);
+    let tx = json!([4.0, -1.5, 2.0, 0.25, 3.5, -2.0, 1.0, 6.0]);
+    let lit = |v: &Value| json!({"op": "const", "args": [], "value": v});
+    let doc_with = |table: Value, axis: Value| {
+        let mut ops = library("interp.esm");
+        ops["ax"] = json!({"params": [], "body": lit(&ax)});
+        ops["tx"] = json!({"params": [], "body": lit(&tx)});
+        ops["ax2"] = json!({"params": [], "body": apply("ax", json!({}))});
+        let model = json!({
+            "operators": ops,
+            "variables": {
+                "u": {"type": "unknown", "default": 0.5},
+                "x": {"type": "unknown"},
+                "l": {"type": "unknown"}
+            },
+            "equations": [
+                {"lhs": "x", "rhs": op("-", vec![op("*", vec![json!(4), json!("u")]), json!(2)])},
+                {"lhs": "l", "rhs": apply("linear", json!({
+                    "table": table, "axis": axis, "x": "x", "n": 8}))},
+                {"lhs": {"op": "D", "args": ["u"], "wrt": "t"},
+                 "rhs": op("-", vec![op("*", vec![json!(0.01), json!("l")]), json!("u")])}
+            ]
+        });
+        document("sorted_axis_by_reference", json!({}), model)
+    };
+    let sorted_counts = |prog: &super::ir::TapeProgram| {
+        std::iter::once(prog)
+            .chain(prog.funcs.iter().map(|f| &**f))
+            .flat_map(|p| p.instrs.iter())
+            .filter(|i| matches!(i, Instr::Count { sorted: true, .. }))
+            .count()
+    };
+    let inline = doc_with(lit(&tx), lit(&ax));
+    let (inline_prog, _) = oracle_ab(inline.clone());
+    assert!(sorted_counts(&inline_prog) > 0);
+    for axis in ["ax", "ax2"] {
+        let by_ref = doc_with(apply("tx", json!({})), apply(axis, json!({})));
+        let (ref_prog, _) = oracle_ab(by_ref.clone());
+        assert_eq!(
+            sorted_counts(&ref_prog),
+            sorted_counts(&inline_prog),
+            "axis {axis}"
+        );
+        assert_eq!(taped_dy(&by_ref), taped_dy(&inline), "axis {axis}");
+    }
+}
