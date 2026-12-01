@@ -5546,6 +5546,13 @@ fn apply_variable_map(from: &str, to: &str, factor: Option<f64>, per_system: &mu
         for ev in &mut block.discrete_events {
             *ev = crate::substitute::substitute_in_discrete_event(ev, &subs);
         }
+        // ...and the guesses (esm-spec §6.2): a model with no time derivative
+        // spells one as an initialization equation (MOSAIC Kelvin's
+        // `aw ~ aw0`, `aw0` the target of a `param_to_var` map), which would
+        // otherwise keep reading the removed parameter.
+        for g in block.guesses.values_mut() {
+            *g = crate::substitute::substitute(g, &subs);
+        }
     }
 }
 

@@ -1596,3 +1596,33 @@ fn nested_subsystems_are_lowered_into_the_parent() {
     // cross-component reference, so it lifts to the lowered name.
     assert_eq!(rendered_rhs(&flat, "Outer.x"), json!("Outer.Inner.y"));
 }
+
+// A `param_to_var` map reaches the guesses (esm-spec §6.2): a model with no
+// time derivative spells one as an initialization equation (EqWeFiC's MOSAIC
+// Kelvin `aw ~ aw0`, `aw0` fed by a `param_to_var` map), which kept reading
+// the removed parameter.
+#[test]
+fn flatten_variable_map_param_to_var_reaches_the_guesses() {
+    let doc = json!({
+        "esm": "2.5.0", "metadata": {"name": "g"},
+        "models": {
+            "K": {
+                "variables": {
+                    "aw": {"type": "unknown"},
+                    "aw0": {"type": "parameter", "default": 0.5}
+                },
+                "equations": [{"lhs": 0.0, "rhs": {"op": "-", "args": ["aw0", "aw"]}}],
+                "guesses": {"aw": {"op": "*", "args": [2.0, "aw0"]}}
+            },
+            "S": {
+                "variables": {"src": {"type": "unknown"}},
+                "equations": [{"lhs": "src", "rhs": 0.25}]
+            }
+        },
+        "coupling": [{"type": "variable_map", "from": "S.src", "to": "K.aw0", "transform": "param_to_var"}]
+    });
+    let file = earthsci_ast::load_string(&doc.to_string()).unwrap();
+    let flat = flatten(&file).unwrap();
+    let g = serde_json::to_value(&flat.guesses["K.aw"]).unwrap();
+    assert_eq!(g["args"][1], json!("S.src"), "the guess: {g}");
+}
