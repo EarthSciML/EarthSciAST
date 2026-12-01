@@ -20,8 +20,9 @@
 //!
 //! A parameter's role is decided once per definition, from the body alone
 //! ([`EwContext::roles`]): one the body reads only in value positions, or never
-//! reads, has its binding read at the cell; one it reads only whole (an `index` base, a
-//! reduction's operand, a `D` operand) keeps its binding whole; one it reads
+//! names at all, has its binding read at the cell; one it reads only whole (an
+//! `index` base, a reduction's operand, a `D` operand), or names only in a
+//! scalar field (`wrt`, `dim`, a range), keeps its binding whole; one it reads
 //! both ways (mixed), bound to an array, takes the definition's cellwise
 //! variant `<name>.cellwise<k>`, whose fresh parameter `p_cell` stands at
 //! `p`'s value positions ([`EwContext::cellwise`]). The variants are named
@@ -53,10 +54,14 @@ enum Role {
     Array,
     /// Read both ways.
     Mixed,
-    /// Not read. Scalar-role (esm-spec §9.6.11): it never makes an
-    /// application elementwise, but its binding is read at the cell when one
-    /// is lifted.
+    /// Not read as an expression, but named in a scalar field (`wrt`, `dim`,
+    /// a range's `from` or `of`, a nested reference's unread binding): its
+    /// binding is substituted there verbatim, so it is kept as it is.
     None,
+    /// Named nowhere in the body (`operator_param_unread`). Scalar-role
+    /// (esm-spec §9.6.11): it never makes an application elementwise, but its
+    /// binding is read at the cell when one is lifted.
+    Unread,
 }
 
 /// Each parameter's role, and the free names the body reads in a value
@@ -155,6 +160,10 @@ impl<'r> EwContext<'r> {
         let pset: HashSet<String> = params.iter().cloned().collect();
         let mut acc = ClassifyAcc::default();
         self.classify(body, true, &BTreeSet::new(), &pset, &mut acc);
+        let named = match self.registry.get(name).cloned() {
+            Some(decl) => self.named_in_decl(&decl),
+            None => HashSet::new(),
+        };
         let role = params
             .iter()
             .map(|p| {
@@ -164,7 +173,8 @@ impl<'r> EwContext<'r> {
                     (true, true) => Role::Mixed,
                     (true, false) => Role::Value,
                     (false, true) => Role::Array,
-                    (false, false) => Role::None,
+                    (false, false) if named.contains(p) => Role::None,
+                    (false, false) => Role::Unread,
                 };
                 (p.clone(), r)
             })
@@ -175,6 +185,49 @@ impl<'r> EwContext<'r> {
         });
         self.roles.insert(name.to_string(), Rc::clone(&r));
         Some(r)
+    }
+
+    /// Every string anywhere in the definition `decl`'s `body`, and each key
+    /// of its `where`, as `operator_param_unread` reads them (esm-spec
+    /// §9.6.1), less the bindings of the nested references' unread
+    /// parameters: a parameter passed only there is unread too.
+    fn named_in_decl(&mut self, decl: &Value) -> HashSet<String> {
+        let mut out = HashSet::new();
+        if let Some(b) = decl.get("body") {
+            self.named_in(b, &mut out);
+        }
+        if let Some(w) = decl.get("where").and_then(Value::as_object) {
+            out.extend(w.keys().cloned());
+        }
+        out
+    }
+
+    fn named_in(&mut self, v: &Value, out: &mut HashSet<String>) {
+        match v {
+            Value::String(s) => {
+                out.insert(s.clone());
+            }
+            Value::Array(a) => a.iter().for_each(|x| self.named_in(x, out)),
+            Value::Object(o) => {
+                let nested = (o.get("op").and_then(Value::as_str) == Some(APPLY_OP))
+                    .then(|| o.get("name").and_then(Value::as_str))
+                    .flatten()
+                    .and_then(|n| self.roles(Some(n)));
+                for (k, x) in o {
+                    match (&nested, k.as_str(), x) {
+                        (Some(r), "bindings", Value::Object(b)) => {
+                            for (p, bv) in b {
+                                if r.of(p) != Role::Unread {
+                                    self.named_in(bv, out);
+                                }
+                            }
+                        }
+                        _ => self.named_in(x, out),
+                    }
+                }
+            }
+            _ => {}
+        }
     }
 
     fn classify(
@@ -431,7 +484,7 @@ impl<'r> EwContext<'r> {
             for k in keys {
                 let v = &b[k];
                 match r.of(k) {
-                    Role::Value | Role::None => {
+                    Role::Value | Role::Unread => {
                         nb.insert(k.clone(), self.cell_subst(v, true, bound, m));
                     }
                     Role::Mixed => {
@@ -1087,8 +1140,9 @@ impl<'c, 'r, 'a> Lift<'c, 'r, 'a> {
             match r.of(k) {
                 // An unread parameter's binding is dead, but it is read at the
                 // cell like a scalar-role one, so the lifted body holds no
-                // whole array (esm-spec §9.6.11, §4.3.1).
-                Role::Value | Role::None => {
+                // whole array (esm-spec §9.6.11, §4.3.1). One named only in a
+                // scalar field (a range's `from`, `wrt`) keeps its binding.
+                Role::Value | Role::Unread => {
                     let c = self.at_cell(v, bound, true)?;
                     nb.insert(k.clone(), c);
                 }
@@ -1756,6 +1810,42 @@ mod tests {
             panic!("{after:?}")
         };
         assert_eq!(n.op, APPLY_OP, "{after:?}");
+    }
+
+    /// `f(x, S) = x * Σ_{k ∈ S} 1`, applied with `S` bound to the axis name
+    /// `"lev"`, which also names a shaped coordinate variable of `M`.
+    fn range_param_doc() -> Value {
+        json!({
+            "esm": "2.0.0", "metadata": {"name": "range_param_probe"},
+            "index_sets": {"lev": {"kind": "interval", "size": 3}},
+            "models": {"M": {
+                "variables": {
+                    "lev": {"type": "parameter", "shape": ["lev"], "default": 1.0},
+                    "x": {"type": "unknown", "shape": ["lev"], "default": 1.0},
+                    "z": {"type": "unknown", "shape": ["lev"]}},
+                "equations": [
+                    {"lhs": "z", "rhs": {"op": "apply_operator", "args": [],
+                        "name": "f", "bindings": {"x": "x", "S": "lev"}}},
+                    {"lhs": {"op": "D", "args": ["x"], "wrt": "t"}, "rhs": "z"}
+                ],
+                "operators": {"f": {"params": ["x", "S"],
+                    "body": {"op": "*", "args": ["x", {"op": "faq", "args": [],
+                        "output_idx": [], "ranges": {"k": {"from": "S"}}, "expr": 1}]}}}
+            }}
+        })
+    }
+
+    #[test]
+    fn a_parameter_named_only_in_a_range_keeps_its_binding() {
+        // `S` is no expression operand, but the body names it in a range's
+        // `from`: its binding is substituted there verbatim, so the lift keeps
+        // it as it is, never reading it at the cell.
+        let body = lifted_body(&flat_rhs(&range_param_doc(), "M.z"));
+        assert!(
+            body.contains(r#""x":{"op":"index","args":["M.x","_p0"]}"#),
+            "{body}"
+        );
+        assert!(!body.contains(r#""S":{"op":"index""#), "{body}");
     }
 
     /// `doc`'s model `M` as a single-model build sees it (its references
