@@ -610,7 +610,7 @@ end
 # (shape_promotion.jl). Runs after observed-equation synthesis and before the
 # whole-array derivative lift. Byte-identical (empty fold, same equations vector)
 # for any model with no elementwise array observed.
-function _fold_elementwise_array_observeds(equations::Vector{Equation}, model::Model)
+function _fold_elementwise_array_observeds(equations::Vector{Equation}, model::Model; index_sets = nothing)
     observed_here = Set{String}(observed_unknowns(model))
     function is_array_obs(name)
         var = get(model.variables, name, nothing)
@@ -743,11 +743,15 @@ function _fold_elementwise_array_observeds(equations::Vector{Equation}, model::M
     # `index(rh * c / kel, k, b)`, leaves the push-down to rediscover each
     # operand's subscripts, positionally, which reads `rh` over `[lev]` with
     # both, and finds no array operand at all when every operand is a
-    # one-element field (index sets of size 1).
+    # one-element field (index sets of size 1). The producer ranges over the
+    # document's index sets, so an observed over one the registry
+    # (`index_sets`) does not declare is gathered from its body as before.
     folded = Set{String}(keys(targets))
     producers = Dict{String, ASTExpr}()
     for name in folded
-        f = _lift_elementwise_array_def(resolved[name], model.variables[name].shape, model)
+        shape = model.variables[name].shape
+        (index_sets !== nothing && all(a -> haskey(index_sets, String(a)), shape)) || continue
+        f = _lift_elementwise_array_def(resolved[name], shape, model)
         f === nothing || (producers[name] = f)
     end
     out = Equation[]
