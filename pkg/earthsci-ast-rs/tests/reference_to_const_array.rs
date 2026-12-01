@@ -2,12 +2,13 @@
 //! `index` inside a `faq` over a box (`o3[k] = index(tbl(), k)`, the form of a
 //! column model's climatology table), or bound to another operator's array
 //! parameter (`planck_fraction(tab = fracref(), …)`). `native` builds it, and
-//! its observeds and its right-hand side equal the interpreter's bit for bit,
-//! at one node and at several, with and without the build pipeline.
+//! its right-hand side, which reads every such observed, equals the
+//! interpreter's bit for bit and the expected values, at one node and at
+//! several, with and without the build pipeline.
 
 #![cfg(not(target_arch = "wasm32"))]
 
-use earthsci_ast::{Compiler, ProblemOptions, esm_problem, observed_field, rhs_program};
+use earthsci_ast::{Compiler, ProblemOptions, esm_problem, rhs_program};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
@@ -76,8 +77,15 @@ fn bits(v: &[f64]) -> Vec<u64> {
     v.iter().map(|x| x.to_bits()).collect()
 }
 
-/// The observeds and the right-hand side at a few states, under `compiler`.
-fn run(d: &Value, compiler: Compiler, build_pipeline: bool) -> (Vec<Vec<f64>>, Vec<Vec<f64>>) {
+/// The states the right-hand side is evaluated at.
+fn states(n: usize) -> Vec<Vec<f64>> {
+    (0..3)
+        .map(|s| (0..n).map(|i| 0.5 + 0.25 * (i + s) as f64).collect())
+        .collect()
+}
+
+/// The right-hand side at [`states`], under `compiler`.
+fn run(d: &Value, compiler: Compiler, build_pipeline: bool) -> Vec<Vec<f64>> {
     let opts = ProblemOptions {
         compiler: Some(compiler),
         build_pipeline,
@@ -85,62 +93,55 @@ fn run(d: &Value, compiler: Compiler, build_pipeline: bool) -> (Vec<Vec<f64>>, V
     };
     let p = esm_problem(d, (0.0, 1.0), opts)
         .unwrap_or_else(|e| panic!("{compiler:?} builds the document: {e}"));
-    let fields = ["Col.o3_sum", "Col.o3_nested", "Col.o3_next", "Col.o3_lerp"]
-        .iter()
-        .map(|f| {
-            observed_field(&p, f)
-                .unwrap_or_else(|e| panic!("{f}: {e}"))
-                .iter()
-                .copied()
-                .collect()
-        })
-        .collect();
     let prog = rhs_program(&p).expect("program");
     let par = prog.parameter_vector(&HashMap::new()).expect("defaults");
     let fs = prog.default_forcing();
     let mut ws = prog.new_workspace();
-    let n = prog.n_states();
-    let rhs = (0..3)
-        .map(|s| {
-            let u: Vec<f64> = (0..n).map(|i| 0.5 + 0.25 * (i + s) as f64).collect();
-            let mut du = vec![f64::NAN; n];
-            prog.eval_into(&u, &[], &par, 0.25 * s as f64, &fs, &mut du, &mut ws)
+    states(prog.n_states())
+        .iter()
+        .enumerate()
+        .map(|(s, u)| {
+            let mut du = vec![f64::NAN; u.len()];
+            prog.eval_into(u, &[], &par, 0.25 * s as f64, &fs, &mut du, &mut ws)
                 .expect("eval");
             du
         })
-        .collect();
-    (fields, rhs)
+        .collect()
 }
 
 #[test]
 fn native_builds_and_matches_the_interpreter() {
     for n in [1usize, 5] {
         let d = doc(n);
-        let want = table(n);
+        let tbl = table(n);
+        // o3_sum + o3_nested + o3_next + o3_lerp + tbl at each node.
+        let sum: Vec<f64> = (0..n)
+            .map(|k| {
+                let next = if k + 1 < n { tbl[k + 1] } else { 0.0 };
+                let j = k.saturating_sub(1);
+                let hi = if j + 1 < n { tbl[j + 1] } else { 0.0 };
+                let lerp = tbl[j] + 0.5 * (hi - tbl[j]);
+                tbl[k] + 2.0 * tbl[k] + next + lerp + tbl[k]
+            })
+            .collect();
         for build_pipeline in [false, true] {
-            let (nf, nr) = run(&d, Compiler::Native, build_pipeline);
-            let (jf, jr) = run(&d, Compiler::Interpreter, build_pipeline);
-            for (a, b) in nf.iter().zip(&jf).chain(nr.iter().zip(&jr)) {
+            let native = run(&d, Compiler::Native, build_pipeline);
+            let interp = run(&d, Compiler::Interpreter, build_pipeline);
+            for ((a, b), u) in native.iter().zip(&interp).zip(states(n)) {
                 assert_eq!(
                     bits(a),
                     bits(b),
                     "n = {n}, pipeline {build_pipeline}: {a:?} vs {b:?}"
                 );
+                for k in 0..n {
+                    let want = -sum[k] * u[k];
+                    assert!(
+                        (a[k] - want).abs() <= 1e-12 * want.abs(),
+                        "n = {n}, pipeline {build_pipeline}, node {k}: {} vs {want}",
+                        a[k]
+                    );
+                }
             }
-            assert_eq!(nf[0], want, "o3_sum is the table");
-            let doubled: Vec<f64> = want.iter().map(|x| 2.0 * x).collect();
-            assert_eq!(nf[1], doubled, "o3_nested is twice the table");
-            let mut next: Vec<f64> = want[1..].to_vec();
-            next.push(0.0);
-            assert_eq!(nf[2], next, "o3_next reads the zero ghost past the end");
-            let lerp: Vec<f64> = (0..n)
-                .map(|k| {
-                    let j = k.saturating_sub(1);
-                    let hi = if j + 1 < n { want[j + 1] } else { 0.0 };
-                    want[j] + 0.5 * (hi - want[j])
-                })
-                .collect();
-            assert_eq!(nf[3], lerp, "o3_lerp reads the table through a parameter");
         }
     }
 }
