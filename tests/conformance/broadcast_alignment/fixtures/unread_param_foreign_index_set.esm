@@ -1,0 +1,127 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "UnreadParamForeignIndexSet",
+    "description": "`double_b(a, b) = 2 b` never reads `a`, so `a` is scalar-role (esm-spec §9.6.11). The application binds `w`, over `other`, to `a` and `x`, over `lev`, to `b`, and its result `z` is declared over [lev]. Lifted for `b`, the application reads `a`'s binding at the cell like every scalar-role binding, so its index sets must be among the result's; `other` is not, so the build refuses with array_shape_mismatch, though the expansion drops the binding. The assertions pin the LAUNDERED answer `z = 2 x`, which a conforming binding never produces.",
+    "authors": [
+      "EarthSciML Authors and Contributors"
+    ]
+  },
+  "index_sets": {
+    "lev": {
+      "kind": "interval",
+      "size": 3
+    },
+    "other": {
+      "kind": "interval",
+      "size": 2
+    }
+  },
+  "models": {
+    "UnreadParamForeignIndexSet": {
+      "variables": {
+        "w": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "other"
+          ],
+          "default": [
+            5,
+            7
+          ]
+        },
+        "x": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev"
+          ],
+          "default": [
+            1,
+            2,
+            3
+          ]
+        },
+        "z": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev"
+          ],
+          "description": "Declared [lev]; the unread binding `w` is over `other`, which has no axis here."
+        }
+      },
+      "operators": {
+        "double_b": {
+          "params": [
+            "a",
+            "b"
+          ],
+          "body": {
+            "op": "*",
+            "args": [
+              2,
+              "b"
+            ]
+          }
+        }
+      },
+      "equations": [
+        {
+          "lhs": "z",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "double_b",
+            "bindings": {
+              "a": "w",
+              "b": "x"
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "x"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              0,
+              "z"
+            ]
+          }
+        }
+      ],
+      "tolerance": {
+        "rel": 0,
+        "abs": 1e-12
+      },
+      "tests": [
+        {
+          "id": "t",
+          "time_span": {
+            "start": 0,
+            "end": 1
+          },
+          "assertions": [
+            {
+              "variable": "z[1]",
+              "time": 0,
+              "expected": 2
+            },
+            {
+              "variable": "z[2]",
+              "time": 0,
+              "expected": 4
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

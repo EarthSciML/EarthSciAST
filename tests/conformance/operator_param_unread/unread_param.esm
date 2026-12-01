@@ -1,0 +1,59 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "operator_param_unread",
+    "description": "Operator definitions with a parameter the body never names (esm-spec §9.6.1, `operator_param_unread`). `double_b` (a unread, applied elementwise over [lev]) and `drop_second` (r unread, never applied) each draw one warning. `count_ge` names n only in a `ranges` bound, `scale` reads both parameters, and the rule `pick_first` matches a capture it drops: none of them warns."
+  },
+  "index_sets": {
+    "lev": { "kind": "interval", "size": 3 }
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "x": { "type": "unknown", "shape": ["lev"], "default": 1.0 },
+        "y": { "type": "parameter", "shape": ["lev"], "default": 5.0 },
+        "z": { "type": "unknown", "shape": ["lev"] },
+        "w": { "type": "parameter", "default": 3.0 },
+        "q": { "type": "unknown" }
+      },
+      "equations": [
+        {
+          "lhs": "z",
+          "rhs": { "op": "apply_operator", "args": [], "name": "double_b", "bindings": { "a": "y", "b": "x" } }
+        },
+        { "lhs": { "op": "D", "args": ["x"], "wrt": "t" }, "rhs": "z" },
+        {
+          "lhs": "q",
+          "rhs": { "op": "apply_operator", "args": [], "name": "scale", "bindings": { "k": "w", "v": 2.0 } }
+        }
+      ],
+      "operators": {
+        "double_b": {
+          "params": ["a", "b"],
+          "body": { "op": "*", "args": [2, "b"] }
+        },
+        "drop_second": {
+          "params": ["p", "r"],
+          "body": { "op": "+", "args": ["p", 1] }
+        },
+        "scale": {
+          "params": ["k", "v"],
+          "body": { "op": "*", "args": ["k", "v"] }
+        },
+        "count_ge": {
+          "params": ["x", "xs", "n"],
+          "body": {
+            "op": "faq", "args": ["xs"], "output_idx": [], "reduce": "+",
+            "ranges": { "k_cg": [1, "n"] },
+            "expr": { "op": "ifelse", "args": [{ "op": ">=", "args": [{ "op": "index", "args": ["xs", "k_cg"] }, "x"] }, 1, 0] }
+          }
+        },
+        "pick_first": {
+          "params": ["u", "v"],
+          "match": { "op": "pick", "args": ["u", "v"] },
+          "body": "u"
+        }
+      }
+    }
+  }
+}

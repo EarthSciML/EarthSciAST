@@ -11,6 +11,7 @@ whose operands its body takes whole, and a shaped read written by hand.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from pathlib import Path
 
@@ -216,3 +217,109 @@ def test_a_shaped_read_written_by_hand_is_not_lifted():
     with pytest.raises(Exception) as err:
         esm_problem(doc, (0.0, 1.0), compiler="interpreter")
     assert [code for code, _ in err.value.findings] == ["faq_bare_array_operand"]
+
+
+def _names(expr) -> set[str]:
+    """Every bare name ``expr`` holds in an expression field, at any depth."""
+    if isinstance(expr, str):
+        return {expr}
+    out: set[str] = set()
+    if isinstance(expr, (list, tuple)):
+        for e in expr:
+            out |= _names(e)
+    elif dataclasses.is_dataclass(expr):
+        for f in dataclasses.fields(expr):
+            if f.metadata.get("kind") in ("expr", "expr_list"):
+                out |= _names(getattr(expr, f.name))
+    return out
+
+
+def _unread_param_doc(n: int) -> dict:
+    # Issue 844's repro: `double_b(a, b) = 2 b` never reads `a`, and `a` is
+    # bound to the whole array `y`, at index-set size `n`.
+    return {
+        "esm": "2.6.0",
+        "metadata": {"name": "unread_template_param"},
+        "index_sets": {"lev": {"kind": "interval", "size": n}},
+        "models": {
+            "M": {
+                "variables": {
+                    "x": {
+                        "type": "unknown",
+                        "shape": ["lev"],
+                        "default": [1.0 + 1.5 * k for k in range(n)],
+                    },
+                    "y": {"type": "parameter", "shape": ["lev"], "default": 5.0},
+                    "z": {"type": "unknown", "shape": ["lev"]},
+                },
+                "equations": [
+                    {
+                        "lhs": "z",
+                        "rhs": {
+                            "op": "apply_operator",
+                            "args": [],
+                            "name": "double_b",
+                            "bindings": {"a": "y", "b": "x"},
+                        },
+                    },
+                    {"lhs": {"op": "D", "args": ["x"], "wrt": "t"}, "rhs": "z"},
+                ],
+                "operators": {
+                    "double_b": {"params": ["a", "b"], "body": {"op": "*", "args": [2, "b"]}}
+                },
+            }
+        },
+    }
+
+
+@pytest.mark.parametrize("n", [1, 3])
+def test_an_array_bound_to_an_unread_parameter_leaves_no_whole_array(n):
+    # This binding expands references at load, so the dead binding of `a`
+    # vanishes with the expansion: the lifted right-hand side never names `y`.
+    flat = lift_elementwise_applications(flatten(load_string(json.dumps(_unread_param_doc(n)))))
+    (z,) = [e for e in flat.equations if e.lhs == "M.z"]
+    assert "M.y" not in _names(z.rhs)
+
+
+@pytest.mark.parametrize("n", [1, 3])
+@pytest.mark.parametrize("compiler", ["interpreter", "native"])
+def test_an_array_bound_to_an_unread_parameter_evaluates_elementwise(n, compiler):
+    doc = _unread_param_doc(n)
+    x0 = doc["models"]["M"]["variables"]["x"]["default"]
+    got = _rhs(doc, compiler)
+    assert len(got) == n
+    for k, v in enumerate(sorted(got.items())):
+        assert np.float64(v[1]).tobytes() == np.float64(2 * x0[k]).tobytes(), (v, x0[k])
+
+
+def _unread_foreign_doc(shape_a: list[str]) -> dict:
+    # `double_b(a, b) = 2 b` applied with `w` (over `shape_a`) bound to the
+    # unread `a` and `x` (over [lev]) to `b`, its result declared over [lev].
+    doc = _unread_param_doc(3)
+    m = doc["models"]["M"]
+    doc["index_sets"]["other"] = {"kind": "interval", "size": 2}
+    sizes = {"lev": 3, "other": 2}
+    m["variables"]["w"] = {
+        "type": "parameter",
+        "shape": shape_a,
+        "default": [5.0] * sizes[shape_a[0]],
+    }
+    m["equations"][0]["rhs"]["bindings"] = {"a": "w", "b": "x"}
+    return doc
+
+
+@pytest.mark.parametrize("compiler", ["interpreter", "native"])
+def test_an_unread_parameters_array_binding_over_a_foreign_index_set_is_refused(compiler):
+    # esm-spec §9.6.11: lifted for `b`, the application reads `a`'s binding at
+    # the cell, so its index sets must be among the result's. This binding
+    # drops the dead binding with the expansion at load, yet refuses it as the
+    # reference-keeping bindings do.
+    with pytest.raises(ElementwiseLiftError) as err:
+        esm_problem(_unread_foreign_doc(["other"]), (0.0, 1.0), compiler=compiler)
+    assert err.value.code == "array_shape_mismatch"
+    assert "'w'" in str(err.value)
+
+
+def test_an_unread_parameters_array_binding_over_the_results_index_set_builds():
+    got = _rhs(_unread_foreign_doc(["lev"]), "interpreter")
+    assert len(got) == 3

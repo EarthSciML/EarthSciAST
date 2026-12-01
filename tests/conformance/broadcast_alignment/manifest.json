@@ -469,6 +469,38 @@
       }
     },
     {
+      "id": "unread_param_foreign_index_set",
+      "path": "fixtures/unread_param_foreign_index_set.esm",
+      "model": "UnreadParamForeignIndexSet",
+      "golden": null,
+      "expected_fault": {
+        "code": "array_shape_mismatch",
+        "reason": "`double_b(a, b) = 2 b` never reads `a`; the application binds `w` over [other] to `a` and `x` over [lev] to `b`, in a result declared over [lev]. Lifted for `b`, the application reads the unread binding at the cell like every scalar-role binding (esm-spec \u00a79.6.11), and `other` has no axis in the result, so the build refuses, whether the binding keeps the reference (Julia, Rust) or expands it at load and drops the dead binding (Python). Answering `z = 2 x` would launder the mismatch."
+      },
+      "tags": [
+        "fault",
+        "array-level",
+        "expression_templates",
+        "elementwise_application",
+        "esm-spec-9.6.11"
+      ],
+      "note": "Authored here. Every required compiler of every executing binding must decline the document with array_shape_mismatch.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      }
+    },
+    {
       "id": "permuted_static_alias",
       "path": "differential/shaped/permuted_static_alias.esm",
       "model": "Probe",

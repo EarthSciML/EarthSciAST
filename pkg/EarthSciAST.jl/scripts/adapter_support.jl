@@ -143,9 +143,13 @@ to_native(x) = x
 # The diagnostic codes with which a compiler declines a document rather than
 # answering it wrongly: a refusal, gated as a named exclusion, never as a wrong
 # answer. The `E_TREEWALK_*` family and the direct emitter's code are refusals
-# too (`is_refusal_code`).
+# too (`is_refusal_code`). `array_shape_mismatch` is the build declining a
+# document whose operand has no axis to align to (esm-spec §4.3.4, §9.6.11),
+# which the elementwise lift reports under that code rather than as its
+# tree-walk twin `E_TREEWALK_ARRAY_SHAPE_MISMATCH`; the Python adapter counts it
+# the same way.
 const REFUSAL_CODES = (
-    "compiler_refused_rule", "unevaluable_operator", "unlowered_operator",
+    "array_shape_mismatch", "compiler_refused_rule", "unevaluable_operator", "unlowered_operator",
     "unsupported_construct", "float32_unsupported", "E_DIRECT_EMIT_UNSUPPORTED",
 )
 

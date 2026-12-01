@@ -851,6 +851,11 @@ TEMPLATE_ORIGIN_KEY = "__esm_template_origin"
 #: (``ExprNode.template_call``, esm-spec §9.6.12 "Units").
 TEMPLATE_CALL_KEY = "__esm_template_call"
 
+#: The private key on which a load marks the root of an expansion with the
+#: shaped variables its unread parameters' dropped bindings read
+#: (``ExprNode.template_dead_shapes``, esm-spec §9.6.11).
+TEMPLATE_DEAD_SHAPES_KEY = "__esm_template_dead_shapes"
+
 
 #: The private registry-entry key on which a materialized ``partial`` /
 #: ``integral`` rule keeps the fixed unit expression its stripped ``match``
@@ -904,6 +909,98 @@ def _template_call_mark(name: str, decl: Any, bindings: Any) -> dict | None:
 _MARK_TEMPLATE_ORIGINS: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "_MARK_TEMPLATE_ORIGINS", default=False
 )
+
+#: The declared shapes of the shaped variables of the component whose
+#: expressions :func:`expand_document` is expanding (name → index sets).
+_COMPONENT_SHAPES: contextvars.ContextVar[dict[str, list[Any]] | None] = contextvars.ContextVar(
+    "_COMPONENT_SHAPES", default=None
+)
+
+
+def _component_shapes(comp: dict) -> dict[str, list[Any]]:
+    """Each variable of the raw component ``comp`` declared with a non-empty
+    ``shape``, mapped to it."""
+    out: dict[str, list[Any]] = {}
+    for section in ("variables", "species", "parameters"):
+        reg = comp.get(section)
+        if not _is_object(reg):
+            continue
+        for n, v in reg.items():
+            shape = v.get("shape") if _is_object(v) else None
+            if _is_array(shape) and shape:
+                out[str(n)] = list(shape)
+    return out
+
+
+def _unread_params(decl: Any) -> list[str]:
+    """The parameters of the match-less definition ``decl`` whose name is no
+    string anywhere in its ``body`` and no key of its ``where``
+    (``operator_param_unread``, esm-spec §9.6.1)."""
+    if not _is_object(decl) or decl.get("match") is not None:
+        return []
+    named: set[str] = set()
+
+    def walk(v: Any) -> None:
+        if isinstance(v, str):
+            named.add(v)
+        elif _is_array(v):
+            for x in v:
+                walk(x)
+        elif _is_object(v):
+            for x in v.values():
+                walk(x)
+
+    walk(decl.get("body"))
+    where = decl.get("where")
+    if _is_object(where):
+        named.update(str(k) for k in where)
+    return [p for p in decl.get("params") or [] if isinstance(p, str) and p not in named]
+
+
+def _dead_shapes(decl: Any, bindings: Any) -> list[list[Any]]:
+    """``[name, shape]`` for each shaped variable of the component being
+    expanded that a binding of one of ``decl``'s unread parameters reads in a
+    value position, as the elementwise lift reads a binding at the cell
+    (esm-spec §9.6.11): a bare name, an ``index`` subscript, a reduction's body
+    or filter, an operand of an elementwise operator."""
+    shapes = _COMPONENT_SHAPES.get()
+    if not shapes or not _is_object(bindings):
+        return []
+    from .op_registry import resolve_alias, scalar_fn_names
+
+    elementwise = scalar_fn_names() | {"ifelse"}
+    out: list[list[Any]] = []
+
+    def walk(e: Any, bound: frozenset[str]) -> None:
+        if isinstance(e, str):
+            if e not in bound and e in shapes and not any(n == e for n, _ in out):
+                out.append([e, shapes[e]])
+            return
+        if not _is_object(e):
+            return
+        op = e.get("op")
+        args = e.get("args") if _is_array(e.get("args")) else []
+        if op == "index":
+            for a in args[1:]:
+                walk(a, bound)
+        elif op == "faq":
+            if any(isinstance(s, str) for s in e.get("output_idx") or []):
+                return
+            ranges = e.get("ranges")
+            inner = bound | frozenset(ranges.keys() if _is_object(ranges) else ())
+            for k in ("expr", "filter"):
+                if e.get(k) is not None:
+                    walk(e[k], inner)
+        elif isinstance(op, str):
+            fn = e.get("fn") if op == "broadcast" and e.get("fn") else op
+            if fn in elementwise or resolve_alias(fn) in elementwise:
+                for a in args:
+                    walk(a, bound)
+
+    for p in _unread_params(decl):
+        if p in bindings:
+            walk(bindings[p], frozenset())
+    return out
 
 
 @contextlib.contextmanager
@@ -980,6 +1077,9 @@ def _expand(
                         extra = {TEMPLATE_ORIGIN_KEY: newnode["name"]}
                         if call is not None:
                             extra[TEMPLATE_CALL_KEY] = call
+                        dead = _dead_shapes(templates.get(newnode["name"]), newnode.get("bindings"))
+                        if dead:
+                            extra[TEMPLATE_DEAD_SHAPES_KEY] = dead
                         expanded = {**expanded, **extra}
                 return expanded
             return newnode
@@ -1800,10 +1900,14 @@ def expand_document(loaded: Any) -> Any:
                 continue
             named = comp_named[(compkind, cname)]
             scope = f"{compkind}.{cname}"
-            for k in list(comp.keys()):
-                if k in ("operators", "operator_imports"):
-                    continue
-                comp[k] = _expand_all(comp[k], named, f"{scope}.{k}")
+            shapes = _COMPONENT_SHAPES.set(_component_shapes(comp))
+            try:
+                for k in list(comp.keys()):
+                    if k in ("operators", "operator_imports"):
+                        continue
+                    comp[k] = _expand_all(comp[k], named, f"{scope}.{k}")
+            finally:
+                _COMPONENT_SHAPES.reset(shapes)
             comp.pop("operators", None)
 
     coupling = root.get("coupling")

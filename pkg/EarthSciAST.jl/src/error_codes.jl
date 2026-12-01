@@ -371,6 +371,9 @@ const ERROR_CODES = (
     ELEMENT_TYPE_UNCARRIED = "element_type_uncarried",
     PRECISION_CHOICE_CONFLICT = "precision_choice_conflict",
     KEY_PRECISION_UNSPECIFIED = "key_precision_unspecified",
+    # A definition parameter its body never names (esm-spec §9.6.1): a
+    # validation warning, never an error.
+    OPERATOR_PARAM_UNREAD = "operator_param_unread",
     # A relative tolerance below 2⁻²² for a Float32 state (esm-spec §11.3.2),
     # or for binary32 state storage chosen by an external consumer (§11.3.3 P7).
     # This binding refuses Float32 dynamics with `float32_unsupported` instead,

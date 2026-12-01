@@ -2,7 +2,7 @@
  "category": "template_array_args",
  "runner": "inline_tests",
  "version": "1.0",
- "description": "An expression template of lib/interp.esm applied with an array bound to a scalar-role parameter (esm-spec \u00a79.6.11): the application is evaluated elementwise over the array's index sets, and every element equals the template applied to that element's argument as a scalar, bit for bit (tolerance 0). Covers a 1-D query defining a shaped and an unshaped observed, the application inside larger arithmetic and on an expression argument, a 3-D query, a level column replicated over a 3-D field, `bilinear` with one and with both coordinates arrays (1-D and 2-D), and `searchsorted`.",
+ "description": "An expression template of lib/interp.esm applied with an array bound to a scalar-role parameter (esm-spec \u00a79.6.11): the application is evaluated elementwise over the array's index sets, and every element equals the template applied to that element's argument as a scalar, bit for bit (tolerance 0). Covers a 1-D query defining a shaped and an unshaped observed, the application inside larger arithmetic and on an expression argument, a 3-D query, a level column replicated over a 3-D field, `bilinear` with one and with both coordinates arrays (1-D and 2-D), `searchsorted`, and `double_b(a, b) = 2 b`, whose parameter `a` the body never reads, applied with arrays bound to both over a 3-cell and a 1-cell index set (the lift reads the unread binding at the cell too).",
  "reference_binding": "julia",
  "reference_compiler": "interpreter",
  "bindings_required": [
@@ -263,6 +263,32 @@
     "elementwise_application",
     "faq",
     "interp"
+   ],
+   "required": {
+    "julia": [
+     "interpreter",
+     "native"
+    ],
+    "python": [
+     "interpreter",
+     "native"
+    ],
+    "rust": [
+     "interpreter",
+     "native"
+    ]
+   },
+   "named_exclusions": []
+  },
+  {
+   "id": "unread_param",
+   "path": "fixtures/unread_param.esm",
+   "model": "template_array_args_unread_param",
+   "golden": "golden/unread_param.json",
+   "tags": [
+    "expression_templates",
+    "elementwise_application",
+    "faq"
    ],
    "required": {
     "julia": [

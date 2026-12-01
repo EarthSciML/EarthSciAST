@@ -233,6 +233,8 @@ mod one_operator_type;
 mod op_name_namespace;
 #[path = "operator_compose_merge_conformance.rs"]
 mod operator_compose_merge_conformance;
+#[path = "operator_param_unread_conformance.rs"]
+mod operator_param_unread_conformance;
 #[path = "operator_validation.rs"]
 mod operator_validation;
 #[path = "out_of_line_templates_conformance.rs"]

@@ -433,6 +433,9 @@ diagnostic_code_registry! {
     PRECISION_CHOICE_CONFLICT = "precision_choice_conflict";
     /// A variable without declared precision is used as a key (§11.3.3 P8).
     KEY_PRECISION_UNSPECIFIED = "key_precision_unspecified";
+    /// A definition's parameter its body never names (esm-spec §9.6.1): a
+    /// validation warning, never an error.
+    OPERATOR_PARAM_UNREAD = "operator_param_unread";
     /// A `subsystem` ref pointing at a COUPLING library, which exports roles
     /// rather than a mountable system.
     SUBSYSTEM_REF_IS_COUPLING_LIBRARY = "subsystem_ref_is_coupling_library";
@@ -955,6 +958,7 @@ mod error_code_tests {
             "operator_inject_target_unknown",
             "operator_invalid_definition",
             "operator_library_illegal_payload",
+            "operator_param_unread",
             "operator_recursive_body",
             "operator_unknown_definition",
             "operator_variable_missing",

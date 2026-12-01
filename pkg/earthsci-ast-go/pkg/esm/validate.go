@@ -135,6 +135,10 @@ func Validate(file *ESMFile) *ValidationResult {
 		return result
 	}
 
+	// A definition parameter its body never names (esm-spec §9.6.1): advisory,
+	// judged in an operator-library file too, so before the library return.
+	result.Warnings = append(result.Warnings, operatorParamUnread(file)...)
+
 	// A COUPLING library keeps ONE check. esm-spec §10.9 does not simply suspend
 	// reference resolution for it: it REPLACES it, requiring the top-level
 	// segment at every §10.10.2 occurrence site to name a declared role
