@@ -581,6 +581,24 @@ function _lift_elementwise_array_def(rhs::ASTExpr, shape, model::Model)
     )
 end
 
+# Whether `rhs`, the definition of an array observed, is ELEMENTWISE: its
+# top-level operator is one of `_WS4_FOLDABLE_ELEMENTWISE_OPS`, or it is a
+# scalar (a number, or a reference to an unshaped declared variable of
+# `variables`), the zero-operand case of the same rule, which replicates along
+# every axis of the observed's declared shape (esm-spec §4.3.4), or it is an
+# alias of another array observed `is_elementwise(name)` accepts. A reference
+# to any other shaped variable is a bare alias, not elementwise. This is what
+# the elementwise fold folds (`_fold_elementwise_array_observeds`) and what the
+# start-of-run plan writes as the `faq` it denotes (`_ic_plan`).
+function _is_elementwise_array_def(rhs::ASTExpr, variables::AbstractDict, is_elementwise)
+    rhs isa OpExpr && return rhs.op in _WS4_FOLDABLE_ELEMENTWISE_OPS
+    (rhs isa NumExpr || rhs isa IntExpr) && return true
+    rhs isa VarExpr || return false
+    var = get(variables, rhs.name, nothing)
+    var !== nothing && !_is_array_shape(var.shape) && return true
+    return is_elementwise(rhs.name)
+end
+
 # ---- Elementwise array-observed fold (WS4: readable PDE-leaf decomposition) ----
 # Fold every ARRAY-shaped observed whose (already-discretization-lowered) defining
 # equation RHS is an ELEMENTWISE expression — top-level op in
@@ -621,17 +639,6 @@ function _fold_elementwise_array_observeds(equations::Vector{Equation}, model::M
             defs[lhs.name] = eq.rhs
         end
     end
-    # A SCALAR right-hand side — a number, or a reference to an unshaped declared
-    # variable — is the zero-operand case of the same elementwise rule: it
-    # replicates along every axis of the observed's declared shape (esm-spec
-    # §4.3.4), so it folds exactly as `rhs + 0` would. A reference to a SHAPED
-    # variable is a bare alias and stays with its own handler.
-    function is_scalar_rhs(rhs)
-        (rhs isa NumExpr || rhs isa IntExpr) && return true
-        rhs isa VarExpr || return false
-        var = get(model.variables, rhs.name, nothing)
-        return var !== nothing && !_is_array_shape(var.shape)
-    end
     # An array observed a template reference binds BY NAME (an argument the
     # call passes whole, `K` in `flux(u = u, K = K)`, or a name its body reads
     # from the caller, which the build's references carry as a binding,
@@ -669,8 +676,7 @@ function _fold_elementwise_array_observeds(equations::Vector{Equation}, model::M
         end
         return targets
     end
-    would_fold(rhs, targets) = (rhs isa OpExpr && rhs.op in _WS4_FOLDABLE_ELEMENTWISE_OPS) ||
-        is_scalar_rhs(rhs) || (rhs isa VarExpr && haskey(targets, rhs.name))
+    would_fold(rhs, targets) = _is_elementwise_array_def(rhs, model.variables, n -> haskey(targets, n))
     # Dependency order among the targets (the chain is feed-forward; a cycle is
     # a genuine authoring error), and each target's fully-resolved body. Only
     # target→target edges are ordered; references to producer observeds /
@@ -732,7 +738,9 @@ function _fold_elementwise_array_observeds(equations::Vector{Equation}, model::M
     # every remaining reader (sharing-preserving, as above). An `ic` right-hand
     # side is not such a reader: it is evaluated once, at the start of the run,
     # in a scope where each observed it reads is evaluated as a whole field from
-    # its definition and read by name (`_ic_plan`, esm-spec §11.4.2). Its
+    # its definition and read by name (`_ic_plan`, esm-spec §11.4.2), by the
+    # field fold or, for a `faq` over some of its target's cells, by the
+    # initialization-equation seed (`_ic_seed_scope`). Its
     # whole-array body substituted there is no form the field-`ic` seed reads:
     # bare, it is neither a loaded field nor a coordinate expression, and under
     # the `faq` an alignment wrote over the target's shape (`_ic_aligned_rhs`)

@@ -472,6 +472,115 @@ end
     end
 end
 
+# `_pbt_ic_elementwise_doc` with `ic(aw) ~ ic`, `aw` defaulting to `-1`, and an
+# array observed over `lev` per `name => rhs` of `extra`.
+function _pbt_ic_elementwise_doc_with(nlev, nbin, rh; with_bin, ic, extra = Pair{String, Any}[])
+    doc = _pbt_ic_elementwise_doc(nlev, nbin, rh; with_bin)
+    m = doc["models"]["K"]
+    m["variables"]["aw"]["default"] = -1.0
+    m["equations"][2]["rhs"] = ic
+    for (name, rhs) in extra
+        m["variables"][name] = Dict("type" => "unknown", "shape" => ["lev"])
+        push!(m["equations"], Dict("lhs" => name, "rhs" => rhs))
+    end
+    return doc
+end
+
+# A `faq` `ic` over some of `aw`'s cells: `i` in `[1, 2]` of `lev` (and all of
+# `bin`), reading `name[i]`; or, with `filter`, all of `lev` but `i < 3`.
+function _pbt_partial_ic(name; with_bin, filter = false)
+    idx = with_bin ? Any["i", "j"] : Any["i"]
+    ri = filter ? Dict("from" => "lev") : Any[1, 2]
+    ranges = with_bin ? Dict("i" => ri, "j" => Dict("from" => "bin")) : Dict("i" => ri)
+    ic = Dict{String, Any}(
+        "op" => "faq", "args" => Any[], "output_idx" => idx, "ranges" => ranges,
+        "expr" => Dict("op" => "index", "args" => Any[name, "i"])
+    )
+    filter && (ic["filter"] = jop("<", "i", 3))
+    return ic
+end
+
+# Every `ic` reads an observed by name from the start-of-run scope (esm-spec
+# §11.4.2), whichever path seeds it: a partial-range or filtered `faq` `ic`
+# goes to the initialization-equation seed, a full-field one to the field
+# fold. `aw0 = rh * c` and `aw1 = aw0 * 2` are elementwise; `aw0` written as
+# the `faq` it denotes is the control.
+@testset "an ic reads elementwise observeds by name, partial and chained (EarthSciAST#841)" begin
+    rh = [90.0, 80.0, 70.0]
+    aw1 = "aw1" => jop("*", "aw0", 2.0)
+    faq_aw0 = Dict(
+        "op" => "faq", "args" => Any[], "output_idx" => Any["i"],
+        "ranges" => Dict("i" => Dict("from" => "lev")),
+        "expr" => jop("*", Dict("op" => "index", "args" => Any["rh", "i"]), "c")
+    )
+    start(doc; kw...) = (
+        program_build -> esm_problem(
+            doc, (0.0, 1.0); compiler = :native, program_build = program_build, kw...
+        ).u0
+    ).((false, true))
+    for with_bin in (true, false)
+        reps = with_bin ? 2 : 1
+        # A partial range, reading `aw0`, `aw1`, and the `faq`-written `aw0`.
+        for (name, f, faq) in (("aw0", r -> r * 0.01, false), ("aw1", r -> r * 0.01 * 2.0, false), ("aw0", r -> r * 0.01, true))
+            doc = _pbt_ic_elementwise_doc_with(
+                3, 2, rh; with_bin, ic = _pbt_partial_ic(name; with_bin), extra = [aw1]
+            )
+            faq && (doc["models"]["K"]["equations"][3]["rhs"] = faq_aw0)
+            @test all(==(repeat([f(rh[1]), f(rh[2]), -1.0], reps)), start(doc))
+        end
+        # A two-level chain, at every size.
+        for (nlev, nbin) in ((1, 1), (2, 3), (3, 2))
+            r = rh[1:nlev]
+            doc = _pbt_ic_elementwise_doc_with(nlev, nbin, r; with_bin, ic = "aw1", extra = [aw1])
+            @test all(==(repeat(r .* 0.01 .* 2.0, with_bin ? nbin : 1)), start(doc))
+        end
+    end
+    # A filter: the cells it excludes take the semiring's 0.
+    doc = _pbt_ic_elementwise_doc_with(
+        3, 2, rh; with_bin = false, ic = _pbt_partial_ic("aw0"; with_bin = false, filter = true)
+    )
+    @test all(==([rh[1] * 0.01, rh[2] * 0.01, 0.0]), start(doc))
+    # `rh` fed live (`param_arrays`, no inline default): `aw0` and `aw1` are
+    # live-tainted, and the start reads `rh`'s value at the start of the run.
+    live = [50.0, 40.0, 30.0]
+    for ic in ("aw1", _pbt_partial_ic("aw1"; with_bin = false))
+        doc = _pbt_ic_elementwise_doc_with(3, 2, rh; with_bin = false, ic, extra = [aw1])
+        delete!(doc["models"]["K"]["variables"]["rh"], "default")
+        want = live .* 0.01 .* 2.0
+        ic isa String || (want[3] = -1.0)
+        @test all(==(want), start(doc; param_arrays = Dict("K.rh" => copy(live))))
+    end
+    # `aw0` built once at setup from a constant reduction table
+    # `tbl[i] = Σ_k W[i, k]`: `aw0 = tbl * c` is elementwise over a setup array.
+    W = [1.0 2.0; 3.0 4.0; 5.0 6.0]
+    doc = _pbt_ic_elementwise_doc_with(
+        3, 2, rh; with_bin = false, ic = "aw1", extra = [
+            aw1, "tbl" => Dict(
+                "op" => "faq", "args" => Any[], "output_idx" => Any["i"],
+                "ranges" => Dict("i" => Dict("from" => "lev")),
+                "expr" => Dict(
+                    "op" => "faq", "args" => Any[], "output_idx" => Any[],
+                    "ranges" => Dict("k" => Dict("from" => "bin")),
+                    "expr" => Dict("op" => "index", "args" => Any["W", "i", "k"])
+                )
+            ),
+        ]
+    )
+    m = doc["models"]["K"]
+    m["variables"]["W"] = Dict("type" => "parameter", "shape" => ["lev", "bin"])
+    m["equations"][3]["rhs"] = jop("*", "tbl", "c")
+    @test all(==(vec(sum(W; dims = 2)) .* 0.01 .* 2.0), start(doc; const_arrays = Dict("K.W" => W)))
+    # An array observed whose definition is not elementwise is evaluated as
+    # written, not lifted cell by cell: `aw0 = transpose(M)`.
+    doc = _pbt_ic_elementwise_doc(3, 2, rh; with_bin = true)
+    m = doc["models"]["K"]
+    m["variables"]["M"] = Dict("type" => "parameter", "shape" => ["bin", "lev"])
+    m["variables"]["aw0"]["shape"] = ["lev", "bin"]
+    m["equations"][3]["rhs"] = jop("transpose", "M")
+    M = [1.0 2.0 3.0; 4.0 5.0 6.0]
+    @test all(==(vec(permutedims(M))), start(doc; const_arrays = Dict("K.M" => M)))
+end
+
 # The same for a scalar state whose start reads the observed `x0` only through
 # a template body (`:template`) or an initialization equation that is not an
 # explicit `ic` (`:init`); `:state` has `x0` read the state `y`, which the
