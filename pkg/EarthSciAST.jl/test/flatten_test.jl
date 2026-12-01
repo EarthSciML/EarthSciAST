@@ -387,6 +387,7 @@ end
         )
         model = Model(
             vars, [Equation(_deriv("T"), _op("*", _V("external"), _V("T")))];
+            guesses = Dict{String, Union{Float64, E.ASTExpr}}("T" => _op("*", _N(2.0), _V("external"))),
             continuous_events = [
                 ContinuousEvent(ESMExpr[gt(_V("external"))], [AffectEquation("T", _V("external"))]),
             ],
@@ -431,6 +432,10 @@ end
         @test isempty(stale)
         @test rules[2].from.unit_conversion == _V("Source.value")
         @test flat.state_variables["Target.T"].ub == "Source.value"
+        # A guess (esm-spec §6.2), as `initialization_equations` on a model
+        # with no time derivative migrate to (the MOSAIC Kelvin document's
+        # `aw ~ aw0`, `aw0` fed by a `param_to_var` map).
+        @test E.free_variables(flat.guesses["Target.T"]) == Set(["Source.value"])
         # A reaction system's parameter update rule resolves in its own scope.
         krule = flat.parameters["R.k"].update[1]
         @test krule.expression == _V("R.A")

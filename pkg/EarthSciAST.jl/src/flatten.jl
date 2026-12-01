@@ -1049,6 +1049,11 @@ function _map_flat_sites!(f::F, st::FlattenState; equations::Bool = false, targe
     end
     st.init_equations = _map_equation_sides(f, st.init_equations)
     st.field_ics = Pair{String, ASTExpr}[name => f(rhs)::ASTExpr for (name, rhs) in st.field_ics]
+    for (name, g) in st.guesses
+        g isa ASTExpr || continue
+        r = f(g)::ASTExpr
+        r === g || (st.guesses[name] = r)
+    end
     st.continuous_events = _map_event_exprs(f, st.continuous_events)
     st.discrete_events = _map_event_exprs(f, st.discrete_events)
     if targets !== nothing
