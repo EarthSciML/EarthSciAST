@@ -272,7 +272,6 @@ pub use data_output::{
     parse_cell_key, plan_dimension_coordinates,
 };
 pub use expression::{contains, free_parameters, free_variables, simplify};
-#[cfg(not(target_arch = "wasm32"))]
 pub use expression::{evaluate, evaluate_with_operators};
 pub use flatten::{
     Contribution, DimensionPromotionRecord, FlattenError, FlattenMetadata, FlattenedSystem,

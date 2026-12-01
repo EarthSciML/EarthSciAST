@@ -1020,14 +1020,29 @@ version = "0.17.0"
 dependencies = [
  "clap",
  "earthsci-ast 0.17.0",
- "earthsci-integrator",
- "earthsci-integrator-planner",
+ "earthsci-integrator 0.2.0",
+ "earthsci-integrator-planner 0.2.0",
  "indexmap",
  "ndarray",
  "serde",
  "serde_json",
  "tempfile",
  "zip",
+]
+
+[[package]]
+name = "earthsci-ast-wasm"
+version = "0.17.0"
+dependencies = [
+ "earthsci-ast 0.17.0",
+ "earthsci-integrator 0.3.0",
+ "earthsci-integrator-planner 0.3.0",
+ "getrandom 0.3.4",
+ "serde",
+ "serde-wasm-bindgen",
+ "serde_json",
+ "wasm-bindgen",
+ "wasm-bindgen-test",
 ]
 
 [[package]]
@@ -1043,16 +1058,42 @@ dependencies = [
 ]
 
 [[package]]
+name = "earthsci-astdiff"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f2aca956603809f0fdd5c4e5ed5073888515afc71ae26da00f00875a5a6329b0"
+dependencies = [
+ "earthsci-ast 0.17.0",
+ "indexmap",
+ "ryu",
+ "serde_json",
+]
+
+[[package]]
 name = "earthsci-integrator"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fb9454be12aa800729b5f0577e3db5552bf48a6b6ac6c0a292e9315b76d280cd"
 dependencies = [
  "earthsci-ast 0.14.0",
- "earthsci-astdiff",
- "earthsci-integrator-planner",
- "earthsci-integrator-solvers",
+ "earthsci-astdiff 0.6.2",
+ "earthsci-integrator-planner 0.2.0",
+ "earthsci-integrator-solvers 0.2.0",
  "earthsciio",
+ "ndarray",
+ "serde",
+ "serde_json",
+ "time",
+]
+
+[[package]]
+name = "earthsci-integrator"
+version = "0.3.0"
+dependencies = [
+ "earthsci-ast 0.17.0",
+ "earthsci-astdiff 0.8.0",
+ "earthsci-integrator-planner 0.3.0",
+ "earthsci-integrator-solvers 0.3.0",
  "ndarray",
  "serde",
  "serde_json",
@@ -1066,10 +1107,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "622ada0d48f619b881a8528d6c4e207b72d4c8beeca420c084c1c8b0e669160d"
 dependencies = [
  "earthsci-ast 0.14.0",
- "earthsci-astdiff",
- "earthsci-integrator-solvers",
+ "earthsci-astdiff 0.6.2",
+ "earthsci-integrator-solvers 0.2.0",
  "indexmap",
  "jsonschema 0.61.2",
+ "ndarray",
+ "serde_json",
+ "sha2",
+ "toml",
+]
+
+[[package]]
+name = "earthsci-integrator-planner"
+version = "0.3.0"
+dependencies = [
+ "earthsci-ast 0.17.0",
+ "earthsci-astdiff 0.8.0",
+ "earthsci-integrator-solvers 0.3.0",
+ "indexmap",
+ "jsonschema 0.63.0",
  "ndarray",
  "serde_json",
  "sha2",
@@ -1081,6 +1137,14 @@ name = "earthsci-integrator-solvers"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1c07e88336096267c61629d8acb1435a327d5bda62b049020b71380ee0d3ad89"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "earthsci-integrator-solvers"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1206,7 +1270,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3329,7 +3393,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3674,7 +3738,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4103,7 +4167,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4749,7 +4813,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

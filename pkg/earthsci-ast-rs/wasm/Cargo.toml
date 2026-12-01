@@ -1,0 +1,44 @@
+[package]
+name = "earthsci-ast-wasm"
+version = "0.17.0"
+edition = "2024"
+rust-version = "1.89.0"
+authors = ["EarthSciML Authors and Contributors"]
+description = "EarthSciAST in the browser: the earthsci-ast WebAssembly API plus EarthSciIntegrator's plan and run"
+license = "AGPL-3.0-only"
+repository = "https://github.com/EarthSciML/EarthSciAST"
+keywords = ["earth-science", "modeling", "wasm", "esm"]
+categories = ["science", "wasm", "simulation"]
+readme = "README.md"
+# Built with wasm-pack (scripts/build-docs-wasm.sh), not published.
+publish = false
+
+# The browser build is a crate of its own, not `earthsci-ast --features wasm`,
+# because it links EarthSciIntegrator, which depends on `earthsci-ast`: as
+# part of that crate it would be a dependency cycle, which cargo refuses (the
+# reason the `esm` tool is a crate of its own too). Every `#[wasm_bindgen]`
+# export of `earthsci-ast`'s `wasm` feature is linked into this library, so
+# the module this builds is that API plus the integrator's.
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+earthsci-ast = { path = "..", version = "=0.17.0", features = ["wasm"] }
+# EarthSciIntegrator and its planner, without EarthSciIO (`esio`), which does
+# not build for wasm32: a plan that reads data is refused. They depend on
+# `earthsci-ast` from crates.io; the workspace's `[patch.crates-io]` builds
+# them on this one.
+earthsci-integrator = { version = "0.3.0", default-features = false }
+earthsci-integrator-planner = "0.3.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = { version = "1.0", features = ["preserve_order", "float_roundtrip"] }
+wasm-bindgen = "0.2"
+serde-wasm-bindgen = "0.6"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+# Not used directly: selects getrandom's wasm backend for the dependencies
+# that reach it (as `earthsci-ast` does).
+getrandom = { version = "0.3", features = ["wasm_js"] }
+
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+wasm-bindgen-test = "0.3"

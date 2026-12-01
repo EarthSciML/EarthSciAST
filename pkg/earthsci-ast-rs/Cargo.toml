@@ -1,8 +1,9 @@
-# The library and the `esm` command-line tool (`cli/`, crate
-# `earthsci-ast-cli`). A bare `cargo build` / `cargo test` here still selects
-# only the library, the root package; name the tool with `-p earthsci-ast-cli`.
+# The library, the `esm` command-line tool (`cli/`, crate `earthsci-ast-cli`)
+# and the browser build (`wasm/`, crate `earthsci-ast-wasm`). A bare
+# `cargo build` / `cargo test` here still selects only the library, the root
+# package; name the others with `-p`.
 [workspace]
-members = [".", "cli"]
+members = [".", "cli", "wasm"]
 
 # EarthSciIntegrator, behind the CLI's `integrator` feature, depends on
 # `earthsci-ast` from crates.io. Within the workspace, point that dependency
@@ -11,6 +12,10 @@ members = [".", "cli"]
 # crate is not at), and a crate published from the workspace never carries it.
 [patch.crates-io]
 earthsci-ast = { path = "." }
+# TEMPORARY, until EarthSciIntegrator releases EarthSciML/EarthSciIntegrator
+# wasm-ready (in-memory plans, optional EarthSciIO): its unreleased code.
+earthsci-integrator = { path = "../../../EarthSciIntegrator/rust/earthsci-integrator" }
+earthsci-integrator-planner = { path = "../../../EarthSciIntegrator/rust/earthsci-integrator-planner" }
 
 [package]
 name = "earthsci-ast"

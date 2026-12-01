@@ -42,6 +42,10 @@ include it. For the time integrators `esm simulate` can run on, see
 wasm-pack build --target web --features wasm
 ```
 
+That is the library's API alone. The module earthsci.dev serves adds
+EarthSciIntegrator's plan and run; it is the crate in [`wasm/`](wasm/README.md)
+(`earthsci-ast-wasm`).
+
 ## Usage
 
 ### Library

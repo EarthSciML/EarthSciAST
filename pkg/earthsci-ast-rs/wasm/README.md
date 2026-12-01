@@ -1,0 +1,61 @@
+# earthsci-ast-wasm
+
+EarthSciAST in the browser: the `earthsci-ast` WebAssembly API (the library's
+`wasm` feature) plus [EarthSciIntegrator](https://github.com/EarthSciML/EarthSciIntegrator)'s
+plan and run, in one module. It is what earthsci.dev serves at `/ast/wasm/`
+(`scripts/build-docs-wasm.sh`), and it is not published to crates.io.
+
+It is a crate of its own, not a feature of `earthsci-ast`, because
+EarthSciIntegrator depends on `earthsci-ast`: linking it into that crate would
+be a dependency cycle.
+
+## Build
+
+```bash
+RUSTFLAGS='--cfg getrandom_backend="wasm_js"' \
+  wasm-pack build pkg/earthsci-ast-rs/wasm --release --target web \
+  --out-dir out --out-name earthsci_ast --no-pack
+```
+
+Test (from `pkg/earthsci-ast-rs`, with `wasm-bindgen-cli` at the version
+`Cargo.lock` resolves):
+
+```bash
+RUSTFLAGS='--cfg getrandom_backend="wasm_js"' \
+  cargo test --target wasm32-unknown-unknown -p earthsci-ast-wasm --test integrator
+```
+
+## The integrator API
+
+```js
+import init, * as esm from "/ast/wasm/earthsci_ast.js";
+await init();
+
+// Plan a run configuration (EarthSciIntegrator spec/run-config.md) against
+// the model its `model` names, both as JSON text. An optional third
+// argument, a JSON `time` object, replaces the run configuration's interval.
+const plan = esm.IntegratorPlan.plan(runConfigText, modelText);
+
+// Run it. Optionally name the states to return: plan.run(["Chem.O3"]).
+const { time, index_sets, states, stats } = plan.run();
+// states["Chem.O3"] = { shape: ["x", "y"], values: [[...], ...] }: one array
+// per output time (the start and every macro-step boundary), column-major
+// over the shape (first index fastest), as `esm run -o` writes.
+
+plan.planJson();   // plan.json
+plan.report();     // plan.report.json
+const files = plan.files();  // the plan directory: { "plan.json": "...", ... }
+plan.free();       // wasm handles are not garbage collected
+
+// A plan made elsewhere (for a large model, `esm plan` natively), from its
+// files' text:
+const again = esm.IntegratorPlan.fromFiles(files);
+```
+
+Errors are thrown as strings: a planner refusal starts `Plan refused:` and
+names its code.
+
+Without a filesystem, threads or EarthSciIO, a model must be one document (no
+references to other files) with no data-fed parameters; a plan whose model
+reads data is refused when it is run. Scoped leaves run on one thread, with
+the same results.
