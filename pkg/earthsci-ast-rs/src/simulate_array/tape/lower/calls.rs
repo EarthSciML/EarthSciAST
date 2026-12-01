@@ -557,6 +557,11 @@ impl<'m> TapeBuilder<'m> {
                     self.lower_call_wholesale(r)
                 }
                 _ if wholesale => self.lower_wholesale(b),
+                // Likewise a reference whose value is a makearray of another
+                // rank than the box, reading nothing of it.
+                Expr::Operator(r) if self.reference_to_whole_makearray(r, abx) => {
+                    self.lower_call_wholesale(r)
+                }
                 _ => self.lower_expr(b, abx),
             }
             .map_err(|e| {

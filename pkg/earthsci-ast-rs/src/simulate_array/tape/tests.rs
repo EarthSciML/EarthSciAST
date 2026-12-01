@@ -2719,6 +2719,101 @@ fn ab_reference_to_const_array() {
     }
 }
 
+/// An operator reference whose value is a rank-1 `makearray` (a flux-form
+/// operator with its two boundary faces, reached through a second
+/// reference), read inside `faq`s over RANK-2 boxes, the form of a
+/// boundary-layer Jacobian block (`Pbl._du_dqcdt_*`): through `index` in the
+/// region value of a rank-2 makearray, through `index` in a plain rank-2
+/// `faq`, and bound to another operator's array parameter there. The
+/// reference reads nothing of the box, so it is the same array at every
+/// cell: lowered once, whole-array, and read at the subscripts, as the
+/// oracle's call evaluates it. Before, it was lowered positionally over the
+/// rank-2 box and refused ("makearray: region rank != output box rank").
+/// Sizes 2 (an empty interior region), 3 and 6; the intermediates are
+/// declared without a shape.
+#[test]
+fn ab_reference_to_makearray_in_a_box_of_another_rank() {
+    for n in [2i64, 3, 6] {
+        let (prog, _) = oracle_ab(document(
+            "reference_to_makearray",
+            json!({"nodes": {"kind": "interval", "size": n}}),
+            reference_to_makearray_model(n),
+        ));
+        assert!(count_where(&prog, |x| matches!(x, Instr::Call { .. })) > 0);
+    }
+}
+
+/// The model of [`ab_reference_to_makearray_in_a_box_of_another_rank`].
+fn reference_to_makearray_model(n: i64) -> serde_json::Value {
+    let flux = || {
+        apply(
+            "flux_bc",
+            json!({"u": "q", "gb": "a", "gt": op("*", vec![json!(2.0), json!("a")])}),
+        )
+    };
+    let r2 = |a: &str, b: &str| json!({a: [1, n], b: [1, n]});
+    let inner_block = faq(
+        &["r", "j"],
+        json!({"r": [1, n - 1], "j": [1, n]}),
+        op("ifelse", vec![
+            op(">=", vec![json!("j"), op("+", vec![json!("r"), json!(1)])]),
+            op("*", vec![
+                op("-", vec![op("/", vec![
+                    idx(flux(), &[json!("r")]),
+                    op("^", vec![ix("q", vec![json!("r")]), json!(2)]),
+                ])]),
+                ix("Y", vec![json!("r"), json!("j")]),
+            ]),
+            json!(0),
+        ]),
+    );
+    json!({
+        "operators": {
+            "interior": {"params": ["u"], "body": faq(&["k"], json!({"k": [2, n - 1]}),
+                op("-", vec![
+                    ix("u", vec![op("+", vec![json!("k"), json!(1)])]),
+                    ix("u", vec![json!("k")])]))},
+            "frame": {"params": ["u", "gb", "gt"], "body": {"op": "makearray", "args": [],
+                "regions": [[[2, n - 1]], [[1, 1]], [[n, n]]],
+                "values": [
+                    apply("interior", json!({"u": "u"})),
+                    op("-", vec![ix("u", vec![json!(1)]), json!("gb")]),
+                    op("*", vec![json!("gt"), ix("u", vec![json!(n)])])]}},
+            "flux_bc": {"params": ["u", "gb", "gt"],
+                "body": apply("frame", json!({"u": "u", "gb": "gb", "gt": "gt"}))},
+            "pick": {"params": ["tab", "j"], "body": idx(json!("tab"), &[json!("j")])}
+        },
+        "variables": {
+            "a": {"type": "parameter", "default": 0.5},
+            "q": {"type": "unknown", "shape": ["nodes"], "default": 1.0},
+            "Y": {"type": "unknown"},
+            "X": {"type": "unknown"},
+            "W": {"type": "unknown"},
+            "Z": {"type": "unknown"}
+        },
+        "equations": [
+            {"lhs": "Y", "rhs": faq(&["y1", "y2"], r2("y1", "y2"),
+                op("*", vec![ix("q", vec![json!("y1")]), json!("y2")]))},
+            {"lhs": "X", "rhs": faq(&["m1", "m2"], r2("m1", "m2"), idx(
+                json!({"op": "makearray", "args": [],
+                       "regions": [[[1, n], [1, n]], [[1, n - 1], [1, n]]],
+                       "values": [0, inner_block]}),
+                &[json!("m1"), json!("m2")]))},
+            {"lhs": "W", "rhs": faq(&["w1", "w2"], r2("w1", "w2"),
+                op("*", vec![idx(flux(), &[json!("w1")]), json!("w2")]))},
+            {"lhs": "Z", "rhs": faq(&["z1", "z2"], r2("z1", "z2"),
+                op("+", vec![apply("pick", json!({"tab": flux(), "j": "z2"})), json!("z1")]))},
+            d_eq_over("q", &["i"], json!({"i": [1, n]}), op("*", vec![
+                op("-", vec![json!("a")]),
+                op("+", vec![
+                    ix("X", vec![json!("i"), json!("i")]),
+                    ix("X", vec![json!("i"), json!(n)]),
+                    ix("W", vec![json!("i"), json!(1)]),
+                    ix("Z", vec![json!(1), json!("i")])])]))
+        ]
+    })
+}
+
 /// Rank-0 `faq`s — every index contracted, scalar result — one per reduction
 /// kernel, each folded by `Instr::Reduce`. `sum` over a sign-mixed state is
 /// the order-sensitive case: a different association would move bits.

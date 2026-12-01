@@ -68,6 +68,52 @@ impl<'m> TapeBuilder<'m> {
         }
     }
 
+    /// The rank of the `makearray` that the operator reference `node`'s
+    /// instance body is (directly, or through further references), if it is
+    /// one with integer regions.
+    fn reference_makearray_rank(&self, node: &Arc<ExpressionNode>) -> Option<usize> {
+        if node.op != crate::operator_refs::APPLY_OP {
+            return None;
+        }
+        let inst = self.ops?.instance_of_node(node).ok()?;
+        match &inst.body {
+            Expr::Operator(b) if b.op == "makearray" => {
+                let regions = b.regions.as_ref()?;
+                MakearrayBounds::of(regions).ok().map(|m| m.lo.len())
+            }
+            Expr::Operator(b) => self.reference_makearray_rank(b),
+            _ => None,
+        }
+    }
+
+    /// Whether the operator reference `node`, read (or passed) in `bx`, is a
+    /// whole array to lower once: its value is a `makearray` (through any
+    /// chain of references) of a rank other than the box's, and its bindings
+    /// read none of the box's symbols, so it is the same array at every cell,
+    /// the array the oracle's call evaluates. Lowered over the box, the
+    /// makearray would be placed positionally in a box of another rank,
+    /// which has no meaning. A reference of the box's rank keeps the
+    /// positional route it always had.
+    pub(super) fn reference_to_whole_makearray(
+        &self,
+        node: &Arc<ExpressionNode>,
+        bx: &LBox,
+    ) -> bool {
+        if bx.tuple != 0 || self.tile.is_some() {
+            return false;
+        }
+        let Some(rank) = self.reference_makearray_rank(node) else {
+            return false;
+        };
+        let e = Expr::Operator(node.clone());
+        rank != bx.shape.len()
+            && !bx
+                .syms
+                .iter()
+                .chain(bx.cnames)
+                .any(|s| mentions_unshadowed(&e, s))
+    }
+
     /// Lower an `index` gather, classifying each axis with the shared axis
     /// analyses ([`classify_axis_role`]). Everything is static except the
     /// source data.
@@ -143,6 +189,11 @@ impl<'m> TapeBuilder<'m> {
             // whole-array, then read at the subscripts. Over the box, its
             // body would be the literal in an elementwise position.
             Expr::Operator(r) if self.reference_to_const_array(r) => {
+                self.lower_call_wholesale(r)?
+            }
+            // Likewise a reference whose value is a makearray of another
+            // rank that reads nothing of the box.
+            Expr::Operator(r) if self.reference_to_whole_makearray(r, bx) => {
                 self.lower_call_wholesale(r)?
             }
             base => self.lower_expr(base, bx)?,
@@ -1216,7 +1267,10 @@ impl<'m> TapeBuilder<'m> {
                         Value::Array(a) => self.const_literal_array(lit, &a, Some(bx))?,
                         Value::Scalar(s) => LV::Lit(s),
                     },
-                    Expr::Operator(r) if self.reference_to_const_array(r) => {
+                    Expr::Operator(r)
+                        if self.reference_to_const_array(r)
+                            || self.reference_to_whole_makearray(r, bx) =>
+                    {
                         self.lower_call_wholesale(r)?
                     }
                     other => self.lower_expr(other, bx)?,
