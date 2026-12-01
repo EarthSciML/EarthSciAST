@@ -35,7 +35,7 @@ function blockSites(block: unknown, at: string, out: UnreadParamSite[]): void {
     collectStrings(def.body, named)
     const where = isObj(def.where) ? def.where : {}
     params.forEach((p, i) => {
-      if (typeof p !== 'string' || named.has(p) || p in where) return
+      if (typeof p !== 'string' || named.has(p) || Object.hasOwn(where, p)) return
       out.push({
         path: `${at}/${pointerToken(name)}/params/${i}`,
         message:

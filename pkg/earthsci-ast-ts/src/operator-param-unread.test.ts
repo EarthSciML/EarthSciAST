@@ -48,4 +48,34 @@ describe('operator_param_unread (esm-spec §9.6.1)', () => {
     const result = validate(loadString(JSON.stringify(doc)))
     expect(result.warnings.filter((w) => w.code === 'operator_param_unread')).toEqual([])
   })
+
+  it('a parameter named after an Object.prototype member is still judged', () => {
+    const doc = {
+      esm: '2.6.0',
+      metadata: { name: 'proto_param' },
+      models: {
+        M: {
+          variables: { x: { type: 'parameter', default: 1.0 }, y: { type: 'unknown' } },
+          equations: [
+            {
+              lhs: 'y',
+              rhs: {
+                op: 'apply_operator',
+                args: [],
+                name: 'keep_b',
+                bindings: { constructor: 'x', b: 'x' },
+              },
+            },
+          ],
+          operators: {
+            keep_b: { params: ['constructor', 'b'], body: { op: '*', args: [2, 'b'] } },
+          },
+        },
+      },
+    }
+    const result = validate(loadString(JSON.stringify(doc)))
+    expect(pairs(result.warnings.filter((w) => w.code === 'operator_param_unread'))).toEqual([
+      'operator_param_unread /models/M/operators/keep_b/params/0',
+    ])
+  })
 })
