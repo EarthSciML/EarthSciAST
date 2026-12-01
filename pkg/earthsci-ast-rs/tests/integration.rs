@@ -99,6 +99,8 @@ mod earthscidata_loader_coverage;
 mod elementwise_lift_equation_order;
 #[path = "elementwise_observed_gather_conformance.rs"]
 mod elementwise_observed_gather_conformance;
+#[path = "elementwise_observed_size1.rs"]
+mod elementwise_observed_size1;
 #[path = "esio_document_cadence.rs"]
 mod esio_document_cadence;
 #[path = "esio_provider_bridge.rs"]
