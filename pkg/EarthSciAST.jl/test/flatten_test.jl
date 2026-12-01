@@ -1344,3 +1344,51 @@ end
     @test :discrete_parameters in propertynames(flat2)
     @test_throws ArgumentError EarthSciAST.FlattenedSystem(flat; no_such_field = 1)
 end
+
+# A renaming `operator_compose` merge reaches the guesses (esm-spec §6.2): a
+# guess filed under the merged-away name (`Photo.O3`, merged into
+# `Chem.ozone`) moves to the name that survives, and a guess reading it reads
+# the survivor. A guess the survivor carries itself outranks the moved one.
+@testset "flatten: a merge re-keys the guesses" begin
+    function doc(chem_guess)
+        d = Dict{String, Any}(
+            "esm" => "2.0.0", "metadata" => Dict("name" => "T"),
+            "models" => Dict(
+                "Chem" => Dict{String, Any}(
+                    "variables" => Dict(
+                        "ozone" => Dict("type" => "unknown", "default" => 1.0),
+                        "k" => Dict("type" => "parameter", "default" => 0.5)
+                    ),
+                    "equations" => Any[Dict("lhs" => _jop("D", "ozone"; wrt = "t"), "rhs" => "k")]
+                ),
+                "Photo" => Dict{String, Any}(
+                    "variables" => Dict(
+                        "O3" => Dict("type" => "unknown", "default" => 1.0),
+                        "y" => Dict("type" => "unknown"),
+                        "j" => Dict("type" => "parameter", "default" => 2.0)
+                    ),
+                    "equations" => Any[
+                        Dict("lhs" => _jop("D", "O3"; wrt = "t"), "rhs" => _jop("*", "j", "O3")),
+                        Dict("lhs" => 0.0, "rhs" => _jop("-", "y", "O3")),
+                    ],
+                    "guesses" => Dict("O3" => _jop("*", 2.0, "j"), "y" => _jop("*", 3.0, "O3"))
+                )
+            ),
+            "coupling" => Any[
+                Dict(
+                    "type" => "operator_compose", "systems" => ["Chem", "Photo"],
+                    "translate" => Dict("Chem.ozone" => "Photo.O3")
+                ),
+            ]
+        )
+        chem_guess && (d["models"]["Chem"]["guesses"] = Dict("ozone" => 7.0))
+        return d
+    end
+    flat = EarthSciAST.flatten(EarthSciAST.load_document(doc(false)))
+    @test !haskey(flat.guesses, "Photo.O3")
+    @test _cj(flat.guesses["Chem.ozone"]) == _cj(_op("*", _N(2.0), _V("Photo.j")))
+    @test EarthSciAST.free_variables(flat.guesses["Photo.y"]) == Set(["Chem.ozone"])
+    flat = EarthSciAST.flatten(EarthSciAST.load_document(doc(true)))
+    @test !haskey(flat.guesses, "Photo.O3")
+    @test flat.guesses["Chem.ozone"] == 7.0
+end

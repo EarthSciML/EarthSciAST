@@ -1049,11 +1049,7 @@ function _map_flat_sites!(f::F, st::FlattenState; equations::Bool = false, targe
     end
     st.init_equations = _map_equation_sides(f, st.init_equations)
     st.field_ics = Pair{String, ASTExpr}[name => f(rhs)::ASTExpr for (name, rhs) in st.field_ics]
-    for (name, g) in st.guesses
-        g isa ASTExpr || continue
-        r = f(g)::ASTExpr
-        r === g || (st.guesses[name] = r)
-    end
+    st.guesses = _map_guesses(f, st.guesses, targets)
     st.continuous_events = _map_event_exprs(f, st.continuous_events)
     st.discrete_events = _map_event_exprs(f, st.discrete_events)
     if targets !== nothing
@@ -1064,6 +1060,25 @@ function _map_flat_sites!(f::F, st::FlattenState; equations::Bool = false, targe
     st.params = _map_variable_sites(f, st.params)
     st.observeds = _map_variable_sites(f, st.observeds)
     return st
+end
+
+# Each guess value through `f` and, with `targets`, each guess key through it
+# too, so a guess filed under a merged-away name (`B.x` merged into `A.x`)
+# lands on the name that survives. A guess filed under the surviving name
+# itself outranks one renamed onto it.
+function _map_guesses(f::F, guesses::OrderedDict{String, Any}, targets) where {F}
+    isempty(guesses) && return guesses
+    out = OrderedDict{String, Any}()
+    renamed = Pair{String, Any}[]
+    for (name, g) in guesses
+        r = g isa ASTExpr ? f(g)::ASTExpr : g
+        to = targets === nothing ? name : targets(name)::String
+        to == name ? (out[name] = r) : push!(renamed, to => r)
+    end
+    for (to, r) in renamed
+        haskey(out, to) || (out[to] = r)
+    end
+    return out
 end
 
 # Both sides of each equation through `f`; the same vector when nothing changed.
