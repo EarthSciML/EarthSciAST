@@ -3,8 +3,9 @@
 //! (`leg = ifelse(h > 0.5 * h2, 1, 0)`, `h` and `h2` over `[lev, bin]`) read
 //! as `leg[k, b]`, directly or through an operator reference's value binding;
 //! and an observed that broadcasts (`v = rh * c`, `rh` over `[lev]`, `v` over
-//! `[lev, bin]`) passed whole to a reference's array parameter. Each at sizes
-//! 1×1 and 2×3, checked against its exact tendency.
+//! `[lev, bin]`) passed whole to a reference's array parameter, or gathered
+//! (`nxt = aw0 / kel`, `aw0 = rh * c`). Each at sizes 1×1 and 2×3, checked
+//! against its exact tendency.
 
 #![cfg(not(target_arch = "wasm32"))]
 
@@ -144,5 +145,39 @@ fn an_elementwise_observed_that_broadcasts_passed_to_a_reference() {
             let want = if nested { 6.25 } else { 18.25 };
             assert_eq!(du, vec![want; nlev * nbin], "{nlev}x{nbin} nested={nested}");
         }
+    }
+}
+
+fn broadcast_gather_doc(nlev: usize, nbin: usize) -> Value {
+    let rh: Vec<f64> = (1..=nlev).map(|k| k as f64).collect();
+    json!({
+        "esm": "2.5.0", "metadata": {"name": "m"}, "index_sets": sizes(nlev, nbin),
+        "models": {"P": {
+            "variables": {
+                "aw": {"type": "unknown", "shape": ["lev", "bin"], "default": 0.5},
+                "aw0": {"type": "unknown", "shape": ["lev"]},
+                "nxt": {"type": "unknown", "shape": ["lev", "bin"]},
+                "rh": {"type": "parameter", "shape": ["lev"], "default": rh},
+                "kel": {"type": "parameter", "shape": ["lev", "bin"], "default": 2.0},
+                "c": {"type": "parameter", "default": 0.5}
+            },
+            "equations": [
+                {"lhs": "aw0", "rhs": {"op": "*", "args": ["rh", "c"]}},
+                {"lhs": "nxt", "rhs": {"op": "/", "args": ["aw0", "kel"]}},
+                {"lhs": {"op": "D", "args": ["aw"], "wrt": "t"},
+                 "rhs": faq_kb(json!({"op": "-", "args": [ix("nxt", &["k", "b"]), ix("aw", &["k", "b"])]}))}
+            ]
+        }}
+    })
+}
+
+#[test]
+fn a_gather_of_an_elementwise_observed_whose_operand_broadcasts() {
+    for (nlev, nbin) in [(1, 1), (2, 3)] {
+        let du = tendency(&broadcast_gather_doc(nlev, nbin));
+        let want: Vec<f64> = (0..nbin)
+            .flat_map(|_| (1..=nlev).map(|k| k as f64 * 0.5 / 2.0 - 0.5))
+            .collect();
+        assert_eq!(du, want, "{nlev}x{nbin}");
     }
 }

@@ -279,3 +279,56 @@ end
         call && @test get(counts, :call_targets, 0) >= 1
     end
 end
+
+# A gather of an elementwise observed whose operand spans fewer index sets
+# (`nxt = aw0 / kel`, `aw0 = rh * c`, `rh` over `[lev]`, `nxt` and `kel` over
+# `[lev, bin]`), read as `nxt[k, b]`: the gather reads `rh` at `k` alone. It
+# used to push both subscripts into `rh` ("const array is 1D but got 2
+# indices") at every size but 1×1.
+function _eog_bcast_doc(nlev, nbin)
+    ix(v, i...) = Dict("op" => "index", "args" => Any[v, i...])
+    op(o, a...) = Dict("op" => o, "args" => Any[a...])
+    return Dict{String, Any}(
+        "esm" => "2.5.0", "metadata" => Dict("name" => "m"),
+        "index_sets" => Dict(
+            "lev" => Dict("kind" => "interval", "size" => nlev),
+            "bin" => Dict("kind" => "interval", "size" => nbin)
+        ),
+        "models" => Dict(
+            "P" => Dict(
+                "variables" => Dict(
+                    "aw" => Dict("type" => "unknown", "shape" => ["lev", "bin"], "default" => 0.5),
+                    "aw0" => Dict("type" => "unknown", "shape" => ["lev"]),
+                    "nxt" => Dict("type" => "unknown", "shape" => ["lev", "bin"]),
+                    "rh" => Dict("type" => "parameter", "shape" => ["lev"], "default" => collect(1.0:nlev)),
+                    "kel" => Dict("type" => "parameter", "shape" => ["lev", "bin"], "default" => 2.0),
+                    "c" => Dict("type" => "parameter", "default" => 0.5)
+                ),
+                "equations" => Any[
+                    Dict("lhs" => "aw0", "rhs" => op("*", "rh", "c")),
+                    Dict("lhs" => "nxt", "rhs" => op("/", "aw0", "kel")),
+                    Dict(
+                        "lhs" => Dict("op" => "D", "args" => ["aw"], "wrt" => "t"),
+                        "rhs" => Dict(
+                            "op" => "faq", "args" => Any[], "output_idx" => Any["k", "b"],
+                            "ranges" => Dict("k" => Dict("from" => "lev"), "b" => Dict("from" => "bin")),
+                            "expr" => op("-", ix("nxt", "k", "b"), ix("aw", "k", "b"))
+                        )
+                    ),
+                ]
+            )
+        )
+    )
+end
+
+@testset "a gather of an elementwise observed whose operand broadcasts" begin
+    for (nlev, nbin) in ((1, 1), (2, 3)), program_build in (false, true)
+        prob = esm_problem(
+            _eog_bcast_doc(nlev, nbin), (0.0, 1.0); compiler = :native, program_build = program_build
+        )
+        du = similar(prob.u0)
+        prob.f!(du, prob.u0, prob.p, 0.0)
+        # Column-major over [lev, bin]: lev fastest.
+        @test du == repeat(collect(1.0:nlev) .* 0.5 ./ 2.0 .- 0.5, nbin)
+    end
+end
