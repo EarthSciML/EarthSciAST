@@ -22,6 +22,8 @@ mod cli_test_command;
 mod cli_units_command;
 #[path = "cli/observed_cone.rs"]
 mod observed_cone;
+#[path = "cli/plan_run.rs"]
+mod plan_run;
 #[path = "cli/records_per_sample_conformance.rs"]
 mod records_per_sample_conformance;
 #[path = "cli/simulate_backend.rs"]

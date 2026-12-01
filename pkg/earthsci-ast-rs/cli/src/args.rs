@@ -169,6 +169,65 @@ pub(crate) enum Commands {
         #[arg(long, value_name = "DIR")]
         plan_dir: Option<PathBuf>,
     },
+    /// Plan a run configuration with EarthSciIntegrator and write the plan
+    /// directory `esm run` runs (needs the `integrator` feature)
+    ///
+    /// The run configuration (EarthSciIntegrator spec/run-config.md) names
+    /// the model, how its right-hand side splits into operators, the
+    /// schedule and the macro step. Planning a large model can take minutes;
+    /// the plan is written once and can be run many times.
+    Plan {
+        /// The run configuration (JSON)
+        #[arg(value_name = "RUN_CONFIG")]
+        run_config: PathBuf,
+        /// The plan directory to write (`plan.json`, `derived/`,
+        /// `plan.report.json`, and `states.json`, which `esm run` reads to
+        /// label its output)
+        #[arg(short, long, value_name = "DIR")]
+        out: PathBuf,
+        /// Start of the run, in seconds of model time. With --end or
+        /// --duration, it replaces the run configuration's `time`.
+        #[arg(long, value_name = "SECONDS")]
+        start: Option<f64>,
+        /// End of the run, in seconds of model time
+        #[arg(long, value_name = "SECONDS", conflicts_with = "duration")]
+        end: Option<f64>,
+        /// Length of the run: seconds, or a duration such as "1 h" or "30 min"
+        #[arg(long, value_name = "DURATION")]
+        duration: Option<String>,
+    },
+    /// Run a plan directory `esm plan` (or another EarthSciIntegrator
+    /// planner) wrote, and write the states (needs the `integrator` feature)
+    ///
+    /// The states are written at the start and at every macro-step boundary.
+    /// Without --output, a summary of each state at the end of the run is
+    /// printed instead.
+    Run {
+        /// The plan directory
+        #[arg(value_name = "PLAN_DIR")]
+        plan_dir: PathBuf,
+        /// The plan's model. Needed when the plan reads data; default the
+        /// model `esm plan` recorded, then the plan's `inputs.model.path`
+        /// relative to PLAN_DIR
+        #[arg(long, value_name = "FILE")]
+        model: Option<PathBuf>,
+        /// EarthSciIO's download cache. Default $ESM_CACHE_DIR, then
+        /// EarthSciIO's own data directory
+        #[arg(long, value_name = "DIR")]
+        cache_dir: Option<PathBuf>,
+        /// Replace a data source's URL template: SOURCE=TEMPLATE. Repeat for
+        /// several sources
+        #[arg(long = "url", value_name = "SOURCE=TEMPLATE")]
+        url: Vec<String>,
+        /// Write only this state; repeat for several. Default every state
+        #[arg(long = "state", value_name = "NAME")]
+        state: Vec<String>,
+        /// Output file (JSON): `time`, `index_sets`, and for each state its
+        /// `shape` (index-set names) and `values`, one array per output time,
+        /// column-major over the shape (first index fastest)
+        #[arg(short, long, value_name = "FILE")]
+        output: Option<PathBuf>,
+    },
     /// Show information about an ESM file
     Info {
         /// Path to the ESM file
