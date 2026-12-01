@@ -148,7 +148,7 @@ fn a_partial_field_ic_reads_an_elementwise_observed() {
                     r * 0.01
                 }
             };
-            let col = vec![f(rh[0]), f(rh[1]), -1.0];
+            let col = [f(rh[0]), f(rh[1]), -1.0];
             let want: Vec<f64> = (0..if with_bin { 2 } else { 1 })
                 .flat_map(|_| col.iter().copied())
                 .collect();
