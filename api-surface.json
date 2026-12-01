@@ -1467,6 +1467,14 @@
       }
     },
     {
+      "name": "code_operator_param_unread",
+      "kind": "constant",
+      "tier": "extension",
+      "bindings": {
+        "go": "CodeOperatorParamUnread"
+      }
+    },
+    {
       "name": "code_parse_error",
       "kind": "constant",
       "tier": "extension",

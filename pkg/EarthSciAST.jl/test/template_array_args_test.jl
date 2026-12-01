@@ -308,3 +308,48 @@ _caa_ref(name, bindings) = Dict{String, Any}(
     @test occursin("array argument", EarthSciAST._rule_display("\0hoist\0argarr1\0v"))
     @test occursin("nested reduction", EarthSciAST._rule_display("\0hoist\01\0v"))
 end
+
+# Issue #844: `double_b(a, b) = 2 b` never reads `a`, so `a` is scalar-role
+# (esm-spec §9.6.11). Lifted for `b`, the application reads `a`'s array binding
+# at the cell too, never leaving a whole array inside the `faq` body (§4.3.1),
+# and both compilers build it, at one cell and at three.
+@testset "an array bound to an unread parameter is read at the cell (size $n)" for n in (1, 3)
+    x0 = [1.0 + 1.5 * (k - 1) for k in 1:n]
+    doc = """
+    {"esm": "2.6.0", "metadata": {"name": "unread_param"},
+     "index_sets": {"lev": {"kind": "interval", "size": $n}},
+     "models": {"M": {
+       "variables": {
+         "x": {"type": "unknown", "shape": ["lev"], "default": $(x0)},
+         "y": {"type": "parameter", "shape": ["lev"], "default": 5.0},
+         "z": {"type": "unknown", "shape": ["lev"]}},
+       "equations": [
+         {"lhs": "z", "rhs": {"op": "apply_operator", "args": [], "name": "double_b",
+                              "bindings": {"a": "y", "b": "x"}}},
+         {"lhs": {"op": "D", "args": ["x"], "wrt": "t"}, "rhs": "z"}],
+       "operators": {"double_b": {"params": ["a", "b"], "body": {"op": "*", "args": [2, "b"]}}}}}}
+    """
+    file = EarthSciAST.load_string(doc)
+    flat = EarthSciAST.flatten(file)
+    eq = only(e for e in flat.equations if e.lhs isa EarthSciAST.VarExpr && e.lhs.name == "M.z")
+    @test eq.rhs isa EarthSciAST.OpExpr && eq.rhs.op == "faq"
+    ref = eq.rhs.expr_body
+    @test ref isa EarthSciAST.OpExpr && ref.op == "apply_operator"
+    for (k, base) in (("a", "M.y"), ("b", "M.x"))
+        bk = ref.bindings[k]
+        @test bk isa EarthSciAST.OpExpr && bk.op == "index"
+        @test bk.args[1] isa EarthSciAST.VarExpr && bk.args[1].name == base
+    end
+    for compiler in (:interpreter, :native)
+        prob = EarthSciAST.esm_problem(file, (0.0, 1.0); compiler = compiler)
+        prog = EarthSciAST.rhs_program(prob)
+        du = zeros(length(prob.u0))
+        EarthSciAST.rhs!(
+            du, prog, EarthSciAST.rhs_workspace(prog), copy(prob.u0),
+            zeros(EarthSciAST.tile_layout(prog).n_aux), EarthSciAST.parameter_vector(prog), 0.0,
+            EarthSciAST.default_forcing_set(prog)
+        )
+        @test length(du) == n
+        @test sort(du) == sort(2 .* x0)
+    end
+end

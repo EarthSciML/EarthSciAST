@@ -1,0 +1,247 @@
+{
+ "esm": "2.6.0",
+ "metadata": {
+  "name": "unread_parameter",
+  "authors": [
+   "EarthSciAST test suite"
+  ],
+  "description": "double_b(a, b) = 2 b never reads a, so a is scalar-role (esm-spec \u00a79.6.11). z applies it with arrays bound to both over lev (3 cells), zs over one (1 cell): each lifted faq binds a to its array read at the cell, not whole. outer(c, d) passes c to double_b's a, so c is unread too, and z2 (declared without a shape) is lifted the same way. mixu(p) reads p in a value position and whole, and passes p to double_b's a: its cellwise variant binds that to p_cell."
+ },
+ "index_sets": {
+  "lev": {
+   "kind": "interval",
+   "size": 3
+  },
+  "one": {
+   "kind": "interval",
+   "size": 1
+  }
+ },
+ "models": {
+  "M": {
+   "operators": {
+    "double_b": {
+     "params": [
+      "a",
+      "b"
+     ],
+     "body": {
+      "op": "*",
+      "args": [
+       2.0,
+       "b"
+      ]
+     }
+    },
+    "outer": {
+     "params": [
+      "c",
+      "d"
+     ],
+     "body": {
+      "op": "+",
+      "args": [
+       1.0,
+       {
+        "op": "apply_operator",
+        "args": [],
+        "name": "double_b",
+        "bindings": {
+         "a": "c",
+         "b": "d"
+        }
+       }
+      ]
+     }
+    },
+    "mixu": {
+     "params": [
+      "p"
+     ],
+     "body": {
+      "op": "+",
+      "args": [
+       {
+        "op": "/",
+        "args": [
+         "p",
+         {
+          "op": "faq",
+          "args": [],
+          "output_idx": [],
+          "ranges": {
+           "k": {
+            "from": "lev"
+           }
+          },
+          "reduce": "+",
+          "expr": {
+           "op": "index",
+           "args": [
+            "p",
+            "k"
+           ]
+          }
+         }
+        ]
+       },
+       {
+        "op": "apply_operator",
+        "args": [],
+        "name": "double_b",
+        "bindings": {
+         "a": "p",
+         "b": 0.0
+        }
+       }
+      ]
+     }
+    }
+   },
+   "variables": {
+    "x": {
+     "type": "unknown",
+     "shape": [
+      "lev"
+     ],
+     "default": [
+      1.0,
+      2.0,
+      4.0
+     ]
+    },
+    "y": {
+     "type": "parameter",
+     "shape": [
+      "lev"
+     ],
+     "default": [
+      5.0,
+      6.0,
+      7.0
+     ]
+    },
+    "z": {
+     "type": "unknown",
+     "shape": [
+      "lev"
+     ]
+    },
+    "z2": {
+     "type": "unknown"
+    },
+    "m": {
+     "type": "unknown",
+     "shape": [
+      "lev"
+     ]
+    },
+    "s": {
+     "type": "unknown",
+     "shape": [
+      "one"
+     ],
+     "default": [
+      3.0
+     ]
+    },
+    "ys": {
+     "type": "parameter",
+     "shape": [
+      "one"
+     ],
+     "default": [
+      9.0
+     ]
+    },
+    "zs": {
+     "type": "unknown",
+     "shape": [
+      "one"
+     ]
+    }
+   },
+   "equations": [
+    {
+     "lhs": "z",
+     "rhs": {
+      "op": "apply_operator",
+      "args": [],
+      "name": "double_b",
+      "bindings": {
+       "a": "y",
+       "b": "x"
+      }
+     }
+    },
+    {
+     "lhs": "z2",
+     "rhs": {
+      "op": "apply_operator",
+      "args": [],
+      "name": "outer",
+      "bindings": {
+       "c": "y",
+       "d": "x"
+      }
+     }
+    },
+    {
+     "lhs": "m",
+     "rhs": {
+      "op": "apply_operator",
+      "args": [],
+      "name": "mixu",
+      "bindings": {
+       "p": "x"
+      }
+     }
+    },
+    {
+     "lhs": {
+      "op": "D",
+      "args": [
+       "x"
+      ],
+      "wrt": "t"
+     },
+     "rhs": {
+      "op": "*",
+      "args": [
+       -0.1,
+       "z"
+      ]
+     }
+    },
+    {
+     "lhs": "zs",
+     "rhs": {
+      "op": "apply_operator",
+      "args": [],
+      "name": "double_b",
+      "bindings": {
+       "a": "ys",
+       "b": "s"
+      }
+     }
+    },
+    {
+     "lhs": {
+      "op": "D",
+      "args": [
+       "s"
+      ],
+      "wrt": "t"
+     },
+     "rhs": {
+      "op": "*",
+      "args": [
+       -0.1,
+       "zs"
+      ]
+     }
+    }
+   ]
+  }
+ }
+}

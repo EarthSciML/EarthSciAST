@@ -323,6 +323,8 @@ pub(crate) fn validate_scoped(esm_file: &EsmFile, scope: ValidationScope) -> Val
                     message: site.message,
                 }),
         );
+        // esm-spec §9.6.1: a definition parameter its body never names.
+        warnings.extend(unread_operator_params(esm_file));
     }
 
     // An inline test's assertion targets, override keys and assertion ranks
@@ -475,6 +477,74 @@ fn validate_with_schema(json_value: &Value, esm_file: &EsmFile) -> ValidationRes
         warnings: result.warnings,
         is_valid,
     }
+}
+
+/// `operator_param_unread` (esm-spec §9.6.1): every parameter of a
+/// definition without `match` and not `reference_only` whose name is no string
+/// anywhere in its `body` and no key of its `where`, in the top-level
+/// `operators` block and in each block of a component of `models` or
+/// `reaction_systems`, as loaded. A warning: its binding is dead, which is legal.
+fn unread_operator_params(esm_file: &EsmFile) -> Vec<ValidationWarning> {
+    fn names(v: &serde_json::Value, out: &mut HashSet<String>) {
+        match v {
+            serde_json::Value::String(s) => {
+                out.insert(s.clone());
+            }
+            serde_json::Value::Array(a) => a.iter().for_each(|x| names(x, out)),
+            serde_json::Value::Object(o) => o.values().for_each(|x| names(x, out)),
+            _ => {}
+        }
+    }
+    let tok = crate::inline_test_checks::pointer_token;
+    let mut blocks: Vec<(String, &serde_json::Value)> = Vec::new();
+    if let Some(b) = &esm_file.expression_templates {
+        blocks.push(("/operators".to_string(), b));
+    }
+    for (key, b) in esm_file.component_templates.iter().flatten() {
+        if let Some((kind, name)) = key.split_once('.') {
+            blocks.push((format!("/{kind}/{}/operators", tok(name)), b));
+        }
+    }
+    let mut out = Vec::new();
+    for (at, block) in blocks {
+        let Some(block) = block.as_object() else {
+            continue;
+        };
+        for (name, def) in block {
+            let Some(def) = def.as_object() else { continue };
+            if def.contains_key("match")
+                || def
+                    .get("reference_only")
+                    .and_then(serde_json::Value::as_bool)
+                    == Some(true)
+            {
+                continue;
+            }
+            let mut read = HashSet::new();
+            if let Some(body) = def.get("body") {
+                names(body, &mut read);
+            }
+            if let Some(w) = def.get("where").and_then(serde_json::Value::as_object) {
+                read.extend(w.keys().cloned());
+            }
+            let params = def.get("params").and_then(serde_json::Value::as_array);
+            for (i, p) in params.into_iter().flatten().enumerate() {
+                let Some(p) = p.as_str() else { continue };
+                if read.contains(p) {
+                    continue;
+                }
+                out.push(ValidationWarning {
+                    code: crate::diagnostic::codes::OPERATOR_PARAM_UNREAD.to_string(),
+                    path: format!("{at}/{}/params/{i}", tok(name)),
+                    message: format!(
+                        "operator definition '{name}' never reads its parameter '{p}': \
+                         every binding of it is dead; drop the parameter (esm-spec §9.6.1)"
+                    ),
+                });
+            }
+        }
+    }
+    out
 }
 
 /// Build a map of all system references for scoped reference resolution.

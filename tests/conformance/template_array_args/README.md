@@ -25,8 +25,9 @@ that element's argument as a scalar, at tolerance 0.
 | `bilin_both_array` | `bilinear` with `x` and `y` both over `[c]` |
 | `bilin_2d_grid` | `bilinear` with `x` and `y` both over `[x, y]`, defining an observed declared over `[x, y]` |
 | `searchsorted_array` | `searchsorted` on a `[c]` parameter |
+| `unread_param` | `double_b(a, b) = 2 b`, whose `a` the body never reads, with arrays bound to `a` and `b` over `[c]` (3 cells) and over `[one]` (1 cell). `a` is scalar-role, so the lift reads its binding at the cell as well and the per-cell `faq` holds no whole array |
 
-Each fixture is the template form of a document whose 1.x `fn` form
+Each fixture but `unread_param` is the template form of a document whose 1.x `fn` form
 (`interp.linear`, …) gave the expected values. Every element of every
 application is asserted at `t = 0`. An observed declared without a shape is
 asserted through a shaped `<name>_out` that reads it element by element, since

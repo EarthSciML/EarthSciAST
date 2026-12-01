@@ -19,8 +19,8 @@
 //! reference, its bindings read at the cell by their parameters' ROLES.
 //!
 //! A parameter's role is decided once per definition, from the body alone
-//! ([`EwContext::roles`]): one the body reads only in value positions has its
-//! binding read at the cell; one it reads only whole (an `index` base, a
+//! ([`EwContext::roles`]): one the body reads only in value positions, or never
+//! reads, has its binding read at the cell; one it reads only whole (an `index` base, a
 //! reduction's operand, a `D` operand) keeps its binding whole; one it reads
 //! both ways (mixed), bound to an array, takes the definition's cellwise
 //! variant `<name>.cellwise<k>`, whose fresh parameter `p_cell` stands at
@@ -53,7 +53,9 @@ enum Role {
     Array,
     /// Read both ways.
     Mixed,
-    /// Not read.
+    /// Not read. Scalar-role (esm-spec §9.6.11): it never makes an
+    /// application elementwise, but its binding is read at the cell when one
+    /// is lifted.
     None,
 }
 
@@ -429,7 +431,7 @@ impl<'r> EwContext<'r> {
             for k in keys {
                 let v = &b[k];
                 match r.of(k) {
-                    Role::Value => {
+                    Role::Value | Role::None => {
                         nb.insert(k.clone(), self.cell_subst(v, true, bound, m));
                     }
                     Role::Mixed => {
@@ -1083,7 +1085,10 @@ impl<'c, 'r, 'a> Lift<'c, 'r, 'a> {
         for k in keys {
             let v = &b[k];
             match r.of(k) {
-                Role::Value => {
+                // An unread parameter's binding is dead, but it is read at the
+                // cell like a scalar-role one, so the lifted body holds no
+                // whole array (esm-spec §9.6.11, §4.3.1).
+                Role::Value | Role::None => {
                     let c = self.at_cell(v, bound, true)?;
                     nb.insert(k.clone(), c);
                 }
@@ -1700,6 +1705,57 @@ mod tests {
             body.contains(r#"{"op":"index","args":["M.k","#),
             "M.k is not gathered at the cell: {body}"
         );
+    }
+
+    /// `double_b(a, b) = 2 b` applied with arrays bound to both over an index
+    /// set of `n` cells, its result declared over it.
+    fn unread_doc(n: usize, b: Value) -> Value {
+        json!({
+            "esm": "2.0.0", "metadata": {"name": "unread_probe"},
+            "index_sets": {"lev": {"kind": "interval", "size": n}},
+            "models": {"M": {
+                "variables": {
+                    "x": {"type": "unknown", "shape": ["lev"], "default": 1.0},
+                    "y": {"type": "parameter", "shape": ["lev"], "default": 5.0},
+                    "z": {"type": "unknown", "shape": ["lev"]}},
+                "equations": [
+                    {"lhs": "z", "rhs": {"op": "apply_operator", "args": [],
+                        "name": "double_b", "bindings": {"a": "y", "b": b}}},
+                    {"lhs": {"op": "D", "args": ["x"], "wrt": "t"}, "rhs": "z"}
+                ],
+                "operators": {"double_b": {"params": ["a", "b"],
+                    "body": {"op": "*", "args": [2, "b"]}}}
+            }}
+        })
+    }
+
+    #[test]
+    fn an_unread_parameters_array_binding_is_read_at_the_cell() {
+        // Issue #844: `a` is never read, so it is scalar-role; once the
+        // application is lifted for `b`, `a`'s binding is read at the cell too,
+        // never left a whole array inside the `faq` body (esm-spec §4.3.1).
+        for n in [1, 3] {
+            let body = lifted_body(&flat_rhs(&unread_doc(n, json!("x")), "M.z"));
+            assert!(
+                body.contains(r#""a":{"op":"index","args":["M.y","_p0"]}"#),
+                "size {n}: {body}"
+            );
+            assert!(
+                body.contains(r#""b":{"op":"index","args":["M.x","_p0"]}"#),
+                "size {n}: {body}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_array_bound_only_to_an_unread_parameter_does_not_lift() {
+        // Nothing reads `a`, so binding an array to it does not make the
+        // application elementwise (esm-spec §9.6.11).
+        let after = flat_rhs(&unread_doc(3, json!(1.5)), "M.z");
+        let Expr::Operator(n) = &after else {
+            panic!("{after:?}")
+        };
+        assert_eq!(n.op, APPLY_OP, "{after:?}");
     }
 
     /// `doc`'s model `M` as a single-model build sees it (its references
