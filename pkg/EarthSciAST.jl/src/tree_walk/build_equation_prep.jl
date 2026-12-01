@@ -540,11 +540,14 @@ end
 # The elementwise array definition `rhs` (operators over variables and
 # numbers) of an observed of declared shape `shape`, as the producer it
 # denotes: `faq` over `shape` (one output index per axis) whose term reads
-# each shaped variable at the output indices. A scalar `rhs` (no shaped
+# each shaped variable at the output indices. An operand over a subset of
+# `shape`'s index sets (`rh` over `[lev]` in an observed over `[lev, bin]`)
+# is read at the output indices of its own index sets, aligned by name, so it
+# repeats along the others (esm-spec §4.3.4 rule 1). A scalar `rhs` (no shaped
 # operand: a number, a scalar variable) is that `faq` with no operands, its
-# value replicated over `shape` (esm-spec §4.3.4). `nothing` when a shaped
-# operand's shape is not `shape` (a broadcast the lift does not write) or a
-# node is not an elementwise operator.
+# value replicated over `shape`. `nothing` when a shaped operand names an index
+# set `shape` does not have, or names one twice, or a node is not an
+# elementwise operator.
 function _lift_elementwise_array_def(rhs::ASTExpr, shape, model::Model)
     sh = String[String(x) for x in shape]
     idx = String["__esm_lift_$k" for k in eachindex(sh)]
@@ -556,12 +559,13 @@ function _lift_elementwise_array_def(rhs::ASTExpr, shape, model::Model)
             v = get(model.variables, x.name, nothing)
             v === nothing && return x
             _is_array_shape(v.shape) || return x
-            if String[String(a) for a in v.shape] != sh
+            at = Int[something(findfirst(==(String(a)), sh), 0) for a in v.shape]
+            if any(==(0), at) || !allunique(at)
                 ok[] = false
                 return x
             end
             x.name in reads || push!(reads, x.name)
-            return OpExpr("index", ASTExpr[x, (VarExpr(i) for i in idx)...])
+            return OpExpr("index", ASTExpr[x, (VarExpr(idx[d]) for d in at)...])
         end
         (x isa NumExpr || x isa IntExpr) && return x
         if x isa OpExpr && x.op in _WS4_FOLDABLE_ELEMENTWISE_OPS && _tpl_structless(x) &&
