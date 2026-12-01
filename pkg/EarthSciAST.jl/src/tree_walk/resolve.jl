@@ -257,8 +257,30 @@ function _resolve_index_of_elementwise(fa::OpExpr, subs::Vector{ASTExpr}, rc::_R
     # leaving `zc` bare. The leaf test spans every array source an index
     # can gather (`_array_name`).
     _leaf_is_array(n) = _array_name(n, rc.array_var_info, rc.pgather, rc.const_arrays)
+    r = _push_index_into(fa, subs, rc, _leaf_is_array)
+    r === nothing || return r
+    # A const array of one element is read as a scalar by `_array_name`, so
+    # over index sets of size 1 a combination of shaped parameters
+    # (`index(ifelse(h > 0.5 * h2, 1, 0), k, b)`, `h` and `h2` over
+    # `[lev, bin]` of size 1) has no array operand by that test, and the
+    # gather would be left over a scalar expression, which no later pass
+    # resolves. Such a field of the gather's rank is an array operand all the
+    # same: it is gathered (and bounds-checked) like any const array.
+    function _leaf_is_field(n)
+        _leaf_is_array(n) && return true
+        _array_source(n, rc.array_var_info, rc.pgather, rc.const_arrays) === :const || return false
+        a = rc.const_arrays[n]
+        return a isa AbstractArray && ndims(a) == length(subs)
+    end
+    return _push_index_into(fa, subs, rc, _leaf_is_field)
+end
+
+# `index(fa, subs…)` with the gather pushed into each operand of the
+# elementwise combination `fa` that `is_array_leaf` (through
+# `_index_pushdown_arrayish`) finds array-valued; `nothing` when none is.
+function _push_index_into(fa::OpExpr, subs::Vector{ASTExpr}, rc::_ResolveCtx, is_array_leaf)
     _amemo = IdDict{OpExpr, Bool}()
-    _arrayish(a) = _index_pushdown_arrayish(a, _leaf_is_array, _amemo)
+    _arrayish(a) = _index_pushdown_arrayish(a, is_array_leaf, _amemo)
     if _anyof(_arrayish, fa.args)
         # A combination with an anonymous array operand broadcasts
         # positionally (§4.3.4): each operand reads the
