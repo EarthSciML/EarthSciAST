@@ -216,3 +216,66 @@ const ESM_EOG = EarthSciAST
         @test !ESM_EOG._is_scalar_const_field(3.5)               # not an array at all
     end
 end
+
+# Over index sets of size 1, an elementwise observed over shaped parameters
+# (`leg = ifelse(h > 0.5 * h2, 1, 0)`, `h` and `h2` over `[lev, bin]`) read as
+# `leg[k, b]`: each parameter is a one-element const array, which the push-down
+# reads as a scalar, so the gather found no array operand and was left over a
+# scalar expression ("index reached _compile unresolved"). Read directly and
+# through an operator reference's value binding, which stays a call.
+function _eog_size1_doc(nlev, nbin, h; call)
+    ix(v, i...) = Dict("op" => "index", "args" => Any[v, i...])
+    op(o, a...) = Dict("op" => o, "args" => Any[a...])
+    faq(e) = Dict(
+        "op" => "faq", "args" => Any[], "output_idx" => Any["k", "b"],
+        "ranges" => Dict("k" => Dict("from" => "lev"), "b" => Dict("from" => "bin")), "expr" => e
+    )
+    read = call ? Dict(
+            "op" => "apply_operator", "name" => "pick", "args" => Any[],
+            "bindings" => Dict{String, Any}("x" => ix("leg", "k", "b"), "y" => ix("aw", "k", "b"))
+        ) : op("+", op("*", 2, ix("leg", "k", "b")), ix("aw", "k", "b"))
+    return Dict{String, Any}(
+        "esm" => "2.5.0", "metadata" => Dict("name" => "m"),
+        "index_sets" => Dict(
+            "lev" => Dict("kind" => "interval", "size" => nlev),
+            "bin" => Dict("kind" => "interval", "size" => nbin)
+        ),
+        "models" => Dict(
+            "P" => Dict(
+                "operators" => Dict("pick" => Dict("params" => ["x", "y"], "body" => op("+", op("*", 2, "x"), "y"))),
+                "variables" => Dict(
+                    "aw" => Dict("type" => "unknown", "shape" => ["lev", "bin"], "default" => 0.5),
+                    "out" => Dict("type" => "unknown", "shape" => ["lev", "bin"]),
+                    "leg" => Dict("type" => "unknown", "shape" => ["lev", "bin"]),
+                    "h" => Dict("type" => "parameter", "shape" => ["lev", "bin"], "default" => h),
+                    "h2" => Dict("type" => "parameter", "shape" => ["lev", "bin"], "default" => 0.75)
+                ),
+                "equations" => Any[
+                    Dict("lhs" => "out", "rhs" => faq(read)),
+                    Dict("lhs" => "leg", "rhs" => op("ifelse", op(">", "h", op("*", 0.5, "h2")), 1, 0)),
+                    Dict(
+                        "lhs" => Dict("op" => "D", "args" => ["aw"], "wrt" => "t"),
+                        "rhs" => faq(op("-", ix("out", "k", "b"), ix("aw", "k", "b")))
+                    ),
+                ]
+            )
+        )
+    )
+end
+
+@testset "a gather of an elementwise observed over size-1 shaped parameters" begin
+    # leg = 1 when h = 1 > 0.5 * 0.75 and 0 when h = 0.25; du = 2 leg + aw - aw.
+    for (nlev, nbin) in ((1, 1), (2, 3)), (h, want) in ((1.0, 2.0), (0.25, 0.0)),
+            call in (true, false), program_build in (false, true)
+        (prob, counts) = EarthSciAST._with_counts(
+            () -> esm_problem(
+                _eog_size1_doc(nlev, nbin, h; call), (0.0, 1.0);
+                compiler = :native, program_build = program_build
+            )
+        )
+        du = similar(prob.u0)
+        prob.f!(du, prob.u0, prob.p, 0.0)
+        @test du == fill(want, nlev * nbin)
+        call && @test get(counts, :call_targets, 0) >= 1
+    end
+end
