@@ -188,6 +188,9 @@ function _ic_plan(
     for (_, r) in rhss
         union!(reads, _referenced_var_names(r))
     end
+    arrayvars = nothing    # built on first need, with `var_shapes`
+    var_shapes = nothing
+    elementwise = Set{String}()    # the array observeds lifted below
     for n in order
         def = defs()[n]
         union!(reads, _referenced_var_names(def))
@@ -202,6 +205,27 @@ function _ic_plan(
                         "$(v.shape) does not resolve to extents"
                 )
             )
+            # An elementwise definition (`aw0 = rh * c`, operators over whole
+            # arrays and scalars, esm-spec §4.3.4; `_is_elementwise_array_def`,
+            # the elementwise fold's own test, with `order` putting an alias's
+            # referent first) is the `faq` over the observed's declared shape it
+            # denotes, each array operand read at the cell aligned by index-set
+            # name, over the resolved extents: the field evaluator reads a cell
+            # of an array producer, not of a bare array name. Any other
+            # definition is evaluated as written.
+            if _is_elementwise_array_def(def, model.variables, in(elementwise))
+                push!(elementwise, n)
+                if arrayvars === nothing
+                    arrayvars = Set{String}(m for (m, w) in model.variables if _is_array_shape(w.shape))
+                    var_shapes = Dict{String, Vector{String}}(
+                        m => String[String(s) for s in w.shape]
+                            for (m, w) in model.variables if w.shape !== nothing
+                    )
+                end
+                def = _lift_to_faq(
+                    def, String[String(s) for s in v.shape], arrayvars, var_shapes; bounds = exts
+                )
+            end
         end
         push!(steps, (n, _ic_bind_start_time(def), exts))
     end
@@ -641,20 +665,44 @@ function _apply_caller_u0!(u0::Vector{Float64}, var_map, init_equations, cu)
     return slots
 end
 
+# The scope an explicit `ic` the initialization-equation seed evaluates (a
+# `faq` over some of its target's cells, `_ic_partial_faq`) compiles against:
+# the state-only scope `cs` with each array observed the start-of-run plan
+# evaluated (`_ic_evaluate`) added as a const array. Like every `ic`
+# right-hand side, such an `ic` reads an observed as the field it is at the
+# start of the run, by name (esm-spec §11.4.2). `cs` itself when the plan
+# evaluated no array observed.
+function _ic_seed_scope(cs::_CompileScope, plan::_IcPlan, s::_IcStart)
+    names = String[
+        n for (n, _, exts) in plan.order
+            if exts !== nothing && haskey(s.arrays, n) && !haskey(cs.const_registry, n)
+    ]
+    isempty(names) && return cs
+    registry = copy(cs.const_registry)
+    for n in names
+        registry[n] = s.arrays[n]
+    end
+    return _CompileScope(cs.array_var_info, cs.var_map, registry, cs.pgather, cs.param_index)
+end
+
 # Each `faq`-valued initialization equation (esm-spec §6.2) evaluated into the
-# cells of `u0` it sets, against the state-only scope `cs`. A cell an explicit
-# initial condition or the caller's `u0` names (`skip_slots`) keeps its value.
-# Returns the slots the equations set: each now has a starting value
-# (esm-spec §11.4).
+# cells of `u0` it sets, against the state-only scope `state_cs`. A seed in
+# `ic_seeds` (an explicit `ic` this seed evaluates) compiles against
+# `ic_scope` instead (`_ic_seed_scope`). A cell an explicit initial condition
+# or the caller's `u0` names (`skip_slots`) keeps its value. Returns the slots
+# the equations set: each now has a starting value (esm-spec §11.4).
 function _seed_faq_init_u0!(
         u0::Vector{Float64}, init_equations::Vector{Equation},
-        initial_conditions::AbstractDict, cs::_CompileScope, p::Union{Nothing, NamedTuple};
-        skip_slots::Set{Int} = Set{Int}(), t0::Float64 = 0.0
+        initial_conditions::AbstractDict, state_cs::_CompileScope, p::Union{Nothing, NamedTuple};
+        skip_slots::Set{Int} = Set{Int}(), t0::Float64 = 0.0,
+        ic_seeds::Base.IdSet{Equation} = Base.IdSet{Equation}(),
+        ic_scope::_CompileScope = state_cs
     )
     seeded = Set{Int}()
-    var_map = cs.var_map
+    var_map = state_cs.var_map
     pp = isnothing(p) ? NamedTuple() : p
     for eq in init_equations
+        cs = eq in ic_seeds ? ic_scope : state_cs
         eq.lhs isa VarExpr || continue
         var_name = (eq.lhs::VarExpr).name
         if !(
