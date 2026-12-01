@@ -154,25 +154,18 @@ function _select_flat(
     if !isempty(ic_eqs)
         ic_eqs = _tpl_augmented_equations(ic_eqs, flat.template_registry)
         # An observed is a name a bare equation defines: one the system files
-        # as observed, or a state with such a definition and no `D` equation
-        # (an algebraically defined state is an observed, esm-spec §6.3.1;
-        # `algebraic_states_to_observeds`), as a system built outside
-        # `flatten` may file it.
-        dtargets = Set{String}()
-        for eq in flat.equations
-            t = _d_target(eq.lhs)
-            t === nothing || push!(dtargets, t)
-        end
+        # as observed, or an algebraically defined state (`_algebraic_states`).
+        alg = _algebraic_states(flat)
         obs = Dict{String, ASTExpr}()
         for (n, ds) in defs
             # The refusal reads only the names a definition reads, so an
             # observed defined region by region is all its pieces at once.
-            (haskey(flat.observed_variables, n) || (haskey(states, n) && !(n in dtargets))) &&
+            (haskey(flat.observed_variables, n) || n in alg) &&
                 (obs[n] = length(ds) == 1 ? only(ds) : OpExpr("+", ds))
         end
         _refuse_ic_trajectory_reads(
             ic_eqs,
-            Set{String}(n for n in keys(states) if !haskey(flat.observed_variables, n) && !haskey(obs, n)),
+            Set{String}(n for n in keys(states) if !haskey(flat.observed_variables, n) && !(n in alg)),
             obs; error = (code, msg) -> SimulateError("[$(code)] " * msg, code)
         )
         ic_reads = Set{String}()
