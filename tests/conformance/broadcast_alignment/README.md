@@ -83,6 +83,7 @@ authored here because no shared document covered them:
 | `undeclared_operand_state` | a whole-array `D(x) = w + c` with `x` over `[lon, lat]` and `w` an undeclared observed spanning `[lat]` places `w` by name | authored here |
 | `faq_producer_foreign_index_set` | **fault**: `k * faq` over `{from: lon}` in a result declared over `[lat]` only is `array_shape_mismatch`, as for a declared operand over `lon` | authored here |
 | `faq_whole_rhs_foreign_index_set` | **fault**: the same with the `faq` the whole right-hand side | authored here |
+| `unread_param_foreign_index_set` | **fault**: `double_b(a, b) = 2 b` applied with `w` over `[other]` bound to the unread `a` and `x` over `[lev]` to `b`, in a result declared over `[lev]`, is `array_shape_mismatch`: lifted for `b`, the application reads the unread binding at the cell (esm-spec §9.6.11), including in a binding that drops it with the expansion at load | authored here |
 | `permuted_static_alias` | state-free: a bare alias whose declared axes reverse its operand's reads its cells in its own axis order | `tests/differential/shaped/` replay |
 
 Each authored fixture with state integrates a **constant tendency from a zero

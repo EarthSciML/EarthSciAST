@@ -290,3 +290,36 @@ def test_an_array_bound_to_an_unread_parameter_evaluates_elementwise(n, compiler
     assert len(got) == n
     for k, v in enumerate(sorted(got.items())):
         assert np.float64(v[1]).tobytes() == np.float64(2 * x0[k]).tobytes(), (v, x0[k])
+
+
+def _unread_foreign_doc(shape_a: list[str]) -> dict:
+    # `double_b(a, b) = 2 b` applied with `w` (over `shape_a`) bound to the
+    # unread `a` and `x` (over [lev]) to `b`, its result declared over [lev].
+    doc = _unread_param_doc(3)
+    m = doc["models"]["M"]
+    doc["index_sets"]["other"] = {"kind": "interval", "size": 2}
+    sizes = {"lev": 3, "other": 2}
+    m["variables"]["w"] = {
+        "type": "parameter",
+        "shape": shape_a,
+        "default": [5.0] * sizes[shape_a[0]],
+    }
+    m["equations"][0]["rhs"]["bindings"] = {"a": "w", "b": "x"}
+    return doc
+
+
+@pytest.mark.parametrize("compiler", ["interpreter", "native"])
+def test_an_unread_parameters_array_binding_over_a_foreign_index_set_is_refused(compiler):
+    # esm-spec §9.6.11: lifted for `b`, the application reads `a`'s binding at
+    # the cell, so its index sets must be among the result's. This binding
+    # drops the dead binding with the expansion at load, yet refuses it as the
+    # reference-keeping bindings do.
+    with pytest.raises(ElementwiseLiftError) as err:
+        esm_problem(_unread_foreign_doc(["other"]), (0.0, 1.0), compiler=compiler)
+    assert err.value.code == "array_shape_mismatch"
+    assert "'w'" in str(err.value)
+
+
+def test_an_unread_parameters_array_binding_over_the_results_index_set_builds():
+    got = _rhs(_unread_foreign_doc(["lev"]), "interpreter")
+    assert len(got) == 3

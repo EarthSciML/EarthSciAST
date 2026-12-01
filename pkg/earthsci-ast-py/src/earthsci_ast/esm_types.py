@@ -145,6 +145,19 @@ class ExprNode:
         repr=False,
         metadata={"kind": "internal", "wire": "__esm_template_call"},
     )
+    # Load provenance, never on the wire: at the root of an expansion, the
+    # declared shape of each shaped variable a binding of a parameter the body
+    # never names (``operator_param_unread``) reads in a value position, as
+    # ``[name, shape]`` pairs. The expansion drops such a binding, but where the
+    # application is lifted for another argument it is still read at the cell,
+    # so its index sets must be among the result's (esm-spec §9.6.11); the
+    # elementwise lift checks them here. Not part of node equality.
+    template_dead_shapes: list[list[Any]] | None = field(
+        default=None,
+        compare=False,
+        repr=False,
+        metadata={"kind": "internal", "wire": "__esm_template_dead_shapes"},
+    )
 
     def __str__(self) -> str:
         """The expression as Typst math (``print_math`` under its own names)."""
@@ -216,6 +229,7 @@ _EXPR_WIRE_ORDER: tuple[str, ...] = (
     "units",
     "template_origin",
     "template_call",
+    "template_dead_shapes",
 )
 
 #: The ExprNode fields that annotate a node rather than parameterize its op: its

@@ -209,6 +209,19 @@ def _at_cell(
     if not isinstance(expr, ExprNode):
         return expr
     inside = inside or expr.template_origin is not None
+    # An unread parameter's binding, which the expansion dropped, is read at
+    # the cell like every scalar-role binding, so its index sets must be among
+    # the result's (esm-spec §9.6.11).
+    for name, shape in expr.template_dead_shapes or ():
+        for d, axis in enumerate(shape):
+            if axis not in axes or axis in shape[:d]:
+                raise ElementwiseLiftError(
+                    f"array_shape_mismatch: '{lhs}': '{name}' (shape {shape}), bound to a "
+                    f"parameter that '{expr.template_origin}' never reads, is an array "
+                    f"argument of an elementwise application over {axes}, which is not "
+                    f"shaped over its index set '{axis}' exactly once (esm-spec §9.6.11, "
+                    "§4.3.4)"
+                )
 
     def rec(a: Expr, b: frozenset[str] = bound, i: bool = inside) -> Expr:
         return _at_cell(a, shapes, axes, loops, lhs, b, i)
