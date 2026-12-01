@@ -147,6 +147,8 @@ mod graph_conformance;
 mod graph_structure;
 #[path = "ic_at_start_conformance.rs"]
 mod ic_at_start_conformance;
+#[path = "ic_elementwise_observed.rs"]
+mod ic_elementwise_observed;
 #[path = "ic_system_conformance.rs"]
 mod ic_system_conformance;
 #[path = "ifelse_shape_at_build.rs"]

@@ -1947,9 +1947,40 @@ pub(super) fn build(
             axes.insert(var.to_string(), a.into_iter().map(Some).collect());
         }
     }
+    // A state the lanes cannot hold that no rule reads and whose own rows
+    // are zero is carried: left out of the lane layout, with its rules.
+    let carried = carried_states(prog, compiled, &axes, &sets, cells_mode)?;
+    let pruned;
+    let compiled: &ProgramModel = if carried.is_empty() {
+        compiled
+    } else {
+        let tainted = reads_carried(compiled, &carried);
+        pruned = compiled.keeping_rules(
+            |r| {
+                r.state(&compiled.var_shapes)
+                    .is_none_or(|s| !carried.contains(s))
+            },
+            |r| !tainted.contains_key(observed_var(r)),
+        );
+        &pruned
+    };
+    let writes: Vec<String> = prog
+        .inner
+        .writes
+        .iter()
+        .filter(|n| !carried.contains(*n))
+        .cloned()
+        .collect();
+    let aux: Vec<String> = prog
+        .inner
+        .aux
+        .iter()
+        .filter(|n| !carried.contains(*n))
+        .cloned()
+        .collect();
     // Every state in `u` and `aux` carries every lane set; for `cells` the
     // lane sets are exactly the written variables' index sets.
-    for name in prog.inner.writes.iter().chain(&prog.inner.aux) {
+    for name in writes.iter().chain(&aux) {
         let var_sets: Vec<String> = axes[name].iter().flatten().cloned().collect();
         if let Some(s) = sets.iter().find(|s| !var_sets.contains(s)) {
             return Err(box_invalid(format!(
@@ -1957,7 +1988,7 @@ pub(super) fn build(
             )));
         }
         if cells_mode
-            && prog.inner.writes.contains(name)
+            && writes.contains(name)
             && let Some(s) = var_sets.iter().find(|s| !sets.contains(s))
         {
             return Err(box_invalid(format!(
@@ -2003,10 +2034,7 @@ pub(super) fn build(
 
     // The lane layout: u, then aux, each block `[capacity, inner…]`.
     let mut entries = Vec::new();
-    for (input, names) in [
-        (TileInput::U, &prog.inner.writes),
-        (TileInput::Aux, &prog.inner.aux),
-    ] {
+    for (input, names) in [(TileInput::U, &writes), (TileInput::Aux, &aux)] {
         for name in names {
             let vs = &compiled.var_shapes[name];
             let var_axes = &axes[name];
@@ -2081,9 +2109,7 @@ pub(super) fn build(
     for k in 0..n_inputs {
         add(&mut var_shapes, input_var(k), &mut at);
     }
-    let held: HashSet<String> = prog
-        .inner
-        .aux
+    let held: HashSet<String> = aux
         .iter()
         .cloned()
         .chain(sets.iter().map(|s| cell_var(s)))
@@ -2175,6 +2201,169 @@ pub(super) fn build(
             precision,
         }),
     })
+}
+
+/// Whether `e` is identically zero, the rows of a state an operator carries
+/// without changing it (API_SPEC §5.8, "Lanes"): a literal `0` (integer or
+/// float), the negation of a zero, or a `faq` summing zeros (⊕ is `+`) over
+/// any ranges. Julia's `_lane_is_zero` accepts the same forms.
+fn is_zero(e: &Expr) -> bool {
+    match e {
+        Expr::Integer(n) => *n == 0,
+        Expr::Number(x) => *x == 0.0,
+        Expr::Variable(_) => false,
+        Expr::Operator(node) if node.op == "-" && node.args.len() == 1 => is_zero(&node.args[0]),
+        Expr::Operator(node) if crate::faq::is_faq_op(&node.op) => {
+            sums(node.semiring.as_deref(), node.reduce.as_deref())
+                && node.expr.as_deref().is_some_and(is_zero)
+        }
+        Expr::Operator(_) => false,
+    }
+}
+
+/// Whether a `faq`'s ⊕ is `+`, so that a fold of zeros, empty or filtered
+/// out, is zero.
+fn sums(semiring: Option<&str>, reduce: Option<&str>) -> bool {
+    matches!(
+        crate::faq::effective_reduce_kind(semiring, reduce),
+        Ok(crate::faq::ReduceKind::Sum)
+    )
+}
+
+/// Whether `rule` writes rows that are identically zero ([`is_zero`]); an
+/// array rule's own `faq` sums.
+fn writes_zero(rule: &RhsRule) -> bool {
+    match rule {
+        RhsRule::ArrayLoop { body, reduce, .. } => {
+            *reduce == crate::faq::ReduceKind::Sum && is_zero(body)
+        }
+        RhsRule::Scalar { body, .. } | RhsRule::IndexedScalar { body, .. } => is_zero(body),
+    }
+}
+
+/// The states of `prog` a lane program over `sets` carries (API_SPEC §5.8,
+/// "Lanes"): each one that does not fit the lanes (it lacks a lane set, or,
+/// for `cells`, has an axis outside them) and that no rule reads, directly
+/// or through an observed, and whose own rows are zero. Such a state has no
+/// lane block and no per-lane storage. A state that does not fit and that a
+/// rule reads, or that a rule writes rows other than zero, is
+/// `range_box_invalid`, naming the state and the rule.
+fn carried_states(
+    prog: &RhsProgram,
+    compiled: &ProgramModel,
+    axes: &HashMap<String, Vec<Option<String>>>,
+    sets: &[String],
+    cells: bool,
+) -> Result<HashSet<String>, SimulateError> {
+    let fits = |name: &str| {
+        let var_axes = &axes[name];
+        let has_all = sets
+            .iter()
+            .all(|s| var_axes.iter().any(|a| a.as_deref() == Some(s.as_str())));
+        let only_lane = !cells
+            || var_axes
+                .iter()
+                .all(|a| a.as_deref().is_some_and(|s| sets.iter().any(|x| x == s)));
+        has_all && only_lane
+    };
+    let carried: HashSet<String> = prog
+        .inner
+        .writes
+        .iter()
+        .chain(&prog.inner.aux)
+        .filter(|n| !fits(n))
+        .cloned()
+        .collect();
+    if carried.is_empty() {
+        return Ok(carried);
+    }
+    let tainted = reads_carried(compiled, &carried);
+    let refuse = |state: &str, why: String| {
+        let over: Vec<&str> = axes[state].iter().flatten().map(String::as_str).collect();
+        super::range_error(
+            crate::diagnostic::codes::RANGE_BOX_INVALID,
+            format!(
+                "`lanes`: the state `{state}` (over [{}]) is not over the lane sets {sets:?} \
+                 alone, and {why}; a lane program leaves out only such a state that no rule \
+                 reads and whose own rows are zero",
+                over.join(", ")
+            ),
+        )
+    };
+    let reads = |e: &Expr, name: &str| {
+        for x in sorted_free(e) {
+            if carried.contains(&x) {
+                return Err(refuse(&x, format!("the rule `{name}` reads it")));
+            }
+            if let Some(state) = tainted.get(&x) {
+                return Err(refuse(
+                    state,
+                    format!("the rule `{name}` reads it through the observed `{x}`"),
+                ));
+            }
+        }
+        Ok(())
+    };
+    for rule in &compiled.rhs_rules {
+        let target = rule.state(&compiled.var_shapes).unwrap_or("?");
+        let name = format!("D({target})");
+        if carried.contains(target) {
+            if !writes_zero(rule) {
+                return Err(refuse(
+                    target,
+                    format!("its rule `{name}` writes rows that are not zero"),
+                ));
+            }
+            continue;
+        }
+        for e in rhs_exprs(rule) {
+            reads(e, &name)?;
+        }
+    }
+    // A rule's left-hand side reads too: its `faq` ranges and filter, which
+    // the compiled rule does not keep.
+    for eq in &prog.inner.flat().equations {
+        let Some(target) = super::select::derivative_target(&eq.lhs) else {
+            continue;
+        };
+        if !carried.contains(target) {
+            reads(&eq.lhs, &format!("D({target})"))?;
+        }
+    }
+    Ok(carried)
+}
+
+/// The free variables of `e`, sorted, so an error names the same one on
+/// every run.
+fn sorted_free(e: &Expr) -> Vec<String> {
+    let mut v: Vec<String> = crate::expression::free_variables(e).into_iter().collect();
+    v.sort();
+    v
+}
+
+/// Each observed of `compiled` that reads a state of `carried`, directly or
+/// through another observed, with the state it reads.
+fn reads_carried(compiled: &ProgramModel, carried: &HashSet<String>) -> HashMap<String, String> {
+    let mut tainted: HashMap<String, String> = HashMap::new();
+    // The observeds are in dependency order: a rule's inputs come first.
+    for rule in &compiled.observed_rules {
+        let body = match rule {
+            AlgebraicRule::Scalar { body, .. }
+            | AlgebraicRule::ArrayLoop { body, .. }
+            | AlgebraicRule::Recurrence { body, .. } => body,
+        };
+        let hit = sorted_free(body).into_iter().find_map(|x| {
+            if carried.contains(&x) {
+                Some(x)
+            } else {
+                tainted.get(&x).cloned()
+            }
+        });
+        if let Some(state) = hit {
+            tainted.insert(observed_var(rule).to_string(), state);
+        }
+    }
+    tainted
 }
 
 fn observed_var(rule: &AlgebraicRule) -> &str {

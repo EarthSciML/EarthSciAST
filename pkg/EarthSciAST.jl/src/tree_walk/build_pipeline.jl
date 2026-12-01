@@ -732,9 +732,14 @@ function _build_compile_evaluator(
     )
     products === nothing || (products.ic_stripped = ic_stripped)
     caller_slots = _apply_caller_u0!(u0, layout.var_map, ic_seeds, caller_u0)
+    # An explicit `ic` among the seeds (`_ic_partial_faq`) reads the
+    # observeds of the start-of-run scope by name (`_ic_seed_scope`).
+    explicit_ics = Base.IdSet{Equation}(e.seed for e in parts.ic_system.eqs if e.explicit)
     seeded = _seed_faq_init_u0!(
         u0, ic_seeds, initial_conditions, state_scope, p;
-        skip_slots = caller_slots, t0 = ic_t0
+        skip_slots = caller_slots, t0 = ic_t0, ic_seeds = explicit_ics,
+        ic_scope = isempty(explicit_ics) ? state_scope :
+            _ic_seed_scope(state_scope, parts.ic_plan, parts.ic_start)
     )
     # The stripped implicit part's unknowns hold their starting points.
     ic_stripped === nothing || products === nothing ||

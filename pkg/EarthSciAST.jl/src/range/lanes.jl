@@ -1025,6 +1025,157 @@ function _range_restrict_parts(
     return _with_equations(parts, eqs)
 end
 
+# Whether `e` is identically zero, the rows of a state an operator carries
+# without changing it (API_SPEC §5.8, "Lanes"): a literal `0` (integer or
+# float), the negation of a zero, or a `faq` summing zeros (⊕ is `+`) over
+# any ranges. The Rust binding's `is_zero` accepts the same forms.
+function _lane_is_zero(e)
+    (e isa NumExpr || e isa IntExpr) && return iszero(e.value)
+    e isa OpExpr || return false
+    o = e::OpExpr
+    o.op == "-" && length(o.args) == 1 && return _lane_is_zero(o.args[1])
+    _is_faq_op(o.op) && o.expr_body !== nothing || return false
+    sums = o.semiring === nothing ? (o.reduce === nothing || o.reduce == "+") :
+        o.semiring == "sum_product"
+    return sums && _lane_is_zero(o.expr_body)
+end
+
+# The variable an equation that is not a `D` equation defines (`x = …`, one
+# element `x[1] = …`, or an aggregate over `x[i…]`), or `nothing`.
+function _lane_def_name(lhs)
+    lhs isa VarExpr && return (lhs::VarExpr).name
+    body = lhs isa OpExpr && _is_faq_op((lhs::OpExpr).op) ? (lhs::OpExpr).expr_body : lhs
+    (
+        body isa OpExpr && (body::OpExpr).op == "index" && !isempty((body::OpExpr).args) &&
+            (body::OpExpr).args[1] isa VarExpr
+    ) && return ((body::OpExpr).args[1]::VarExpr).name
+    return nothing
+end
+
+# The states of `op` a lane program over `S` carries (API_SPEC §5.8, "Lanes"):
+# each that does not fit the lanes (it lacks a lane set, or, for `:cells`, is
+# over another set too, or is 0-d) and that no rule reads, directly or through
+# an observed, and whose own rows are zero. A lane program leaves such a state
+# out: no lane block, no per-lane storage. One that does not fit and that a
+# rule reads, or whose rows are not zero, is `range_box_invalid`, naming the
+# state and the rule. Returns the carried states and, with them, every
+# observed that reads one (which no kept rule reads), for the build to drop.
+function _lane_carried(op::RhsProgram, kind::Symbol, S::Vector{String}, shapes, shared_aux)
+    # A 0-d state has the empty shape. A state with no recorded shape at all
+    # is not carried: the layout check in `_lanes` refuses it.
+    function carries(n)
+        n in shared_aux && return false
+        sh = haskey(op.internal.scalars, n) ? String[] : get(shapes, n, nothing)
+        sh === nothing && return false
+        return !(all(in(sh), S) && (kind !== :cells || all(in(S), sh)))
+    end
+    carried = Set{String}(n for n in vcat(op.writes, op.aux_names) if carries(n))
+    isempty(carried) && return carried, carried
+    # Read through every surviving template reference without expanding it
+    # (esm-spec §9.6.4 rule 2), as `select` does.
+    eqs = _tpl_augmented_equations(op.flat.equations, op.flat.template_registry)
+    defs = Dict{String, Vector{ASTExpr}}()
+    for eq in eqs
+        _d_target(eq.lhs) === nothing || continue
+        n = _lane_def_name(eq.lhs)
+        n === nothing || push!(get!(() -> ASTExpr[], defs, n), eq.rhs)
+    end
+    # Each observed that reads a carried state, with the state.
+    taint = Dict{String, String}()
+    function hit(e)
+        for r in sort!(collect(_referenced_var_names(e)))
+            r in carried && return r, nothing
+            haskey(taint, r) && return taint[r], r
+        end
+        return nothing, nothing
+    end
+    grew = true
+    while grew
+        grew = false
+        for (n, ds) in defs
+            (haskey(taint, n) || n in carried) && continue
+            for d in ds
+                st, _ = hit(d)
+                st === nothing && continue
+                taint[n] = st
+                grew = true
+                break
+            end
+        end
+    end
+    function refuse(st, why)
+        sh = get(shapes, st, String[])
+        return _range_error(
+            ERROR_CODES.RANGE_BOX_INVALID,
+            "lanes: the state '$st' (on $(isempty(sh) ? "no index set" : join(sh, ", "))) " *
+                "is not over the lane sets $(join(S, ", ")) alone, and $why; a lane program " *
+                "leaves out only such a state that no rule reads and whose own rows are " *
+                "zero (API_SPEC §5.8, \"Lanes\")"
+        )
+    end
+    through(via) = via === nothing ? "" : " through the observed '$via'"
+    for eq in eqs
+        tgt = _d_target(eq.lhs)
+        if tgt === nothing
+            # An equation defining no observed (a constraint) is read whole.
+            _lane_def_name(eq.lhs) === nothing || continue
+            for side in (eq.lhs, eq.rhs)
+                st, via = hit(side)
+                st === nothing && continue
+                throw(refuse(st, "an equation of the operator reads it" * through(via)))
+            end
+            continue
+        end
+        rule = "D($tgt)"
+        if tgt in carried
+            _lane_is_zero(eq.rhs) ||
+                throw(refuse(tgt, "its rule '$rule' writes rows that are not zero"))
+            continue
+        end
+        # The left-hand side's ranges and filter are read too.
+        for side in (eq.lhs, eq.rhs)
+            st, via = hit(side)
+            st === nothing && continue
+            throw(refuse(st, "the rule '$rule' reads it" * through(via)))
+        end
+    end
+    return carried, union(carried, keys(taint))
+end
+
+# `front` (a program's recorded front-door product) without the variables in
+# `dropped` and every equation that defines one or gives one's initial value:
+# what a lane program that carries states builds from (`_lane_carried`).
+function _lane_front(front, dropped::Set{String})
+    isempty(dropped) && return front
+    file, model_name, recorded = front
+    gone(eq) = (
+        (t = _d_target(eq.lhs); t !== nothing && t in dropped) ||
+            (n = _lane_def_name(eq.lhs); n !== nothing && n in dropped) ||
+            (
+            eq.lhs isa OpExpr && (eq.lhs::OpExpr).op == "ic" &&
+                _anyof(in(dropped), _referenced_var_names(eq.lhs))
+        )
+    )
+    function prune(m::Model)
+        return _reconstruct_fields(
+            m;
+            variables = OrderedDict{String, ModelVariable}(
+                k => v for (k, v) in m.variables if !(k in dropped)
+            ),
+            equations = Equation[eq for eq in m.equations if !gone(eq)],
+            initialization_equations = Equation[
+                eq for eq in m.initialization_equations
+                    if !_anyof(in(dropped), _referenced_var_names(eq.lhs))
+            ],
+            guesses = Dict{String, Union{Float64, ASTExpr}}(
+                k => v for (k, v) in m.guesses if !(k in dropped)
+            )
+        )
+    end
+    models = OrderedDict{String, Model}(k => prune(m) for (k, m) in file.models)
+    return (reconstruct(file; models = models), model_name, recorded)
+end
+
 """
     lanes(op::RhsProgram, kind::Symbol, sets) -> LaneProgram
 
@@ -1054,13 +1205,16 @@ function _lanes(
     S = String[String(s) for s in sets]
     isempty(S) && throw(_box_invalid("", "no lane sets were given"))
     shapes = _array_shapes(op)
-    for n in vcat(op.writes, op.aux_names)
+    carried, dropped = _lane_carried(op, kind, S, shapes, shared_aux)
+    writes = String[n for n in op.writes if !(n in carried)]
+    aux_names = String[n for n in op.aux_names if !(n in carried)]
+    for n in vcat(writes, aux_names)
         n in shared_aux && continue
         sh = get(shapes, n, nothing)
         sh === nothing && throw(
             _box_invalid(
                 join(S, ", "),
-                "the 0-d state '$n' carries no lane set"
+                "the state '$n' has no shape in the program's layout"
             )
         )
         for s in S
@@ -1086,7 +1240,7 @@ function _lanes(
             )
         )
     end
-    inst = _lane_instance(op, kind, S, chunk; form)
+    inst = _lane_instance(op, kind, S, chunk; form, dropped)
     internal = inst.internal
     # ---- the lane layout and its copy plans ----
     function blocks(names)
@@ -1121,8 +1275,8 @@ function _lanes(
         end
         return out, plans, off
     end
-    ub, uplan, nu = blocks(op.writes)
-    ab, aplan, na = blocks(op.aux_names)
+    ub, uplan, nu = blocks(writes)
+    ab, aplan, na = blocks(aux_names)
     layout = LaneLayout(ub, ab, S, nu, na)
     lane_bufs = vcat(
         inst.index_bufs, Vector{Float64}[g.buf for g in inst.gathers],
@@ -1164,10 +1318,15 @@ end
 # an observed of `t` with no lane set is: the build is retried with it in
 # `spec.whole` until no observed falls back. The one-time call is then the
 # whole-domain program's, and a call at mixed times refuses those observeds.
-function _lane_instance(op::RhsProgram, kind::Symbol, S::Vector{String}, chunk::Int; form = :inplace)
+function _lane_instance(
+        op::RhsProgram, kind::Symbol, S::Vector{String}, chunk::Int; form = :inplace,
+        dropped = Set{String}()
+    )
     whole = Set{String}()
+    front = _lane_front(op.front, dropped)
+    shapes = filter(kv -> !(first(kv) in dropped), _array_shapes(op))
     while true
-        r = _lane_instance(op, kind, S, chunk, whole; form)
+        r = _lane_instance(op, kind, S, chunk, whole, front, shapes; form)
         r isa _LaneWholeFallback || return r
         r.name in whole && error("internal error: lanes: '$(r.name)' fell back twice")
         union!(whole, r.names)
@@ -1176,19 +1335,19 @@ function _lane_instance(op::RhsProgram, kind::Symbol, S::Vector{String}, chunk::
 end
 
 function _lane_instance(
-        op::RhsProgram, kind::Symbol, S::Vector{String}, chunk::Int, whole::Set{String};
-        form = :inplace
+        op::RhsProgram, kind::Symbol, S::Vector{String}, chunk::Int, whole::Set{String},
+        front, shapes; form = :inplace
     )
     index_bufs = Dict{String, Vector{Float64}}(s => zeros(chunk) for s in S)
     tbuf = form === :oop ? nothing : zeros(chunk)
     spec = _LaneSpec(
-        kind, S, chunk, _array_shapes(op), index_bufs, _LaneGather[],
+        kind, S, chunk, shapes, index_bufs, _LaneGather[],
         Set{String}(), Dict{String, Vector{String}}(), Dict{String, Int}(),
         _program_sets(op), form === :oop, tbuf, Set{String}(), String[], Set{String}(),
         copy(whole)
     )
     # The lane-index buffers are live forcing buffers of the build.
-    file, model_name, recorded = op.front
+    file, model_name, recorded = front
     opts = _relower_options(recorded)
     opts.form = form
     pa = Dict{String, Any}(

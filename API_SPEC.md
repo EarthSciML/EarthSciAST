@@ -1717,14 +1717,30 @@ keep their global 1-based values.
   `l` the index tuple of lane `l` over the lane sets in the order named. For
   `cells` the lane sets are every index set of the written variables' shape;
   for `columns` they are the horizontal sets, and the column is every other
-  set. Every state in `u` and `aux` carries every lane set.
+  set. Every state in the lane layout's `u` and `aux` carries every lane set
+  (for `cells`, no other set).
+- **Carried states.** A state of the program that does not fit the lanes (it
+  lacks a lane set, is 0-d, or, for `cells`, is also over another index set)
+  is left out of the lane layout — no `LaneBlock`, no per-lane storage — when
+  no rule of the operator reads it (on either side, a left-hand side's `faq`
+  ranges and filter included), directly or through an observed, and its
+  own rows are identically zero: no rule, or a rule whose right-hand side is
+  a literal `0` (integer or float, as in `D(b) = 0`), the negation of a zero,
+  or a `faq` whose `⊕` is `+` over a zero body, nested to any depth.
+  An operator's derived document that declares every state of a model so
+  carries the states it neither computes nor reads. Observeds that read only
+  such a state are dropped with it. A state that does not fit and that a rule
+  reads, or whose own rule writes rows other than zero, is refused with
+  `range_box_invalid`, naming the state and the rule. A lane program without
+  a carried state is unchanged by this rule.
 - **Layout.** `u_L`, `aux_L` and `du_L` are species-major with the lane index
   fastest. Variable `v`, in flat-layout order, holds `C_v` column elements (the
   product of its non-lane extents; 1 for `cells`), at offset `off_v = Σ_{v'
   before v} C_{v'}`; element `e` (1-based, column-major over the non-lane sets)
   of lane `l` is at slot `(off_v + e - 1)·L + l`. For a pointwise operator that
   is `(s-1)·L + l`; for one species on a column, `((s-1)·nlev + (k-1))·L + l`.
-- **Semantics.** For each lane `l ≤ n` and each `v ∈ W_k`, `du_L[v, l] ==
+- **Semantics.** For each lane `l ≤ n` and each `v ∈ W_k` in the lane
+  layout (every `v ∈ W_k` but the carried states), `du_L[v, l] ==
   G_k(…)[v, cells[:, l]]` bitwise. A lane's result depends only on its own
   inputs, so padding a batch with duplicates of a real cell is safe and
   discardable, and lane order and batch composition cannot change a value.
