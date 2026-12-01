@@ -733,20 +733,58 @@ function _fold_elementwise_array_observeds(equations::Vector{Equation}, model::M
     isempty(targets) && return (equations, Set{String}())
 
     # Drop each folded definition and substitute its fully-resolved RHS into
-    # every remaining reader (sharing-preserving, as above).
+    # every remaining reader (sharing-preserving, as above). A reader that
+    # gathers a folded observed, `index(f, k…)`, gathers the producer its
+    # definition denotes, the `faq` over its declared shape whose operands are
+    # read at the cell aligned by index-set name
+    # (`_lift_elementwise_array_def`): the gather resolves by substituting the
+    # subscripts for the output indices. Gathering the bare body instead,
+    # `index(rh * c / kel, k, b)`, leaves the push-down to rediscover each
+    # operand's subscripts, positionally, which reads `rh` over `[lev]` with
+    # both, and finds no array operand at all when every operand is a
+    # one-element field (index sets of size 1).
     folded = Set{String}(keys(targets))
+    producers = Dict{String, ASTExpr}()
+    for name in folded
+        f = _lift_elementwise_array_def(resolved[name], model.variables[name].shape, model)
+        f === nothing || (producers[name] = f)
+    end
     out = Equation[]
     for eq in equations
         lhs = eq.lhs
         if lhs isa VarExpr && lhs.name in folded
             continue
         end
+        rhs = isempty(producers) ? eq.rhs : _gather_producers(eq.rhs, producers)
         push!(
             out, Equation(
-                lhs, _substitute_shared(eq.rhs, resolved);
+                lhs, _substitute_shared(rhs, resolved);
                 _comment = eq._comment
             )
         )
     end
     return (out, folded)
+end
+
+# `e` with every gather `index(f, k…)` of a name in `producers` reading
+# `producers[f]` instead, through every expression-bearing field (template
+# reference bindings included) and sharing-preserving, as `_substitute_shared`.
+function _gather_producers(
+        e::ASTExpr, producers::AbstractDict{String, ASTExpr},
+        memo::IdDict{OpExpr, ASTExpr} = IdDict{OpExpr, ASTExpr}()
+    )
+    e isa OpExpr || return e
+    cached = get(memo, e, nothing)
+    cached === nothing || return cached
+    r = map_children(x -> _gather_producers(x, producers, memo), e)
+    if r isa OpExpr && (r::OpExpr).op == "index" && !isempty((r::OpExpr).args)
+        t = (r::OpExpr).args[1]
+        if t isa VarExpr && haskey(producers, (t::VarExpr).name)
+            args = copy((r::OpExpr).args)
+            args[1] = producers[(t::VarExpr).name]
+            r = reconstruct(r::OpExpr; args = args)
+        end
+    end
+    memo[e] = r
+    return r
 end
