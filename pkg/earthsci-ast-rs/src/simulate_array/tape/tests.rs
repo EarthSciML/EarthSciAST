@@ -2755,17 +2755,29 @@ fn reference_to_makearray_model(n: i64) -> serde_json::Value {
     let inner_block = faq(
         &["r", "j"],
         json!({"r": [1, n - 1], "j": [1, n]}),
-        op("ifelse", vec![
-            op(">=", vec![json!("j"), op("+", vec![json!("r"), json!(1)])]),
-            op("*", vec![
-                op("-", vec![op("/", vec![
-                    idx(flux(), &[json!("r")]),
-                    op("^", vec![ix("q", vec![json!("r")]), json!(2)]),
-                ])]),
-                ix("Y", vec![json!("r"), json!("j")]),
-            ]),
-            json!(0),
-        ]),
+        op(
+            "ifelse",
+            vec![
+                op(">=", vec![json!("j"), op("+", vec![json!("r"), json!(1)])]),
+                op(
+                    "*",
+                    vec![
+                        op(
+                            "-",
+                            vec![op(
+                                "/",
+                                vec![
+                                    idx(flux(), &[json!("r")]),
+                                    op("^", vec![ix("q", vec![json!("r")]), json!(2)]),
+                                ],
+                            )],
+                        ),
+                        ix("Y", vec![json!("r"), json!("j")]),
+                    ],
+                ),
+                json!(0),
+            ],
+        ),
     );
     json!({
         "operators": {
