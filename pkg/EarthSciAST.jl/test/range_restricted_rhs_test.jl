@@ -2114,9 +2114,14 @@ end
     sets = Dict("x" => 4, "z" => 3)
     decay = op("*", -1.0, "k", ix("a", "i"))
     doc(name, a_body, b_eq) = _rrt_doc_of(name, sets, vars, Any[deq("a", ["i"], xr, a_body), b_eq])
+    b_whole(rhs) = Dict("lhs" => Dict("op" => "D", "args" => Any["b"], "wrt" => "t"), "rhs" => rhs)
+    zero_sum = faq([], Dict("m" => Dict("from" => "z")), 0.0)
     for (name, b_eq) in (
-            ("carry0", Dict("lhs" => Dict("op" => "D", "args" => Any["b"], "wrt" => "t"), "rhs" => 0.0)),
+            ("carry0", b_whole(0.0)),
             ("carry1", deq("b", ["i", "j"], xzr, 0.0)),
+            # Every zero form: a negated zero and a sum of zeros, nested.
+            ("carryneg", b_whole(op("-", 0))),
+            ("carrynested", deq("b", ["i", "j"], xzr, op("-", zero_sum))),
         )
         prob = doc(name, decay, b_eq)
         for chunk in (8, 3)
@@ -2128,13 +2133,37 @@ end
         compared, differ = _rrt_lanes_vs_whole(prob, :cells, ["x"], Dict("M.a" => ["x"]), sets)
         @test compared == 4 && differ == 0
     end
+    # An unused array observed defined by a bare-index left-hand side that
+    # reads only `b` is dropped with it.
+    dvars = merge(vars, Dict("d" => Dict("type" => "unknown", "units" => "1", "shape" => ["z"])))
+    d_eq = Dict(
+        "lhs" => ix("d", "j"),
+        "rhs" => faq(["j"], Dict("j" => Dict("from" => "z")), ix("b", 1, "j"))
+    )
+    prob = _rrt_doc_of("carryobs", sets, dvars, Any[deq("a", ["i"], xr, decay), b_whole(0.0), d_eq])
+    lp = lanes(rhs_program(prob), :cells, ["x"]; chunk = 4)
+    @test [b.name for b in vcat(lane_layout(lp).u, lane_layout(lp).aux)] == ["M.a"]
+    compared, differ = _rrt_lanes_vs_whole(prob, :cells, ["x"], Dict("M.a" => ["x"]), sets)
+    @test compared == 4 && differ == 0
     reads_b = op("+", decay, ix("b", "i", 2))
-    for (name, a_body, b_eq, rule) in (
-            ("refuse1", reads_b, deq("b", ["i", "j"], xzr, 0.0), "'D(M.a)'"),
-            ("refuse2", decay, deq("b", ["i", "j"], xzr, op("*", -1.0, "k", ix("b", "i", "j"))), "'D(M.b)'"),
-            ("refuse3", decay, deq("b", ["i", "j"], xzr, 1.0), "'D(M.b)'"),
+    # A left-hand side's filter that reads `b`.
+    filtered_a = Dict(
+        "lhs" => merge(
+            faq(["i"], xr, Dict("op" => "D", "args" => Any[ix("a", "i")], "wrt" => "t")),
+            Dict("filter" => op(">", ix("b", "i", 1), 0.0))
+        ),
+        "rhs" => faq(["i"], xr, decay)
+    )
+    # A fold of zeros under `max` is not taken as zero: filtered out, it is -Inf.
+    max_zero = merge(zero_sum, Dict("reduce" => "max"))
+    for (name, eqs, rule) in (
+            ("refuse1", Any[deq("a", ["i"], xr, reads_b), deq("b", ["i", "j"], xzr, 0.0)], "'D(M.a)'"),
+            ("refuse2", Any[deq("a", ["i"], xr, decay), deq("b", ["i", "j"], xzr, op("*", -1.0, "k", ix("b", "i", "j")))], "'D(M.b)'"),
+            ("refuse3", Any[deq("a", ["i"], xr, decay), deq("b", ["i", "j"], xzr, 1.0)], "'D(M.b)'"),
+            ("refuse4", Any[filtered_a, b_whole(0.0)], "'D(M.a)'"),
+            ("refuse5", Any[deq("a", ["i"], xr, decay), deq("b", ["i", "j"], xzr, max_zero)], "'D(M.b)'"),
         )
-        prob = doc(name, a_body, b_eq)
+        prob = _rrt_doc_of(name, sets, vars, eqs)
         err = try
             lanes(rhs_program(prob), :cells, ["x"]; chunk = 4)
             nothing

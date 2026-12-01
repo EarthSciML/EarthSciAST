@@ -1025,19 +1025,26 @@ function _range_restrict_parts(
     return _with_equations(parts, eqs)
 end
 
-# A literal zero, or an aggregate of one: the rows of a state an operator
-# carries without changing it (`D(b) = 0`).
+# Whether `e` is identically zero, the rows of a state an operator carries
+# without changing it (API_SPEC §5.8, "Lanes"): a literal `0` (integer or
+# float), the negation of a zero, or a `faq` summing zeros (⊕ is `+`) over
+# any ranges. The Rust binding's `is_zero` accepts the same forms.
 function _lane_is_zero(e)
     (e isa NumExpr || e isa IntExpr) && return iszero(e.value)
-    return e isa OpExpr && _is_faq_op((e::OpExpr).op) && (e::OpExpr).expr_body !== nothing &&
-        _lane_is_zero((e::OpExpr).expr_body)
+    e isa OpExpr || return false
+    o = e::OpExpr
+    o.op == "-" && length(o.args) == 1 && return _lane_is_zero(o.args[1])
+    _is_faq_op(o.op) && o.expr_body !== nothing || return false
+    sums = o.semiring === nothing ? (o.reduce === nothing || o.reduce == "+") :
+        o.semiring == "sum_product"
+    return sums && _lane_is_zero(o.expr_body)
 end
 
-# The variable an equation that is not a `D` equation defines (`x = …` or an
-# aggregate over `x[i…]`), or `nothing`.
+# The variable an equation that is not a `D` equation defines (`x = …`, one
+# element `x[1] = …`, or an aggregate over `x[i…]`), or `nothing`.
 function _lane_def_name(lhs)
     lhs isa VarExpr && return (lhs::VarExpr).name
-    body = lhs isa OpExpr && _is_faq_op((lhs::OpExpr).op) ? (lhs::OpExpr).expr_body : nothing
+    body = lhs isa OpExpr && _is_faq_op((lhs::OpExpr).op) ? (lhs::OpExpr).expr_body : lhs
     (
         body isa OpExpr && (body::OpExpr).op == "index" && !isempty((body::OpExpr).args) &&
             (body::OpExpr).args[1] isa VarExpr
@@ -1054,14 +1061,15 @@ end
 # state and the rule. Returns the carried states and, with them, every
 # observed that reads one (which no kept rule reads), for the build to drop.
 function _lane_carried(op::RhsProgram, kind::Symbol, S::Vector{String}, shapes, shared_aux)
-    function fits(n)
-        sh = get(shapes, n, nothing)
+    # A 0-d state has the empty shape. A state with no recorded shape at all
+    # is not carried: the layout check in `_lanes` refuses it.
+    function carries(n)
+        n in shared_aux && return false
+        sh = haskey(op.internal.scalars, n) ? String[] : get(shapes, n, nothing)
         sh === nothing && return false
-        return all(in(sh), S) && (kind !== :cells || all(in(S), sh))
+        return !(all(in(sh), S) && (kind !== :cells || all(in(S), sh)))
     end
-    carried = Set{String}(
-        n for n in vcat(op.writes, op.aux_names) if !(n in shared_aux) && !fits(n)
-    )
+    carried = Set{String}(n for n in vcat(op.writes, op.aux_names) if carries(n))
     isempty(carried) && return carried, carried
     # Read through every surviving template reference without expanding it
     # (esm-spec §9.6.4 rule 2), as `select` does.
@@ -1124,9 +1132,12 @@ function _lane_carried(op::RhsProgram, kind::Symbol, S::Vector{String}, shapes, 
                 throw(refuse(tgt, "its rule '$rule' writes rows that are not zero"))
             continue
         end
-        st, via = hit(eq.rhs)
-        st === nothing && continue
-        throw(refuse(st, "the rule '$rule' reads it" * through(via)))
+        # The left-hand side's ranges and filter are read too.
+        for side in (eq.lhs, eq.rhs)
+            st, via = hit(side)
+            st === nothing && continue
+            throw(refuse(st, "the rule '$rule' reads it" * through(via)))
+        end
     end
     return carried, union(carried, keys(taint))
 end
@@ -1203,7 +1214,7 @@ function _lanes(
         sh === nothing && throw(
             _box_invalid(
                 join(S, ", "),
-                "the 0-d state '$n' carries no lane set"
+                "the state '$n' has no shape in the program's layout"
             )
         )
         for s in S

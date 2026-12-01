@@ -2241,6 +2241,13 @@ fn carried_doc(a_rhs: serde_json::Value, b_rhs: Option<serde_json::Value>) -> se
     )
 }
 
+/// [`carried_doc`] with `b`'s rule `D(b) = b_rhs` over the whole array.
+fn carried_whole(a_rhs: serde_json::Value, b_rhs: serde_json::Value) -> serde_json::Value {
+    let mut doc = carried_doc(a_rhs, None);
+    doc["models"]["M"]["equations"][1]["rhs"] = b_rhs;
+    doc
+}
+
 fn cells_x() -> LaneKind {
     LaneKind::Cells {
         sets: vec!["x".to_string()],
@@ -2253,8 +2260,17 @@ fn cells_x() -> LaneKind {
 #[test]
 fn cell_lanes_leave_out_a_carried_state_over_other_sets() {
     let a_rhs = json!({"op": "*", "args": [-1.0, "k", ix("a", vec![json!("i")])]});
-    for b_rhs in [None, Some(json!(0.0))] {
-        let prog = program(&carried_doc(a_rhs.clone(), b_rhs), Compiler::Native);
+    // Every zero form: a literal, a negated zero and a sum of zeros, nested.
+    let zero_sum = json!({"op": "faq", "args": [], "output_idx": [], "ranges": {"m": {"from": "z"}},
+        "expr": 0.0});
+    let docs = [
+        carried_doc(a_rhs.clone(), None),
+        carried_doc(a_rhs.clone(), Some(json!(0.0))),
+        carried_whole(a_rhs.clone(), json!({"op": "-", "args": [0]})),
+        carried_doc(a_rhs.clone(), Some(json!({"op": "-", "args": [zero_sum]}))),
+    ];
+    for doc in &docs {
+        let prog = program(doc, Compiler::Native);
         for capacity in [8, 3] {
             let lanes = prog.lanes(cells_x(), capacity).expect("lanes over x");
             let lay = lanes.layout();
@@ -2280,10 +2296,20 @@ fn cell_lanes_refuse_a_state_over_other_sets_a_rule_reads() {
         ix("b", vec![json!("i"), json!(2)])]});
     let a_rhs = json!({"op": "*", "args": [-1.0, "k", ix("a", vec![json!("i")])]});
     let b_decays = json!({"op": "*", "args": [-1.0, "k", ix("b", vec![json!("i"), json!("j")])]});
+    // A left-hand side's filter that reads `b`.
+    let mut filtered_a = carried_doc(a_rhs.clone(), None);
+    filtered_a["models"]["M"]["equations"][0]["lhs"]["filter"] =
+        json!({"op": ">", "args": [ix("b", vec![json!("i"), json!(1)]), 0.0]});
+    // A fold of zeros under `max` is not taken as zero: filtered out, it is
+    // -Inf.
+    let max_zero = json!({"op": "faq", "args": [], "output_idx": [], "ranges": {"m": {"from": "z"}},
+        "expr": 0.0, "reduce": "max"});
     for (doc, rule) in [
         (carried_doc(a_reads_b, None), "D(M.a)"),
         (carried_doc(a_rhs.clone(), Some(b_decays)), "D(M.b)"),
-        (carried_doc(a_rhs, Some(json!(1.0))), "D(M.b)"),
+        (carried_doc(a_rhs.clone(), Some(json!(1.0))), "D(M.b)"),
+        (filtered_a, "D(M.a)"),
+        (carried_doc(a_rhs, Some(max_zero)), "D(M.b)"),
     ] {
         let prog = program(&doc, Compiler::Native);
         let Err(SimulateError::RangeRestriction { code, message: msg }) = prog.lanes(cells_x(), 4)
@@ -2294,4 +2320,31 @@ fn cell_lanes_refuse_a_state_over_other_sets_a_rule_reads() {
         assert!(msg.contains("`M.b`"), "names the state: {msg}");
         assert!(msg.contains(&format!("`{rule}`")), "names the rule: {msg}");
     }
+}
+
+/// #840: an unused array observed defined by a bare-index left-hand side
+/// (`d[j] = faq{j}(b[1, j])`) that reads only the carried `b` is dropped with
+/// it.
+#[test]
+fn cell_lanes_drop_a_bare_index_observed_of_a_carried_state() {
+    let a_rhs = json!({"op": "*", "args": [-1.0, "k", ix("a", vec![json!("i")])]});
+    let mut doc = carried_doc(a_rhs, None);
+    let m = &mut doc["models"]["M"];
+    m["variables"]["d"] = json!({"type": "unknown", "units": "1", "shape": ["z"]});
+    m["equations"].as_array_mut().unwrap().push(json!({
+        "lhs": ix("d", vec![json!("j")]),
+        "rhs": {"op": "faq", "args": [], "output_idx": ["j"], "ranges": {"j": {"from": "z"}},
+            "expr": ix("b", vec![json!(1), json!("j")])}
+    }));
+    let prog = program(&doc, Compiler::Native);
+    let lanes = prog.lanes(cells_x(), 4).expect("lanes over x");
+    let lay = lanes.layout();
+    let names: Vec<&str> = lay
+        .u
+        .iter()
+        .chain(&lay.aux)
+        .map(|b| b.name.as_str())
+        .collect();
+    assert_eq!(names, ["M.a"], "the layout holds `a` only");
+    assert_lanes_match(&prog, &lanes, &[4], 0.75);
 }

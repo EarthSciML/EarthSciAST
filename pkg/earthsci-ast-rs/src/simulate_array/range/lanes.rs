@@ -2203,9 +2203,42 @@ pub(super) fn build(
     })
 }
 
-/// Whether `e` is a literal zero.
+/// Whether `e` is identically zero, the rows of a state an operator carries
+/// without changing it (API_SPEC §5.8, "Lanes"): a literal `0` (integer or
+/// float), the negation of a zero, or a `faq` summing zeros (⊕ is `+`) over
+/// any ranges. Julia's `_lane_is_zero` accepts the same forms.
 fn is_zero(e: &Expr) -> bool {
-    matches!(e, Expr::Integer(0)) || matches!(e, Expr::Number(x) if *x == 0.0)
+    match e {
+        Expr::Integer(n) => *n == 0,
+        Expr::Number(x) => *x == 0.0,
+        Expr::Variable(_) => false,
+        Expr::Operator(node) if node.op == "-" && node.args.len() == 1 => is_zero(&node.args[0]),
+        Expr::Operator(node) if crate::faq::is_faq_op(&node.op) => {
+            sums(node.semiring.as_deref(), node.reduce.as_deref())
+                && node.expr.as_deref().is_some_and(is_zero)
+        }
+        Expr::Operator(_) => false,
+    }
+}
+
+/// Whether a `faq`'s ⊕ is `+`, so that a fold of zeros, empty or filtered
+/// out, is zero.
+fn sums(semiring: Option<&str>, reduce: Option<&str>) -> bool {
+    matches!(
+        crate::faq::effective_reduce_kind(semiring, reduce),
+        Ok(crate::faq::ReduceKind::Sum)
+    )
+}
+
+/// Whether `rule` writes rows that are identically zero ([`is_zero`]); an
+/// array rule's own `faq` sums.
+fn writes_zero(rule: &RhsRule) -> bool {
+    match rule {
+        RhsRule::ArrayLoop { body, reduce, .. } => {
+            *reduce == crate::faq::ReduceKind::Sum && is_zero(body)
+        }
+        RhsRule::Scalar { body, .. } | RhsRule::IndexedScalar { body, .. } => is_zero(body),
+    }
 }
 
 /// The states of `prog` a lane program over `sets` carries (API_SPEC §5.8,
@@ -2257,12 +2290,25 @@ fn carried_states(
             ),
         )
     };
+    let reads = |e: &Expr, name: &str| {
+        for x in sorted_free(e) {
+            if carried.contains(&x) {
+                return Err(refuse(&x, format!("the rule `{name}` reads it")));
+            }
+            if let Some(state) = tainted.get(&x) {
+                return Err(refuse(
+                    state,
+                    format!("the rule `{name}` reads it through the observed `{x}`"),
+                ));
+            }
+        }
+        Ok(())
+    };
     for rule in &compiled.rhs_rules {
         let target = rule.state(&compiled.var_shapes).unwrap_or("?");
         let name = format!("D({target})");
         if carried.contains(target) {
-            let body = rhs_exprs(rule)[0];
-            if !is_zero(body) {
+            if !writes_zero(rule) {
                 return Err(refuse(
                     target,
                     format!("its rule `{name}` writes rows that are not zero"),
@@ -2271,17 +2317,17 @@ fn carried_states(
             continue;
         }
         for e in rhs_exprs(rule) {
-            for x in sorted_free(e) {
-                if carried.contains(&x) {
-                    return Err(refuse(&x, format!("the rule `{name}` reads it")));
-                }
-                if let Some(state) = tainted.get(&x) {
-                    return Err(refuse(
-                        state,
-                        format!("the rule `{name}` reads it through the observed `{x}`"),
-                    ));
-                }
-            }
+            reads(e, &name)?;
+        }
+    }
+    // A rule's left-hand side reads too: its `faq` ranges and filter, which
+    // the compiled rule does not keep.
+    for eq in &prog.inner.flat().equations {
+        let Some(target) = super::select::derivative_target(&eq.lhs) else {
+            continue;
+        };
+        if !carried.contains(target) {
+            reads(&eq.lhs, &format!("D({target})"))?;
         }
     }
     Ok(carried)

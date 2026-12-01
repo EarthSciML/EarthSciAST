@@ -1722,8 +1722,11 @@ keep their global 1-based values.
 - **Carried states.** A state of the program that does not fit the lanes (it
   lacks a lane set, is 0-d, or, for `cells`, is also over another index set)
   is left out of the lane layout — no `LaneBlock`, no per-lane storage — when
-  no rule of the operator reads it, directly or through an observed, and its
-  own rows are identically zero (a literal `0`, as in `D(b) = 0`, or no rule).
+  no rule of the operator reads it (on either side, a left-hand side's `faq`
+  ranges and filter included), directly or through an observed, and its
+  own rows are identically zero: no rule, or a rule whose right-hand side is
+  a literal `0` (integer or float, as in `D(b) = 0`), the negation of a zero,
+  or a `faq` whose `⊕` is `+` over a zero body, nested to any depth.
   An operator's derived document that declares every state of a model so
   carries the states it neither computes nor reads. Observeds that read only
   such a state are dropped with it. A state that does not fit and that a rule
