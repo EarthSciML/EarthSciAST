@@ -5140,6 +5140,45 @@ fn retarget_merged_names(per_system: &mut [SystemBlock], renames: &IndexMap<Stri
             rename_discrete_event_names(event, &subs, renames);
         }
     }
+    retarget_guesses(per_system, &ren, renames);
+}
+
+/// The guesses (esm-spec §6.2) off the names a merge deleted: each value
+/// through `ren`, and each guess filed under a merged-away name re-keyed to the
+/// name that survives, in its own block. A guess filed under the surviving name
+/// itself, in any block, outranks one renamed onto it. Mirrors the Julia
+/// reference `_map_guesses`.
+fn retarget_guesses(
+    per_system: &mut [SystemBlock],
+    ren: &dyn Fn(&Expr) -> Expr,
+    renames: &IndexMap<String, String>,
+) {
+    let mut moved: Vec<(usize, String, Expr)> = Vec::new();
+    for (b, block) in per_system.iter_mut().enumerate() {
+        if block.guesses.is_empty() {
+            continue;
+        }
+        let mut kept = IndexMap::with_capacity(block.guesses.len());
+        for (name, g) in std::mem::take(&mut block.guesses) {
+            let g = ren(&g);
+            match renames.get(&name) {
+                Some(survivor) => moved.push((b, survivor.clone(), g)),
+                None => {
+                    kept.insert(name, g);
+                }
+            }
+        }
+        block.guesses = kept;
+    }
+    for (b, survivor, g) in moved {
+        if per_system
+            .iter()
+            .any(|blk| blk.guesses.contains_key(&survivor))
+        {
+            continue;
+        }
+        per_system[b].guesses.insert(survivor, g);
+    }
 }
 
 /// [`crate::substitute::substitute`], extended to a `join`'s plain strings.
@@ -5551,7 +5590,7 @@ fn apply_variable_map(from: &str, to: &str, factor: Option<f64>, per_system: &mu
         // `aw ~ aw0`, `aw0` the target of a `param_to_var` map), which would
         // otherwise keep reading the removed parameter.
         for g in block.guesses.values_mut() {
-            *g = crate::substitute::substitute(g, &subs);
+            *g = rename_join_names(&crate::substitute::substitute(g, &subs), &join_renames);
         }
     }
 }
