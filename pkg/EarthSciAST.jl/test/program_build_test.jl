@@ -397,6 +397,20 @@ end
     end
 end
 
+# The same with `aw0` filed as a state, as a system built outside `flatten`
+# may file a name a bare equation defines (EarthSciIntegrator's derived
+# documents): with no `D` equation it is an observed all the same, so the
+# selection does not refuse the `ic` as reading a state.
+@testset "program_build: a field ic that reads an algebraically defined state" begin
+    flat = EarthSciAST.flatten(EarthSciAST.load_document(_pbt_ic_observed_doc(false)))
+    obs = copy(flat.observed_variables)
+    states = copy(flat.state_variables)
+    states["K.aw0"] = pop!(obs, "K.aw0")
+    filed = EarthSciAST.FlattenedSystem(flat; state_variables = states, observed_variables = obs)
+    shared = esm_problem(filed, (0.0, 1.0); compiler = :native, program_build = true)
+    @test shared.u0 == [0.9, 0.8, 0.9, 0.8, 0.9, 0.8]
+end
+
 # The same for a scalar state whose start reads the observed `x0` only through
 # a template body (`:template`) or an initialization equation that is not an
 # explicit `ic` (`:init`); `:state` has `x0` read the state `y`, which the
