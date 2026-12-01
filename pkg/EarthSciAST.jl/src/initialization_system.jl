@@ -396,6 +396,33 @@ function _ic_trajectory_read(e::ASTExpr, states::AbstractSet{String}, obs::Abstr
     return walk(_referenced_var_names(rest), String[])
 end
 
+# The states of `flat` a bare equation (`x ~ expr`) defines and no equation
+# differentiates: an algebraically defined state is an observed (esm-spec
+# §6.3.1; `algebraic_states_to_observeds`), as a system built outside `flatten`
+# may file it, so an `ic` that reads one reads no trajectory. A name any `D`
+# node of a non-bare left-hand side reads counts as differentiated, whatever
+# form wraps it (`D(x)`, `D(index(x, i))`, a `faq` over either, or one no pass
+# names), so an unrecognized derivative form never turns a state into an
+# observed.
+function _algebraic_states(flat)::Set{String}
+    differentiated = Set{String}()
+    bare = Set{String}()
+    for eq in flat.equations
+        lhs = eq.lhs
+        if lhs isa VarExpr
+            push!(bare, (lhs::VarExpr).name)
+        else
+            foreach_subexpr(lhs) do x
+                x isa OpExpr && (x::OpExpr).op == "D" && _referenced_var_names(x, differentiated)
+                return nothing
+            end
+        end
+    end
+    return Set{String}(
+        n for n in bare if haskey(flat.state_variables, n) && !(n in differentiated)
+    )
+end
+
 """
     _refuse_flat_ic_trajectory_reads(flat)
 
@@ -406,11 +433,15 @@ function _refuse_flat_ic_trajectory_reads(flat)
     eqs = Equation[eq for eq in flat.equations if _is_initialization_equation(eq)]
     append!(eqs, flat.initialization_equations)
     isempty(eqs) && return nothing
-    states = Set{String}(n for n in keys(flat.state_variables) if !haskey(flat.observed_variables, n))
+    alg = _algebraic_states(flat)
+    states = Set{String}(
+        n for n in keys(flat.state_variables) if !haskey(flat.observed_variables, n) && !(n in alg)
+    )
     obs = Dict{String, ASTExpr}()
     for eq in flat.equations
-        eq.lhs isa VarExpr && haskey(flat.observed_variables, (eq.lhs::VarExpr).name) &&
-            (obs[(eq.lhs::VarExpr).name] = eq.rhs)
+        eq.lhs isa VarExpr || continue
+        n = (eq.lhs::VarExpr).name
+        (haskey(flat.observed_variables, n) || n in alg) && (obs[n] = eq.rhs)
     end
     return _refuse_ic_trajectory_reads(
         eqs, states, obs; error = (code, msg) -> SimulateError("[$(code)] " * msg, code)

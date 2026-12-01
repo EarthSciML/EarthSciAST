@@ -216,3 +216,217 @@ const ESM_EOG = EarthSciAST
         @test !ESM_EOG._is_scalar_const_field(3.5)               # not an array at all
     end
 end
+
+# Over index sets of size 1, an elementwise observed over shaped parameters
+# (`leg = ifelse(h > 0.5 * h2, 1, 0)`, `h` and `h2` over `[lev, bin]`) read as
+# `leg[k, b]`: each parameter is a one-element const array, which the push-down
+# reads as a scalar, so the gather found no array operand and was left over a
+# scalar expression ("index reached _compile unresolved"). Read directly and
+# through an operator reference's value binding, which stays a call.
+function _eog_size1_doc(nlev, nbin, h; call)
+    ix(v, i...) = Dict("op" => "index", "args" => Any[v, i...])
+    op(o, a...) = Dict("op" => o, "args" => Any[a...])
+    faq(e) = Dict(
+        "op" => "faq", "args" => Any[], "output_idx" => Any["k", "b"],
+        "ranges" => Dict("k" => Dict("from" => "lev"), "b" => Dict("from" => "bin")), "expr" => e
+    )
+    read = call ? Dict(
+            "op" => "apply_operator", "name" => "pick", "args" => Any[],
+            "bindings" => Dict{String, Any}("x" => ix("leg", "k", "b"), "y" => ix("aw", "k", "b"))
+        ) : op("+", op("*", 2, ix("leg", "k", "b")), ix("aw", "k", "b"))
+    return Dict{String, Any}(
+        "esm" => "2.5.0", "metadata" => Dict("name" => "m"),
+        "index_sets" => Dict(
+            "lev" => Dict("kind" => "interval", "size" => nlev),
+            "bin" => Dict("kind" => "interval", "size" => nbin)
+        ),
+        "models" => Dict(
+            "P" => Dict(
+                "operators" => Dict("pick" => Dict("params" => ["x", "y"], "body" => op("+", op("*", 2, "x"), "y"))),
+                "variables" => Dict(
+                    "aw" => Dict("type" => "unknown", "shape" => ["lev", "bin"], "default" => 0.5),
+                    "out" => Dict("type" => "unknown", "shape" => ["lev", "bin"]),
+                    "leg" => Dict("type" => "unknown", "shape" => ["lev", "bin"]),
+                    "h" => Dict("type" => "parameter", "shape" => ["lev", "bin"], "default" => h),
+                    "h2" => Dict("type" => "parameter", "shape" => ["lev", "bin"], "default" => 0.75)
+                ),
+                "equations" => Any[
+                    Dict("lhs" => "out", "rhs" => faq(read)),
+                    Dict("lhs" => "leg", "rhs" => op("ifelse", op(">", "h", op("*", 0.5, "h2")), 1, 0)),
+                    Dict(
+                        "lhs" => Dict("op" => "D", "args" => ["aw"], "wrt" => "t"),
+                        "rhs" => faq(op("-", ix("out", "k", "b"), ix("aw", "k", "b")))
+                    ),
+                ]
+            )
+        )
+    )
+end
+
+@testset "a gather of an elementwise observed over size-1 shaped parameters" begin
+    # leg = 1 when h = 1 > 0.5 * 0.75 and 0 when h = 0.25; du = 2 leg + aw - aw.
+    for (nlev, nbin) in ((1, 1), (2, 3)), (h, want) in ((1.0, 2.0), (0.25, 0.0)),
+            call in (true, false), program_build in (false, true)
+        (prob, counts) = EarthSciAST._with_counts(
+            () -> esm_problem(
+                _eog_size1_doc(nlev, nbin, h; call), (0.0, 1.0);
+                compiler = :native, program_build = program_build
+            )
+        )
+        du = similar(prob.u0)
+        prob.f!(du, prob.u0, prob.p, 0.0)
+        @test du == fill(want, nlev * nbin)
+        call && @test get(counts, :call_targets, 0) >= 1
+    end
+end
+
+# A gather of an elementwise observed whose operand spans fewer index sets
+# (`nxt = aw0 / kel`, `aw0 = rh * c`, `rh` over `[lev]`, `nxt` and `kel` over
+# `[lev, bin]`), read as `nxt[k, b]`: the gather reads `rh` at `k` alone. It
+# used to push both subscripts into `rh` ("const array is 1D but got 2
+# indices") at every size but 1×1.
+function _eog_bcast_doc(nlev, nbin)
+    ix(v, i...) = Dict("op" => "index", "args" => Any[v, i...])
+    op(o, a...) = Dict("op" => o, "args" => Any[a...])
+    return Dict{String, Any}(
+        "esm" => "2.5.0", "metadata" => Dict("name" => "m"),
+        "index_sets" => Dict(
+            "lev" => Dict("kind" => "interval", "size" => nlev),
+            "bin" => Dict("kind" => "interval", "size" => nbin)
+        ),
+        "models" => Dict(
+            "P" => Dict(
+                "variables" => Dict(
+                    "aw" => Dict("type" => "unknown", "shape" => ["lev", "bin"], "default" => 0.5),
+                    "aw0" => Dict("type" => "unknown", "shape" => ["lev"]),
+                    "nxt" => Dict("type" => "unknown", "shape" => ["lev", "bin"]),
+                    "rh" => Dict("type" => "parameter", "shape" => ["lev"], "default" => collect(1.0:nlev)),
+                    "kel" => Dict("type" => "parameter", "shape" => ["lev", "bin"], "default" => 2.0),
+                    "c" => Dict("type" => "parameter", "default" => 0.5)
+                ),
+                "equations" => Any[
+                    Dict("lhs" => "aw0", "rhs" => op("*", "rh", "c")),
+                    Dict("lhs" => "nxt", "rhs" => op("/", "aw0", "kel")),
+                    Dict(
+                        "lhs" => Dict("op" => "D", "args" => ["aw"], "wrt" => "t"),
+                        "rhs" => Dict(
+                            "op" => "faq", "args" => Any[], "output_idx" => Any["k", "b"],
+                            "ranges" => Dict("k" => Dict("from" => "lev"), "b" => Dict("from" => "bin")),
+                            "expr" => op("-", ix("nxt", "k", "b"), ix("aw", "k", "b"))
+                        )
+                    ),
+                ]
+            )
+        )
+    )
+end
+
+@testset "a gather of an elementwise observed whose operand broadcasts" begin
+    for (nlev, nbin) in ((1, 1), (2, 3)), program_build in (false, true)
+        prob = esm_problem(
+            _eog_bcast_doc(nlev, nbin), (0.0, 1.0); compiler = :native, program_build = program_build
+        )
+        du = similar(prob.u0)
+        prob.f!(du, prob.u0, prob.p, 0.0)
+        # Column-major over [lev, bin]: lev fastest.
+        @test du == repeat(collect(1.0:nlev) .* 0.5 ./ 2.0 .- 0.5, nbin)
+    end
+end
+
+# The producer a gather of a folded observed reads (`_lift_elementwise_array_def`)
+# is written only for an elementwise definition: `Pre` is a `:control` op but
+# reads the value before an event, not a cell (esm-spec §4.3.4), so
+# `y = Pre(x) * c` is not lifted. And only a full gather, one scalar subscript
+# per axis, reads the producer: a partial gather `index(f, k)` of `f` over
+# `[lev, bin]` keeps the gather of the body, or it would index a two-axis
+# `faq` with one subscript.
+@testset "the producer of a gathered elementwise observed" begin
+    V, O = ESM_EOG.VarExpr, ESM_EOG.OpExpr
+    vars = Dict{String, ModelVariable}(
+        "x" => ModelVariable(UnknownVariable; shape = ["lev"]),
+        "y" => ModelVariable(UnknownVariable; shape = ["lev"]),
+        "c" => ModelVariable(ParameterVariable; default = 2.0),
+        "rh" => ModelVariable(ParameterVariable; shape = ["lev"]),
+        "f" => ModelVariable(UnknownVariable; shape = ["lev", "bin"]),
+        "m" => ModelVariable(ParameterVariable; shape = ["lev"]),
+    )
+    model = ESM_EOG.Model(vars, Equation[])
+    lift(rhs, shape) = ESM_EOG._lift_elementwise_array_def(rhs, shape, model)
+    @test lift(O("*", ASTExpr[O("Pre", ASTExpr[V("x")]), V("c")]), ["lev"]) === nothing
+    @test lift(O("*", ASTExpr[V("x"), V("c")]), ["lev"]) isa O
+    p = lift(O("*", ASTExpr[V("rh"), V("c")]), ["lev", "bin"])
+    @test p isa O
+    producers = Dict{String, ASTExpr}("f" => p)
+    gather(args...) = ESM_EOG._gather_producers(O("index", ASTExpr[V("f"), args...]), producers, model)
+    full = gather(V("k"), V("b"))
+    @test full.args[1] === p
+    @test gather(V("k")).args[1] == V("f")                         # partial
+    @test gather(O("+", ASTExpr[V("k"), ESM_EOG.IntExpr(1)]), V("b")).args[1] === p
+    @test gather(V("m"), V("b")).args[1] == V("f")                 # array subscript
+    # An operand declared without a `shape` that may hold an array (an
+    # unknown whose bare definition reads `rh` whole) is not lifted: its axes
+    # have no names to align by. A scalar one (`s = c * 2`) is.
+    vars["h"] = ModelVariable(UnknownVariable)
+    vars["s"] = ModelVariable(UnknownVariable)
+    model = ESM_EOG.Model(
+        vars, Equation[
+            Equation(V("h"), O("*", ASTExpr[V("rh"), ESM_EOG.NumExpr(2.0)])),
+            Equation(V("s"), O("*", ASTExpr[V("c"), ESM_EOG.NumExpr(2.0)])),
+        ]
+    )
+    @test ESM_EOG._lift_elementwise_array_def(O("+", ASTExpr[V("h"), V("x")]), ["lev"], model) === nothing
+    @test ESM_EOG._lift_elementwise_array_def(O("+", ASTExpr[V("s"), V("x")]), ["lev"], model) isa O
+end
+
+# A gather of an elementwise observed `g = F * 2` over `[cell]` whose operand
+# declares no `shape` and holds an array: a parameter fed three values
+# (`const_arrays`), or an unknown `h = rh * 2` over the shaped `rh`. Read as
+# `g[k]`, each cell reads its own element.
+function _eog_undeclared_doc(vars, eqs)
+    ix(v, i...) = Dict("op" => "index", "args" => Any[v, i...])
+    op(o, a...) = Dict("op" => o, "args" => Any[a...])
+    vars = merge(
+        Dict{String, Any}(
+            "u" => Dict("type" => "unknown", "shape" => ["cell"], "default" => 0.0),
+            "g" => Dict("type" => "unknown", "shape" => ["cell"])
+        ), vars
+    )
+    eqs = Any[
+        eqs...,
+        Dict(
+            "lhs" => Dict("op" => "D", "args" => ["u"], "wrt" => "t"),
+            "rhs" => Dict(
+                "op" => "faq", "args" => Any[], "output_idx" => Any["k"],
+                "ranges" => Dict("k" => Dict("from" => "cell")),
+                "expr" => op("-", ix("g", "k"), ix("u", "k"))
+            )
+        ),
+    ]
+    return Dict{String, Any}(
+        "esm" => "2.5.0", "metadata" => Dict("name" => "m"),
+        "index_sets" => Dict("cell" => Dict("kind" => "interval", "size" => 3)),
+        "models" => Dict("P" => Dict("variables" => vars, "equations" => eqs))
+    )
+end
+
+@testset "a gather of an elementwise observed over an operand with no declared shape" begin
+    op(o, a...) = Dict("op" => o, "args" => Any[a...])
+    fed = _eog_undeclared_doc(
+        Dict("F" => Dict("type" => "parameter")), [Dict("lhs" => "g", "rhs" => op("*", "F", 2))]
+    )
+    defined = _eog_undeclared_doc(
+        Dict(
+            "rh" => Dict("type" => "parameter", "shape" => ["cell"], "default" => [1.0, 2.0, 3.0]),
+            "h" => Dict("type" => "unknown")
+        ),
+        [Dict("lhs" => "h", "rhs" => op("*", "rh", 2)), Dict("lhs" => "g", "rhs" => op("+", "h", 0))]
+    )
+    for program_build in (false, true), (doc, kw) in (
+                (fed, (; const_arrays = Dict("P.F" => [1.0, 2.0, 3.0]))), (defined, (;)),
+            )
+        prob = esm_problem(doc, (0.0, 1.0); compiler = :native, program_build = program_build, kw...)
+        du = similar(prob.u0)
+        prob.f!(du, prob.u0, prob.p, 0.0)
+        @test du == [2.0, 4.0, 6.0]
+    end
+end
