@@ -547,7 +547,8 @@ end
 # operand: a number, a scalar variable) is that `faq` with no operands, its
 # value replicated over `shape`. `nothing` when a shaped operand names an index
 # set `shape` does not have, or names one twice, or a node is not an
-# elementwise operator.
+# elementwise (scalar) operator: arithmetic, a comparison, a logical operator,
+# `ifelse`, an elementary function.
 function _lift_elementwise_array_def(rhs::ASTExpr, shape, model::Model)
     sh = String[String(x) for x in shape]
     idx = String["__esm_lift_$k" for k in eachindex(sh)]
@@ -568,7 +569,7 @@ function _lift_elementwise_array_def(rhs::ASTExpr, shape, model::Model)
             return OpExpr("index", ASTExpr[x, (VarExpr(idx[d]) for d in at)...])
         end
         (x isa NumExpr || x isa IntExpr) && return x
-        if x isa OpExpr && x.op in _WS4_FOLDABLE_ELEMENTWISE_OPS && _tpl_structless(x) &&
+        if x isa OpExpr && _is_scalar_op(x.op) && !_is_inline_const_array(x) && _tpl_structless(x) &&
                 isempty(_bound_symbols(x)) && !_tpl_is_call(x)
             return reconstruct(x; args = ASTExpr[lift(a) for a in x.args])
         end
