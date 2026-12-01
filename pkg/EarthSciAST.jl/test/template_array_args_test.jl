@@ -353,3 +353,34 @@ end
         @test sort(du) == sort(2 .* x0)
     end
 end
+
+# `S` is no expression operand of `f`, but its body names it in a range's
+# `from`: the binding is substituted there verbatim, so lifting the application
+# for `x` keeps it as it is, never reading the axis name `"lev"` (which also
+# names a shaped coordinate variable) at the cell.
+@testset "a parameter named only in a range keeps its binding" begin
+    doc = """
+    {"esm": "2.6.0", "metadata": {"name": "range_param"},
+     "index_sets": {"lev": {"kind": "interval", "size": 3}},
+     "models": {"M": {
+       "variables": {
+         "lev": {"type": "parameter", "shape": ["lev"], "default": 1.0},
+         "x": {"type": "unknown", "shape": ["lev"], "default": [1.0, 2.0, 3.0]},
+         "z": {"type": "unknown", "shape": ["lev"]}},
+       "equations": [
+         {"lhs": "z", "rhs": {"op": "apply_operator", "args": [], "name": "f",
+                              "bindings": {"x": "x", "S": "lev"}}},
+         {"lhs": {"op": "D", "args": ["x"], "wrt": "t"}, "rhs": "z"}],
+       "operators": {"f": {"params": ["x", "S"],
+         "body": {"op": "*", "args": ["x", {"op": "faq", "args": [], "output_idx": [],
+                                             "ranges": {"k": {"from": "S"}}, "expr": 1}]}}}}}}
+    """
+    file = EarthSciAST.load_string(doc)
+    flat = EarthSciAST.flatten(file)
+    eq = only(e for e in flat.equations if e.lhs isa EarthSciAST.VarExpr && e.lhs.name == "M.z")
+    @test eq.rhs isa EarthSciAST.OpExpr && eq.rhs.op == "faq"
+    ref = eq.rhs.expr_body
+    @test ref isa EarthSciAST.OpExpr && ref.op == "apply_operator"
+    @test ref.bindings["x"] isa EarthSciAST.OpExpr && ref.bindings["x"].op == "index"
+    @test ref.bindings["S"] isa EarthSciAST.VarExpr
+end

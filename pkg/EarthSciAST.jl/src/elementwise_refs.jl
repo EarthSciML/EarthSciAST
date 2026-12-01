@@ -7,9 +7,11 @@
 # position of its parameter. The lifts read an application at the cell by
 # reading each binding by its parameter's ROLE in the body, decided once per
 # template from the body alone: a parameter the body reads only in value
-# positions (`:value`), or never reads (`:none`), has its binding read at the
-# cell; one it reads only whole (an `index` base, a reduction's operand, a `D`
-# operand: `:array`) keeps its binding whole; one it reads both ways (`:mixed`) bound to an array takes
+# positions (`:value`), or never names at all (`:unread`), has its binding read
+# at the cell; one it reads only whole (an `index` base, a reduction's operand,
+# a `D` operand: `:array`), or names only in a scalar field (`wrt`, `dim`, a
+# range: `:none`), keeps its binding whole; one it reads both ways (`:mixed`)
+# bound to an array takes
 # the template's cellwise variant `<name>.cellwise<k>`, whose fresh parameter
 # `p_cell` stands at `p`'s value positions. A shaped free name the body reads
 # in a value position (a component variable, after flatten's scoping) is read
@@ -19,7 +21,7 @@
 
 struct _EwRoles
     params::Vector{String}
-    role::Dict{String, Symbol}      # :value, :array, :mixed, :none
+    role::Dict{String, Symbol}      # :value, :array, :mixed, :none, :unread
     free_value::Vector{String}      # free names read in a value position (sorted)
 end
 
@@ -53,15 +55,50 @@ function _ew_roles(ctx, name::AbstractString)
     arrs = Dict{String, Int}()
     free = Set{String}()
     _ew_classify!(body, true, Set{String}(), P, vals, arrs, free, ctx)
+    named = _ew_named(ctx, get(ctx.registry, String(name), nothing))
     role = Dict{String, Symbol}()
     for p in params
         v = get(vals, p, 0) > 0
         a = get(arrs, p, 0) > 0
-        role[p] = v && a ? :mixed : v ? :value : a ? :array : :none
+        role[p] = v && a ? :mixed : v ? :value : a ? :array : p in named ? :none : :unread
     end
     r = _EwRoles(params, role, sort!(collect(free)))
     ctx.roles[String(name)] = r
     return r
+end
+
+# Every string anywhere in the definition `decl`'s `body`, and each key of its
+# `where`, as `operator_param_unread` reads them (esm-spec §9.6.1), less the
+# bindings of the nested references' unread parameters: a parameter passed only
+# there is unread too. A parameter named only in a scalar field (`wrt`, `dim`, a
+# range's `from` or `of`) is `:none`, not `:unread`: its binding is substituted
+# there verbatim.
+function _ew_named(ctx, decl)
+    out = Set{String}()
+    decl === nothing && return out
+    td = _TemplateDecl(decl)
+    _ew_named!(out, ctx, td.body)
+    td.where_ isa AbstractDict && union!(out, String.(keys(td.where_)))
+    return out
+end
+
+_ew_named!(out, ctx, v::AbstractString) = (push!(out, String(v)); nothing)
+_ew_named!(out, ctx, v::AbstractVector) = foreach(x -> _ew_named!(out, ctx, x), v)
+_ew_named!(out, ctx, _) = nothing
+function _ew_named!(out, ctx, v::AbstractDict)
+    nm = get(v, "name", nothing)
+    r = get(v, "op", nothing) == "apply_operator" && nm isa AbstractString ?
+        _ew_roles(ctx, nm) : nothing
+    for (k, x) in v
+        if r !== nothing && String(k) == "bindings" && x isa AbstractDict
+            for (p, bv) in x
+                get(r.role, String(p), :none) == :unread || _ew_named!(out, ctx, bv)
+            end
+        else
+            _ew_named!(out, ctx, x)
+        end
+    end
+    return nothing
 end
 
 function _ew_classify!(e, val::Bool, bound::Set{String}, P, vals, arrs, free, ctx)
@@ -208,7 +245,7 @@ function _ew_cell_subst(e, val::Bool, bound::Set{String}, m::Dict{String, String
         cellb = Dict{String, ASTExpr}()
         for (k, v) in b
             rk = get(r.role, k, :none)
-            if rk == :value || rk == :none
+            if rk == :value || rk == :unread
                 nb[k] = rec(v)
             elseif rk == :mixed
                 nb[k] = v
@@ -272,8 +309,9 @@ function _ew_ref_at_cell(expr::OpExpr, shapes, ctx, rec, bound::Set{String})
         rk = get(r.role, k, :none)
         # An unread parameter's binding is dead, but it is read at the cell like
         # a scalar-role one, so the lifted body holds no whole array (esm-spec
-        # §9.6.11, §4.3.1).
-        if rk == :value || rk == :none
+        # §9.6.11, §4.3.1). One named only in a scalar field (a range's `from`,
+        # `wrt`) keeps its binding.
+        if rk == :value || rk == :unread
             nb[k] = rec(v)
         elseif rk == :mixed && _ew_reads_shaped(v, shapes, ctx, bound)
             nb[k] = v
