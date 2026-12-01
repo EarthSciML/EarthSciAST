@@ -332,3 +332,101 @@ end
         @test du == repeat(collect(1.0:nlev) .* 0.5 ./ 2.0 .- 0.5, nbin)
     end
 end
+
+# The producer a gather of a folded observed reads (`_lift_elementwise_array_def`)
+# is written only for an elementwise definition: `Pre` is a `:control` op but
+# reads the value before an event, not a cell (esm-spec §4.3.4), so
+# `y = Pre(x) * c` is not lifted. And only a full gather, one scalar subscript
+# per axis, reads the producer: a partial gather `index(f, k)` of `f` over
+# `[lev, bin]` keeps the gather of the body, or it would index a two-axis
+# `faq` with one subscript.
+@testset "the producer of a gathered elementwise observed" begin
+    V, O = ESM_EOG.VarExpr, ESM_EOG.OpExpr
+    vars = Dict{String, ModelVariable}(
+        "x" => ModelVariable(UnknownVariable; shape = ["lev"]),
+        "y" => ModelVariable(UnknownVariable; shape = ["lev"]),
+        "c" => ModelVariable(ParameterVariable; default = 2.0),
+        "rh" => ModelVariable(ParameterVariable; shape = ["lev"]),
+        "f" => ModelVariable(UnknownVariable; shape = ["lev", "bin"]),
+        "m" => ModelVariable(ParameterVariable; shape = ["lev"]),
+    )
+    model = ESM_EOG.Model(vars, Equation[])
+    lift(rhs, shape) = ESM_EOG._lift_elementwise_array_def(rhs, shape, model)
+    @test lift(O("*", ASTExpr[O("Pre", ASTExpr[V("x")]), V("c")]), ["lev"]) === nothing
+    @test lift(O("*", ASTExpr[V("x"), V("c")]), ["lev"]) isa O
+    p = lift(O("*", ASTExpr[V("rh"), V("c")]), ["lev", "bin"])
+    @test p isa O
+    producers = Dict{String, ASTExpr}("f" => p)
+    gather(args...) = ESM_EOG._gather_producers(O("index", ASTExpr[V("f"), args...]), producers, model)
+    full = gather(V("k"), V("b"))
+    @test full.args[1] === p
+    @test gather(V("k")).args[1] == V("f")                         # partial
+    @test gather(O("+", ASTExpr[V("k"), ESM_EOG.IntExpr(1)]), V("b")).args[1] === p
+    @test gather(V("m"), V("b")).args[1] == V("f")                 # array subscript
+    # An operand declared without a `shape` that may hold an array (an
+    # unknown whose bare definition reads `rh` whole) is not lifted: its axes
+    # have no names to align by. A scalar one (`s = c * 2`) is.
+    vars["h"] = ModelVariable(UnknownVariable)
+    vars["s"] = ModelVariable(UnknownVariable)
+    model = ESM_EOG.Model(
+        vars, Equation[
+            Equation(V("h"), O("*", ASTExpr[V("rh"), ESM_EOG.NumExpr(2.0)])),
+            Equation(V("s"), O("*", ASTExpr[V("c"), ESM_EOG.NumExpr(2.0)])),
+        ]
+    )
+    @test ESM_EOG._lift_elementwise_array_def(O("+", ASTExpr[V("h"), V("x")]), ["lev"], model) === nothing
+    @test ESM_EOG._lift_elementwise_array_def(O("+", ASTExpr[V("s"), V("x")]), ["lev"], model) isa O
+end
+
+# A gather of an elementwise observed `g = F * 2` over `[cell]` whose operand
+# declares no `shape` and holds an array: a parameter fed three values
+# (`const_arrays`), or an unknown `h = rh * 2` over the shaped `rh`. Read as
+# `g[k]`, each cell reads its own element.
+function _eog_undeclared_doc(vars, eqs)
+    ix(v, i...) = Dict("op" => "index", "args" => Any[v, i...])
+    op(o, a...) = Dict("op" => o, "args" => Any[a...])
+    vars = merge(
+        Dict{String, Any}(
+            "u" => Dict("type" => "unknown", "shape" => ["cell"], "default" => 0.0),
+            "g" => Dict("type" => "unknown", "shape" => ["cell"])
+        ), vars
+    )
+    eqs = Any[
+        eqs...,
+        Dict(
+            "lhs" => Dict("op" => "D", "args" => ["u"], "wrt" => "t"),
+            "rhs" => Dict(
+                "op" => "faq", "args" => Any[], "output_idx" => Any["k"],
+                "ranges" => Dict("k" => Dict("from" => "cell")),
+                "expr" => op("-", ix("g", "k"), ix("u", "k"))
+            )
+        ),
+    ]
+    return Dict{String, Any}(
+        "esm" => "2.5.0", "metadata" => Dict("name" => "m"),
+        "index_sets" => Dict("cell" => Dict("kind" => "interval", "size" => 3)),
+        "models" => Dict("P" => Dict("variables" => vars, "equations" => eqs))
+    )
+end
+
+@testset "a gather of an elementwise observed over an operand with no declared shape" begin
+    op(o, a...) = Dict("op" => o, "args" => Any[a...])
+    fed = _eog_undeclared_doc(
+        Dict("F" => Dict("type" => "parameter")), [Dict("lhs" => "g", "rhs" => op("*", "F", 2))]
+    )
+    defined = _eog_undeclared_doc(
+        Dict(
+            "rh" => Dict("type" => "parameter", "shape" => ["cell"], "default" => [1.0, 2.0, 3.0]),
+            "h" => Dict("type" => "unknown")
+        ),
+        [Dict("lhs" => "h", "rhs" => op("*", "rh", 2)), Dict("lhs" => "g", "rhs" => op("+", "h", 0))]
+    )
+    for program_build in (false, true), (doc, kw) in (
+                (fed, (; const_arrays = Dict("P.F" => [1.0, 2.0, 3.0]))), (defined, (;)),
+            )
+        prob = esm_problem(doc, (0.0, 1.0); compiler = :native, program_build = program_build, kw...)
+        du = similar(prob.u0)
+        prob.f!(du, prob.u0, prob.p, 0.0)
+        @test du == [2.0, 4.0, 6.0]
+    end
+end
