@@ -715,11 +715,12 @@ impl<'m> TapeBuilder<'m> {
             crate::precision::active(),
         );
         if let Some(&(out, scalar)) = self.call_memo.get(&key) {
-            return Ok(if scalar {
+            let lv = if scalar {
                 LV::Scalar(out)
             } else {
                 LV::Arr(out)
-            });
+            };
+            return Ok(self.call_value_at_cell(lv, bx));
         }
         let call = tape_index(self.tables.calls.len(), "calls")?;
         self.tables.calls.push(CallSpec {
@@ -735,11 +736,26 @@ impl<'m> TapeBuilder<'m> {
         if !self.in_branch() && self.rule.sweep.is_none() {
             self.call_memo.insert(key, (out, res.scalar));
         }
-        Ok(if res.scalar {
+        let lv = if res.scalar {
             LV::Scalar(out)
         } else {
             LV::Arr(out)
-        })
+        };
+        Ok(self.call_value_at_cell(lv, bx))
+    }
+
+    /// A call's value as a recurrence cell body reads it. A function lowered
+    /// over the cell's empty box returns a rank-0 array when its body is a
+    /// gather at a run-time subscript (`index(u, j)`, `j` bound to the
+    /// cell's `k - 1`), and a cell holds one value: it is read out as the
+    /// scalar it is, so the cell body stays scalar-valued, as the per-cell
+    /// oracle evaluates it. Anywhere else the value is returned as it is.
+    fn call_value_at_cell(&mut self, lv: LV, bx: &LBox) -> LV {
+        let at_cell = self.rule.sweep.is_some() && bx.shape.is_empty() && bx.tuple == 0;
+        match self.lv_box(&lv) {
+            Some((shape, _)) if at_cell && shape.is_empty() => self.emit_load_elem(&lv, &[]),
+            _ => lv,
+        }
     }
 
     /// The build-time values over the tuple list `bx` of the reference

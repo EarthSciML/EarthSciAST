@@ -791,6 +791,44 @@ fn a_call_inside_an_unrolled_contraction_matches_the_oracle() {
     assert!(count_where(&prog, |x| matches!(x, Instr::Call { .. })) > 0);
 }
 
+/// A reference at a recurrence cell whose body reads an array argument at a
+/// subscript the reference binds to the cell's position (`index(u, j)` with
+/// `j = k - 1`): the subscript reaches the function as a scalar, so the
+/// function's gather is one value, and the call is a scalar of the cell body
+/// rather than a rank-0 array, which the sweep would refuse as array-valued.
+/// The shape of WRF's gravity-wave drag sweep, where Shutts's minimum
+/// Richardson number reads the column at the level below.
+#[test]
+fn a_call_reading_an_array_at_a_cell_subscript_matches_the_oracle() {
+    let km1 = op("-", vec![json!("k"), json!(1)]);
+    let term = apply("relax", json!({"tp": ix("s", vec![km1.clone()]), "j": km1}));
+    let s = json!({"op": "faq", "args": [], "output_idx": ["k"], "ranges": {"k": {"from": "steps"}},
+        "expr": op("ifelse", vec![
+            op("<=", vec![json!("k"), json!(1)]),
+            ix("u", vec![json!(1)]),
+            term])});
+    let steps = json!({"k": [1, 5]});
+    let model = json!({
+        "variables": {
+            "u": {"type": "unknown", "shape": ["steps"], "default": 0.0},
+            "s": {"type": "unknown", "shape": ["steps"]}
+        },
+        "operators": {"relax": {"params": ["tp", "j"],
+            "body": op("+", vec![op("*", vec![json!(0.5), json!("tp")]), ix("u", vec![json!("j")])])}},
+        "equations": [
+            {"lhs": "s", "rhs": s},
+            {"lhs": d_lhs("u", &["k"], steps.clone()),
+             "rhs": faq(&["k"], steps, op("-", vec![ix("s", vec![json!("k")]), ix("u", vec![json!("k")])]))}
+        ]
+    });
+    let (prog, _) = oracle_ab(document(
+        "cell_subscript_call",
+        json!({"steps": {"kind": "interval", "size": 5}}),
+        model,
+    ));
+    assert!(count_where(&prog, |x| matches!(x, Instr::Call { .. })) > 0);
+}
+
 /// An axis and table passed to `linear` by reference to an operator whose
 /// body is the array literal (`axis = ax()`) are the literal (esm-spec §9.6.4
 /// rule 2): the call takes them as it takes the literal written inline, so
