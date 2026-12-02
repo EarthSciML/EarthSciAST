@@ -18,10 +18,6 @@ exclude = ["wasm"]
 # crate is not at), and a crate published from the workspace never carries it.
 [patch.crates-io]
 earthsci-ast = { path = "." }
-# TEMPORARY, until EarthSciIntegrator releases EarthSciML/EarthSciIntegrator
-# wasm-ready (in-memory plans, optional EarthSciIO): its unreleased code.
-earthsci-integrator = { path = "../../../EarthSciIntegrator/rust/earthsci-integrator" }
-earthsci-integrator-planner = { path = "../../../EarthSciIntegrator/rust/earthsci-integrator-planner" }
 
 [package]
 name = "earthsci-ast"

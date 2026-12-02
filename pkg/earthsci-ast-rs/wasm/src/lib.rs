@@ -35,6 +35,10 @@ use wasm_bindgen::prelude::*;
 /// carries too: each state's index sets and their sizes.
 const STATES_FILE: &str = "states.json";
 
+/// The file name a run configuration given as text is planned under: the
+/// plan's `inputs` name it, and its `model` is read as a file beside it.
+const RUN_CONFIG_NAME: &str = "run.json";
+
 fn js_err<E: std::fmt::Display>(context: &str) -> impl Fn(E) -> JsValue + '_ {
     move |e| JsValue::from_str(&format!("{context}: {e}"))
 }
@@ -70,6 +74,7 @@ impl IntegratorPlan {
         };
         let options = earthsci_integrator_planner::Options { time };
         let planned = earthsci_integrator_planner::plan_in_memory(
+            RUN_CONFIG_NAME,
             run_config.as_bytes(),
             model.as_bytes(),
             &options,

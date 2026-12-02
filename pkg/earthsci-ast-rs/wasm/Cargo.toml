@@ -21,17 +21,13 @@ publish = false
 # the module this builds is that API plus the integrator's.
 # A workspace of its own, not a member of the library's (pkg/earthsci-ast-rs):
 # there, feature unification would build the library with `wasm` on in every
-# `--workspace` build and test. Its patches match that workspace's.
+# `--workspace` build and test. Its patch matches that workspace's.
 [workspace]
 
 [patch.crates-io]
 # EarthSciIntegrator depends on `earthsci-ast` from crates.io: point it at
 # this checkout's library, so one copy is linked.
 earthsci-ast = { path = ".." }
-# TEMPORARY, until EarthSciIntegrator releases EarthSciML/EarthSciIntegrator
-# wasm-ready (in-memory plans, optional EarthSciIO): its unreleased code.
-earthsci-integrator = { path = "../../../../EarthSciIntegrator/rust/earthsci-integrator" }
-earthsci-integrator-planner = { path = "../../../../EarthSciIntegrator/rust/earthsci-integrator-planner" }
 
 [lib]
 crate-type = ["cdylib", "rlib"]
@@ -42,8 +38,8 @@ earthsci-ast = { path = "..", version = "=0.17.0", features = ["wasm"] }
 # not build for wasm32: a plan that reads data is refused. They depend on
 # `earthsci-ast` from crates.io; the `[patch.crates-io]` above builds them on
 # this one.
-earthsci-integrator = { version = "0.3.0", default-features = false }
-earthsci-integrator-planner = "0.3.0"
+earthsci-integrator = { version = "0.4.0", default-features = false }
+earthsci-integrator-planner = "0.4.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["preserve_order", "float_roundtrip"] }
 wasm-bindgen = "0.2"
