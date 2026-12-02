@@ -103,8 +103,6 @@ function _subscript_binop(op::Symbol, x::Int, y::Int)::Int
     op === :>= && return Int(x >= y)
     op === :(==) && return Int(x == y)
     op === :!= && return Int(x != y)
-    op === :and && return Int(x != 0 && y != 0)
-    op === :or && return Int(x != 0 || y != 0)
     throw(TreeWalkError("E_TREEWALK_INDEX_NOT_CONST", "'$op' is not an integer subscript operator"))
 end
 
@@ -120,7 +118,8 @@ const _SUBSCRIPT_OP_ARITY = Dict{Symbol, UnitRange{Int}}(Symbol(k) => v for (k, 
 Evaluate the subscript operator `op` over the operand list `c`, the one
 definition the integer evaluators share: `ev(x)::Int` evaluates an operand, and
 `quotient(x)` returns the operand pair of `x` when `x` is a two-operand `/`
-(for `floor`/`ceil`), else `nothing`. `ifelse` evaluates only the taken branch.
+(for `floor`/`ceil`), else `nothing`. `ifelse` evaluates only the taken branch,
+and `and`/`or` stop at the first operand that decides them.
 `nothing` when `op` is not a subscript operator.
 """
 function _subscript_eval_op(op::Symbol, c, ev::E, quotient::Q) where {E, Q}
@@ -137,6 +136,19 @@ function _subscript_eval_op(op::Symbol, c, ev::E, quotient::Q) where {E, Q}
         return -ev(c[1])
     elseif op === :not
         return Int(ev(c[1]) == 0)
+    elseif op === :and
+        # Left to right, stopping at the first false operand, as the walk's
+        # guarded `and` reads them (`and(k > 1, a[k - 1] > 0)` at `k = 1`
+        # reads no `a[0]`).
+        for x in c
+            ev(x) == 0 && return 0
+        end
+        return 1
+    elseif op === :or
+        for x in c
+            ev(x) != 0 && return 1
+        end
+        return 0
     end
     acc = ev(c[1])
     for i in 2:length(c)

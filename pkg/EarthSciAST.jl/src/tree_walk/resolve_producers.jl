@@ -207,12 +207,16 @@ function _resolve_index_of_makearray(makearray_expr::OpExpr, idx_args::Vector{AS
         )
     )
     # A subscript that reads a symbol bound on the symbolic path, or a value
-    # known only at run time (a state, a parameter): the region is chosen at
-    # run time.
-    if (!isempty(rc.bound) && any(a -> _reads_bound_sym(a, rc.bound), idx_args)) ||
-            any(a -> _try_const_int(a, rc.const_arrays) === nothing, idx_args)
+    # known only at run time (a state, a parameter, an observed): the region
+    # is chosen at run time. A run-time subscript is read rounded to the
+    # nearest integer, as every run-time gather reads its subscript, so the
+    # region values are bound to the rounded subscript too.
+    runtime = Bool[_makearray_runtime_subscript(a, rc) for a in idx_args]
+    if any(runtime) || (!isempty(rc.bound) && any(a -> _reads_bound_sym(a, rc.bound), idx_args))
+        sel_args = ASTExpr[runtime[d] ? _rounded_subscript(idx_args[d]) : idx_args[d] for d in eachindex(idx_args)]
         return _resolve_index_of_makearray_symbolic(
-            regions, _bind_makearray_loops(makearray_expr, values, idx_args), idx_args, rc
+            regions, _bind_makearray_loops(makearray_expr, values, sel_args), sel_args, rc;
+            rounded = runtime
         )
     end
     k_vals = [_eval_const_int(a, _EMPTY_IDX_ENV, rc.const_arrays) for a in idx_args]
@@ -315,11 +319,18 @@ end
 # read at the same subscripts, so the taken branch computes what the per-cell
 # expansion computes. A region that a constant subscript misses is dropped.
 #
-# Only subscripts in exact integer arithmetic (`+`, `-`, `*` of integers and
-# symbols) and integer region bounds are taken; anything else declines as the
-# symbolic path always has.
+# A subscript that reads only bound symbols must be in exact integer
+# arithmetic (`_is_exact_int_subscript`), and region bounds must be integers;
+# anything else declines as the symbolic path always has. A subscript computed
+# at run time from a state, a parameter or an observed (`rounded[d]`) is the
+# rounded value `_rounded_subscript` writes: an integer whatever the
+# arithmetic that computed it, so it needs no such proof. One outside the
+# array, or not finite, lies in no region and reads 0, as the selection at
+# a constant subscript reads it and as the other bindings read a cell outside
+# a reference's `makearray`.
 function _resolve_index_of_makearray_symbolic(
-        regions, values, idx_args::Vector{ASTExpr}, rc::_ResolveCtx
+        regions, values, idx_args::Vector{ASTExpr}, rc::_ResolveCtx;
+        rounded::AbstractVector{Bool} = falses(length(idx_args))
     )
     decline(why) = throw(
         TreeWalkError(
@@ -327,14 +338,15 @@ function _resolve_index_of_makearray_symbolic(
             "makearray read at a symbolic subscript: " * why
         )
     )
-    for a in idx_args
-        _is_exact_int_subscript(a) || decline(
+    for (d, a) in enumerate(idx_args)
+        rounded[d] || _is_exact_int_subscript(a) || decline(
             "a subscript that is not a sum, difference or product of integers and symbols"
         )
     end
     ndim = length(idx_args)
     k_const = Union{Nothing, Int}[
-        _reads_bound_sym(a, rc.bound) ? nothing : _try_const_int(a, rc.const_arrays) for a in idx_args
+        (rounded[d] || _reads_bound_sym(idx_args[d], rc.bound)) ? nothing :
+            _eval_const_int(idx_args[d], _EMPTY_IDX_ENV, rc.const_arrays) for d in 1:ndim
     ]
     acc::ASTExpr = NumExpr(0.0)
     for (region, val_expr) in zip(regions, values)
@@ -389,10 +401,32 @@ end
 _reads_bound_sym(e::ASTExpr, syms::Set{String})::Bool =
     _args_any(x -> x isa VarExpr && (x::VarExpr).name in syms, e)
 
+# Whether the makearray subscript `e` reads a value known only at run time: a
+# name that is neither a symbol bound on the symbolic path nor a contraction
+# loop counter (both integers the walk supplies), the rule a state read uses
+# (`_subscript_is_runtime`, `_resolve_index_of_state`).
+function _makearray_runtime_subscript(e::ASTExpr, rc::_ResolveCtx)
+    local_names = rc.bound
+    if _refs_loopvar(e)
+        local_names = copy(rc.bound)
+        _args_any(e) do x
+            x isa VarExpr && startswith((x::VarExpr).name, _LOOPVAR_PREFIX) &&
+                push!(local_names, (x::VarExpr).name)
+            false
+        end
+    end
+    return _subscript_is_runtime(e, local_names, rc.const_arrays)
+end
+
+# A run-time subscript rounded to the nearest integer, halves up:
+# `floor(e + 0.5)`. Every run-time gather reads its subscript rounded (the
+# walk's `round(Int, …)`, the Rust evaluator's `f64::round`); the two agree
+# on every subscript but a negative half, which lies outside every array.
+_rounded_subscript(e::ASTExpr) = OpExpr("floor", ASTExpr[OpExpr("+", ASTExpr[e, NumExpr(0.5)])])
+
 # A subscript whose value is the same in integer and in floating-point
 # arithmetic: integers and names under `+`, `-`, `*`, `min` and `max`, an
-# `ifelse` between two such subscripts, a sum, minimum or maximum of one over
-# a reduction, and a
+# `ifelse` between two such subscripts, a sum of one over a reduction, and a
 # reference to a scalar template whose body is such a subscript of its
 # parameters, bound to such subscripts (`model_level_index(j) = min(j, n)`).
 function _is_exact_int_subscript(e::ASTExpr)::Bool
@@ -411,10 +445,13 @@ function _exact_int_value(e::ASTExpr, names)::Bool
     e isa OpExpr || return false
     o = e::OpExpr
     _tpl_is_call(o) && return _is_exact_int_call(o, names)
-    # A sum, minimum or maximum of such subscripts over a reduction (the first
-    # level where a condition holds: `min` over `k`, filtered).
+    # A sum of such subscripts over a reduction. Not a minimum or maximum: over
+    # an empty or fully filtered range it is the reduction's identity, an
+    # infinity. (A run-time subscript needs no exactness, `rounded` above, so
+    # the first level where a condition holds, `min` over `k` filtered, is read
+    # there.)
     if _is_faq_op(o.op) && !_is_array_producer(o) && o.expr_body !== nothing && o.join_gates === nothing
-        return o.reduce in ("+", "min", "max") && o.semiring === nothing && _exact_int_value(o.expr_body, names)
+        return o.reduce == "+" && o.semiring === nothing && _exact_int_value(o.expr_body, names)
     end
     (o.expr_body === nothing && o.ranges === nothing) || return false
     # `ifelse` picks one of two such subscripts, whatever its condition.

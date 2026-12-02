@@ -582,7 +582,7 @@ function _lift_elementwise_array_def(
         x isa OpExpr && x.op == "const" && x.value isa Number && return x
         # A full gather of a declared array at scalar subscripts (`u[1]`,
         # the surface value): a scalar, broadcast over the cell as it stands.
-        if x isa OpExpr && x.op == "index" && _scalar_gather(x::OpExpr, model)
+        if x isa OpExpr && x.op == "index" && _scalar_gather(x::OpExpr, model, may_be_array)
             return x
         end
         # An array producer over the observed's axes (a folded observed's
@@ -616,20 +616,24 @@ end
 
 # Whether `g = index(a, s…)` reads one element: `a` a declared array of rank
 # `length(s)` and each subscript scalar (no shaped name read but as the array
-# of a gather).
-function _scalar_gather(g::OpExpr, model::Model)
+# of a gather, and no name declared without a shape that `may_be_array` says
+# may hold an array at build: a data-fed parameter, say).
+function _scalar_gather(g::OpExpr, model::Model, may_be_array)
     (length(g.args) >= 2 && g.args[1] isa VarExpr && _tpl_structless(g)) || return false
     v = get(model.variables, (g.args[1]::VarExpr).name, nothing)
     (v !== nothing && _is_array_shape(v.shape) && length(v.shape) == length(g.args) - 1) || return false
     function scalar(x)
         (x isa NumExpr || x isa IntExpr) && return true
         if x isa VarExpr
-            w = get(model.variables, (x::VarExpr).name, nothing)
-            return w === nothing || !_is_array_shape(w.shape)
+            n = (x::VarExpr).name
+            w = get(model.variables, n, nothing)
+            w === nothing && return true
+            _is_array_shape(w.shape) && return false
+            return !(w.shape === nothing && may_be_array(n))
         end
         x isa OpExpr || return false
         o = x::OpExpr
-        o.op == "index" && return _scalar_gather(o, model)
+        o.op == "index" && return _scalar_gather(o, model, may_be_array)
         (_is_scalar_op(o.op) && _tpl_structless(o) && !_tpl_is_call(o)) || return false
         return all(scalar, o.args)
     end
@@ -644,9 +648,11 @@ _holds_array_producer(e::ASTExpr) = _any_subexpr_once(_is_array_producer, e)
 # order, where they name any (a `makearray`, or a range written as bounds,
 # names none).
 function _producer_axes_match(p::OpExpr, sh::Vector{String})
-    (p.op == "makearray" || p.ranges === nothing) && return true
-    oi = String[String(o) for o in p.output_idx if o isa AbstractString]
-    for (d, o) in enumerate(oi)
+    (p.op == "makearray" || p.ranges === nothing || p.output_idx === nothing) && return true
+    # Positions are the output's axes: a non-name entry keeps its place.
+    for (d, o) in enumerate(p.output_idx)
+        o isa AbstractString || continue
+        d <= length(sh) || return false
         r = get(p.ranges, o, nothing)
         r === nothing && (r = get(p.ranges, Symbol(o), nothing))
         r isa IndexSetRef && (isempty(r.of) && r.from == sh[d] || return false)
@@ -793,8 +799,12 @@ function _fold_elementwise_array_observeds(equations::Vector{Equation}, model::M
     # as an alias of a target does. An alias whose referent is a parameter, a
     # `const` observed, or another alias resolving to one, is build-time data
     # and stays with the bare-alias registration (`_register_bare_alias_arrays!`).
+    # The rule is for a bare alias only (`rhs` the name itself): a definition
+    # that is an operator over names is elementwise by its operator, whatever
+    # it reads (`_is_elementwise_array_def`).
     states = Set{String}(solver_unknowns(model))
-    function aliases_array(name, ref)
+    function aliases_array(name, rhs, ref)
+        (rhs isa VarExpr && (rhs::VarExpr).name == ref) || return false
         ref == name && return false
         a = get(model.variables, name, nothing)
         b = get(model.variables, ref, nothing)
@@ -806,7 +816,7 @@ function _fold_elementwise_array_observeds(equations::Vector{Equation}, model::M
         return is_array_obs(ref) && d isa OpExpr && !_is_const_op(d)
     end
     would_fold(name, rhs, targets) =
-        _is_elementwise_array_def(rhs, model.variables, n -> haskey(targets, n) || aliases_array(name, n))
+        _is_elementwise_array_def(rhs, model.variables, n -> haskey(targets, n) || aliases_array(name, rhs, n))
     # Dependency order among the targets (the chain is feed-forward; a cycle is
     # a genuine authoring error), and each target's fully-resolved body. Only
     # target→target edges are ordered; references to producer observeds /

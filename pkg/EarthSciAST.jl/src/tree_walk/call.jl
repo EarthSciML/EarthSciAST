@@ -1559,10 +1559,38 @@ end
 
 # A reference to a template whose body is a scalar (a scalar reduction, say):
 # as a makearray region's value it is broadcast over the region, one leaf.
-function _tpl_scalar_call(tt::_TplTable, v::OpExpr)
+# Where the call analysis has no answer (`_tpl_call_info` is `nothing`), the
+# body itself must be shown scalar (`_tpl_scalar_body`); a body of unknown
+# shape is not taken as one.
+function _tpl_scalar_call(tt::_TplTable, v::OpExpr, seen::Set{String} = Set{String}())
     info = _tpl_call_info(tt, v.name)
-    info === nothing && return _tpl_skel(tt, v.name) === nothing
-    return isempty(info.outs)
+    info === nothing || return isempty(info.outs)
+    String(v.name) in seen && return false
+    push!(seen, String(v.name))
+    def = try
+        _tpl_def(tt, v.name)
+    catch err
+        err isa ExpressionTemplateError || rethrow()
+        return false
+    end
+    def.closed === nothing && return false
+    return _tpl_scalar_body(tt, def.closed.body, seen)
+end
+
+# Whether a template body is a scalar by its form alone: a number, a scalar
+# `const`, a `faq` with no output index (a scalar reduction), a reference to
+# a scalar template, or an elementwise operator over such operands. A name
+# (it may be bound to an array) or any other node is not shown scalar.
+function _tpl_scalar_body(tt::_TplTable, e::ASTExpr, seen::Set{String})
+    (e isa NumExpr || e isa IntExpr) && return true
+    e isa OpExpr || return false
+    o = e::OpExpr
+    o.op == "const" && return o.value isa Number
+    _is_faq_op(o.op) && return o.expr_body !== nothing &&
+        (o.output_idx === nothing || isempty(o.output_idx))
+    _tpl_is_call(o) && return !_tpl_is_elem(o) && _tpl_scalar_call(tt, o, seen)
+    (_is_scalar_op(o.op) && _tpl_structless(o) && !isempty(o.args)) || return false
+    return all(a -> _tpl_scalar_body(tt, a, seen), o.args)
 end
 
 function _tpl_leaf!(parts, raw)

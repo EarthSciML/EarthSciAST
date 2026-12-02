@@ -363,4 +363,125 @@ end
         )
         _cdf_check(doc, u -> fill(-(u[1] > 1.0 ? u[1] + u[2] : 2 * u[2]), 2))
     end
+    # A `makearray` read at a subscript computed at run time reads it rounded
+    # to the nearest integer, as every run-time gather does, and a subscript
+    # outside the array (or not finite) reads 0, as the selection at a
+    # constant subscript does and as the Rust evaluator reads a cell outside a
+    # reference's `makearray`.
+    # R = cum3(u) = [2 u1, 2 u2, 7], s = R[kp], kp = u1 + c.
+    _cdf_round(x) = floor(x + 0.5)
+    _cdf_cum3(u, k) = 1 <= k <= 2 ? 2 * u[Int(k)] : k == 3 ? 7.0 : 0.0
+    function runtime_subscript_doc(kp)
+        cum3 = Dict(
+            "params" => ["f"], "body" => Dict(
+                "op" => "makearray", "args" => [], "regions" => [[[1, 2]], [[3, 3]]],
+                "values" => [_cdf_over(Dict("op" => "*", "args" => [2.0, _cdf_idx("f", "k")])), 7.0]
+            )
+        )
+        return _cdf_doc(
+            Dict(
+                "M" => Dict(
+                    "operators" => Dict("cum3" => cum3),
+                    "variables" => Dict(
+                        "u" => Dict("type" => "unknown", "shape" => ["lev"], "default" => 1.0),
+                        "R" => Dict("type" => "unknown", "shape" => ["lev_nodes"]),
+                        "kp" => Dict("type" => "unknown", "shape" => []),
+                        "s" => Dict("type" => "unknown", "shape" => []),
+                    ),
+                    "equations" => [
+                        Dict("lhs" => "R", "rhs" => _cdf_ref("cum3"; f = "u")),
+                        Dict("lhs" => "kp", "rhs" => kp),
+                        Dict("lhs" => "s", "rhs" => _cdf_idx("R", "kp")),
+                        Dict("lhs" => _cdf_ddt("u"), "rhs" => _cdf_over(Dict("op" => "-", "args" => ["s"]))),
+                    ],
+                )
+            ); sets = Dict("lev" => 2, "lev_nodes" => 3)
+        )
+    end
+    @testset "a makearray read at a run-time subscript u1 + $c" for c in (1.1, 2.4, 2.0, -0.6, 7.0)
+        # 1.1: 2.1 → 2 and 2.6 → 3 (no region holds 2.1 unrounded); 2.4:
+        # 3.4 → 3 and 3.9 → 4, outside; 2.0: 3 → 3 and 3.5 → 4; -0.6: 0.4 →
+        # 0, outside, and 0.9 → 1; 7.0: outside at both states.
+        doc = runtime_subscript_doc(Dict("op" => "+", "args" => [_cdf_idx("u", 1), c]))
+        _cdf_check(doc, u -> fill(-_cdf_cum3(u, _cdf_round(u[1] + c)), 2))
+    end
+    @testset "a makearray read at the first level where a condition holds (c = $c)" for c in (0.9, 1.2)
+        # kp = min over j in lev of j where u[j] > c: the first level above c,
+        # a subscript computed at run time from a filtered minimum. Each
+        # state here has such a level (both u[j] are 1.3, then 1.8): over an
+        # empty range the minimum is an infinity, which a gather of a
+        # materialized array cannot read.
+        kp = Dict(
+            "op" => "faq", "args" => [], "output_idx" => [], "ranges" => Dict("j" => Dict("from" => "lev")),
+            "reduce" => "min", "expr" => "j", "filter" => Dict("op" => ">", "args" => [_cdf_idx("u", "j"), c])
+        )
+        doc = runtime_subscript_doc(kp)
+        doc["models"]["M"]["variables"]["u"]["default"] = 1.3
+        _cdf_check(doc, u -> fill(-_cdf_cum3(u, Float64(findfirst(>(c), u))), 2))
+    end
+
+    @testset "integer subscripts: exactness, short-circuit logic" begin
+        V(n) = E.VarExpr(n)
+        I(n) = E.IntExpr(n)
+        Op(op, a...) = E.OpExpr(op, E.ASTExpr[a...])
+        # A minimum or maximum over a reduction is no exact subscript: over an
+        # empty or fully filtered range it is an infinity.
+        for red in ("min", "max")
+            r = E.OpExpr(
+                "faq", E.ASTExpr[]; output_idx = Any[], reduce = red,
+                ranges = Dict{String, Any}("j" => Any[1, 3]), expr_body = V("j")
+            )
+            @test !E._is_exact_int_subscript(r)
+        end
+        @test E._is_exact_int_subscript(Op("min", V("j"), I(3)))
+        # `and` / `or` stop at the operand that decides them: `tbl[k - 1]` is
+        # not read at k = 1.
+        tbl = Dict{String, Any}("tbl" => [1.0, 2.0])
+        prev_pos = Op(">", Op("index", V("tbl"), Op("-", V("k"), I(1))), I(0))
+        a = Op("and", Op(">", V("k"), I(1)), prev_pos)
+        o = Op("or", Op("==", V("k"), I(1)), prev_pos)
+        @test E._eval_const_int(a, Dict("k" => 1), tbl) == 0
+        @test E._eval_const_int(a, Dict("k" => 2), tbl) == 1
+        @test E._eval_const_int(o, Dict("k" => 1), tbl) == 1
+        @test E._eval_const_int(o, Dict("k" => 2), tbl) == 1
+        @test E._eval_const_int(Op("not", a), Dict("k" => 1), tbl) == 1
+    end
+
+    # The region of a makearray read at a run-time subscript is chosen per
+    # call among all of its regions: a region whose value is itself a
+    # selection at the cell (`inner[k]`) differs from cell to cell, so two
+    # cells must not share the kernel the stencil tier builds for one of them.
+    # outer = [inner[k], 5], inner = [10, 20]; du[k] = -outer[kp], kp = u1.
+    inner = Dict("op" => "makearray", "args" => [], "regions" => [[[1, 1]], [[2, 2]]], "values" => [10.0, 20.0])
+    outer = Dict(
+        "op" => "makearray", "args" => [], "regions" => [[[1, 1]], [[2, 2]]],
+        "values" => [_cdf_idx(inner, "k"), 5.0]
+    )
+    @testset "a run-time region choice whose regions differ per cell: branch keys" begin
+        body = E.OpExpr(
+            "index", E.ASTExpr[
+                E.expression_from_json(outer), E.OpExpr("index", E.ASTExpr[E.VarExpr("u"), E.IntExpr(1)]),
+            ]
+        )
+        key(k) = (io = IOBuffer(); E._branch_key!(io, body, Set(["k"]), Dict("k" => k), Dict{String, Any}(), IdDict{E.OpExpr, Bool}()); String(take!(io)))
+        @test key(1) != key(2)
+    end
+    @testset "a run-time region choice whose regions differ per cell" begin
+        doc = _cdf_doc(
+            Dict(
+                "M" => Dict(
+                    "variables" => Dict(
+                        "u" => Dict("type" => "unknown", "shape" => ["lev"], "default" => 1.0),
+                        "kp" => Dict("type" => "unknown", "shape" => []),
+                    ),
+                    "equations" => [
+                        Dict("lhs" => "kp", "rhs" => _cdf_idx("u", 1)),
+                        Dict("lhs" => _cdf_ddt("u"), "rhs" => _cdf_over(Dict("op" => "-", "args" => [_cdf_idx(outer, "kp")]))),
+                    ],
+                )
+            )
+        )
+        sel(u, k) = (j = _cdf_round(u[1]); j == 1 ? (k == 1 ? 10.0 : 20.0) : j == 2 ? 5.0 : 0.0)
+        _cdf_check(doc, u -> -[sel(u, 1), sel(u, 2)])
+    end
 end
