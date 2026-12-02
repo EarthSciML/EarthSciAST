@@ -953,33 +953,6 @@ checksum = "e1d926b4d407d372f141f93bb444696142c29d32962ccbd3531117cf3aa0bfa9"
 
 [[package]]
 name = "earthsci-ast"
-version = "0.14.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d17d648125204ceb13d84a1e9cd9d406cfa681439206d0fe98e8a4effc5b6ad6"
-dependencies = [
- "diffsol",
- "earthsciio",
- "faer",
- "getrandom 0.3.4",
- "indexmap",
- "jsonschema 0.61.2",
- "ndarray",
- "num-bigint 0.4.8",
- "num-rational",
- "num-traits",
- "rayon",
- "rstar",
- "rustc-hash",
- "ryu",
- "serde",
- "serde_json",
- "smallvec",
- "thiserror 2.0.21",
- "time",
-]
-
-[[package]]
-name = "earthsci-ast"
 version = "0.17.0"
 dependencies = [
  "criterion",
@@ -989,7 +962,7 @@ dependencies = [
  "getrandom 0.3.4",
  "indexmap",
  "js-sys",
- "jsonschema 0.63.0",
+ "jsonschema",
  "libm",
  "ndarray",
  "num-bigint 0.4.8",
@@ -1019,7 +992,7 @@ name = "earthsci-ast-cli"
 version = "0.17.0"
 dependencies = [
  "clap",
- "earthsci-ast 0.17.0",
+ "earthsci-ast",
  "earthsci-integrator",
  "earthsci-integrator-planner",
  "indexmap",
@@ -1032,11 +1005,11 @@ dependencies = [
 
 [[package]]
 name = "earthsci-astdiff"
-version = "0.6.2"
+version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ad47da797f6547d3516f8576ac619a15f1ae9a45d55eee34846a7f4c15390777"
+checksum = "f2aca956603809f0fdd5c4e5ed5073888515afc71ae26da00f00875a5a6329b0"
 dependencies = [
- "earthsci-ast 0.14.0",
+ "earthsci-ast",
  "indexmap",
  "ryu",
  "serde_json",
@@ -1044,11 +1017,11 @@ dependencies = [
 
 [[package]]
 name = "earthsci-integrator"
-version = "0.2.0"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fb9454be12aa800729b5f0577e3db5552bf48a6b6ac6c0a292e9315b76d280cd"
+checksum = "67f0e66aedd42a232398ff1312d7b70f9f593e1889f4729b1a84f8efaa65de7b"
 dependencies = [
- "earthsci-ast 0.14.0",
+ "earthsci-ast",
  "earthsci-astdiff",
  "earthsci-integrator-planner",
  "earthsci-integrator-solvers",
@@ -1061,15 +1034,15 @@ dependencies = [
 
 [[package]]
 name = "earthsci-integrator-planner"
-version = "0.2.0"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "622ada0d48f619b881a8528d6c4e207b72d4c8beeca420c084c1c8b0e669160d"
+checksum = "9015727275ef9d82fd9a63eb7e66f3fab11debf057dfaa0d848c25ef2c940cf7"
 dependencies = [
- "earthsci-ast 0.14.0",
+ "earthsci-ast",
  "earthsci-astdiff",
  "earthsci-integrator-solvers",
  "indexmap",
- "jsonschema 0.61.2",
+ "jsonschema",
  "ndarray",
  "serde_json",
  "sha2",
@@ -1078,9 +1051,9 @@ dependencies = [
 
 [[package]]
 name = "earthsci-integrator-solvers"
-version = "0.2.0"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1c07e88336096267c61629d8acb1435a327d5bda62b049020b71380ee0d3ad89"
+checksum = "29e88bb36454feac8d86b990fe3c0ac2800acade4ac33fc198bc8e248eaff194"
 dependencies = [
  "serde",
  "serde_json",
@@ -2198,34 +2171,6 @@ dependencies = [
 
 [[package]]
 name = "jsonschema"
-version = "0.61.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0e37f27df77c7887edbc5f5a59ecd8e5ec4a669319266ec1b61068667a603183"
-dependencies = [
- "ahash",
- "bytecount",
- "data-encoding",
- "email_address",
- "fancy-regex",
- "fraction",
- "getrandom 0.3.4",
- "itoa",
- "jsonschema-regex 0.61.2",
- "jsonschema-value 0.61.2",
- "num-cmp",
- "num-traits",
- "percent-encoding",
- "referencing 0.61.2",
- "regex",
- "serde",
- "serde_json",
- "strum",
- "unicode-general-category",
- "uuid-simd",
-]
-
-[[package]]
-name = "jsonschema"
 version = "0.63.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f4d2afab27172a0073112ce84a64ec7fd06f3b8bdad37d46e86c53c933ed232b"
@@ -2238,12 +2183,12 @@ dependencies = [
  "fraction",
  "getrandom 0.3.4",
  "itoa",
- "jsonschema-regex 0.63.1",
- "jsonschema-value 0.63.1",
+ "jsonschema-regex",
+ "jsonschema-value",
  "num-cmp",
  "num-traits",
  "percent-encoding",
- "referencing 0.63.1",
+ "referencing",
  "regex",
  "serde",
  "serde_json",
@@ -2254,37 +2199,11 @@ dependencies = [
 
 [[package]]
 name = "jsonschema-regex"
-version = "0.61.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7e41151614b6c927e21982be8bef5a26741ae5a0ae6a781eedee2aa930a980e6"
-dependencies = [
- "regex-syntax",
-]
-
-[[package]]
-name = "jsonschema-regex"
 version = "0.63.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c3ef369677a99a8c7381196491eb4e0a718c337756cf82bdb91303933789f181"
 dependencies = [
  "regex-syntax",
-]
-
-[[package]]
-name = "jsonschema-value"
-version = "0.61.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1515b9a91134ef67d7bac95c2d76fbc7e383c4c55ee544204ceec8088f881fef"
-dependencies = [
- "ahash",
- "bytecount",
- "fraction",
- "getrandom 0.3.4",
- "memchr",
- "num-cmp",
- "num-traits",
- "serde_json",
- "zmij",
 ]
 
 [[package]]
@@ -3519,23 +3438,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
-]
-
-[[package]]
-name = "referencing"
-version = "0.61.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a028057ef852c58a42d75e09da87b5e733f4030f4c7411728955e4f87203a577"
-dependencies = [
- "ahash",
- "fluent-uri",
- "getrandom 0.3.4",
- "hashbrown 0.17.1",
- "itoa",
- "micromap",
- "parking_lot",
- "percent-encoding",
- "serde_json",
 ]
 
 [[package]]

@@ -135,6 +135,10 @@ struct LaneProgram{F}
     # The observeds of `t` evaluated once per call at one time (no lane set),
     # which a call at mixed times refuses.
     tshared::Vector{String}
+    # `:cells` lanes over no index set (`_scalar_lanes`): each lane is the
+    # whole 0-d model, evaluated by the operator's own program at the lane's
+    # state and time.
+    scalar::Bool
 end
 
 """
@@ -1054,7 +1058,7 @@ end
 
 # The states of `op` a lane program over `S` carries (API_SPEC §5.8, "Lanes"):
 # each that does not fit the lanes (it lacks a lane set, or, for `:cells`, is
-# over another set too, or is 0-d) and that no rule reads, directly or through
+# over another set too, or is 0-d beside lane sets) and that no rule reads, directly or through
 # an observed, and whose own rows are zero. A lane program leaves such a state
 # out: no lane block, no per-lane storage. One that does not fit and that a
 # rule reads, or whose rows are not zero, is `range_box_invalid`, naming the
@@ -1184,6 +1188,8 @@ set of the written variables' shape) or columns (`kind = :columns`, `sets` the
 horizontal sets) (API_SPEC §5.8, "Lanes"). `sets` orders the rows of a call's
 `cells` matrix. For every lane `l ≤ n` and written variable `v`,
 `du_L[v, l]` equals the whole-domain evaluation at `cells[:, l]` bitwise.
+`:cells` lanes over no index set (`sets` empty, `cells` an `[0, L]` matrix)
+run a model of 0-d states: each lane is the whole model.
 
 A read that leaves the cell (or the column) raises `compiler_refused_rule`
 naming the rule; lane sets that do not fit the program raise
@@ -1203,11 +1209,15 @@ function _lanes(
         )
     )
     S = String[String(s) for s in sets]
-    isempty(S) && throw(_box_invalid("", "no lane sets were given"))
+    # `:cells` lanes over no index set run a model of 0-d states, one whole
+    # model per lane; an out-of-place fragment has no such form.
+    isempty(S) && !(kind === :cells && form === :inplace) &&
+        throw(_box_invalid("", "no lane sets were given"))
     shapes = _array_shapes(op)
     carried, dropped = _lane_carried(op, kind, S, shapes, shared_aux)
     writes = String[n for n in op.writes if !(n in carried)]
     aux_names = String[n for n in op.aux_names if !(n in carried)]
+    isempty(S) && return _scalar_lanes(op, chunk, writes, aux_names)
     for n in vcat(writes, aux_names)
         n in shared_aux && continue
         sh = get(shapes, n, nothing)
@@ -1306,8 +1316,60 @@ function _lanes(
         _derived_shared(
             op.shared, inst.f!, length(internal), inst.cap,
             inst.pa, lane_bufs
-        ), inst.tbuf, inst.tshared
+        ), inst.tbuf, inst.tshared, false
     )
+end
+
+# `:cells` lanes over no index set (API_SPEC §5.8, "Lanes over no index
+# set"): every state the lanes hold is 0-d (`_lane_carried` has carried or
+# refused every other), so a lane is the whole model, and its value is the
+# operator's own program at the lane's state, auxiliaries and time, bit for
+# bit. `cells` has no rows. The lane layout lists the kept states in the
+# operator's flat-layout order, one element each.
+function _scalar_lanes(op::RhsProgram, chunk::Int, writes, aux_names)
+    function blocks(names)
+        out = LaneBlock[]
+        plans = _LaneCopy[]
+        for (k, n) in enumerate(names)
+            slot = get(op.internal.scalars, n, nothing)
+            slot === nothing && error(
+                "internal error: lanes: the state '$n' of lanes over no index set is not 0-d"
+            )
+            push!(out, LaneBlock(n, String[], Int[], k - 1))
+            push!(plans, _LaneCopy(k - 1, Int[slot], 0))
+        end
+        return out, plans
+    end
+    ub, uplan = blocks(writes)
+    ab, aplan = blocks(aux_names)
+    layout = LaneLayout(ub, ab, String[], length(ub), length(ab))
+    return LaneProgram(
+        op, String[], chunk, op.f!, op.internal, layout, Vector{Float64}[],
+        _LaneGather[], Int[], _LaneGatherPlan[], Vector{Float64}[], Int[], uplan, aplan,
+        Dict{String, Int}(), op.shared, nothing, String[], true
+    )
+end
+
+# The lanes `1..n` of lanes over no index set, lane `l` at time `tof(l)`:
+# the operator's program at each lane's state in turn, as its whole-domain
+# `rhs!` evaluates it.
+function _scalar_lane_rhs!(du, lp::LaneProgram, ws::RhsWorkspace, u, aux, p, tof::F, fs, n, L) where {F}
+    _prime!(ws, fs)
+    U = ws.u
+    D = ws.du
+    for l in 1:Int(n)
+        @inbounds for pl in lp.ucopy
+            U[pl.slot1[1]] = u[pl.offset * L + l]
+        end
+        @inbounds for pl in lp.acopy
+            U[pl.slot1[1]] = aux[pl.offset * L + l]
+        end
+        _ws_eval!(ws, p, tof(l))
+        @inbounds for pl in lp.ucopy
+            du[pl.offset * L + l] = D[pl.slot1[1]]
+        end
+    end
+    return du
 end
 
 # One compiled lane program: its right-hand side, the live lane buffers it
@@ -1625,6 +1687,7 @@ end
 # `tof(l)`; a padding lane copies an active lane's inputs and takes the first
 # lane's time, `tof(1)`.
 function _lane_rhs!(du, lp::LaneProgram, ws::RhsWorkspace, u, aux, p, tof::F, fs::ForcingSet, cells, n, L) where {F}
+    lp.scalar && return _scalar_lane_rhs!(du, lp, ws, u, aux, p, tof, fs, n, L)
     _prime!(ws, fs)
     C = lp.C
     ni = length(lp.index_bufs)
@@ -1677,6 +1740,7 @@ function _lane_gathered_rhs!(
                 "its last call threw)"
         )
     )
+    lp.scalar && return _scalar_lane_rhs!(du, lp, ws, u, aux, p, tof, fs, n, L)
     _prime!(ws, fs)
     C = lp.C
     ni = length(lp.index_bufs)
@@ -1748,7 +1812,7 @@ function _lane_check_times(lp::LaneProgram, ts, n, L)
     n <= length(ts) <= L || throw(
         DimensionMismatch("rhs!: $(length(ts)) times for n = $n lanes of an L = $L batch")
     )
-    lp.tbuf === nothing && throw(
+    lp.tbuf === nothing && !lp.scalar && throw(
         ArgumentError("rhs!: this lane program was built without a time per lane")
     )
     if !isempty(lp.tshared) && any(l -> ts[l] != ts[1], 2:n)

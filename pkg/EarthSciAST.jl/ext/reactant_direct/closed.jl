@@ -11,10 +11,10 @@
 # kernel the kernel-class merge (`_acc_merge_nodes`) carries it as an `_NK_OP`
 # node with an empty operator and the `_ConstGatherArray` payload intact, so it
 # is recognised here by that payload. The interpreter reads it as
-# `flat[Σ (_const_gather_sub(round(Int, s_d)) - 1) * stride_d + 1]`, and
-# `round(Int, …)` THROWS on a NaN or out-of-range subscript, as the `error`
-# boundary policy does on an out-of-range one. A compiled program has no channel
-# for either, so the read is lowered only when every subscript is PROVEN finite
+# `flat[Σ (_const_gather_sub(_runtime_sub(s_d)) - 1) * stride_d + 1]`, and
+# a NaN or infinite subscript is out of range, where the `error` boundary
+# policy raises, as it does on any out-of-range one. A compiled program has no
+# channel for either, so the read is lowered only when every subscript is PROVEN finite
 # and, under `error`, inside the array — by the interval walk `_de_subrange`
 # below, which knows the shapes these templates build their subscripts from
 # (literals, counters, comparisons, `ifelse`, `+ - *`, `min`/`max`, the count
@@ -151,13 +151,15 @@ function _de_cgather(
             ctx,
             "a read of $nm at a computed subscript",
             "the subscript on dimension $d is not provably a finite number, and the " *
-                "interpreter's `round(Int, …)` of a NaN or an infinite subscript " *
-                "raises at run time, which a compiled program has no channel to report."
+                "interpreter reads a NaN or an infinite subscript as an out-of-range " *
+                "one (`_runtime_sub`), which the const array's `error` policy raises " *
+                "at run time; a compiled program has no channel to report it."
         )
         n = cg.dims[d]
         pol = cg.boundary[d]
-        # The extremes as the interpreter rounds them (ties to even).
-        rlo, rhi = round(r[1]), round(r[2])
+        # The extremes as the interpreter rounds them (`_runtime_sub`: halves
+        # away from zero).
+        rlo, rhi = round(r[1], RoundNearestTiesAway), round(r[2], RoundNearestTiesAway)
         inside = 1 <= rlo && rhi <= n
         wrapping = n >= 1 && (pol === :periodic || pol === :clamp)
         (inside || wrapping) || _de_refuse(
@@ -167,7 +169,7 @@ function _de_cgather(
                 "outside 1..$n, where the `$(pol)` boundary policy raises at run time; " *
                 "a compiled program has no channel to report it."
         )
-        push!(subs, _de_un(ctx, _hlo.round_nearest_even, _de_bcast_any(ev(ch))))
+        push!(subs, _de_un(ctx, _hlo.round_nearest_afz, _de_bcast_any(ev(ch))))
         push!(wraps, inside ? :none : pol)
     end
     isempty(subs) && src === nothing && return _de_const(ctx, cg.flat[1])

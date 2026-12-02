@@ -3308,7 +3308,7 @@ impl<'m> TapeBuilder<'m> {
         let (Some(regions), Some(values)) = (base.regions.as_ref(), base.values.as_ref()) else {
             return Ok(None);
         };
-        if values.len() != regions.len() || !makearray_reads_box(base, bx) {
+        if values.len() != regions.len() || self.same_array_at_every_cell(&node.args[0], bx) {
             return Ok(None);
         }
         let bounds = match MakearrayBounds::of(regions) {
@@ -3361,6 +3361,35 @@ impl<'m> TapeBuilder<'m> {
     /// to what the tile reads in the makearray's own coordinates.
     fn per_cell_makearray_box(&self, bx: &LBox) -> bool {
         bx.tuple == 0 && !bx.shape.is_empty() && self.rule.sweep.is_none() && self.tile.is_none()
+    }
+
+    /// Whether the array value `e`, read in `bx`, is the same array at every
+    /// cell of the box, to lower once, whole, and read at its subscripts, as
+    /// the oracle evaluates it: an inline makearray
+    /// ([`Self::lower_makearray_once`]) or a reference whose value is one
+    /// ([`Self::reference_to_whole_makearray`]). It is when `e` reads nothing
+    /// that changes from cell to cell: none of the box's axes, none of the
+    /// columns of the tuple list the box is, and, in a recurrence sweep
+    /// (whose body is evaluated one cell at a time, causally), neither a
+    /// frame symbol nor the variable being swept. A tile build keeps the
+    /// positional route: its rules were rewritten for it, with every
+    /// makearray's regions clipped to what the tile reads in the makearray's
+    /// own coordinates.
+    fn same_array_at_every_cell(&self, e: &Expr, bx: &LBox) -> bool {
+        if self.tile.is_some() {
+            return false;
+        }
+        let reads = |s: &str| mentions_unshadowed(e, s);
+        if bx.syms.iter().any(|s| reads(s)) {
+            return false;
+        }
+        if bx.tuple != 0 && self.tuple_column_names(bx.tuple).iter().any(|s| reads(s)) {
+            return false;
+        }
+        match &self.rule.sweep {
+            Some(sw) => !reads(&sw.var) && !sw.binds.iter().any(|(s, _)| reads(s)),
+            None => true,
+        }
     }
 
     /// How each subscript of `index(base, s…)` reads the box: a unit shift
@@ -4354,15 +4383,6 @@ fn reaches_makearray(e: &Expr) -> bool {
         }
         _ => false,
     }
-}
-
-/// Whether a region value of the makearray `ma` reads one of `bx`'s
-/// symbols: if none does, it is the same array at every cell of `bx`.
-fn makearray_reads_box(ma: &ExpressionNode, bx: &LBox) -> bool {
-    ma.values.as_ref().is_some_and(|vs| {
-        vs.iter()
-            .any(|v| bx.syms.iter().any(|s| mentions_unshadowed(v, s)))
-    })
 }
 
 /// [`expr_mentions`] that does not see a name an `faq` inside `e` rebinds

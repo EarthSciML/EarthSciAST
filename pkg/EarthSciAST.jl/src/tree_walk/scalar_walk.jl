@@ -44,7 +44,7 @@
         # the subscript `children` are evaluated HERE and linearized HERE, so a
         # child that resolves to a runtime-varying value (a bound output
         # index) reaches a different element with no rebuild. Subscripts are
-        # exact-integer-valued, so `round(Int, …)` recovers them without drift. Each
+        # exact-integer-valued, so `_runtime_sub` recovers them without drift. Each
         # subscript is resolved on its own axis (`_const_gather_sub`). The concrete
         # `::_ConstGatherArray` assert keeps this arm monomorphic; the happy-path
         # read allocates nothing (the guard only throws on failure).
@@ -117,7 +117,7 @@ _eval_state_gather(n::_Node, u, p, t, ::Type{T}) where {T} =
     strides = cg.strides
     off = 1
     @inbounds for d in eachindex(children)
-        sub = _const_gather_sub(cg, d, round(Int, _eval_node(children[d], u, p, t, T)))
+        sub = _const_gather_sub(cg, d, _runtime_sub(_eval_node(children[d], u, p, t, T)))
         off += (sub - 1) * strides[d]
     end
     @inbounds return cg.flat[off]
@@ -127,7 +127,7 @@ end
 function _eval_state_gather_at(sg::_StateGather, children::Vector{_Node}, u, p, t, ::Type{T}) where {T}
     off = 0
     @inbounds for d in eachindex(children)
-        sub = round(Int, _eval_node(children[d], u, p, t, T))
+        sub = _runtime_sub(_eval_node(children[d], u, p, t, T))
         (sg.lo[d] <= sub <= sg.hi[d]) || return zero(eltype(u))   # ghost cell
         off += (sub - sg.lo[d]) * sg.strides[d]
     end
@@ -145,7 +145,7 @@ function _eval_recur_gather(n::_Node, u, p, t, ::Type{T}) where {T}
     ord = 0
     slot = rg.base
     @inbounds for d in eachindex(children)
-        sub = round(Int, _eval_node(children[d], u, p, t, T))
+        sub = _runtime_sub(_eval_node(children[d], u, p, t, T))
         lo = rg.lo[d]
         (lo <= sub < lo + rg.dims[d]) || _recur_unavailable(rg, children, d, u, p, t, T)
         ord += (sub - lo) * rg.sweep_w[d]
@@ -161,7 +161,7 @@ end
         rg::_RecurGather, children, nd::Int, u, p, t,
         ::Type{T}
     ) where {T}
-    subs = Int[round(Int, _eval_node(children[d], u, p, t, T)) for d in 1:nd]
+    subs = Int[_runtime_sub(_eval_node(children[d], u, p, t, T)) for d in 1:nd]
     return _recur_unavailable_at(rg, rg.cur[], subs)
 end
 

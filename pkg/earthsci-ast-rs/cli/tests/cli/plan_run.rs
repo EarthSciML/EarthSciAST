@@ -1,0 +1,266 @@
+//! `esm plan` and `esm run`: EarthSciIntegrator's plan and run as two
+//! commands.
+//!
+//! The document is a 3 × 2 grid, `c[i,j]' = i + 10 j`, `c(0) = 0`, so every
+//! cell has its own trajectory `(i + 10 j) t`, and values written in the
+//! wrong order or under the wrong cell show. The two index sets differ in
+//! size, so a layout that ran the last index fastest would also show.
+
+use std::path::Path;
+use std::process::{Command, Output};
+
+#[cfg(feature = "integrator")]
+const GRID: &str = r#"{
+  "esm": "1.3.0",
+  "metadata": {"name": "grid_ramp"},
+  "index_sets": {"x": {"kind": "interval", "size": 3}, "y": {"kind": "interval", "size": 2}},
+  "models": {
+    "Ramp": {
+      "variables": {
+        "c": {"type": "unknown", "units": "1", "default": 0.0, "shape": ["x", "y"]},
+        "s": {"type": "unknown", "units": "1", "default": 1.0}
+      },
+      "equations": [
+        {
+          "lhs": {"op": "faq", "args": [], "output_idx": ["i", "j"],
+                  "ranges": {"i": [1, 3], "j": [1, 2]},
+                  "expr": {"op": "D", "args": [{"op": "index", "args": ["c", "i", "j"]}], "wrt": "t"}},
+          "rhs": {"op": "faq", "args": [], "output_idx": ["i", "j"],
+                  "ranges": {"i": [1, 3], "j": [1, 2]},
+                  "expr": {"op": "+", "args": ["i", {"op": "*", "args": [10, "j"]}]}}
+        },
+        {"lhs": {"op": "D", "args": ["s"], "wrt": "t"}, "rhs": 2}
+      ]
+    }
+  }
+}"#;
+
+fn esm(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_esm"))
+        .args(args)
+        .output()
+        .expect("run esm")
+}
+
+fn stderr(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+/// The document and a run configuration for it, in `dir`.
+fn inputs(dir: &Path) -> std::path::PathBuf {
+    #[cfg(feature = "integrator")]
+    std::fs::write(dir.join("grid.esm"), GRID).unwrap();
+    let rc = dir.join("run.json");
+    std::fs::write(
+        &rc,
+        r#"{"esm_integrator": "0.1.0", "model": "grid.esm",
+            "time": {"start": 0, "end": 1},
+            "schedule": "auto", "step": {"dt": 0.25}}"#,
+    )
+    .unwrap();
+    rc
+}
+
+#[cfg(not(feature = "integrator"))]
+#[test]
+fn plan_and_run_are_refused_by_a_build_without_the_integrator() {
+    let dir = tempfile::tempdir().unwrap();
+    let rc = inputs(dir.path());
+    let out = esm(&["plan", rc.to_str().unwrap(), "-o", "plan"]);
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out).contains("--features integrator"),
+        "{}",
+        stderr(&out)
+    );
+    let out = esm(&["run", "plan"]);
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out).contains("--features integrator"),
+        "{}",
+        stderr(&out)
+    );
+}
+
+#[cfg(feature = "integrator")]
+mod integrator {
+    use super::*;
+    use serde_json::Value;
+
+    fn plan(dir: &Path, extra: &[&str]) -> std::path::PathBuf {
+        let rc = inputs(dir);
+        let plan = dir.join("plan");
+        let mut args = vec!["plan", rc.to_str().unwrap(), "-o", plan.to_str().unwrap()];
+        args.extend_from_slice(extra);
+        let out = esm(&args);
+        assert!(out.status.success(), "{}", stderr(&out));
+        plan
+    }
+
+    fn read(path: &Path) -> Value {
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn plan_writes_the_plan_and_its_states() {
+        let dir = tempfile::tempdir().unwrap();
+        let plan = plan(dir.path(), &[]);
+        assert!(plan.join("plan.json").is_file());
+        let states = read(&plan.join("states.json"));
+        assert_eq!(states["states"]["Ramp.c"], serde_json::json!(["x", "y"]));
+        assert_eq!(states["states"]["Ramp.s"], serde_json::json!([]));
+        assert_eq!(states["index_sets"], serde_json::json!({"x": 3, "y": 2}));
+        let model = Path::new(states["model"].as_str().unwrap());
+        assert!(
+            model.is_absolute() && model.ends_with("grid.esm"),
+            "{model:?}"
+        );
+    }
+
+    /// Every cell at every output time, in the documented layout: one array
+    /// per time, column-major over the shape.
+    #[test]
+    fn run_writes_every_state_at_every_macro_step() {
+        let dir = tempfile::tempdir().unwrap();
+        let plan = plan(dir.path(), &[]);
+        let out_json = dir.path().join("out.json");
+        let out = esm(&[
+            "run",
+            plan.to_str().unwrap(),
+            "-o",
+            out_json.to_str().unwrap(),
+        ]);
+        assert!(out.status.success(), "{}", stderr(&out));
+        let v = read(&out_json);
+        let t: Vec<f64> = v["time"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x.as_f64().unwrap())
+            .collect();
+        assert_eq!(t, [0.0, 0.25, 0.5, 0.75, 1.0]);
+        assert_eq!(
+            v["states"]["Ramp.c"]["shape"],
+            serde_json::json!(["x", "y"])
+        );
+        let c = v["states"]["Ramp.c"]["values"].as_array().unwrap();
+        for (ti, row) in t.iter().zip(c) {
+            let row: Vec<f64> = row
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|x| x.as_f64().unwrap())
+                .collect();
+            assert_eq!(row.len(), 6);
+            for j in 1..=2 {
+                for i in 1..=3 {
+                    let got = row[(i - 1) + 3 * (j - 1)];
+                    let want = (i as f64 + 10.0 * j as f64) * ti;
+                    assert!(
+                        (got - want).abs() < 1e-9,
+                        "c[{i},{j}]({ti}) = {got}, want {want}"
+                    );
+                }
+            }
+        }
+        let s = &v["states"]["Ramp.s"]["values"];
+        assert!((s[4][0].as_f64().unwrap() - 3.0).abs() < 1e-9, "{s}");
+    }
+
+    #[test]
+    fn run_writes_only_the_states_asked_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let plan = plan(dir.path(), &[]);
+        let out_json = dir.path().join("out.json");
+        let out = esm(&[
+            "run",
+            plan.to_str().unwrap(),
+            "--state",
+            "Ramp.s",
+            "-o",
+            out_json.to_str().unwrap(),
+        ]);
+        assert!(out.status.success(), "{}", stderr(&out));
+        let v = read(&out_json);
+        let keys: Vec<&String> = v["states"].as_object().unwrap().keys().collect();
+        assert_eq!(keys, ["Ramp.s"]);
+
+        let out = esm(&["run", plan.to_str().unwrap(), "--state", "Ramp.q"]);
+        assert!(!out.status.success());
+        assert!(stderr(&out).contains("no such state"), "{}", stderr(&out));
+    }
+
+    /// Without --output, the end-of-run summary.
+    #[test]
+    fn run_without_output_prints_a_summary() {
+        let dir = tempfile::tempdir().unwrap();
+        let plan = plan(dir.path(), &[]);
+        let out = esm(&["run", plan.to_str().unwrap()]);
+        assert!(out.status.success(), "{}", stderr(&out));
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(stdout.contains("At t = 1 s"), "{stdout}");
+        // c[3,2] = 23 t is the largest cell at t = 1.
+        assert!(stdout.contains("2.30000e1"), "{stdout}");
+    }
+
+    /// --start and --end replace the run configuration's interval.
+    #[test]
+    fn plan_takes_the_interval_from_the_command_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let plan = plan(dir.path(), &["--start", "0", "--duration", "0.5"]);
+        let out_json = dir.path().join("out.json");
+        let out = esm(&[
+            "run",
+            plan.to_str().unwrap(),
+            "-o",
+            out_json.to_str().unwrap(),
+        ]);
+        assert!(out.status.success(), "{}", stderr(&out));
+        let v = read(&out_json);
+        assert_eq!(v["time"], serde_json::json!([0.0, 0.25, 0.5]));
+    }
+
+    /// --start alone keeps the run configuration's end.
+    #[test]
+    fn plan_start_alone_keeps_the_configured_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let plan = plan(dir.path(), &["--start", "0.5"]);
+        let out_json = dir.path().join("out.json");
+        let out = esm(&[
+            "run",
+            plan.to_str().unwrap(),
+            "-o",
+            out_json.to_str().unwrap(),
+        ]);
+        assert!(out.status.success(), "{}", stderr(&out));
+        let v = read(&out_json);
+        assert_eq!(v["time"], serde_json::json!([0.5, 0.75, 1.0]));
+    }
+
+    /// A `states.json` written for another plan is refused, not used to
+    /// label this one.
+    #[test]
+    fn run_refuses_a_states_file_of_another_plan() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = plan(dir.path(), &[]);
+        let other = tempfile::tempdir().unwrap();
+        let b = plan(other.path(), &["--end", "0.5"]);
+        std::fs::copy(b.join("states.json"), a.join("states.json")).unwrap();
+        let out = esm(&["run", a.to_str().unwrap()]);
+        assert!(!out.status.success());
+        assert!(
+            stderr(&out).contains("written for another plan.json"),
+            "{}",
+            stderr(&out)
+        );
+    }
+
+    #[test]
+    fn a_malformed_url_override_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let plan = plan(dir.path(), &[]);
+        let out = esm(&["run", plan.to_str().unwrap(), "--url", "nei"]);
+        assert!(!out.status.success());
+        assert!(stderr(&out).contains("SOURCE=TEMPLATE"), "{}", stderr(&out));
+    }
+}

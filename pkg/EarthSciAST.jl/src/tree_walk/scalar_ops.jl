@@ -61,6 +61,7 @@ const _SUBSCRIPT_OPS = Dict{String, UnitRange{Int}}(
     "/" => 2:2, "floor" => 1:1, "ceil" => 1:1, "mod" => 2:2,
     "max" => 2:typemax(Int), "min" => 2:typemax(Int), "ifelse" => 3:3,
     "<" => 2:2, "<=" => 2:2, ">" => 2:2, ">=" => 2:2, "==" => 2:2, "!=" => 2:2,
+    "and" => 2:typemax(Int), "or" => 2:typemax(Int), "not" => 1:1,
 )
 for (_n, _ar) in _SUBSCRIPT_OPS
     _s = _op_spec(_n)
@@ -117,7 +118,8 @@ const _SUBSCRIPT_OP_ARITY = Dict{Symbol, UnitRange{Int}}(Symbol(k) => v for (k, 
 Evaluate the subscript operator `op` over the operand list `c`, the one
 definition the integer evaluators share: `ev(x)::Int` evaluates an operand, and
 `quotient(x)` returns the operand pair of `x` when `x` is a two-operand `/`
-(for `floor`/`ceil`), else `nothing`. `ifelse` evaluates only the taken branch.
+(for `floor`/`ceil`), else `nothing`. `ifelse` evaluates only the taken branch,
+and `and`/`or` stop at the first operand that decides them.
 `nothing` when `op` is not a subscript operator.
 """
 function _subscript_eval_op(op::Symbol, c, ev::E, quotient::Q) where {E, Q}
@@ -132,6 +134,21 @@ function _subscript_eval_op(op::Symbol, c, ev::E, quotient::Q) where {E, Q}
         return _subscript_rounded_quotient(op, ev(q[1]), ev(q[2]))
     elseif op === :neg || (op === :- && length(c) == 1)
         return -ev(c[1])
+    elseif op === :not
+        return Int(ev(c[1]) == 0)
+    elseif op === :and
+        # Left to right, stopping at the first false operand, as the walk's
+        # guarded `and` reads them (`and(k > 1, a[k - 1] > 0)` at `k = 1`
+        # reads no `a[0]`).
+        for x in c
+            ev(x) == 0 && return 0
+        end
+        return 1
+    elseif op === :or
+        for x in c
+            ev(x) != 0 && return 1
+        end
+        return 0
     end
     acc = ev(c[1])
     for i in 2:length(c)
@@ -145,7 +162,7 @@ function _index_int(n::_Node, counter = getindex)::Int
     if k === _NK_LOOPVAR
         return counter(n.payload::Base.RefValue{Int})
     elseif k === _NK_LITERAL
-        return round(Int, n.literal)
+        return _runtime_sub(n.literal)
     elseif k === _NK_CONST_GATHER || k === _NK_LIVE_GATHER
         # Each subscript is resolved on its OWN axis (`_const_gather_sub`,
         # node.jl): checking only the linearized offset lets an overflow on a
@@ -156,7 +173,7 @@ function _index_int(n::_Node, counter = getindex)::Int
             sub = _const_gather_sub(cg, d, _index_int(n.children[d], counter))
             off += (sub - 1) * cg.strides[d]
         end
-        return round(Int, @inbounds cg.flat[off])
+        return _runtime_sub(@inbounds cg.flat[off])
     elseif k === _NK_OP
         v = _subscript_eval_op(
             n.op, n.children, x -> _index_int(x, counter),

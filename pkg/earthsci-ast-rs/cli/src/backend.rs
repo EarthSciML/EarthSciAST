@@ -165,7 +165,6 @@ mod integrator {
     use super::{Backend, IntegratorOptions, SimulateRun};
     use earthsci_ast::extension::simulate::fixed_step_output_times;
     use earthsci_ast::{ReturnCode, Solution, SolutionMetadata};
-    use earthsci_integrator::config::parse_duration;
     use earthsci_integrator::forcing::DataOptions;
     use earthsci_integrator::planned::load_plan_with;
     use earthsci_integrator::schedule::RunSpec;
@@ -225,23 +224,17 @@ mod integrator {
                 .write(&dir)
                 .map_err(|e| format!("writing the plan to {}: {e}", dir.display()))?;
 
+            // The download cache `esm run` reads a plan's data through.
             let data = DataOptions {
                 model: Some(model),
+                cache_dir: crate::data_sources::integrator_cache_dir(None),
                 ..Default::default()
             };
             let lp = load_plan_with::<f64>(&dir, &data).map_err(|e| e.to_string())?;
             // Labeled before integrating, so a state that cannot be labeled is
             // refused before the run rather than after it.
             let (names, dofs) = columns(run.prob, &planned.model, &lp.state_dofs, lp.problem.n)?;
-            // A fixed step, in seconds or as a duration (`"15 min"`).
-            let step_dt = lp
-                .run_config
-                .step
-                .as_ref()
-                .and_then(|s| s.dt.as_ref())
-                .map(parse_duration)
-                .transpose()
-                .map_err(|e| format!("step.dt: {e}"))?;
+            let step_dt = crate::plan_run::fixed_step(&lp.run_config)?;
             let saveat = fixed_step_output_times(step_dt, lp.tspan)?;
             let spec = RunSpec::<f64>::with_problem_and_tstops(
                 lp.problem,

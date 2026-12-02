@@ -1,0 +1,55 @@
+{
+  "fixture": "runtime_gather_rounding",
+  "reference_binding": "julia",
+  "reference_compiler": "interpreter",
+  "assertions": [
+    {
+      "test_id": "gathers",
+      "assertion_idx": 1,
+      "variable": "g_05",
+      "actual": 10.0
+    },
+    {
+      "test_id": "gathers",
+      "assertion_idx": 2,
+      "variable": "g_15",
+      "actual": 20.0
+    },
+    {
+      "test_id": "gathers",
+      "assertion_idx": 3,
+      "variable": "g_25",
+      "actual": 30.0
+    },
+    {
+      "test_id": "gathers",
+      "assertion_idx": 4,
+      "variable": "rate_45",
+      "actual": 0.0
+    },
+    {
+      "test_id": "gathers",
+      "assertion_idx": 5,
+      "variable": "rate_pos_inf",
+      "actual": 0.0
+    },
+    {
+      "test_id": "gathers",
+      "assertion_idx": 6,
+      "variable": "rate_neg_inf",
+      "actual": 0.0
+    },
+    {
+      "test_id": "gathers",
+      "assertion_idx": 7,
+      "variable": "rate_nan",
+      "actual": 0.0
+    },
+    {
+      "test_id": "gathers",
+      "assertion_idx": 8,
+      "variable": "c_25",
+      "actual": 3.0
+    }
+  ]
+}

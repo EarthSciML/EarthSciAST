@@ -1621,6 +1621,17 @@ impl TapeBuilder<'_> {
         Some((Arc::clone(&frame.cols[ci]), frame.len))
     }
 
+    /// The loop symbols of the open tuple list `id` (its output indices,
+    /// then its contracted names); none when no such list is open.
+    pub(super) fn tuple_column_names(&self, id: u32) -> &[String] {
+        self.rule
+            .tuple_frames
+            .iter()
+            .rev()
+            .find(|f| f.id == id)
+            .map_or(&[], |f| &f.names)
+    }
+
     /// Open a tuple frame of its own over `len` tuples whose loop symbols are
     /// `names` with the columns `cols`: a called function's copy of the
     /// columns its caller's list binds ([`super::calls`]). Its id, the

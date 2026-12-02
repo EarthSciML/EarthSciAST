@@ -50,6 +50,63 @@ impl<'m> TapeBuilder<'m> {
         })
     }
 
+    /// The bounds of the `makearray` the operator reference `node` denotes:
+    /// its instance body, directly or through further references, when that
+    /// is a makearray with integer regions. (A reference whose value is an
+    /// array literal never reaches here: it is replaced by the literal before
+    /// the build.)
+    fn reference_makearray_bounds(&self, node: &Arc<ExpressionNode>) -> Option<MakearrayBounds> {
+        if node.op != crate::operator_refs::APPLY_OP {
+            return None;
+        }
+        let inst = self.ops?.instance_of_node(node).ok()?;
+        match &inst.body {
+            Expr::Operator(b) if b.op == "makearray" => {
+                MakearrayBounds::of(b.regions.as_ref()?).ok()
+            }
+            Expr::Operator(b) => self.reference_makearray_bounds(b),
+            _ => None,
+        }
+    }
+
+    /// Whether the operator reference `node`, read (or passed) in `bx`, is a
+    /// whole array to lower once ([`Self::lower_call_wholesale`]) and read at
+    /// its subscripts, the array the oracle's call evaluates: its value is a
+    /// `makearray` (through any chain of references) that is the same array
+    /// at every cell ([`Self::same_array_at_every_cell`]), and `bx` is not
+    /// the makearray's own bounding box. Lowered over the box, the makearray
+    /// is placed at the box's coordinates, which is that array only when the
+    /// box is its bounding box, both starting at 1: a box of another rank is
+    /// refused, and one of other extents or origin is another array (or one
+    /// a called function does not take). That one box keeps the positional
+    /// route.
+    ///
+    /// The whole-array call lowers its bindings with no box, so a reference
+    /// that reads a contraction index bound at this term (a value the box
+    /// carries) keeps the positional route too.
+    pub(super) fn reference_to_whole_makearray(
+        &self,
+        node: &Arc<ExpressionNode>,
+        bx: &LBox,
+    ) -> bool {
+        if node.op != crate::operator_refs::APPLY_OP {
+            return false;
+        }
+        let e = Expr::Operator(node.clone());
+        if !self.same_array_at_every_cell(&e, bx)
+            || bx.cnames.iter().any(|s| mentions_unshadowed(&e, s))
+        {
+            return false;
+        }
+        let Some(bounds) = self.reference_makearray_bounds(node) else {
+            return false;
+        };
+        let in_place = bx.tuple == 0
+            && bounds.lo.iter().chain(&bx.lo).all(|&l| l == 1)
+            && bx.shape == bounds.shape();
+        !in_place
+    }
+
     /// Lower an `index` gather, classifying each axis with the shared axis
     /// analyses ([`classify_axis_role`]). Everything is static except the
     /// source data.
@@ -95,9 +152,7 @@ impl<'m> TapeBuilder<'m> {
             // A makearray [`Self::lower_index_of_makearray`] left here is the
             // same array at every cell.
             Expr::Operator(ma)
-                if ma.op == "makearray"
-                    && self.per_cell_makearray_box(bx)
-                    && !makearray_reads_box(ma, bx) =>
+                if ma.op == "makearray" && self.same_array_at_every_cell(&node.args[0], bx) =>
             {
                 self.lower_makearray_once(ma, bx)?
             }
@@ -120,6 +175,11 @@ impl<'m> TapeBuilder<'m> {
             // Likewise an elementwise combination one of whose operands is a
             // shape op (the bare `a + reshape(b, [1, 3])` spelling).
             base @ Expr::Operator(_) if mentions_shape_op(base) => self.lower_wholesale(base)?,
+            // Likewise a reference whose value is such a makearray, unless
+            // the box is the makearray's own bounding box.
+            Expr::Operator(r) if self.reference_to_whole_makearray(r, bx) => {
+                self.lower_call_wholesale(r)?
+            }
             base => self.lower_expr(base, bx)?,
         };
         let n = node.args.len() - 1;
@@ -1191,6 +1251,9 @@ impl<'m> TapeBuilder<'m> {
                         Value::Array(a) => self.const_literal_array(lit, &a, Some(bx))?,
                         Value::Scalar(s) => LV::Lit(s),
                     },
+                    Expr::Operator(r) if self.reference_to_whole_makearray(r, bx) => {
+                        self.lower_call_wholesale(r)?
+                    }
                     other => self.lower_expr(other, bx)?,
                 };
                 let Some((shape, origin)) = self.lv_box(&lv) else {
