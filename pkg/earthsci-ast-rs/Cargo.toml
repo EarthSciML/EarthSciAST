@@ -1,8 +1,15 @@
 # The library and the `esm` command-line tool (`cli/`, crate
 # `earthsci-ast-cli`). A bare `cargo build` / `cargo test` here still selects
-# only the library, the root package; name the tool with `-p earthsci-ast-cli`.
+# only the library, the root package; name the tool with `-p`.
+#
+# The browser build (`wasm/`, crate `earthsci-ast-wasm`) is a workspace of its
+# own, with its own `[patch.crates-io]` and lock: as a member here it would turn
+# on the library's `wasm` feature (and link EarthSciIntegrator) in every
+# `--workspace` build and test, through feature unification. Build it with
+# `--manifest-path wasm/Cargo.toml`.
 [workspace]
 members = [".", "cli"]
+exclude = ["wasm"]
 
 # EarthSciIntegrator, behind the CLI's `integrator` feature, depends on
 # `earthsci-ast` from crates.io. Within the workspace, point that dependency

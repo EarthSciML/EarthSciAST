@@ -519,7 +519,13 @@ jobs:
         if: matrix.rust == 'stable'
         env:
           RUSTFLAGS: --cfg getrandom_backend="wasm_js"
-        run: cargo build --target wasm32-unknown-unknown --features wasm --verbose
+        run: |
+          cargo build --target wasm32-unknown-unknown --features wasm --verbose
+          # The browser build docs.yml serves (crate `earthsci-ast-wasm`): the
+          # library's wasm API plus EarthSciIntegrator's plan and run. A
+          # workspace of its own (see its Cargo.toml), so named by manifest;
+          # it shares this workspace's target directory.
+          cargo build --target wasm32-unknown-unknown --manifest-path wasm/Cargo.toml --target-dir target --verbose
 
       - name: Run WASM test suite
         if: matrix.rust == 'stable'
@@ -538,6 +544,9 @@ jobs:
           # NOT the native-only unit/integration tests (filesystem / tempfiles /
           # native s2 C++ kernel), which cannot compile for wasm32.
           cargo test --target wasm32-unknown-unknown --features wasm --test wasm_suite
+          # EarthSciIntegrator planning and running under wasm32. Its lock
+          # pins the same `wasm-bindgen` as this workspace's.
+          cargo test --target wasm32-unknown-unknown --manifest-path wasm/Cargo.toml --target-dir target --test integrator
 
       - name: Run Rust tests
         # stable and beta test the whole surface. The MSRV leg names every

@@ -163,6 +163,7 @@ impl Backend for Diffsol {
 #[cfg(feature = "integrator")]
 mod integrator {
     use super::{Backend, IntegratorOptions, SimulateRun};
+    use earthsci_ast::extension::simulate::fixed_step_output_times;
     use earthsci_ast::{ReturnCode, Solution, SolutionMetadata};
     use earthsci_integrator::forcing::DataOptions;
     use earthsci_integrator::planned::load_plan_with;
@@ -234,7 +235,7 @@ mod integrator {
             // refused before the run rather than after it.
             let (names, dofs) = columns(run.prob, &planned.model, &lp.state_dofs, lp.problem.n)?;
             let step_dt = crate::plan_run::fixed_step(&lp.run_config)?;
-            let saveat = crate::plan_run::output_times(step_dt, lp.tspan);
+            let saveat = fixed_step_output_times(step_dt, lp.tspan)?;
             let spec = RunSpec::<f64>::with_problem_and_tstops(
                 lp.problem,
                 &lp.run_config,

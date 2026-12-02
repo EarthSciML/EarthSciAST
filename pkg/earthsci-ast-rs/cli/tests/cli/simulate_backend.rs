@@ -228,6 +228,40 @@ mod integrator {
         }
     }
 
+    /// A run configuration's `step.dt` written as a duration reports every
+    /// macro-step boundary, as the same step in seconds does. (The planner
+    /// writes the step in seconds today; the backend reads a duration too.)
+    #[test]
+    fn a_duration_step_reports_every_boundary() {
+        let dir = tempfile::tempdir().unwrap();
+        let doc = document(dir.path());
+        let name = doc.file_name().unwrap().to_str().unwrap();
+        let rc = dir.path().join("run.json");
+        std::fs::write(
+            &rc,
+            format!(
+                r#"{{"esm_integrator": "0.1.0", "model": "{name}", "schedule": "auto", "step": {{"dt": "0.5 s"}}}}"#
+            ),
+        )
+        .unwrap();
+        let out_json = dir.path().join("out.json");
+        let out = esm(&[
+            "simulate",
+            doc.to_str().unwrap(),
+            "--time",
+            "2",
+            "--backend",
+            "integrator",
+            "--run-config",
+            rc.to_str().unwrap(),
+            "-o",
+            out_json.to_str().unwrap(),
+        ]);
+        assert!(out.status.success(), "{}", stderr(&out));
+        let (t, _, _) = trajectory(&out_json);
+        assert_eq!(t, [0.0, 0.5, 1.0, 1.5, 2.0]);
+    }
+
     #[test]
     fn a_run_config_for_another_document_is_refused() {
         let dir = tempfile::tempdir().unwrap();

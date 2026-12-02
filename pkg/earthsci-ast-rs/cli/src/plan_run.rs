@@ -89,30 +89,10 @@ pub(crate) fn fixed_step(
         .map_err(|_| format!("step.dt {dt} is not a positive, finite duration"))
 }
 
-/// Output at every macro-step boundary under a fixed `step.dt`, and at the
-/// end of the run otherwise. Under a fixed step an output time must fall on a
-/// boundary (EarthSciIntegrator spec/run-config.md §8 rule 9), so these
-/// always do.
-#[cfg(feature = "integrator")]
-pub(crate) fn output_times(dt: Option<f64>, tspan: (f64, f64)) -> Option<Vec<f64>> {
-    let dt = dt?;
-    let mut t = Vec::new();
-    let mut k = 1u64;
-    loop {
-        let tk = tspan.0 + k as f64 * dt;
-        if tk >= tspan.1 - 100.0 * f64::EPSILON * tspan.1.abs().max(1.0) {
-            t.push(tspan.1);
-            break;
-        }
-        t.push(tk);
-        k += 1;
-    }
-    Some(t)
-}
-
 #[cfg(feature = "integrator")]
 mod imp {
-    use super::{STATES_FILE, fail, output_times};
+    use super::{STATES_FILE, fail};
+    use earthsci_ast::extension::simulate::fixed_step_output_times;
     use earthsci_integrator::forcing::DataOptions;
     use earthsci_integrator::planned::load_plan_with;
     use earthsci_integrator::schedule::RunSpec;
@@ -477,7 +457,7 @@ mod imp {
         }
 
         let step_dt = super::fixed_step(&lp.run_config).map_err(fail)?;
-        let saveat = output_times(step_dt, lp.tspan);
+        let saveat = fixed_step_output_times(step_dt, lp.tspan).map_err(fail)?;
         let tspan = lp.tspan;
         let state_dofs = lp.state_dofs.clone();
         let spec = RunSpec::<f64>::with_problem_and_tstops(
