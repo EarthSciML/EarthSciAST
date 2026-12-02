@@ -99,6 +99,8 @@ mod earthscidata_loader_coverage;
 mod elementwise_lift_equation_order;
 #[path = "elementwise_observed_gather_conformance.rs"]
 mod elementwise_observed_gather_conformance;
+#[path = "elementwise_observed_size1.rs"]
+mod elementwise_observed_size1;
 #[path = "esio_document_cadence.rs"]
 mod esio_document_cadence;
 #[path = "esio_provider_bridge.rs"]
@@ -233,6 +235,8 @@ mod one_operator_type;
 mod op_name_namespace;
 #[path = "operator_compose_merge_conformance.rs"]
 mod operator_compose_merge_conformance;
+#[path = "operator_param_unread_conformance.rs"]
+mod operator_param_unread_conformance;
 #[path = "operator_validation.rs"]
 mod operator_validation;
 #[path = "out_of_line_templates_conformance.rs"]

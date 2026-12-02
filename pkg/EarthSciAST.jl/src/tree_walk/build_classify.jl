@@ -50,13 +50,13 @@
 #     hard-errors as the pipeline-violation guard requires. No-op for a model
 #     without a whole-array D.
 # Returns `(equations, folded_array_obs)`.
-function _prepare_model_equations(model::Model; vi_vars::Set{String} = Set{String}())
+function _prepare_model_equations(model::Model; vi_vars::Set{String} = Set{String}(), index_sets = nothing)
     # esm 1.0.0: an observed unknown's defining right-hand side IS an equation
     # (esm-spec §6.3), so there is no variable-level `expression` left to
     # synthesize an equation from — the list is already complete.
     equations = model.equations
     equations = _normalize_indexed_observed_lhs(equations, model; vi_vars = vi_vars)
-    equations, folded_array_obs = _fold_elementwise_array_observeds(equations, model)
+    equations, folded_array_obs = _fold_elementwise_array_observeds(equations, model; index_sets = index_sets)
     let var_shapes = Dict{String, Vector{String}}()
         for (n, v) in model.variables
             v.shape === nothing && continue

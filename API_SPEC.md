@@ -486,7 +486,8 @@ Per-binding decorations, sanctioned under §2.2:
 carries `schema_errors`, `structural_errors`, `unit_warnings`, `warnings`, and
 `is_valid`. `warnings` holds advisory `ValidationWarning` records (`code`,
 `path`, `message`) that are not about units, such as
-`key_precision_unspecified` (esm-spec §11.3.3 P8); like `unit_warnings` they
+`key_precision_unspecified` (esm-spec §11.3.3 P8) and `operator_param_unread`
+(esm-spec §9.6.1); like `unit_warnings` they
 never change `is_valid`. Total: it reports, it does not raise.
 
 **Today:** all five export it, all five take only a **typed (loaded)

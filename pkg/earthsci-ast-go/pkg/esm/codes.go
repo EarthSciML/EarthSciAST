@@ -365,6 +365,9 @@ const (
 	CodePrecisionChoiceConflict = "precision_choice_conflict"
 	// CodeKeyPrecisionUnspecified: a variable with unspecified precision is used as a key (§11.3.3 P8).
 	CodeKeyPrecisionUnspecified = "key_precision_unspecified"
+	// CodeOperatorParamUnread: a definition parameter its body never names, a
+	// validation warning (esm-spec §9.6.1, §9.6.6).
+	CodeOperatorParamUnread = "operator_param_unread"
 	// CodeToleranceBelowWorkingPrecision: a relative tolerance below 2⁻²² for
 	// a Float32 state (esm-spec §11.3.2), or for binary32 state storage chosen
 	// by an external consumer (§11.3.3 P7). Go does not integrate, so it never

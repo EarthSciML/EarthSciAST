@@ -397,6 +397,41 @@ end
     end
 end
 
+# The same with `aw0` filed as a state, as a system built outside `flatten`
+# may file a name a bare equation defines (EarthSciIntegrator's derived
+# documents): with no `D` equation it is an observed all the same, so the
+# selection does not refuse the `ic` as reading a state.
+@testset "program_build: a field ic that reads an algebraically defined state" begin
+    flat = EarthSciAST.flatten(EarthSciAST.load_document(_pbt_ic_observed_doc(false)))
+    obs = copy(flat.observed_variables)
+    states = copy(flat.state_variables)
+    states["K.aw0"] = pop!(obs, "K.aw0")
+    filed = EarthSciAST.FlattenedSystem(flat; state_variables = states, observed_variables = obs)
+    shared = esm_problem(filed, (0.0, 1.0); compiler = :native, program_build = true)
+    @test shared.u0 == [0.9, 0.8, 0.9, 0.8, 0.9, 0.8]
+    # The classification the selection reads is the one `compiler = :mtk`
+    # refuses by (`_refuse_flat_ic_trajectory_reads`), so that compiler does
+    # not refuse an initialization equation reading `aw0` either.
+    # ModelingToolkit is not loaded here; the refusal is the function its
+    # compiler calls.
+    E = EarthSciAST
+    init = E.Equation[E.Equation(E.OpExpr("ic", E.ASTExpr[E.VarExpr("K.aw")]), E.VarExpr("K.aw0"))]
+    @test E._algebraic_states(filed) == Set(["K.aw0"])
+    @test E._refuse_flat_ic_trajectory_reads(E.FlattenedSystem(filed; initialization_equations = init)) === nothing
+    # A derivative of `aw0` in a form no pass names keeps it a state, so the
+    # equation reading it is refused as reading a trajectory.
+    odd = E.OpExpr("*", E.ASTExpr[E.NumExpr(2.0), E.OpExpr("D", E.ASTExpr[E.VarExpr("K.aw0")]; wrt = "t")])
+    diffed = E.FlattenedSystem(
+        filed; equations = E.Equation[filed.equations; E.Equation(odd, E.NumExpr(0.0))],
+        equation_contributions = [
+            filed.equation_contributions; [[E.Contribution(E.NumExpr(0.0), E.TermOrigin[])]]
+        ],
+        initialization_equations = init
+    )
+    @test isempty(E._algebraic_states(diffed))
+    @test_throws E.SimulateError E._refuse_flat_ic_trajectory_reads(diffed)
+end
+
 # A field `ic(aw) ~ aw0` whose observed `aw0 = rh * c` over `lev` is written
 # elementwise (no `faq`), over parameters (EarthSciAST#841): `aw` over
 # `lev × bin` (the start repeats along `bin`) or over `lev`, `aw0`'s own shape,

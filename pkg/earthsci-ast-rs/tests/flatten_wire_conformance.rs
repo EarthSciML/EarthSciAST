@@ -349,7 +349,7 @@ fn case_entries() -> serde_json::Map<String, Value> {
     let cases: Value =
         serde_json::from_str(&std::fs::read_to_string(dir.join("cases.json")).unwrap()).unwrap();
     let cases = cases["cases"].as_array().unwrap();
-    assert_eq!(cases.len(), 8);
+    assert_eq!(cases.len(), 9);
     cases
         .iter()
         .map(|c| (c["name"].as_str().unwrap().to_string(), c.clone()))

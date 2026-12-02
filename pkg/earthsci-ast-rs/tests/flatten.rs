@@ -1596,3 +1596,94 @@ fn nested_subsystems_are_lowered_into_the_parent() {
     // cross-component reference, so it lifts to the lowered name.
     assert_eq!(rendered_rhs(&flat, "Outer.x"), json!("Outer.Inner.y"));
 }
+
+// A `param_to_var` map reaches the guesses (esm-spec §6.2): a model with no
+// time derivative spells one as an initialization equation (EqWeFiC's MOSAIC
+// Kelvin `aw ~ aw0`, `aw0` fed by a `param_to_var` map), which kept reading
+// the removed parameter.
+#[test]
+fn flatten_variable_map_param_to_var_reaches_the_guesses() {
+    let doc = json!({
+        "esm": "2.5.0", "metadata": {"name": "g"},
+        "models": {
+            "K": {
+                "variables": {
+                    "aw": {"type": "unknown"},
+                    "aw0": {"type": "parameter", "default": 0.5}
+                },
+                "equations": [{"lhs": 0.0, "rhs": {"op": "-", "args": ["aw0", "aw"]}}],
+                "guesses": {"aw": {"op": "*", "args": [2.0, "aw0"]}}
+            },
+            "S": {
+                "variables": {"src": {"type": "unknown"}},
+                "equations": [{"lhs": "src", "rhs": 0.25}]
+            }
+        },
+        "coupling": [{"type": "variable_map", "from": "S.src", "to": "K.aw0", "transform": "param_to_var"}]
+    });
+    let file = earthsci_ast::load_string(&doc.to_string()).unwrap();
+    let flat = flatten(&file).unwrap();
+    let g = serde_json::to_value(&flat.guesses["K.aw"]).unwrap();
+    assert_eq!(g["args"][1], json!("S.src"), "the guess: {g}");
+}
+
+// A renaming `operator_compose` merge reaches the guesses (esm-spec §6.2): a
+// guess filed under the merged-away name (`Photo.O3`, merged into
+// `Chem.ozone`) moves to the name that survives, and a guess reading it reads
+// the survivor. A guess the survivor carries itself outranks the moved one.
+#[test]
+fn operator_compose_merge_rekeys_the_guesses() {
+    fn doc(chem_guess: bool) -> serde_json::Value {
+        let mut d = json!({
+            "esm": "2.0.0", "metadata": {"name": "T"},
+            "models": {
+                "Chem": {
+                    "variables": {
+                        "ozone": {"type": "unknown", "default": 1.0},
+                        "k": {"type": "parameter", "default": 0.5}
+                    },
+                    "equations": [{"lhs": {"op": "D", "args": ["ozone"], "wrt": "t"}, "rhs": "k"}]
+                },
+                "Photo": {
+                    "variables": {
+                        "O3": {"type": "unknown", "default": 1.0},
+                        "y": {"type": "unknown"},
+                        "j": {"type": "parameter", "default": 2.0}
+                    },
+                    "equations": [
+                        {"lhs": {"op": "D", "args": ["O3"], "wrt": "t"},
+                         "rhs": {"op": "*", "args": ["j", "O3"]}},
+                        {"lhs": 0.0, "rhs": {"op": "-", "args": ["y", "O3"]}}
+                    ],
+                    "guesses": {
+                        "O3": {"op": "*", "args": [2.0, "j"]},
+                        "y": {"op": "*", "args": [3.0, "O3"]}
+                    }
+                }
+            },
+            "coupling": [
+                {"type": "operator_compose", "systems": ["Chem", "Photo"],
+                 "translate": {"Chem.ozone": "Photo.O3"}}
+            ]
+        });
+        if chem_guess {
+            d["models"]["Chem"]["guesses"] = json!({"ozone": 7.0});
+        }
+        d
+    }
+    let flat = flatten(&earthsci_ast::load_string(&doc(false).to_string()).unwrap()).unwrap();
+    assert!(
+        !flat.guesses.contains_key("Photo.O3"),
+        "guesses: {:?}",
+        flat.guesses.keys()
+    );
+    let g = serde_json::to_value(&flat.guesses["Chem.ozone"]).unwrap();
+    assert_eq!(g["args"][1], json!("Photo.j"), "the guess: {g}");
+    let y = serde_json::to_value(&flat.guesses["Photo.y"]).unwrap();
+    assert_eq!(y["args"][1], json!("Chem.ozone"), "the guess: {y}");
+
+    let flat = flatten(&earthsci_ast::load_string(&doc(true).to_string()).unwrap()).unwrap();
+    assert!(!flat.guesses.contains_key("Photo.O3"));
+    let g = serde_json::to_value(&flat.guesses["Chem.ozone"]).unwrap();
+    assert_eq!(g.as_f64(), Some(7.0), "the guess: {g}");
+}

@@ -509,9 +509,38 @@ function _tpl_structural_refs(tt::_TplTable, e::ASTExpr, memo::IdDict{OpExpr, AS
     r = get(memo, e, nothing)
     r === nothing || return r
     r = map_children(c -> _tpl_structural_refs(tt, c, memo), e)
-    _tpl_is_call(r) && (r = _tpl_structural_ref(tt, r::OpExpr))
+    if _tpl_is_call(r)
+        lit = _tpl_const_array_literal(tt, (r::OpExpr).name)
+        r = lit === nothing ? _tpl_structural_ref(tt, r::OpExpr) : lit
+    end
     memo[e] = r
     return r
+end
+
+# The array `const` the template `name` evaluates to, when its body is one
+# (directly, or a reference to such a template): by esm-spec §9.6.4 rule 2 a
+# reference to it denotes that literal, so it is read as the literal is,
+# wherever it stands (an `index` base, an array parameter's binding, a whole
+# array, an elementwise operand), with the literal's out-of-range policy
+# (CONFORMANCE_SPEC §5.5.5). One node per template, shared by every site.
+function _tpl_const_array_literal(tt::_TplTable, name)
+    name isa AbstractString || return nothing
+    memo = get!(() -> Dict{String, Any}(), tt.root_memos, :const_array_literal)
+    haskey(memo, name) && return memo[name]
+    memo[String(name)] = nothing
+    (tt.reg !== nothing && haskey(tt.reg, name)) || return nothing
+    raw = _TemplateDecl(tt.reg[name]).body
+    _is_object(raw) || return nothing
+    op = _raw_get(raw, "op")
+    lit = if op == "const"
+        e = expression_from_json(raw)
+        e isa OpExpr && e.value isa AbstractVector ? e : nothing
+    elseif op == APPLY_EXPRESSION_TEMPLATE_OP
+        _tpl_const_array_literal(tt, _raw_get(raw, "name"))
+    else
+        nothing
+    end
+    return memo[String(name)] = lit
 end
 
 # The names `e` reads as variable leaves and does not bind itself, sentinels

@@ -42,6 +42,7 @@ import type {
   StructuralError,
 } from './types.js'
 import { unspecifiedKeys } from '../precision.js'
+import { unreadOperatorParams } from './operator-param-checks.js'
 import { isInlineModel } from './expr-utils.js'
 import {
   implicitNames,
@@ -689,6 +690,11 @@ function validateAny(data: string | object, options: ValidateOptions = {}): Vali
         // (esm-spec §11.3.3 P8): advisory.
         for (const site of unspecifiedKeys(esmFile)) {
           warnings.push({ code: ERROR_CODES.KEY_PRECISION_UNSPECIFIED, ...site })
+        }
+        // An operator parameter its body never names (esm-spec §9.6.1):
+        // advisory.
+        for (const site of unreadOperatorParams(parsedData, esmFile)) {
+          warnings.push({ code: ERROR_CODES.OPERATOR_PARAM_UNREAD, ...site })
         }
       } catch (e: unknown) {
         const error = e as Error

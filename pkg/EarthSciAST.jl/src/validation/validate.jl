@@ -291,6 +291,10 @@ function validate(file::EsmFile)::ValidationResult
         ValidationWarning(ERROR_CODES.KEY_PRECISION_UNSPECIFIED, path, message)
             for (path, message) in _unspecified_keys(file)
     ]
+    # A definition parameter its body never names (esm-spec §9.6.1): advisory.
+    for (path, message) in _unread_operator_params(data)
+        push!(warnings, ValidationWarning(ERROR_CODES.OPERATOR_PARAM_UNREAD, path, message))
+    end
 
     return ValidationResult(
         schema_errors, structural_errors; unit_warnings = unit_warnings, warnings = warnings
@@ -298,6 +302,58 @@ function validate(file::EsmFile)::ValidationResult
 end
 
 _pointer_token(name) = replace(String(name), "~" => "~0", "/" => "~1")
+
+"""
+    _unread_operator_params(data) -> Vector{Tuple{String, String}}
+
+`(pointer, message)` for every parameter of a definition without `match` and
+not `reference_only` whose name is no string anywhere in its `body` and no key
+of its `where` (esm-spec §9.6.1, `operator_param_unread`), in the top-level
+`operators` block and in each block of a component of `models` or
+`reaction_systems` of the serialized document `data`, as loaded.
+"""
+function _unread_operator_params(data::AbstractDict)
+    sites = Tuple{String, String}[]
+    names!(acc, v::AbstractString) = push!(acc, String(v))
+    names!(acc, v::AbstractVector) = foreach(x -> names!(acc, x), v)
+    names!(acc, v::AbstractDict) = foreach(x -> names!(acc, x), values(v))
+    names!(acc, _) = acc
+    function block!(at, block)
+        block isa AbstractDict || return nothing
+        for (name, def) in block
+            def isa AbstractDict || continue
+            haskey(def, "match") && continue
+            get(def, "reference_only", false) === true && continue
+            read = Set{String}()
+            names!(read, get(def, "body", nothing))
+            where_ = get(def, "where", nothing)
+            where_ isa AbstractDict && union!(read, String.(keys(where_)))
+            params = get(def, "params", nothing)
+            params isa AbstractVector || continue
+            for (i, p) in enumerate(params)
+                (p isa AbstractString && !(p in read)) || continue
+                push!(
+                    sites, (
+                        "$(at)/$(_pointer_token(name))/params/$(i - 1)",
+                        "operator definition '$(name)' never reads its parameter '$(p)': " *
+                            "every binding of it is dead; drop the parameter (esm-spec §9.6.1)",
+                    )
+                )
+            end
+        end
+        return nothing
+    end
+    block!("/operators", get(data, "operators", nothing))
+    for kind in ("models", "reaction_systems")
+        comps = get(data, kind, nothing)
+        comps isa AbstractDict || continue
+        for (cname, comp) in comps
+            comp isa AbstractDict || continue
+            block!("/$(kind)/$(_pointer_token(cname))/operators", get(comp, "operators", nothing))
+        end
+    end
+    return sites
+end
 
 """
     _unspecified_keys(file::EsmFile) -> Vector{Tuple{String, String}}

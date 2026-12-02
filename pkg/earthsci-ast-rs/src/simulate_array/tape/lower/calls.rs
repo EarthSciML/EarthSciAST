@@ -550,15 +550,9 @@ impl<'m> TapeBuilder<'m> {
                 continue;
             }
             let lv = match b {
-                // A reference whose value is an array literal is that whole
-                // array wherever it is read: passed as an array argument,
-                // read in the function as the oracle reads the binding.
-                Expr::Operator(r) if self.reference_to_const_array(r) => {
-                    self.lower_call_wholesale(r)
-                }
                 _ if wholesale => self.lower_wholesale(b),
-                // Likewise a reference whose value is a makearray of another
-                // rank than the box, reading nothing of it.
+                // A reference whose value is a makearray of another rank than
+                // the box, reading nothing of it.
                 Expr::Operator(r) if self.reference_to_whole_makearray(r, abx) => {
                     self.lower_call_wholesale(r)
                 }

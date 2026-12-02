@@ -1,0 +1,31 @@
+{
+  "fixture": "unread_param",
+  "reference_binding": "julia",
+  "reference_compiler": "interpreter",
+  "assertions": [
+    {
+      "test_id": "template_array_args_unread_param_t0",
+      "assertion_idx": 1,
+      "variable": "Dz",
+      "actual": 2.0
+    },
+    {
+      "test_id": "template_array_args_unread_param_t0",
+      "assertion_idx": 2,
+      "variable": "Dz",
+      "actual": 5.0
+    },
+    {
+      "test_id": "template_array_args_unread_param_t0",
+      "assertion_idx": 3,
+      "variable": "Dz",
+      "actual": 8.0
+    },
+    {
+      "test_id": "template_array_args_unread_param_t0",
+      "assertion_idx": 4,
+      "variable": "Dw",
+      "actual": 6.0
+    }
+  ]
+}

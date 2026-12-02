@@ -2337,8 +2337,19 @@ pub(super) fn eval_index(node: &ExpressionNode, ctx: &mut EvalCtx) -> Value {
         if in_bounds && let Some(v) = eval_reference_cell(rn, &raw, ctx) {
             return v;
         }
+        // A reference to an array literal is the literal (esm-spec §9.6.4
+        // rule 2), gathered under the literal's policy.
+        let kind = match rn.name.as_deref() {
+            Some(n) if ctx.ops.registry().const_array_literal(n).is_some() => {
+                GatherKind::ConstArray {
+                    name: INLINE_CONST_NAME,
+                    scope: ctx.const_arrays,
+                }
+            }
+            _ => GatherKind::ZeroGhost,
+        };
         return match eval(&node.args[0], ctx) {
-            Value::Array(arr) => index_into(&arr, &raw, in_bounds, GatherKind::ZeroGhost),
+            Value::Array(arr) => index_into(&arr, &raw, in_bounds, kind),
             Value::Scalar(s) if node.args.len() == 1 => Value::Scalar(s),
             Value::Scalar(_) => {
                 latch_index_on_scalar(&node.args[0], node.args.len() - 1);

@@ -153,16 +153,19 @@ function _select_flat(
     append!(ic_eqs, _select_init(flat.initialization_equations, live_states))
     if !isempty(ic_eqs)
         ic_eqs = _tpl_augmented_equations(ic_eqs, flat.template_registry)
+        # An observed is a name a bare equation defines: one the system files
+        # as observed, or an algebraically defined state (`_algebraic_states`).
+        alg = _algebraic_states(flat)
         obs = Dict{String, ASTExpr}()
         for (n, ds) in defs
             # The refusal reads only the names a definition reads, so an
             # observed defined region by region is all its pieces at once.
-            haskey(flat.observed_variables, n) &&
+            (haskey(flat.observed_variables, n) || n in alg) &&
                 (obs[n] = length(ds) == 1 ? only(ds) : OpExpr("+", ds))
         end
         _refuse_ic_trajectory_reads(
             ic_eqs,
-            Set{String}(n for n in keys(states) if !haskey(flat.observed_variables, n)),
+            Set{String}(n for n in keys(states) if !haskey(flat.observed_variables, n) && !(n in alg)),
             obs; error = (code, msg) -> SimulateError("[$(code)] " * msg, code)
         )
         ic_reads = Set{String}()

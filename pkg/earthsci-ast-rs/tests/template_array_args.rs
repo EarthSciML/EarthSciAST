@@ -166,3 +166,43 @@ fn an_anonymous_array_argument_is_refused() {
         assert!(err.contains("anonymous array"), "{err}");
     }
 }
+
+/// Issue #844: `double_b(a, b) = 2 b` never reads `a`. Bound to an array, `a`
+/// is read at the cell by the lift like any scalar-role binding, so the build
+/// takes the lifted equation under both compilers, at one cell and at three,
+/// and `D(x) = 2 x` element by element.
+#[test]
+fn an_array_bound_to_an_unread_parameter_builds_under_both_compilers() {
+    for n in [1usize, 3] {
+        let x0: Vec<f64> = (0..n).map(|k| 1.0 + 1.5 * k as f64).collect();
+        let y0: Vec<f64> = (0..n).map(|k| 10.0 + k as f64).collect();
+        let doc = serde_json::json!({
+            "esm": "2.6.0", "metadata": {"name": "unread_param"},
+            "index_sets": {"lev": {"kind": "interval", "size": n}},
+            "models": {"M": {
+                "variables": {
+                    "x": {"type": "unknown", "shape": ["lev"], "default": x0},
+                    "y": {"type": "parameter", "shape": ["lev"], "default": y0},
+                    "z": {"type": "unknown", "shape": ["lev"]}},
+                "equations": [
+                    {"lhs": "z", "rhs": {"op": "apply_operator", "args": [],
+                        "name": "double_b", "bindings": {"a": "y", "b": "x"}}},
+                    {"lhs": {"op": "D", "args": ["x"], "wrt": "t"}, "rhs": "z"}],
+                "operators": {"double_b": {"params": ["a", "b"],
+                    "body": {"op": "*", "args": [2, "b"]}}}}}
+        });
+        let file = load_string(&doc.to_string()).expect("load");
+        for compiler in [Compiler::Interpreter, Compiler::Native] {
+            let rows = rhs_of(&file, compiler);
+            assert_eq!(rows.len(), n, "size {n} under {compiler:?}: {rows:?}");
+            for (k, (name, du)) in rows.iter().enumerate() {
+                assert_eq!(name, &format!("M.x[{k}]"), "{rows:?}");
+                assert_eq!(
+                    du.to_bits(),
+                    (2.0 * x0[k]).to_bits(),
+                    "size {n} under {compiler:?}: {name}"
+                );
+            }
+        }
+    }
+}

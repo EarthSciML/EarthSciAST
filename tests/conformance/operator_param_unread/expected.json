@@ -1,0 +1,9 @@
+{
+  "description": "Validation warnings for the unread-parameter fixtures (esm-spec §9.6.1, `operator_param_unread`). `warnings` maps a fixture to the `(code, path)` of every entry of the validation result's non-unit `warnings` list, in any order; `unit_warnings` carries none of them, and the document stays valid. All five bindings assert it.",
+  "warnings": {
+    "unread_param.esm": [
+      { "code": "operator_param_unread", "path": "/models/M/operators/double_b/params/0" },
+      { "code": "operator_param_unread", "path": "/models/M/operators/drop_second/params/1" }
+    ]
+  }
+}

@@ -367,3 +367,77 @@ end
     ref2 = EarthSciAST.expression_from_json(_ta_ref("ramp", Dict("n" => _ta_op("+", "g", 1), "s" => 2.0)))
     @test EarthSciAST._tpl_structural_refs(tt, ref2).name == "ramp"
 end
+
+# An elementwise array observed that broadcasts (`v = rh * c`, `rh` over `[lev]`,
+# `v` over `[lev, bin]`), passed whole to a reference's array parameter: it is
+# the `faq` it denotes, aligned by index-set name, and the reference stays a
+# call. The observed used to be folded into the binding instead, an
+# expression the call cannot pass as an array.
+function _ta_bcast_document(nlev, nbin; nested)
+    ix(v, i...) = _ta_op("index", v, i...)
+    inner = nested ? _ta_ref("zi", Dict{String, Any}("a" => "a", "e" => "e", "tw" => "tw")) : "a"
+    body = _ta_op(
+        "+",
+        Dict(
+            "op" => "faq", "args" => Any[], "output_idx" => Any[], "ranges" => Dict("e" => Any[1, 3]),
+            "reduce" => "+", "expr" => _ta_op("/", ix("elec", "k", "b", "e"), inner)
+        ),
+        _ta_op("*", ix("v", "k", "b"), "a")
+    )
+    bind = Dict{String, Any}("a" => ix("aw", "k", "b"), "k" => "k", "b" => "b", "elec" => "elec", "v" => "v")
+    nested && (bind["tw"] = "tw")
+    faq(e) = Dict(
+        "op" => "faq", "args" => Any[], "output_idx" => Any["k", "b"],
+        "ranges" => Dict("k" => Dict("from" => "lev"), "b" => Dict("from" => "bin")), "expr" => e
+    )
+    return Dict{String, Any}(
+        "esm" => "2.5.0", "metadata" => Dict("name" => "m"),
+        "index_sets" => Dict(
+            "lev" => Dict("kind" => "interval", "size" => nlev),
+            "bin" => Dict("kind" => "interval", "size" => nbin),
+            "el" => Dict("kind" => "interval", "size" => 3)
+        ),
+        "models" => Dict(
+            "P" => Dict(
+                "operators" => Dict(
+                    "zw" => Dict("params" => vcat(["a", "k", "b", "elec", "v"], nested ? ["tw"] : String[]), "body" => body),
+                    "zi" => Dict("params" => ["a", "e", "tw"], "body" => _ta_op("+", _ta_op("*", ix("tw", "e"), "a"), 1))
+                ),
+                "variables" => Dict(
+                    "aw" => Dict("type" => "unknown", "shape" => ["lev", "bin"], "default" => 0.5),
+                    "water" => Dict("type" => "unknown", "shape" => ["lev", "bin"]),
+                    "v" => Dict("type" => "unknown", "shape" => ["lev", "bin"]),
+                    "elec" => Dict("type" => "parameter", "shape" => ["lev", "bin", "el"], "default" => 3.0),
+                    "rh" => Dict("type" => "parameter", "shape" => ["lev"], "default" => 3.0),
+                    "tw" => Dict("type" => "parameter", "shape" => ["el"], "default" => 1.0),
+                    "c" => Dict("type" => "parameter", "default" => 0.5)
+                ),
+                "equations" => Any[
+                    Dict("lhs" => "water", "rhs" => faq(_ta_ref("zw", bind))),
+                    Dict("lhs" => "v", "rhs" => _ta_op("*", "rh", "c")),
+                    Dict(
+                        "lhs" => Dict("op" => "D", "args" => ["aw"], "wrt" => "t"),
+                        "rhs" => faq(_ta_op("-", ix("water", "k", "b"), ix("aw", "k", "b")))
+                    ),
+                ]
+            )
+        )
+    )
+end
+
+@testset "an elementwise observed that broadcasts, passed whole to a reference" begin
+    # water = sum_e elec / d + v a, d = a (or tw[e] a + 1 = 1.5), v = rh c = 1.5:
+    # 3 * 6 + 0.75 (nested: 3 * 2 + 0.75); du = water - aw.
+    for (nlev, nbin) in ((1, 1), (2, 3)), nested in (false, true), program_build in (false, true)
+        (prob, counts) = EarthSciAST._with_counts(
+            () -> esm_problem(
+                _ta_bcast_document(nlev, nbin; nested), (0.0, 1.0);
+                compiler = :native, program_build = program_build
+            )
+        )
+        du = similar(prob.u0)
+        prob.f!(du, prob.u0, prob.p, 0.0)
+        @test du == fill(nested ? 6.25 : 18.25, nlev * nbin)
+        @test get(counts, :call_targets, 0) >= (nested ? 2 : 1)
+    end
+end

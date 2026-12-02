@@ -161,7 +161,7 @@ _fw_bits((u, d)) = (reinterpret(UInt64, Float64(u)), reinterpret(UInt64, Float64
 
 @testset "flatten_wire conformance" begin
     cases = JSON3.read(read(joinpath(_FW_DIR, "cases.json"), String))["cases"]
-    @test length(cases) == 8
+    @test length(cases) == 9
     for case in cases
         @testset "$(case["name"])" begin
             file = EarthSciAST.load_path(joinpath(_FW_DIR, case["fixture"]))

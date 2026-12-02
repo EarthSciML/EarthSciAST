@@ -60,6 +60,7 @@ from .error_handling import (
     DEFINITION_UNIT_MISMATCH,
     IC_SYSTEM_UNBALANCED,
     KEY_PRECISION_UNSPECIFIED,
+    OPERATOR_PARAM_UNREAD,
     ErrorCode,
 )
 from .esm_types import EsmFile
@@ -173,6 +174,55 @@ def _json_pointer(parts) -> str:
     (CONFORMANCE_SPEC §7.1.2)."""
     tokens = [str(p).replace("~", "~0").replace("/", "~1") for p in parts]
     return "/" + "/".join(tokens) if tokens else ""
+
+
+def _body_strings(x: Any, acc: set[str]) -> None:
+    """Every string value anywhere in the JSON ``x`` (object keys excluded)."""
+    if isinstance(x, str):
+        acc.add(x)
+    elif isinstance(x, list):
+        for y in x:
+            _body_strings(y, acc)
+    elif isinstance(x, dict):
+        for y in x.values():
+            _body_strings(y, acc)
+
+
+def unread_operator_params(esm_file: EsmFile) -> list[tuple[str, str]]:
+    """``(path, message)`` for each parameter of a definition without ``match``
+    and not ``reference_only`` whose name is no string anywhere in its ``body``
+    and no key of its ``where`` (esm-spec §9.6.1, ``operator_param_unread``).
+    Judged on the top-level ``operators`` block and on each component's block
+    as loaded (``EsmFile.component_templates``)."""
+    blocks: list[tuple[list[str], Any]] = [
+        (["operators"], getattr(esm_file, "expression_templates", None) or {})
+    ]
+    for key, block in (getattr(esm_file, "component_templates", None) or {}).items():
+        section, _, cname = key.partition(".")
+        blocks.append(([section, cname, "operators"], block))
+    out: list[tuple[str, str]] = []
+    for prefix, block in blocks:
+        if not isinstance(block, dict):
+            continue
+        for name, entry in block.items():
+            if not isinstance(entry, dict) or "match" in entry or entry.get("reference_only"):
+                continue
+            named: set[str] = set()
+            _body_strings(entry.get("body"), named)
+            where = entry.get("where")
+            if isinstance(where, dict):
+                named.update(where)
+            for i, p in enumerate(entry.get("params") or []):
+                if isinstance(p, str) and p not in named:
+                    out.append(
+                        (
+                            _json_pointer([*prefix, name, "params", i]),
+                            f"operator definition '{name}' never reads its parameter "
+                            f"'{p}': every binding of it is dead; drop the parameter "
+                            "(esm-spec §9.6.1)",
+                        )
+                    )
+    return out
 
 
 def _flatten_schema_errors(errors):
@@ -329,6 +379,13 @@ def validate(esm_file: EsmFile, *, base_path: str | None = None) -> ValidationRe
         warnings.extend(
             ValidationWarning(code=KEY_PRECISION_UNSPECIFIED, path=path, message=message)
             for path, message in unspecified_keys(esm_file)
+        )
+
+        # 7. A definition parameter the body never names (esm-spec §9.6.1):
+        # advisory.
+        warnings.extend(
+            ValidationWarning(code=OPERATOR_PARAM_UNREAD, path=path, message=message)
+            for path, message in unread_operator_params(esm_file)
         )
 
     except Exception as e:

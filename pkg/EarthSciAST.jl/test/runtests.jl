@@ -24,6 +24,7 @@ const GROUPS = [
         "migration_test.jl",
         "version_constants_test.jl",
         "validate_test.jl",
+        "operator_param_unread_conformance_test.jl",
         "schema_match_parity_test.jl",
         "structural_validation_test.jl",
         "recurrence_validation_test.jl",

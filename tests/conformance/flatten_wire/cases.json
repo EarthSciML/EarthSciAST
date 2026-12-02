@@ -8,6 +8,7 @@
     {"name": "union_lift", "fixture": "fixtures/union_lift.esm", "golden": "golden/union_lift.json", "refs_golden": "golden/union_lift.refs.json", "builds": true},
     {"name": "template_time_derivative", "fixture": "fixtures/template_time_derivative.esm", "golden": "golden/template_time_derivative.json", "refs_golden": "golden/template_time_derivative.refs.json", "builds": true},
     {"name": "template_time_derivative_unanswered", "fixture": "fixtures/template_time_derivative_unanswered.esm", "golden": "golden/template_time_derivative_unanswered.json", "refs_golden": "golden/template_time_derivative_unanswered.refs.json", "builds": false},
-    {"name": "mixed_parameter_cellwise", "fixture": "fixtures/mixed_parameter_cellwise.esm", "golden": "golden/mixed_parameter_cellwise.json", "refs_golden": "golden/mixed_parameter_cellwise.refs.json", "builds": true}
+    {"name": "mixed_parameter_cellwise", "fixture": "fixtures/mixed_parameter_cellwise.esm", "golden": "golden/mixed_parameter_cellwise.json", "refs_golden": "golden/mixed_parameter_cellwise.refs.json", "builds": true},
+    {"name": "unread_parameter", "fixture": "fixtures/unread_parameter.esm", "golden": "golden/unread_parameter.json", "refs_golden": "golden/unread_parameter.refs.json", "builds": true}
   ]
 }
