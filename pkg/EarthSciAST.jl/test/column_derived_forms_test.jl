@@ -272,6 +272,56 @@ end
         _cdf_check(doc, u -> -(u .* u[1]))
     end
 
+    @testset "a recurrence nothing reads, over an observed bound to a reference" begin
+        # V over `sweep` is a recurrence no equation reads (a switching
+        # document's operator keeps it while its tendency is zeroed). It reads
+        # s = rev(f = a), the column top down, at floor((q - 1) / 2) + 1, and
+        # a = 2 u / mu is bound to rev by name. The build fills V, so what V
+        # reads is filled too.
+        rev = Dict(
+            "params" => ["f"], "body" => _cdf_over(
+                _cdf_idx("f", Dict("op" => "-", "args" => [3, "m"])), "m", "lev"
+            )
+        )
+        sub = Dict(
+            "op" => "+", "args" => [
+                Dict("op" => "floor", "args" => [Dict("op" => "/", "args" => [Dict("op" => "-", "args" => ["q", 1]), 2])]), 1,
+            ]
+        )
+        doc = _cdf_doc(
+            Dict(
+                "M" => Dict(
+                    "operators" => Dict("rev" => rev),
+                    "variables" => Dict(
+                        "u" => Dict("type" => "unknown", "shape" => ["lev"], "default" => 1.0),
+                        "c" => Dict("type" => "parameter", "default" => 0.5),
+                        "mu" => Dict("type" => "unknown", "shape" => []),
+                        "a" => Dict("type" => "unknown", "shape" => ["lev"]),
+                        "s" => Dict("type" => "unknown", "shape" => ["lev"]),
+                        "V" => Dict("type" => "unknown", "shape" => ["sweep"]),
+                    ),
+                    "equations" => [
+                        Dict("lhs" => "mu", "rhs" => Dict("op" => "ifelse", "args" => [Dict("op" => ">", "args" => ["c", 0.25]), "c", 1.0])),
+                        Dict("lhs" => "a", "rhs" => Dict("op" => "/", "args" => [Dict("op" => "*", "args" => [2.0, "u"]), "mu"])),
+                        Dict("lhs" => "s", "rhs" => _cdf_ref("rev"; f = "a")),
+                        Dict(
+                            "lhs" => "V", "rhs" => _cdf_over(
+                                Dict(
+                                    "op" => "ifelse", "args" => [
+                                        Dict("op" => "<=", "args" => ["q", 1]), 1.0,
+                                        Dict("op" => "*", "args" => [_cdf_idx("V", Dict("op" => "-", "args" => ["q", 1])), _cdf_idx("s", sub)]),
+                                    ]
+                                ), "q", "sweep"
+                            )
+                        ),
+                        Dict("lhs" => _cdf_ddt("u"), "rhs" => _cdf_over(Dict("op" => "-", "args" => [_cdf_idx("u", "k")]))),
+                    ],
+                )
+            ); sets = Dict("lev" => 2, "sweep" => 4)
+        )
+        _cdf_check(doc, u -> -u)
+    end
+
     @testset "a makearray region holding a scalar reduction" begin
         # R = cum2(u) = [2 u1, 2 u2, u1 + u2], read at kp = 2 + (u1 > 1).
         tot = Dict(
