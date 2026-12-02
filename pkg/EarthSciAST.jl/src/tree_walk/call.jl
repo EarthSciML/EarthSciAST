@@ -1230,7 +1230,7 @@ function _arr_arg_marker(v::ASTExpr, rc)
                 "E_TREEWALK_UNSUPPORTED_OP",
                 "an array parameter of a template is bound to an expression; the build " *
                     "passes named or inline const arrays, and evaluates elementwise array " *
-                    "expressions where the body reads them"
+                    "expressions where the body reads them (here, a `" * (v isa OpExpr ? String(v.op) : string(typeof(v))) * "`)"
             )
         )
     end
@@ -1557,6 +1557,14 @@ function _tpl_skel(tt::_TplTable, name::AbstractString)
     return memo[String(name)] = (h, length(parts))
 end
 
+# A reference to a template whose body is a scalar (a scalar reduction, say):
+# as a makearray region's value it is broadcast over the region, one leaf.
+function _tpl_scalar_call(tt::_TplTable, v::OpExpr)
+    info = _tpl_call_info(tt, v.name)
+    info === nothing && return _tpl_skel(tt, v.name) === nothing
+    return isempty(info.outs)
+end
+
 function _tpl_leaf!(parts, raw)
     push!(parts, raw)
     return VarExpr(_TPL_LEAF * string(length(parts)))
@@ -1600,7 +1608,7 @@ function _tpl_skel_node!(tt::_TplTable, parts, e, raw)
                 OpExpr(_TPL_RVAL, ASTExpr[v])
             elseif v isa OpExpr && (
                     (_is_faq_op(v.op) && v.output_idx !== nothing && !isempty(v.output_idx)) ||
-                        v.op == "makearray" || (_tpl_is_call(v) && !_tpl_is_elem(v))
+                        v.op == "makearray" || (_tpl_is_call(v) && !_tpl_is_elem(v) && !_tpl_scalar_call(tt, v))
                 )
                 _tpl_skel_node!(tt, parts, v, rv[k])
             else

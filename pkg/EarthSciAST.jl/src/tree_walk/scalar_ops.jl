@@ -61,6 +61,7 @@ const _SUBSCRIPT_OPS = Dict{String, UnitRange{Int}}(
     "/" => 2:2, "floor" => 1:1, "ceil" => 1:1, "mod" => 2:2,
     "max" => 2:typemax(Int), "min" => 2:typemax(Int), "ifelse" => 3:3,
     "<" => 2:2, "<=" => 2:2, ">" => 2:2, ">=" => 2:2, "==" => 2:2, "!=" => 2:2,
+    "and" => 2:typemax(Int), "or" => 2:typemax(Int), "not" => 1:1,
 )
 for (_n, _ar) in _SUBSCRIPT_OPS
     _s = _op_spec(_n)
@@ -102,6 +103,8 @@ function _subscript_binop(op::Symbol, x::Int, y::Int)::Int
     op === :>= && return Int(x >= y)
     op === :(==) && return Int(x == y)
     op === :!= && return Int(x != y)
+    op === :and && return Int(x != 0 && y != 0)
+    op === :or && return Int(x != 0 || y != 0)
     throw(TreeWalkError("E_TREEWALK_INDEX_NOT_CONST", "'$op' is not an integer subscript operator"))
 end
 
@@ -132,6 +135,8 @@ function _subscript_eval_op(op::Symbol, c, ev::E, quotient::Q) where {E, Q}
         return _subscript_rounded_quotient(op, ev(q[1]), ev(q[2]))
     elseif op === :neg || (op === :- && length(c) == 1)
         return -ev(c[1])
+    elseif op === :not
+        return Int(ev(c[1]) == 0)
     end
     acc = ev(c[1])
     for i in 2:length(c)

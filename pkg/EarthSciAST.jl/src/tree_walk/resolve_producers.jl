@@ -206,7 +206,11 @@ function _resolve_index_of_makearray(makearray_expr::OpExpr, idx_args::Vector{AS
                 "($(length(regions)) vs $(length(values)))"
         )
     )
-    if !isempty(rc.bound) && any(a -> _reads_bound_sym(a, rc.bound), idx_args)
+    # A subscript that reads a symbol bound on the symbolic path, or a value
+    # known only at run time (a state, a parameter): the region is chosen at
+    # run time.
+    if (!isempty(rc.bound) && any(a -> _reads_bound_sym(a, rc.bound), idx_args)) ||
+            any(a -> _try_const_int(a, rc.const_arrays) === nothing, idx_args)
         return _resolve_index_of_makearray_symbolic(
             regions, _bind_makearray_loops(makearray_expr, values, idx_args), idx_args, rc
         )
@@ -323,12 +327,14 @@ function _resolve_index_of_makearray_symbolic(
             "makearray read at a symbolic subscript: " * why
         )
     )
-    all(_is_exact_int_subscript, idx_args) ||
-        decline("a subscript that is not a sum, difference or product of integers and symbols")
+    for a in idx_args
+        _is_exact_int_subscript(a) || decline(
+            "a subscript that is not a sum, difference or product of integers and symbols"
+        )
+    end
     ndim = length(idx_args)
     k_const = Union{Nothing, Int}[
-        _reads_bound_sym(a, rc.bound) ? nothing :
-            _eval_const_int(a, _EMPTY_IDX_ENV, rc.const_arrays) for a in idx_args
+        _reads_bound_sym(a, rc.bound) ? nothing : _try_const_int(a, rc.const_arrays) for a in idx_args
     ]
     acc::ASTExpr = NumExpr(0.0)
     for (region, val_expr) in zip(regions, values)
@@ -384,11 +390,59 @@ _reads_bound_sym(e::ASTExpr, syms::Set{String})::Bool =
     _args_any(x -> x isa VarExpr && (x::VarExpr).name in syms, e)
 
 # A subscript whose value is the same in integer and in floating-point
-# arithmetic: integers and names under `+`, `-` and `*`.
+# arithmetic: integers and names under `+`, `-`, `*`, `min` and `max`, an
+# `ifelse` between two such subscripts, a sum, minimum or maximum of one over
+# a reduction, and a
+# reference to a scalar template whose body is such a subscript of its
+# parameters, bound to such subscripts (`model_level_index(j) = min(j, n)`).
 function _is_exact_int_subscript(e::ASTExpr)::Bool
-    (e isa IntExpr || e isa VarExpr) && return true
+    return _exact_int_value(e, nothing)
+end
+
+# `_is_exact_int_subscript`, collecting into `names` (when given) every name
+# read as a value (not only in a condition): the parameters of a template body
+# whose bindings must be exact too.
+function _exact_int_value(e::ASTExpr, names)::Bool
+    e isa IntExpr && return true
+    if e isa VarExpr
+        names === nothing || push!(names, (e::VarExpr).name)
+        return true
+    end
     e isa OpExpr || return false
     o = e::OpExpr
-    (o.op in ("+", "-", "*") && o.expr_body === nothing && o.ranges === nothing) || return false
-    return all(_is_exact_int_subscript, o.args)
+    _tpl_is_call(o) && return _is_exact_int_call(o, names)
+    # A sum, minimum or maximum of such subscripts over a reduction (the first
+    # level where a condition holds: `min` over `k`, filtered).
+    if _is_faq_op(o.op) && !_is_array_producer(o) && o.expr_body !== nothing && o.join_gates === nothing
+        return o.reduce in ("+", "min", "max") && o.semiring === nothing && _exact_int_value(o.expr_body, names)
+    end
+    (o.expr_body === nothing && o.ranges === nothing) || return false
+    # `ifelse` picks one of two such subscripts, whatever its condition.
+    o.op == "ifelse" && length(o.args) == 3 &&
+        return _exact_int_value(o.args[2], names) && _exact_int_value(o.args[3], names)
+    o.op in ("+", "-", "*", "min", "max") || return false
+    return all(a -> _exact_int_value(a, names), o.args)
+end
+function _is_exact_int_call(o::OpExpr, names)::Bool
+    _tpl_is_elem(o) && return false
+    ct = _call_table()
+    ct === nothing && return false
+    def = try
+        _tpl_def(ct.tt, o.name)
+    catch err
+        err isa ExpressionTemplateError || rethrow()
+        return false
+    end
+    def.closed === nothing && return false
+    params = Set{String}()
+    _exact_int_value(def.closed.body, params) || return false
+    # A binding read as a value must be exact too; one read only in a
+    # condition or a filter need not be.
+    b = o.bindings === nothing ? Dict{String, ASTExpr}() : o.bindings
+    for (k, v) in b
+        s = startswith(k, _TPL_FREE) ? k : _TPL_ARG * k
+        s in params || continue
+        _exact_int_value(v, names) || return false
+    end
+    return true
 end

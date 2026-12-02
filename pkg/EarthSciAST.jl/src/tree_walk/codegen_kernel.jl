@@ -975,7 +975,14 @@ function _cg_emit_call(ctx::_CGFunction, kc, nd::_Node)
             push!(args, (kc::_CGCallCtx).arrs[(a.data::_FwdArr).j])
             continue
         end
-        kc isa _CGCallCtx && _decline(:call_array_forward)
+        if kc isa _CGCallCtx
+            # An inline literal table the calling body binds: read through
+            # that body's own parameter for it (`_cg_cga`), which its call
+            # sites pass as they pass the tables the body reads.
+            (a.kind === :const && a.data isa _ConstGatherArray) || _decline(:call_array_forward)
+            push!(args, _cg_cga(ctx, kc, a.data))
+            continue
+        end
         push!(args, _cg_tab!(ctx, a.data))
     end
     # The count tables the body searches, built from this site's arrays (none

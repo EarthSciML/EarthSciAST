@@ -126,6 +126,7 @@ const GROUPS = [
         "broadcast_alignment_test.jl",
         "tree_walk_inline_const_index_test.jl",
         "reference_const_array_index_test.jl",
+        "column_derived_forms_test.jl",
         "tree_walk_elementwise_obs_gather_test.jl",
         "tree_walk_indexed_observed_lhs_test.jl",
         "tree_walk_vectorized_test.jl",

@@ -847,6 +847,22 @@ function _branch_key_pushdown!(
     return
 end
 
+# The integer value of each subscript in `kargs` at the cell `idx_env`, or
+# `nothing` when one is not a build-time integer there.
+function _branch_key_kvals(kargs::Vector{ASTExpr}, idx_env, const_arrays)
+    kvals = Vector{Int}(undef, length(kargs))
+    for (d, a) in enumerate(kargs)
+        v = try
+            _eval_const_int(a, idx_env, const_arrays)
+        catch err
+            err isa TreeWalkError || rethrow()
+            return nothing
+        end
+        kvals[d] = v
+    end
+    return kvals
+end
+
 function _branch_key_indexed!(
         io::IOBuffer, producer::OpExpr, kargs::Vector{ASTExpr},
         idxset::Set{String}, idx_env, const_arrays,
@@ -854,7 +870,11 @@ function _branch_key_indexed!(
         segs::Dict{Any, Int}
     )
     if producer.op == "makearray"
-        kvals = Int[_eval_const_int(a, idx_env, const_arrays) for a in kargs]
+        kvals = _branch_key_kvals(kargs, idx_env, const_arrays)
+        # A subscript that is no build-time integer at this cell (it reads a
+        # state or a parameter): the spine declines such a gather, so the key
+        # stops here.
+        kvals === nothing && (print(io, "M?;"); return)
         r, region = _select_region(producer, kvals)
         print(io, 'M', r, ';')
         r == 0 && return
@@ -891,7 +911,8 @@ function _branch_key_indexed!(
     oi = String[String(s) for s in oi_raw if s isa AbstractString]
     body = producer.expr_body
     (body === nothing || length(oi) != length(kargs)) && return
-    kvals = Int[_eval_const_int(a, idx_env, const_arrays) for a in kargs]
+    kvals = _branch_key_kvals(kargs, idx_env, const_arrays)
+    kvals === nothing && (print(io, "F?;"); return)
     # CONTRACTED indices are binders here too. Binding only `output_idx` left a
     # reduction index FREE, and the first site in the body needing its value — an
     # `index(makearray, …, gk)` region select — threw `E_TREEWALK_UNBOUND_LOOP_VAR`

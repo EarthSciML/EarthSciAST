@@ -578,6 +578,23 @@ function _lift_elementwise_array_def(
             return OpExpr("index", ASTExpr[x, (VarExpr(idx[d]) for d in at)...])
         end
         (x isa NumExpr || x isa IntExpr) && return x
+        # A scalar literal written as a `const` (one carrying `units`, say).
+        x isa OpExpr && x.op == "const" && x.value isa Number && return x
+        # A full gather of a declared array at scalar subscripts (`u[1]`,
+        # the surface value): a scalar, broadcast over the cell as it stands.
+        if x isa OpExpr && x.op == "index" && _scalar_gather(x::OpExpr, model)
+            return x
+        end
+        # An array producer over the observed's axes (a folded observed's
+        # `makearray` or `faq`, a reference's view): its element at the cell.
+        # A `faq` whose output ranges name index sets must name `shape`'s, in
+        # order; a `makearray` has no names and is read positionally, as the
+        # gather of the folded body reads it.
+        if _is_array_producer(x)
+            _producer_rank(x::OpExpr) == length(sh) && _producer_axes_match((x::OpExpr), sh) ||
+                (ok[] = false; return x)
+            return OpExpr("index", ASTExpr[x, (VarExpr(i) for i in idx)...])
+        end
         # `Pre` is a `:control` op but not elementwise (esm-spec §4.3.4): it
         # reads the value before an event, not a cell.
         if x isa OpExpr && _is_scalar_op(x.op) && x.op != "Pre" && !_is_inline_const_array(x) && _tpl_structless(x) &&
@@ -595,6 +612,46 @@ function _lift_elementwise_array_def(
         ranges = Dict{String, Any}(idx[k] => IndexSetRef(sh[k]) for k in eachindex(sh)),
         expr_body = body
     )
+end
+
+# Whether `g = index(a, s…)` reads one element: `a` a declared array of rank
+# `length(s)` and each subscript scalar (no shaped name read but as the array
+# of a gather).
+function _scalar_gather(g::OpExpr, model::Model)
+    (length(g.args) >= 2 && g.args[1] isa VarExpr && _tpl_structless(g)) || return false
+    v = get(model.variables, (g.args[1]::VarExpr).name, nothing)
+    (v !== nothing && _is_array_shape(v.shape) && length(v.shape) == length(g.args) - 1) || return false
+    function scalar(x)
+        (x isa NumExpr || x isa IntExpr) && return true
+        if x isa VarExpr
+            w = get(model.variables, (x::VarExpr).name, nothing)
+            return w === nothing || !_is_array_shape(w.shape)
+        end
+        x isa OpExpr || return false
+        o = x::OpExpr
+        o.op == "index" && return _scalar_gather(o, model)
+        (_is_scalar_op(o.op) && _tpl_structless(o) && !_tpl_is_call(o)) || return false
+        return all(scalar, o.args)
+    end
+    return all(scalar, @view g.args[2:end])
+end
+
+# Whether `e` holds an array producer (`_is_array_producer`) anywhere, a
+# template call's bindings included.
+_holds_array_producer(e::ASTExpr) = _any_subexpr_once(_is_array_producer, e)
+
+# Whether the output ranges of the producer `p` name the index sets `sh` in
+# order, where they name any (a `makearray`, or a range written as bounds,
+# names none).
+function _producer_axes_match(p::OpExpr, sh::Vector{String})
+    (p.op == "makearray" || p.ranges === nothing) && return true
+    oi = String[String(o) for o in p.output_idx if o isa AbstractString]
+    for (d, o) in enumerate(oi)
+        r = get(p.ranges, o, nothing)
+        r === nothing && (r = get(p.ranges, Symbol(o), nothing))
+        r isa IndexSetRef && (isempty(r.of) && r.from == sh[d] || return false)
+    end
+    return true
 end
 
 # A test of whether a name `model` declares with no `shape` may hold an array
@@ -721,7 +778,7 @@ function _fold_elementwise_array_observeds(equations::Vector{Equation}, model::M
             grew = false
             for (name, rhs) in defs
                 (haskey(targets, name) || name in kept || !is_array_obs(name)) && continue
-                if would_fold(rhs, targets)
+                if would_fold(name, rhs, targets)
                     targets[name] = rhs
                     grew = true
                 end
@@ -730,7 +787,26 @@ function _fold_elementwise_array_observeds(equations::Vector{Equation}, model::M
         end
         return targets
     end
-    would_fold(rhs, targets) = _is_elementwise_array_def(rhs, model.variables, n -> haskey(targets, n))
+    # An alias of a state, or of an observed with a definition of its own that
+    # is not build-time data, over the alias's own declared shape (the same
+    # index sets in the same order) denotes that array cell for cell: it folds
+    # as an alias of a target does. An alias whose referent is a parameter, a
+    # `const` observed, or another alias resolving to one, is build-time data
+    # and stays with the bare-alias registration (`_register_bare_alias_arrays!`).
+    states = Set{String}(solver_unknowns(model))
+    function aliases_array(name, ref)
+        ref == name && return false
+        a = get(model.variables, name, nothing)
+        b = get(model.variables, ref, nothing)
+        (a === nothing || b === nothing) && return false
+        (_is_array_shape(a.shape) && _is_array_shape(b.shape)) || return false
+        String.(a.shape) == String.(b.shape) || return false
+        ref in states && return true
+        d = get(defs, ref, nothing)
+        return is_array_obs(ref) && d isa OpExpr && !_is_const_op(d)
+    end
+    would_fold(name, rhs, targets) =
+        _is_elementwise_array_def(rhs, model.variables, n -> haskey(targets, n) || aliases_array(name, n))
     # Dependency order among the targets (the chain is feed-forward; a cycle is
     # a genuine authoring error), and each target's fully-resolved body. Only
     # target→target edges are ordered; references to producer observeds /
@@ -760,16 +836,29 @@ function _fold_elementwise_array_observeds(equations::Vector{Equation}, model::M
     end
     bound = _names_bound_to_references(equations)
     kept = Set{String}(n for n in bound if is_array_obs(n) && haskey(defs, n))
+    # A definition whose body (its targets substituted) holds an array
+    # producer (a `makearray`, a `faq` over output indices, a reference's
+    # view) is kept too: folded, every reader would splice the producer and
+    # read it cell by cell, a reduction once per reader cell and a gather at a
+    # run-time subscript as a run-time choice among its regions. Kept, it is
+    # lifted to the producer it denotes and filled once. One whose lift fails
+    # folds as before (`dropped`).
+    dropped = Set{String}()
     local targets, resolved
     lifted = Dict{String, ASTExpr}()
     while true
         targets = select_targets(kept)
         resolved = resolve_targets(targets)
+        heavy = String[n for n in keys(targets) if !(n in dropped) && _holds_array_producer(resolved[n])]
+        if !isempty(heavy)
+            union!(kept, heavy)
+            continue
+        end
         empty!(lifted)
         unlifted = String[]
         for name in kept
             rhs = defs[name]
-            would_fold(rhs, targets) || continue
+            would_fold(name, rhs, targets) || continue
             f = _lift_elementwise_array_def(
                 _substitute_shared(rhs, resolved), model.variables[name].shape, model;
                 may_be_array = may_be_array
@@ -778,6 +867,7 @@ function _fold_elementwise_array_observeds(equations::Vector{Equation}, model::M
         end
         isempty(unlifted) && break
         setdiff!(kept, unlifted)
+        union!(dropped, unlifted)
     end
     if !isempty(lifted)
         equations = copy(equations)
