@@ -223,22 +223,17 @@ mod integrator {
                 .write(&dir)
                 .map_err(|e| format!("writing the plan to {}: {e}", dir.display()))?;
 
-            // The same download cache `esm` binds the document's data with.
+            // The download cache `esm run` reads a plan's data through.
             let data = DataOptions {
                 model: Some(model),
-                cache_dir: Some(crate::data_sources::cache_root()),
+                cache_dir: crate::data_sources::integrator_cache_dir(None),
                 ..Default::default()
             };
             let lp = load_plan_with::<f64>(&dir, &data).map_err(|e| e.to_string())?;
             // Labeled before integrating, so a state that cannot be labeled is
             // refused before the run rather than after it.
             let (names, dofs) = columns(run.prob, &planned.model, &lp.state_dofs, lp.problem.n)?;
-            // A resolved plan writes a fixed step in seconds.
-            let step_dt = lp
-                .run_config
-                .step
-                .as_ref()
-                .and_then(|s| s.dt.as_ref()?.as_f64());
+            let step_dt = crate::plan_run::fixed_step(&lp.run_config)?;
             let saveat = crate::plan_run::output_times(step_dt, lp.tspan);
             let spec = RunSpec::<f64>::with_problem_and_tstops(
                 lp.problem,

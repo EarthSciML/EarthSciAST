@@ -220,6 +220,41 @@ mod integrator {
         assert_eq!(v["time"], serde_json::json!([0.0, 0.25, 0.5]));
     }
 
+    /// --start alone keeps the run configuration's end.
+    #[test]
+    fn plan_start_alone_keeps_the_configured_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let plan = plan(dir.path(), &["--start", "0.5"]);
+        let out_json = dir.path().join("out.json");
+        let out = esm(&[
+            "run",
+            plan.to_str().unwrap(),
+            "-o",
+            out_json.to_str().unwrap(),
+        ]);
+        assert!(out.status.success(), "{}", stderr(&out));
+        let v = read(&out_json);
+        assert_eq!(v["time"], serde_json::json!([0.5, 0.75, 1.0]));
+    }
+
+    /// A `states.json` written for another plan is refused, not used to
+    /// label this one.
+    #[test]
+    fn run_refuses_a_states_file_of_another_plan() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = plan(dir.path(), &[]);
+        let other = tempfile::tempdir().unwrap();
+        let b = plan(other.path(), &["--end", "0.5"]);
+        std::fs::copy(b.join("states.json"), a.join("states.json")).unwrap();
+        let out = esm(&["run", a.to_str().unwrap()]);
+        assert!(!out.status.success());
+        assert!(
+            stderr(&out).contains("written for another plan.json"),
+            "{}",
+            stderr(&out)
+        );
+    }
+
     #[test]
     fn a_malformed_url_override_is_refused() {
         let dir = tempfile::tempdir().unwrap();

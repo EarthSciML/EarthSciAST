@@ -10,9 +10,10 @@
 //!
 //! The plan directory is EarthSciIntegrator's own format, which every
 //! EarthSciIntegrator runtime reads. `esm plan` adds one file to it,
-//! `states.json`: each state's index sets, their sizes and the model's
-//! absolute path, which the plan itself does not record and `esm run` uses
-//! to label its output and find the model.
+//! `states.json`: each state's index sets, their sizes, the model's
+//! absolute path, the run configuration's directory and a hash of the
+//! `plan.json` they describe, which the plan itself does not record and
+//! `esm run` uses to label its output and find the model.
 
 use std::path::PathBuf;
 
@@ -71,6 +72,23 @@ pub(crate) fn run_run(
     }
 }
 
+/// The fixed macro step of a run configuration, in seconds: its `step.dt`, a
+/// number of seconds or a duration such as `"15 min"` (EarthSciIntegrator
+/// spec/run-config.md §2.2). `None` when it gives none; refused when it is
+/// not a positive, finite duration, rather than read as no step (which
+/// would drop every intermediate output).
+#[cfg(feature = "integrator")]
+pub(crate) fn fixed_step(
+    rc: &earthsci_integrator::config::RunConfig,
+) -> Result<Option<f64>, String> {
+    let Some(dt) = rc.step.as_ref().and_then(|s| s.dt.as_ref()) else {
+        return Ok(None);
+    };
+    earthsci_integrator::config::parse_duration(dt)
+        .map(Some)
+        .map_err(|_| format!("step.dt {dt} is not a positive, finite duration"))
+}
+
 /// Output at every macro-step boundary under a fixed `step.dt`, and at the
 /// end of the run otherwise. Under a fixed step an output time must fall on a
 /// boundary (EarthSciIntegrator spec/run-config.md §8 rule 9), so these
@@ -99,6 +117,7 @@ mod imp {
     use earthsci_integrator::planned::load_plan_with;
     use earthsci_integrator::schedule::RunSpec;
     use earthsci_integrator_planner::astdiff::AstDiffBands;
+    use earthsci_integrator_planner::settings::sha256_hex;
     use serde_json::{Value, json};
     use std::collections::BTreeMap;
     use std::io::Write;
@@ -114,8 +133,12 @@ mod imp {
     }
 
     /// The run interval the command line gives, in the run configuration's
-    /// `time` form, or `None` to keep the run configuration's own.
-    fn interval(
+    /// `time` form, or `None` to keep the run configuration's own. It starts
+    /// from the run configuration's `time` object and replaces only what the
+    /// command line gives: `--start` alone keeps its end (or duration), and
+    /// `--end` or `--duration` alone keeps its start, a timestamp as well as
+    /// a number of seconds.
+    pub(super) fn interval(
         rc: &Path,
         start: Option<f64>,
         end: Option<f64>,
@@ -124,33 +147,42 @@ mod imp {
         if start.is_none() && end.is_none() && duration.is_none() {
             return Ok(None);
         }
-        let start = match start {
-            Some(s) => s,
-            // Only the end moves: keep the run configuration's start.
-            None => read_json(rc)?
-                .pointer("/time/start")
-                .and_then(Value::as_f64)
-                .ok_or_else(|| {
-                    fail(format!(
-                        "{} gives no numeric time.start; pass --start with --end or --duration",
-                        rc.display()
-                    ))
-                })?,
+        let config = read_json(rc)?;
+        let mut time = match config.get("time") {
+            Some(Value::Object(t)) => t.clone(),
+            _ => serde_json::Map::new(),
         };
-        let mut time = json!({ "start": start });
+        if let Some(s) = start {
+            time.insert("start".into(), json!(s));
+        }
         match (end, duration) {
-            (Some(e), _) => time["end"] = json!(e),
+            (Some(e), _) => {
+                time.remove("duration");
+                time.insert("end".into(), json!(e));
+            }
             (None, Some(d)) => {
-                time["duration"] = match d.trim().parse::<f64>() {
+                time.remove("end");
+                let d = match d.trim().parse::<f64>() {
                     Ok(seconds) => json!(seconds),
                     Err(_) => json!(d),
-                }
+                };
+                time.insert("duration".into(), d);
             }
-            (None, None) => {
-                return Err(fail("--start needs --end or --duration"));
-            }
+            (None, None) => {}
         }
-        Ok(Some(time))
+        if !time.contains_key("start") {
+            return Err(fail(format!(
+                "{} gives no time.start to keep; pass --start",
+                rc.display()
+            )));
+        }
+        if !time.contains_key("end") && !time.contains_key("duration") {
+            return Err(fail(format!(
+                "{} gives no time.end or time.duration to keep; pass --end or --duration",
+                rc.display()
+            )));
+        }
+        Ok(Some(Value::Object(time)))
     }
 
     pub(super) fn plan(
@@ -190,8 +222,18 @@ mod imp {
             .map(|(name, n)| (name.clone(), json!(n)))
             .collect();
         let model_path = std::fs::canonicalize(&model.path).unwrap_or_else(|_| model.path.clone());
+        // The planner writes `inputs.model.path` relative to the run
+        // configuration's directory, which the plan does not record.
+        let rc_dir = std::fs::canonicalize(&run_config)
+            .ok()
+            .and_then(|p| p.parent().map(Path::to_path_buf));
+        let plan_json = out.join("plan.json");
+        let plan_bytes =
+            std::fs::read(&plan_json).map_err(|e| fail(format!("{}: {e}", plan_json.display())))?;
         let sidecar = json!({
             "model": model_path.to_string_lossy(),
+            "run_config_dir": rc_dir.map(|d| d.to_string_lossy().into_owned()),
+            "plan_sha256": sha256_hex(&plan_bytes),
             "index_sets": index_sets,
             "states": states,
         });
@@ -221,12 +263,19 @@ mod imp {
         Ok(())
     }
 
-    /// The states `esm plan` recorded: (model path, index-set sizes, each
-    /// state's index sets), when the plan directory has them.
-    struct Sidecar {
-        model: Option<PathBuf>,
-        index_sets: BTreeMap<String, u64>,
-        states: BTreeMap<String, Vec<String>>,
+    /// What `esm plan` recorded beside the plan, when the plan directory
+    /// has it.
+    pub(super) struct Sidecar {
+        /// The model's absolute path.
+        pub(super) model: Option<PathBuf>,
+        /// The run configuration's directory, which the plan's
+        /// `inputs.model.path` is relative to.
+        pub(super) run_config_dir: Option<PathBuf>,
+        /// The hash of the `plan.json` this file describes.
+        pub(super) plan_sha256: String,
+        pub(super) index_sets: BTreeMap<String, u64>,
+        /// Each state's index sets.
+        pub(super) states: BTreeMap<String, Vec<String>>,
     }
 
     fn sidecar(dir: &Path) -> Result<Option<Sidecar>, Box<dyn std::error::Error>> {
@@ -258,33 +307,124 @@ mod imp {
                     .ok_or_else(bad)
             })
             .collect::<Result<_, _>>()?;
+        let plan_sha256 = v["plan_sha256"].as_str().ok_or_else(bad)?.to_string();
         Ok(Some(Sidecar {
             model: v["model"].as_str().map(PathBuf::from),
+            run_config_dir: v["run_config_dir"].as_str().map(PathBuf::from),
+            plan_sha256,
             index_sets,
             states,
         }))
     }
 
     /// The model `esm run` hands the runtime: the command line's, else the
-    /// one `esm plan` recorded, else the plan's `inputs.model.path` relative
-    /// to the plan directory. Only a plan that reads data needs one.
-    fn model_path(
-        dir: &Path,
+    /// one `esm plan` recorded, else the plan's `inputs.model.path`, which
+    /// the planner writes relative to the run configuration's directory:
+    /// the one `esm plan` recorded, else the current directory (where `esm
+    /// plan RUN_CONFIG` finds a bare file name). Only a plan that reads data
+    /// needs one, and when none of those exists the run is refused here,
+    /// naming every path tried.
+    pub(super) fn model_path(
         given: Option<PathBuf>,
         side: Option<&Sidecar>,
         plan: &Value,
-    ) -> Option<PathBuf> {
+    ) -> Result<Option<PathBuf>, Box<dyn std::error::Error>> {
         if given.is_some() {
-            return given;
+            return Ok(given);
         }
-        plan.get("forcing")?;
-        if let Some(m) = side.and_then(|s| s.model.clone()).filter(|m| m.exists()) {
-            return Some(m);
+        if plan
+            .get("forcing")
+            .and_then(Value::as_object)
+            .is_none_or(serde_json::Map::is_empty)
+        {
+            return Ok(None);
         }
-        plan.pointer("/inputs/model/path")
-            .and_then(Value::as_str)
-            .map(|p| dir.join(p))
-            .filter(|m| m.exists())
+        let mut tried = Vec::new();
+        if let Some(m) = side.and_then(|s| s.model.clone()) {
+            tried.push(m);
+        }
+        if let Some(p) = plan.pointer("/inputs/model/path").and_then(Value::as_str) {
+            let p = Path::new(p);
+            if p.is_absolute() {
+                tried.push(p.to_path_buf());
+            } else {
+                if let Some(d) = side.and_then(|s| s.run_config_dir.as_ref()) {
+                    tried.push(d.join(p));
+                }
+                if let Ok(cwd) = std::env::current_dir() {
+                    tried.push(cwd.join(p));
+                }
+            }
+        }
+        if let Some(m) = tried.iter().find(|m| m.is_file()) {
+            return Ok(Some(m.clone()));
+        }
+        let tried: Vec<String> = tried.iter().map(|m| m.display().to_string()).collect();
+        Err(fail(format!(
+            "the plan reads data, which needs its model, and no model was found{}; \
+             pass it with --model",
+            if tried.is_empty() {
+                String::new()
+            } else {
+                format!(" (tried {})", tried.join(", "))
+            }
+        )))
+    }
+
+    /// Whether `states.json` describes the `plan.json` beside it: written
+    /// for it (its hash), with every state's element count the loaded
+    /// plan's.
+    fn check_sidecar(
+        dir: &Path,
+        side: &Sidecar,
+        plan_bytes: &[u8],
+        state_dofs: &BTreeMap<String, Vec<usize>>,
+    ) -> Res {
+        let stale = |why: String| {
+            fail(format!(
+                "{}: {why}; re-run `esm plan`",
+                dir.join(STATES_FILE).display()
+            ))
+        };
+        if side.plan_sha256 != sha256_hex(plan_bytes) {
+            return Err(stale("written for another plan.json".into()));
+        }
+        for (name, dofs) in state_dofs {
+            let len = side.states.get(name).map(|sets| {
+                sets.iter()
+                    .map(|x| side.index_sets.get(x).copied().unwrap_or(0) as usize)
+                    .product::<usize>()
+            });
+            if len != Some(dofs.len()) {
+                return Err(stale(format!("state {name} does not match the plan")));
+            }
+        }
+        Ok(())
+    }
+
+    /// One state's end-of-run summary line: its min, mean and max, NaN when
+    /// any element is NaN, and the count of non-finite elements when there
+    /// are any.
+    pub(super) fn summary_line(name: &str, x: &[f64]) -> String {
+        if x.is_empty() {
+            return format!("  {name:<40} (no elements)");
+        }
+        let nan = x.iter().any(|v| v.is_nan());
+        let (min, max) = if nan {
+            (f64::NAN, f64::NAN)
+        } else {
+            x.iter()
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &v| {
+                    (lo.min(v), hi.max(v))
+                })
+        };
+        let mean = x.iter().sum::<f64>() / x.len() as f64;
+        let mut line = format!("  {name:<40} {min:>12.5e} {mean:>12.5e} {max:>12.5e}");
+        let nonfinite = x.iter().filter(|v| !v.is_finite()).count();
+        if nonfinite > 0 {
+            line.push_str(&format!("  ({nonfinite} of {} not finite)", x.len()));
+        }
+        line
     }
 
     pub(super) fn run(
@@ -295,11 +435,15 @@ mod imp {
         wanted: Vec<String>,
         output: Option<PathBuf>,
     ) -> Res {
-        let plan = read_json(&dir.join("plan.json"))?;
+        let plan_json = dir.join("plan.json");
+        let plan_bytes =
+            std::fs::read(&plan_json).map_err(|e| fail(format!("{}: {e}", plan_json.display())))?;
+        let plan: Value = serde_json::from_slice(&plan_bytes)
+            .map_err(|e| fail(format!("{}: {e}", plan_json.display())))?;
         let side = sidecar(&dir)?;
         let mut data = DataOptions {
-            model: model_path(&dir, model, side.as_ref(), &plan),
-            cache_dir: cache_dir.or_else(|| std::env::var_os("ESM_CACHE_DIR").map(PathBuf::from)),
+            model: model_path(model, side.as_ref(), &plan)?,
+            cache_dir: crate::data_sources::integrator_cache_dir(cache_dir),
             ..Default::default()
         };
         for kv in &url {
@@ -328,27 +472,11 @@ mod imp {
             wanted
         };
         // The labels, checked against the loaded plan before integrating.
-        if let Some(s) = &side {
-            for name in &names {
-                let len = s.states.get(name).map(|sets| {
-                    sets.iter()
-                        .map(|x| s.index_sets.get(x).copied().unwrap_or(0) as usize)
-                        .product::<usize>()
-                });
-                if len != Some(lp.state_dofs[name].len()) {
-                    return Err(fail(format!(
-                        "{}: state {name} does not match the plan; re-run `esm plan`",
-                        dir.join(STATES_FILE).display()
-                    )));
-                }
-            }
+        if let Some(sd) = &side {
+            check_sidecar(&dir, sd, &plan_bytes, &lp.state_dofs)?;
         }
 
-        let step_dt = lp
-            .run_config
-            .step
-            .as_ref()
-            .and_then(|s| s.dt.as_ref()?.as_f64());
+        let step_dt = super::fixed_step(&lp.run_config).map_err(fail)?;
         let saveat = output_times(step_dt, lp.tspan);
         let tspan = lp.tspan;
         let state_dofs = lp.state_dofs.clone();
@@ -429,13 +557,157 @@ mod imp {
                 );
                 for name in &names {
                     let x: Vec<f64> = state_dofs[name].iter().map(|&j| u[j]).collect();
-                    let min = x.iter().copied().fold(f64::INFINITY, f64::min);
-                    let max = x.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-                    let mean = x.iter().sum::<f64>() / x.len().max(1) as f64;
-                    println!("  {name:<40} {min:>12.5e} {mean:>12.5e} {max:>12.5e}");
+                    println!("{}", summary_line(name, &x));
                 }
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(all(test, feature = "integrator"))]
+mod tests {
+    use super::imp::{Sidecar, interval, model_path, summary_line};
+    use serde_json::{Value, json};
+    use std::path::{Path, PathBuf};
+
+    fn run_config(dir: &Path, time: Value) -> PathBuf {
+        let rc = dir.join("run.json");
+        let doc = json!({"esm_integrator": "0.1.0", "model": "m.esm", "time": time});
+        std::fs::write(&rc, doc.to_string()).unwrap();
+        rc
+    }
+
+    #[test]
+    fn start_alone_keeps_the_end_and_every_other_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let rc = run_config(
+            dir.path(),
+            json!({"start": 0, "duration": "2 h", "note": "kept"}),
+        );
+        let t = interval(&rc, Some(600.0), None, None).unwrap().unwrap();
+        assert_eq!(
+            t,
+            json!({"start": 600.0, "duration": "2 h", "note": "kept"})
+        );
+    }
+
+    #[test]
+    fn end_alone_keeps_a_timestamp_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let rc = run_config(
+            dir.path(),
+            json!({"start": "2021-03-01T00:00:00Z", "duration": 60}),
+        );
+        let t = interval(&rc, None, Some(7200.0), None).unwrap().unwrap();
+        assert_eq!(t, json!({"start": "2021-03-01T00:00:00Z", "end": 7200.0}));
+        let t = interval(&rc, None, None, Some("30 min".into()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            t,
+            json!({"start": "2021-03-01T00:00:00Z", "duration": "30 min"})
+        );
+    }
+
+    #[test]
+    fn an_interval_with_nothing_to_keep_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let rc = run_config(dir.path(), json!({"start": 0}));
+        let e = interval(&rc, Some(1.0), None, None).unwrap_err();
+        assert!(e.to_string().contains("--end or --duration"), "{e}");
+        let rc = run_config(dir.path(), Value::Null);
+        let e = interval(&rc, None, Some(1.0), None).unwrap_err();
+        assert!(e.to_string().contains("pass --start"), "{e}");
+        assert!(interval(&rc, None, None, None).unwrap().is_none());
+    }
+
+    fn sidecar(model: Option<PathBuf>, rc_dir: Option<PathBuf>) -> Sidecar {
+        Sidecar {
+            model,
+            run_config_dir: rc_dir,
+            plan_sha256: String::new(),
+            index_sets: Default::default(),
+            states: Default::default(),
+        }
+    }
+
+    /// `inputs.model.path` is relative to the run configuration's
+    /// directory, not to the plan directory.
+    #[test]
+    fn the_plans_model_path_is_relative_to_the_run_configuration() {
+        let dir = tempfile::tempdir().unwrap();
+        let rc_dir = dir.path().join("config");
+        std::fs::create_dir_all(rc_dir.join("models")).unwrap();
+        let model = rc_dir.join("models/m.esm");
+        std::fs::write(&model, "{}").unwrap();
+        let plan = json!({"forcing": {"f": {}}, "inputs": {"model": {"path": "models/m.esm"}}});
+        // The recorded model moved: the run configuration's directory.
+        let side = sidecar(Some(dir.path().join("gone.esm")), Some(rc_dir.clone()));
+        assert_eq!(model_path(None, Some(&side), &plan).unwrap(), Some(model));
+        // The command line's wins, and a plan without data needs none.
+        let given = PathBuf::from("/given.esm");
+        assert_eq!(
+            model_path(Some(given.clone()), Some(&side), &plan).unwrap(),
+            Some(given)
+        );
+        assert_eq!(model_path(None, Some(&side), &json!({})).unwrap(), None);
+    }
+
+    #[test]
+    fn a_plan_with_data_and_no_model_is_refused_naming_the_paths_tried() {
+        let dir = tempfile::tempdir().unwrap();
+        let plan = json!({"forcing": {"f": {}}, "inputs": {"model": {"path": "nowhere/m.esm"}}});
+        let side = sidecar(None, Some(dir.path().to_path_buf()));
+        let e = model_path(None, Some(&side), &plan)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("--model"), "{e}");
+        assert!(
+            e.contains(&dir.path().join("nowhere/m.esm").display().to_string()),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn the_summary_reports_non_finite_values_and_empty_states() {
+        let line = summary_line("x", &[1.0, f64::NAN, 3.0]);
+        assert_eq!(line.matches("NaN").count(), 3, "{line}");
+        assert!(line.contains("(1 of 3 not finite)"), "{line}");
+        let line = summary_line("x", &[1.0, f64::INFINITY]);
+        assert!(line.contains("(1 of 2 not finite)"), "{line}");
+        assert!(summary_line("x", &[]).contains("no elements"));
+        let line = summary_line("x", &[1.0, 3.0]);
+        assert!(
+            line.contains("1.00000e0") && line.contains("3.00000e0"),
+            "{line}"
+        );
+        assert!(!line.contains("finite"), "{line}");
+    }
+
+    #[test]
+    fn a_duration_step_is_read_in_seconds() {
+        let rc = |dt: Value| {
+            earthsci_integrator::config::RunConfig::from_value(&json!({
+                "esm_integrator": earthsci_integrator::SPEC_VERSION,
+                "model": "m.esm",
+                "schedule": "auto",
+                "step": {"dt": dt},
+            }))
+            .unwrap()
+        };
+        assert_eq!(super::fixed_step(&rc(json!("15 min"))), Ok(Some(900.0)));
+        assert_eq!(super::fixed_step(&rc(json!(60))), Ok(Some(60.0)));
+        assert!(super::fixed_step(&rc(json!(0))).is_err());
+        assert!(super::fixed_step(&rc(json!("fast"))).is_err());
+    }
+
+    #[test]
+    fn the_integrator_cache_is_the_one_given_first() {
+        let given = PathBuf::from("/cache");
+        assert_eq!(
+            crate::data_sources::integrator_cache_dir(Some(given.clone())),
+            Some(given)
+        );
     }
 }

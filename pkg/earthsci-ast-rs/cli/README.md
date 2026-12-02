@@ -77,11 +77,9 @@ at every macro-step boundary; otherwise at the end of the run. The diffsol
 backend alone evaluates `--observed` fields along the trajectory, and
 `esm test` runs on diffsol only.
 
-EarthSciIntegrator depends on `earthsci-ast` by its own version requirement.
-When this crate's version is outside that requirement (one was released before
-the other), cargo builds a second copy of `earthsci-ast` for the integrator,
-and its planner refuses a document in an esm format newer than that copy
-reads.
+EarthSciIntegrator 0.3.0 requires the `earthsci-ast` version this crate ships
+with, so the build links one copy of `earthsci-ast`, and the integrator reads
+every esm format `esm` itself reads.
 
 Because the integrator reads the document from disk itself, it also refuses
 what it cannot match with the Problem `esm` builds: `--observed`,
@@ -115,7 +113,8 @@ esm run plan/ --state Chem.O3 -o out.json
 `esm run` finds the model the plan reads data for from `--model`, else the
 path `esm plan` recorded, else the plan's `inputs.model.path`. Its download
 cache is `--cache-dir`, else `$ESM_CACHE_DIR`, else EarthSciIO's data
-directory (`$EARTHSCIDATADIR`).
+directory (`$EARTHSCIDATADIR`). `esm simulate --backend integrator` reads the plan's data
+through the same cache (`$ESM_CACHE_DIR`, else EarthSciIO's data directory).
 
 `-o` writes JSON:
 

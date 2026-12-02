@@ -185,8 +185,9 @@ pub(crate) enum Commands {
         /// label its output)
         #[arg(short, long, value_name = "DIR")]
         out: PathBuf,
-        /// Start of the run, in seconds of model time. With --end or
-        /// --duration, it replaces the run configuration's `time`.
+        /// Start of the run, in seconds of model time. Each of --start,
+        /// --end and --duration replaces that part of the run
+        /// configuration's `time` and keeps the rest
         #[arg(long, value_name = "SECONDS")]
         start: Option<f64>,
         /// End of the run, in seconds of model time
@@ -208,7 +209,8 @@ pub(crate) enum Commands {
         plan_dir: PathBuf,
         /// The plan's model. Needed when the plan reads data; default the
         /// model `esm plan` recorded, then the plan's `inputs.model.path`
-        /// relative to PLAN_DIR
+        /// relative to the run configuration's directory (which `esm plan`
+        /// records), then to the current directory
         #[arg(long, value_name = "FILE")]
         model: Option<PathBuf>,
         /// EarthSciIO's download cache. Default $ESM_CACHE_DIR, then
