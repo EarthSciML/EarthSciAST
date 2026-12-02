@@ -31,8 +31,10 @@ default = ["diffsol"]
 diffsol = ["earthsci-ast/solve"]
 # EarthSciIntegrator: plans a run configuration against the document
 # (operators, schedule, macro step), then runs the plan. It turns on
-# `earthsci-ast/solve` and `earthsci-ast/esio` itself.
-integrator = ["dep:earthsci-integrator", "dep:earthsci-integrator-planner"]
+# `earthsci-ast/solve` and (through its default `esio` feature)
+# `earthsci-ast/esio` itself, so it turns on this crate's `esio` too: a build
+# with the integrator reads a document's data either way.
+integrator = ["dep:earthsci-integrator", "dep:earthsci-integrator-planner", "esio"]
 # Read the parquet, netcdf and zarr files a document's `data_sources` name
 # (`earthsci-ast/esio`). The binaries attached to each GitHub release have it.
 esio = ["earthsci-ast/esio"]
@@ -52,8 +54,8 @@ serde_json = { version = "1.0", features = ["preserve_order", "float_roundtrip"]
 # `[patch.crates-io]` builds them on this one, and from crates.io cargo
 # resolves both requirements to one release, so one copy of `earthsci-ast` is
 # linked and the integrator reads every esm format this tool reads.
-earthsci-integrator = { version = "0.3.0", optional = true }
-earthsci-integrator-planner = { version = "0.3.0", optional = true }
+earthsci-integrator = { version = "0.4.0", optional = true }
+earthsci-integrator-planner = { version = "0.4.0", optional = true }
 
 [dev-dependencies]
 tempfile = "3.10"

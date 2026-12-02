@@ -77,7 +77,7 @@ at every macro-step boundary; otherwise at the end of the run. The diffsol
 backend alone evaluates `--observed` fields along the trajectory, and
 `esm test` runs on diffsol only.
 
-EarthSciIntegrator 0.3.0 requires the `earthsci-ast` version this crate ships
+EarthSciIntegrator 0.4.0 requires the `earthsci-ast` version this crate ships
 with, so the build links one copy of `earthsci-ast`, and the integrator reads
 every esm format `esm` itself reads.
 
