@@ -1,0 +1,39 @@
+{
+  "esm": "1.2.0",
+  "metadata": {
+    "name": "lanes_scalar_model",
+    "description": "A model of 0-d states only: cells lanes over no index set, each lane the whole model (an observed of the states, a forcing of t), at one time and at a time per lane.",
+    "authors": [
+      "EarthSciAST test suite"
+    ],
+    "created": "2026-12-01T00:00:00Z",
+    "tags": [
+      "conformance",
+      "range_restricted_rhs"
+    ]
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "u": {"type": "unknown", "units": "1", "default": 1.0},
+        "v": {"type": "unknown", "units": "1", "default": 2.0},
+        "w": {"type": "unknown", "units": "1"},
+        "k": {"type": "parameter", "units": "1/s", "default": 2.0}
+      },
+      "equations": [
+        {"lhs": "w", "rhs": {"op": "*", "args": ["u", "v"]}},
+        {
+          "lhs": {"op": "D", "args": ["u"], "wrt": "t"},
+          "rhs": {"op": "+", "args": [
+            {"op": "*", "args": [{"op": "-", "args": ["k"]}, "u"]},
+            {"op": "sin", "args": [{"op": "*", "args": [3.0, "t"]}]}
+          ]}
+        },
+        {
+          "lhs": {"op": "D", "args": ["v"], "wrt": "t"},
+          "rhs": {"op": "-", "args": ["w", "v"]}
+        }
+      ]
+    }
+  }
+}

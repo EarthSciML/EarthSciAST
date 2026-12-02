@@ -1724,7 +1724,7 @@ keep their global 1-based values.
   states are all 0-d have no lane sets (`D = 0`, `cells` is empty): each lane
   is the whole model, every 0-d state and every 0-d observed of a state is
   one value per lane, and `du_L[v, l] == G_k(…)[v]` for lane `l`'s inputs.
-  A 0-d state fits these lanes. (Rust; Julia still refuses such an operator.)
+  A 0-d state fits these lanes, and a `cells` with any rows is refused.
 - **Carried states.** A state of the program that does not fit the lanes (it
   lacks a lane set, is 0-d beside lane sets, or, for `cells`, is also over another index set)
   is left out of the lane layout — no `LaneBlock`, no per-lane storage — when

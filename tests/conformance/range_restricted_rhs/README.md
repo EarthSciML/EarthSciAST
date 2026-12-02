@@ -140,8 +140,9 @@ variable in `zero_rows` evaluates to `0.0` (a written variable whose kept
 contributions are all dropped).
 
 **`lanes`** — `lane_kind` (`"cells"` or `"columns"`), `lane_sets` (the index
-sets a lane's `cells` column indexes, in order), `capacity`, `batches`,
-`negative_control`.
+sets a lane's `cells` column indexes, in order; empty for `cells` lanes over
+no index set, whose `cells` columns are empty), `capacity`, `batches`, and
+`negative_control` when one applies.
 
 1. `op = select(prog; selection)`; `G` as above.
 2. Julia `lanes(op, kind, lane_sets)` with `kind` `:cells` or `:columns`; Rust
@@ -160,7 +161,7 @@ sets a lane's `cells` column indexes, in order), `capacity`, `batches`,
    called at `t = 0`. A batch with `expect_mixed_times` (its `times` differ)
    is refused instead, plain and pre-gathered (Rust `RhsError::MixedTimes`,
    Julia `ArgumentError`), with a message naming every observed listed.
-4. Negative control: in the named batch, swap the `u_L` (and `aux_L`) inputs of
+4. Negative control (when the case names one): in the named batch, swap the `u_L` (and `aux_L`) inputs of
    the two named lanes (1-based) without swapping their `cells`; the bitwise
    comparison MUST fail for at least one of the two lanes.
 
@@ -185,6 +186,7 @@ cell inside `n`.
 | `lanes_data_and_time_observeds.esm` | `lanes_data_and_time_observeds` | 4: a whole-domain state-free observed of the data (a sum over `lon`), an array observed of `t` that reads it, and an observed of `t` declared with no shape |
 | `lanes_args_operand_list.esm` | `lanes_args_operand_list` | 4, U19: an observed of `t` defined by an array `faq` whose `args` list only its operands, in a batch at a time per lane |
 | `lanes_elementwise_by_name.esm` | `lanes_elementwise_by_name` | 4, U19: observeds declared with no shape over operands whose axes come in another order (`[lat, lon]` against `[lon, lat]`), over a shape-less observed, and with a subset operand on the trailing axis, aligned by index-set name (esm-spec §4.3.4) in the whole-domain and the lane program, at one time and at a time per lane |
+| `lanes_scalar_model.esm` | `lanes_scalar_model` | 4: a model of 0-d states, `cells` lanes over no index set, each lane the whole model, at one time and at a time per lane |
 | `lanes_time_observed_whole_domain.esm` | `lanes_time_observed_whole_domain` | 4, U19: observeds of `t` that read other cells of the lane set (a contraction over it, a `makearray` region one cell back) computed over the whole domain once per call: equal to the whole-domain program at one time, refused at mixed times |
 | `global_horizontal_sum.esm` | `global_horizontal_sum_halo`, `global_horizontal_sum_restrict`, `global_horizontal_sum_uncut` | decision 8: a horizontal sum refused along the cut axis, accepted when that axis is not cut |
 | `global_scalar_state.esm` | `global_scalar_state_restrict`, `global_scalar_state_halo` | decision 8: a 0-d state write refused on a tile |

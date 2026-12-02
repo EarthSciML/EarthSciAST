@@ -6617,6 +6617,61 @@
    ]
   },
   {
+   "id": "lanes_scalar_model",
+   "kind": "lanes",
+   "document": "fixtures/lanes_scalar_model.esm",
+   "selection": {
+    "writes": "all",
+    "terms": "all"
+   },
+   "lane_kind": "cells",
+   "lane_sets": [],
+   "capacity": 4,
+   "batches": [
+    {
+     "id": "one_time",
+     "cells": [
+      [],
+      [],
+      [],
+      []
+     ],
+     "n": 4
+    },
+    {
+     "id": "one_time_padded",
+     "cells": [
+      [],
+      [],
+      [],
+      []
+     ],
+     "n": 2
+    },
+    {
+     "id": "mixed_times",
+     "cells": [
+      [],
+      [],
+      [],
+      []
+     ],
+     "n": 4,
+     "times": [
+      0.0,
+      0.4,
+      1.3,
+      0.7
+     ]
+    }
+   ],
+   "covers": [
+    "lanes",
+    "lanes_over_no_index_set",
+    "per_lane_times"
+   ]
+  },
+  {
    "id": "lanes_refuse_stencil",
    "kind": "lanes_error",
    "document": "fixtures/stencil_1d_centered.esm",

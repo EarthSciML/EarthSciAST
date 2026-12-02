@@ -1172,6 +1172,86 @@ end
     @test_throws DimensionMismatch rhs!(du2, lp, ws, u, Float64[], prob.p, [1.0], fs, cells, 3)
 end
 
+# `:cells` lanes over no index set (a model of 0-d states, which
+# EarthSciIntegrator runs under `dt_scope: cell`): each lane is the whole
+# model, its states, its observed of a state and `t` its own. The Rust
+# binding's `lanes_over_no_index_set_run_a_scalar_model` runs the same model.
+@testset "lanes over no index set run a scalar model" begin
+    doc = Dict(
+        "esm" => "1.2.0",
+        "metadata" => Dict("name" => "scalar_lanes", "authors" => ["test"]),
+        "models" => Dict(
+            "M" => Dict(
+                "variables" => Dict(
+                    "u" => Dict("type" => "unknown", "units" => "1", "default" => 1.0),
+                    "v" => Dict("type" => "unknown", "units" => "1", "default" => 2.0),
+                    "w" => Dict("type" => "unknown", "units" => "1"),
+                    "k" => Dict("type" => "parameter", "units" => "1/s", "default" => 2.0)
+                ),
+                "equations" => Any[
+                    Dict("lhs" => "w", "rhs" => Dict("op" => "*", "args" => Any["u", "v"])),
+                    Dict(
+                        "lhs" => Dict("op" => "D", "args" => Any["u"], "wrt" => "t"),
+                        "rhs" => Dict(
+                            "op" => "+", "args" => Any[
+                                Dict("op" => "*", "args" => Any[Dict("op" => "-", "args" => Any["k"]), "u"]),
+                                Dict("op" => "sin", "args" => Any[Dict("op" => "*", "args" => Any[3.0, "t"])]),
+                            ]
+                        )
+                    ),
+                    Dict(
+                        "lhs" => Dict("op" => "D", "args" => Any["v"], "wrt" => "t"),
+                        "rhs" => Dict("op" => "-", "args" => Any["w", "v"])
+                    ),
+                ]
+            )
+        )
+    )
+    path = joinpath(mktempdir(), "scalar_lanes.esm")
+    write(path, EarthSciAST.JSON3.write(doc))
+    prob = esm_problem(path, (0.0, 1.0))
+    prog = rhs_program(prob)
+    L = 3
+    lp = lanes(prog, :cells, String[]; chunk = 4)
+    LL = lane_layout(lp)
+    @test isempty(LL.sets) && LL.n_u == 2 && LL.n_aux == 0
+    block(n) = only(b for b in LL.u if b.name == n).offset
+    bu, bv = block("M.u"), block("M.v")
+    whole = Dict(b.name => b.offset for b in state_layout(prog))
+    iu, iv = whole["M.u"], whole["M.v"]
+    cells = Matrix{Int32}(undef, 0, L)
+    u = zeros(LL.n_u * L)
+    for l in 1:L
+        u[bu * L + l] = 0.5 + (l - 1)
+        u[bv * L + l] = -1.0 + 0.25 * (l - 1)
+    end
+    ts = [0.0, 0.4, 1.3]
+    fs = default_forcing_set(lp)
+    ws = rhs_workspace(lp)
+    du = fill(NaN, LL.n_u * L)
+    rhs!(du, lp, ws, u, Float64[], prob.p, ts, fs, cells, L)
+    for l in 1:L
+        uw = zeros(length(state_layout(prog)))
+        uw[iu] = u[bu * L + l]
+        uw[iv] = u[bv * L + l]
+        dw = fill(NaN, length(uw))
+        rhs!(dw, prog, rhs_workspace(prog), uw, Float64[], prob.p, ts[l], default_forcing_set(prog))
+        @test reinterpret(UInt64, du[bu * L + l]) == reinterpret(UInt64, dw[iu])
+        @test reinterpret(UInt64, du[bv * L + l]) == reinterpret(UInt64, dw[iv])
+    end
+    # One time for every lane, and the pre-gathered call: the call at that time.
+    one = fill(NaN, LL.n_u * L)
+    rhs!(one, lp, ws, u, Float64[], prob.p, 0.4, fs, cells, L)
+    li = lane_inputs(lp, L)
+    gather_lane_inputs!(li, lp, prob.p, 0.4, fs, cells, L)
+    two = fill(NaN, LL.n_u * L)
+    rhs!(two, lp, ws, u, Float64[], prob.p, 0.4, li, cells, L)
+    @test reinterpret.(UInt64, one) == reinterpret.(UInt64, two)
+    @test reinterpret(UInt64, one[bu * L + 2]) == reinterpret(UInt64, du[bu * L + 2])
+    # A cell row is refused: these lanes have none.
+    @test_throws DimensionMismatch rhs!(one, lp, ws, u, Float64[], prob.p, 0.4, fs, ones(Int32, 1, L), L)
+end
+
 # The forms EarthSciIntegrator's derived documents write: a whole-array
 # right-hand side `D(u) = faq{…}` and a `makearray` whose region value is an
 # array `faq` (a Jacobian document's band field). Every lane equals the
