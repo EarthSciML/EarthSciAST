@@ -311,6 +311,8 @@ mod recurrence_causal_self_reference;
 mod recurrence_native_agreement;
 #[path = "reference_to_const_array.rs"]
 mod reference_to_const_array;
+#[path = "reference_to_makearray.rs"]
+mod reference_to_makearray;
 #[path = "refresh_conformance.rs"]
 mod refresh_conformance;
 #[path = "relational_rewrites.rs"]
