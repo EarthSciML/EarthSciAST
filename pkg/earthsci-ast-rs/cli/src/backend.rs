@@ -163,7 +163,9 @@ impl Backend for Diffsol {
 #[cfg(feature = "integrator")]
 mod integrator {
     use super::{Backend, IntegratorOptions, SimulateRun};
+    use earthsci_ast::extension::simulate::fixed_step_output_times;
     use earthsci_ast::{ReturnCode, Solution, SolutionMetadata};
+    use earthsci_integrator::config::parse_duration;
     use earthsci_integrator::forcing::DataOptions;
     use earthsci_integrator::planned::load_plan_with;
     use earthsci_integrator::schedule::RunSpec;
@@ -231,13 +233,16 @@ mod integrator {
             // Labeled before integrating, so a state that cannot be labeled is
             // refused before the run rather than after it.
             let (names, dofs) = columns(run.prob, &planned.model, &lp.state_dofs, lp.problem.n)?;
-            // A resolved plan writes a fixed step in seconds.
+            // A fixed step, in seconds or as a duration (`"15 min"`).
             let step_dt = lp
                 .run_config
                 .step
                 .as_ref()
-                .and_then(|s| s.dt.as_ref()?.as_f64());
-            let saveat = output_times(step_dt, lp.tspan);
+                .and_then(|s| s.dt.as_ref())
+                .map(parse_duration)
+                .transpose()
+                .map_err(|e| format!("step.dt: {e}"))?;
+            let saveat = fixed_step_output_times(step_dt, lp.tspan)?;
             let spec = RunSpec::<f64>::with_problem_and_tstops(
                 lp.problem,
                 &lp.run_config,
@@ -330,25 +335,6 @@ mod integrator {
         std::fs::write(&path, serde_json::to_vec_pretty(&rc).expect("JSON"))
             .map_err(|e| format!("{}: {e}", path.display()))?;
         plan(&path, tspan)
-    }
-
-    /// Output at every macro-step boundary under a fixed `step.dt`, and at the
-    /// end of the run otherwise. Under a fixed step an output time must fall
-    /// on a boundary (spec/run-config.md §8 rule 9), so these always do.
-    fn output_times(dt: Option<f64>, tspan: (f64, f64)) -> Option<Vec<f64>> {
-        let dt = dt?;
-        let mut t = Vec::new();
-        let mut k = 1u64;
-        loop {
-            let tk = tspan.0 + k as f64 * dt;
-            if tk >= tspan.1 - 100.0 * f64::EPSILON * tspan.1.abs().max(1.0) {
-                t.push(tspan.1);
-                break;
-            }
-            t.push(tk);
-            k += 1;
-        }
-        Some(t)
     }
 
     /// The integrator re-reads the document from disk, so it never sees a

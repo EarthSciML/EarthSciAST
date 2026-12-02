@@ -22,6 +22,8 @@
 //! Without a filesystem, threads or EarthSciIO, the model must be one
 //! document (no references to other files) with no data-fed parameters.
 
+use earthsci_ast::extension::simulate::fixed_step_output_times;
+use earthsci_integrator::config::parse_duration;
 use earthsci_integrator::planned::load_plan_files;
 use earthsci_integrator::schedule::RunSpec;
 use earthsci_integrator_planner::astdiff::AstDiffBands;
@@ -76,8 +78,16 @@ impl IntegratorPlan {
         .map_err(js_err("Plan refused"))?;
         let mut files = planned.files().map_err(js_err("Plan"))?;
         let m = &planned.model;
-        let states: BTreeMap<&String, &Vec<String>> =
-            m.states.iter().map(|s| (s, &m.shapes[s])).collect();
+        let states = m
+            .states
+            .iter()
+            .map(|s| match m.shapes.get(s) {
+                Some(shape) => Ok((s, shape)),
+                None => Err(JsValue::from_str(&format!(
+                    "Plan: the planner gave no shape for state {s}"
+                ))),
+            })
+            .collect::<Result<BTreeMap<&String, &Vec<String>>, JsValue>>()?;
         let sizes: BTreeMap<&String, i64> = m
             .index_sets
             .iter()
@@ -149,12 +159,16 @@ impl IntegratorPlan {
             }
         };
         let sidecar = self.json(STATES_FILE).ok();
+        // A fixed step, in seconds or as a duration (`"15 min"`).
         let step_dt = lp
             .run_config
             .step
             .as_ref()
-            .and_then(|s| s.dt.as_ref()?.as_f64());
-        let saveat = output_times(step_dt, lp.tspan);
+            .and_then(|s| s.dt.as_ref())
+            .map(parse_duration)
+            .transpose()
+            .map_err(js_err("step.dt"))?;
+        let saveat = fixed_step_output_times(step_dt, lp.tspan).map_err(js_err("Run"))?;
         let state_dofs = lp.state_dofs.clone();
         let spec = RunSpec::<f64>::with_problem_and_tstops(
             lp.problem,
@@ -202,25 +216,6 @@ impl IntegratorPlan {
             .ok_or_else(|| JsValue::from_str(&format!("the plan has no {path}")))?;
         serde_json::from_slice(bytes).map_err(js_err(path))
     }
-}
-
-/// Output at every macro-step boundary under a fixed `step.dt`, and at the
-/// end of the run otherwise (as `esm run`). Under a fixed step an output time
-/// must fall on a boundary (EarthSciIntegrator spec/run-config.md §8 rule 9).
-fn output_times(dt: Option<f64>, tspan: (f64, f64)) -> Option<Vec<f64>> {
-    let dt = dt?;
-    let mut t = Vec::new();
-    let mut k = 1u64;
-    loop {
-        let tk = tspan.0 + k as f64 * dt;
-        if tk >= tspan.1 - 100.0 * f64::EPSILON * tspan.1.abs().max(1.0) {
-            t.push(tspan.1);
-            break;
-        }
-        t.push(tk);
-        k += 1;
-    }
-    Some(t)
 }
 
 /// `earthsci-ast`'s exports are in this module only if something here

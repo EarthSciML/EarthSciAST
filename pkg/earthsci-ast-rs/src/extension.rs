@@ -148,9 +148,12 @@ pub mod lower_expression_templates {
 }
 
 /// Scalar-simulation internals. The `EsmProblem` / `solve` surface itself is
-/// the stable tier, at the crate root.
+/// the stable tier, at the crate root. The fixed-step output times are what
+/// the `esm` tool's EarthSciIntegrator backend and the browser build
+/// (`earthsci-ast-wasm`) both report a plan's run at.
 pub mod simulate {
     pub use crate::simulate::algebraic_state_names;
+    pub use crate::simulate::output_times::{MAX_FIXED_STEP_OUTPUT_TIMES, fixed_step_output_times};
 }
 
 /// The bundled standard library behind `esm:std/<file>.esm` refs (esm-spec

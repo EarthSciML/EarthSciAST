@@ -163,3 +163,69 @@ fn refusals_name_their_cause() {
         .unwrap();
     assert!(err.contains("no state Ramp.q"), "{err}");
 }
+
+/// The grid plan's files with `plan.json`'s `step.dt` replaced by `dt`.
+fn with_step_dt(dt: Value) -> IntegratorPlan {
+    let plan = IntegratorPlan::plan(&run_config("grid.esm", 3600.0, 900.0), GRID, None).unwrap();
+    let mut files: serde_json::Map<String, Value> =
+        to_json(plan.files().unwrap()).as_object().unwrap().clone();
+    let mut pj: Value = serde_json::from_str(files["plan.json"].as_str().unwrap()).unwrap();
+    let step = find_step(&mut pj).expect("plan.json has a step.dt");
+    *step = dt;
+    files.insert("plan.json".into(), Value::String(pj.to_string()));
+    let js = serde_wasm_bindgen::Serializer::new().serialize_maps_as_objects(true);
+    IntegratorPlan::from_files(serde::Serialize::serialize(&Value::Object(files), &js).unwrap())
+        .unwrap()
+}
+
+/// The `step.dt` of the run configuration a plan carries, wherever it is.
+fn find_step(v: &mut Value) -> Option<&mut Value> {
+    match v {
+        Value::Object(m) => {
+            if m.get("step").and_then(|s| s.get("dt")).is_some() {
+                return m.get_mut("step").and_then(|s| s.get_mut("dt"));
+            }
+            m.values_mut().find_map(find_step)
+        }
+        Value::Array(a) => a.iter_mut().find_map(find_step),
+        _ => None,
+    }
+}
+
+fn times(out: &Value) -> Vec<f64> {
+    out["time"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x.as_f64().unwrap())
+        .collect()
+}
+
+/// A `step.dt` written as a duration reports every macro-step boundary, as
+/// the same step in seconds does.
+#[wasm_bindgen_test]
+fn a_duration_step_reports_every_boundary() {
+    let out = to_json(with_step_dt("15 min".into()).run(None).unwrap());
+    assert_eq!(times(&out), [0.0, 900.0, 1800.0, 2700.0, 3600.0]);
+}
+
+/// A plan taken from files is not checked by the planner: a step that is not
+/// positive, or one too small to list its boundaries, is refused, not looped
+/// on.
+#[wasm_bindgen_test]
+fn a_bad_step_is_refused() {
+    for dt in [Value::from(0.0), Value::from(-1.0), Value::from("0 s")] {
+        let err = with_step_dt(dt.clone())
+            .run(None)
+            .err()
+            .and_then(|e| e.as_string())
+            .unwrap_or_else(|| panic!("dt = {dt} ran"));
+        assert!(err.contains("step.dt"), "{dt}: {err}");
+    }
+    let err = with_step_dt(Value::from(1e-9))
+        .run(None)
+        .err()
+        .and_then(|e| e.as_string())
+        .unwrap();
+    assert!(err.contains("more than"), "{err}");
+}

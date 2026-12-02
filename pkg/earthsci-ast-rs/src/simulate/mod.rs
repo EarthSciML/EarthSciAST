@@ -51,6 +51,7 @@ mod api;
 mod driver;
 mod errors;
 mod lhs;
+pub(crate) mod output_times;
 pub(crate) mod override_keys;
 
 pub use api::*;
