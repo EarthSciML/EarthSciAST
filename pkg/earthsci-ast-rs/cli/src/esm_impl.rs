@@ -111,6 +111,21 @@ pub fn main() -> std::process::ExitCode {
                 plan_dir,
             },
         ),
+        Commands::Plan {
+            run_config,
+            out,
+            start,
+            end,
+            duration,
+        } => crate::plan_run::run_plan(run_config, out, start, end, duration),
+        Commands::Run {
+            plan_dir,
+            model,
+            cache_dir,
+            url,
+            state,
+            output,
+        } => crate::plan_run::run_run(plan_dir, model, cache_dir, url, state, output),
         Commands::Info { file } => run_info(file),
         Commands::Units { file, check } => run_units(file, check),
         Commands::ValidateFixtures {

@@ -15,3 +15,12 @@ pub(crate) fn cache_root() -> PathBuf {
         None => std::env::temp_dir().join("earthsci-esm-cache"),
     }
 }
+
+/// The download cache EarthSciIntegrator reads a plan's data through, for
+/// `esm run` and `esm simulate --backend integrator` alike: `given` (`esm run
+/// --cache-dir`), else `$ESM_CACHE_DIR`, else `None`, which is EarthSciIO's
+/// own data directory (`$EARTHSCIDATADIR`).
+#[cfg(feature = "integrator")]
+pub(crate) fn integrator_cache_dir(given: Option<PathBuf>) -> Option<PathBuf> {
+    given.or_else(|| std::env::var_os("ESM_CACHE_DIR").map(PathBuf::from))
+}

@@ -223,21 +223,18 @@ mod integrator {
                 .write(&dir)
                 .map_err(|e| format!("writing the plan to {}: {e}", dir.display()))?;
 
+            // The download cache `esm run` reads a plan's data through.
             let data = DataOptions {
                 model: Some(model),
+                cache_dir: crate::data_sources::integrator_cache_dir(None),
                 ..Default::default()
             };
             let lp = load_plan_with::<f64>(&dir, &data).map_err(|e| e.to_string())?;
             // Labeled before integrating, so a state that cannot be labeled is
             // refused before the run rather than after it.
             let (names, dofs) = columns(run.prob, &planned.model, &lp.state_dofs, lp.problem.n)?;
-            // A resolved plan writes a fixed step in seconds.
-            let step_dt = lp
-                .run_config
-                .step
-                .as_ref()
-                .and_then(|s| s.dt.as_ref()?.as_f64());
-            let saveat = output_times(step_dt, lp.tspan);
+            let step_dt = crate::plan_run::fixed_step(&lp.run_config)?;
+            let saveat = crate::plan_run::output_times(step_dt, lp.tspan);
             let spec = RunSpec::<f64>::with_problem_and_tstops(
                 lp.problem,
                 &lp.run_config,
@@ -330,25 +327,6 @@ mod integrator {
         std::fs::write(&path, serde_json::to_vec_pretty(&rc).expect("JSON"))
             .map_err(|e| format!("{}: {e}", path.display()))?;
         plan(&path, tspan)
-    }
-
-    /// Output at every macro-step boundary under a fixed `step.dt`, and at the
-    /// end of the run otherwise. Under a fixed step an output time must fall
-    /// on a boundary (spec/run-config.md §8 rule 9), so these always do.
-    fn output_times(dt: Option<f64>, tspan: (f64, f64)) -> Option<Vec<f64>> {
-        let dt = dt?;
-        let mut t = Vec::new();
-        let mut k = 1u64;
-        loop {
-            let tk = tspan.0 + k as f64 * dt;
-            if tk >= tspan.1 - 100.0 * f64::EPSILON * tspan.1.abs().max(1.0) {
-                t.push(tspan.1);
-                break;
-            }
-            t.push(tk);
-            k += 1;
-        }
-        Some(t)
     }
 
     /// The integrator re-reads the document from disk, so it never sees a

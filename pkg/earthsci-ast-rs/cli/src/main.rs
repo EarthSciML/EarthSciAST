@@ -12,6 +12,7 @@ mod data_sources;
 mod esm_impl;
 mod input;
 mod inspect;
+mod plan_run;
 mod simulate;
 #[cfg(feature = "diffsol")]
 mod test_cmd;

@@ -77,16 +77,63 @@ at every macro-step boundary; otherwise at the end of the run. The diffsol
 backend alone evaluates `--observed` fields along the trajectory, and
 `esm test` runs on diffsol only.
 
-EarthSciIntegrator depends on `earthsci-ast` by its own version requirement.
-When this crate's version is outside that requirement (one was released before
-the other), cargo builds a second copy of `earthsci-ast` for the integrator,
-and its planner refuses a document in an esm format newer than that copy
-reads.
+EarthSciIntegrator 0.4.0 requires the `earthsci-ast` version this crate ships
+with, so the build links one copy of `earthsci-ast`, and the integrator reads
+every esm format `esm` itself reads.
 
 Because the integrator reads the document from disk itself, it also refuses
 what it cannot match with the Problem `esm` builds: `--observed`,
 `--compiler`, a document whose data sizes an index set differently from the
 document's own declaration, and a state it cannot label element by element.
+
+### Planning and running separately: `esm plan` and `esm run`
+
+For a large model, planning (deriving each operator's right-hand-side and
+Jacobian documents) can take many minutes, and one plan serves every run of
+the same configuration. `esm plan` and `esm run` (both need the `integrator`
+feature) do the two steps separately, and `esm run` reads the data a model's
+`data_sources` name:
+
+```bash
+# Plan the run configuration into a plan directory. Optionally replace the
+# run configuration's interval (seconds of model time; --duration also takes
+# "1 h", "30 min", ...).
+esm plan run.json -o plan/
+esm plan run.json -o plan/ --start 5400 --duration "2 h"
+
+# Run it. Without -o, prints each state's min, mean and max at the end.
+esm run plan/ --cache-dir /path/to/earthsci-data
+
+# Write the states at the start and every macro-step boundary; --state
+# selects which (repeat for several), and --url SOURCE=TEMPLATE replaces a
+# data source's URL template.
+esm run plan/ --state Chem.O3 -o out.json
+```
+
+`esm run` finds the model the plan reads data for from `--model`, else the
+path `esm plan` recorded, else the plan's `inputs.model.path`. Its download
+cache is `--cache-dir`, else `$ESM_CACHE_DIR`, else EarthSciIO's data
+directory (`$EARTHSCIDATADIR`). `esm simulate --backend integrator` reads the plan's data
+through the same cache (`$ESM_CACHE_DIR`, else EarthSciIO's data directory).
+
+`-o` writes JSON:
+
+```json
+{
+  "time": [5400, 5700, ...],
+  "index_sets": {"lon": 13, "lat": 7, "lev": 72},
+  "states": {
+    "Chem.O3": {"shape": ["lon", "lat", "lev"], "values": [[...], [...], ...]}
+  }
+}
+```
+
+with one `values` array per output time, column-major over the state's shape
+(first index fastest). The plan directory is EarthSciIntegrator's own format;
+`esm plan` adds `states.json` (each state's index sets, their sizes, and the
+model's path), which `esm run` reads to label its output. A plan directory
+written by another planner has no `states.json`, and `esm run` then writes each
+state's values with `"shape": null`.
 
 ## Other features
 

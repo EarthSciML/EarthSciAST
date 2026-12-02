@@ -62,6 +62,7 @@ DOCS = {
     "lanes_time_observed_whole_domain": {
         "document": "fixtures/lanes_time_observed_whole_domain.esm"
     },
+    "lanes_scalar_model": {"document": "fixtures/lanes_scalar_model.esm"},
     "global_horizontal_sum": {"document": "fixtures/global_horizontal_sum.esm"},
     "global_scalar_state": {"document": "fixtures/global_scalar_state.esm"},
     "esd_ppm_1d_periodic": {
@@ -802,6 +803,32 @@ def lane_cases():
             ],
             "negative_control": {"batch": "one_time", "swap_lanes": [1, 2]},
             "covers": ["lanes", "time_observed_whole_domain", "mixed_times_refused"],
+        }
+    )
+    # A model of 0-d states: cells lanes over no index set (`cells` has no
+    # rows), each lane the whole model, at one time and at a time per lane.
+    # Every lane holds the same global state, so there is no negative control
+    # (swapping two lanes changes nothing).
+    out.append(
+        {
+            "id": "lanes_scalar_model",
+            "kind": "lanes",
+            **doc_ref("lanes_scalar_model"),
+            "selection": SELECT_ALL,
+            "lane_kind": "cells",
+            "lane_sets": [],
+            "capacity": 4,
+            "batches": [
+                {"id": "one_time", "cells": [[]] * 4, "n": 4},
+                {"id": "one_time_padded", "cells": [[]] * 4, "n": 2},
+                {
+                    "id": "mixed_times",
+                    "cells": [[]] * 4,
+                    "n": 4,
+                    "times": [0.0, 0.4, 1.3, 0.7],
+                },
+            ],
+            "covers": ["lanes", "lanes_over_no_index_set", "per_lane_times"],
         }
     )
     # A lane program over an operator that reads a neighbour is refused.
