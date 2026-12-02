@@ -17,12 +17,14 @@ RUSTFLAGS='--cfg getrandom_backend="wasm_js"' \
   --out-dir out --out-name earthsci_ast --no-pack
 ```
 
-Test (from `pkg/earthsci-ast-rs`, with `wasm-bindgen-cli` at the version
-`Cargo.lock` resolves):
+Test (from `pkg/earthsci-ast-rs`, whose `.cargo/config.toml` names the test
+runner, with `wasm-bindgen-cli` at the version `wasm/Cargo.lock` resolves).
+The crate is a workspace of its own, not a member of the library's, so it is
+named by its manifest:
 
 ```bash
 RUSTFLAGS='--cfg getrandom_backend="wasm_js"' \
-  cargo test --target wasm32-unknown-unknown -p earthsci-ast-wasm --test integrator
+  cargo test --target wasm32-unknown-unknown --manifest-path wasm/Cargo.toml --test integrator
 ```
 
 ## The integrator API
