@@ -1023,7 +1023,7 @@ function _cg_arg_gather(ctx::_CGFunction, kc::_CGCallCtx, nd::_Node)
         for d in reverse(eachindex(ch))
             se = d == 1 ? _cg_emit(ctx, kc, ch[d]) : _cg_emit_region(ctx, kc, ch[d])
             inner = Expr(
-                :let, Expr(:block, :($(subs[d]) = round(Int, $se))),
+                :let, Expr(:block, :($(subs[d]) = _runtime_sub($se))),
                 Expr(:block, :(($(sg.lo[d]) <= $(subs[d]) <= $(sg.hi[d])) ? $inner : zero(eltype(u))))
             )
         end
@@ -1035,7 +1035,7 @@ function _cg_arg_gather(ctx::_CGFunction, kc::_CGCallCtx, nd::_Node)
         for d in reverse(eachindex(ch))
             se = d == 1 ? _cg_emit(ctx, kc, ch[d]) : _cg_emit_region(ctx, kc, ch[d])
             inner = Expr(
-                :let, Expr(:block, :($(subs[d]) = round(Int, $se))),
+                :let, Expr(:block, :($(subs[d]) = _runtime_sub($se))),
                 Expr(:block, :(($A.lo[$d] <= $(subs[d]) <= $A.hi[$d]) ? $inner : zero(eltype(u))))
             )
         end
@@ -1053,7 +1053,7 @@ function _cg_arg_gather(ctx::_CGFunction, kc::_CGCallCtx, nd::_Node)
         inside && _tally_cascade!(:gather_in_range)
         push!(
             binds, inside ? :($(subs[d]) = unsafe_trunc(Int, $se)) :
-                :($(subs[d]) = _const_gather_sub($A, $d, round(Int, $se)))
+                :($(subs[d]) = _const_gather_sub($A, $d, _runtime_sub($se)))
         )
     end
     off = _cg_foldl(:+, Any[1, (:(($(subs[d]) - 1) * $A.strides[$d]) for d in eachindex(ch))...])
@@ -1077,7 +1077,7 @@ function _cg_call_const_gather(ctx::_CGFunction, kc::_CGCallCtx, nd::_Node)
         inside && _tally_cascade!(:gather_in_range)
         push!(
             binds, inside ? :($(subs[d]) = unsafe_trunc(Int, $se)) :
-                :($(subs[d]) = _const_gather_sub($A, $d, round(Int, $se)))
+                :($(subs[d]) = _const_gather_sub($A, $d, _runtime_sub($se)))
         )
     end
     off = _cg_foldl(:+, Any[1, (:(($(subs[d]) - 1) * $A.strides[$d]) for d in eachindex(ch))...])

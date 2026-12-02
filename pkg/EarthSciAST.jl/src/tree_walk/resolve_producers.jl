@@ -208,15 +208,16 @@ function _resolve_index_of_makearray(makearray_expr::OpExpr, idx_args::Vector{AS
     )
     # A subscript that reads a symbol bound on the symbolic path, or a value
     # known only at run time (a state, a parameter, an observed): the region
-    # is chosen at run time. A run-time subscript is read rounded to the
-    # nearest integer, as every run-time gather reads its subscript, so the
-    # region values are bound to the rounded subscript too.
+    # is chosen at run time. A run-time subscript names the integer every
+    # run-time gather reads it as (`_runtime_sub`: nearest, halves away from
+    # zero), so the regions are tested on that integer and the region values
+    # are bound to it.
     runtime = Bool[_makearray_runtime_subscript(a, rc) for a in idx_args]
     if any(runtime) || (!isempty(rc.bound) && any(a -> _reads_bound_sym(a, rc.bound), idx_args))
         sel_args = ASTExpr[runtime[d] ? _rounded_subscript(idx_args[d]) : idx_args[d] for d in eachindex(idx_args)]
         return _resolve_index_of_makearray_symbolic(
             regions, _bind_makearray_loops(makearray_expr, values, sel_args), sel_args, rc;
-            rounded = runtime
+            rounded = runtime, raw_args = idx_args
         )
     end
     k_vals = [_eval_const_int(a, _EMPTY_IDX_ENV, rc.const_arrays) for a in idx_args]
@@ -322,15 +323,19 @@ end
 # A subscript that reads only bound symbols must be in exact integer
 # arithmetic (`_is_exact_int_subscript`), and region bounds must be integers;
 # anything else declines as the symbolic path always has. A subscript computed
-# at run time from a state, a parameter or an observed (`rounded[d]`) is the
-# rounded value `_rounded_subscript` writes: an integer whatever the
-# arithmetic that computed it, so it needs no such proof. One outside the
-# array, or not finite, lies in no region and reads 0, as the selection at
-# a constant subscript reads it and as the other bindings read a cell outside
-# a reference's `makearray`.
+# at run time from a state, a parameter or an observed (`rounded[d]`) names
+# the integer `_runtime_sub` reads it as, whatever the arithmetic that
+# computed it, so it needs no such proof: a region `[lo, hi]` holds it when
+# the unrounded value `raw_args[d]` lies in `[lo - 1/2, hi + 1/2)` (a region
+# starts at 1 or later, so a half at its lower edge rounds up, into it), and
+# within the region `idx_args[d]` is that integer (`_rounded_subscript`). One
+# outside the array, or not finite, lies in no region and reads 0, as the
+# selection at a constant subscript reads it and as the other bindings read a
+# cell outside a reference's `makearray`.
 function _resolve_index_of_makearray_symbolic(
         regions, values, idx_args::Vector{ASTExpr}, rc::_ResolveCtx;
-        rounded::AbstractVector{Bool} = falses(length(idx_args))
+        rounded::AbstractVector{Bool} = falses(length(idx_args)),
+        raw_args::Vector{ASTExpr} = idx_args
     )
     decline(why) = throw(
         TreeWalkError(
@@ -363,8 +368,13 @@ function _resolve_index_of_makearray_symbolic(
             lo, hi = region[d][1], region[d][2]
             (lo isa Integer && hi isa Integer) || decline("a region bound that is not an integer")
             if k_const[d] === nothing
-                push!(conds, OpExpr(">=", ASTExpr[idx_args[d], IntExpr(Int64(lo))]))
-                push!(conds, OpExpr("<=", ASTExpr[idx_args[d], IntExpr(Int64(hi))]))
+                if rounded[d]
+                    push!(conds, OpExpr(">=", ASTExpr[raw_args[d], NumExpr(lo - 0.5)]))
+                    push!(conds, OpExpr("<", ASTExpr[raw_args[d], NumExpr(hi + 0.5)]))
+                else
+                    push!(conds, OpExpr(">=", ASTExpr[idx_args[d], IntExpr(Int64(lo))]))
+                    push!(conds, OpExpr("<=", ASTExpr[idx_args[d], IntExpr(Int64(hi))]))
+                end
             elseif !(lo <= k_const[d] <= hi)
                 covers = false
                 break
@@ -418,10 +428,11 @@ function _makearray_runtime_subscript(e::ASTExpr, rc::_ResolveCtx)
     return _subscript_is_runtime(e, local_names, rc.const_arrays)
 end
 
-# A run-time subscript rounded to the nearest integer, halves up:
-# `floor(e + 0.5)`. Every run-time gather reads its subscript rounded (the
-# walk's `round(Int, …)`, the Rust evaluator's `f64::round`); the two agree
-# on every subscript but a negative half, which lies outside every array.
+# The integer a run-time subscript names (`_runtime_sub`), written for a value
+# a region holds: `floor(e + 1/2)`. A region starts at 1 or later, so the
+# value is at least 1/2, where this is the nearest integer with halves away
+# from zero, exactly (`e + 1/2` is exact there for any subscript an array can
+# reach).
 _rounded_subscript(e::ASTExpr) = OpExpr("floor", ASTExpr[OpExpr("+", ASTExpr[e, NumExpr(0.5)])])
 
 # A subscript whose value is the same in integer and in floating-point

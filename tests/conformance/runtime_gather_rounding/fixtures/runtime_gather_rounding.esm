@@ -1,0 +1,400 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "runtime_gather_rounding",
+    "description": "Gathers at subscripts known only at run time: a half rounds away from zero (Rust's f64::round), and a non-finite subscript lies outside the array, where a state gather reads its zero ghost. The out-of-range reads are integrated (`D(rate_x) = g_x` from 0), so each is read in the right-hand side, where a run-time gather happens.",
+    "authors": [
+      "EarthSciML Authors and Contributors"
+    ]
+  },
+  "index_sets": {
+    "n": {
+      "kind": "interval",
+      "size": 4
+    }
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "v": {
+          "type": "unknown",
+          "shape": [
+            "n"
+          ],
+          "default": [
+            10.0,
+            20.0,
+            30.0,
+            40.0
+          ]
+        },
+        "s05": {
+          "type": "unknown",
+          "default": 0.5,
+          "description": "a run-time subscript: a state, so no build folds it"
+        },
+        "g_05": {
+          "type": "unknown",
+          "description": "0.5 rounds away from zero to 1; to even it is 0, outside the array"
+        },
+        "s15": {
+          "type": "unknown",
+          "default": 1.5,
+          "description": "a run-time subscript: a state, so no build folds it"
+        },
+        "g_15": {
+          "type": "unknown",
+          "description": "1.5 rounds to 2 either way: the control"
+        },
+        "s25": {
+          "type": "unknown",
+          "default": 2.5,
+          "description": "a run-time subscript: a state, so no build folds it"
+        },
+        "g_25": {
+          "type": "unknown",
+          "description": "2.5 rounds away from zero to 3; to even it is 2 (20)"
+        },
+        "s45": {
+          "type": "unknown",
+          "default": 4.5,
+          "description": "a run-time subscript: a state, so no build folds it"
+        },
+        "g_45": {
+          "type": "unknown",
+          "description": "4.5 rounds away from zero to 5, past the end, the zero ghost; to even it is 4 (40)"
+        },
+        "zero": {
+          "type": "unknown",
+          "default": 0.0
+        },
+        "g_pos_inf": {
+          "type": "unknown",
+          "description": "+Inf: past every axis, the zero ghost"
+        },
+        "g_neg_inf": {
+          "type": "unknown",
+          "description": "-Inf: before every axis, the zero ghost"
+        },
+        "g_nan": {
+          "type": "unknown",
+          "description": "NaN: no position, the zero ghost"
+        },
+        "c_25": {
+          "type": "unknown",
+          "description": "an inline const table read at 2.5: element 3"
+        },
+        "rate_45": {
+          "type": "unknown",
+          "default": 0.0,
+          "description": "integrates g_45 from 0, so the gather is read in the right-hand side"
+        },
+        "rate_pos_inf": {
+          "type": "unknown",
+          "default": 0.0,
+          "description": "integrates g_pos_inf from 0, so the gather is read in the right-hand side"
+        },
+        "rate_neg_inf": {
+          "type": "unknown",
+          "default": 0.0,
+          "description": "integrates g_neg_inf from 0, so the gather is read in the right-hand side"
+        },
+        "rate_nan": {
+          "type": "unknown",
+          "default": 0.0,
+          "description": "integrates g_nan from 0, so the gather is read in the right-hand side"
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "n"
+              }
+            },
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "v",
+                    "i"
+                  ]
+                }
+              ],
+              "wrt": "t"
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "n"
+              }
+            },
+            "expr": 0.0
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "s05"
+            ],
+            "wrt": "t"
+          },
+          "rhs": 0.0
+        },
+        {
+          "lhs": "g_05",
+          "rhs": {
+            "op": "index",
+            "args": [
+              "v",
+              "s05"
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "s15"
+            ],
+            "wrt": "t"
+          },
+          "rhs": 0.0
+        },
+        {
+          "lhs": "g_15",
+          "rhs": {
+            "op": "index",
+            "args": [
+              "v",
+              "s15"
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "s25"
+            ],
+            "wrt": "t"
+          },
+          "rhs": 0.0
+        },
+        {
+          "lhs": "g_25",
+          "rhs": {
+            "op": "index",
+            "args": [
+              "v",
+              "s25"
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "s45"
+            ],
+            "wrt": "t"
+          },
+          "rhs": 0.0
+        },
+        {
+          "lhs": "g_45",
+          "rhs": {
+            "op": "index",
+            "args": [
+              "v",
+              "s45"
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "zero"
+            ],
+            "wrt": "t"
+          },
+          "rhs": 0.0
+        },
+        {
+          "lhs": "g_pos_inf",
+          "rhs": {
+            "op": "index",
+            "args": [
+              "v",
+              {
+                "op": "/",
+                "args": [
+                  1.0,
+                  "zero"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "lhs": "g_neg_inf",
+          "rhs": {
+            "op": "index",
+            "args": [
+              "v",
+              {
+                "op": "/",
+                "args": [
+                  -1.0,
+                  "zero"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "lhs": "g_nan",
+          "rhs": {
+            "op": "index",
+            "args": [
+              "v",
+              {
+                "op": "/",
+                "args": [
+                  "zero",
+                  "zero"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "lhs": "c_25",
+          "rhs": {
+            "op": "index",
+            "args": [
+              {
+                "op": "const",
+                "args": [],
+                "value": [
+                  1.0,
+                  2.0,
+                  3.0,
+                  4.0
+                ]
+              },
+              "s25"
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "rate_45"
+            ],
+            "wrt": "t"
+          },
+          "rhs": "g_45"
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "rate_pos_inf"
+            ],
+            "wrt": "t"
+          },
+          "rhs": "g_pos_inf"
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "rate_neg_inf"
+            ],
+            "wrt": "t"
+          },
+          "rhs": "g_neg_inf"
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "rate_nan"
+            ],
+            "wrt": "t"
+          },
+          "rhs": "g_nan"
+        }
+      ],
+      "tests": [
+        {
+          "id": "gathers",
+          "time_span": {
+            "start": 0.0,
+            "end": 1.0
+          },
+          "assertions": [
+            {
+              "variable": "g_05",
+              "time": 0.0,
+              "expected": 10.0
+            },
+            {
+              "variable": "g_15",
+              "time": 0.0,
+              "expected": 20.0
+            },
+            {
+              "variable": "g_25",
+              "time": 0.0,
+              "expected": 30.0
+            },
+            {
+              "variable": "rate_45",
+              "time": 1.0,
+              "expected": 0.0
+            },
+            {
+              "variable": "rate_pos_inf",
+              "time": 1.0,
+              "expected": 0.0
+            },
+            {
+              "variable": "rate_neg_inf",
+              "time": 1.0,
+              "expected": 0.0
+            },
+            {
+              "variable": "rate_nan",
+              "time": 1.0,
+              "expected": 0.0
+            },
+            {
+              "variable": "c_25",
+              "time": 0.0,
+              "expected": 3.0
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

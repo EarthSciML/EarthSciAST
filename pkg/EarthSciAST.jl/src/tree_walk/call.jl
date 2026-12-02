@@ -1363,7 +1363,7 @@ end
 function _eval_block_gather_at(sg::_StateGather, base::Int, children::Vector{_Node}, u, p, t, ::Type{T}) where {T}
     off = 0
     @inbounds for d in eachindex(children)
-        sub = round(Int, _eval_node(children[d], u, p, t, T))
+        sub = _runtime_sub(_eval_node(children[d], u, p, t, T))
         (sg.lo[d] <= sub <= sg.hi[d]) || return zero(eltype(u))   # ghost cell
         off += (sub - sg.lo[d]) * sg.strides[d]
     end

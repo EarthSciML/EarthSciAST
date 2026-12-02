@@ -369,7 +369,7 @@ end
     # constant subscript does and as the Rust evaluator reads a cell outside a
     # reference's `makearray`.
     # R = cum3(u) = [2 u1, 2 u2, 7], s = R[kp], kp = u1 + c.
-    _cdf_round(x) = floor(x + 0.5)
+    _cdf_round(x) = round(x, RoundNearestTiesAway)
     _cdf_cum3(u, k) = 1 <= k <= 2 ? 2 * u[Int(k)] : k == 3 ? 7.0 : 0.0
     function runtime_subscript_doc(kp)
         cum3 = Dict(
@@ -398,10 +398,11 @@ end
             ); sets = Dict("lev" => 2, "lev_nodes" => 3)
         )
     end
-    @testset "a makearray read at a run-time subscript u1 + $c" for c in (1.1, 2.4, 2.0, -0.6, 7.0)
+    @testset "a makearray read at a run-time subscript u1 + $c" for c in (1.1, 2.4, 2.0, -0.6, 7.0, 0.5, 1.5)
         # 1.1: 2.1 → 2 and 2.6 → 3 (no region holds 2.1 unrounded); 2.4:
         # 3.4 → 3 and 3.9 → 4, outside; 2.0: 3 → 3 and 3.5 → 4; -0.6: 0.4 →
-        # 0, outside, and 0.9 → 1; 7.0: outside at both states.
+        # 0, outside, and 0.9 → 1; 7.0: outside at both states; 0.5: 1.5 → 2
+        # and 2 → 2; 1.5: 2.5 → 3 (to even it is 2) and 3 → 3.
         doc = runtime_subscript_doc(Dict("op" => "+", "args" => [_cdf_idx("u", 1), c]))
         _cdf_check(doc, u -> fill(-_cdf_cum3(u, _cdf_round(u[1] + c)), 2))
     end

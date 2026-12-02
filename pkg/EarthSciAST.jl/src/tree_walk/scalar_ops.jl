@@ -162,7 +162,7 @@ function _index_int(n::_Node, counter = getindex)::Int
     if k === _NK_LOOPVAR
         return counter(n.payload::Base.RefValue{Int})
     elseif k === _NK_LITERAL
-        return round(Int, n.literal)
+        return _runtime_sub(n.literal)
     elseif k === _NK_CONST_GATHER || k === _NK_LIVE_GATHER
         # Each subscript is resolved on its OWN axis (`_const_gather_sub`,
         # node.jl): checking only the linearized offset lets an overflow on a
@@ -173,7 +173,7 @@ function _index_int(n::_Node, counter = getindex)::Int
             sub = _const_gather_sub(cg, d, _index_int(n.children[d], counter))
             off += (sub - 1) * cg.strides[d]
         end
-        return round(Int, @inbounds cg.flat[off])
+        return _runtime_sub(@inbounds cg.flat[off])
     elseif k === _NK_OP
         v = _subscript_eval_op(
             n.op, n.children, x -> _index_int(x, counter),

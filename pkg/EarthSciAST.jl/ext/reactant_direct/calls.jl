@@ -244,7 +244,7 @@ function _de_arg_gather(ctx::_DECtx, fr::_DEFrame, nd::_E._Node)::_DEVal
         return _de_walk(ctx, fr, g)
     elseif a.kind === :state
         sg = a.data::_E._StateGather
-        subs = _DEVal[_de_un(ctx, _hlo.round_nearest_even, _de_walk(ctx, fr, ch)) for ch in nd.children]
+        subs = _DEVal[_de_un(ctx, _hlo.round_nearest_afz, _de_walk(ctx, fr, ch)) for ch in nd.children]
         L = maximum(x -> x.len, subs)
         lanes = map(x -> _de_traced(_de_cast(_de_bcast(ctx, x, L), ctx.precision, Float64)), subs)
         _de_tally!(ctx, :state_gather_traced)

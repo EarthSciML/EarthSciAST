@@ -428,7 +428,7 @@ end
 
 # Round an index expression to an integer subscript.
 @inline _geo_ix_value(nd::_Node, u, p, t, ::Type{T}) where {T} =
-    Int(round(_eval_node(nd, u, p, t, T)::Float64))
+    _runtime_sub(_eval_node(nd, u, p, t, T)::Float64)
 
 # Resolve a compiled ring/array source at the current frame. A partial index
 # resolves to a `view` for the ranks the geometry FAQ uses; the general fallback
@@ -952,7 +952,7 @@ function _geo_cg_raw(g::_GeoCG, n::_Node)
             push!(g.srcs, src)
             length(g.srcs)
         end
-        ixs = [:(Int(round($(em(x))::Float64))) for x in c]
+        ixs = [:(_runtime_sub($(em(x))::Float64)) for x in c]
         return :(Float64(srcs[$k][$(ixs...)]))
     elseif op === :geo_agg
         return _geo_cg_agg(g, n)
