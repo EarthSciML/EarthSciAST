@@ -50,50 +50,61 @@ impl<'m> TapeBuilder<'m> {
         })
     }
 
-    /// The rank of the `makearray` that the operator reference `node`'s
-    /// instance body is (directly, or through further references), if it is
-    /// one with integer regions.
-    fn reference_makearray_rank(&self, node: &Arc<ExpressionNode>) -> Option<usize> {
+    /// The bounds of the `makearray` the operator reference `node` denotes:
+    /// its instance body, directly or through further references, when that
+    /// is a makearray with integer regions. (A reference whose value is an
+    /// array literal never reaches here: it is replaced by the literal before
+    /// the build.)
+    fn reference_makearray_bounds(&self, node: &Arc<ExpressionNode>) -> Option<MakearrayBounds> {
         if node.op != crate::operator_refs::APPLY_OP {
             return None;
         }
         let inst = self.ops?.instance_of_node(node).ok()?;
         match &inst.body {
             Expr::Operator(b) if b.op == "makearray" => {
-                let regions = b.regions.as_ref()?;
-                MakearrayBounds::of(regions).ok().map(|m| m.lo.len())
+                MakearrayBounds::of(b.regions.as_ref()?).ok()
             }
-            Expr::Operator(b) => self.reference_makearray_rank(b),
+            Expr::Operator(b) => self.reference_makearray_bounds(b),
             _ => None,
         }
     }
 
     /// Whether the operator reference `node`, read (or passed) in `bx`, is a
-    /// whole array to lower once: its value is a `makearray` (through any
-    /// chain of references) of a rank other than the box's, and its bindings
-    /// read none of the box's symbols, so it is the same array at every cell,
-    /// the array the oracle's call evaluates. Lowered over the box, the
-    /// makearray would be placed positionally in a box of another rank,
-    /// which has no meaning. A reference of the box's rank keeps the
-    /// positional route it always had.
+    /// whole array to lower once ([`Self::lower_call_wholesale`]) and read at
+    /// its subscripts, the array the oracle's call evaluates: its value is a
+    /// `makearray` (through any chain of references) that is the same array
+    /// at every cell ([`Self::same_array_at_every_cell`]), and `bx` is not
+    /// the makearray's own bounding box. Lowered over the box, the makearray
+    /// is placed at the box's coordinates, which is that array only when the
+    /// box is its bounding box, both starting at 1: a box of another rank is
+    /// refused, and one of other extents or origin is another array (or one
+    /// a called function does not take). That one box keeps the positional
+    /// route.
+    ///
+    /// The whole-array call lowers its bindings with no box, so a reference
+    /// that reads a contraction index bound at this term (a value the box
+    /// carries) keeps the positional route too.
     pub(super) fn reference_to_whole_makearray(
         &self,
         node: &Arc<ExpressionNode>,
         bx: &LBox,
     ) -> bool {
-        if bx.tuple != 0 || self.tile.is_some() {
+        if node.op != crate::operator_refs::APPLY_OP {
             return false;
         }
-        let Some(rank) = self.reference_makearray_rank(node) else {
+        let e = Expr::Operator(node.clone());
+        if !self.same_array_at_every_cell(&e, bx)
+            || bx.cnames.iter().any(|s| mentions_unshadowed(&e, s))
+        {
+            return false;
+        }
+        let Some(bounds) = self.reference_makearray_bounds(node) else {
             return false;
         };
-        let e = Expr::Operator(node.clone());
-        rank != bx.shape.len()
-            && !bx
-                .syms
-                .iter()
-                .chain(bx.cnames)
-                .any(|s| mentions_unshadowed(&e, s))
+        let in_place = bx.tuple == 0
+            && bounds.lo.iter().chain(&bx.lo).all(|&l| l == 1)
+            && bx.shape == bounds.shape();
+        !in_place
     }
 
     /// Lower an `index` gather, classifying each axis with the shared axis
@@ -141,9 +152,7 @@ impl<'m> TapeBuilder<'m> {
             // A makearray [`Self::lower_index_of_makearray`] left here is the
             // same array at every cell.
             Expr::Operator(ma)
-                if ma.op == "makearray"
-                    && self.per_cell_makearray_box(bx)
-                    && !makearray_reads_box(ma, bx) =>
+                if ma.op == "makearray" && self.same_array_at_every_cell(&node.args[0], bx) =>
             {
                 self.lower_makearray_once(ma, bx)?
             }
@@ -166,8 +175,8 @@ impl<'m> TapeBuilder<'m> {
             // Likewise an elementwise combination one of whose operands is a
             // shape op (the bare `a + reshape(b, [1, 3])` spelling).
             base @ Expr::Operator(_) if mentions_shape_op(base) => self.lower_wholesale(base)?,
-            // A reference whose value is a makearray of another rank that
-            // reads nothing of the box.
+            // Likewise a reference whose value is such a makearray, unless
+            // the box is the makearray's own bounding box.
             Expr::Operator(r) if self.reference_to_whole_makearray(r, bx) => {
                 self.lower_call_wholesale(r)?
             }

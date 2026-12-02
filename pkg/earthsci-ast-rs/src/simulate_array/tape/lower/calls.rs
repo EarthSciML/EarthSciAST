@@ -551,9 +551,11 @@ impl<'m> TapeBuilder<'m> {
             }
             let lv = match b {
                 _ if wholesale => self.lower_wholesale(b),
-                // A reference whose value is a makearray of another rank than
-                // the box, reading nothing of it.
-                Expr::Operator(r) if self.reference_to_whole_makearray(r, abx) => {
+                // A reference whose value is a makearray that is the same
+                // array at every cell of the call's box (in a tuple list,
+                // reading none of its columns) is passed whole: over the
+                // box it would be placed at the box's coordinates.
+                Expr::Operator(r) if self.reference_to_whole_makearray(r, bx) => {
                     self.lower_call_wholesale(r)
                 }
                 _ => self.lower_expr(b, abx),

@@ -6,7 +6,9 @@
 //! makearray, in a plain rank-2 `faq`, and bound to another operator's array
 //! parameter. The intermediates are declared without a shape. `native`
 //! builds it, and its right-hand side equals the interpreter's bit for bit,
-//! at three sizes, with and without the build pipeline.
+//! at three sizes, with and without the build pipeline. Also: the same
+//! reference inside a recurrence, in a box of its own rank that is not its
+//! bounding box, and passed inside a tuple list.
 
 #![cfg(not(target_arch = "wasm32"))]
 
@@ -162,16 +164,11 @@ fn run(d: &Value, compiler: Compiler, build_pipeline: bool) -> Vec<Vec<f64>> {
 fn expected(n: usize, u: &[f64]) -> Vec<f64> {
     let a = 0.5;
     let mut f = vec![0.0; n];
-    for k in 1..n.saturating_sub(1) {
+    for k in 1..n - 1 {
         f[k] = u[k + 1] - u[k];
     }
-    if n > 1 {
-        f[n - 1] = 2.0 * a * u[n - 1];
-    }
+    f[n - 1] = 2.0 * a * u[n - 1];
     f[0] = u[0] - a;
-    if n == 1 {
-        f[0] = 2.0 * a * u[0];
-    }
     let y = |r: usize, j: usize| u[r] * (j + 1) as f64;
     let x = |m1: usize, m2: usize| {
         if m1 < n - 1 && m2 > m1 {
@@ -214,4 +211,210 @@ fn native_builds_and_matches_the_interpreter() {
             }
         }
     }
+}
+
+/// `native` and the interpreter on `d`, with and without the build pipeline:
+/// equal bit for bit.
+fn assert_matches_the_interpreter(d: &Value, what: &str) {
+    for build_pipeline in [false, true] {
+        let native = run(d, Compiler::Native, build_pipeline);
+        let interp = run(d, Compiler::Interpreter, build_pipeline);
+        for (a, b) in native.iter().zip(&interp) {
+            assert_eq!(
+                bits(a),
+                bits(b),
+                "{what}, pipeline {build_pipeline}: {a:?} vs {b:?}"
+            );
+        }
+    }
+}
+
+/// The error `native` refuses `d` with, if it does.
+fn native_refusal(d: &Value) -> Option<String> {
+    let opts = ProblemOptions {
+        compiler: Some(Compiler::Native),
+        ..Default::default()
+    };
+    esm_problem(d, (0.0, 1.0), opts)
+        .err()
+        .map(|e| e.to_string())
+}
+
+/// A one-dimensional recurrence `r[j] = 0.5 r[j - 1] + two(a = …)[2]`, where
+/// `two` is a reference to a rank-1 makearray. A binding `a` that reads the
+/// sweep's frame symbol `j`, or the swept variable itself, makes the
+/// reference a different array at every cell of a sweep the interpreter
+/// evaluates one cell at a time: `native` never lowers it once as a whole
+/// array, so it refuses the rule. A binding that reads neither (`a = u[1]`)
+/// is the same array at every cell: lowered once, whole, it matches the
+/// interpreter.
+#[test]
+fn a_reference_in_a_recurrence_is_whole_only_when_it_reads_nothing_of_the_frame() {
+    let n = 4i64;
+    let u1 = || idx(json!("u"), &[json!(1)]);
+    for (what, a, whole) in [
+        ("frame symbol", op("*", vec![json!("j"), u1()]), false),
+        (
+            "swept variable",
+            idx(json!("r"), &[op("-", vec![json!("j"), json!(1)])]),
+            false,
+        ),
+        ("neither", u1(), true),
+    ] {
+        let d = json!({
+            "esm": "2.0.0",
+            "metadata": {"name": "ReferenceToMakearrayRecurrence"},
+            "index_sets": {"nodes": {"kind": "interval", "size": 3},
+                           "steps": {"kind": "interval", "size": n}},
+            "models": {"M": {
+                "operators": {
+                    "two": {"params": ["a"], "body": {"op": "makearray", "args": [],
+                        "regions": [[[1, 1]], [[2, 2]]],
+                        "values": ["a", op("*", vec![json!(2.0), json!("a")])]}}
+                },
+                "variables": {
+                    "u": {"type": "unknown", "shape": ["nodes"], "default": 1.0},
+                    "r": {"type": "unknown", "shape": ["steps"]}
+                },
+                "equations": [
+                    {"lhs": "r", "rhs": faq(&["j"], json!({"j": [1, n]}), op("ifelse", vec![
+                        op("<=", vec![json!("j"), json!(1)]),
+                        u1(),
+                        op("+", vec![
+                            op("*", vec![json!(0.5),
+                                idx(json!("r"), &[op("-", vec![json!("j"), json!(1)])])]),
+                            idx(apply("two", json!({"a": a})), &[json!(2)])])]))},
+                    {"lhs": faq(&["i"], json!({"i": [1, 3]}),
+                                json!({"op": "D", "args": [idx(json!("u"), &[json!("i")])], "wrt": "t"})),
+                     "rhs": faq(&["i"], json!({"i": [1, 3]}), op("*", vec![
+                        json!(-0.01), idx(json!("r"), &[json!(n)]), idx(json!("u"), &[json!("i")])]))}
+                ]
+            }}
+        });
+        match native_refusal(&d) {
+            Some(e) => assert!(!whole, "{what}: native refuses: {e}"),
+            None => {
+                assert!(whole, "{what}: native builds");
+                assert_matches_the_interpreter(&d, what);
+            }
+        }
+    }
+}
+
+/// A reference to a makearray read in a box of the makearray's own rank that
+/// is not its bounding box from 1: `index(flux_bc(…), k)` and
+/// `pick(tab = flux_bc(…), j = k)` over the interior `k ∈ [2, n - 1]`, and a
+/// makearray whose bounding box starts at 2 (`interior_only`) read over
+/// `[1, n]` and over `[1, n - 2]`. The reference reads nothing of the box, so
+/// it is the same array at every cell: lowered once, whole, and read at the
+/// subscripts, as the interpreter's call evaluates it. Placed at the box's
+/// coordinates instead, the interior box's array does not start at 1 (which
+/// a called function does not take), and the shifted bounding box would be
+/// read at its own coordinates rather than at its positions.
+#[test]
+fn a_reference_in_a_box_of_its_rank_that_is_not_its_bounding_box() {
+    let n = 5i64;
+    let flux = || {
+        apply(
+            "flux_bc",
+            json!({"u": "q", "gb": "a", "gt": op("*", vec![json!(2.0), json!("a")])}),
+        )
+    };
+    let mut d = doc(n);
+    let m = &mut d["models"]["Pbl"];
+    m["operators"]["interior_only"] = json!({"params": ["u"], "body": {
+        "op": "makearray", "args": [],
+        "regions": [[[2, n - 1]], [[n, n]]],
+        "values": [apply("interior", json!({"u": "u"})), op("*", vec![json!(3.0), idx(json!("u"), &[json!(n)])])]}});
+    let over = |lo: i64, hi: i64, body: Value| faq(&["k"], json!({"k": [lo, hi]}), body);
+    let at = |base: Value| idx(base, &[json!("k")]);
+    for (name, lo, hi, body) in [
+        ("Ia", 2, n - 1, at(flux())),
+        (
+            "Ib",
+            2,
+            n - 1,
+            apply("pick", json!({"tab": flux(), "j": "k"})),
+        ),
+        (
+            "Ic",
+            1,
+            n - 1,
+            at(apply("interior_only", json!({"u": "q"}))),
+        ),
+        (
+            "Id",
+            1,
+            n - 2,
+            apply(
+                "pick",
+                json!({"tab": apply("interior_only", json!({"u": "q"})), "j": "k"}),
+            ),
+        ),
+    ] {
+        m["variables"][name] = json!({"type": "unknown"});
+        m["equations"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"lhs": name, "rhs": over(lo, hi, body)}));
+    }
+    // The state derivative reads every new observed.
+    let eqs = m["equations"].as_array_mut().unwrap();
+    let last = eqs.len() - 5;
+    let sum = &mut eqs[last]["rhs"]["expr"]["args"][1]["args"];
+    for (name, at) in [("Ia", 2), ("Ib", n - 1), ("Ic", 1), ("Id", n - 2)] {
+        sum.as_array_mut()
+            .unwrap()
+            .push(idx(json!(name), &[json!(at)]));
+    }
+    assert_matches_the_interpreter(&d, "interior boxes");
+}
+
+/// A per-parent sum over a ragged index set (a contraction over a tuple list)
+/// whose body calls `pick(tab = flat(), j = member[i, j])`, where `flat` is a
+/// reference to a rank-1 makearray. Inside the tuple list the binding `tab`
+/// reads none of the list's columns, so it is one array for every tuple,
+/// passed whole, as the interpreter's call evaluates it.
+#[test]
+fn a_reference_passed_inside_a_tuple_list() {
+    let d = json!({
+        "esm": "2.0.0",
+        "metadata": {"name": "ReferenceToMakearrayRagged"},
+        "index_sets": {
+            "parents": {"kind": "interval", "size": 3},
+            "slots": {"kind": "interval", "size": 3},
+            "members": {"kind": "ragged", "of": ["parents"], "offsets": "count", "values": "member"}
+        },
+        "models": {"Col": {
+            "operators": {
+                "flat": {"params": ["s"], "body": {"op": "makearray", "args": [],
+                    "regions": [[[1, 3]], [[4, 6]]],
+                    "values": [
+                        faq(&["k"], json!({"k": [1, 3]}), op("*", vec![json!(10.0), json!("k"), json!("s")])),
+                        faq(&["k"], json!({"k": [4, 6]}), op("+", vec![json!("k"), json!("s")]))]}},
+                "pick": {"params": ["tab", "j"], "body": idx(json!("tab"), &[json!("j")])}
+            },
+            "variables": {
+                "s": {"type": "parameter", "default": 0.5},
+                "count": {"type": "unknown", "shape": ["parents"]},
+                "member": {"type": "unknown", "shape": ["parents", "slots"]},
+                "u": {"type": "unknown", "shape": ["parents"], "default": 1.0}
+            },
+            "equations": [
+                {"lhs": "count", "rhs": {"op": "const", "args": [], "value": [1, 2, 3]}},
+                {"lhs": "member", "rhs": {"op": "const", "args": [],
+                    "value": [[1, 0, 0], [2, 3, 0], [4, 5, 6]]}},
+                {"lhs": faq(&["i"], json!({"i": {"from": "parents"}}),
+                            json!({"op": "D", "args": [idx(json!("u"), &[json!("i")])], "wrt": "t"})),
+                 "rhs": op("-", vec![json!({"op": "faq", "args": [], "semiring": "sum_product",
+                    "output_idx": ["i"],
+                    "ranges": {"i": {"from": "parents"}, "j": {"from": "members", "of": ["i"]}},
+                    "expr": op("*", vec![
+                        apply("pick", json!({"tab": apply("flat", json!({"s": "s"})),
+                            "j": idx(json!("member"), &[json!("i"), json!("j")])})),
+                        idx(json!("u"), &[json!("i")])])})])}
+            ]
+        }}
+    });
+    assert_matches_the_interpreter(&d, "ragged");
 }
