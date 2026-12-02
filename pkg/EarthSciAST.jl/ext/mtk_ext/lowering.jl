@@ -283,19 +283,19 @@ function _const_index_base(base::EsmExpr, L::_Lowering)
 end
 
 function _esm_const_gather(table::Vector{Float64}, name::String, i::Real)::Float64
-    return table[EarthSciAST._resolve_const_index(table, name, 1, round(Int, i), size(table, 1))]
+    return table[EarthSciAST._resolve_const_index(table, name, 1, EarthSciAST._runtime_sub(i), size(table, 1))]
 end
 
 function _esm_const_gather(table::Matrix{Float64}, name::String, i::Real, j::Real)::Float64
-    ri = EarthSciAST._resolve_const_index(table, name, 1, round(Int, i), size(table, 1))
-    rj = EarthSciAST._resolve_const_index(table, name, 2, round(Int, j), size(table, 2))
+    ri = EarthSciAST._resolve_const_index(table, name, 1, EarthSciAST._runtime_sub(i), size(table, 1))
+    rj = EarthSciAST._resolve_const_index(table, name, 2, EarthSciAST._runtime_sub(j), size(table, 2))
     return table[ri, rj]
 end
 
 function _esm_const_gather(table::Array{Float64, 3}, name::String, i::Real, j::Real, k::Real)::Float64
-    ri = EarthSciAST._resolve_const_index(table, name, 1, round(Int, i), size(table, 1))
-    rj = EarthSciAST._resolve_const_index(table, name, 2, round(Int, j), size(table, 2))
-    rk = EarthSciAST._resolve_const_index(table, name, 3, round(Int, k), size(table, 3))
+    ri = EarthSciAST._resolve_const_index(table, name, 1, EarthSciAST._runtime_sub(i), size(table, 1))
+    rj = EarthSciAST._resolve_const_index(table, name, 2, EarthSciAST._runtime_sub(j), size(table, 2))
+    rk = EarthSciAST._resolve_const_index(table, name, 3, EarthSciAST._runtime_sub(k), size(table, 3))
     return table[ri, rj, rk]
 end
 

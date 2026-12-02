@@ -354,6 +354,22 @@ function _live_gather_node(ref::_LiveGatherRef, subscript_nodes::Vector{_Node})
     )
 end
 
+# The integer a gather subscript computed at run time names: the nearest
+# integer, halves away from zero, with an infinity saturated to the end of the
+# `Int` range and NaN read as 0, which is Rust's `f64::round(x) as i64`. Every
+# run-time gather reads its subscript through this one rule (the walk, the
+# emitted kernels, the out-of-place subscripts), so the bindings agree at an
+# exact half (2.5 is 3, -2.5 is -3) and a non-finite subscript lies outside
+# every axis, where the gather's own out-of-range rule applies (a state or
+# materialized array reads 0; a const array takes its boundary policy) instead
+# of `round` raising `InexactError`.
+@inline function _runtime_sub(x::Real)::Int
+    r = round(x, RoundNearestTiesAway)
+    -0x1p63 <= r < 0x1p63 && return unsafe_trunc(Int, r)
+    # Past the `Int` range, an infinity, or NaN (which no comparison admits).
+    return r > 0 ? typemax(Int) : r < 0 ? typemin(Int) : 0
+end
+
 # The 1-based position a run-time const gather reads on axis `d` for subscript
 # `sub`, resolved exactly as a build-time fold resolves it (`_resolve_const_index`).
 # Each axis is checked against its OWN extent: the linearized offset alone lets an

@@ -937,7 +937,7 @@ function _cg_const_gather(ctx::_CGFunction, kc, nd::_Node)
         # did not throw: a region of its own (`_cg_lazy_operand`).
         sub = if cs === nothing
             se = d == 1 ? _cg_emit(ctx, kc, children[d]) : _cg_emit_region(ctx, kc, children[d])
-            inside ? :(unsafe_trunc(Int, $se)) : :(round(Int, $se))
+            inside ? :(unsafe_trunc(Int, $se)) : :(_runtime_sub($se))
         else
             cs[1]
         end
@@ -1179,7 +1179,7 @@ function _cg_state_gather_dim(
         _cg_emit_region(ctx, kc, children[d])
     cs === nothing && return Expr(
         :let,
-        Expr(:block, :($sd = round(Int, $sx))),
+        Expr(:block, :($sd = _runtime_sub($sx))),
         Expr(:block, :(($lo <= $sd <= $hi) ? $nxt : zero(eltype(u))))
     )
     span = cs[2]
@@ -1314,7 +1314,7 @@ end
 # The per-entry value of each subscript in `children`, or `nothing` unless every
 # one is fixed per entry: a bare counter the TABLE fold fixes, or a const gather
 # of such subscripts (a connectivity read, `F[eoc[i, k]]`), taken as the
-# integer `round(Int, ·)` the call would take of it.
+# integer `_runtime_sub` the call would take of it.
 function _ac_entry_cols(kc::_CGScalarCtx, children)
     en = kc.entry
     en === nothing && return nothing
@@ -1330,7 +1330,7 @@ function _ac_entry_cols(kc::_CGScalarCtx, children)
             vals === nothing && return nothing
             all(x -> isfinite(x) && abs(x) < 2.0^62, vals) ||
                 return nothing
-            cols[d] = Int[round(Int, x) for x in vals]
+            cols[d] = Int[_runtime_sub(x) for x in vals]
         else
             return nothing
         end

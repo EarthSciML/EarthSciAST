@@ -1,0 +1,68 @@
+{
+  "category": "runtime_gather_rounding",
+  "runner": "inline_tests",
+  "version": "1.0",
+  "description": "Cross-binding conformance for a gather whose subscript is known only at run time (esm-spec \u00a74.3.3, CONFORMANCE_SPEC \u00a75.5.5): the subscript names the nearest integer with halves rounded AWAY from zero (Rust's `f64::round`), and a non-finite one lies outside the array, where a state gather reads its zero ghost. The subscripts are scalar STATES, so no build folds them. Julia's run-time gathers rounded halves to EVEN (2.5 read element 2, 0.5 read nothing) and threw `InexactError` on an infinite or NaN subscript where Rust read 0. Julia: FIXED (one `_runtime_sub` for every run-time subscript). Negative halves land outside every array under either rule, so they are pinned by each binding's own unit tests, not here. The goldens are the Julia `interpreter`'s actuals.",
+  "reference_binding": "julia",
+  "reference_compiler": "interpreter",
+  "bindings_required": [
+    "julia",
+    "rust"
+  ],
+  "scope_excluded": {
+    "go": "No simulator and no inline-test runner, so a tier that DRIVES one cannot be run here (API_SPEC.md \u00a73, capability profiles). This is an exclusion from the CATEGORY, not from the rule.",
+    "typescript": "No simulator and no inline-test runner, so a tier that DRIVES one cannot be run here (API_SPEC.md \u00a73, capability profiles). This is an exclusion from the CATEGORY, not from the rule.",
+    "python": "Python's run-time gather rounds a half to even (`np.rint`, `round`) and lets NumPy wrap a subscript of 0 or below to the far end of the axis, so it disagrees with this tier on every half and on every non-finite subscript. A known divergence, recorded here rather than gated, until Python's gather takes the same rule."
+  },
+  "integrators": {
+    "julia": {
+      "algorithm": "Tsit5",
+      "reltol": 1e-12,
+      "abstol": 1e-14
+    },
+    "rust": {
+      "solver": "Erk",
+      "reltol": 1e-12,
+      "abstol": 1e-14
+    }
+  },
+  "tolerances": {
+    "golden_rtol": 1e-12,
+    "golden_atol": 1e-12,
+    "detail": "The in-range reads are elements read whole at t = 0, exact. The out-of-range reads are integrated from 0 over [0, 1] at a constant tendency of 0, exact under any integrator; the band only admits the last bit of an integrator's step arithmetic."
+  },
+  "fixtures": [
+    {
+      "id": "runtime_gather_rounding",
+      "path": "fixtures/runtime_gather_rounding.esm",
+      "model": "M",
+      "golden": "golden/runtime_gather_rounding.json",
+      "tags": [
+        "index",
+        "run-time subscript",
+        "esm-spec-4.3.3",
+        "conformance-5.5.5"
+      ],
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": [
+        {
+          "binding": "lean",
+          "compilers": [
+            "interpreter"
+          ],
+          "code": "unsupported_construct",
+          "reason": "Shaped variables and run-time gathers are outside the scalar model."
+        }
+      ]
+    }
+  ]
+}

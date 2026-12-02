@@ -92,7 +92,7 @@ end
 #     `_eval_node`, every leaf in `Float64`. A loop index bound as a `Float64`
 #     param equals that index folded to a `Float64` literal.
 #  2. Index arithmetic (`_subscripts_int_exact`). A gather subscript that stays
-#     symbolic is evaluated in `Float64` and `round(Int, …)`-ed by the
+#     symbolic is evaluated in `Float64` and read by `_runtime_sub` in the
 #     `_NK_CONST_GATHER` arm, whereas a folded one goes through `_eval_const_int`
 #     in INTEGER arithmetic. Those agree on every op in the index vocabulary
 #     except `/`, which is TRUNCATING `div` for `_eval_const_int` and true division
@@ -115,7 +115,7 @@ _setup_map_compile_once_disabled() = !_setup_compile_once_enabled()
 # per-cell loop (a decline, or an eval-time error).
 
 # The ops on which `_eval_const_int` (integer) and `_eval_node` (Float64 +
-# `round(Int, …)`) can disagree for integer operands. Only `/` qualifies:
+# `_runtime_sub`) can disagree for integer operands. Only `/` qualifies:
 # `_eval_const_int` refuses an inexact quotient (`_subscript_quotient`), while
 # `_compile` carries the fractional value on, so the two would disagree on
 # whether the subscript is an error.

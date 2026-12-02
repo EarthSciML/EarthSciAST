@@ -559,7 +559,12 @@ end
 # joins / filters / reduced-rank region values are NOT modelled — fall back.
 function _stencilize_indexed(producer::OpExpr, kargs::Vector{ASTExpr}, ctx::_StencilCtx)
     if producer.op == "makearray"
-        kvals = Int[_eval_const_int(a, ctx.idx_env, ctx.const_arrays) for a in kargs]
+        kvals = Vector{Int}(undef, length(kargs))
+        for (d, a) in enumerate(kargs)
+            v = _branch_key_kval(a, ctx.idx_env, ctx.const_arrays)
+            v === nothing && _decline(:subscript_not_static, "a makearray read at a run-time subscript")
+            kvals[d] = v
+        end
         r, region = _select_region(producer, kvals)
         r == 0 && return NumExpr(0.0)   # no region covers → makearray default
         sel = _bind_makearray_loop(producer, producer.values[r], kargs)
@@ -847,6 +852,75 @@ function _branch_key_pushdown!(
     return
 end
 
+# The integer value of the subscript `a` at the cell `idx_env`, or `nothing`
+# when it is not a build-time integer there (it reads a state, a parameter or
+# an observed).
+function _branch_key_kval(a::ASTExpr, idx_env, const_arrays)
+    return try
+        _eval_const_int(a, idx_env, const_arrays)
+    catch err
+        err isa TreeWalkError || rethrow()
+        nothing
+    end
+end
+
+# The integer value of each subscript in `kargs` at the cell `idx_env`, or
+# `nothing` when one is not a build-time integer there.
+function _branch_key_kvals(kargs::Vector{ASTExpr}, idx_env, const_arrays)
+    kvals = Vector{Int}(undef, length(kargs))
+    for (d, a) in enumerate(kargs)
+        v = _branch_key_kval(a, idx_env, const_arrays)
+        v === nothing && return nothing
+        kvals[d] = v
+    end
+    return kvals
+end
+
+# The key of `index(makearray, kargs…)` where some subscript is no build-time
+# integer at this cell: the region is chosen at run time among all of them
+# (`_resolve_index_of_makearray_symbolic`), so the key holds each subscript's
+# value where it has one, each subscript's own key, and every region's value
+# read at the subscripts, so two cells share a key only where every region
+# they may choose is keyed alike.
+function _branch_key_makearray_runtime!(
+        io::IOBuffer, producer::OpExpr, kargs::Vector{ASTExpr},
+        idxset::Set{String}, idx_env, const_arrays,
+        memo::IdDict{OpExpr, Bool}, seen::_SeenSet,
+        segs::Dict{Any, Int}
+    )
+    print(io, "M?")
+    for a in kargs
+        v = _branch_key_kval(a, idx_env, const_arrays)
+        print(io, ',', v === nothing ? "?" : string(v))
+    end
+    print(io, ';')
+    for a in kargs
+        _branch_key!(io, a, idxset, idx_env, const_arrays, memo, seen, segs)
+    end
+    regions = producer.regions === nothing ? Vector{Vector{Vector{Any}}}() : producer.regions
+    vals = producer.values === nothing ? ASTExpr[] : producer.values
+    for (r, v) in enumerate(vals)
+        print(io, 'r', r, ';')
+        sel = _bind_makearray_loop(producer, v, kargs)
+        if _is_array_producer(sel)
+            re = sel::OpExpr
+            rank = _producer_rank(re)
+            ka = kargs
+            if rank != length(kargs)
+                r <= length(regions) || continue
+                region = regions[r]
+                ns = _region_value_axes(rank, length(kargs), d -> region[d][1] == region[d][2])
+                rank == length(ns) || continue
+                ka = kargs[ns]
+            end
+            _branch_key_indexed!(io, re, ka, idxset, idx_env, const_arrays, memo, seen, segs)
+        else
+            _branch_key!(io, sel, idxset, idx_env, const_arrays, memo, seen, segs)
+        end
+    end
+    return
+end
+
 function _branch_key_indexed!(
         io::IOBuffer, producer::OpExpr, kargs::Vector{ASTExpr},
         idxset::Set{String}, idx_env, const_arrays,
@@ -854,7 +928,15 @@ function _branch_key_indexed!(
         segs::Dict{Any, Int}
     )
     if producer.op == "makearray"
-        kvals = Int[_eval_const_int(a, idx_env, const_arrays) for a in kargs]
+        kvals = _branch_key_kvals(kargs, idx_env, const_arrays)
+        # A subscript that is no build-time integer at this cell (it reads a
+        # state, a parameter or an observed): the region is a run-time choice
+        # among all of them, each keyed. (The spine declines such a gather,
+        # `_stencilize_indexed`, but the key does not lean on that.)
+        if kvals === nothing
+            _branch_key_makearray_runtime!(io, producer, kargs, idxset, idx_env, const_arrays, memo, seen, segs)
+            return
+        end
         r, region = _select_region(producer, kvals)
         print(io, 'M', r, ';')
         r == 0 && return
@@ -891,7 +973,23 @@ function _branch_key_indexed!(
     oi = String[String(s) for s in oi_raw if s isa AbstractString]
     body = producer.expr_body
     (body === nothing || length(oi) != length(kargs)) && return
-    kvals = Int[_eval_const_int(a, idx_env, const_arrays) for a in kargs]
+    kvals = _branch_key_kvals(kargs, idx_env, const_arrays)
+    # A gathered `faq` at a subscript that is no build-time integer at this
+    # cell: the spine reads its body with the output indices replaced by the
+    # subscripts (`_stencilize_indexed`), so the key walks that body. A
+    # contraction has no such key here (its terms are bound to integers), so
+    # the tier declines.
+    if kvals === nothing
+        print(io, "F?;")
+        isempty(_contracted_index_names(_ranges_dict(producer), oi)) ||
+            _decline(:subscript_not_static, "a gathered reduction at a run-time subscript")
+        for a in kargs
+            _branch_key!(io, a, idxset, idx_env, const_arrays, memo, seen, segs)
+        end
+        sub_body = _sub_preserving(body, Dict{String, ASTExpr}(oi[d] => kargs[d] for d in eachindex(oi)))
+        _branch_key!(io, sub_body, idxset, idx_env, const_arrays, memo, seen, segs)
+        return
+    end
     # CONTRACTED indices are binders here too. Binding only `output_idx` left a
     # reduction index FREE, and the first site in the body needing its value — an
     # `index(makearray, …, gk)` region select — threw `E_TREEWALK_UNBOUND_LOOP_VAR`

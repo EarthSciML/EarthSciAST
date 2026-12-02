@@ -975,7 +975,14 @@ function _cg_emit_call(ctx::_CGFunction, kc, nd::_Node)
             push!(args, (kc::_CGCallCtx).arrs[(a.data::_FwdArr).j])
             continue
         end
-        kc isa _CGCallCtx && _decline(:call_array_forward)
+        if kc isa _CGCallCtx
+            # An inline literal table the calling body binds: read through
+            # that body's own parameter for it (`_cg_cga`), which its call
+            # sites pass as they pass the tables the body reads.
+            (a.kind === :const && a.data isa _ConstGatherArray) || _decline(:call_array_forward)
+            push!(args, _cg_cga(ctx, kc, a.data))
+            continue
+        end
         push!(args, _cg_tab!(ctx, a.data))
     end
     # The count tables the body searches, built from this site's arrays (none
@@ -1016,7 +1023,7 @@ function _cg_arg_gather(ctx::_CGFunction, kc::_CGCallCtx, nd::_Node)
         for d in reverse(eachindex(ch))
             se = d == 1 ? _cg_emit(ctx, kc, ch[d]) : _cg_emit_region(ctx, kc, ch[d])
             inner = Expr(
-                :let, Expr(:block, :($(subs[d]) = round(Int, $se))),
+                :let, Expr(:block, :($(subs[d]) = _runtime_sub($se))),
                 Expr(:block, :(($(sg.lo[d]) <= $(subs[d]) <= $(sg.hi[d])) ? $inner : zero(eltype(u))))
             )
         end
@@ -1028,7 +1035,7 @@ function _cg_arg_gather(ctx::_CGFunction, kc::_CGCallCtx, nd::_Node)
         for d in reverse(eachindex(ch))
             se = d == 1 ? _cg_emit(ctx, kc, ch[d]) : _cg_emit_region(ctx, kc, ch[d])
             inner = Expr(
-                :let, Expr(:block, :($(subs[d]) = round(Int, $se))),
+                :let, Expr(:block, :($(subs[d]) = _runtime_sub($se))),
                 Expr(:block, :(($A.lo[$d] <= $(subs[d]) <= $A.hi[$d]) ? $inner : zero(eltype(u))))
             )
         end
@@ -1046,7 +1053,7 @@ function _cg_arg_gather(ctx::_CGFunction, kc::_CGCallCtx, nd::_Node)
         inside && _tally_cascade!(:gather_in_range)
         push!(
             binds, inside ? :($(subs[d]) = unsafe_trunc(Int, $se)) :
-                :($(subs[d]) = _const_gather_sub($A, $d, round(Int, $se)))
+                :($(subs[d]) = _const_gather_sub($A, $d, _runtime_sub($se)))
         )
     end
     off = _cg_foldl(:+, Any[1, (:(($(subs[d]) - 1) * $A.strides[$d]) for d in eachindex(ch))...])
@@ -1070,7 +1077,7 @@ function _cg_call_const_gather(ctx::_CGFunction, kc::_CGCallCtx, nd::_Node)
         inside && _tally_cascade!(:gather_in_range)
         push!(
             binds, inside ? :($(subs[d]) = unsafe_trunc(Int, $se)) :
-                :($(subs[d]) = _const_gather_sub($A, $d, round(Int, $se)))
+                :($(subs[d]) = _const_gather_sub($A, $d, _runtime_sub($se)))
         )
     end
     off = _cg_foldl(:+, Any[1, (:(($(subs[d]) - 1) * $A.strides[$d]) for d in eachindex(ch))...])

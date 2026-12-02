@@ -1230,7 +1230,7 @@ function _arr_arg_marker(v::ASTExpr, rc)
                 "E_TREEWALK_UNSUPPORTED_OP",
                 "an array parameter of a template is bound to an expression; the build " *
                     "passes named or inline const arrays, and evaluates elementwise array " *
-                    "expressions where the body reads them"
+                    "expressions where the body reads them (here, a `" * (v isa OpExpr ? String(v.op) : string(typeof(v))) * "`)"
             )
         )
     end
@@ -1363,7 +1363,7 @@ end
 function _eval_block_gather_at(sg::_StateGather, base::Int, children::Vector{_Node}, u, p, t, ::Type{T}) where {T}
     off = 0
     @inbounds for d in eachindex(children)
-        sub = round(Int, _eval_node(children[d], u, p, t, T))
+        sub = _runtime_sub(_eval_node(children[d], u, p, t, T))
         (sg.lo[d] <= sub <= sg.hi[d]) || return zero(eltype(u))   # ghost cell
         off += (sub - sg.lo[d]) * sg.strides[d]
     end
@@ -1557,6 +1557,42 @@ function _tpl_skel(tt::_TplTable, name::AbstractString)
     return memo[String(name)] = (h, length(parts))
 end
 
+# A reference to a template whose body is a scalar (a scalar reduction, say):
+# as a makearray region's value it is broadcast over the region, one leaf.
+# Where the call analysis has no answer (`_tpl_call_info` is `nothing`), the
+# body itself must be shown scalar (`_tpl_scalar_body`); a body of unknown
+# shape is not taken as one.
+function _tpl_scalar_call(tt::_TplTable, v::OpExpr, seen::Set{String} = Set{String}())
+    info = _tpl_call_info(tt, v.name)
+    info === nothing || return isempty(info.outs)
+    String(v.name) in seen && return false
+    push!(seen, String(v.name))
+    def = try
+        _tpl_def(tt, v.name)
+    catch err
+        err isa ExpressionTemplateError || rethrow()
+        return false
+    end
+    def.closed === nothing && return false
+    return _tpl_scalar_body(tt, def.closed.body, seen)
+end
+
+# Whether a template body is a scalar by its form alone: a number, a scalar
+# `const`, a `faq` with no output index (a scalar reduction), a reference to
+# a scalar template, or an elementwise operator over such operands. A name
+# (it may be bound to an array) or any other node is not shown scalar.
+function _tpl_scalar_body(tt::_TplTable, e::ASTExpr, seen::Set{String})
+    (e isa NumExpr || e isa IntExpr) && return true
+    e isa OpExpr || return false
+    o = e::OpExpr
+    o.op == "const" && return o.value isa Number
+    _is_faq_op(o.op) && return o.expr_body !== nothing &&
+        (o.output_idx === nothing || isempty(o.output_idx))
+    _tpl_is_call(o) && return !_tpl_is_elem(o) && _tpl_scalar_call(tt, o, seen)
+    (_is_scalar_op(o.op) && _tpl_structless(o) && !isempty(o.args)) || return false
+    return all(a -> _tpl_scalar_body(tt, a, seen), o.args)
+end
+
 function _tpl_leaf!(parts, raw)
     push!(parts, raw)
     return VarExpr(_TPL_LEAF * string(length(parts)))
@@ -1600,7 +1636,7 @@ function _tpl_skel_node!(tt::_TplTable, parts, e, raw)
                 OpExpr(_TPL_RVAL, ASTExpr[v])
             elseif v isa OpExpr && (
                     (_is_faq_op(v.op) && v.output_idx !== nothing && !isempty(v.output_idx)) ||
-                        v.op == "makearray" || (_tpl_is_call(v) && !_tpl_is_elem(v))
+                        v.op == "makearray" || (_tpl_is_call(v) && !_tpl_is_elem(v) && !_tpl_scalar_call(tt, v))
                 )
                 _tpl_skel_node!(tt, parts, v, rv[k])
             else

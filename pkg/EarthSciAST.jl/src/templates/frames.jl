@@ -1422,8 +1422,10 @@ function _tpl_call_walk!(tt::_TplTable, e::ASTExpr, cond::Bool, info::_TplCallIn
             # A parameter the inner body never reads: its binding is never made.
             (s in inner.scalars || s in inner.arrays || s in inner.fixed) || continue
             # An array argument of a nested call: the body passes on its own
-            # array argument (call.jl `_FwdArr`).
+            # array argument (call.jl `_FwdArr`), or an inline `const` array,
+            # which is part of the body (call.jl `_arr_arg_marker`).
             if s in inner.arrays
+                v isa OpExpr && v.op == "const" && v.value isa AbstractVector && continue
                 (v isa VarExpr && _tpl_is_sentinel(v.name)) || return false
                 push!(info.arrays, v.name)
                 continue

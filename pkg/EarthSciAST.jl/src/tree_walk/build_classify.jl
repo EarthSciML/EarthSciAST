@@ -301,7 +301,8 @@ _array_obs_inline_forced() = _compiler_plan_now().name === :interpreter
 function _collect_materialized_array_obs(
         model::Model, equations::Vector{Equation},
         array_inline_vars::Set{String}, discrete_vars::Set{String};
-        why::Union{Nothing, Dict{String, String}} = nothing
+        why::Union{Nothing, Dict{String, String}} = nothing,
+        roots = ()
     )
     (_array_obs_inline_forced() || isempty(array_inline_vars)) && return Set{String}()
     defs = Dict{String, ASTExpr}()
@@ -338,6 +339,10 @@ function _collect_materialized_array_obs(
         for eq in model.initialization_equations
             seed(eq.lhs); seed(eq.rhs)
         end
+        # Names the build fills whatever reads them (`roots`: the
+        # recurrences, which are materialized read or not): what their
+        # definitions read is live too.
+        append!(frontier, (String(n) for n in roots))
         while !isempty(frontier)
             n = pop!(frontier)
             n in live && continue

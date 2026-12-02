@@ -566,7 +566,7 @@ function _cg_recur_gather_dim(
     )
     return Expr(
         :let,
-        Expr(:block, :($sd = round(Int, $(_cg_emit(ctx, kc, children[d]))))),
+        Expr(:block, :($sd = _runtime_sub($(_cg_emit(ctx, kc, children[d]))))),
         Expr(
             :block, :(
                 ($lo <= $sd <= $hi) ? $nxt :
