@@ -1720,8 +1720,13 @@ keep their global 1-based values.
   for `columns` they are the horizontal sets, and the column is every other
   set. Every state in the lane layout's `u` and `aux` carries every lane set
   (for `cells`, no other set).
+- **Lanes over no index set.** `cells` lanes of an operator whose written
+  states are all 0-d have no lane sets (`D = 0`, `cells` is empty): each lane
+  is the whole model, every 0-d state and every 0-d observed of a state is
+  one value per lane, and `du_L[v, l] == G_k(…)[v]` for lane `l`'s inputs.
+  A 0-d state fits these lanes. (Rust; Julia still refuses such an operator.)
 - **Carried states.** A state of the program that does not fit the lanes (it
-  lacks a lane set, is 0-d, or, for `cells`, is also over another index set)
+  lacks a lane set, is 0-d beside lane sets, or, for `cells`, is also over another index set)
   is left out of the lane layout — no `LaneBlock`, no per-lane storage — when
   no rule of the operator reads it (on either side, a left-hand side's `faq`
   ranges and filter included), directly or through an observed, and its

@@ -306,10 +306,15 @@ impl LaneProgram {
         if n > inner.capacity {
             return Err(shape("n (lanes past the capacity)", inner.capacity, n));
         }
-        if !cells.len().is_multiple_of(d.max(1))
-            || cells.len() / d.max(1) < n
-            || cells.len() / d.max(1) > inner.capacity
-        {
+        // Lanes over no index set have no cell rows: `cells` is empty.
+        let bad = if d == 0 {
+            !cells.is_empty()
+        } else {
+            !cells.len().is_multiple_of(d)
+                || cells.len() / d < n
+                || cells.len() / d > inner.capacity
+        };
+        if bad {
             return Err(shape(
                 "cells (D times a lane count between n and the capacity)",
                 d * n.max(1),
@@ -1308,7 +1313,8 @@ struct Timing {
     timed: bool,
     /// The states and the observeds that become lane blocks.
     lane_vars: HashSet<String>,
-    /// The 0-d observeds computed once per lane.
+    /// The 0-d values held once per lane: the 0-d observeds computed per
+    /// lane, and, for `cells` lanes over no index set, the 0-d states.
     lane_scalars: HashSet<String>,
     /// The observeds a lane computes for itself.
     dependent: HashSet<String>,
@@ -1322,12 +1328,16 @@ impl Timing {
     /// per-lane-times rewrite also those that depend on `t`, 0-d ones
     /// included, except the state-free ones in `whole`, which stay
     /// whole-domain. `observed` is the program's observed rules in their
-    /// lane forms ([`lane_forms`]).
+    /// lane forms ([`lane_forms`]). With `scalar_lanes` (`cells` lanes over
+    /// no index set: a lane is the whole of a 0-d model) every 0-d state,
+    /// and every 0-d observed that depends on one, is one value per lane in
+    /// either rewrite.
     fn new(
         compiled: &ProgramModel,
         observed: &[AlgebraicRule],
         axes: &HashMap<String, Vec<Option<String>>>,
         timed: bool,
+        scalar_lanes: bool,
         whole: &HashSet<String>,
     ) -> Self {
         let state = super::tile::state_dependent(compiled);
@@ -1338,14 +1348,23 @@ impl Timing {
         };
         dependent.retain(|v| !whole.contains(v));
         let mut lane_vars: HashSet<String> = compiled.var_shapes.keys().cloned().collect();
-        let mut lane_scalars = HashSet::new();
+        let mut lane_scalars: HashSet<String> = if scalar_lanes {
+            compiled
+                .var_shapes
+                .iter()
+                .filter(|(_, vs)| vs.shape.is_empty())
+                .map(|(name, _)| name.clone())
+                .collect()
+        } else {
+            HashSet::new()
+        };
         for rule in observed {
             match rule {
                 AlgebraicRule::ArrayLoop { var, .. } if dependent.contains(var) => {
                     lane_vars.insert(var.clone());
                 }
                 AlgebraicRule::Scalar { var, .. }
-                    if timed
+                    if (timed || scalar_lanes)
                         && dependent.contains(var)
                         && axes.get(var).is_none_or(Vec::is_empty) =>
                 {
@@ -1684,7 +1703,8 @@ fn rewrite(
                     })
                 }),
             AlgebraicRule::Scalar { body, .. }
-                if !timing.timed && axes.get(var).is_none_or(Vec::is_empty) =>
+                if !timing.lane_scalars.contains(var)
+                    && axes.get(var).is_none_or(Vec::is_empty) =>
             {
                 rw.expr(body, &LScope::default()).and_then(|body| {
                     if mentions(&body, &mut |x| x.starts_with("__cell_") || x == LANE) {
@@ -1693,7 +1713,7 @@ fn rewrite(
                     Ok(rule.clone())
                 })
             }
-            AlgebraicRule::Scalar { body, .. } if axes.get(var).is_none_or(Vec::is_empty) => {
+            AlgebraicRule::Scalar { body, .. } if timing.lane_scalars.contains(var) => {
                 // A scalar observed that depends on a state or on `t` holds
                 // one value per lane (U19).
                 rw.expr(body, &LScope::default())
@@ -1717,6 +1737,28 @@ fn rewrite(
     }
     let mut rhs = Vec::new();
     for rule in &compiled.rhs_rules {
+        // A 0-d state of a model whose lanes are over no index set: one
+        // value per lane, its derivative the loop over the lanes.
+        if let RhsRule::Scalar { body, .. } = rule
+            && let Some(var) = rule.state(&compiled.var_shapes)
+            && timing.lane_scalars.contains(var)
+        {
+            rw.rule = format!("D({var})");
+            let body = rw.expr(body, &LScope::default())?;
+            rhs.push(RhsRule::ArrayLoop {
+                var_name: var.to_string(),
+                output_idx_names: vec![LANE.to_string()],
+                output_ranges: vec![(1, capacity)],
+                lhs_idx_exprs: vec![Expr::Variable(LANE.to_string())],
+                body: Box::new(body),
+                contract_names: Vec::new(),
+                contract_dims: Vec::new(),
+                reduce: crate::faq::ReduceKind::Sum,
+                filter: None,
+                overlap: Vec::new(),
+            });
+            continue;
+        }
         let RhsRule::ArrayLoop {
             var_name,
             output_idx_names,
@@ -1906,6 +1948,9 @@ pub(super) fn build(
         }
     }
     let cells_mode = matches!(kind, LaneKind::Cells { .. });
+    // `cells` lanes over no index set: every written state is 0-d, and a
+    // lane is the whole model (its `cells` has no rows).
+    let scalar_lanes = cells_mode && sets.is_empty();
     // Every axis's index-set name (the decomposition is empty: lanes cut
     // nothing, they only name sets).
     let infos = var_infos(prog, &Decomposition::default());
@@ -2008,7 +2053,7 @@ pub(super) fn build(
     let lane_rules = lane_forms(compiled, &no_hoist, &axes, &sizes);
     let cap = capacity as i64;
     let rewrite_with = |timed: bool, whole: &HashSet<String>| {
-        let timing = Timing::new(compiled, &lane_rules, &axes, timed, whole);
+        let timing = Timing::new(compiled, &lane_rules, &axes, timed, scalar_lanes, whole);
         rewrite(
             compiled,
             &lane_rules,
@@ -2058,7 +2103,7 @@ pub(super) fn build(
                 storage.push((o, o + vs.shape[d] as i64 - 1));
                 index_sets.push(a.clone().unwrap_or_default());
             }
-            if vs.shape.is_empty() {
+            if vs.shape.is_empty() && !scalar_lanes {
                 return Err(refused(format!(
                     "lane: `{name}` is a 0-d state, which no lane holds"
                 )));
@@ -3246,6 +3291,97 @@ mod tests {
                 assert_eq!(ld[l].to_bits(), w[at[l]].to_bits(), "call {call}, lane {l}");
             }
         }
+    }
+
+    /// `cells` lanes over no index set (a model of 0-d states, which
+    /// EarthSciIntegrator runs under `dt_scope: cell`): each lane is the
+    /// whole model, its states, its observed of a state and `t` its own.
+    #[test]
+    fn lanes_over_no_index_set_run_a_scalar_model() {
+        let doc = json!({
+            "esm": "1.2.0",
+            "metadata": {"name": "scalar_lanes", "authors": ["test"]},
+            "models": {"M": {
+                "variables": {
+                    "u": {"type": "unknown", "units": "1", "default": 1.0},
+                    "v": {"type": "unknown", "units": "1", "default": 2.0},
+                    "w": {"type": "unknown", "units": "1"},
+                    "k": {"type": "parameter", "units": "1/s", "default": 2.0}
+                },
+                "equations": [
+                    {"lhs": "w", "rhs": {"op": "*", "args": ["u", "v"]}},
+                    {"lhs": {"op": "D", "args": ["u"], "wrt": "t"},
+                     "rhs": {"op": "+", "args": [
+                        {"op": "*", "args": [{"op": "-", "args": ["k"]}, "u"]},
+                        {"op": "sin", "args": [{"op": "*", "args": [3.0, "t"]}]}]}},
+                    {"lhs": {"op": "D", "args": ["v"], "wrt": "t"},
+                     "rhs": {"op": "-", "args": ["w", "v"]}}
+                ]
+            }}
+        });
+        let prob = crate::esm_problem(
+            crate::ProblemInput::Json(&doc),
+            (0.0, 1.0),
+            crate::ProblemOptions {
+                compiler: Some(crate::Compiler::Native),
+                ..Default::default()
+            },
+        )
+        .expect("builds");
+        let prog = crate::rhs_program(&prob).expect("program");
+        let p = prog
+            .parameter_vector(&std::collections::HashMap::new())
+            .expect("p");
+        let fs = prog.default_forcing();
+        let cap = 3;
+        let lanes = prog
+            .lanes(LaneKind::Cells { sets: vec![] }, cap)
+            .expect("lanes over no index set");
+        let lay = lanes.layout().clone();
+        assert_eq!(lay.u_len, 2 * cap);
+        let block = |name: &str| lay.block(name).expect("block").offset * cap;
+        let (bu, bv) = (block("M.u"), block("M.v"));
+        let at = |name: &str| {
+            prog.state_layout()
+                .iter()
+                .find(|b| b.name == name)
+                .expect("state")
+                .flat_offset
+        };
+        let (iu, iv) = (at("M.u"), at("M.v"));
+        let n = prog.n_states();
+        let mut lu = vec![0.0; lay.u_len];
+        let mut ld = vec![0.0; lay.u_len];
+        let ts = [0.0, 0.4, 1.3];
+        for l in 0..cap {
+            lu[bu + l] = 0.5 + l as f64;
+            lu[bv + l] = -1.0 + 0.25 * l as f64;
+        }
+        let mut ws = lanes.new_workspace();
+        lanes
+            .eval_times_into(&lu, &[], &p, &ts, &fs, &[], cap, &mut ld, &mut ws)
+            .expect("lanes");
+        for l in 0..cap {
+            let mut u = vec![0.0; n];
+            u[iu] = lu[bu + l];
+            u[iv] = lu[bv + l];
+            let mut du = vec![f64::NAN; u.len()];
+            let mut whole = prog.new_workspace();
+            prog.eval_into(&u, &[], &p, ts[l], &fs, &mut du, &mut whole)
+                .expect("whole");
+            assert_eq!(ld[bu + l].to_bits(), du[iu].to_bits(), "u, lane {l}");
+            assert_eq!(ld[bv + l].to_bits(), du[iv].to_bits(), "v, lane {l}");
+        }
+        // One time for every lane: the call of one `t`.
+        lanes
+            .eval_into(&lu, &[], &p, 0.4, &fs, &[], cap, &mut ld, &mut ws)
+            .expect("lanes at one time");
+        // A cell row is refused: these lanes have none.
+        assert!(
+            lanes
+                .eval_into(&lu, &[], &p, 0.4, &fs, &[1], 1, &mut ld, &mut ws)
+                .is_err()
+        );
     }
 }
 
