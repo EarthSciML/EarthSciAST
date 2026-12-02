@@ -829,6 +829,48 @@ fn a_call_reading_an_array_at_a_cell_subscript_matches_the_oracle() {
     assert!(count_where(&prog, |x| matches!(x, Instr::Call { .. })) > 0);
 }
 
+/// A value a function body computes as a rank-0 array (a gather of an array
+/// argument at the function's scalar subscript, `u[kz] * 2`) passed on to a
+/// nested reference is a scalar argument of the inner function. Passed as an
+/// array, it was a rank-0 state variable of the inner function, read as a
+/// scalar state from a state vector a function's frames do not have, and the
+/// run indexed an empty slice. The shape of New Tiedtke's evaporation chain,
+/// where `qs_at` hands `T[kz] - ...` to `foeewm`.
+#[test]
+fn a_rank0_value_passed_to_a_nested_call_matches_the_oracle() {
+    let km1 = op("-", vec![json!("k"), json!(1)]);
+    let s = json!({"op": "faq", "args": [], "output_idx": ["k"], "ranges": {"k": {"from": "steps"}},
+        "expr": op("ifelse", vec![
+            op("<=", vec![json!("k"), json!(1)]),
+            ix("u", vec![json!(1)]),
+            apply("outer", json!({"kz": km1.clone(), "tp": ix("s", vec![km1])}))])});
+    let steps = json!({"k": [1, 5]});
+    let model = json!({
+        "variables": {
+            "u": {"type": "unknown", "shape": ["steps"], "default": 0.0},
+            "s": {"type": "unknown", "shape": ["steps"]}
+        },
+        "operators": {
+            "inner": {"params": ["tt"],
+                "body": op("+", vec![op("*", vec![json!("tt"), json!(0.5)]), json!(0.125)])},
+            "outer": {"params": ["kz", "tp"],
+                "body": op("+", vec![json!("tp"), apply("inner", json!({
+                    "tt": op("*", vec![ix("u", vec![json!("kz")]), json!(2.0)])}))])}
+        },
+        "equations": [
+            {"lhs": "s", "rhs": s},
+            {"lhs": d_lhs("u", &["k"], steps.clone()),
+             "rhs": faq(&["k"], steps, op("-", vec![ix("s", vec![json!("k")]), ix("u", vec![json!("k")])]))}
+        ]
+    });
+    let (prog, _) = oracle_ab(document(
+        "rank0_argument",
+        json!({"steps": {"kind": "interval", "size": 5}}),
+        model,
+    ));
+    assert!(count_where(&prog, |x| matches!(x, Instr::Call { .. })) > 0);
+}
+
 /// An axis and table passed to `linear` by reference to an operator whose
 /// body is the array literal (`axis = ax()`) are the literal (esm-spec §9.6.4
 /// rule 2): the call takes them as it takes the literal written inline, so

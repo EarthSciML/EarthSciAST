@@ -838,6 +838,21 @@ impl<'m> TapeBuilder<'m> {
                 arr_lvs.push(lv);
                 ArgKind::Tile(shape, origin, axes, name)
             }
+            LV::Arr(_) if self.lv_box(&lv).is_some_and(|(shape, _)| shape.is_empty()) => {
+                // A rank-0 array (a gather at a run-time subscript over an
+                // empty box) is one value: passed as a scalar. As an array
+                // argument it would be a rank-0 state variable of the
+                // function, which the function reads as a scalar state, and
+                // a function's frames hold their states as array arguments,
+                // not in a state vector.
+                let v = self.emit_load_elem(&lv, &[]);
+                let LV::Scalar(s) = v else {
+                    unreachable!("a loaded element is a scalar slot")
+                };
+                scalars.push(Operand::Slot(s));
+                sc_lvs.push(v);
+                ArgKind::Scalar
+            }
             LV::Arr(s) => {
                 let (shape, origin) = self.lv_box(&lv).expect("an array slot has a box");
                 if origin.iter().any(|&o| o != 1) {
