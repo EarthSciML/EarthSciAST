@@ -121,7 +121,7 @@ end
 # One-time threading verdict for one generated function's cell axes:
 # `state` is 0 unexamined, 1 chunked, -1 serial (too little work), -2 serial
 # (globally shared out-slots — permanent, decided at build), -3 serial (a
-# workspace's own copy of the section, which never dispatches to the pool:
+# workspace created with the default serial execution policy:
 # `_SECT_SERIAL_WORKSPACE`, rhs_program.jl).
 # `ncells`/`disjoint` are build facts (`_CGBuilt`); `nchunks` is fixed
 # at the first threaded call, so the partition is identical call to call.
@@ -150,10 +150,10 @@ _sec_tcache(::Nothing) = _SecTCache(0, false)
 # Decide once whether this generated function may run chunked: size first
 # (the work floor guards per-DISPATCH work, and the section is one dispatch),
 # then the build-time disjointness verdict.
-function _sec_prep_threads!(tc::_SecTCache)
+function _sec_prep_threads!(tc::_SecTCache, threads::Int = Threads.nthreads())
     tc.state == 0 || return tc
     minw = tc.min_work
-    nchunks = min(Threads.nthreads(), tc.ncells, max(1, div(tc.work, max(minw, 1))))
+    nchunks = min(threads, tc.ncells, max(1, div(tc.work, max(minw, 1))))
     tc.rmw && (nchunks = min(nchunks, max(1, div(tc.ncells, _THREAD_MIN_RMW_CELLS))))
     if nchunks < 2
         tc.state = -1                 # too little work to be worth a dispatch

@@ -125,6 +125,18 @@ end
     # The faulting set and the stale control read these slots by name.
     names = [s.name for s in forcing_slots(prog)]
 
+    @testset "workspace worker budget" begin
+        @test_throws ArgumentError rhs_workspace(prog, 0)
+        fs = default_forcing_set(prog)
+        p = parameter_vector(prog)
+        call(ws) = rhs!(similar(u0), prog, ws, u0, noaux, p, 0.0, fs)
+        @test isequal(call(rhs_workspace(prog, 2)), call(rhs_workspace(prog)))
+        tc = PRT._SecTCache(0, 100, true, 100, 1, nothing, nothing, false, 1)
+        @test PRT._sec_prep_threads!(tc, 2).nchunks == 2
+        tc = PRT._SecTCache(0, 100, false, 100, 1, nothing, nothing, false, 1)
+        @test PRT._sec_prep_threads!(tc, 2).state < 0
+    end
+
     @testset "slots and parameters" begin
         @test names == ["M.F", "M.G"]
         # Bound through `param_arrays` and fed by no data source or handler:

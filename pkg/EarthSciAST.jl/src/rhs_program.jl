@@ -373,13 +373,15 @@ function _ws_fresh(x::_ForcingEpoch, c)
     push!(c.epochs, e)
     return c.memo[x] = e
 end
-# Serial: a workspace never dispatches to Polyester's pool. A negative verdict
-# is serial; this one is decided for every call, not measured.
+# Shards and tiles normally run in parallel outside the workspace.
 const _SECT_SERIAL_WORKSPACE = -3
-_ws_fresh(x::_SecTCache, c) = c.memo[x] = _SecTCache(
-    _SECT_SERIAL_WORKSPACE, x.ncells, x.disjoint, x.work, 1, nothing, nothing, x.rmw,
-    x.min_work
-)
+function _ws_fresh(x::_SecTCache, c)
+    tc = _SecTCache(
+        c.threads == 1 ? _SECT_SERIAL_WORKSPACE : 0, x.ncells, x.disjoint, x.work,
+        1, nothing, nothing, x.rmw, x.min_work
+    )
+    return c.memo[x] = _sec_prep_threads!(tc, c.threads)
+end
 function _ws_fresh(x::_ACMask, c)
     y = typeof(x)(_inst(x.f, c), _CSE_INVALID, 0)
     push!(c.caches, y)
@@ -609,6 +611,7 @@ end
 _slot_buffers(slots::Vector{ForcingSlot}, pa) = Array{Float64}[pa[s.name] for s in slots]
 
 struct _InstCtx
+    threads::Int
     fac::_WsFactory
     memo::IdDict{Any, Any}
     fbufs::Vector{Vector{Float64}}
@@ -703,11 +706,12 @@ mutable struct RhsWorkspace{F}
 end
 
 # A workspace of the program sharing `shared`.
-function _instantiate(shared::_RhsShared)
+function _instantiate(shared::_RhsShared, threads::Integer = 1)
+    threads >= 1 || throw(ArgumentError("workspace requires at least one thread"))
     fac = shared.factory
     fbufs = Vector{Float64}[r ? zeros(n) : Float64[] for (n, r) in zip(fac.slot_len, fac.slot_read)]
     lbufs = Vector{Float64}[zeros(n) for n in fac.lane_len]
-    c = _InstCtx(fac, IdDict{Any, Any}(), fbufs, lbufs, _ForcingEpoch[], Any[])
+    c = _InstCtx(Int(min(threads, Threads.nthreads())), fac, IdDict{Any, Any}(), fbufs, lbufs, _ForcingEpoch[], Any[])
     f = _inst(fac.template, c)
     return RhsWorkspace(
         shared, f, zeros(fac.n), zeros(fac.n), fbufs, copy(fac.slot_read),
@@ -1385,15 +1389,17 @@ _state_blocks(blocks::Vector{TileBlock}) =
     StateBlock[StateBlock(b.name, b.base, Int[length(r) for r in b.storage]) for b in blocks]
 
 """
-    rhs_workspace(x) -> RhsWorkspace
+    rhs_workspace(x[, threads = 1]) -> RhsWorkspace
 
 The mutable state of [`rhs!`](@ref) on `x` (a program, a tile or a lane
 program): a private instance of its compiled right-hand side — its own caches,
 scratch and forcing buffers; the generated code and every read-only table are
 the program's. One per concurrent caller; a workspace may move between threads
-but serves one call at a time.
+but serves one call at a time. A full-domain or tile workspace may use up to
+`threads` compute threads for sections with disjoint writes and sufficient work.
+Lane programs use serial sections for outer parallelism.
 """
-rhs_workspace(x::Union{RhsProgram, TileProgram}) = _instantiate(x.shared)
+rhs_workspace(x::Union{RhsProgram, TileProgram}, threads::Integer = 1) = _instantiate(x.shared, threads)
 
 """
     rhs!(du, x, ws, u, aux, p, t, fs::ForcingSet) -> du
