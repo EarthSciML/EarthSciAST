@@ -90,6 +90,18 @@ const _SECTOR = Dict("NEI" => Dict("sector" => "agr"))
         @test vec(EarthSciAST.provider_sample(p, u(2016, 2, 29, 23) - t0)) == [40.0, 42.0]
         @test vec(EarthSciAST.provider_sample(p, u(2016, 3) - t0)) == [60.0, 62.0]
 
+        # Point another run at the populated EarthSciIO cache itself. With
+        # the mirror removed, the next read can only succeed from that cache.
+        root = joinpath(dir, "cache", "NEI")
+        mv(joinpath(dir, "mirror"), joinpath(dir, "saved-mirror"))
+        try
+            other = providers_from_document(doc; cache_root = root, substitutions = _SECTOR, window)
+            @test vec(EarthSciAST.provider_sample(other["Emis.nox"], u(2016, 3) - t0)) == [60.0, 62.0]
+            @test !isdir(joinpath(root, "NEI"))
+        finally
+            mv(joinpath(dir, "saved-mirror"), joinpath(dir, "mirror"))
+        end
+
         # an unbound custom placeholder is EarthSciIO's refusal
         err = try
             providers_from_document(doc; cache_root = joinpath(dir, "cache2"), window = window)
