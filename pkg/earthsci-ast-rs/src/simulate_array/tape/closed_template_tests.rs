@@ -18,8 +18,8 @@
 use super::ir::Instr;
 use super::template_fixtures::{argmin_doc, calendar_doc, cells, overlap_doc, relational_doc};
 use super::test_support::{
-    ab_check_at_times, apply, compile, count_where, d_lhs, document, faq, fast_dy, idx, ix,
-    library, op, oracle_ab, seeded_state,
+    ab_check_at_times, apply, compare_tape_at, compile, count_where, d_lhs, document, faq, fast_dy,
+    idx, ix, library, op, oracle_ab, seeded_state,
 };
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -789,6 +789,112 @@ fn a_call_inside_an_unrolled_contraction_matches_the_oracle() {
         model,
     ));
     assert!(count_where(&prog, |x| matches!(x, Instr::Call { .. })) > 0);
+}
+
+/// A reference at a recurrence cell whose body reads an array argument at a
+/// subscript the reference binds to the cell's position (`index(u, j)` with
+/// `j = k - 1`): the subscript reaches the function as a scalar, so the
+/// function's gather is a scalar of the cell body. A condition using the
+/// gather must also skip a faulting const-array read in the untaken arm.
+/// The shape of WRF's gravity-wave drag sweep, where Shutts's minimum
+/// Richardson number reads the column at the level below.
+#[test]
+fn a_call_reading_an_array_at_a_cell_subscript_matches_the_oracle() {
+    let km1 = op("-", vec![json!("k"), json!(1)]);
+    let term = apply("relax", json!({"tp": ix("s", vec![km1.clone()]), "j": km1}));
+    let s = json!({"op": "faq", "args": [], "output_idx": ["k"], "ranges": {"k": {"from": "steps"}},
+        "expr": op("ifelse", vec![
+            op("<=", vec![json!("k"), json!(1)]),
+            ix("u", vec![json!(1)]),
+            term])});
+    let steps = json!({"k": [1, 5]});
+    let model = json!({
+        "variables": {
+            "u": {"type": "unknown", "shape": ["steps"], "default": 1.0},
+            "s": {"type": "unknown", "shape": ["steps"]}
+        },
+        "operators": {"relax": {"params": ["tp", "j"],
+            "body": op("ifelse", vec![
+                op(">", vec![ix("u", vec![json!("j")]), json!(0.0)]),
+                op("+", vec![op("*", vec![json!(0.5), json!("tp")]), ix("u", vec![json!("j")])]),
+                op("index", vec![
+                    json!({"op": "const", "args": [], "value": [1.0]}),
+                    op("+", vec![json!("j"), json!(1)])])])}},
+        "equations": [
+            {"lhs": "s", "rhs": s},
+            {"lhs": d_lhs("u", &["k"], steps.clone()),
+             "rhs": faq(&["k"], steps, op("-", vec![ix("s", vec![json!("k")]), ix("u", vec![json!("k")])]))}
+        ]
+    });
+    let doc = document(
+        "cell_subscript_call",
+        json!({"steps": {"kind": "interval", "size": 5}}),
+        model,
+    );
+    let (prog, _) = oracle_ab(doc.clone());
+    assert!(count_where(&prog, |x| matches!(x, Instr::Call { .. })) > 0);
+    compare_tape_at(&compile(doc), &HashMap::new(), &[1.0; 5], 0.0);
+}
+
+/// A gather at a run-time scalar subscript (`u[kz] * 2`) is passed as a
+/// scalar argument of the inner function. The callee's fault scan must
+/// check that argument on each call in the sweep. This is the shape of
+/// New Tiedtke's evaporation chain, where `qs_at` hands `T[kz] - ...` to
+/// `foeewm`.
+#[test]
+fn a_rank0_value_passed_to_a_nested_call_matches_the_oracle() {
+    let km1 = op("-", vec![json!("k"), json!(1)]);
+    let s = json!({"op": "faq", "args": [], "output_idx": ["k"], "ranges": {"k": {"from": "steps"}},
+        "expr": op("ifelse", vec![
+            op("<=", vec![json!("k"), json!(1)]),
+            ix("u", vec![json!(1)]),
+            apply("outer", json!({"kz": km1.clone(), "tp": ix("s", vec![km1])}))])});
+    let steps = json!({"k": [1, 5]});
+    let oob = op(
+        "index",
+        vec![json!({"op": "const", "args": [], "value": [1.0]}), json!(2)],
+    );
+    let model = json!({
+        "variables": {
+            "u": {"type": "unknown", "shape": ["steps"], "default": 1.0},
+            "s": {"type": "unknown", "shape": ["steps"]}
+        },
+        "operators": {
+            "inner": {"params": ["tt"],
+                "body": op("ifelse", vec![
+                    json!("tt"),
+                    op("+", vec![op("*", vec![json!("tt"), json!(0.5)]), json!(0.125)]),
+                    op("ifelse", vec![op(">", vec![oob, json!(0.0)]), json!(2.0), json!(0.0)])])},
+            "outer": {"params": ["kz", "tp"],
+                "body": op("+", vec![json!("tp"), apply("inner", json!({
+                    "tt": op("*", vec![ix("u", vec![json!("kz")]), json!(2.0)])}))])}
+        },
+        "equations": [
+            {"lhs": "s", "rhs": s},
+            {"lhs": d_lhs("u", &["k"], steps.clone()),
+             "rhs": faq(&["k"], steps, op("-", vec![ix("s", vec![json!("k")]), ix("u", vec![json!("k")])]))}
+        ]
+    });
+    let doc = document(
+        "rank0_argument",
+        json!({"steps": {"kind": "interval", "size": 5}}),
+        model,
+    );
+    let (prog, _) = oracle_ab(doc.clone());
+    assert!(count_where(&prog, |x| matches!(x, Instr::Call { .. })) > 0);
+
+    // The first call skips the bad read. The next call must report the fault
+    // even though the comparison turns its NaN into a finite result.
+    let compiled = compile(doc);
+    let params = HashMap::new();
+    let state = [1.0, 0.0, 1.0, 1.0, 1.0];
+    crate::simulate_array::take_const_array_oob();
+    let _ = compiled.debug_eval_rhs(&state, 0.0, &params);
+    assert!(
+        crate::simulate_array::take_const_array_oob()
+            .is_some_and(|msg| msg.starts_with("E_TREEWALK_CONSTARRAY_OOB:"))
+    );
+    compare_tape_at(&compiled, &params, &state, 0.0);
 }
 
 /// An axis and table passed to `linear` by reference to an operator whose

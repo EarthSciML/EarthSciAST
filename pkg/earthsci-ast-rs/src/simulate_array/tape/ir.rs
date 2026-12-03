@@ -787,16 +787,7 @@ impl Instr {
             Instr::Fault { .. } => {}
             Instr::FaultScan { spec } => {
                 for c in &t.fault_scans[*spec as usize].cands {
-                    for pc in &c.path {
-                        op(&pc.op);
-                    }
-                    if let FaultWhat::ConstOob { dims, .. } = &c.what {
-                        for od in dims {
-                            if let OobSub::Data { op: o, .. } = &od.sub {
-                                op(o);
-                            }
-                        }
-                    }
+                    c.operands().for_each(&mut op);
                 }
             }
             Instr::Export { slot, .. } => f(*slot),
@@ -2219,6 +2210,19 @@ impl OobDim {
 }
 
 impl FaultCand {
+    /// The conditions and computed subscripts this candidate reads.
+    pub(crate) fn operands(&self) -> impl Iterator<Item = &Operand> {
+        let dims = match &self.what {
+            FaultWhat::Every(_) => &[],
+            FaultWhat::ConstOob { dims, .. } => dims.as_slice(),
+        };
+        let subs = dims.iter().filter_map(|d| match &d.sub {
+            OobSub::Data { op, .. } => Some(op),
+            _ => None,
+        });
+        self.path.iter().map(|pc| &pc.op).chain(subs)
+    }
+
     /// The message the oracle latches at `cell` (0-based), or `None` where
     /// the read is in range.
     fn message_at(

@@ -715,11 +715,12 @@ impl<'m> TapeBuilder<'m> {
             crate::precision::active(),
         );
         if let Some(&(out, scalar)) = self.call_memo.get(&key) {
-            return Ok(if scalar {
+            let lv = if scalar {
                 LV::Scalar(out)
             } else {
                 LV::Arr(out)
-            });
+            };
+            return Ok(self.call_value_at_cell(lv, bx));
         }
         let call = tape_index(self.tables.calls.len(), "calls")?;
         self.tables.calls.push(CallSpec {
@@ -735,11 +736,22 @@ impl<'m> TapeBuilder<'m> {
         if !self.in_branch() && self.rule.sweep.is_none() {
             self.call_memo.insert(key, (out, res.scalar));
         }
-        Ok(if res.scalar {
+        let lv = if res.scalar {
             LV::Scalar(out)
         } else {
             LV::Arr(out)
-        })
+        };
+        Ok(self.call_value_at_cell(lv, bx))
+    }
+
+    /// Read a rank-0 call result as a scalar at a recurrence cell, as the
+    /// per-cell evaluator does when it publishes a cell.
+    fn call_value_at_cell(&mut self, lv: LV, bx: &LBox) -> LV {
+        let at_cell = self.rule.sweep.is_some() && bx.shape.is_empty() && bx.tuple == 0;
+        match self.lv_box(&lv) {
+            Some((shape, _)) if at_cell && shape.is_empty() => self.emit_load_elem(&lv, &[]),
+            _ => lv,
+        }
     }
 
     /// The build-time values over the tuple list `bx` of the reference
@@ -821,6 +833,17 @@ impl<'m> TapeBuilder<'m> {
                 });
                 arr_lvs.push(lv);
                 ArgKind::Tile(shape, origin, axes, name)
+            }
+            LV::Arr(_) if self.lv_box(&lv).is_some_and(|(shape, _)| shape.is_empty()) => {
+                // The function reads a rank-0 value through its scalar
+                // arguments. Only sources with axes use the array arguments.
+                let v = self.emit_load_elem(&lv, &[]);
+                let LV::Scalar(s) = v else {
+                    unreachable!("a loaded element is a scalar slot")
+                };
+                scalars.push(Operand::Slot(s));
+                sc_lvs.push(v);
+                ArgKind::Scalar
             }
             LV::Arr(s) => {
                 let (shape, origin) = self.lv_box(&lv).expect("an array slot has a box");
