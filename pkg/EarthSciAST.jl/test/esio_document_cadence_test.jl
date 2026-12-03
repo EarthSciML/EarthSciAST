@@ -93,11 +93,13 @@ const _SECTOR = Dict("NEI" => Dict("sector" => "agr"))
         # Point another run at the populated EarthSciIO cache itself. With
         # the mirror removed, the next read can only succeed from that cache.
         root = joinpath(dir, "cache", "NEI")
+        # An old per-loader directory can coexist with the shared store.
+        mkpath(joinpath(root, "NEI"))
         mv(joinpath(dir, "mirror"), joinpath(dir, "saved-mirror"))
         try
             other = providers_from_document(doc; cache_root = root, substitutions = _SECTOR, window)
             @test vec(EarthSciAST.provider_sample(other["Emis.nox"], u(2016, 3) - t0)) == [60.0, 62.0]
-            @test !isdir(joinpath(root, "NEI"))
+            @test isempty(readdir(joinpath(root, "NEI")))
         finally
             mv(joinpath(dir, "saved-mirror"), joinpath(dir, "mirror"))
         end
