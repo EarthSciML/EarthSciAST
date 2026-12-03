@@ -1067,8 +1067,12 @@ function _source_ingest(
     end
     time_varying = _has_temporal_start(ld)
     tv = time_varying ? get(ld["temporal"], "time_variable", nothing) : nothing
+    # Honor a populated per-loader cache first. A native EarthSciIO cache
+    # can also be shared: its blobs and lookup keys are content/source addressed.
+    local_root = joinpath(cache_root, lname)
+    root = !isdir(local_root) && isdir(joinpath(cache_root, "v1", "blobs")) ? cache_root : local_root
     return _SourceIngest(
-        lname, ld, EarthSciIO.Cache(; root = joinpath(String(cache_root), lname)),
+        lname, ld, EarthSciIO.Cache(; root = root),
         url_override,
         Dict{String, String}(
             String(k) => string(v) for (k, v) in get(substitutions, lname, Dict{String, String}())
