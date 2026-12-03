@@ -443,7 +443,11 @@ fn run_program(
                     }
                     *y = if ghost { 0.0 } else { sv[IxDyn(&at)] };
                 }
-                slots[*out as usize] = Some(RefVal::Arr(o));
+                slots[*out as usize] = Some(if prog.tables.slots[*out as usize].scalar {
+                    RefVal::Scalar(o[IxDyn(&[])])
+                } else {
+                    RefVal::Arr(o)
+                });
             }
             Instr::TableGather { src, table, out } => {
                 let sv = resolve_src(prog, &slots, state_arrays, src);

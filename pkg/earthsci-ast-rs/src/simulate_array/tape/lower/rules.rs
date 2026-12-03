@@ -36,8 +36,8 @@ impl<'m> TapeBuilder<'m> {
     /// A rule with faults at lazily evaluated positions that the first
     /// certain one does not precede gets one [`Instr::FaultScan`] instead,
     /// holding them and the certain one: it runs after everything its
-    /// conditions read, at the end of the rule in the latest section any of
-    /// them is computed in (or the floor, if later).
+    /// conditions and subscripts read, at the end of the rule in the latest
+    /// section any operand is computed in (or the floor, if later).
     pub(super) fn flush_rule_fault(&mut self) -> LResult<()> {
         let floor = self.fault.floor;
         self.flush_rule_fault_at(floor)?;
@@ -73,17 +73,18 @@ impl<'m> TapeBuilder<'m> {
                     what: FaultWhat::Every(m),
                 });
             }
-            let mut sec = Cadence::Const;
-            for c in &cands {
-                for pc in &c.path {
-                    let cad = match pc.op {
-                        Operand::Lit(_) | Operand::Param(_) => Cadence::Const,
-                        Operand::Slot(sl) => self.tables.slots[sl as usize].cadence,
-                        _ => Cadence::Continuous,
-                    };
-                    sec = sec.max(cad);
-                }
-            }
+            let sec = cands
+                .iter()
+                .flat_map(FaultCand::operands)
+                .map(|op| match *op {
+                    // Function parameters are supplied anew by each call.
+                    Operand::Param(_) if self.is_function => Cadence::Continuous,
+                    Operand::Lit(_) | Operand::Param(_) => Cadence::Const,
+                    Operand::Slot(sl) => self.tables.slots[sl as usize].cadence,
+                    Operand::Time | Operand::State(_) => Cadence::Continuous,
+                })
+                .max()
+                .unwrap_or(Cadence::Const);
             let spec = tape_index(self.tables.fault_scans.len(), "fault scans")?;
             self.tables.fault_scans.push(FaultScanSpec {
                 rule: self.cur_rule,

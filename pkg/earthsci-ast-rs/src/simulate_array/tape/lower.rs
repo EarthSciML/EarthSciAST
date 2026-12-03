@@ -3172,7 +3172,10 @@ impl<'m> TapeBuilder<'m> {
             src_shape,
             shape: bx.shape.clone(),
         });
-        let out = self.new_slot(&bx.shape, &bx.lo, false, sec);
+        // With no output axes this gather reads one scalar, including when
+        // a function body uses that scalar as an ifelse condition.
+        let scalar = bx.shape.is_empty();
+        let out = self.new_slot(&bx.shape, &bx.lo, scalar, sec);
         // A tile build reaches here only through `lower_tile_index_gather`,
         // which has classified every position of the read.
         let tile_ok = std::mem::replace(&mut self.tile_read_ok, self.tile.is_some());
@@ -3185,7 +3188,11 @@ impl<'m> TapeBuilder<'m> {
             out,
         };
         self.emit(instr, sec);
-        Ok(Some(LV::Arr(out)))
+        Ok(Some(if scalar {
+            LV::Scalar(out)
+        } else {
+            LV::Arr(out)
+        }))
     }
 
     /// The first cell (0-based, in `bx`) at which an out-of-range const gather

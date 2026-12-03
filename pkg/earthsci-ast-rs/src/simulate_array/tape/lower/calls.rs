@@ -744,12 +744,8 @@ impl<'m> TapeBuilder<'m> {
         Ok(self.call_value_at_cell(lv, bx))
     }
 
-    /// A call's value as a recurrence cell body reads it. A function lowered
-    /// over the cell's empty box returns a rank-0 array when its body is a
-    /// gather at a run-time subscript (`index(u, j)`, `j` bound to the
-    /// cell's `k - 1`), and a cell holds one value: it is read out as the
-    /// scalar it is, so the cell body stays scalar-valued, as the per-cell
-    /// oracle evaluates it. Anywhere else the value is returned as it is.
+    /// Read a rank-0 call result as a scalar at a recurrence cell, as the
+    /// per-cell evaluator does when it publishes a cell.
     fn call_value_at_cell(&mut self, lv: LV, bx: &LBox) -> LV {
         let at_cell = self.rule.sweep.is_some() && bx.shape.is_empty() && bx.tuple == 0;
         match self.lv_box(&lv) {
@@ -839,12 +835,8 @@ impl<'m> TapeBuilder<'m> {
                 ArgKind::Tile(shape, origin, axes, name)
             }
             LV::Arr(_) if self.lv_box(&lv).is_some_and(|(shape, _)| shape.is_empty()) => {
-                // A rank-0 array (a gather at a run-time subscript over an
-                // empty box) is one value: passed as a scalar. As an array
-                // argument it would be a rank-0 state variable of the
-                // function, which the function reads as a scalar state, and
-                // a function's frames hold their states as array arguments,
-                // not in a state vector.
+                // The function reads a rank-0 value through its scalar
+                // arguments. Only sources with axes use the array arguments.
                 let v = self.emit_load_elem(&lv, &[]);
                 let LV::Scalar(s) = v else {
                     unreachable!("a loaded element is a scalar slot")
