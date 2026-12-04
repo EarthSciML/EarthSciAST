@@ -146,7 +146,8 @@ jobs:
     runs-on: ubuntu-latest
     needs: changes
     if: needs.changes.outputs.julia == 'true'
-    timeout-minutes: 90
+    # Stable Julia can take over 90 minutes with a partially cached depot.
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
