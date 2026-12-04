@@ -1,0 +1,355 @@
+"""A lifted component runs independently at each cell of its mounting document."""
+
+from __future__ import annotations
+
+import json
+from itertools import product
+
+import pytest
+from conftest import CONFORMANCE_DIR, load_fixture
+
+from earthsci_ast import evaluate_rhs, load_document, load_path, load_string, to_json
+from earthsci_ast.inline_tests import run_inline_tests
+from earthsci_ast.parse import SubsystemRefError
+
+FIXTURES = CONFORMANCE_DIR / "lift_over"
+
+
+@pytest.mark.parametrize("compiler", ["native", "interpreter"])
+def test_lifted_host_runs_the_shared_assertions_and_column_rhs(compiler):
+    loaded = load_path(FIXTURES / "host.esm")
+    rows = run_inline_tests(loaded, compiler=compiler)
+    assert len(rows) == 96
+    assert all(row.passed for row in rows), [row for row in rows if not row.passed]
+
+    cells = list(product((1, 2), repeat=2))
+    levels = (1, 2, 3)
+    state = {f"Col.y[{i},{j},{k}]": 1.0 for i, j in cells for k in levels}
+    state.update({f"Col.z[{i},{j}]": 0.0 for i, j in cells})
+    lifted = evaluate_rhs(loaded, state, compiler=compiler)
+
+    host = load_fixture(FIXTURES / "host.esm")
+    host_vars = host["models"]["Host"]["variables"]
+    for i, j in cells:
+        column = load_fixture(FIXTURES / "column.esm")
+        column_vars = column["models"]["Col"]["variables"]
+        column_vars["a"]["default"] = host_vars["F"]["default"][i - 1][j - 1]
+        column_vars["T0"]["default"] = host_vars["T"]["default"][i - 1][j - 1]
+        column_state = {f"Col.y[{k}]": 1.0 for k in levels} | {"Col.z": 0.0}
+        alone = evaluate_rhs(load_document(column), column_state, compiler=compiler)
+        for k in levels:
+            assert lifted[f"Col.y[{i},{j},{k}]"].hex() == alone[f"Col.y[{k}]"].hex()
+        assert lifted[f"Col.z[{i},{j}]"].hex() == alone["Col.z"].hex()
+
+
+def test_lifting_edge_is_consumed_and_round_trip_is_stable():
+    emitted = to_json(load_path(FIXTURES / "host.esm"))
+    column = json.loads(emitted)["models"]["Col"]
+    assert "ref" not in column
+    assert "lift_over" not in column
+    assert column["variables"]["y"]["shape"] == ["x", "y", "lev"]
+    assert column["subsystems"]["par"]["variables"]["kfac"]["shape"] == ["x", "y"]
+    assert to_json(load_string(emitted)) == emitted
+
+
+def _doc(**fields):
+    return {"esm": "2.6.0", "metadata": {"name": "lift_over_test"}, **fields}
+
+
+def _interval(size):
+    return {"kind": "interval", "size": size}
+
+
+def _leaf():
+    return _doc(
+        index_sets={"lev": _interval(2)},
+        models={
+            "Leaf": {
+                "variables": {
+                    "profile": {"type": "parameter", "shape": ["lev"], "default": [2, 3]},
+                    "inferred": {"type": "unknown"},
+                },
+                "equations": [
+                    {"lhs": "inferred", "rhs": {"op": "+", "args": ["profile", 1]}},
+                ],
+            }
+        },
+    )
+
+
+@pytest.mark.parametrize("placement", ["top_level", "subsystem"])
+def test_lift_runs_after_rename_and_uses_the_hosts_folded_size(tmp_path, placement):
+    (tmp_path / "leaf.esm").write_text(json.dumps(_leaf()))
+    edge = {"ref": "leaf.esm", "index_set_rename": {"lev": "column"}, "lift_over": ["lev"]}
+    models = (
+        {"Leaf": edge}
+        if placement == "top_level"
+        else {"Host": {"variables": {}, "equations": [], "subsystems": {"Leaf": edge}}}
+    )
+    host = _doc(
+        models=models,
+        metaparameters={"NHOST": {"type": "integer", "default": 3}},
+        index_sets={"lev": _interval("NHOST")},
+    )
+    loaded = load_document(host, base_path=tmp_path)
+    leaf = (
+        loaded.models["Leaf"]
+        if placement == "top_level"
+        else loaded.models["Host"].subsystems["Leaf"]
+    )
+    assert leaf.variables["profile"].shape == ["lev", "column"]
+    assert leaf.variables["profile"].default == [[2, 3], [2, 3], [2, 3]]
+    assert leaf.variables["inferred"].shape == ["lev", "column"]
+    assert not leaf.tests
+    assert loaded.index_sets == {"lev": _interval(3), "column": _interval(2)}
+    assert leaf.equations[0].rhs.ranges == {"_p0": {"from": "lev"}, "_p1": {"from": "column"}}
+
+
+def test_lifting_an_assembly_renames_axes_contributed_by_its_own_mounts(tmp_path):
+    (tmp_path / "leaf.esm").write_text(json.dumps(_leaf()))
+    assembly = _doc(
+        models={
+            "Assembly": {
+                "variables": {},
+                "equations": [],
+                "subsystems": {"Leaf": {"ref": "leaf.esm"}},
+            }
+        }
+    )
+    (tmp_path / "assembly.esm").write_text(json.dumps(assembly))
+    host = _doc(
+        index_sets={"lev": _interval(4)},
+        models={
+            "A": {
+                "ref": "assembly.esm",
+                "lift_over": ["lev"],
+                "index_set_rename": {"lev": "column"},
+            }
+        },
+    )
+    loaded = load_document(host, base_path=tmp_path)
+    assert loaded.models["A"].subsystems["Leaf"].variables["profile"].shape == ["lev", "column"]
+    assert loaded.index_sets == {"lev": _interval(4), "column": _interval(2)}
+
+
+@pytest.mark.parametrize(
+    ("axes", "code"),
+    [
+        ([], "lift_over_invalid"),
+        (["x", "x"], "lift_over_invalid"),
+        (["x", ""], "lift_over_invalid"),
+        ("x", "lift_over_invalid"),
+        (["x", "lev"], "lift_over_invalid"),
+        (["missing"], "undefined_index_set"),
+    ],
+)
+def test_bad_lift_axes_have_coded_diagnostics(axes, code):
+    host = load_fixture(FIXTURES / "host.esm")
+    host["models"]["Col"]["lift_over"] = axes
+    with pytest.raises(SubsystemRefError) as failure:
+        load_document(host, base_path=FIXTURES)
+    assert failure.value.code == code
+    assert failure.value.path == "/models/Col"
+
+
+def test_events_are_refused_at_the_lifting_edge(tmp_path):
+    leaf = _leaf()
+    leaf["models"]["Leaf"]["discrete_events"] = [
+        {
+            "trigger": {"type": "preset_times", "times": [1]},
+            "affects": [{"lhs": "inferred", "rhs": 7}],
+        }
+    ]
+    (tmp_path / "leaf.esm").write_text(json.dumps(leaf))
+    host = _doc(
+        index_sets={"x": _interval(2)},
+        models={"Leaf": {"ref": "leaf.esm", "lift_over": ["x"]}},
+    )
+    with pytest.raises(SubsystemRefError, match="discrete_events") as failure:
+        load_document(host, base_path=tmp_path)
+    assert failure.value.code == "lift_over_unsupported"
+
+
+def test_an_array_default_needs_a_lift_axis_with_a_folded_size(tmp_path):
+    (tmp_path / "leaf.esm").write_text(json.dumps(_leaf()))
+    host = _doc(
+        index_sets={"land": {"kind": "categorical", "members": [1, 2]}},
+        models={"Leaf": {"ref": "leaf.esm", "lift_over": ["land"]}},
+    )
+    with pytest.raises(SubsystemRefError, match="array default") as failure:
+        load_document(host, base_path=tmp_path)
+    assert failure.value.code == "lift_over_unsupported"
+
+
+@pytest.mark.parametrize(
+    ("expression", "message"),
+    [
+        ({"op": "transpose", "args": ["profile"], "perm": [1]}, "transpose"),
+        (
+            {
+                "op": "+",
+                "args": [
+                    {"op": "makearray", "args": [], "regions": [[[1, 2], [1, 2]]], "values": [1]},
+                    1,
+                ],
+            },
+            "nested makearray",
+        ),
+    ],
+)
+def test_whole_array_constructs_without_a_cell_read_are_refused(tmp_path, expression, message):
+    leaf = _leaf()
+    model = leaf["models"]["Leaf"]
+    model["variables"]["inferred"]["shape"] = ["lev"]
+    model["equations"][0]["rhs"] = expression
+    (tmp_path / "leaf.esm").write_text(json.dumps(leaf))
+    host = _doc(
+        index_sets={"x": _interval(2)},
+        models={"Leaf": {"ref": "leaf.esm", "lift_over": ["x"]}},
+    )
+    with pytest.raises(SubsystemRefError, match=message) as failure:
+        load_document(host, base_path=tmp_path)
+    assert failure.value.code == "lift_over_unsupported"
+
+
+@pytest.mark.parametrize("compiler", ["native", "interpreter"])
+def test_nested_makearray_gathers_at_the_regions_offset(tmp_path, compiler):
+    leaf = _leaf()
+    leaf["index_sets"]["lev"] = _interval(3)
+    model = leaf["models"]["Leaf"]
+    model["variables"]["profile"]["default"] = [2, 3, 4]
+    model["variables"]["inferred"] = {"type": "unknown", "shape": ["lev"], "default": 0}
+    model["equations"] = [
+        {
+            "lhs": {"op": "D", "args": ["inferred"], "wrt": "t"},
+            "rhs": {
+                "op": "+",
+                "args": [
+                    {
+                        "op": "makearray",
+                        "args": [],
+                        "regions": [[[1, 2]]],
+                        "values": [
+                            {
+                                "op": "faq",
+                                "args": [],
+                                "expr": {"op": "index", "args": ["profile", "j"]},
+                                "output_idx": ["j"],
+                                "ranges": {"j": [2, 3]},
+                            }
+                        ],
+                    },
+                    1,
+                ],
+            },
+        },
+    ]
+    (tmp_path / "leaf.esm").write_text(json.dumps(leaf))
+    host = _doc(
+        index_sets={"x": _interval(2)},
+        models={"Leaf": {"ref": "leaf.esm", "lift_over": ["x"]}},
+    )
+    loaded = load_document(host, base_path=tmp_path)
+    state = {f"Leaf.inferred[{i},{j}]": 0.0 for i, j in product((1, 2), (1, 2, 3))}
+    result = evaluate_rhs(loaded, state, compiler=compiler)
+    assert result == {
+        f"Leaf.inferred[{i},{j}]": [4.0, 5.0, 1.0][j - 1] for i, j in product((1, 2), (1, 2, 3))
+    }
+
+
+@pytest.mark.parametrize("compiler", ["native", "interpreter"])
+def test_gathered_faq_keeps_result_coordinates_under_a_shadowing_loop(tmp_path, compiler):
+    def faq(range_name, bounds, expr, output_idx):
+        return {
+            "op": "faq",
+            "args": [],
+            "expr": expr,
+            "output_idx": output_idx,
+            "ranges": {range_name: bounds},
+        }
+
+    reduction = faq("j", [1, 2], {"op": "+", "args": ["k", "j"]}, [])
+    gathered = faq("k", {"from": "lev"}, reduction, ["k"])
+    rhs = faq("j", {"from": "lev"}, gathered, ["j"])
+    leaf = _doc(
+        index_sets={"lev": _interval(2)},
+        models={
+            "Leaf": {
+                "variables": {"u": {"type": "unknown", "shape": ["lev"], "default": 0}},
+                "equations": [{"lhs": {"op": "D", "args": ["u"], "wrt": "t"}, "rhs": rhs}],
+            }
+        },
+    )
+    (tmp_path / "leaf.esm").write_text(json.dumps(leaf))
+    host = _doc(
+        index_sets={"x": _interval(2)},
+        models={"Leaf": {"ref": "leaf.esm", "lift_over": ["x"]}},
+    )
+    loaded = load_document(host, base_path=tmp_path)
+    state = {f"Leaf.u[{i},{j}]": 0.0 for i, j in product((1, 2), repeat=2)}
+    assert evaluate_rhs(loaded, state, compiler=compiler) == {
+        f"Leaf.u[{i},{j}]": [5.0, 7.0][j - 1] for i, j in product((1, 2), repeat=2)
+    }
+
+
+def test_an_integral_keeps_its_axis_when_it_shadows_the_result_loop(tmp_path):
+    leaf = _leaf()
+    model = leaf["models"]["Leaf"]
+    model["equations"][0]["rhs"] = {
+        "op": "faq",
+        "args": [],
+        "output_idx": ["lev"],
+        "ranges": {"lev": {"from": "lev"}},
+        "expr": {"op": "integral", "args": ["lev"], "var": "lev", "lower": 1, "upper": 2},
+    }
+    (tmp_path / "leaf.esm").write_text(json.dumps(leaf))
+    host = _doc(
+        index_sets={"x": _interval(2)},
+        models={"Leaf": {"ref": "leaf.esm", "lift_over": ["x"]}},
+    )
+    loaded = load_document(host, base_path=tmp_path)
+    rhs = loaded.models["Leaf"].equations[0].rhs
+    assert rhs.output_idx[-1] != "lev"
+    assert rhs.ranges[rhs.output_idx[-1]] == {"from": "lev"}
+    assert rhs.expr.var == "lev"
+    assert rhs.expr.args == ["lev"]
+
+
+@pytest.mark.parametrize("explicit_parents", [True, False])
+def test_a_gathered_faq_preserves_its_dependent_range_parents(tmp_path, explicit_parents):
+    leaf = _leaf()
+    model = leaf["models"]["Leaf"]
+    leaf["index_sets"]["neighbors"] = {
+        "kind": "ragged",
+        "of": ["lev"],
+        "offsets": "offsets",
+        "values": "neighbors",
+    }
+    model["variables"]["offsets"] = {"type": "parameter", "shape": ["lev"]}
+    model["variables"]["neighbors"] = {"type": "parameter", "shape": ["lev", "neighbors"]}
+    dependent_range = {"from": "neighbors"}
+    if explicit_parents:
+        dependent_range["of"] = ["lev"]
+    reduction = {
+        "op": "faq",
+        "args": [],
+        "output_idx": ["lev"],
+        "ranges": {"lev": {"from": "lev"}, "n": dependent_range},
+        "expr": {"op": "index", "args": ["neighbors", "lev", "n"]},
+    }
+    model["equations"][0]["rhs"] = {
+        "op": "faq",
+        "args": [],
+        "output_idx": ["j"],
+        "ranges": {"j": {"from": "lev"}},
+        "expr": reduction,
+    }
+    (tmp_path / "leaf.esm").write_text(json.dumps(leaf))
+    host = _doc(
+        index_sets={"x": _interval(2)},
+        models={"Leaf": {"ref": "leaf.esm", "lift_over": ["x"]}},
+    )
+    loaded = load_document(host, base_path=tmp_path)
+    rhs = loaded.models["Leaf"].equations[0].rhs
+    assert rhs.expr.ranges == {"n": {"from": "neighbors", "of": ["j"]}}
+    assert rhs.expr.expr.args == ["neighbors", rhs.output_idx[0], "j", "n"]

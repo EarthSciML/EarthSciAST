@@ -114,6 +114,7 @@ from .esm_types import (
 )
 from .ic_migration import check_ic_arguments, migrate_initialization_equations
 from .json_walk import ExpressionTemplateError, decode_document, expand_ref_env, read_ref_text
+from .mount_lift import LIFT_OVER_KEY, MountLiftError, lift_component, read_lift_axes
 from .precision import _omitted_precision
 
 
@@ -151,6 +152,30 @@ class SubsystemRefError(EarthSciAstError):
         super().__init__(message)
         self.code = code
         self.path = path
+
+
+def _check_lift_edge_schema(doc: Any) -> None:
+    """Give malformed lift lists their specific code when the schema rejects them."""
+
+    def check(entries: Any, path: str) -> None:
+        if not isinstance(entries, dict):
+            return
+        for name, component in entries.items():
+            if not isinstance(component, dict):
+                continue
+            key = name.replace("~", "~0").replace("/", "~1")
+            pointer = f"{path}/{key}"
+            if _is_ref_entry(component) and LIFT_OVER_KEY in component:
+                try:
+                    read_lift_axes(component[LIFT_OVER_KEY], pointer)
+                except MountLiftError as exc:
+                    raise SubsystemRefError(str(exc), code=exc.code, path=pointer) from exc
+            else:
+                check(component.get("subsystems"), f"{pointer}/subsystems")
+
+    if isinstance(doc, dict):
+        for block in ("models", "reaction_systems"):
+            check(doc.get(block), f"/{block}")
 
 
 def _count_top_level_systems(parsed) -> int:
@@ -1762,6 +1787,7 @@ def _load_ref_data(
     try:
         validate(ref_data, schema)
     except jsonschema.ValidationError as e:
+        _check_lift_edge_schema(ref_data)
         raise SubsystemRefError(
             f"Schema validation failed for {kind} ref '{ref_str}': {e.message}"
         ) from e
@@ -2057,6 +2083,49 @@ def _attach_mounted_template_form(templates: _LeafTemplates, parsed: Any, compon
             setattr(component, _MOUNTED_FORM_ATTR, form)
     else:
         setattr(component, _MOUNTED_FORM_ATTR, _DeferredForm(compute))
+
+
+def _apply_edge_lift(
+    component: Model | ReactionSystem,
+    edge: dict[str, Any],
+    parsed: EsmFile,
+    host_index_sets: dict[str, Any],
+    host_env: dict[str, int] | None,
+    pointer: str,
+) -> Model | ReactionSystem:
+    """Lift the resolved component and give the host's fixpoint its lifted AST."""
+    if LIFT_OVER_KEY not in edge:
+        return component
+
+    from .serialize import _serialize_data_source, _serialize_subsystem
+    from .template_imports import apply_mount_index_set_rename
+
+    raw = _serialize_subsystem(component)
+    if rename := edge.get("index_set_rename"):
+        # Lifting edges defer rename until the leaf's own mounts have merged
+        # their axes and sources. The same substitution rewrites those too.
+        sources = {key: _serialize_data_source(ds) for key, ds in parsed.data_sources.items()}
+        resolved = {"component": raw, "index_sets": parsed.index_sets, "data_sources": sources}
+        apply_mount_index_set_rename(resolved, rename, pointer)
+        parsed.index_sets = resolved["index_sets"]
+        for key, source in sources.items():
+            ds = _parse_data_source(source)
+            ds.name = key
+            parsed.data_sources[key] = ds
+
+    try:
+        axes = read_lift_axes(edge[LIFT_OVER_KEY], pointer)
+        lift_component(raw, axes, parsed.index_sets, host_index_sets, host_env or {}, pointer)
+    except MountLiftError as exc:
+        raise SubsystemRefError(str(exc), code=exc.code, path=pointer) from exc
+
+    parse_component = (
+        _parse_reaction_system if isinstance(component, ReactionSystem) else _parse_model
+    )
+    lifted = parse_component(raw)
+    lifted.name = component.name
+    setattr(lifted, _MOUNTED_FORM_ATTR, _DeferredForm(lambda: raw))
+    return lifted
 
 
 def _declares_match_rule(comp: Any) -> bool:
@@ -2502,6 +2571,9 @@ def _resolve_subsystems_generic(
     api_meta: dict[str, int] | None = None,
     forwarded: dict[str, int] | None = None,
     sources: _MountedSources | None = None,
+    registry: dict[str, Any] | None = None,
+    host_index_sets: dict[str, Any],
+    root_env: dict[str, int] | None,
 ) -> None:
     """Shared skeleton behind :func:`_resolve_model_subsystems` and
     :func:`_resolve_reaction_system_subsystems`.
@@ -2517,8 +2589,8 @@ def _resolve_subsystems_generic(
       ``new_seen`` / ``new_chain`` are handed to ``resolve_ref``, whose return
       value becomes the resolved subsystem. ``resolve_ref`` owns the
       component-kind-specific work (which top-level component to extract, the
-      model-only index-set merge, the recursion into nested refs, and the
-      "no component" error wording).
+      recursion into nested refs, and the "no component" error wording). The
+      shared walk applies any lift and merges axes and sources into the host.
     * an already-resolved component is passed to ``recurse_resolved`` (which
       recurses into it in place when it is the matching kind) and kept as-is.
 
@@ -2575,7 +2647,10 @@ def _resolve_subsystems_generic(
                     # the same axis differently depending only on which
                     # attachment point the assembler picked.
                     loader_metaparameters=api_meta,
-                    index_set_rename=sub_value.get("index_set_rename"),
+                    parent_metaparameters=root_env,
+                    index_set_rename=(
+                        None if LIFT_OVER_KEY in sub_value else sub_value.get("index_set_rename")
+                    ),
                     rename_where=f"subsystem ref '{ref_str}'",
                     forwarded=forwarded,
                     mount_pointer=mount_pointer,
@@ -2593,12 +2668,17 @@ def _resolve_subsystems_generic(
                         code=AMBIGUOUS_SUBSYSTEM_REF,
                         path=mount_pointer,
                     )
-                resolved_subsystems[sub_name] = resolve_ref(
+                resolved = resolve_ref(
                     parsed, sub_name, new_base, new_seen, new_chain, ref_str, leaf_env, forward
                 )
                 # The leaf's references and definitions, for the mounting
                 # component's registry (esm-spec §9.6.4 rule 1).
-                _attach_mounted_template_form(templates, parsed, resolved_subsystems[sub_name])
+                _attach_mounted_template_form(templates, parsed, resolved)
+                resolved_subsystems[sub_name] = _apply_edge_lift(
+                    resolved, sub_value, parsed, host_index_sets, root_env, mount_pointer
+                )
+                if registry is not None:
+                    _merge_subsystem_index_sets(registry, parsed.index_sets, ref_str, root_env)
                 # esm-spec §4.7 "A mounted document's data sources", at this
                 # form as at the top-level one: after the leaf's own mounts
                 # resolved (inside `resolve_ref`) and merged into it.
@@ -2639,6 +2719,7 @@ def _resolve_model_subsystems(
     root_env: dict[str, int] | None = None,
     precision: str = _DEFAULT_ELEMENT_TYPE,
     sources: _MountedSources | None = None,
+    host_index_sets: dict[str, Any],
 ) -> None:
     """Recursively resolve subsystem refs within a Model.
 
@@ -2680,6 +2761,7 @@ def _resolve_model_subsystems(
         child_env = _child_fold_env(root_env, leaf_env)
         # esm-spec §4.7 "Working precision crosses a mount": the leaf's own
         # edges compare against ITS effective precision.
+        leaf_index_sets = dict(parsed.index_sets)
         leaf_precision = _declared_element_type(parsed)
         leaf_effective = leaf_precision or precision
         resolve_model_refs(
@@ -2692,12 +2774,6 @@ def _resolve_model_subsystems(
             _forwarded=forward,
         )
 
-        # esm-spec §4.7: the mounted file's document-scoped index sets
-        # (already metaparameter-folded) join the importing document's
-        # registry, so the importer's variables may be shaped over the mesh
-        # file's axes and a disagreement fails loudly (deep-equal-or-error).
-        _merge_subsystem_index_sets(registry, parsed.index_sets, ref_str, root_env)
-
         # Extract the single top-level model. A data source is NOT a component
         # from 1.0.0, so a referenced file carrying only `data_sources` no longer
         # resolves as a subsystem mount: a model consumes a source by declaring a
@@ -2706,19 +2782,20 @@ def _resolve_model_subsystems(
             # Take the first (and expected-only) model
             sub_model = next(iter(parsed.models.values()))
             sub_model.name = sub_name
-            # Recursively resolve nested subsystem refs; nested subsystem
-            # index sets merge into the SAME (top document) registry.
+            # Resolve in the leaf's own registry before it contributes any
+            # axes to its mounter (esm-spec §4.7).
             _resolve_model_subsystems(
                 sub_model,
                 new_base,
                 new_seen,
-                registry,
+                parsed.index_sets,
                 new_chain,
                 api_meta=api_meta,
                 forwarded=forward,
                 root_env=child_env,
                 precision=leaf_effective,
                 sources=_mount_target(parsed),
+                host_index_sets=leaf_index_sets,
             )
             _carry_mounted_element_type(
                 sub_model, leaf_precision, precision, f"subsystem ref '{ref_str}'"
@@ -2739,6 +2816,7 @@ def _resolve_model_subsystems(
                 root_env=root_env,
                 precision=precision,
                 sources=sources,
+                host_index_sets=host_index_sets,
             )
 
     _resolve_subsystems_generic(
@@ -2751,6 +2829,9 @@ def _resolve_model_subsystems(
         api_meta=api_meta,
         forwarded=forwarded,
         sources=sources,
+        registry=registry,
+        host_index_sets=host_index_sets,
+        root_env=root_env,
     )
 
 
@@ -2764,6 +2845,8 @@ def _resolve_reaction_system_subsystems(
     forwarded: dict[str, int] | None = None,
     precision: str = _DEFAULT_ELEMENT_TYPE,
     sources: _MountedSources | None = None,
+    host_index_sets: dict[str, Any],
+    root_env: dict[str, int] | None = None,
 ) -> None:
     """Recursively resolve subsystem refs within a ReactionSystem.
 
@@ -2791,6 +2874,8 @@ def _resolve_reaction_system_subsystems(
                 forwarded=forward,
                 precision=leaf_precision or precision,
                 sources=_mount_target(parsed),
+                host_index_sets=dict(parsed.index_sets),
+                root_env=_child_fold_env(root_env, leaf_env),
             )
             _carry_mounted_element_type(
                 sub_rs, leaf_precision, precision, f"subsystem ref '{ref_str}'"
@@ -2809,6 +2894,8 @@ def _resolve_reaction_system_subsystems(
                 forwarded=forwarded,
                 precision=precision,
                 sources=sources,
+                host_index_sets=host_index_sets,
+                root_env=root_env,
             )
 
     _resolve_subsystems_generic(
@@ -2821,6 +2908,8 @@ def _resolve_reaction_system_subsystems(
         api_meta=api_meta,
         forwarded=forwarded,
         sources=sources,
+        host_index_sets=host_index_sets,
+        root_env=root_env,
     )
 
 
@@ -2829,6 +2918,8 @@ def resolve_subsystem_refs(
     base_path: str,
     loader_metaparameters: dict[str, int] | None = None,
     parent_metaparameters: dict[str, int] | None = None,
+    *,
+    _host_index_sets: dict[str, Any] | None = None,
 ) -> None:
     """Resolve all subsystem references in an ESM file.
 
@@ -2866,6 +2957,7 @@ def resolve_subsystem_refs(
     if not isinstance(registry, dict):
         registry = {}
         esm_file.index_sets = registry
+    host_index_sets = dict(registry) if _host_index_sets is None else _host_index_sets
 
     # esm-spec §4.7 "Working precision crosses a mount": this document's own
     # declaration, else the root default.
@@ -2880,6 +2972,7 @@ def resolve_subsystem_refs(
             root_env=root_env,
             precision=precision,
             sources=_mount_target(esm_file),
+            host_index_sets=host_index_sets,
         )
 
     for rs in esm_file.reaction_systems.values():
@@ -2890,6 +2983,8 @@ def resolve_subsystem_refs(
             api_meta=api_meta,
             precision=precision,
             sources=_mount_target(esm_file),
+            host_index_sets=host_index_sets,
+            root_env=root_env,
         )
 
 
@@ -2961,6 +3056,7 @@ def resolve_model_refs(
     if not isinstance(registry, dict):
         registry = {}
         esm_file.index_sets = registry
+    host_index_sets = dict(registry)
     # esm-spec §4.7 "Working precision crosses a mount": THIS document's
     # effective precision — its own declaration, else its mounter's (the root
     # default at depth zero). Every edge below compares its leaf against it.
@@ -2984,6 +3080,7 @@ def resolve_model_refs(
                 value,
                 base_path,
                 registry,
+                host_index_sets,
                 precision,
                 loader_metaparameters=loader_metaparameters,
                 parent_metaparameters=parent_metaparameters,
@@ -3088,6 +3185,7 @@ def _resolve_toplevel_mount(
     edge: dict[str, Any],
     base_path: str,
     registry: dict[str, Any],
+    host_index_sets: dict[str, Any],
     precision: str,
     *,
     loader_metaparameters: dict[str, int] | None,
@@ -3133,13 +3231,14 @@ def _resolve_toplevel_mount(
         injected,
         loader_metaparameters=loader_metaparameters,
         parent_metaparameters=parent_metaparameters,
-        index_set_rename=edge.get("index_set_rename"),
+        index_set_rename=None if LIFT_OVER_KEY in edge else edge.get("index_set_rename"),
         rename_where=where,
         forwarded=forwarded,
         mount_pointer=pointer,
     )
 
     parsed = _parse_esm_data(ref_data)
+    leaf_index_sets = dict(parsed.index_sets)
     leaf_precision = _declared_element_type(parsed)
 
     # The referenced document may itself be an ASSEMBLY — one whose own
@@ -3173,20 +3272,6 @@ def _resolve_toplevel_mount(
         _forwarded=forward,
     )
 
-    # esm-spec §4.7: the referenced file's document-scoped index sets — now
-    # metaparameter-folded and, for a §9.7.10 form-A mount edge, carrying the
-    # grid axes SYNTHESIZED by the injected discretization's grid contract
-    # (e.g. `x`/`y` intervals of size NX/NY imported transitively via the
-    # rules' `grid.esm`) — join the importing document's registry. Without
-    # this the leaf's array states (psi shaped `[x, y]`) and any aggregate
-    # `ic` ranging `from x` have no index sets to resolve against and the
-    # flattened system is grid-less. Mirrors the subsystem-ref path's merge
-    # (`_resolve_model_subsystems`) and the Julia/Rust single-root resolve,
-    # which keep these axes in the flattened system.
-    _merge_subsystem_index_sets(
-        registry, parsed.index_sets, ref_str, dict(parent_metaparameters or {})
-    )
-
     # A top-level ref must resolve to exactly one component of its form's kind
     # (or the one its selector names). Unlike a subsystem ref, a component of
     # the other kind is not a valid stand-in.
@@ -3200,9 +3285,8 @@ def _resolve_toplevel_mount(
     # own file is the test target, which a directory-wide `esm test` reaches
     # anyway.
     component.tests = []
-    # Recursively resolve the spliced component's own subsystem refs, relative
-    # to the referenced file's directory; nested model-subsystem index sets
-    # merge into the importing document's registry (esm-spec §4.7).
+    # Resolve nested subsystem mounts in the leaf's registry so their axes
+    # travel with the leaf (esm-spec §4.7).
     if isinstance(component, ReactionSystem):
         _resolve_reaction_system_subsystems(
             component,
@@ -3213,24 +3297,33 @@ def _resolve_toplevel_mount(
             forwarded=forward,
             precision=leaf_precision or precision,
             sources=_mount_target(parsed),
+            host_index_sets=leaf_index_sets,
+            root_env=child_env,
         )
     else:
         _resolve_model_subsystems(
             component,
             new_base,
             seen,
-            registry,
+            parsed.index_sets,
             (canonical,),
             api_meta=loader_metaparameters,
             forwarded=forward,
             root_env=child_env,
             precision=leaf_precision or precision,
             sources=_mount_target(parsed),
+            host_index_sets=leaf_index_sets,
         )
     _carry_mounted_element_type(component, leaf_precision, precision, where)
     # The leaf's references and definitions, for this document's registry
     # (esm-spec §9.6.4 rule 1).
     _attach_mounted_template_form(templates, parsed, component)
+    component = _apply_edge_lift(
+        component, edge, parsed, host_index_sets, parent_metaparameters, pointer
+    )
+    _merge_subsystem_index_sets(
+        registry, parsed.index_sets, ref_str, dict(parent_metaparameters or {})
+    )
     # esm-spec §4.7 "A mounted document's data sources": the leaf's own
     # sources, plus what its own mounts (both forms, resolved above) merged
     # into it, cross this edge into THIS document.
@@ -3553,6 +3646,7 @@ def _load_data(
     schema = _get_schema()
     _schema_errors = list(jsonschema.Draft202012Validator(schema).iter_errors(data))
     if _schema_errors:
+        _check_lift_edge_schema(data)
         # The human-readable message keeps the original `jsonschema.validate`
         # behaviour: `best_match` descends combinator (`anyOf`/`oneOf`) context to
         # surface the most relevant LEAF error (so the message still names the
@@ -3734,6 +3828,7 @@ def _load_data(
     if _raw_index_sets is not None:
         esm_file.index_sets = _raw_index_sets
 
+    host_index_sets = dict(esm_file.index_sets)
     # Resolve top-level model references first so every entry in
     # esm_file.models is a concrete Model (rather than a `{ref: ...}` dict)
     # before resolve_subsystem_refs — which assumes `model.subsystems` exists
@@ -3762,6 +3857,7 @@ def _load_data(
         base_path,
         loader_metaparameters=metaparameters,
         parent_metaparameters=root_meta_env,
+        _host_index_sets=host_index_sets,
     )
     # esm-spec §9.6.4 rule 1: a mounted leaf keeps its references and its
     # definitions join the registry of the top-level component it is mounted

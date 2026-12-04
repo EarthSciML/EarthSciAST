@@ -1,0 +1,217 @@
+package esm
+
+import (
+	"encoding/json"
+	"fmt"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+func TestMountLiftOverConformance(t *testing.T) {
+	path := filepath.Join("..", "..", "..", "..", "tests", "conformance", "lift_over", "host.esm")
+	file, err := LoadPath(path)
+	require.NoError(t, err)
+
+	col := file.Models["Col"]
+	require.Equal(t, []string{"x", "y", "lev"}, *col.Variables["y"].Shape)
+	require.Equal(t, []string{"x", "y"}, *col.Variables["s2"].Shape)
+	par := col.Subsystems["par"].(map[string]any)
+	param := par["variables"].(map[string]any)["kfac"].(map[string]any)
+	require.Equal(t, []string{"x", "y"}, liftStrings(param["shape"]))
+
+	flat, err := Flatten(file)
+	require.NoError(t, err)
+	var shape []string
+	for _, v := range flat.StateVariables {
+		if v.Name == "Col.y" {
+			shape = v.Shape
+		}
+	}
+	require.Equal(t, []string{"x", "y", "lev"}, shape)
+
+	emitted, err := ToJSONCompact(file)
+	require.NoError(t, err)
+	require.NotContains(t, emitted, `"lift_over":`)
+	require.NotContains(t, emitted, `"apply_operator"`)
+	reloaded, err := LoadString(emitted)
+	require.NoError(t, err)
+	again, err := ToJSONCompact(reloaded)
+	require.NoError(t, err)
+	require.Equal(t, emitted, again)
+}
+
+const mountLiftLeaf = `{
+  "esm":"2.4.0", "metadata":{"name":"Column"},
+  "index_sets":{"lev":{"kind":"interval","size":2}},
+  "models":{"Column":{
+    "variables":{
+      "p":{"type":"parameter","shape":["lev"],"default":[1,2]},
+      "offset":{"type":"parameter","default":4},
+      "q":{"type":"unknown"}
+    },
+    "equations":[{"lhs":"q","rhs":{"op":"+","args":["p","offset"]}}]
+  }}
+}`
+
+func mountLiftHostText(edge, indexSets string, nested bool) string {
+	models := `{"C":` + edge + `}`
+	if nested {
+		models = `{"Outer":{"variables":{},"equations":[],"subsystems":{
+		  "Middle":{"variables":{},"equations":[],"subsystems":{"C":` + edge + `}}
+		}}}`
+	}
+	return fmt.Sprintf(`{
+	  "esm":"2.4.0","metadata":{"name":"Host"},
+	  "metaparameters":{"NX":{"type":"integer","default":1}},
+	  "index_sets":%s,"models":%s
+	}`, indexSets, models)
+}
+
+func TestMountLiftOverDefaultsAndRenaming(t *testing.T) {
+	dir := t.TempDir()
+	writeJSON(t, filepath.Join(dir, "leaf.esm"), json.RawMessage(mountLiftLeaf))
+	for _, nested := range []bool{false, true} {
+		for _, direct := range []bool{false, true} {
+			t.Run(fmt.Sprintf("nested=%v/direct=%v", nested, direct), func(t *testing.T) {
+				// The leaf's original lev is renamed before the lift, so the
+				// host can reuse that spelling. The second extent folds to 3.
+				text := mountLiftHostText(
+					`{"ref":"leaf.esm","lift_over":["lev","x"],"index_set_rename":{"lev":"layer"}}`,
+					`{"lev":{"kind":"interval","size":2},"x":{"kind":"interval","size":{"op":"+","args":["NX",2]}}}`, nested)
+				var file *ESMFile
+				var err error
+				if direct {
+					file, err = LoadString(text, WithBasePath(dir))
+					require.NoError(t, err)
+					require.NoError(t, ResolveSubsystemRefs(file, dir))
+				} else {
+					path := filepath.Join(dir, "host.esm")
+					writeJSON(t, path, json.RawMessage(text))
+					file, err = LoadPath(path)
+					require.NoError(t, err)
+				}
+				emitted, err := ToJSONCompact(file)
+				require.NoError(t, err)
+				require.NotContains(t, emitted, `"lift_over":`)
+				require.Contains(t, emitted, `"shape":["lev","x","layer"]`)
+				require.Contains(t, emitted, `"default":[[[1,2],[1,2],[1,2]],[[1,2],[1,2],[1,2]]]`)
+				require.Contains(t, emitted, `"q":{"shape":["lev","x","layer"]`)
+			})
+		}
+	}
+}
+
+func TestMountLiftOverDiagnostics(t *testing.T) {
+	dir := t.TempDir()
+	writeJSON(t, filepath.Join(dir, "leaf.esm"), json.RawMessage(mountLiftLeaf))
+	host := filepath.Join(dir, "host.esm")
+	for _, tc := range []struct {
+		name, rawAxes, indexSets, code string
+	}{
+		{"empty", `[]`, `{}`, CodeLiftOverInvalid},
+		{"null", `null`, `{}`, CodeLiftOverInvalid},
+		{"wrong type", `"x"`, `{}`, CodeLiftOverInvalid},
+		{"duplicate", `["x","x"]`, `{}`, CodeLiftOverInvalid},
+		{"undefined", `["x"]`, `{}`, CodeUndefinedIndexSet},
+		{"overlap", `["lev"]`, `{"lev":{"kind":"interval","size":4}}`, CodeLiftOverInvalid},
+		{"non-integer default extent", `["x"]`, `{"x":{"kind":"derived","from_faq":"groups"}}`, CodeLiftOverUnsupported},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			text := mountLiftHostText(`{"ref":"leaf.esm","lift_over":`+tc.rawAxes+`}`, tc.indexSets, false)
+			writeJSON(t, host, json.RawMessage(text))
+			_, err := LoadPath(host)
+			var diagnostic DiagnosticError
+			require.ErrorAs(t, err, &diagnostic)
+			require.Equal(t, tc.code, diagnostic.DiagnosticCode())
+		})
+	}
+}
+
+func TestMountLiftOverUnsupportedExpressions(t *testing.T) {
+	dir := t.TempDir()
+	host := filepath.Join(dir, "host.esm")
+	writeJSON(t, host, json.RawMessage(mountLiftHostText(
+		`{"ref":"leaf.esm","lift_over":["x"]}`,
+		`{"x":{"kind":"interval","size":2}}`, false)))
+	for _, tc := range []struct {
+		name, expression string
+	}{
+		{"reshape", `{"op":"reshape","args":["p"],"shape":["lev"]}`},
+		{"nested makearray rank", `{"op":"+","args":[1,{"op":"makearray","args":[],"regions":[[[1,2],[1,2]]],"values":[3]}]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			leaf, err := decodeJSONView([]byte(mountLiftLeaf))
+			require.NoError(t, err)
+			component := leaf["models"].(map[string]any)["Column"].(map[string]any)
+			vars := component["variables"].(map[string]any)
+			vars["q"].(map[string]any)["shape"] = []string{"lev"}
+			component["equations"].([]any)[0].(map[string]any)["rhs"] = json.RawMessage(tc.expression)
+			writeJSON(t, filepath.Join(dir, "leaf.esm"), leaf)
+
+			_, err = LoadPath(host)
+			var diagnostic DiagnosticError
+			require.ErrorAs(t, err, &diagnostic)
+			require.Equal(t, CodeLiftOverUnsupported, diagnostic.DiagnosticCode())
+		})
+	}
+}
+
+func TestMountLiftOverNestedFAQKeepsLoopScope(t *testing.T) {
+	dir := t.TempDir()
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{
+			name: "deeper reduction",
+			body: `{"op":"faq","args":[],"output_idx":["k"],"ranges":{"k":{"from":"lev"}},
+			        "expr":{"op":"faq","args":[],"output_idx":[],"ranges":{"j":[1,2]},
+			                "expr":{"op":"+","args":["k","j"]}}}`,
+		},
+		{
+			name: "reduction in gathered FAQ",
+			body: `{"op":"faq","args":[],"output_idx":["k"],"ranges":{"k":{"from":"lev"},"j":[1,2]},
+			        "expr":{"op":"+","args":["k","j"]}}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			leaf := fmt.Sprintf(`{
+			  "esm":"2.4.0","metadata":{"name":"Column"},
+			  "index_sets":{"lev":{"kind":"interval","size":2}},
+			  "models":{"Column":{
+			    "variables":{"y":{"type":"unknown","shape":["lev"],"default":0}},
+			    "equations":[{
+			      "lhs":{"op":"D","args":["y"],"wrt":"t"},
+			      "rhs":{"op":"faq","args":[],"output_idx":["j"],"ranges":{"j":{"from":"lev"}},"expr":%s}
+			    }]
+			  }}
+			}`, tc.body)
+			writeJSON(t, filepath.Join(dir, "leaf.esm"), json.RawMessage(leaf))
+			host := mountLiftHostText(`{"ref":"leaf.esm","lift_over":["x"]}`,
+				`{"x":{"kind":"interval","size":2}}`, false)
+			hostPath := filepath.Join(dir, "host.esm")
+			writeJSON(t, hostPath, json.RawMessage(host))
+
+			file, err := LoadPath(hostPath)
+			require.NoError(t, err)
+			eq := file.Models["C"].Equations[0]
+			rhs, ok := asExprNode(eq.RHS)
+			require.True(t, ok)
+			require.Len(t, rhs.OutputIdx, 2)
+			levLoop := rhs.OutputIdx[1]
+			reduction, ok := asExprNode(rhs.Expr)
+			require.True(t, ok)
+			require.NotContains(t, reduction.Ranges, levLoop)
+			sum, ok := asExprNode(reduction.Expr)
+			require.True(t, ok)
+			require.Len(t, sum.Args, 2)
+			require.Equal(t, levLoop, sum.Args[0])
+			require.Contains(t, reduction.Ranges, sum.Args[1])
+			lhs, ok := asExprNode(eq.LHS)
+			require.True(t, ok)
+			require.Equal(t, rhs.OutputIdx, lhs.OutputIdx)
+		})
+	}
+}

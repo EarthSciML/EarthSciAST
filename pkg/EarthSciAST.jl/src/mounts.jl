@@ -833,7 +833,7 @@ end
 One §4.7 mount edge as written: the `ref`, the edge's metaparameter `bindings`
 (expressions, folded against the mounting document's environment), its
 §9.7.10 `expression_template_imports` injection, its `index_set_rename` and
-`url_substitutions`, and, for the top-level form, the `model` /
+`url_substitutions`, `lift_over`, and, for the top-level form, the `model` /
 `reaction_system` selector. Built from a raw stub or from a typed
 [`SubsystemRef`](@ref); the pipeline reads these keys nowhere else.
 """
@@ -843,6 +843,7 @@ struct _MountEdge
     imports::Any
     index_set_rename::Any
     url_substitutions::Any
+    lift_over::Any
     selector::Union{Nothing, String}
 end
 
@@ -852,13 +853,15 @@ function _MountEdge(entry::AbstractDict, selector_key::Union{Nothing, String} = 
         String(entry["ref"]), get(entry, "bindings", nothing),
         get(entry, "operator_imports", nothing),
         get(entry, "index_set_rename", nothing), get(entry, "url_substitutions", nothing),
+        get(entry, "lift_over", missing),
         sel === nothing ? nothing : String(sel)
     )
 end
 
 _MountEdge(r::SubsystemRef) = _MountEdge(
     r.ref, isempty(r.bindings) ? nothing : Dict{String, Any}(r.bindings),
-    r.expression_template_imports, r.index_set_rename, r.url_substitutions, nothing
+    r.expression_template_imports, r.index_set_rename, r.url_substitutions,
+    r.lift_over === nothing ? missing : r.lift_over, nothing
 )
 
 """
@@ -1310,7 +1313,10 @@ function _mount_subsystem!(
                         code = ERROR_CODES.AMBIGUOUS_SUBSYSTEM_REF, ref = ref
                     )
                 )
-                cmodel = first(values(cmodels))
+                cmodel = _apply_mount_lift(
+                    first(values(cmodels)), edge.lift_over, get(comp, "index_sets", nothing),
+                    get(host, "index_sets", nothing), ctx.env, "subsystem ref '$(ref)'"
+                )
                 _carry_mounted_element_type!(cmodel, leaf_precision, ctx.precision, "subsystem ref '$(ref)'")
                 _absolutize_nested_refs!(cmodel, target.base)
                 _merge_raw_index_sets!(
@@ -1443,6 +1449,10 @@ function _inline_toplevel_form!(
                 )
                 first(values(leaf_components))
             end
+            component = _apply_mount_lift(
+                component, edge.lift_over, get(comp, "index_sets", nothing),
+                get(doc, "index_sets", nothing), ctx.env, mount_noun
+            )
             component isa AbstractDict && delete!(component, "tests")
             _carry_mounted_element_type!(component, leaf_precision, ctx.precision, mount_noun)
             _absolutize_nested_refs!(component, target.base)
@@ -1556,7 +1566,8 @@ function resolve_subsystem_refs!(file::EsmFile, base_path::AbstractString)
     base = _ref_base(String(base_path))
     own = file.data_sources === nothing ? String[] : collect(keys(file.data_sources))
     host = OrderedDict{String, Any}(
-        "data_sources" => OrderedDict{String, Any}(n => nothing for n in own)
+        "data_sources" => OrderedDict{String, Any}(n => nothing for n in own),
+        "index_sets" => file.index_sets
     )
     for (name, model) in file.models
         mounted = _resolve_typed_subsystems!(model, String(name), base, ctx, host)

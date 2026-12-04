@@ -1,0 +1,744 @@
+/** Lift an extracted mount component over the host's axes (esm-spec §4.7). */
+
+import { ERROR_CODES } from './errors.js'
+import { boundLoopSymbols, forEachChild, mapChildren } from './expression.js'
+import type { Expr, ExpressionNode } from './types.js'
+import { EsmMachineryError, expandDocument } from './lower-expression-templates.js'
+import { deepClone, isObject, setOwn } from './object-utils.js'
+import { isElementwiseNode } from './op-registry.js'
+import { isIntLit, numericValue } from './numeric-literal.js'
+import { foldMountContribution } from './template-imports.js'
+
+type JsonObject = Record<string, unknown>
+type Fail = (message: string) => never
+
+const faqBodyFields = ['expr', 'filter', 'key']
+const expressionFields = ['args', ...faqBodyFields, 'lower', 'upper']
+const wholeArrayOps = new Set(['reshape', 'transpose', 'concat'])
+const scopeFields = new Set(['op', 'wrt', 'var', 'ranges', 'output_idx'])
+
+function record(value: unknown): JsonObject {
+  return isObject(value) ? value : {}
+}
+
+function array(value: unknown): unknown[] {
+  return Array.isArray(value) ? value : []
+}
+
+function strings(value: unknown): string[] {
+  return array(value).filter((item): item is string => typeof item === 'string')
+}
+
+function integer(value: unknown): number | undefined {
+  return (typeof value === 'number' && Number.isInteger(value)) || isIntLit(value)
+    ? numericValue(value)
+    : undefined
+}
+
+function readAxes(edge: { lift_over?: unknown }, location: string): string[] | undefined {
+  if (!Object.hasOwn(edge, 'lift_over')) return undefined
+  const raw = edge.lift_over
+  if (
+    !Array.isArray(raw) ||
+    raw.length === 0 ||
+    Array.from(raw).some((axis) => typeof axis !== 'string' || axis.length === 0) ||
+    new Set(raw).size !== raw.length
+  ) {
+    throw new EsmMachineryError(
+      ERROR_CODES.LIFT_OVER_INVALID,
+      `${location}: lift_over must be a non-empty array of distinct index-set names`,
+    )
+  }
+  return raw as string[]
+}
+
+/** Report malformed mount axes with the §4.7 diagnostic before schema validation. */
+export function checkLiftOverEdges(document: unknown): void {
+  const walk = (block: unknown, path: string, inlineField: string): void => {
+    for (const [name, component] of Object.entries(record(block))) {
+      if (!isObject(component)) continue
+      const location = `${path}.${name}`
+      if (typeof component.ref === 'string' && component[inlineField] === undefined) {
+        readAxes(component, location)
+      }
+      walk(component.subsystems, `${location}.subsystems`, inlineField)
+    }
+  }
+  const root = record(document)
+  walk(root.models, 'models', 'variables')
+  walk(root.reaction_systems, 'reaction_systems', 'species')
+}
+
+function variableKey(path: readonly string[], name: string): string {
+  return [...path, name].join('.')
+}
+
+interface EquationSite {
+  path: string[]
+  equation: JsonObject
+}
+
+class ComponentShapes {
+  readonly shapes = new Map<string, string[] | undefined>()
+  readonly equations: EquationSite[] = []
+
+  constructor(
+    component: JsonObject,
+    readonly indexSets: JsonObject,
+  ) {
+    this.collect(component, [])
+    const definitions = new Set<string>()
+    for (const { path, equation } of this.equations) {
+      const target = lhsTarget(equation.lhs, equation.rhs)
+      const key = target && this.resolve(path, target.name)
+      if (key !== undefined) definitions.add(key)
+    }
+    for (const [key, shape] of this.shapes) {
+      if (shape === undefined && !definitions.has(key)) this.shapes.set(key, [])
+    }
+    this.infer()
+  }
+
+  resolve(path: readonly string[], name: string): string | undefined {
+    for (let i = path.length; i >= 0; i--) {
+      const key = variableKey(path.slice(0, i), name)
+      if (this.shapes.has(key)) return key
+    }
+    return undefined
+  }
+
+  private collect(system: JsonObject, path: string[]): void {
+    for (const [name, declaration] of Object.entries(record(system.variables))) {
+      const shape = record(declaration).shape
+      this.shapes.set(variableKey(path, name), Array.isArray(shape) ? strings(shape) : undefined)
+    }
+    for (const [name, declaration] of Object.entries(record(system.species))) {
+      const shape = record(declaration).shape
+      this.shapes.set(variableKey(path, name), Array.isArray(shape) ? strings(shape) : undefined)
+    }
+    for (const equation of array(system.equations)) {
+      if (isObject(equation)) this.equations.push({ path, equation })
+    }
+    for (const [name, subsystem] of Object.entries(record(system.subsystems))) {
+      if (isObject(subsystem)) this.collect(subsystem, [...path, name])
+    }
+  }
+
+  private infer(): void {
+    let changed: boolean
+    do {
+      changed = false
+      for (const { path, equation } of this.equations) {
+        const target = lhsTarget(equation.lhs, equation.rhs)
+        const key = target && this.resolve(path, target.name)
+        if (key === undefined || this.shapes.get(key) !== undefined || target?.kind === 'ic') {
+          continue
+        }
+        const axes = new Set<string>()
+        if (this.collectSpan(equation.rhs, path, axes)) {
+          this.shapes.set(key, [...axes])
+          changed = true
+        }
+      }
+    } while (changed)
+    // A declaration without an array-valued definition is scalar.
+    for (const [key, shape] of this.shapes) {
+      if (shape === undefined) this.shapes.set(key, [])
+    }
+  }
+
+  private collectSpan(expression: unknown, path: string[], axes: Set<string>): boolean {
+    if (typeof expression === 'string') {
+      const key = this.resolve(path, expression)
+      if (key === undefined) return true
+      const shape = this.shapes.get(key)
+      if (shape === undefined) return false
+      for (const axis of shape) axes.add(axis)
+    } else if (isObject(expression)) {
+      if (expression.op === 'faq') {
+        for (const symbol of strings(expression.output_idx)) {
+          const axis = rangeAxis(expression, symbol)
+          if (axis === undefined) return false
+          axes.add(axis)
+        }
+      } else if (
+        typeof expression.op === 'string' &&
+        isElementwiseNode({
+          op: expression.op,
+          fn: typeof expression.fn === 'string' ? expression.fn : undefined,
+        })
+      ) {
+        return array(expression.args).every((arg) => this.collectSpan(arg, path, axes))
+      }
+    }
+    return true
+  }
+}
+
+function lhsTarget(
+  lhs: unknown,
+  rhs: unknown,
+): { name: string; kind: 'name' | 'indexed' | 'D' | 'ic' } | undefined {
+  if (typeof lhs === 'string') return { name: lhs, kind: 'name' }
+  if (!isObject(lhs)) return undefined
+  const args = array(lhs.args)
+  const name = args[0]
+  if (lhs.op === 'index' && typeof name === 'string' && args.length > 1) {
+    const outputs = array(record(rhs).output_idx)
+    if (
+      record(rhs).op === 'faq' &&
+      outputs.length === args.length - 1 &&
+      outputs.every((symbol, i) => typeof symbol === 'string' && symbol === args[i + 1])
+    )
+      return { name, kind: 'indexed' }
+  }
+  if (args.length !== 1 || typeof name !== 'string') return undefined
+  if (lhs.op === 'ic') return { name, kind: 'ic' }
+  if (lhs.op === 'D' && (lhs.wrt === undefined || lhs.wrt === 't')) return { name, kind: 'D' }
+  return undefined
+}
+
+function rangeAxis(faq: JsonObject, symbol: string): string | undefined {
+  const from = record(record(faq.ranges)[symbol]).from
+  return typeof from === 'string' ? from : undefined
+}
+
+function collectNames(value: unknown, names: Set<string>): void {
+  if (typeof value === 'string') names.add(value)
+  else if (Array.isArray(value)) {
+    for (const item of value) collectNames(item, names)
+  } else if (isObject(value)) {
+    for (const symbol of boundLoopSymbols(value)) names.add(symbol)
+    for (const item of Object.values(value)) collectNames(item, names)
+  }
+}
+
+function freshLoops(used: Set<string>, count: number): string[] {
+  let prefix = '_p'
+  for (;;) {
+    const symbols = Array.from({ length: count }, (_, i) => `${prefix}${i}`)
+    if (symbols.every((symbol) => !used.has(symbol))) return symbols
+    prefix = `_${prefix}`
+  }
+}
+
+function rangesFor(symbols: string[], axes: string[]): JsonObject {
+  return Object.fromEntries(symbols.map((symbol, i) => [symbol, { from: axes[i] }]))
+}
+
+function node(op: string, ...args: unknown[]): JsonObject {
+  return { op, args }
+}
+
+function addOffset(coordinate: unknown, offset: number): unknown {
+  return offset === 0 ? coordinate : node('+', coordinate, offset)
+}
+
+function query(output_idx: string[], ranges: JsonObject, expr: unknown): JsonObject {
+  return { op: 'faq', args: [], output_idx, ranges, expr }
+}
+
+function remapRangeParents(
+  range: unknown,
+  values: ReadonlyMap<string, unknown>,
+  indexSets: JsonObject = {},
+  fail?: Fail,
+): unknown {
+  if (Array.isArray(range)) return range.map((bound) => substituteLoops(bound as Expr, values))
+  if (!isObject(range)) return range
+  const decl = typeof range.from === 'string' ? record(indexSets[range.from]) : {}
+  const parents = Array.isArray(range.of) ? range.of : decl.kind === 'ragged' ? array(decl.of) : []
+  const mapped = parents.map((symbol: unknown) => {
+    const target = typeof symbol === 'string' ? values.get(symbol) : undefined
+    if (target === undefined || typeof target === 'string') return target ?? symbol
+    if (fail !== undefined) fail('a dependent range parent must resolve to a loop name')
+    return symbol
+  })
+  return mapped.some((symbol, i) => symbol !== parents[i]) ? { ...range, of: mapped } : range
+}
+
+/** Substitute only uses of loop symbols, respecting binders of nested nodes. */
+function substituteLoops(value: Expr, values: ReadonlyMap<string, unknown>): Expr {
+  if (typeof value === 'string') return (values.get(value) as Expr | undefined) ?? value
+  if (!isObject(value) || typeof value.op !== 'string' || values.size === 0) return value
+  const inner = new Map(values)
+  for (const symbol of boundLoopSymbols(value)) inner.delete(symbol)
+  if (inner.size === 0) return value
+  const out = mapChildren(value as ExpressionNode, (child) => substituteLoops(child, inner))
+  if (isObject(value.ranges)) {
+    out.ranges = Object.fromEntries(
+      Object.entries(value.ranges).map(([symbol, range]) => [
+        symbol,
+        remapRangeParents(range, inner),
+      ]),
+    ) as ExpressionNode['ranges']
+  }
+  return out
+}
+
+/** Freshen an output symbol if a nested binder could capture a per-cell read. */
+function freshenFaqOutputs(faq: JsonObject, fresh: string[]): JsonObject {
+  const outputs = strings(faq.output_idx)
+  const nested = new Set<string>()
+  const visit = (value: Expr): void => {
+    if (!isObject(value) || typeof value.op !== 'string') return
+    for (const symbol of boundLoopSymbols(value)) nested.add(symbol)
+    forEachChild(value as ExpressionNode, visit)
+  }
+  forEachChild(faq as ExpressionNode, visit)
+
+  const renames = new Map<string, string>()
+  for (const [i, symbol] of outputs.entries()) {
+    if (nested.has(symbol)) renames.set(symbol, fresh[i])
+  }
+  if (renames.size === 0) return faq
+
+  const rename = (value: unknown): unknown =>
+    typeof value === 'string' ? (renames.get(value) ?? value) : value
+  const out: JsonObject = mapChildren(faq as ExpressionNode, (child) =>
+    substituteLoops(child, renames),
+  )
+  out.output_idx = outputs.map(rename)
+  out.ranges = Object.fromEntries(
+    Object.entries(record(faq.ranges)).map(([symbol, range]) => [
+      renames.get(symbol) ?? symbol,
+      remapRangeParents(range, renames),
+    ]),
+  )
+  // Join clauses refer to this query's binders in structural name positions.
+  if (Array.isArray(faq.join)) {
+    out.join = faq.join.map((clause: unknown) => {
+      if (!isObject(clause)) return clause
+      const renamed = { ...clause }
+      if (Array.isArray(clause.syms)) renamed.syms = clause.syms.map(rename)
+      if (Array.isArray(clause.on)) {
+        renamed.on = clause.on.map((pair) => (Array.isArray(pair) ? pair.map(rename) : pair))
+      }
+      if (isObject(clause.overlap)) {
+        const overlap = { ...clause.overlap }
+        for (const field of ['src_env', 'tgt_env']) {
+          if (Array.isArray(overlap[field])) overlap[field] = overlap[field].map(rename)
+        }
+        renamed.overlap = overlap
+      }
+      return renamed
+    })
+  }
+  return out
+}
+
+/** Read an equation or a region value at one cell of the lift axes. */
+class Cell {
+  private readonly at: Map<string, string>
+
+  constructor(
+    private readonly table: ComponentShapes,
+    private readonly path: string[],
+    private readonly lift: string[],
+    private readonly own: string[],
+    ownAxes: string[],
+    private readonly fail: Fail,
+    private readonly outputFaq?: JsonObject,
+  ) {
+    this.at = new Map(ownAxes.map((axis, i) => [axis, own[i]]))
+  }
+
+  private componentVariable(value: unknown, bound: ReadonlySet<string>): string | undefined {
+    return typeof value === 'string' && !bound.has(value)
+      ? this.table.resolve(this.path, value)
+      : undefined
+  }
+
+  private readsComponent(value: unknown, bound: ReadonlySet<string>): boolean {
+    if (typeof value === 'string') return this.componentVariable(value, bound) !== undefined
+    if (Array.isArray(value)) return value.some((item) => this.readsComponent(item, bound))
+    if (!isObject(value)) return false
+    const inner = new Set([...bound, ...boundLoopSymbols(value)])
+    return Object.entries(value).some(
+      ([key, item]) => !scopeFields.has(key) && this.readsComponent(item, inner),
+    )
+  }
+
+  rewrite(value: unknown, bound: ReadonlySet<string> = new Set(this.own)): unknown {
+    if (typeof value === 'string') {
+      const key = this.componentVariable(value, bound)
+      if (key === undefined) return value
+      const subscripts = (this.table.shapes.get(key) ?? []).map(
+        (axis) =>
+          this.at.get(axis) ?? this.fail(`'${value}' requires a result loop over '${axis}'`),
+      )
+      return node('index', value, ...this.lift, ...subscripts)
+    }
+    if (Array.isArray(value)) return value.map((item) => this.rewrite(item, bound))
+    if (!isObject(value) || typeof value.op !== 'string') return value
+    if (value.op === 'faq') return this.nestedFaq(value, bound)
+    if (value.op === 'makearray') return this.nestedMakearray(value, bound)
+    if (value.op === 'apply_operator') this.fail('a definition reference survived expansion')
+    if (wholeArrayOps.has(value.op)) {
+      if (this.readsComponent(value, bound)) {
+        this.fail(`'${value.op}' consumes a whole array of the component`)
+      }
+      return value
+    }
+    if (value.op === 'index') {
+      const [base, ...subscripts] = array(value.args)
+      if (base === undefined) return value
+      const rewritten = subscripts.map((subscript) => this.rewrite(subscript, bound))
+      if (this.componentVariable(base, bound) !== undefined) {
+        return { ...value, args: [base, ...this.lift, ...rewritten] }
+      }
+      if (this.readsComponent(base, bound)) {
+        this.fail('an index into a component-dependent expression has no per-cell form')
+      }
+      return { ...value, args: [base, ...rewritten] }
+    }
+    const symbols = boundLoopSymbols(value)
+    const inner = symbols.length > 0 ? new Set([...bound, ...symbols]) : bound
+    return this.rewriteFields(value, expressionFields, inner)
+  }
+
+  rewriteFaq(faq: JsonObject, bound: ReadonlySet<string> = new Set()): JsonObject {
+    const inner = new Set([...bound, ...boundLoopSymbols(faq)])
+    return this.rewriteFields(faq, faqBodyFields, inner)
+  }
+
+  private rewriteFields(
+    expression: JsonObject,
+    fields: string[],
+    bound: ReadonlySet<string>,
+  ): JsonObject {
+    const out = { ...expression }
+    for (const key of fields) {
+      if (Object.hasOwn(expression, key)) out[key] = this.rewrite(expression[key], bound)
+    }
+    return out
+  }
+
+  private gatherFaq(
+    faq: JsonObject,
+    substitutions: Map<string, unknown>,
+    bound: ReadonlySet<string>,
+  ): unknown {
+    const ranges = { ...record(faq.ranges) }
+    for (const symbol of substitutions.keys()) delete ranges[symbol]
+    for (const [symbol, range] of Object.entries(ranges)) {
+      ranges[symbol] = remapRangeParents(range, substitutions, this.table.indexSets, this.fail)
+    }
+    const stripped: JsonObject = { ...faq, ranges, output_idx: [] }
+    for (const key of faqBodyFields) {
+      if (Object.hasOwn(faq, key)) stripped[key] = substituteLoops(faq[key] as Expr, substitutions)
+    }
+    return Object.keys(ranges).length === 0 && !Object.hasOwn(stripped, 'filter')
+      ? this.rewrite(stripped.expr, bound)
+      : this.rewriteFaq(stripped, bound)
+  }
+
+  private nestedFaq(faq: JsonObject, bound: ReadonlySet<string>): unknown {
+    const outputs = strings(faq.output_idx)
+    if (outputs.length === 0) return this.rewriteFaq(faq, bound)
+    const substitutions = new Map<string, unknown>()
+    for (const [i, symbol] of outputs.entries()) {
+      const axis = rangeAxis(faq, symbol)
+      const loop =
+        axis === undefined
+          ? outputs.length === this.own.length
+            ? this.own[i]
+            : undefined
+          : this.at.get(axis)
+      if (loop === undefined) this.fail(`array-valued faq output '${symbol}' has no result loop`)
+      substitutions.set(
+        symbol,
+        axis === undefined ? this.inlineCoordinate(faq, symbol, this.position(loop), 1) : loop,
+      )
+    }
+    return this.gatherFaq(faq, substitutions, bound)
+  }
+
+  private position(loop: string): unknown {
+    const bounds = array(record(this.outputFaq?.ranges)[loop])
+    const start = integer(bounds[0])
+    if (start === undefined) return loop
+    const step = bounds.length === 3 ? integer(bounds[1]) : 1
+    return step !== undefined && step !== 1
+      ? addOffset(node('/', addOffset(loop, -start), step), 1)
+      : addOffset(loop, 1 - start)
+  }
+
+  private inlineCoordinate(
+    faq: JsonObject,
+    symbol: string,
+    coordinate: unknown,
+    origin: number,
+  ): unknown {
+    const range = record(faq.ranges)[symbol]
+    if (range === undefined || rangeAxis(faq, symbol) !== undefined) {
+      return addOffset(coordinate, 1 - origin)
+    }
+    const bounds = array(range)
+    const start = integer(bounds[0])
+    const step = bounds.length === 3 ? integer(bounds[1]) : 1
+    if (start === undefined || step === undefined || ![2, 3].includes(bounds.length)) {
+      this.fail(`unreadable range for faq output '${symbol}'`)
+    }
+    return step === 1
+      ? addOffset(coordinate, start - origin)
+      : addOffset(node('*', addOffset(coordinate, -origin), step), start)
+  }
+
+  private nestedMakearray(makearray: JsonObject, bound: ReadonlySet<string>): unknown {
+    const values = array(makearray.values)
+    const coordinates = this.own.map((loop) => this.position(loop))
+    let result: unknown = 0
+    for (const [i, region] of array(makearray.regions).entries()) {
+      const dims = array(region)
+      if (dims.length !== this.own.length) {
+        this.fail(
+          `nested makearray region rank ${dims.length} differs from result rank ${this.own.length}`,
+        )
+      }
+      const starts: number[] = []
+      const conditions: JsonObject[] = []
+      for (const [d, dim] of dims.entries()) {
+        const [start, end] = array(dim)
+        const lower = integer(start)
+        const upper = integer(end)
+        if (lower === undefined || upper === undefined) {
+          this.fail('nested makearray region bounds must fold to integers')
+        }
+        starts.push(lower)
+        conditions.push(node('>=', coordinates[d], lower), node('<=', coordinates[d], upper))
+      }
+      const value = values[i]
+      const outputs = isObject(value) && value.op === 'faq' ? strings(value.output_idx) : []
+      const cell =
+        isObject(value) && outputs.length > 0
+          ? this.gatherRegionFaq(value, outputs, coordinates, starts, bound)
+          : this.rewrite(value, bound)
+      if (conditions.length === 0) result = cell
+      else {
+        const inside = conditions.reduce((left, right) => node('and', left, right))
+        result = node('ifelse', inside, cell, result)
+      }
+    }
+    return result
+  }
+
+  private gatherRegionFaq(
+    faq: JsonObject,
+    outputs: string[],
+    coordinates: unknown[],
+    starts: number[],
+    bound: ReadonlySet<string>,
+  ): unknown {
+    if (outputs.length !== this.own.length) {
+      this.fail('nested makearray region faq output rank differs from the result rank')
+    }
+    const substitutions = new Map<string, unknown>()
+    for (const [d, symbol] of outputs.entries()) {
+      substitutions.set(symbol, this.inlineCoordinate(faq, symbol, coordinates[d], starts[d]))
+    }
+    return this.gatherFaq(faq, substitutions, bound)
+  }
+}
+
+function liftMakearray(
+  makearray: JsonObject,
+  ownShape: string[],
+  lift: string[],
+  liftRanges: JsonObject,
+  liftSizes: unknown[],
+  cell: (loops: string[], axes: string[], outputFaq?: JsonObject) => Cell,
+  used: Set<string>,
+  fail: Fail,
+): JsonObject {
+  if (liftSizes.some((size) => size === undefined)) {
+    fail('a makearray right-hand side needs the sizes of all lift axes')
+  }
+  const extraBounds = liftSizes.map((size) => [1, size])
+  const regions = array(makearray.regions).map(array)
+  const values = array(makearray.values).map((value, i) => {
+    if (numericValue(value) !== undefined) return value
+    if (isObject(value) && value.op === 'faq') {
+      const outputs = strings(value.output_idx)
+      if (outputs.length > 0) {
+        if (outputs.length !== ownShape.length) {
+          fail('a makearray region faq must have one output loop per result axis')
+        }
+        const regionFaq = freshenFaqOutputs(value, freshLoops(used, ownShape.length))
+        const own = strings(regionFaq.output_idx)
+        return {
+          ...cell(own, ownShape, regionFaq).rewriteFaq(regionFaq),
+          output_idx: [...lift, ...own],
+          ranges: { ...liftRanges, ...record(regionFaq.ranges) },
+        }
+      }
+    }
+    const region = regions[i]
+    if (
+      !region?.every((dim) => {
+        const [lower, upper] = array(dim).map(integer)
+        return lower !== undefined && lower === upper
+      })
+    ) {
+      fail('a scalar makearray region value requires a single cell on each component axis')
+    }
+    const singleton = freshLoops(used, region.length)
+    const ranges = { ...liftRanges }
+    for (const [d, symbol] of singleton.entries()) setOwn(ranges, symbol, region[d])
+    return query([...lift, ...singleton], ranges, cell([], []).rewrite(value))
+  })
+  return {
+    ...makearray,
+    regions: regions.map((region) => {
+      if (region.length !== ownShape.length)
+        fail('makearray region rank differs from its result rank')
+      return [...extraBounds, ...region]
+    }),
+    values,
+  }
+}
+
+function liftEquation(
+  { equation, path }: EquationSite,
+  table: ComponentShapes,
+  axes: string[],
+  liftSizes: unknown[],
+  location: string,
+): void {
+  const fail: Fail = (message) => {
+    throw new EsmMachineryError(
+      ERROR_CODES.LIFT_OVER_UNSUPPORTED,
+      `${location}: lift_over equation for ${JSON.stringify(equation.lhs)}: ${message}`,
+    )
+  }
+  const target = lhsTarget(equation.lhs, equation.rhs)
+  if (target === undefined)
+    fail('expected a variable, an identity indexed definition, D(x), or ic(x)')
+  const key = table.resolve(path, target.name)
+  if (key === undefined) fail(`'${target.name}' is not a component variable`)
+  const ownShape = table.shapes.get(key) ?? []
+  const used = new Set<string>()
+  collectNames(equation, used)
+  const fresh = freshLoops(used, axes.length + ownShape.length)
+  const lift = fresh.slice(0, axes.length)
+  let own = fresh.slice(axes.length)
+  for (const symbol of lift) used.add(symbol)
+  const liftRanges = rangesFor(lift, axes)
+  const cell = (loops: string[], loopAxes: string[], outputFaq?: JsonObject): Cell =>
+    new Cell(table, path, lift, loops, loopAxes, fail, outputFaq)
+  const rhs = equation.rhs
+  const outputs = isObject(rhs) && rhs.op === 'faq' ? strings(rhs.output_idx) : []
+  let lhsRanges = { ...liftRanges, ...rangesFor(own, ownShape) }
+  if (isObject(rhs) && outputs.length > 0) {
+    if (outputs.length !== ownShape.length)
+      fail('right-hand-side faq output rank differs from its result rank')
+    const faq = freshenFaqOutputs(rhs, own)
+    own = strings(faq.output_idx)
+    const outputAxes = own.map((symbol, d) => rangeAxis(faq, symbol) ?? ownShape[d])
+    lhsRanges = { ...liftRanges, ...record(faq.ranges) }
+    equation.rhs = {
+      ...cell(own, outputAxes, faq).rewriteFaq(faq),
+      output_idx: [...lift, ...own],
+      ranges: lhsRanges,
+    }
+  } else if (isObject(rhs) && rhs.op === 'makearray') {
+    equation.rhs = liftMakearray(rhs, ownShape, lift, liftRanges, liftSizes, cell, used, fail)
+  } else {
+    if (new Set(ownShape).size !== ownShape.length) fail('the result shape repeats an index set')
+    equation.rhs = query([...lift, ...own], lhsRanges, cell(own, ownShape).rewrite(rhs))
+  }
+  if (target.kind === 'indexed') equation.lhs = target.name
+  if (target.kind === 'D') {
+    const outputs = [...lift, ...own]
+    const derivative = { ...node('D', node('index', target.name, ...outputs)), wrt: 't' }
+    // A derivative LHS needs the output loops, while reduction loops on the
+    // RHS belong only to its own body.
+    const ranges = Object.fromEntries(outputs.map((symbol) => [symbol, lhsRanges[symbol]]))
+    equation.lhs = query(outputs, ranges, derivative)
+  }
+}
+
+function liftSystem(
+  system: JsonObject,
+  path: string[],
+  table: ComponentShapes,
+  axes: string[],
+  liftSizes: unknown[],
+  location: string,
+): void {
+  delete system.tests
+  delete system.examples
+  for (const field of ['discrete_events', 'continuous_events', 'events', 'reactions']) {
+    if (system[field] == null || (field === 'reactions' && array(system[field]).length === 0)) {
+      continue
+    }
+    throw new EsmMachineryError(
+      ERROR_CODES.LIFT_OVER_UNSUPPORTED,
+      `${location}: lift_over does not support '${field}' on system '${path.join('.')}'`,
+    )
+  }
+  for (const declarations of [system.variables, system.species]) {
+    for (const [name, declaration] of Object.entries(record(declarations))) {
+      if (!isObject(declaration)) continue
+      const key = variableKey(path, name)
+      declaration.shape = [...axes, ...(table.shapes.get(key) ?? [])]
+      if (!Array.isArray(declaration.default)) continue
+      let value: unknown[] = declaration.default
+      for (let i = axes.length - 1; i >= 0; i--) {
+        const size = integer(liftSizes[i])
+        if (size === undefined || size < 0) {
+          throw new EsmMachineryError(
+            ERROR_CODES.LIFT_OVER_UNSUPPORTED,
+            `${location}: cannot replicate array default of '${key}' over '${axes[i]}' without a folded integer size`,
+          )
+        }
+        const inner = value
+        value = Array.from({ length: size }, () => deepClone(inner))
+      }
+      declaration.default = value
+    }
+  }
+  for (const [name, child] of Object.entries(record(system.subsystems))) {
+    if (isObject(child)) liftSystem(child, [...path, name], table, axes, liftSizes, location)
+  }
+}
+
+/** Apply the last mount-edge rewrite, after resolving and renaming the leaf. */
+export function applyMountLiftOver(
+  component: unknown,
+  edge: { lift_over?: unknown },
+  leafIndexSets: unknown,
+  hostIndexSets: unknown,
+  hostEnv: Readonly<Record<string, number>>,
+  location: string,
+): void {
+  const axes = readAxes(edge, location)
+  if (axes === undefined || !isObject(component)) return
+  const leaf = record(leafIndexSets)
+  const host = record(hostIndexSets)
+  for (const axis of axes) {
+    if (Object.hasOwn(leaf, axis)) {
+      throw new EsmMachineryError(
+        ERROR_CODES.LIFT_OVER_INVALID,
+        `${location}: lift_over axis '${axis}' is already used by the mounted component after index_set_rename`,
+      )
+    }
+    if (!Object.hasOwn(host, axis)) {
+      throw new EsmMachineryError(
+        ERROR_CODES.UNDEFINED_INDEX_SET,
+        `${location}: lift_over axis '${axis}' is not declared by the mounting document`,
+      )
+    }
+  }
+  const liftSizes = axes.map((axis) => record(foldMountContribution(host[axis], hostEnv)).size)
+  const section = component.species === undefined ? 'models' : 'reaction_systems'
+  const wrapper = { [section]: { mounted: component } }
+  const expanded = expandDocument(wrapper)[section].mounted
+  const table = new ComponentShapes(expanded, leaf)
+  liftSystem(expanded, [], table, axes, liftSizes, location)
+  for (const equation of table.equations) liftEquation(equation, table, axes, liftSizes, location)
+
+  // Keep resolver sidecars on the extracted component while replacing its JSON.
+  for (const key of Object.keys(component)) delete component[key]
+  for (const [key, value] of Object.entries(expanded)) setOwn(component, key, value)
+}

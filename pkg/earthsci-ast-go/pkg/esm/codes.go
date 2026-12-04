@@ -349,6 +349,12 @@ const (
 	// constant exists because the code table is cross-language uniform.
 	CodeSubsystemIndexSetRenameUnsupportedMountForm = "subsystem_index_set_rename_unsupported_mount_form"
 
+	// CodeLiftOverInvalid / CodeLiftOverUnsupported: a §4.7 mount edge's
+	// `lift_over` (issue #865). Only the Rust binding applies the field; this
+	// binding refuses an edge carrying it with CodeLiftOverUnsupported.
+	CodeLiftOverInvalid     = "lift_over_invalid"
+	CodeLiftOverUnsupported = "lift_over_unsupported"
+
 	// CodeMountFormUnsupported: a §4.7 `{ref}` mount at a form a binding does
 	// not implement (esm-spec §4.7 "Two mount forms, one mechanism"), refused at
 	// load and pointing at the entry rather than decoded as an empty component.

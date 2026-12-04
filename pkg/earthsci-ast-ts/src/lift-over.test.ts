@@ -1,0 +1,394 @@
+import { describe, expect, it } from 'vitest'
+import { flatten } from './flatten.js'
+import { loadDocument, loadPath, loadString } from './parse.js'
+import { resolveSubsystemRefsSync } from './ref-loading.js'
+import { toJson } from './serialize.js'
+import { fixturesDir } from './test-helpers.js'
+import type { EsmFile, ExpressionNode, Model } from './types.js'
+
+const fixture = fixturesDir('conformance', 'lift_over')
+const host = { esm: '2.4.0', metadata: { name: 'host' } }
+const leaf = { esm: '2.4.0', metadata: { name: 'leaf' } }
+const interval = (size: number | string) => ({ kind: 'interval', size })
+const parameter = { type: 'parameter', units: '1' }
+const unknown = { type: 'unknown', units: '1' }
+
+function mount(document: object, leaves: Record<string, object>): EsmFile {
+  const file = loadDocument(document)
+  resolveSubsystemRefsSync(file, '.', (ref) => JSON.stringify(leaves[ref]))
+  return file
+}
+
+function model(file: EsmFile, name: string): Model {
+  return file.models?.[name] as Model
+}
+
+describe('mount-edge lift_over', () => {
+  it('gathers an offset FAQ through an identity indexed definition', () => {
+    const file = mount(
+      {
+        ...host,
+        index_sets: { x: interval(2) },
+        models: { Col: { ref: 'leaf.esm', lift_over: ['x'] } },
+      },
+      {
+        'leaf.esm': {
+          ...leaf,
+          index_sets: { lev: interval(3) },
+          models: {
+            Column: {
+              variables: { y: { ...unknown, shape: ['lev'] } },
+              equations: [
+                {
+                  lhs: { op: 'index', args: ['y', 'l'] },
+                  rhs: {
+                    op: 'faq',
+                    args: [],
+                    output_idx: ['l'],
+                    ranges: { l: { from: 'lev' } },
+                    expr: {
+                      op: 'faq',
+                      args: [],
+                      output_idx: ['k'],
+                      ranges: { k: [2, 4] },
+                      expr: 'k',
+                    },
+                  },
+                },
+              ],
+            },
+          },
+        },
+      },
+    )
+    const equation = model(file, 'Col').equations[0]
+    expect(equation.lhs).toBe('y')
+    expect(equation.rhs).toMatchObject({ expr: { op: '+', args: ['l', 1] } })
+  })
+
+  it('rewrites the shared fixture through loading, flattening and emit', () => {
+    const file = loadPath(`${fixture}/host.esm`, { onUnitWarning: () => {} })
+    resolveSubsystemRefsSync(file, fixture)
+    const col = model(file, 'Col')
+    expect(col.variables.a.shape).toEqual(['x', 'y', 'lev'])
+    expect(col.variables.s.shape).toEqual(['x', 'y'])
+    expect((col.subsystems?.par as Model).variables.kfac.shape).toEqual(['x', 'y'])
+    const rhs = (name: string) => col.equations.find((equation) => equation.lhs === name)?.rhs
+    const index = (...args: unknown[]) => ({ op: 'index', args })
+    expect(rhs('s2')).toMatchObject({
+      op: 'faq',
+      output_idx: ['_p0', '_p1'],
+      expr: {
+        op: 'faq',
+        output_idx: [],
+        ranges: { j: { from: 'lev' } },
+        expr: index('a', '_p0', '_p1', 'j'),
+      },
+    })
+    expect(rhs('e')).toMatchObject({
+      op: 'faq',
+      output_idx: ['_p0', '_p1', '_p2'],
+      expr: { op: '*', args: [index('a', '_p0', '_p1', '_p2'), index('a', '_p0', '_p1', '_p2')] },
+    })
+    expect(rhs('r')).toMatchObject({
+      output_idx: ['_p0', '_p1', 'k'],
+      ranges: { _p0: { from: 'x' }, _p1: { from: 'y' } },
+    })
+    expect(JSON.stringify(rhs('r'))).toContain('"args":["r","_p0","_p1",')
+    expect(rhs('m')).toMatchObject({
+      op: 'makearray',
+      regions: [
+        [
+          [1, 2],
+          [1, 2],
+          [1, 1],
+        ],
+        [
+          [1, 2],
+          [1, 2],
+          [2, 3],
+        ],
+      ],
+      values: [
+        { op: 'faq', expr: { op: 'faq', expr: index('a', '_p0', '_p1', 'kk') } },
+        { op: 'faq', output_idx: ['_p0', '_p1', 'kn'] },
+      ],
+    })
+    expect(JSON.stringify(rhs('g'))).toContain('"op":"ifelse"')
+    expect(JSON.stringify(rhs('g'))).toContain('"args":["_p2",-1]')
+    const system = flatten(file)
+    expect(system.stateVariables['Col.y']?.shape).toEqual(['x', 'y', 'lev'])
+    expect(system.stateVariables['Col.z']?.shape).toEqual(['x', 'y'])
+    expect(system.parameters['Col.a']).toBeUndefined()
+    expect(JSON.stringify(system.equations)).toContain('"args":["Host.F","_p0","_p1"')
+    const emitted = toJson(file)
+    expect(emitted).not.toContain('"lift_over"')
+    expect(emitted).not.toContain('"apply_operator"')
+    expect(toJson(loadString(emitted))).toBe(emitted)
+  })
+
+  it('keeps the result index outside a nested reduction that shadows its name', () => {
+    const file = mount(
+      {
+        ...host,
+        index_sets: { x: interval(2) },
+        models: { Col: { ref: 'leaf.esm', lift_over: ['x'] } },
+      },
+      {
+        'leaf.esm': {
+          ...leaf,
+          index_sets: { lev: interval(2) },
+          models: {
+            Column: {
+              variables: { y: { ...unknown, shape: ['lev'], default: 0 } },
+              equations: [
+                {
+                  lhs: { op: 'D', args: ['y'], wrt: 't' },
+                  rhs: {
+                    op: 'faq',
+                    args: [],
+                    output_idx: ['j'],
+                    ranges: { j: { from: 'lev' } },
+                    expr: {
+                      op: 'faq',
+                      args: [],
+                      output_idx: ['k'],
+                      ranges: { k: { from: 'lev' } },
+                      expr: {
+                        op: 'faq',
+                        args: [],
+                        output_idx: [],
+                        reduce: '+',
+                        ranges: { j: [1, 2] },
+                        expr: { op: '+', args: ['k', 'j'] },
+                      },
+                    },
+                  },
+                },
+              ],
+            },
+          },
+        },
+      },
+    )
+    const equation = model(file, 'Col').equations[0]
+    const rhs = equation.rhs as ExpressionNode
+    const [x, level] = rhs.output_idx ?? []
+    expect(rhs.ranges?.[level]).toEqual({ from: 'lev' })
+    expect(level).not.toBe('j')
+    expect(rhs.expr).toMatchObject({
+      op: 'faq',
+      output_idx: [],
+      reduce: '+',
+      ranges: { j: [1, 2] },
+      expr: { op: '+', args: [level, 'j'] },
+    })
+    expect(equation.lhs).toMatchObject({
+      output_idx: [x, level],
+      expr: { op: 'D', args: [{ op: 'index', args: ['y', x, level] }] },
+    })
+  })
+
+  it('lifts a subsystem after renaming while replicating defaults and inferring shapes', () => {
+    const file = mount(
+      {
+        ...host,
+        metaparameters: { NX: { type: 'integer', default: 2 } },
+        index_sets: { x: interval('NX'), y: interval(1) },
+        models: {
+          Parent: {
+            variables: {},
+            equations: [],
+            subsystems: {
+              Child: { ref: 'leaf.esm', index_set_rename: { x: 'lev' }, lift_over: ['y', 'x'] },
+            },
+          },
+        },
+      },
+      {
+        'leaf.esm': {
+          ...leaf,
+          index_sets: { x: interval(3) },
+          models: {
+            Leaf: {
+              variables: {
+                a: { ...parameter, shape: ['x'], default: [1, 2, 3] },
+                b: { ...parameter, default: 4 },
+                c: unknown,
+              },
+              equations: [{ lhs: 'c', rhs: { op: '+', args: ['a', 'b'] } }],
+            },
+          },
+        },
+      },
+    )
+    const child = model(file, 'Parent').subsystems?.Child as Model
+    expect(child.variables.a).toMatchObject({
+      shape: ['y', 'x', 'lev'],
+      default: [
+        [
+          [1, 2, 3],
+          [1, 2, 3],
+        ],
+      ],
+    })
+    expect(child.variables.b).toMatchObject({ shape: ['y', 'x'], default: 4 })
+    expect(child.variables.c.shape).toEqual(['y', 'x', 'lev'])
+    expect(child.equations[0].rhs).toMatchObject({
+      ranges: { _p0: { from: 'y' }, _p1: { from: 'x' }, _p2: { from: 'lev' } },
+      expr: {
+        args: [
+          { op: 'index', args: ['a', '_p0', '_p1', '_p2'] },
+          { op: 'index', args: ['b', '_p0', '_p1'] },
+        ],
+      },
+    })
+  })
+
+  it('uses the immediate mounting document axes for a nested edge', () => {
+    const file = mount(
+      {
+        ...host,
+        models: { Mounted: { ref: 'assembly.esm' } },
+      },
+      {
+        'assembly.esm': {
+          ...leaf,
+          metaparameters: { N: { type: 'integer', default: 2 } },
+          index_sets: { x: interval('N') },
+          models: { Column: { ref: 'leaf.esm', lift_over: ['x'] } },
+        },
+        'leaf.esm': {
+          ...leaf,
+          index_sets: { lev: interval(2) },
+          models: {
+            Column: {
+              variables: { a: { ...parameter, shape: ['lev'], default: [1, 2] } },
+              equations: [],
+            },
+          },
+        },
+      },
+    )
+    expect(model(file, 'Mounted').variables.a).toMatchObject({
+      shape: ['x', 'lev'],
+      default: [
+        [1, 2],
+        [1, 2],
+      ],
+    })
+  })
+
+  it.each([true, false])('does not get lift axes from a sibling mount', (siblingFirst) => {
+    const sibling = { ref: 'mesh.esm' }
+    const column = { ref: 'leaf.esm', lift_over: ['x'] }
+    const models = siblingFirst
+      ? { Sibling: sibling, Column: column }
+      : { Column: column, Sibling: sibling }
+    expect(() =>
+      mount(
+        {
+          ...host,
+          models: { Mounted: { ref: 'assembly.esm', model: 'Column' } },
+        },
+        {
+          'assembly.esm': { ...leaf, models },
+          'mesh.esm': {
+            ...leaf,
+            index_sets: { x: interval(2) },
+            models: { Mesh: { variables: {}, equations: [] } },
+          },
+          'leaf.esm': {
+            ...leaf,
+            models: { Column: { variables: { a: { ...parameter, default: 1 } }, equations: [] } },
+          },
+        },
+      ),
+    ).toThrow(expect.objectContaining({ code: 'undefined_index_set' }))
+  })
+
+  it.each([[], ['x', 'x'], [''], ['x', 2], null, 'x'].map((lift_over) => ({ lift_over })))(
+    'reports lift_over_invalid for malformed axes %j',
+    ({ lift_over }) => {
+      expect(() =>
+        loadDocument({ ...host, models: { Col: { ref: 'leaf.esm', lift_over } } }),
+      ).toThrow(expect.objectContaining({ code: 'lift_over_invalid' }))
+    },
+  )
+
+  it('rejects axes of the mounted component and undeclared host axes', () => {
+    const leaves = {
+      'leaf.esm': {
+        ...leaf,
+        index_sets: { lev: interval(2) },
+        models: { Leaf: { variables: { a: { ...parameter, shape: ['lev'] } }, equations: [] } },
+      },
+    }
+    const makeHost = (axis: string) => ({
+      ...host,
+      index_sets: { x: interval(2) },
+      models: { Col: { ref: 'leaf.esm', lift_over: [axis] } },
+    })
+    expect(() => mount(makeHost('lev'), leaves)).toThrow(
+      expect.objectContaining({ code: 'lift_over_invalid' }),
+    )
+    expect(() => mount(makeHost('y'), leaves)).toThrow(
+      expect.objectContaining({ code: 'undefined_index_set' }),
+    )
+  })
+
+  it.each([
+    { discrete_events: [] },
+    { equations: [{ lhs: 'b', rhs: { op: 'transpose', args: ['a'], perm: [1] } }] },
+    {
+      equations: [
+        {
+          lhs: 'b',
+          rhs: {
+            op: '+',
+            args: [
+              1,
+              {
+                op: 'makearray',
+                args: [],
+                regions: [
+                  [
+                    [1, 1],
+                    [1, 1],
+                  ],
+                ],
+                values: [2],
+              },
+            ],
+          },
+        },
+      ],
+    },
+  ])('refuses unsupported lifted constructs', (fields) => {
+    expect(() =>
+      mount(
+        {
+          ...host,
+          index_sets: { x: interval(2) },
+          models: { Col: { ref: 'leaf.esm', lift_over: ['x'] } },
+        },
+        {
+          'leaf.esm': {
+            ...leaf,
+            index_sets: { lev: interval(2) },
+            models: {
+              Column: {
+                variables: {
+                  a: { ...parameter, shape: ['lev'] },
+                  b: { ...unknown, shape: ['lev'] },
+                },
+                equations: [],
+                ...fields,
+              },
+            },
+          },
+        },
+      ),
+    ).toThrow(expect.objectContaining({ code: 'lift_over_unsupported' }))
+  })
+})

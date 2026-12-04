@@ -32,6 +32,7 @@ import {
   materializeComponentBlock,
 } from './lower-expression-templates.js'
 import { deepClone } from './object-utils.js'
+import { applyMountLiftOver } from './lift-over.js'
 import {
   appendComponentImports,
   applyMountIndexSetRename,
@@ -224,6 +225,9 @@ export function resolveSubsystemRefsSync(
   // document keeps no empty `index_sets` block).
   const registry: Record<string, unknown> =
     (file.index_sets as Record<string, unknown> | undefined) ?? {}
+  // A lift names this document's own axes, independent of the order sibling
+  // mounts contribute axes to the mutable merge registry.
+  const hostIndexSets = { ...file.index_sets }
 
   // Which ROOT components mount a `subsystems.<k>` `{ ref }`, or are a top-level
   // `{ ref }` mount themselves, recorded BEFORE the walk below inlines them —
@@ -257,6 +261,7 @@ export function resolveSubsystemRefsSync(
           rootEnv,
           [],
           precision,
+          hostIndexSets,
         )
       } else {
         resolveModelRefs(
@@ -270,6 +275,7 @@ export function resolveSubsystemRefsSync(
           meta,
           rootEnv,
           precision,
+          hostIndexSets,
         )
       }
     }
@@ -302,6 +308,7 @@ export function resolveSubsystemRefsSync(
           rootEnv,
           [],
           precision,
+          hostIndexSets,
         )
         continue
       }
@@ -315,6 +322,7 @@ export function resolveSubsystemRefsSync(
         meta,
         rootEnv,
         precision,
+        hostIndexSets,
       )
     }
   }
@@ -1056,6 +1064,8 @@ interface RefEdge {
   operator_imports?: unknown
   /** esm-spec §4.7 "Mount-edge index-set renaming" — index-set name → importer-visible name. */
   index_set_rename?: unknown
+  /** esm-spec §4.7 — ordered host index sets over which the component is lifted. */
+  lift_over?: unknown
   /** esm-spec §4.7 "Binding a data source's location at the mount" — placeholder → text. */
   url_substitutions?: unknown
 }
@@ -1384,7 +1394,7 @@ function walkSubsystemRefs(
   onRef: (
     parsed: EsmFile,
     refBasePath: string,
-    ctx: { subName: string; ref: string; pointer: string },
+    ctx: { subName: string; ref: string; pointer: string; edge: RefEdge },
   ) => void,
   onRecurse: (subsystem: unknown, subName: string, pointer: string) => void,
   meta: MountMeta,
@@ -1412,7 +1422,7 @@ function walkSubsystemRefs(
         read,
         subPointer,
         (parsed, refBasePath) => {
-          onRef(parsed, refBasePath, { subName, ref, pointer: subPointer })
+          onRef(parsed, refBasePath, { subName, ref, pointer: subPointer, edge: sub })
         },
         meta,
         'subsystem',
@@ -1595,8 +1605,9 @@ function inlineTopLevelRef(
   pointer: string,
   meta: MountMeta,
   rootEnv: Readonly<Record<string, number>>,
-  refChain: readonly string[] = [],
-  precision: string = DEFAULT_ELEMENT_TYPE,
+  refChain: readonly string[],
+  precision: string,
+  hostIndexSets: EsmFile['index_sets'],
 ): void {
   const ref = expandRefEnv(edge.ref as string) // esm-spec §4.7 `${VAR}` expansion
   resolveRefEdge(
@@ -1620,9 +1631,17 @@ function inlineTopLevelRef(
       // esm-spec §4.7 "Index-set merge", at either mount form: the resolved
       // leaf's document-scoped axes join this document's registry, so the
       // assembly may shape its coupling over them without redeclaring them.
+      const resolved = extractTopLevelComponent(form, parsed, edge, ref, pointer)
+      applyMountLiftOver(
+        resolved,
+        edge,
+        parsed.index_sets,
+        hostIndexSets,
+        rootEnv,
+        `${form.block}.${name} (ref '${ref}')`,
+      )
       mergeSubsystemIndexSets(registry, parsed, ref, rootEnv)
 
-      const resolved = extractTopLevelComponent(form, parsed, edge, ref, pointer)
       // esm-spec §6.6: inline tests do NOT cross a mount edge.
       delete (resolved as { tests?: unknown }).tests
       const block = (file as unknown as Record<string, Record<string, unknown> | undefined>)[
@@ -1868,6 +1887,7 @@ function inlineNestedTopLevelMounts(
   rootEnv: Readonly<Record<string, number>>,
   registry: Record<string, unknown>,
   precision: string,
+  hostIndexSets: EsmFile['index_sets'],
 ): void {
   for (const [name, model] of Object.entries(leaf.models ?? {})) {
     if (!isTopLevelMountEdge(model)) continue
@@ -1885,6 +1905,7 @@ function inlineNestedTopLevelMounts(
       rootEnv,
       refChain,
       precision,
+      hostIndexSets,
     )
   }
   for (const [name, rs] of Object.entries(leaf.reaction_systems ?? {})) {
@@ -1903,6 +1924,7 @@ function inlineNestedTopLevelMounts(
       rootEnv,
       refChain,
       precision,
+      hostIndexSets,
     )
   }
 }
@@ -1930,6 +1952,7 @@ function resolveLeafNestedMounts(
   rootEnv: Readonly<Record<string, number>>,
   precision: string,
 ): void {
+  const hostIndexSets = { ...leaf.index_sets }
   inlineNestedTopLevelMounts(
     leaf,
     refBasePath,
@@ -1941,6 +1964,7 @@ function resolveLeafNestedMounts(
     rootEnv,
     leafRegistry,
     precision,
+    hostIndexSets,
   )
   for (const model of Object.values(leaf.models ?? {})) {
     resolveModelRefs(
@@ -1954,6 +1978,7 @@ function resolveLeafNestedMounts(
       meta,
       rootEnv,
       precision,
+      hostIndexSets,
     )
   }
   for (const rs of Object.values(leaf.reaction_systems ?? {})) {
@@ -1967,6 +1992,7 @@ function resolveLeafNestedMounts(
       meta,
       rootEnv,
       precision,
+      hostIndexSets,
     )
   }
   hoistMountedDataSources(leaf)
@@ -1985,7 +2011,8 @@ function resolveModelRefs(
   pointer: string,
   meta: MountMeta,
   rootEnv: Readonly<Record<string, number>>,
-  precision: string = DEFAULT_ELEMENT_TYPE,
+  precision: string,
+  hostIndexSets: EsmFile['index_sets'],
 ): void {
   // A bare `{ ref }` stub (SubsystemRef) has no subsystems to walk; the
   // top-level model union admits it under v0.8.0, but only a full Model
@@ -2000,28 +2027,18 @@ function resolveModelRefs(
     refChain,
     read,
     pointer,
-    (parsed, refBasePath, { subName, ref, pointer: subPointer }) => {
-      // esm-spec §4.7: the mounted file's document-scoped index sets (already
-      // metaparameter-folded) join the importing document's registry, so the
-      // importer's variables may be shaped over the mesh file's axes and a
-      // disagreement fails loudly (`subsystem_index_set_conflict`).
-      mergeSubsystemIndexSets(registry, parsed, ref, rootEnv)
-
-      // esm-spec §4.7 invariant: a referenced subsystem file holds exactly ONE
-      // top-level component — enforced, not assumed. A referenced file with no
-      // `models` leaves the original `{ref}` stub in place; nothing is inlined
-      // here.
+    (parsed, _refBasePath, { subName, ref, pointer: subPointer, edge }) => {
+      // A referenced subsystem file holds exactly one top-level component
+      // (§4.7). A file with no model leaves the original ref stub in place.
       assertSingleTopLevelSystem(parsed, ref, subPointer)
-      if (parsed.models) {
-        const firstEntry = Object.entries(parsed.models)[0]
-        if (firstEntry) {
-          const resolvedModel = firstEntry[1]
-          // Replace the ref subsystem with the resolved model content. Its own
-          // nested refs are already inlined — `resolveRefDocument` resolved
-          // them in the referenced file's own directory, before the fixpoint.
-          subsystems[subName] = resolvedModel
-        }
+      const resolved = Object.values(parsed.models ?? {})[0]
+      if (resolved !== undefined) {
+        applyMountLiftOver(resolved, edge, parsed.index_sets, hostIndexSets, rootEnv, subPointer)
       }
+      // The lift sees the leaf's post-rename axes and the host's own registry.
+      // Once the edge succeeds, the leaf's axes join the importing document.
+      mergeSubsystemIndexSets(registry, parsed, ref, rootEnv)
+      if (resolved !== undefined) subsystems[subName] = resolved
       // NOTE: no loader-only branch. In 0.x a referenced file whose sole
       // component was `data_loaders` had its first loader inlined as a
       // subsystem. From 1.0.0 a data source cannot BE a subsystem, so such a
@@ -2041,6 +2058,7 @@ function resolveModelRefs(
         meta,
         rootEnv,
         precision,
+        hostIndexSets,
       ),
     meta,
     rootEnv,
@@ -2060,7 +2078,8 @@ function resolveReactionSystemRefs(
   pointer: string,
   meta: MountMeta,
   rootEnv: Readonly<Record<string, number>>,
-  precision: string = DEFAULT_ELEMENT_TYPE,
+  precision: string,
+  hostIndexSets: EsmFile['index_sets'],
 ): void {
   // A bare `{ ref }` stub (SubsystemRef) carries no subsystems to walk; only a
   // full ReactionSystem does.
@@ -2074,7 +2093,7 @@ function resolveReactionSystemRefs(
     refChain,
     read,
     pointer,
-    (parsed, refBasePath, { subName, ref, pointer: subPointer }) => {
+    (parsed, _refBasePath, { subName, ref, pointer: subPointer, edge }) => {
       // esm-spec §4.7 invariant: exactly one top-level system per referenced
       // file — enforced, not assumed. A file with no `reaction_systems` leaves
       // the `{ref}` stub in place.
@@ -2083,6 +2102,14 @@ function resolveReactionSystemRefs(
         const firstEntry = Object.entries(parsed.reaction_systems)[0]
         if (firstEntry) {
           const resolvedRs = firstEntry[1]
+          applyMountLiftOver(
+            resolvedRs,
+            edge,
+            parsed.index_sets,
+            hostIndexSets,
+            rootEnv,
+            subPointer,
+          )
           // Replace the ref subsystem with the resolved content. Its own nested
           // refs are already inlined — `resolveRefDocument` resolved them in
           // the referenced file's own directory, before the fixpoint.
@@ -2101,6 +2128,7 @@ function resolveReactionSystemRefs(
         meta,
         rootEnv,
         precision,
+        hostIndexSets,
       ),
     meta,
     rootEnv,

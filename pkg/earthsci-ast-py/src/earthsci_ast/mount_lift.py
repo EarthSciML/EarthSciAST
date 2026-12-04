@@ -1,0 +1,736 @@
+"""Load-time, per-cell lifting of mounted components (esm-spec §4.7)."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from copy import deepcopy
+from dataclasses import dataclass
+from typing import Any
+
+from .error_handling import LIFT_OVER_INVALID, LIFT_OVER_UNSUPPORTED, UNDEFINED_INDEX_SET
+from .json_walk import _walk_json
+from .lower_expression_templates import _tpl_binders
+from .op_registry import scalar_fn_names
+
+LIFT_OVER_KEY = "lift_over"
+_SCALAR_OPS = scalar_fn_names()
+_FAQ_BODY = ("expr", "filter", "key")
+_VALUE_FIELDS = ("args", "expr", "filter", "key", "lower", "upper", "values")
+
+
+class MountLiftError(ValueError):
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+def _unsupported(where: str, message: str) -> MountLiftError:
+    return MountLiftError(LIFT_OVER_UNSUPPORTED, f"{where}: lift_over {message}")
+
+
+def read_lift_axes(value: Any, where: str) -> list[str]:
+    """Validate an authored lift list before using its names as axis keys."""
+    if (
+        not isinstance(value, list)
+        or not value
+        or any(not isinstance(axis, str) or not axis for axis in value)
+        or len(set(value)) != len(value)
+    ):
+        raise MountLiftError(
+            LIFT_OVER_INVALID,
+            f"{where}: lift_over must be a non-empty array of distinct index-set names",
+        )
+    return value
+
+
+def _systems(
+    component: dict[str, Any], path: tuple[str, ...] = ()
+) -> Iterator[tuple[tuple[str, ...], dict[str, Any]]]:
+    yield path, component
+    for name, child in component.get("subsystems", {}).items():
+        yield from _systems(child, (*path, name))
+
+
+def _declarations(system: dict[str, Any]) -> dict[str, Any]:
+    return system.get("variables", system.get("parameters", {}))
+
+
+def _equations(system: dict[str, Any]) -> Iterator[dict[str, Any]]:
+    for block in ("equations", "initialization_equations", "constraint_equations"):
+        yield from system.get(block, ())
+
+
+def _target(lhs: Any, rhs: Any) -> tuple[str, str] | None:
+    if isinstance(lhs, str):
+        return lhs, "name"
+    if isinstance(lhs, dict):
+        op = lhs.get("op")
+        args = lhs.get("args", ())
+        if (
+            op == "index"
+            and len(args) > 1
+            and all(isinstance(arg, str) for arg in args)
+            and _op(rhs) == "faq"
+            and args[1:] == _output(rhs)
+        ):
+            return args[0], "indexed"
+        if len(args) == 1 and isinstance(args[0], str):
+            if op == "ic" or (op == "D" and lhs.get("wrt", "t") == "t"):
+                return args[0], op
+    return None
+
+
+def _output(node: dict[str, Any]) -> list[str]:
+    return node.get("output_idx") or []
+
+
+def _range_axis(node: dict[str, Any], symbol: str) -> str | None:
+    bounds = node.get("ranges", {}).get(symbol)
+    return bounds.get("from") if isinstance(bounds, dict) else None
+
+
+def _op(node: Any) -> str | None:
+    return node.get("op") if isinstance(node, dict) else None
+
+
+def _value_fields(node: dict[str, Any], index_sets: dict[str, Any]) -> Iterator[str]:
+    for key in _VALUE_FIELDS:
+        if key not in node:
+            continue
+        value = node[key]
+        if (
+            node.get("op") == "integral"
+            and key in ("lower", "upper")
+            and isinstance(value, str)
+            and value in index_sets
+        ):
+            # A named axis is an integral shorthand, not a variable read.
+            continue
+        yield key
+
+
+@dataclass
+class _Variables:
+    names: set[str]
+    shapes: dict[str, list[str]]
+    index_sets: dict[str, Any]
+
+    def resolve(self, path: tuple[str, ...], name: str) -> str | None:
+        for depth in range(len(path), -1, -1):
+            scoped = ".".join((*path[:depth], name))
+            if scoped in self.names:
+                return scoped
+        return None
+
+    def span(self, path: tuple[str, ...], expr: Any) -> list[str] | None:
+        if isinstance(expr, str):
+            name = self.resolve(path, expr)
+            return self.shapes.get(name) if name is not None else []
+        op = _op(expr)
+        if op == "faq":
+            axes = [_range_axis(expr, symbol) for symbol in _output(expr)]
+            if any(axis is None for axis in axes):
+                return None
+            return list(dict.fromkeys(axes))
+        if op in _SCALAR_OPS or (op == "broadcast" and expr.get("fn") in _SCALAR_OPS):
+            axes = []
+            for arg in expr.get("args", ()):
+                arg_axes = self.span(path, arg)
+                if arg_axes is None:
+                    return None
+                axes.extend(arg_axes)
+            return list(dict.fromkeys(axes))
+        return []
+
+
+def _variable_shapes(component: dict[str, Any], index_sets: dict[str, Any]) -> _Variables:
+    table = _Variables(set(), {}, index_sets)
+    equations = []
+    for path, system in _systems(component):
+        for name, declaration in _declarations(system).items():
+            full_name = ".".join((*path, name))
+            table.names.add(full_name)
+            if declaration.get("shape") is not None:
+                table.shapes[full_name] = declaration["shape"]
+        table.names.update(".".join((*path, name)) for name in system.get("species", {}))
+        equations.extend((path, eq) for eq in _equations(system))
+
+    # Infer undeclared shapes through equation chains. A declaration with no
+    # defining equation has its scalar shape already, and can feed such a chain.
+    unresolved = {}
+    for path, eq in equations:
+        target = _target(eq.get("lhs"), eq.get("rhs"))
+        if target is not None:
+            name = table.resolve(path, target[0])
+            if name is not None and name not in table.shapes:
+                unresolved.setdefault(name, []).append((path, eq["rhs"]))
+    for name in table.names - table.shapes.keys() - unresolved.keys():
+        table.shapes[name] = []
+    while unresolved:
+        inferred = {}
+        for name, definitions in unresolved.items():
+            for path, rhs in definitions:
+                shape = table.span(path, rhs)
+                if shape is not None:
+                    inferred[name] = shape
+                    break
+        if not inferred:
+            break
+        table.shapes.update(inferred)
+        for name in inferred:
+            del unresolved[name]
+    table.shapes.update(dict.fromkeys(unresolved, []))
+    return table
+
+
+def _strings(expr: Any) -> Iterator[str]:
+    if isinstance(expr, str):
+        yield expr
+    elif isinstance(expr, list):
+        for child in expr:
+            yield from _strings(child)
+    elif isinstance(expr, dict):
+        yield from expr.get("ranges", {})
+        for child in expr.values():
+            yield from _strings(child)
+
+
+def _fresh(used: set[str], count: int) -> list[str]:
+    prefix = "_p"
+    while True:
+        names = [f"{prefix}{position}" for position in range(count)]
+        if used.isdisjoint(names):
+            return names
+        prefix = "_" + prefix
+
+
+def _from_ranges(loops: list[str], axes: list[str]) -> dict[str, Any]:
+    return {loop: {"from": axis} for loop, axis in zip(loops, axes, strict=True)}
+
+
+def _index(name: str, indices: list[Any]) -> dict[str, Any]:
+    return {"op": "index", "args": [name, *indices]}
+
+
+def _faq(output: list[str], ranges: dict[str, Any], expr: Any) -> dict[str, Any]:
+    return {"op": "faq", "args": [], "output_idx": output, "ranges": ranges, "expr": expr}
+
+
+def _add_offset(coordinate: Any, offset: int) -> Any:
+    if type(coordinate) is int:
+        return coordinate + offset
+    return {"op": "+", "args": [coordinate, offset]} if offset else coordinate
+
+
+def _range_parents(bounds: dict[str, Any], index_sets: dict[str, Any]) -> list[str]:
+    axis = index_sets.get(bounds.get("from"), {})
+    return bounds.get("of") or (axis.get("of", []) if axis.get("kind") == "ragged" else [])
+
+
+def _replace_ranges(
+    ranges: dict[str, Any],
+    substitutions: dict[str, Any],
+    index_sets: dict[str, Any],
+    where: str,
+) -> dict[str, Any]:
+    out = {}
+    for symbol, bounds in ranges.items():
+        if isinstance(bounds, list):
+            bounds = _replace_symbols(bounds, substitutions, index_sets, where)
+        elif isinstance(bounds, dict):
+            parents = _range_parents(bounds, index_sets)
+            renamed = [substitutions.get(name, name) for name in parents]
+            if any(not isinstance(name, str) for name in renamed):
+                raise _unsupported(where, "requires a loop name for a dependent range parent")
+            if renamed != parents:
+                bounds = {**bounds, "of": renamed}
+        out[symbol] = bounds
+    return out
+
+
+def _replace_symbols(
+    expr: Any, substitutions: dict[str, Any], index_sets: dict[str, Any], where: str
+) -> Any:
+    if isinstance(expr, str):
+        return substitutions.get(expr, expr)
+    if isinstance(expr, list):
+        return [_replace_symbols(child, substitutions, index_sets, where) for child in expr]
+    if isinstance(expr, dict):
+        binders = _tpl_binders(expr)
+        nested = {k: v for k, v in substitutions.items() if k not in binders}
+        out = dict(expr)
+        for key in _value_fields(expr, index_sets):
+            out[key] = _replace_symbols(expr[key], nested, index_sets, where)
+        if "ranges" in expr:
+            out["ranges"] = _replace_ranges(expr["ranges"], nested, index_sets, where)
+        return out
+    return expr
+
+
+def _unshadow_loops(
+    expr: Any,
+    protected: set[str],
+    used: set[str],
+    enclosing: dict[str, str],
+    index_sets: dict[str, Any],
+    own_renames: dict[str, str] | None = None,
+) -> Any:
+    """Rename nested binders that would capture a lifted result coordinate."""
+    if isinstance(expr, str):
+        return enclosing.get(expr, expr)
+    if isinstance(expr, list):
+        return [_unshadow_loops(child, protected, used, enclosing, index_sets) for child in expr]
+    if not isinstance(expr, dict):
+        return expr
+
+    binders = _tpl_binders(expr)
+    shadowed = sorted(binders & protected)
+    fresh = _fresh(used, len(shadowed)) if shadowed else []
+    used.update(fresh)
+    local = dict(zip(shadowed, fresh, strict=True)) if own_renames is None else own_renames
+    visible = {key: value for key, value in enclosing.items() if key not in binders} | local
+
+    def visit(child: Any) -> Any:
+        return _unshadow_loops(child, protected, used, visible, index_sets)
+
+    out = dict(expr)
+    for key in _value_fields(expr, index_sets):
+        out[key] = visit(expr[key])
+    if "ranges" in expr:
+        ranges = {}
+        for symbol, bounds in expr["ranges"].items():
+            if isinstance(bounds, list):
+                bounds = visit(bounds)
+            elif isinstance(bounds, dict):
+                parents = _range_parents(bounds, index_sets)
+                renamed = visit(parents)
+                if renamed != parents:
+                    bounds = {**bounds, "of": renamed}
+            ranges[local.get(symbol, symbol)] = bounds
+        out["ranges"] = ranges
+    if "output_idx" in expr:
+        out["output_idx"] = [local.get(symbol, symbol) for symbol in expr["output_idx"]]
+    if local and "join" in expr:
+        # A join can name the node's own range symbols directly. Its other
+        # on-columns and all overlap factor names keep their own namespaces.
+        joins = []
+        for clause in expr["join"]:
+            rewritten = dict(clause)
+            if "on" in clause:
+                rewritten["on"] = [[local.get(key, key) for key in pair] for pair in clause["on"]]
+            if "syms" in clause:
+                rewritten["syms"] = [local.get(symbol, symbol) for symbol in clause["syms"]]
+            joins.append(rewritten)
+        out["join"] = joins
+    return out
+
+
+def _preserve_integral_axes(
+    node: dict[str, Any],
+    lift_loops: list[str],
+    index_sets: dict[str, Any],
+    extra_used: set[str] | None = None,
+) -> dict[str, Any]:
+    """Keep an integral's spatial axis even if it shadows a result loop."""
+    outputs = set(_output(node))
+    conflicting = set()
+
+    def record(expr: dict[str, Any], _path: str) -> None:
+        if expr.get("op") == "integral" and expr.get("var") in outputs:
+            conflicting.add(expr["var"])
+
+    _walk_json(node, on_obj=record)
+    if not conflicting:
+        return node
+    used = set(_strings(node)) | set(lift_loops) | (extra_used or set())
+    fresh = _fresh(used, len(conflicting))
+    aliases = dict(zip(sorted(conflicting), fresh, strict=True))
+    return _unshadow_loops(node, set(), used, {}, index_sets, own_renames=aliases)
+
+
+@dataclass
+class _Cell:
+    variables: _Variables
+    path: tuple[str, ...]
+    lift_loops: list[str]
+    own_loops: list[str]
+    at_axis: dict[str, str]
+    where: str
+    output_faq: dict[str, Any] | None = None
+
+    def fail(self, reason: str) -> MountLiftError:
+        return _unsupported(self.where, reason)
+
+    def reads_component(self, expr: Any, bound: set[str]) -> bool:
+        if isinstance(expr, str):
+            return expr not in bound and self.variables.resolve(self.path, expr) is not None
+        if isinstance(expr, list):
+            return any(self.reads_component(child, bound) for child in expr)
+        if isinstance(expr, dict):
+            inner = bound | _tpl_binders(expr)
+            return any(
+                self.reads_component(expr[key], inner)
+                for key in _value_fields(expr, self.variables.index_sets)
+            )
+        return False
+
+    def rewrite(self, expr: Any, bound: set[str]) -> Any:
+        if isinstance(expr, str):
+            key = self.variables.resolve(self.path, expr) if expr not in bound else None
+            if key is None:
+                return expr
+            axes = self.variables.shapes[key]
+            if missing := next((axis for axis in axes if axis not in self.at_axis), None):
+                raise self.fail(
+                    f"cannot read {expr!r} per cell because the result has no axis {missing!r}"
+                )
+            return _index(expr, [*self.lift_loops, *(self.at_axis[axis] for axis in axes)])
+        if isinstance(expr, list):
+            return [self.rewrite(child, bound) for child in expr]
+        op = _op(expr)
+        if op == "index":
+            args = expr.get("args", [])
+            if not args:
+                return expr
+            base, *subscripts = args
+            rewritten = [self.rewrite(subscript, bound) for subscript in subscripts]
+            if self.reads_component(base, bound):
+                if not isinstance(base, str):
+                    raise self.fail("cannot index an expression that reads the component")
+                rewritten = [*self.lift_loops, *rewritten]
+            return {**expr, "args": [base, *rewritten]}
+        if op == "faq":
+            return self.nested_faq(expr, bound)
+        if op == "makearray":
+            return self.nested_makearray(expr, bound)
+        if op == "apply_operator":
+            raise self.fail("cannot read an unexpanded definition reference per cell")
+        if op in {"reshape", "transpose", "concat"}:
+            if self.reads_component(expr, bound):
+                raise self.fail(f"cannot read {op!r} of a component variable per cell")
+            return expr
+        if op is None:
+            return expr
+        out = dict(expr)
+        inner = bound | _tpl_binders(expr)
+        for key in _value_fields(expr, self.variables.index_sets):
+            out[key] = self.rewrite(expr[key], inner)
+        return out
+
+    def faq_body(self, node: dict[str, Any], bound: set[str]) -> dict[str, Any]:
+        inner = bound | _tpl_binders(node)
+        return {
+            **node,
+            **{key: self.rewrite(node[key], inner) for key in _FAQ_BODY if key in node},
+        }
+
+    def prepend_faq(self, node: dict[str, Any], lift_ranges: dict[str, Any]) -> dict[str, Any]:
+        protected = set(self.own_loops)
+        used = set(_strings(node)) | set(self.lift_loops)
+        scoped = {
+            **node,
+            **{
+                key: _unshadow_loops(node[key], protected, used, {}, self.variables.index_sets)
+                for key in _FAQ_BODY
+                if key in node
+            },
+        }
+        return {
+            **self.faq_body(scoped, set()),
+            "output_idx": [*self.lift_loops, *_output(node)],
+            "ranges": {**lift_ranges, **node.get("ranges", {})},
+        }
+
+    def gathered_faq(
+        self, node: dict[str, Any], substitutions: dict[str, Any], bound: set[str]
+    ) -> Any:
+        ranges = {
+            key: val for key, val in node.get("ranges", {}).items() if key not in substitutions
+        }
+        ranges = _replace_ranges(ranges, substitutions, self.variables.index_sets, self.where)
+        body = {
+            key: _replace_symbols(node[key], substitutions, self.variables.index_sets, self.where)
+            for key in _FAQ_BODY
+            if key in node
+        }
+        if not ranges and "filter" not in node:
+            return self.rewrite(body["expr"], bound)
+        return self.faq_body({**node, **body, "ranges": ranges, "output_idx": []}, bound)
+
+    def nested_faq(self, node: dict[str, Any], bound: set[str]) -> Any:
+        outputs = _output(node)
+        if not outputs:
+            return self.faq_body(node, bound)
+        substitutions = {}
+        for position, symbol in enumerate(outputs):
+            axis = _range_axis(node, symbol)
+            if axis is not None:
+                loop = self.at_axis.get(axis)
+            elif len(outputs) == len(self.own_loops):
+                loop = self.own_loops[position]
+            else:
+                loop = None
+            if loop is None:
+                raise self.fail(f"cannot gather output loop {symbol!r} of a nested faq")
+            substitutions[symbol] = (
+                loop
+                if axis is not None
+                else self.inline_coordinate(node, symbol, self.position(loop), 1)
+            )
+        return self.gathered_faq(node, substitutions, bound)
+
+    def position(self, loop: str) -> Any:
+        bounds = (self.output_faq or {}).get("ranges", {}).get(loop)
+        if isinstance(bounds, list) and len(bounds) in (2, 3) and type(bounds[0]) is int:
+            start = bounds[0]
+            step = bounds[1] if len(bounds) == 3 else 1
+            if type(step) is int and step != 1:
+                return _add_offset({"op": "/", "args": [_add_offset(loop, -start), step]}, 1)
+            return _add_offset(loop, 1 - start)
+        return loop
+
+    def inline_coordinate(
+        self, node: dict[str, Any], symbol: str, coordinate: Any, origin: int
+    ) -> Any:
+        bounds = node.get("ranges", {}).get(symbol)
+        if bounds is None or _range_axis(node, symbol) is not None:
+            return _add_offset(coordinate, 1 - origin)
+        if isinstance(bounds, list) and len(bounds) in (2, 3):
+            start = bounds[0]
+            step = bounds[1] if len(bounds) == 3 else 1
+            if type(start) is int and type(step) is int:
+                if step == 1:
+                    return _add_offset(coordinate, start - origin)
+                position = _add_offset(coordinate, -origin)
+                if type(position) is int:
+                    return start + step * position
+                return _add_offset({"op": "*", "args": [position, step]}, start)
+        raise self.fail(f"requires a folded interval for faq output {symbol!r}")
+
+    def nested_makearray(self, node: dict[str, Any], bound: set[str]) -> Any:
+        rank = len(self.own_loops)
+        # The NumPy interpreter keeps the leading zero cells of a makearray.
+        coordinates = [self.position(loop) for loop in self.own_loops]
+        result: Any = 0
+        for region, value in zip(node["regions"], node["values"], strict=True):
+            if len(region) != rank:
+                raise self.fail(
+                    f"cannot read a nested makearray of rank {len(region)} at rank {rank}"
+                )
+            tests = []
+            for coordinate, (lower, upper) in zip(coordinates, region, strict=True):
+                if type(lower) is not int or type(upper) is not int:
+                    raise self.fail("requires folded integer bounds for a nested makearray")
+                tests.extend(
+                    [
+                        {"op": ">=", "args": [coordinate, lower]},
+                        {"op": "<=", "args": [coordinate, upper]},
+                    ]
+                )
+            if _op(value) == "faq" and _output(value):
+                if any(lower > upper for lower, upper in region):
+                    continue
+                value = self.region_faq(value, region, coordinates, bound)
+            else:
+                value = self.rewrite(value, bound)
+            if tests:
+                test = {"op": "and", "args": tests}
+                result = {"op": "ifelse", "args": [test, value, result]}
+            else:
+                result = value
+        return result
+
+    def region_faq(
+        self, node: dict[str, Any], region: list[list[int]], coordinates: list[Any], bound: set[str]
+    ) -> Any:
+        outputs = _output(node)
+        if len(outputs) != len(self.own_loops):
+            raise self.fail("requires one nested makearray region faq output per result axis")
+        substitutions = {}
+        for symbol, coordinate, (lower, upper) in zip(outputs, coordinates, region, strict=True):
+            # ifelse evaluates both branches in the array interpreter. Use a
+            # valid region coordinate there even at cells that discard this
+            # value, so a translated gather cannot go out of bounds.
+            if lower == upper:
+                position = lower
+            else:
+                position = {
+                    "op": "max",
+                    "args": [lower, {"op": "min", "args": [coordinate, upper]}],
+                }
+            substitutions[symbol] = self.inline_coordinate(node, symbol, position, lower)
+        return self.gathered_faq(node, substitutions, bound)
+
+
+def _axis_size(host: dict[str, Any], env: dict[str, int], axis: str) -> Any:
+    size = host[axis].get("size")
+    return env.get(size, size) if isinstance(size, str) else size
+
+
+def _lift_makearray(
+    rhs: dict[str, Any],
+    cell: _Cell,
+    axes: list[str],
+    sizes: list[Any],
+    own_shape: list[str],
+) -> dict[str, Any]:
+    if None in sizes:
+        raise cell.fail("needs a declared size on every lift axis for a makearray right-hand side")
+    lift_bounds = [[1, size] for size in sizes]
+    lift_ranges = _from_ranges(cell.lift_loops, axes)
+    regions = []
+    values = []
+    for region, value in zip(rhs["regions"], rhs["values"], strict=True):
+        if len(region) != len(own_shape):
+            raise cell.fail(f"cannot lift a makearray region of rank {len(region)} for {own_shape}")
+        regions.append([*lift_bounds, *region])
+        if isinstance(value, (int, float)):
+            values.append(value)
+        elif _op(value) == "faq" and _output(value):
+            value = _preserve_integral_axes(value, cell.lift_loops, cell.variables.index_sets)
+            outputs = _output(value)
+            if len(outputs) != len(own_shape):
+                raise cell.fail("requires one makearray region faq output per result axis")
+            region_cell = _Cell(
+                cell.variables,
+                cell.path,
+                cell.lift_loops,
+                outputs,
+                dict(zip(own_shape, outputs, strict=True)),
+                cell.where,
+                value,
+            )
+            values.append(region_cell.prepend_faq(value, lift_ranges))
+        else:
+            if any(lower != upper or type(lower) is not int for lower, upper in region):
+                raise cell.fail("can lift a scalar makearray region only over singleton own axes")
+            used = set(_strings(rhs)) | set(cell.lift_loops)
+            singleton = _fresh(used, len(own_shape))
+            region_ranges = dict(zip(singleton, region, strict=True))
+            scalar_cell = _Cell(cell.variables, cell.path, cell.lift_loops, [], {}, cell.where)
+            values.append(
+                _faq(
+                    [*cell.lift_loops, *singleton],
+                    {**lift_ranges, **region_ranges},
+                    scalar_cell.rewrite(value, set()),
+                )
+            )
+    return {**rhs, "regions": regions, "values": values}
+
+
+def _lift_equation(
+    equation: dict[str, Any],
+    variables: _Variables,
+    path: tuple[str, ...],
+    axes: list[str],
+    sizes: list[Any],
+    where: str,
+) -> None:
+    lhs, rhs = equation["lhs"], equation["rhs"]
+    where = f"{where}, equation for {lhs!r}"
+    target = _target(lhs, rhs)
+    if target is None:
+        raise _unsupported(
+            where, "requires a variable, an identity indexed definition, D(x), or ic(x)"
+        )
+    name, kind = target
+    qualified = variables.resolve(path, name)
+    if qualified is None:
+        raise _unsupported(where, f"cannot find variable {name!r} in the component")
+    own_shape = variables.shapes[qualified]
+    fresh = _fresh(set(_strings(lhs)) | set(_strings(rhs)), len(axes) + len(own_shape))
+    lift_loops = fresh[: len(axes)]
+    own_loops = fresh[len(axes) :]
+    lift_ranges = _from_ranges(lift_loops, axes)
+    top_outputs = _output(rhs) if _op(rhs) == "faq" else []
+    if top_outputs:
+        rhs = _preserve_integral_axes(rhs, lift_loops, variables.index_sets, set(_strings(lhs)))
+        top_outputs = _output(rhs)
+        if len(top_outputs) != len(own_shape):
+            raise _unsupported(where, f"faq output indices do not match shape {own_shape}")
+        own_loops = top_outputs
+        loop_axes = [
+            _range_axis(rhs, symbol) or axis
+            for symbol, axis in zip(own_loops, own_shape, strict=True)
+        ]
+    else:
+        loop_axes = own_shape
+    if len(set(loop_axes)) != len(loop_axes):
+        raise _unsupported(where, f"an index set appears twice in the result shape {own_shape}")
+    cell = _Cell(
+        variables,
+        path,
+        lift_loops,
+        own_loops,
+        dict(zip(loop_axes, own_loops)),
+        where,
+        rhs if top_outputs else None,
+    )
+
+    loops = [*lift_loops, *own_loops]
+    ranges = {**lift_ranges, **_from_ranges(own_loops, own_shape)}
+    if top_outputs:
+        new_rhs = cell.prepend_faq(rhs, lift_ranges)
+        ranges = new_rhs["ranges"]
+    elif _op(rhs) == "makearray":
+        new_rhs = _lift_makearray(rhs, cell, axes, sizes, own_shape)
+    else:
+        new_rhs = _faq(loops, ranges, cell.rewrite(rhs, set()))
+    equation["rhs"] = new_rhs
+    if kind == "indexed":
+        equation["lhs"] = name
+    if kind == "D":
+        equation["lhs"] = _faq(
+            loops, ranges, {"op": "D", "args": [_index(name, loops)], "wrt": "t"}
+        )
+
+
+def lift_component(
+    component: dict[str, Any],
+    axes: list[str],
+    leaf_index_sets: dict[str, Any],
+    host_index_sets: dict[str, Any],
+    host_env: dict[str, int],
+    where: str,
+) -> None:
+    """Rewrite one extracted, fully expanded component in place."""
+    for axis in axes:
+        if axis in leaf_index_sets:
+            raise MountLiftError(
+                LIFT_OVER_INVALID,
+                f"{where}: lift_over names index set {axis!r}, already used by the mounted "
+                "component; use index_set_rename or lift over a different axis",
+            )
+        if axis not in host_index_sets:
+            raise MountLiftError(
+                UNDEFINED_INDEX_SET,
+                f"{where}: lift_over names index set {axis!r}, which the mounting "
+                "document does not declare",
+            )
+
+    sizes = [_axis_size(host_index_sets, host_env, axis) for axis in axes]
+    variables = _variable_shapes(component, leaf_index_sets)
+    for path, system in _systems(component):
+        system.pop("tests", None)
+        system.pop("examples", None)
+        for events in ("events", "continuous_events", "discrete_events"):
+            if system.get(events) is not None:
+                raise _unsupported(where, f"cannot lift {events} in system {'.'.join(path)!r}")
+        if system.get("reactions"):
+            raise _unsupported(where, "cannot lift a reaction system's reactions")
+        for name, declaration in _declarations(system).items():
+            key = ".".join((*path, name))
+            declaration["shape"] = [*axes, *variables.shapes[key]]
+            default = declaration.get("default")
+            if isinstance(default, list):
+                for axis, size in reversed(list(zip(axes, sizes, strict=True))):
+                    if type(size) is not int:
+                        raise _unsupported(
+                            where,
+                            f"cannot replicate {key!r}'s array default over {axis!r} "
+                            "because its size does not fold to an integer",
+                        )
+                    default = [deepcopy(default) for _ in range(size)]
+                declaration["default"] = default
+        for equation in _equations(system):
+            _lift_equation(equation, variables, path, axes, sizes, where)

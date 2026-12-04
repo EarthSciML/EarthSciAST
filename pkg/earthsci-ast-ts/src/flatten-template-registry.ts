@@ -20,6 +20,7 @@
 
 import type { EsmFile } from './types.js'
 import { isNumericLiteral } from './numeric-literal.js'
+import { boundLoopSymbols } from './expression.js'
 import { collectApplyNames, mergeFlatRegistry } from './lower-expression-templates.js'
 import { compareUtf8 } from './json-rewrite.js'
 
@@ -41,19 +42,6 @@ function asStringList(v: unknown): string[] {
 /** Is `decl` a `match` rule (not referenceable, esm-spec §9.6.2)? */
 function hasMatch(decl: unknown): boolean {
   return isObj(decl) && decl.match !== undefined && decl.match !== null
-}
-
-/**
- * The loop symbols a raw expression node binds for all of its children: its
- * `output_idx` strings, its `ranges` keys and an integral's `var`. Mirrors the
- * Julia `_bound_symbols`.
- */
-function boundSymbols(node: Record<string, unknown>): string[] {
-  const out: string[] = []
-  if (typeof node.var === 'string') out.push(node.var)
-  if (isObj(node.ranges)) out.push(...Object.keys(node.ranges))
-  out.push(...asStringList(node.output_idx))
-  return out
 }
 
 /**
@@ -110,7 +98,7 @@ function freeLeaves(x: unknown, bound: ReadonlySet<string>, out: Set<string>): v
     return
   }
   if (!isObj(x) || isNumericLiteral(x) || typeof x.op !== 'string') return
-  const b = boundSymbols(x)
+  const b = boundLoopSymbols(x)
   const inner = b.length === 0 ? bound : new Set([...bound, ...b])
   for (const n of joinNames(x)) {
     if (!inner.has(n) && !n.startsWith(SENTINEL_PREFIX)) out.add(n)

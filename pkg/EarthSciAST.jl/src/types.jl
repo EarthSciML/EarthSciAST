@@ -1473,6 +1473,9 @@ document's `data_sources` locations (esm-spec §4.7 "Binding a data source's
 location at the mount"). Kept RAW (`nothing` when absent) so its shape is
 checked at the edge, with the edge's diagnostics; consumed at the mount like the
 fields above.
+`lift_over` names the mounting document's axes over which the mounted model
+is evaluated independently, in axis order (esm-spec §4.7). The field is
+consumed during resolution.
 """
 struct SubsystemRef <: SubsystemNode
     ref::String
@@ -1480,16 +1483,17 @@ struct SubsystemRef <: SubsystemNode
     expression_template_imports::Vector{Any}
     index_set_rename::Union{Nothing, OrderedDict{String, String}}
     url_substitutions::Any
+    lift_over::Union{Nothing, Vector{String}}
 end
 
 SubsystemRef(
     ref::AbstractString, bindings::AbstractDict, injected::AbstractVector,
-    index_set_rename::Union{Nothing, AbstractDict}
+    index_set_rename::Union{Nothing, AbstractDict}, url_substitutions = nothing
 ) = SubsystemRef(
     String(ref), Dict{String, Int}(string(k) => Int(v) for (k, v) in bindings),
     Any[e for e in injected],
     index_set_rename === nothing ? nothing : OrderedDict{String, String}(index_set_rename),
-    nothing
+    url_substitutions, nothing
 )
 
 SubsystemRef(ref::AbstractString, bindings::AbstractDict, injected::AbstractVector) =

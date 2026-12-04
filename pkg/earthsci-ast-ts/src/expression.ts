@@ -29,6 +29,19 @@ export function isExprNode(e: unknown): e is ExpressionNode {
   return typeof e === 'object' && e !== null && 'op' in e && 'args' in e
 }
 
+/** Loop symbols bound for the children of this expression (esm-spec §4.3). */
+export function boundLoopSymbols(node: Readonly<Record<string, unknown>>): string[] {
+  const symbols: string[] = []
+  if (typeof node.var === 'string') symbols.push(node.var)
+  if (node.ranges !== null && typeof node.ranges === 'object' && !Array.isArray(node.ranges)) {
+    symbols.push(...Object.keys(node.ranges))
+  }
+  if (Array.isArray(node.output_idx)) {
+    for (const symbol of node.output_idx) if (typeof symbol === 'string') symbols.push(symbol)
+  }
+  return symbols
+}
+
 /**
  * Extract all variable references from an expression.
  *

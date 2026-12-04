@@ -608,6 +608,23 @@
       "note": "Refusal for a capability a binding lacks (subsystem_index_set_rename_unsupported_mount_form); the model applies renames at every form."
     },
     {
+      "id": "spec.4.7.lift-over-distinct-new-axes",
+      "section": "4.7",
+      "quote": "`lift_over` MUST be a non-empty array of distinct index-set names, none of which the mounted component itself runs over; otherwise `lift_over_invalid`.",
+      "class": "later",
+      "phase": 5,
+      "area": "flatten",
+      "note": "The mount edge names one or more distinct host axes disjoint from the mounted component's post-rename axes."
+    },
+    {
+      "id": "spec.4.7.lift-over-unsupported-refused",
+      "section": "4.7",
+      "quote": "A binding that does not implement it MUST refuse an edge carrying it with `lift_over_unsupported`.",
+      "class": "out_of_scope",
+      "area": "diagnostics",
+      "note": "Refusal for a capability a binding lacks."
+    },
+    {
       "id": "spec.4.7.from-faq-document-scope",
       "section": "4.7",
       "quote": "Therefore `from_faq` MUST be resolved against the expression nodes of the **whole document**, not of one model",
