@@ -185,20 +185,20 @@ fn preserves_nested_origins_shadowing_and_whole_array_derivatives() {
             {
                 "lhs": {"op": "D", "args": ["shifted"], "wrt": "t"},
                 "rhs": {"op": "+", "args": [
-                    {"op": "makearray", "regions": [[[2, 4]]], "values": [7]},
-                    {"op": "faq", "output_idx": ["k"], "ranges": {"k": [2, 4]}, "expr": "k"}
+                    {"op": "makearray", "args": [], "regions": [[[2, 4]]], "values": [7]},
+                    {"op": "faq", "args": [], "output_idx": ["k"], "ranges": {"k": [2, 4]}, "expr": "k"}
                 ]}
             },
             {
                 "lhs": {"op": "D", "args": ["shadowed"], "wrt": "t"},
-                "rhs": {"op": "faq", "output_idx": ["j"], "ranges": {"j": {"from": "lev"}},
-                    "expr": {"op": "faq", "output_idx": ["k"], "ranges": {"k": {"from": "lev"}},
-                        "expr": {"op": "faq", "output_idx": [], "ranges": {"j": [1, 2]},
+                "rhs": {"op": "faq", "args": [], "output_idx": ["j"], "ranges": {"j": {"from": "lev"}},
+                    "expr": {"op": "faq", "args": [], "output_idx": ["k"], "ranges": {"k": {"from": "lev"}},
+                        "expr": {"op": "faq", "args": [], "output_idx": [], "ranges": {"j": [1, 2]},
                             "expr": {"op": "+", "args": ["k", "j"]}}}}
             },
             {
                 "lhs": {"op": "D", "args": ["whole"], "wrt": "t"},
-                "rhs": {"op": "makearray", "regions": [[[1, 3]]], "values": [8]}
+                "rhs": {"op": "makearray", "args": [], "regions": [[[1, 3]]], "values": [8]}
             }
         ]),
     );
@@ -223,7 +223,7 @@ fn infers_shapes_with_scalar_inputs_and_canonicalizes_indexed_definitions() {
         json!([
             {"lhs": "scaled", "rhs": {"op": "*", "args": ["gain", "profile"]}},
             {"lhs": {"op": "index", "args": ["indexed", "k"]},
-             "rhs": {"op": "faq", "output_idx": ["k"], "ranges": {"k": {"from": "lev"}},
+             "rhs": {"op": "faq", "args": [], "output_idx": ["k"], "ranges": {"k": {"from": "lev"}},
                      "expr": {"op": "index", "args": ["scaled", "k"]}}}
         ]),
     );
@@ -260,8 +260,8 @@ fn gathered_faq_retains_the_ragged_range_parent_in_scope() {
         }),
         json!([{
             "lhs": "y",
-            "rhs": {"op": "faq", "output_idx": ["j"], "ranges": {"j": {"from": "lev"}},
-                "expr": {"op": "faq", "output_idx": ["lev"],
+            "rhs": {"op": "faq", "args": [], "output_idx": ["j"], "ranges": {"j": {"from": "lev"}},
+                "expr": {"op": "faq", "args": [], "output_idx": ["lev"],
                     "ranges": {"lev": {"from": "lev"}, "n": {"from": "neighbors"}},
                     "expr": {"op": "index", "args": ["neighbors", "lev", "n"]}}}
         }]),

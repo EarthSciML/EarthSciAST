@@ -43,10 +43,12 @@ describe('mount-edge lift_over', () => {
                   lhs: { op: 'index', args: ['y', 'l'] },
                   rhs: {
                     op: 'faq',
+                    args: [],
                     output_idx: ['l'],
                     ranges: { l: { from: 'lev' } },
                     expr: {
                       op: 'faq',
+                      args: [],
                       output_idx: ['k'],
                       ranges: { k: [2, 4] },
                       expr: 'k',
