@@ -122,7 +122,7 @@ private partial def freeNames : Json → List String
 def structuralFields : List String := [
   "_comment", "attrs", "citation", "default_units", "defines", "description", "dim",
   "direction", "doi", "element_type", "expect_cadence", "file_variable", "fn", "format",
-  "from_faq", "handler_id", "hook", "id", "index_set_rename", "kind", "label", "location",
+  "from_faq", "handler_id", "hook", "id", "index_set_rename", "kind", "label", "lift_over", "location",
   "members", "metadata", "metaparameters", "model", "name", "notes", "of", "on", "only",
   "op", "operator_imports", "output_idx", "params", "path", "prefix", "reaction_system",
   "rebind", "reduce", "ref", "rename", "root_find", "scale", "semiring", "side", "source",
