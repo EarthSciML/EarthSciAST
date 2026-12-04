@@ -1026,6 +1026,81 @@ end
 # The ingest of source `lname`, or `nothing` for a source with no
 # `metadata.esio_format` that the caller did not ask for by name (an explicitly
 # requested source MUST be constructible; an unrestricted sweep skips it).
+# EarthSciIO reads a blob and its manifest separately. Keep the store selected
+# by the lookup on the calling task, and pin it during a fill or revalidation
+# so the lock, staging file, blob and manifest all use the same root.
+struct _DeclaredCacheStore <: EarthSciIO.Store
+    shared::EarthSciIO.LocalStore
+    loader::EarthSciIO.LocalStore
+end
+
+const _DECLARED_CACHE_LOOKUP = gensym(:declared_cache_lookup)
+const _DECLARED_CACHE_LOCK = gensym(:declared_cache_lock)
+
+function _find_cached_blob(s::_DeclaredCacheStore, key)
+    path = EarthSciIO.get_blob(s.shared, key)
+    path === nothing || return path, s.shared
+    path = EarthSciIO.get_blob(s.loader, key)
+    return path, path === nothing ? s.shared : s.loader
+end
+
+function _selected_cache_store(slot, s::_DeclaredCacheStore, key)
+    found = get(task_local_storage(), slot, nothing)
+    found === nothing && return nothing
+    return found.owner === s && found.key == key ? found.store : nothing
+end
+
+function _entry_store(s::_DeclaredCacheStore, key)
+    store = _selected_cache_store(_DECLARED_CACHE_LOCK, s, key)
+    store === nothing || return store
+    store = _selected_cache_store(_DECLARED_CACHE_LOOKUP, s, key)
+    return store === nothing ? last(_find_cached_blob(s, key)) : store
+end
+
+function EarthSciIO.get_blob(s::_DeclaredCacheStore, key::AbstractString)
+    locked = _selected_cache_store(_DECLARED_CACHE_LOCK, s, key)
+    locked === nothing || return EarthSciIO.get_blob(locked, key)
+    path, store = _find_cached_blob(s, key)
+    task_local_storage(_DECLARED_CACHE_LOOKUP, (; owner = s, key, store))
+    return path
+end
+
+EarthSciIO.store_name(::_DeclaredCacheStore) = "local"
+EarthSciIO.blob_exists(s::_DeclaredCacheStore, key::AbstractString) =
+    EarthSciIO.get_blob(s, key) !== nothing
+EarthSciIO.get_meta(s::_DeclaredCacheStore, key::AbstractString) =
+    EarthSciIO.get_meta(_entry_store(s, key), key)
+EarthSciIO.put_meta!(s::_DeclaredCacheStore, key::AbstractString, manifest) =
+    EarthSciIO.put_meta!(_entry_store(s, key), key, manifest)
+function EarthSciIO.put_blob!(
+        s::_DeclaredCacheStore, key::AbstractString, staged::AbstractString;
+        ext::AbstractString = ""
+    )
+    return EarthSciIO.put_blob!(_entry_store(s, key), key, staged; ext)
+end
+
+function EarthSciIO.staging_path(s::_DeclaredCacheStore)
+    locked = get(task_local_storage(), _DECLARED_CACHE_LOCK, nothing)
+    store = locked !== nothing && locked.owner === s ? locked.store : s.shared
+    return EarthSciIO.staging_path(store)
+end
+
+function EarthSciIO.lock_key(f::Function, s::_DeclaredCacheStore, key::AbstractString)
+    store = _entry_store(s, key)
+    return EarthSciIO.lock_key(store, key) do
+        task_local_storage(f, _DECLARED_CACHE_LOCK, (; owner = s, key, store))
+    end
+end
+
+function _declared_cache(root, loader_name)
+    loader_root = joinpath(root, loader_name)
+    version = EarthSciIO.CACHE_VERSION
+    isdir(joinpath(root, version, "blobs")) || return EarthSciIO.Cache(; root = loader_root)
+    shared = EarthSciIO.LocalStore(root)
+    isdir(joinpath(loader_root, version, "blobs")) || return EarthSciIO.Cache(shared)
+    return EarthSciIO.Cache(_DeclaredCacheStore(shared, EarthSciIO.LocalStore(loader_root)))
+end
+
 function _source_ingest(
         raw, lname::String, ld::AbstractDict, requested::Bool;
         cache_root, url_overrides, substitutions
@@ -1067,11 +1142,8 @@ function _source_ingest(
     end
     time_varying = _has_temporal_start(ld)
     tv = time_varying ? get(ld["temporal"], "time_variable", nothing) : nothing
-    # A native EarthSciIO root can also contain per-loader directories from an
-    # older run. Its own versioned, content-addressed store identifies it.
-    root = isdir(joinpath(cache_root, "v1", "blobs")) ? cache_root : joinpath(cache_root, lname)
     return _SourceIngest(
-        lname, ld, EarthSciIO.Cache(; root = root),
+        lname, ld, _declared_cache(cache_root, lname),
         url_override,
         Dict{String, String}(
             String(k) => string(v) for (k, v) in get(substitutions, lname, Dict{String, String}())
