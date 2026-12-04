@@ -183,6 +183,8 @@ mod join_on_equality_gate;
 mod join_on_equality_gate_bench;
 #[path = "join_on_self_join.rs"]
 mod join_on_self_join;
+#[path = "lift_over.rs"]
+mod lift_over;
 #[path = "loaded_ic_bc_simulation.rs"]
 mod loaded_ic_bc_simulation;
 #[path = "loader_ingest_and_select.rs"]
@@ -381,8 +383,6 @@ mod structural_validation;
 mod structural_validation_programmatic;
 #[path = "substitution.rs"]
 mod substitution;
-#[path = "lift_over.rs"]
-mod lift_over;
 #[path = "subsystem_loader_conformance.rs"]
 mod subsystem_loader_conformance;
 #[path = "subsystem_mount_build.rs"]

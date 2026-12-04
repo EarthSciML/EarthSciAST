@@ -60,12 +60,20 @@ def _equations(system: dict[str, Any]) -> Iterator[dict[str, Any]]:
         yield from system.get(block, ())
 
 
-def _target(lhs: Any) -> tuple[str, str] | None:
+def _target(lhs: Any, rhs: Any) -> tuple[str, str] | None:
     if isinstance(lhs, str):
         return lhs, "name"
     if isinstance(lhs, dict):
         op = lhs.get("op")
         args = lhs.get("args", ())
+        if (
+            op == "index"
+            and len(args) > 1
+            and all(isinstance(arg, str) for arg in args)
+            and _op(rhs) == "faq"
+            and args[1:] == _output(rhs)
+        ):
+            return args[0], "indexed"
         if len(args) == 1 and isinstance(args[0], str):
             if op == "ic" or (op == "D" and lhs.get("wrt", "t") == "t"):
                 return args[0], op
@@ -151,7 +159,7 @@ def _variable_shapes(component: dict[str, Any], index_sets: dict[str, Any]) -> _
     # defining equation has its scalar shape already, and can feed such a chain.
     unresolved = {}
     for path, eq in equations:
-        target = _target(eq.get("lhs"))
+        target = _target(eq.get("lhs"), eq.get("rhs"))
         if target is not None:
             name = table.resolve(path, target[0])
             if name is not None and name not in table.shapes:
@@ -206,6 +214,12 @@ def _index(name: str, indices: list[Any]) -> dict[str, Any]:
 
 def _faq(output: list[str], ranges: dict[str, Any], expr: Any) -> dict[str, Any]:
     return {"op": "faq", "args": [], "output_idx": output, "ranges": ranges, "expr": expr}
+
+
+def _add_offset(coordinate: Any, offset: int) -> Any:
+    if type(coordinate) is int:
+        return coordinate + offset
+    return {"op": "+", "args": [coordinate, offset]} if offset else coordinate
 
 
 def _range_parents(bounds: dict[str, Any], index_sets: dict[str, Any]) -> list[str]:
@@ -342,6 +356,7 @@ class _Cell:
     own_loops: list[str]
     at_axis: dict[str, str]
     where: str
+    output_faq: dict[str, Any] | None = None
 
     def fail(self, reason: str) -> MountLiftError:
         return _unsupported(self.where, reason)
@@ -457,11 +472,45 @@ class _Cell:
                 loop = None
             if loop is None:
                 raise self.fail(f"cannot gather output loop {symbol!r} of a nested faq")
-            substitutions[symbol] = loop
+            substitutions[symbol] = (
+                loop
+                if axis is not None
+                else self.inline_coordinate(node, symbol, self.position(loop), 1)
+            )
         return self.gathered_faq(node, substitutions, bound)
+
+    def position(self, loop: str) -> Any:
+        bounds = (self.output_faq or {}).get("ranges", {}).get(loop)
+        if isinstance(bounds, list) and len(bounds) in (2, 3) and type(bounds[0]) is int:
+            start = bounds[0]
+            step = bounds[1] if len(bounds) == 3 else 1
+            if type(step) is int and step != 1:
+                return _add_offset({"op": "/", "args": [_add_offset(loop, -start), step]}, 1)
+            return _add_offset(loop, 1 - start)
+        return loop
+
+    def inline_coordinate(
+        self, node: dict[str, Any], symbol: str, coordinate: Any, origin: int
+    ) -> Any:
+        bounds = node.get("ranges", {}).get(symbol)
+        if bounds is None or _range_axis(node, symbol) is not None:
+            return _add_offset(coordinate, 1 - origin)
+        if isinstance(bounds, list) and len(bounds) in (2, 3):
+            start = bounds[0]
+            step = bounds[1] if len(bounds) == 3 else 1
+            if type(start) is int and type(step) is int:
+                if step == 1:
+                    return _add_offset(coordinate, start - origin)
+                position = _add_offset(coordinate, -origin)
+                if type(position) is int:
+                    return start + step * position
+                return _add_offset({"op": "*", "args": [position, step]}, start)
+        raise self.fail(f"requires a folded interval for faq output {symbol!r}")
 
     def nested_makearray(self, node: dict[str, Any], bound: set[str]) -> Any:
         rank = len(self.own_loops)
+        # The NumPy interpreter keeps the leading zero cells of a makearray.
+        coordinates = [self.position(loop) for loop in self.own_loops]
         result: Any = 0
         for region, value in zip(node["regions"], node["values"], strict=True):
             if len(region) != rank:
@@ -469,14 +518,19 @@ class _Cell:
                     f"cannot read a nested makearray of rank {len(region)} at rank {rank}"
                 )
             tests = []
-            for loop, (lower, upper) in zip(self.own_loops, region, strict=True):
+            for coordinate, (lower, upper) in zip(coordinates, region, strict=True):
                 if type(lower) is not int or type(upper) is not int:
                     raise self.fail("requires folded integer bounds for a nested makearray")
                 tests.extend(
-                    [{"op": ">=", "args": [loop, lower]}, {"op": "<=", "args": [loop, upper]}]
+                    [
+                        {"op": ">=", "args": [coordinate, lower]},
+                        {"op": "<=", "args": [coordinate, upper]},
+                    ]
                 )
             if _op(value) == "faq" and _output(value):
-                value = self.region_faq(value, region, bound)
+                if any(lower > upper for lower, upper in region):
+                    continue
+                value = self.region_faq(value, region, coordinates, bound)
             else:
                 value = self.rewrite(value, bound)
             if tests:
@@ -486,30 +540,25 @@ class _Cell:
                 result = value
         return result
 
-    def region_faq(self, node: dict[str, Any], region: list[list[int]], bound: set[str]) -> Any:
+    def region_faq(
+        self, node: dict[str, Any], region: list[list[int]], coordinates: list[Any], bound: set[str]
+    ) -> Any:
         outputs = _output(node)
         if len(outputs) != len(self.own_loops):
             raise self.fail("requires one nested makearray region faq output per result axis")
         substitutions = {}
-        for symbol, loop, (lower, upper) in zip(outputs, self.own_loops, region, strict=True):
-            bounds = node.get("ranges", {}).get(symbol)
-            if isinstance(bounds, dict) and "from" in bounds:
-                first = 1
-            elif isinstance(bounds, list) and bounds and type(bounds[0]) is int:
-                first = bounds[0]
-            else:
-                raise self.fail(f"requires a folded region faq start for output {symbol!r}")
+        for symbol, coordinate, (lower, upper) in zip(outputs, coordinates, region, strict=True):
             # ifelse evaluates both branches in the array interpreter. Use a
             # valid region coordinate there even at cells that discard this
             # value, so a translated gather cannot go out of bounds.
             if lower == upper:
-                substitutions[symbol] = first
+                position = lower
             else:
-                position = {"op": "max", "args": [lower, {"op": "min", "args": [loop, upper]}]}
-                shift = first - lower
-                substitutions[symbol] = (
-                    {"op": "+", "args": [position, shift]} if shift else position
-                )
+                position = {
+                    "op": "max",
+                    "args": [lower, {"op": "min", "args": [coordinate, upper]}],
+                }
+            substitutions[symbol] = self.inline_coordinate(node, symbol, position, lower)
         return self.gathered_faq(node, substitutions, bound)
 
 
@@ -549,6 +598,7 @@ def _lift_makearray(
                 outputs,
                 dict(zip(own_shape, outputs, strict=True)),
                 cell.where,
+                value,
             )
             values.append(region_cell.prepend_faq(value, lift_ranges))
         else:
@@ -578,9 +628,11 @@ def _lift_equation(
 ) -> None:
     lhs, rhs = equation["lhs"], equation["rhs"]
     where = f"{where}, equation for {lhs!r}"
-    target = _target(lhs)
+    target = _target(lhs, rhs)
     if target is None:
-        raise _unsupported(where, "requires a variable, D(x), or ic(x) left-hand side")
+        raise _unsupported(
+            where, "requires a variable, an identity indexed definition, D(x), or ic(x)"
+        )
     name, kind = target
     qualified = variables.resolve(path, name)
     if qualified is None:
@@ -605,7 +657,15 @@ def _lift_equation(
         loop_axes = own_shape
     if len(set(loop_axes)) != len(loop_axes):
         raise _unsupported(where, f"an index set appears twice in the result shape {own_shape}")
-    cell = _Cell(variables, path, lift_loops, own_loops, dict(zip(loop_axes, own_loops)), where)
+    cell = _Cell(
+        variables,
+        path,
+        lift_loops,
+        own_loops,
+        dict(zip(loop_axes, own_loops)),
+        where,
+        rhs if top_outputs else None,
+    )
 
     loops = [*lift_loops, *own_loops]
     ranges = {**lift_ranges, **_from_ranges(own_loops, own_shape)}
@@ -617,6 +677,8 @@ def _lift_equation(
     else:
         new_rhs = _faq(loops, ranges, cell.rewrite(rhs, set()))
     equation["rhs"] = new_rhs
+    if kind == "indexed":
+        equation["lhs"] = name
     if kind == "D":
         equation["lhs"] = _faq(
             loops, ranges, {"op": "D", "args": [_index(name, loops)], "wrt": "t"}

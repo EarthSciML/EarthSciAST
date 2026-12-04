@@ -2119,7 +2119,9 @@ def _apply_edge_lift(
     except MountLiftError as exc:
         raise SubsystemRefError(str(exc), code=exc.code, path=pointer) from exc
 
-    parse_component = _parse_reaction_system if isinstance(component, ReactionSystem) else _parse_model
+    parse_component = (
+        _parse_reaction_system if isinstance(component, ReactionSystem) else _parse_model
+    )
     lifted = parse_component(raw)
     lifted.name = component.name
     setattr(lifted, _MOUNTED_FORM_ATTR, _DeferredForm(lambda: raw))

@@ -936,6 +936,8 @@ mod error_code_tests {
             "join_syms_unknown_symbol",
             "kernel_output_unresolved",
             "key_precision_unspecified",
+            "lift_over_invalid",
+            "lift_over_unsupported",
             "makearray_region_inverted",
             "metaparameter_name_conflict",
             "metaparameter_type_error",

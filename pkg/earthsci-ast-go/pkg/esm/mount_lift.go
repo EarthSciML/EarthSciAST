@@ -144,12 +144,27 @@ func liftJSONStrings(names []string) []any {
 	return out
 }
 
-func mountLiftTarget(raw any) (name string, derivative bool) {
+func mountLiftTarget(raw, rhs any) (name string, derivative bool) {
 	if name, ok := raw.(string); ok {
 		return name, false
 	}
 	lhs, _ := raw.(map[string]any)
 	args, _ := lhs["args"].([]any)
+	if lhs["op"] == "index" && len(args) > 1 {
+		query, _ := rhs.(map[string]any)
+		output, _ := query["output_idx"].([]any)
+		if query["op"] == "faq" && len(output) == len(args)-1 {
+			for i, symbol := range output {
+				loop, outputIsString := symbol.(string)
+				subscript, subscriptIsString := args[i+1].(string)
+				if !outputIsString || !subscriptIsString || loop != subscript {
+					return "", false
+				}
+			}
+			name, _ = args[0].(string)
+			return name, false
+		}
+	}
 	if len(args) != 1 {
 		return "", false
 	}
@@ -206,10 +221,11 @@ func liftRawLoops(seen map[string]bool, n int) []string {
 }
 
 type mountLift struct {
-	host   mountLiftHost
-	axes   []string
-	shapes mountLiftVariables
-	label  string
+	host      mountLiftHost
+	axes      []string
+	shapes    mountLiftVariables
+	indexSets map[string]any
+	label     string
 }
 
 // applyMountLiftOver runs on the extracted component after its own load and
@@ -227,7 +243,7 @@ func applyMountLiftOver(component map[string]any, axes []string, leafAxes map[st
 	}
 	// References must expose their array-role reads to the cell rewrite.
 	expandDocument(map[string]any{"models": map[string]any{"lift": component}})
-	lift := mountLift{host: host, axes: axes, shapes: mountLiftVariables{}, label: label}
+	lift := mountLift{host: host, axes: axes, shapes: mountLiftVariables{}, indexSets: leafAxes, label: label}
 	var equations []mountLiftEquation
 	collectMountLift(component, "", lift.shapes, &equations)
 	lift.inferShapes(equations)
@@ -300,7 +316,7 @@ func (l mountLift) span(raw any, scope string, axes *[]string) bool {
 func (l mountLift) inferShapes(equations []mountLiftEquation) {
 	defines := map[string]bool{}
 	for _, eq := range equations {
-		name, _ := mountLiftTarget(eq.raw["lhs"])
+		name, _ := mountLiftTarget(eq.raw["lhs"], eq.raw["rhs"])
 		if key, ok := l.shapes.resolve(eq.scope, name); ok {
 			defines[key] = true
 		}
@@ -313,7 +329,7 @@ func (l mountLift) inferShapes(equations []mountLiftEquation) {
 	for changed := true; changed; {
 		changed = false
 		for _, eq := range equations {
-			name, _ := mountLiftTarget(eq.raw["lhs"])
+			name, _ := mountLiftTarget(eq.raw["lhs"], eq.raw["rhs"])
 			key, ok := l.shapes.resolve(eq.scope, name)
 			if !ok || l.shapes[key] != nil {
 				continue
@@ -392,6 +408,13 @@ func liftOp(op string, args ...any) map[string]any {
 	return map[string]any{"op": op, "args": args}
 }
 
+func liftAddOffset(coordinate any, offset int64) any {
+	if offset == 0 {
+		return coordinate
+	}
+	return liftOp("+", coordinate, offset)
+}
+
 func liftFAQ(ranges map[string]any, output []string, expr any) map[string]any {
 	return map[string]any{"op": "faq", "args": []any{}, "ranges": ranges, "output_idx": liftJSONStrings(output), "expr": expr}
 }
@@ -404,10 +427,11 @@ func liftRanges(ranges map[string]any, output, axes []string) {
 
 type mountLiftCell struct {
 	mountLift
-	scope string
-	outer []string
-	own   []string
-	at    map[string]string
+	scope     string
+	outer     []string
+	own       []string
+	at        map[string]string
+	outputFAQ map[string]any
 }
 
 func (l mountLift) cell(scope string, outer, own, axes []string) mountLiftCell {
@@ -419,10 +443,10 @@ func (l mountLift) cell(scope string, outer, own, axes []string) mountLiftCell {
 }
 
 func (l mountLift) equation(eq map[string]any, scope string) error {
-	target, derivative := mountLiftTarget(eq["lhs"])
+	target, derivative := mountLiftTarget(eq["lhs"], eq["rhs"])
 	key, ok := l.shapes.resolve(scope, target)
 	if !ok {
-		return l.unsupported("requires a variable, D(x), or ic(x) left-hand side in system %q", scope)
+		return l.unsupported("requires a variable, an identity indexed definition, D(x), or ic(x) in system %q", scope)
 	}
 	l.label += ", equation for " + key
 	shape := l.shapes[key]
@@ -431,7 +455,8 @@ func (l mountLift) equation(eq map[string]any, scope string) error {
 	liftNames(eq["rhs"], seen)
 	loops := liftRawLoops(seen, len(l.axes)+len(shape))
 	outer, own := loops[:len(l.axes)], loops[len(l.axes):]
-	ranges, lhsRanges := map[string]any{}, map[string]any{}
+	ranges := map[string]any{}
+	var lhsRanges map[string]any
 	liftRanges(ranges, outer, l.axes)
 	node, _ := eq["rhs"].(map[string]any)
 	topOutput := liftStrings(node["output_idx"])
@@ -450,7 +475,9 @@ func (l mountLift) equation(eq map[string]any, scope string) error {
 				axes[i] = axis
 			}
 		}
-		rhs, err = l.cell(scope, outer, own, axes).prependFAQ(node, ranges)
+		cell := l.cell(scope, outer, own, axes)
+		cell.outputFAQ = node
+		rhs, err = cell.prependFAQ(node, ranges)
 		m, _ := rhs.(map[string]any)
 		lhsRanges, _ = m["ranges"].(map[string]any)
 	case node["op"] == "makearray":
@@ -465,6 +492,9 @@ func (l mountLift) equation(eq map[string]any, scope string) error {
 	}
 	if err != nil {
 		return err
+	}
+	if lhs, ok := eq["lhs"].(map[string]any); ok && lhs["op"] == "index" {
+		eq["lhs"] = target
 	}
 	if derivative {
 		output := append(slices.Clone(outer), own...)
@@ -724,6 +754,37 @@ func (c mountLiftCell) gatherFAQ(node map[string]any, bound map[string]bool, rep
 	for loop := range replacements {
 		delete(remaining, loop)
 	}
+	for symbol, raw := range remaining {
+		switch bounds := raw.(type) {
+		case []any:
+			remaining[symbol] = substituteLiftLoops(bounds, replacements)
+		case map[string]any:
+			parents := liftStrings(bounds["of"])
+			if _, explicit := bounds["of"]; !explicit {
+				axis, _ := bounds["from"].(string)
+				decl, _ := c.indexSets[axis].(map[string]any)
+				if decl["kind"] == "ragged" {
+					parents = liftStrings(decl["of"])
+				}
+			}
+			changed := false
+			for i, parent := range parents {
+				if replacement, ok := replacements[parent]; ok {
+					name, ok := replacement.(string)
+					if !ok {
+						return nil, c.unsupported("a dependent range parent must resolve to a loop name")
+					}
+					parents[i] = name
+					changed = changed || name != parent
+				}
+			}
+			if changed {
+				bounds = maps.Clone(bounds)
+				bounds["of"] = liftJSONStrings(parents)
+				remaining[symbol] = bounds
+			}
+		}
+	}
 	out["ranges"] = remaining
 	out["output_idx"] = []any{}
 	for _, field := range liftFAQFields {
@@ -760,8 +821,57 @@ func (c mountLiftCell) nestedFAQ(node map[string]any, bound map[string]bool) (an
 			return nil, c.unsupported("cannot read faq output loop %q at the result cell", loop)
 		}
 		replacements[loop] = target
+		if axis == "" {
+			coordinate, err := c.inlineCoordinate(node, loop, c.position(target), 1)
+			if err != nil {
+				return nil, err
+			}
+			replacements[loop] = coordinate
+		}
 	}
 	return c.gatherFAQ(node, bound, replacements)
+}
+
+func (c mountLiftCell) position(loop string) any {
+	ranges, _ := c.outputFAQ["ranges"].(map[string]any)
+	bounds, _ := ranges[loop].([]any)
+	if len(bounds) != 2 && len(bounds) != 3 {
+		return loop
+	}
+	start, ok := asInt64Strict(bounds[0])
+	if !ok {
+		return loop
+	}
+	if len(bounds) == 3 {
+		if step, ok := asInt64Strict(bounds[1]); ok && step != 1 {
+			return liftAddOffset(liftOp("/", liftAddOffset(loop, -start), step), 1)
+		}
+	}
+	return liftAddOffset(loop, 1-start)
+}
+
+func (c mountLiftCell) inlineCoordinate(node map[string]any, loop string, coordinate any, origin int64) (any, error) {
+	ranges, _ := node["ranges"].(map[string]any)
+	raw, present := ranges[loop]
+	if !present || liftRangeAxis(node, loop) != "" {
+		return liftAddOffset(coordinate, 1-origin), nil
+	}
+	bounds, _ := raw.([]any)
+	if len(bounds) != 2 && len(bounds) != 3 {
+		return nil, c.unsupported("unreadable range for faq output %q", loop)
+	}
+	start, startOK := asInt64Strict(bounds[0])
+	step, stepOK := int64(1), true
+	if len(bounds) == 3 {
+		step, stepOK = asInt64Strict(bounds[1])
+	}
+	if !startOK || !stepOK {
+		return nil, c.unsupported("unreadable range for faq output %q", loop)
+	}
+	if step == 1 {
+		return liftAddOffset(coordinate, start-origin), nil
+	}
+	return liftAddOffset(liftOp("*", liftAddOffset(coordinate, -origin), step), start), nil
 }
 
 func (c mountLiftCell) nestedMakearray(node map[string]any, bound map[string]bool) (any, error) {
@@ -769,6 +879,10 @@ func (c mountLiftCell) nestedMakearray(node map[string]any, bound map[string]boo
 	values, _ := node["values"].([]any)
 	if len(regions) != len(values) {
 		return nil, c.unsupported("cannot lift a makearray with different numbers of regions and values")
+	}
+	coordinates := make([]any, len(c.own))
+	for i, loop := range c.own {
+		coordinates[i] = c.position(loop)
 	}
 	var result any = 0.0
 	for i, raw := range regions {
@@ -789,15 +903,14 @@ func (c mountLiftCell) nestedMakearray(node map[string]any, bound map[string]boo
 				return nil, c.unsupported("a nested makearray region has a non-integer bound after folding")
 			}
 			starts[d] = low
-			loop := c.own[d]
-			member := liftOp("and", liftOp(">=", loop, low), liftOp("<=", loop, high))
+			member := liftOp("and", liftOp(">=", coordinates[d], low), liftOp("<=", coordinates[d], high))
 			if test == nil {
 				test = member
 			} else {
 				test = liftOp("and", test, member)
 			}
 		}
-		value, err := c.nestedRegionValue(values[i], starts, bound)
+		value, err := c.nestedRegionValue(values[i], coordinates, starts, bound)
 		if err != nil {
 			return nil, err
 		}
@@ -811,7 +924,7 @@ func (c mountLiftCell) nestedMakearray(node map[string]any, bound map[string]boo
 	return result, nil
 }
 
-func (c mountLiftCell) nestedRegionValue(raw any, starts []int64, bound map[string]bool) (any, error) {
+func (c mountLiftCell) nestedRegionValue(raw any, coordinates []any, starts []int64, bound map[string]bool) (any, error) {
 	node, _ := raw.(map[string]any)
 	output := liftStrings(node["output_idx"])
 	if node["op"] != "faq" || len(output) == 0 {
@@ -820,25 +933,13 @@ func (c mountLiftCell) nestedRegionValue(raw any, starts []int64, bound map[stri
 	if len(output) != len(c.own) {
 		return nil, c.unsupported("a nested makearray region value faq has %d outputs for a rank-%d result", len(output), len(c.own))
 	}
-	ranges, _ := node["ranges"].(map[string]any)
 	replace := make(map[string]any, len(output))
 	for i, loop := range output {
-		first := int64(1)
-		if liftRangeAxis(node, loop) == "" {
-			pair, _ := ranges[loop].([]any)
-			if len(pair) != 2 {
-				return nil, c.unsupported("cannot read range of nested makearray region value loop %q", loop)
-			}
-			var ok bool
-			first, ok = asInt64Strict(pair[0])
-			if !ok {
-				return nil, c.unsupported("a nested makearray region value faq range has a non-integer start")
-			}
+		coordinate, err := c.inlineCoordinate(node, loop, coordinates[i], starts[i])
+		if err != nil {
+			return nil, err
 		}
-		replace[loop] = c.own[i]
-		if shift := first - starts[i]; shift != 0 {
-			replace[loop] = liftOp("+", c.own[i], shift)
-		}
+		replace[loop] = coordinate
 	}
 	return c.gatherFAQ(node, bound, replace)
 }
@@ -894,7 +995,7 @@ func (c mountLiftCell) wholeRegionValue(raw any, ranges map[string]any, dims []a
 		for axis, loop := range c.at {
 			at[axis] = output[slices.Index(c.own, loop)]
 		}
-		c.at, c.own = at, output
+		c.at, c.own, c.outputFAQ = at, output, node
 		return c.prependFAQ(node, ranges)
 	}
 	regionRanges := maps.Clone(ranges)

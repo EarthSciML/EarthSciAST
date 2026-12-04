@@ -24,6 +24,46 @@ function model(file: EsmFile, name: string): Model {
 }
 
 describe('mount-edge lift_over', () => {
+  it('gathers an offset FAQ through an identity indexed definition', () => {
+    const file = mount(
+      {
+        ...host,
+        index_sets: { x: interval(2) },
+        models: { Col: { ref: 'leaf.esm', lift_over: ['x'] } },
+      },
+      {
+        'leaf.esm': {
+          ...leaf,
+          index_sets: { lev: interval(3) },
+          models: {
+            Column: {
+              variables: { y: { ...unknown, shape: ['lev'] } },
+              equations: [
+                {
+                  lhs: { op: 'index', args: ['y', 'l'] },
+                  rhs: {
+                    op: 'faq',
+                    output_idx: ['l'],
+                    ranges: { l: { from: 'lev' } },
+                    expr: {
+                      op: 'faq',
+                      output_idx: ['k'],
+                      ranges: { k: [2, 4] },
+                      expr: 'k',
+                    },
+                  },
+                },
+              ],
+            },
+          },
+        },
+      },
+    )
+    const equation = model(file, 'Col').equations[0]
+    expect(equation.lhs).toBe('y')
+    expect(equation.rhs).toMatchObject({ expr: { op: '+', args: ['l', 1] } })
+  })
+
   it('rewrites the shared fixture through loading, flattening and emit', () => {
     const file = loadPath(`${fixture}/host.esm`, { onUnitWarning: () => {} })
     resolveSubsystemRefsSync(file, fixture)

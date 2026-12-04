@@ -1065,16 +1065,16 @@ fn apply_edge_lift_over(
     if !edge.contains_key(crate::lift_over::LIFT_OVER_KEY) {
         return Ok(());
     }
-    let leaf_axes: HashSet<String> = leaf
+    let empty = Map::new();
+    let leaf_index_sets = leaf
         .doc
         .get("index_sets")
         .and_then(|v| v.as_object())
-        .map(|o| o.keys().cloned().collect())
-        .unwrap_or_default();
+        .unwrap_or(&empty);
     crate::lift_over::apply_mount_lift_over(
         component,
         edge,
-        &leaf_axes,
+        leaf_index_sets,
         &crate::lift_over::LiftHost {
             index_sets: scope.host_index_sets,
             env: scope.merge_env,

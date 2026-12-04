@@ -100,11 +100,11 @@ pub(crate) mod display;
 pub(crate) mod document;
 pub(crate) mod edit;
 pub(crate) mod elementwise_lift;
-pub(crate) mod lift_over;
 pub(crate) mod error;
 pub(crate) mod faq;
 pub(crate) mod ic_migration;
 pub(crate) mod initialization;
+pub(crate) mod lift_over;
 pub(crate) mod old_spellings;
 // The tier-2 EXTENSION SEAM (API_SPEC.md §3): the one deliberately-named place
 // where a Rust-only internal is handed to a caller. Everything reachable from

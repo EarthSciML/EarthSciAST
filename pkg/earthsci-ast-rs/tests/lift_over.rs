@@ -8,9 +8,8 @@
 //! column's inputs. And the refusals.
 #![cfg(not(target_arch = "wasm32"))]
 
-use earthsci_ast::{
-    Compiler, ProblemOptions, esm_problem, load_path, load_string, rhs_program,
-};
+use earthsci_ast::{Compiler, ProblemOptions, esm_problem, load_path, load_string, rhs_program};
+use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -64,7 +63,12 @@ fn host_inputs() -> (serde_json::Value, serde_json::Value) {
 }
 
 /// The column document alone, its inputs set to column `(i, j)` of the host.
-fn column_alone(f: &serde_json::Value, t: &serde_json::Value, i: usize, j: usize) -> earthsci_ast::EsmFile {
+fn column_alone(
+    f: &serde_json::Value,
+    t: &serde_json::Value,
+    i: usize,
+    j: usize,
+) -> earthsci_ast::EsmFile {
     let mut col: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(fixture("column.esm")).unwrap()).unwrap();
     let vars = &mut col["models"]["Col"]["variables"];
@@ -142,7 +146,130 @@ fn a_repeated_lift_axis_is_refused() {
     let err = load_string(&host_with_lift(serde_json::json!(["x", "x"]))).unwrap_err();
     let text = err.to_string();
     assert!(
-        text.contains("lift_over_invalid") || text.contains("uniqueItems") || text.contains("unique"),
+        text.contains("lift_over_invalid")
+            || text.contains("uniqueItems")
+            || text.contains("unique"),
         "{text}"
+    );
+}
+
+fn mount_column(index_sets: Value, variables: Value, equations: Value) -> earthsci_ast::EsmFile {
+    let dir = tempfile::tempdir().unwrap();
+    let column = json!({
+        "esm": "2.4.0", "metadata": {"name": "Column"},
+        "index_sets": index_sets,
+        "models": {"Col": {"variables": variables, "equations": equations}}
+    });
+    std::fs::write(dir.path().join("column.esm"), column.to_string()).unwrap();
+    let host = json!({
+        "esm": "2.4.0", "metadata": {"name": "Host"},
+        "metaparameters": {"N": {"type": "integer", "default": 1}},
+        "index_sets": {"x": {"kind": "interval", "size": {"op": "+", "args": ["N", 1]}}},
+        "models": {"Col": {"ref": "column.esm", "lift_over": ["x"]}}
+    });
+    let path = dir.path().join("host.esm");
+    std::fs::write(&path, host.to_string()).unwrap();
+    load_path(path).expect("lifted column loads")
+}
+
+#[test]
+fn preserves_nested_origins_shadowing_and_whole_array_derivatives() {
+    let file = mount_column(
+        json!({"lev": {"kind": "interval", "size": 3}}),
+        json!({
+            "shifted": {"type": "unknown", "shape": ["lev"], "default": 0},
+            "shadowed": {"type": "unknown", "shape": ["lev"], "default": 0},
+            "whole": {"type": "unknown", "shape": ["lev"], "default": 0}
+        }),
+        json!([
+            {
+                "lhs": {"op": "D", "args": ["shifted"], "wrt": "t"},
+                "rhs": {"op": "+", "args": [
+                    {"op": "makearray", "regions": [[[2, 4]]], "values": [7]},
+                    {"op": "faq", "output_idx": ["k"], "ranges": {"k": [2, 4]}, "expr": "k"}
+                ]}
+            },
+            {
+                "lhs": {"op": "D", "args": ["shadowed"], "wrt": "t"},
+                "rhs": {"op": "faq", "output_idx": ["j"], "ranges": {"j": {"from": "lev"}},
+                    "expr": {"op": "faq", "output_idx": ["k"], "ranges": {"k": {"from": "lev"}},
+                        "expr": {"op": "faq", "output_idx": [], "ranges": {"j": [1, 2]},
+                            "expr": {"op": "+", "args": ["k", "j"]}}}}
+            },
+            {
+                "lhs": {"op": "D", "args": ["whole"], "wrt": "t"},
+                "rhs": {"op": "makearray", "regions": [[[1, 3]]], "values": [8]}
+            }
+        ]),
+    );
+    for compiler in [Compiler::Interpreter, Compiler::Native] {
+        let du = rhs(&file, compiler);
+        assert_eq!(du["Col.shifted"], [9.0, 9.0, 10.0, 10.0, 11.0, 11.0]);
+        assert_eq!(du["Col.shadowed"], [5.0, 5.0, 7.0, 7.0, 9.0, 9.0]);
+        assert_eq!(du["Col.whole"], [8.0; 6]);
+    }
+}
+
+#[test]
+fn infers_shapes_with_scalar_inputs_and_canonicalizes_indexed_definitions() {
+    let file = mount_column(
+        json!({"lev": {"kind": "interval", "size": 3}}),
+        json!({
+            "profile": {"type": "parameter", "shape": ["lev"], "default": [1, 2, 3]},
+            "gain": {"type": "parameter", "default": 2},
+            "scaled": {"type": "unknown"},
+            "indexed": {"type": "unknown"}
+        }),
+        json!([
+            {"lhs": "scaled", "rhs": {"op": "*", "args": ["gain", "profile"]}},
+            {"lhs": {"op": "index", "args": ["indexed", "k"]},
+             "rhs": {"op": "faq", "output_idx": ["k"], "ranges": {"k": {"from": "lev"}},
+                     "expr": {"op": "index", "args": ["scaled", "k"]}}}
+        ]),
+    );
+    let emitted: Value = serde_json::from_str(&earthsci_ast::to_json(&file).unwrap()).unwrap();
+    let component = &emitted["models"]["Col"];
+    assert_eq!(
+        component["variables"]["profile"]["default"],
+        json!([[1.0, 2.0, 3.0], [1.0, 2.0, 3.0]])
+    );
+    assert_eq!(
+        component["variables"]["scaled"]["shape"],
+        json!(["x", "lev"])
+    );
+    assert_eq!(
+        component["variables"]["indexed"]["shape"],
+        json!(["x", "lev"])
+    );
+    assert_eq!(component["equations"][1]["lhs"], "indexed");
+}
+
+#[test]
+fn gathered_faq_retains_the_ragged_range_parent_in_scope() {
+    let file = mount_column(
+        json!({
+            "lev": {"kind": "interval", "size": 3},
+            "neighbors": {
+                "kind": "ragged", "of": ["lev"], "offsets": "counts", "values": "neighbors"
+            }
+        }),
+        json!({
+            "y": {"type": "unknown", "shape": ["lev"]},
+            "counts": {"type": "parameter", "shape": ["lev"]},
+            "neighbors": {"type": "parameter", "shape": ["lev", "neighbors"]}
+        }),
+        json!([{
+            "lhs": "y",
+            "rhs": {"op": "faq", "output_idx": ["j"], "ranges": {"j": {"from": "lev"}},
+                "expr": {"op": "faq", "output_idx": ["lev"],
+                    "ranges": {"lev": {"from": "lev"}, "n": {"from": "neighbors"}},
+                    "expr": {"op": "index", "args": ["neighbors", "lev", "n"]}}}
+        }]),
+    );
+    let emitted: Value = serde_json::from_str(&earthsci_ast::to_json(&file).unwrap()).unwrap();
+    let body = &emitted["models"]["Col"]["equations"][0]["rhs"]["expr"];
+    assert_eq!(
+        body["ranges"]["n"],
+        json!({"from": "neighbors", "of": ["j"]})
     );
 }

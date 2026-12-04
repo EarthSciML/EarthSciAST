@@ -78,7 +78,7 @@ function _apply_mount_lift(component, raw_axes, leaf_sets, host_sets, env, where
     end
 
     for (path, eq) in equations
-        _mount_lift_equation!(eq, path, shapes, axes, axis_size, where)
+        _mount_lift_equation!(eq, path, shapes, leaf_sets, axes, axis_size, where)
     end
     return lifted
 end
@@ -109,10 +109,14 @@ _lift_outputs(e) = String[s for s in _raw_get(e, "output_idx", String[])]
 _lift_ranges(e) = _raw_get(e, "ranges", OrderedDict{String, Any}())
 _lift_from(e, loop) = _raw_get(get(_lift_ranges(e), loop, nothing), "from", nothing)
 
-function _mount_lift_target(lhs)
+function _mount_lift_target(lhs, rhs)
     lhs isa AbstractString && return (String(lhs), "")
     op = _lift_op(lhs)
     args = _raw_get(lhs, "args", [])
+    if op == "index" && length(args) > 1 && all(a -> a isa AbstractString, args) &&
+            _lift_op(rhs) == "faq" && args[2:end] == _lift_outputs(rhs)
+        return (String(first(args)), "indexed")
+    end
     if op in ("D", "ic") && length(args) == 1 && only(args) isa AbstractString
         (op == "ic" || _raw_get(lhs, "wrt", "t") == "t") && return (String(only(args)), op)
     end
@@ -135,7 +139,7 @@ function _mount_lift_shapes(component)
     end
     defined = Set{String}()
     for (path, eq) in equations
-        target, _ = _mount_lift_target(get(eq, "lhs", nothing))
+        target, _ = _mount_lift_target(get(eq, "lhs", nothing), get(eq, "rhs", nothing))
         target === nothing && continue
         key = _mount_lift_resolve(pending, path, target)
         key === nothing || push!(defined, key)
@@ -148,7 +152,7 @@ function _mount_lift_shapes(component)
     while true
         changed = false
         for (path, eq) in equations
-            target, _ = _mount_lift_target(get(eq, "lhs", nothing))
+            target, _ = _mount_lift_target(get(eq, "lhs", nothing), get(eq, "rhs", nothing))
             target === nothing && continue
             key = _mount_lift_resolve(pending, path, target)
             (key === nothing || pending[key] !== nothing) && continue
@@ -212,11 +216,14 @@ struct _MountLiftCell
     own_loops::Vector{String}
     at::Dict{String, String}
     where::String
+    index_sets
+    output_faq
 end
 
-function _mount_lift_cell(shapes, path, lift_loops, own_loops, own_axes, where)
+function _mount_lift_cell(shapes, path, lift_loops, own_loops, own_axes, where, index_sets, output_faq = nothing)
     return _MountLiftCell(
-        shapes, path, lift_loops, own_loops, Dict{String, String}(zip(own_axes, own_loops)), where
+        shapes, path, lift_loops, own_loops, Dict{String, String}(zip(own_axes, own_loops)),
+        where, index_sets, output_faq
     )
 end
 
@@ -365,7 +372,8 @@ function _lift_gather_faq(cell, node, outputs, substitution, bound)
     out = copy(node)
     out["output_idx"] = String[]
     out["ranges"] = OrderedDict{String, Any}(
-        k => v for (k, v) in pairs(_lift_ranges(node)) if !(k in outputs)
+        k => _lift_substitute_range(cell, v, substitution)
+            for (k, v) in pairs(_lift_ranges(node)) if !(k in outputs)
     )
     for key in _MOUNT_LIFT_FAQ_KEYS
         haskey(node, key) && (out[key] = _lift_substitute(node[key], substitution))
@@ -379,6 +387,57 @@ function _lift_gather_faq(cell, node, outputs, substitution, bound)
     return _lift_faq_body(cell, out, inner)
 end
 
+function _lift_substitute_range(cell, range, substitutions)
+    range isa AbstractVector && return _lift_substitute(range, substitutions)
+    range isa AbstractDict || return range
+    parents = get(range, "of", nothing)
+    if parents === nothing
+        declaration = _raw_get(cell.index_sets, get(range, "from", ""), nothing)
+        if _raw_get(declaration, "kind", nothing) == "ragged"
+            parents = _raw_get(declaration, "of", nothing)
+        end
+    end
+    parents === nothing && return range
+    replaced = _lift_substitute(parents, substitutions)
+    all(p -> p isa AbstractString, replaced) ||
+        _mount_lift_fail(cell.where, "a dependent range parent must resolve to a loop name")
+    replaced == parents && return range
+    out = copy(range)
+    out["of"] = replaced
+    return out
+end
+
+_lift_offset(coordinate, offset) = iszero(offset) ? coordinate : _lift_expr("+", coordinate, offset)
+
+function _lift_position(cell, loop)
+    bounds = get(_lift_ranges(cell.output_faq), loop, nothing)
+    if bounds isa AbstractVector && length(bounds) in (2, 3) && first(bounds) isa Integer
+        start = first(bounds)
+        step = length(bounds) == 3 ? bounds[2] : 1
+        if step isa Integer && step != 1
+            return _lift_offset(_lift_expr("/", _lift_offset(loop, -start), step), 1)
+        end
+        return _lift_offset(loop, 1 - start)
+    end
+    return loop
+end
+
+function _lift_inline_coordinate(cell, node, symbol, coordinate, origin)
+    bounds = get(_lift_ranges(node), symbol, nothing)
+    if bounds === nothing || _lift_from(node, symbol) !== nothing
+        return _lift_offset(coordinate, 1 - origin)
+    end
+    if bounds isa AbstractVector && length(bounds) in (2, 3)
+        start = first(bounds)
+        step = length(bounds) == 3 ? bounds[2] : 1
+        if start isa Integer && step isa Integer
+            return step == 1 ? _lift_offset(coordinate, start - origin) :
+                _lift_offset(_lift_expr("*", _lift_offset(coordinate, -origin), step), start)
+        end
+    end
+    return _mount_lift_fail(cell.where, "unreadable range for FAQ output '$symbol'")
+end
+
 function _lift_nested_faq(cell, node, bound)
     outputs = _lift_outputs(node)
     isempty(outputs) && return _lift_faq_body(cell, node, bound)
@@ -388,7 +447,8 @@ function _lift_nested_faq(cell, node, bound)
         target = axis !== nothing ? get(cell.at, axis, nothing) :
             length(outputs) == length(cell.own_loops) ? cell.own_loops[i] : nothing
         target === nothing && _mount_lift_fail(cell.where, "cannot gather an array-valued `faq` without a corresponding result axis")
-        substitution[loop] = target
+        substitution[loop] = axis === nothing ?
+            _lift_inline_coordinate(cell, node, loop, _lift_position(cell, target), 1) : target
     end
     return _lift_gather_faq(cell, node, outputs, substitution, bound)
 end
@@ -396,15 +456,18 @@ end
 # A nested makearray is read positionally. Later regions take precedence,
 # and a region's output FAQ is indexed relative to the region's origin.
 function _lift_nested_makearray(cell, node, bound)
+    coordinates = [_lift_position(cell, loop) for loop in cell.own_loops]
     value = 0.0
     for (region, filling) in zip(node["regions"], node["values"])
         length(region) == length(cell.own_loops) ||
             _mount_lift_fail(cell.where, "nested `makearray` rank differs from the result rank")
         test = nothing
-        for (loop, bounds) in zip(cell.own_loops, region)
+        for (coordinate, bounds) in zip(coordinates, region)
             length(bounds) == 2 && all(n -> n isa Integer && !(n isa Bool), bounds) ||
                 _mount_lift_fail(cell.where, "nested `makearray` has a region without folded integer bounds")
-            inside = _lift_expr("and", _lift_expr(">=", loop, first(bounds)), _lift_expr("<=", loop, last(bounds)))
+            inside = _lift_expr(
+                "and", _lift_expr(">=", coordinate, first(bounds)), _lift_expr("<=", coordinate, last(bounds))
+            )
             test = test === nothing ? inside : _lift_expr("and", test, inside)
         end
         outputs = _lift_op(filling) == "faq" ? _lift_outputs(filling) : String[]
@@ -414,17 +477,8 @@ function _lift_nested_makearray(cell, node, bound)
             length(outputs) == length(region) ||
                 _mount_lift_fail(cell.where, "nested `makearray` region FAQ rank differs from the result rank")
             substitution = Dict{String, Any}()
-            for (sym, loop, bounds) in zip(outputs, cell.own_loops, region)
-                range = get(_lift_ranges(filling), sym, nothing)
-                first_index = if range isa AbstractVector && !isempty(range)
-                    first(range)
-                elseif _raw_haskey(range, "from")
-                    1
-                end
-                first_index isa Integer && !(first_index isa Bool) ||
-                    _mount_lift_fail(cell.where, "cannot read the start of region FAQ loop '$sym'")
-                shift = first_index - first(bounds)
-                substitution[sym] = iszero(shift) ? loop : _lift_expr("+", loop, shift)
+            for (sym, coordinate, bounds) in zip(outputs, coordinates, region)
+                substitution[sym] = _lift_inline_coordinate(cell, filling, sym, coordinate, first(bounds))
             end
             _lift_gather_faq(cell, filling, outputs, substitution, bound)
         end
@@ -462,12 +516,14 @@ function _lift_whole_makearray(cell, node, own_axes, lifted_ranges, axis_size, u
             outputs = _lift_outputs(filling)
             length(outputs) == count ||
                 _mount_lift_fail(cell.where, "whole `makearray` region FAQ must have one output loop per result axis")
-            region_cell = _mount_lift_cell(cell.shapes, cell.path, cell.lift_loops, outputs, own_axes, cell.where)
+            region_cell = _mount_lift_cell(
+                cell.shapes, cell.path, cell.lift_loops, outputs, own_axes, cell.where, cell.index_sets, filling
+            )
             return _lift_prepend_faq(region_cell, filling, lifted_ranges)
         end
         all(b -> length(b) == 2 && first(b) isa Integer && first(b) == last(b), region) ||
             _mount_lift_fail(cell.where, "a scalar `makearray` region value requires a single cell along each original axis")
-        scalar_cell = _mount_lift_cell(cell.shapes, cell.path, cell.lift_loops, String[], String[], cell.where)
+        scalar_cell = _mount_lift_cell(cell.shapes, cell.path, cell.lift_loops, String[], String[], cell.where, cell.index_sets)
         ranges = merge(lifted_ranges, OrderedDict{String, Any}(zip(cell.own_loops, region)))
         return _lift_faq(
             _lift_at_cell(scalar_cell, filling), vcat(cell.lift_loops, cell.own_loops), ranges
@@ -476,11 +532,11 @@ function _lift_whole_makearray(cell, node, own_axes, lifted_ranges, axis_size, u
     return out
 end
 
-function _mount_lift_equation!(eq, path, shapes, axes, axis_size, mount_noun)
+function _mount_lift_equation!(eq, path, shapes, index_sets, axes, axis_size, mount_noun)
     lhs, rhs = eq["lhs"], eq["rhs"]
-    target, kind = _mount_lift_target(lhs)
+    target, kind = _mount_lift_target(lhs, rhs)
     where = "$mount_noun, equation for $(repr(lhs))"
-    target === nothing && _mount_lift_fail(where, "requires a variable, `D(x)` or `ic(x)` on the left-hand side")
+    target === nothing && _mount_lift_fail(where, "requires a variable, an identity indexed definition, `D(x)`, or `ic(x)`")
     key = _mount_lift_resolve(shapes, path, target)
     key === nothing && _mount_lift_fail(where, "requires a component variable on the left-hand side")
     own_axes = shapes[key]
@@ -496,11 +552,11 @@ function _mount_lift_equation!(eq, path, shapes, axes, axis_size, mount_noun)
         length(own_loops) == length(own_axes) ||
             _mount_lift_fail(where, "right-hand-side FAQ output rank differs from the result rank")
         read_axes = String[something(_lift_from(rhs, l), a) for (l, a) in zip(own_loops, own_axes)]
-        cell = _mount_lift_cell(shapes, path, lift_loops, own_loops, read_axes, where)
+        cell = _mount_lift_cell(shapes, path, lift_loops, own_loops, read_axes, where, index_sets, rhs)
         _lift_prepend_faq(cell, rhs, lifted_ranges)
     else
         allunique(own_axes) || _mount_lift_fail(where, "cannot gather a result shaped over the same axis twice")
-        cell = _mount_lift_cell(shapes, path, lift_loops, own_loops, own_axes, where)
+        cell = _mount_lift_cell(shapes, path, lift_loops, own_loops, own_axes, where, index_sets)
         if _lift_op(rhs) == "makearray"
             _lift_whole_makearray(cell, rhs, own_axes, lifted_ranges, axis_size, used)
         else
@@ -509,6 +565,7 @@ function _mount_lift_equation!(eq, path, shapes, axes, axis_size, mount_noun)
         end
     end
     eq["rhs"] = lifted_rhs
+    kind == "indexed" && (eq["lhs"] = target)
     if kind == "D"
         output = vcat(lift_loops, own_loops)
         ranges = get(lifted_rhs, "ranges", nothing)

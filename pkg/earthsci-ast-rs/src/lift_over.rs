@@ -48,14 +48,19 @@ pub(crate) struct LiftHost<'a> {
 }
 
 /// Read and validate an edge's `lift_over`. `None` when absent.
-fn read_axes(edge: &Map<String, Value>, noun: &str) -> Result<Option<Vec<String>>, DiagnosticError> {
+fn read_axes(
+    edge: &Map<String, Value>,
+    noun: &str,
+) -> Result<Option<Vec<String>>, DiagnosticError> {
     let Some(raw) = edge.get(LIFT_OVER_KEY) else {
         return Ok(None);
     };
     let bad = |why: &str| {
         err(
             codes::LIFT_OVER_INVALID,
-            format!("{noun}: `lift_over` {why} (esm-spec §4.7 \"Lifting a mounted component over index sets\")"),
+            format!(
+                "{noun}: `lift_over` {why} (esm-spec §4.7 \"Lifting a mounted component over index sets\")"
+            ),
         )
     };
     let arr = raw
@@ -87,12 +92,13 @@ struct VarInfo {
 }
 
 /// The variable table and the effective (declared or inferred) shapes.
-struct Table {
+struct Table<'a> {
     vars: HashMap<String, VarInfo>,
     shapes: HashMap<String, Vec<String>>,
+    index_sets: &'a Map<String, Value>,
 }
 
-impl Table {
+impl Table<'_> {
     /// Resolve `name`, read in the system at `path`, to a component variable
     /// key: the current system first, then each enclosing one.
     fn resolve(&self, path: &[String], name: &str) -> Option<String> {
@@ -150,11 +156,12 @@ fn collect_vars(sys: &Value, path: &mut Vec<String>, out: &mut HashMap<String, V
 #[derive(Clone, Copy, PartialEq)]
 enum LhsKind {
     Name,
+    IndexedName,
     Deriv,
     Ic,
 }
 
-fn lhs_target(lhs: &Value) -> Option<(String, LhsKind)> {
+fn lhs_target(lhs: &Value, rhs: &Value) -> Option<(String, LhsKind)> {
     match lhs {
         Value::String(s) => Some((s.clone(), LhsKind::Name)),
         Value::Object(o) => {
@@ -162,8 +169,15 @@ fn lhs_target(lhs: &Value) -> Option<(String, LhsKind)> {
             let args = o.get("args")?.as_array()?;
             let first = args.first()?.as_str()?;
             match op {
+                "index" if args.len() > 1 && op_of(rhs) == Some("faq") => {
+                    let outputs = rhs.get("output_idx")?.as_array()?;
+                    (outputs.as_slice() == &args[1..] && outputs.iter().all(Value::is_string))
+                        .then(|| (first.to_string(), LhsKind::IndexedName))
+                }
                 "D" if args.len() == 1
-                    && o.get("wrt").and_then(Value::as_str).is_none_or(|w| w == "t") =>
+                    && o.get("wrt")
+                        .and_then(Value::as_str)
+                        .is_none_or(|w| w == "t") =>
                 {
                     Some((first.to_string(), LhsKind::Deriv))
                 }
@@ -245,9 +259,17 @@ fn from_range(set: &str) -> Value {
     json!({"from": set})
 }
 
+fn add_offset(coordinate: Value, offset: i64) -> Value {
+    if offset == 0 {
+        coordinate
+    } else {
+        json!({"op": "+", "args": [coordinate, offset]})
+    }
+}
+
 /// The rewrite of one equation's right-hand side at the cell.
 struct Cell<'a> {
-    table: &'a Table,
+    table: &'a Table<'a>,
     path: &'a [String],
     /// The loop symbols over the lift axes, in `lift_over` order.
     q: &'a [String],
@@ -256,6 +278,7 @@ struct Cell<'a> {
     /// The result's own axes' loop symbols, in shape order (for the positional
     /// reads of an anonymous `makearray`).
     own: &'a [String],
+    output_faq: Option<&'a Map<String, Value>>,
     what: &'a str,
 }
 
@@ -273,11 +296,9 @@ impl Cell<'_> {
 
     /// A component variable read bare, at the cell.
     fn gather(&self, written: &str, key: &str) -> Result<Value, DiagnosticError> {
-        let shape = self
-            .table
-            .shapes
-            .get(key)
-            .ok_or_else(|| self.fail(format!("the shape of '{written}' could not be determined")))?;
+        let shape = self.table.shapes.get(key).ok_or_else(|| {
+            self.fail(format!("the shape of '{written}' could not be determined"))
+        })?;
         let mut subs: Vec<Value> = self.qs().collect();
         for axis in shape {
             let l = self.at.get(axis).ok_or_else(|| {
@@ -328,6 +349,14 @@ impl Cell<'_> {
                 }
                 Some(_) => {
                     let mut out = o.clone();
+                    let mut inner;
+                    let bound = if let Some(name) = integral_binder(o) {
+                        inner = bound.clone();
+                        inner.insert(name.to_string());
+                        &inner
+                    } else {
+                        bound
+                    };
                     for k in ["args", "expr", "filter", "key", "lower", "upper"] {
                         if let Some(x) = o.get(k) {
                             out.insert(k.to_string(), self.rewrite(x, bound)?);
@@ -359,7 +388,11 @@ impl Cell<'_> {
         o: &Map<String, Value>,
         bound: &HashSet<String>,
     ) -> Result<Value, DiagnosticError> {
-        let args = o.get("args").and_then(Value::as_array).cloned().unwrap_or_default();
+        let args = o
+            .get("args")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
         let Some(base) = args.first() else {
             return Ok(Value::Object(o.clone()));
         };
@@ -369,7 +402,9 @@ impl Cell<'_> {
             .collect::<Result<_, _>>()?;
         let mut out = o.clone();
         let new_args: Vec<Value> = match base {
-            Value::String(n) if !bound.contains(n) && self.table.resolve(self.path, n).is_some() => {
+            Value::String(n)
+                if !bound.contains(n) && self.table.resolve(self.path, n).is_some() =>
+            {
                 let mut a = vec![base.clone()];
                 a.extend(self.qs());
                 a.extend(subs);
@@ -397,6 +432,10 @@ impl Cell<'_> {
         let mut inner = bound.clone();
         if let Some(r) = o.get("ranges").and_then(Value::as_object) {
             inner.extend(r.keys().cloned());
+        }
+        inner.extend(output_idx(o));
+        if let Some(name) = integral_binder(o) {
+            inner.insert(name.to_string());
         }
         inner
     }
@@ -430,11 +469,15 @@ impl Cell<'_> {
         if outs.is_empty() {
             return Ok(Value::Object(self.rewrite_faq_fields(o, bound)?));
         }
-        let mut renames: HashMap<String, String> = HashMap::new();
+        let mut substitutions = HashMap::new();
         for (d, sym) in outs.iter().enumerate() {
             let target = match range_from(o, sym) {
                 Some(axis) => self.at.get(&axis).cloned(),
-                None => self.own.get(d).cloned().filter(|_| outs.len() == self.own.len()),
+                None => self
+                    .own
+                    .get(d)
+                    .cloned()
+                    .filter(|_| outs.len() == self.own.len()),
             };
             let target = target.ok_or_else(|| {
                 self.fail(format!(
@@ -442,29 +485,68 @@ impl Cell<'_> {
                      axis the result is read at"
                 ))
             })?;
-            renames.insert(sym.clone(), target);
-        }
-        let mut stripped = o.clone();
-        stripped.insert("output_idx".to_string(), Value::Array(vec![]));
-        if let Some(Value::Object(r)) = stripped.get_mut("ranges") {
-            for sym in &outs {
-                r.remove(sym);
+            let mut coordinate = json!(target);
+            if range_from(o, sym).is_none() {
+                coordinate = self.inline_coordinate(o, sym, self.position(&target), 1)?;
             }
+            substitutions.insert(sym.clone(), coordinate);
         }
-        for k in ["expr", "filter", "key"] {
-            if let Some(x) = stripped.get(k).cloned() {
-                stripped.insert(k.to_string(), rename_syms(&x, &renames));
-            }
+        self.gather_faq(o, &substitutions, bound)
+    }
+
+    /// Anonymous operands use array positions even when the result's own
+    /// loop is written as an interval starting away from one.
+    fn position(&self, symbol: &str) -> Value {
+        let coordinate = json!(symbol);
+        let Some(bounds) = self
+            .output_faq
+            .and_then(|faq| faq.get("ranges"))
+            .and_then(|ranges| ranges.get(symbol))
+            .and_then(Value::as_array)
+        else {
+            return coordinate;
+        };
+        let Some(start) = bounds.first().and_then(Value::as_i64) else {
+            return coordinate;
+        };
+        if bounds.len() == 3
+            && let Some(step) = bounds[1].as_i64()
+            && step != 1
+        {
+            return add_offset(
+                json!({"op": "/", "args": [add_offset(coordinate, -start), step]}),
+                1,
+            );
         }
-        let no_ranges = stripped
-            .get("ranges")
-            .and_then(Value::as_object)
-            .is_none_or(Map::is_empty);
-        if no_ranges && !stripped.contains_key("filter") {
-            let body = stripped.get("expr").cloned().unwrap_or(Value::Null);
-            return self.rewrite(&body, bound);
+        add_offset(coordinate, 1 - start)
+    }
+
+    fn inline_coordinate(
+        &self,
+        faq: &Map<String, Value>,
+        symbol: &str,
+        coordinate: Value,
+        origin: i64,
+    ) -> Result<Value, DiagnosticError> {
+        let Some(range) = faq.get("ranges").and_then(|r| r.get(symbol)) else {
+            return Ok(add_offset(coordinate, 1 - origin));
+        };
+        if range.get("from").is_some() {
+            return Ok(add_offset(coordinate, 1 - origin));
         }
-        Ok(Value::Object(self.rewrite_faq_fields(&stripped, bound)?))
+        let (start, step) = match range.as_array().map(Vec::as_slice) {
+            Some([start, _]) => (start.as_i64(), Some(1)),
+            Some([start, step, _]) => (start.as_i64(), step.as_i64()),
+            _ => (None, None),
+        };
+        match (start, step) {
+            (Some(start), Some(1)) => Ok(add_offset(coordinate, start - origin)),
+            (Some(start), Some(step)) => Ok(add_offset(
+                json!({"op": "*", "args": [add_offset(coordinate, -origin), step]}),
+                start,
+            )),
+            _ => Err(self.fail(format!("unreadable range for FAQ output loop '{symbol}'"))),
+        }
     }
 
     /// A `makearray` nested inside an expression, read at the cell. It is
@@ -482,23 +564,33 @@ impl Cell<'_> {
         o: &Map<String, Value>,
         bound: &HashSet<String>,
     ) -> Result<Value, DiagnosticError> {
-        let regions = o.get("regions").and_then(Value::as_array).cloned().unwrap_or_default();
-        let values = o.get("values").and_then(Value::as_array).cloned().unwrap_or_default();
+        let regions = o
+            .get("regions")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let values = o
+            .get("values")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
         let rank = self.own.len();
-        let mut acc = json!(0.0);
-        for (r, v) in regions.iter().zip(&values) {
-            let dims = r.as_array().cloned().unwrap_or_default();
+        let mut origins = vec![i64::MAX; rank];
+        let mut boxes = Vec::with_capacity(regions.len());
+        for region in &regions {
+            let dims = region.as_array().map(Vec::as_slice).unwrap_or_default();
             if dims.len() != rank {
                 return Err(self.fail(format!(
                     "a nested `makearray` region of rank {} read where the result has rank {rank}",
                     dims.len()
                 )));
             }
-            let mut starts = Vec::with_capacity(rank);
-            let mut test: Option<Value> = None;
+            let mut bounds = Vec::with_capacity(rank);
             for (d, b) in dims.iter().enumerate() {
                 let (lo, hi) = match b.as_array().map(Vec::as_slice) {
-                    Some([lo, hi]) if lo.is_i64() && hi.is_i64() => (lo.clone(), hi.clone()),
+                    Some([lo, hi]) if lo.is_i64() && hi.is_i64() => {
+                        (lo.as_i64().unwrap(), hi.as_i64().unwrap())
+                    }
                     _ => {
                         return Err(self.fail(
                             "a nested `makearray` region bound is not an integer after the \
@@ -507,10 +599,23 @@ impl Cell<'_> {
                         ));
                     }
                 };
-                starts.push(lo.as_i64().unwrap_or(1));
-                let l = json!(self.own[d]);
+                bounds.push((lo, hi));
+                origins[d] = origins[d].min(lo);
+            }
+            boxes.push(bounds);
+        }
+        let coordinates: Vec<Value> = self
+            .own
+            .iter()
+            .zip(origins)
+            .map(|(loop_name, origin)| add_offset(self.position(loop_name), origin - 1))
+            .collect();
+        let mut acc = json!(0.0);
+        for (bounds, v) in boxes.iter().zip(&values) {
+            let mut test: Option<Value> = None;
+            for (l, (lo, hi)) in coordinates.iter().zip(bounds) {
                 let inside = json!({"op": "and", "args": [
-                    {"op": ">=", "args": [l.clone(), lo]},
+                    {"op": ">=", "args": [l, lo]},
                     {"op": "<=", "args": [l, hi]},
                 ]});
                 test = Some(match test {
@@ -524,7 +629,7 @@ impl Cell<'_> {
                     if vo.get("op").and_then(Value::as_str) == Some("faq")
                         && !output_idx(vo).is_empty() =>
                 {
-                    self.gather_region_faq(vo, &starts, bound)?
+                    self.gather_region_faq(vo, &coordinates, bounds, bound)?
                 }
                 _ => self.rewrite(v, bound)?,
             };
@@ -542,7 +647,8 @@ impl Cell<'_> {
     fn gather_region_faq(
         &self,
         o: &Map<String, Value>,
-        starts: &[i64],
+        coordinates: &[Value],
+        bounds: &[(i64, i64)],
         bound: &HashSet<String>,
     ) -> Result<Value, DiagnosticError> {
         let outs = output_idx(o);
@@ -554,71 +660,84 @@ impl Cell<'_> {
             )));
         }
         let mut subst: HashMap<String, Value> = HashMap::new();
-        for (d, sym) in outs.iter().enumerate() {
-            let range = o.get("ranges").and_then(|r| r.get(sym));
-            let first = match range {
-                Some(Value::Array(b)) => b.first().and_then(Value::as_i64).ok_or_else(|| {
-                    self.fail("a region value `faq` range start is not an integer".to_string())
-                })?,
-                Some(Value::Object(m)) if m.contains_key("from") => 1,
-                _ => {
-                    return Err(self.fail(format!(
-                        "the range of output loop '{sym}' of a region value `faq` is not readable"
-                    )));
-                }
-            };
-            let shift = first - starts[d];
-            let l = json!(self.own[d]);
+        for ((sym, coordinate), &(start, _)) in outs.iter().zip(coordinates).zip(bounds) {
             subst.insert(
                 sym.clone(),
-                if shift == 0 {
-                    l
-                } else {
-                    json!({"op": "+", "args": [l, shift]})
-                },
+                self.inline_coordinate(o, sym, coordinate.clone(), start)?,
             );
         }
+        self.gather_faq(o, &subst, bound)
+    }
+
+    fn gather_faq(
+        &self,
+        o: &Map<String, Value>,
+        subst: &HashMap<String, Value>,
+        bound: &HashSet<String>,
+    ) -> Result<Value, DiagnosticError> {
         let mut stripped = o.clone();
         stripped.insert("output_idx".to_string(), Value::Array(vec![]));
         if let Some(Value::Object(r)) = stripped.get_mut("ranges") {
-            for sym in &outs {
-                r.remove(sym);
+            r.retain(|sym, _| !subst.contains_key(sym));
+            for range in r.values_mut() {
+                *range = substitute_range(range, subst, self.table.index_sets)
+                    .map_err(|reason| self.fail(reason))?;
             }
         }
         for k in ["expr", "filter", "key"] {
             if let Some(x) = stripped.get(k).cloned() {
-                stripped.insert(k.to_string(), subst_syms(&x, &subst));
+                stripped.insert(k.to_string(), subst_syms(&x, subst));
             }
         }
         let no_ranges = stripped
             .get("ranges")
             .and_then(Value::as_object)
             .is_none_or(Map::is_empty);
+        let mut bound = bound.clone();
+        bound.extend(self.own.iter().cloned());
         if no_ranges && !stripped.contains_key("filter") {
             let body = stripped.get("expr").cloned().unwrap_or(Value::Null);
-            return self.rewrite(&body, bound);
+            return self.rewrite(&body, &bound);
         }
-        Ok(Value::Object(self.rewrite_faq_fields(&stripped, bound)?))
+        Ok(Value::Object(self.rewrite_faq_fields(&stripped, &bound)?))
     }
 }
 
-/// Substitute expressions for loop symbols (as [`rename_syms`], with an
-/// expression in place of each symbol).
+const VALUE_FIELDS: &[&str] = &["args", "expr", "filter", "key", "lower", "upper", "values"];
+
+fn integral_binder(node: &Map<String, Value>) -> Option<&str> {
+    if node.get("op").and_then(Value::as_str) == Some("integral") {
+        node.get("var").and_then(Value::as_str)
+    } else {
+        None
+    }
+}
+
+/// Substitute expression operands without crossing a loop binder.
 fn subst_syms(e: &Value, sub: &HashMap<String, Value>) -> Value {
     match e {
         Value::String(s) => sub.get(s).cloned().unwrap_or_else(|| e.clone()),
         Value::Array(a) => Value::Array(a.iter().map(|x| subst_syms(x, sub)).collect()),
         Value::Object(o) => {
             let mut sub = sub.clone();
-            if let Some(r) = o.get("ranges").and_then(Value::as_object) {
-                for k in r.keys() {
-                    sub.remove(k);
+            crate::binders::for_each_json_loop_binder(e, |_, name| {
+                sub.remove(name);
+            });
+            if let Some(name) = integral_binder(o) {
+                sub.remove(name);
+            }
+            let mut out = o.clone();
+            for &field in VALUE_FIELDS {
+                if let Some(value) = out.get_mut(field) {
+                    *value = subst_syms(value, &sub);
                 }
             }
-            let mut out = Map::new();
-            for (k, x) in o {
-                let keep = matches!(k.as_str(), "ranges" | "op" | "wrt" | "output_idx");
-                out.insert(k.clone(), if keep { x.clone() } else { subst_syms(x, &sub) });
+            if let Some(Value::Object(ranges)) = out.get_mut("ranges") {
+                for range in ranges.values_mut() {
+                    if let Ok(rewritten) = substitute_range(range, &sub, &Map::new()) {
+                        *range = rewritten;
+                    }
+                }
             }
             Value::Object(out)
         }
@@ -626,29 +745,113 @@ fn subst_syms(e: &Value, sub: &HashMap<String, Value>) -> Value {
     }
 }
 
-/// Rename loop symbols in an expression (exact string matches; `ranges` keys
-/// of nested faqs that rebind a name are left alone, and so is their body).
-fn rename_syms(e: &Value, ren: &HashMap<String, String>) -> Value {
-    match e {
-        Value::String(s) => ren
-            .get(s)
-            .map_or_else(|| e.clone(), |t| Value::String(t.clone())),
-        Value::Array(a) => Value::Array(a.iter().map(|x| rename_syms(x, ren)).collect()),
-        Value::Object(o) => {
-            let mut ren = ren.clone();
-            if let Some(r) = o.get("ranges").and_then(Value::as_object) {
-                for k in r.keys() {
-                    ren.remove(k);
+fn substitute_range(
+    range: &Value,
+    substitutions: &HashMap<String, Value>,
+    index_sets: &Map<String, Value>,
+) -> Result<Value, String> {
+    if range.is_array() {
+        return Ok(subst_syms(range, substitutions));
+    }
+    let declaration = range
+        .get("from")
+        .and_then(Value::as_str)
+        .and_then(|axis| index_sets.get(axis))
+        .filter(|decl| decl.get("kind").and_then(Value::as_str) == Some("ragged"));
+    let parents = range
+        .get("of")
+        .or_else(|| declaration.and_then(|decl| decl.get("of")));
+    let Some(parents) = parents else {
+        return Ok(range.clone());
+    };
+    let updated = subst_syms(parents, substitutions);
+    if !updated
+        .as_array()
+        .is_some_and(|values| values.iter().all(Value::is_string))
+    {
+        return Err("a dependent range parent must resolve to a loop name".to_string());
+    }
+    let mut out = range.clone();
+    if updated != *parents {
+        out["of"] = updated;
+    }
+    Ok(out)
+}
+
+fn collect_nested_binders(expr: &Value, binders: &mut HashSet<String>) {
+    crate::binders::for_each_json_loop_binder(expr, |_, name| {
+        binders.insert(name.to_string());
+    });
+    if let Some(node) = expr.as_object() {
+        if let Some(name) = integral_binder(node) {
+            binders.insert(name.to_string());
+        }
+        for field in VALUE_FIELDS {
+            if let Some(value) = node.get(*field) {
+                collect_nested_binders(value, binders);
+            }
+        }
+    } else if let Some(values) = expr.as_array() {
+        for value in values {
+            collect_nested_binders(value, binders);
+        }
+    }
+}
+
+fn freshen_faq_outputs(
+    faq: &mut Map<String, Value>,
+    fresh: &[String],
+    index_sets: &Map<String, Value>,
+) {
+    let mut nested = HashSet::new();
+    for field in ["expr", "filter", "key"] {
+        if let Some(value) = faq.get(field) {
+            collect_nested_binders(value, &mut nested);
+        }
+    }
+    let rename: HashMap<String, Value> = output_idx(faq)
+        .into_iter()
+        .zip(fresh)
+        .filter(|(symbol, _)| nested.contains(symbol))
+        .map(|(symbol, fresh)| (symbol, json!(fresh)))
+        .collect();
+    if rename.is_empty() {
+        return;
+    }
+    for field in ["expr", "filter", "key", "output_idx"] {
+        if let Some(value) = faq.get_mut(field) {
+            *value = subst_syms(value, &rename);
+        }
+    }
+    if let Some(Value::Object(ranges)) = faq.get_mut("ranges") {
+        *ranges = std::mem::take(ranges)
+            .into_iter()
+            .map(|(symbol, range)| {
+                let name = rename
+                    .get(&symbol)
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .unwrap_or(symbol);
+                let range = substitute_range(&range, &rename, index_sets).unwrap_or(range);
+                (name, range)
+            })
+            .collect();
+    }
+    if let Some(Value::Array(clauses)) = faq.get_mut("join") {
+        for clause in clauses.iter_mut().filter_map(Value::as_object_mut) {
+            for field in ["on", "syms"] {
+                if let Some(value) = clause.get_mut(field) {
+                    *value = subst_syms(value, &rename);
                 }
             }
-            let mut out = Map::new();
-            for (k, x) in o {
-                let keep = matches!(k.as_str(), "ranges" | "op" | "wrt" | "output_idx");
-                out.insert(k.clone(), if keep { x.clone() } else { rename_syms(x, &ren) });
+            if let Some(Value::Object(overlap)) = clause.get_mut("overlap") {
+                for field in ["src_env", "tgt_env"] {
+                    if let Some(value) = overlap.get_mut(field) {
+                        *value = subst_syms(value, &rename);
+                    }
+                }
             }
-            Value::Object(out)
         }
-        _ => e.clone(),
     }
 }
 
@@ -656,12 +859,9 @@ fn rename_syms(e: &Value, ren: &HashMap<String, String>) -> Value {
 /// when the mounting document's environment folds it, else as declared.
 fn axis_size(host: &LiftHost<'_>, axis: &str) -> Option<Value> {
     let decl = host.index_sets.get(axis)?;
-    let size = decl.get("size")?;
-    match size {
-        Value::Number(_) => Some(size.clone()),
-        Value::String(s) => Some(host.env.get(s).map_or_else(|| size.clone(), |v| json!(v))),
-        _ => Some(size.clone()),
-    }
+    crate::template_imports::fold_mount_contribution(decl, host.env)
+        .get("size")
+        .cloned()
 }
 
 fn axis_size_int(host: &LiftHost<'_>, axis: &str) -> Option<i64> {
@@ -669,12 +869,12 @@ fn axis_size_int(host: &LiftHost<'_>, axis: &str) -> Option<i64> {
 }
 
 /// Lift the component mounted at `edge`, in place, when the edge carries
-/// `lift_over`. `leaf_axes` are the index sets the resolved (renamed) leaf
+/// `lift_over`. `leaf_index_sets` are the index sets the resolved (renamed) leaf
 /// declares.
 pub(crate) fn apply_mount_lift_over(
     component: &mut Value,
     edge: &Map<String, Value>,
-    leaf_axes: &HashSet<String>,
+    leaf_index_sets: &Map<String, Value>,
     host: &LiftHost<'_>,
     noun: &str,
 ) -> Result<(), DiagnosticError> {
@@ -692,7 +892,7 @@ pub(crate) fn apply_mount_lift_over(
         ));
     }
     for a in &axes {
-        if leaf_axes.contains(a) {
+        if leaf_index_sets.contains_key(a) {
             return Err(err(
                 codes::LIFT_OVER_INVALID,
                 format!(
@@ -719,6 +919,7 @@ pub(crate) fn apply_mount_lift_over(
             .filter_map(|(k, v)| v.declared.clone().map(|s| (k.clone(), s)))
             .collect(),
         vars,
+        index_sets: leaf_index_sets,
     };
     infer_shapes(component, &mut table);
     // A variable with no declared shape and no array-valued definition is a
@@ -735,7 +936,7 @@ pub(crate) fn apply_mount_lift_over(
 
 /// Infer the shape of each variable declared without one from its defining
 /// equation (§4.3.4 "An undeclared result takes the union"), to a fixpoint.
-fn infer_shapes(component: &Value, table: &mut Table) {
+fn infer_shapes(component: &Value, table: &mut Table<'_>) {
     fn eqs<'v>(sys: &'v Value, path: &mut Vec<String>, out: &mut Vec<(Vec<String>, &'v Value)>) {
         let Some(o) = sys.as_object() else { return };
         if let Some(es) = o.get("equations").and_then(Value::as_array) {
@@ -753,7 +954,7 @@ fn infer_shapes(component: &Value, table: &mut Table) {
     }
     // The axes an elementwise expression spans; `None` when an operand's shape
     // is not known yet.
-    fn span(e: &Value, path: &[String], t: &Table, acc: &mut Vec<String>) -> Option<()> {
+    fn span(e: &Value, path: &[String], t: &Table<'_>, acc: &mut Vec<String>) -> Option<()> {
         match e {
             Value::String(n) => {
                 if let Some(k) = t.resolve(path, n) {
@@ -776,8 +977,13 @@ fn infer_shapes(component: &Value, table: &mut Table) {
                     }
                     Some(())
                 }
-                Some(op) if crate::op_registry::is_scalar_operator(op) => {
-                    for a in o.get("args").and_then(Value::as_array).into_iter().flatten() {
+                Some(op) if crate::op_registry::is_scalar_operator(op) || op == "broadcast" => {
+                    for a in o
+                        .get("args")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                    {
                         span(a, path, t, acc)?;
                     }
                     Some(())
@@ -789,10 +995,20 @@ fn infer_shapes(component: &Value, table: &mut Table) {
     }
     let mut all = Vec::new();
     eqs(component, &mut Vec::new(), &mut all);
+    let defined: HashSet<String> = all
+        .iter()
+        .filter_map(|(path, eq)| {
+            let (target, _) = lhs_target(eq.get("lhs")?, eq.get("rhs")?)?;
+            table.resolve(path, &target)
+        })
+        .collect();
+    for name in table.vars.keys().filter(|name| !defined.contains(*name)) {
+        table.shapes.entry(name.clone()).or_default();
+    }
     loop {
         let mut changed = false;
         for (path, eq) in &all {
-            let Some((target, _)) = eq.get("lhs").and_then(lhs_target) else {
+            let Some((target, _)) = lhs_target(&eq["lhs"], &eq["rhs"]) else {
                 continue;
             };
             let Some(key) = table.resolve(path, &target) else {
@@ -818,7 +1034,7 @@ fn infer_shapes(component: &Value, table: &mut Table) {
 fn lift_system(
     sys: &mut Value,
     path: &mut Vec<String>,
-    table: &Table,
+    table: &Table<'_>,
     axes: &[String],
     host: &LiftHost<'_>,
     noun: &str,
@@ -834,7 +1050,10 @@ fn lift_system(
         if o.get(k).is_some_and(|v| !v.is_null()) {
             return Err(err(
                 codes::LIFT_OVER_UNSUPPORTED,
-                format!("{noun}: `lift_over` does not lift `{k}` (system '{}')", path.join(".")),
+                format!(
+                    "{noun}: `lift_over` does not lift `{k}` (system '{}')",
+                    path.join(".")
+                ),
             ));
         }
     }
@@ -846,7 +1065,9 @@ fn lift_system(
                 format!("{}.{name}", path.join("."))
             };
             let own = table.shapes.get(&key).cloned().unwrap_or_default();
-            let Some(d) = decl.as_object_mut() else { continue };
+            let Some(d) = decl.as_object_mut() else {
+                continue;
+            };
             let mut shape: Vec<Value> = axes.iter().map(|a| json!(a)).collect();
             shape.extend(own.iter().map(|a| json!(a)));
             d.insert("shape".to_string(), Value::Array(shape));
@@ -887,7 +1108,7 @@ fn lift_system(
 fn lift_equation(
     eq: &mut Value,
     path: &[String],
-    table: &Table,
+    table: &Table<'_>,
     axes: &[String],
     host: &LiftHost<'_>,
     noun: &str,
@@ -897,10 +1118,20 @@ fn lift_equation(
     };
     let lhs = eo.get("lhs").cloned().unwrap_or(Value::Null);
     let rhs = eo.get("rhs").cloned().unwrap_or(Value::Null);
-    let what = format!("{noun}, equation for {}", serde_json::to_string(&lhs).unwrap_or_default());
-    let unsupported = |why: String| err(codes::LIFT_OVER_UNSUPPORTED, format!("lift_over: {what}: {why}"));
-    let (target, kind) = lhs_target(&lhs).ok_or_else(|| {
-        unsupported("only a variable, `D(x)` or `ic(x)` left-hand side is lifted".to_string())
+    let what = format!(
+        "{noun}, equation for {}",
+        serde_json::to_string(&lhs).unwrap_or_default()
+    );
+    let unsupported = |why: String| {
+        err(
+            codes::LIFT_OVER_UNSUPPORTED,
+            format!("lift_over: {what}: {why}"),
+        )
+    };
+    let (target, kind) = lhs_target(&lhs, &rhs).ok_or_else(|| {
+        unsupported(
+            "requires a variable, an identity indexed definition, `D(x)`, or `ic(x)`".to_string(),
+        )
     })?;
     let key = table
         .resolve(path, &target)
@@ -927,20 +1158,30 @@ fn lift_equation(
     let (own_loops, new_rhs): (Vec<String>, Value) = if let Some(outs) = top_out {
         // The right-hand side is already a faq over the variable's own axes:
         // its output gains the lift loops in front.
-        let o = rhs.as_object().expect("checked faq");
+        let mut o = rhs.as_object().expect("checked faq").clone();
         if outs.len() != own_shape.len() {
             return Err(unsupported(format!(
                 "the right-hand side `faq` has {} output indices for a variable of shape {own_shape:?}",
                 outs.len()
             )));
         }
+        freshen_faq_outputs(&mut o, fresh_own, table.index_sets);
+        let outs = output_idx(&o);
         let mut at: HashMap<String, String> = HashMap::new();
         for (d, sym) in outs.iter().enumerate() {
-            let axis = range_from(o, sym).unwrap_or_else(|| own_shape[d].clone());
+            let axis = range_from(&o, sym).unwrap_or_else(|| own_shape[d].clone());
             at.insert(axis, sym.clone());
         }
-        let cell = Cell { table, path, q, at: &at, own: &outs, what: &what };
-        let mut out = cell.rewrite_faq_fields(o, &HashSet::new())?;
+        let cell = Cell {
+            table,
+            path,
+            q,
+            at: &at,
+            own: &outs,
+            output_faq: Some(&o),
+            what: &what,
+        };
+        let mut out = cell.rewrite_faq_fields(&o, &HashSet::new())?;
         let mut idx: Vec<Value> = q.iter().map(|l| json!(l)).collect();
         idx.extend(outs.iter().map(|l| json!(l)));
         out.insert("output_idx".to_string(), Value::Array(idx));
@@ -953,7 +1194,10 @@ fn lift_equation(
         out.insert("ranges".to_string(), Value::Object(r));
         (outs, Value::Object(out))
     } else if op_of(&rhs) == Some("makearray") {
-        (Vec::new(), lift_makearray(&rhs, path, table, axes, q, &own_shape, host, &what)?)
+        (
+            Vec::new(),
+            lift_makearray(&rhs, path, table, axes, q, &own_shape, host, &what)?,
+        )
     } else {
         let own: Vec<String> = fresh_own.to_vec();
         let mut at: HashMap<String, String> = HashMap::new();
@@ -964,7 +1208,15 @@ fn lift_equation(
                 )));
             }
         }
-        let cell = Cell { table, path, q, at: &at, own: &own, what: &what };
+        let cell = Cell {
+            table,
+            path,
+            q,
+            at: &at,
+            own: &own,
+            output_faq: None,
+            what: &what,
+        };
         let body = cell.rewrite(&rhs, &HashSet::new())?;
         let mut r = ranges.clone();
         for (l, a) in own.iter().zip(&own_shape) {
@@ -978,7 +1230,12 @@ fn lift_equation(
         )
     };
 
-    if kind == LhsKind::Deriv {
+    if kind == LhsKind::IndexedName {
+        eo.insert("lhs".to_string(), json!(target));
+    }
+    // A whole makearray already supplies the entire derivative array. The
+    // compiler's whole-array derivative path reads it at each state cell.
+    if kind == LhsKind::Deriv && op_of(&rhs) != Some("makearray") {
         // The pointwise lift's form (esm-libraries-spec §4.7.5): the derivative
         // of the cell, wrapped in the same faq.
         let rhs_ranges = new_rhs
@@ -1004,14 +1261,19 @@ fn lift_equation(
 fn lift_makearray(
     rhs: &Value,
     path: &[String],
-    table: &Table,
+    table: &Table<'_>,
     axes: &[String],
     q: &[String],
     own_shape: &[String],
     host: &LiftHost<'_>,
     what: &str,
 ) -> Result<Value, DiagnosticError> {
-    let fail = |why: String| err(codes::LIFT_OVER_UNSUPPORTED, format!("lift_over: {what}: {why}"));
+    let fail = |why: String| {
+        err(
+            codes::LIFT_OVER_UNSUPPORTED,
+            format!("lift_over: {what}: {why}"),
+        )
+    };
     let o = rhs.as_object().expect("makearray object");
     let mut lift_bounds: Vec<Value> = Vec::with_capacity(axes.len());
     for a in axes {
@@ -1066,7 +1328,15 @@ fn lift_makearray(
                 for (d, sym) in outs.iter().enumerate() {
                     at.insert(own_shape[d].clone(), sym.clone());
                 }
-                let cell = Cell { table, path, q, at: &at, own: &outs, what };
+                let cell = Cell {
+                    table,
+                    path,
+                    q,
+                    at: &at,
+                    own: &outs,
+                    output_faq: Some(vo),
+                    what,
+                };
                 let mut out = cell.rewrite_faq_fields(vo, &HashSet::new())?;
                 let mut idx: Vec<Value> = q.iter().map(|l| json!(l)).collect();
                 idx.extend(outs.iter().map(|l| json!(l)));
@@ -1108,7 +1378,15 @@ fn lift_makearray(
                     ));
                 }
                 let none: HashMap<String, String> = HashMap::new();
-                let cell = Cell { table, path, q, at: &none, own: &[], what };
+                let cell = Cell {
+                    table,
+                    path,
+                    q,
+                    at: &none,
+                    own: &[],
+                    output_faq: None,
+                    what,
+                };
                 let body = cell.rewrite(v, &HashSet::new())?;
                 // One output loop per own axis too, each over the region's
                 // single element, so the value's box is the region's exactly
