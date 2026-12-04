@@ -1029,6 +1029,12 @@ export interface SubsystemRef {
     [k: string]: string;
   };
   /**
+   * Mount-edge lift over index sets (esm-spec §4.7 'Lifting a mounted component over index sets'): the names of index sets of the MOUNTING document over which the mounted component is evaluated independently, cell by cell — a column scheme over `lev` mounted with `["x", "y"]` runs in every (x, y) column of a 3-D host. Every variable of the component and of its subsystems takes the shape `lift_over ++ shape`, and every equation is read at the cell, so reductions, gathers and recurrences over the component's own axes stay within one column. The names must be distinct and must not name an index set the mounted component itself runs over (lift_over_invalid). Applied after `index_set_rename`. Load-time only; consumed at the mount; does not survive parse→emit.
+   *
+   * @minItems 1
+   */
+  lift_over?: [string, ...string[]];
+  /**
    * Mount-edge data-source location binding (esm-spec §4.7 'Binding a data source's location at the mount'): a map from a placeholder name to the text that replaces every bare `{name}` substitution in the `url_template` and `mirrors` entries of the REFERENCED document's `data_sources` (its own and those its mounts hoisted into it), so one shared catalogue can be pointed at a different data directory by each document that mounts it. A placeholder that LEADS a template supplies the whole location, so its value resolves against the MOUNTING document's directory (esm-spec §8.2.1 forms); a placeholder elsewhere is a segment of the referenced document's location, spliced as text and resolved against the referenced document's directory. A key naming no placeholder is url_substitution_unknown_name; a value may not carry `{` or `}`. An unbound placeholder is left as written (esm-spec §8.2 pass-through) and an enclosing edge may bind it. Load-time only; consumed at the mount; does not survive parse→emit.
    */
   url_substitutions?: {

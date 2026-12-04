@@ -372,6 +372,7 @@ const OPAQUE_KEYS = [
   'rename',
   'rebind',
   'index_set_rename',
+  'lift_over',
   'url_substitutions',
   'source',
   'file_variable',

@@ -16,6 +16,7 @@ import {
   stripNumericLiterals,
 } from './numeric-literal.js'
 import { lowerEnums } from './lower-enums.js'
+import { checkLiftOverEdges } from './lift-over.js'
 import {
   atLeastEmitVersion,
   authoredTemplateNames,
@@ -593,6 +594,8 @@ function loadInput(input: string | object, options?: LoadOptions): EsmFile {
     data = solverNormalized
     validationView = canonical ? (normalizeEmptySolver(validationView) ?? validationView) : data
   }
+
+  checkLiftOverEdges(validationView)
 
   // Step 3: Schema validation
   if (options?.assumeValid !== true) {
