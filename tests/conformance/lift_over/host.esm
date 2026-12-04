@@ -1,0 +1,1198 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "lift_over_host",
+    "description": "Mounts column.esm with `lift_over: [x, y]` (esm-spec 4.7, issue #865) into a 2 x 2 host. Each column is fed its own profile `F[x, y, :]` and scalar `T[x, y]`; every assertion is the single-column value at that cell, computed by hand, at tolerance 0."
+  },
+  "metaparameters": {
+    "NX": {
+      "type": "integer",
+      "default": 2
+    },
+    "NY": {
+      "type": "integer",
+      "default": 2
+    },
+    "NLEV": {
+      "type": "integer",
+      "default": 3
+    }
+  },
+  "index_sets": {
+    "x": {
+      "kind": "interval",
+      "size": "NX"
+    },
+    "y": {
+      "kind": "interval",
+      "size": "NY"
+    },
+    "lev": {
+      "kind": "interval",
+      "size": "NLEV"
+    }
+  },
+  "models": {
+    "Col": {
+      "ref": "column.esm",
+      "bindings": {
+        "NLEV": "NLEV"
+      },
+      "lift_over": [
+        "x",
+        "y"
+      ]
+    },
+    "Host": {
+      "tolerance": {
+        "rel": 0.0,
+        "abs": 0.0
+      },
+      "variables": {
+        "F": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "x",
+            "y",
+            "lev"
+          ],
+          "default": [
+            [
+              [
+                1.0,
+                2.0,
+                3.0
+              ],
+              [
+                4.0,
+                5.0,
+                7.0
+              ]
+            ],
+            [
+              [
+                0.5,
+                -1.0,
+                2.0
+              ],
+              [
+                10.0,
+                0.0,
+                -3.0
+              ]
+            ]
+          ]
+        },
+        "T": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "x",
+            "y"
+          ],
+          "default": [
+            [
+              2.0,
+              3.0
+            ],
+            [
+              4.0,
+              0.25
+            ]
+          ]
+        },
+        "o_b": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x",
+            "y",
+            "lev"
+          ]
+        },
+        "o_c": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x",
+            "y",
+            "lev"
+          ]
+        },
+        "o_e": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x",
+            "y",
+            "lev"
+          ]
+        },
+        "o_r": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x",
+            "y",
+            "lev"
+          ]
+        },
+        "o_m": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x",
+            "y",
+            "lev"
+          ]
+        },
+        "o_s": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x",
+            "y"
+          ]
+        },
+        "o_s2": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x",
+            "y"
+          ]
+        },
+        "o_u": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x",
+            "y"
+          ]
+        },
+        "o_g": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x",
+            "y",
+            "lev"
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": "o_b",
+          "rhs": "Col.b"
+        },
+        {
+          "lhs": "o_c",
+          "rhs": "Col.c"
+        },
+        {
+          "lhs": "o_e",
+          "rhs": "Col.e"
+        },
+        {
+          "lhs": "o_r",
+          "rhs": "Col.r"
+        },
+        {
+          "lhs": "o_m",
+          "rhs": "Col.m"
+        },
+        {
+          "lhs": "o_s",
+          "rhs": "Col.s"
+        },
+        {
+          "lhs": "o_s2",
+          "rhs": "Col.s2"
+        },
+        {
+          "lhs": "o_u",
+          "rhs": "Col.u"
+        },
+        {
+          "lhs": "o_g",
+          "rhs": "Col.g"
+        }
+      ],
+      "tests": [
+        {
+          "id": "every_column_is_the_single_column",
+          "description": "Each observed at each (x, y, lev) equals the column component evaluated alone on that column's inputs.",
+          "time_span": {
+            "start": 0.0,
+            "end": 0.0
+          },
+          "assertions": [
+            {
+              "variable": "Host.o_b",
+              "time": 0.0,
+              "expected": 0.5,
+              "coords": {
+                "x": 1,
+                "y": 1,
+                "lev": 1
+              }
+            },
+            {
+              "variable": "Host.o_b",
+              "time": 0.0,
+              "expected": 1.0,
+              "coords": {
+                "x": 1,
+                "y": 1,
+                "lev": 2
+              }
+            },
+            {
+              "variable": "Host.o_b",
+              "time": 0.0,
+              "expected": 1.5,
+              "coords": {
+                "x": 1,
+                "y": 1,
+                "lev": 3
+              }
+            },
+            {
+              "variable": "Host.o_c",
+              "time": 0.0,
+              "expected": -5.0,
+              "coords": {
+                "x": 1,
+                "y": 1,
+                "lev": 1
+              }
+            },
+            {
+              "variable": "Host.o_c",
+              "time": 0.0,
+              "expected": -4.0,
+              "coords": {
+                "x": 1,
+                "y": 1,
+                "lev": 2
+              }
+            },
+            {
+              "variable": "Host.o_c",
+              "time": 0.0,
+              "expected": -3.0,
+              "coords": {
+                "x": 1,
+                "y": 1,
+                "lev": 3
+              }
+            },
+            {
+              "variable": "Host.o_e",
+              "time": 0.0,
+              "expected": 1.0,
+              "coords": {
+                "x": 1,
+                "y": 1,
+                "lev": 1
+              }
+            },
+            {
+              "variable": "Host.o_e",
+              "time": 0.0,
+              "expected": 4.0,
+              "coords": {
+                "x": 1,
+                "y": 1,
+                "lev": 2
+              }
+            },
+            {
+              "variable": "Host.o_e",
+              "time": 0.0,
+              "expected": 9.0,
+              "coords": {
+                "x": 1,
+                "y": 1,
+                "lev": 3
+              }
+            },
+            {
+              "variable": "Host.o_r",
+              "time": 0.0,
+              "expected": 1.0,
+              "coords": {
+                "x": 1,
+                "y": 1,
+                "lev": 1
+              }
+            },
+            {
+              "variable": "Host.o_r",
+              "time": 0.0,
+              "expected": 3.0,
+              "coords": {
+                "x": 1,
+                "y": 1,
+                "lev": 2
+              }
+            },
+            {
+              "variable": "Host.o_r",
+              "time": 0.0,
+              "expected": 6.0,
+              "coords": {
+                "x": 1,
+                "y": 1,
+                "lev": 3
+              }
+            },
+            {
+              "variable": "Host.o_m",
+              "time": 0.0,
+              "expected": 6.0,
+              "coords": {
+                "x": 1,
+                "y": 1,
+                "lev": 1
+              }
+            },
+            {
+              "variable": "Host.o_m",
+              "time": 0.0,
+              "expected": 1.0,
+              "coords": {
+                "x": 1,
+                "y": 1,
+                "lev": 2
+              }
+            },
+            {
+              "variable": "Host.o_m",
+              "time": 0.0,
+              "expected": 1.0,
+              "coords": {
+                "x": 1,
+                "y": 1,
+                "lev": 3
+              }
+            },
+            {
+              "variable": "Host.o_s",
+              "time": 0.0,
+              "expected": 6.0,
+              "coords": {
+                "x": 1,
+                "y": 1
+              }
+            },
+            {
+              "variable": "Host.o_s2",
+              "time": 0.0,
+              "expected": 6.0,
+              "coords": {
+                "x": 1,
+                "y": 1
+              }
+            },
+            {
+              "variable": "Host.o_u",
+              "time": 0.0,
+              "expected": 3.0,
+              "coords": {
+                "x": 1,
+                "y": 1
+              }
+            },
+            {
+              "variable": "Col.y",
+              "time": 0.0,
+              "expected": 1.0,
+              "coords": {
+                "x": 1,
+                "y": 1,
+                "lev": 1
+              }
+            },
+            {
+              "variable": "Col.y",
+              "time": 0.0,
+              "expected": 1.0,
+              "coords": {
+                "x": 1,
+                "y": 1,
+                "lev": 2
+              }
+            },
+            {
+              "variable": "Col.y",
+              "time": 0.0,
+              "expected": 1.0,
+              "coords": {
+                "x": 1,
+                "y": 1,
+                "lev": 3
+              }
+            },
+            {
+              "variable": "Host.o_b",
+              "time": 0.0,
+              "expected": 2.0,
+              "coords": {
+                "x": 1,
+                "y": 2,
+                "lev": 1
+              }
+            },
+            {
+              "variable": "Host.o_b",
+              "time": 0.0,
+              "expected": 2.5,
+              "coords": {
+                "x": 1,
+                "y": 2,
+                "lev": 2
+              }
+            },
+            {
+              "variable": "Host.o_b",
+              "time": 0.0,
+              "expected": 3.5,
+              "coords": {
+                "x": 1,
+                "y": 2,
+                "lev": 3
+              }
+            },
+            {
+              "variable": "Host.o_c",
+              "time": 0.0,
+              "expected": -12.0,
+              "coords": {
+                "x": 1,
+                "y": 2,
+                "lev": 1
+              }
+            },
+            {
+              "variable": "Host.o_c",
+              "time": 0.0,
+              "expected": -11.0,
+              "coords": {
+                "x": 1,
+                "y": 2,
+                "lev": 2
+              }
+            },
+            {
+              "variable": "Host.o_c",
+              "time": 0.0,
+              "expected": -9.0,
+              "coords": {
+                "x": 1,
+                "y": 2,
+                "lev": 3
+              }
+            },
+            {
+              "variable": "Host.o_e",
+              "time": 0.0,
+              "expected": 16.0,
+              "coords": {
+                "x": 1,
+                "y": 2,
+                "lev": 1
+              }
+            },
+            {
+              "variable": "Host.o_e",
+              "time": 0.0,
+              "expected": 25.0,
+              "coords": {
+                "x": 1,
+                "y": 2,
+                "lev": 2
+              }
+            },
+            {
+              "variable": "Host.o_e",
+              "time": 0.0,
+              "expected": 49.0,
+              "coords": {
+                "x": 1,
+                "y": 2,
+                "lev": 3
+              }
+            },
+            {
+              "variable": "Host.o_r",
+              "time": 0.0,
+              "expected": 4.0,
+              "coords": {
+                "x": 1,
+                "y": 2,
+                "lev": 1
+              }
+            },
+            {
+              "variable": "Host.o_r",
+              "time": 0.0,
+              "expected": 9.0,
+              "coords": {
+                "x": 1,
+                "y": 2,
+                "lev": 2
+              }
+            },
+            {
+              "variable": "Host.o_r",
+              "time": 0.0,
+              "expected": 16.0,
+              "coords": {
+                "x": 1,
+                "y": 2,
+                "lev": 3
+              }
+            },
+            {
+              "variable": "Host.o_m",
+              "time": 0.0,
+              "expected": 16.0,
+              "coords": {
+                "x": 1,
+                "y": 2,
+                "lev": 1
+              }
+            },
+            {
+              "variable": "Host.o_m",
+              "time": 0.0,
+              "expected": 1.0,
+              "coords": {
+                "x": 1,
+                "y": 2,
+                "lev": 2
+              }
+            },
+            {
+              "variable": "Host.o_m",
+              "time": 0.0,
+              "expected": 2.0,
+              "coords": {
+                "x": 1,
+                "y": 2,
+                "lev": 3
+              }
+            },
+            {
+              "variable": "Host.o_s",
+              "time": 0.0,
+              "expected": 16.0,
+              "coords": {
+                "x": 1,
+                "y": 2
+              }
+            },
+            {
+              "variable": "Host.o_s2",
+              "time": 0.0,
+              "expected": 16.0,
+              "coords": {
+                "x": 1,
+                "y": 2
+              }
+            },
+            {
+              "variable": "Host.o_u",
+              "time": 0.0,
+              "expected": 7.0,
+              "coords": {
+                "x": 1,
+                "y": 2
+              }
+            },
+            {
+              "variable": "Col.y",
+              "time": 0.0,
+              "expected": 1.0,
+              "coords": {
+                "x": 1,
+                "y": 2,
+                "lev": 1
+              }
+            },
+            {
+              "variable": "Col.y",
+              "time": 0.0,
+              "expected": 1.0,
+              "coords": {
+                "x": 1,
+                "y": 2,
+                "lev": 2
+              }
+            },
+            {
+              "variable": "Col.y",
+              "time": 0.0,
+              "expected": 1.0,
+              "coords": {
+                "x": 1,
+                "y": 2,
+                "lev": 3
+              }
+            },
+            {
+              "variable": "Host.o_b",
+              "time": 0.0,
+              "expected": 0.25,
+              "coords": {
+                "x": 2,
+                "y": 1,
+                "lev": 1
+              }
+            },
+            {
+              "variable": "Host.o_b",
+              "time": 0.0,
+              "expected": -0.5,
+              "coords": {
+                "x": 2,
+                "y": 1,
+                "lev": 2
+              }
+            },
+            {
+              "variable": "Host.o_b",
+              "time": 0.0,
+              "expected": 1.0,
+              "coords": {
+                "x": 2,
+                "y": 1,
+                "lev": 3
+              }
+            },
+            {
+              "variable": "Host.o_c",
+              "time": 0.0,
+              "expected": -1.0,
+              "coords": {
+                "x": 2,
+                "y": 1,
+                "lev": 1
+              }
+            },
+            {
+              "variable": "Host.o_c",
+              "time": 0.0,
+              "expected": -2.5,
+              "coords": {
+                "x": 2,
+                "y": 1,
+                "lev": 2
+              }
+            },
+            {
+              "variable": "Host.o_c",
+              "time": 0.0,
+              "expected": 0.5,
+              "coords": {
+                "x": 2,
+                "y": 1,
+                "lev": 3
+              }
+            },
+            {
+              "variable": "Host.o_e",
+              "time": 0.0,
+              "expected": 0.25,
+              "coords": {
+                "x": 2,
+                "y": 1,
+                "lev": 1
+              }
+            },
+            {
+              "variable": "Host.o_e",
+              "time": 0.0,
+              "expected": 1.0,
+              "coords": {
+                "x": 2,
+                "y": 1,
+                "lev": 2
+              }
+            },
+            {
+              "variable": "Host.o_e",
+              "time": 0.0,
+              "expected": 4.0,
+              "coords": {
+                "x": 2,
+                "y": 1,
+                "lev": 3
+              }
+            },
+            {
+              "variable": "Host.o_r",
+              "time": 0.0,
+              "expected": 0.5,
+              "coords": {
+                "x": 2,
+                "y": 1,
+                "lev": 1
+              }
+            },
+            {
+              "variable": "Host.o_r",
+              "time": 0.0,
+              "expected": -0.5,
+              "coords": {
+                "x": 2,
+                "y": 1,
+                "lev": 2
+              }
+            },
+            {
+              "variable": "Host.o_r",
+              "time": 0.0,
+              "expected": 1.5,
+              "coords": {
+                "x": 2,
+                "y": 1,
+                "lev": 3
+              }
+            },
+            {
+              "variable": "Host.o_m",
+              "time": 0.0,
+              "expected": 1.5,
+              "coords": {
+                "x": 2,
+                "y": 1,
+                "lev": 1
+              }
+            },
+            {
+              "variable": "Host.o_m",
+              "time": 0.0,
+              "expected": -1.5,
+              "coords": {
+                "x": 2,
+                "y": 1,
+                "lev": 2
+              }
+            },
+            {
+              "variable": "Host.o_m",
+              "time": 0.0,
+              "expected": 3.0,
+              "coords": {
+                "x": 2,
+                "y": 1,
+                "lev": 3
+              }
+            },
+            {
+              "variable": "Host.o_s",
+              "time": 0.0,
+              "expected": 1.5,
+              "coords": {
+                "x": 2,
+                "y": 1
+              }
+            },
+            {
+              "variable": "Host.o_s2",
+              "time": 0.0,
+              "expected": 1.5,
+              "coords": {
+                "x": 2,
+                "y": 1
+              }
+            },
+            {
+              "variable": "Host.o_u",
+              "time": 0.0,
+              "expected": 4.5,
+              "coords": {
+                "x": 2,
+                "y": 1
+              }
+            },
+            {
+              "variable": "Col.y",
+              "time": 0.0,
+              "expected": 1.0,
+              "coords": {
+                "x": 2,
+                "y": 1,
+                "lev": 1
+              }
+            },
+            {
+              "variable": "Col.y",
+              "time": 0.0,
+              "expected": 1.0,
+              "coords": {
+                "x": 2,
+                "y": 1,
+                "lev": 2
+              }
+            },
+            {
+              "variable": "Col.y",
+              "time": 0.0,
+              "expected": 1.0,
+              "coords": {
+                "x": 2,
+                "y": 1,
+                "lev": 3
+              }
+            },
+            {
+              "variable": "Host.o_b",
+              "time": 0.0,
+              "expected": 5.0,
+              "coords": {
+                "x": 2,
+                "y": 2,
+                "lev": 1
+              }
+            },
+            {
+              "variable": "Host.o_b",
+              "time": 0.0,
+              "expected": 0.0,
+              "coords": {
+                "x": 2,
+                "y": 2,
+                "lev": 2
+              }
+            },
+            {
+              "variable": "Host.o_b",
+              "time": 0.0,
+              "expected": -1.5,
+              "coords": {
+                "x": 2,
+                "y": 2,
+                "lev": 3
+              }
+            },
+            {
+              "variable": "Host.o_c",
+              "time": 0.0,
+              "expected": 3.0,
+              "coords": {
+                "x": 2,
+                "y": 2,
+                "lev": 1
+              }
+            },
+            {
+              "variable": "Host.o_c",
+              "time": 0.0,
+              "expected": -7.0,
+              "coords": {
+                "x": 2,
+                "y": 2,
+                "lev": 2
+              }
+            },
+            {
+              "variable": "Host.o_c",
+              "time": 0.0,
+              "expected": -10.0,
+              "coords": {
+                "x": 2,
+                "y": 2,
+                "lev": 3
+              }
+            },
+            {
+              "variable": "Host.o_e",
+              "time": 0.0,
+              "expected": 100.0,
+              "coords": {
+                "x": 2,
+                "y": 2,
+                "lev": 1
+              }
+            },
+            {
+              "variable": "Host.o_e",
+              "time": 0.0,
+              "expected": 0.0,
+              "coords": {
+                "x": 2,
+                "y": 2,
+                "lev": 2
+              }
+            },
+            {
+              "variable": "Host.o_e",
+              "time": 0.0,
+              "expected": 9.0,
+              "coords": {
+                "x": 2,
+                "y": 2,
+                "lev": 3
+              }
+            },
+            {
+              "variable": "Host.o_r",
+              "time": 0.0,
+              "expected": 10.0,
+              "coords": {
+                "x": 2,
+                "y": 2,
+                "lev": 1
+              }
+            },
+            {
+              "variable": "Host.o_r",
+              "time": 0.0,
+              "expected": 10.0,
+              "coords": {
+                "x": 2,
+                "y": 2,
+                "lev": 2
+              }
+            },
+            {
+              "variable": "Host.o_r",
+              "time": 0.0,
+              "expected": 7.0,
+              "coords": {
+                "x": 2,
+                "y": 2,
+                "lev": 3
+              }
+            },
+            {
+              "variable": "Host.o_m",
+              "time": 0.0,
+              "expected": 7.0,
+              "coords": {
+                "x": 2,
+                "y": 2,
+                "lev": 1
+              }
+            },
+            {
+              "variable": "Host.o_m",
+              "time": 0.0,
+              "expected": -10.0,
+              "coords": {
+                "x": 2,
+                "y": 2,
+                "lev": 2
+              }
+            },
+            {
+              "variable": "Host.o_m",
+              "time": 0.0,
+              "expected": -3.0,
+              "coords": {
+                "x": 2,
+                "y": 2,
+                "lev": 3
+              }
+            },
+            {
+              "variable": "Host.o_s",
+              "time": 0.0,
+              "expected": 7.0,
+              "coords": {
+                "x": 2,
+                "y": 2
+              }
+            },
+            {
+              "variable": "Host.o_s2",
+              "time": 0.0,
+              "expected": 7.0,
+              "coords": {
+                "x": 2,
+                "y": 2
+              }
+            },
+            {
+              "variable": "Host.o_u",
+              "time": 0.0,
+              "expected": 10.25,
+              "coords": {
+                "x": 2,
+                "y": 2
+              }
+            },
+            {
+              "variable": "Col.y",
+              "time": 0.0,
+              "expected": 1.0,
+              "coords": {
+                "x": 2,
+                "y": 2,
+                "lev": 1
+              }
+            },
+            {
+              "variable": "Col.y",
+              "time": 0.0,
+              "expected": 1.0,
+              "coords": {
+                "x": 2,
+                "y": 2,
+                "lev": 2
+              }
+            },
+            {
+              "variable": "Col.y",
+              "time": 0.0,
+              "expected": 1.0,
+              "coords": {
+                "x": 2,
+                "y": 2,
+                "lev": 3
+              }
+            },
+            {
+              "variable": "Host.o_g",
+              "time": 0.0,
+              "expected": 12.0,
+              "coords": {
+                "x": 1,
+                "y": 1,
+                "lev": 1
+              }
+            },
+            {
+              "variable": "Host.o_g",
+              "time": 0.0,
+              "expected": 2.0,
+              "coords": {
+                "x": 1,
+                "y": 1,
+                "lev": 2
+              }
+            },
+            {
+              "variable": "Host.o_g",
+              "time": 0.0,
+              "expected": 2.0,
+              "coords": {
+                "x": 1,
+                "y": 1,
+                "lev": 3
+              }
+            },
+            {
+              "variable": "Host.o_g",
+              "time": 0.0,
+              "expected": 32.0,
+              "coords": {
+                "x": 1,
+                "y": 2,
+                "lev": 1
+              }
+            },
+            {
+              "variable": "Host.o_g",
+              "time": 0.0,
+              "expected": 2.0,
+              "coords": {
+                "x": 1,
+                "y": 2,
+                "lev": 2
+              }
+            },
+            {
+              "variable": "Host.o_g",
+              "time": 0.0,
+              "expected": 4.0,
+              "coords": {
+                "x": 1,
+                "y": 2,
+                "lev": 3
+              }
+            },
+            {
+              "variable": "Host.o_g",
+              "time": 0.0,
+              "expected": 3.0,
+              "coords": {
+                "x": 2,
+                "y": 1,
+                "lev": 1
+              }
+            },
+            {
+              "variable": "Host.o_g",
+              "time": 0.0,
+              "expected": -3.0,
+              "coords": {
+                "x": 2,
+                "y": 1,
+                "lev": 2
+              }
+            },
+            {
+              "variable": "Host.o_g",
+              "time": 0.0,
+              "expected": 6.0,
+              "coords": {
+                "x": 2,
+                "y": 1,
+                "lev": 3
+              }
+            },
+            {
+              "variable": "Host.o_g",
+              "time": 0.0,
+              "expected": 14.0,
+              "coords": {
+                "x": 2,
+                "y": 2,
+                "lev": 1
+              }
+            },
+            {
+              "variable": "Host.o_g",
+              "time": 0.0,
+              "expected": -20.0,
+              "coords": {
+                "x": 2,
+                "y": 2,
+                "lev": 2
+              }
+            },
+            {
+              "variable": "Host.o_g",
+              "time": 0.0,
+              "expected": -6.0,
+              "coords": {
+                "x": 2,
+                "y": 2,
+                "lev": 3
+              }
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "coupling": [
+    {
+      "type": "variable_map",
+      "from": "Host.F",
+      "to": "Col.a",
+      "transform": "param_to_var"
+    },
+    {
+      "type": "variable_map",
+      "from": "Host.T",
+      "to": "Col.T0",
+      "transform": "param_to_var"
+    }
+  ]
+}

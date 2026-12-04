@@ -519,6 +519,10 @@ struct MountScope<'a> {
     merge_env: &'a MetaEnv,
     /// The mounting document's effective working precision.
     precision: &'a str,
+    /// The mounting document's own `index_sets`, as declared: the sizes a
+    /// `lift_over` edge reads (§4.7 "Lifting a mounted component over index
+    /// sets").
+    host_index_sets: &'a Map<String, Value>,
 }
 
 fn walk_top_level(
@@ -562,6 +566,11 @@ fn walk_top_level(
         }
         env
     };
+    let host_index_sets: Map<String, Value> = value
+        .get("index_sets")
+        .and_then(|v| v.as_object())
+        .cloned()
+        .unwrap_or_default();
     let scope = MountScope {
         base_path: doc.base_path,
         parent_meta: doc.parent_meta,
@@ -569,6 +578,7 @@ fn walk_top_level(
         forwarded: doc.forwarded,
         merge_env: &merge_env,
         precision: &precision,
+        host_index_sets: &host_index_sets,
     };
     let obj = match value.as_object_mut() {
         Some(o) => o,
@@ -1042,6 +1052,37 @@ fn resolve_loaded_leaf(
         .filter(|v| v.as_object().is_some_and(|m| !m.is_empty())))
 }
 
+/// esm-spec §4.7 "Lifting a mounted component over index sets": an edge's
+/// `lift_over` rewrites the extracted component into its per-column form over
+/// the named axes of the mounting document, at both mount forms.
+fn apply_edge_lift_over(
+    component: &mut Value,
+    edge: &Map<String, Value>,
+    leaf: &MountedLeaf,
+    scope: &MountScope<'_>,
+    mount_noun: &str,
+) -> Result<(), DiagnosticError> {
+    if !edge.contains_key(crate::lift_over::LIFT_OVER_KEY) {
+        return Ok(());
+    }
+    let leaf_axes: HashSet<String> = leaf
+        .doc
+        .get("index_sets")
+        .and_then(|v| v.as_object())
+        .map(|o| o.keys().cloned().collect())
+        .unwrap_or_default();
+    crate::lift_over::apply_mount_lift_over(
+        component,
+        edge,
+        &leaf_axes,
+        &crate::lift_over::LiftHost {
+            index_sets: scope.host_index_sets,
+            env: scope.merge_env,
+        },
+        mount_noun,
+    )
+}
+
 /// What both mount forms do to the component they extracted from a resolved
 /// leaf, before it splices in.
 fn finish_mounted_component(
@@ -1154,6 +1195,7 @@ fn inline_toplevel_refs(
         if let Some(component_obj) = component.as_object_mut() {
             component_obj.remove("tests");
         }
+        apply_edge_lift_over(&mut component, entry_obj, &leaf, scope, &mount_noun)?;
         finish_mounted_component(
             &mut component,
             &leaf,
@@ -1527,6 +1569,7 @@ fn resolve_value(
         )?;
 
         let mut system = extract_single_system(&leaf.doc, &leaf.canonical)?;
+        apply_edge_lift_over(&mut system, obj, &leaf, scope, &mount_noun)?;
         finish_mounted_component(&mut system, &leaf, scope, mount_noun.clone(), &mount_noun)?;
 
         // esm-spec §4.7 "Index-set merge", step 3: bottom-up into the

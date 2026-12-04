@@ -1,0 +1,1145 @@
+//! Mount-edge lift of a shaped component over extra index sets
+//! (`lift_over`, esm-spec §4.7 "Lifting a mounted component over index sets";
+//! EarthSciAST issue #865).
+//!
+//! A column component written over `lev` (a PBL scheme, a microphysics
+//! scheme) is mounted into a 3-D model whose fields run over `[x, y, lev]`.
+//! The edge says `"lift_over": ["x", "y"]`, and the mounted component is
+//! rewritten, once, at the edge, into the component that evaluates the column
+//! independently in every `(x, y)` cell:
+//!
+//! * every variable of the component and of its subsystems gets the shape
+//!   `H ++ shape(v)` (a scalar becomes `H`-shaped);
+//! * every equation becomes a `faq` whose output runs over `H` (loop symbols
+//!   `q`) followed by the variable's own axes (loop symbols `L`). Inside it,
+//!   every read of a component variable is read at the cell: an `index(v, s…)`
+//!   becomes `index(v, q…, s…)`, a bare scalar `v` becomes `index(v, q…)`, and
+//!   a bare shaped `v` is gathered by index-set name at `(q…, L…)` (§4.3.4).
+//!   Reductions, gathers and recurrences over the component's own axes keep
+//!   their loops, so they stay inside one column.
+//!
+//! Nothing downstream changes: what leaves the edge is an ordinary component
+//! over `H ++ S`, which flatten, both compilers and the integrator already
+//! handle. The edge is consumed here and does not survive `parse → emit`.
+//!
+//! The component is lifted with its references EXPANDED (esm-spec §9.6.4 rule
+//! 2: a reference denotes its expansion). A definition body reads its
+//! array-role parameters through `index`, and after the lift a column array is
+//! a slice of a larger one, which only the rewritten `index` can address.
+//! An application the leaf relied on §9.6.11 to make elementwise expands to a
+//! bare shaped read in a value position, and the lift gathers exactly that
+//! read at the cell, which is the elementwise meaning.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use serde_json::{Map, Value, json};
+
+use crate::diagnostic::{DiagnosticError, codes, err};
+
+/// The mount-edge field.
+pub(crate) const LIFT_OVER_KEY: &str = "lift_over";
+
+/// Everything the rewrite needs to know about the mounting document.
+pub(crate) struct LiftHost<'a> {
+    /// The mounting document's own `index_sets`, as declared.
+    pub index_sets: &'a Map<String, Value>,
+    /// The mounting document's closed metaparameter environment.
+    pub env: &'a BTreeMap<String, i64>,
+}
+
+/// Read and validate an edge's `lift_over`. `None` when absent.
+fn read_axes(edge: &Map<String, Value>, noun: &str) -> Result<Option<Vec<String>>, DiagnosticError> {
+    let Some(raw) = edge.get(LIFT_OVER_KEY) else {
+        return Ok(None);
+    };
+    let bad = |why: &str| {
+        err(
+            codes::LIFT_OVER_INVALID,
+            format!("{noun}: `lift_over` {why} (esm-spec §4.7 \"Lifting a mounted component over index sets\")"),
+        )
+    };
+    let arr = raw
+        .as_array()
+        .ok_or_else(|| bad("must be an array of index-set names"))?;
+    if arr.is_empty() {
+        return Err(bad("must name at least one index set"));
+    }
+    let mut out: Vec<String> = Vec::with_capacity(arr.len());
+    for a in arr {
+        let s = a
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| bad("must hold only non-empty index-set names"))?;
+        if out.iter().any(|o| o == s) {
+            return Err(bad(&format!("names index set '{s}' twice")));
+        }
+        out.push(s.to_string());
+    }
+    Ok(Some(out))
+}
+
+/// One variable of the component, keyed by its path from the component root
+/// (`v`, `sub.v`, `sub.inner.v`).
+#[derive(Debug, Clone)]
+struct VarInfo {
+    /// The declared shape; `None` when the declaration has no `shape` key.
+    declared: Option<Vec<String>>,
+}
+
+/// The variable table and the effective (declared or inferred) shapes.
+struct Table {
+    vars: HashMap<String, VarInfo>,
+    shapes: HashMap<String, Vec<String>>,
+}
+
+impl Table {
+    /// Resolve `name`, read in the system at `path`, to a component variable
+    /// key: the current system first, then each enclosing one.
+    fn resolve(&self, path: &[String], name: &str) -> Option<String> {
+        for i in (0..=path.len()).rev() {
+            let key = if i == 0 {
+                name.to_string()
+            } else {
+                format!("{}.{name}", path[..i].join("."))
+            };
+            if self.vars.contains_key(&key) {
+                return Some(key);
+            }
+        }
+        None
+    }
+}
+
+fn collect_vars(sys: &Value, path: &mut Vec<String>, out: &mut HashMap<String, VarInfo>) {
+    let Some(o) = sys.as_object() else { return };
+    if let Some(vars) = o.get("variables").and_then(Value::as_object) {
+        for (name, decl) in vars {
+            let key = if path.is_empty() {
+                name.clone()
+            } else {
+                format!("{}.{name}", path.join("."))
+            };
+            let declared = decl.get("shape").and_then(Value::as_array).map(|a| {
+                a.iter()
+                    .filter_map(|s| s.as_str().map(str::to_string))
+                    .collect()
+            });
+            out.insert(key, VarInfo { declared });
+        }
+    }
+    if let Some(species) = o.get("species").and_then(Value::as_object) {
+        for name in species.keys() {
+            let key = if path.is_empty() {
+                name.clone()
+            } else {
+                format!("{}.{name}", path.join("."))
+            };
+            out.insert(key, VarInfo { declared: None });
+        }
+    }
+    if let Some(subs) = o.get("subsystems").and_then(Value::as_object) {
+        for (k, sub) in subs {
+            path.push(k.clone());
+            collect_vars(sub, path, out);
+            path.pop();
+        }
+    }
+}
+
+/// The variable an equation's left-hand side defines, and how it is written.
+#[derive(Clone, Copy, PartialEq)]
+enum LhsKind {
+    Name,
+    Deriv,
+    Ic,
+}
+
+fn lhs_target(lhs: &Value) -> Option<(String, LhsKind)> {
+    match lhs {
+        Value::String(s) => Some((s.clone(), LhsKind::Name)),
+        Value::Object(o) => {
+            let op = o.get("op")?.as_str()?;
+            let args = o.get("args")?.as_array()?;
+            let first = args.first()?.as_str()?;
+            match op {
+                "D" if args.len() == 1
+                    && o.get("wrt").and_then(Value::as_str).is_none_or(|w| w == "t") =>
+                {
+                    Some((first.to_string(), LhsKind::Deriv))
+                }
+                "ic" if args.len() == 1 => Some((first.to_string(), LhsKind::Ic)),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+fn op_of(v: &Value) -> Option<&str> {
+    v.as_object()?.get("op")?.as_str()
+}
+
+/// A faq's output loop symbols (empty for a reduction).
+fn output_idx(o: &Map<String, Value>) -> Vec<String> {
+    o.get("output_idx")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|s| s.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The index set a `ranges` entry iterates, when it is `{"from": <set>}`.
+fn range_from(o: &Map<String, Value>, sym: &str) -> Option<String> {
+    o.get("ranges")?
+        .get(sym)?
+        .get("from")?
+        .as_str()
+        .map(str::to_string)
+}
+
+/// Every string and every `ranges` key in `v`: the names a fresh loop symbol
+/// must avoid.
+fn names_in(v: &Value, out: &mut HashSet<String>) {
+    match v {
+        Value::String(s) => {
+            out.insert(s.clone());
+        }
+        Value::Array(a) => a.iter().for_each(|x| names_in(x, out)),
+        Value::Object(o) => {
+            for (k, x) in o {
+                if k == "ranges"
+                    && let Some(r) = x.as_object()
+                {
+                    out.extend(r.keys().cloned());
+                }
+                names_in(x, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// `n` fresh loop symbols `_p0, _p1, …` (one more leading `_` until none is
+/// a name the equation already uses), as esm-spec §9.6.11 names them.
+fn fresh_loops(used: &HashSet<String>, n: usize) -> Vec<String> {
+    let mut prefix = "_p".to_string();
+    loop {
+        let loops: Vec<String> = (0..n).map(|d| format!("{prefix}{d}")).collect();
+        if loops.iter().all(|l| !used.contains(l)) {
+            return loops;
+        }
+        prefix.insert(0, '_');
+    }
+}
+
+fn index_of(base: Value, subs: impl IntoIterator<Item = Value>) -> Value {
+    let mut args = vec![base];
+    args.extend(subs);
+    json!({"op": "index", "args": args})
+}
+
+fn from_range(set: &str) -> Value {
+    json!({"from": set})
+}
+
+/// The rewrite of one equation's right-hand side at the cell.
+struct Cell<'a> {
+    table: &'a Table,
+    path: &'a [String],
+    /// The loop symbols over the lift axes, in `lift_over` order.
+    q: &'a [String],
+    /// The loop symbol each of the result's own axes is read at.
+    at: &'a HashMap<String, String>,
+    /// The result's own axes' loop symbols, in shape order (for the positional
+    /// reads of an anonymous `makearray`).
+    own: &'a [String],
+    what: &'a str,
+}
+
+impl Cell<'_> {
+    fn fail(&self, why: String) -> DiagnosticError {
+        err(
+            codes::LIFT_OVER_UNSUPPORTED,
+            format!("lift_over: {}: {why}", self.what),
+        )
+    }
+
+    fn qs(&self) -> impl Iterator<Item = Value> + '_ {
+        self.q.iter().map(|l| Value::String(l.clone()))
+    }
+
+    /// A component variable read bare, at the cell.
+    fn gather(&self, written: &str, key: &str) -> Result<Value, DiagnosticError> {
+        let shape = self
+            .table
+            .shapes
+            .get(key)
+            .ok_or_else(|| self.fail(format!("the shape of '{written}' could not be determined")))?;
+        let mut subs: Vec<Value> = self.qs().collect();
+        for axis in shape {
+            let l = self.at.get(axis).ok_or_else(|| {
+                self.fail(format!(
+                    "'{written}' (shape {shape:?}) is read in a value position of an \
+                     equation whose result is not shaped over index set '{axis}', so no \
+                     cell of it is the one to read"
+                ))
+            })?;
+            subs.push(Value::String(l.clone()));
+        }
+        Ok(index_of(Value::String(written.to_string()), subs))
+    }
+
+    fn rewrite(&self, e: &Value, bound: &HashSet<String>) -> Result<Value, DiagnosticError> {
+        match e {
+            Value::String(n) => {
+                if bound.contains(n) {
+                    return Ok(e.clone());
+                }
+                match self.table.resolve(self.path, n) {
+                    Some(key) => self.gather(n, &key),
+                    None => Ok(e.clone()),
+                }
+            }
+            Value::Array(a) => Ok(Value::Array(
+                a.iter()
+                    .map(|x| self.rewrite(x, bound))
+                    .collect::<Result<_, _>>()?,
+            )),
+            Value::Object(o) => match o.get("op").and_then(Value::as_str) {
+                Some("index") => self.rewrite_index(o, bound),
+                Some("faq") => self.rewrite_nested_faq(o, bound),
+                Some("makearray") => self.rewrite_nested_makearray(o, bound),
+                Some("apply_operator") => Err(self.fail(
+                    "a definition reference survived expansion; it cannot be read per cell"
+                        .to_string(),
+                )),
+                Some(op @ ("reshape" | "transpose" | "concat")) => {
+                    if self.reads_component(e, bound) {
+                        Err(self.fail(format!(
+                            "'{op}' consumes a whole array of the component, which has no \
+                             per-column reading"
+                        )))
+                    } else {
+                        Ok(e.clone())
+                    }
+                }
+                Some(_) => {
+                    let mut out = o.clone();
+                    for k in ["args", "expr", "filter", "key", "lower", "upper"] {
+                        if let Some(x) = o.get(k) {
+                            out.insert(k.to_string(), self.rewrite(x, bound)?);
+                        }
+                    }
+                    Ok(Value::Object(out))
+                }
+                None => Ok(e.clone()),
+            },
+            _ => Ok(e.clone()),
+        }
+    }
+
+    /// Does `e` read a component variable outside a bound loop symbol?
+    fn reads_component(&self, e: &Value, bound: &HashSet<String>) -> bool {
+        match e {
+            Value::String(n) => !bound.contains(n) && self.table.resolve(self.path, n).is_some(),
+            Value::Array(a) => a.iter().any(|x| self.reads_component(x, bound)),
+            Value::Object(o) => o
+                .iter()
+                .filter(|(k, _)| !matches!(k.as_str(), "ranges" | "output_idx" | "op" | "wrt"))
+                .any(|(_, x)| self.reads_component(x, bound)),
+            _ => false,
+        }
+    }
+
+    fn rewrite_index(
+        &self,
+        o: &Map<String, Value>,
+        bound: &HashSet<String>,
+    ) -> Result<Value, DiagnosticError> {
+        let args = o.get("args").and_then(Value::as_array).cloned().unwrap_or_default();
+        let Some(base) = args.first() else {
+            return Ok(Value::Object(o.clone()));
+        };
+        let subs: Vec<Value> = args[1..]
+            .iter()
+            .map(|s| self.rewrite(s, bound))
+            .collect::<Result<_, _>>()?;
+        let mut out = o.clone();
+        let new_args: Vec<Value> = match base {
+            Value::String(n) if !bound.contains(n) && self.table.resolve(self.path, n).is_some() => {
+                let mut a = vec![base.clone()];
+                a.extend(self.qs());
+                a.extend(subs);
+                a
+            }
+            _ if self.reads_component(base, bound) => {
+                return Err(self.fail(
+                    "an `index` into an expression that reads the component has no \
+                     per-column form"
+                        .to_string(),
+                ));
+            }
+            _ => {
+                let mut a = vec![base.clone()];
+                a.extend(subs);
+                a
+            }
+        };
+        out.insert("args".to_string(), Value::Array(new_args));
+        Ok(Value::Object(out))
+    }
+
+    /// The loop symbols a faq binds, plus `bound`.
+    fn with_ranges(o: &Map<String, Value>, bound: &HashSet<String>) -> HashSet<String> {
+        let mut inner = bound.clone();
+        if let Some(r) = o.get("ranges").and_then(Value::as_object) {
+            inner.extend(r.keys().cloned());
+        }
+        inner
+    }
+
+    /// Rewrite a faq's body fields under its own loop symbols.
+    fn rewrite_faq_fields(
+        &self,
+        o: &Map<String, Value>,
+        bound: &HashSet<String>,
+    ) -> Result<Map<String, Value>, DiagnosticError> {
+        let inner = Self::with_ranges(o, bound);
+        let mut out = o.clone();
+        for k in ["expr", "filter", "key"] {
+            if let Some(x) = o.get(k) {
+                out.insert(k.to_string(), self.rewrite(x, &inner)?);
+            }
+        }
+        Ok(out)
+    }
+
+    /// A faq nested in the right-hand side. A reduction stays one, its body
+    /// read at the cell. An array-valued faq (non-empty `output_idx`) in a
+    /// value position is gathered at the cell: each output loop is renamed to
+    /// the loop the result reads its axis at, and dropped.
+    fn rewrite_nested_faq(
+        &self,
+        o: &Map<String, Value>,
+        bound: &HashSet<String>,
+    ) -> Result<Value, DiagnosticError> {
+        let outs = output_idx(o);
+        if outs.is_empty() {
+            return Ok(Value::Object(self.rewrite_faq_fields(o, bound)?));
+        }
+        let mut renames: HashMap<String, String> = HashMap::new();
+        for (d, sym) in outs.iter().enumerate() {
+            let target = match range_from(o, sym) {
+                Some(axis) => self.at.get(&axis).cloned(),
+                None => self.own.get(d).cloned().filter(|_| outs.len() == self.own.len()),
+            };
+            let target = target.ok_or_else(|| {
+                self.fail(format!(
+                    "an array-valued `faq` (output {outs:?}) in a value position has no \
+                     axis the result is read at"
+                ))
+            })?;
+            renames.insert(sym.clone(), target);
+        }
+        let mut stripped = o.clone();
+        stripped.insert("output_idx".to_string(), Value::Array(vec![]));
+        if let Some(Value::Object(r)) = stripped.get_mut("ranges") {
+            for sym in &outs {
+                r.remove(sym);
+            }
+        }
+        for k in ["expr", "filter", "key"] {
+            if let Some(x) = stripped.get(k).cloned() {
+                stripped.insert(k.to_string(), rename_syms(&x, &renames));
+            }
+        }
+        let no_ranges = stripped
+            .get("ranges")
+            .and_then(Value::as_object)
+            .is_none_or(Map::is_empty);
+        if no_ranges && !stripped.contains_key("filter") {
+            let body = stripped.get("expr").cloned().unwrap_or(Value::Null);
+            return self.rewrite(&body, bound);
+        }
+        Ok(Value::Object(self.rewrite_faq_fields(&stripped, bound)?))
+    }
+
+    /// A `makearray` nested inside an expression, read at the cell. It is
+    /// anonymous, so it is read positionally at the result's own loops (its
+    /// rank must be the result's rank). The element at the cell is the value of
+    /// the LAST region that contains it (§4.3.2's overwrite rule), written as a
+    /// chain of `ifelse` on region membership, each region's value read at the
+    /// cell: a number as is; an array-valued `faq` gathered with each output
+    /// loop at the cell's position within the region (so a value whose own
+    /// range is offset from its region is read at the right element); any other
+    /// value as a scalar broadcast across its region. An element no region
+    /// covers is 0.
+    fn rewrite_nested_makearray(
+        &self,
+        o: &Map<String, Value>,
+        bound: &HashSet<String>,
+    ) -> Result<Value, DiagnosticError> {
+        let regions = o.get("regions").and_then(Value::as_array).cloned().unwrap_or_default();
+        let values = o.get("values").and_then(Value::as_array).cloned().unwrap_or_default();
+        let rank = self.own.len();
+        let mut acc = json!(0.0);
+        for (r, v) in regions.iter().zip(&values) {
+            let dims = r.as_array().cloned().unwrap_or_default();
+            if dims.len() != rank {
+                return Err(self.fail(format!(
+                    "a nested `makearray` region of rank {} read where the result has rank {rank}",
+                    dims.len()
+                )));
+            }
+            let mut starts = Vec::with_capacity(rank);
+            let mut test: Option<Value> = None;
+            for (d, b) in dims.iter().enumerate() {
+                let (lo, hi) = match b.as_array().map(Vec::as_slice) {
+                    Some([lo, hi]) if lo.is_i64() && hi.is_i64() => (lo.clone(), hi.clone()),
+                    _ => {
+                        return Err(self.fail(
+                            "a nested `makearray` region bound is not an integer after the \
+                             metaparameter fold"
+                                .to_string(),
+                        ));
+                    }
+                };
+                starts.push(lo.as_i64().unwrap_or(1));
+                let l = json!(self.own[d]);
+                let inside = json!({"op": "and", "args": [
+                    {"op": ">=", "args": [l.clone(), lo]},
+                    {"op": "<=", "args": [l, hi]},
+                ]});
+                test = Some(match test {
+                    None => inside,
+                    Some(t) => json!({"op": "and", "args": [t, inside]}),
+                });
+            }
+            let val = match v {
+                Value::Number(_) => v.clone(),
+                Value::Object(vo)
+                    if vo.get("op").and_then(Value::as_str) == Some("faq")
+                        && !output_idx(vo).is_empty() =>
+                {
+                    self.gather_region_faq(vo, &starts, bound)?
+                }
+                _ => self.rewrite(v, bound)?,
+            };
+            acc = match test {
+                None => val,
+                Some(t) => json!({"op": "ifelse", "args": [t, val, acc]}),
+            };
+        }
+        Ok(acc)
+    }
+
+    /// An array-valued `faq` filling a nested `makearray` region whose first
+    /// element is at `starts`, read at the cell: output loop `d` is the cell's
+    /// own loop shifted by the faq range's start minus the region's.
+    fn gather_region_faq(
+        &self,
+        o: &Map<String, Value>,
+        starts: &[i64],
+        bound: &HashSet<String>,
+    ) -> Result<Value, DiagnosticError> {
+        let outs = output_idx(o);
+        if outs.len() != self.own.len() {
+            return Err(self.fail(format!(
+                "a nested `makearray` region value `faq` with output {outs:?} where the result \
+                 has rank {}",
+                self.own.len()
+            )));
+        }
+        let mut subst: HashMap<String, Value> = HashMap::new();
+        for (d, sym) in outs.iter().enumerate() {
+            let range = o.get("ranges").and_then(|r| r.get(sym));
+            let first = match range {
+                Some(Value::Array(b)) => b.first().and_then(Value::as_i64).ok_or_else(|| {
+                    self.fail("a region value `faq` range start is not an integer".to_string())
+                })?,
+                Some(Value::Object(m)) if m.contains_key("from") => 1,
+                _ => {
+                    return Err(self.fail(format!(
+                        "the range of output loop '{sym}' of a region value `faq` is not readable"
+                    )));
+                }
+            };
+            let shift = first - starts[d];
+            let l = json!(self.own[d]);
+            subst.insert(
+                sym.clone(),
+                if shift == 0 {
+                    l
+                } else {
+                    json!({"op": "+", "args": [l, shift]})
+                },
+            );
+        }
+        let mut stripped = o.clone();
+        stripped.insert("output_idx".to_string(), Value::Array(vec![]));
+        if let Some(Value::Object(r)) = stripped.get_mut("ranges") {
+            for sym in &outs {
+                r.remove(sym);
+            }
+        }
+        for k in ["expr", "filter", "key"] {
+            if let Some(x) = stripped.get(k).cloned() {
+                stripped.insert(k.to_string(), subst_syms(&x, &subst));
+            }
+        }
+        let no_ranges = stripped
+            .get("ranges")
+            .and_then(Value::as_object)
+            .is_none_or(Map::is_empty);
+        if no_ranges && !stripped.contains_key("filter") {
+            let body = stripped.get("expr").cloned().unwrap_or(Value::Null);
+            return self.rewrite(&body, bound);
+        }
+        Ok(Value::Object(self.rewrite_faq_fields(&stripped, bound)?))
+    }
+}
+
+/// Substitute expressions for loop symbols (as [`rename_syms`], with an
+/// expression in place of each symbol).
+fn subst_syms(e: &Value, sub: &HashMap<String, Value>) -> Value {
+    match e {
+        Value::String(s) => sub.get(s).cloned().unwrap_or_else(|| e.clone()),
+        Value::Array(a) => Value::Array(a.iter().map(|x| subst_syms(x, sub)).collect()),
+        Value::Object(o) => {
+            let mut sub = sub.clone();
+            if let Some(r) = o.get("ranges").and_then(Value::as_object) {
+                for k in r.keys() {
+                    sub.remove(k);
+                }
+            }
+            let mut out = Map::new();
+            for (k, x) in o {
+                let keep = matches!(k.as_str(), "ranges" | "op" | "wrt" | "output_idx");
+                out.insert(k.clone(), if keep { x.clone() } else { subst_syms(x, &sub) });
+            }
+            Value::Object(out)
+        }
+        _ => e.clone(),
+    }
+}
+
+/// Rename loop symbols in an expression (exact string matches; `ranges` keys
+/// of nested faqs that rebind a name are left alone, and so is their body).
+fn rename_syms(e: &Value, ren: &HashMap<String, String>) -> Value {
+    match e {
+        Value::String(s) => ren
+            .get(s)
+            .map_or_else(|| e.clone(), |t| Value::String(t.clone())),
+        Value::Array(a) => Value::Array(a.iter().map(|x| rename_syms(x, ren)).collect()),
+        Value::Object(o) => {
+            let mut ren = ren.clone();
+            if let Some(r) = o.get("ranges").and_then(Value::as_object) {
+                for k in r.keys() {
+                    ren.remove(k);
+                }
+            }
+            let mut out = Map::new();
+            for (k, x) in o {
+                let keep = matches!(k.as_str(), "ranges" | "op" | "wrt" | "output_idx");
+                out.insert(k.clone(), if keep { x.clone() } else { rename_syms(x, &ren) });
+            }
+            Value::Object(out)
+        }
+        _ => e.clone(),
+    }
+}
+
+/// The size of a lift axis as a `makearray` region bound: the folded integer
+/// when the mounting document's environment folds it, else as declared.
+fn axis_size(host: &LiftHost<'_>, axis: &str) -> Option<Value> {
+    let decl = host.index_sets.get(axis)?;
+    let size = decl.get("size")?;
+    match size {
+        Value::Number(_) => Some(size.clone()),
+        Value::String(s) => Some(host.env.get(s).map_or_else(|| size.clone(), |v| json!(v))),
+        _ => Some(size.clone()),
+    }
+}
+
+fn axis_size_int(host: &LiftHost<'_>, axis: &str) -> Option<i64> {
+    axis_size(host, axis)?.as_i64()
+}
+
+/// Lift the component mounted at `edge`, in place, when the edge carries
+/// `lift_over`. `leaf_axes` are the index sets the resolved (renamed) leaf
+/// declares.
+pub(crate) fn apply_mount_lift_over(
+    component: &mut Value,
+    edge: &Map<String, Value>,
+    leaf_axes: &HashSet<String>,
+    host: &LiftHost<'_>,
+    noun: &str,
+) -> Result<(), DiagnosticError> {
+    let Some(axes) = read_axes(edge, noun)? else {
+        return Ok(());
+    };
+    if component
+        .get("reactions")
+        .and_then(Value::as_array)
+        .is_some_and(|r| !r.is_empty())
+    {
+        return Err(err(
+            codes::LIFT_OVER_UNSUPPORTED,
+            format!("{noun}: `lift_over` does not lift a reaction system's `reactions`"),
+        ));
+    }
+    for a in &axes {
+        if leaf_axes.contains(a) {
+            return Err(err(
+                codes::LIFT_OVER_INVALID,
+                format!(
+                    "{noun}: `lift_over` names index set '{a}', which the mounted component \
+                     already runs over; rename the component's axis at the edge \
+                     (`index_set_rename`) or lift over a different one"
+                ),
+            ));
+        }
+    }
+
+    // Expand every reference (esm-spec §9.6.4 rule 2) so that every read of a
+    // component variable is visible to the rewrite.
+    let mut doc = json!({ "models": { "__lift_over": std::mem::take(component) } });
+    crate::lower_expression_templates::expand(&mut doc)?;
+    crate::lower_expression_templates::strip_template_origins(&mut doc);
+    *component = doc["models"]["__lift_over"].take();
+
+    let mut vars = HashMap::new();
+    collect_vars(component, &mut Vec::new(), &mut vars);
+    let mut table = Table {
+        shapes: vars
+            .iter()
+            .filter_map(|(k, v)| v.declared.clone().map(|s| (k.clone(), s)))
+            .collect(),
+        vars,
+    };
+    infer_shapes(component, &mut table);
+    // A variable with no declared shape and no array-valued definition is a
+    // scalar.
+    let keys: Vec<String> = table.vars.keys().cloned().collect();
+    for k in keys {
+        table.shapes.entry(k).or_default();
+    }
+
+    let mut path = Vec::new();
+    lift_system(component, &mut path, &table, &axes, host, noun)?;
+    Ok(())
+}
+
+/// Infer the shape of each variable declared without one from its defining
+/// equation (§4.3.4 "An undeclared result takes the union"), to a fixpoint.
+fn infer_shapes(component: &Value, table: &mut Table) {
+    fn eqs<'v>(sys: &'v Value, path: &mut Vec<String>, out: &mut Vec<(Vec<String>, &'v Value)>) {
+        let Some(o) = sys.as_object() else { return };
+        if let Some(es) = o.get("equations").and_then(Value::as_array) {
+            for e in es {
+                out.push((path.clone(), e));
+            }
+        }
+        if let Some(subs) = o.get("subsystems").and_then(Value::as_object) {
+            for (k, s) in subs {
+                path.push(k.clone());
+                eqs(s, path, out);
+                path.pop();
+            }
+        }
+    }
+    // The axes an elementwise expression spans; `None` when an operand's shape
+    // is not known yet.
+    fn span(e: &Value, path: &[String], t: &Table, acc: &mut Vec<String>) -> Option<()> {
+        match e {
+            Value::String(n) => {
+                if let Some(k) = t.resolve(path, n) {
+                    let s = t.shapes.get(&k)?;
+                    for a in s {
+                        if !acc.contains(a) {
+                            acc.push(a.clone());
+                        }
+                    }
+                }
+                Some(())
+            }
+            Value::Object(o) => match o.get("op").and_then(Value::as_str) {
+                Some("faq") => {
+                    for sym in output_idx(o) {
+                        let a = range_from(o, &sym)?;
+                        if !acc.contains(&a) {
+                            acc.push(a);
+                        }
+                    }
+                    Some(())
+                }
+                Some(op) if crate::op_registry::is_scalar_operator(op) => {
+                    for a in o.get("args").and_then(Value::as_array).into_iter().flatten() {
+                        span(a, path, t, acc)?;
+                    }
+                    Some(())
+                }
+                _ => Some(()),
+            },
+            _ => Some(()),
+        }
+    }
+    let mut all = Vec::new();
+    eqs(component, &mut Vec::new(), &mut all);
+    loop {
+        let mut changed = false;
+        for (path, eq) in &all {
+            let Some((target, _)) = eq.get("lhs").and_then(lhs_target) else {
+                continue;
+            };
+            let Some(key) = table.resolve(path, &target) else {
+                continue;
+            };
+            if table.shapes.contains_key(&key) {
+                continue;
+            }
+            let mut acc = Vec::new();
+            if let Some(rhs) = eq.get("rhs")
+                && span(rhs, path, table, &mut acc).is_some()
+            {
+                table.shapes.insert(key, acc);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+}
+
+fn lift_system(
+    sys: &mut Value,
+    path: &mut Vec<String>,
+    table: &Table,
+    axes: &[String],
+    host: &LiftHost<'_>,
+    noun: &str,
+) -> Result<(), DiagnosticError> {
+    let Some(o) = sys.as_object_mut() else {
+        return Ok(());
+    };
+    // The leaf's own inline tests and examples assert column shapes; they do
+    // not cross a lifting edge.
+    o.remove("tests");
+    o.remove("examples");
+    for k in ["discrete_events", "continuous_events", "events"] {
+        if o.get(k).is_some_and(|v| !v.is_null()) {
+            return Err(err(
+                codes::LIFT_OVER_UNSUPPORTED,
+                format!("{noun}: `lift_over` does not lift `{k}` (system '{}')", path.join(".")),
+            ));
+        }
+    }
+    if let Some(Value::Object(vars)) = o.get_mut("variables") {
+        for (name, decl) in vars.iter_mut() {
+            let key = if path.is_empty() {
+                name.clone()
+            } else {
+                format!("{}.{name}", path.join("."))
+            };
+            let own = table.shapes.get(&key).cloned().unwrap_or_default();
+            let Some(d) = decl.as_object_mut() else { continue };
+            let mut shape: Vec<Value> = axes.iter().map(|a| json!(a)).collect();
+            shape.extend(own.iter().map(|a| json!(a)));
+            d.insert("shape".to_string(), Value::Array(shape));
+            if let Some(def) = d.get("default").filter(|v| v.is_array()).cloned() {
+                let mut v = def;
+                for a in axes.iter().rev() {
+                    let n = axis_size_int(host, a).ok_or_else(|| {
+                        err(
+                            codes::LIFT_OVER_UNSUPPORTED,
+                            format!(
+                                "{noun}: `lift_over` cannot replicate the array default of \
+                                 '{key}' over index set '{a}', whose size the mounting \
+                                 document does not declare as a folded integer"
+                            ),
+                        )
+                    })?;
+                    v = Value::Array(vec![v; usize::try_from(n).unwrap_or(0)]);
+                }
+                d.insert("default".to_string(), v);
+            }
+        }
+    }
+    if let Some(Value::Array(eqs)) = o.get_mut("equations") {
+        for eq in eqs.iter_mut() {
+            lift_equation(eq, path, table, axes, host, noun)?;
+        }
+    }
+    if let Some(Value::Object(subs)) = o.get_mut("subsystems") {
+        for (k, sub) in subs.iter_mut() {
+            path.push(k.clone());
+            lift_system(sub, path, table, axes, host, noun)?;
+            path.pop();
+        }
+    }
+    Ok(())
+}
+
+fn lift_equation(
+    eq: &mut Value,
+    path: &[String],
+    table: &Table,
+    axes: &[String],
+    host: &LiftHost<'_>,
+    noun: &str,
+) -> Result<(), DiagnosticError> {
+    let Some(eo) = eq.as_object_mut() else {
+        return Ok(());
+    };
+    let lhs = eo.get("lhs").cloned().unwrap_or(Value::Null);
+    let rhs = eo.get("rhs").cloned().unwrap_or(Value::Null);
+    let what = format!("{noun}, equation for {}", serde_json::to_string(&lhs).unwrap_or_default());
+    let unsupported = |why: String| err(codes::LIFT_OVER_UNSUPPORTED, format!("lift_over: {what}: {why}"));
+    let (target, kind) = lhs_target(&lhs).ok_or_else(|| {
+        unsupported("only a variable, `D(x)` or `ic(x)` left-hand side is lifted".to_string())
+    })?;
+    let key = table
+        .resolve(path, &target)
+        .ok_or_else(|| unsupported(format!("'{target}' is not a variable of the component")))?;
+    let own_shape = table.shapes.get(&key).cloned().unwrap_or_default();
+
+    let mut used = HashSet::new();
+    names_in(&lhs, &mut used);
+    names_in(&rhs, &mut used);
+    let q = fresh_loops(&used, axes.len() + own_shape.len());
+    let (q, fresh_own) = q.split_at(axes.len());
+
+    let mut ranges = Map::new();
+    for (l, a) in q.iter().zip(axes) {
+        ranges.insert(l.clone(), from_range(a));
+    }
+
+    let top_out = rhs
+        .as_object()
+        .filter(|o| o.get("op").and_then(Value::as_str) == Some("faq"))
+        .map(output_idx)
+        .filter(|o| !o.is_empty());
+
+    let (own_loops, new_rhs): (Vec<String>, Value) = if let Some(outs) = top_out {
+        // The right-hand side is already a faq over the variable's own axes:
+        // its output gains the lift loops in front.
+        let o = rhs.as_object().expect("checked faq");
+        if outs.len() != own_shape.len() {
+            return Err(unsupported(format!(
+                "the right-hand side `faq` has {} output indices for a variable of shape {own_shape:?}",
+                outs.len()
+            )));
+        }
+        let mut at: HashMap<String, String> = HashMap::new();
+        for (d, sym) in outs.iter().enumerate() {
+            let axis = range_from(o, sym).unwrap_or_else(|| own_shape[d].clone());
+            at.insert(axis, sym.clone());
+        }
+        let cell = Cell { table, path, q, at: &at, own: &outs, what: &what };
+        let mut out = cell.rewrite_faq_fields(o, &HashSet::new())?;
+        let mut idx: Vec<Value> = q.iter().map(|l| json!(l)).collect();
+        idx.extend(outs.iter().map(|l| json!(l)));
+        out.insert("output_idx".to_string(), Value::Array(idx));
+        let mut r = ranges.clone();
+        if let Some(orig) = o.get("ranges").and_then(Value::as_object) {
+            for (k, v) in orig {
+                r.insert(k.clone(), v.clone());
+            }
+        }
+        out.insert("ranges".to_string(), Value::Object(r));
+        (outs, Value::Object(out))
+    } else if op_of(&rhs) == Some("makearray") {
+        (Vec::new(), lift_makearray(&rhs, path, table, axes, q, &own_shape, host, &what)?)
+    } else {
+        let own: Vec<String> = fresh_own.to_vec();
+        let mut at: HashMap<String, String> = HashMap::new();
+        for (a, l) in own_shape.iter().zip(&own) {
+            if at.insert(a.clone(), l.clone()).is_some() {
+                return Err(unsupported(format!(
+                    "index set '{a}' appears twice in the shape of '{target}'"
+                )));
+            }
+        }
+        let cell = Cell { table, path, q, at: &at, own: &own, what: &what };
+        let body = cell.rewrite(&rhs, &HashSet::new())?;
+        let mut r = ranges.clone();
+        for (l, a) in own.iter().zip(&own_shape) {
+            r.insert(l.clone(), from_range(a));
+        }
+        let mut idx: Vec<Value> = q.iter().map(|l| json!(l)).collect();
+        idx.extend(own.iter().map(|l| json!(l)));
+        (
+            own.clone(),
+            json!({"op": "faq", "args": [], "output_idx": idx, "ranges": Value::Object(r), "expr": body}),
+        )
+    };
+
+    if kind == LhsKind::Deriv {
+        // The pointwise lift's form (esm-libraries-spec §4.7.5): the derivative
+        // of the cell, wrapped in the same faq.
+        let rhs_ranges = new_rhs
+            .get("ranges")
+            .cloned()
+            .unwrap_or_else(|| Value::Object(ranges.clone()));
+        let mut idx: Vec<Value> = q.iter().map(|l| json!(l)).collect();
+        idx.extend(own_loops.iter().map(|l| json!(l)));
+        let cell = index_of(json!(target), idx.clone());
+        let new_lhs = json!({
+            "op": "faq", "args": [], "output_idx": idx, "ranges": rhs_ranges,
+            "expr": {"op": "D", "args": [cell], "wrt": "t"}
+        });
+        eo.insert("lhs".to_string(), new_lhs);
+    }
+    eo.insert("rhs".to_string(), new_rhs);
+    Ok(())
+}
+
+/// A `makearray` that is a whole right-hand side: each region gains the lift
+/// axes in front, `[1, size]`, and each region value is read at the cell.
+#[allow(clippy::too_many_arguments)]
+fn lift_makearray(
+    rhs: &Value,
+    path: &[String],
+    table: &Table,
+    axes: &[String],
+    q: &[String],
+    own_shape: &[String],
+    host: &LiftHost<'_>,
+    what: &str,
+) -> Result<Value, DiagnosticError> {
+    let fail = |why: String| err(codes::LIFT_OVER_UNSUPPORTED, format!("lift_over: {what}: {why}"));
+    let o = rhs.as_object().expect("makearray object");
+    let mut lift_bounds: Vec<Value> = Vec::with_capacity(axes.len());
+    for a in axes {
+        let n = axis_size(host, a).ok_or_else(|| {
+            fail(format!(
+                "a `makearray` right-hand side needs the size of lift axis '{a}', which the \
+                 mounting document does not declare"
+            ))
+        })?;
+        lift_bounds.push(json!([1, n]));
+    }
+    let regions = o
+        .get("regions")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let values = o
+        .get("values")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut new_regions = Vec::with_capacity(regions.len());
+    for r in &regions {
+        let dims = r.as_array().cloned().unwrap_or_default();
+        if dims.len() != own_shape.len() {
+            return Err(fail(format!(
+                "a `makearray` region of rank {} for a variable of shape {own_shape:?}",
+                dims.len()
+            )));
+        }
+        let mut nr = lift_bounds.clone();
+        nr.extend(dims);
+        new_regions.push(Value::Array(nr));
+    }
+    let mut new_values = Vec::with_capacity(values.len());
+    for (ri, v) in values.iter().enumerate() {
+        let nv = match v {
+            Value::Number(_) => v.clone(),
+            Value::Object(vo)
+                if vo.get("op").and_then(Value::as_str) == Some("faq")
+                    && !output_idx(vo).is_empty() =>
+            {
+                let outs = output_idx(vo);
+                if outs.len() != own_shape.len() {
+                    return Err(fail(
+                        "a `makearray` region value `faq` must have one output index per axis \
+                         of the variable"
+                            .to_string(),
+                    ));
+                }
+                let mut at: HashMap<String, String> = HashMap::new();
+                for (d, sym) in outs.iter().enumerate() {
+                    at.insert(own_shape[d].clone(), sym.clone());
+                }
+                let cell = Cell { table, path, q, at: &at, own: &outs, what };
+                let mut out = cell.rewrite_faq_fields(vo, &HashSet::new())?;
+                let mut idx: Vec<Value> = q.iter().map(|l| json!(l)).collect();
+                idx.extend(outs.iter().map(|l| json!(l)));
+                out.insert("output_idx".to_string(), Value::Array(idx));
+                let mut r = Map::new();
+                for (l, a) in q.iter().zip(axes) {
+                    r.insert(l.clone(), from_range(a));
+                }
+                if let Some(orig) = vo.get("ranges").and_then(Value::as_object) {
+                    for (k, x) in orig {
+                        r.insert(k.clone(), x.clone());
+                    }
+                }
+                out.insert("ranges".to_string(), Value::Object(r));
+                Value::Object(out)
+            }
+            // A scalar-valued region value (a reduction `faq`, an `index`, any
+            // scalar expression) is one number per column: read it at the cell,
+            // over the lift axes only. That matches the lifted region when the
+            // region is a single cell on every one of the variable's own axes
+            // (§4.3.2: singleton dimensions are excluded from the shape match);
+            // a scalar broadcast across a wider own-axis block is refused.
+            _ => {
+                let single = regions
+                    .get(ri)
+                    .and_then(Value::as_array)
+                    .map(|dims| {
+                        dims.iter().all(|d| {
+                            let b = d.as_array();
+                            matches!(b, Some(b) if b.len() == 2 && b[0].is_i64() && b[0] == b[1])
+                        })
+                    })
+                    .unwrap_or(false);
+                if !single {
+                    return Err(fail(
+                        "a scalar `makearray` region value is lifted only over a region that is \
+                         a single cell on each of the variable's own axes"
+                            .to_string(),
+                    ));
+                }
+                let none: HashMap<String, String> = HashMap::new();
+                let cell = Cell { table, path, q, at: &none, own: &[], what };
+                let body = cell.rewrite(v, &HashSet::new())?;
+                // One output loop per own axis too, each over the region's
+                // single element, so the value's box is the region's exactly
+                // (a strict compiler matches boxes; the body does not read them).
+                let mut used = HashSet::new();
+                names_in(rhs, &mut used);
+                used.extend(q.iter().cloned());
+                let dims = regions[ri].as_array().cloned().unwrap_or_default();
+                let unit = fresh_loops(&used, dims.len());
+                let mut r = Map::new();
+                for (l, a) in q.iter().zip(axes) {
+                    r.insert(l.clone(), from_range(a));
+                }
+                for (l, d) in unit.iter().zip(&dims) {
+                    r.insert(l.clone(), d.clone());
+                }
+                let mut idx: Vec<Value> = q.iter().map(|l| json!(l)).collect();
+                idx.extend(unit.iter().map(|l| json!(l)));
+                json!({
+                    "op": "faq",
+                    "args": [],
+                    "output_idx": idx,
+                    "ranges": Value::Object(r),
+                    "expr": body,
+                })
+            }
+        };
+        new_values.push(nv);
+    }
+    let mut out = o.clone();
+    out.insert("regions".to_string(), Value::Array(new_regions));
+    out.insert("values".to_string(), Value::Array(new_values));
+    Ok(Value::Object(out))
+}

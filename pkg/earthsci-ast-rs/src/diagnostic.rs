@@ -417,6 +417,15 @@ diagnostic_code_registry! {
     /// rather than merge the leaf under its pre-rename axis names.
     SUBSYSTEM_INDEX_SET_RENAME_UNSUPPORTED_MOUNT_FORM =
         "subsystem_index_set_rename_unsupported_mount_form";
+    /// A mount edge's `lift_over` is malformed: not a non-empty array of
+    /// distinct index-set names, or it names an axis the mounted component
+    /// already runs over (§4.7 "Lifting a mounted component over index sets").
+    LIFT_OVER_INVALID = "lift_over_invalid";
+    /// A mounted component carries a construct `lift_over` cannot read per
+    /// column (§4.7 "Lifting a mounted component over index sets"): an event, a
+    /// `makearray` nested inside an expression, an array default over a lift
+    /// axis whose size does not fold, a reaction system.
+    LIFT_OVER_UNSUPPORTED = "lift_over_unsupported";
     /// A §4.7 `{ref}` mount at a form a binding does not implement. Every
     /// binding mounts both top-level forms, `models.<k>` and
     /// `reaction_systems.<k>` (§4.7 "Two mount forms, one mechanism"), so this

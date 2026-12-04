@@ -100,6 +100,7 @@ pub(crate) mod display;
 pub(crate) mod document;
 pub(crate) mod edit;
 pub(crate) mod elementwise_lift;
+pub(crate) mod lift_over;
 pub(crate) mod error;
 pub(crate) mod faq;
 pub(crate) mod ic_migration;

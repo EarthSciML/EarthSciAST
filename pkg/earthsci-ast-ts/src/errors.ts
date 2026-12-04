@@ -506,6 +506,10 @@ export const ERROR_CODES = {
   SUBSYSTEM_INDEX_SET_RENAME_UNKNOWN_NAME: 'subsystem_index_set_rename_unknown_name',
   SUBSYSTEM_INDEX_SET_RENAME_UNSUPPORTED_MOUNT_FORM:
     'subsystem_index_set_rename_unsupported_mount_form',
+  /** A §4.7 mount edge's `lift_over` (issue #865) is malformed. */
+  LIFT_OVER_INVALID: 'lift_over_invalid',
+  /** A §4.7 `lift_over` this binding (or this component) cannot apply. */
+  LIFT_OVER_UNSUPPORTED: 'lift_over_unsupported',
   /**
    * A mount edge's `url_substitutions` key names no bare `{name}` placeholder
    * of the referenced document's `data_sources` locations (esm-spec §4.7

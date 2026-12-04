@@ -1,0 +1,148 @@
+//! esm-spec §4.7 "Lifting a mounted component over index sets" (`lift_over`,
+//! issue #865): a column component over `lev`, mounted with
+//! `"lift_over": ["x", "y"]`, is evaluated independently in every `(x, y)`
+//! column. The fixtures are `tests/conformance/lift_over/`; `host.esm`'s own
+//! inline test pins every observed at every cell. This pins the states: the
+//! lifted right-hand side, at every cell and under both compilers, is bit for
+//! bit the column component's right-hand side evaluated alone on that
+//! column's inputs. And the refusals.
+#![cfg(not(target_arch = "wasm32"))]
+
+use earthsci_ast::{
+    Compiler, ProblemOptions, esm_problem, load_path, load_string, rhs_program,
+};
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use crate::common;
+
+fn fixture(name: &str) -> PathBuf {
+    common::repo_fixture("conformance/lift_over").join(name)
+}
+
+/// The right-hand side at the initial state, by state name, in layout order
+/// (column-major over each state's shape, first index fastest).
+fn rhs(file: &earthsci_ast::EsmFile, compiler: Compiler) -> HashMap<String, Vec<f64>> {
+    let opts = ProblemOptions {
+        compiler: Some(compiler),
+        ..Default::default()
+    };
+    let prob = esm_problem(file, (0.0, 1.0), opts).expect("esm_problem");
+    let prog = rhs_program(&prob).expect("rhs_program");
+    // The state in the program's own layout: `y` starts at its default 1.0
+    // and `z` at 0.0 in every cell. (`initial_state` orders by the
+    // Problem's `var_map`, which need not be the program's block order.)
+    let mut u = vec![0.0; prog.n_states()];
+    for b in prog.state_layout() {
+        if b.name == "Col.y" {
+            let n: usize = b.shape.iter().product::<usize>().max(1);
+            u[b.flat_offset..b.flat_offset + n].fill(1.0);
+        }
+    }
+    let p = prog.parameter_vector(&HashMap::new()).expect("parameters");
+    let fs = prog.default_forcing();
+    let mut ws = prog.new_workspace();
+    let mut du = vec![0.0; prog.n_states()];
+    prog.eval_into(&u, &[], &p, 0.0, &fs, &mut du, &mut ws)
+        .expect("eval");
+    let mut out = HashMap::new();
+    for b in prog.state_layout() {
+        let n: usize = b.shape.iter().product::<usize>().max(1);
+        out.insert(
+            b.name.clone(),
+            du[b.flat_offset..b.flat_offset + n].to_vec(),
+        );
+    }
+    out
+}
+
+fn host_inputs() -> (serde_json::Value, serde_json::Value) {
+    let host: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(fixture("host.esm")).unwrap()).unwrap();
+    let vars = &host["models"]["Host"]["variables"];
+    (vars["F"]["default"].clone(), vars["T"]["default"].clone())
+}
+
+/// The column document alone, its inputs set to column `(i, j)` of the host.
+fn column_alone(f: &serde_json::Value, t: &serde_json::Value, i: usize, j: usize) -> earthsci_ast::EsmFile {
+    let mut col: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(fixture("column.esm")).unwrap()).unwrap();
+    let vars = &mut col["models"]["Col"]["variables"];
+    vars["a"]["default"] = f[i][j].clone();
+    vars["T0"]["default"] = t[i][j].clone();
+    load_string(&col.to_string()).expect("column loads alone")
+}
+
+#[test]
+fn every_lifted_column_is_the_column_alone_bit_for_bit() {
+    let (f, t) = host_inputs();
+    let lifted_file = load_path(fixture("host.esm")).expect("host loads");
+    for compiler in [Compiler::Interpreter, Compiler::Native] {
+        let lifted = rhs(&lifted_file, compiler);
+        let y = &lifted["Col.y"];
+        let z = &lifted["Col.z"];
+        assert_eq!(y.len(), 12);
+        assert_eq!(z.len(), 4);
+        for i in 0..2 {
+            for j in 0..2 {
+                let alone = rhs(&column_alone(&f, &t, i, j), compiler);
+                for k in 0..3 {
+                    let got = y[i + 2 * j + 4 * k];
+                    let want = alone["Col.y"][k];
+                    assert_eq!(
+                        got.to_bits(),
+                        want.to_bits(),
+                        "{compiler:?} y[{i},{j},{k}]: {got} vs {want}"
+                    );
+                }
+                let got = z[i + 2 * j];
+                let want = alone["Col.z"][0];
+                assert_eq!(got.to_bits(), want.to_bits(), "{compiler:?} z[{i},{j}]");
+            }
+        }
+    }
+}
+
+/// The edge is consumed at load: the emitted document carries the lifted
+/// component with its shapes, and no `lift_over`.
+#[test]
+fn the_lift_does_not_survive_emit() {
+    let file = load_path(fixture("host.esm")).expect("host loads");
+    let text = earthsci_ast::to_json(&file).expect("emit");
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert!(v["models"]["Col"].get("lift_over").is_none());
+    assert!(v["models"]["Col"].get("ref").is_none());
+    assert_eq!(
+        v["models"]["Col"]["variables"]["y"]["shape"],
+        serde_json::json!(["x", "y", "lev"])
+    );
+    assert_eq!(
+        v["models"]["Col"]["subsystems"]["par"]["variables"]["kfac"]["shape"],
+        serde_json::json!(["x", "y"])
+    );
+}
+
+fn host_with_lift(lift: serde_json::Value) -> String {
+    let mut host: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(fixture("host.esm")).unwrap()).unwrap();
+    host["models"]["Col"]["lift_over"] = lift;
+    host["models"]["Col"]["ref"] =
+        serde_json::Value::String(fixture("column.esm").to_string_lossy().into_owned());
+    host.to_string()
+}
+
+#[test]
+fn lifting_over_the_components_own_axis_is_refused() {
+    let err = load_string(&host_with_lift(serde_json::json!(["x", "lev"]))).unwrap_err();
+    assert!(err.to_string().contains("lift_over_invalid"), "{err}");
+}
+
+#[test]
+fn a_repeated_lift_axis_is_refused() {
+    let err = load_string(&host_with_lift(serde_json::json!(["x", "x"]))).unwrap_err();
+    let text = err.to_string();
+    assert!(
+        text.contains("lift_over_invalid") || text.contains("uniqueItems") || text.contains("unique"),
+        "{text}"
+    );
+}

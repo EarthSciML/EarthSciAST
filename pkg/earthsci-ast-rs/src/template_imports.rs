@@ -133,7 +133,7 @@ const REGISTRY_KEYS: [&str; 7] = [
 /// metaparameter substitution ONLY. `of` and `on` keep their dedicated
 /// rename-walk branches. Mirrors the `:opaque` kind of `_STRUCTURAL_FIELDS` in
 /// the Julia reference.
-const OPAQUE_KEYS: [&str; 32] = [
+const OPAQUE_KEYS: [&str; 33] = [
     // Loop symbols and bound index names of a `faq` node. `metaparameter_name_conflict`
     // refuses a metaparameter spelled like a loop symbol, so a metaparameter reaches
     // these fields only as an `on` data-column name; they are names wherever they
@@ -152,6 +152,7 @@ const OPAQUE_KEYS: [&str; 32] = [
     "rename",
     "rebind",
     "index_set_rename",
+    "lift_over",
     "url_substitutions",
     "source",
     "file_variable",

@@ -360,6 +360,10 @@ const ERROR_CODES = (
     # uniform.
     SUBSYSTEM_INDEX_SET_RENAME_UNSUPPORTED_MOUNT_FORM =
         "subsystem_index_set_rename_unsupported_mount_form",
+    # A §4.7 mount edge's `lift_over` (issue #865): malformed, or not
+    # applicable. Only the Rust binding applies the field.
+    LIFT_OVER_INVALID = "lift_over_invalid",
+    LIFT_OVER_UNSUPPORTED = "lift_over_unsupported",
     # A §4.7 `{ref}` mount at a form a binding does not implement. This binding
     # implements every form, so it never raises it; the constant exists because
     # the code table is cross-language uniform.

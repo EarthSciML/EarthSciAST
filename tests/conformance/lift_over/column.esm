@@ -1,0 +1,513 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "lift_over_column",
+    "description": "A column component over `lev` (3 layers) exercising every form the lift rewrites: an array-level equation, a reduction, a gather `faq`, a causal recurrence, a `makearray`, a definition reference with an array-role parameter (`colsum`) and one applied elementwise (`sq`, esm-spec 9.6.11), a scalar and a shaped ODE state, and a subsystem constant."
+  },
+  "metaparameters": {
+    "NLEV": {
+      "type": "integer",
+      "default": 3
+    }
+  },
+  "index_sets": {
+    "lev": {
+      "kind": "interval",
+      "size": "NLEV"
+    }
+  },
+  "models": {
+    "Col": {
+      "operators": {
+        "colsum": {
+          "params": [
+            "f"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "j": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "f",
+                "j"
+              ]
+            }
+          }
+        },
+        "sq": {
+          "params": [
+            "v"
+          ],
+          "body": {
+            "op": "*",
+            "args": [
+              "v",
+              "v"
+            ]
+          }
+        }
+      },
+      "subsystems": {
+        "par": {
+          "variables": {
+            "kfac": {
+              "type": "parameter",
+              "units": "1",
+              "default": 0.5
+            }
+          },
+          "equations": []
+        }
+      },
+      "variables": {
+        "a": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "lev"
+          ],
+          "default": 1.0
+        },
+        "T0": {
+          "type": "parameter",
+          "units": "1",
+          "default": 2.0
+        },
+        "b": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev"
+          ]
+        },
+        "s": {
+          "type": "unknown",
+          "units": "1"
+        },
+        "s2": {
+          "type": "unknown",
+          "units": "1"
+        },
+        "c": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev"
+          ]
+        },
+        "e": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev"
+          ]
+        },
+        "u": {
+          "type": "unknown",
+          "units": "1"
+        },
+        "r": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev"
+          ]
+        },
+        "m": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev"
+          ]
+        },
+        "y": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev"
+          ],
+          "default": 1.0
+        },
+        "z": {
+          "type": "unknown",
+          "units": "1",
+          "default": 0.0
+        },
+        "g": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev"
+          ],
+          "description": "A `makearray` nested in an expression: twice the column total at the bottom, and above it the upward differences, written with a region value whose own range [1, NLEV-1] is offset from its region [2, NLEV]."
+        }
+      },
+      "equations": [
+        {
+          "lhs": "b",
+          "rhs": {
+            "op": "*",
+            "args": [
+              "par.kfac",
+              "a"
+            ]
+          }
+        },
+        {
+          "lhs": "s",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "a",
+                "k"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "s2",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "colsum",
+            "bindings": {
+              "f": "a"
+            }
+          }
+        },
+        {
+          "lhs": "c",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "-",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "a",
+                    "k"
+                  ]
+                },
+                "s"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "e",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "sq",
+            "bindings": {
+              "v": "a"
+            }
+          }
+        },
+        {
+          "lhs": "u",
+          "rhs": {
+            "op": "+",
+            "args": [
+              {
+                "op": "index",
+                "args": [
+                  "a",
+                  1
+                ]
+              },
+              "T0"
+            ]
+          }
+        },
+        {
+          "lhs": "r",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "ifelse",
+              "args": [
+                {
+                  "op": "<=",
+                  "args": [
+                    "k",
+                    1
+                  ]
+                },
+                {
+                  "op": "index",
+                  "args": [
+                    "a",
+                    "k"
+                  ]
+                },
+                {
+                  "op": "+",
+                  "args": [
+                    {
+                      "op": "index",
+                      "args": [
+                        "r",
+                        {
+                          "op": "-",
+                          "args": [
+                            "k",
+                            1
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "op": "index",
+                      "args": [
+                        "a",
+                        "k"
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "m",
+          "rhs": {
+            "op": "makearray",
+            "args": [],
+            "regions": [
+              [
+                [
+                  1,
+                  1
+                ]
+              ],
+              [
+                [
+                  2,
+                  "NLEV"
+                ]
+              ]
+            ],
+            "values": [
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [],
+                "reduce": "+",
+                "ranges": {
+                  "kk": {
+                    "from": "lev"
+                  }
+                },
+                "expr": {
+                  "op": "index",
+                  "args": [
+                    "a",
+                    "kk"
+                  ]
+                }
+              },
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [
+                  "kn"
+                ],
+                "ranges": {
+                  "kn": [
+                    2,
+                    "NLEV"
+                  ]
+                },
+                "expr": {
+                  "op": "-",
+                  "args": [
+                    {
+                      "op": "index",
+                      "args": [
+                        "a",
+                        "kn"
+                      ]
+                    },
+                    {
+                      "op": "index",
+                      "args": [
+                        "a",
+                        {
+                          "op": "-",
+                          "args": [
+                            "kn",
+                            1
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "y"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "-",
+            "args": [
+              "b",
+              {
+                "op": "*",
+                "args": [
+                  "T0",
+                  "y"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "z"
+            ],
+            "wrt": "t"
+          },
+          "rhs": "s"
+        },
+        {
+          "lhs": "g",
+          "rhs": {
+            "op": "*",
+            "args": [
+              2.0,
+              {
+                "op": "makearray",
+                "args": [],
+                "regions": [
+                  [
+                    [
+                      1,
+                      1
+                    ]
+                  ],
+                  [
+                    [
+                      2,
+                      "NLEV"
+                    ]
+                  ]
+                ],
+                "values": [
+                  {
+                    "op": "faq",
+                    "args": [],
+                    "output_idx": [],
+                    "reduce": "+",
+                    "ranges": {
+                      "kk": {
+                        "from": "lev"
+                      }
+                    },
+                    "expr": {
+                      "op": "index",
+                      "args": [
+                        "a",
+                        "kk"
+                      ]
+                    }
+                  },
+                  {
+                    "op": "faq",
+                    "args": [],
+                    "output_idx": [
+                      "kd"
+                    ],
+                    "ranges": {
+                      "kd": [
+                        1,
+                        {
+                          "op": "-",
+                          "args": [
+                            "NLEV",
+                            1
+                          ]
+                        }
+                      ]
+                    },
+                    "expr": {
+                      "op": "-",
+                      "args": [
+                        {
+                          "op": "index",
+                          "args": [
+                            "a",
+                            {
+                              "op": "+",
+                              "args": [
+                                "kd",
+                                1
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "op": "index",
+                          "args": [
+                            "a",
+                            "kd"
+                          ]
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}
