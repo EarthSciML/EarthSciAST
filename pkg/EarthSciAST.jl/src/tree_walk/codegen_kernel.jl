@@ -3383,7 +3383,8 @@ struct _CGChunk{F, TB}
     f::F
     tabs::TB
 end
-@inline (b::_CGChunk)(args, c::Int, nchunks::Int) =
+# Specialize the call into generated code even when its enclosing section is type-erased.
+Base.@noinline (b::_CGChunk{F, TB})(args::A, c::Int, nchunks::Int) where {F, TB, A <: Tuple} =
     b.f(args[1], args[2], args[3], args[4], b.tabs, c, nchunks)
 
 # Run one generated function through the section runner (threading.jl):
