@@ -157,7 +157,10 @@ source's native per-record axes; a time-varying source applies it after slicing
 the record and reports `provider_supports_selection == false`.
 
 Keywords:
-  * `cache_root` — root of the download cache (one subdirectory per loader).
+  * `cache_root` — root of the download cache. When a shared EarthSciIO cache
+    (`v1/blobs`) exists, look there first for each object, then in the loader's
+    subdirectory. Existing entries are refreshed in their own store, and new
+    downloads go to the shared cache. Other roots use one subdirectory per loader.
   * `loaders` — restrict to these loader names (`nothing` = every loader with an
     `esio_format`).
   * `url_overrides` — loader name ⇒ URL template, replacing `url_template` and

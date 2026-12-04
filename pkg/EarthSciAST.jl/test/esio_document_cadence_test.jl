@@ -90,6 +90,46 @@ const _SECTOR = Dict("NEI" => Dict("sector" => "agr"))
         @test vec(EarthSciAST.provider_sample(p, u(2016, 2, 29, 23) - t0)) == [40.0, 42.0]
         @test vec(EarthSciAST.provider_sample(p, u(2016, 3) - t0)) == [60.0, 62.0]
 
+        # Point another run at the populated EarthSciIO cache itself. With
+        # the mirror removed, the next read can only succeed from that cache.
+        root = joinpath(dir, "cache", "NEI")
+        # An old per-loader directory can coexist with the shared store.
+        mkpath(joinpath(root, "NEI"))
+        mv(joinpath(dir, "mirror"), joinpath(dir, "saved-mirror"))
+        try
+            other = providers_from_document(doc; cache_root = root, substitutions = _SECTOR, window)
+            @test vec(EarthSciAST.provider_sample(other["Emis.nox"], u(2016, 3) - t0)) == [60.0, 62.0]
+            @test isempty(readdir(joinpath(root, "NEI")))
+
+            # Leave March in the shared store and move February to the legacy
+            # store. The same provider must serve both months from disk.
+            shared = EarthSciIO.LocalStore(root)
+            loader = EarthSciIO.LocalStore(joinpath(root, "NEI"))
+            offline_shared = EarthSciIO.Cache(shared; offline = true)
+            feb = EarthSciIO.fetch_blob(offline_shared, "file://$dir/primary/nei_agr_02.ncf")
+            staged = EarthSciIO.staging_path(loader)
+            mv(feb.path, staged)
+            feb_path = EarthSciIO.put_blob!(loader, feb.key, staged; ext = "ncf")
+            EarthSciIO.put_meta!(loader, feb.key, feb.manifest)
+
+            # A stale copy for March in the loader store must lose to the
+            # shared entry, even though the loader cache also has valid hits.
+            mar_key = EarthSciIO.cache_key("file://$dir/primary/nei_agr_03.ncf")
+            staged = cp(feb_path, EarthSciIO.staging_path(loader))
+            EarthSciIO.put_blob!(loader, mar_key, staged; ext = "ncf")
+
+            for offline in ("false", "true")
+                withenv("EARTHSCI_OFFLINE" => offline) do
+                    mixed = providers_from_document(doc; cache_root = root, substitutions = _SECTOR, window)
+                    mixed_provider = mixed["Emis.nox"]
+                    @test vec(EarthSciAST.provider_sample(mixed_provider, u(2016, 3) - t0)) == [60.0, 62.0]
+                    @test vec(EarthSciAST.provider_sample(mixed_provider, u(2016, 2) - t0)) == [40.0, 42.0]
+                end
+            end
+        finally
+            mv(joinpath(dir, "saved-mirror"), joinpath(dir, "mirror"))
+        end
+
         # an unbound custom placeholder is EarthSciIO's refusal
         err = try
             providers_from_document(doc; cache_root = joinpath(dir, "cache2"), window = window)
