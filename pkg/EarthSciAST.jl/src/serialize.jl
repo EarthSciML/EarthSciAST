@@ -220,6 +220,7 @@ function _serialize_subsystem(v)::Dict{String, Any}
         )
         v.url_substitutions === nothing ||
             (out["url_substitutions"] = _to_native_json(v.url_substitutions))
+        v.lift_over === nothing || (out["lift_over"] = copy(v.lift_over))
         return out
     else
         return serialize_model(v)

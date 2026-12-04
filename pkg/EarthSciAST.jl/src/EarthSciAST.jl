@@ -138,6 +138,7 @@ include("shape_promotion.jl")
 include("elementwise_lift.jl")
 # esm-spec §4.7 mount helpers (mount-declared metaparameters, data-source
 # `extent` check, mount-edge index-set rename).
+include("mount_lift_over.jl")
 include("mounts.jl")
 # Document-scoped solver hints (esm-spec §2.2): the version gate and the §2.2.2
 # tolerance resolution order. After the template files, whose raw-JSON helpers

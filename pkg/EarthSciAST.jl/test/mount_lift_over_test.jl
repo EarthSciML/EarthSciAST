@@ -1,0 +1,134 @@
+using Test
+using EarthSciAST
+using EarthSciAST: coerce_esm_file, resolve_subsystem_refs!, serialize_esm_file
+using JSON3
+using OrdinaryDiffEqTsit5: Tsit5
+import SciMLBase
+
+include("testutils.jl")
+
+@testset "Mount-edge lift_over (esm-spec §4.7)" begin
+    host_path = joinpath(TESTUTILS_REPO_ROOT, "tests", "conformance", "lift_over", "host.esm")
+    host = load_path(host_path)
+    @test host.models["Col"].variables["a"].shape == ["x", "y", "lev"]
+    @test host.models["Col"].variables["T0"].shape == ["x", "y"]
+    @test host.models["Col"].subsystems["par"].variables["kfac"].shape == ["x", "y"]
+
+    for compiler in (:native, :interpreter)
+        @testset "$compiler" begin
+            results = run_inline_tests(host; model_name = "Host", compiler, alg = Tsit5())
+            @test length(results) == 96
+            @test all(r -> r.passed, results)
+        end
+    end
+
+    emitted = serialize_esm_file(host)
+    @test !haskey(emitted["models"]["Col"], "lift_over")
+    @test serialize_esm_file(load_string(JSON3.write(emitted))) == emitted
+
+    mktempdir() do dir
+        leaf_path = joinpath(dir, "leaf.esm")
+        nested_host_path = joinpath(dir, "host.esm")
+        leaf = Dict{String, Any}(
+            "esm" => "2.4.0", "metadata" => Dict("name" => "column"),
+            "index_sets" => Dict("lev" => Dict("kind" => "interval", "size" => 3)),
+            "models" => Dict(
+                "Column" => Dict{String, Any}(
+                    "variables" => Dict(
+                        "a" => Dict{String, Any}("type" => "parameter", "shape" => ["lev"], "default" => [1, 2, 3]),
+                        "b" => Dict{String, Any}("type" => "unknown")
+                    ),
+                    "equations" => [Dict{String, Any}("lhs" => "b", "rhs" => "a")]
+                )
+            )
+        )
+        write(leaf_path, JSON3.write(leaf))
+
+        edge = Dict{String, Any}(
+            "ref" => "leaf.esm",
+            "index_set_rename" => Dict("lev" => "column_lev"),
+            "lift_over" => ["y", "lev"]
+        )
+        host_raw = Dict{String, Any}(
+            "esm" => "2.4.0", "metadata" => Dict("name" => "host"),
+            "metaparameters" => Dict("N" => Dict("type" => "integer", "default" => 2)),
+            "index_sets" => Dict(
+                "lev" => Dict{String, Any}("kind" => "interval", "size" => "N"),
+                "y" => Dict{String, Any}("kind" => "interval", "size" => 1)
+            ),
+            "models" => Dict(
+                "Host" => Dict{String, Any}(
+                    "variables" => Dict(),
+                    "equations" => [],
+                    "subsystems" => Dict("C" => edge)
+                )
+            )
+        )
+
+        # Both resolving front doors must lift after renaming, infer the
+        # column output shape, and replicate array defaults in edge order.
+        loaded = load_string(JSON3.write(host_raw); base_path = dir)
+        typed_raw = deepcopy(host_raw)
+        typed_raw["index_sets"]["lev"]["size"] = 2
+        delete!(typed_raw, "metaparameters")
+        unresolved = coerce_esm_file(typed_raw)
+        typed_edge = serialize_esm_file(unresolved)["models"]["Host"]["subsystems"]["C"]
+        @test typed_edge["lift_over"] == ["y", "lev"]
+        resolved = resolve_subsystem_refs!(unresolved, dir)
+        for file in (loaded, resolved)
+            component = file.models["Host"].subsystems["C"]
+            @test component.variables["b"].shape == ["y", "lev", "column_lev"]
+            @test size(component.variables["a"].default) == (1, 2, 3)
+            @test component.variables["a"].default[1, 1, :] == [1, 2, 3]
+            @test component.variables["a"].default[1, 2, :] == [1, 2, 3]
+            @test !haskey(serialize_esm_file(file)["models"]["Host"]["subsystems"]["C"], "lift_over")
+        end
+
+        for axes in (nothing, [], "y", ["y", "y"], [""], ["column_lev"])
+            edge["lift_over"] = axes
+            @test_throws EarthSciAST.SubsystemRefError load_string(JSON3.write(host_raw); base_path = dir)
+            write(nested_host_path, JSON3.write(host_raw))
+            failure = validate_path(nested_host_path)
+            @test any(e -> e.error_type == "lift_over_invalid", failure.structural_errors)
+        end
+
+        edge["lift_over"] = ["undeclared"]
+        write(nested_host_path, JSON3.write(host_raw))
+        failure = validate_path(nested_host_path)
+        @test any(e -> e.error_type == "undefined_index_set", failure.structural_errors)
+
+        edge["lift_over"] = ["y"]
+        leaf["models"]["Column"]["equations"][1]["rhs"] = Dict(
+            "op" => "transpose", "args" => ["a"]
+        )
+        write(leaf_path, JSON3.write(leaf))
+        write(nested_host_path, JSON3.write(host_raw))
+        failure = validate_path(nested_host_path)
+        @test any(e -> e.error_type == "lift_over_unsupported", failure.structural_errors)
+
+        # Gathering the nested output k at the enclosing output j must
+        # retain that coordinate through the innermost FAQ's shadowing j.
+        faq(expr, output, ranges) = Dict{String, Any}(
+            "op" => "faq", "args" => [], "expr" => expr, "output_idx" => output, "ranges" => ranges
+        )
+        axis(loop) = Dict(loop => Dict("from" => "lev"))
+        column = leaf["models"]["Column"]
+        leaf["index_sets"]["lev"]["size"] = 2
+        empty!(column["variables"])
+        column["variables"]["b"] = Dict{String, Any}("type" => "unknown", "shape" => ["lev"], "default" => 0)
+        inner = faq(Dict("op" => "+", "args" => ["k", "j"]), [], Dict("j" => [1, 2]))
+        column["equations"][1] = Dict(
+            "lhs" => Dict("op" => "D", "args" => ["b"], "wrt" => "t"),
+            "rhs" => faq(faq(inner, ["k"], axis("k")), ["j"], axis("j"))
+        )
+        write(leaf_path, JSON3.write(leaf))
+        captured = load_string(JSON3.write(host_raw); base_path = dir)
+        for compiler in (:native, :interpreter)
+            problem = esm_problem(captured, (0.0, 1.0); compiler)
+            du = similar(problem.u0)
+            problem.f!(du, problem.u0, problem.p, 0.0)
+            @test du[problem.var_map["Host.C.b[1,1]"]] == 5.0
+            @test du[problem.var_map["Host.C.b[1,2]"]] == 7.0
+        end
+    end
+end

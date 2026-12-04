@@ -299,6 +299,10 @@ function _fresh_loops(exprs, n::Integer; ctx = nothing)::Vector{String}
     for e in (exprs isa ASTExpr ? (exprs,) : exprs)
         _used_names!(used, e, ctx, seen)
     end
+    return _fresh_loops(used, n)
+end
+
+function _fresh_loops(used::Set{String}, n::Integer)::Vector{String}
     prefix = "_p"
     while true
         loops = String["$(prefix)$(d)" for d in 0:(n - 1)]

@@ -153,6 +153,7 @@ const _STRUCTURAL_FIELDS = (
     "rename" => :opaque,
     "rebind" => :opaque,
     "index_set_rename" => :opaque,
+    "lift_over" => :opaque,
     "url_substitutions" => :opaque,
     "source" => :opaque,
     "file_variable" => :opaque,
