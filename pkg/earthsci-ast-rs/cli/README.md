@@ -77,9 +77,10 @@ at every macro-step boundary; otherwise at the end of the run. The diffsol
 backend alone evaluates `--observed` fields along the trajectory, and
 `esm test` runs on diffsol only.
 
-EarthSciIntegrator 0.4.0 requires the `earthsci-ast` version this crate ships
-with, so the build links one copy of `earthsci-ast`, and the integrator reads
-every esm format `esm` itself reads.
+EarthSciIntegrator 0.4.0 reads models with `earthsci-ast` 0.17. For Typst or
+Markdown documents that use the new `#operator(…)` or `:::operator{…}`
+notation, run `esm convert model.typ -o model.esm` (substitute the input
+filename for Markdown) and point the run configuration at `model.esm`.
 
 Because the integrator reads the document from disk itself, it also refuses
 what it cannot match with the Problem `esm` builds: `--observed`,

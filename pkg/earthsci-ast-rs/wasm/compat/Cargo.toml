@@ -1,0 +1,13 @@
+[package]
+name = "earthsci-ast"
+version = "0.17.0"
+edition = "2024"
+rust-version = "1.89.0"
+publish = false
+
+[features]
+default = ["solve"]
+solve = ["earthsci-ast-current/solve"]
+
+[dependencies]
+earthsci-ast-current = { package = "earthsci-ast", path = "../..", default-features = false }

@@ -1,6 +1,6 @@
 [package]
 name = "earthsci-ast-cli"
-version = "0.17.0"
+version = "0.18.0"
 edition = "2024"
 rust-version = "1.89.0"
 authors = ["EarthSciML Authors and Contributors"]
@@ -43,17 +43,14 @@ xla = ["earthsci-ast/xla"]
 
 [dependencies]
 # Exact: the tool and the library ship under one version number.
-earthsci-ast = { path = "..", version = "=0.17.0", default-features = false }
+earthsci-ast = { path = "..", version = "=0.18.0", default-features = false }
 clap = { version = "4.0", features = ["derive"] }
 indexmap = { version = "2", features = ["serde"] }
 ndarray = "0.17"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["preserve_order", "float_roundtrip"] }
-# EarthSciIntegrator and its planner. They depend on `earthsci-ast` from
-# crates.io, at the version this crate is: in the workspace,
-# `[patch.crates-io]` builds them on this one, and from crates.io cargo
-# resolves both requirements to one release, so one copy of `earthsci-ast` is
-# linked and the integrator reads every esm format this tool reads.
+# EarthSciIntegrator 0.4 requires `earthsci-ast` 0.17. Cargo resolves it from
+# crates.io alongside the version used directly by this tool.
 earthsci-integrator = { version = "0.4.0", optional = true }
 earthsci-integrator-planner = { version = "0.4.0", optional = true }
 
