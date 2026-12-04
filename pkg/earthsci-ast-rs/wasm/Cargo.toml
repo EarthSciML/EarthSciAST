@@ -1,6 +1,6 @@
 [package]
 name = "earthsci-ast-wasm"
-version = "0.17.0"
+version = "0.18.0"
 edition = "2024"
 rust-version = "1.89.0"
 authors = ["EarthSciML Authors and Contributors"]
@@ -21,23 +21,24 @@ publish = false
 # the module this builds is that API plus the integrator's.
 # A workspace of its own, not a member of the library's (pkg/earthsci-ast-rs):
 # there, feature unification would build the library with `wasm` on in every
-# `--workspace` build and test. Its patch matches that workspace's.
+# `--workspace` build and test.
 [workspace]
 
 [patch.crates-io]
-# EarthSciIntegrator depends on `earthsci-ast` from crates.io: point it at
-# this checkout's library, so one copy is linked.
+# Use the checkout for transitive dependencies whose requirements match it.
 earthsci-ast = { path = ".." }
+# EarthSciIntegrator 0.4 and EarthSciASTDiff 0.8 still resolve EarthSciAST 0.17.
+# The published 0.17 crate does not export `evaluate` on wasm32. This patch
+# forwards their calls to the same implementation as the browser API.
+earthsci-ast-compat = { package = "earthsci-ast", path = "compat" }
 
 [lib]
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-earthsci-ast = { path = "..", version = "=0.17.0", features = ["wasm"] }
+earthsci-ast = { path = "..", version = "=0.18.0", features = ["wasm"] }
 # EarthSciIntegrator and its planner, without EarthSciIO (`esio`), which does
-# not build for wasm32: a plan that reads data is refused. They depend on
-# `earthsci-ast` from crates.io; the `[patch.crates-io]` above builds them on
-# this one.
+# not build for wasm32: a plan that reads data is refused.
 earthsci-integrator = { version = "0.4.0", default-features = false }
 earthsci-integrator-planner = "0.4.0"
 serde = { version = "1.0", features = ["derive"] }
