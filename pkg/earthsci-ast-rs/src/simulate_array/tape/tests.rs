@@ -3225,6 +3225,44 @@ fn ab_index_gather_unstructured() {
     assert_eq!(&spec.shape[..], &[3, n as usize], "the promoted (k, i) box");
 }
 
+#[test]
+fn index_gather_keeps_broadcast_subscripts_materialized() {
+    // This box makes row[c] a chunk gather with strides [1, 0]:
+    // the per-cell indices are broadcast across levels.
+    let (cells, levels, rows) = (10, 12, 3);
+    let row = ix("row", vec![json!("c")]);
+    let doc = json!({
+        "esm": "2.0.0",
+        "metadata": {"name": "tape_broadcast_subscript"},
+        "models": {"M": {
+            "variables": {
+                "u": {"type": "unknown", "shape": ["c", "l"]},
+                "row": {"type": "unknown", "shape": ["c"]},
+                "table": {"type": "unknown", "shape": ["r", "l"]}
+            },
+            "equations": [
+                d_eq_over("row", &["c"], json!({"c": [1, cells]}), json!(0)),
+                d_eq_over("table", &["r", "l"], json!({"r": [1, rows], "l": [1, levels]}), json!(0)),
+                d_eq_over("u", &["c", "l"], json!({"c": [1, cells], "l": [1, levels]}),
+                    op("*", vec![
+                        plus(ix("u", vec![json!("c"), json!("l")]), row.clone()),
+                        ix("table", vec![row, json!("l")]),
+                    ]))
+            ]
+        }}
+    });
+    let compiled = compile(doc.clone());
+    let (prog, _) = taped(compiled.build_tape_layout(&HashSet::new(), Some(superop_cfg()), false));
+    // Check before execution: folding a gather onto the short row input
+    // can read past the end of that input.
+    assert_eq!(
+        opcount(&prog, "IndexGather"),
+        1,
+        "the broadcast subscript needs a materialized gather"
+    );
+    ab_check(doc, 1.0, 3.0);
+}
+
 /// A two-axis source with one data subscript and one affine axis
 /// (`w[nbr[i], j]`), and a data subscript that is a scalar. Neither is the
 /// rank-1 form fusion folds, so both stay instructions.
