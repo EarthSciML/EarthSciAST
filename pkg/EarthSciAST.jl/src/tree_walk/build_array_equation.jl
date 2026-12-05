@@ -468,6 +468,7 @@ function _unwrap_identity_gather(
     nd = length(idx_names)
     aout = _output_idx_strings(a)
     length(aout) == nd || return rhs
+    all(n -> _faq_range_origin(get(aranges, n, nothing)) == (1, 1), aout) || return rhs
     # Rename the producer's own output symbols onto this equation's loops. A loop
     # name colliding with one of the producer's CONTRACTED symbols would capture
     # it, so decline rather than rename into a capture.
@@ -852,11 +853,11 @@ function _gather_nested_faqs_at_cell(
         r = _ranges_dict(o)
         all(n -> haskey(r, n) && haskey(ranges_dict, n) && r[n] == ranges_dict[n], idx_names)
     end
-    return _wrap_bare_array_refs(
-        body, Set{String}(), idx_names;
-        wrap_node = same_box,
-        stop_node = e -> _is_array_producer(e) || e.op in _SELF_INDEXED_OPS
-    )
+    coords = ASTExpr[VarExpr(name) for name in idx_names]
+    leaf(v, _) = v
+    node(e, _) = same_box(e) ? OpExpr("index", ASTExpr[e; _faq_positions_at_coordinates(e, coords)]) :
+        _is_array_producer(e) || e.op in _SELF_INDEXED_OPS ? e : nothing
+    return _read_at_cell(leaf, node, body; elementwise = false, inner = Returns(false))
 end
 
 # ---- The array-equation cascade ----
@@ -1585,7 +1586,9 @@ function _beta_identity_gather(rhs::ASTExpr, idx_names::Vector{String})
         return nothing
     aout = _output_idx_strings(a)
     length(aout) == nd || return nothing
-    isempty(_contracted_index_names(_ranges_dict(a), aout)) || return nothing
+    ranges = _ranges_dict(a)
+    isempty(_contracted_index_names(ranges, aout)) || return nothing
+    all(n -> _faq_range_origin(get(ranges, n, nothing)) == (1, 1), aout) || return nothing
     ren = Dict{String, ASTExpr}()
     for d in 1:nd
         aout[d] == idx_names[d] || (ren[aout[d]] = VarExpr(idx_names[d]))
@@ -1606,7 +1609,9 @@ function _makearray_region_rhs(
         rank = _producer_rank(v)
         sel = loops[_region_value_axes(rank, nd, d -> box[d][1] == box[d][2])]
         length(sel) == rank || return nothing
-        return OpExpr("index", ASTExpr[v, (VarExpr(l) for l in sel)...])
+        coords = ASTExpr[VarExpr(l) for l in sel]
+        subs = v.op == "makearray" ? coords : _faq_positions_at_coordinates(v, coords)
+        return OpExpr("index", ASTExpr[v; subs])
     end
     return val
 end

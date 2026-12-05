@@ -66,6 +66,63 @@ describe('mount-edge lift_over', () => {
     expect(equation.rhs).toMatchObject({ expr: { op: '+', args: ['l', 1] } })
   })
 
+  it('preserves a computed FAQ input and its own loop when lifting an indexed array', () => {
+    const file = loadPath(`${fixture}/computed-host.esm`, { onUnitWarning: () => {} })
+    resolveSubsystemRefsSync(file, fixture)
+    const rhs = model(file, 'Col').equations[0].rhs as ExpressionNode
+    const [x, level] = rhs.output_idx!
+    expect(level).not.toBe('i')
+    const input = {
+      op: 'faq',
+      args: ['u', 'scale'],
+      output_idx: ['i'],
+      ranges: { i: [0, 2] },
+      expr: {
+        op: '*',
+        args: [
+          { op: 'index', args: ['u', x, { op: '+', args: ['i', 1] }] },
+          { op: 'index', args: ['scale', x] },
+        ],
+      },
+    }
+    expect(rhs.args).toEqual([input])
+    expect(rhs.expr).toEqual({ op: 'index', args: [input, level] })
+  })
+
+  it('counts singleton output slots when lifting an indexed FAQ', () => {
+    const input = {
+      op: 'faq',
+      args: [],
+      output_idx: ['i', 1],
+      ranges: { i: [1, 2] },
+      expr: 'scale',
+    }
+    const file = mount(
+      {
+        ...host,
+        index_sets: { x: interval(2) },
+        models: { Col: { ref: 'leaf.esm', lift_over: ['x'] } },
+      },
+      {
+        'leaf.esm': {
+          ...leaf,
+          models: {
+            Column: {
+              variables: { y: unknown, scale: parameter },
+              equations: [{ lhs: 'y', rhs: { op: 'index', args: [input, 1, 1] } }],
+            },
+          },
+        },
+      },
+    )
+    const rhs = model(file, 'Col').equations[0].rhs as ExpressionNode
+    const [x] = rhs.output_idx!
+    expect(rhs.expr).toEqual({
+      op: 'index',
+      args: [{ ...input, args: ['scale'], expr: { op: 'index', args: ['scale', x] } }, 1, 1],
+    })
+  })
+
   it('rewrites the shared fixture through loading, flattening and emit', () => {
     const file = loadPath(`${fixture}/host.esm`, { onUnitWarning: () => {} })
     resolveSubsystemRefsSync(file, fixture)

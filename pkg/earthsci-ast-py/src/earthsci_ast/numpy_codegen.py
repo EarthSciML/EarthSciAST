@@ -232,9 +232,12 @@ class _Emitter:
         if op == "index":
             if not args:
                 return ("dyn", self.delegate(expr))
-            if len(args) > 1 and _has_cell_conditional(args[0]):
-                # Emitting the operands independently would read both arms
-                # before the compiled gather can select its cell.
+            base = args[0]
+            if len(args) > 1 and (
+                _has_cell_conditional(base) or (isinstance(base, ExprNode) and base.op == "faq")
+            ):
+                # The compiled gather selects a conditional cell and closes an
+                # indexed FAQ over captured loop axes before evaluating its base.
                 var = self.fresh("t")
                 self.line(f"{var} = {self.intern(_compile_expr(expr))}(ctx)")
                 self.sym_vars.clear()

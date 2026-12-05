@@ -557,7 +557,9 @@ end
 # producer, or a scalar value used directly). For a non-contracting `faq`,
 # bind its output indices to `kargs` and stencilize the body. Contraction /
 # joins / filters / reduced-rank region values are NOT modelled — fall back.
-function _stencilize_indexed(producer::OpExpr, kargs::Vector{ASTExpr}, ctx::_StencilCtx)
+function _stencilize_indexed(
+        producer::OpExpr, kargs::Vector{ASTExpr}, ctx::_StencilCtx; positions::Bool = true
+    )
     if producer.op == "makearray"
         kvals = Vector{Int}(undef, length(kargs))
         for (d, a) in enumerate(kargs)
@@ -571,7 +573,7 @@ function _stencilize_indexed(producer::OpExpr, kargs::Vector{ASTExpr}, ctx::_Ste
         if _is_array_producer(sel)
             re = sel::OpExpr
             rank = _producer_rank(re)
-            rank == length(kargs) && return _stencilize_indexed(re, kargs, ctx)
+            rank == length(kargs) && return _stencilize_indexed(re, kargs, ctx; positions = false)
             # §9.6.8 REDUCED-RANK region value: the value array covers the
             # region's NON-SINGLETON axes (a face/strip region pins the others
             # to a single line), so the value is indexed at the non-singleton
@@ -587,7 +589,7 @@ function _stencilize_indexed(producer::OpExpr, kargs::Vector{ASTExpr}, ctx::_Ste
                     "non-singleton of $(length(kargs)) index args" *
                     (re.op == "makearray" ? "" : ", output_idx $(re.output_idx)")
             )
-            return _stencilize_indexed(re, kargs[ns], ctx)
+            return _stencilize_indexed(re, kargs[ns], ctx; positions = false)
         end
         return _stencilize(sel, ctx)
     end
@@ -599,8 +601,9 @@ function _stencilize_indexed(producer::OpExpr, kargs::Vector{ASTExpr}, ctx::_Ste
     )
     oi_raw = producer.output_idx === nothing ? Any[] : producer.output_idx
     oi = String[String(s) for s in oi_raw if s isa AbstractString]
-    length(oi) == length(kargs) ||
-        _decline(:gathered_reduction_shape, "$(length(oi)) output indices, $(length(kargs)) subscripts")
+    (length(oi_raw) == length(kargs) || length(oi) == length(kargs)) ||
+        _decline(:gathered_reduction_shape, "$(length(oi_raw)) output dimensions, $(length(kargs)) subscripts")
+    kargs = _faq_bound_subscripts(producer, kargs; positions)
     ranges = _ranges_dict(producer)
     body = producer.expr_body
     body === nothing && _decline(:gathered_reduction_shape, "no body")
@@ -913,7 +916,7 @@ function _branch_key_makearray_runtime!(
                 rank == length(ns) || continue
                 ka = kargs[ns]
             end
-            _branch_key_indexed!(io, re, ka, idxset, idx_env, const_arrays, memo, seen, segs)
+            _branch_key_indexed!(io, re, ka, idxset, idx_env, const_arrays, memo, seen, segs; positions = false)
         else
             _branch_key!(io, sel, idxset, idx_env, const_arrays, memo, seen, segs)
         end
@@ -925,7 +928,7 @@ function _branch_key_indexed!(
         io::IOBuffer, producer::OpExpr, kargs::Vector{ASTExpr},
         idxset::Set{String}, idx_env, const_arrays,
         memo::IdDict{OpExpr, Bool}, seen::_SeenSet,
-        segs::Dict{Any, Int}
+        segs::Dict{Any, Int}; positions::Bool = true
     )
     if producer.op == "makearray"
         kvals = _branch_key_kvals(kargs, idx_env, const_arrays)
@@ -957,7 +960,7 @@ function _branch_key_indexed!(
                 rank == length(ns) || return
                 ka = kargs[ns]
             end
-            _branch_key_indexed!(io, re, ka, idxset, idx_env, const_arrays, memo, seen, segs)
+            _branch_key_indexed!(io, re, ka, idxset, idx_env, const_arrays, memo, seen, segs; positions = false)
         else
             _branch_key!(io, sel, idxset, idx_env, const_arrays, memo, seen, segs)
         end
@@ -972,7 +975,9 @@ function _branch_key_indexed!(
     oi_raw = producer.output_idx === nothing ? Any[] : producer.output_idx
     oi = String[String(s) for s in oi_raw if s isa AbstractString]
     body = producer.expr_body
-    (body === nothing || length(oi) != length(kargs)) && return
+    body === nothing && return
+    (length(oi_raw) == length(kargs) || length(oi) == length(kargs)) || return
+    kargs = _faq_bound_subscripts(producer, kargs; positions)
     kvals = _branch_key_kvals(kargs, idx_env, const_arrays)
     # A gathered `faq` at a subscript that is no build-time integer at this
     # cell: the spine reads its body with the output indices replaced by the

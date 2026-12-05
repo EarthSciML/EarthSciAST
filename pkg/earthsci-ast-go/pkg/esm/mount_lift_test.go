@@ -3,6 +3,7 @@ package esm
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -40,6 +41,57 @@ func TestMountLiftOverConformance(t *testing.T) {
 	again, err := ToJSONCompact(reloaded)
 	require.NoError(t, err)
 	require.Equal(t, emitted, again)
+}
+
+func TestMountLiftOverComputedFAQInput(t *testing.T) {
+	path := filepath.Join("..", "..", "..", "..", "tests", "conformance", "lift_over", "computed-host.esm")
+	file, err := LoadPath(path)
+	require.NoError(t, err)
+	rhs, ok := asExprNode(file.Models["Col"].Equations[0].RHS)
+	require.True(t, ok)
+	require.Len(t, rhs.OutputIdx, 2)
+	x, level := rhs.OutputIdx[0], rhs.OutputIdx[1]
+	require.NotEqual(t, "i", level)
+	want := fmt.Sprintf(`{"op":"faq","args":["u","scale"],"output_idx":["i"],"ranges":{"i":[0,2]},
+      "expr":{"op":"*","args":[
+        {"op":"index","args":["u",%q,{"op":"+","args":["i",1]}]},
+        {"op":"index","args":["scale",%q]}
+      ]}}`, x, x)
+	require.Len(t, rhs.Args, 1)
+	operandJSON, err := json.Marshal(rhs.Args[0])
+	require.NoError(t, err)
+	require.JSONEq(t, want, string(operandJSON))
+	index, ok := asExprNode(rhs.Expr)
+	require.True(t, ok)
+	require.Equal(t, "index", index.Op)
+	require.Equal(t, []any{rhs.Args[0], level}, index.Args)
+}
+
+func TestMountLiftOverComputedFAQSingleton(t *testing.T) {
+	fixtures := filepath.Join("..", "..", "..", "..", "tests", "conformance", "lift_over")
+	columnBytes, err := os.ReadFile(filepath.Join(fixtures, "computed-column.esm"))
+	require.NoError(t, err)
+	column, err := decodeJSONView(columnBytes)
+	require.NoError(t, err)
+	model := column["models"].(map[string]any)["Col"].(map[string]any)
+	rhs := model["equations"].([]any)[0].(map[string]any)["rhs"].(map[string]any)
+	index := rhs["expr"].(map[string]any)
+	args := index["args"].([]any)
+	for _, value := range []any{rhs["args"].([]any)[0], args[0]} {
+		operand := value.(map[string]any)
+		operand["output_idx"] = append(operand["output_idx"].([]any), 1)
+	}
+	index["args"] = append(args, 1)
+	dir := t.TempDir()
+	writeJSON(t, filepath.Join(dir, "computed-column.esm"), column)
+	host, err := os.ReadFile(filepath.Join(fixtures, "computed-host.esm"))
+	require.NoError(t, err)
+	file, err := LoadString(string(host), WithBasePath(dir))
+	require.NoError(t, err)
+	require.NoError(t, ResolveSubsystemRefs(file, dir))
+	emitted, err := ToJSONCompact(file)
+	require.NoError(t, err)
+	require.Contains(t, emitted, `"output_idx":["i",1]`)
 }
 
 const mountLiftLeaf = `{

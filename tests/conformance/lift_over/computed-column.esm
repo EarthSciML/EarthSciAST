@@ -1,0 +1,103 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "Column"
+  },
+  "index_sets": {
+    "lev": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "Col": {
+      "variables": {
+        "u": {
+          "type": "unknown",
+          "shape": ["lev"],
+          "units": "1",
+          "default": [1, 2, 3]
+        },
+        "scale": {
+          "type": "parameter",
+          "units": "s^-1",
+          "default": 1
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": ["u"],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [
+              {
+                "op": "faq",
+                "args": ["u"],
+                "output_idx": ["i"],
+                "ranges": {
+                  "i": [0, 2]
+                },
+                "expr": {
+                  "op": "*",
+                  "args": [
+                    {
+                      "op": "index",
+                      "args": [
+                        "u",
+                        {
+                          "op": "+",
+                          "args": ["i", 1]
+                        }
+                      ]
+                    },
+                    "scale"
+                  ]
+                }
+              }
+            ],
+            "output_idx": ["i"],
+            "ranges": {
+              "i": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                {
+                  "op": "faq",
+                  "args": ["u"],
+                  "output_idx": ["i"],
+                  "ranges": {
+                    "i": [0, 2]
+                  },
+                  "expr": {
+                    "op": "*",
+                    "args": [
+                      {
+                        "op": "index",
+                        "args": [
+                          "u",
+                          {
+                            "op": "+",
+                            "args": ["i", 1]
+                          }
+                        ]
+                      },
+                      "scale"
+                    ]
+                  }
+                },
+                "i"
+              ]
+            }
+          }
+        }
+      ]
+    }
+  }
+}
