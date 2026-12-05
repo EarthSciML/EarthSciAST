@@ -27,11 +27,28 @@ include("testutils.jl")
         rhs = serialize_esm_file(computed)["models"]["Col"]["equations"][1]["rhs"]
         @test rhs["args"][1] == rhs["expr"]["args"][1]
         @test rhs["args"][1]["args"] == ["u"]
-        for compiler in (:native, :interpreter)
-            prob = esm_problem(computed, (0.0, 1.0); compiler)
-            du = similar(prob.u0)
-            prob.f!(du, prob.u0, prob.p, 0.0)
-            @test du == [2.0, 3.0, 4.0, 6.0, 6.0, 9.0]
+        # Exercise the public evaluator on the same mounted array over a
+        # one-based inner loop. The offset fixture above independently checks
+        # the emitted FAQ's original range and its separately scoped index.
+        @test rhs["args"][1]["ranges"]["i"] == [0, 2]
+        mktempdir() do dir
+            fixture_dir = dirname(host_path)
+            cp(joinpath(fixture_dir, "computed-host.esm"), joinpath(dir, "computed-host.esm"))
+            column_path = joinpath(fixture_dir, "computed-column.esm")
+            column = JSON3.read(read(column_path, String), Dict{String, Any})
+            column_rhs = column["models"]["Col"]["equations"][1]["rhs"]
+            for input in (column_rhs["args"][1], column_rhs["expr"]["args"][1])
+                input["ranges"]["i"] = [1, 3]
+                input["expr"]["args"][1]["args"][2] = "i"
+            end
+            write(joinpath(dir, "computed-column.esm"), JSON3.write(column))
+            mounted = load_path(joinpath(dir, "computed-host.esm"))
+            for compiler in (:native, :interpreter)
+                prob = esm_problem(mounted, (0.0, 1.0); compiler)
+                du = similar(prob.u0)
+                prob.f!(du, prob.u0, prob.p, 0.0)
+                @test du == [2.0, 3.0, 4.0, 6.0, 6.0, 9.0]
+            end
         end
     end
 
