@@ -183,20 +183,10 @@ fn ab_nested_aggregate_makearray_of_shadowed_aggregates() {
     );
 }
 
-/// The soundness boundary of the shadow analysis: an enclosing symbol the
-/// nested aggregate does NOT rebind is a genuine dependence and must keep
-/// bailing. Here the inner aggregate is keyed on `j` and its body multiplies by
-/// the enclosing `i`, so the oracle's value differs for every enclosing cell
-/// and hoisting it out of the loop would be wrong.
-///
-/// Widening this by accident would not merely be slow — it would be silently
-/// WRONG: the hoisted box drops the enclosing symbols, so `i` would fall
-/// through the resolver ladder onto a same-named state/observed/parameter.
-///
-/// The model carries a second rule the tape does lower; the model still has
-/// no tape.
+/// The inner FAQ reads the enclosing `i` and is gathered at `j = i`.
+/// Closing the FAQ over `i` must preserve both coordinates of that gather.
 #[test]
-fn ab_nested_aggregate_capturing_enclosing_index_still_declines() {
+fn ab_indexed_nested_aggregate_reads_enclosing_index() {
     let n = 6;
     let inner = json!({"op": "faq", "args": [], "output_idx": ["j"],
     "ranges": {"j": [1, n]},
@@ -215,16 +205,39 @@ fn ab_nested_aggregate_capturing_enclosing_index_still_declines() {
             ]
         }}
     });
-    let (_prog, report) = compile(doc.clone()).build_tape(&HashSet::new());
-    let (name, reason) = report
-        .fallbacks
-        .first()
-        .expect("the captured enclosing index must decline the rule");
+    ab_check(doc, -2.0, 2.0);
+}
+
+/// The inner FAQ rebinds its output `i` but reads the outer contraction's `k`.
+/// Without an explicit gather, the tape must decline instead of hoisting the
+/// inner box and losing that binding.
+#[test]
+fn ab_unindexed_nested_aggregate_reading_enclosing_contraction_declines() {
+    let n = 6;
+    let inner = faq(
+        &["i"],
+        json!({"i": [1, n]}),
+        op("*", vec![ix("u", vec![json!("i")]), json!("k")]),
+    );
+    let mut eq = d_eq("u", n, inner);
+    eq["rhs"]["ranges"]["k"] = json!([1, 2]);
+    let doc = json!({
+        "esm": "2.0.0",
+        "metadata": {"name": "tape_unindexed_nested_capture"},
+        "models": {"M": {
+            "variables": {"u": {"type": "unknown", "shape": ["i"]}},
+            "equations": [eq]
+        }}
+    });
+    let decline = declined_check(doc);
+    let rules = decline.declined_rules();
+    let [(name, reason)] = rules.as_slice() else {
+        panic!("the unindexed FAQ must decline exactly one rule");
+    };
     assert!(
         reason.contains("enclosing bound index"),
         "the decline of `{name}` must name the captured index, got: {reason}"
     );
-    declined_check(doc);
 }
 
 /// Makearray with three regions (Dirichlet rows + interior stencil), the
