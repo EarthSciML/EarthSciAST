@@ -59,7 +59,7 @@ function _prepare_model_equations(
     # synthesize an equation from — the list is already complete.
     equations = model.equations
     equations = _normalize_indexed_observed_lhs(equations, model; vi_vars = vi_vars)
-    equations, folded_array_obs = _fold_elementwise_array_observeds(
+    equations, folded_array_obs, live_alias_fold = _fold_elementwise_array_observeds(
         equations, model; index_sets = index_sets, live_array_names = live_array_names
     )
     let var_shapes = Dict{String, Vector{String}}()
@@ -69,6 +69,15 @@ function _prepare_model_equations(
         end
         arrayvars = Set{String}(n for (n, v) in model.variables if _is_array_shape(v.shape))
         equations = _lift_wholearray_deriv_equations(equations, var_shapes, arrayvars)
+    end
+    if live_alias_fold !== nothing
+        (; substitutions, producers) = live_alias_fold
+        equations = map(equations) do eq
+            eq.lhs isa OpExpr && eq.lhs.op == "ic" && return eq
+            rhs = isempty(producers) ? eq.rhs : _gather_producers(eq.rhs, producers, model)
+            rhs = _substitute_shared(rhs, substitutions)
+            return rhs === eq.rhs ? eq : Equation(eq.lhs, rhs; _comment = eq._comment)
+        end
     end
     return equations, folded_array_obs
 end

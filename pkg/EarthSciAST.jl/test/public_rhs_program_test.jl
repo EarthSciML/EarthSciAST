@@ -590,6 +590,93 @@ end
     @test du == -replacement .* u
 end
 
+@testset "permuted runtime array aliases preserve axes in whole-array readers" begin
+    for ny in (2, 3), compiler in (:interpreter, :native)
+        doc = _prt_ap_doc(2; array_aliases = true)
+        doc["index_sets"]["y"] = Dict("kind" => "interval", "size" => ny)
+        model = doc["models"]["M"]
+        vars = model["variables"]
+        vars["u"]["shape"] = ["x", "y"]
+        vars["s"] = Dict("type" => "unknown", "default" => 0.0)
+        vars["K"]["shape"] = ["x", "y"]
+        vars["K"]["default"] = [[Float64(10 * i + j) for j in 1:ny] for i in 1:2]
+        vars["geometry"]["shape"] = ["x", "y"]
+        vars["profile"]["shape"] = ["y", "x"]
+        model["equations"][1] = Dict("lhs" => jD("u"), "rhs" => "profile")
+        push!(
+            model["equations"], Dict(
+                "lhs" => jD("s"), "rhs" => jidx(jop("transpose", "profile"), 1, ny)
+            )
+        )
+        flat = flatten(load_document(doc))
+        baked = esm_problem(flat, (0.0, 1.0); compiler = compiler, program_build = true)
+        live = esm_problem(
+            flat, (0.0, 1.0); compiler = compiler, program_build = true, runtime_array_parameters = true
+        )
+        baked_du = similar(baked.u0)
+        du = similar(live.u0)
+        baked.f!(baked_du, baked.u0, baked.p, 0.0)
+        live.f!(du, live.u0, live.p, 0.0)
+        @test du == baked_du
+        @test du[live.var_map["M.s"]] == 10.0 + ny
+        @test [du[live.var_map["M.u[$i,$j]"]] for i in 1:2, j in 1:ny] ==
+            [Float64(10 * i + j) for i in 1:2, j in 1:ny]
+    end
+end
+
+@testset "initial conditions read runtime array aliases" begin
+    n = 4
+    doc = _prt_ap_doc(n; array_aliases = true)
+    model = doc["models"]["M"]
+    delete!(model["variables"]["u"], "default")
+    push!(model["equations"], Dict("lhs" => jop("ic", "u"), "rhs" => "profile"))
+    flat = flatten(load_document(doc))
+    baked = esm_problem(flat, (0.0, 1.0); program_build = true)
+    live = esm_problem(flat, (0.0, 1.0); program_build = true, runtime_array_parameters = true)
+    @test live.u0 == baked.u0 == [0.1 * i for i in 1:n]
+end
+
+@testset "runtime alias chains cross whole-array template bindings" begin
+    n = 4
+    doc = _prt_ap_doc(n; array_aliases = true)
+    model = doc["models"]["M"]
+    model["variables"]["s"] = Dict("type" => "unknown", "default" => 0.0)
+    model["operators"] = Dict(
+        "second_cell" => Dict("params" => ["field"], "body" => jidx("field", 2))
+    )
+    call = Dict(
+        "op" => "apply_operator", "name" => "second_cell", "args" => Any[],
+        "bindings" => Dict("field" => "geometry")
+    )
+    push!(
+        model["equations"], Dict(
+            "lhs" => jD("s"),
+            "rhs" => jop("+", jidx("profile", 1), call, jidx(jop("transpose", "geometry"), 2))
+        )
+    )
+    flat = flatten(load_document(doc))
+    replacement = [2.0, 3.0, 5.0, 7.0]
+    for compiler in (:interpreter, :native), program_build in (false, true)
+        live = esm_problem(
+            flat, (0.0, 1.0); compiler = compiler, program_build = program_build, runtime_array_parameters = true
+        )
+        du = similar(live.u0)
+        live.f!(du, live.u0, live.p, 0.0)
+        @test du[live.var_map["M.s"]] ≈ 0.5
+        if program_build
+            prog = rhs_program(live)
+            fs = replace_forcing(default_forcing_set(prog), 1, replacement)
+            rhs!(du, prog, rhs_workspace(prog), live.u0, Float64[], parameter_vector(prog), 0.0, fs)
+        else
+            forcing_buffers(live)[Symbol("M.K")] .= replacement
+            EarthSciAST.notify_forcing_refresh!(live)
+            live.f!(du, live.u0, live.p, 0.0)
+        end
+        @test du[live.var_map["M.s"]] == 8.0
+        @test [du[live.var_map["M.u[$i]"]] for i in 1:n] == -replacement
+    end
+end
+
 # A pointwise operator a lane program serves: `D(u[i, j]) = F[i, j] - k·u[i, j]`.
 function _prt_lane_doc(nx::Int, ny::Int)
     faq(e) = Dict(

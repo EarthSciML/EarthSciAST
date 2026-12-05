@@ -715,12 +715,55 @@ function _is_elementwise_array_def(rhs::ASTExpr, variables::AbstractDict, is_ele
     return is_elementwise(rhs.name)
 end
 
+# The positions of `own`'s named axes in `source`, for an alias of the same field.
+function _array_alias_permutation(own, source)
+    (_is_array_shape(own) && _is_array_shape(source) && length(own) == length(source)) || return nothing
+    own == source && return collect(eachindex(own))
+    allunique(own) || return nothing
+    perm = Int[]
+    for axis in own
+        pos = findfirst(==(axis), source)
+        pos === nothing && return nothing
+        push!(perm, pos)
+    end
+    return perm
+end
+
+# Resolve a live alias through other bare observed aliases, regardless of which
+# names a template call will keep. Every edge must name the same index sets.
+function _live_array_alias_sources(model::Model, defs, observed_here, live_array_names)
+    sources = Dict{String, String}()
+    isempty(live_array_names) && return sources
+    seen = Set{String}()
+    function source_of(name)
+        haskey(sources, name) && return sources[name]
+        (name in observed_here && !(name in seen)) || return nothing
+        push!(seen, name)
+        rhs = get(defs, name, nothing)
+        rhs isa VarExpr || return nothing
+        ref = get(model.variables, rhs.name, nothing)
+        ref === nothing && return nothing
+        _array_alias_permutation(model.variables[name].shape, ref.shape) === nothing && return nothing
+        source = if ref.type == ParameterVariable
+            rhs.name in live_array_names ? rhs.name : nothing
+        else
+            source_of(rhs.name)
+        end
+        source === nothing || (sources[name] = source)
+        return source
+    end
+    for (name, rhs) in defs
+        rhs isa VarExpr && source_of(name)
+    end
+    return sources
+end
+
 # ---- Elementwise array-observed fold (WS4: readable PDE-leaf decomposition) ----
 # Fold every ARRAY-shaped observed whose (already-discretization-lowered) defining
 # equation RHS is an ELEMENTWISE expression — top-level op in
 # `_WS4_FOLDABLE_ELEMENTWISE_OPS`, or a scalar that replicates over the declared
 # shape — into the equations that read it, in dependency order, returning
-# `(rewritten_equations, folded_names)`.
+# `(rewritten_equations, folded_names, live_alias_fold)`.
 #
 # This lets a library PDE leaf be authored with readable intermediate array fields
 # (a level-set's `grad_safe = grad_mag + ε`, `U_n = (u·∇ψ)/grad_safe`,
@@ -758,6 +801,23 @@ function _fold_elementwise_array_observeds(
         end
     end
     may_be_array = _undeclared_array_test(model, defs)
+    live_aliases = _live_array_alias_sources(model, defs, observed_here, live_array_names)
+    function live_alias_expr(name)
+        source = live_aliases[name]
+        leaf = VarExpr(source)
+        own_shape = model.variables[name].shape
+        source_shape = model.variables[source].shape
+        own_shape == source_shape && return leaf
+        perm = _array_alias_permutation(own_shape, source_shape)
+        return OpExpr("transpose", ASTExpr[leaf]; perm = perm .- 1)
+    end
+    function live_alias_producer(name)
+        source = live_aliases[name]
+        return _lift_to_faq(
+            VarExpr(source), model.variables[name].shape, Set([source]),
+            Dict(source => model.variables[source].shape)
+        )
+    end
     # An array observed a template reference binds BY NAME (an argument the
     # call passes whole, `K` in `flux(u = u, K = K)`, or a name its body reads
     # from the caller, which the build's references carry as a binding,
@@ -795,10 +855,9 @@ function _fold_elementwise_array_observeds(
         end
         return targets
     end
-    # Over identical declared axes, a bare alias of a state, a live parameter
-    # or a computed array observed reads its referent cell for cell. Fold it
-    # into readers so a live parameter is read from the current forcing buffer.
-    # Aliases of build-time data are handled by `_register_bare_alias_arrays!`.
+    # Over identical declared axes, a bare alias of a state or a computed
+    # observed reads its referent cell for cell. Live aliases have their own
+    # source and axis mapping. `_register_bare_alias_arrays!` handles const data.
     states = Set{String}(solver_unknowns(model))
     function aliases_array(name, rhs, ref)
         (rhs isa VarExpr && (rhs::VarExpr).name == ref) || return false
@@ -809,12 +868,14 @@ function _fold_elementwise_array_observeds(
         (_is_array_shape(a.shape) && _is_array_shape(b.shape)) || return false
         String.(a.shape) == String.(b.shape) || return false
         ref in states && return true
-        b.type == ParameterVariable && return ref in live_array_names
         d = get(defs, ref, nothing)
         return is_array_obs(ref) && d isa OpExpr && !_is_const_op(d)
     end
-    would_fold(name, rhs, targets) =
-        _is_elementwise_array_def(rhs, model.variables, n -> haskey(targets, n) || aliases_array(name, rhs, n))
+    function would_fold(name, rhs, targets)
+        haskey(live_aliases, name) && return true
+        eligible(n) = !haskey(live_aliases, n) && (haskey(targets, n) || aliases_array(name, rhs, n))
+        return _is_elementwise_array_def(rhs, model.variables, eligible)
+    end
     # Dependency order among the targets (the chain is feed-forward; a cycle is
     # a genuine authoring error), and each target's fully-resolved body. Only
     # target→target edges are ordered; references to producer observeds /
@@ -838,6 +899,9 @@ function _fold_elementwise_array_observeds(
         )
         resolved = Dict{String, ASTExpr}()
         for name in order
+            # Keep live aliases by name while lifting other targets. The lift
+            # aligns each operand using its own declared axes.
+            haskey(live_aliases, name) && continue
             resolved[name] = _substitute_shared(targets[name], resolved)
         end
         return resolved
@@ -857,7 +921,7 @@ function _fold_elementwise_array_observeds(
     while true
         targets = select_targets(kept)
         resolved = resolve_targets(targets)
-        heavy = String[n for n in keys(targets) if !(n in dropped) && _holds_array_producer(resolved[n])]
+        heavy = String[n for (n, rhs) in resolved if !(n in dropped) && _holds_array_producer(rhs)]
         if !isempty(heavy)
             union!(kept, heavy)
             continue
@@ -865,6 +929,10 @@ function _fold_elementwise_array_observeds(
         empty!(lifted)
         unlifted = String[]
         for name in kept
+            if haskey(live_aliases, name)
+                lifted[name] = live_alias_producer(name)
+                continue
+            end
             rhs = defs[name]
             would_fold(name, rhs, targets) || continue
             f = _lift_elementwise_array_def(
@@ -885,7 +953,7 @@ function _fold_elementwise_array_observeds(
             equations[k] = Equation(lhs, lifted[lhs.name]; _comment = eq._comment)
         end
     end
-    isempty(targets) && return (equations, Set{String}())
+    isempty(targets) && return (equations, Set{String}(), nothing)
 
     # Drop each folded definition and substitute its fully-resolved RHS into
     # every remaining reader (sharing-preserving, as above). A reader that
@@ -914,7 +982,8 @@ function _fold_elementwise_array_observeds(
     for name in folded
         shape = model.variables[name].shape
         (index_sets !== nothing && all(a -> haskey(index_sets, String(a)), shape)) || continue
-        f = _lift_elementwise_array_def(resolved[name], shape, model; may_be_array = may_be_array)
+        f = haskey(live_aliases, name) ? live_alias_producer(name) :
+            _lift_elementwise_array_def(resolved[name], shape, model; may_be_array = may_be_array)
         f === nothing || (producers[name] = f)
     end
     out = Equation[]
@@ -935,7 +1004,15 @@ function _fold_elementwise_array_observeds(
             )
         )
     end
-    return (out, folded)
+    # Keep aliases named through the whole-array derivative lift, which needs
+    # their declared axes. Afterwards, rewrite them to their forcing source
+    # with an explicit permutation for whole-array readers.
+    aliases = intersect(folded, keys(live_aliases))
+    alias_fold = isempty(aliases) ? nothing : (
+        substitutions = Dict{String, ASTExpr}(n => live_alias_expr(n) for n in aliases),
+        producers = Dict{String, ASTExpr}(n => producers[n] for n in aliases if haskey(producers, n)),
+    )
+    return (out, folded, alias_fold)
 end
 
 # `e` with every gather `index(f, k…)` of a name in `producers` reading

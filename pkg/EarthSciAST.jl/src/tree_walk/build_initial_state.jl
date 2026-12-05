@@ -212,8 +212,15 @@ function _ic_plan(
             # denotes, each array operand read at the cell aligned by index-set
             # name, over the resolved extents: the field evaluator reads a cell
             # of an array producer, not of a bare array name. Any other
-            # definition is evaluated as written.
-            if _is_elementwise_array_def(def, model.variables, in(elementwise))
+            # definition is evaluated as written. An alias of a live array
+            # needs the same lift; its source buffer is in scope at t0.
+            function elementwise_source(name)
+                name in elementwise && return true
+                ref = get(model.variables, name, nothing)
+                return name in live && ref !== nothing &&
+                    _array_alias_permutation(v.shape, ref.shape) !== nothing
+            end
+            if _is_elementwise_array_def(def, model.variables, elementwise_source)
                 push!(elementwise, n)
                 if arrayvars === nothing
                     arrayvars = Set{String}(m for (m, w) in model.variables if _is_array_shape(w.shape))
