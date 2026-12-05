@@ -629,13 +629,14 @@ end
 # Walk `index(target, subs…)` at the cells `env` binds.
 function _need_index!(
         ctx::_NeedCtx, target::ASTExpr, subs::Vector{ASTExpr},
-        env::Dict{String, _Bind}, anchors::Dict{String, String}, rule::String
+        env::Dict{String, _Bind}, anchors::Dict{String, String}, rule::String;
+        positions::Bool = true
     )
     for s in subs
         _need_walk!(ctx, s, env, anchors, rule)
     end
     gsubs = ctx.scope === nothing ? subs : ASTExpr[_need_ground(ctx, s) for s in subs]
-    return _need_index_g!(ctx, target, gsubs, env, anchors, rule)
+    return _need_index_g!(ctx, target, gsubs, env, anchors, rule; positions)
 end
 
 # `_need_index!` past the subscripts' own reads, the subscripts grounded (they
@@ -772,7 +773,7 @@ end
 
 # A `makearray` region's value at the cells `env` binds: an array producer is
 # gathered at the cell (at the region's non-singleton axes when its rank is
-# lower), anything else is the cell's value as it stands.
+# lower). A FAQ gather uses positions relative to the region's origin.
 function _need_region_value!(
         ctx::_NeedCtx, val::ASTExpr, box::Vector{UnitRange{Int}},
         subs::Vector{ASTExpr}, env, anchors, rule::String
@@ -792,9 +793,11 @@ function _need_region_value!(
         v = val::OpExpr
         rank = _producer_rank(v)
         if rank > 0
-            sel = subs[_region_value_axes(rank, length(subs), d -> length(box[d]) == 1)]
-            length(sel) == rank &&
-                return _need_index_g!(ctx, v, sel, env, anchors, rule; positions = false)
+            axes = _region_value_axes(rank, length(subs), d -> length(box[d]) == 1)
+            if length(axes) == rank
+                positions = _region_faq_positions(v, subs, box, axes)
+                return _need_index_g!(ctx, v, positions, env, anchors, rule)
+            end
         end
     end
     return _need_walk!(ctx, val, env, anchors, rule)

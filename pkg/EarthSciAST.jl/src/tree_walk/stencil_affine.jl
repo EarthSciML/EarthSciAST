@@ -895,10 +895,11 @@ function _region_cut_candidates(body, idx_names::Vector{String})
             _decline(:region_multi_index, "no box cut describes it")
         end
     end
-    # A producer gathered at subscripts `subs` (one analysis per axis).
-    function indexed!(p, subs, alias)
+    # A producer gathered at these array positions (one analysis per axis).
+    function indexed!(p, positions, alias)
         p isa OpExpr || return
         pe = p::OpExpr
+        subs = Any[sub(k, alias) for k in positions]
         ikey = (objectid(pe), subs, aid(alias))
         ikey in iseen && return
         push!(iseen, ikey)
@@ -941,17 +942,20 @@ function _region_cut_candidates(body, idx_names::Vector{String})
                 if _is_array_producer(v)
                     ve = v::OpExpr
                     rank = _producer_rank(ve)
-                    vs = subs
-                    if rank != length(subs) && r <= length(regions)
-                        reg = regions[r]
-                        vs = subs[
-                            _region_value_axes(
-                                rank, length(subs),
-                                j -> !(j <= length(reg) && reg[j][1] != reg[j][2])
-                            ),
-                        ]
+                    if r > length(regions) || length(regions[r]) != length(subs)
+                        walk(ve, alias)
+                        continue
                     end
-                    length(vs) == rank ? indexed!(ve, vs, alias) : walk(ve, alias)
+                    region = regions[r]
+                    axes = _region_value_axes(rank, length(subs), j -> region[j][1] == region[j][2])
+                    if length(axes) == rank
+                        if _is_faq_op(ve.op) && any(j -> _ma_region_bound(first(region[j])) === nothing, axes)
+                            _decline(:region_bound, "a FAQ region has a non-integer origin")
+                        end
+                        indexed!(ve, _region_faq_positions(ve, positions, region, axes), alias)
+                    else
+                        walk(ve, alias)
+                    end
                 else
                     walk(v, alias)
                 end
@@ -963,15 +967,16 @@ function _region_cut_candidates(body, idx_names::Vector{String})
             ]
             inner = copy(alias)
             pe.ranges === nothing || foreach(k -> delete!(inner, String(k)), keys(pe.ranges))
+            coordinates = _faq_bound_subscripts(pe, positions)
             for (d, n) in enumerate(oi)
-                s = d <= length(subs) ? subs[d] : nothing
+                s = d <= length(coordinates) ? sub(coordinates[d], alias) : nothing
                 s === nothing ? delete!(inner, n) : (inner[n] = s)
             end
             pe.expr_body === nothing || walk(pe.expr_body, inner)
             pe.filter === nothing || walk(pe.filter, inner)
         elseif _is_scalar_op(pe.op)
             for a in pe.args
-                indexed!(a, subs, alias)
+                indexed!(a, positions, alias)
             end
         else
             walk(pe, alias)
@@ -987,7 +992,7 @@ function _region_cut_candidates(body, idx_names::Vector{String})
             for k in 2:length(o.args)
                 walk(o.args[k], alias)
             end
-            indexed!(o.args[1], Any[sub(k, alias) for k in o.args[2:end]], alias)
+            indexed!(o.args[1], o.args[2:end], alias)
             return
         end
         inner = alias

@@ -552,14 +552,17 @@ function _lane_subscript_static(
     return false
 end
 
+# Stencil specialization and its branch key must bind the same coordinates.
+function _stencil_faq_coordinates(producer, positions, idxset, const_arrays)
+    normalize(pos) = _lane_subscript_static(pos, idxset, const_arrays) ? pos : _rounded_subscript(pos)
+    return _faq_bound_subscripts(producer, positions, normalize)
+end
+
 # Symbolically index an array producer at `kargs`. For a `makearray`, select the
-# covering region via `ctx.idx_env` and recurse into its value (a full-rank
-# producer, or a scalar value used directly). For a non-contracting `faq`,
-# bind its output indices to `kargs` and stencilize the body. Contraction /
-# joins / filters / reduced-rank region values are NOT modelled — fall back.
-function _stencilize_indexed(
-        producer::OpExpr, kargs::Vector{ASTExpr}, ctx::_StencilCtx; positions::Bool = true
-    )
+# covering region via `ctx.idx_env` and recurse into its value. For a `faq`,
+# bind its output indices to the coordinates at `kargs` and stencilize the
+# body. Constant-bound contractions are unrolled and joins or filters decline.
+function _stencilize_indexed(producer::OpExpr, kargs::Vector{ASTExpr}, ctx::_StencilCtx)
     if producer.op == "makearray"
         kvals = Vector{Int}(undef, length(kargs))
         for (d, a) in enumerate(kargs)
@@ -573,7 +576,9 @@ function _stencilize_indexed(
         if _is_array_producer(sel)
             re = sel::OpExpr
             rank = _producer_rank(re)
-            rank == length(kargs) && return _stencilize_indexed(re, kargs, ctx; positions = false)
+            if rank == length(kargs)
+                return _stencilize_indexed(re, _region_faq_positions(re, kargs, region, eachindex(kargs)), ctx)
+            end
             # §9.6.8 REDUCED-RANK region value: the value array covers the
             # region's NON-SINGLETON axes (a face/strip region pins the others
             # to a single line), so the value is indexed at the non-singleton
@@ -589,7 +594,7 @@ function _stencilize_indexed(
                     "non-singleton of $(length(kargs)) index args" *
                     (re.op == "makearray" ? "" : ", output_idx $(re.output_idx)")
             )
-            return _stencilize_indexed(re, kargs[ns], ctx; positions = false)
+            return _stencilize_indexed(re, _region_faq_positions(re, kargs, region, ns), ctx)
         end
         return _stencilize(sel, ctx)
     end
@@ -603,7 +608,6 @@ function _stencilize_indexed(
     oi = String[String(s) for s in oi_raw if s isa AbstractString]
     (length(oi_raw) == length(kargs) || length(oi) == length(kargs)) ||
         _decline(:gathered_reduction_shape, "$(length(oi_raw)) output dimensions, $(length(kargs)) subscripts")
-    kargs = _faq_bound_subscripts(producer, kargs; positions)
     ranges = _ranges_dict(producer)
     body = producer.expr_body
     body === nothing && _decline(:gathered_reduction_shape, "no body")
@@ -642,7 +646,8 @@ function _stencilize_indexed(
         body = _combine_with_reducer(oplus, zerobar, terms)
         _tally_cascade!(:stencil_indexed_contraction_unroll)
     end
-    idx_exprs = Dict{String, ASTExpr}(oi[d] => kargs[d] for d in 1:length(oi))
+    coordinates = _stencil_faq_coordinates(producer, kargs, ctx.idxset, ctx.const_arrays)
+    idx_exprs = Dict{String, ASTExpr}(zip(oi, coordinates))
     sub_body = _sub_preserving(body, idx_exprs)
     return _stencilize(sub_body, ctx)
 end
@@ -908,15 +913,15 @@ function _branch_key_makearray_runtime!(
         if _is_array_producer(sel)
             re = sel::OpExpr
             rank = _producer_rank(re)
-            ka = kargs
+            r <= length(regions) || continue
+            region = regions[r]
+            ns = eachindex(kargs)
             if rank != length(kargs)
-                r <= length(regions) || continue
-                region = regions[r]
                 ns = _region_value_axes(rank, length(kargs), d -> region[d][1] == region[d][2])
                 rank == length(ns) || continue
-                ka = kargs[ns]
             end
-            _branch_key_indexed!(io, re, ka, idxset, idx_env, const_arrays, memo, seen, segs; positions = false)
+            ka = _region_faq_positions(re, kargs, region, ns)
+            _branch_key_indexed!(io, re, ka, idxset, idx_env, const_arrays, memo, seen, segs)
         else
             _branch_key!(io, sel, idxset, idx_env, const_arrays, memo, seen, segs)
         end
@@ -928,7 +933,7 @@ function _branch_key_indexed!(
         io::IOBuffer, producer::OpExpr, kargs::Vector{ASTExpr},
         idxset::Set{String}, idx_env, const_arrays,
         memo::IdDict{OpExpr, Bool}, seen::_SeenSet,
-        segs::Dict{Any, Int}; positions::Bool = true
+        segs::Dict{Any, Int}
     )
     if producer.op == "makearray"
         kvals = _branch_key_kvals(kargs, idx_env, const_arrays)
@@ -952,15 +957,15 @@ function _branch_key_indexed!(
             # neither models throws a `_Decline` in the spine build, so
             # returning here (key incomplete) can never pair with an accepted
             # spine.
-            ka = kargs
+            ns = eachindex(kargs)
             rank = _producer_rank(re)
             if rank != length(kargs)
                 region === nothing && return
                 ns = _region_value_axes(rank, length(kargs), d -> region[d][1] == region[d][2])
                 rank == length(ns) || return
-                ka = kargs[ns]
             end
-            _branch_key_indexed!(io, re, ka, idxset, idx_env, const_arrays, memo, seen, segs; positions = false)
+            ka = _region_faq_positions(re, kargs, region, ns)
+            _branch_key_indexed!(io, re, ka, idxset, idx_env, const_arrays, memo, seen, segs)
         else
             _branch_key!(io, sel, idxset, idx_env, const_arrays, memo, seen, segs)
         end
@@ -977,8 +982,9 @@ function _branch_key_indexed!(
     body = producer.expr_body
     body === nothing && return
     (length(oi_raw) == length(kargs) || length(oi) == length(kargs)) || return
-    kargs = _faq_bound_subscripts(producer, kargs; positions)
-    kvals = _branch_key_kvals(kargs, idx_env, const_arrays)
+    ranges = _ranges_dict(producer)
+    coordinates = _stencil_faq_coordinates(producer, kargs, idxset, const_arrays)
+    kvals = _branch_key_kvals(coordinates, idx_env, const_arrays)
     # A gathered `faq` at a subscript that is no build-time integer at this
     # cell: the spine reads its body with the output indices replaced by the
     # subscripts (`_stencilize_indexed`), so the key walks that body. A
@@ -986,12 +992,12 @@ function _branch_key_indexed!(
     # the tier declines.
     if kvals === nothing
         print(io, "F?;")
-        isempty(_contracted_index_names(_ranges_dict(producer), oi)) ||
+        isempty(_contracted_index_names(ranges, oi)) ||
             _decline(:subscript_not_static, "a gathered reduction at a run-time subscript")
-        for a in kargs
+        for a in coordinates
             _branch_key!(io, a, idxset, idx_env, const_arrays, memo, seen, segs)
         end
-        sub_body = _sub_preserving(body, Dict{String, ASTExpr}(oi[d] => kargs[d] for d in eachindex(oi)))
+        sub_body = _sub_preserving(body, Dict{String, ASTExpr}(oi[d] => coordinates[d] for d in eachindex(oi)))
         _branch_key!(io, sub_body, idxset, idx_env, const_arrays, memo, seen, segs)
         return
     end
@@ -1014,7 +1020,6 @@ function _branch_key_indexed!(
     # shared across terms must be re-keyed at each `gk` rather than suppressed
     # after the first. Key EQUALITY CLASSES still hold, because the traversal
     # remains a deterministic function of the body DAG plus the bindings.
-    ranges = _ranges_dict(producer)
     cnames = _contracted_index_names(ranges, oi)
     citers = Vector{Vector{Int}}(undef, length(cnames))
     for d in eachindex(cnames)
