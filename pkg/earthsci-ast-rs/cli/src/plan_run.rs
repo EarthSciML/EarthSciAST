@@ -104,7 +104,7 @@ pub(crate) fn output_times(
 #[cfg(feature = "integrator")]
 mod imp {
     use super::{RunFormat, STATES_FILE, fail};
-    use crate::stream_output::Layout;
+    use crate::stream_output::{self, Layout};
     use earthsci_integrator::forcing::DataOptions;
     use earthsci_integrator::planned::load_plan_with;
     use earthsci_integrator::schedule::RunSpec;
@@ -479,7 +479,7 @@ mod imp {
 
         let tspan = lp.tspan;
         let state_dofs = lp.state_dofs;
-        let saveat = if let Some(path) = &output {
+        if let Some(path) = &output {
             let times = super::output_times(&lp.run_config, tspan).map_err(fail)?;
             if format == RunFormat::Zarr {
                 let fallback;
@@ -493,21 +493,16 @@ mod imp {
                 layout
                     .add_sink(&mut lp.run_config, path, times, &names, &state_dofs)
                     .map_err(fail)?;
-                None
             } else {
-                if let Some(configured) = &mut lp.run_config.output {
-                    configured["stream_only"] = json!(false);
-                }
-                Some(times)
+                stream_output::check_buffered_path(&lp.run_config, path).map_err(fail)?;
             }
-        } else {
-            None
-        };
+        }
+        stream_output::retain_endpoints(&mut lp.run_config);
         let spec = RunSpec::<f64>::with_problem_and_tstops(
             lp.problem,
             &lp.run_config,
             lp.tspan,
-            saveat.as_deref(),
+            None,
             lp.timeline.refresh_times(),
         )
         .map_err(|e| fail(e.to_string()))?;
@@ -541,13 +536,14 @@ mod imp {
                 println!("Streamed {} states to {}", names.len(), path.display());
             }
             Some(path) => {
+                let samples = stream_output::samples(&fwd, spec.macro_dt.is_finite());
+                let times: Vec<_> = samples.clone().map(|c| c.t).collect();
                 let mut states = serde_json::Map::new();
                 for name in &names {
                     let dofs = &state_dofs[name];
-                    let values: Vec<Vec<f64>> = fwd
-                        .outputs
-                        .iter()
-                        .map(|(_, u)| dofs.iter().map(|&j| u[j]).collect())
+                    let values: Vec<Vec<f64>> = samples
+                        .clone()
+                        .map(|c| dofs.iter().map(|&j| c.u[j]).collect())
                         .collect();
                     let shape = side
                         .as_ref()
@@ -556,7 +552,7 @@ mod imp {
                     states.insert(name.clone(), json!({ "shape": shape, "values": values }));
                 }
                 let doc = json!({
-                    "time": fwd.outputs.iter().map(|o| o.0).collect::<Vec<_>>(),
+                    "time": times,
                     "index_sets": side.as_ref().map_or(Value::Null, |s| json!(s.index_sets)),
                     "states": states,
                 });
@@ -570,7 +566,7 @@ mod imp {
                 println!(
                     "Wrote {} states at {} times to {}",
                     names.len(),
-                    fwd.outputs.len(),
+                    times.len(),
                     path.display()
                 );
             }

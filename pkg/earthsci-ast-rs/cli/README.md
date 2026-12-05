@@ -142,7 +142,8 @@ with one `values` array per output time, column-major over the state's shape
 (first index fastest). The plan directory is EarthSciIntegrator's own format;
 `esm plan` adds `states.json` with state layout, coordinate metadata, and the
 model's path. With plans that lack this file, Zarr takes the state dimensions
-from the derived documents and JSON writes `"shape": null`.
+from the derived documents and reuses coordinate metadata recorded by configured
+sinks. JSON writes `"shape": null`.
 
 ## Other features
 

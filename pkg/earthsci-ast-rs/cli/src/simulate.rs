@@ -166,7 +166,7 @@ pub(crate) fn run_simulate(
             opts: &opts,
             tspan: (0.0, time),
             zarr_output,
-            retain_trajectory: output.is_some() && zarr_output.is_none(),
+            buffered_output: output.as_deref().filter(|_| zarr_output.is_none()),
         })?;
         let samples = if zarr_output.is_some() {
             String::new()

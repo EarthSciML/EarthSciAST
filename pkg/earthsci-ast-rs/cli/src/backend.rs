@@ -36,8 +36,8 @@ pub struct SimulateRun<'a> {
     pub tspan: (f64, f64),
     /// A CLI destination for the integrator's streaming writer.
     pub zarr_output: Option<&'a Path>,
-    /// A buffered file was requested in addition to any configured sinks.
-    pub retain_trajectory: bool,
+    /// A buffered file destination requested alongside any configured sinks.
+    pub buffered_output: Option<&'a Path>,
 }
 
 /// A time integrator `esm simulate` can run on.
@@ -167,6 +167,7 @@ impl Backend for Diffsol {
 #[cfg(feature = "integrator")]
 mod integrator {
     use super::{Backend, IntegratorOptions, SimulateRun};
+    use crate::stream_output;
     use earthsci_ast::{ReturnCode, Solution, SolutionMetadata};
     use earthsci_integrator::forcing::DataOptions;
     use earthsci_integrator::planned::load_plan_with;
@@ -237,30 +238,31 @@ mod integrator {
             // Labeled before integrating, so a state that cannot be labeled is
             // refused before the run rather than after it.
             let (names, dofs) = columns(run.prob, &planned.model, &lp.state_dofs, lp.problem.n)?;
-            let saveat = if let Some(path) = run.zarr_output {
+            let sample_macro_steps = run.zarr_output.is_none()
+                && (run.buffered_output.is_some() || lp.run_config.output.is_none());
+            if let Some(path) = run.zarr_output {
                 let times = crate::plan_run::output_times(&lp.run_config, lp.tspan)?;
                 let states: Vec<_> = lp.state_dofs.keys().cloned().collect();
-                crate::stream_output::Layout::from_model(&planned.model).add_sink(
+                stream_output::Layout::from_model(&planned.model).add_sink(
                     &mut lp.run_config,
                     path,
                     times,
                     &states,
                     &lp.state_dofs,
                 )?;
-                None
-            } else if run.retain_trajectory || lp.run_config.output.is_none() {
-                if let Some(configured) = &mut lp.run_config.output {
-                    configured["stream_only"] = serde_json::json!(false);
+            } else if sample_macro_steps {
+                if let Some(path) = run.buffered_output {
+                    stream_output::check_buffered_path(&lp.run_config, path)?;
                 }
-                Some(crate::plan_run::output_times(&lp.run_config, lp.tspan)?)
-            } else {
-                Some(vec![lp.tspan.1])
-            };
+                // Validate the number of samples before building the schedule.
+                crate::plan_run::output_times(&lp.run_config, lp.tspan)?;
+            }
+            stream_output::retain_endpoints(&mut lp.run_config);
             let spec = RunSpec::<f64>::with_problem_and_tstops(
                 lp.problem,
                 &lp.run_config,
                 lp.tspan,
-                saveat.as_deref(),
+                None,
                 lp.timeline.refresh_times(),
             )
             .map_err(|e| e.to_string())?;
@@ -270,11 +272,13 @@ mod integrator {
                 .forward(&u0, &p)
                 .map_err(|e| format!("integration failed: {e}"))?;
 
+            let samples =
+                stream_output::samples(&fwd, sample_macro_steps && spec.macro_dt.is_finite());
             Ok(Solution {
-                time: fwd.outputs.iter().map(|o| o.0).collect(),
+                time: samples.clone().map(|c| c.t).collect(),
                 state: dofs
                     .iter()
-                    .map(|&j| fwd.outputs.iter().map(|o| o.1[j]).collect())
+                    .map(|&j| samples.clone().map(|c| c.u[j]).collect())
                     .collect(),
                 state_variable_names: names,
                 retcode: ReturnCode::Success,

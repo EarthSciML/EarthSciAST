@@ -2,12 +2,61 @@
 
 use earthsci_ast::{EsmFile, HasSubsystems};
 use earthsci_integrator::config::RunConfig;
+use earthsci_integrator::schedule::ForwardRun;
+use earthsci_integrator::tape::Checkpoint;
 use earthsci_integrator_planner::model::ModelInfo;
 use earthsci_integrator_planner::output::{Axis, Output, Sink, Variable, local_path, node_name};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::ErrorKind;
 use std::path::Path;
+
+/// Read the CLI's fixed-step samples or the two endpoints of a variable-step
+/// run from accepted checkpoints. The plan keeps its own solver stops.
+pub(crate) fn samples(
+    run: &ForwardRun<f64>,
+    fixed_step: bool,
+) -> impl Iterator<Item = &Checkpoint<f64>> + Clone {
+    let checkpoints = &run.checkpoints;
+    let (early, last) = checkpoints.split_at(checkpoints.len().saturating_sub(1));
+    let early = if fixed_step {
+        early
+    } else {
+        &early[..early.len().min(1)]
+    };
+    early.iter().chain(last)
+}
+
+pub(crate) fn retain_endpoints(rc: &mut RunConfig) {
+    if let Some(output) = &mut rc.output {
+        output["stream_only"] = Value::Bool(true);
+    }
+}
+
+pub(crate) fn check_buffered_path(rc: &RunConfig, path: &Path) -> Result<(), String> {
+    let Some(output) = &rc.output else {
+        return Ok(());
+    };
+    let output: Output = serde_json::from_value(output.clone()).map_err(|e| e.to_string())?;
+    let path = local_path(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    for sink in &output.sinks {
+        let dest = local_path(&sink.destination()).map_err(|e| e.to_string())?;
+        let root = local_path(&sink.path).map_err(|e| e.to_string())?;
+        let group_metadata = dest
+            .ancestors()
+            .take_while(|parent| parent.starts_with(&root))
+            .any(|parent| path == parent.join("zarr.json"));
+        if path.starts_with(&dest) || dest.starts_with(&path) || group_metadata {
+            return Err(format!(
+                "JSON output {} overlaps configured Zarr sink {}",
+                path.display(),
+                dest.display()
+            ));
+        }
+    }
+    Ok(())
+}
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Layout {
@@ -60,14 +109,34 @@ impl Layout {
                 variable(name, shape, declaration.units.clone()),
             );
         }
-        Ok(Self::new(&doc, variables, |axis| {
+        let mut layout = Self::new(&doc, variables, |axis| {
             doc.index_sets
                 .as_ref()
                 .and_then(|sets| sets.get(axis))
                 .and_then(|set| set.size)
                 .and_then(|size| usize::try_from(size).ok())
                 .unwrap_or(0)
-        }))
+        });
+        if let Some(output) = plan.get("output") {
+            let output: Output =
+                serde_json::from_value(output.clone()).map_err(|e| e.to_string())?;
+            for (name, axis) in &mut layout.axes {
+                if axis.values.is_none()
+                    && let Some(known) = output
+                        .sinks
+                        .iter()
+                        .filter_map(|sink| sink.axes.get(name))
+                        .find(|known| {
+                            known.node == axis.node
+                                && known.length == axis.length
+                                && known.values.is_some()
+                        })
+                {
+                    *axis = known.clone();
+                }
+            }
+        }
+        Ok(layout)
     }
 
     fn new(
@@ -134,6 +203,16 @@ impl Layout {
             ));
         }
         let path = local_path(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        match path.join("zarr.json").symlink_metadata() {
+            Ok(_) => {
+                return Err(format!(
+                    "{}: existing output stream or Zarr group",
+                    path.display()
+                ));
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        }
         let mut sink = Sink {
             path,
             group: String::new(),
