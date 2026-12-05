@@ -205,9 +205,11 @@ function _makearray_region_fills(name::String, def::ASTExpr, dims::Vector{Int})
         rhs = if _is_array_producer(val)
             v = val::OpExpr
             rank = _producer_rank(v)
-            sel = loops[_region_value_axes(rank, nd, d -> box[d][1] == box[d][2])]
+            axes = _region_value_axes(rank, nd, d -> box[d][1] == box[d][2])
+            sel = loops[axes]
             length(sel) == rank || return nothing
-            g = OpExpr("index", ASTExpr[v, (VarExpr(l) for l in sel)...])
+            positions = _region_faq_positions(v, ASTExpr[VarExpr(l) for l in loops], box, axes)
+            g = OpExpr("index", ASTExpr[v; positions])
             # The downstream unwrap sees only a gather at every loop of the
             # equation, so a lower-rank value is unwrapped here, at its own axes.
             rank == nd ? g : _unwrap_identity_gather(
