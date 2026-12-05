@@ -416,7 +416,12 @@ impl Cell<'_> {
                     && output_idx(b).len() == args.len() - 1
                     && self.reads_component(base, bound) =>
             {
-                return self.index_into_faq(b, &args[1..], bound);
+                // The index and its FAQ base keep separate scopes. Read
+                // the FAQ's body at the column, and let the index select
+                // from the actual array with its authored output loops.
+                let mut a = vec![Value::Object(self.rewrite_faq_fields(b, bound)?)];
+                a.extend(subs);
+                a
             }
             _ if self.reads_component(base, bound) => {
                 return Err(self.fail(
@@ -433,70 +438,6 @@ impl Cell<'_> {
         };
         out.insert("args".to_string(), Value::Array(new_args));
         Ok(Value::Object(out))
-    }
-
-    /// `index(faq, s…)` where the array-valued `faq` reads the component (a
-    /// definition that returns a column array, indexed at one element, as
-    /// EarthSciDiscretizations' finite-step JH2010 rules index their
-    /// fall-distance array). Element `s…` of the faq IS the faq with each
-    /// output loop fixed at the element's coordinate (§4.3.2): substitute and
-    /// drop the output loops, keep every other loop as the reduction it was,
-    /// and read the body at the cell. Subscripts are substituted unrewritten,
-    /// so the one rewrite of the body reads them at the cell too. A remaining
-    /// loop symbol of the faq that a subscript also names is renamed first, so
-    /// substitution cannot capture it.
-    fn index_into_faq(
-        &self,
-        b: &Map<String, Value>,
-        subscripts: &[Value],
-        bound: &HashSet<String>,
-    ) -> Result<Value, DiagnosticError> {
-        let outs = output_idx(b);
-        let mut free = HashSet::new();
-        subscripts.iter().for_each(|s| names_in(s, &mut free));
-        let inner: Vec<String> = b
-            .get("ranges")
-            .and_then(Value::as_object)
-            .map(|r| r.keys().filter(|k| !outs.contains(k)).cloned().collect())
-            .unwrap_or_default();
-        let clashing: Vec<String> = inner.into_iter().filter(|k| free.contains(k)).collect();
-        let mut faq = b.clone();
-        if !clashing.is_empty() {
-            let mut used = free.clone();
-            names_in(&Value::Object(b.clone()), &mut used);
-            let fresh = fresh_loops(&used, clashing.len());
-            let rename: HashMap<String, Value> = clashing
-                .iter()
-                .zip(&fresh)
-                .map(|(old, new)| (old.clone(), json!(new)))
-                .collect();
-            for k in ["expr", "filter", "key"] {
-                if let Some(x) = faq.get(k).cloned() {
-                    faq.insert(k.to_string(), subst_syms(&x, &rename));
-                }
-            }
-            if let Some(Value::Object(r)) = faq.get_mut("ranges") {
-                let renamed: Map<String, Value> = std::mem::take(r)
-                    .into_iter()
-                    .map(|(sym, range)| {
-                        let sym = rename
-                            .get(&sym)
-                            .and_then(Value::as_str)
-                            .map_or(sym, str::to_string);
-                        let range = substitute_range(&range, &rename, self.table.index_sets)
-                            .unwrap_or(range);
-                        (sym, range)
-                    })
-                    .collect();
-                *r = renamed;
-            }
-        }
-        let mut substitutions = HashMap::new();
-        for (sym, s) in outs.iter().zip(subscripts) {
-            let coordinate = self.inline_coordinate(&faq, sym, s.clone(), 1)?;
-            substitutions.insert(sym.clone(), coordinate);
-        }
-        self.gather_faq(&faq, &substitutions, bound)
     }
 
     /// The loop symbols a faq binds, plus `bound`.
