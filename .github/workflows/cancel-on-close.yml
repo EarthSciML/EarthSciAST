@@ -1,25 +1,14 @@
 name: Cancel CI for closed pull requests
 
-# Once a pull request is merged or closed, its still-running and queued runs
-# test code nobody will merge again: a merge re-tests the result on main's own
-# push run. Left alone they hold runner slots — shared across the EarthSciML
-# organization — that the push run on main then waits behind. The workflows'
-# own `concurrency` groups do not help here, because closing is not a push and
-# so never starts a run that would supersede them.
-#
-# `pull_request_target`, not `pull_request`: pull requests here come from forks,
-# and a fork's `pull_request` token is read-only, so it cannot cancel anything.
-# That is safe only because this workflow never checks out or runs the pull
-# request's code; it only calls the API. The branch and repository names come
-# from the fork, so they reach the script as environment variables, never
-# interpolated into it.
-
+# Public repositories need a workflow execution policy allowing this event
+# for this workflow path. This job uses only the event and GitHub's API.
 on:
   pull_request_target:
     types: [closed]
 
 permissions:
   actions: write
+  pull-requests: read
 
 jobs:
   cancel:
@@ -30,19 +19,50 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
-          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          HEAD_OWNER: ${{ github.event.pull_request.head.repo.owner.login }}
+          HEAD_REPO_ID: ${{ github.event.pull_request.head.repo.id }}
+          OPENED_AT: ${{ github.event.pull_request.created_at }}
+          CLOSED_AT: ${{ github.event.pull_request.closed_at }}
         run: |
-          # Every unfinished run of this branch from this head repository —
-          # not only the last commit's, since a superseded run can still be
-          # queued in a workflow that has no concurrency group.
-          for status in queued in_progress waiting pending requested; do
-            gh api --paginate -X GET "repos/$REPO/actions/runs" \
-              -f event=pull_request -f status="$status" -f branch="$HEAD_REF" \
-              --jq '.workflow_runs[] | [.id, .head_repository.full_name, .name] | @tsv'
-          done | sort -u | while IFS=$'\t' read -r id repo name; do
-            [ "$repo" = "$HEAD_REPO" ] || continue
-            echo "Cancelling run $id ($name)"
-            gh api -X POST "repos/$REPO/actions/runs/$id/cancel" \
-              || echo "::warning::could not cancel run $id ($name); it may have just finished"
+          set -euo pipefail
+          if [[ -z "$HEAD_REPO_ID" ]]; then
+            echo "::notice::The head repository no longer exists"
+            exit 0
+          fi
+          runs=$(gh api --paginate --slurp --method GET "repos/$REPO/actions/runs" \
+            -f event=pull_request -f branch="$HEAD_REF" \
+            -f created="$OPENED_AT..$CLOSED_AT" -F per_page=100 |
+            jq -c --arg head "$HEAD_REPO_ID" '
+              [.[] | .workflow_runs[] |
+                select(.status != "completed" and (.head_repository.id | tostring) == $head)]')
+
+          # GitHub can omit PR associations on fork runs. A branch-based match
+          # is unambiguous only when that fork and branch have no open PR here.
+          use_head=false
+          if jq -e 'any(.[]; (.pull_requests // [] | length) == 0)' <<< "$runs" >/dev/null; then
+            open=$(gh api --paginate --slurp --method GET "repos/$REPO/pulls" \
+              -f state=open -f head="$HEAD_OWNER:$HEAD_REF" -F per_page=100 |
+              jq 'map(length) | add // 0')
+            if [[ "$open" == 0 ]]; then
+              use_head=true
+            fi
+          fi
+
+          ids=$(jq -r --arg pr "$PR_NUMBER" --argjson use_head "$use_head" '
+            .[] | (.pull_requests // []) as $prs |
+            select(any($prs[]; (.number | tostring) == $pr) or ($use_head and ($prs | length) == 0)) |
+            .id' <<< "$runs")
+          failed=0
+          for id in $ids; do
+            if result=$(gh api --method POST "repos/$REPO/actions/runs/$id/cancel" 2>&1); then
+              echo "Cancellation requested for run $id"
+            elif [[ "$result" == *"HTTP 409"* ]]; then
+              echo "Run $id completed before it could be cancelled"
+            else
+              echo "::error::Cancellation failed for run $id ($result)"
+              failed=1
+            fi
           done
+          exit "$failed"

@@ -32,11 +32,21 @@ if !isdefined(@__MODULE__, :ESM_TESTUTILS_LOADED)
     function map_corpus(f, inputs)
         workers = min(length(inputs), Threads.nthreads(:interactive))
         workers < 2 && return map(f, inputs)
-        tasks = @sync map(1:workers) do worker
-            Threads.@spawn :interactive map(f, inputs[worker:workers:end])
+        # Fixture build times vary widely. Let each worker claim its next
+        # fixture when it finishes, while keeping results in input order.
+        next = Threads.Atomic{Int}(1)
+        indices = eachindex(inputs)
+        results = Vector{Any}(undef, length(inputs))
+        @sync for _ in 1:workers
+            Threads.@spawn :interactive begin
+                while true
+                    slot = Threads.atomic_add!(next, 1)
+                    slot > length(results) && break
+                    results[slot] = f(inputs[indices[slot]])
+                end
+            end
         end
-        chunks = fetch.(tasks)
-        return [chunks[mod1(i, workers)][cld(i, workers)] for i in eachindex(inputs)]
+        return results
     end
 
     # ---------------------------------------------------------------------------
