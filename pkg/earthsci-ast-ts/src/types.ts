@@ -22,9 +22,8 @@
  * tidy (API_SPEC.md §8) proposed it and it was refused, because the two are not
  * an alias pair in either direction:
  *
- *   - `Expression` is GENERATED from `esm-schema.json` by json2ts (plus
- *     `scripts/fix-generated-expression.mjs`). Deleting it means the next
- *     `npm run generate-types` puts it back.
+ *   - `Expression` is generated from `esm-schema.json` by
+ *     `npm run generate-types`.
  *   - The relationship is a strict, ONE-WAY subtype: `Expression` is assignable
  *     to `Expr`, and `Expr` is NOT assignable to `Expression` — the compiler
  *     rejects it, because `Expr` admits the tagged `NumericLiteral` leaf that
@@ -106,14 +105,19 @@ export {
  * was removed in phase 6 (API_SPEC.md §8).
  */
 import type {
-  ESMFormat1,
-  ESMFormat2,
+  ESMFormat,
   ExpressionNode,
   Model as GeneratedModel,
   SubsystemRef as GeneratedSubsystemRef,
 } from './generated.js'
-export type EsmFile = ESMFormat1 &
-  Omit<ESMFormat2, 'models'> & {
+// Remove the generated index signature before Omit so the declared fields
+// keep their types. EsmFile also accepts keys added by the loader.
+type EsmFileFields = {
+  [K in keyof ESMFormat as string extends K ? never : number extends K ? never : K]: ESMFormat[K]
+}
+
+export type EsmFile = Record<string, unknown> &
+  Omit<EsmFileFields, 'models'> & {
     /**
      * Narrowed so that a model reached from the document root is the 1.0.0
      * {@link Model} — closed variables, no data-source subsystem — rather than

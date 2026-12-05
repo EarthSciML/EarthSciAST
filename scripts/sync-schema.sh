@@ -159,12 +159,8 @@ fi
 # 1.0.0. A generated artifact nothing compares against is a copy of the schema
 # as it was on the day someone last remembered to run the generator.
 #
-# The generator is `npm run generate-types`: json2ts, then
-# scripts/fix-generated-expression.mjs, which repairs json2ts's degenerate
-# inlining of `Expression` IN PLACE. Because that repair rewrites the real file,
-# a byte-exact check regenerates over the working copy and RESTORES it, whatever
-# the outcome — the snapshot is taken first and put back by an EXIT trap, so an
-# interrupted run cannot leave a regenerated file behind.
+# `npm run generate-types` writes json2ts output to the working copy. The
+# byte-exact check snapshots that file and restores it with an EXIT trap.
 #
 # Like the validator above, this needs node_modules (json2ts is a dev
 # dependency), so it SKIPS loudly rather than passing quietly when absent.
