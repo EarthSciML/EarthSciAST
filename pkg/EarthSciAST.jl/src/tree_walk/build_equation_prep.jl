@@ -739,7 +739,9 @@ end
 # (shape_promotion.jl). Runs after observed-equation synthesis and before the
 # whole-array derivative lift. Byte-identical (empty fold, same equations vector)
 # for any model with no elementwise array observed.
-function _fold_elementwise_array_observeds(equations::Vector{Equation}, model::Model; index_sets = nothing)
+function _fold_elementwise_array_observeds(
+        equations::Vector{Equation}, model::Model; index_sets = nothing, live_array_names = ()
+    )
     observed_here = Set{String}(observed_unknowns(model))
     function is_array_obs(name)
         var = get(model.variables, name, nothing)
@@ -793,15 +795,10 @@ function _fold_elementwise_array_observeds(equations::Vector{Equation}, model::M
         end
         return targets
     end
-    # An alias of a state, or of an observed with a definition of its own that
-    # is not build-time data, over the alias's own declared shape (the same
-    # index sets in the same order) denotes that array cell for cell: it folds
-    # as an alias of a target does. An alias whose referent is a parameter, a
-    # `const` observed, or another alias resolving to one, is build-time data
-    # and stays with the bare-alias registration (`_register_bare_alias_arrays!`).
-    # The rule is for a bare alias only (`rhs` the name itself): a definition
-    # that is an operator over names is elementwise by its operator, whatever
-    # it reads (`_is_elementwise_array_def`).
+    # Over identical declared axes, a bare alias of a state, a live parameter
+    # or a computed array observed reads its referent cell for cell. Fold it
+    # into readers so a live parameter is read from the current forcing buffer.
+    # Aliases of build-time data are handled by `_register_bare_alias_arrays!`.
     states = Set{String}(solver_unknowns(model))
     function aliases_array(name, rhs, ref)
         (rhs isa VarExpr && (rhs::VarExpr).name == ref) || return false
@@ -812,6 +809,7 @@ function _fold_elementwise_array_observeds(equations::Vector{Equation}, model::M
         (_is_array_shape(a.shape) && _is_array_shape(b.shape)) || return false
         String.(a.shape) == String.(b.shape) || return false
         ref in states && return true
+        b.type == ParameterVariable && return ref in live_array_names
         d = get(defs, ref, nothing)
         return is_array_obs(ref) && d isa OpExpr && !_is_const_op(d)
     end

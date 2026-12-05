@@ -477,12 +477,13 @@ end
 
 # A shaped parameter with a document default, as const data (the default) or
 # as a run-time input.
-function _prt_ap_doc(n::Int)
+function _prt_ap_doc(n::Int; array_aliases::Bool = false)
+    rate = array_aliases ? "profile" : "K"
     faq(e) = Dict(
         "op" => "faq", "args" => Any[], "output_idx" => Any["i"],
         "ranges" => Dict("i" => Dict("from" => "x")), "expr" => e
     )
-    return Dict{String, Any}(
+    doc = Dict{String, Any}(
         "esm" => "2.0.0",
         "metadata" => Dict("name" => "prt_ap"),
         "index_sets" => Dict("x" => Dict("kind" => "interval", "size" => n)),
@@ -498,12 +499,20 @@ function _prt_ap_doc(n::Int)
                 "equations" => Any[
                     Dict(
                         "lhs" => faq(Dict("op" => "D", "args" => Any[jidx("u", "i")], "wrt" => "t")),
-                        "rhs" => faq(jop("*", -1, jidx("K", "i"), jidx("u", "i")))
+                        "rhs" => faq(jop("*", -1, jidx(rate, "i"), jidx("u", "i")))
                     ),
                 ]
             )
         )
     )
+    if array_aliases
+        model = doc["models"]["M"]
+        model["variables"]["geometry"] = Dict("type" => "unknown", "shape" => ["x"])
+        model["variables"]["profile"] = Dict("type" => "unknown", "shape" => ["x"])
+        push!(model["equations"], Dict("lhs" => "geometry", "rhs" => "K"))
+        push!(model["equations"], Dict("lhs" => "profile", "rhs" => "geometry"))
+    end
+    return doc
 end
 
 @testset "runtime_array_parameters" begin
@@ -559,6 +568,26 @@ end
     K2 = collect(range(1.0, 2.0; length = n))
     rhs!(du, prog, ws, u, Float64[], pv, 0.0, replace_forcing(fs, 1, K2))
     @test du ≈ -K2 .* u
+end
+
+@testset "runtime array parameter aliases follow the forcing set" begin
+    n = 4
+    flat = flatten(load_document(_prt_ap_doc(n; array_aliases = true)))
+    baked = esm_problem(flat, (0.0, 1.0); program_build = true)
+    live = esm_problem(flat, (0.0, 1.0); program_build = true, runtime_array_parameters = true)
+    prog = rhs_program(live)
+    @test forcing_slots(prog) == [ForcingSlot("M.K", [n], :array_parameter)]
+    fs = default_forcing_set(prog)
+    ws = rhs_workspace(prog)
+    u = collect(1.0:n)
+    du, expected = fill(NaN, n), fill(NaN, n)
+    p = parameter_vector(prog)
+    baked.f!(expected, u, baked.p, 0.0)
+    rhs!(du, prog, ws, u, Float64[], p, 0.0, fs)
+    @test du ≈ expected
+    replacement = [2.0, 3.0, 5.0, 7.0]
+    rhs!(du, prog, ws, u, Float64[], p, 0.0, replace_forcing(fs, 1, replacement))
+    @test du == -replacement .* u
 end
 
 # A pointwise operator a lane program serves: `D(u[i, j]) = F[i, j] - k·u[i, j]`.
