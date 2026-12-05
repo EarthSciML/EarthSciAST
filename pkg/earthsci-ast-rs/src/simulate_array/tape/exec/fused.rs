@@ -533,12 +533,12 @@ pub(super) unsafe fn fch_sel(dst: *mut f64, c: usize, cond: MSrc, a: MSrc, b: MS
                 let a = std::slice::from_raw_parts(pa, c);
                 let b = std::slice::from_raw_parts(pb, c);
                 for k in 0..c {
-                    // Load both, then select VALUES (evaluate-both semantics;
-                    // a value select vectorizes to a blend, where a pointer
-                    // select stays a scalar cmov+load).
+                    // A lane's mask can differ from its neighbours'. Select
+                    // the loaded values so vector code can blend them directly.
                     let av = *a.get_unchecked(k);
                     let bv = *b.get_unchecked(k);
-                    *d.get_unchecked_mut(k) = if *cs.get_unchecked(k) != 0.0 { av } else { bv };
+                    *d.get_unchecked_mut(k) =
+                        std::hint::select_unpredictable(*cs.get_unchecked(k) != 0.0, av, bv);
                 }
             }
             (MSrc::P(pa), MSrc::C(y)) => {
