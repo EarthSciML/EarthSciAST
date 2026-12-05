@@ -161,11 +161,12 @@ end
 
 # What each parameter of a template body the lane rewrite entered stands for
 # (`_lane_call`): `(:array, root)`, a lane array of the program passed whole
-# (the call passes its lane box), or `(:expr, binding, scope, frame)`, any
-# other binding as written, with the scope and the frame it was written in,
-# which the call site rewrites and passes.
+# (the call passes its lane box), `(:cell, set)` for the cell's index on a
+# set, or `(:value, nothing)` for a value rewritten at the call site.
+const _LaneBinding = Tuple{Symbol, Union{Nothing, String}}
+
 struct _LaneFrame
-    params::Dict{String, Any}
+    params::Dict{String, _LaneBinding}
 end
 
 mutable struct _LaneSpec <: _RangeSpec
@@ -340,7 +341,7 @@ function _lane_array_root(spec::_LaneSpec, n::String, sc::_LaneScope)
     fr = spec.frame
     fr === nothing && return n in spec.laned ? n : nothing
     b = get(fr.params, n, nothing)
-    return (b !== nothing && b[1] === :array) ? b[2]::String : nothing
+    return (b !== nothing && b[1] === :array) ? b[2] : nothing
 end
 
 # The lane set along which the subscript `s` is the lane's own cell: a loop
@@ -352,18 +353,28 @@ function _lane_own_set(spec::_LaneSpec, s, sc::_LaneScope)
     set === nothing || return set
     (haskey(sc.ranges, n) || spec.frame === nothing) && return nothing
     b = get(spec.frame.params, n, nothing)
-    (b === nothing || b[1] !== :expr) && return nothing
-    saved = spec.frame
-    spec.frame = b[4]
-    try
-        return _lane_own_set(spec, b[2], b[3])
-    finally
-        spec.frame = saved
-    end
+    return (b !== nothing && b[1] === :cell) ? b[2] : nothing
 end
 
 const _LANE_TPL = "\0lane\0"
-const _LANE_INDEX_PARAM = "__lane_index"
+
+function _lane_index_param(tt::_TplTable)
+    return _tpl_memo(
+        tt, nothing, :lane_index_param, () -> begin
+            used = Set{String}()
+            for raw in values(tt.reg)
+                decl = _TemplateDecl(raw)
+                union!(used, decl.params)
+                _used_names!(used, expression_from_json(decl.body))
+            end
+            name = "__lane_index"
+            while name in used
+                name *= "_"
+            end
+            name
+        end
+    )
+end
 
 # The template reference `o` in the lane scope, read through its body, never
 # expanded (esm-spec §9.6.4): a binding that is a lane array passed whole stays
@@ -372,7 +383,7 @@ const _LANE_INDEX_PARAM = "__lane_index"
 # array parameter, it reads it at the lane, so the reference is pointed at a
 # LANE INSTANCE of its template (`<name>\0lane\0<key>`), registered in the
 # build's registry as a seam instance is: the body rewritten, with the lane
-# index a parameter (`__lane_index`) bound to the caller's.
+# index a fresh parameter bound to the caller's.
 function _lane_call(spec::_LaneSpec, ctx, o::OpExpr, sc::_LaneScope, rule::String)
     tt = _build_templates()
     tt === nothing && throw(_no_call_table(o.name))
@@ -383,26 +394,39 @@ function _lane_call(spec::_LaneSpec, ctx, o::OpExpr, sc::_LaneScope, rule::Strin
             "rewrite makes no lane instance of it"
     )
     decl = _TemplateDecl(tt.reg[name])
-    binds = Dict{String, ASTExpr}()
-    o.bindings === nothing || for (k, v) in o.bindings
-        binds[String(k)] = v
-    end
-    newb = copy(binds)
-    fr = _LaneFrame(Dict{String, Any}())
+    newb = o.bindings === nothing ? Dict{String, ASTExpr}() : copy(o.bindings)
+    fr = _LaneFrame(Dict{String, _LaneBinding}())
     for p in decl.params
-        b = get(binds, p, nothing)
+        b = get(newb, p, nothing)
         b === nothing && continue
         root = b isa VarExpr ? _lane_array_root(spec, (b::VarExpr).name, sc) : nothing
         if root !== nothing
             fr.params[p] = (:array, root)
         else
+            set = _lane_own_set(spec, b, sc)
             newb[p] = _lane_rewrite(spec, ctx, b, sc, rule)
-            fr.params[p] = (:expr, b, sc, spec.frame)
+            fr.params[p] = set === nothing ? (:value, nothing) : (:cell, set)
         end
     end
+    # Only the array and cell bindings affect the body rewrite. Ordinary
+    # binding values still belong to each individual call site.
+    key = (name, Tuple(get(fr.params, p, nothing) for p in decl.params))
+    cache = _tpl_memo(
+        tt, nothing, :lane_references,
+        () -> Dict{Tuple{String, Tuple}, Tuple{String, Union{Nothing, String}}}()
+    )
+    sname, index_param = get!(cache, key) do
+        _lane_rewrite_definition(spec, ctx, tt, name, decl, fr, rule)
+    end
+    index_param === nothing || (newb[index_param] = VarExpr(sc.first))
+    return reconstruct(o; name = sname, bindings = newb)
+end
+
+function _lane_rewrite_definition(spec, ctx, tt, name, decl, fr, rule)
     body = expression_from_json(decl.body)
+    index_param = _lane_index_param(tt)
     bsc = _LaneScope(
-        Dict{String, String}(), _LANE_INDEX_PARAM, Dict{String, UnitRange{Int}}(),
+        Dict{String, String}(), index_param, Dict{String, UnitRange{Int}}(),
         Dict{String, Any}()
     )
     saved = spec.frame
@@ -413,15 +437,10 @@ function _lane_call(spec::_LaneSpec, ctx, o::OpExpr, sc::_LaneScope, rule::Strin
         spec.frame = saved
     end
     raw = serialize_expression(nb)
-    if _stable_json(raw) == _stable_json(serialize_expression(body))
-        return reconstruct(o; bindings = newb)
-    end
-    free = free_variables(nb)
+    _stable_json(raw) == _stable_json(serialize_expression(body)) && return (name, nothing)
     params = copy(decl.params)
-    if _LANE_INDEX_PARAM in free
-        push!(params, _LANE_INDEX_PARAM)
-        newb[_LANE_INDEX_PARAM] = VarExpr(sc.first)
-    end
+    uses_index = index_param in free_variables(nb)
+    uses_index && push!(params, index_param)
     nd = OrderedDict{String, Any}()
     for (k, v) in pairs(tt.reg[name])
         nd[string(k)] = v
@@ -430,7 +449,7 @@ function _lane_call(spec::_LaneSpec, ctx, o::OpExpr, sc::_LaneScope, rule::Strin
     nd["body"] = raw
     sname = string(name, _LANE_TPL, bytes2hex(SHA.sha1(_stable_json(nd))))
     haskey(tt.reg, sname) || _tpl_reg_add!(tt, sname, nd)
-    return reconstruct(o; name = sname, bindings = newb)
+    return (sname, uses_index ? index_param : nothing)
 end
 
 function _lane_rewrite(spec::_LaneSpec, ctx, e::ASTExpr, sc::_LaneScope, rule::String)

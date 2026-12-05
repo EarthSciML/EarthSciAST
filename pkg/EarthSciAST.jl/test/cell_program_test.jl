@@ -172,6 +172,54 @@ end
         end
     end
 
+    @testset "workspace holds one chunk and repeated cells can alias the input" begin
+        cp = cell_program(prog, ["lev", "bin"]; chunk = 2)
+        ws = rhs_workspace(cp)
+        du = copy(u)
+        cell = (3, 2)
+        C = Int32[c[d] for d in 1:2, c in fill(cell, 9)]
+        rhs!(du, cp, ws, du, aux, prob.p, 0.0, fs, C)
+        slots = Set(_cp_slots_on(L, cell))
+        @test all(s -> _cp_bits(du[s]) == _cp_bits(s in slots ? whole[s] : u[s]), eachindex(du))
+        @test length(ws.u) == 2 * lane_layout(cp.lanes).n_u
+        @test length(ws.du) == length(ws.u)
+    end
+
+    @testset "nested operator bindings keep their own lane and scalar values" begin
+        d = _cp_doc(_cp_e_rate())
+        m = d["models"]["M"]
+        operators = m["operators"]
+        param = "__lane_index"
+        params = push!(copy(operators["pair"]["params"]), param)
+        body = Dict("op" => "+", "args" => Any[operators["pair"]["body"], param])
+        operators["pair"] = Dict("params" => params, "body" => body)
+        call(name, extra) = Dict(
+            "op" => "apply_operator", "args" => Any[], "name" => name,
+            "bindings" => Dict{String, Any}(
+                "n" => "n", "k" => "k", "b" => "b", "s" => "s", "tab" => "tab", param => extra
+            )
+        )
+        name = "pair"
+        for i in 1:8
+            next = "pair_$i"
+            body = Dict("op" => "+", "args" => Any[call(name, param), call(name, 2.0)])
+            operators[next] = Dict("params" => params, "body" => body)
+            name = next
+        end
+        m["equations"][1]["rhs"]["expr"] = call(name, 1.0)
+        p = esm_problem(d, (0.0, 1.0))
+        prog2 = rhs_program(p)
+        fs2 = default_forcing_set(prog2)
+        cp = cell_program(prog2, ["lev", "bin"]; chunk = 4)
+        expected = similar(u)
+        rhs!(expected, prog2, rhs_workspace(prog2), u, aux, p.p, 0.0, fs2)
+        du = fill(NaN, length(u))
+        listed = [(3, 2), (1, 1), (5, 3)]
+        C = Int32[c[d] for d in 1:2, c in listed]
+        rhs!(du, cp, rhs_workspace(cp), u, aux, p.p, 0.0, fs2, C)
+        @test all(_cp_bits(du[s]) == _cp_bits(expected[s]) for c in listed for s in _cp_slots_on(L, c))
+    end
+
     @testset "a state whose initial value is a field ic" begin
         # `ic(e) = e0`, an array parameter over the cells: a lane build has no
         # initial state of its own and folds no field ic.

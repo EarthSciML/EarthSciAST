@@ -106,7 +106,6 @@ pub struct CellWorkspace {
     u: Vec<f64>,
     aux: Vec<f64>,
     du: Vec<f64>,
-    cells: Vec<i32>,
 }
 
 impl RhsProgram {
@@ -187,13 +186,11 @@ impl CellProgram {
     /// Buffers for [`Self::eval_cells_into`].
     pub fn new_workspace(&self) -> CellWorkspace {
         let lay = self.lanes.layout();
-        let cap = self.lanes.capacity();
         CellWorkspace {
             ws: self.lanes.new_workspace(),
             u: vec![0.0; lay.u_len],
             aux: vec![0.0; lay.aux_len],
             du: vec![0.0; lay.u_len],
-            cells: vec![1; self.sets.len() * cap],
         }
     }
 
@@ -216,6 +213,7 @@ impl CellProgram {
         du: &mut [f64],
         ws: &mut CellWorkspace,
     ) -> Result<(), RhsError> {
+        self.lanes.check_workspace(&ws.ws)?;
         if u.len() != self.whole_u {
             return Err(shape("u", self.whole_u, u.len()));
         }
@@ -254,19 +252,19 @@ impl CellProgram {
                             dst[(c.lane_offset + e) * cap + l] = src[slot + off];
                         }
                     }
+                    // The tape evaluates padding too. Its cell indices
+                    // repeat lane one, so its state and aux must match it.
+                    if nb < cap {
+                        for e in 0..c.column.len() {
+                            let base = (c.lane_offset + e) * cap;
+                            let first = dst[base];
+                            dst[base + nb..base + cap].fill(first);
+                        }
+                    }
                 }
             }
-            ws.cells[..batch.len()].copy_from_slice(batch);
             self.lanes.eval_into(
-                &ws.u,
-                &ws.aux,
-                p,
-                t,
-                forcing,
-                &ws.cells[..batch.len()],
-                nb,
-                &mut ws.du,
-                &mut ws.ws,
+                &ws.u, &ws.aux, p, t, forcing, batch, nb, &mut ws.du, &mut ws.ws,
             )?;
             for c in &self.du {
                 for (l, cell) in batch.chunks_exact(d).enumerate() {

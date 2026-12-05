@@ -107,6 +107,7 @@ set and that the program reads or writes rows other than zero,
 function cell_program(op::RhsProgram, sets; chunk::Int = _LANE_CHUNK)
     S = String[String(s) for s in sets]
     isempty(S) && throw(_box_invalid("", "cell_program: at least one cell set is needed"))
+    chunk > 0 || throw(_box_invalid(join(S, ", "), "cell_program: chunk must be positive"))
     lp = lanes(op, :columns, S; chunk = chunk)
     whole = tile_layout(op)
     lay = lane_layout(lp)
@@ -157,24 +158,38 @@ function rhs!(
     )
     n = size(cells, 2)
     n == 0 && return du
-    lay = lane_layout(cp.lanes)
-    length(cw.u) == lay.n_u * n || resize!(cw.u, lay.n_u * n)
-    length(cw.aux) == lay.n_aux * n || resize!(cw.aux, lay.n_aux * n)
-    length(cw.du) == lay.n_u * n || resize!(cw.du, lay.n_u * n)
     _lane_check_cells(cp.lanes, cells, n, "rhs!")
-    for (copies, src, dst) in ((cp.u, u, cw.u), (cp.aux, aux, cw.aux))
-        for c in copies, l in 1:n
-            off = _cell_offset(c, cells, l)
-            @inbounds for (e, slot) in enumerate(c.column)
-                dst[(c.offset + e - 1) * n + l] = src[slot + off]
+    # An output view can overlap a later batch's inputs, including when a
+    # cell is repeated and the caller uses its state buffer as output.
+    u = Base.mightalias(du, u) ? copy(u) : u
+    aux = Base.mightalias(du, aux) ? copy(aux) : aux
+    p = p isa AbstractArray && Base.mightalias(du, p) ? copy(p) : p
+    cells = Base.mightalias(du, cells) ? copy(cells) : cells
+    lay = lane_layout(cp.lanes)
+    chunk = min(cp.lanes.C, n)
+    resize!(cw.u, lay.n_u * chunk)
+    resize!(cw.aux, lay.n_aux * chunk)
+    resize!(cw.du, lay.n_u * chunk)
+    for first in 1:chunk:n
+        batch = @view cells[:, first:min(first + chunk - 1, n)]
+        m = size(batch, 2)
+        for (copies, src, dst) in ((cp.u, u, cw.u), (cp.aux, aux, cw.aux))
+            for c in copies, l in 1:m
+                off = _cell_offset(c, batch, l)
+                @inbounds for (e, slot) in enumerate(c.column)
+                    dst[(c.offset + e - 1) * m + l] = src[slot + off]
+                end
             end
         end
-    end
-    rhs!(cw.du, cp.lanes, cw.ws, cw.u, cw.aux, p, t, fs, cells, n)
-    for c in cp.du, l in 1:n
-        off = _cell_offset(c, cells, l)
-        @inbounds for (e, slot) in enumerate(c.column)
-            du[slot + off] = cw.du[(c.offset + e - 1) * n + l]
+        bu = @view cw.u[1:(lay.n_u * m)]
+        baux = @view cw.aux[1:(lay.n_aux * m)]
+        bdu = @view cw.du[1:(lay.n_u * m)]
+        rhs!(bdu, cp.lanes, cw.ws, bu, baux, p, t, fs, batch, m)
+        for c in cp.du, l in 1:m
+            off = _cell_offset(c, batch, l)
+            @inbounds for (e, slot) in enumerate(c.column)
+                du[slot + off] = cw.du[(c.offset + e - 1) * m + l]
+            end
         end
     end
     return du

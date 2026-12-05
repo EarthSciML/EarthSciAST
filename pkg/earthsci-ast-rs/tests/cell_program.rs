@@ -19,7 +19,9 @@
 
 #![cfg(not(target_arch = "wasm32"))]
 
-use earthsci_ast::{CellProgram, Compiler, ProblemOptions, RhsProgram, esm_problem, rhs_program};
+use earthsci_ast::{
+    CellProgram, Compiler, ProblemOptions, RhsError, RhsProgram, esm_problem, rhs_program,
+};
 use serde_json::{Value, json};
 
 const NLEV: i32 = 5;
@@ -144,6 +146,10 @@ struct Case {
 fn case() -> Case {
     let prog = program(&doc(e_rate()));
     let u = varied(prog.layout().u_len);
+    evaluated_case(prog, u)
+}
+
+fn evaluated_case(prog: RhsProgram, u: Vec<f64>) -> Case {
     let aux = vec![0.0; prog.layout().aux_len];
     let p = prog
         .parameter_vector(&Default::default())
@@ -243,6 +249,81 @@ fn every_listed_cell_is_the_whole_domain_value_bit_for_bit() {
             if !listed.contains(&s) {
                 assert!(v.is_nan(), "capacity {capacity}: slot {s} was written");
             }
+        }
+    }
+}
+
+#[test]
+fn padding_uses_the_active_cells_state_for_strict_subscripts() {
+    // An inactive lane initialized to zero would read outside this table.
+    let rate = json!({"op": "index", "args": [
+        "tab", "s", {"op": "floor", "args": [ix("aw", &["k", "b"])]}
+    ]});
+    let prog = program(&doc(rate));
+    let u = vec![1.0; prog.layout().u_len];
+    let case = evaluated_case(prog, u);
+    let cp = case.prog.cell_program(&sets(), 2).unwrap();
+    let du = eval_at(&case, &cp, &[(3, 2)]);
+    for s in slots_on(&case.prog, (3, 2)) {
+        assert_eq!(du[s].to_bits(), case.whole[s].to_bits());
+    }
+}
+
+#[test]
+fn foreign_cell_workspace_is_rejected_before_copying() {
+    let c = case();
+    let small = c.prog.cell_program(&sets(), 1).unwrap();
+    let large = c.prog.cell_program(&sets(), 2).unwrap();
+    let mut du = vec![23.0; c.u.len()];
+    let err = large
+        .eval_cells_into(
+            &c.u,
+            &c.aux,
+            &c.p,
+            0.0,
+            &c.prog.default_forcing(),
+            &[1, 1, 2, 2],
+            &mut du,
+            &mut small.new_workspace(),
+        )
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        RhsError::ForeignProgram { what: "workspace" }
+    ));
+    assert!(du.iter().all(|&v| v == 23.0));
+}
+
+#[test]
+fn repeated_nested_references_keep_distinct_scalar_bindings_and_lane_indices() {
+    let mut d = doc(e_rate());
+    let m = &mut d["models"]["M"];
+    let params = json!(["n", "k", "b", "s", "tab", "__lane"]);
+    let pair = &mut m["operators"]["pair"];
+    pair["params"] = params.clone();
+    pair["body"] = json!({"op": "+", "args": [pair["body"].take(), "__lane"]});
+    let call = |name: &str, extra: Value| {
+        json!({"op": "apply_operator", "args": [], "name": name,
+            "bindings": {"n": "n", "k": "k", "b": "b", "s": "s", "tab": "tab", "__lane": extra}})
+    };
+    let mut name = "pair".to_string();
+    for i in 0..8 {
+        let next = format!("pair_{i}");
+        m["operators"][&next] = json!({"params": params, "body": {"op": "+", "args": [
+            call(&name, json!("__lane")), call(&name, json!(2.0))
+        ]}});
+        name = next;
+    }
+    m["equations"][0]["rhs"]["expr"] = call(&name, json!(1.0));
+    let prog = program(&d);
+    let u = varied(prog.layout().u_len);
+    let c = evaluated_case(prog, u);
+    let cp = c.prog.cell_program(&sets(), 4).unwrap();
+    let listed = [(3, 2), (1, 1), (5, 3)];
+    let du = eval_at(&c, &cp, &listed);
+    for cell in listed {
+        for s in slots_on(&c.prog, cell) {
+            assert_eq!(du[s].to_bits(), c.whole[s].to_bits());
         }
     }
 }
