@@ -231,6 +231,10 @@ pub enum FlattenError {
         endpoint: String,
     },
 
+    /// A chain of parameter replacements has no surviving source.
+    #[error("variable_map: cyclic param_to_var chain through '{variable}' has no surviving source")]
+    VariableMapCycle { variable: String },
+
     /// A data-fed `variable_map` source's declared shape differs from the
     /// shaped target it replaces (esm-libraries-spec §4.7.3). Python's
     /// `VariableMapShapeConflictError`.
@@ -425,6 +429,7 @@ impl FlattenError {
             | FlattenError::VariableMapFactorWithExpression { .. }
             | FlattenError::VariableMapExpressionMissingFrom { .. }
             | FlattenError::VariableMapUnresolvedEndpoint { .. }
+            | FlattenError::VariableMapCycle { .. }
             | FlattenError::VariableMapShapeConflict { .. }
             | FlattenError::Reaction(_)
             | FlattenError::MalformedConnectorEquation { .. }
@@ -1018,6 +1023,7 @@ fn flatten_impl(file: &EsmFile) -> Result<FlattenedSystem, FlattenError> {
     // which legitimately consumes one of the two spellings) cannot make a
     // well-formed endpoint look unresolvable.
     check_variable_map_endpoints(file, &per_system)?;
+    let parameter_sources = resolve_param_to_var_sources(file, &per_system)?;
 
     // NOTE: flatten does NOT reject an undiscretized spatial operator. It used
     // to, and that was this binding's own stricter behaviour rather than the
@@ -1043,7 +1049,7 @@ fn flatten_impl(file: &EsmFile) -> Result<FlattenedSystem, FlattenError> {
         merged_variable_renames,
         coupling_rewritten_names,
         bound_inputs,
-    } = apply_coupling_entries(file, &mut per_system)?;
+    } = apply_coupling_entries(file, &mut per_system, &parameter_sources)?;
 
     // Phase 4: conflict detection after coupling.
     detect_conflicts(file, &per_system)?;
@@ -1053,7 +1059,12 @@ fn flatten_impl(file: &EsmFile) -> Result<FlattenedSystem, FlattenError> {
 
     // Phase 5a: post-collection variable_map parameter removals, plus the
     // source-fed array parameters that replace them from esm 1.0.0.
-    apply_variable_map_removals(file, &mut parts, &merged_variable_renames)?;
+    apply_variable_map_removals(
+        file,
+        &mut parts,
+        &merged_variable_renames,
+        &parameter_sources,
+    )?;
 
     // The document-scoped index-set registry, which the pointwise lift extends
     // with any `_liftdim<d>_<extent>` set it has to name.
@@ -2302,14 +2313,8 @@ fn collect_component_systems(
     Ok((source_systems, per_system))
 }
 
-/// Phase 3 of [`flatten`]: apply the file's coupling entries in declaration
-/// order (`operator_compose`, `couple`, `variable_map` — §4.7.1–§4.7.4),
-/// mutating the per-system blocks. Returns the human-readable descriptions of
-/// the rules applied, in order, for [`FlattenMetadata`].
-/// What [`apply_coupling_entries`] hands back: three parallel results of the one
-/// pass, named rather than positional so the call site cannot transpose the two
-/// name collections — they are both string collections keyed on the same
-/// vocabulary and mean quite different things.
+/// Descriptions and name mappings collected while applying the coupling rules.
+#[derive(Default)]
 struct CouplingOutcome {
     /// Human-readable descriptions of the rules applied, in order.
     rules_applied: Vec<String>,
@@ -2325,28 +2330,16 @@ struct CouplingOutcome {
     bound_inputs: IndexMap<String, (String, Option<f64>)>,
 }
 
+/// Phase 3 of [`flatten`]: apply `operator_compose`, `couple`, and
+/// `variable_map` entries in kind order (§4.7.1–§4.7.4).
 fn apply_coupling_entries(
     file: &EsmFile,
     per_system: &mut Vec<SystemBlock>,
+    parameter_sources: &IndexMap<String, String>,
 ) -> Result<CouplingOutcome, FlattenError> {
-    let mut coupling_rules_applied = Vec::new();
-    // Every name a coupling rule rewrote OUT of the equations (see
-    // [`FlattenMetadata::coupling_rewritten_names`]).
-    let mut coupling_rewritten_names: BTreeSet<String> = BTreeSet::new();
-    // The document-wide merge map: every state spelling an `operator_compose`
-    // renaming match has DELETED, mapped onto the survivor (issue #230). It
-    // accumulates across the rank-0 pass and is applied to the by-name endpoints
-    // of every entry that has not run yet, so an entry naming a merged-away
-    // spelling resolves to the survivor instead of dangling.
-    let mut merged_renames: IndexMap<String, String> = IndexMap::new();
-    let mut bound_inputs: IndexMap<String, (String, Option<f64>)> = IndexMap::new();
+    let mut outcome = CouplingOutcome::default();
     let Some(entries) = &file.coupling else {
-        return Ok(CouplingOutcome {
-            rules_applied: coupling_rules_applied,
-            merged_variable_renames: merged_renames,
-            coupling_rewritten_names,
-            bound_inputs,
-        });
+        return Ok(outcome);
     };
 
     // BY KIND, not by array position. §4.7.1 runs before §4.7.2 and §4.7.3 so
@@ -2378,25 +2371,83 @@ fn apply_coupling_entries(
                 i,
                 per_system,
                 &mut one,
-                &mut merged_renames,
-                &mut coupling_rewritten_names,
-                &mut bound_inputs,
+                &mut outcome,
+                parameter_sources,
             )?;
             descriptions[i] = one.into_iter().next();
         }
     }
-    coupling_rules_applied.extend(descriptions.into_iter().flatten());
+    outcome
+        .rules_applied
+        .extend(descriptions.into_iter().flatten());
     // Every merged-away spelling is a rewritten name too: `retarget_merged_names`
     // deleted it from the tables and rewrote every equation off it, exactly as a
     // NAMED `variable_map` transform does to its `to` (Julia's
     // `union!(map_rewritten_names, keys(merged_renames))`).
-    coupling_rewritten_names.extend(merged_renames.keys().cloned());
-    Ok(CouplingOutcome {
-        rules_applied: coupling_rules_applied,
-        merged_variable_renames: merged_renames,
-        coupling_rewritten_names,
-        bound_inputs,
-    })
+    outcome
+        .coupling_rewritten_names
+        .extend(outcome.merged_variable_renames.keys().cloned());
+    Ok(outcome)
+}
+
+/// Resolve `param_to_var` chains before either rewriting equations or removing
+/// parameters. An intermediate parameter will be removed even when the edge
+/// that reads it occurs later. Keep the first `param_to_var` binding of a
+/// parameter, as the first substitution already replaces its uses.
+fn resolve_param_to_var_sources(
+    file: &EsmFile,
+    per_system: &[SystemBlock],
+) -> Result<IndexMap<String, String>, FlattenError> {
+    let Some(entries) = &file.coupling else {
+        return Ok(IndexMap::new());
+    };
+    let parameters: HashSet<&str> = per_system
+        .iter()
+        .flat_map(|block| block.parameters.keys().map(String::as_str))
+        .collect();
+    let mut direct = IndexMap::new();
+    for entry in entries {
+        if let CouplingEntry::VariableMap {
+            from,
+            to,
+            transform: VariableMapTransform::Named(transform),
+            factor: None,
+            ..
+        } = entry
+            && transform == "param_to_var"
+            && parameters.contains(to.as_str())
+        {
+            direct.entry(to.as_str()).or_insert(from.as_str());
+        }
+    }
+
+    let mut resolved = IndexMap::<String, String>::new();
+    for &target in direct.keys() {
+        if resolved.contains_key(target) {
+            continue;
+        }
+        let mut path = indexmap::IndexSet::new();
+        let mut current = target;
+        let source = loop {
+            if let Some(source) = resolved.get(current) {
+                break source.clone();
+            }
+            let Some(&next) = direct.get(current) else {
+                break current.to_string();
+            };
+            if !path.insert(current) {
+                return Err(FlattenError::VariableMapCycle {
+                    variable: current.to_string(),
+                });
+            }
+            current = next;
+        };
+        resolved.extend(
+            path.into_iter()
+                .map(|name| (name.to_string(), source.clone())),
+        );
+    }
+    Ok(resolved)
 }
 
 /// Fold a merge's fresh rename map into the running document-wide one.
@@ -2803,6 +2854,7 @@ fn apply_variable_map_removals(
     file: &EsmFile,
     parts: &mut AssembledParts,
     merged_renames: &IndexMap<String, String>,
+    parameter_sources: &IndexMap<String, String>,
 ) -> Result<(), FlattenError> {
     // Shapeless data-fed sources that took a shape from an earlier edge.
     let mut took: HashSet<String> = HashSet::new();
@@ -2828,6 +2880,7 @@ fn apply_variable_map_removals(
                     // a coupling endpoint (esm-spec §8). `source_fed_producers`
                     // reads a shaped data-fed source as a grid field for the lift.
                     if let Some(target) = parts.parameters.shift_remove(to) {
+                        let from = resolve_renamed(from, parameter_sources);
                         carry_data_fed_source_shape(parts, &mut took, from, to, &target)?;
                     }
                 }
@@ -4247,10 +4300,10 @@ fn apply_coupling_entry(
     index: usize,
     per_system: &mut Vec<SystemBlock>,
     coupling_rules_applied: &mut Vec<String>,
-    merged_renames: &mut IndexMap<String, String>,
-    coupling_rewritten_names: &mut BTreeSet<String>,
-    bound_inputs: &mut IndexMap<String, (String, Option<f64>)>,
+    outcome: &mut CouplingOutcome,
+    parameter_sources: &IndexMap<String, String>,
 ) -> Result<(), FlattenError> {
+    let merged_renames = &mut outcome.merged_variable_renames;
     match entry {
         CouplingEntry::OperatorCompose {
             systems,
@@ -4315,15 +4368,18 @@ fn apply_coupling_entry(
                 // the AUTHORED node, which still spells the authored `from`.
                 VariableMapTransform::Named(_) => {
                     let resolved_to = resolve_renamed(to, merged_renames).to_string();
+                    let from = resolve_renamed(from, parameter_sources);
                     let resolved_from = resolve_renamed(from, merged_renames);
                     apply_variable_map(resolved_from, &resolved_to, *factor, per_system);
-                    bound_inputs.insert(resolved_to.clone(), (resolved_from.to_string(), *factor));
+                    outcome
+                        .bound_inputs
+                        .insert(resolved_to.clone(), (resolved_from.to_string(), *factor));
                     // A NAMED transform substitutes `to` away entirely; the
                     // Expression arm below leaves it standing as the observed
                     // the transform defines. Only the first DELETES a name, so
                     // only the first joins the set the registry guard refuses
                     // against (Julia's `map_rewritten_names`).
-                    coupling_rewritten_names.insert(resolved_to);
+                    outcome.coupling_rewritten_names.insert(resolved_to);
                 }
                 // Expression transform (esm-spec §10.4): no substitution —
                 // references to `to` stay intact and resolve to the observed
@@ -7096,6 +7152,100 @@ mod tests {
             variables,
             equations,
             ..Default::default()
+        }
+    }
+
+    fn param_to_var(from: &str, to: &str) -> CouplingEntry {
+        CouplingEntry::VariableMap {
+            from: from.to_string(),
+            to: to.to_string(),
+            transform: VariableMapTransform::Named("param_to_var".to_string()),
+            factor: None,
+            lifting: None,
+            description: None,
+        }
+    }
+
+    #[test]
+    fn param_to_var_chain_resolves_in_both_orders() {
+        let mut file: EsmFile = serde_json::from_value(serde_json::json!({
+            "esm": "2.5.0",
+            "metadata": {"name": "parameter replacement chain"},
+            "models": {
+                "Source": {
+                    "variables": {"a": {"type": "unknown"}},
+                    "equations": [{"lhs": "a", "rhs": 2}]
+                },
+                "Host": {
+                    "variables": {"h": {"type": "parameter"}, "y": {"type": "unknown"}},
+                    "equations": [{"lhs": "y", "rhs": "h"}]
+                },
+                "Consumer": {
+                    "variables": {"h": {"type": "parameter"}, "y": {"type": "unknown"}},
+                    "equations": [{"lhs": {"op": "D", "args": ["y"], "wrt": "t"}, "rhs": "h"}]
+                }
+            }
+        }))
+        .unwrap();
+        let forward = param_to_var("Source.a", "Host.h");
+        let onward = param_to_var("Host.h", "Consumer.h");
+
+        for edges in [vec![forward.clone(), onward.clone()], vec![onward, forward]] {
+            file.coupling = Some(edges);
+            let flat = flatten(&file).unwrap();
+            let consumer = flat
+                .equations
+                .iter()
+                .find(|eq| extract_ddt_dependent(&eq.lhs).as_deref() == Some("Consumer.y"))
+                .unwrap();
+            assert_eq!(consumer.rhs, Expr::Variable("Source.a".to_string()));
+            for removed in ["Host.h", "Consumer.h"] {
+                assert!(!flat.parameters.contains_key(removed));
+                assert_eq!(
+                    flat.metadata.bound_inputs[removed],
+                    ("Source.a".to_string(), None)
+                );
+            }
+        }
+
+        file.coupling = Some(vec![
+            param_to_var("Consumer.h", "Host.h"),
+            param_to_var("Host.h", "Consumer.h"),
+        ]);
+        assert!(matches!(
+            flatten(&file),
+            Err(FlattenError::VariableMapCycle { .. })
+        ));
+    }
+
+    #[test]
+    fn data_fed_param_to_var_chain_carries_the_array_shape_and_records() {
+        let mut doc: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../tests/conformance/variable_map_data_fed/fixtures/shapeless_source_takes_target_shape.esm"
+        ))
+        .unwrap();
+        doc["index_sets"]["rec"]["records"] = true.into();
+        doc["data_sources"]["met_source"]["temporal"]["start"] = "2016-01-01T00:00:00Z".into();
+        doc["models"]["Host"] = serde_json::json!({
+            "variables": {"h": {"type": "parameter"}},
+            "equations": []
+        });
+        let mut file: EsmFile = serde_json::from_value(doc).unwrap();
+        let toward_host = param_to_var("Met.K", "Host.h");
+        let onward = param_to_var("Host.h", "Box.F_k");
+        for edges in [
+            vec![toward_host.clone(), onward.clone()],
+            vec![onward, toward_host],
+        ] {
+            file.coupling = Some(edges);
+            let flat = flatten(&file).unwrap();
+            assert_eq!(
+                flat.parameters["Met.K"].shape.as_deref().unwrap(),
+                ["rec", "x"]
+            );
+            assert_eq!(flat.loader_fields.len(), 1);
+            assert_eq!(flat.loader_fields[0].name, "Met.K");
+            assert_eq!(flat.loader_fields[0].records_per_sample, 2);
         }
     }
 

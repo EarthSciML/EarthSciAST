@@ -660,11 +660,21 @@ fn a_shapeless_parameter_takes_its_param_to_var_targets_record_shape() {
     d["models"]["Box"] = json!({"variables": {"F": {
         "type": "parameter", "units": "mol/s", "shape": ["rec", "row"], "default": 0.0
     }}});
-    d["coupling"] = json!([{
+    d["models"]["Host"] = json!({"variables": {"F": {
+        "type": "parameter", "units": "mol/s", "default": 0.0
+    }}});
+    let direct = json!([{
         "type": "variable_map", "from": "Emis.nox", "to": "Box.F", "transform": "param_to_var"
     }]);
-    let mut p = build(&d, dir.path(), &options(Some(2)));
-    let (v, shape) = field(&mut p, FEB15);
-    assert_eq!(v, vec![40.0, 42.0, 60.0, 62.0]);
-    assert_eq!(shape, vec![2, 2]);
+    let chain = json!([
+        {"type": "variable_map", "from": "Emis.nox", "to": "Host.F", "transform": "param_to_var"},
+        {"type": "variable_map", "from": "Host.F", "to": "Box.F", "transform": "param_to_var"}
+    ]);
+    for coupling in [direct, chain] {
+        d["coupling"] = coupling;
+        let mut p = build(&d, dir.path(), &options(Some(2)));
+        let (v, shape) = field(&mut p, FEB15);
+        assert_eq!(v, vec![40.0, 42.0, 60.0, 62.0]);
+        assert_eq!(shape, vec![2, 2]);
+    }
 }

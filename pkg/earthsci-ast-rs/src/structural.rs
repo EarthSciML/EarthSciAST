@@ -1135,7 +1135,8 @@ pub(crate) fn param_to_var_targets(coupling: &[crate::CouplingEntry]) -> HashMap
 pub(crate) struct RecordShapes {
     /// Every record shape that could be decided: the declared `shape` when
     /// the parameter declares one (`[]` included), else the declared `shape`
-    /// of each `param_to_var` target whose declaration resolves.
+    /// of each `param_to_var` target whose declaration resolves, following
+    /// the chain through targets with no nonempty shape.
     pub(crate) shapes: Vec<Vec<String>>,
     /// The parameter declares no `shape` and is the `from` of no
     /// `param_to_var` entry of the coupling: its record shape is empty.
@@ -1160,20 +1161,43 @@ pub(crate) fn record_shapes(
             unmapped: false,
         };
     }
-    let Some(mapped) = targets.get(me) else {
-        return RecordShapes {
-            shapes: Vec::new(),
-            unmapped: true,
-        };
-    };
+    let shapes = mapped_record_shapes(targets, me, |target| {
+        declared_variable_shape(esm_file, target)
+    });
     RecordShapes {
-        shapes: mapped
-            .iter()
-            .filter_map(|to| declared_variable_shape(esm_file, to))
-            .map(Option::unwrap_or_default)
-            .collect(),
-        unmapped: false,
+        unmapped: shapes.is_none(),
+        shapes: shapes.unwrap_or_default(),
     }
+}
+
+/// Follow inline or expanded `param_to_var` edges through intermediates
+/// with no nonempty shape. `None` means the source has no outgoing edge.
+pub(crate) fn mapped_record_shapes(
+    targets: &HashMap<&str, Vec<&str>>,
+    source: &str,
+    declared_shape: impl Fn(&str) -> Option<Option<Vec<String>>>,
+) -> Option<Vec<Vec<String>>> {
+    let mapped = targets.get(source)?;
+    let mut seen = HashSet::new();
+    let mut pending: Vec<&str> = mapped.iter().rev().copied().collect();
+    let mut shapes = Vec::new();
+    while let Some(target) = pending.pop() {
+        if !seen.insert(target) {
+            continue;
+        }
+        match declared_shape(target) {
+            Some(Some(shape)) if !shape.is_empty() => shapes.push(shape),
+            Some(_) => {
+                if let Some(next) = targets.get(target) {
+                    pending.extend(next.iter().rev().copied());
+                } else {
+                    shapes.push(Vec::new());
+                }
+            }
+            None => {}
+        }
+    }
+    Some(shapes)
 }
 
 /// esm-spec §8.5.1 over a parameter's record shapes, given what a record axis

@@ -1629,8 +1629,8 @@ mod prepare_impl {
     /// The number of records consuming parameter `key`, declaring raw
     /// `shape`, receives (esm-spec §8.5.1), read from raw document `doc`: its
     /// record shape is its own `shape`, else the declared `shape` of each
-    /// `param_to_var` target it is the `from` of in the raw `coupling` (a
-    /// target the document does not reach is skipped), and it receives 2 when
+    /// `param_to_var` target reached through unshaped intermediates in the raw
+    /// `coupling` (a target the document does not reach is skipped). It receives 2 when
     /// that begins with an `index_sets` entry that is an `interval` carrying
     /// `"records": true`. `None` when the document as given cannot show the
     /// count. A misplaced record axis is refused.
@@ -1652,17 +1652,16 @@ mod prepare_impl {
         let shapes: Vec<Vec<String>> = match shape {
             Some(own) => vec![as_dims(own)],
             None => {
-                let targets = ctx.targets.get(key).map(Vec::as_slice).unwrap_or_default();
-                let shapes: Vec<Vec<String>> = targets
-                    .iter()
-                    .filter_map(|to| raw_declared_shape(doc, to))
-                    .map(|s| s.map(as_dims).unwrap_or_default())
-                    .collect();
+                let mapped = crate::structural::mapped_record_shapes(&ctx.targets, key, |target| {
+                    raw_declared_shape(doc, target).map(|s| s.map(as_dims))
+                });
+                let has_targets = mapped.is_some();
+                let shapes = mapped.unwrap_or_default();
                 // The document as given cannot show the record shape: every
                 // target is unreachable (behind an unmounted ref), or none is
                 // mapped inline while a coupling_import (expanded only by
                 // `flatten`) could still bring one. The count is unknown.
-                if shapes.is_empty() && (!targets.is_empty() || ctx.pending_import) {
+                if shapes.is_empty() && (has_targets || ctx.pending_import) {
                     return Ok(None);
                 }
                 shapes
