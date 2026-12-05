@@ -81,20 +81,18 @@ _build_component(model, mname, ics, compiler) = EarthSciAST.Internal.build(
     model; model_name = mname, initial_conditions = ics, compiler = Symbol(compiler)
 )
 
-function rhs_at(model, mname, probe_state, t, compiler)
-    f!, u0, p, _, vmap = _build_component(
-        model, mname, _ic_dict(probe_state, mname), compiler
-    )
+function rhs_at(built, t)
+    f!, u0, p, _, vmap = built
     # `zero`, not `similar`: a state with no `D` equation is never written by
     # `f!`, so its slot must start at zero rather than hold whatever memory
     # `similar` returned.
     du = zero(u0)
-    f!(du, u0, p, Float64(t))
+    f!(du, copy(u0), p, Float64(t))
     return Dict{String, Float64}(bare_name(name) => Float64(du[idx]) for (name, idx) in vmap)
 end
 
-function trajectory(model, mname, ic, t0, t1, out_times, reltol, abstol, compiler)
-    f!, u0, p, _, vmap = _build_component(model, mname, _ic_dict(ic, mname), compiler)
+function trajectory(built, t0, t1, out_times, reltol, abstol)
+    f!, u0, p, _, vmap = built
     prob = ODE.ODEProblem(f!, u0, (Float64(t0), Float64(t1)), p)
     sol = ODE.solve(prob, ODE.Tsit5(); reltol = reltol, abstol = abstol)
     out = Dict{String, Any}()
@@ -235,17 +233,21 @@ function discretized_fixture(fx, base, reltol, abstol, compiler)
     mname = String(fx.model)
     model = file.models[mname]
 
+    tr = fx.trajectory
+    trajectory_ic = _ic_dict(tr.initial_conditions, mname)
+    trajectory_build = _build_component(model, mname, trajectory_ic, compiler)
     rhs = Dict{String, Any}()
     for pr in fx.rhs_probes
-        rhs[String(pr.id)] = rhs_at(model, mname, pr.state, pr.t, compiler)
+        probe_ic = _ic_dict(pr.state, mname)
+        built = isequal(probe_ic, trajectory_ic) ? trajectory_build :
+            _build_component(model, mname, probe_ic, compiler)
+        rhs[String(pr.id)] = rhs_at(built, pr.t)
     end
 
-    tr = fx.trajectory
     ts = tr.time_span
     traj = trajectory(
-        model, mname, tr.initial_conditions,
-        ts[Symbol("start")], ts[Symbol("end")],
-        tr.output_times, reltol, abstol, compiler
+        trajectory_build, ts[Symbol("start")], ts[Symbol("end")],
+        tr.output_times, reltol, abstol
     )
 
     return Dict("rhs" => rhs, "trajectory" => traj)

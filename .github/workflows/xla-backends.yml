@@ -348,46 +348,42 @@ jobs:
     # conformance-testing.yml, which never sets it, is visible in one place.)
     env:
       ESM_TEST_REACTANT: '1'
+      ESM_COMPILED_RHS_REACTANT_ENV: ${{ github.workspace }}/pkg/EarthSciAST.jl/test/reactant
     steps:
       - uses: actions/checkout@v7
 
       - name: Setup Julia
+        id: setup-reactant-julia
         uses: julia-actions/setup-julia@v3
         with:
           version: ${{ env.JULIA_VERSION }}
           arch: x64   # Reactant's prebuilt XLA runtime is x86_64-linux only
 
-      - uses: julia-actions/cache@v3
-
-      # The adapter self-bootstraps this env on first use
-      # (compiled_rhs_adapter.jl: activate, `Pkg.develop` the package when
-      # Manifest.toml is absent, instantiate). Doing it as its own step here
-      # means Reactant precompiles ONCE, into the cache, and the test step and
-      # the tier step both find it warm -- instead of the first of them paying
-      # for it inside a step whose log is about something else.
-      #
-      # Manifest.toml is gitignored repo-wide, so `Pkg.develop` is what points
-      # the env at THIS checkout rather than a registered EarthSciAST. It is
-      # also why this step is not free on a warm run: the manifest is rebuilt
-      # every time, since only the DEPOT (~/.julia) is what julia-actions/cache
-      # carries across runs. What the cache saves is the download and the
-      # precompile, which is the expensive part; the re-resolve is not.
-      - name: Instantiate the Reactant adapter environment
+      - name: Reactant depot cache key
+        id: reactant-key
+        env:
+          JULIA_VERSION_RESOLVED: ${{ steps.setup-reactant-julia.outputs.julia-version }}
+          PROJECTS: ${{ hashFiles('pkg/EarthSciAST.jl/Project.toml', 'pkg/EarthSciAST.jl/test/reactant/Project.toml') }}
         run: |
-          julia --project=pkg/EarthSciAST.jl/scripts/compiled_rhs_reactant_env -e '
-            using Pkg
-            Pkg.develop(path="pkg/EarthSciAST.jl")
-            Pkg.instantiate()
-            Pkg.precompile()
-          '
+          prefix="ast-reactant-depot-v1-$RUNNER_OS-$RUNNER_ARCH-$JULIA_VERSION_RESOLVED-$PROJECTS"
+          echo "prefix=$prefix" >> "$GITHUB_OUTPUT"
+          echo "key=$prefix-$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+      - name: Restore Reactant depot
+        id: reactant-depot
+        uses: actions/cache/restore@v6
+        with:
+          path: &reactant-depot |
+            ~/.julia/artifacts
+            ~/.julia/packages
+            ~/.julia/registries
+            ~/.julia/compiled
+            ~/.julia/scratchspaces
+          key: ${{ steps.reactant-key.outputs.key }}
+          restore-keys: ${{ steps.reactant-key.outputs.prefix }}-
 
-      # The package's Reactant suite (test/reactant/): the direct StableHLO
-      # emitter's tests and `esm_problem(…; compiler = :xla)` on the solve path.
-      # It has its own environment, as the ModelingToolkit suite does, because
-      # the package's regular `Pkg.test()` does not carry Reactant. This job is
-      # the only one that runs it. The depot is shared with the step above, so
-      # Reactant itself is already precompiled and this resolve is cheap.
-      - name: Instantiate the Reactant test environment
+      # Both CI consumers of Reactant run in this project. The compiled RHS
+      # adapter's standalone project remains available to local users.
+      - name: Instantiate the Reactant test and adapter environment
         run: |
           julia --project=pkg/EarthSciAST.jl/test/reactant -e '
             using Pkg
@@ -402,6 +398,13 @@ jobs:
           JULIA_NUM_THREADS: '2'
           XLA_FLAGS: --xla_cpu_prefer_vector_width=128
         run: julia --project=pkg/EarthSciAST.jl/test/reactant pkg/EarthSciAST.jl/test/reactant/runtests.jl
+      - name: Save Reactant depot
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.reactant-depot.outcome == 'success' && steps.reactant-depot.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: *reactant-depot
+          key: ${{ steps.reactant-key.outputs.key }}
+
 
       - name: compiled_rhs harness self-test
         run: python3 scripts/run-compiled-rhs-conformance.py --self-test

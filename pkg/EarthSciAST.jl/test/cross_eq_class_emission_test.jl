@@ -301,7 +301,13 @@ _xq_directmerge(t) = get(t, :classmerge_round1_merge, 0) +
                 endswith(f, ".esm") && push!(esms, joinpath(dir, f))
             end
         end
-        sort!(esms)
+        # Start the measured long pole while the other worker still has a
+        # full queue. Keep all corpus entries and assertions.
+        slow_fixture = joinpath(
+            TESTUTILS_REPO_ROOT, "tests", "conformance", "expression_templates",
+            "rewrite_depth_through_bodies", "chain_depth_64.esm"
+        )
+        sort!(esms; by = path -> (path != slow_fixture, path))
         @test length(esms) >= 100
 
         function corpus_build(file)
