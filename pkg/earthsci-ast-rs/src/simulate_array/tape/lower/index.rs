@@ -175,9 +175,14 @@ impl<'m> TapeBuilder<'m> {
         faq.ranges
             .get_or_insert_with(Default::default)
             .extend(ranges);
+        let faq = self
+            .closed_faqs
+            .entry(crate::precision::active())
+            .or_default()
+            .intern(faq);
 
         let mut index = node.clone();
-        index.args = std::iter::once(Expr::Operator(self.closed_faqs.intern(faq)))
+        index.args = std::iter::once(Expr::Operator(faq))
             .chain(subs)
             .chain(node.args[1..].iter().cloned())
             .collect();

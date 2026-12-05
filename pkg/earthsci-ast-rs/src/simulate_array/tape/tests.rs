@@ -1503,6 +1503,43 @@ fn two_projections_share_the_closed_column_prefix() {
     assert_eq!(opcount(&prog, "Scan") + scan_micro_ops(&prog), 1);
 }
 
+#[test]
+fn closed_faq_reuse_respects_rule_precision() {
+    // The filter captures j. The FAQ's children are all leaves, so rebuilding
+    // the parsed operators for precision inference still leaves equal closures.
+    // The Float32 rule rounds 16_777_217, while the Float64 rule preserves it.
+    let column = json!({
+        "op": "faq", "args": [], "output_idx": ["k"], "ranges": {"k": [1, 2]},
+        "expr": 16_777_217, "filter": "j"
+    });
+    let rhs = faq(
+        &["j", "i"],
+        json!({"j": [1, 2], "i": [1, 2]}),
+        idx(column, &[json!("i")]),
+    );
+    let file = typed(document(
+        "closed_faq_precision",
+        json!({"cols": {"kind": "interval", "size": 2}, "lev": {"kind": "interval", "size": 2}}),
+        json!({
+            "variables": {
+                "u32": {"type": "unknown", "shape": ["cols", "lev"], "element_type": "Float32"},
+                "u64": {"type": "unknown", "shape": ["cols", "lev"], "element_type": "Float64"}
+            },
+            "equations": [
+                {"lhs": {"op": "D", "args": ["u32"], "wrt": "t"}, "rhs": rhs.clone()},
+                {"lhs": {"op": "D", "args": ["u64"], "wrt": "t"}, "rhs": rhs}
+            ]
+        }),
+    ));
+    let env = crate::precision_infer::env_of_file(&file).expect("precision environment");
+    let annotated = crate::precision_infer::annotated(&file)
+        .expect("precision inference")
+        .expect("the fixture declares element types");
+    let _env = env.enter();
+    let compiled = ArrayCompiled::from_file(&annotated).expect("fixture compiles");
+    ab(&compiled, &no_params());
+}
+
 /// A scan joins the fused group that computes its source, and the scan's
 /// readers join it too (the identity read of the scanned observed and its
 /// export no longer split the group). Scans longer than the executor's

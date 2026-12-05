@@ -1111,9 +1111,10 @@ pub(crate) struct TapeBuilder<'m> {
     /// its address, so each is held as long as the builder is: a freed node's
     /// address reused by another would otherwise hit its stale entry.
     held_exprs: Vec<Expr>,
-    /// Canonical closures of indexed FAQ bases; only syntax is shared here.
-    /// Box and branch value numbering still governs reuse of their results.
-    closed_faqs: crate::intern::Interner,
+    /// Canonical closures of indexed FAQ bases at each working precision.
+    /// Value numbering uses their addresses, which must distinguish values
+    /// computed at different precisions.
+    closed_faqs: FxHashMap<Precision, crate::intern::Interner>,
     /// Hoist insertions of the CURRENT rule (rollback on bail).
     hoist_journal: Vec<(BoxKey, VnKey)>,
     /// Observed values defined so far, in rule order.
