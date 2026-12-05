@@ -423,10 +423,10 @@ pub use problem::{
 };
 // Range-restricted and operator-restricted right-hand sides (API_SPEC §5.8).
 pub use simulate_array::range::{
-    AxisCut, Decomposition, ForcingSet, ForcingSlot, HaloReport, LaneBlock, LaneInputs, LaneKind,
-    LaneLayout, LaneProgram, ParamSlot, RhsError, RhsOptions, RhsProgram, RhsSelection,
-    RhsWorkspace, SlotKind, StateBlock, TileBlock, TileBox, TileLayout, TileProgram,
-    forcing_from_sample, rhs_program, rhs_program_with_options,
+    AxisCut, CellProgram, CellWorkspace, Decomposition, ForcingSet, ForcingSlot, HaloReport,
+    LaneBlock, LaneInputs, LaneKind, LaneLayout, LaneProgram, ParamSlot, RhsError, RhsOptions,
+    RhsProgram, RhsSelection, RhsWorkspace, SlotKind, StateBlock, TileBlock, TileBox, TileLayout,
+    TileProgram, forcing_from_sample, rhs_program, rhs_program_with_options,
 };
 // Strip and expose (API_SPEC §5.8): stripped constructs and standalone kernels.
 pub use problem::stripped;

@@ -22,6 +22,7 @@ __all__ = [
     "halo",
     "restrict",
     "lanes",
+    "cell_program",
 ]
 
 
@@ -66,3 +67,8 @@ def restrict(op: Any, dec: Any, *, owned: Any, storage: Any) -> Any:
 def lanes(op: Any, kind: str, sets: Any) -> Any:
     """``op`` over a run-time list of cells or columns. Raises ``compiler_unavailable``."""
     raise _unavailable("lanes")
+
+
+def cell_program(op: Any, sets: Any) -> Any:
+    """``op`` at a run-time list of cells, in its own layout. Raises ``compiler_unavailable``."""
+    raise _unavailable("cell_program")

@@ -680,12 +680,14 @@ terms)`, a rewrite of the flattened system keyed by the per-term origins of
 §4.7.5), asks how far its owned output reaches into each state along a
 horizontal decomposition (`halo`), restricts it to a tile that reads halo cells
 from an extended local array (`restrict`; Rust `tile`), or evaluates it over a
-run-time list of cells or columns (`lanes`). Index space stays global, and each
-restricted evaluation is bitwise the selected program's whole-domain
-evaluation. The surface, the selection rules, the tile and lane semantics, the
+run-time list of cells or columns (`lanes`), or evaluates it at a run-time list
+of cells in its own whole-domain layout, writing only those cells
+(`cell_program`). Index space stays global, and each restricted evaluation is
+bitwise the selected program's whole-domain evaluation. A lane program reads
+an operator reference (§9.6.4) through its body and never expands it. The surface, the selection rules, the tile and lane semantics, the
 layouts and the four `range_*` diagnostics are normative in `API_SPEC.md` §5.8,
 "Range-restricted right-hand sides"; `CONFORMANCE_SPEC.md` §5.50 is the gate.
-Tiles and lanes require `compiler = native` and are refused with
+Tiles, lanes and cell programs require `compiler = native` and are refused with
 `compiler_unavailable` under any other. Python exports the entry points and
 raises `compiler_unavailable` from each.
 

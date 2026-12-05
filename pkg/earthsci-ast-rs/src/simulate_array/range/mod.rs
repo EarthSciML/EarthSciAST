@@ -18,6 +18,7 @@
 //! same program evaluated over the whole domain by the same compiler.
 
 mod analysis;
+mod cells;
 mod forcing;
 mod kernels;
 mod lanes;
@@ -27,6 +28,7 @@ pub(crate) use select::derivative_target;
 mod tile;
 mod walk;
 
+pub use cells::{CellProgram, CellWorkspace};
 use forcing::column_major;
 pub use forcing::{
     ForcingSet, ForcingSlot, ParamSlot, RhsError, SlotKind, StateBlock, forcing_from_sample,

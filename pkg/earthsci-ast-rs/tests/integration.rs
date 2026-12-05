@@ -49,6 +49,8 @@ mod build_time_tape_route;
 mod cadence_conformance;
 #[path = "canonical_conformance.rs"]
 mod canonical_conformance;
+#[path = "cell_program.rs"]
+mod cell_program;
 #[path = "classification_conformance.rs"]
 mod classification_conformance;
 #[path = "compiled_rhs_adapter.rs"]

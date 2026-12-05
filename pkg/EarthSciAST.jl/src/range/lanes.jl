@@ -159,6 +159,15 @@ struct LaneInputs
     owner::_RhsShared               # the lane program's
 end
 
+# What each parameter of a template body the lane rewrite entered stands for
+# (`_lane_call`): `(:array, root)`, a lane array of the program passed whole
+# (the call passes its lane box), or `(:expr, binding, scope, frame)`, any
+# other binding as written, with the scope and the frame it was written in,
+# which the call site rewrites and passes.
+struct _LaneFrame
+    params::Dict{String, Any}
+end
+
 mutable struct _LaneSpec <: _RangeSpec
     kind::Symbol
     sets::Vector{String}
@@ -188,8 +197,12 @@ mutable struct _LaneSpec <: _RangeSpec
     # they read: computed over the whole domain once per call, at one time,
     # as an observed of `t` with no lane set is (`_lane_instance`).
     whole::Set{String}
+    # The parameters of the template body being rewritten (`_lane_call`):
+    # `nothing` in the equations themselves.
+    frame::Union{Nothing, _LaneFrame}
 end
-_LaneSpec(args::Vararg{Any, 15}) = _LaneSpec(args..., Set{String}())
+_LaneSpec(args::Vararg{Any, 15}) = _LaneSpec(args..., Set{String}(), nothing)
+_LaneSpec(args::Vararg{Any, 16}) = _LaneSpec(args..., nothing)
 
 # Thrown by the lane rewrite of the observed `name` of `t`, which has no lane
 # form: `names` is it and every observed of `t` it reads, which the build
@@ -314,10 +327,122 @@ function _lane_value(spec::_LaneSpec, sc::_LaneScope, set::String)
     return OpExpr("index", ASTExpr[VarExpr("__lane_" * set), VarExpr(sc.first)])
 end
 
+# The lane array the name `n` stands for where it is read: a lane array of the
+# program in the equations, or the one a template parameter is bound to in a
+# body (`_lane_call`). `nothing` for a loop variable in scope, or anything else.
+function _lane_array_root(spec::_LaneSpec, n::String, sc::_LaneScope)
+    (haskey(sc.lanevars, n) || haskey(sc.ranges, n)) && return nothing
+    fr = spec.frame
+    fr === nothing && return n in spec.laned ? n : nothing
+    b = get(fr.params, n, nothing)
+    return (b !== nothing && b[1] === :array) ? b[2]::String : nothing
+end
+
+# The lane set along which the subscript `s` is the lane's own cell: a loop
+# variable bound to it, or a template parameter bound to one at the call.
+function _lane_own_set(spec::_LaneSpec, s, sc::_LaneScope)
+    s isa VarExpr || return nothing
+    n = (s::VarExpr).name
+    set = get(sc.lanevars, n, nothing)
+    set === nothing || return set
+    (haskey(sc.ranges, n) || spec.frame === nothing) && return nothing
+    b = get(spec.frame.params, n, nothing)
+    (b === nothing || b[1] !== :expr) && return nothing
+    saved = spec.frame
+    spec.frame = b[4]
+    try
+        return _lane_own_set(spec, b[2], b[3])
+    finally
+        spec.frame = saved
+    end
+end
+
+const _LANE_TPL = "\0lane\0"
+const _LANE_INDEX_PARAM = "__lane_index"
+
+# The template reference `o` in the lane scope, read through its body, never
+# expanded (esm-spec §9.6.4): a binding that is a lane array passed whole stays
+# (the call passes the array's lane box); every other binding is rewritten at
+# the call site, which computes its value per lane. When the body reads a lane
+# array parameter, it reads it at the lane, so the reference is pointed at a
+# LANE INSTANCE of its template (`<name>\0lane\0<key>`), registered in the
+# build's registry as a seam instance is: the body rewritten, with the lane
+# index a parameter (`__lane_index`) bound to the caller's.
+function _lane_call(spec::_LaneSpec, ctx, o::OpExpr, sc::_LaneScope, rule::String)
+    tt = _build_templates()
+    tt === nothing && throw(_no_call_table(o.name))
+    name = String(o.name)
+    def = _tpl_def(tt, name)
+    def.closed === nothing && _lane_refuse(
+        rule, "template '$name' has a parameter in a structural position; the lane " *
+            "rewrite makes no lane instance of it"
+    )
+    decl = _TemplateDecl(tt.reg[name])
+    binds = Dict{String, ASTExpr}()
+    o.bindings === nothing || for (k, v) in o.bindings
+        binds[String(k)] = v
+    end
+    newb = copy(binds)
+    fr = _LaneFrame(Dict{String, Any}())
+    for p in decl.params
+        b = get(binds, p, nothing)
+        b === nothing && continue
+        root = b isa VarExpr ? _lane_array_root(spec, (b::VarExpr).name, sc) : nothing
+        if root !== nothing
+            fr.params[p] = (:array, root)
+        else
+            newb[p] = _lane_rewrite(spec, ctx, b, sc, rule)
+            fr.params[p] = (:expr, b, sc, spec.frame)
+        end
+    end
+    body = expression_from_json(decl.body)
+    bsc = _LaneScope(
+        Dict{String, String}(), _LANE_INDEX_PARAM, Dict{String, UnitRange{Int}}(),
+        Dict{String, Any}()
+    )
+    saved = spec.frame
+    spec.frame = fr
+    nb = try
+        _lane_rewrite(spec, ctx, body, bsc, rule)
+    finally
+        spec.frame = saved
+    end
+    raw = serialize_expression(nb)
+    if _stable_json(raw) == _stable_json(serialize_expression(body))
+        return reconstruct(o; bindings = newb)
+    end
+    free = free_variables(nb)
+    params = copy(decl.params)
+    if _LANE_INDEX_PARAM in free
+        push!(params, _LANE_INDEX_PARAM)
+        newb[_LANE_INDEX_PARAM] = VarExpr(sc.first)
+    end
+    nd = OrderedDict{String, Any}()
+    for (k, v) in pairs(tt.reg[name])
+        nd[string(k)] = v
+    end
+    nd["params"] = params
+    nd["body"] = raw
+    sname = string(name, _LANE_TPL, bytes2hex(SHA.sha1(_stable_json(nd))))
+    haskey(tt.reg, sname) || _tpl_reg_add!(tt, sname, nd)
+    return reconstruct(o; name = sname, bindings = newb)
+end
+
 function _lane_rewrite(spec::_LaneSpec, ctx, e::ASTExpr, sc::_LaneScope, rule::String)
     if e isa VarExpr
         n = (e::VarExpr).name
         haskey(sc.lanevars, n) && return _lane_value(spec, sc, sc.lanevars[n])
+        if spec.frame !== nothing && !haskey(sc.ranges, n)
+            # In a template body every name is a parameter (the call's
+            # value, rewritten there) or one the body binds.
+            b = get(spec.frame.params, n, nothing)
+            b !== nothing && b[1] === :array && _lane_refuse(
+                rule, "it reads the whole array '$(b[2])' through the template parameter '$n'"
+            )
+            b === nothing && n in spec.laned &&
+                _lane_refuse(rule, "a template body reads the lane array '$n' by name")
+            return e
+        end
         # U19: the time is the lane's own, and so is a 0-d observed of it.
         n == "t" && spec.tbuf !== nothing &&
             return OpExpr("index", ASTExpr[VarExpr("__lane_t"), VarExpr(sc.first)])
@@ -332,6 +457,7 @@ function _lane_rewrite(spec::_LaneSpec, ctx, e::ASTExpr, sc::_LaneScope, rule::S
     if o.op == "index" && !isempty(o.args)
         return _lane_rewrite_index(spec, ctx, o, sc, rule)
     end
+    _tpl_is_call(o) && return _lane_call(spec, ctx, o, sc, rule)
     if _is_faq_op(o.op) && o.ranges !== nothing
         for k in keys(o.ranges)
             haskey(sc.lanevars, String(k)) && _lane_refuse(
@@ -379,9 +505,10 @@ end
 function _lane_rewrite_index(spec::_LaneSpec, ctx, o::OpExpr, sc::_LaneScope, rule::String)
     target = o.args[1]
     subs = ASTExpr[a for a in o.args[2:end]]
-    if target isa VarExpr && (target::VarExpr).name in spec.laned
+    root = target isa VarExpr ? _lane_array_root(spec, (target::VarExpr).name, sc) : nothing
+    if root !== nothing
         n = (target::VarExpr).name
-        sh = haskey(spec.shapes, n) ? spec.shapes[n] : spec.obs_shapes[n]
+        sh = haskey(spec.shapes, root) ? spec.shapes[root] : spec.obs_shapes[root]
         length(sh) == length(subs) || return o
         # A lane array holds lane `l` at `l` on its first lane-set axis and at
         # 1 on its other lane-set axes (`_lane_box_dim`), whichever of the
@@ -393,7 +520,7 @@ function _lane_rewrite_index(spec::_LaneSpec, ctx, o::OpExpr, sc::_LaneScope, ru
         for d in eachindex(subs)
             s = subs[d]
             if sh[d] in spec.sets
-                ok = s isa VarExpr && get(sc.lanevars, (s::VarExpr).name, "") == sh[d]
+                ok = _lane_own_set(spec, s, sc) == sh[d]
                 ok || _lane_refuse(
                     rule, "it reads '$n' at `$(s)` " *
                         "along the lane set '$(sh[d])', which leaves the " *
@@ -406,7 +533,7 @@ function _lane_rewrite_index(spec::_LaneSpec, ctx, o::OpExpr, sc::_LaneScope, ru
         end
         return reconstruct(o; args = new)
     end
-    if target isa VarExpr && haskey(ctx.arrays, (target::VarExpr).name)
+    if spec.frame === nothing && target isa VarExpr && haskey(ctx.arrays, (target::VarExpr).name)
         n = (target::VarExpr).name
         refs = Set{String}()
         for s in subs
@@ -1031,13 +1158,20 @@ end
 
 # Whether `e` is identically zero, the rows of a state an operator carries
 # without changing it (API_SPEC §5.8, "Lanes"): a literal `0` (integer or
-# float), the negation of a zero, or a `faq` summing zeros (⊕ is `+`) over
-# any ranges. The Rust binding's `is_zero` accepts the same forms.
+# float), the negation of a zero, a `faq` summing zeros (⊕ is `+`) over any
+# ranges, a makearray of zeros, or a read of a zero array. The Rust binding's
+# `is_zero` accepts the same forms.
 function _lane_is_zero(e)
     (e isa NumExpr || e isa IntExpr) && return iszero(e.value)
     e isa OpExpr || return false
     o = e::OpExpr
     o.op == "-" && length(o.args) == 1 && return _lane_is_zero(o.args[1])
+    # A read of a zero array, and a makearray of zeros (the zero rows a
+    # planner's derived document writes for a state its operator does not
+    # change).
+    o.op == "index" && !isempty(o.args) && return _lane_is_zero(o.args[1])
+    o.op == "makearray" && return o.values !== nothing && !isempty(o.values) &&
+        all(_lane_is_zero, o.values)
     _is_faq_op(o.op) && o.expr_body !== nothing || return false
     sums = o.semiring === nothing ? (o.reduce === nothing || o.reduce == "+") :
         o.semiring == "sum_product"
@@ -1241,12 +1375,6 @@ function _lanes(
                 join(others, ", "),
                 "a :cells lane spans every index set of '$n'; add it to the lane sets " *
                     "or use :columns"
-            )
-        )
-        kind === :columns && isempty(others) && throw(
-            _box_invalid(
-                join(S, ", "),
-                "a :columns lane leaves a column, but the lane sets cover every index set of '$n'"
             )
         )
     end

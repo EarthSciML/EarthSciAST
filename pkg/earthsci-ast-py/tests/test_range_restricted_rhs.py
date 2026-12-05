@@ -43,6 +43,7 @@ def prob():
         ("halo", lambda p: esa.halo(p, None)),
         ("restrict", lambda p: esa.restrict(p, None, owned={}, storage={})),
         ("lanes", lambda p: esa.lanes(p, "cells", ["x"])),
+        ("cell_program", lambda p: esa.cell_program(p, ["x"])),
     ],
 )
 def test_entry_point_raises_compiler_unavailable(prob, name, call):

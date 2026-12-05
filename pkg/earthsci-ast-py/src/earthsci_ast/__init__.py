@@ -385,6 +385,7 @@ try:
     )
     from .pushdown_rewrite import desugar_pushdown, pushdown_diagnostics  # noqa: F401
     from .range_restricted import (  # noqa: F401 — re-exported via __all__ below
+        cell_program,
         default_forcing_set,
         forcing_set,
         halo,
@@ -789,6 +790,7 @@ if _has_problem:
             "halo",
             "restrict",
             "lanes",
+            "cell_program",
         ]
     )
 

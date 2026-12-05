@@ -25,12 +25,14 @@
 
 use super::forcing::{ForcingSet, ForcingSlot, RhsError, shape};
 use super::tile::{declined_error, plain_precision, refused, shell};
-use super::walk::AxisSpec;
+use super::walk::{AxisSpec, text_hash};
 use super::{
     Blocks, Decomposition, Ingress, InputPrecisions, LaneKind, LaneLayout, ProgramModel,
     RhsProgram, RhsWorkspace, TileInput, WsExec, build_error, check_forcing, check_lengths,
     check_owner, index_set_sizes, next_program_id, slot_map, tape_fault, var_infos,
 };
+use crate::binders::{Binders, free_names};
+use crate::operator_refs::{APPLY_OP, Instances, reference_node};
 use crate::simulate::SimulateError;
 use crate::simulate_array::tape::{
     CallInputs, ForcingView, TapeCtx, TapeProgram, TileLowering, run_tape_inputs,
@@ -40,6 +42,7 @@ use crate::types::{Expr, ExpressionNode, RegionBound};
 use indexmap::IndexMap;
 use rustc_hash::FxHashMap;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::Arc;
 
 /// The lane symbol every rewritten rule runs over.
@@ -686,7 +689,44 @@ struct Rewriter<'a> {
     /// The hoisted non-state reads of the pre-gather plan, each replaced
     /// by a read of its lane buffer.
     gathers: Vec<Expr>,
+    /// The instances the rules' operator references name (esm-spec §9.6.4).
+    ops: &'a Instances,
+    /// The parameters in force: empty at a rule, else those of the body of
+    /// the reference being rewritten.
+    frame: Rc<LFrame>,
+    /// How deep the rewrite has entered references.
+    depth: usize,
+    /// The lane definitions the rewritten references name, by name, each
+    /// `(name, params, body)`, in the order made.
+    defs: Vec<(String, Vec<String>, Expr)>,
 }
+
+/// What a definition parameter stands for inside a body the lane rewrite
+/// entered (a reference is rewritten through, never expanded: esm-spec
+/// §9.6.4).
+#[derive(Clone)]
+enum LBound {
+    /// A lane array (a state, or an observed computed per lane) of that name,
+    /// passed whole: the lane program passes its lane block, so a read the
+    /// body makes of the parameter at the lane's own cell is a read of the
+    /// block at the lane.
+    Array(String),
+    /// Any other binding, rewritten at the call site, which passes its value.
+    /// Kept as written, with the scope and the frame it was written in, so
+    /// that a subscript the body reads through the parameter can be told to
+    /// be the lane's own cell.
+    Expr(Expr, LScope, Rc<LFrame>),
+}
+
+/// The parameters of the body being rewritten.
+#[derive(Default)]
+struct LFrame {
+    params: HashMap<String, LBound>,
+    in_body: bool,
+}
+
+/// How deep references may nest before the lane rewrite gives up.
+const MAX_LANE_REFERENCE_DEPTH: usize = 64;
 
 /// The symbols in force while rewriting: the original output symbols that
 /// run along a lane set (each mapped to that set), every other symbol, and
@@ -790,6 +830,143 @@ impl Rewriter<'_> {
         Err(refused(format!("lane: rule `{}` {what}", self.rule)))
     }
 
+    /// The lane array the name `v` stands for where it is read: a lane var of
+    /// the program at a rule, or the one a parameter of the body is bound to.
+    /// `None` for a loop symbol in force, or anything else.
+    fn lane_array(&self, v: &str, sc: &LScope) -> Option<String> {
+        if sc.inner.iter().any(|s| s == v) || sc.lane_set(v).is_some() || sc.alias(v).is_some() {
+            return None;
+        }
+        if self.frame.in_body {
+            return match self.frame.params.get(v) {
+                Some(LBound::Array(root)) => Some(root.clone()),
+                _ => None,
+            };
+        }
+        (self.lane_vars.contains(v) && self.axes.get(v).is_some_and(|a| !a.is_empty()))
+            .then(|| v.to_string())
+    }
+
+    /// The lane set along which the subscript `s` is the lane's own cell: a
+    /// loop symbol running along it, or a parameter of the body bound to one
+    /// at the call.
+    fn own_set(&mut self, s: &Expr, sc: &LScope) -> Option<String> {
+        let Expr::Variable(x) = s else {
+            return None;
+        };
+        if let Some(set) = sc.lane_set(x) {
+            return Some(set.to_string());
+        }
+        if sc.inner.iter().any(|y| y == x) || sc.alias(x).is_some() || !self.frame.in_body {
+            return None;
+        }
+        let Some(LBound::Expr(b, bsc, bframe)) = self.frame.params.get(x).cloned() else {
+            return None;
+        };
+        let saved = std::mem::replace(&mut self.frame, bframe);
+        let out = self.own_set(&b, &bsc);
+        self.frame = saved;
+        out
+    }
+
+    /// The operator reference `node`, rewritten through the body of the
+    /// instance it names, never expanded (esm-spec §9.6.4). A binding that is
+    /// a lane array passed whole stays: the lane program passes its lane
+    /// block. Every other binding is rewritten at the call site, which
+    /// computes its value per lane. When the body reads a lane array
+    /// parameter, it reads it at the lane, so the reference is pointed at a
+    /// lane definition of its own: the body rewritten, with a parameter for
+    /// each lane name it reads (the lane index, a lane's cell), bound to the
+    /// caller's.
+    fn reference(&mut self, node: &Arc<ExpressionNode>, sc: &LScope) -> RResult<Expr> {
+        let name = node.name.clone().unwrap_or_default();
+        if self.depth >= MAX_LANE_REFERENCE_DEPTH {
+            return self.refuse(format_args!(
+                "nests operator references more than {MAX_LANE_REFERENCE_DEPTH} deep at `{name}`"
+            ));
+        }
+        let inst = match self.ops.instance_of_node(node) {
+            Ok(i) => i,
+            Err(e) => return self.refuse(format_args!("holds an operator reference: {e}")),
+        };
+        let Some(r) = reference_node(node) else {
+            return self.refuse("holds an operator reference without a name");
+        };
+        let mut frame = LFrame {
+            params: HashMap::new(),
+            in_body: true,
+        };
+        let mut bindings = node.bindings.clone().unwrap_or_default();
+        let mut params = Vec::new();
+        for p in &inst.definition.params {
+            // An instance parameter is spelled into the instance body.
+            if inst.instance_params.contains(p) {
+                continue;
+            }
+            params.push(p.clone());
+            let Some(b) = r.binding(p) else { continue };
+            let root = match b {
+                Expr::Variable(n) => self.lane_array(n, sc),
+                _ => None,
+            };
+            let bound = match root {
+                Some(root) => LBound::Array(root),
+                None => {
+                    let nb = self.expr(b, sc)?;
+                    if nb != *b {
+                        bindings.insert(p.clone(), nb);
+                    }
+                    LBound::Expr(b.clone(), sc.clone(), Rc::clone(&self.frame))
+                }
+            };
+            frame.params.insert(p.clone(), bound);
+        }
+        let saved = std::mem::replace(&mut self.frame, Rc::new(frame));
+        self.depth += 1;
+        let walked = self.expr(&inst.body, &LScope::default());
+        self.depth -= 1;
+        self.frame = saved;
+        let body = walked?;
+        let same_bindings = node
+            .bindings
+            .as_ref()
+            .map_or(bindings.is_empty(), |b| *b == bindings);
+        if body == inst.body && same_bindings {
+            return Ok(Expr::Operator(Arc::clone(node)));
+        }
+        let mut n = ExpressionNode::clone(node);
+        if body != inst.body {
+            // The lane names the rewritten body reads, each a parameter bound
+            // to the caller's own.
+            let mut extra: Vec<String> = free_names(&body, Binders::SCOPE)
+                .into_iter()
+                .filter(|x| !params.contains(x))
+                .collect();
+            extra.sort();
+            for x in &extra {
+                let lane_name = x == LANE
+                    || x == LANE_T
+                    || x.starts_with("__cell_")
+                    || x.starts_with("__lane_input_");
+                if !lane_name {
+                    return self.refuse(format_args!(
+                        "reads `{x}` in the body of `{name}`, which is none of its parameters"
+                    ));
+                }
+                params.push(x.clone());
+                bindings.insert(x.clone(), Expr::Variable(x.clone()));
+            }
+            let text = serde_json::to_string(&body).unwrap_or_default();
+            let lane = format!("{}\0lane\0{:032x}", inst.definition.name, text_hash(&text));
+            if !self.defs.iter().any(|(d, _, _)| *d == lane) {
+                self.defs.push((lane.clone(), params, body));
+            }
+            n.name = Some(lane);
+        }
+        n.bindings = Some(bindings);
+        Ok(Expr::operator(n))
+    }
+
     fn expr(&mut self, e: &Expr, sc: &LScope) -> RResult<Expr> {
         match e {
             Expr::Number(_) | Expr::Integer(_) => Ok(e.clone()),
@@ -801,6 +978,18 @@ impl Rewriter<'_> {
                     return Ok(lane_read(set));
                 }
                 if sc.inner.contains(v) {
+                    return Ok(e.clone());
+                }
+                // In a body every name is a parameter or a symbol the body
+                // binds (esm-spec §9.6.4 rule 7): a parameter's value is the
+                // call's, rewritten there.
+                if self.frame.in_body {
+                    if let Some(LBound::Array(root)) = self.frame.params.get(v) {
+                        let root = root.clone();
+                        return self.refuse(format_args!(
+                            "reads the array `{root}` whole, through the parameter `{v}`"
+                        ));
+                    }
                     return Ok(e.clone());
                 }
                 // U19: each lane is at its own time.
@@ -817,6 +1006,7 @@ impl Rewriter<'_> {
             }
             Expr::Operator(node) => match node.op.as_str() {
                 "index" if !node.args.is_empty() => self.index(node, sc),
+                APPLY_OP => self.reference(node, sc),
                 "makearray" => self.refuse("holds a makearray outside a subscripted read"),
                 "faq" => {
                     if node.output_idx.as_ref().is_some_and(|o| !o.is_empty()) {
@@ -864,9 +1054,14 @@ impl Rewriter<'_> {
     fn index(&mut self, node: &Arc<ExpressionNode>, sc: &LScope) -> RResult<Expr> {
         let base = &node.args[0];
         let subs = &node.args[1..];
+        let lane_root = match base {
+            Expr::Variable(v) => self.lane_array(v, sc),
+            _ => None,
+        };
         match base {
-            Expr::Variable(v) if self.lane_vars.contains(v) => {
-                let axes = self.axes.get(v).cloned().unwrap_or_default();
+            Expr::Variable(v) if lane_root.is_some() => {
+                let root = lane_root.expect("checked");
+                let axes = self.axes.get(&root).cloned().unwrap_or_default();
                 if axes.len() != subs.len() {
                     return self.refuse(format_args!("reads `{v}` at the wrong rank"));
                 }
@@ -877,7 +1072,7 @@ impl Rewriter<'_> {
                         .filter(|set| self.sets.iter().any(|x| x == set))
                     {
                         Some(set) => {
-                            let own = matches!(s, Expr::Variable(x) if sc.lane_set(x) == Some(set));
+                            let own = self.own_set(s, sc).as_deref() == Some(set);
                             if !own {
                                 return self.refuse(format_args!(
                                     "reads `{v}` off its own lane's cell along `{set}`, which is \
@@ -901,6 +1096,11 @@ impl Rewriter<'_> {
                 let mut n = ExpressionNode::clone(node);
                 n.args = std::iter::once(base.clone()).chain(new_subs).collect();
                 let read = Expr::operator(n);
+                // A body reads its parameters, which no gather can see: a
+                // read there is computed per lane where it stands.
+                if self.frame.in_body {
+                    return Ok(read);
+                }
                 // A read whose subscripts depend on the lane's cell alone
                 // (and on no other symbol) is one value per lane: hoisted.
                 // A read that involves the time, or an observed that depends
@@ -1301,6 +1501,8 @@ struct Rewritten {
     rhs: Vec<RhsRule>,
     observed: Vec<AlgebraicRule>,
     gathers: Vec<Expr>,
+    /// The lane definitions the rewritten references name.
+    defs: Vec<(String, Vec<String>, Expr)>,
     /// The state-free observeds of `t` a per-lane-times rewrite found no
     /// lane form for, and why: the rewrite is to be run again with them
     /// whole-domain ([`Timing::new`]).
@@ -1624,6 +1826,10 @@ fn rewrite(
         capacity,
         rule: String::new(),
         gathers: Vec::new(),
+        ops: &compiled.operators,
+        frame: Rc::new(LFrame::default()),
+        depth: 0,
+        defs: Vec::new(),
     };
     // The lane box of a rule writing `var` over `syms`/`ranges`.
     let lane_box = |rw: &Rewriter,
@@ -1812,6 +2018,7 @@ fn rewrite(
         rhs,
         observed,
         gathers: rw.gathers,
+        defs: rw.defs,
         fallen,
     })
 }
@@ -2176,7 +2383,16 @@ pub(super) fn build(
     // every read of which is hoisted lives in the gather program alone.
     let roots: Vec<&Expr> = rw.rhs.iter().flat_map(rhs_exprs).collect();
     let observed = reached(roots, rw.observed);
-    let lane_tape = build_tape(&shell(compiled, var_shapes, rw.rhs, observed, held))?;
+    let mut lane_shell = shell(compiled, var_shapes, rw.rhs, observed, held);
+    if !rw.defs.is_empty() {
+        lane_shell.operators = Arc::new(
+            compiled
+                .operators
+                .with_definitions(rw.defs)
+                .map_err(|why| refused(format!("lane: {why}")))?,
+        );
+    }
+    let lane_tape = build_tape(&lane_shell)?;
 
     // The gather program: one rule per hoisted read, writing its lanes.
     let mut gshapes: IndexMap<String, VarShape> = IndexMap::new();
@@ -2250,14 +2466,25 @@ pub(super) fn build(
 
 /// Whether `e` is identically zero, the rows of a state an operator carries
 /// without changing it (API_SPEC §5.8, "Lanes"): a literal `0` (integer or
-/// float), the negation of a zero, or a `faq` summing zeros (⊕ is `+`) over
-/// any ranges. Julia's `_lane_is_zero` accepts the same forms.
+/// float), the negation of a zero, a `faq` summing zeros (⊕ is `+`) over any
+/// ranges, a makearray of zeros, or a read of a zero array. Julia's
+/// `_lane_is_zero` accepts the same forms.
 fn is_zero(e: &Expr) -> bool {
     match e {
         Expr::Integer(n) => *n == 0,
         Expr::Number(x) => *x == 0.0,
         Expr::Variable(_) => false,
         Expr::Operator(node) if node.op == "-" && node.args.len() == 1 => is_zero(&node.args[0]),
+        // A read of a zero array: a makearray of zeros (the zero rows a
+        // whole-array `D(x) = makearray(…)` lowers to, read at each cell) or
+        // a `faq` summing zeros.
+        Expr::Operator(node) if node.op == "index" && !node.args.is_empty() => {
+            is_zero(&node.args[0])
+        }
+        Expr::Operator(node) if node.op == "makearray" => node
+            .values
+            .as_ref()
+            .is_some_and(|v| !v.is_empty() && v.iter().all(is_zero)),
         Expr::Operator(node) if crate::faq::is_faq_op(&node.op) => {
             sums(node.semiring.as_deref(), node.reduce.as_deref())
                 && node.expr.as_deref().is_some_and(is_zero)
