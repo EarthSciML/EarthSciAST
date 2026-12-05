@@ -1006,21 +1006,23 @@ pub(crate) fn record_axis_state(
     }
 }
 
-/// The declared `shape` of the variable a scoped name `Model[.Sub…].var` (or
-/// `ReactionSystem[.Sub…].parameter`, or `…species`) names: `Some(None)` when
-/// it declares none, `None` when the document does not reach that declaration
-/// (no such component or variable, or one still behind an unmounted `ref`).
-/// Walks the document by reference.
-pub(crate) fn declared_variable_shape(
-    esm_file: &EsmFile,
-    scoped: &str,
-) -> Option<Option<Vec<String>>> {
+pub(crate) struct RecordTargetDeclaration {
+    pub(crate) shape: Option<Vec<String>>,
+    pub(crate) is_parameter: bool,
+}
+
+/// Find the declaration named by a scoped record target, if it is reachable.
+fn declared_record_target(esm_file: &EsmFile, scoped: &str) -> Option<RecordTargetDeclaration> {
     let mut parts: Vec<&str> = scoped.split('.').collect();
     let var = parts.pop()?;
     let (first, rest) = parts.split_first()?;
     if let Some(model) = esm_file.models.as_ref().and_then(|m| m.get(*first)) {
         let model = model.inline_subsystem_at(rest)?;
-        return Some(model.variables.get(var)?.shape.clone());
+        let variable = model.variables.get(var)?;
+        return Some(RecordTargetDeclaration {
+            shape: variable.shape.clone(),
+            is_parameter: variable.var_type == crate::VariableType::Parameter,
+        });
     }
     let rs = esm_file
         .reaction_systems
@@ -1028,10 +1030,16 @@ pub(crate) fn declared_variable_shape(
         .get(*first)?
         .inline_subsystem_at(rest)?;
     if let Some(p) = rs.parameters.get(var) {
-        return Some(p.shape.clone());
+        return Some(RecordTargetDeclaration {
+            shape: p.shape.clone(),
+            is_parameter: true,
+        });
     }
-    rs.species.get(var)?;
-    Some(None)
+    let species = rs.species.get(var)?;
+    Some(RecordTargetDeclaration {
+        shape: None,
+        is_parameter: species.constant == Some(true),
+    })
 }
 
 /// One parameter carrying an `update`, as [`for_each_updated_variable`] hands
@@ -1110,21 +1118,58 @@ fn update_rule_pointer(var_pointer: &str, is_array: bool, i: usize) -> String {
     }
 }
 
-/// The `to` of every `variable_map` entry with transform `param_to_var` in a
-/// coupling sequence, keyed by its `from`, in coupling order. Built once per
-/// pass, so a parameter's record shapes cost one lookup, not a coupling scan.
-pub(crate) fn param_to_var_targets(coupling: &[crate::CouplingEntry]) -> HashMap<&str, Vec<&str>> {
-    let mut out: HashMap<&str, Vec<&str>> = HashMap::new();
-    for entry in coupling {
+pub(crate) struct RecordTarget<'a> {
+    name: &'a str,
+    forwards: bool,
+    declaration: Option<RecordTargetDeclaration>,
+}
+
+impl<'a> RecordTarget<'a> {
+    pub(crate) fn new(
+        name: &'a str,
+        transform: &str,
+        declared_target: impl FnOnce(&str) -> Option<RecordTargetDeclaration>,
+    ) -> Option<Self> {
+        let forwards = match transform {
+            "param_to_var" => true,
+            "conversion_factor" => false,
+            _ => return None,
+        };
+        let declaration = declared_target(name);
+        // Flatten takes the conversion target's shape only for shaped
+        // parameters. Retain unresolved targets for deferred record counts.
+        if !forwards
+            && declaration.as_ref().is_some_and(|target| {
+                !target.is_parameter || target.shape.as_ref().is_none_or(Vec::is_empty)
+            })
+        {
+            return None;
+        }
+        Some(Self {
+            name,
+            forwards,
+            declaration,
+        })
+    }
+}
+
+pub(crate) type RecordTargets<'a> = HashMap<&'a str, Vec<RecordTarget<'a>>>;
+
+/// Shape-promoting variable maps, keyed by source in coupling order. Build
+/// this once so record inference can look up a source without a coupling scan.
+fn record_targets(file: &EsmFile) -> RecordTargets<'_> {
+    let mut out = RecordTargets::new();
+    for entry in file.coupling.iter().flatten() {
         if let crate::CouplingEntry::VariableMap {
             from,
             to,
-            transform: crate::VariableMapTransform::Named(t),
+            transform: crate::VariableMapTransform::Named(transform),
             ..
         } = entry
-            && t == "param_to_var"
+            && let Some(target) =
+                RecordTarget::new(to, transform, |name| declared_record_target(file, name))
         {
-            out.entry(from.as_str()).or_default().push(to.as_str());
+            out.entry(from.as_str()).or_default().push(target);
         }
     }
     out
@@ -1135,7 +1180,9 @@ pub(crate) fn param_to_var_targets(coupling: &[crate::CouplingEntry]) -> HashMap
 pub(crate) struct RecordShapes {
     /// Every record shape that could be decided: the declared `shape` when
     /// the parameter declares one (`[]` included), else the declared `shape`
-    /// of each `param_to_var` target whose declaration resolves.
+    /// of each `param_to_var` target whose declaration resolves, following
+    /// through parameters with no nonempty shape to other `param_to_var`
+    /// targets or to a terminal `conversion_factor` target.
     pub(crate) shapes: Vec<Vec<String>>,
     /// The parameter declares no `shape` and is the `from` of no
     /// `param_to_var` entry of the coupling: its record shape is empty.
@@ -1143,14 +1190,13 @@ pub(crate) struct RecordShapes {
 }
 
 /// The record shapes of the parameter scoped `me`, declaring `own_shape`,
-/// against the `param_to_var` edges `targets` (esm-spec §8.5.1 "The record
+/// against the shape-promoting edges `targets` (esm-spec §8.5.1 "The record
 /// shape"). The one statement of which shapes are a parameter's record
 /// shapes; validation passes the loaded coupling's edges, `flatten` those of
 /// the coupling expanded past every `coupling_import`. A target whose
 /// declaration does not resolve is left out, never read as empty.
-pub(crate) fn record_shapes(
-    esm_file: &EsmFile,
-    targets: &HashMap<&str, Vec<&str>>,
+fn record_shapes(
+    targets: &RecordTargets<'_>,
     me: &str,
     own_shape: Option<&[String]>,
 ) -> RecordShapes {
@@ -1160,20 +1206,56 @@ pub(crate) fn record_shapes(
             unmapped: false,
         };
     }
-    let Some(mapped) = targets.get(me) else {
-        return RecordShapes {
-            shapes: Vec::new(),
-            unmapped: true,
-        };
-    };
+    let shapes = mapped_record_shapes(targets, me);
     RecordShapes {
-        shapes: mapped
-            .iter()
-            .filter_map(|to| declared_variable_shape(esm_file, to))
-            .map(Option::unwrap_or_default)
-            .collect(),
-        unmapped: false,
+        unmapped: shapes.is_none(),
+        shapes: shapes.unwrap_or_default(),
     }
+}
+
+/// Start with `param_to_var` (esm-spec §8.5.1), following parameter targets
+/// with no nonempty shape. After such a hop, a `conversion_factor` target
+/// can contribute its shape because flatten promotes the surviving source,
+/// but the conversion cannot forward the untranslated source. `None` means
+/// the source has no `param_to_var` edge.
+pub(crate) fn mapped_record_shapes(
+    targets: &RecordTargets<'_>,
+    source: &str,
+) -> Option<Vec<Vec<String>>> {
+    let mapped = targets.get(source)?;
+    let mut pending: Vec<_> = mapped.iter().rev().filter(|t| t.forwards).collect();
+    if pending.is_empty() {
+        return None;
+    }
+    let mut seen = HashSet::new();
+    let mut shapes = Vec::new();
+    while let Some(target) = pending.pop() {
+        if !seen.insert((target.name, target.forwards)) {
+            continue;
+        }
+        let Some(declaration) = &target.declaration else {
+            continue;
+        };
+        if target.forwards
+            && declaration.is_parameter
+            && declaration.shape.as_ref().is_none_or(Vec::is_empty)
+            && let Some(next) = targets.get(target.name)
+        {
+            // Only parameter targets can pass a shape through the alias being
+            // removed. Keep the existing shape rules for direct targets.
+            let previous_len = pending.len();
+            pending.extend(next.iter().rev().filter(|edge| {
+                edge.declaration
+                    .as_ref()
+                    .is_none_or(|target| target.is_parameter)
+            }));
+            if pending.len() > previous_len {
+                continue;
+            }
+        }
+        shapes.push(declaration.shape.clone().unwrap_or_default());
+    }
+    Some(shapes)
 }
 
 /// esm-spec §8.5.1 over a parameter's record shapes, given what a record axis
@@ -1241,13 +1323,13 @@ impl RecordFinding {
     }
 }
 
-/// What one pass over a document's record shapes knows: the `param_to_var`
+/// What one pass over a document's record shapes knows: the shape-promoting
 /// edges (built once), whether an empty record shape may still be filled by
 /// a `coupling_import` (`defer_empty`), and whether an undeclared index set
 /// may still be declared by an unmounted `{ref}`.
 struct RecordPass<'a> {
     esm_file: &'a EsmFile,
-    targets: HashMap<&'a str, Vec<&'a str>>,
+    targets: RecordTargets<'a>,
     defer_empty: bool,
     unmounted_refs: bool,
 }
@@ -1256,7 +1338,7 @@ impl<'a> RecordPass<'a> {
     fn new(esm_file: &'a EsmFile, defer_empty: bool) -> Self {
         Self {
             esm_file,
-            targets: param_to_var_targets(esm_file.coupling.as_deref().unwrap_or_default()),
+            targets: record_targets(esm_file),
             defer_empty,
             unmounted_refs: has_unmounted_refs(esm_file),
         }
@@ -1269,7 +1351,7 @@ impl<'a> RecordPass<'a> {
         me: &str,
         own_shape: Option<&[String]>,
     ) -> (RecordShapes, Result<Option<u8>, Vec<String>>) {
-        let found = record_shapes(self.esm_file, &self.targets, me, own_shape);
+        let found = record_shapes(&self.targets, me, own_shape);
         let n = records_from_shapes(&found.shapes, |d| {
             record_axis_state(self.esm_file, d, self.unmounted_refs)
         });
