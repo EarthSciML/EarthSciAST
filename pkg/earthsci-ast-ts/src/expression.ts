@@ -20,10 +20,8 @@ export type { Expr, ExprNodeOf }
 /**
  * Type guard for operator nodes in the expression AST.
  *
- * Narrows the `Expr` union (`number | string | ExpressionNode1 |
- * NumericLiteral`) to the fully-typed `ExpressionNode` (with `op: string`
- * and `args: Expression[]`). A `NumericLiteral` leaf has `kind`/`value`
- * but never `op`/`args`, so it is correctly excluded at runtime.
+ * Recognizes the `op` and `args` fields of an `ExpressionNode`.
+ * A tagged numeric literal has `kind` and `value` fields.
  */
 export function isExprNode(e: unknown): e is ExpressionNode {
   return typeof e === 'object' && e !== null && 'op' in e && 'args' in e

@@ -8,706 +8,9 @@
 /**
  * EarthSciML Abstract Syntax Tree Format — v2.6.0 adds four unary elementary functions to the evaluable core (esm-spec §4.2): `gamma` (Γ(x)), `loggamma` (ln|Γ(x)|), `erf` and `erfc`. Purely additive; a document declaring esm below 2.6.0 that uses one is rejected (`special_function_version_too_old`). An op name never names a variable: a bare string in an expression is always a variable reference (esm-spec §4.1), so a variable may be called `gamma`. v2.4.0 changes the on-disk shape (esm-spec §4.2, §9.6.12). The spatial derivative is the defined operator `partial` (`{"op": "partial", "args": [f, ...], "wrt": "x"}`), and `D` is only the time derivative: `wrt` absent, `"t"`, or the name of the document's own `domain.independent_variable` (which a loader reads as `wrt: "t"`). A loader reads a `D` with any other `wrt`, and the spellings `δ` and `∂`, as `partial` with the warning `deprecated_op`. Expression templates become defined operators: the blocks `operators` and `operator_imports` and the node `apply_operator` replace `expression_templates`, `expression_template_imports` and `apply_expression_template`, which are still read as aliases (warning `deprecated_field` for the blocks). A definition gains the optional fields `defines`, `units` (its unit expression) and `reference_only`; its `where` is admissible with or without `match`; and an operator-library file's `operators` MAY be empty. Also at v2.4.0, `grad`, `div` and `laplacian` lose their special status. They are no longer named in the format as rewrite-target sugar with a defined meaning (esm-spec §4.2); they are ordinary open-tier operator names, treated exactly like any user op: a document using one loads, a rewrite rule may match it, and one that reaches evaluation unlowered is rejected with `unlowered_operator`. A binding no longer treats them specially anywhere (classification, units, code generation). Write a spatial derivative with `partial`. v2.4.0 also makes an omitted root `domain.element_type` mean unspecified precision rather than Float64 (esm-spec §11.3.3): built-in evaluators still use binary64, an external consumer may choose another precision explicitly, and a root declaring esm below 2.4.0 keeps the Float64 reading. v2.4.0 also drops the `pde` system kind: the derived kinds are `sde`, `nonlinear` and `ode`, and a model declaring `system_kind: "pde"` still loads with the warning `deprecated_system_kind`, the value being ignored. v2.3.0 changes no on-disk shape and is additive. The word spellings `neg` and `pow` are DEPRECATED (esm-spec §4.2 "Deprecated ops"): a loader rewrites them to unary `-` and `^` at the wire boundary and warns `deprecated_op`, and they join `removed_op` in a later major. The canonical form writes every `units` string in the canonical unit spelling (esm-spec §4.8.2, authority `Esm.Units.canon` in formal/), and a `const` whose units spell `1` loses them there (a scalar one becomes the bare literal); `canonicalize_document` applies the spelling to a whole decoded document. A document can also be written as a Markdown or Typst source document, a lossless spelling of this JSON form specified by the Lean source under formal/Esm/Document/ (esm-spec §1.2). v2.2.0 changes no on-disk shape and changes what a document means: the pointwise lift (esm-spec §10.5) applies however a grid reaches a 0-D system, not only through an `operator_compose` that merges an operator `makearray`. A scalar state whose merged right-hand side is an array under the §4.3.4 shape rules is lifted, together with every scalar state of its top-level component, to a fixpoint across components; a component whose states would land on two different grids is refused with the dimension-promotion error (esm-libraries-spec §4.7.5, "Pointwise lift: which states are lifted"). Before 2.2.0 such a state stayed scalar and was evaluated at one element of its right-hand side. v2.1.0 adds OPTIONAL `lb` / `ub` bounds on a model variable (esm-spec §6.3.2): each a number in the variable's units or a reference to another variable, stating a physical range and prescribing no solver behaviour. Purely additive; a document declaring esm below 2.1.0 that carries either is rejected (`variable_bounds_version_too_old`). v2.0.0 is a break: every external function leaves the expression AST (esm-spec §4.2 "Removed ops"). Removed: the `fn` op and the closed function registry (every `datetime.*` and `interp.*` name); the top-level `function_tables` block, the `FunctionTable` / `FunctionTableAxis` defs and the `table_lookup` op; the `skolem` and `rank` value-invention ops and the `argmin` / `argmax` ops; the geometry leaves `intersect_polygon` and `polygon_intersection_area`; and the expression-node fields only they used (`name` for `fn`, `table`, `axes`, `output`, `label`, `arg`, `manifold`). Each is a standard-library expression template (lib/*.esm, imported from `esm:std/<file>.esm`): calendar.esm and interp.esm for the closed functions and tables, relational.esm for keys, ranks and arg-witnesses, geometry.esm for overlap areas; `intersect_polygon` has no replacement. The deprecated `aggregate` spelling of `faq` is removed as well. A loader rejects a document using any of them, by name at the wire boundary, with `removed_op`; the 2.0.0 codemod (MIGRATION.md) rewrites a 1.x document. v1.3.0 adds two OPTIONAL `solver` fields (esm-spec §2.2): `external`, a reference to a run-configuration document that EarthSciAST resolves but never opens (§2.2.6), and `time_span`, the interval the document is meant to be simulated over, as numbers in seconds or RFC 3339 UTC timestamps (§2.2.7). Both are advisory and change no flattened system; a document declaring esm below 1.3.0 that carries either is rejected (`solver_external_version_too_old` / `solver_time_span_version_too_old`). v1.2.0 adds an OPTIONAL declared `units` string on a `const` expression node (esm-spec §4.8.5): the unit the constant's value is in, so a conversion constant such as `{"op": "const", "args": [], "value": 0.44704, "units": "m*h/(mi*s)"}` makes its equation dimensionally checkable. Purely additive: `units` is legal on no other node, and a document declaring esm below 1.2.0 that carries it is rejected with `const_units_version_too_old`. v1.1.0 renames the unified query node from `aggregate` to `faq`, the Functional Aggregate Query it has always been (docs/content/rfcs/faq-node-rename.md). `aggregate` names only one of the node's specializations: it also joins, filters, and — under `bool_and_or` with `distinct` — produces an index set rather than an array, reducing nothing. `faq` is the canonical tag; `aggregate` is accepted as a DEPRECATED ALIAS, normalized to `faq` at load with the warning `deprecated_op_alias`, and REMOVED at esm 2.0.0. The text surface is unchanged: the head keyword there is the ⊕-word (`sum`/`prod`/`max`/`min`/`any`), not the node name. The `arrayop` alias — nominally removed at 0.8.0 but still live in all five bindings — is removed for real. Also at v1.1.0: the top-level `solver` block. (v1.0.0) — a `faq`'s `join` clause carries the optional `syms`, naming the two RANGE SYMBOLS its `on` pairs are read at, so a relation can be joined to ITSELF: two ranges over one index set, whose key columns' shared axis cannot say which side is which (CONFORMANCE_SPEC §5.5.8, docs/content/rfcs/self-join-two-ranges-over-one-index-set.md). Purely additive — every document written before it stays valid and unchanged, which is why it lands without a version bump; see that note's §4. v1.0.0 — a language-agnostic JSON format for Earth system model components, their composition, and runtime configuration. v1.0.0 is a clean break with no deprecation path and no compatibility shims (docs/content/rfcs/unified-variable-model.md): the five declared variable types collapse to TWO. `unknown` is a quantity the solver solves for — its behavior is given by EQUATIONS and never by a field on the variable — and `parameter` is a quantity supplied to the solver, carrying a number or a `distribution` plus an optional `update` block saying when and from what it refreshes. Removed: `state` and `observed` (with the `expression` field — an observed variable becomes an unknown plus a bare-variable-LHS equation); `brownian` (with `noise_kind` / `correlation_group` — a noise source is a parameter with a `distribution` and `update.kind: "wiener"`, correlated noise being ONE vector-valued parameter whose distribution carries a `cov` matrix, which closes the gap the 0.x schema explicitly deferred); `discrete` (with `refresh` and the `RefreshTrigger` def — a refreshing input is a parameter with a `schedule` / `data` / `remesh` update); the `discrete_parameters` event lists and the event `functional_affect` (parameter mutation moves onto the parameter itself as a `condition` / `crossing` update carrying an `expression`, a `from` binding, or a `handler`; events now affect UNKNOWNS only); and the `data_loaders` COMPONENT kind together with `DataLoader.variables` (top-level `data_sources` is now a pure registry of ingest configuration — source, temporal, select, record_filter, extent, reader_options, determinism — that parameters draw from via `update.from`; a data source is no longer a coupling endpoint, a subsystem, or a scoped-name path root). Everything the solver needs is DERIVED rather than declared — which unknowns are ODE states, observed, or algebraic, and which parameters are Brownian, discrete, sampled, or constant — and every binding exposes the same classification functions to derive it (esm-spec §6.3.1). v0.9.0 changes no on-disk shape: it replaces the Option A (always-expanded) template round-trip with Option B (reference-preserving; esm-spec §9.6.4, docs/content/rfcs/out-of-line-expression-templates.md). Template references survive load and parse-then-emit; emit materializes each component's referenced templates into its `expression_templates` registry (authored entries first in authored order, materialized entries after in lexicographic UTF-8 name order; registry keys may be dotted post-rename names); eager references (target-bearing, esm-spec §9.6.4 rule 3) still expand at load, so no rewrite-target op survives inside a reference; `emit ∘ load` is a byte-wise fixed point; emitted documents carrying surviving references or materialized registries declare `esm: 0.9.0` or later. v0.8.0 is a clean break that removes all bespoke spatial-grid machinery in favor of expressing grid geometry directly with the unified Functional Aggregate Query (`faq`) IR (RFC semiring-faq-unified-ir), and retains no backward-compatibility shims. Removed: the top-level `grids`, `staggering_rules`, and `discretizations` blocks; the `Grid` / `GridExtent` / `GridMetricArray` / `GridMetricGenerator` / `GridConnectivity` / `GridCRS` defs; the entire stencil-template discretization rule grammar (`Discretization`, `DiscretizationVariant`, `MultiOutputStencilRule`, `DiscretizationRef`, `GridDiscretizationDescriptor`, and the `Rule` / `PatternNode` / `NeighborSelector` / `StencilEntry` / `RuleBinding` / `BoundaryPolicy` / `BoundaryPolicySpec` / `GhostWidth` / `GhostVarDecl` / `RuleRegion` / `RuleGuard` machinery, including `Equation.region`); all regridding configuration (`Model.regrid`, `RegridSpec`, `Interface.regridding`); the `Domain.spatial` / `SpatialDimension` / `CoordinateTransform` geometry block and the deprecated domain-level `boundary_conditions`; the `DataLoader.grid` / `DataLoader.mesh` descriptors and the `DataLoaderMesh` def; and the `grid_discretization_descriptor` document kind with its `grid_refs` test/example fields. Grid geometry — coordinates, extents, spacing, CRS parameters, connectivity, and metric arrays — is now ordinary data: loaded from a `data_loaders` primitive or declared as variables/parameters, with topology and metrics constructed declaratively as `faq` nodes (the `intersect_polygon` kernel leaf remains for polygon clipping). Iteration domains are declared once in the document-scoped `index_sets` registry. Regridding is expressed as an ordinary coupling expression between two variables. Earlier additive features are retained: the `integral` AST op (PIDEs), array-or-single `plots.y`, sampled `function_tables` + `table_lookup`, in-file `expression_templates` + `apply_expression_template`, and the closed `enums` + `fn` / `enum` ops. The template-library RFC (docs/content/rfcs/template-library-imports.md; esm-spec §9.7) adds cross-file template sharing at esm 0.8.0: template-library files (top-level `expression_templates`), ordered `expression_template_imports` with §4.7 reference semantics, and load-time integer `metaparameters` admissible in `index_sets` sizes, `faq` dense ranges, and `makearray` regions — all resolved and folded at load, before validation and before the §9.6.3 rewrite fixpoint.
  */
-export type ESMFormat = ESMFormat1 & ESMFormat2;
-export type ESMFormat1 = {
-  [k: string]: unknown;
-};
-/**
- * A variable in a model — either an `unknown` the solver solves for, or a `parameter` supplied to it. There is no third kind. Everything the solver additionally needs to know is DERIVED: whether an unknown is an ODE state, an observed quantity, or an algebraic one follows from the EQUATIONS, and whether a parameter is Brownian, discrete, sampled, or constant follows from its `distribution` and `update` (esm-spec §6.3.1).
- */
-export type ModelVariable = ModelVariable1 & {
-  /**
-   * unknown = a quantity the solver solves for; its behavior is stated by the model's `equations` and NOWHERE else. parameter = a quantity supplied to the solver, whose value is `default` or a `distribution`, optionally refreshed by an `update`. A checker MUST NOT infer an unknown's role from anything but the equations: an unknown under `D(·, t)` on some equation LHS is an ODE state, one with a bare-variable LHS is observed (eliminable), and one constrained only implicitly (`H*H*SO4 ~ Ksp`) is algebraic.
-   */
-  type: "unknown" | "parameter";
-  units?: string;
-  /**
-   * For an unknown, its initial value at t=0. For a parameter, its constant value — mutually exclusive with `distribution`, which draws the value instead. A SHAPED variable (non-empty `shape`) may instead carry a row-major nested JSON array whose nesting matches the declared shape after metaparameter folding; a mismatch is a load-time error. A scalar on a shaped variable keeps its broadcast meaning — the one value applies to every element (esm-spec §6.3).
-   */
-  default?: number | NumericArrayLiteral;
-  /**
-   * Units of the default value, if different from the declared units field. When present, validators flag a unit_inconsistency error if these do not match the declared units (including dimensionally incompatible cases like K vs kg, and same-dimension mismatches like K vs degC). Default is the same as `units`.
-   */
-  default_units?: string;
-  /**
-   * Floating-point precision of THIS variable and of the arithmetic over it, overriding the document-wide `domain.element_type` (esm-spec §11.3.1). It exists for the key/quantity split one document-wide precision cannot express: a relational model whose floating-point QUANTITIES are binary32 still has join keys and integer identifiers binary32 cannot represent (a ten-digit category code is ~2.26e9, 135x binary32's exact-integer limit of 2^24), so the keys declare `Float64` while the quantities follow the document. Precision propagates from the leaves: an operator evaluates at its operands' precision, a numeric literal adopts its context's, and an operator whose operands carry DIFFERENT precisions is an error naming both variables — never a silent widening. Omitted means the document's precision, which is unspecified when no document declares one and the root declares esm 2.4.0 or later (esm-spec §11.3.3).
-   */
-  element_type?: "Float32" | "Float64";
-  description?: string;
-  /**
-   * Arrayed-variable shape: ordered list of index-set names drawn from the document-scoped `index_sets` registry. Omitted or null indicates a scalar. REQUIRED for a parameter whose `update` is `schedule` or `remesh` — such a parameter is a buffer whose extent is fixed at setup and refilled on a discrete cadence, so its extent must be known ahead of time (RFC semiring-faq-unified-ir §6.1); an empty array is a valid (scalar) shape. A `data`-fed parameter MAY omit it: one that is the `from` of a `param_to_var` coupling onto a shaped parameter then takes that target's shape, and otherwise it is a scalar (esm-libraries-spec §4.7.3, esm-spec §8.5.1). An explicit empty array always declares a scalar buffer.
-   */
-  shape?: string[];
-  /**
-   * Optional free-form placement tag for a staggered quantity (e.g., "cell_center", "edge_normal", "x_face", "vertex"). Advisory metadata only; the index set a quantity lives on is given by `shape`. Omitted indicates no explicit placement.
-   */
-  location?: string;
-  /**
-   * Parameter-only: draw this parameter's value from a distribution instead of fixing it at `default`. Mutually exclusive with `default`. With no `update` it is drawn ONCE at setup (uncertainty quantification / ensembles); with `update.kind: "wiener"` it is redrawn every step with √dt scaling (a stochastic process, which makes the model an SDE).
-   */
-  distribution?:
-    | {
-        [k: string]: unknown;
-      }
-    | {
-        kind: "uniform";
-        low: number | [number, ...number[]];
-        high: number | [number, ...number[]];
-      };
-  /**
-   * Parameter-only: when this parameter refreshes and what it refreshes from. Absent means it never changes after setup.
-   */
-  update?:
-    | ParameterUpdate
-    | [
-        ParameterUpdate & {
-          [k: string]: unknown;
-        },
-        ParameterUpdate & {
-          [k: string]: unknown;
-        },
-        ...(ParameterUpdate & {
-          [k: string]: unknown;
-        })[]
-      ];
-  /**
-   * Lower bound on this variable's value (esm-spec §6.3.2, esm 2.1.0): a number in the variable's `units`, or a reference to another variable. A physical fact, not a solver instruction. Absent means unbounded below.
-   */
-  lb?: number | string;
-  /**
-   * Upper bound on this variable's value (esm-spec §6.3.2, esm 2.1.0): a number in the variable's `units`, or a reference to another variable. A physical fact, not a solver instruction. Absent means unbounded above.
-   */
-  ub?: number | string;
-};
-export type ModelVariable1 = {
-  [k: string]: unknown;
-};
-/**
- * A row-major nested JSON array of numbers carrying a SHAPED variable's inline data (esm-spec §6.3, §6.6.2). Every axis is a JSON array and every leaf a number; the nesting depth and the per-axis lengths MUST match the variable's declared `shape` after metaparameter folding, and a mismatch is a load-time error — the same convention `from_file` data already follows (§6.6.5 convention 3). A SCALAR in the same position keeps its broadcast meaning (one value applied to every element).
- */
-export type NumericArrayLiteral = (number | NumericArrayLiteral)[];
-/**
- * Declares WHEN a parameter refreshes and WHAT it refreshes from. A parameter with no `update` is a constant (or, with a `distribution`, is sampled once at setup). Six kinds. `wiener` is a driving stochastic process and takes no value form — it resamples the parameter's own `distribution`. The other five each take EXACTLY ONE value form: an `expression`, a `from` binding to a data source, or a registered `handler`. Together they subsume three constructs the 0.x format kept apart: the `brownian` variable type (now `wiener`), the `discrete` type with its `RefreshTrigger` (now `schedule` / `data` / `remesh`), and the `discrete_parameters` event lists with their `functional_affect` (now `condition` / `crossing`). This is also the sole seed of the DISCRETE cadence class in the dependency-partition pass (RFC semiring-faq-unified-ir §6.1): without it such inputs would be mis-seeded as CONST (never refresh) or CONTINUOUS (recompute every step).
- */
-export type ParameterUpdate =
-  | {
-      kind: "wiener";
-    }
-  | {
-      [k: string]: unknown;
-    };
-/**
- * Mathematical expression: a number literal, a variable/parameter reference string, or an operator node.
- */
-export type Expression = number | string | ExpressionNode;
-/**
- * An operation in the expression AST.
- */
-export type ExpressionNode = ExpressionNode1 & {
-  /**
-   * Operator name. TWO TIERS (esm-spec §4.2). (1) The CLOSED evaluable-core set — every binding's evaluator implements each one directly: `+ - * / ^`, the comparisons/booleans (`> < >= <= == != and or not`), the elementary functions (`exp log log10 sqrt abs sign sin cos tan asin acos atan atan2 sinh cosh tanh asinh acosh atanh gamma loggamma erf erfc min max floor ceil`), `ifelse`, the calculus form-ops `D` and `ic` (structural / equation-LHS use only), `Pre`, the boolean literals `true` and `false`, and the array/query ops (`faq makearray index broadcast reshape transpose concat enum const apply_expression_template`). (2) The OPEN rewrite-target tier — ANY other identifier: the spatial derivative `partial`, `integral`, or a user op such as `godunov_hamiltonian`. A rewrite-target op carries NO evaluator implementation and MUST be eliminated by a rewrite rule (§9.6) before evaluation. Loading is permissive — a file MAY load with rewrite-target ops still present (e.g. a coupling/scoping example that never simulates) — but one reaching evaluation/compilation without being lowered is rejected with `unlowered_operator`. The `pattern` only rejects malformed strings — it does NOT enforce membership in the core set, so the open tier stays expressible. The evaluable-core set is the ONLY set the format privileges. The array/query node `faq` is a FUNCTIONAL AGGREGATE QUERY (docs/content/rfcs/semiring-faq-unified-ir.md): a semiring reduction of a body over named index sets, carrying joins, filters and set semantics, so under `bool_and_or` + `distinct` it produces an INDEX SET rather than an array and reduces nothing. REMOVED ops (esm-spec §4.2 "Removed ops") are rejected BY NAME, at the wire boundary, with the hard error `removed_op` — NOT left to the open tier: each is a well-formed identifier, so the open rewrite-target tier would otherwise admit it and the document would load silently, failing much later as `unlowered_operator`, or never. The list: `arrayop` (removed at 0.8.0; use `faq`), and, removed at 2.0.0, `aggregate` (the pre-1.1.0 spelling of `faq`, a deprecated alias from 1.1.0; use `faq`), `fn`, `table_lookup`, `skolem`, `rank`, `argmin`, `argmax`, `intersect_polygon` and `polygon_intersection_area` (use the standard-library templates; the 2.0.0 codemod rewrites a 1.x document). The top-level `function_tables` block is rejected with the same code. DEPRECATED ops (esm-spec §4.2 "Deprecated ops"): `neg` (the word spelling of unary `-`) and `pow` (the word spelling of `^`) still load, but a loader rewrites each to its replacement at the wire boundary (`neg(x)` -> `-(x)`, `pow(x, n)` -> `^(x, n)`, a `broadcast` `fn` of `neg` -> `-`) and warns `deprecated_op` once per document; neither survives into the loaded document or the canonical form. A loader MUST also reject a document that spells `faq` while declaring esm < 1.1.0 (`faq_version_too_old`), the same version gate the top-level `solver` block follows. Since esm 2.4.0 (esm-spec §4.2, §9.6.12): the spellings `δ` and `∂` are admitted by this pattern because a loader READS them, at the wire boundary, as the defined operator `partial` (warning `deprecated_op`); so are `apply_expression_template` (read as `apply_operator`) and a `D` whose `wrt` is neither `t` nor the document's own `domain.independent_variable` (read as `partial`; one naming the independent variable is read as `wrt: "t"`).
-   */
-  op: string;
-  /**
-   * Stable node identity (RFC semiring-faq-unified-ir §6.1): an optional, author-assigned identifier that makes this expression node addressable as a vertex in the inter-node dependency DAG the partition pass walks. Its primary use is to be the referent of a derived index set: an `index_sets` entry of kind "derived" names, via `from_faq`, the index-set-producing `faq` node that materializes it — and it names it by this id. When present it MUST be unique among the expression nodes of its DOCUMENT — `index_sets` is a document-scoped registry, so a `from_faq` in it resolves against every model's nodes, and per-model uniqueness would leave a cross-model reference ambiguous. The build-time reference-resolution pass errors on a duplicate id and on a `from_faq` that names no node in the document. Absent ⇒ the node is addressed only by its structural path and cannot be the target of a `from_faq`. Purely additive: a file using no `id` validates and resolves exactly as before.
-   */
-  id?: string;
-  /**
-   * Optional author assertion on this node's cadence class, checked by the dependency-partition pass (RFC semiring-faq-unified-ir §6.1; CONFORMANCE_SPEC.md §5.7). A diagnostic/test hook ONLY — it changes no semantics. The pass derives every node's class from the data-dependency DAG (`class(node) = max` over inputs; `const ⊏ discrete ⊏ continuous`); when `expect_cadence` is present the pass errors if the DERIVED class disagrees with it. "const" = never changes, folded into the artifact (parameter / literal); "discrete" = changes only at discrete events, recomputed by the per-event handler (a `discrete` variable, e.g. loaded met / reloadable mesh); "continuous" = changes every step, evaluated in the hot per-step tree (integrated state `u`, or an explicit continuous-`t` forcing). Absent ⇒ no assertion. Purely additive: a file using no `expect_cadence` validates and partitions exactly as before.
-   */
-  expect_cadence?: "const" | "discrete" | "continuous";
-  /**
-   * Operand list. For most ops these are sub-expressions. Array ops use args for the input array operands (faq, broadcast, index, reshape, transpose, concat). makearray has no natural args and uses an empty array. For `D` and `partial` (esm-spec §4.2 "Arity of `D` and `partial`"): `args[0]` is always the differentiated operand; a STRUCTURAL `D` (`wrt` "t", or `wrt` absent) is strictly unary, while a `partial` (and a `D` with a spatial `wrt`, read as `partial`) MAY carry an unbounded number of TRAILING AUXILIARY OPERANDS after `args[0]` — the per-face boundary/halo data a discretization rule binds and consumes (§9.6.8). Trailing operands carry NO evaluator semantics and no per-position meaning assigned by this format; they are matched positionally by the consuming rule.
-   *
-   * @minItems 0
-   */
-  args: Expression[];
-  /**
-   * Differentiation axis of `D` or `partial` (esm-spec §4.2 "The derivative axis"). On `D` it is the time variable: absent means the literal `t`, and a `wrt` naming the document's own `domain.independent_variable` is also the time derivative (a loader reads it as `wrt: "t"`). A `D` whose `wrt` is anything else is read at load as `partial` (warning `deprecated_op`). On `partial` it names a spatial axis (e.g. "x", "lon"), never `t`: a `partial` is a defined operator with no evaluator, so it MUST be resolved by a definition (a discretization rule, esm-spec §9.6.8) before evaluation, else `unlowered_operator`. `wrt` also fixes the node's ARITY (esm-spec §4.2 "Arity of `D` and `partial`"): a `D` with `wrt` "t" (or absent) is STRICTLY UNARY, enforced by the `D` clause of this object's `allOf`; a `partial` MAY carry unbounded trailing auxiliary operands in `args[1..]`.
-   */
-  wrt?: string;
-  /**
-   * Scalar field naming a spatial axis (e.g. "x", "y", "z"). Admissible on any open-tier rewrite-target op; it is an ordinary axis-naming scalar field with NO privileged status. A `dim` value names a spatial coordinate STRUCTURALLY, independent of the enclosing `op` (esm-spec §4.9.1), and confers no dimensional rule on its op (the op's dimension is UNDETERMINABLE until lowered, §4.8.3/§4.8.4). PREFER `D` with `wrt` set to the axis. Custom rewrite-target ops MAY instead carry scheme parameters in `attrs`.
-   */
-  dim?: string;
-  /**
-   * Optional named scalar attributes for an OPEN rewrite-target op (esm-spec §4.2). Mirrors the role of the fixed `dim`/`side`/`wrt`/`var` slots that core ops use, but is open: a custom op (e.g. `godunov_hamiltonian`) carries its scheme parameters here. In a rewrite rule's `match`, an `attrs.<key>` whose value is a bare param name binds that param to the matched literal (esm-spec §9.6.1). Evaluable-core ops MUST NOT use `attrs`.
-   */
-  attrs?: {
-    [k: string]: unknown;
-  };
-  /**
-   * Integration variable for the integral operator: the name of the spatial dimension being integrated over (e.g., "x").
-   */
-  var?: string;
-  /**
-   * Mathematical expression: a number literal, a variable/parameter reference string, or an operator node.
-   */
-  lower?: Expression;
-  /**
-   * Mathematical expression: a number literal, a variable/parameter reference string, or an operator node.
-   */
-  upper?: Expression;
-  /**
-   * For faq: the result's index signature. Each entry is either a string (a symbolic index variable like "i", "j") or the integer 1 (a literal singleton dimension for reshape/broadcast). Mirrors SymbolicUtils.ArrayOp.output_idx.
-   */
-  output_idx?: (string | 1)[];
-  /**
-   * Mathematical expression: a number literal, a variable/parameter reference string, or an operator node.
-   */
-  expr?: Expression;
-  /**
-   * For faq: the reduction operator applied to any index symbol that appears in expr but not in output_idx. Default is "+". This names only the ⊕ operator; it is a shorthand retained for files that omit "semiring" (⊕ = reduce, ⊗ = "*"). When "semiring" is present it supersedes "reduce".
-   */
-  reduce?: "+" | "*" | "max" | "min";
-  /**
-   * For faq: the named semiring (⊕, ⊗) that parameterizes the reduction (RFC semiring-faq-unified-ir §5.1). A closed, exhaustive registry — adding a semiring is a spec change, not a per-file extension. Absent ⇒ "sum_product", which reproduces today's einsum / sum-of-products semantics exactly (the strict-superset promise). The ⊕ operator, the ⊗ operator, and BOTH identity elements (the value of an empty ⊕-reduction and an empty ⊗-product) are fixed by the registry table and MUST NOT be written into the file: sum_product (+,0;×,1), max_product (max,-∞;×,1), min_sum (min,+∞;+,0), max_sum (max,-∞;+,0), bool_and_or (∨,false;∧,true).
-   */
-  semiring?: "sum_product" | "max_product" | "min_sum" | "max_sum" | "bool_and_or";
-  /**
-   * For faq: optional map from index symbol name to the range it iterates over. Each value is EITHER (a) a dense integer tuple — a 2-element array [start, stop] (unit step) or a 3-element array [start, step, stop], as today, mirroring SymbolicUtils.ArrayOp.ranges — entries MAY be metaparameter expressions folded to concrete integers at load (esm-spec §9.7.6); OR (b) a reference to a declared index set (RFC semiring-faq-unified-ir §5.2): an object { "from": <index_sets key> }, optionally with "of": [parent index names] for a ragged / dependent inner set (e.g. the edges of cell "i"). Indices not present are inferred from the domain / operand shapes at runtime.
-   */
-  ranges?: {
-    [k: string]:
-      | [MetaparameterExpression, MetaparameterExpression]
-      | [MetaparameterExpression, MetaparameterExpression, MetaparameterExpression]
-      | {
-          /**
-           * Name of a declared index set: a key in the document-scoped top-level index_sets registry. The resolver MUST error on an undeclared name; no implicit interval is inferred, so a typo cannot silently become an empty set.
-           */
-          from: string;
-          /**
-           * Parent index name(s) for a ragged / dependent inner set: the enumeration depends on these outer indices (e.g. { "from": "edges_of_cell", "of": ["i"] } iterates the POSITIONS k in 1…offsets[i] of cell i's edges, and the body gathers each edge as index(values, i, k); esm-spec §4.3.1 "Ragged ranges").
-           */
-          of?: string[];
-        };
-  };
-  /**
-   * For faq: optional value-equality combination of factors by key columns — an inner equi-join (RFC semiring-faq-unified-ir §5.3), subsuming ESI join and making connectivity gathers first-class. Each entry is a join clause whose "on" lists one or more key-column pairs [left, right]; a ⊗-product term is contributed only for index combinations whose key columns are equal on EVERY listed pair, and an unmatched row contributes the additive identity (the empty ⊕-reduction value), adding nothing under any semiring. Inner-only — there is no outer/left variant; many-to-many is defined, not an error (m·n product terms, each a ⊗-term into the enclosing ⊕-reduction); key columns must be exact-equality types (integer IDs or categorical members compared by Unicode code point) — floating-point join keys are forbidden. Absent ⇒ factors combine only by shared index name (positional einsum), exactly as today. A key column may name a loop symbol, an index set, or a genuine 1-D DATA COLUMN, and the resolved match set DRIVES enumeration rather than merely testing it (CONFORMANCE_SPEC §5.5.8).
-   */
-  join?: (
-    | {
-        [k: string]: unknown;
-      }
-    | {
-        [k: string]: unknown;
-      }
-  )[];
-  /**
-   * Mathematical expression: a number literal, a variable/parameter reference string, or an operator node.
-   */
-  filter?: Expression;
-  /**
-   * For faq: when true, the node has set semantics (dedup) and is index-set-producing — it materializes a data-derived index set rather than an array (RFC semiring-faq-unified-ir §5.5). Only meaningful under the `bool_and_or` semiring (the relational specialization, §5.1); combined with `key`, it enumerates the unique keys (e.g. the unique edges discovered from a face→vertex relation) and exposes the result as a `kind:"derived"` index set (§5.2) that a downstream geometric `faq` consumes. The output order is fixed by the normative determinism rules (§5.7): sort by the total tuple order, then drop adjacent duplicates — never first-seen / insertion order. Absent ⇒ false (ordinary array-producing reduction), exactly as today.
-   */
-  distinct?: boolean;
-  /**
-   * Mathematical expression: a number literal, a variable/parameter reference string, or an operator node.
-   */
-  key?: Expression;
-  /**
-   * For makearray: list of sub-region boxes of the output array. Each region is an array of [start, stop] pairs, one per output dimension. The nth region is filled with the nth entry of values. Overlapping regions are permitted; later regions overwrite earlier ones. Bound pairs MAY be metaparameter expressions folded to concrete integers at load (esm-spec §9.7.6). Mirrors SymbolicUtils.ArrayMaker.regions.
-   */
-  regions?: [
-    [MetaparameterExpression, MetaparameterExpression],
-    ...[MetaparameterExpression, MetaparameterExpression][]
-  ][];
-  /**
-   * For makearray: list of expressions, one per entry in regions. Each value may be a scalar expression (broadcast across the region) or an array-valued expression whose shape matches the region (excluding singleton dimensions). Mirrors SymbolicUtils.ArrayMaker.values.
-   */
-  values?: Expression[];
-  /**
-   * For reshape: the target shape. Each entry is either an integer (a concrete length) or a string (a symbolic dimension reference).
-   *
-   * @minItems 1
-   */
-  shape?: [number | string, ...(number | string)[]];
-  /**
-   * For transpose: optional axis permutation. A list of 0-based axis indices giving the new order. If omitted, the matrix-transpose convention is used (reverse axes).
-   */
-  perm?: number[];
-  /**
-   * For concat: the 0-based axis along which to concatenate the operand arrays. All operands must have identical shape on every other axis.
-   */
-  axis?: number;
-  /**
-   * For broadcast: the name of the scalar operator to apply element-wise to the operands in args (esm-spec.md §4.3.4). `{op: 'broadcast', fn: F, args: A}` means exactly what `{op: F, args: A}` means, applied element-wise — so a ONE-operand broadcast applies `fn` UNARILY (`broadcast(fn:'-',[x])` is `-x`), and MUST NOT be treated as the identity on its operand. The value MUST be an ExpressionNode op name drawn from the closed SCALAR subset — the pointwise ops: arithmetic (`+ - * / ^ neg`), elementary functions (`exp log log10 sqrt abs sign floor ceil sin cos tan asin acos atan sinh cosh tanh asinh acosh atanh gamma loggamma erf erfc atan2 min max`), comparisons (`== != < <= > >=`), logical connectives (`and or not`), and `ifelse`. It may NOT name a non-pointwise op (`faq makearray index broadcast reshape transpose concat D partial integral ic Pre const true false enum apply_operator`), and `args.length` MUST satisfy the named operator's §4.2 arity. Bindings MUST reject a violation — including an absent `fn`, for which there is no default — with diagnostic 'invalid_broadcast_fn'; loading MUST fail. This is a VALUE constraint the schema deliberately does not enum-enforce, for the same reason `op` is not enum-enforced: the admissible set is fixed by the file's declared `esm` version, and the check must also cover arity, which a schema `enum` cannot express.
-   */
-  fn?: string;
-  /**
-   * For apply_expression_template: the id of an `expression_templates` entry declared in the same component (esm-spec.md §9.6 / docs/rfcs/ast-expression-templates.md). Bindings MUST reject references to undeclared template names at file-load time with diagnostic 'operator_unknown_definition'.
-   */
-  name?: string;
-  /**
-   * For const: the inline literal value carried by this expression node (any JSON number, integer, or nested array thereof; `args` MUST be empty). For the 'bc' op with kind 'constant'/'dirichlet': the boundary value — a number, a parameter/variable-reference string, or an Expression AST node.
-   */
-  value?: {
-    [k: string]: unknown;
-  };
-  /**
-   * For const only: the declared units of the constant's `value`, resolved against the esm-spec §4.8.1 registry with the §4.8.2 grammar exactly as a variable's `units` are. A unit-bearing constant has that dimension and exact scale in dimensional analysis (esm-spec §4.8.5); a `const` without `units`, like a bare numeric literal, stays undeterminable. The numeric value is never checked against the units. Legal on no other op. Arrives at esm 1.2.0 (`const_units_version_too_old`).
-   */
-  units?: string;
-  /**
-   * For apply_expression_template: a map from each parameter name declared by the referenced template to the Expression bound to that parameter. Every entry of the template's `params` MUST appear as a key; extra keys are rejected at load time with diagnostic 'operator_bindings_mismatch'. Values may be numeric literals, variable name references (strings), or arbitrary Expression ASTs (full subtrees). `args` MUST be empty for an apply_expression_template node — the parameter values live here.
-   */
-  bindings?: {
-    [k: string]: Expression;
-  };
-};
-export type ExpressionNode1 = {
-  [k: string]: unknown;
-};
-/**
- * A load-time integer expression over metaparameters (esm-spec §9.7.6): an integer literal, a declared metaparameter name, or `{op: +|-|*|/, args: [...]}` over metaparameter expressions (unary `-` allowed). Folded to a concrete integer at load with exact 64-bit arithmetic; `/` MUST divide exactly and overflow is an error (`metaparameter_type_error`). Admissible in structural integer sites (`index_sets` interval `size`, `faq` dense `ranges` tuple entries, `makearray` `regions` bound pairs) AND as an import-edge / subsystem-edge binding VALUE, whose free names resolve in the importing document's metaparameter scope.
- */
-export type MetaparameterExpression =
-  | number
-  | string
-  | {
-      op: "+" | "-" | "*" | "/";
-      /**
-       * @minItems 1
-       */
-      args: [MetaparameterExpression, ...MetaparameterExpression[]];
-    };
-/**
- * Trigger specification for a discrete event.
- */
-export type DiscreteEventTrigger =
-  | {
-      type: "condition";
-      expression: Expression;
-    }
-  | {
-      type: "periodic";
-      /**
-       * Interval in simulation time units.
-       */
-      interval: number;
-      /**
-       * Offset from t=0 for the first firing.
-       */
-      initial_offset?: number;
-    }
-  | {
-      type: "preset_times";
-      /**
-       * Array of simulation times at which to fire.
-       *
-       * @minItems 1
-       */
-      times: [number, ...number[]];
-    };
-/**
- * A single scalar check against a model variable at a specific (variable, time) point. PDE-aware variants pin a spatial point via `coords`, or reduce the field to a scalar via `reduce` (domain-integral, mean, max, min, or error-norm). `coords` and `reduce` are mutually exclusive; if neither is given the assertion is pointwise and is valid only on a variable declared without a `shape` or on an element name such as `u[1]` (esm-spec §6.6.5). Error-norm reductions (L2_error, Linf_error) require `reference`.
- */
-export type Assertion = Assertion1 & {
-  /**
-   * Name of the variable or species to check. Use the local name (e.g., "O3") or a scoped reference relative to this component (e.g., "subsystem.X").
-   */
-  variable: string;
-  /**
-   * Simulation time at which to evaluate the assertion. Must lie within [time_span.start, time_span.end].
-   */
-  time: number;
-  /**
-   * Expected scalar value of the variable at the given time.
-   */
-  expected?: number;
-  tolerance?: Tolerance2;
-  /**
-   * Spatial-point evaluation: map from a spatial index-set / dimension name (e.g., "x", "lon") to the numeric coordinate at which to sample the field. All keys MUST be names of index sets the field is defined over. Mutually exclusive with `reduce`.
-   */
-  coords?: {
-    [k: string]: number;
-  };
-  /**
-   * Domain reduction: collapse the spatial field to a single scalar before comparison. `integral`/`mean`/`max`/`min` are pure reductions; `L2_error`/`Linf_error` require a `reference` solution and compute ||u_actual - u_reference||_norm. Mutually exclusive with `coords`.
-   */
-  reduce?: "integral" | "mean" | "max" | "min" | "L2_error" | "Linf_error";
-  /**
-   * Reference (analytic or precomputed) solution required by error-norm reductions. Either an inline Expression evaluated over the component's domain coordinates, or a from_file shape pointing at a precomputed snapshot.
-   */
-  reference?:
-    | Expression
-    | {
-        type: "from_file";
-        path: string;
-        format?: string;
-      };
-};
-export type Assertion1 = {
+export type ESMFormat = {
   [k: string]: unknown;
 } & {
-  [k: string]: unknown;
-} & {
-  [k: string]: unknown;
-} & {
-  [k: string]: unknown;
-};
-/**
- * One axis of a parameter sweep: exactly one of values or range must be given.
- */
-export type SweepDimension = {
-  /**
-   * Name of the parameter to vary (local to this component).
-   */
-  parameter: string;
-  /**
-   * Enumerated values to use for this axis.
-   *
-   * @minItems 1
-   */
-  values?: [number, ...number[]];
-  range?: SweepRange;
-} & SweepDimension1;
-export type SweepDimension1 =
-  | {
-      [k: string]: unknown;
-    }
-  | {
-      [k: string]: unknown;
-    };
-/**
- * A plot specification associated with an analysis. Only structural information is recorded — axes, series selection, and value reductions. Styling (colors, fonts, legends, themes) is the viewer's concern. PDE-aware plot types `field_slice` and `field_snapshot` visualize spatial fields at a fixed time; `x` (and `y` for snapshots) name domain dimensions, the variable value becomes the y / color channel, and any non-plotted spatial dimension MUST be pinned in `pinned_coords`.
- */
-export type Plot = Plot1 & {
-  /**
-   * Identifier unique within this analysis's plots array.
-   */
-  id: string;
-  type: "line" | "scatter" | "heatmap" | "field_slice" | "field_snapshot";
-  description?: string;
-  x: PlotAxis;
-  /**
-   * Y-axis specification. May be a single PlotAxis, or an array of PlotAxis for inline multi-series line/scatter plots (alternative to the `series` field for the common case of plotting several variables against a shared x-axis).
-   */
-  y: PlotAxis | [PlotAxis, ...PlotAxis[]];
-  value?: PlotValue;
-  /**
-   * Multiple named series for line or scatter plots. Ignored for heatmap and field plots.
-   */
-  series?: PlotSeries[];
-  /**
-   * Required for field_slice and field_snapshot: simulation time at which to extract the spatial field. Must lie within the analysis's time_span.
-   */
-  at_time?: number;
-  /**
-   * Required for field_slice and field_snapshot when the component domain has more spatial dimensions than the plot's spatial axes (1 for field_slice, 2 for field_snapshot). Maps each non-plotted spatial dimension name to the numeric coordinate at which to slice. Keys MUST be names of dimensions in component.domain.spatial that are not used by `x` (or `y` for field_snapshot).
-   */
-  pinned_coords?: {
-    [k: string]: number;
-  };
-  /**
-   * Optional iso-levels to overlay as contour lines on a field plot (field_slice / field_snapshot / heatmap). Each number is a value of the plotted field at which to draw a contour line — e.g. [0] draws the zero level-set front. Purely a viewer overlay; ignored for line/scatter.
-   */
-  contours?: number[];
-};
-export type Plot1 = {
-  [k: string]: unknown;
-} & {
-  [k: string]: unknown;
-} & {
-  [k: string]: unknown;
-};
-/**
- * A reaction-system parameter — rate constant, temperature, photolysis rate. Carries the same value machinery as a model `parameter`: a fixed `default`, or a `distribution`, with an optional `update` saying when it refreshes.
- */
-export type Parameter = Parameter1 & {
-  units?: string;
-  default?: number;
-  /**
-   * Units of the default value, if different from the declared units field. See ModelVariable.default_units for semantics.
-   */
-  default_units?: string;
-  description?: string;
-  /**
-   * Arrayed-variable shape: ordered list of index-set names drawn from the document-scoped `index_sets` registry. Omitted or null indicates a scalar. REQUIRED for a parameter whose `update` is `schedule` or `remesh` — such a parameter is a buffer whose extent is fixed at setup and refilled on a discrete cadence, so its extent must be known ahead of time (RFC semiring-faq-unified-ir §6.1); an empty array is a valid (scalar) shape. A `data`-fed parameter MAY omit it: one that is the `from` of a `param_to_var` coupling onto a shaped parameter then takes that target's shape, and otherwise it is a scalar (esm-libraries-spec §4.7.3, esm-spec §8.5.1). An explicit empty array always declares a scalar buffer.
-   */
-  shape?: string[];
-  /**
-   * Draw this parameter's value from a distribution instead of fixing it at `default`. Mutually exclusive with `default`.
-   */
-  distribution?:
-    | {
-        [k: string]: unknown;
-      }
-    | {
-        kind: "uniform";
-        low: number | [number, ...number[]];
-        high: number | [number, ...number[]];
-      };
-  /**
-   * When this parameter refreshes and what it refreshes from.
-   */
-  update?:
-    | ParameterUpdate
-    | [
-        ParameterUpdate & {
-          [k: string]: unknown;
-        },
-        ParameterUpdate & {
-          [k: string]: unknown;
-        },
-        ...(ParameterUpdate & {
-          [k: string]: unknown;
-        })[]
-      ];
-};
-export type Parameter1 = {
-  [k: string]: unknown;
-};
-/**
- * One native axis of a `DataLoaderSelect`. The vocabulary is shared with the projection-pushdown gate template (CONFORMANCE_SPEC §5.5): "all" keeps the axis whole; `fixed` takes one index and DROPS the axis; `range` takes a half-open strided window and keeps it; `gated_by` names a `derived` index set whose value-invention members become the axis, which DEFERS the fetch until those members exist.
- */
-export type DataSourceSelectAxis =
-  | "all"
-  | {
-      /**
-       * A single 0-based native index.
-       */
-      fixed: number | [number];
-    }
-  | {
-      range: {
-        /**
-         * Inclusive first index (default 0). A string names a `metaparameters` entry and resolves to its closed value (esm-spec §9.7.6).
-         */
-        start?: number | string;
-        /**
-         * Exclusive last index. A string names a `metaparameters` entry and resolves to its closed value (esm-spec §9.7.6), so a prefix is declared in the model's own terms (`W[0:N_SRC]`) rather than as a repeated literal that can drift from the index set sized by the same metaparameter.
-         */
-        stop: number | string;
-        /**
-         * Stride (default 1; MUST be >= 1).
-         */
-        step?: number | string;
-      };
-    }
-  | {
-      /**
-       * Name of a `kind: "derived"` index set. The axis becomes that set's materialised members in canonical (sorted) member order (CONFORMANCE_SPEC §5.5, Hook 2), so only the rows the model can reach are ever read.
-       */
-      gated_by: string;
-    };
-/**
- * A single coupling rule connecting models or reaction systems. A `data_sources` entry is not a component and cannot appear as a coupling endpoint; external data enters through a parameter's `update`.
- */
-export type CouplingEntry =
-  | CouplingOperatorCompose
-  | CouplingCouple
-  | CouplingVariableMap
-  | CouplingCallback
-  | CouplingEvent
-  | CouplingImport;
-/**
- * Translation target: a simple variable reference string or an object with var and factor.
- */
-export type TranslateTarget =
-  | string
-  | {
-      var: string;
-      factor?: number;
-    };
-/**
- * Replace a parameter in one system with a variable from another.
- */
-export type CouplingVariableMap = CouplingVariableMap1 & {
-  type: "variable_map";
-  /**
-   * Source variable (scoped reference, e.g., "GEOSFP.T").
-   */
-  from: string;
-  /**
-   * Target parameter (scoped reference, e.g., "SuperFast.T").
-   */
-  to: string;
-  /**
-   * How the mapping is applied: one of the named transforms, or an Expression evaluated on the source value(s) in the flattened coupled system's scope (spec §8.6/§10.4/§10.5 — the regridding form; the expression must reference the entry's `from` variable via a fully-scoped reference and may reference any other in-scope variable, e.g. build-once overlap weights in the receiving component; `apply_expression_template` invocations are legal and resolve at load per §9.6.4 — eager references expand, the rest survive and denote their expansion). The Expression form is an operator node: the degenerate bare-reference and literal Expression spellings are not admissible here (the named string transforms already cover bare replacement, and the string space is reserved for them).
-   */
-  transform: ("param_to_var" | "identity" | "additive" | "multiplicative" | "conversion_factor") | ExpressionNode;
-  /**
-   * Scaling coefficient applied by a scaling transform (additive, multiplicative, conversion_factor). Not permitted with param_to_var, identity, or an Expression transform, which replace/assign/compute without a separate scaling slot.
-   */
-  factor?: number;
-  /**
-   * Strategy for mapping between 0D and spatial systems.
-   */
-  lifting?: "pointwise" | "broadcast" | "mean" | "integral";
-  /**
-   * Map from a target system referenced by this coupling entry to the template-library imports registered into THAT component's template scope (esm-spec §9.7.10) — assembler-chosen discretization for a PDE component as it is wired into the assembly. Each key MUST name a model/reaction-system this entry references (operator_inject_target_unknown otherwise; the `variable_map` reference fields are `from`/`to`); a key resolving to neither a model nor a reaction system is operator_inject_target_not_component -- which from 1.0.0 is also how a key naming a `data_sources` entry is reported, since a data source is not a component and the separate template_inject_target_is_loader code is retired. Values use the §9.7.2 entry shape. Load-time only; consumed by the §9.6.3 fixpoint; does not survive parse→emit.
-   */
-  operator_imports?: {
-    [k: string]: TemplateImport[];
-  };
-  /**
-   * DEPRECATED ALIAS (since esm 2.4.0) of `operator_imports`, read with the warning `deprecated_field`. Map from a target system referenced by this coupling entry to the template-library imports registered into THAT component's template scope (esm-spec §9.7.10) — assembler-chosen discretization for a PDE component as it is wired into the assembly. Each key MUST name a model/reaction-system this entry references (operator_inject_target_unknown otherwise; the `variable_map` reference fields are `from`/`to`); a key resolving to neither a model nor a reaction system is operator_inject_target_not_component -- which from 1.0.0 is also how a key naming a `data_sources` entry is reported, since a data source is not a component and the separate template_inject_target_is_loader code is retired. Values use the §9.7.2 entry shape. Load-time only; consumed by the §9.6.3 fixpoint; does not survive parse→emit.
-   */
-  expression_template_imports?: {
-    [k: string]: TemplateImport[];
-  };
-  description?: string;
-};
-export type CouplingVariableMap1 = {
-  [k: string]: unknown;
-};
-/**
- * Cross-system event involving variables from multiple coupled systems.
- */
-export type CouplingEvent = CouplingEvent1 & {
-  type: "event";
-  /**
-   * Whether this is a continuous or discrete event.
-   */
-  event_type: "continuous" | "discrete";
-  /**
-   * Human-readable identifier.
-   */
-  name?: string;
-  /**
-   * Condition expressions (zero-crossing for continuous, boolean for discrete).
-   */
-  conditions?: Expression[];
-  /**
-   * Trigger specification for a discrete event.
-   */
-  trigger?:
-    | {
-        type: "condition";
-        expression: Expression;
-      }
-    | {
-        type: "periodic";
-        /**
-         * Interval in simulation time units.
-         */
-        interval: number;
-        /**
-         * Offset from t=0 for the first firing.
-         */
-        initial_offset?: number;
-      }
-    | {
-        type: "preset_times";
-        /**
-         * Array of simulation times at which to fire.
-         *
-         * @minItems 1
-         */
-        times: [number, ...number[]];
-      };
-  /**
-   * Affect equations. Required: esm 1.0.0 removed the `functional_affect` alternative, so `affects` is the only affect channel. Every LHS MUST name an unknown (`event_affects_parameter` otherwise).
-   */
-  affects: AffectEquation[];
-  affect_neg?: null | AffectEquation[];
-  root_find?: "left" | "right";
-  reinitialize?: boolean;
-  /**
-   * Map from a target system referenced by this coupling entry to the template-library imports registered into THAT component's template scope (esm-spec §9.7.10) — assembler-chosen discretization for a PDE component as it is wired into the assembly. Each key MUST name a model/reaction-system this entry references (operator_inject_target_unknown otherwise); a key resolving to neither a model nor a reaction system is operator_inject_target_not_component -- which from 1.0.0 is also how a key naming a `data_sources` entry is reported, since a data source is not a component and the separate template_inject_target_is_loader code is retired. Values use the §9.7.2 entry shape. Load-time only; consumed by the §9.6.3 fixpoint; does not survive parse→emit.
-   */
-  operator_imports?: {
-    [k: string]: TemplateImport[];
-  };
-  /**
-   * DEPRECATED ALIAS (since esm 2.4.0) of `operator_imports`, read with the warning `deprecated_field`. Map from a target system referenced by this coupling entry to the template-library imports registered into THAT component's template scope (esm-spec §9.7.10) — assembler-chosen discretization for a PDE component as it is wired into the assembly. Each key MUST name a model/reaction-system this entry references (operator_inject_target_unknown otherwise); a key resolving to neither a model nor a reaction system is operator_inject_target_not_component -- which from 1.0.0 is also how a key naming a `data_sources` entry is reported, since a data source is not a component and the separate template_inject_target_is_loader code is retired. Values use the §9.7.2 entry shape. Load-time only; consumed by the §9.6.3 fixpoint; does not survive parse→emit.
-   */
-  expression_template_imports?: {
-    [k: string]: TemplateImport[];
-  };
-  description?: string;
-};
-export type CouplingEvent1 = {
-  [k: string]: unknown;
-} & {
-  [k: string]: unknown;
-};
-/**
- * A named index set (RFC semiring-faq-unified-ir §5.2): the declaration shape for an iteration domain referenced from a `faq` range via { "from": <name> }. Covers grid axes and categorical dimensions under one shape. Exactly one of four kinds, each requiring its own fields.
- */
-export type IndexSet = IndexSet1 & {
-  /**
-   * Which of the four index-set forms this entry is. "interval": a dense [1..size] grid axis. "categorical": an explicit enumeration of members. "derived": a data-derived set materialized from an index-set-producing node (a `distinct` `faq`, or an `intersect_polygon` ring leaf whose clipped ring has a data-dependent vertex count, §8.1). "ragged": a per-parent (dependent) inner set backed by an `offsets` per-parent length factor and a padded `values` member factor; a `faq` range over it binds the POSITION k in 1…offsets[parent] (esm-spec §4.3.1 "Ragged ranges").
-   */
-  kind: "interval" | "categorical" | "derived" | "ragged";
-  /**
-   * interval: marks this axis as a RECORD AXIS (esm-spec §8.5.1). A data-fed parameter whose record shape (its declared `shape`, or for a shapeless parameter the declared `shape` of each `param_to_var` target) begins with a record axis receives two records per query time — the record at or before t and its successor, stacked along this axis — and otherwise one. `size` MUST be 2 (`record_axis_invalid`). A record axis must be the FIRST entry of any data-fed record shape it appears in (`record_axis_misplaced`), and a parameter whose record shape begins with one must draw from a source with a `temporal.start` (`record_axis_time_invariant_source`). Otherwise a record axis is an ordinary interval of size 2. Legal only when kind is "interval". false is the same declaration as absent everywhere (they merge at a mount, esm-spec §4.7); true against either is subsystem_index_set_conflict.
-   */
-  records?: boolean;
-  /**
-   * A load-time integer expression over metaparameters (esm-spec §9.7.6): an integer literal, a declared metaparameter name, or `{op: +|-|*|/, args: [...]}` over metaparameter expressions (unary `-` allowed). Folded to a concrete integer at load with exact 64-bit arithmetic; `/` MUST divide exactly and overflow is an error (`metaparameter_type_error`). Admissible in structural integer sites (`index_sets` interval `size`, `faq` dense `ranges` tuple entries, `makearray` `regions` bound pairs) AND as an import-edge / subsystem-edge binding VALUE, whose free names resolve in the importing document's metaparameter scope.
-   */
-  size?:
-    | number
-    | string
-    | {
-        op: "+" | "-" | "*" | "/";
-        /**
-         * @minItems 1
-         */
-        args: [MetaparameterExpression, ...MetaparameterExpression[]];
-      };
-  /**
-   * categorical: the explicit enumeration of members (e.g. county FIPS codes, fuel types). Required when kind is "categorical".
-   */
-  members?: unknown[];
-  /**
-   * derived: the id of the index-set-producing node (RFC §5.5) that materializes this set, named by its `id`. Usually a `faq` node (`distinct: true`) — e.g. the unique edges discovered from a face→vertex relation. It MAY also be an `intersect_polygon` geometry-kernel leaf (RFC §8.1): the clipped overlap ring it returns has a data-dependent number of vertices, so the ring's vertex set is exactly such a derived index set, and `polygon_area` is then an ordinary `sum_product` FAQ over it. Required when kind is "derived".
-   */
-  from_faq?: string;
-  /**
-   * derived: name of the buffer that receives the surviving member key per invented position (CONFORMANCE_SPEC §5.5, Hook 1) — fed back as a `const` factor so a `faq` ranging over the compact derived axis can gather the full-grid rows that axis selects. That is what downstream FAQ nodes do; it is not a claim about ORIENTATION — a `faq` that reduces OVER the compact axis, and one whose overlap-gate envelope factors are themselves such gathers, gather exactly the same way (CONFORMANCE_SPEC §5.5.7). OPTIONAL, and only meaningful when kind is "derived" and `from_faq` names an overlap-gated `distinct` `faq`. Pairs with a provider axis marked `gated_by: "<this set>"`, which is DEFERRED past value-invention and then fetched with a Selection built from the materialised members in sorted order (the `gated_select` pushdown).
-   */
-  member_factor?: string;
-  /**
-   * ragged: the parent index-set name(s) this inner set depends on (e.g. ["cells"] for the edges of each cell). Required when kind is "ragged".
-   */
-  of?: string[];
-  /**
-   * ragged: name of the keyed factor giving |set(i)| for each parent tuple — the per-parent LENGTH, not a cumulative offset (e.g. MPAS nEdgesOnCell). A `faq` range {"from": <this set>, "of": ["i"]} binds the POSITION k in 1…offsets[i] (esm-spec §4.3.1 "Ragged ranges"). Required when kind is "ragged".
-   */
-  offsets?: string;
-  /**
-   * ragged: name of the keyed factor giving the member at (i, k) for k in 1…|set(i)| — a PADDED [parent, max length] array whose row i holds parent i's members in positions 1…offsets[i] (e.g. MPAS edgesOnCell); entries past offsets[i] are padding and are never read. Because a range over the set binds the position k, a `faq` body reads a member by gathering it explicitly, index(values, i, k); a body that never reads this array is `ragged_values_not_gathered`. The one exception is a value-invention `faq` (`distinct: true`), whose ragged range binds the member values[i, k] itself (esm-spec §4.3.1 "Ragged ranges"). Required when kind is "ragged".
-   */
-  values?: string;
-};
-export type IndexSet1 = {
-  [k: string]: unknown;
-};
-/**
- * One entry of the document-scoped `coordinates` registry (RFC streaming-output-sinks §8): marks an existing data array (or an inline literal vector) as a physical coordinate and attaches CF metadata. Exactly one of `source` (reference an existing array by name) or `values` (inline literal) MUST be present. The coordinate's shape/dimensions come from its source, so no per-axis attachment is needed; the writer resolves CF role (dimension vs auxiliary) from that shape.
- */
-export type Coordinate = {
-  /**
-   * Name of an existing data array — a model unknown or parameter (including one fed from a `data_sources` entry) — supplying this coordinate's values. Referenced by name exactly as a ragged `IndexSet` references its `offsets`/`values` factors. Mutually exclusive with `values`. The array's declared shape (its ordered index-set dimensions) IS the coordinate's shape: 1-D monotonic over a grid axis → CF dimension coordinate; 1-D over a shared dimension (e.g. `lat(cells)`) or 2-D (`lat(y,x)`) → CF auxiliary coordinate.
-   */
-  source?: string;
-  /**
-   * Inline literal 1-D coordinate vector for the simple rectilinear case, (finite floats). Mutually exclusive with `source`. Use `source` for anything not a plain 1-D literal (unstructured/curvilinear coordinates live in data arrays).
-   *
-   * @minItems 1
-   */
-  values?: [number, ...number[]];
-  /**
-   * CF standard name (e.g. "latitude", "longitude", "air_pressure"). Emitted verbatim as the coordinate variable's `standard_name` attribute.
-   */
-  standard_name?: string;
-  /**
-   * CF/UDUNITS units string (e.g. "degrees_north", "degrees_east", "Pa"). Emitted as the coordinate variable's `units` attribute. Advisory at load time (no unit checking).
-   */
-  units?: string;
-  /**
-   * Optional CF axis role for a rectilinear dimension coordinate. Set it ONLY for a 1-D monotonic dimension coordinate; omit it for auxiliary coordinates (unstructured/curvilinear), which have no single axis. Emitted as the `axis` attribute.
-   */
-  axis?: "X" | "Y" | "Z" | "T";
-} & Coordinate1;
-export type Coordinate1 = {
-  [k: string]: unknown;
-};
-
-export interface ESMFormat2 {
   /**
    * Format version string (semver).
    */
@@ -784,7 +87,857 @@ export interface ESMFormat2 {
       description?: string;
     };
   };
-}
+};
+/**
+ * A variable in a model — either an `unknown` the solver solves for, or a `parameter` supplied to it. There is no third kind. Everything the solver additionally needs to know is DERIVED: whether an unknown is an ODE state, an observed quantity, or an algebraic one follows from the EQUATIONS, and whether a parameter is Brownian, discrete, sampled, or constant follows from its `distribution` and `update` (esm-spec §6.3.1).
+ */
+export type ModelVariable = {
+  /**
+   * unknown = a quantity the solver solves for; its behavior is stated by the model's `equations` and NOWHERE else. parameter = a quantity supplied to the solver, whose value is `default` or a `distribution`, optionally refreshed by an `update`. A checker MUST NOT infer an unknown's role from anything but the equations: an unknown under `D(·, t)` on some equation LHS is an ODE state, one with a bare-variable LHS is observed (eliminable), and one constrained only implicitly (`H*H*SO4 ~ Ksp`) is algebraic.
+   */
+  type: "unknown" | "parameter";
+  units?: string;
+  /**
+   * For an unknown, its initial value at t=0. For a parameter, its constant value — mutually exclusive with `distribution`, which draws the value instead. A SHAPED variable (non-empty `shape`) may instead carry a row-major nested JSON array whose nesting matches the declared shape after metaparameter folding; a mismatch is a load-time error. A scalar on a shaped variable keeps its broadcast meaning — the one value applies to every element (esm-spec §6.3).
+   */
+  default?: number | NumericArrayLiteral;
+  /**
+   * Units of the default value, if different from the declared units field. When present, validators flag a unit_inconsistency error if these do not match the declared units (including dimensionally incompatible cases like K vs kg, and same-dimension mismatches like K vs degC). Default is the same as `units`.
+   */
+  default_units?: string;
+  /**
+   * Floating-point precision of THIS variable and of the arithmetic over it, overriding the document-wide `domain.element_type` (esm-spec §11.3.1). It exists for the key/quantity split one document-wide precision cannot express: a relational model whose floating-point QUANTITIES are binary32 still has join keys and integer identifiers binary32 cannot represent (a ten-digit category code is ~2.26e9, 135x binary32's exact-integer limit of 2^24), so the keys declare `Float64` while the quantities follow the document. Precision propagates from the leaves: an operator evaluates at its operands' precision, a numeric literal adopts its context's, and an operator whose operands carry DIFFERENT precisions is an error naming both variables — never a silent widening. Omitted means the document's precision, which is unspecified when no document declares one and the root declares esm 2.4.0 or later (esm-spec §11.3.3).
+   */
+  element_type?: "Float32" | "Float64";
+  description?: string;
+  /**
+   * Arrayed-variable shape: ordered list of index-set names drawn from the document-scoped `index_sets` registry. Omitted or null indicates a scalar. REQUIRED for a parameter whose `update` is `schedule` or `remesh` — such a parameter is a buffer whose extent is fixed at setup and refilled on a discrete cadence, so its extent must be known ahead of time (RFC semiring-faq-unified-ir §6.1); an empty array is a valid (scalar) shape. A `data`-fed parameter MAY omit it: one that is the `from` of a `param_to_var` coupling onto a shaped parameter then takes that target's shape, and otherwise it is a scalar (esm-libraries-spec §4.7.3, esm-spec §8.5.1). An explicit empty array always declares a scalar buffer.
+   */
+  shape?: string[];
+  /**
+   * Optional free-form placement tag for a staggered quantity (e.g., "cell_center", "edge_normal", "x_face", "vertex"). Advisory metadata only; the index set a quantity lives on is given by `shape`. Omitted indicates no explicit placement.
+   */
+  location?: string;
+  /**
+   * Parameter-only: draw this parameter's value from a distribution instead of fixing it at `default`. Mutually exclusive with `default`. With no `update` it is drawn ONCE at setup (uncertainty quantification / ensembles); with `update.kind: "wiener"` it is redrawn every step with √dt scaling (a stochastic process, which makes the model an SDE).
+   */
+  distribution?:
+    | ({
+        [k: string]: unknown;
+      } & {
+        kind: "normal";
+        /**
+         * Mean. A number for a scalar parameter; an array for a vector-valued one, whose length MUST match the parameter's shape.
+         */
+        mean: number | [number, ...number[]];
+        /**
+         * Standard deviation of INDEPENDENT components — a number, or one entry per component. Mutually exclusive with `cov`.
+         */
+        std?: number | [number, ...number[]];
+        cov?: CovarianceMatrix;
+      })
+    | ({
+        [k: string]: unknown;
+      } & {
+        kind: "lognormal";
+        /**
+         * Mean of the underlying normal (log scale).
+         */
+        mu: number | [number, ...number[]];
+        /**
+         * Standard deviation of the underlying normal (log scale), for independent components. Mutually exclusive with `cov`.
+         */
+        sigma?: number | [number, ...number[]];
+        cov?: CovarianceMatrix;
+      })
+    | {
+        kind: "uniform";
+        low: number | [number, ...number[]];
+        high: number | [number, ...number[]];
+      };
+  /**
+   * Parameter-only: when this parameter refreshes and what it refreshes from. Absent means it never changes after setup.
+   */
+  update?: ParameterUpdate | [ParameterUpdate, ParameterUpdate, ...ParameterUpdate[]];
+  /**
+   * Lower bound on this variable's value (esm-spec §6.3.2, esm 2.1.0): a number in the variable's `units`, or a reference to another variable. A physical fact, not a solver instruction. Absent means unbounded below.
+   */
+  lb?: number | string;
+  /**
+   * Upper bound on this variable's value (esm-spec §6.3.2, esm 2.1.0): a number in the variable's `units`, or a reference to another variable. A physical fact, not a solver instruction. Absent means unbounded above.
+   */
+  ub?: number | string;
+};
+/**
+ * A row-major nested JSON array of numbers carrying a SHAPED variable's inline data (esm-spec §6.3, §6.6.2). Every axis is a JSON array and every leaf a number; the nesting depth and the per-axis lengths MUST match the variable's declared `shape` after metaparameter folding, and a mismatch is a load-time error — the same convention `from_file` data already follows (§6.6.5 convention 3). A SCALAR in the same position keeps its broadcast meaning (one value applied to every element).
+ */
+export type NumericArrayLiteral = (number | NumericArrayLiteral)[];
+/**
+ * Symmetric positive-semidefinite covariance matrix in row-major order: entry [i][j] is the covariance of components i and j. MUST be square, and its order MUST equal the length of the accompanying `mean` / `mu` vector and of the parameter's declared `shape`. A binding MUST reject a non-square, non-symmetric, or non-positive-semidefinite matrix at load with `distribution_covariance_invalid` rather than silently repairing it. This is how the format encodes correlated noise: one vector-valued parameter with a `cov`, instead of the opaque correlation-group tags the 0.x schema used and never gave a matrix for.
+ *
+ * @minItems 1
+ */
+export type CovarianceMatrix = [[number, ...number[]], ...[number, ...number[]][]];
+/**
+ * Declares WHEN a parameter refreshes and WHAT it refreshes from. A parameter with no `update` is a constant (or, with a `distribution`, is sampled once at setup). Six kinds. `wiener` is a driving stochastic process and takes no value form — it resamples the parameter's own `distribution`. The other five each take EXACTLY ONE value form: an `expression`, a `from` binding to a data source, or a registered `handler`. Together they subsume three constructs the 0.x format kept apart: the `brownian` variable type (now `wiener`), the `discrete` type with its `RefreshTrigger` (now `schedule` / `data` / `remesh`), and the `discrete_parameters` event lists with their `functional_affect` (now `condition` / `crossing`). This is also the sole seed of the DISCRETE cadence class in the dependency-partition pass (RFC semiring-faq-unified-ir §6.1): without it such inputs would be mis-seeded as CONST (never refresh) or CONTINUOUS (recompute every step).
+ */
+export type ParameterUpdate =
+  | {
+      kind: "wiener";
+    }
+  | ({
+      [k: string]: unknown;
+    } & {
+      kind: "schedule";
+      /**
+       * Explicit simulation times (the tstops) at which the parameter refreshes.
+       *
+       * @minItems 1
+       */
+      times?: [number, ...number[]];
+      /**
+       * Periodic refresh interval in simulation time units.
+       */
+      interval?: number;
+      /**
+       * Offset from t=0 for the first periodic refresh. Ignored when `interval` is absent.
+       */
+      initial_offset?: number;
+      /**
+       * The parameter's new value, computed symbolically when the update fires.
+       */
+      expression?: number | string | ExpressionNode;
+      from?: DataSourceBinding;
+      handler?: FunctionalUpdate;
+    })
+  | ({
+      [k: string]: unknown;
+    } & {
+      kind: "condition";
+      /**
+       * Mathematical expression: a number literal, a variable/parameter reference string, or an operator node.
+       */
+      when: number | string | ExpressionNode;
+      /**
+       * Mathematical expression: a number literal, a variable/parameter reference string, or an operator node.
+       */
+      expression?: number | string | ExpressionNode;
+      from?: DataSourceBinding1;
+      handler?: FunctionalUpdate1;
+    })
+  | ({
+      [k: string]: unknown;
+    } & {
+      kind: "crossing";
+      /**
+       * Mathematical expression: a number literal, a variable/parameter reference string, or an operator node.
+       */
+      when: number | string | ExpressionNode;
+      /**
+       * Which crossings count: positive-going (`up`), negative-going (`down`), or both (`any`, the default).
+       */
+      direction?: "up" | "down" | "any";
+      /**
+       * Mathematical expression: a number literal, a variable/parameter reference string, or an operator node.
+       */
+      expression?: number | string | ExpressionNode;
+      from?: DataSourceBinding2;
+      handler?: FunctionalUpdate2;
+    })
+  | ({
+      [k: string]: unknown;
+    } & {
+      kind: "data";
+      /**
+       * Key of the `data_sources` entry whose record advance drives this refresh. MUST resolve (`data_source_undefined`).
+       */
+      source: string;
+      /**
+       * Mathematical expression: a number literal, a variable/parameter reference string, or an operator node.
+       */
+      expression?: number | string | ExpressionNode;
+      from?: DataSourceBinding3;
+      handler?: FunctionalUpdate3;
+    })
+  | ({
+      [k: string]: unknown;
+    } & {
+      kind: "remesh";
+      /**
+       * Optional name of the remesh hook driving the refresh. Absent ⇒ refresh on any remesh event.
+       */
+      hook?: string;
+      /**
+       * Mathematical expression: a number literal, a variable/parameter reference string, or an operator node.
+       */
+      expression?: number | string | ExpressionNode;
+      from?: DataSourceBinding4;
+      handler?: FunctionalUpdate4;
+    });
+/**
+ * An operation in the expression AST.
+ */
+export type ExpressionNode = {
+  /**
+   * Operator name. TWO TIERS (esm-spec §4.2). (1) The CLOSED evaluable-core set — every binding's evaluator implements each one directly: `+ - * / ^`, the comparisons/booleans (`> < >= <= == != and or not`), the elementary functions (`exp log log10 sqrt abs sign sin cos tan asin acos atan atan2 sinh cosh tanh asinh acosh atanh gamma loggamma erf erfc min max floor ceil`), `ifelse`, the calculus form-ops `D` and `ic` (structural / equation-LHS use only), `Pre`, the boolean literals `true` and `false`, and the array/query ops (`faq makearray index broadcast reshape transpose concat enum const apply_expression_template`). (2) The OPEN rewrite-target tier — ANY other identifier: the spatial derivative `partial`, `integral`, or a user op such as `godunov_hamiltonian`. A rewrite-target op carries NO evaluator implementation and MUST be eliminated by a rewrite rule (§9.6) before evaluation. Loading is permissive — a file MAY load with rewrite-target ops still present (e.g. a coupling/scoping example that never simulates) — but one reaching evaluation/compilation without being lowered is rejected with `unlowered_operator`. The `pattern` only rejects malformed strings — it does NOT enforce membership in the core set, so the open tier stays expressible. The evaluable-core set is the ONLY set the format privileges. The array/query node `faq` is a FUNCTIONAL AGGREGATE QUERY (docs/content/rfcs/semiring-faq-unified-ir.md): a semiring reduction of a body over named index sets, carrying joins, filters and set semantics, so under `bool_and_or` + `distinct` it produces an INDEX SET rather than an array and reduces nothing. REMOVED ops (esm-spec §4.2 "Removed ops") are rejected BY NAME, at the wire boundary, with the hard error `removed_op` — NOT left to the open tier: each is a well-formed identifier, so the open rewrite-target tier would otherwise admit it and the document would load silently, failing much later as `unlowered_operator`, or never. The list: `arrayop` (removed at 0.8.0; use `faq`), and, removed at 2.0.0, `aggregate` (the pre-1.1.0 spelling of `faq`, a deprecated alias from 1.1.0; use `faq`), `fn`, `table_lookup`, `skolem`, `rank`, `argmin`, `argmax`, `intersect_polygon` and `polygon_intersection_area` (use the standard-library templates; the 2.0.0 codemod rewrites a 1.x document). The top-level `function_tables` block is rejected with the same code. DEPRECATED ops (esm-spec §4.2 "Deprecated ops"): `neg` (the word spelling of unary `-`) and `pow` (the word spelling of `^`) still load, but a loader rewrites each to its replacement at the wire boundary (`neg(x)` -> `-(x)`, `pow(x, n)` -> `^(x, n)`, a `broadcast` `fn` of `neg` -> `-`) and warns `deprecated_op` once per document; neither survives into the loaded document or the canonical form. A loader MUST also reject a document that spells `faq` while declaring esm < 1.1.0 (`faq_version_too_old`), the same version gate the top-level `solver` block follows. Since esm 2.4.0 (esm-spec §4.2, §9.6.12): the spellings `δ` and `∂` are admitted by this pattern because a loader READS them, at the wire boundary, as the defined operator `partial` (warning `deprecated_op`); so are `apply_expression_template` (read as `apply_operator`) and a `D` whose `wrt` is neither `t` nor the document's own `domain.independent_variable` (read as `partial`; one naming the independent variable is read as `wrt: "t"`).
+   */
+  op: string;
+  /**
+   * Stable node identity (RFC semiring-faq-unified-ir §6.1): an optional, author-assigned identifier that makes this expression node addressable as a vertex in the inter-node dependency DAG the partition pass walks. Its primary use is to be the referent of a derived index set: an `index_sets` entry of kind "derived" names, via `from_faq`, the index-set-producing `faq` node that materializes it — and it names it by this id. When present it MUST be unique among the expression nodes of its DOCUMENT — `index_sets` is a document-scoped registry, so a `from_faq` in it resolves against every model's nodes, and per-model uniqueness would leave a cross-model reference ambiguous. The build-time reference-resolution pass errors on a duplicate id and on a `from_faq` that names no node in the document. Absent ⇒ the node is addressed only by its structural path and cannot be the target of a `from_faq`. Purely additive: a file using no `id` validates and resolves exactly as before.
+   */
+  id?: string;
+  /**
+   * Optional author assertion on this node's cadence class, checked by the dependency-partition pass (RFC semiring-faq-unified-ir §6.1; CONFORMANCE_SPEC.md §5.7). A diagnostic/test hook ONLY — it changes no semantics. The pass derives every node's class from the data-dependency DAG (`class(node) = max` over inputs; `const ⊏ discrete ⊏ continuous`); when `expect_cadence` is present the pass errors if the DERIVED class disagrees with it. "const" = never changes, folded into the artifact (parameter / literal); "discrete" = changes only at discrete events, recomputed by the per-event handler (a `discrete` variable, e.g. loaded met / reloadable mesh); "continuous" = changes every step, evaluated in the hot per-step tree (integrated state `u`, or an explicit continuous-`t` forcing). Absent ⇒ no assertion. Purely additive: a file using no `expect_cadence` validates and partitions exactly as before.
+   */
+  expect_cadence?: "const" | "discrete" | "continuous";
+  /**
+   * Operand list. For most ops these are sub-expressions. Array ops use args for the input array operands (faq, broadcast, index, reshape, transpose, concat). makearray has no natural args and uses an empty array. For `D` and `partial` (esm-spec §4.2 "Arity of `D` and `partial`"): `args[0]` is always the differentiated operand; a STRUCTURAL `D` (`wrt` "t", or `wrt` absent) is strictly unary, while a `partial` (and a `D` with a spatial `wrt`, read as `partial`) MAY carry an unbounded number of TRAILING AUXILIARY OPERANDS after `args[0]` — the per-face boundary/halo data a discretization rule binds and consumes (§9.6.8). Trailing operands carry NO evaluator semantics and no per-position meaning assigned by this format; they are matched positionally by the consuming rule.
+   *
+   * @minItems 0
+   */
+  args: Expression[];
+  /**
+   * Differentiation axis of `D` or `partial` (esm-spec §4.2 "The derivative axis"). On `D` it is the time variable: absent means the literal `t`, and a `wrt` naming the document's own `domain.independent_variable` is also the time derivative (a loader reads it as `wrt: "t"`). A `D` whose `wrt` is anything else is read at load as `partial` (warning `deprecated_op`). On `partial` it names a spatial axis (e.g. "x", "lon"), never `t`: a `partial` is a defined operator with no evaluator, so it MUST be resolved by a definition (a discretization rule, esm-spec §9.6.8) before evaluation, else `unlowered_operator`. `wrt` also fixes the node's ARITY (esm-spec §4.2 "Arity of `D` and `partial`"): a `D` with `wrt` "t" (or absent) is STRICTLY UNARY, enforced by the `D` clause of this object's `allOf`; a `partial` MAY carry unbounded trailing auxiliary operands in `args[1..]`.
+   */
+  wrt?: string;
+  /**
+   * Scalar field naming a spatial axis (e.g. "x", "y", "z"). Admissible on any open-tier rewrite-target op; it is an ordinary axis-naming scalar field with NO privileged status. A `dim` value names a spatial coordinate STRUCTURALLY, independent of the enclosing `op` (esm-spec §4.9.1), and confers no dimensional rule on its op (the op's dimension is UNDETERMINABLE until lowered, §4.8.3/§4.8.4). PREFER `D` with `wrt` set to the axis. Custom rewrite-target ops MAY instead carry scheme parameters in `attrs`.
+   */
+  dim?: string;
+  /**
+   * Optional named scalar attributes for an OPEN rewrite-target op (esm-spec §4.2). Mirrors the role of the fixed `dim`/`side`/`wrt`/`var` slots that core ops use, but is open: a custom op (e.g. `godunov_hamiltonian`) carries its scheme parameters here. In a rewrite rule's `match`, an `attrs.<key>` whose value is a bare param name binds that param to the matched literal (esm-spec §9.6.1). Evaluable-core ops MUST NOT use `attrs`.
+   */
+  attrs?: {
+    [k: string]: unknown;
+  };
+  /**
+   * Integration variable for the integral operator: the name of the spatial dimension being integrated over (e.g., "x").
+   */
+  var?: string;
+  /**
+   * Lower integration bound for the integral operator. Any Expression: a numeric literal, a parameter reference, or an AST subtree. For a whole-domain integral both lower and upper are constants.
+   */
+  lower?: number | string | ExpressionNode;
+  /**
+   * Upper integration bound for the integral operator. Any Expression: a numeric literal, a parameter reference, the integration variable name (string) for a cumulative/partial integral, or an AST subtree.
+   */
+  upper?: number | string | ExpressionNode;
+  /**
+   * For faq: the result's index signature. Each entry is either a string (a symbolic index variable like "i", "j") or the integer 1 (a literal singleton dimension for reshape/broadcast). Mirrors SymbolicUtils.ArrayOp.output_idx.
+   */
+  output_idx?: (string | 1)[];
+  /**
+   * For faq: the scalar body evaluated at each index point. May reference index symbols declared in output_idx as well as additional (contracted) index symbols. Mirrors SymbolicUtils.ArrayOp.expr. A causal SELF-REFERENCE is admitted here and nowhere else: when this `faq` is the right-hand side of the equation that defines an array-shaped unknown V, the body may read `index(V, k - c)` — V itself, at a strictly earlier position along ONE of this node's output axes — and V is then materialized cell by cell, that axis outermost and ascending, each cell published before the axis advances. That is the format's only spelling for a recurrence; no `scan` / `fold` / `recur` operator exists and a binding MUST NOT add one. The recurrence, its axis and its maximum lag are all DERIVED from the read, so nothing is declared and this schema gains no field: what makes a self-read legal is a constraint between this node and the equation containing it, which JSON Schema cannot express, so it is enforced by structural validation (`recurrence_not_wellfounded`, `recurrence_unsupported_form`). See esm-spec §4.3.1.1, CONFORMANCE_SPEC §5.19, and docs/content/rfcs/causal-self-reference-recurrence.md.
+   */
+  expr?: number | string | ExpressionNode;
+  /**
+   * For faq: the reduction operator applied to any index symbol that appears in expr but not in output_idx. Default is "+". This names only the ⊕ operator; it is a shorthand retained for files that omit "semiring" (⊕ = reduce, ⊗ = "*"). When "semiring" is present it supersedes "reduce".
+   */
+  reduce?: "+" | "*" | "max" | "min";
+  /**
+   * For faq: the named semiring (⊕, ⊗) that parameterizes the reduction (RFC semiring-faq-unified-ir §5.1). A closed, exhaustive registry — adding a semiring is a spec change, not a per-file extension. Absent ⇒ "sum_product", which reproduces today's einsum / sum-of-products semantics exactly (the strict-superset promise). The ⊕ operator, the ⊗ operator, and BOTH identity elements (the value of an empty ⊕-reduction and an empty ⊗-product) are fixed by the registry table and MUST NOT be written into the file: sum_product (+,0;×,1), max_product (max,-∞;×,1), min_sum (min,+∞;+,0), max_sum (max,-∞;+,0), bool_and_or (∨,false;∧,true).
+   */
+  semiring?: "sum_product" | "max_product" | "min_sum" | "max_sum" | "bool_and_or";
+  /**
+   * For faq: optional map from index symbol name to the range it iterates over. Each value is EITHER (a) a dense integer tuple — a 2-element array [start, stop] (unit step) or a 3-element array [start, step, stop], as today, mirroring SymbolicUtils.ArrayOp.ranges — entries MAY be metaparameter expressions folded to concrete integers at load (esm-spec §9.7.6); OR (b) a reference to a declared index set (RFC semiring-faq-unified-ir §5.2): an object { "from": <index_sets key> }, optionally with "of": [parent index names] for a ragged / dependent inner set (e.g. the edges of cell "i"). Indices not present are inferred from the domain / operand shapes at runtime.
+   */
+  ranges?: {
+    [k: string]:
+      | [MetaparameterExpression, MetaparameterExpression]
+      | [MetaparameterExpression, MetaparameterExpression, MetaparameterExpression]
+      | {
+          /**
+           * Name of a declared index set: a key in the document-scoped top-level index_sets registry. The resolver MUST error on an undeclared name; no implicit interval is inferred, so a typo cannot silently become an empty set.
+           */
+          from: string;
+          /**
+           * Parent index name(s) for a ragged / dependent inner set: the enumeration depends on these outer indices (e.g. { "from": "edges_of_cell", "of": ["i"] } iterates the POSITIONS k in 1…offsets[i] of cell i's edges, and the body gathers each edge as index(values, i, k); esm-spec §4.3.1 "Ragged ranges").
+           */
+          of?: string[];
+        };
+  };
+  /**
+   * For faq: optional value-equality combination of factors by key columns — an inner equi-join (RFC semiring-faq-unified-ir §5.3), subsuming ESI join and making connectivity gathers first-class. Each entry is a join clause whose "on" lists one or more key-column pairs [left, right]; a ⊗-product term is contributed only for index combinations whose key columns are equal on EVERY listed pair, and an unmatched row contributes the additive identity (the empty ⊕-reduction value), adding nothing under any semiring. Inner-only — there is no outer/left variant; many-to-many is defined, not an error (m·n product terms, each a ⊗-term into the enclosing ⊕-reduction); key columns must be exact-equality types (integer IDs or categorical members compared by Unicode code point) — floating-point join keys are forbidden. Absent ⇒ factors combine only by shared index name (positional einsum), exactly as today. A key column may name a loop symbol, an index set, or a genuine 1-D DATA COLUMN, and the resolved match set DRIVES enumeration rather than merely testing it (CONFORMANCE_SPEC §5.5.8).
+   */
+  join?: ({
+    [k: string]: unknown;
+  } & {
+    /**
+     * The key-column pairs to equi-join on. Each pair is a 2-element array [left, right] naming the two factor key columns whose values must compare equal. At least one pair is required. Each name resolves, in this order (CONFORMANCE_SPEC §5.5.8): a LOOP SYMBOL of this node, or the INDEX SET one of its ranges draws {from} — key values are that set's declared members / integer IDs; otherwise a DATA COLUMN, a declared 1-D variable whose single shape index set names one of this node's ranges, whose values are read as data (the relational-port spelling: one table's sourceTypeID column against another's). Listing several pairs over the same two loop symbols is ONE composite key — a combination is admitted iff every listed pair agrees, i.e. tuple equality on the key components, not several independent gates. The match set is built ONCE per node and DRIVES enumeration exactly as an `overlap` gate's candidate set does, so the contraction costs O(|matches|) rather than O(|left|*|right|), and an output position with no match takes the semiring identity.
+     *
+     * @minItems 1
+     */
+    on?: [[string, string], ...[string, string][]];
+    /**
+     * The two RANGE SYMBOLS this clause's `on` pairs are read at, as [left, right] — the answer to the one question a pair of column names cannot settle. A key column is normally resolved to a loop symbol through its declared AXIS, which is unique for a join between two distinct relations; when a node draws ONE index set with SEVERAL of its ranges (a relation joined to ITSELF: the prefix-scan shape of esm-spec §4.3.1, now with a value-equality gate instead of a `filter`) the axis names two or more candidate symbols and the pair alone does not say which side is which. Absent ⇒ the DEFAULT side assignment: with exactly two candidates the left key is read at the earlier one in canonical range order (`output_idx` order, then the contracted symbols ascending) and the right key at the later; with three or more, resolution is REFUSED and this field is required. Present ⇒ every pair in the clause is read left-at-syms[0], right-at-syms[1], and a key whose axis the named symbol does not draw — or which names a different range symbol outright — is a build error. Both entries MUST name ranges of this node. These name symbols the node BINDS, not variable references, so flattening's dot-namespacing and `variable_map` renaming leave them alone (CONFORMANCE_SPEC §5.5.8).
+     *
+     * @minItems 2
+     * @maxItems 2
+     */
+    syms?: [string, string];
+    /**
+     * Spatial OVERLAP gate — the alternative to an `on` value-equality gate (CONFORMANCE_SPEC §5.5). Replaces uniform-grid bin-equality with envelope candidacy: a contracted (src_pos, tgt_pos) tuple is admitted iff the two range positions are in a broad-phase candidate set computed once from two envelope factor arrays. The narrow phase (exact rectangle / polygon test) stays as the `faq`'s `filter`; this gate is ONLY the conservative broad phase, so the materialized result is identical to the full-product path. The candidate set also DRIVES enumeration of the `faq` it is attached to — ANY `faq`, an ordinary dense reduction as much as an index-set-producing `distinct` producer, and either side may be the keyed/output one; an output position with no candidate pair is filled with the semiring identity (CONFORMANCE_SPEC §5.5.6 Join admission).
+     */
+    overlap?: {
+      /**
+       * The QUERY-side envelope factors: const-array factor names interpreted as per-position envelopes. Arity 4 → rectangles [xmin, ymin, xmax, ymax]; arity 2 → points [x, y] (degenerate envelope (x, y, x, y)); arity 1 → a [pos, verts, coord] 3-D ring factor reduced to its axis-aligned bbox. These factors share a 1-D shape index set which names the source loop symbol.
+       *
+       * @minItems 1
+       */
+      src_env: [string, ...string[]];
+      /**
+       * The INDEXED (cell) side envelope factors, e.g. ["W","S","E","N"]. Same arity rules as src_env, chosen independently. These factors share a 1-D shape index set which names the target loop symbol.
+       *
+       * @minItems 1
+       */
+      tgt_env: [string, ...string[]];
+      /**
+       * Inflates BOTH envelopes of a pair OUTWARD by eps (xmin−=eps, ymin−=eps, xmax+=eps, ymax+=eps) before the intersection test. The broad-phase predicate is a CLOSED per-axis AABB test (edge-touching admitted). Absent ⇒ 0.0.
+       */
+      eps?: number;
+    };
+  })[];
+  /**
+   * For faq: optional boolean predicate Expression that restricts which index combinations contribute a ⊗-product term to the reduction (RFC semiring-faq-unified-ir §5.3 / §7.2). May reference any index symbol in scope (an entry of output_idx or a contracted index). Combinations for which the predicate evaluates false contribute the additive identity (the empty ⊕-reduction value) — the explicit way to express a guarded sum or a "keep unmatched with a default", as opposed to a join mode.
+   */
+  filter?: number | string | ExpressionNode;
+  /**
+   * For faq: when true, the node has set semantics (dedup) and is index-set-producing — it materializes a data-derived index set rather than an array (RFC semiring-faq-unified-ir §5.5). Only meaningful under the `bool_and_or` semiring (the relational specialization, §5.1); combined with `key`, it enumerates the unique keys (e.g. the unique edges discovered from a face→vertex relation) and exposes the result as a `kind:"derived"` index set (§5.2) that a downstream geometric `faq` consumes. The output order is fixed by the normative determinism rules (§5.7): sort by the total tuple order, then drop adjacent duplicates — never first-seen / insertion order. Absent ⇒ false (ordinary array-producing reduction), exactly as today.
+   */
+  distinct?: boolean;
+  /**
+   * For faq: optional key naming each member an index-set-producing (`distinct`) node emits (RFC semiring-faq-unified-ir §5.5): a scalar integer-valued expression, e.g. a composite key built with the `pair_key` / `edge_key` templates of lib/relational.esm (an undirected edge keyed on (min(u,v), max(u,v)); a directed one preserves order), so the same member is named identically across bindings (§5.7). The members are emitted in ascending key order; dense ranks then come from the `rank_of` / `rank_of_set` templates. Floats are forbidden in keys (§5.7 / §A.5) — keys are integer or categorical ids; a NaN key is `value_invention_key_out_of_range`.
+   */
+  key?: number | string | ExpressionNode;
+  /**
+   * For makearray: list of sub-region boxes of the output array. Each region is an array of [start, stop] pairs, one per output dimension. The nth region is filled with the nth entry of values. Overlapping regions are permitted; later regions overwrite earlier ones. Bound pairs MAY be metaparameter expressions folded to concrete integers at load (esm-spec §9.7.6). Mirrors SymbolicUtils.ArrayMaker.regions.
+   */
+  regions?: [
+    [MetaparameterExpression, MetaparameterExpression],
+    ...[MetaparameterExpression, MetaparameterExpression][]
+  ][];
+  /**
+   * For makearray: list of expressions, one per entry in regions. Each value may be a scalar expression (broadcast across the region) or an array-valued expression whose shape matches the region (excluding singleton dimensions). Mirrors SymbolicUtils.ArrayMaker.values.
+   */
+  values?: Expression[];
+  /**
+   * For reshape: the target shape. Each entry is either an integer (a concrete length) or a string (a symbolic dimension reference).
+   *
+   * @minItems 1
+   */
+  shape?: [number | string, ...(number | string)[]];
+  /**
+   * For transpose: optional axis permutation. A list of 0-based axis indices giving the new order. If omitted, the matrix-transpose convention is used (reverse axes).
+   */
+  perm?: number[];
+  /**
+   * For concat: the 0-based axis along which to concatenate the operand arrays. All operands must have identical shape on every other axis.
+   */
+  axis?: number;
+  /**
+   * For broadcast: the name of the scalar operator to apply element-wise to the operands in args (esm-spec.md §4.3.4). `{op: 'broadcast', fn: F, args: A}` means exactly what `{op: F, args: A}` means, applied element-wise — so a ONE-operand broadcast applies `fn` UNARILY (`broadcast(fn:'-',[x])` is `-x`), and MUST NOT be treated as the identity on its operand. The value MUST be an ExpressionNode op name drawn from the closed SCALAR subset — the pointwise ops: arithmetic (`+ - * / ^ neg`), elementary functions (`exp log log10 sqrt abs sign floor ceil sin cos tan asin acos atan sinh cosh tanh asinh acosh atanh gamma loggamma erf erfc atan2 min max`), comparisons (`== != < <= > >=`), logical connectives (`and or not`), and `ifelse`. It may NOT name a non-pointwise op (`faq makearray index broadcast reshape transpose concat D partial integral ic Pre const true false enum apply_operator`), and `args.length` MUST satisfy the named operator's §4.2 arity. Bindings MUST reject a violation — including an absent `fn`, for which there is no default — with diagnostic 'invalid_broadcast_fn'; loading MUST fail. This is a VALUE constraint the schema deliberately does not enum-enforce, for the same reason `op` is not enum-enforced: the admissible set is fixed by the file's declared `esm` version, and the check must also cover arity, which a schema `enum` cannot express.
+   */
+  fn?: string;
+  /**
+   * For apply_expression_template: the id of an `expression_templates` entry declared in the same component (esm-spec.md §9.6 / docs/rfcs/ast-expression-templates.md). Bindings MUST reject references to undeclared template names at file-load time with diagnostic 'operator_unknown_definition'.
+   */
+  name?: string;
+  /**
+   * For const: the inline literal value carried by this expression node (any JSON number, integer, or nested array thereof; `args` MUST be empty). For the 'bc' op with kind 'constant'/'dirichlet': the boundary value — a number, a parameter/variable-reference string, or an Expression AST node.
+   */
+  value?: {
+    [k: string]: unknown;
+  };
+  /**
+   * For const only: the declared units of the constant's `value`, resolved against the esm-spec §4.8.1 registry with the §4.8.2 grammar exactly as a variable's `units` are. A unit-bearing constant has that dimension and exact scale in dimensional analysis (esm-spec §4.8.5); a `const` without `units`, like a bare numeric literal, stays undeterminable. The numeric value is never checked against the units. Legal on no other op. Arrives at esm 1.2.0 (`const_units_version_too_old`).
+   */
+  units?: string;
+  /**
+   * For apply_expression_template: a map from each parameter name declared by the referenced template to the Expression bound to that parameter. Every entry of the template's `params` MUST appear as a key; extra keys are rejected at load time with diagnostic 'operator_bindings_mismatch'. Values may be numeric literals, variable name references (strings), or arbitrary Expression ASTs (full subtrees). `args` MUST be empty for an apply_expression_template node — the parameter values live here.
+   */
+  bindings?: {
+    [k: string]: Expression;
+  };
+};
+/**
+ * Mathematical expression: a number literal, a variable/parameter reference string, or an operator node.
+ */
+export type Expression = number | string | ExpressionNode;
+/**
+ * A load-time integer expression over metaparameters (esm-spec §9.7.6): an integer literal, a declared metaparameter name, or `{op: +|-|*|/, args: [...]}` over metaparameter expressions (unary `-` allowed). Folded to a concrete integer at load with exact 64-bit arithmetic; `/` MUST divide exactly and overflow is an error (`metaparameter_type_error`). Admissible in structural integer sites (`index_sets` interval `size`, `faq` dense `ranges` tuple entries, `makearray` `regions` bound pairs) AND as an import-edge / subsystem-edge binding VALUE, whose free names resolve in the importing document's metaparameter scope.
+ */
+export type MetaparameterExpression =
+  | number
+  | string
+  | {
+      op: "+" | "-" | "*" | "/";
+      /**
+       * @minItems 1
+       */
+      args: [MetaparameterExpression, ...MetaparameterExpression[]];
+    };
+/**
+ * One native axis of a `DataLoaderSelect`. The vocabulary is shared with the projection-pushdown gate template (CONFORMANCE_SPEC §5.5): "all" keeps the axis whole; `fixed` takes one index and DROPS the axis; `range` takes a half-open strided window and keeps it; `gated_by` names a `derived` index set whose value-invention members become the axis, which DEFERS the fetch until those members exist.
+ */
+export type DataSourceSelectAxis =
+  | "all"
+  | {
+      /**
+       * A single 0-based native index.
+       */
+      fixed: number | [number];
+    }
+  | {
+      range: {
+        /**
+         * Inclusive first index (default 0). A string names a `metaparameters` entry and resolves to its closed value (esm-spec §9.7.6).
+         */
+        start?: number | string;
+        /**
+         * Exclusive last index. A string names a `metaparameters` entry and resolves to its closed value (esm-spec §9.7.6), so a prefix is declared in the model's own terms (`W[0:N_SRC]`) rather than as a repeated literal that can drift from the index set sized by the same metaparameter.
+         */
+        stop: number | string;
+        /**
+         * Stride (default 1; MUST be >= 1).
+         */
+        step?: number | string;
+      };
+    }
+  | {
+      /**
+       * Name of a `kind: "derived"` index set. The axis becomes that set's materialised members in canonical (sorted) member order (CONFORMANCE_SPEC §5.5, Hook 2), so only the rows the model can reach are ever read.
+       */
+      gated_by: string;
+    };
+/**
+ * Trigger specification for a discrete event.
+ */
+export type DiscreteEventTrigger =
+  | {
+      type: "condition";
+      expression: Expression;
+    }
+  | {
+      type: "periodic";
+      /**
+       * Interval in simulation time units.
+       */
+      interval: number;
+      /**
+       * Offset from t=0 for the first firing.
+       */
+      initial_offset?: number;
+    }
+  | {
+      type: "preset_times";
+      /**
+       * Array of simulation times at which to fire.
+       *
+       * @minItems 1
+       */
+      times: [number, ...number[]];
+    };
+/**
+ * A single scalar check against a model variable at a specific (variable, time) point. PDE-aware variants pin a spatial point via `coords`, or reduce the field to a scalar via `reduce` (domain-integral, mean, max, min, or error-norm). `coords` and `reduce` are mutually exclusive; if neither is given the assertion is pointwise and is valid only on a variable declared without a `shape` or on an element name such as `u[1]` (esm-spec §6.6.5). Error-norm reductions (L2_error, Linf_error) require `reference`.
+ */
+export type Assertion = {
+  [k: string]: unknown;
+} & {
+  /**
+   * Name of the variable or species to check. Use the local name (e.g., "O3") or a scoped reference relative to this component (e.g., "subsystem.X").
+   */
+  variable: string;
+  /**
+   * Simulation time at which to evaluate the assertion. Must lie within [time_span.start, time_span.end].
+   */
+  time: number;
+  /**
+   * Expected scalar value of the variable at the given time.
+   */
+  expected?: number;
+  tolerance?: Tolerance2;
+  /**
+   * Spatial-point evaluation: map from a spatial index-set / dimension name (e.g., "x", "lon") to the numeric coordinate at which to sample the field. All keys MUST be names of index sets the field is defined over. Mutually exclusive with `reduce`.
+   */
+  coords?: {
+    [k: string]: number;
+  };
+  /**
+   * Domain reduction: collapse the spatial field to a single scalar before comparison. `integral`/`mean`/`max`/`min` are pure reductions; `L2_error`/`Linf_error` require a `reference` solution and compute ||u_actual - u_reference||_norm. Mutually exclusive with `coords`.
+   */
+  reduce?: "integral" | "mean" | "max" | "min" | "L2_error" | "Linf_error";
+  /**
+   * Reference (analytic or precomputed) solution required by error-norm reductions. Either an inline Expression evaluated over the component's domain coordinates, or a from_file shape pointing at a precomputed snapshot.
+   */
+  reference?:
+    | Expression
+    | {
+        type: "from_file";
+        path: string;
+        format?: string;
+      };
+} & {
+  /**
+   * Name of the variable or species to check. Use the local name (e.g., "O3") or a scoped reference relative to this component (e.g., "subsystem.X").
+   */
+  variable: string;
+  /**
+   * Simulation time at which to evaluate the assertion. Must lie within [time_span.start, time_span.end].
+   */
+  time: number;
+  /**
+   * Expected scalar value of the variable at the given time.
+   */
+  expected?: number;
+  tolerance?: Tolerance2;
+  /**
+   * Spatial-point evaluation: map from a spatial index-set / dimension name (e.g., "x", "lon") to the numeric coordinate at which to sample the field. All keys MUST be names of index sets the field is defined over. Mutually exclusive with `reduce`.
+   */
+  coords?: {
+    [k: string]: number;
+  };
+  /**
+   * Domain reduction: collapse the spatial field to a single scalar before comparison. `integral`/`mean`/`max`/`min` are pure reductions; `L2_error`/`Linf_error` require a `reference` solution and compute ||u_actual - u_reference||_norm. Mutually exclusive with `coords`.
+   */
+  reduce?: "integral" | "mean" | "max" | "min" | "L2_error" | "Linf_error";
+  /**
+   * Reference (analytic or precomputed) solution required by error-norm reductions. Either an inline Expression evaluated over the component's domain coordinates, or a from_file shape pointing at a precomputed snapshot.
+   */
+  reference?:
+    | Expression
+    | {
+        type: "from_file";
+        path: string;
+        format?: string;
+      };
+};
+/**
+ * One axis of a parameter sweep: exactly one of values or range must be given.
+ */
+export type SweepDimension = {
+  /**
+   * Name of the parameter to vary (local to this component).
+   */
+  parameter: string;
+  /**
+   * Enumerated values to use for this axis.
+   *
+   * @minItems 1
+   */
+  values?: [number, ...number[]];
+  range?: SweepRange;
+} & SweepDimension1 & {
+    /**
+     * Name of the parameter to vary (local to this component).
+     */
+    parameter: string;
+    /**
+     * Enumerated values to use for this axis.
+     *
+     * @minItems 1
+     */
+    values?: [number, ...number[]];
+    range?: SweepRange;
+  } & SweepDimension1;
+export type SweepDimension1 =
+  | {
+      [k: string]: unknown;
+    }
+  | {
+      [k: string]: unknown;
+    };
+/**
+ * A plot specification associated with an analysis. Only structural information is recorded — axes, series selection, and value reductions. Styling (colors, fonts, legends, themes) is the viewer's concern. PDE-aware plot types `field_slice` and `field_snapshot` visualize spatial fields at a fixed time; `x` (and `y` for snapshots) name domain dimensions, the variable value becomes the y / color channel, and any non-plotted spatial dimension MUST be pinned in `pinned_coords`.
+ */
+export type Plot = {
+  /**
+   * Identifier unique within this analysis's plots array.
+   */
+  id: string;
+  type: "line" | "scatter" | "heatmap" | "field_slice" | "field_snapshot";
+  description?: string;
+  x: PlotAxis;
+  /**
+   * Y-axis specification. May be a single PlotAxis, or an array of PlotAxis for inline multi-series line/scatter plots (alternative to the `series` field for the common case of plotting several variables against a shared x-axis).
+   */
+  y: PlotAxis | [PlotAxis, ...PlotAxis[]];
+  value?: PlotValue;
+  /**
+   * Multiple named series for line or scatter plots. Ignored for heatmap and field plots.
+   */
+  series?: PlotSeries[];
+  /**
+   * Required for field_slice and field_snapshot: simulation time at which to extract the spatial field. Must lie within the analysis's time_span.
+   */
+  at_time?: number;
+  /**
+   * Required for field_slice and field_snapshot when the component domain has more spatial dimensions than the plot's spatial axes (1 for field_slice, 2 for field_snapshot). Maps each non-plotted spatial dimension name to the numeric coordinate at which to slice. Keys MUST be names of dimensions in component.domain.spatial that are not used by `x` (or `y` for field_snapshot).
+   */
+  pinned_coords?: {
+    [k: string]: number;
+  };
+  /**
+   * Optional iso-levels to overlay as contour lines on a field plot (field_slice / field_snapshot / heatmap). Each number is a value of the plotted field at which to draw a contour line — e.g. [0] draws the zero level-set front. Purely a viewer overlay; ignored for line/scatter.
+   */
+  contours?: number[];
+};
+/**
+ * A reaction-system parameter — rate constant, temperature, photolysis rate. Carries the same value machinery as a model `parameter`: a fixed `default`, or a `distribution`, with an optional `update` saying when it refreshes.
+ */
+export type Parameter = {
+  units?: string;
+  default?: number;
+  /**
+   * Units of the default value, if different from the declared units field. See ModelVariable.default_units for semantics.
+   */
+  default_units?: string;
+  description?: string;
+  /**
+   * Arrayed-variable shape: ordered list of index-set names drawn from the document-scoped `index_sets` registry. Omitted or null indicates a scalar. REQUIRED for a parameter whose `update` is `schedule` or `remesh` — such a parameter is a buffer whose extent is fixed at setup and refilled on a discrete cadence, so its extent must be known ahead of time (RFC semiring-faq-unified-ir §6.1); an empty array is a valid (scalar) shape. A `data`-fed parameter MAY omit it: one that is the `from` of a `param_to_var` coupling onto a shaped parameter then takes that target's shape, and otherwise it is a scalar (esm-libraries-spec §4.7.3, esm-spec §8.5.1). An explicit empty array always declares a scalar buffer.
+   */
+  shape?: string[];
+  /**
+   * Draw this parameter's value from a distribution instead of fixing it at `default`. Mutually exclusive with `default`.
+   */
+  distribution?:
+    | ({
+        [k: string]: unknown;
+      } & {
+        kind: "normal";
+        /**
+         * Mean. A number for a scalar parameter; an array for a vector-valued one, whose length MUST match the parameter's shape.
+         */
+        mean: number | [number, ...number[]];
+        /**
+         * Standard deviation of INDEPENDENT components — a number, or one entry per component. Mutually exclusive with `cov`.
+         */
+        std?: number | [number, ...number[]];
+        cov?: CovarianceMatrix;
+      })
+    | ({
+        [k: string]: unknown;
+      } & {
+        kind: "lognormal";
+        /**
+         * Mean of the underlying normal (log scale).
+         */
+        mu: number | [number, ...number[]];
+        /**
+         * Standard deviation of the underlying normal (log scale), for independent components. Mutually exclusive with `cov`.
+         */
+        sigma?: number | [number, ...number[]];
+        cov?: CovarianceMatrix;
+      })
+    | {
+        kind: "uniform";
+        low: number | [number, ...number[]];
+        high: number | [number, ...number[]];
+      };
+  /**
+   * When this parameter refreshes and what it refreshes from.
+   */
+  update?: ParameterUpdate | [ParameterUpdate, ParameterUpdate, ...ParameterUpdate[]];
+};
+/**
+ * A single coupling rule connecting models or reaction systems. A `data_sources` entry is not a component and cannot appear as a coupling endpoint; external data enters through a parameter's `update`.
+ */
+export type CouplingEntry =
+  CouplingOperatorCompose | CouplingCouple | CouplingVariableMap | CouplingCallback | CouplingEvent | CouplingImport;
+/**
+ * Translation target: a simple variable reference string or an object with var and factor.
+ */
+export type TranslateTarget =
+  | string
+  | {
+      var: string;
+      factor?: number;
+    };
+/**
+ * Replace a parameter in one system with a variable from another.
+ */
+export type CouplingVariableMap = {
+  type: "variable_map";
+  /**
+   * Source variable (scoped reference, e.g., "GEOSFP.T").
+   */
+  from: string;
+  /**
+   * Target parameter (scoped reference, e.g., "SuperFast.T").
+   */
+  to: string;
+  /**
+   * How the mapping is applied: one of the named transforms, or an Expression evaluated on the source value(s) in the flattened coupled system's scope (spec §8.6/§10.4/§10.5 — the regridding form; the expression must reference the entry's `from` variable via a fully-scoped reference and may reference any other in-scope variable, e.g. build-once overlap weights in the receiving component; `apply_expression_template` invocations are legal and resolve at load per §9.6.4 — eager references expand, the rest survive and denote their expansion). The Expression form is an operator node: the degenerate bare-reference and literal Expression spellings are not admissible here (the named string transforms already cover bare replacement, and the string space is reserved for them).
+   */
+  transform: ("param_to_var" | "identity" | "additive" | "multiplicative" | "conversion_factor") | ExpressionNode;
+  /**
+   * Scaling coefficient applied by a scaling transform (additive, multiplicative, conversion_factor). Not permitted with param_to_var, identity, or an Expression transform, which replace/assign/compute without a separate scaling slot.
+   */
+  factor?: number;
+  /**
+   * Strategy for mapping between 0D and spatial systems.
+   */
+  lifting?: "pointwise" | "broadcast" | "mean" | "integral";
+  /**
+   * Map from a target system referenced by this coupling entry to the template-library imports registered into THAT component's template scope (esm-spec §9.7.10) — assembler-chosen discretization for a PDE component as it is wired into the assembly. Each key MUST name a model/reaction-system this entry references (operator_inject_target_unknown otherwise; the `variable_map` reference fields are `from`/`to`); a key resolving to neither a model nor a reaction system is operator_inject_target_not_component -- which from 1.0.0 is also how a key naming a `data_sources` entry is reported, since a data source is not a component and the separate template_inject_target_is_loader code is retired. Values use the §9.7.2 entry shape. Load-time only; consumed by the §9.6.3 fixpoint; does not survive parse→emit.
+   */
+  operator_imports?: {
+    [k: string]: TemplateImport[];
+  };
+  /**
+   * DEPRECATED ALIAS (since esm 2.4.0) of `operator_imports`, read with the warning `deprecated_field`. Map from a target system referenced by this coupling entry to the template-library imports registered into THAT component's template scope (esm-spec §9.7.10) — assembler-chosen discretization for a PDE component as it is wired into the assembly. Each key MUST name a model/reaction-system this entry references (operator_inject_target_unknown otherwise; the `variable_map` reference fields are `from`/`to`); a key resolving to neither a model nor a reaction system is operator_inject_target_not_component -- which from 1.0.0 is also how a key naming a `data_sources` entry is reported, since a data source is not a component and the separate template_inject_target_is_loader code is retired. Values use the §9.7.2 entry shape. Load-time only; consumed by the §9.6.3 fixpoint; does not survive parse→emit.
+   */
+  expression_template_imports?: {
+    [k: string]: TemplateImport[];
+  };
+  description?: string;
+};
+/**
+ * Cross-system event involving variables from multiple coupled systems.
+ */
+export type CouplingEvent = {
+  type: "event";
+  /**
+   * Whether this is a continuous or discrete event.
+   */
+  event_type: "continuous" | "discrete";
+  /**
+   * Human-readable identifier.
+   */
+  name?: string;
+  /**
+   * Condition expressions (zero-crossing for continuous, boolean for discrete).
+   */
+  conditions?: Expression[];
+  /**
+   * Trigger specification for a discrete event.
+   */
+  trigger?:
+    | {
+        type: "condition";
+        expression: Expression;
+      }
+    | {
+        type: "periodic";
+        /**
+         * Interval in simulation time units.
+         */
+        interval: number;
+        /**
+         * Offset from t=0 for the first firing.
+         */
+        initial_offset?: number;
+      }
+    | {
+        type: "preset_times";
+        /**
+         * Array of simulation times at which to fire.
+         *
+         * @minItems 1
+         */
+        times: [number, ...number[]];
+      };
+  /**
+   * Affect equations. Required: esm 1.0.0 removed the `functional_affect` alternative, so `affects` is the only affect channel. Every LHS MUST name an unknown (`event_affects_parameter` otherwise).
+   */
+  affects: AffectEquation[];
+  affect_neg?: null | AffectEquation[];
+  root_find?: "left" | "right";
+  reinitialize?: boolean;
+  /**
+   * Map from a target system referenced by this coupling entry to the template-library imports registered into THAT component's template scope (esm-spec §9.7.10) — assembler-chosen discretization for a PDE component as it is wired into the assembly. Each key MUST name a model/reaction-system this entry references (operator_inject_target_unknown otherwise); a key resolving to neither a model nor a reaction system is operator_inject_target_not_component -- which from 1.0.0 is also how a key naming a `data_sources` entry is reported, since a data source is not a component and the separate template_inject_target_is_loader code is retired. Values use the §9.7.2 entry shape. Load-time only; consumed by the §9.6.3 fixpoint; does not survive parse→emit.
+   */
+  operator_imports?: {
+    [k: string]: TemplateImport[];
+  };
+  /**
+   * DEPRECATED ALIAS (since esm 2.4.0) of `operator_imports`, read with the warning `deprecated_field`. Map from a target system referenced by this coupling entry to the template-library imports registered into THAT component's template scope (esm-spec §9.7.10) — assembler-chosen discretization for a PDE component as it is wired into the assembly. Each key MUST name a model/reaction-system this entry references (operator_inject_target_unknown otherwise); a key resolving to neither a model nor a reaction system is operator_inject_target_not_component -- which from 1.0.0 is also how a key naming a `data_sources` entry is reported, since a data source is not a component and the separate template_inject_target_is_loader code is retired. Values use the §9.7.2 entry shape. Load-time only; consumed by the §9.6.3 fixpoint; does not survive parse→emit.
+   */
+  expression_template_imports?: {
+    [k: string]: TemplateImport[];
+  };
+  description?: string;
+};
+/**
+ * A named index set (RFC semiring-faq-unified-ir §5.2): the declaration shape for an iteration domain referenced from a `faq` range via { "from": <name> }. Covers grid axes and categorical dimensions under one shape. Exactly one of four kinds, each requiring its own fields.
+ */
+export type IndexSet = {
+  /**
+   * Which of the four index-set forms this entry is. "interval": a dense [1..size] grid axis. "categorical": an explicit enumeration of members. "derived": a data-derived set materialized from an index-set-producing node (a `distinct` `faq`, or an `intersect_polygon` ring leaf whose clipped ring has a data-dependent vertex count, §8.1). "ragged": a per-parent (dependent) inner set backed by an `offsets` per-parent length factor and a padded `values` member factor; a `faq` range over it binds the POSITION k in 1…offsets[parent] (esm-spec §4.3.1 "Ragged ranges").
+   */
+  kind: "interval" | "categorical" | "derived" | "ragged";
+  /**
+   * interval: marks this axis as a RECORD AXIS (esm-spec §8.5.1). A data-fed parameter whose record shape (its declared `shape`, or for a shapeless parameter the declared `shape` of each `param_to_var` target) begins with a record axis receives two records per query time — the record at or before t and its successor, stacked along this axis — and otherwise one. `size` MUST be 2 (`record_axis_invalid`). A record axis must be the FIRST entry of any data-fed record shape it appears in (`record_axis_misplaced`), and a parameter whose record shape begins with one must draw from a source with a `temporal.start` (`record_axis_time_invariant_source`). Otherwise a record axis is an ordinary interval of size 2. Legal only when kind is "interval". false is the same declaration as absent everywhere (they merge at a mount, esm-spec §4.7); true against either is subsystem_index_set_conflict.
+   */
+  records?: boolean;
+  /**
+   * A load-time integer expression over metaparameters (esm-spec §9.7.6): an integer literal, a declared metaparameter name, or `{op: +|-|*|/, args: [...]}` over metaparameter expressions (unary `-` allowed). Folded to a concrete integer at load with exact 64-bit arithmetic; `/` MUST divide exactly and overflow is an error (`metaparameter_type_error`). Admissible in structural integer sites (`index_sets` interval `size`, `faq` dense `ranges` tuple entries, `makearray` `regions` bound pairs) AND as an import-edge / subsystem-edge binding VALUE, whose free names resolve in the importing document's metaparameter scope.
+   */
+  size?:
+    | number
+    | string
+    | {
+        op: "+" | "-" | "*" | "/";
+        /**
+         * @minItems 1
+         */
+        args: [MetaparameterExpression, ...MetaparameterExpression[]];
+      };
+  /**
+   * categorical: the explicit enumeration of members (e.g. county FIPS codes, fuel types). Required when kind is "categorical".
+   */
+  members?: unknown[];
+  /**
+   * derived: the id of the index-set-producing node (RFC §5.5) that materializes this set, named by its `id`. Usually a `faq` node (`distinct: true`) — e.g. the unique edges discovered from a face→vertex relation. It MAY also be an `intersect_polygon` geometry-kernel leaf (RFC §8.1): the clipped overlap ring it returns has a data-dependent number of vertices, so the ring's vertex set is exactly such a derived index set, and `polygon_area` is then an ordinary `sum_product` FAQ over it. Required when kind is "derived".
+   */
+  from_faq?: string;
+  /**
+   * derived: name of the buffer that receives the surviving member key per invented position (CONFORMANCE_SPEC §5.5, Hook 1) — fed back as a `const` factor so a `faq` ranging over the compact derived axis can gather the full-grid rows that axis selects. That is what downstream FAQ nodes do; it is not a claim about ORIENTATION — a `faq` that reduces OVER the compact axis, and one whose overlap-gate envelope factors are themselves such gathers, gather exactly the same way (CONFORMANCE_SPEC §5.5.7). OPTIONAL, and only meaningful when kind is "derived" and `from_faq` names an overlap-gated `distinct` `faq`. Pairs with a provider axis marked `gated_by: "<this set>"`, which is DEFERRED past value-invention and then fetched with a Selection built from the materialised members in sorted order (the `gated_select` pushdown).
+   */
+  member_factor?: string;
+  /**
+   * ragged: the parent index-set name(s) this inner set depends on (e.g. ["cells"] for the edges of each cell). Required when kind is "ragged".
+   */
+  of?: string[];
+  /**
+   * ragged: name of the keyed factor giving |set(i)| for each parent tuple — the per-parent LENGTH, not a cumulative offset (e.g. MPAS nEdgesOnCell). A `faq` range {"from": <this set>, "of": ["i"]} binds the POSITION k in 1…offsets[i] (esm-spec §4.3.1 "Ragged ranges"). Required when kind is "ragged".
+   */
+  offsets?: string;
+  /**
+   * ragged: name of the keyed factor giving the member at (i, k) for k in 1…|set(i)| — a PADDED [parent, max length] array whose row i holds parent i's members in positions 1…offsets[i] (e.g. MPAS edgesOnCell); entries past offsets[i] are padding and are never read. Because a range over the set binds the position k, a `faq` body reads a member by gathering it explicitly, index(values, i, k); a body that never reads this array is `ragged_values_not_gathered`. The one exception is a value-invention `faq` (`distinct: true`), whose ragged range binds the member values[i, k] itself (esm-spec §4.3.1 "Ragged ranges"). Required when kind is "ragged".
+   */
+  values?: string;
+};
+/**
+ * One entry of the document-scoped `coordinates` registry (RFC streaming-output-sinks §8): marks an existing data array (or an inline literal vector) as a physical coordinate and attaches CF metadata. Exactly one of `source` (reference an existing array by name) or `values` (inline literal) MUST be present. The coordinate's shape/dimensions come from its source, so no per-axis attachment is needed; the writer resolves CF role (dimension vs auxiliary) from that shape.
+ */
+export type Coordinate = {
+  /**
+   * Name of an existing data array — a model unknown or parameter (including one fed from a `data_sources` entry) — supplying this coordinate's values. Referenced by name exactly as a ragged `IndexSet` references its `offsets`/`values` factors. Mutually exclusive with `values`. The array's declared shape (its ordered index-set dimensions) IS the coordinate's shape: 1-D monotonic over a grid axis → CF dimension coordinate; 1-D over a shared dimension (e.g. `lat(cells)`) or 2-D (`lat(y,x)`) → CF auxiliary coordinate.
+   */
+  source?: string;
+  /**
+   * Inline literal 1-D coordinate vector for the simple rectilinear case, (finite floats). Mutually exclusive with `source`. Use `source` for anything not a plain 1-D literal (unstructured/curvilinear coordinates live in data arrays).
+   *
+   * @minItems 1
+   */
+  values?: [number, ...number[]];
+  /**
+   * CF standard name (e.g. "latitude", "longitude", "air_pressure"). Emitted verbatim as the coordinate variable's `standard_name` attribute.
+   */
+  standard_name?: string;
+  /**
+   * CF/UDUNITS units string (e.g. "degrees_north", "degrees_east", "Pa"). Emitted as the coordinate variable's `units` attribute. Advisory at load time (no unit checking).
+   */
+  units?: string;
+  /**
+   * Optional CF axis role for a rectilinear dimension coordinate. Set it ONLY for a 1-D monotonic dimension coordinate; omit it for auxiliary coordinates (unstructured/curvilinear), which have no single axis. Emitted as the `axis` attribute.
+   */
+  axis?: "X" | "Y" | "Z" | "T";
+} & Coordinate1;
+export type Coordinate1 = {
+  [k: string]: unknown;
+};
+
 /**
  * Authorship, provenance, and description.
  */
@@ -921,6 +1074,261 @@ export interface Model {
   expression_template_imports?: TemplateImport[];
 }
 /**
+ * The parameter's new value, read from the named data source.
+ */
+export interface DataSourceBinding {
+  /**
+   * Name of the variable in the source file supplying this parameter's values.
+   */
+  file_variable: string;
+  /**
+   * Mathematical expression: a number literal, a variable/parameter reference string, or an operator node.
+   */
+  unit_conversion?: number | string | ExpressionNode;
+  codes?: DataSourceCodes;
+  select?: DataSourceSelect;
+  /**
+   * @deprecated
+   * DEPRECATED (esm-spec §8.5.1); REMOVED at esm 3.0.0. The number of records a data-fed parameter receives is said by its record shape alone: two when its first axis is a record axis (an interval index set with `"records": true`), one otherwise. This field is no longer obeyed (a breaking change made with the esm 2.0.0 break): it is parsed with the load-time warning `deprecated_records_per_sample` and CHECKED. The parameter's written value (this field, else the source's `temporal.records_per_sample`) MUST equal the count the record shape gives — 2 requires a record-axis first dimension, 1 forbids one — else `records_per_sample_invalid`; a 2 over a plain size-2 first axis is therefore an error, fixed by marking that axis `"records": true`. Valid only on a `data` rule (`records_per_sample_invalid`).
+   */
+  records_per_sample?: 1 | 2;
+  description?: string;
+  reference?: Reference;
+}
+/**
+ * Maps a TEXT source column to the numbers a model can compute with — an FF10 `POLID` string ("NOX", "SO2", ...) to the pollutant enum integer the `is_NOx`/`is_SOx` membership unknowns compare against. Without it a text column is a hard error at the ingest boundary, because a model forcing must be numeric. This is decoding a code, not converting a unit: `unit_conversion` scales a number that is already one.
+ */
+export interface DataSourceCodes {
+  /**
+   * Source value -> number.
+   */
+  map: {
+    [k: string]: number;
+  };
+  /**
+   * Compare upper-cased on both sides. Surrounding whitespace is always trimmed, on both sides, regardless.
+   */
+  case_insensitive?: boolean;
+  /**
+   * What a value absent from `map` does: "error" (the default, fail-closed) rejects the load naming the value; "drop" removes the whole RECORD from EVERY variable of the loader — which is why it is a record-level decision and not a per-column one; a number substitutes that code.
+   */
+  unmapped?: ("drop" | "error") | number;
+}
+/**
+ * A per-axis selection of what the source DELIVERS from an on-disk array — one entry per NATIVE array dimension, in native dims order. Declared on a source (the default for every parameter drawing from it) or on a single parameter's `from` binding (which overrides the source's). Two parameters of one source MAY read the same `file_variable` under different selections, which is how a full-grid field and a prefix of it are both declared instead of one being sliced by the caller. The selection is defined over the axis the loader DELIVERS, so it follows any `record_filter`: `range 0..200` on a filtered points table is the first 200 SURVIVING records. Whether a binding pushes it down to the reader (fetching only what it keeps) or applies it after the read is an optimization; the two MUST agree exactly.
+ */
+export interface DataSourceSelect {
+  /**
+   * One selector per native array dimension, in native dims order.
+   *
+   * @minItems 1
+   */
+  axes: [DataSourceSelectAxis, ...DataSourceSelectAxis[]];
+}
+/**
+ * The parameter's new value, computed by a registered handler — the escape hatch for behavior no expression can state (control logic, external calls, table interpolation).
+ */
+export interface FunctionalUpdate {
+  /**
+   * Registered identifier for the handler implementation.
+   */
+  handler_id: string;
+  /**
+   * Unknowns read by the handler. Absent means none.
+   */
+  read_vars?: string[];
+  /**
+   * Parameters read by the handler. Absent means none.
+   */
+  read_params?: string[];
+  /**
+   * Handler-specific configuration, passed through verbatim.
+   */
+  config?: {
+    [k: string]: unknown;
+  };
+}
+/**
+ * The parameter's new value, read from the named data source.
+ */
+export interface DataSourceBinding1 {
+  /**
+   * Name of the variable in the source file supplying this parameter's values.
+   */
+  file_variable: string;
+  /**
+   * Mathematical expression: a number literal, a variable/parameter reference string, or an operator node.
+   */
+  unit_conversion?: number | string | ExpressionNode;
+  codes?: DataSourceCodes;
+  select?: DataSourceSelect;
+  /**
+   * @deprecated
+   * DEPRECATED (esm-spec §8.5.1); REMOVED at esm 3.0.0. The number of records a data-fed parameter receives is said by its record shape alone: two when its first axis is a record axis (an interval index set with `"records": true`), one otherwise. This field is no longer obeyed (a breaking change made with the esm 2.0.0 break): it is parsed with the load-time warning `deprecated_records_per_sample` and CHECKED. The parameter's written value (this field, else the source's `temporal.records_per_sample`) MUST equal the count the record shape gives — 2 requires a record-axis first dimension, 1 forbids one — else `records_per_sample_invalid`; a 2 over a plain size-2 first axis is therefore an error, fixed by marking that axis `"records": true`. Valid only on a `data` rule (`records_per_sample_invalid`).
+   */
+  records_per_sample?: 1 | 2;
+  description?: string;
+  reference?: Reference;
+}
+/**
+ * The parameter's new value, computed by a registered handler — the escape hatch for behavior no expression can state (control logic, external calls, table interpolation).
+ */
+export interface FunctionalUpdate1 {
+  /**
+   * Registered identifier for the handler implementation.
+   */
+  handler_id: string;
+  /**
+   * Unknowns read by the handler. Absent means none.
+   */
+  read_vars?: string[];
+  /**
+   * Parameters read by the handler. Absent means none.
+   */
+  read_params?: string[];
+  /**
+   * Handler-specific configuration, passed through verbatim.
+   */
+  config?: {
+    [k: string]: unknown;
+  };
+}
+/**
+ * The parameter's new value, read from the named data source.
+ */
+export interface DataSourceBinding2 {
+  /**
+   * Name of the variable in the source file supplying this parameter's values.
+   */
+  file_variable: string;
+  /**
+   * Mathematical expression: a number literal, a variable/parameter reference string, or an operator node.
+   */
+  unit_conversion?: number | string | ExpressionNode;
+  codes?: DataSourceCodes;
+  select?: DataSourceSelect;
+  /**
+   * @deprecated
+   * DEPRECATED (esm-spec §8.5.1); REMOVED at esm 3.0.0. The number of records a data-fed parameter receives is said by its record shape alone: two when its first axis is a record axis (an interval index set with `"records": true`), one otherwise. This field is no longer obeyed (a breaking change made with the esm 2.0.0 break): it is parsed with the load-time warning `deprecated_records_per_sample` and CHECKED. The parameter's written value (this field, else the source's `temporal.records_per_sample`) MUST equal the count the record shape gives — 2 requires a record-axis first dimension, 1 forbids one — else `records_per_sample_invalid`; a 2 over a plain size-2 first axis is therefore an error, fixed by marking that axis `"records": true`. Valid only on a `data` rule (`records_per_sample_invalid`).
+   */
+  records_per_sample?: 1 | 2;
+  description?: string;
+  reference?: Reference;
+}
+/**
+ * The parameter's new value, computed by a registered handler — the escape hatch for behavior no expression can state (control logic, external calls, table interpolation).
+ */
+export interface FunctionalUpdate2 {
+  /**
+   * Registered identifier for the handler implementation.
+   */
+  handler_id: string;
+  /**
+   * Unknowns read by the handler. Absent means none.
+   */
+  read_vars?: string[];
+  /**
+   * Parameters read by the handler. Absent means none.
+   */
+  read_params?: string[];
+  /**
+   * Handler-specific configuration, passed through verbatim.
+   */
+  config?: {
+    [k: string]: unknown;
+  };
+}
+/**
+ * The parameter's new value, read from the named data source.
+ */
+export interface DataSourceBinding3 {
+  /**
+   * Name of the variable in the source file supplying this parameter's values.
+   */
+  file_variable: string;
+  /**
+   * Mathematical expression: a number literal, a variable/parameter reference string, or an operator node.
+   */
+  unit_conversion?: number | string | ExpressionNode;
+  codes?: DataSourceCodes;
+  select?: DataSourceSelect;
+  /**
+   * @deprecated
+   * DEPRECATED (esm-spec §8.5.1); REMOVED at esm 3.0.0. The number of records a data-fed parameter receives is said by its record shape alone: two when its first axis is a record axis (an interval index set with `"records": true`), one otherwise. This field is no longer obeyed (a breaking change made with the esm 2.0.0 break): it is parsed with the load-time warning `deprecated_records_per_sample` and CHECKED. The parameter's written value (this field, else the source's `temporal.records_per_sample`) MUST equal the count the record shape gives — 2 requires a record-axis first dimension, 1 forbids one — else `records_per_sample_invalid`; a 2 over a plain size-2 first axis is therefore an error, fixed by marking that axis `"records": true`. Valid only on a `data` rule (`records_per_sample_invalid`).
+   */
+  records_per_sample?: 1 | 2;
+  description?: string;
+  reference?: Reference;
+}
+/**
+ * The parameter's new value, computed by a registered handler — the escape hatch for behavior no expression can state (control logic, external calls, table interpolation).
+ */
+export interface FunctionalUpdate3 {
+  /**
+   * Registered identifier for the handler implementation.
+   */
+  handler_id: string;
+  /**
+   * Unknowns read by the handler. Absent means none.
+   */
+  read_vars?: string[];
+  /**
+   * Parameters read by the handler. Absent means none.
+   */
+  read_params?: string[];
+  /**
+   * Handler-specific configuration, passed through verbatim.
+   */
+  config?: {
+    [k: string]: unknown;
+  };
+}
+/**
+ * The parameter's new value, read from the named data source.
+ */
+export interface DataSourceBinding4 {
+  /**
+   * Name of the variable in the source file supplying this parameter's values.
+   */
+  file_variable: string;
+  /**
+   * Mathematical expression: a number literal, a variable/parameter reference string, or an operator node.
+   */
+  unit_conversion?: number | string | ExpressionNode;
+  codes?: DataSourceCodes;
+  select?: DataSourceSelect;
+  /**
+   * @deprecated
+   * DEPRECATED (esm-spec §8.5.1); REMOVED at esm 3.0.0. The number of records a data-fed parameter receives is said by its record shape alone: two when its first axis is a record axis (an interval index set with `"records": true`), one otherwise. This field is no longer obeyed (a breaking change made with the esm 2.0.0 break): it is parsed with the load-time warning `deprecated_records_per_sample` and CHECKED. The parameter's written value (this field, else the source's `temporal.records_per_sample`) MUST equal the count the record shape gives — 2 requires a record-axis first dimension, 1 forbids one — else `records_per_sample_invalid`; a 2 over a plain size-2 first axis is therefore an error, fixed by marking that axis `"records": true`. Valid only on a `data` rule (`records_per_sample_invalid`).
+   */
+  records_per_sample?: 1 | 2;
+  description?: string;
+  reference?: Reference;
+}
+/**
+ * The parameter's new value, computed by a registered handler — the escape hatch for behavior no expression can state (control logic, external calls, table interpolation).
+ */
+export interface FunctionalUpdate4 {
+  /**
+   * Registered identifier for the handler implementation.
+   */
+  handler_id: string;
+  /**
+   * Unknowns read by the handler. Absent means none.
+   */
+  read_vars?: string[];
+  /**
+   * Parameters read by the handler. Absent means none.
+   */
+  read_params?: string[];
+  /**
+   * Handler-specific configuration, passed through verbatim.
+   */
+  config?: {
+    [k: string]: unknown;
+  };
+}
+/**
  * An equation: lhs = rhs (or lhs ~ rhs in MTK notation).
  */
 export interface Equation {
@@ -958,7 +1366,7 @@ export interface AffectEquation {
   /**
    * Mathematical expression: a number literal, a variable/parameter reference string, or an operator node.
    */
-  rhs: Expression;
+  rhs: number | string | ExpressionNode;
 }
 /**
  * Fires when a condition expression crosses zero (root-finding). Maps to MTK SymbolicContinuousCallback. An event may affect UNKNOWNS ONLY; a parameter that changes on a zero crossing declares `update: {kind: "crossing", …}` on itself instead.
@@ -1136,7 +1544,7 @@ export interface Test {
    *
    * @minItems 1
    */
-  assertions: [Assertion, ...Assertion1[]];
+  assertions: [Assertion, ...Assertion[]];
 }
 /**
  * Simulation time interval expressed in the component's time units.
@@ -1231,7 +1639,7 @@ export interface ParameterSweep {
   /**
    * @minItems 1
    */
-  dimensions: [SweepDimension, ...SweepDimension1[]];
+  dimensions: [SweepDimension, ...SweepDimension[]];
 }
 /**
  * Generated range; mutually exclusive with values.
@@ -1295,7 +1703,7 @@ export interface ExpressionTemplate {
   /**
    * Mathematical expression: a number literal, a variable/parameter reference string, or an operator node.
    */
-  match?: Expression;
+  match?: number | string | ExpressionNode;
   /**
    * Optional static scoping constraints on a definition (esm-spec §9.6.1; docs/rfcs/match-pattern-scoping-constraints.md). Keys are declared `params`; each value is a constraint object — the v1 vocabulary is exactly one kind, `shape`: an ordered list of index-set names as spelled in the CONSUMING document's merged index_sets registry (esm-spec §9.7.5, composing with import-edge index-set renaming). On a definition with `match`, the constraints apply to what the pattern captured; on one without `match`, to the operands a call binds to its `params` in order (esm-spec §9.6.3 constraint 2). The definition is eligible only if every constrained parameter bound to a BARE variable reference whose declaration in the enclosing component carries exactly that `shape` (same names, same order); a compound sub-AST, literal, scoped reference, undeclared name, or scalar fails the constraint. Evaluation is fully static — declared shapes at lowering time, never runtime values — and is part of match ELIGIBILITY: it filters BEFORE the §9.6.3 priority/declaration-order selection, so a constraint-excluded rule is simply a non-matching rule at that node. A constraint naming an index set absent from the consuming document's registry is rejected at rule registration with 'operator_constraint_unknown_index_set'; a constrained rule that never fires is NOT an error (an un-lowered rewrite-target op is caught by the ordinary 'unlowered_operator' gate). Admissible with or without `match`; a key that is not a declared param is 'operator_invalid_definition'.
    */
@@ -1318,7 +1726,7 @@ export interface ExpressionTemplate {
   /**
    * Mathematical expression: a number literal, a variable/parameter reference string, or an operator node.
    */
-  units?: Expression;
+  units?: number | string | ExpressionNode;
   /**
    * Selection precedence for an auto-applied (`match`) rule (esm-spec §9.6.3). When more than one rule matches a node, the highest `priority` wins; ties break by declaration order. This lets a compound-term rule (Godunov / WENO / flux-limited) out-rank the plain per-derivative rule so it fires on the whole compound before the inner derivatives are lowered. Ignored when `match` is absent. Absent ⇒ 0.
    */
@@ -1326,7 +1734,7 @@ export interface ExpressionTemplate {
   /**
    * Mathematical expression: a number literal, a variable/parameter reference string, or an operator node.
    */
-  body: Expression;
+  body: number | string | ExpressionNode;
   description?: string;
 }
 /**
@@ -1430,7 +1838,7 @@ export interface Reaction {
   /**
    * Mathematical expression: a number literal, a variable/parameter reference string, or an operator node.
    */
-  rate: Expression;
+  rate: number | string | ExpressionNode;
   reference?: Reference;
 }
 /**
@@ -1551,17 +1959,6 @@ export interface DataSourceDeterminism {
   integer_width?: 32 | 64;
 }
 /**
- * A per-axis selection of what the source DELIVERS from an on-disk array — one entry per NATIVE array dimension, in native dims order. Declared on a source (the default for every parameter drawing from it) or on a single parameter's `from` binding (which overrides the source's). Two parameters of one source MAY read the same `file_variable` under different selections, which is how a full-grid field and a prefix of it are both declared instead of one being sliced by the caller. The selection is defined over the axis the loader DELIVERS, so it follows any `record_filter`: `range 0..200` on a filtered points table is the first 200 SURVIVING records. Whether a binding pushes it down to the reader (fetching only what it keeps) or applies it after the read is an optimization; the two MUST agree exactly.
- */
-export interface DataSourceSelect {
-  /**
-   * One selector per native array dimension, in native dims order.
-   *
-   * @minItems 1
-   */
-  axes: [DataSourceSelectAxis, ...DataSourceSelectAxis[]];
-}
-/**
  * Which records of a `points` source are DELIVERED. The surviving mask is computed ONCE for the source and applied to every parameter drawing from it, so its columns can never fall out of alignment, and the surviving count is the source's `extent`. A record is dropped when any `require_finite` variable is non-finite at it, or when a `codes` map with `unmapped: "drop"` does not recognise its value.
  */
 export interface DataSourceRecordFilter {
@@ -1680,7 +2077,7 @@ export interface ConnectorEquation {
   /**
    * Mathematical expression: a number literal, a variable/parameter reference string, or an operator node.
    */
-  expression?: Expression;
+  expression?: number | string | ExpressionNode;
 }
 /**
  * Register a callback for simulation events.
