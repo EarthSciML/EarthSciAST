@@ -111,7 +111,11 @@ impl<'m> TapeBuilder<'m> {
     /// axes in the FAQ's output and select them at the caller's coordinates.
     /// The resulting gather can lower one array for the whole box, while the
     /// interpreter evaluates the original FAQ only in the column it is in.
-    fn close_indexed_faq(&mut self, node: &ExpressionNode, bx: &LBox) -> Option<Arc<ExpressionNode>> {
+    fn close_indexed_faq(
+        &mut self,
+        node: &ExpressionNode,
+        bx: &LBox,
+    ) -> Option<Arc<ExpressionNode>> {
         let Expr::Operator(faq) = node.args.first()? else {
             return None;
         };
