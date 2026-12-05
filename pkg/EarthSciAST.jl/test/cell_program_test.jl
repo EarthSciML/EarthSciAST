@@ -172,6 +172,31 @@ end
         end
     end
 
+    @testset "a state whose initial value is a field ic" begin
+        # `ic(e) = e0`, an array parameter over the cells: a lane build has no
+        # initial state of its own and folds no field ic.
+        fd = _cp_doc(_cp_e_rate())
+        m = fd["models"]["M"]
+        m["variables"]["e0"] = Dict(
+            "type" => "parameter", "units" => "1", "shape" => ["lev", "bin", "salt"],
+            "default" => [[[0.1 * (k + b + s) for s in 1:2] for b in 1:_CP_NBIN] for k in 1:_CP_NLEV]
+        )
+        push!(m["equations"], Dict("lhs" => Dict("op" => "ic", "args" => Any["e"]), "rhs" => "e0"))
+        fprob = esm_problem(fd, (0.0, 1.0))
+        fprog = rhs_program(fprob)
+        FL = tile_layout(fprog)
+        fu = [0.1 + ((k * 7919) % 101) / 101 for k in 0:(FL.n_u - 1)]
+        fw = fill(NaN, FL.n_u)
+        rhs!(fw, fprog, rhs_workspace(fprog), fu, zeros(FL.n_aux), fprob.p, 0.0, default_forcing_set(fprog))
+        cp = cell_program(fprog, ["lev", "bin"]; chunk = 4)
+        C = Int32[c[d] for d in 1:2, c in vec(collect(Iterators.product(1:_CP_NLEV, 1:_CP_NBIN)))]
+        du = fill(NaN, FL.n_u)
+        rhs!(du, cp, rhs_workspace(cp), fu, zeros(FL.n_aux), fprob.p, 0.0, default_forcing_set(fprog), C)
+        gas = only(b for b in FL.u if b.name == "M.gas")
+        glen = prod(length.(gas.storage))
+        @test all(s -> (gas.base <= s < gas.base + glen) || _cp_bits(du[s]) == _cp_bits(fw[s]), eachindex(du))
+    end
+
     @testset "a read of another cell is refused" begin
         below = Dict(
             "op" => "index", "args" => Any[

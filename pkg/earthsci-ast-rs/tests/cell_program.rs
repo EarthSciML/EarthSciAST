@@ -103,11 +103,18 @@ fn e_rate() -> Value {
 }
 
 fn program(d: &Value) -> RhsProgram {
+    program_with(d, false)
+}
+
+/// The program, with array parameters as runtime inputs (forcing slots)
+/// when `arrays`.
+fn program_with(d: &Value, arrays: bool) -> RhsProgram {
     let prob = esm_problem(
         d,
         (0.0, 1.0),
         ProblemOptions {
             compiler: Some(Compiler::Native),
+            runtime_array_parameters: arrays,
             ..Default::default()
         },
     )
@@ -298,4 +305,585 @@ fn a_cell_outside_its_set_is_refused() {
 fn cell_programs_are_send_and_sync() {
     fn check<T: Send + Sync + Clone>() {}
     check::<CellProgram>();
+}
+
+/// A data-dependent read along a non-cell axis of an observed over part of
+/// the cell sets, at the lane's own level: `tab2[k, j]` at `j = jdx[k, b]`,
+/// with `jdx` computed from the state. Each lane reads its own row and its
+/// own index.
+#[test]
+fn a_computed_subscript_reads_each_lanes_own_index() {
+    let mut d = doc(e_rate());
+    let m = &mut d["models"]["M"];
+    m["variables"]["tab2"] = json!({"type": "unknown", "units": "1", "shape": ["lev", "salt"]});
+    m["variables"]["jdx"] = json!({"type": "unknown", "units": "1", "shape": ["lev", "bin"]});
+    let ks = json!({"k": {"from": "lev"}, "s": {"from": "salt"}});
+    let kb = json!({"k": {"from": "lev"}, "b": {"from": "bin"}});
+    let eqs = m["equations"].as_array_mut().unwrap();
+    // tab2[k, s] = dz[k] * s (depends on the level), jdx[k, b] = 1 or 2 by aw.
+    eqs.push(json!({"lhs": "tab2", "rhs": faq(&["k", "s"], ks,
+        json!({"op": "*", "args": [ix("dz", &["k"]), "s"]}))}));
+    eqs.push(json!({"lhs": "jdx", "rhs": faq(&["k", "b"], kb,
+        json!({"op": "ifelse", "args": [{"op": ">", "args": [ix("aw", &["k", "b"]), 0.5]}, 2, 1]}))}));
+    // D(aw)[k, b] gains tab2[k, jdx[k, b]].
+    let read = json!({"op": "index", "args": ["tab2", "k", ix("jdx", &["k", "b"])]});
+    eqs[4] = deq(
+        "aw",
+        &["k", "b"],
+        json!({"k": {"from": "lev"}, "b": {"from": "bin"}}),
+        json!({"op": "+", "args": [read, {"op": "-", "args": [ix("poor", &["k", "b"]), ix("aw", &["k", "b"])]}]}),
+    );
+    let prog = program(&d);
+    let mut u = varied(prog.layout().u_len);
+    // aw over 0.5 at some cells, under at others.
+    let aw = prog.layout().block("M.aw").expect("aw").clone();
+    for (k, slot) in (aw.base..aw.base + aw.len()).enumerate() {
+        u[slot] = if k % 3 == 0 { 0.9 } else { 0.2 };
+    }
+    let aux = vec![0.0; prog.layout().aux_len];
+    let p = prog
+        .parameter_vector(&Default::default())
+        .expect("defaults");
+    let fs = prog.default_forcing();
+    let mut whole = vec![f64::NAN; u.len()];
+    prog.eval_into(
+        &u,
+        &aux,
+        &p,
+        0.0,
+        &fs,
+        &mut whole,
+        &mut prog.new_workspace(),
+    )
+    .expect("whole");
+    let cp = prog.cell_program(&sets(), 4).expect("cell program");
+    let mut all = Vec::new();
+    for b in 1..=NBIN {
+        for k in 1..=NLEV {
+            all.extend([k, b]);
+        }
+    }
+    let mut du = vec![f64::NAN; u.len()];
+    cp.eval_cells_into(
+        &u,
+        &aux,
+        &p,
+        0.0,
+        &fs,
+        &all,
+        &mut du,
+        &mut cp.new_workspace(),
+    )
+    .expect("cells");
+    for slot in aw.base..aw.base + aw.len() {
+        assert_eq!(du[slot].to_bits(), whole[slot].to_bits(), "aw slot {slot}");
+    }
+}
+
+/// Declares `act[lev, bin, el]`.
+fn d_el(m: &mut Value) {
+    m["variables"]["act"] = json!({"type": "unknown", "units": "1", "shape": ["lev", "bin", "el"]});
+}
+
+/// An observed that combines a lane array with a whole-domain observed over
+/// part of the cell sets read along another axis,
+/// `prod[k, b, s] = act[k, b, s] tabk[k, s]`, with `tabk` state-free (each
+/// lane reads its own level's row of it).
+#[test]
+fn an_observed_combines_a_lane_array_with_a_whole_domain_row() {
+    let mut d = doc(e_rate());
+    let m = &mut d["models"]["M"];
+    m["variables"]["tabk"] = json!({"type": "unknown", "units": "1", "shape": ["lev", "salt"]});
+    m["variables"]["prod"] =
+        json!({"type": "unknown", "units": "1", "shape": ["lev", "bin", "salt"]});
+    let ks = json!({"k": {"from": "lev"}, "s": {"from": "salt"}});
+    let kbs = json!({"k": {"from": "lev"}, "b": {"from": "bin"}, "s": {"from": "salt"}});
+    let eqs = m["equations"].as_array_mut().unwrap();
+    eqs.push(json!({"lhs": "tabk", "rhs": faq(&["k", "s"], ks,
+        json!({"op": "+", "args": [ix("dz", &["k"]), {"op": "*", "args": [0.25, "s"]}]}))}));
+    // `act` over `el` (longer than `salt`), read at `s` by position.
+    d_el(m);
+    let eqs = m["equations"].as_array_mut().unwrap();
+    eqs.push(json!({"lhs": "act", "rhs": faq(&["k", "b", "l"],
+        json!({"k": {"from": "lev"}, "b": {"from": "bin"}, "l": {"from": "el"}}),
+        json!({"op": "*", "args": [ix("aw", &["k", "b"]), "l"]}))}));
+    eqs.push(json!({"lhs": "prod", "rhs": faq(&["k", "b", "s"], kbs.clone(),
+        json!({"op": "*", "args": [
+            {"op": "ifelse", "args": [{"op": "==", "args": ["s", 2]}, 0, ix("act", &["k", "b", "s"])]},
+            ix("tabk", &["k", "s"])]}))}));
+    eqs[2] = deq(
+        "e",
+        &["k", "b", "s"],
+        kbs,
+        json!({"op": "-", "args": [
+        ix("prod", &["k", "b", "s"]), ix("e", &["k", "b", "s"])]}),
+    );
+    d["index_sets"]["el"] = json!({"kind": "interval", "size": 3});
+    let prog = program(&d);
+    let u = varied(prog.layout().u_len);
+    let aux = vec![0.0; prog.layout().aux_len];
+    let p = prog
+        .parameter_vector(&Default::default())
+        .expect("defaults");
+    let fs = prog.default_forcing();
+    let mut whole = vec![f64::NAN; u.len()];
+    prog.eval_into(
+        &u,
+        &aux,
+        &p,
+        0.0,
+        &fs,
+        &mut whole,
+        &mut prog.new_workspace(),
+    )
+    .expect("whole");
+    let e = prog.layout().block("M.e").expect("e").clone();
+    for capacity in [1, 4] {
+        let cp = prog.cell_program(&sets(), capacity).expect("cell program");
+        let mut all = Vec::new();
+        for b in 1..=NBIN {
+            for k in 1..=NLEV {
+                all.extend([k, b]);
+            }
+        }
+        let mut du = vec![f64::NAN; u.len()];
+        cp.eval_cells_into(
+            &u,
+            &aux,
+            &p,
+            0.0,
+            &fs,
+            &all,
+            &mut du,
+            &mut cp.new_workspace(),
+        )
+        .expect("cells");
+        for slot in e.base..e.base + e.len() {
+            assert_eq!(
+                du[slot].to_bits(),
+                whole[slot].to_bits(),
+                "capacity {capacity}, e slot {slot}: whole {} cells {}",
+                whole[slot],
+                du[slot]
+            );
+        }
+    }
+}
+
+/// The same combination at a production column's extents (59 levels, 8
+/// sections, 19 electrolytes read at 15 salts), 16 cells a batch.
+#[test]
+fn an_observed_combines_a_lane_array_with_a_row_at_column_extents() {
+    let (nlev, nbin, nel, nsalt) = (59i32, 8i32, 19i32, 15i32);
+    let kb = json!({"k": {"from": "lev"}, "b": {"from": "bin"}});
+    let kbs = json!({"k": {"from": "lev"}, "b": {"from": "bin"}, "s": {"from": "salt"}});
+    let kbl = json!({"k": {"from": "lev"}, "b": {"from": "bin"}, "l": {"from": "el"}});
+    let ks = json!({"k": {"from": "lev"}, "s": {"from": "salt"}});
+    let dz: Vec<f64> = (0..nlev).map(|k| 1.0 + 0.01 * f64::from(k)).collect();
+    let d = json!({
+        "esm": "2.0.0",
+        "metadata": {"name": "cell_program_column", "authors": ["test"]},
+        "index_sets": {
+            "lev": {"kind": "interval", "size": nlev},
+            "bin": {"kind": "interval", "size": nbin},
+            "el": {"kind": "interval", "size": nel},
+            "salt": {"kind": "interval", "size": nsalt}
+        },
+        "models": {"M": {
+            "variables": {
+                "aw": {"type": "unknown", "units": "1", "shape": ["lev", "bin"], "default": 0.7},
+                "e": {"type": "unknown", "units": "1", "shape": ["lev", "bin", "salt"], "default": 0.5},
+                "act": {"type": "unknown", "units": "1", "shape": ["lev", "bin", "el"]},
+                "tabk": {"type": "unknown", "units": "1", "shape": ["lev", "salt"]},
+                "prod": {"type": "unknown", "units": "1", "shape": ["lev", "bin", "salt"]},
+                "dz": {"type": "parameter", "units": "1", "shape": ["lev"], "default": dz}
+            },
+            "equations": [
+                {"lhs": "act", "rhs": faq(&["k", "b", "l"], kbl,
+                    json!({"op": "*", "args": [ix("aw", &["k", "b"]), "l"]}))},
+                {"lhs": "tabk", "rhs": faq(&["k", "s"], ks,
+                    json!({"op": "+", "args": [ix("dz", &["k"]), {"op": "*", "args": [0.25, "s"]}]}))},
+                {"lhs": "prod", "rhs": faq(&["k", "b", "s"], kbs.clone(),
+                    json!({"op": "*", "args": [ix("act", &["k", "b", "s"]), ix("tabk", &["k", "s"])]}))},
+                deq("e", &["k", "b", "s"], kbs, json!({"op": "-", "args": [
+                    ix("prod", &["k", "b", "s"]), ix("e", &["k", "b", "s"])]})),
+                deq("aw", &["k", "b"], kb, json!({"op": "*", "args": [json!({"op": "index", "args": ["act", "k", "b", 19]}), ix("aw", &["k", "b"])]}))
+            ]
+        }}
+    });
+    for arrays in [false, true] {
+        let prog = program_with(&d, arrays);
+        let u = varied(prog.layout().u_len);
+        let aux = vec![0.0; prog.layout().aux_len];
+        let p = prog
+            .parameter_vector(&Default::default())
+            .expect("defaults");
+        let fs = prog.default_forcing();
+        let mut whole = vec![f64::NAN; u.len()];
+        prog.eval_into(
+            &u,
+            &aux,
+            &p,
+            0.0,
+            &fs,
+            &mut whole,
+            &mut prog.new_workspace(),
+        )
+        .expect("whole");
+        let cp = prog.cell_program(&sets(), 16).expect("cell program");
+        let mut all = Vec::new();
+        for b in 1..=nbin {
+            for k in 1..=nlev {
+                all.extend([k, b]);
+            }
+        }
+        let mut du = vec![f64::NAN; u.len()];
+        cp.eval_cells_into(
+            &u,
+            &aux,
+            &p,
+            0.0,
+            &fs,
+            &all,
+            &mut du,
+            &mut cp.new_workspace(),
+        )
+        .expect("cells");
+        let e = prog.layout().block("M.e").expect("e").clone();
+        let bad = (e.base..e.base + e.len())
+            .filter(|&s| du[s].to_bits() != whole[s].to_bits())
+            .count();
+        assert_eq!(
+            bad,
+            0,
+            "arrays {arrays}: {bad} of {} elements of e differ",
+            e.len()
+        );
+    }
+}
+
+/// MESA's `sat0 = activity / keq` at a column's extents: `keq[lev, salt]` is
+/// state-free, built from whole-array elementwise observeds over `lev`
+/// (`temp = max(theta exner, 190)`), and `activity` is a branch between two
+/// lane observeds over another set (`el`), read at the salts.
+#[test]
+fn mesas_saturation_ratio_at_column_extents() {
+    let (nlev, nbin, nel, nsalt) = (59i32, 8i32, 19i32, 15i32);
+    let kb = json!({"k": {"from": "lev"}, "b": {"from": "bin"}});
+    let kbs = json!({"k": {"from": "lev"}, "b": {"from": "bin"}, "s": {"from": "salt"}});
+    let kbl = json!({"k": {"from": "lev"}, "b": {"from": "bin"}, "l": {"from": "el"}});
+    let ks = json!({"k": {"from": "lev"}, "s": {"from": "salt"}});
+    let theta: Vec<f64> = (0..nlev).map(|k| 290.0 + 0.5 * f64::from(k)).collect();
+    let exner: Vec<f64> = (0..nlev).map(|k| 1.0 - 0.01 * f64::from(k)).collect();
+    let d = json!({
+        "esm": "2.0.0",
+        "metadata": {"name": "cell_program_mesa", "authors": ["test"]},
+        "index_sets": {
+            "lev": {"kind": "interval", "size": nlev},
+            "bin": {"kind": "interval", "size": nbin},
+            "el": {"kind": "interval", "size": nel},
+            "salt": {"kind": "interval", "size": nsalt}
+        },
+        "models": {"M": {
+            "variables": {
+                "aw": {"type": "unknown", "units": "1", "shape": ["lev", "bin"], "default": 0.7},
+                "e": {"type": "unknown", "units": "1", "shape": ["lev", "bin", "salt"], "default": 0.5},
+                "gp": {"type": "unknown", "units": "1", "shape": ["lev", "bin", "el"]},
+                "gr": {"type": "unknown", "units": "1", "shape": ["lev", "bin", "el"]},
+                "act": {"type": "unknown", "units": "1", "shape": ["lev", "bin", "el"]},
+                "tt": {"type": "unknown", "units": "1", "shape": ["lev"]},
+                "temp": {"type": "unknown", "units": "1", "shape": ["lev"]},
+                "keq": {"type": "unknown", "units": "1", "shape": ["lev", "salt"]},
+                "sat": {"type": "unknown", "units": "1", "shape": ["lev", "bin", "salt"]},
+                "theta": {"type": "parameter", "units": "1", "shape": ["lev"], "default": theta},
+                "exner": {"type": "parameter", "units": "1", "shape": ["lev"], "default": exner}
+            },
+            "equations": [
+                {"lhs": "gp", "rhs": faq(&["k", "b", "l"], kbl.clone(),
+                    json!({"op": "*", "args": [ix("aw", &["k", "b"]), "l"]}))},
+                {"lhs": "gr", "rhs": faq(&["k", "b", "l"], kbl.clone(),
+                    json!({"op": "+", "args": [ix("aw", &["k", "b"]), "l"]}))},
+                {"lhs": "act", "rhs": faq(&["k", "b", "l"], kbl,
+                    json!({"op": "ifelse", "args": [{"op": ">", "args": [ix("aw", &["k", "b"]), 0.5]},
+                        ix("gp", &["k", "b", "l"]), ix("gr", &["k", "b", "l"])]}))},
+                {"lhs": "tt", "rhs": {"op": "*", "args": ["theta", "exner"]}},
+                {"lhs": "temp", "rhs": {"op": "max", "args": ["tt", 190.0]}},
+                {"lhs": "keq", "rhs": faq(&["k", "s"], ks,
+                    json!({"op": "*", "args": [ix("temp", &["k"]), "s"]}))},
+                {"lhs": "sat", "rhs": faq(&["k", "b", "s"], kbs.clone(), json!({"op": "/", "args": [
+                    {"op": "ifelse", "args": [{"op": "==", "args": ["s", 8]}, 0, ix("act", &["k", "b", "s"])]},
+                    ix("keq", &["k", "s"])]}))},
+                deq("e", &["k", "b", "s"], kbs, json!({"op": "-", "args": [
+                    ix("sat", &["k", "b", "s"]), ix("e", &["k", "b", "s"])]})),
+                deq("aw", &["k", "b"], kb, json!({"op": "*", "args": [-1.0, ix("aw", &["k", "b"])]}))
+            ]
+        }}
+    });
+    for arrays in [false, true] {
+        let prog = program_with(&d, arrays);
+        let mut u = varied(prog.layout().u_len);
+        let aw = prog.layout().block("M.aw").expect("aw").clone();
+        for (k, slot) in (aw.base..aw.base + aw.len()).enumerate() {
+            u[slot] = if k % 3 == 0 { 0.9 } else { 0.2 };
+        }
+        let aux = vec![0.0; prog.layout().aux_len];
+        let p = prog
+            .parameter_vector(&Default::default())
+            .expect("defaults");
+        let fs = prog.default_forcing();
+        let mut whole = vec![f64::NAN; u.len()];
+        prog.eval_into(
+            &u,
+            &aux,
+            &p,
+            0.0,
+            &fs,
+            &mut whole,
+            &mut prog.new_workspace(),
+        )
+        .expect("whole");
+        let cp = prog.cell_program(&sets(), 16).expect("cell program");
+        let mut all = Vec::new();
+        for b in 1..=nbin {
+            for k in 1..=nlev {
+                all.extend([k, b]);
+            }
+        }
+        let e = prog.layout().block("M.e").expect("e").clone();
+        for cells in [all.clone(), vec![10, 3, 54, 1]] {
+            let mut du = vec![f64::NAN; u.len()];
+            cp.eval_cells_into(
+                &u,
+                &aux,
+                &p,
+                0.0,
+                &fs,
+                &cells,
+                &mut du,
+                &mut cp.new_workspace(),
+            )
+            .expect("cells");
+            let bad = (e.base..e.base + e.len())
+                .filter(|&s| !du[s].is_nan() && du[s].to_bits() != whole[s].to_bits())
+                .count();
+            assert_eq!(bad, 0, "arrays {arrays}: {bad} elements of e differ");
+        }
+    }
+}
+
+/// Several observeds over the cells times a state-free row along another
+/// set, fused into one group: `pz[k, b]` (one value a cell, broadcast along
+/// the salts) times `tabk[k, s]`, beside the same product of a state.
+#[test]
+fn fused_products_of_cell_observeds_and_rows() {
+    let (nlev, nbin, nsalt) = (59i32, 8i32, 15i32);
+    let kb = json!({"k": {"from": "lev"}, "b": {"from": "bin"}});
+    let kbs = json!({"k": {"from": "lev"}, "b": {"from": "bin"}, "s": {"from": "salt"}});
+    let ks = json!({"k": {"from": "lev"}, "s": {"from": "salt"}});
+    let mut vars = serde_json::Map::new();
+    vars.insert(
+        "aw".into(),
+        json!({"type": "unknown", "units": "1", "shape": ["lev", "bin"], "default": 0.7}),
+    );
+    vars.insert(
+        "e".into(),
+        json!({"type": "unknown", "units": "1", "shape": ["lev", "bin", "salt"], "default": 0.5}),
+    );
+    vars.insert(
+        "pz".into(),
+        json!({"type": "unknown", "units": "1", "shape": ["lev", "bin"]}),
+    );
+    vars.insert(
+        "qz".into(),
+        json!({"type": "unknown", "units": "1", "shape": ["lev", "bin"]}),
+    );
+    vars.insert(
+        "tabk".into(),
+        json!({"type": "unknown", "units": "1", "shape": ["lev", "salt"]}),
+    );
+    let mut eqs = vec![
+        json!({"lhs": "pz", "rhs": faq(&["k", "b"], kb.clone(), json!({"op": "ifelse", "args": [
+            {"op": ">", "args": [ix("aw", &["k", "b"]), 0.5]}, 1.0, 0.0]}))}),
+        json!({"lhs": "qz", "rhs": faq(&["k", "b"], kb.clone(), json!({"op": "*", "args": [
+            ix("aw", &["k", "b"]), ix("pz", &["k", "b"])]}))}),
+        json!({"lhs": "tabk", "rhs": faq(&["k", "s"], ks, json!({"op": "*", "args": [300.0, "s"]}))}),
+    ];
+    let mut rate = vec![json!({"op": "*", "args": [-1.0, ix("e", &["k", "b", "s"])]})];
+    for (n, src) in [("p1", "pz"), ("p2", "qz"), ("p3", "aw")] {
+        vars.insert(
+            n.into(),
+            json!({"type": "unknown", "units": "1", "shape": ["lev", "bin", "salt"]}),
+        );
+        eqs.push(
+            json!({"lhs": n, "rhs": faq(&["k", "b", "s"], kbs.clone(), json!({"op": "*", "args": [
+            ix(src, &["k", "b"]), ix("tabk", &["k", "s"])]}))}),
+        );
+        rate.push(ix(n, &["k", "b", "s"]));
+    }
+    eqs.push(deq(
+        "e",
+        &["k", "b", "s"],
+        kbs,
+        json!({"op": "+", "args": rate}),
+    ));
+    eqs.push(deq(
+        "aw",
+        &["k", "b"],
+        kb,
+        json!({"op": "*", "args": [-1.0, ix("aw", &["k", "b"])]}),
+    ));
+    let d = json!({
+        "esm": "2.0.0",
+        "metadata": {"name": "cell_program_fused", "authors": ["test"]},
+        "index_sets": {
+            "lev": {"kind": "interval", "size": nlev},
+            "bin": {"kind": "interval", "size": nbin},
+            "salt": {"kind": "interval", "size": nsalt}
+        },
+        "models": {"M": {"variables": vars, "equations": eqs}}
+    });
+    let prog = program(&d);
+    let mut u = varied(prog.layout().u_len);
+    let aw = prog.layout().block("M.aw").expect("aw").clone();
+    for (k, slot) in (aw.base..aw.base + aw.len()).enumerate() {
+        u[slot] = if k % 3 == 0 { 0.9 } else { 0.2 };
+    }
+    let aux = vec![0.0; prog.layout().aux_len];
+    let p = prog
+        .parameter_vector(&Default::default())
+        .expect("defaults");
+    let fs = prog.default_forcing();
+    let mut whole = vec![f64::NAN; u.len()];
+    prog.eval_into(
+        &u,
+        &aux,
+        &p,
+        0.0,
+        &fs,
+        &mut whole,
+        &mut prog.new_workspace(),
+    )
+    .expect("whole");
+    let cp = prog.cell_program(&sets(), 16).expect("cell program");
+    let mut all = Vec::new();
+    for b in 1..=nbin {
+        for k in 1..=nlev {
+            all.extend([k, b]);
+        }
+    }
+    let e = prog.layout().block("M.e").expect("e").clone();
+    let mut du = vec![f64::NAN; u.len()];
+    cp.eval_cells_into(
+        &u,
+        &aux,
+        &p,
+        0.0,
+        &fs,
+        &all,
+        &mut du,
+        &mut cp.new_workspace(),
+    )
+    .expect("cells");
+    let bad = (e.base..e.base + e.len())
+        .filter(|&s| du[s].to_bits() != whole[s].to_bits())
+        .count();
+    assert_eq!(bad, 0, "{bad} of {} elements of e differ", e.len());
+}
+
+/// A lane's own level used both as a value and as the subscript of a
+/// state-free row in one fused group (`(act + k) * tabk[k, s]`): the row's
+/// gather reads its subscripts at each lane, not past the lane's level
+/// broadcast along the salts.
+#[test]
+fn a_lane_level_both_value_and_row_subscript() {
+    let (nlev, nbin, nsalt) = (59i32, 8i32, 15i32);
+    let kb = json!({"k": {"from": "lev"}, "b": {"from": "bin"}});
+    let kbs = json!({"k": {"from": "lev"}, "b": {"from": "bin"}, "s": {"from": "salt"}});
+    let ks = json!({"k": {"from": "lev"}, "s": {"from": "salt"}});
+    let d = json!({
+        "esm": "2.0.0",
+        "metadata": {"name": "cell_program_level", "authors": ["test"]},
+        "index_sets": {
+            "lev": {"kind": "interval", "size": nlev},
+            "bin": {"kind": "interval", "size": nbin},
+            "salt": {"kind": "interval", "size": nsalt}
+        },
+        "models": {"M": {
+            "variables": {
+                "aw": {"type": "unknown", "units": "1", "shape": ["lev", "bin"], "default": 0.7},
+                "e": {"type": "unknown", "units": "1", "shape": ["lev", "bin", "salt"], "default": 0.5},
+                "pz": {"type": "unknown", "units": "1", "shape": ["lev", "bin"]},
+                "tabk": {"type": "unknown", "units": "1", "shape": ["lev", "salt"]},
+                "q1": {"type": "unknown", "units": "1", "shape": ["lev", "bin", "salt"]},
+                "q2": {"type": "unknown", "units": "1", "shape": ["lev", "bin", "salt"]}
+            },
+            "equations": [
+                {"lhs": "pz", "rhs": faq(&["k", "b"], kb.clone(), json!({"op": "ifelse", "args": [
+                    {"op": ">", "args": [ix("aw", &["k", "b"]), 0.5]}, 1.0, 0.0]}))},
+                {"lhs": "tabk", "rhs": faq(&["k", "s"], ks, json!({"op": "+", "args": [
+                    {"op": "*", "args": [300.0, "s"]}, {"op": "*", "args": [7.0, "k"]}]}))},
+                {"lhs": "q1", "rhs": faq(&["k", "b", "s"], kbs.clone(), json!({"op": "*", "args": [
+                    {"op": "+", "args": [ix("pz", &["k", "b"]), "k"]}, ix("tabk", &["k", "s"])]}))},
+                {"lhs": "q2", "rhs": faq(&["k", "b", "s"], kbs.clone(), json!({"op": "*", "args": [
+                    ix("e", &["k", "b", "s"]), "k", ix("tabk", &["k", "s"])]}))},
+                deq("e", &["k", "b", "s"], kbs, json!({"op": "+", "args": [
+                    ix("q1", &["k", "b", "s"]), ix("q2", &["k", "b", "s"]),
+                    {"op": "*", "args": [-1.0, ix("e", &["k", "b", "s"])]}]})),
+                deq("aw", &["k", "b"], kb, json!({"op": "*", "args": [-1.0, ix("aw", &["k", "b"])]}))
+            ]
+        }}
+    });
+    let prog = program(&d);
+    let mut u = varied(prog.layout().u_len);
+    let aw = prog.layout().block("M.aw").expect("aw").clone();
+    for (k, slot) in (aw.base..aw.base + aw.len()).enumerate() {
+        u[slot] = if k % 3 == 0 { 0.9 } else { 0.2 };
+    }
+    let aux = vec![0.0; prog.layout().aux_len];
+    let p = prog
+        .parameter_vector(&Default::default())
+        .expect("defaults");
+    let fs = prog.default_forcing();
+    let mut whole = vec![f64::NAN; u.len()];
+    prog.eval_into(
+        &u,
+        &aux,
+        &p,
+        0.0,
+        &fs,
+        &mut whole,
+        &mut prog.new_workspace(),
+    )
+    .expect("whole");
+    let e = prog.layout().block("M.e").expect("e").clone();
+    for capacity in [16, 4] {
+        let cp = prog.cell_program(&sets(), capacity).expect("cell program");
+        let mut all = Vec::new();
+        for b in 1..=nbin {
+            for k in 1..=nlev {
+                all.extend([k, b]);
+            }
+        }
+        let mut du = vec![f64::NAN; u.len()];
+        cp.eval_cells_into(
+            &u,
+            &aux,
+            &p,
+            0.0,
+            &fs,
+            &all,
+            &mut du,
+            &mut cp.new_workspace(),
+        )
+        .expect("cells");
+        let bad = (e.base..e.base + e.len())
+            .filter(|&s| du[s].to_bits() != whole[s].to_bits())
+            .count();
+        assert_eq!(
+            bad,
+            0,
+            "capacity {capacity}: {bad} of {} elements of e differ",
+            e.len()
+        );
+    }
 }
