@@ -107,6 +107,79 @@ impl<'m> TapeBuilder<'m> {
         !in_place
     }
 
+    /// Close an indexed FAQ over the dense box axes it reads. Keep those
+    /// axes in the FAQ's output and select them at the caller's coordinates.
+    /// The resulting gather can lower one array for the whole box, while the
+    /// interpreter evaluates the original FAQ only in the column it is in.
+    fn close_indexed_faq(&self, node: &ExpressionNode, bx: &LBox) -> Option<Arc<ExpressionNode>> {
+        let Expr::Operator(faq) = node.args.first()? else {
+            return None;
+        };
+        if !crate::faq::is_faq_op(&faq.op) {
+            return None;
+        }
+        let spec = faq_spec(faq)?;
+        if spec.idx_names.is_empty() || spec.idx_names.len() != node.args.len() - 1 {
+            return None;
+        }
+        let captures = |name| nested_aggregate_capture(&spec, std::iter::once(name)).is_some();
+        let mut outputs = Vec::new();
+        let mut ranges = Vec::new();
+        let mut subs = Vec::new();
+        for ((name, &lo), &size) in bx.syms.iter().zip(&bx.lo).zip(&bx.shape) {
+            if captures(name) {
+                let hi = lo.checked_add(i64::try_from(size).ok()? - 1)?;
+                let offset = if self.faq_subscripts_are_global {
+                    0
+                } else {
+                    1_i64.checked_sub(lo)?
+                };
+                let sub = Expr::Variable(name.clone());
+                subs.push(if offset == 0 {
+                    sub
+                } else {
+                    Expr::operator(ExpressionNode {
+                        op: "+".to_string(),
+                        args: vec![sub, Expr::Integer(offset)],
+                        ..Default::default()
+                    })
+                });
+                outputs.push(name.clone());
+                ranges.push((name.clone(), crate::types::RangeSpec::Interval([lo, hi])));
+            }
+        }
+        for (name, &value) in bx.cnames.iter().zip(&bx.cvals) {
+            if captures(name) {
+                subs.push(Expr::Integer(if self.faq_subscripts_are_global {
+                    value
+                } else {
+                    1
+                }));
+                outputs.push(name.clone());
+                ranges.push((
+                    name.clone(),
+                    crate::types::RangeSpec::Interval([value, value]),
+                ));
+            }
+        }
+        if outputs.is_empty() {
+            return None;
+        }
+        let mut faq = faq.as_ref().clone();
+        outputs.extend(faq.output_idx.take()?);
+        faq.output_idx = Some(outputs);
+        faq.ranges
+            .get_or_insert_with(Default::default)
+            .extend(ranges);
+
+        let mut index = node.clone();
+        index.args = std::iter::once(Expr::operator(faq))
+            .chain(subs)
+            .chain(node.args[1..].iter().cloned())
+            .collect();
+        Some(Arc::new(index))
+    }
+
     /// Lower an `index` gather, classifying each axis with the shared axis
     /// analyses ([`classify_axis_role`]). Everything is static except the
     /// source data.
@@ -127,6 +200,18 @@ impl<'m> TapeBuilder<'m> {
                 "index: causal self-read of `{v}` inside an array-valued part of its \
                  recurrence body (a self-read is evaluated one cell at a time)"
             );
+        }
+        if let Some(closed) = self.close_indexed_faq(node, bx) {
+            // The temporary AST's addresses must not escape into either
+            // the enclosing value-numbering scope or the cross-rule hoist.
+            let hoist_start = self.hoist_journal.len();
+            self.push_scope();
+            let result = self.lower_index(&closed, bx);
+            self.pop_scope();
+            for key in self.hoist_journal.drain(hoist_start..) {
+                self.hoist.remove(&key);
+            }
+            return result;
         }
         if let Some(v) = self.lower_index_on_sub_box(node, bx)? {
             return Ok(v);
@@ -179,6 +264,15 @@ impl<'m> TapeBuilder<'m> {
             // the box is the makearray's own bounding box.
             Expr::Operator(r) if self.reference_to_whole_makearray(r, bx) => {
                 self.lower_call_wholesale(r)?
+            }
+            // Index reads materialized FAQ arrays by position, regardless of
+            // where their loop coordinates start (the interpreter's eval_faq).
+            // Clipped tile ranges keep their global coordinates and subscripts.
+            Expr::Operator(faq)
+                if !self.faq_subscripts_are_global && crate::faq::is_faq_op(&faq.op) =>
+            {
+                let value = self.lower_expr(&node.args[0], bx)?;
+                self.reorigin_to_one(value)
             }
             base => self.lower_expr(base, bx)?,
         };

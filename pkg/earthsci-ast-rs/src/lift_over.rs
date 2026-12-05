@@ -410,6 +410,19 @@ impl Cell<'_> {
                 a.extend(subs);
                 a
             }
+            Value::Object(b)
+                if b.get("op").and_then(Value::as_str) == Some("faq")
+                    && !output_idx(b).is_empty()
+                    && output_idx(b).len() == args.len() - 1
+                    && self.reads_component(base, bound) =>
+            {
+                // The index and its FAQ base keep separate scopes. Read
+                // the FAQ's body at the column, and let the index select
+                // from the actual array with its authored output loops.
+                let mut a = vec![Value::Object(self.rewrite_faq_fields(b, bound)?)];
+                a.extend(subs);
+                a
+            }
             _ if self.reads_component(base, bound) => {
                 return Err(self.fail(
                     "an `index` into an expression that reads the component has no \

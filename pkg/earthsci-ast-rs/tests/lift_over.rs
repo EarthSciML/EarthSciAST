@@ -273,3 +273,137 @@ fn gathered_faq_retains_the_ragged_range_parent_in_scope() {
         json!({"from": "neighbors", "of": ["j"]})
     );
 }
+
+/// `index(faq, s)` where the array-valued faq reads the component: a
+/// definition returning a column array, indexed at one element (the shape of
+/// EarthSciDiscretizations' finite-step JH2010 rules, which index their
+/// fall-distance array). The second equation uses the same loop name for the
+/// subscript and a reduction. The third gathers at a computed position in an
+/// offset range.
+#[test]
+fn index_into_an_array_valued_faq_reading_the_component_is_read_per_column() {
+    let suffix = |out: &str, sub: Value, range: Value| {
+        json!({"op": "index", "args": [
+            {"op": "faq", "args": [], "output_idx": [out],
+             "ranges": {out: range, "i": [1, 3]},
+             "expr": {"op": "ifelse", "args": [
+                 {"op": ">=", "args": ["i", out]},
+                 {"op": "index", "args": ["w", "i"]}, 0]}},
+            sub]})
+    };
+    let file = mount_column(
+        json!({"lev": {"kind": "interval", "size": 3}}),
+        json!({
+            "w": {"type": "parameter", "shape": ["lev"], "default": [1, 10, 100]},
+            "a": {"type": "unknown", "shape": ["lev"], "default": 0},
+            "b": {"type": "unknown", "shape": ["lev"], "default": 0},
+            "c": {"type": "unknown", "shape": ["lev"], "default": 0}
+        }),
+        json!([
+            {"lhs": {"op": "D", "args": ["a"], "wrt": "t"},
+             "rhs": {"op": "faq", "args": [], "output_idx": ["k"], "ranges": {"k": {"from": "lev"}},
+                     "expr": suffix("j", json!("k"), json!([1, 3]))}},
+            {"lhs": {"op": "D", "args": ["b"], "wrt": "t"},
+             "rhs": {"op": "faq", "args": [], "output_idx": ["i"], "ranges": {"i": {"from": "lev"}},
+                     "expr": suffix("j", json!("i"), json!([1, 3]))}},
+            {"lhs": {"op": "D", "args": ["c"], "wrt": "t"},
+             "rhs": {"op": "faq", "args": [], "output_idx": ["k"], "ranges": {"k": {"from": "lev"}},
+                     "expr": suffix("j",
+                        json!({"op": "min", "args": [{"op": "+", "args": ["k", 1]}, 3]}),
+                        json!([0, 2]))}}
+        ]),
+    );
+    for compiler in [Compiler::Interpreter, Compiler::Native] {
+        let du = rhs(&file, compiler);
+        // suffix sums of w = [111, 110, 100], in both columns (x fastest).
+        assert_eq!(
+            du["Col.a"],
+            [111.0, 111.0, 110.0, 110.0, 100.0, 100.0],
+            "{compiler:?}"
+        );
+        assert_eq!(
+            du["Col.b"],
+            [111.0, 111.0, 110.0, 110.0, 100.0, 100.0],
+            "{compiler:?}"
+        );
+        assert_eq!(
+            du["Col.c"],
+            [111.0, 111.0, 110.0, 110.0, 110.0, 110.0],
+            "{compiler:?}"
+        );
+    }
+}
+
+#[test]
+fn indexed_faq_subscripts_keep_their_scope() {
+    let term = json!({"op": "*", "args": ["j", {"op": "index", "args": ["w", "i"]}]});
+    let file = mount_column(
+        json!({"lev": {"kind": "interval", "size": 3}}),
+        json!({
+            "i": {"type": "parameter", "default": 1},
+            "w": {"type": "parameter", "shape": ["lev"], "default": [1, 10, 100]},
+            "direct": {"type": "unknown", "default": 0},
+            "nested": {"type": "unknown", "default": 0},
+            "outer": {"type": "unknown", "shape": ["lev"], "default": 0}
+        }),
+        json!([
+            {"lhs": {"op": "D", "args": ["direct"], "wrt": "t"},
+             "rhs": {"op": "index", "args": [
+                 {"op": "faq", "args": [], "output_idx": ["j"],
+                  "ranges": {"j": [1, 3], "i": [1, 3]}, "expr": term}, "i"]}},
+            {"lhs": {"op": "D", "args": ["nested"], "wrt": "t"},
+             "rhs": {"op": "index", "args": [
+                 {"op": "faq", "args": [], "output_idx": ["j"], "ranges": {"j": [1, 3]},
+                  "expr": {"op": "faq", "args": [], "output_idx": [],
+                           "ranges": {"i": [1, 3]}, "expr": term}}, "i"]}},
+            {"lhs": {"op": "D", "args": ["outer"], "wrt": "t"},
+             "rhs": {"op": "faq", "args": [], "output_idx": ["k"],
+                      "ranges": {"k": {"from": "lev"}}, "expr": {"op": "index", "args": [
+                 {"op": "faq", "args": [], "output_idx": ["j"], "ranges": {"j": [1, 3]},
+                  "expr": {"op": "*", "args": ["k", {"op": "index", "args": ["w", "j"]}]}},
+                 2]}}}
+        ]),
+    );
+    for compiler in [Compiler::Interpreter, Compiler::Native] {
+        let du = rhs(&file, compiler);
+        assert_eq!(du["Col.direct"], [111.0; 2], "{compiler:?}");
+        assert_eq!(du["Col.nested"], [111.0; 2], "{compiler:?}");
+        assert_eq!(
+            du["Col.outer"],
+            [10.0, 10.0, 20.0, 20.0, 30.0, 30.0],
+            "{compiler:?}"
+        );
+    }
+}
+
+#[test]
+fn indexed_faq_keeps_reverse_scan_order_and_zero_ghosts() {
+    let file = mount_column(
+        json!({"lev": {"kind": "interval", "size": 3}}),
+        json!({
+            "w": {"type": "parameter", "shape": ["lev"], "default": [1e16, -1e16, 1]},
+            "outside": {"type": "parameter", "default": 0},
+            "scan": {"type": "unknown", "default": 0},
+            "ghost": {"type": "unknown", "default": 0}
+        }),
+        json!([
+            {"lhs": {"op": "D", "args": ["scan"], "wrt": "t"},
+             "rhs": {"op": "index", "args": [
+                 {"op": "faq", "args": [], "output_idx": ["j"],
+                  "ranges": {"j": [1, 3], "i": [1, 3]},
+                  "filter": {"op": ">=", "args": ["i", "j"]},
+                  "expr": {"op": "index", "args": ["w", "i"]}}, 1]}},
+            {"lhs": {"op": "D", "args": ["ghost"], "wrt": "t"},
+             "rhs": {"op": "index", "args": [
+                 {"op": "faq", "args": [], "output_idx": ["j"], "ranges": {"j": [1, 3]},
+                  "expr": {"op": "+", "args": [5, {"op": "index", "args": ["w", "j"]}]}},
+                 "outside"]}}
+        ]),
+    );
+    for compiler in [Compiler::Interpreter, Compiler::Native] {
+        let du = rhs(&file, compiler);
+        // High-to-low cancellation gives 0. The ascending fold gives 1.
+        assert_eq!(du["Col.scan"], [0.0; 2], "{compiler:?}");
+        assert_eq!(du["Col.ghost"], [0.0; 2], "{compiler:?}");
+    }
+}

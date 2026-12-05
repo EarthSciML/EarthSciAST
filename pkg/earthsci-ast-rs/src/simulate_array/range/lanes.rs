@@ -2164,6 +2164,7 @@ pub(super) fn build(
     let empty = TileLowering {
         states: Vec::new(),
         observed: FxHashMap::default(),
+        faq_subscripts_are_global: false,
         names: Vec::new(),
     };
     let build_tape = |c: &ArrayCompiled| -> Result<TapeProgram, SimulateError> {
