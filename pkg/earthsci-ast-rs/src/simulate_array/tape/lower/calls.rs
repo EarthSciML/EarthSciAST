@@ -999,6 +999,7 @@ impl<'m> TapeBuilder<'m> {
             TileLowering {
                 states,
                 observed: FxHashMap::default(),
+                faq_subscripts_are_global: self.faq_subscripts_are_global,
                 names,
             }
         });
@@ -1010,6 +1011,7 @@ impl<'m> TapeBuilder<'m> {
             &no_forcing,
         );
         f.tile = tile.as_ref();
+        f.faq_subscripts_are_global = self.faq_subscripts_are_global;
         f.ops = self.ops;
         for n in &sorted_names {
             if let Some(&ix) = f.state_ix.get(n.as_str()) {

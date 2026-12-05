@@ -808,6 +808,7 @@ pub(super) fn build(
     let lowering = TileLowering {
         states: doms,
         observed: clipped.need,
+        faq_subscripts_are_global: true,
         names: Vec::new(),
     };
     let held: HashSet<String> = prog.inner.aux.iter().cloned().collect();

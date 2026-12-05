@@ -111,7 +111,7 @@ impl<'m> TapeBuilder<'m> {
     /// axes in the FAQ's output and select them at the caller's coordinates.
     /// The resulting gather can lower one array for the whole box, while the
     /// interpreter evaluates the original FAQ only in the column it is in.
-    fn close_indexed_faq(node: &ExpressionNode, bx: &LBox) -> Option<Arc<ExpressionNode>> {
+    fn close_indexed_faq(&self, node: &ExpressionNode, bx: &LBox) -> Option<Arc<ExpressionNode>> {
         let Expr::Operator(faq) = node.args.first()? else {
             return None;
         };
@@ -129,7 +129,11 @@ impl<'m> TapeBuilder<'m> {
         for ((name, &lo), &size) in bx.syms.iter().zip(&bx.lo).zip(&bx.shape) {
             if captures(name) {
                 let hi = lo.checked_add(i64::try_from(size).ok()? - 1)?;
-                let offset = 1_i64.checked_sub(lo)?;
+                let offset = if self.faq_subscripts_are_global {
+                    0
+                } else {
+                    1_i64.checked_sub(lo)?
+                };
                 let sub = Expr::Variable(name.clone());
                 subs.push(if offset == 0 {
                     sub
@@ -146,7 +150,11 @@ impl<'m> TapeBuilder<'m> {
         }
         for (name, &value) in bx.cnames.iter().zip(&bx.cvals) {
             if captures(name) {
-                subs.push(Expr::Integer(1));
+                subs.push(Expr::Integer(if self.faq_subscripts_are_global {
+                    value
+                } else {
+                    1
+                }));
                 outputs.push(name.clone());
                 ranges.push((
                     name.clone(),
@@ -193,7 +201,7 @@ impl<'m> TapeBuilder<'m> {
                  recurrence body (a self-read is evaluated one cell at a time)"
             );
         }
-        if let Some(closed) = Self::close_indexed_faq(node, bx) {
+        if let Some(closed) = self.close_indexed_faq(node, bx) {
             // The temporary AST's addresses must not escape into either
             // the enclosing value-numbering scope or the cross-rule hoist.
             let hoist_start = self.hoist_journal.len();
@@ -259,7 +267,10 @@ impl<'m> TapeBuilder<'m> {
             }
             // Index reads materialized FAQ arrays by position, regardless of
             // where their loop coordinates start (the interpreter's eval_faq).
-            Expr::Operator(faq) if crate::faq::is_faq_op(&faq.op) => {
+            // Clipped tile ranges keep their global coordinates and subscripts.
+            Expr::Operator(faq)
+                if !self.faq_subscripts_are_global && crate::faq::is_faq_op(&faq.op) =>
+            {
                 let value = self.lower_expr(&node.args[0], bx)?;
                 self.reorigin_to_one(value)
             }

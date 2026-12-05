@@ -1125,6 +1125,9 @@ pub(crate) struct TapeBuilder<'m> {
     /// of every observed the tile keeps. `None` for every whole-domain build,
     /// which this field then leaves byte-identical.
     tile: Option<&'m TileLowering>,
+    /// The tile walker clips indexed FAQ ranges in global coordinates. This
+    /// also applies inside called operators that have no tile source argument.
+    faq_subscripts_are_global: bool,
     /// The observed slots a tile build materialized over their need box, with
     /// each axis's global extent: a read inside the extent but outside the
     /// slot is a build error, never the zero ghost.
@@ -1260,6 +1263,7 @@ impl FaultTrack {
 pub(crate) struct TileLowering {
     pub(crate) states: Vec<Vec<TileAxisDom>>,
     pub(crate) observed: FxHashMap<String, TileObserved>,
+    pub(crate) faq_subscripts_are_global: bool,
     /// The name a diagnostic gives each state, in `var_shapes` order, where
     /// it is not the state's own: a called function's array argument is the
     /// caller's array (`tape/lower/calls.rs`). Empty in a tile's own build.
@@ -1458,6 +1462,7 @@ impl<'m> TapeBuilder<'m> {
             obs_defined: FxHashMap::default(),
             sub_box_memo: Vec::new(),
             tile: None,
+            faq_subscripts_are_global: false,
             tile_slots: FxHashMap::default(),
             tile_pending: None,
             tile_read_ok: false,
@@ -4247,6 +4252,7 @@ pub(super) fn build_tape_program(
     let mut b = TapeBuilder::new(var_shapes, param_names, obs_tier, const_arrays, forcing);
     b.observed_rules = observed_rules;
     b.tile = tile;
+    b.faq_subscripts_are_global = tile.is_some_and(|tile| tile.faq_subscripts_are_global);
     b.baked_params = baked_join_key_params(compiled);
     b.count_fold = compiled.rewrites.count_fold;
     b.ops = Some(&*compiled.operators);
