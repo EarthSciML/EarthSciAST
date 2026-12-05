@@ -2,8 +2,8 @@
 
 use earthsci_ast::{EsmFile, HasSubsystems};
 use earthsci_integrator::config::RunConfig;
-use earthsci_integrator::schedule::ForwardRun;
-use earthsci_integrator::tape::Checkpoint;
+use earthsci_integrator::schedule::RunSpec;
+use earthsci_integrator::toy::ToyProblem;
 use earthsci_integrator_planner::model::ModelInfo;
 use earthsci_integrator_planner::output::{Axis, Output, Sink, Variable, local_path, node_name};
 use serde::{Deserialize, Serialize};
@@ -12,26 +12,28 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
 use std::path::Path;
 
-/// Read the CLI's fixed-step samples or the two endpoints of a variable-step
-/// run from accepted checkpoints. The plan keeps its own solver stops.
-pub(crate) fn samples(
-    run: &ForwardRun<f64>,
-    fixed_step: bool,
-) -> impl Iterator<Item = &Checkpoint<f64>> + Clone {
-    let checkpoints = &run.checkpoints;
-    let (early, last) = checkpoints.split_at(checkpoints.len().saturating_sub(1));
-    let early = if fixed_step {
-        early
-    } else {
-        &early[..early.len().min(1)]
-    };
-    early.iter().chain(last)
-}
-
-pub(crate) fn retain_endpoints(rc: &mut RunConfig) {
+/// Retain only the samples the CLI consumes. The plan determines the solver
+/// stops and the CLI selects samples from the resulting macro-step boundaries.
+pub(crate) fn forward_spec(
+    problem: ToyProblem<f64>,
+    rc: &mut RunConfig,
+    tspan: (f64, f64),
+    refresh_times: &[f64],
+    sample_macro_steps: bool,
+) -> Result<RunSpec<f64>, String> {
+    let sample_macro_steps = sample_macro_steps && rc.step.as_ref().is_some_and(|s| s.dt.is_some());
     if let Some(output) = &mut rc.output {
-        output["stream_only"] = Value::Bool(true);
+        output["stream_only"] = Value::Bool(!sample_macro_steps);
     }
+    let mut spec = RunSpec::with_problem_and_tstops(problem, rc, tspan, None, refresh_times)
+        .map_err(|e| e.to_string())?;
+    if sample_macro_steps {
+        // The accepted boundary can snap to a forcing or planned output stop.
+        // Select the exact boundaries after the solver has scheduled them.
+        spec.output_times = spec.bounds[1..].to_vec();
+    }
+    spec.history = false;
+    Ok(spec)
 }
 
 pub(crate) fn check_buffered_path(rc: &RunConfig, path: &Path) -> Result<(), String> {
@@ -274,5 +276,62 @@ fn variable(name: &str, axes: Vec<String>, units: Option<String>) -> Variable {
         node: node_name(name),
         axes,
         units,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use earthsci_integrator::toy::toy_problem;
+    use serde_json::json;
+
+    #[test]
+    fn forward_samples_without_solver_history() {
+        let config = json!({
+            "esm_integrator": earthsci_integrator::SPEC_VERSION,
+            "model": "toy:forced_decay",
+            "schedule": {
+                "leaf": "decay", "alg": "Tsit5",
+                "control": {"reltol": 1e-6, "abstol": 1e-8}
+            },
+            "step": {"dt": 0.25},
+            "output": {
+                "times": [0.125],
+                "stream_only": false,
+                "time_units": "seconds since 1970-01-01T00:00:00Z",
+                "sinks": []
+            }
+        });
+        for (sample_macro_steps, expected) in [
+            (false, &[0.0, 1.0][..]),
+            (true, &[0.0, 0.25, 0.5, 0.75, 1.0][..]),
+        ] {
+            let mut rc = RunConfig::from_value(&config).unwrap();
+            let problem = toy_problem(&rc.model).unwrap();
+            let spec = forward_spec(problem, &mut rc, (0.0, 1.0), &[], sample_macro_steps).unwrap();
+            assert!(spec.stop_times.contains(&0.125));
+            let run = spec.forward(&spec.u0(), &spec.problem.p).unwrap();
+            assert_eq!(run.checkpoints.len(), 2);
+            assert!(run.tape.records.is_empty());
+            assert!(run.accepted > 0);
+            let times: Vec<_> = run.outputs.iter().map(|(t, _)| *t).collect();
+            assert_eq!(times, expected);
+        }
+    }
+
+    #[test]
+    fn variable_steps_keep_endpoints_without_configured_output() {
+        let mut rc = RunConfig::from_value(&json!({
+            "esm_integrator": earthsci_integrator::SPEC_VERSION,
+            "model": "toy:forced_decay",
+            "schedule": {"leaf": "decay", "alg": "ForwardEuler", "dt": "step"},
+            "step": {"limits": [{"max": 0.25}]}
+        }))
+        .unwrap();
+        let problem = toy_problem(&rc.model).unwrap();
+        let spec = forward_spec(problem, &mut rc, (0.0, 1.0), &[], true).unwrap();
+        let run = spec.forward(&spec.u0(), &spec.problem.p).unwrap();
+        let times: Vec<_> = run.outputs.iter().map(|(t, _)| *t).collect();
+        assert_eq!(times, [0.0, 1.0]);
     }
 }

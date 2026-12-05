@@ -142,6 +142,7 @@ mod integrator {
         ]);
         assert!(out.status.success(), "{}", stderr(&out));
         let v = read(&out_json);
+        assert_eq!(v["index_sets"], serde_json::json!({"x": 3, "y": 2}));
         let t: Vec<f64> = v["time"]
             .as_array()
             .unwrap()
@@ -154,6 +155,7 @@ mod integrator {
             serde_json::json!(["x", "y"])
         );
         let c = v["states"]["Ramp.c"]["values"].as_array().unwrap();
+        assert_eq!(c.len(), t.len());
         for (ti, row) in t.iter().zip(c) {
             let row: Vec<f64> = row
                 .as_array()
@@ -173,8 +175,16 @@ mod integrator {
                 }
             }
         }
-        let s = &v["states"]["Ramp.s"]["values"];
-        assert!((s[4][0].as_f64().unwrap() - 3.0).abs() < 1e-9, "{s}");
+        assert_eq!(v["states"]["Ramp.s"]["shape"], serde_json::json!([]));
+        let s = v["states"]["Ramp.s"]["values"].as_array().unwrap();
+        assert_eq!(s.len(), t.len());
+        for (ti, row) in t.iter().zip(s) {
+            let row = row.as_array().unwrap();
+            assert_eq!(row.len(), 1);
+            let got = row[0].as_f64().unwrap();
+            let want = 1.0 + 2.0 * ti;
+            assert!((got - want).abs() < 1e-9, "s({ti}) = {got}, want {want}");
+        }
     }
 
     #[test]

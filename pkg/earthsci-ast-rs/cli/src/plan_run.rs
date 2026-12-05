@@ -107,9 +107,11 @@ mod imp {
     use crate::stream_output::{self, Layout};
     use earthsci_integrator::forcing::DataOptions;
     use earthsci_integrator::planned::load_plan_with;
-    use earthsci_integrator::schedule::RunSpec;
     use earthsci_integrator_planner::astdiff::AstDiffBands;
     use earthsci_integrator_planner::settings::sha256_hex;
+    use indexmap::IndexMap;
+    use serde::Serialize;
+    use serde::ser::{SerializeSeq, Serializer};
     use serde_json::{Value, json};
     use std::collections::BTreeMap;
     use std::io::Write;
@@ -427,6 +429,38 @@ mod imp {
         line
     }
 
+    #[derive(Serialize)]
+    struct JsonRun<'a> {
+        time: Vec<f64>,
+        index_sets: Option<&'a BTreeMap<String, u64>>,
+        states: IndexMap<&'a str, JsonState<'a>>,
+    }
+
+    #[derive(Serialize)]
+    struct JsonState<'a> {
+        shape: Option<&'a [String]>,
+        values: JsonStateValues<'a>,
+    }
+
+    struct JsonStateValues<'a> {
+        samples: &'a [(f64, Vec<f64>)],
+        dofs: &'a [usize],
+    }
+
+    impl Serialize for JsonStateValues<'_> {
+        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            // Reuse one row while writing the retained output samples.
+            let mut sequence = serializer.serialize_seq(Some(self.samples.len()))?;
+            let mut row = Vec::with_capacity(self.dofs.len());
+            for (_, state) in self.samples {
+                row.extend(self.dofs.iter().map(|&j| state[j]));
+                sequence.serialize_element(&row)?;
+                row.clear();
+            }
+            sequence.end()
+        }
+    }
+
     pub(super) fn run(
         dir: PathBuf,
         model: Option<PathBuf>,
@@ -497,15 +531,14 @@ mod imp {
                 stream_output::check_buffered_path(&lp.run_config, path).map_err(fail)?;
             }
         }
-        stream_output::retain_endpoints(&mut lp.run_config);
-        let spec = RunSpec::<f64>::with_problem_and_tstops(
+        let spec = stream_output::forward_spec(
             lp.problem,
-            &lp.run_config,
-            lp.tspan,
-            None,
+            &mut lp.run_config,
+            tspan,
             lp.timeline.refresh_times(),
+            output.is_some() && format == RunFormat::Json,
         )
-        .map_err(|e| fail(e.to_string()))?;
+        .map_err(fail)?;
         let loaded = t0.elapsed().as_secs_f64();
         println!(
             "Loaded in {loaded:.1} s; integrating {} → {} s",
@@ -536,26 +569,25 @@ mod imp {
                 println!("Streamed {} states to {}", names.len(), path.display());
             }
             Some(path) => {
-                let samples = stream_output::samples(&fwd, spec.macro_dt.is_finite());
-                let times: Vec<_> = samples.clone().map(|c| c.t).collect();
-                let mut states = serde_json::Map::new();
-                for name in &names {
-                    let dofs = &state_dofs[name];
-                    let values: Vec<Vec<f64>> = samples
-                        .clone()
-                        .map(|c| dofs.iter().map(|&j| c.u[j]).collect())
-                        .collect();
-                    let shape = side
-                        .as_ref()
-                        .and_then(|s| s.states.get(name))
-                        .map_or(Value::Null, |s| json!(s));
-                    states.insert(name.clone(), json!({ "shape": shape, "values": values }));
-                }
-                let doc = json!({
-                    "time": times,
-                    "index_sets": side.as_ref().map_or(Value::Null, |s| json!(s.index_sets)),
-                    "states": states,
-                });
+                let doc = JsonRun {
+                    time: fwd.outputs.iter().map(|(t, _)| *t).collect(),
+                    index_sets: side.as_ref().map(|s| &s.index_sets),
+                    states: names
+                        .iter()
+                        .map(|name| {
+                            let shape = side.as_ref().and_then(|s| s.states.get(name));
+                            let values = JsonStateValues {
+                                samples: &fwd.outputs,
+                                dofs: &state_dofs[name],
+                            };
+                            let state = JsonState {
+                                shape: shape.map(Vec::as_slice),
+                                values,
+                            };
+                            (name.as_str(), state)
+                        })
+                        .collect(),
+                };
                 let file = std::fs::File::create(&path)
                     .map_err(|e| fail(format!("{}: {e}", path.display())))?;
                 let mut w = std::io::BufWriter::new(file);
@@ -566,7 +598,7 @@ mod imp {
                 println!(
                     "Wrote {} states at {} times to {}",
                     names.len(),
-                    times.len(),
+                    doc.time.len(),
                     path.display()
                 );
             }
