@@ -14,6 +14,7 @@ const GRID: &str = r#"{
   "esm": "1.3.0",
   "metadata": {"name": "grid_ramp"},
   "index_sets": {"x": {"kind": "interval", "size": 3}, "y": {"kind": "interval", "size": 2}},
+  "coordinates": {"x": {"values": [100, 200, 300], "units": "m", "axis": "X"}},
   "models": {
     "Ramp": {
       "variables": {
@@ -101,6 +102,13 @@ mod integrator {
         serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
     }
 
+    fn plan_with_config(dir: &Path, rc: &Path) -> std::path::PathBuf {
+        let plan = dir.join("plan");
+        let out = esm(&["plan", rc.to_str().unwrap(), "-o", plan.to_str().unwrap()]);
+        assert!(out.status.success(), "{}", stderr(&out));
+        plan
+    }
+
     #[test]
     fn plan_writes_the_plan_and_its_states() {
         let dir = tempfile::tempdir().unwrap();
@@ -127,6 +135,8 @@ mod integrator {
         let out = esm(&[
             "run",
             plan.to_str().unwrap(),
+            "--format",
+            "json",
             "-o",
             out_json.to_str().unwrap(),
         ]);
@@ -177,6 +187,8 @@ mod integrator {
             plan.to_str().unwrap(),
             "--state",
             "Ramp.s",
+            "--format",
+            "json",
             "-o",
             out_json.to_str().unwrap(),
         ]);
@@ -188,6 +200,192 @@ mod integrator {
         let out = esm(&["run", plan.to_str().unwrap(), "--state", "Ramp.q"]);
         assert!(!out.status.success());
         assert!(stderr(&out).contains("no such state"), "{}", stderr(&out));
+    }
+
+    #[test]
+    fn run_streams_zarr_by_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let plan = plan(dir.path(), &[]);
+        let store = dir.path().join("out.zarr");
+        let args = ["run", plan.to_str().unwrap(), "-o", store.to_str().unwrap()];
+        let out = esm(&args);
+        assert!(out.status.success(), "{}", stderr(&out));
+        assert_eq!(read(&store.join("zarr.json"))["zarr_format"], 3);
+        assert_eq!(read(&store.join("output_manifest.json"))["n_records"], 5);
+        let c = read(&store.join("Ramp.c/zarr.json"));
+        assert_eq!(c["dimension_names"], serde_json::json!(["time", "x", "y"]));
+        assert_eq!(c["shape"], serde_json::json!([5, 3, 2]));
+        assert_eq!(c["attributes"]["units"], "1");
+        assert_eq!(read(&store.join("x/zarr.json"))["attributes"]["units"], "m");
+        assert_eq!(
+            read(&store.join("Ramp.s/zarr.json"))["shape"],
+            serde_json::json!([5])
+        );
+
+        let out = esm(&args);
+        assert!(!out.status.success());
+        assert!(
+            stderr(&out).contains("existing output stream"),
+            "{}",
+            stderr(&out)
+        );
+        assert_eq!(read(&store.join("output_manifest.json"))["n_records"], 5);
+    }
+
+    #[test]
+    fn run_streams_only_selected_states_without_a_sidecar() {
+        let dir = tempfile::tempdir().unwrap();
+        let plan = plan(dir.path(), &[]);
+        std::fs::remove_file(plan.join("states.json")).unwrap();
+        let store = dir.path().join("out.zarr");
+        let out = esm(&[
+            "run",
+            plan.to_str().unwrap(),
+            "--state",
+            "Ramp.c",
+            "--format",
+            "zarr",
+            "-o",
+            store.to_str().unwrap(),
+        ]);
+        assert!(out.status.success(), "{}", stderr(&out));
+        let c = read(&store.join("Ramp.c/zarr.json"));
+        assert_eq!(c["shape"], serde_json::json!([5, 3, 2]));
+        assert!(!store.join("Ramp.s").exists());
+    }
+
+    #[test]
+    fn run_reuses_planned_coordinates_without_a_sidecar() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = inputs(dir.path());
+        let mut doc = read(&config);
+        doc["output"] = serde_json::json!({
+            "sinks": [{"path": "planned.zarr", "variables": ["Ramp.c"]}]
+        });
+        std::fs::write(&config, doc.to_string()).unwrap();
+        let plan = plan_with_config(dir.path(), &config);
+        std::fs::remove_file(plan.join("states.json")).unwrap();
+        let store = dir.path().join("out.zarr");
+        let out = esm(&["run", plan.to_str().unwrap(), "-o", store.to_str().unwrap()]);
+        assert!(out.status.success(), "{}", stderr(&out));
+        let x = read(&store.join("x/zarr.json"));
+        assert_eq!(x["attributes"]["units"], "m");
+        assert_eq!(x["attributes"]["axis"], "X");
+        assert_eq!(x["shape"], serde_json::json!([3]));
+    }
+
+    #[test]
+    fn run_refuses_an_existing_zarr_group_without_overwriting_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let plan = plan(dir.path(), &[]);
+        let store = dir.path().join("existing.zarr");
+        std::fs::create_dir(&store).unwrap();
+        let metadata = store.join("zarr.json");
+        let original =
+            br#"{"zarr_format":3,"node_type":"group","attributes":{"title":"Existing"}}"#;
+        std::fs::write(&metadata, original).unwrap();
+
+        let out = esm(&["run", plan.to_str().unwrap(), "-o", store.to_str().unwrap()]);
+        assert!(!out.status.success());
+        assert!(stderr(&out).contains("existing output stream or Zarr group"));
+        assert_eq!(std::fs::read(&metadata).unwrap(), original);
+        assert!(!store.join("time").exists());
+    }
+
+    #[test]
+    fn run_refuses_json_destinations_that_overlap_a_configured_sink() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = inputs(dir.path());
+        let mut doc = read(&config);
+        doc["output"] = serde_json::json!({
+            "sinks": [{"path": "planned.zarr", "group": "ramp", "variables": ["Ramp.s"]}]
+        });
+        std::fs::write(&config, doc.to_string()).unwrap();
+        let plan = plan_with_config(dir.path(), &config);
+        let store = dir.path().join("planned.zarr");
+        for target in [
+            store.join("zarr.json"),
+            store.join("ramp/output_manifest.json"),
+        ] {
+            let out = esm(&[
+                "run",
+                plan.to_str().unwrap(),
+                "--format",
+                "json",
+                "-o",
+                target.to_str().unwrap(),
+            ]);
+            assert!(!out.status.success());
+            assert!(stderr(&out).contains("overlaps configured Zarr sink"));
+            assert!(!store.exists());
+        }
+    }
+
+    #[test]
+    fn run_json_preserves_planned_stops_for_variable_steps() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = inputs(dir.path());
+        let model = dir.path().join("grid.esm");
+        let mut doc = read(&model);
+        doc["models"]["Ramp"]["equations"][1]["rhs"] =
+            serde_json::json!({"op": "*", "args": [-1, "s"]});
+        std::fs::write(&model, doc.to_string()).unwrap();
+
+        let mut doc = read(&config);
+        doc["operators"] = serde_json::json!({"trend": {"select": {"components": ["Ramp"]}}});
+        doc["schedule"] = serde_json::json!({"leaf": "trend", "alg": "ForwardEuler", "dt": "step"});
+        doc["step"] = serde_json::json!({"limits": [{"max": 1}], "hit": ["output"]});
+        doc["output"] = serde_json::json!({
+            "saveat": 0.25,
+            "stream_only": true,
+            "sinks": [{"path": "planned.zarr", "variables": ["Ramp.s"], "saveat": 1}]
+        });
+        std::fs::write(&config, doc.to_string()).unwrap();
+        let plan = plan_with_config(dir.path(), &config);
+        let file = dir.path().join("out.json");
+        let out = esm(&[
+            "run",
+            plan.to_str().unwrap(),
+            "--format",
+            "json",
+            "-o",
+            file.to_str().unwrap(),
+        ]);
+        assert!(out.status.success(), "{}", stderr(&out));
+        let json = read(&file);
+        assert_eq!(json["time"], serde_json::json!([0.0, 1.0]));
+        assert_eq!(
+            json["states"]["Ramp.s"]["values"],
+            serde_json::json!([[1.0], [0.31640625]])
+        );
+    }
+
+    #[test]
+    fn run_honors_configured_sinks_without_a_cli_output_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = inputs(dir.path());
+        let mut doc = read(&config);
+        doc["step"]["hit"] = serde_json::json!(["output"]);
+        doc["output"] = serde_json::json!({
+            "stream_only": true,
+            "sinks": [{"path": "planned.zarr", "group": "ramp", "variables": ["Ramp.s"], "saveat": 0.5}]
+        });
+        std::fs::write(&config, doc.to_string()).unwrap();
+        let plan = dir.path().join("plan");
+        let out = esm(&[
+            "plan",
+            config.to_str().unwrap(),
+            "-o",
+            plan.to_str().unwrap(),
+        ]);
+        assert!(out.status.success(), "{}", stderr(&out));
+        let out = esm(&["run", plan.to_str().unwrap()]);
+        assert!(out.status.success(), "{}", stderr(&out));
+        assert!(String::from_utf8_lossy(&out.stdout).contains("At t = 1 s"));
+        let store = dir.path().join("planned.zarr/ramp");
+        assert_eq!(read(&store.join("output_manifest.json"))["n_records"], 3);
+        assert!(store.join("Ramp.s/zarr.json").is_file());
+        assert!(!store.join("Ramp.c").exists());
     }
 
     /// Without --output, the end-of-run summary.
@@ -212,6 +410,8 @@ mod integrator {
         let out = esm(&[
             "run",
             plan.to_str().unwrap(),
+            "--format",
+            "json",
             "-o",
             out_json.to_str().unwrap(),
         ]);
@@ -229,6 +429,8 @@ mod integrator {
         let out = esm(&[
             "run",
             plan.to_str().unwrap(),
+            "--format",
+            "json",
             "-o",
             out_json.to_str().unwrap(),
         ]);

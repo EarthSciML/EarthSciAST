@@ -14,6 +14,8 @@ mod input;
 mod inspect;
 mod plan_run;
 mod simulate;
+#[cfg(feature = "integrator")]
+mod stream_output;
 #[cfg(feature = "diffsol")]
 mod test_cmd;
 

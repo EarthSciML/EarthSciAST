@@ -17,6 +17,8 @@
 
 use std::path::PathBuf;
 
+use crate::args::RunFormat;
+
 #[cfg(feature = "integrator")]
 use crate::esm_impl::fail;
 
@@ -60,15 +62,16 @@ pub(crate) fn run_run(
     url: Vec<String>,
     state: Vec<String>,
     output: Option<PathBuf>,
+    format: RunFormat,
 ) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(not(feature = "integrator"))]
     {
-        let _ = (plan_dir, model, cache_dir, url, state, output);
+        let _ = (plan_dir, model, cache_dir, url, state, output, format);
         Err(needs_integrator("esm run"))
     }
     #[cfg(feature = "integrator")]
     {
-        imp::run(plan_dir, model, cache_dir, url, state, output)
+        imp::run(plan_dir, model, cache_dir, url, state, output, format)
     }
 }
 
@@ -78,9 +81,7 @@ pub(crate) fn run_run(
 /// not a positive, finite duration, rather than read as no step (which
 /// would drop every intermediate output).
 #[cfg(feature = "integrator")]
-pub(crate) fn fixed_step(
-    rc: &earthsci_integrator::config::RunConfig,
-) -> Result<Option<f64>, String> {
+fn fixed_step(rc: &earthsci_integrator::config::RunConfig) -> Result<Option<f64>, String> {
     let Some(dt) = rc.step.as_ref().and_then(|s| s.dt.as_ref()) else {
         return Ok(None);
     };
@@ -89,10 +90,21 @@ pub(crate) fn fixed_step(
         .map_err(|_| format!("step.dt {dt} is not a positive, finite duration"))
 }
 
+/// CLI file outputs sample every fixed macro-step boundary, or the end for
+/// variable macro steps. The runtime writes the initial state separately.
+#[cfg(feature = "integrator")]
+pub(crate) fn output_times(
+    rc: &earthsci_integrator::config::RunConfig,
+    tspan: (f64, f64),
+) -> Result<Vec<f64>, String> {
+    use earthsci_ast::extension::simulate::fixed_step_output_times;
+    Ok(fixed_step_output_times(fixed_step(rc)?, tspan)?.unwrap_or_else(|| vec![tspan.1]))
+}
+
 #[cfg(feature = "integrator")]
 mod imp {
-    use super::{STATES_FILE, fail};
-    use earthsci_ast::extension::simulate::fixed_step_output_times;
+    use super::{RunFormat, STATES_FILE, fail};
+    use crate::stream_output::{self, Layout};
     use earthsci_integrator::forcing::DataOptions;
     use earthsci_integrator::planned::load_plan_with;
     use earthsci_integrator::schedule::RunSpec;
@@ -216,6 +228,7 @@ mod imp {
             "plan_sha256": sha256_hex(&plan_bytes),
             "index_sets": index_sets,
             "states": states,
+            "zarr": Layout::from_model(model),
         });
         let path = out.join(STATES_FILE);
         std::fs::write(&path, serde_json::to_vec_pretty(&sidecar).expect("JSON"))
@@ -256,6 +269,8 @@ mod imp {
         pub(super) index_sets: BTreeMap<String, u64>,
         /// Each state's index sets.
         pub(super) states: BTreeMap<String, Vec<String>>,
+        /// Metadata for CLI Zarr output, when recorded by `esm plan`.
+        pub(super) zarr: Option<Layout>,
     }
 
     fn sidecar(dir: &Path) -> Result<Option<Sidecar>, Box<dyn std::error::Error>> {
@@ -294,6 +309,11 @@ mod imp {
             plan_sha256,
             index_sets,
             states,
+            zarr: v
+                .get("zarr")
+                .cloned()
+                .map(serde_json::from_value)
+                .transpose()?,
         }))
     }
 
@@ -414,6 +434,7 @@ mod imp {
         url: Vec<String>,
         wanted: Vec<String>,
         output: Option<PathBuf>,
+        format: RunFormat,
     ) -> Res {
         let plan_json = dir.join("plan.json");
         let plan_bytes =
@@ -435,7 +456,7 @@ mod imp {
 
         let t0 = Instant::now();
         println!("Loading the plan in {}", dir.display());
-        let lp = load_plan_with::<f64>(&dir, &data)
+        let mut lp = load_plan_with::<f64>(&dir, &data)
             .map_err(|e| fail(format!("{}: {e}", dir.display())))?;
         let names: Vec<String> = if wanted.is_empty() {
             lp.state_dofs.keys().cloned().collect()
@@ -456,15 +477,32 @@ mod imp {
             check_sidecar(&dir, sd, &plan_bytes, &lp.state_dofs)?;
         }
 
-        let step_dt = super::fixed_step(&lp.run_config).map_err(fail)?;
-        let saveat = fixed_step_output_times(step_dt, lp.tspan).map_err(fail)?;
         let tspan = lp.tspan;
-        let state_dofs = lp.state_dofs.clone();
+        let state_dofs = lp.state_dofs;
+        if let Some(path) = &output {
+            let times = super::output_times(&lp.run_config, tspan).map_err(fail)?;
+            if format == RunFormat::Zarr {
+                let fallback;
+                let layout = match side.as_ref().and_then(|s| s.zarr.as_ref()) {
+                    Some(layout) => layout,
+                    None => {
+                        fallback = Layout::from_plan(&dir, &plan, &names).map_err(fail)?;
+                        &fallback
+                    }
+                };
+                layout
+                    .add_sink(&mut lp.run_config, path, times, &names, &state_dofs)
+                    .map_err(fail)?;
+            } else {
+                stream_output::check_buffered_path(&lp.run_config, path).map_err(fail)?;
+            }
+        }
+        stream_output::retain_endpoints(&mut lp.run_config);
         let spec = RunSpec::<f64>::with_problem_and_tstops(
             lp.problem,
             &lp.run_config,
             lp.tspan,
-            saveat.as_deref(),
+            None,
             lp.timeline.refresh_times(),
         )
         .map_err(|e| fail(e.to_string()))?;
@@ -494,14 +532,18 @@ mod imp {
         );
 
         match output {
+            Some(path) if format == RunFormat::Zarr => {
+                println!("Streamed {} states to {}", names.len(), path.display());
+            }
             Some(path) => {
+                let samples = stream_output::samples(&fwd, spec.macro_dt.is_finite());
+                let times: Vec<_> = samples.clone().map(|c| c.t).collect();
                 let mut states = serde_json::Map::new();
                 for name in &names {
                     let dofs = &state_dofs[name];
-                    let values: Vec<Vec<f64>> = fwd
-                        .outputs
-                        .iter()
-                        .map(|(_, u)| dofs.iter().map(|&j| u[j]).collect())
+                    let values: Vec<Vec<f64>> = samples
+                        .clone()
+                        .map(|c| dofs.iter().map(|&j| c.u[j]).collect())
                         .collect();
                     let shape = side
                         .as_ref()
@@ -510,7 +552,7 @@ mod imp {
                     states.insert(name.clone(), json!({ "shape": shape, "values": values }));
                 }
                 let doc = json!({
-                    "time": fwd.outputs.iter().map(|o| o.0).collect::<Vec<_>>(),
+                    "time": times,
                     "index_sets": side.as_ref().map_or(Value::Null, |s| json!(s.index_sets)),
                     "states": states,
                 });
@@ -524,13 +566,13 @@ mod imp {
                 println!(
                     "Wrote {} states at {} times to {}",
                     names.len(),
-                    fwd.outputs.len(),
+                    times.len(),
                     path.display()
                 );
             }
             None => {
-                let (t, u) = fwd.outputs.last().expect("a run has an output");
-                println!("At t = {t} s:");
+                let u = fwd.final_state();
+                println!("At t = {} s:", tspan.1);
                 println!(
                     "  {:<40} {:>12} {:>12} {:>12}",
                     "state", "min", "mean", "max"
@@ -609,6 +651,7 @@ mod tests {
             plan_sha256: String::new(),
             index_sets: Default::default(),
             states: Default::default(),
+            zarr: None,
         }
     }
 

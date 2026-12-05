@@ -9,8 +9,8 @@
 //! checks the command line before anything is loaded, and lets a build with
 //! no integrator through, so a static document still evaluates.
 //!
-//! Both answer with an [`earthsci_ast::Solution`], so everything after the
-//! integration (the summary lines, `--output` in either format) is shared.
+//! Both answer with an [`earthsci_ast::Solution`] for summaries and buffered
+//! formats. The integrator can also stream to Zarr during integration.
 
 use earthsci_ast::{EsmFile, EsmProblem, Solution, SolveOptions};
 use std::path::{Path, PathBuf};
@@ -34,6 +34,10 @@ pub struct SimulateRun<'a> {
     pub opts: &'a SolveOptions,
     /// The run interval, in seconds of model time.
     pub tspan: (f64, f64),
+    /// A CLI destination for the integrator's streaming writer.
+    pub zarr_output: Option<&'a Path>,
+    /// A buffered file destination requested alongside any configured sinks.
+    pub buffered_output: Option<&'a Path>,
 }
 
 /// A time integrator `esm simulate` can run on.
@@ -163,7 +167,7 @@ impl Backend for Diffsol {
 #[cfg(feature = "integrator")]
 mod integrator {
     use super::{Backend, IntegratorOptions, SimulateRun};
-    use earthsci_ast::extension::simulate::fixed_step_output_times;
+    use crate::stream_output;
     use earthsci_ast::{ReturnCode, Solution, SolutionMetadata};
     use earthsci_integrator::forcing::DataOptions;
     use earthsci_integrator::planned::load_plan_with;
@@ -230,17 +234,35 @@ mod integrator {
                 cache_dir: crate::data_sources::integrator_cache_dir(None),
                 ..Default::default()
             };
-            let lp = load_plan_with::<f64>(&dir, &data).map_err(|e| e.to_string())?;
+            let mut lp = load_plan_with::<f64>(&dir, &data).map_err(|e| e.to_string())?;
             // Labeled before integrating, so a state that cannot be labeled is
             // refused before the run rather than after it.
             let (names, dofs) = columns(run.prob, &planned.model, &lp.state_dofs, lp.problem.n)?;
-            let step_dt = crate::plan_run::fixed_step(&lp.run_config)?;
-            let saveat = fixed_step_output_times(step_dt, lp.tspan)?;
+            let sample_macro_steps = run.zarr_output.is_none()
+                && (run.buffered_output.is_some() || lp.run_config.output.is_none());
+            if let Some(path) = run.zarr_output {
+                let times = crate::plan_run::output_times(&lp.run_config, lp.tspan)?;
+                let states: Vec<_> = lp.state_dofs.keys().cloned().collect();
+                stream_output::Layout::from_model(&planned.model).add_sink(
+                    &mut lp.run_config,
+                    path,
+                    times,
+                    &states,
+                    &lp.state_dofs,
+                )?;
+            } else if sample_macro_steps {
+                if let Some(path) = run.buffered_output {
+                    stream_output::check_buffered_path(&lp.run_config, path)?;
+                }
+                // Validate the number of samples before building the schedule.
+                crate::plan_run::output_times(&lp.run_config, lp.tspan)?;
+            }
+            stream_output::retain_endpoints(&mut lp.run_config);
             let spec = RunSpec::<f64>::with_problem_and_tstops(
                 lp.problem,
                 &lp.run_config,
                 lp.tspan,
-                saveat.as_deref(),
+                None,
                 lp.timeline.refresh_times(),
             )
             .map_err(|e| e.to_string())?;
@@ -250,11 +272,13 @@ mod integrator {
                 .forward(&u0, &p)
                 .map_err(|e| format!("integration failed: {e}"))?;
 
+            let samples =
+                stream_output::samples(&fwd, sample_macro_steps && spec.macro_dt.is_finite());
             Ok(Solution {
-                time: fwd.outputs.iter().map(|o| o.0).collect(),
+                time: samples.clone().map(|c| c.t).collect(),
                 state: dofs
                     .iter()
-                    .map(|&j| fwd.outputs.iter().map(|o| o.1[j]).collect())
+                    .map(|&j| samples.clone().map(|c| c.u[j]).collect())
                     .collect(),
                 state_variable_names: names,
                 retcode: ReturnCode::Success,

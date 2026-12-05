@@ -207,6 +207,8 @@ mod integrator {
             "0.1",
             "--plan-dir",
             plan.to_str().unwrap(),
+            "--format",
+            "flat",
             "-o",
             out_json.to_str().unwrap(),
         ]);
@@ -226,6 +228,31 @@ mod integrator {
                 exact(*ti)
             );
         }
+    }
+
+    #[test]
+    fn the_integrator_streams_zarr_by_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let doc = document(dir.path());
+        let store = dir.path().join("out.zarr");
+        let out = esm(&[
+            "simulate",
+            doc.to_str().unwrap(),
+            "--time",
+            "2",
+            "--backend",
+            "integrator",
+            "--dt",
+            "0.5",
+            "-o",
+            store.to_str().unwrap(),
+        ]);
+        assert!(out.status.success(), "{}", stderr(&out));
+        let read = |name| -> serde_json::Value {
+            serde_json::from_slice(&std::fs::read(store.join(name)).unwrap()).unwrap()
+        };
+        assert_eq!(read("output_manifest.json")["n_records"], 5);
+        assert_eq!(read("Decay.u/zarr.json")["shape"], serde_json::json!([5]));
     }
 
     /// A run configuration's `step.dt` written as a duration reports every
@@ -254,6 +281,8 @@ mod integrator {
             "integrator",
             "--run-config",
             rc.to_str().unwrap(),
+            "--format",
+            "flat",
             "-o",
             out_json.to_str().unwrap(),
         ]);
@@ -321,6 +350,8 @@ mod integrator {
             "integrator",
             "--dt",
             "0.1",
+            "--format",
+            "flat",
             "-o",
             out_json.to_str().unwrap(),
         ]);
@@ -382,6 +413,8 @@ mod integrator {
             "integrator",
             "--dt",
             "0.25",
+            "--format",
+            "flat",
             "-o",
             out_json.to_str().unwrap(),
         ]);

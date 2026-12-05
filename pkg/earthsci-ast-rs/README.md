@@ -108,12 +108,12 @@ esm simulate model.esm --time 10 -o results.json
 
 # ... on EarthSciIntegrator instead of diffsol (a build with the
 # `integrator` feature; see cli/README.md)
-esm simulate model.esm --time 10 --backend integrator -o results.json
+esm simulate model.esm --time 10 --backend integrator -o results.zarr
 
 # ... or plan an EarthSciIntegrator run configuration once and run the plan
 # (for large models, whose planning takes minutes; see cli/README.md)
 esm plan run.json -o plan/
-esm run plan/ -o results.json
+esm run plan/ -o results.zarr
 
 # Write GRIDDED output: dimension-labeled, row-major [time, ...spatial]
 # arrays with CF coordinates, plus the named observed fields alongside the

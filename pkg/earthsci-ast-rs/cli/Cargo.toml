@@ -49,10 +49,8 @@ indexmap = { version = "2", features = ["serde"] }
 ndarray = "0.17"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["preserve_order", "float_roundtrip"] }
-# EarthSciIntegrator 0.4 requires `earthsci-ast` 0.17. Cargo resolves it from
-# crates.io alongside the version used directly by this tool.
-earthsci-integrator = { version = "0.4.0", optional = true }
-earthsci-integrator-planner = { version = "0.4.0", optional = true }
+earthsci-integrator = { version = "0.5.0", features = ["zarr-output"], optional = true }
+earthsci-integrator-planner = { version = "0.5.0", optional = true }
 
 [dev-dependencies]
 tempfile = "3.10"
