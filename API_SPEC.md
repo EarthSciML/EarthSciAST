@@ -1537,6 +1537,8 @@ cell.
 | `halo(op, dec)` | `halo(op, dec) -> Dict{Tuple{String,String},Tuple{Int,Int}}` | `RhsProgram::halo(&self, &Decomposition) -> Result<HaloReport, SimulateError>` | raises `compiler_unavailable` |
 | `restrict(op, dec, owned, storage)` | `restrict(op, dec; owned, storage)` | `RhsProgram::tile(&self, &Decomposition, &TileBox) -> Result<TileProgram, SimulateError>` | raises `compiler_unavailable` |
 | `lanes(op, kind, capacity)` | `lanes(op, kind, sets)` | `RhsProgram::lanes(&self, LaneKind, capacity: usize) -> Result<LaneProgram, SimulateError>` | raises `compiler_unavailable` |
+| `cell_program(op, sets, capacity)` | `cell_program(op, sets; chunk = 64)` | `RhsProgram::cell_program(&self, sets: &[String], capacity: usize) -> Result<CellProgram, SimulateError>` | raises `compiler_unavailable` |
+| evaluate at cells | `rhs!(du, cp, rhs_workspace(cp), u, aux, p, t, fs, cells)` | `CellProgram::eval_cells_into(&self, u, aux, p, t, forcing: &ForcingSet, cells, du, &mut CellWorkspace) -> Result<(), RhsError>`, workspace `CellProgram::new_workspace()` | — |
 | layout | `tile_layout(prog_or_tile)`, `lane_layout(lanes)` | `RhsProgram::layout() -> &TileLayout`, `TileProgram::layout() -> &TileLayout`, `LaneProgram::layout() -> &LaneLayout` | — |
 | workspace, evaluate | see "The public right-hand side" above | see "The public right-hand side" above | — |
 | pre-gathered lane inputs | `lane_inputs(lanes, L)`, then as above | `LaneProgram::lane_inputs(&self) -> LaneInputs`, then as above | — |
@@ -1717,9 +1719,11 @@ keep their global 1-based values.
 - **Inputs.** `cells` is an `Int32` array of global indices, `[D, L]`, column
   `l` the index tuple of lane `l` over the lane sets in the order named. For
   `cells` the lane sets are every index set of the written variables' shape;
-  for `columns` they are the horizontal sets, and the column is every other
-  set. Every state in the lane layout's `u` and `aux` carries every lane set
-  (for `cells`, no other set).
+  for `columns` they are the horizontal sets (any index sets the operator is
+  local in: `[lev, bin]` for one size section of each level), and the column
+  is every other set. Every state in the lane layout's `u` and `aux` carries
+  every lane set (for `cells`, no other set; for `columns`, a state over
+  exactly the lane sets is one element per lane).
 - **Lanes over no index set.** `cells` lanes of an operator whose written
   states are all 0-d have no lane sets (`D = 0`, `cells` is empty): each lane
   is the whole model, every 0-d state and every 0-d observed of a state is
@@ -1732,7 +1736,9 @@ keep their global 1-based values.
   ranges and filter included), directly or through an observed, and its
   own rows are identically zero: no rule, or a rule whose right-hand side is
   a literal `0` (integer or float, as in `D(b) = 0`), the negation of a zero,
-  or a `faq` whose `⊕` is `+` over a zero body, nested to any depth.
+  a `faq` whose `⊕` is `+` over a zero body, a `makearray` whose values are
+  all zero (`D(x) = makearray(…, [0.0])`, the zero rows a planner's derived
+  document writes), or a read (`index`) of a zero array, nested to any depth.
   An operator's derived document that declares every state of a model so
   carries the states it neither computes nor reads. Observeds that read only
   such a state are dropped with it. A state that does not fit and that a rule
@@ -1775,6 +1781,19 @@ keep their global 1-based values.
   refused. An `args` list of operand names (esm-spec §4.3.1, the form the
   planner writes for a time-blended data field) carries no meaning of its own
   and does not stop the lane form.
+- **Operator references.** A reference (esm-spec §9.6.4) in a lane rule is
+  read through the body of the instance it names and never expanded. A
+  binding that names a lane array (a state, or an observed computed per
+  lane) passes that array whole, its lane block; every other binding is
+  rewritten in the caller and computed per lane. Inside the body, a read of a
+  parameter bound to a lane array is a lane read when each of its subscripts
+  along a lane set is the lane's own cell: a parameter bound to a loop
+  variable that runs along that set, through any depth of references. A body
+  that reads such a parameter is compiled as a lane instance of its
+  definition (the body so rewritten, with the lane index a parameter bound
+  to the caller's); a body that reads none keeps its instance. A read of the
+  parameter at another cell, or whole, is refused with
+  `compiler_refused_rule` saying "lane".
 - **Pre-gathered inputs.** `lane_inputs` returns per-lane buffers for every
   non-state input, `gather_lane_inputs!` fills them for a `cells` list, and the
   pre-gathered evaluation reads them in place of the gathers. Its results are
@@ -1813,9 +1832,43 @@ keep their global 1-based values.
   is the capacity. A call passes `n ≤ L`; lanes `n+1..L` are computed and
   unspecified.
 
+##### Evaluation at cells (normative)
+
+`cell_program(op, sets, capacity)` evaluates a program at a run-time list of
+cells, in the program's own whole-domain layout: a caller that needs a few
+cells of a whole-domain program (a solve that iterates only its unconverged
+blocks) evaluates those and nothing else.
+
+- **Inputs.** A cell is one index tuple over the cell sets `sets`, in the
+  order named. `cells` is an integer array `[D, n]`, column `c` cell `c`'s
+  global 1-based indices; `n` is any count, evaluated `capacity` cells at a
+  time. `u`, `aux` and `du` are in the program's tile layout (`tile_layout`,
+  `RhsProgram::layout()`), the layout the whole-domain call takes.
+- **Semantics.** For each listed cell and each written state that carries
+  every cell set, every element of the state on that cell is set in `du` to
+  the whole-domain evaluation's value, bitwise. Every other element of `du`
+  is left untouched. A cell listed twice is evaluated twice, to the same
+  value; cell order cannot change a value.
+- **The program.** It is the `columns` lane program over the cell sets
+  (each lane one cell, every other axis whole in it), with the rules of
+  "Lanes" above: its carried states are not written by a call, a rule that
+  reads another cell of a state along a cell set is refused with
+  `compiler_refused_rule` saying "lane", and a state that lacks a cell set and
+  that a rule reads or whose rows are not zero is refused with
+  `range_box_invalid`. A call gathers each batch of cells from the
+  whole-domain buffers into the lane layout, evaluates it, and scatters the
+  lanes back.
+- **Cost.** As for lanes: work proportional to the cells listed (a batch of
+  `capacity` lanes), never to the domain, after the first call on a workspace
+  for a parameter vector and forcing set.
+- **Errors.** A `u`, `aux` or `du` of the wrong length, or a `cells` whose
+  length is not a multiple of `D`, is a length error (Rust
+  `RhsError::Shape`, Julia `DimensionMismatch`); a cell outside its set's
+  extent is Rust `RhsError::Shape`, Julia `ArgumentError`.
+
 ##### Native only, and strict
 
-`select` works on any program. `halo`, `restrict`/`tile` and `lanes` require a
+`select` works on any program. `halo`, `restrict`/`tile`, `lanes` and `cell_program` require a
 program built with `compiler = native`; under any other compiler they raise
 `compiler_unavailable`, naming the call. There is no fallback to the interpreter
 and no path that evaluates the global `F` and discards the rest. A native tier
@@ -2480,6 +2533,7 @@ reading that as a gap.
 | `cadence` | type | – | – | – | `Cadence` | `Cadence` |
 | `callback_set` | type | – | – | `CallbackSet` | `CallbackSet` | – |
 | `canonical_index_set_json` | function | – | – | `canonical_index_set_json` | `canonical_index_set_json` | – |
+| `cell_program` | function | `cell_program` | – | `cell_program` | – | – |
 | `circular_reference_error` | error | – | `CircularReferenceError` | `CircularReferenceError` | – | – |
 | `compiler` | type | – | – | `Compiler` | `Compiler` | – |
 | `coordinate` | type | – | – | – | `Coordinate` | `Coordinate` |

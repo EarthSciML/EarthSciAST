@@ -253,7 +253,7 @@ fn contracted_of(node: &ExpressionNode) -> Vec<String> {
 /// A 128-bit hash of `text`: the name of a restricted definition is its
 /// definition's name and the hash of its body, so equal restrictions share
 /// one definition.
-fn text_hash(text: &str) -> u128 {
+pub(super) fn text_hash(text: &str) -> u128 {
     use std::hash::{Hash, Hasher};
     let mut a = std::collections::hash_map::DefaultHasher::new();
     let mut b = std::collections::hash_map::DefaultHasher::new();

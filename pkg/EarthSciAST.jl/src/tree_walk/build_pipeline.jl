@@ -483,9 +483,13 @@ function _build_state_layout(
 
     # ---- Initial condition vector, with the scoped-reference / array `ic`
     # equations folded in (spec §11.4.1) ----
+    # A lane program's state is each call's input, laid out over lanes
+    # rather than the domain: it has no initial state of its own, so the
+    # field `ic` equations, which read the domain's cells, are not folded.
+    fold_ics = _range_field_ics(_range_spec_now())
     u0 = _build_u0(
         model, var_map, initial_conditions, parts.eq_ics,
-        set -> _with_param_reads(param_reads) do
+        set -> fold_ics && _with_param_reads(param_reads) do
             _fold_field_ics!(
                 set, parts.field_ics, array_cells, var_map,
                 parts.ic_start.scalars,

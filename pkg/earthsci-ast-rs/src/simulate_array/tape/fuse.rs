@@ -512,9 +512,15 @@ impl GBuilder {
                 MRef::In(i) => i,
                 _ => unreachable!("an aligned input commits to an input"),
             },
+            // An input the executor reads in place over the group's box: not
+            // a shifted read, a folded gather or a chunk gather (a broadcast
+            // or strided read, which is aligned only in its pre-load
+            // register), since the folded gather reads its subscripts
+            // straight from the input's source at each output offset.
             Some(ResOp::Existing(MRef::In(i)))
                 if self.inputs[i as usize].shifted_ix.is_none()
-                    && self.inputs[i as usize].index.is_none() =>
+                    && self.inputs[i as usize].index.is_none()
+                    && self.inputs[i as usize].gather.is_none() =>
             {
                 i
             }

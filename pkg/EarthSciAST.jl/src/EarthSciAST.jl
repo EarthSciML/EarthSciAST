@@ -205,6 +205,7 @@ include("range/intervals.jl")
 include("range/need_analysis.jl")
 include("range/tile.jl")
 include("range/lanes.jl")
+include("range/cells.jl")
 include("strip_expose.jl")
 include("operator_ir.jl")
 include("reference_graph.jl")
@@ -269,7 +270,7 @@ export
     infer_array_shapes,
     TermOrigin, Contribution, equation_contributions,
     # Range-restricted and public right-hand sides, strip and expose (API_SPEC §5.8)
-    rhs_program, select, halo, restrict, lanes, tile_layout, lane_layout,
+    rhs_program, select, halo, restrict, lanes, cell_program, tile_layout, lane_layout,
     rhs_workspace, rhs!, lane_inputs, gather_lane_inputs!, Decomposition,
     ForcingSet, ForcingSlot, ParamSlot, StateBlock, forcing_slots, forcing_set,
     default_forcing_set, replace_forcing, forcing_epoch, parameter_vector, n_states,
