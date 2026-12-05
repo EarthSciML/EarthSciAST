@@ -107,7 +107,6 @@ mod imp {
     use crate::stream_output::{self, Layout};
     use earthsci_integrator::forcing::DataOptions;
     use earthsci_integrator::planned::load_plan_with;
-    use earthsci_integrator::schedule::{ForwardRun, RunSpec};
     use earthsci_integrator_planner::astdiff::AstDiffBands;
     use earthsci_integrator_planner::settings::sha256_hex;
     use indexmap::IndexMap;
@@ -444,18 +443,17 @@ mod imp {
     }
 
     struct JsonStateValues<'a> {
-        run: &'a ForwardRun<f64>,
-        fixed_step: bool,
+        samples: &'a [(f64, Vec<f64>)],
         dofs: &'a [usize],
     }
 
     impl Serialize for JsonStateValues<'_> {
         fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-            // Reuse one row while writing samples from the solver checkpoints.
-            let mut sequence = serializer.serialize_seq(None)?;
+            // Reuse one row while writing the retained output samples.
+            let mut sequence = serializer.serialize_seq(Some(self.samples.len()))?;
             let mut row = Vec::with_capacity(self.dofs.len());
-            for sample in stream_output::samples(self.run, self.fixed_step) {
-                row.extend(self.dofs.iter().map(|&j| sample.u[j]));
+            for (_, state) in self.samples {
+                row.extend(self.dofs.iter().map(|&j| state[j]));
                 sequence.serialize_element(&row)?;
                 row.clear();
             }
@@ -533,15 +531,14 @@ mod imp {
                 stream_output::check_buffered_path(&lp.run_config, path).map_err(fail)?;
             }
         }
-        stream_output::retain_endpoints(&mut lp.run_config);
-        let spec = RunSpec::<f64>::with_problem_and_tstops(
+        let spec = stream_output::forward_spec(
             lp.problem,
-            &lp.run_config,
-            lp.tspan,
-            None,
+            &mut lp.run_config,
+            tspan,
             lp.timeline.refresh_times(),
+            output.is_some() && format == RunFormat::Json,
         )
-        .map_err(|e| fail(e.to_string()))?;
+        .map_err(fail)?;
         let loaded = t0.elapsed().as_secs_f64();
         println!(
             "Loaded in {loaded:.1} s; integrating {} → {} s",
@@ -572,19 +569,15 @@ mod imp {
                 println!("Streamed {} states to {}", names.len(), path.display());
             }
             Some(path) => {
-                let fixed_step = spec.macro_dt.is_finite();
                 let doc = JsonRun {
-                    time: stream_output::samples(&fwd, fixed_step)
-                        .map(|c| c.t)
-                        .collect(),
+                    time: fwd.outputs.iter().map(|(t, _)| *t).collect(),
                     index_sets: side.as_ref().map(|s| &s.index_sets),
                     states: names
                         .iter()
                         .map(|name| {
                             let shape = side.as_ref().and_then(|s| s.states.get(name));
                             let values = JsonStateValues {
-                                run: &fwd,
-                                fixed_step,
+                                samples: &fwd.outputs,
                                 dofs: &state_dofs[name],
                             };
                             let state = JsonState {

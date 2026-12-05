@@ -171,7 +171,6 @@ mod integrator {
     use earthsci_ast::{ReturnCode, Solution, SolutionMetadata};
     use earthsci_integrator::forcing::DataOptions;
     use earthsci_integrator::planned::load_plan_with;
-    use earthsci_integrator::schedule::RunSpec;
     use earthsci_integrator_planner::Planned;
     use earthsci_integrator_planner::astdiff::AstDiffBands;
     use std::collections::HashMap;
@@ -257,28 +256,24 @@ mod integrator {
                 // Validate the number of samples before building the schedule.
                 crate::plan_run::output_times(&lp.run_config, lp.tspan)?;
             }
-            stream_output::retain_endpoints(&mut lp.run_config);
-            let spec = RunSpec::<f64>::with_problem_and_tstops(
+            let spec = stream_output::forward_spec(
                 lp.problem,
-                &lp.run_config,
+                &mut lp.run_config,
                 lp.tspan,
-                None,
                 lp.timeline.refresh_times(),
-            )
-            .map_err(|e| e.to_string())?;
+                sample_macro_steps,
+            )?;
             let u0 = spec.u0();
             let p = spec.problem.p.clone();
             let fwd = spec
                 .forward(&u0, &p)
                 .map_err(|e| format!("integration failed: {e}"))?;
 
-            let samples =
-                stream_output::samples(&fwd, sample_macro_steps && spec.macro_dt.is_finite());
             Ok(Solution {
-                time: samples.clone().map(|c| c.t).collect(),
+                time: fwd.outputs.iter().map(|(t, _)| *t).collect(),
                 state: dofs
                     .iter()
-                    .map(|&j| samples.clone().map(|c| c.u[j]).collect())
+                    .map(|&j| fwd.outputs.iter().map(|(_, u)| u[j]).collect())
                     .collect(),
                 state_variable_names: names,
                 retcode: ReturnCode::Success,

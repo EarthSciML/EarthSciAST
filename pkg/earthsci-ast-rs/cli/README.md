@@ -118,8 +118,8 @@ through the same cache (`$ESM_CACHE_DIR`, else EarthSciIO's data directory).
 `esm run -o` streams to a fresh local Zarr v3 destination by default. Each
 array has time first, followed by the state's declared dimensions. The
 integrator writes samples as the run advances and retains only the initial
-and final samples in the returned trajectory. Its solver tape and
-checkpoints have separate lifetimes.
+and final samples in the returned trajectory. Forward-only runs discard each
+macro step's tape records and retain the initial and latest solver checkpoints.
 
 A run configuration can also define `output.sinks` with a path, optional
 group, selected variables, and a sampling cadence. These sinks run with or
