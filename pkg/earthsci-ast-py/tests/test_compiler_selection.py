@@ -520,6 +520,27 @@ def test_the_problem_says_which_compiler_built_it() -> None:
         assert name in str(prob)
 
 
+def _computed_faq_document(rhs, **sizes):
+    return load_string(
+        json.dumps(
+            {
+                "esm": "2.6.0",
+                "metadata": {"name": "nested_map_gather"},
+                "index_sets": {
+                    name: {"kind": "interval", "size": size} for name, size in sizes.items()
+                },
+                "models": {
+                    "Col": {
+                        "variables": {"u": {"type": "unknown", "shape": list(sizes), "default": 0}},
+                        "equations": [{"lhs": {"op": "D", "args": ["u"], "wrt": "t"}, "rhs": rhs}],
+                    }
+                },
+            }
+        )
+    )
+
+
+@pytest.mark.parametrize("semiring", [None, "sum_product"])
 @pytest.mark.parametrize(
     ("subscripts", "selected"),
     [
@@ -527,7 +548,9 @@ def test_the_problem_says_which_compiler_built_it() -> None:
         ([2, 1], [[19, 19, 19], [19, 19, 19]]),
     ],
 )
-def test_native_gathers_a_different_computed_array_for_each_enclosing_cell(subscripts, selected):
+def test_native_gathers_a_different_computed_array_for_each_enclosing_cell(
+    subscripts, selected, semiring
+):
     # Both axes of the inner array have non-unit origins. Its col shadows the
     # outer col used by the subscript; only row is captured by its body.
     inner = {
@@ -540,6 +563,8 @@ def test_native_gathers_a_different_computed_array_for_each_enclosing_cell(subsc
             "args": [{"op": "*", "args": [100, "row"]}, {"op": "*", "args": [10, "col"]}, "j"],
         },
     }
+    if semiring is not None:
+        inner["semiring"] = semiring
     rhs = {
         "op": "faq",
         "args": [inner],
@@ -547,31 +572,69 @@ def test_native_gathers_a_different_computed_array_for_each_enclosing_cell(subsc
         "ranges": {"row": {"from": "x"}, "col": {"from": "lev"}},
         "expr": {"op": "index", "args": [inner, *subscripts]},
     }
-    doc = load_string(
-        json.dumps(
-            {
-                "esm": "2.6.0",
-                "metadata": {"name": "nested_map_gather"},
-                "index_sets": {
-                    "x": {"kind": "interval", "size": 2},
-                    "lev": {"kind": "interval", "size": 3},
-                },
-                "models": {
-                    "Col": {
-                        "variables": {
-                            "u": {"type": "unknown", "shape": ["x", "lev"], "default": 0}
-                        },
-                        "equations": [{"lhs": {"op": "D", "args": ["u"], "wrt": "t"}, "rhs": rhs}],
-                    }
-                },
-            }
-        )
-    )
+    doc = _computed_faq_document(rhs, x=2, lev=3)
     expected = {
         f"Col.u[{x},{k}]": float(100 * x + selected[x - 1][k - 1])
         for x in (1, 2)
         for k in (1, 2, 3)
     }
+    state = dict.fromkeys(expected, 0.0)
+    for compiler in ("interpreter", "native"):
+        assert evaluate_rhs(doc, state, compiler=compiler) == expected
+
+
+@pytest.mark.parametrize("singleton", [False, True])
+def test_native_refuses_to_index_the_enclosing_axis_as_part_of_an_array(singleton):
+    table = {"op": "const", "args": [], "value": [10, 20]}
+    broadcast = {"op": "broadcast", "fn": "+", "args": [table, "row"]}
+    inner = {
+        "op": "faq",
+        "args": [broadcast],
+        "output_idx": ["j", 1] if singleton else ["j"],
+        "ranges": {"j": [1, 2]},
+        "expr": {"op": "index", "args": [broadcast, 1]},
+    }
+    subscripts = [1, 1] if singleton else [1]
+    rhs = {
+        "op": "faq",
+        "args": [inner],
+        "output_idx": ["row"],
+        "ranges": {"row": {"from": "x"}},
+        "expr": {"op": "index", "args": [inner, *subscripts]},
+    }
+    doc = _computed_faq_document(rhs, x=2)
+    expected = {"Col.u[1]": 11.0, "Col.u[2]": 12.0}
+    state = dict.fromkeys(expected, 0.0)
+    assert evaluate_rhs(doc, state, compiler="interpreter") == expected
+    with pytest.raises(CompilerRefusedRuleError, match="per-cell array axes"):
+        evaluate_rhs(doc, state, compiler="native")
+
+
+def test_native_gathers_a_computed_faq_that_captures_a_nested_reduction_axis():
+    inner = {
+        "op": "faq",
+        "args": [],
+        "output_idx": ["k"],
+        "ranges": {"k": [1, 2]},
+        "semiring": "sum_product",
+        "expr": {"op": "+", "args": ["row", "j", "k"]},
+    }
+    reduction = {
+        "op": "faq",
+        "args": [inner],
+        "output_idx": [],
+        "ranges": {"j": [1, 2]},
+        "expr": {"op": "index", "args": [inner, 1]},
+    }
+    rhs = {
+        "op": "faq",
+        "args": [reduction],
+        "output_idx": ["row"],
+        "ranges": {"row": {"from": "x"}},
+        "expr": reduction,
+    }
+    doc = _computed_faq_document(rhs, x=2)
+    expected = {"Col.u[1]": 7.0, "Col.u[2]": 9.0}
     state = dict.fromkeys(expected, 0.0)
     for compiler in ("interpreter", "native"):
         assert evaluate_rhs(doc, state, compiler=compiler) == expected

@@ -66,7 +66,6 @@ from .numpy_interpreter import (
     _const_gather_name,
     _gather_index,
     _has_cell_conditional,
-    _indexed_faq_map,
     _resolve_symbol,
     eval_expr,
 )
@@ -233,11 +232,12 @@ class _Emitter:
         if op == "index":
             if not args:
                 return ("dyn", self.delegate(expr))
+            base = args[0]
             if len(args) > 1 and (
-                _has_cell_conditional(args[0]) or _indexed_faq_map(args[0], len(args) - 1)
+                _has_cell_conditional(base) or (isinstance(base, ExprNode) and base.op == "faq")
             ):
-                # The gather needs its selectors together with the base for a
-                # lazy conditional or a mapped array that captures outer cells.
+                # The compiled gather selects a conditional cell and closes an
+                # indexed FAQ over captured loop axes before evaluating its base.
                 var = self.fresh("t")
                 self.line(f"{var} = {self.intern(_compile_expr(expr))}(ctx)")
                 self.sym_vars.clear()

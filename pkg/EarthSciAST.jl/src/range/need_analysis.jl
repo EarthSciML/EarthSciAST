@@ -642,17 +642,17 @@ end
 # read no body argument, so they hold in any scope).
 function _need_index_g!(
         ctx::_NeedCtx, target::ASTExpr, subs::Vector{ASTExpr},
-        env::Dict{String, _Bind}, anchors::Dict{String, String}, rule::String
+        env::Dict{String, _Bind}, anchors::Dict{String, String}, rule::String; positions::Bool = true
     )
     if target isa VarExpr && ctx.scope !== nothing && _need_is_arg((target::VarExpr).name)
         b, up = _need_arg(ctx.scope, (target::VarExpr).name)
-        return _need_in(() -> _need_index_g!(ctx, b, subs, env, anchors, rule), ctx, up)
+        return _need_in(() -> _need_index_g!(ctx, b, subs, env, anchors, rule; positions), ctx, up)
     end
     if _tpl_is_call(target) && !_tpl_is_elem(target::OpExpr)
         st = _need_enter(ctx, target::OpExpr)
         if st !== nothing
             body, sc, _ = st
-            return _need_in(() -> _need_index_g!(ctx, body, subs, env, anchors, rule), ctx, sc)
+            return _need_in(() -> _need_index_g!(ctx, body, subs, env, anchors, rule; positions), ctx, sc)
         end
     end
     if target isa VarExpr
@@ -680,6 +680,7 @@ function _need_index_g!(
     if kind === _IT_FAQ && o.expr_body !== nothing
         outs = _output_idx_strings(o)
         rd = _ranges_dict(o)
+        subs = _faq_bound_subscripts(o, subs; positions)
         env2 = copy(env)
         anchors2 = copy(anchors)
         for (d, x) in enumerate(outs)
@@ -761,7 +762,7 @@ function _need_index_g!(
     # An elementwise combination of arrays: the index pushes down to each.
     for a in o.args
         if _is_arrayish(ctx, a)
-            _need_index_g!(ctx, a, subs, env, anchors, rule)
+            _need_index_g!(ctx, a, subs, env, anchors, rule; positions)
         else
             _need_walk!(ctx, a, env, anchors, rule)
         end
@@ -793,7 +794,7 @@ function _need_region_value!(
         if rank > 0
             sel = subs[_region_value_axes(rank, length(subs), d -> length(box[d]) == 1)]
             length(sel) == rank &&
-                return _need_index_g!(ctx, v, sel, env, anchors, rule)
+                return _need_index_g!(ctx, v, sel, env, anchors, rule; positions = false)
         end
     end
     return _need_walk!(ctx, val, env, anchors, rule)

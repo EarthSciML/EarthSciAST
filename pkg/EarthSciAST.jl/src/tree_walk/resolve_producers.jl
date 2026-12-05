@@ -1,18 +1,69 @@
 # tree_walk/resolve_producers.jl — `index(faq, …)` and `index(makearray, …)`
 # in expression position: the producer read at a cell.
 
+# An index into a materialized FAQ selects a one-based position. The body's
+# output symbol still takes a value from the authored range.
+function _faq_range_origin(spec)
+    if spec isa AbstractVector && length(spec) in (2, 3) && _is_const_int_range(spec)
+        return Int(spec[1]), length(spec) == 3 ? Int(spec[2]) : 1
+    end
+    return 1, 1
+end
+
+function _faq_coordinate(sub::ASTExpr, spec)::ASTExpr
+    start, step = _faq_range_origin(spec)
+    step == 1 && return isone(start) ? sub : OpExpr("+", ASTExpr[sub, IntExpr(start - 1)])
+    offset = OpExpr("-", ASTExpr[sub, IntExpr(1)])
+    return OpExpr("+", ASTExpr[IntExpr(start), OpExpr("*", ASTExpr[IntExpr(step), offset])])
+end
+
+function _faq_position(sub::ASTExpr, spec)::ASTExpr
+    start, step = _faq_range_origin(spec)
+    step == 1 && return isone(start) ? sub : OpExpr("-", ASTExpr[sub, IntExpr(start - 1)])
+    offset = OpExpr("-", ASTExpr[sub, IntExpr(start)])
+    return OpExpr("+", ASTExpr[IntExpr(1), OpExpr("/", ASTExpr[offset, IntExpr(step)])])
+end
+
+# Existing reduced-rank region readers supply only the symbolic slots.
+function _faq_subscript_slots(faq::OpExpr, n::Int)
+    outputs = something(faq.output_idx, ())
+    return length(outputs) == n ? outputs : _output_idx_strings(faq)
+end
+
+function _faq_positions_at_coordinates(faq::OpExpr, coords::Vector{ASTExpr})
+    ranges = _ranges_dict(faq)
+    outputs = _faq_subscript_slots(faq, length(coords))
+    return ASTExpr[
+        name isa AbstractString ? _faq_position(sub, get(ranges, name, nothing)) : sub
+        for (name, sub) in zip(outputs, coords)
+    ]
+end
+
+# Literal singleton slots contribute to the array rank without binding names.
+function _faq_bound_subscripts(faq::OpExpr, subs::Vector{ASTExpr}; positions::Bool)
+    ranges = _ranges_dict(faq)
+    outputs = _faq_subscript_slots(faq, length(subs))
+    return ASTExpr[
+        positions ? _faq_coordinate(sub, get(ranges, name, nothing)) : sub
+        for (name, sub) in zip(outputs, subs) if name isa AbstractString
+    ]
+end
+
 # Resolve index(faq(...), k1, k2, ...) in expression position by
 # substituting the output_idx values and unrolling contracted indices at
 # build time. Mirrors the LHS-faq expansion (`_compile_faq_percell!`) but
 # produces a scalar ASTExpr instead of writing to rhs_list.
-function _resolve_index_of_faq(faq_expr::OpExpr, idx_args::Vector{ASTExpr}, rc::_ResolveCtx)
+function _resolve_index_of_faq(
+        faq_expr::OpExpr, idx_args::Vector{ASTExpr}, rc::_ResolveCtx; positions::Bool = true
+    )
     const_arrays = rc.const_arrays
     output_idx_strs = _output_idx_strings(faq_expr)
-    length(output_idx_strs) == length(idx_args) ||
+    rank = length(something(faq_expr.output_idx, ()))
+    (rank == length(idx_args) || length(output_idx_strs) == length(idx_args)) ||
         throw(
         TreeWalkError(
             "E_TREEWALK_ARRAYOP_INDEX_NDIM",
-            "faq output_idx has $(length(output_idx_strs)) dims " *
+            "faq output_idx has $rank dims " *
                 "but $(length(idx_args)) index args"
         )
     )
@@ -26,6 +77,8 @@ function _resolve_index_of_faq(faq_expr::OpExpr, idx_args::Vector{ASTExpr}, rc::
     )
     ranges_dict = _ranges_dict(faq_expr)
     oplus, zerobar = _aggregate_oplus_identity(faq_expr.semiring, faq_expr.reduce)
+
+    idx_args = _faq_bound_subscripts(faq_expr, idx_args; positions)
 
     # Output-index substitution. Each output-index arg is EITHER a bound symbol —
     # kept SYMBOLIC, substituted as its own resolved-in-place expression so the
@@ -266,7 +319,7 @@ function _resolve_index_of_makearray(makearray_expr::OpExpr, idx_args::Vector{AS
         sel_exprs = ASTExpr[IntExpr(Int64(v)) for v in sel]
         return re.op == "makearray" ?
             _resolve_index_of_makearray(re, sel_exprs, rc) :
-            _resolve_index_of_faq(re, sel_exprs, rc)
+            _resolve_index_of_faq(re, sel_exprs, rc; positions = false)
     end
     return _resolve_indices(result_expr, rc)
 end
@@ -395,7 +448,8 @@ function _resolve_index_of_makearray_symbolic(
                         "axis/axes of $(ndim) total"
                 )
             )
-            branch = OpExpr("index", ASTExpr[re; idx_args[sel]])
+            subs = re.op == "makearray" ? idx_args[sel] : _faq_positions_at_coordinates(re, idx_args[sel])
+            branch = OpExpr("index", ASTExpr[re; subs])
         end
         acc = isempty(conds) ? branch :
             OpExpr(

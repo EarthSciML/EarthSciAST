@@ -507,7 +507,8 @@ func (l mountLift) equation(eq map[string]any, scope string) error {
 	return nil
 }
 
-var liftFAQFields = []string{"expr", "filter", "key"}
+var liftFAQBodyFields = []string{"expr", "filter", "key"}
+var liftFAQFields = append([]string{"args"}, liftFAQBodyFields...)
 var liftExpressionFields = []string{"args", "expr", "filter", "key", "lower", "upper", "values"}
 
 // freshenLiftOutputs keeps a lifted result coordinate distinct from same-named
@@ -586,13 +587,13 @@ func collectLiftBinders(raw any, bound map[string]bool) {
 }
 
 func liftBound(node map[string]any, bound map[string]bool) map[string]bool {
-	ranges, _ := node["ranges"].(map[string]any)
-	if len(ranges) == 0 {
+	loops := exprBinderNames(node)
+	if len(loops) == 0 {
 		return bound
 	}
-	inner := make(map[string]bool, len(bound)+len(ranges))
+	inner := make(map[string]bool, len(bound)+len(loops))
 	maps.Copy(inner, bound)
-	for loop := range ranges {
+	for _, loop := range loops {
 		inner[loop] = true
 	}
 	return inner
@@ -677,7 +678,15 @@ func (c mountLiftCell) rewriteIndex(node map[string]any, bound map[string]bool) 
 			newArgs = append(newArgs, liftJSONStrings(c.outer)...)
 		}
 	} else if c.readsComponent(base, bound) {
-		return nil, c.unsupported("cannot index an expression reading a component variable per cell")
+		faq, ok := base.(map[string]any)
+		if !ok || len(args) == 1 || liftFAQRank(faq) != len(args)-1 {
+			return nil, c.unsupported("cannot index an expression reading a component variable per cell")
+		}
+		rewritten, err := c.rewriteIndexedFAQ(faq, bound)
+		if err != nil {
+			return nil, err
+		}
+		newArgs[0] = rewritten
 	}
 	subs, err := c.rewrite(args[1:], bound)
 	if err != nil {
@@ -702,8 +711,82 @@ func (c mountLiftCell) rewriteFields(node map[string]any, bound map[string]bool,
 	return out, nil
 }
 
+func liftFAQRank(node map[string]any) int {
+	if node["op"] != "faq" {
+		return 0
+	}
+	outputs, _ := node["output_idx"].([]any)
+	return len(outputs)
+}
+
+func (c mountLiftCell) rewriteFAQ(node map[string]any, bound map[string]bool) (map[string]any, error) {
+	inner := liftBound(node, bound)
+	out, err := c.rewriteFields(node, inner, liftFAQBodyFields)
+	if err != nil {
+		return nil, err
+	}
+	// A computed input denotes the same whole array as its index base in expr.
+	// Named inputs stay names; their new host indices are in expr.
+	if inputs, ok := node["args"].([]any); ok {
+		rewritten := slices.Clone(inputs)
+		for i, input := range inputs {
+			if faq, ok := input.(map[string]any); ok && liftFAQRank(faq) > 0 {
+				rewritten[i], err = c.rewriteIndexedFAQ(faq, inner)
+				if err != nil {
+					return nil, err
+				}
+			}
+		}
+		out["args"] = rewritten
+	}
+	return out, nil
+}
+
+// Record newly indexed component arrays in the computed operand's own scope.
+func (c mountLiftCell) rewriteIndexedFAQ(node map[string]any, bound map[string]bool) (map[string]any, error) {
+	out, err := c.rewriteFAQ(node, bound)
+	if err != nil {
+		return nil, err
+	}
+	inputs, _ := out["args"].([]any)
+	outer := liftJSONStrings(c.outer)
+	var collect func(any)
+	collect = func(value any) {
+		switch expr := value.(type) {
+		case []any:
+			for _, child := range expr {
+				collect(child)
+			}
+		case map[string]any:
+			if expr["op"] == "faq" {
+				return
+			}
+			if expr["op"] == "index" {
+				args, _ := expr["args"].([]any)
+				if len(args) > len(c.outer) {
+					name, named := args[0].(string)
+					if named && slices.Equal(args[1:1+len(outer)], outer) &&
+						!slices.ContainsFunc(inputs, func(input any) bool { return input == name }) {
+						inputs = append(inputs, name)
+					}
+				}
+			}
+			for _, field := range liftExpressionFields {
+				collect(expr[field])
+			}
+		}
+	}
+	for _, field := range liftFAQBodyFields {
+		collect(out[field])
+	}
+	if len(inputs) > 0 {
+		out["args"] = inputs
+	}
+	return out, nil
+}
+
 func (c mountLiftCell) prependFAQ(node, liftRanges map[string]any) (map[string]any, error) {
-	out, err := c.rewriteFields(node, liftBound(node, nil), liftFAQFields)
+	out, err := c.rewriteFAQ(node, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -802,13 +885,13 @@ func (c mountLiftCell) gatherFAQ(node map[string]any, bound map[string]bool, rep
 	if _, filtered := out["filter"]; len(remaining) == 0 && !filtered {
 		return c.rewrite(out["expr"], cellBound)
 	}
-	return c.rewriteFields(out, liftBound(out, cellBound), liftFAQFields)
+	return c.rewriteFAQ(out, cellBound)
 }
 
 func (c mountLiftCell) nestedFAQ(node map[string]any, bound map[string]bool) (any, error) {
 	output := liftStrings(node["output_idx"])
 	if len(output) == 0 {
-		return c.rewriteFields(node, liftBound(node, bound), liftFAQFields)
+		return c.rewriteFAQ(node, bound)
 	}
 	replacements := make(map[string]any, len(output))
 	for i, loop := range output {
