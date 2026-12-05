@@ -50,13 +50,18 @@
 #     hard-errors as the pipeline-violation guard requires. No-op for a model
 #     without a whole-array D.
 # Returns `(equations, folded_array_obs)`.
-function _prepare_model_equations(model::Model; vi_vars::Set{String} = Set{String}(), index_sets = nothing)
+function _prepare_model_equations(
+        model::Model; vi_vars::Set{String} = Set{String}(), index_sets = nothing,
+        live_array_names = ()
+    )
     # esm 1.0.0: an observed unknown's defining right-hand side IS an equation
     # (esm-spec §6.3), so there is no variable-level `expression` left to
     # synthesize an equation from — the list is already complete.
     equations = model.equations
     equations = _normalize_indexed_observed_lhs(equations, model; vi_vars = vi_vars)
-    equations, folded_array_obs = _fold_elementwise_array_observeds(equations, model; index_sets = index_sets)
+    equations, folded_array_obs, live_alias_fold = _fold_elementwise_array_observeds(
+        equations, model; index_sets = index_sets, live_array_names = live_array_names
+    )
     let var_shapes = Dict{String, Vector{String}}()
         for (n, v) in model.variables
             v.shape === nothing && continue
@@ -64,6 +69,15 @@ function _prepare_model_equations(model::Model; vi_vars::Set{String} = Set{Strin
         end
         arrayvars = Set{String}(n for (n, v) in model.variables if _is_array_shape(v.shape))
         equations = _lift_wholearray_deriv_equations(equations, var_shapes, arrayvars)
+    end
+    if live_alias_fold !== nothing
+        (; substitutions, producers) = live_alias_fold
+        equations = map(equations) do eq
+            eq.lhs isa OpExpr && eq.lhs.op == "ic" && return eq
+            rhs = isempty(producers) ? eq.rhs : _gather_producers(eq.rhs, producers, model)
+            rhs = _substitute_shared(rhs, substitutions)
+            return rhs === eq.rhs ? eq : Equation(eq.lhs, rhs; _comment = eq._comment)
+        end
     end
     return equations, folded_array_obs
 end

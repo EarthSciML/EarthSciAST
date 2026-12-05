@@ -65,9 +65,15 @@ function _remap_operand_shape(e::ASTExpr, rc::_ResolveCtx; whole::Bool = false)
         source = _remap_operand_shape(o.args[1], rc; whole = true)
         (source === nothing || length(source[2]) != length(o.args) - 1) && return nothing
         return (Int[], Int[])
-    elseif o.op == "const" ||
-            (_is_faq_op(o.op) && isempty(_output_idx_strings(o)))
+    elseif o.op == "const"
         return (Int[], Int[])
+    elseif _is_faq_op(o.op)
+        isempty(_output_idx_strings(o)) && return (Int[], Int[])
+        # An inlined producer supplies a positional operand when its resolved
+        # output ranges form a dense, one-based box.
+        ext = _materialized_obs_dims(o, nothing, Dict{String, IndexSet}(), _EMPTY_DERIVED_EXTENTS)
+        ext === nothing && return nothing
+        return (ones(Int, length(ext)), ext)
     elseif o.op == "reshape"
         (o.shape === nothing || !all(s -> s isa Integer, o.shape)) && return nothing
         ext = Int[Int(s) for s in o.shape]

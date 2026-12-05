@@ -28,7 +28,10 @@ function _build_lower_and_classify(
     # ---- Observed synthesis + equation pre-lowering ----
     # (see `_prepare_model_equations`: expression-defined observed synthesis,
     # WS4 elementwise array-observed fold, whole-array derivative lift)
-    equations, folded_array_obs = _prepare_model_equations(model; vi_vars = vi_vars, index_sets = index_sets)
+    equations, folded_array_obs = _prepare_model_equations(
+        model; vi_vars = vi_vars, index_sets = index_sets,
+        live_array_names = keys(param_arrays)
+    )
     # Every reachability question phase 1 asks about the observed definitions.
     graph = _DefGraph(equations)
 
