@@ -78,7 +78,7 @@ thread_local! {
 }
 
 #[derive(Default)]
-struct Interner {
+pub(crate) struct Interner {
     /// Reentrancy depth of [`InternScope`]s; the map is dropped when the
     /// outermost scope closes.
     depth: usize,
@@ -138,19 +138,25 @@ pub fn intern_node(node: ExpressionNode) -> Arc<ExpressionNode> {
         let Some(interner) = slot.as_mut() else {
             return Arc::new(node);
         };
+        interner.intern(node)
+    })
+}
+
+impl Interner {
+    pub(crate) fn intern(&mut self, node: ExpressionNode) -> Arc<ExpressionNode> {
         if !internable(&node) {
             return Arc::new(node);
         }
         let mut hasher = rustc_hash::FxHasher::default();
         node_hash(&node, &mut hasher);
-        let bucket = interner.set.entry(hasher.finish()).or_default();
+        let bucket = self.set.entry(hasher.finish()).or_default();
         if let Some(canon) = bucket.iter().find(|c| node_eq(c, &node)) {
             return Arc::clone(canon);
         }
         let out = Arc::new(node);
         bucket.push(Arc::clone(&out));
         out
-    })
+    }
 }
 
 /// Whether this module can key `node` exactly. `join` carries float-bearing
