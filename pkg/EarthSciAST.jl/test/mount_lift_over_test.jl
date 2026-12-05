@@ -22,6 +22,19 @@ include("testutils.jl")
         end
     end
 
+    @testset "computed FAQ operands keep their column and output indices" begin
+        computed = load_path(joinpath(dirname(host_path), "computed-host.esm"))
+        rhs = serialize_esm_file(computed)["models"]["Col"]["equations"][1]["rhs"]
+        @test rhs["args"][1] == rhs["expr"]["args"][1]
+        @test rhs["args"][1]["args"] == ["u"]
+        for compiler in (:native, :interpreter)
+            prob = esm_problem(computed, (0.0, 1.0); compiler)
+            du = similar(prob.u0)
+            prob.f!(du, prob.u0, prob.p, 0.0)
+            @test du == [2.0, 3.0, 4.0, 6.0, 6.0, 9.0]
+        end
+    end
+
     emitted = serialize_esm_file(host)
     @test !haskey(emitted["models"]["Col"], "lift_over")
     @test serialize_esm_file(load_string(JSON3.write(emitted))) == emitted

@@ -285,7 +285,11 @@ function _lift_expr_node(cell, node, bound, memo)
         if _lift_var(cell, base, bound) !== nothing
             indices = vcat(cell.lift_loops, indices)
         elseif _lift_reads_component(cell, base, bound)
-            _mount_lift_fail(cell.where, "cannot read an `index` into a component expression per cell")
+            if _lift_op(base) == "faq" && !isempty(indices) && length(_lift_outputs(base)) == length(indices)
+                base = _lift_faq_body(cell, base, bound)
+            else
+                _mount_lift_fail(cell.where, "cannot read an `index` into a component expression per cell")
+            end
         end
         out = copy(node)
         out["args"] = Any[base, indices...]
@@ -314,6 +318,14 @@ function _lift_faq_body(cell, node, bound)
     out = copy(node)
     inner = _lift_bound(node, bound)
     memo = IdDict{Any, Any}()
+    if haskey(node, "args")
+        # Preserve named array inputs. A computed FAQ input retains its output
+        # loops, exactly as when the cell indexes the same array in the body.
+        out["args"] = Any[
+            _lift_op(arg) == "faq" && !isempty(_lift_outputs(arg)) ?
+                _lift_faq_body(cell, arg, inner) : arg for arg in node["args"]
+        ]
+    end
     for key in _MOUNT_LIFT_FAQ_KEYS
         haskey(node, key) && (out[key] = _lift_at_cell(cell, node[key], inner, memo))
     end
@@ -362,7 +374,7 @@ function _lift_uncaptured_faq(node, used)
         ranges[get(renamed, name, name)] = range
     end
     out["ranges"] = ranges
-    for key in _MOUNT_LIFT_FAQ_KEYS
+    for key in ("args", _MOUNT_LIFT_FAQ_KEYS...)
         haskey(node, key) && (out[key] = _lift_substitute(node[key], renamed))
     end
     return out
@@ -375,7 +387,7 @@ function _lift_gather_faq(cell, node, outputs, substitution, bound)
         k => _lift_substitute_range(cell, v, substitution)
             for (k, v) in pairs(_lift_ranges(node)) if !(k in outputs)
     )
-    for key in _MOUNT_LIFT_FAQ_KEYS
+    for key in ("args", _MOUNT_LIFT_FAQ_KEYS...)
         haskey(node, key) && (out[key] = _lift_substitute(node[key], substitution))
     end
     # Keep the substituted loop symbols bound, even when a variable has the
