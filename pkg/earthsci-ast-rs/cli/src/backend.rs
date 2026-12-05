@@ -320,8 +320,12 @@ mod integrator {
     /// overrides the run configuration's and the document's
     /// (spec/run-config.md §1.1).
     fn plan(rc: &Path, tspan: (f64, f64)) -> Result<Planned, String> {
+        #[allow(clippy::needless_update)]
         let options = earthsci_integrator_planner::Options {
             time: Some(serde_json::json!({"start": tspan.0, "end": tspan.1})),
+            // Every other planner option keeps its default (EarthSciIntegrator
+            // 0.5.0 has none; main adds `validate`, D187).
+            ..Default::default()
         };
         earthsci_integrator_planner::plan(rc, &options, &AstDiffBands)
             .map_err(|e| format!("the integrator's planner refused the run: {e}"))
