@@ -1,0 +1,34 @@
+{
+  "id": "ast",
+  "title": "EarthSciAST",
+  "description": "The EarthSciML Abstract Syntax Tree format: schema, operators, coupling, and five language bindings.",
+  "repo": "EarthSciML/EarthSciAST",
+  "nav": [
+    {
+      "title": "File structure",
+      "path": "file-structure/"
+    },
+    {
+      "title": "Operators",
+      "path": "operators/"
+    },
+    {
+      "title": "Coupling",
+      "path": "coupling/"
+    },
+    {
+      "title": "Templates",
+      "path": "templates/"
+    },
+    {
+      "title": "Document formats",
+      "path": "generated/document-formats/"
+    },
+    {
+      "title": "API",
+      "path": "generated/api/"
+    }
+  ],
+  "sha": "dd8f188f6f84b45018330618da06c5639d513add",
+  "version": "dev"
+}
