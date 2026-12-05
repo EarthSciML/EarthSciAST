@@ -5043,7 +5043,12 @@ pub(super) fn faq_spec(node: &ExpressionNode) -> Option<ArrayOpSpec<'_>> {
     let ranges: RangeVec = idx_names
         .iter()
         .map(|n| {
-            let r = ranges_map.get(n).and_then(|s| s.bounds()).unwrap_or([0, 0]);
+            // The wire's literal singleton is stored as "1" by output_idx_serde.
+            let r = if n == "1" {
+                [1, 1]
+            } else {
+                ranges_map.get(n).and_then(|s| s.bounds()).unwrap_or([0, 0])
+            };
             (r[0], r[1])
         })
         .collect();

@@ -29,6 +29,10 @@ function strings(value: unknown): string[] {
   return array(value).filter((item): item is string => typeof item === 'string')
 }
 
+function isArrayFaq(value: unknown): value is JsonObject {
+  return isObject(value) && value.op === 'faq' && array(value.output_idx).length > 0
+}
+
 function integer(value: unknown): number | undefined {
   return (typeof value === 'number' && Number.isInteger(value)) || isIntLit(value)
     ? numericValue(value)
@@ -388,6 +392,9 @@ class Cell {
         return { ...value, args: [base, ...this.lift, ...rewritten] }
       }
       if (this.readsComponent(base, bound)) {
+        if (isArrayFaq(base) && array(base.output_idx).length === subscripts.length) {
+          return { ...value, args: [this.rewriteIndexedFaq(base, bound), ...rewritten] }
+        }
         this.fail('an index into a component-dependent expression has no per-cell form')
       }
       return { ...value, args: [base, ...rewritten] }
@@ -399,7 +406,37 @@ class Cell {
 
   rewriteFaq(faq: JsonObject, bound: ReadonlySet<string> = new Set()): JsonObject {
     const inner = new Set([...bound, ...boundLoopSymbols(faq)])
-    return this.rewriteFields(faq, faqBodyFields, inner)
+    const out = this.rewriteFields(faq, faqBodyFields, inner)
+    // A computed input denotes the same whole array as its index base in expr.
+    // Named inputs stay names; their new host indices are in expr.
+    if (Array.isArray(faq.args)) {
+      out.args = faq.args.map((input) =>
+        isArrayFaq(input) ? this.rewriteIndexedFaq(input, inner) : input,
+      )
+    }
+    return out
+  }
+
+  private rewriteIndexedFaq(faq: JsonObject, bound: ReadonlySet<string>): JsonObject {
+    const out = this.rewriteFaq(faq, bound)
+    const inputs = array(out.args).slice()
+    const collect = (value: Expr): void => {
+      if (!isObject(value) || typeof value.op !== 'string' || value.op === 'faq') return
+      if (value.op === 'index') {
+        const [name, ...subscripts] = array(value.args)
+        if (
+          typeof name === 'string' &&
+          this.lift.every((symbol, i) => symbol === subscripts[i]) &&
+          !inputs.includes(name)
+        ) {
+          inputs.push(name)
+        }
+      }
+      forEachChild(value as ExpressionNode, collect)
+    }
+    for (const key of faqBodyFields) collect(out[key] as Expr)
+    if (inputs.length > 0) out.args = inputs
+    return out
   }
 
   private rewriteFields(
@@ -427,6 +464,9 @@ class Cell {
     const stripped: JsonObject = { ...faq, ranges, output_idx: [] }
     for (const key of faqBodyFields) {
       if (Object.hasOwn(faq, key)) stripped[key] = substituteLoops(faq[key] as Expr, substitutions)
+    }
+    if (Array.isArray(faq.args)) {
+      stripped.args = faq.args.map((input) => substituteLoops(input as Expr, substitutions))
     }
     return Object.keys(ranges).length === 0 && !Object.hasOwn(stripped, 'filter')
       ? this.rewrite(stripped.expr, bound)

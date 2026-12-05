@@ -44,13 +44,36 @@ function _shift_index_position(position::ASTExpr, offset::Integer)
     return OpExpr("+", ASTExpr[position, IntExpr(offset)])
 end
 
-# Array-valued region fills are read at positions relative to their region.
+# Rank-preserving reads pass all output slots, while reduced-rank region
+# readers pass only the slots that bind symbols.
+function _faq_subscript_slots(faq::OpExpr, n::Int)
+    outputs = something(faq.output_idx, ())
+    return length(outputs) == n ? outputs : _output_idx_strings(faq)
+end
+
+function _faq_positions_at_coordinates(faq::OpExpr, coords::Vector{ASTExpr})
+    ranges = _ranges_dict(faq)
+    return ASTExpr[
+        name isa AbstractString ? _faq_position(ranges, name, coord) : coord
+        for (name, coord) in zip(_faq_subscript_slots(faq, length(coords)), coords)
+    ]
+end
+
+function _faq_bound_subscripts(faq::OpExpr, subs::Vector{ASTExpr}, normalize = identity; positions::Bool = true)
+    ranges = _ranges_dict(faq)
+    return ASTExpr[
+        positions ? _faq_coordinate(ranges, name, normalize(sub)) : sub
+        for (name, sub) in zip(_faq_subscript_slots(faq, length(subs)), subs) if name isa AbstractString
+    ]
+end
+
+# FAQ region fills are read at positions relative to their region.
 # Only the non-singleton axes are present in a reduced-rank face or strip.
 function _region_faq_positions(producer, indices, region, axes)
     positions = length(axes) == length(indices) ? indices : indices[axes]
     (_is_faq_op(producer.op) && region !== nothing) || return positions
     for (k, d) in enumerate(axes)
-        lo = region[d][1]
+        lo = first(region[d])
         lo == 1 && continue
         positions === indices && (positions = copy(indices))
         positions[k] = _shift_index_position(indices[d], 1 - Int(lo))
@@ -65,14 +88,15 @@ end
 function _resolve_index_of_faq(faq_expr::OpExpr, idx_args::Vector{ASTExpr}, rc::_ResolveCtx)
     const_arrays = rc.const_arrays
     output_idx_strs = _output_idx_strings(faq_expr)
-    length(output_idx_strs) == length(idx_args) ||
+    rank = length(something(faq_expr.output_idx, ()))
+    (rank == length(idx_args) || length(output_idx_strs) == length(idx_args)) ||
         throw(
-        TreeWalkError(
-            "E_TREEWALK_ARRAYOP_INDEX_NDIM",
-            "faq output_idx has $(length(output_idx_strs)) dims " *
-                "but $(length(idx_args)) index args"
+            TreeWalkError(
+                "E_TREEWALK_ARRAYOP_INDEX_NDIM",
+                "faq output_idx has $rank dims " *
+                    "but $(length(idx_args)) index args"
+            )
         )
-    )
     body = faq_expr.expr_body
     body === nothing &&
         throw(
@@ -83,6 +107,8 @@ function _resolve_index_of_faq(faq_expr::OpExpr, idx_args::Vector{ASTExpr}, rc::
     )
     ranges_dict = _ranges_dict(faq_expr)
     oplus, zerobar = _aggregate_oplus_identity(faq_expr.semiring, faq_expr.reduce)
+    normalize(pos) = _producer_runtime_subscript(pos, rc) ? _rounded_subscript(pos) : pos
+    coordinates = _faq_bound_subscripts(faq_expr, idx_args, normalize)
 
     # Output-index substitution. Each output-index arg is EITHER a bound symbol —
     # kept SYMBOLIC, substituted as its own resolved-in-place expression so the
@@ -93,10 +119,7 @@ function _resolve_index_of_faq(faq_expr::OpExpr, idx_args::Vector{ASTExpr}, rc::
     symbolic = falses(nd)
     k_vals = Vector{Int}(undef, nd)
     idx_exprs = Dict{String, ASTExpr}()
-    for d in 1:nd
-        pos = idx_args[d]
-        _producer_runtime_subscript(pos, rc) && (pos = _rounded_subscript(pos))
-        a = _faq_coordinate(ranges_dict, output_idx_strs[d], pos)
+    for (d, a) in enumerate(coordinates)
         if _subscript_is_runtime(a, const_arrays)
             symbolic[d] = true
             idx_exprs[output_idx_strs[d]] = a           # keep symbolic
@@ -301,7 +324,7 @@ function _resolve_index_of_makearray(makearray_expr::OpExpr, idx_args::Vector{AS
     # esm-spec §9.6.8: a region value MAY be a self-contained ARRAY-VALUED
     # aggregate (the spec's worked example authors the interior stencil and the
     # boundary faces this way, each with its own `output_idx`/`ranges`). The
-    # value array is indexed relative to its region's origin. A value of lower rank
+    # aggregate is indexed relative to its region's origin. A value of lower rank
     # than the makearray covers the region's NON-SINGLETON axes — a face region
     # pins the other axes to a single line (e.g. the [[1,1],[1,NLAT]] west face
     # holds an aggregate over `j` alone).
@@ -469,7 +492,7 @@ end
 _reads_bound_sym(e::ASTExpr, syms::Set{String})::Bool =
     _args_any(x -> x isa VarExpr && (x::VarExpr).name in syms, e)
 
-# Whether the makearray subscript `e` reads a value known only at run time: a
+# Whether the producer subscript `e` reads a value known only at run time: a
 # name that is neither a symbol bound on the symbolic path nor a contraction
 # loop counter (both integers the walk supplies), the rule a state read uses
 # (`_subscript_is_runtime`, `_resolve_index_of_state`).

@@ -1,0 +1,37 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "Host"
+  },
+  "index_sets": {
+    "x": {
+      "kind": "interval",
+      "size": 2
+    }
+  },
+  "models": {
+    "Col": {
+      "ref": "computed-column.esm",
+      "lift_over": ["x"]
+    },
+    "Host": {
+      "variables": {
+        "scale": {
+          "type": "parameter",
+          "units": "s^-1",
+          "shape": ["x"],
+          "default": [2, 3]
+        }
+      },
+      "equations": []
+    }
+  },
+  "coupling": [
+    {
+      "type": "variable_map",
+      "from": "Host.scale",
+      "to": "Col.scale",
+      "transform": "param_to_var"
+    }
+  ]
+}

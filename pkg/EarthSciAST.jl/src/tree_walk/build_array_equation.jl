@@ -857,11 +857,12 @@ function _gather_nested_faqs_at_cell(
         r = _ranges_dict(o)
         all(n -> haskey(r, n) && haskey(ranges_dict, n) && r[n] == ranges_dict[n], idx_names)
     end
+    coords = ASTExpr[VarExpr(n) for n in idx_names]
     function at_cell(e, _)
         if same_box(e)
             # The surrounding loop holds coordinates, whereas index reads the
             # position in this computed array, including on a shifted range.
-            return OpExpr("index", ASTExpr[e, (_faq_position(ranges_dict, n, VarExpr(n)) for n in idx_names)...])
+            return OpExpr("index", ASTExpr[e; _faq_positions_at_coordinates(e, coords)])
         end
         return _is_array_producer(e) || e.op in _SELF_INDEXED_OPS ? e : nothing
     end

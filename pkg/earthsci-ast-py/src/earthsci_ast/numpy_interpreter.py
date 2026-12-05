@@ -168,6 +168,8 @@ class EvalContext:
     # const-array gather: an out-of-range index raises
     # ``E_TREEWALK_CONSTARRAY_OOB`` (CONFORMANCE_SPEC §5.5.5).
     const_array_names: frozenset[str] = field(default_factory=frozenset)
+    # Ranges of active Cartesian vector loops, for indexed FAQs that capture them.
+    index_box: dict[str, Sequence[int]] = field(default_factory=dict)
 
 
 def ragged_factor_scope(
@@ -1371,11 +1373,17 @@ def _build_compiled_node(expr: ExprNode) -> Callable[[EvalContext], Any]:
         if not idx_c:
             return lambda ctx: _gather_index(arr_c(ctx), [])
         select = _compile_selected_cell(base) if _has_cell_conditional(base) else None
+        indexed_faq = isinstance(base, ExprNode) and base.op == "faq"
 
         def f_index(ctx):
             idxs = [c(ctx) for c in idx_c]
             if ctx.recur is not None and arr_name == ctx.recur.name:
                 return ctx.recur.read(idxs)
+            if indexed_faq:
+                gathered = _gather_faq_over_box(base, idxs, ctx)
+                if gathered is not None:
+                    return gathered
+                return _gather_faq_value(base, arr_c(ctx), idxs)
             if select is not None and all(np.ndim(i) == 0 for i in idxs):
                 cell = select(ctx)
                 if cell is not None and len(cell.shape) == len(idxs):
@@ -1570,6 +1578,62 @@ def _gather_index(
     return np.asarray(sub, dtype=float)
 
 
+def _gather_faq_value(
+    faq: ExprNode, value: Any, subscripts: list[float | np.ndarray]
+) -> float | np.ndarray:
+    # The FAQ tiers evaluate the reduced-rank value. Full-rank indexing also
+    # addresses the authored singleton slots.
+    slots = faq.output_idx or []
+    if len(slots) == len(subscripts):
+        singletons = tuple(i for i, slot in enumerate(slots) if slot == 1)
+        if singletons:
+            value = np.expand_dims(value, axis=singletons)
+    return _gather_index(value, subscripts)
+
+
+def _gather_faq_over_box(
+    faq: ExprNode, subscripts: list[float | np.ndarray], ctx: EvalContext
+) -> float | np.ndarray | None:
+    """Materialize the FAQ over captured outer ranges before gathering its value."""
+    if not ctx.index_box or not faq.output_idx or len(faq.output_idx) != len(subscripts):
+        return None
+
+    from .flatten import _frame_symbol_occurs_free
+
+    # Keep the captured loops in the evaluation, but split each axis's subscript
+    # (a position in the materialized array) from its authored loop coordinate.
+    captures = []
+    positions = []
+    for name, values in ctx.index_box.items():
+        local = ctx.locals.get(name)
+        if not isinstance(local, np.ndarray) or not _frame_symbol_occurs_free(faq, {name}):
+            continue
+        start, stop = (values[0], values[-1]) if values else (1, 0)
+        step = values[1] - start if len(values) > 1 else 1
+        captures.append((name, start, step, stop))
+        positions.append((local - start) / step + 1)
+    if not captures:
+        return None
+
+    # One cached specialization per source node. The current box is part of the
+    # key because a cadence rebuild can resolve different index-set extents.
+    signature = tuple(captures)
+    cached = getattr(faq, "_closed_index_box", None)
+    if cached is None or cached[0] != signature:
+        closed = replace(
+            faq,
+            output_idx=[*(name for name, *_ in captures), *faq.output_idx],
+            ranges={
+                **{name: [start, step, stop] for name, start, step, stop in captures},
+                **(faq.ranges or {}),
+            },
+        )
+        faq._closed_index_box = (signature, closed)
+    else:
+        closed = cached[1]
+    return _gather_faq_value(closed, _eval_faq(closed, ctx), [*positions, *subscripts])
+
+
 def _eval_index(expr: ExprNode, ctx: EvalContext) -> float | np.ndarray:
     if not expr.args:
         raise NumpyInterpreterError("index requires at least 1 arg (the array)")
@@ -1590,6 +1654,12 @@ def _eval_index(expr: ExprNode, ctx: EvalContext) -> float | np.ndarray:
         and _has_cell_conditional(base)
     ):
         return _compile_expr(expr)(ctx)
+    if isinstance(base, ExprNode) and base.op == "faq":
+        idxs = [eval_expr(a, ctx) for a in expr.args[1:]]
+        gathered = _gather_faq_over_box(base, idxs, ctx)
+        if gathered is not None:
+            return gathered
+        return _gather_faq_value(base, eval_expr(base, ctx), idxs)
     arr_val = eval_expr(base, ctx)
     idxs = [eval_expr(a, ctx) for a in expr.args[1:]]
     return _gather_index(arr_val, idxs, _const_gather_name(base, ctx))
@@ -1812,9 +1882,9 @@ class _bound_index_box:
     evaluation on the RHS-hot path and the generator protocol's frame cost is
     measurable there."""
 
-    __slots__ = ("ctx", "syms", "ranges", "prev")
+    __slots__ = ("ctx", "syms", "ranges", "prev", "prev_box")
 
-    def __init__(self, ctx: EvalContext, syms: list[str], ranges: list[list[int]]) -> None:
+    def __init__(self, ctx: EvalContext, syms: list[str], ranges: Sequence[Sequence[int]]) -> None:
         self.ctx = ctx
         self.syms = syms
         self.ranges = ranges
@@ -1823,6 +1893,8 @@ class _bound_index_box:
         ctx = self.ctx
         prev = dict(ctx.locals)
         self.prev = prev
+        self.prev_box = ctx.index_box
+        ctx.index_box = {**ctx.index_box, **dict(zip(self.syms, self.ranges))}
         try:
             ndim = len(self.syms)
             for axis, s in enumerate(self.syms):
@@ -1833,10 +1905,12 @@ class _bound_index_box:
             # The generator form restored ctx.locals even when binding itself
             # raised; keep that guarantee.
             ctx.locals = prev
+            ctx.index_box = self.prev_box
             raise
 
     def __exit__(self, *exc: object) -> None:
         self.ctx.locals = self.prev
+        self.ctx.index_box = self.prev_box
 
 
 def _expand_reduce_ranges(resolved: dict[str, Any], reduce_syms: list[str]) -> list[list[int]]:
@@ -1947,28 +2021,17 @@ def _materialize_makearray_vectorized(
                 region_fns.append(numpy_codegen.compile_box_body(val_expr, env))
             cache[key] = region_fns
     out = np.zeros(out_shape, dtype=float)
-    prev = dict(ctx.locals)
-    try:
-        for k, (region, val_expr) in enumerate(zip(regions, values)):
-            if len(region) != ndim:
-                raise NumpyInterpreterError("makearray region ndim mismatch")
-            slicer: list[slice] = []
-            for axis, (lo, hi) in enumerate(region):
-                lo_i, hi_i = int(lo), int(hi)
-                _bind_broadcast_range(
-                    ctx, out_syms[axis], np.arange(lo_i, hi_i + 1, dtype=float), axis, ndim
-                )
-                slicer.append(slice(lo_i - 1, hi_i))
-            # Compiled body: this region value is the per-step front stencil,
-            # re-evaluated every implicit-solver step, so lower it once (to the
-            # Tier-1 generated function when available, else a closure) and
-            # skip the eval_expr dispatch walk on each step.
-            fn = region_fns[k] if region_fns is not None else None
+    for k, (region, val_expr) in enumerate(zip(regions, values)):
+        if len(region) != ndim:
+            raise NumpyInterpreterError("makearray region ndim mismatch")
+        bounds = [(int(lo), int(hi)) for lo, hi in region]
+        slicer = tuple(slice(lo - 1, hi) for lo, hi in bounds)
+        ranges = [range(lo, hi + 1) for lo, hi in bounds]
+        # The region value is the per-step stencil. Use its compiled body.
+        fn = region_fns[k] if region_fns is not None else None
+        with _bound_index_box(ctx, out_syms, ranges):
             v = fn(ctx) if fn is not None else _compile_expr(val_expr)(ctx)
-            region_shape = tuple(max(int(hi) - int(lo) + 1, 0) for lo, hi in region)
-            out[tuple(slicer)] = _fit_region_value(v, region_shape)
-    finally:
-        ctx.locals = prev
+        out[slicer] = _fit_region_value(v, tuple(map(len, ranges)))
     return out
 
 
@@ -2189,7 +2252,6 @@ def _eval_faq_contraction_broadcast(
             f"the combined out × reduce box is {total} cells, over the "
             f"{_CONTRACTION_BOX_CAP}-cell materialization cap",
         )
-    ndim = len(out_syms) + len(reduce_syms)
     # Tier-1 codegen over the combined out × reduce box: the axis order below
     # (out symbols first, then the contracted symbols) is the order the baked
     # environment is built in, so the folded constants are the bound arrays.
@@ -2201,20 +2263,14 @@ def _eval_faq_contraction_broadcast(
         out_ranges_exp + red_ranges_exp,
         dynamic=dynamic,
     )
-    prev = dict(ctx.locals)
     try:
-        for axis, (s, r) in enumerate(zip(out_syms, out_ranges_exp)):
-            _bind_broadcast_range(ctx, s, np.asarray(r, dtype=float), axis, ndim)
-        for k, (s, r) in enumerate(zip(reduce_syms, red_ranges_exp)):
-            _bind_broadcast_range(ctx, s, np.asarray(r, dtype=float), len(out_syms) + k, ndim)
-        box = fn(ctx)
+        with _bound_index_box(ctx, out_syms + reduce_syms, out_ranges_exp + red_ranges_exp):
+            box = fn(ctx)
     except (NumpyInterpreterError, IndexError, ValueError, TypeError, KeyError) as exc:
         return _decline(
             "broadcast",
             f"the body rejected array-bound index symbols: {type(exc).__name__}: {exc}",
         )
-    finally:
-        ctx.locals = prev
     try:
         box = np.asarray(_require_real(box, "aggregate body"), dtype=float)
         box = np.broadcast_to(box, tuple(out_shape) + red_shape)
