@@ -29,6 +29,7 @@ Design notes
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable
@@ -1372,6 +1373,8 @@ def _build_compiled_node(expr: ExprNode) -> Callable[[EvalContext], Any]:
             return lambda ctx: _gather_index(arr_c(ctx), [])
         select = _compile_selected_cell(base) if _has_cell_conditional(base) else None
 
+        mapped_faq = _indexed_faq_map(base, len(idx_c))
+
         def f_index(ctx):
             idxs = [c(ctx) for c in idx_c]
             if ctx.recur is not None and arr_name == ctx.recur.name:
@@ -1380,6 +1383,10 @@ def _build_compiled_node(expr: ExprNode) -> Callable[[EvalContext], Any]:
                 cell = select(ctx)
                 if cell is not None and len(cell.shape) == len(idxs):
                     return float(cell.read(_selected_coordinate(idxs, cell.shape)))
+            if mapped_faq:
+                selected = _gather_nested_map(base, ctx, idxs)
+                if selected is not None:
+                    return selected
             return _gather_index(arr_c(ctx), idxs, _const_gather_name(base, ctx))
 
         return f_index
@@ -1570,6 +1577,59 @@ def _gather_index(
     return np.asarray(sub, dtype=float)
 
 
+def _indexed_faq_map(base: Expr, rank: int) -> bool:
+    """A full index into an ordinary rectangular map with no contracted axes."""
+    return (
+        isinstance(base, ExprNode)
+        and base.op == "faq"
+        and base.expr is not None
+        and bool(base.output_idx)
+        and len(base.output_idx) == rank
+        and len(base.ranges or {}) == rank
+        and set(base.output_idx) == set(base.ranges or {})
+        and base.semiring is None
+        and not base.join
+        and base.filter is None
+        and not base.distinct
+        and base.key is None
+        and base.id is None
+    )
+
+
+def _gather_nested_map(base: ExprNode, ctx: EvalContext, idxs: list[Any]) -> np.ndarray | None:
+    """Select one entry of each enclosing cell's own mapped array."""
+    outputs = base.output_idx or []
+    ranges = base.ranges or {}
+    outer = _enclosing_array_refs(base, ctx, ranges)
+    if not outer:
+        return None
+    lead = np.broadcast_shapes(*(value.shape for value in outer.values()))
+    specs = [_resolve_range_spec(ranges[symbol], ctx) for symbol in outputs]
+    if any(isinstance(spec, _RaggedRange) for spec in specs):
+        return None
+    coords = [_expand_range(spec) for spec in specs]
+    shape = (*lead, *(len(axis) for axis in coords))
+    if math.prod(shape) > _CONTRACTION_BOX_CAP:
+        return None
+
+    # Outer cells occupy leading axes and the mapped array occupies trailing
+    # axes. Their extents can agree without denoting the same coordinates.
+    previous = ctx.locals
+    ctx.locals = previous.copy()
+    try:
+        for name, value in outer.items():
+            ctx.locals[name] = value.reshape(value.shape + (1,) * len(outputs))
+        for axis, (symbol, values) in enumerate(zip(outputs, coords), start=len(lead)):
+            _bind_broadcast_range(ctx, symbol, np.asarray(values, float), axis, len(shape))
+        result = _require_real(_compile_expr(base.expr)(ctx), "faq map body")
+        mapped = np.broadcast_to(np.asarray(result, dtype=float), shape)
+    finally:
+        ctx.locals = previous
+    # Reuse ordinary index rounding, one-based positions and bounds handling.
+    prefix = np.ogrid[tuple(slice(1, n + 1) for n in lead)]
+    return _gather_index(mapped, [*prefix, *idxs])
+
+
 def _eval_index(expr: ExprNode, ctx: EvalContext) -> float | np.ndarray:
     if not expr.args:
         raise NumpyInterpreterError("index requires at least 1 arg (the array)")
@@ -1587,7 +1647,7 @@ def _eval_index(expr: ExprNode, ctx: EvalContext) -> float | np.ndarray:
         isinstance(base, ExprNode)
         and len(expr.args) > 1
         and not _compiler.every_tier_off()
-        and _has_cell_conditional(base)
+        and (_has_cell_conditional(base) or _indexed_faq_map(base, len(expr.args) - 1))
     ):
         return _compile_expr(expr)(ctx)
     arr_val = eval_expr(base, ctx)

@@ -30,6 +30,7 @@ from earthsci_ast import (
     CompilerUnknownError,
     ReturnCode,
     esm_problem,
+    evaluate_rhs,
     load_path,
     load_string,
     observed_field,
@@ -517,3 +518,60 @@ def test_the_problem_says_which_compiler_built_it() -> None:
         assert prob.compiler == name
         assert f"compiler={name!r}" in repr(prob)
         assert name in str(prob)
+
+
+@pytest.mark.parametrize(
+    ("subscripts", "selected"),
+    [
+        (["col", "row"], [[39, 19, -1], [40, 20, 0]]),
+        ([2, 1], [[19, 19, 19], [19, 19, 19]]),
+    ],
+)
+def test_native_gathers_a_different_computed_array_for_each_enclosing_cell(subscripts, selected):
+    # Both axes of the inner array have non-unit origins. Its col shadows the
+    # outer col used by the subscript; only row is captured by its body.
+    inner = {
+        "op": "faq",
+        "args": [],
+        "output_idx": ["col", "j"],
+        "ranges": {"col": [4, -2, 0], "j": [-1, 1]},
+        "expr": {
+            "op": "+",
+            "args": [{"op": "*", "args": [100, "row"]}, {"op": "*", "args": [10, "col"]}, "j"],
+        },
+    }
+    rhs = {
+        "op": "faq",
+        "args": [inner],
+        "output_idx": ["row", "col"],
+        "ranges": {"row": {"from": "x"}, "col": {"from": "lev"}},
+        "expr": {"op": "index", "args": [inner, *subscripts]},
+    }
+    doc = load_string(
+        json.dumps(
+            {
+                "esm": "2.6.0",
+                "metadata": {"name": "nested_map_gather"},
+                "index_sets": {
+                    "x": {"kind": "interval", "size": 2},
+                    "lev": {"kind": "interval", "size": 3},
+                },
+                "models": {
+                    "Col": {
+                        "variables": {
+                            "u": {"type": "unknown", "shape": ["x", "lev"], "default": 0}
+                        },
+                        "equations": [{"lhs": {"op": "D", "args": ["u"], "wrt": "t"}, "rhs": rhs}],
+                    }
+                },
+            }
+        )
+    )
+    expected = {
+        f"Col.u[{x},{k}]": float(100 * x + selected[x - 1][k - 1])
+        for x in (1, 2)
+        for k in (1, 2, 3)
+    }
+    state = dict.fromkeys(expected, 0.0)
+    for compiler in ("interpreter", "native"):
+        assert evaluate_rhs(doc, state, compiler=compiler) == expected
