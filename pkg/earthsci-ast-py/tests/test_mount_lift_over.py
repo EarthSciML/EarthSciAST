@@ -42,6 +42,18 @@ def test_lifted_host_runs_the_shared_assertions_and_column_rhs(compiler):
         assert lifted[f"Col.z[{i},{j}]"].hex() == alone["Col.z"].hex()
 
 
+def test_lifted_computed_faq_operands_keep_their_column_and_output_indices():
+    loaded = load_path(FIXTURES / "computed-host.esm")
+    rhs = json.loads(to_json(loaded))["models"]["Col"]["equations"][0]["rhs"]
+    assert rhs["args"][0] == rhs["expr"]["args"][0]
+    assert rhs["args"][0]["args"] == ["u"]
+    state = {f"Col.u[{x},{k}]": float(k) for x in (1, 2) for k in (1, 2, 3)}
+    actual = evaluate_rhs(loaded, state, compiler="interpreter")
+    assert actual == {
+        f"Col.u[{x},{k}]": scale * k for x, scale in ((1, 2), (2, 3)) for k in (1, 2, 3)
+    }
+
+
 def test_lifting_edge_is_consumed_and_round_trip_is_stable():
     emitted = to_json(load_path(FIXTURES / "host.esm"))
     column = json.loads(emitted)["models"]["Col"]

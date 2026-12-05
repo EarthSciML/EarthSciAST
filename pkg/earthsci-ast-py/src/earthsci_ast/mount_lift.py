@@ -395,9 +395,12 @@ class _Cell:
             base, *subscripts = args
             rewritten = [self.rewrite(subscript, bound) for subscript in subscripts]
             if self.reads_component(base, bound):
-                if not isinstance(base, str):
+                if isinstance(base, str):
+                    rewritten = [*self.lift_loops, *rewritten]
+                elif _op(base) == "faq" and _output(base) and len(_output(base)) == len(subscripts):
+                    base = self.faq_body(base, bound)
+                else:
                     raise self.fail("cannot index an expression that reads the component")
-                rewritten = [*self.lift_loops, *rewritten]
             return {**expr, "args": [base, *rewritten]}
         if op == "faq":
             return self.nested_faq(expr, bound)
@@ -419,22 +422,31 @@ class _Cell:
 
     def faq_body(self, node: dict[str, Any], bound: set[str]) -> dict[str, Any]:
         inner = bound | _tpl_binders(node)
-        return {
-            **node,
-            **{key: self.rewrite(node[key], inner) for key in _FAQ_BODY if key in node},
-        }
+        out = dict(node)
+        for key in _FAQ_BODY:
+            if key in node:
+                out[key] = self.rewrite(node[key], inner)
+        if "args" in node:
+            # Named inputs denote whole arrays. A computed input keeps its output
+            # loops and reads the component at this cell, like an indexed FAQ base.
+            out["args"] = [
+                self.faq_body(arg, inner) if _op(arg) == "faq" and _output(arg) else arg
+                for arg in node["args"]
+            ]
+        return out
 
     def prepend_faq(self, node: dict[str, Any], lift_ranges: dict[str, Any]) -> dict[str, Any]:
         protected = set(self.own_loops)
         used = set(_strings(node)) | set(self.lift_loops)
-        scoped = {
-            **node,
-            **{
-                key: _unshadow_loops(node[key], protected, used, {}, self.variables.index_sets)
-                for key in _FAQ_BODY
-                if key in node
-            },
-        }
+        scoped = dict(node)
+        for key in ("args", *_FAQ_BODY):
+            if key in node:
+                # Operand declarations and the corresponding body expression have
+                # separate scopes but must choose the same fresh binder names.
+                names = used.copy() if key == "args" else used
+                scoped[key] = _unshadow_loops(
+                    node[key], protected, names, {}, self.variables.index_sets
+                )
         return {
             **self.faq_body(scoped, set()),
             "output_idx": [*self.lift_loops, *_output(node)],
@@ -450,7 +462,7 @@ class _Cell:
         ranges = _replace_ranges(ranges, substitutions, self.variables.index_sets, self.where)
         body = {
             key: _replace_symbols(node[key], substitutions, self.variables.index_sets, self.where)
-            for key in _FAQ_BODY
+            for key in ("args", *_FAQ_BODY)
             if key in node
         }
         if not ranges and "filter" not in node:
