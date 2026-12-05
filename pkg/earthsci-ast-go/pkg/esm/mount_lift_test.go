@@ -42,6 +42,30 @@ func TestMountLiftOverConformance(t *testing.T) {
 	require.Equal(t, emitted, again)
 }
 
+func TestMountLiftOverComputedFAQInput(t *testing.T) {
+	path := filepath.Join("..", "..", "..", "..", "tests", "conformance", "lift_over", "computed-host.esm")
+	file, err := LoadPath(path)
+	require.NoError(t, err)
+	rhs, ok := asExprNode(file.Models["Col"].Equations[0].RHS)
+	require.True(t, ok)
+	require.Len(t, rhs.OutputIdx, 2)
+	x, level := rhs.OutputIdx[0], rhs.OutputIdx[1]
+	require.NotEqual(t, "i", level)
+	want := fmt.Sprintf(`{"op":"faq","args":["u"],"output_idx":["i"],"ranges":{"i":[0,2]},
+      "expr":{"op":"*","args":[
+        {"op":"index","args":["u",%q,{"op":"+","args":["i",1]}]},
+        {"op":"index","args":["scale",%q]}
+      ]}}`, x, x)
+	require.Len(t, rhs.Args, 1)
+	operandJSON, err := json.Marshal(rhs.Args[0])
+	require.NoError(t, err)
+	require.JSONEq(t, want, string(operandJSON))
+	index, ok := asExprNode(rhs.Expr)
+	require.True(t, ok)
+	require.Equal(t, "index", index.Op)
+	require.Equal(t, []any{rhs.Args[0], level}, index.Args)
+}
+
 const mountLiftLeaf = `{
   "esm":"2.4.0", "metadata":{"name":"Column"},
   "index_sets":{"lev":{"kind":"interval","size":2}},
