@@ -324,7 +324,7 @@ mod integrator {
         let options = earthsci_integrator_planner::Options {
             time: Some(serde_json::json!({"start": tspan.0, "end": tspan.1})),
             // Every other planner option keeps its default (EarthSciIntegrator
-            // 0.5.0 has none; main adds `validate`, D187).
+            // 0.5.0 has none; main adds `validate`, D188).
             ..Default::default()
         };
         earthsci_integrator_planner::plan(rc, &options, &AstDiffBands)
