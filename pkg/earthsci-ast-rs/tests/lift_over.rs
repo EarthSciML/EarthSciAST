@@ -273,3 +273,64 @@ fn gathered_faq_retains_the_ragged_range_parent_in_scope() {
         json!({"from": "neighbors", "of": ["j"]})
     );
 }
+
+/// `index(faq, s)` where the array-valued faq reads the component: a
+/// definition returning a column array, indexed at one element (the shape of
+/// EarthSciDiscretizations' finite-step JH2010 rules, which index their
+/// fall-distance array). The element is the faq with its output loop fixed at
+/// the subscript; the other loop stays a reduction. The second equation's
+/// subscript names the faq's own reduction loop (`i`), which must not be
+/// captured; the third indexes at an expression and at an offset range.
+#[test]
+fn index_into_an_array_valued_faq_reading_the_component_is_read_per_column() {
+    let suffix = |out: &str, sub: Value, range: Value| {
+        json!({"op": "index", "args": [
+            {"op": "faq", "args": [], "output_idx": [out],
+             "ranges": {out: range, "i": [1, 3]},
+             "expr": {"op": "ifelse", "args": [
+                 {"op": ">=", "args": ["i", out]},
+                 {"op": "index", "args": ["w", "i"]}, 0]}},
+            sub]})
+    };
+    let file = mount_column(
+        json!({"lev": {"kind": "interval", "size": 3}}),
+        json!({
+            "w": {"type": "parameter", "shape": ["lev"], "default": [1, 10, 100]},
+            "a": {"type": "unknown", "shape": ["lev"], "default": 0},
+            "b": {"type": "unknown", "shape": ["lev"], "default": 0},
+            "c": {"type": "unknown", "shape": ["lev"], "default": 0}
+        }),
+        json!([
+            {"lhs": {"op": "D", "args": ["a"], "wrt": "t"},
+             "rhs": {"op": "faq", "args": [], "output_idx": ["k"], "ranges": {"k": {"from": "lev"}},
+                     "expr": suffix("j", json!("k"), json!([1, 3]))}},
+            {"lhs": {"op": "D", "args": ["b"], "wrt": "t"},
+             "rhs": {"op": "faq", "args": [], "output_idx": ["i"], "ranges": {"i": {"from": "lev"}},
+                     "expr": suffix("j", json!("i"), json!([1, 3]))}},
+            {"lhs": {"op": "D", "args": ["c"], "wrt": "t"},
+             "rhs": {"op": "faq", "args": [], "output_idx": ["k"], "ranges": {"k": {"from": "lev"}},
+                     "expr": suffix("j",
+                        json!({"op": "min", "args": [{"op": "+", "args": ["k", 1]}, 3]}),
+                        json!([1, 3]))}}
+        ]),
+    );
+    for compiler in [Compiler::Interpreter, Compiler::Native] {
+        let du = rhs(&file, compiler);
+        // suffix sums of w = [111, 110, 100], in both columns (x fastest).
+        assert_eq!(
+            du["Col.a"],
+            [111.0, 111.0, 110.0, 110.0, 100.0, 100.0],
+            "{compiler:?}"
+        );
+        assert_eq!(
+            du["Col.b"],
+            [111.0, 111.0, 110.0, 110.0, 100.0, 100.0],
+            "{compiler:?}"
+        );
+        assert_eq!(
+            du["Col.c"],
+            [110.0, 110.0, 100.0, 100.0, 100.0, 100.0],
+            "{compiler:?}"
+        );
+    }
+}
