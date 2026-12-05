@@ -29,6 +29,7 @@ Design notes
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable
@@ -43,6 +44,7 @@ from .error_handling import RECURRENCE_NOT_WELLFOUNDED, UNEVALUABLE_OPERATOR
 from .errors import EarthSciAstError
 from .esm_types import ARRAY_OPS, Expr, ExprNode
 from .expr_walk import any_child, iter_children
+from .flatten import _frame_symbol_occurs_free
 from .index_ranges import expand_range as _expand_range
 
 Shape = tuple[int, ...]
@@ -1591,30 +1593,126 @@ def _gather_faq_value(
     return _gather_index(value, subscripts)
 
 
+def _faq_body_preserves_cell_axes(faq: ExprNode, ctx: EvalContext, symbols: set[str]) -> bool:
+    bound = symbols | set(faq.ranges or {})
+    return all(
+        _is_box_scalar(expr, ctx, bound)
+        for expr in (faq.expr, faq.filter, faq.key)
+        if expr is not None
+    )
+
+
+def _is_box_scalar(expr: Expr, ctx: EvalContext, symbols: set[str]) -> bool:
+    """Check that a per-cell scalar expression preserves the enclosing box axes.
+
+    A pointwise operator on cell scalars is safe. An index into an ordinary
+    array must keep that array independent of the box: a synthetic loop axis
+    would otherwise take the place of an authored axis in the index.
+    """
+    if not isinstance(expr, ExprNode):
+        return (isinstance(expr, str) and expr in symbols) or _gather_operand_shape(expr, ctx) == ()
+    if expr.op == "faq":
+        return not expr.output_idx and _faq_body_preserves_cell_axes(expr, ctx, symbols)
+    if expr.op == "index" and len(expr.args) > 1:
+        base, *subscripts = expr.args
+        if not all(_is_box_scalar(subscript, ctx, symbols) for subscript in subscripts):
+            return False
+        if isinstance(base, ExprNode) and base.op == "faq":
+            return len(base.output_idx or []) == len(subscripts) and _faq_body_preserves_cell_axes(
+                base, ctx, symbols
+            )
+        if _frame_symbol_occurs_free(base, symbols):
+            return False
+        shape = _gather_operand_shape(base, ctx)
+        return shape is not None and len(shape) == len(subscripts)
+    if _cell_operator(expr) is not None or (expr.op == "Pre" and len(expr.args) == 1):
+        return all(_is_box_scalar(arg, ctx, symbols) for arg in expr.args)
+    return expr.op in ("const", "true", "false") and _gather_operand_shape(expr, ctx) == ()
+
+
+def _is_rectangular_faq_map(faq: ExprNode) -> bool:
+    outputs = faq.output_idx or []
+    ranges = faq.ranges or {}
+    return (
+        bool(outputs)
+        and len(outputs) == len(ranges)
+        and set(outputs) == set(ranges)
+        and faq.semiring in (None, "sum_product")
+        and not faq.join
+        and faq.filter is None
+        and not faq.distinct
+        and faq.key is None
+        and faq.id is None
+    )
+
+
+def _gather_rectangular_faq_map(
+    faq: ExprNode,
+    subscripts: list[float | np.ndarray],
+    ctx: EvalContext,
+    outer: dict[str, np.ndarray],
+) -> float | np.ndarray:
+    """Give the enclosing cells and the mapped value separate axes."""
+    outputs = faq.output_idx or []
+    ranges = faq.ranges or {}
+    specs = [_resolve_range_spec(ranges[symbol], ctx) for symbol in outputs]
+    if any(isinstance(spec, _RaggedRange) for spec in specs):
+        raise NumpyInterpreterError("a nested FAQ map has no dense extent for a ragged output")
+    coords = [_expand_range(spec) for spec in specs]
+    lead = np.broadcast_shapes(*(value.shape for value in outer.values()))
+    shape = (*lead, *(len(axis) for axis in coords))
+    if math.prod(shape) > _CONTRACTION_BOX_CAP:
+        raise NumpyInterpreterError("the nested FAQ map exceeds the box materialization cap")
+
+    previous_locals, previous_box = ctx.locals, ctx.index_box
+    ctx.locals = previous_locals.copy()
+    ctx.index_box = {**previous_box, **dict(zip(outputs, coords))}
+    try:
+        for name, value in outer.items():
+            ctx.locals[name] = value.reshape(value.shape + (1,) * len(outputs))
+        for axis, (symbol, values) in enumerate(zip(outputs, coords), start=len(lead)):
+            _bind_broadcast_range(ctx, symbol, np.asarray(values, float), axis, len(shape))
+        result = _require_real(_compile_expr(faq.expr)(ctx), "faq map body")
+        mapped = np.broadcast_to(np.asarray(result, dtype=float), shape)
+    finally:
+        ctx.locals, ctx.index_box = previous_locals, previous_box
+    prefix = np.ogrid[tuple(slice(1, n + 1) for n in lead)]
+    return _gather_index(mapped, [*prefix, *subscripts])
+
+
 def _gather_faq_over_box(
     faq: ExprNode, subscripts: list[float | np.ndarray], ctx: EvalContext
 ) -> float | np.ndarray | None:
     """Materialize the FAQ over captured outer ranges before gathering its value."""
-    if not ctx.index_box or not faq.output_idx or len(faq.output_idx) != len(subscripts):
+    if faq.expr is None or not faq.output_idx or len(faq.output_idx) != len(subscripts):
         return None
 
-    from .flatten import _frame_symbol_occurs_free
+    outer = {
+        name: value
+        for name, value in ctx.locals.items()
+        if isinstance(value, np.ndarray) and value.ndim and _frame_symbol_occurs_free(faq, {name})
+    }
+    if not outer:
+        return None
+    if not _faq_body_preserves_cell_axes(faq, ctx, set(outer)):
+        raise NumpyInterpreterError("the nested FAQ body cannot preserve its per-cell array axes")
+    if _is_rectangular_faq_map(faq):
+        return _gather_rectangular_faq_map(faq, subscripts, ctx, outer)
+    if outer.keys() - ctx.index_box.keys():
+        raise NumpyInterpreterError("the nested FAQ captures an axis outside the rectangular box")
 
     # Keep the captured loops in the evaluation, but split each axis's subscript
     # (a position in the materialized array) from its authored loop coordinate.
     captures = []
     positions = []
     for name, values in ctx.index_box.items():
-        local = ctx.locals.get(name)
-        if not isinstance(local, np.ndarray) or not _frame_symbol_occurs_free(faq, {name}):
+        if name not in outer:
             continue
+        local = outer[name]
         start, stop = (values[0], values[-1]) if values else (1, 0)
         step = values[1] - start if len(values) > 1 else 1
         captures.append((name, start, step, stop))
         positions.append((local - start) / step + 1)
-    if not captures:
-        return None
-
     # One cached specialization per source node. The current box is part of the
     # key because a cadence rebuild can resolve different index-set extents.
     signature = tuple(captures)
