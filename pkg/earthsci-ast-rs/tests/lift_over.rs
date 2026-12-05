@@ -126,6 +126,38 @@ fn the_lift_does_not_survive_emit() {
     );
 }
 
+#[test]
+fn computed_faq_operand_matches_its_index_base_in_each_column() {
+    let file = load_path(fixture("computed-host.esm")).expect("lift computed operand");
+    let emitted: Value = serde_json::from_str(&earthsci_ast::to_json(&file).unwrap()).unwrap();
+    let outer = &emitted["models"]["Col"]["equations"][0]["rhs"];
+    assert_eq!(outer["args"][0], outer["expr"]["args"][0]);
+    assert_eq!(outer["args"][0]["args"], json!(["u"]));
+
+    for compiler in [Compiler::Interpreter, Compiler::Native] {
+        let options = ProblemOptions {
+            compiler: Some(compiler),
+            ..Default::default()
+        };
+        let prob = esm_problem(&file, (0.0, 1.0), options).unwrap();
+        let prog = rhs_program(&prob).unwrap();
+        let u = earthsci_ast::initial_state(&prob).unwrap();
+        let p = prog.parameter_vector(&HashMap::new()).unwrap();
+        let mut du = vec![0.0; u.len()];
+        prog.eval_into(
+            &u,
+            &[],
+            &p,
+            0.0,
+            &prog.default_forcing(),
+            &mut du,
+            &mut prog.new_workspace(),
+        )
+        .unwrap();
+        assert_eq!(du, [2.0, 3.0, 4.0, 6.0, 6.0, 9.0], "{compiler:?}");
+    }
+}
+
 fn host_with_lift(lift: serde_json::Value) -> String {
     let mut host: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(fixture("host.esm")).unwrap()).unwrap();

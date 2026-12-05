@@ -461,6 +461,19 @@ impl Cell<'_> {
     ) -> Result<Map<String, Value>, DiagnosticError> {
         let inner = Self::with_ranges(o, bound);
         let mut out = o.clone();
+        // An input FAQ in the operand list denotes the same whole array as
+        // the base of its `index` in the body. Keep its output loops and
+        // rewrite its contents at this column. Named input arrays keep their
+        // names: their indices, including the new host axes, live in `expr`.
+        if let Some(inputs) = out.get_mut("args").and_then(Value::as_array_mut) {
+            for input in inputs {
+                if let Some(faq) = input.as_object().filter(|f| {
+                    f.get("op").and_then(Value::as_str) == Some("faq") && !output_idx(f).is_empty()
+                }) {
+                    *input = Value::Object(self.rewrite_faq_fields(faq, &inner)?);
+                }
+            }
+        }
         for k in ["expr", "filter", "key"] {
             if let Some(x) = o.get(k) {
                 out.insert(k.to_string(), self.rewrite(x, &inner)?);
@@ -697,7 +710,7 @@ impl Cell<'_> {
                     .map_err(|reason| self.fail(reason))?;
             }
         }
-        for k in ["expr", "filter", "key"] {
+        for k in ["args", "expr", "filter", "key"] {
             if let Some(x) = stripped.get(k).cloned() {
                 stripped.insert(k.to_string(), subst_syms(&x, subst));
             }
@@ -817,7 +830,7 @@ fn freshen_faq_outputs(
     index_sets: &Map<String, Value>,
 ) {
     let mut nested = HashSet::new();
-    for field in ["expr", "filter", "key"] {
+    for field in ["args", "expr", "filter", "key"] {
         if let Some(value) = faq.get(field) {
             collect_nested_binders(value, &mut nested);
         }
@@ -831,7 +844,7 @@ fn freshen_faq_outputs(
     if rename.is_empty() {
         return;
     }
-    for field in ["expr", "filter", "key", "output_idx"] {
+    for field in ["args", "expr", "filter", "key", "output_idx"] {
         if let Some(value) = faq.get_mut(field) {
             *value = subst_syms(value, &rename);
         }
