@@ -670,11 +670,19 @@ fn a_shapeless_parameter_takes_its_param_to_var_targets_record_shape() {
         {"type": "variable_map", "from": "Emis.nox", "to": "Host.F", "transform": "param_to_var"},
         {"type": "variable_map", "from": "Host.F", "to": "Box.F", "transform": "param_to_var"}
     ]);
-    for coupling in [direct, chain] {
+    let mut conversion_chain = chain.clone();
+    conversion_chain[1]["transform"] = "conversion_factor".into();
+    conversion_chain[1]["factor"] = json!(2.0);
+    for coupling in [direct, chain.clone(), conversion_chain] {
         d["coupling"] = coupling;
         let mut p = build(&d, dir.path(), &options(Some(2)));
         let (v, shape) = field(&mut p, FEB15);
         assert_eq!(v, vec![40.0, 42.0, 60.0, 62.0]);
         assert_eq!(shape, vec![2, 2]);
     }
+
+    d["models"]["Host"]["variables"]["F"]["type"] = "unknown".into();
+    d["coupling"] = chain;
+    let mut p = build(&d, dir.path(), &options(Some(1)));
+    assert_eq!(field(&mut p, FEB15), (vec![40.0, 42.0], vec![2]));
 }

@@ -886,7 +886,8 @@ pub struct LoaderField {
     pub cadence: String,
     /// The number of records the parameter receives per query time, 1 or 2
     /// (esm-spec §8.5.1): 2 when its record shape (its declared `shape`, or
-    /// a shapeless parameter's `param_to_var` targets' declared shapes)
+    /// the declared shapes of targets a shapeless parameter reaches through
+    /// `param_to_var`)
     /// begins with an interval index set carrying `"records": true`, else 1.
     /// With 2 the field holds the record at or before the query time and its
     /// successor, stacked along the parameter's first dimension. The name is
@@ -7218,8 +7219,7 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn data_fed_param_to_var_chain_carries_the_array_shape_and_records() {
+    fn data_fed_param_to_var_chain_document() -> serde_json::Value {
         let mut doc: serde_json::Value = serde_json::from_str(include_str!(
             "../../../tests/conformance/variable_map_data_fed/fixtures/shapeless_source_takes_target_shape.esm"
         ))
@@ -7230,22 +7230,57 @@ mod tests {
             "variables": {"h": {"type": "parameter"}},
             "equations": []
         });
-        let mut file: EsmFile = serde_json::from_value(doc).unwrap();
+        doc
+    }
+
+    #[test]
+    fn data_fed_param_to_var_chain_carries_the_array_shape_and_records() {
+        let mut file: EsmFile =
+            serde_json::from_value(data_fed_param_to_var_chain_document()).unwrap();
         let toward_host = param_to_var("Met.K", "Host.h");
-        let onward = param_to_var("Host.h", "Box.F_k");
-        for edges in [
-            vec![toward_host.clone(), onward.clone()],
-            vec![onward, toward_host],
-        ] {
-            file.coupling = Some(edges);
+        let onward_conversion = CouplingEntry::VariableMap {
+            from: "Host.h".to_string(),
+            to: "Box.F_k".to_string(),
+            transform: VariableMapTransform::Named("conversion_factor".to_string()),
+            factor: Some(1.0),
+            lifting: None,
+            description: None,
+        };
+        for onward in [param_to_var("Host.h", "Box.F_k"), onward_conversion] {
+            for edges in [
+                vec![toward_host.clone(), onward.clone()],
+                vec![onward, toward_host.clone()],
+            ] {
+                file.coupling = Some(edges);
+                let flat = flatten(&file).unwrap();
+                assert_eq!(
+                    flat.parameters["Met.K"].shape.as_deref().unwrap(),
+                    ["rec", "x"]
+                );
+                assert_eq!(flat.loader_fields.len(), 1);
+                assert_eq!(flat.loader_fields[0].name, "Met.K");
+                assert_eq!(flat.loader_fields[0].records_per_sample, 2);
+            }
+        }
+    }
+
+    #[test]
+    fn an_unknown_alias_does_not_pass_on_a_record_shape() {
+        for (model, variable) in [("Host", "h"), ("Box", "F_k")] {
+            let mut doc = data_fed_param_to_var_chain_document();
+            doc["data_sources"]["met_source"]["temporal"] = serde_json::Value::Null;
+            doc["models"][model]["variables"][variable]["type"] = "unknown".into();
+            doc["models"]["Box"]["equations"] = serde_json::json!([]);
+            let mut file: EsmFile = serde_json::from_value(doc).unwrap();
+            file.coupling = Some(vec![
+                param_to_var("Host.h", "Box.F_k"),
+                param_to_var("Met.K", "Host.h"),
+            ]);
             let flat = flatten(&file).unwrap();
-            assert_eq!(
-                flat.parameters["Met.K"].shape.as_deref().unwrap(),
-                ["rec", "x"]
-            );
+            assert_eq!(flat.parameters["Met.K"].shape, None);
             assert_eq!(flat.loader_fields.len(), 1);
             assert_eq!(flat.loader_fields[0].name, "Met.K");
-            assert_eq!(flat.loader_fields[0].records_per_sample, 2);
+            assert_eq!(flat.loader_fields[0].records_per_sample, 1);
         }
     }
 

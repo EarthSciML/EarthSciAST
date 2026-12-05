@@ -1545,14 +1545,20 @@ mod prepare_impl {
         }
     }
 
-    /// The declared `shape` of the variable a scoped name `Model[.Sub…].var`
-    /// (or a reaction system's `System[.Sub…].parameter`/`…species`)
-    /// names in raw document `doc`: `Some(None)` when it declares none,
-    /// `None` when the document does not reach that declaration.
-    fn raw_declared_shape<'a>(
-        doc: &'a serde_json::Value,
+    fn raw_shape_dims(value: &serde_json::Value) -> Vec<String> {
+        value
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|d| d.as_str().map(str::to_string))
+            .collect()
+    }
+
+    /// Find the declaration named by a scoped record target, if it is reachable.
+    fn raw_record_target(
+        doc: &serde_json::Value,
         scoped: &str,
-    ) -> Option<Option<&'a serde_json::Value>> {
+    ) -> Option<crate::structural::RecordTargetDeclaration> {
         let mut parts: Vec<&str> = scoped.split('.').collect();
         let var = parts.pop()?;
         let (first, rest) = parts.split_first()?;
@@ -1566,20 +1572,36 @@ mod prepare_impl {
         for seg in rest {
             node = node.get("subsystems")?.get(*seg)?;
         }
-        let vdef = tables
-            .iter()
-            .find_map(|t| node.get(*t).and_then(|vars| vars.get(var)))?;
-        Some(vdef.get("shape").filter(|v| !v.is_null()))
+        let (table, vdef) = tables.iter().find_map(|&table| {
+            node.get(table)
+                .and_then(|vars| vars.get(var))
+                .map(|vdef| (table, vdef))
+        })?;
+        Some(crate::structural::RecordTargetDeclaration {
+            shape: vdef
+                .get("shape")
+                .filter(|v| !v.is_null())
+                .map(raw_shape_dims),
+            is_parameter: match table {
+                "variables" => {
+                    vdef.get("type").and_then(serde_json::Value::as_str) == Some("parameter")
+                }
+                "species" => {
+                    vdef.get("constant").and_then(serde_json::Value::as_bool) == Some(true)
+                }
+                _ => true,
+            },
+        })
     }
 
     /// What [`raw_records_received`] reads from a raw document once per
     /// provider construction rather than once per consumer: the
-    /// `param_to_var` edges of its `coupling` keyed by `from`, whether that
+    /// shape-promoting edges in `coupling` keyed by `from`, whether that
     /// coupling still holds a `coupling_import` (expanded only by `flatten`),
     /// and whether a subsystem is still an unmounted `{ref}` (whose file may
     /// declare an index set the document does not).
     struct RawRecordContext<'d> {
-        targets: HashMap<&'d str, Vec<&'d str>>,
+        targets: crate::structural::RecordTargets<'d>,
         pending_import: bool,
         unmounted_refs: bool,
     }
@@ -1588,7 +1610,7 @@ mod prepare_impl {
         fn new(doc: &'d serde_json::Value) -> Self {
             let str_of =
                 |e: &'d serde_json::Value, k: &str| e.get(k).and_then(serde_json::Value::as_str);
-            let mut targets: HashMap<&str, Vec<&str>> = HashMap::new();
+            let mut targets = crate::structural::RecordTargets::new();
             let mut pending_import = false;
             for e in doc
                 .get("coupling")
@@ -1598,9 +1620,15 @@ mod prepare_impl {
             {
                 match str_of(e, "type") {
                     Some("coupling_import") => pending_import = true,
-                    Some("variable_map") if str_of(e, "transform") == Some("param_to_var") => {
-                        if let (Some(from), Some(to)) = (str_of(e, "from"), str_of(e, "to")) {
-                            targets.entry(from).or_default().push(to);
+                    Some("variable_map") => {
+                        if let (Some(from), Some(to), Some(transform)) =
+                            (str_of(e, "from"), str_of(e, "to"), str_of(e, "transform"))
+                            && let Some(target) =
+                                crate::structural::RecordTarget::new(to, transform, |name| {
+                                    raw_record_target(doc, name)
+                                })
+                        {
+                            targets.entry(from).or_default().push(target);
                         }
                     }
                     _ => {}
@@ -1629,8 +1657,8 @@ mod prepare_impl {
     /// The number of records consuming parameter `key`, declaring raw
     /// `shape`, receives (esm-spec §8.5.1), read from raw document `doc`: its
     /// record shape is its own `shape`, else the declared `shape` of each
-    /// `param_to_var` target reached through unshaped intermediates in the raw
-    /// `coupling` (a target the document does not reach is skipped). It receives 2 when
+    /// shape-promoting target reached through unshaped parameter intermediates
+    /// in the raw `coupling` (unreachable targets are skipped). It receives 2 when
     /// that begins with an `index_sets` entry that is an `interval` carrying
     /// `"records": true`. `None` when the document as given cannot show the
     /// count. A misplaced record axis is refused.
@@ -1640,21 +1668,10 @@ mod prepare_impl {
         key: &str,
         shape: Option<&serde_json::Value>,
     ) -> Result<Option<u32>, ProviderError> {
-        let as_dims = |v: &serde_json::Value| -> Vec<String> {
-            v.as_array()
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|d| d.as_str().map(str::to_string))
-                        .collect()
-                })
-                .unwrap_or_default()
-        };
         let shapes: Vec<Vec<String>> = match shape {
-            Some(own) => vec![as_dims(own)],
+            Some(own) => vec![raw_shape_dims(own)],
             None => {
-                let mapped = crate::structural::mapped_record_shapes(&ctx.targets, key, |target| {
-                    raw_declared_shape(doc, target).map(|s| s.map(as_dims))
-                });
+                let mapped = crate::structural::mapped_record_shapes(&ctx.targets, key);
                 let has_targets = mapped.is_some();
                 let shapes = mapped.unwrap_or_default();
                 // The document as given cannot show the record shape: every
