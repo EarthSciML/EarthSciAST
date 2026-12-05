@@ -42,16 +42,51 @@ def test_lifted_host_runs_the_shared_assertions_and_column_rhs(compiler):
         assert lifted[f"Col.z[{i},{j}]"].hex() == alone["Col.z"].hex()
 
 
-def test_lifted_computed_faq_operands_keep_their_column_and_output_indices():
-    loaded = load_path(FIXTURES / "computed-host.esm")
+@pytest.mark.parametrize("compiler", ["native", "interpreter"])
+@pytest.mark.parametrize("mode", ["map", "singleton", "contraction"])
+def test_lifted_computed_faq_operands_keep_their_column_and_output_indices(
+    compiler, mode, tmp_path
+):
+    path = FIXTURES / "computed-host.esm"
+    if mode != "map":
+        column = load_fixture(FIXTURES / "computed-column.esm")
+        rhs = column["models"]["Col"]["equations"][0]["rhs"]
+        operands = (rhs["args"][0], rhs["expr"]["args"][0])
+        if mode == "singleton":
+            for operand in operands:
+                operand["output_idx"].append(1)
+            rhs["expr"]["args"].append(1)
+        else:
+            rhs["ranges"]["repeat"] = [1, 2]
+            for operand in operands:
+                operand["expr"]["args"].append("repeat")
+        (tmp_path / "computed-column.esm").write_text(json.dumps(column))
+        (tmp_path / path.name).write_text(path.read_text())
+        path = tmp_path / path.name
+    loaded = load_path(path)
     rhs = json.loads(to_json(loaded))["models"]["Col"]["equations"][0]["rhs"]
     assert rhs["args"][0] == rhs["expr"]["args"][0]
-    assert rhs["args"][0]["args"] == ["u"]
+    assert rhs["args"][0]["args"] == ["u", "scale"]
     state = {f"Col.u[{x},{k}]": float(k) for x in (1, 2) for k in (1, 2, 3)}
-    actual = evaluate_rhs(loaded, state, compiler="interpreter")
+    actual = evaluate_rhs(loaded, state, compiler=compiler)
+    repeats = 3 if mode == "contraction" else 1
     assert actual == {
-        f"Col.u[{x},{k}]": scale * k for x, scale in ((1, 2), (2, 3)) for k in (1, 2, 3)
+        f"Col.u[{x},{k}]": repeats * scale * k for x, scale in ((1, 2), (2, 3)) for k in (1, 2, 3)
     }
+
+
+def test_repeated_computed_operand_keeps_one_binder_name(tmp_path):
+    column = load_fixture(FIXTURES / "computed-column.esm")
+    rhs = column["models"]["Col"]["equations"][0]["rhs"]
+    rhs["expr"] = {
+        "op": "+",
+        "args": [rhs["expr"], {"op": "index", "args": [rhs["args"][0], 1]}],
+    }
+    (tmp_path / "computed-column.esm").write_text(json.dumps(column))
+    host_path = tmp_path / "computed-host.esm"
+    host_path.write_text((FIXTURES / host_path.name).read_text())
+    emitted = json.loads(to_json(load_path(host_path)))["models"]["Col"]["equations"][0]["rhs"]
+    assert [read["args"][0] for read in emitted["expr"]["args"]] == emitted["args"] * 2
 
 
 def test_lifting_edge_is_consumed_and_round_trip_is_stable():

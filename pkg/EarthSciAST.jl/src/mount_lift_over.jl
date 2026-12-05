@@ -105,7 +105,8 @@ function _mount_lift_resolve(shapes, path, name)
 end
 
 _lift_op(e) = _raw_get(e, "op", "")
-_lift_outputs(e) = String[s for s in _raw_get(e, "output_idx", String[])]
+_lift_output_slots(e) = _raw_get(e, "output_idx", Any[])
+_lift_outputs(e) = String[s for s in _lift_output_slots(e) if s isa AbstractString]
 _lift_ranges(e) = _raw_get(e, "ranges", OrderedDict{String, Any}())
 _lift_from(e, loop) = _raw_get(get(_lift_ranges(e), loop, nothing), "from", nothing)
 
@@ -245,7 +246,10 @@ const _MOUNT_LIFT_FAQ_KEYS = ("expr", "filter", "key")
 const _MOUNT_LIFT_SHAPE_OPS = _ops_with(:shape_remap)
 
 function _lift_bound(node, bound)
-    return union(bound, keys(_lift_ranges(node)))
+    inner = union(bound, keys(_lift_ranges(node)), _lift_outputs(node))
+    var = _lift_op(node) == "integral" ? _raw_get(node, "var", nothing) : nothing
+    var isa AbstractString && push!(inner, var)
+    return inner
 end
 
 function _lift_reads_component(cell, e, bound)
@@ -285,8 +289,8 @@ function _lift_expr_node(cell, node, bound, memo)
         if _lift_var(cell, base, bound) !== nothing
             indices = vcat(cell.lift_loops, indices)
         elseif _lift_reads_component(cell, base, bound)
-            if _lift_op(base) == "faq" && !isempty(indices) && length(_lift_outputs(base)) == length(indices)
-                base = _lift_faq_body(cell, base, bound)
+            if _lift_op(base) == "faq" && !isempty(indices) && length(_lift_output_slots(base)) == length(indices)
+                base = _lift_indexed_faq(cell, base, bound)
             else
                 _mount_lift_fail(cell.where, "cannot read an `index` into a component expression per cell")
             end
@@ -308,8 +312,9 @@ function _lift_expr_node(cell, node, bound, memo)
         return node
     end
     out = copy(node)
+    inner = _lift_bound(node, bound)
     for key in _MOUNT_LIFT_VALUE_KEYS
-        haskey(node, key) && (out[key] = _lift_at_cell(cell, node[key], bound, memo))
+        haskey(node, key) && (out[key] = _lift_at_cell(cell, node[key], inner, memo))
     end
     return out
 end
@@ -322,13 +327,36 @@ function _lift_faq_body(cell, node, bound)
         # Preserve named array inputs. A computed FAQ input retains its output
         # loops, exactly as when the cell indexes the same array in the body.
         out["args"] = Any[
-            _lift_op(arg) == "faq" && !isempty(_lift_outputs(arg)) ?
-                _lift_faq_body(cell, arg, inner) : arg for arg in node["args"]
+            _lift_op(arg) == "faq" && !isempty(_lift_output_slots(arg)) ?
+                _lift_indexed_faq(cell, arg, inner) : arg for arg in node["args"]
         ]
     end
     for key in _MOUNT_LIFT_FAQ_KEYS
         haskey(node, key) && (out[key] = _lift_at_cell(cell, node[key], inner, memo))
     end
+    return out
+end
+
+# Newly indexed component fields are array inputs of this computed FAQ.
+function _lift_indexed_faq(cell, node, bound)
+    out = _lift_faq_body(cell, node, bound)
+    inputs = Any[get(out, "args", [])...]
+    n = length(cell.lift_loops)
+    for key in _MOUNT_LIFT_FAQ_KEYS
+        _visit_json(get(out, key, nothing)) do _, child
+            op = _lift_op(child)
+            op == "faq" && return false
+            if op == "index"
+                args = child["args"]
+                if length(args) > n && first(args) isa AbstractString &&
+                        args[2:(n + 1)] == cell.lift_loops && !(first(args) in inputs)
+                    push!(inputs, first(args))
+                end
+            end
+            return true
+        end
+    end
+    out["args"] = inputs
     return out
 end
 
@@ -340,7 +368,8 @@ function _lift_substitute(e, substitution)
     e isa AbstractVector && return Any[_lift_substitute(a, substitution) for a in e]
     e isa AbstractDict || return e
     out = copy(e)
-    inner = Dict(k => v for (k, v) in substitution if !haskey(_lift_ranges(e), k))
+    bound = _lift_bound(e, Set{String}())
+    inner = Dict(k => v for (k, v) in substitution if !(k in bound))
     for key in (_MOUNT_LIFT_VALUE_KEYS..., "values")
         haskey(e, key) && (out[key] = _lift_substitute(e[key], inner))
     end
@@ -353,8 +382,8 @@ function _lift_uncaptured_faq(node, used)
     outputs = _lift_outputs(node)
     captures = Set{String}()
     _visit_json(node) do _, child
-        if child !== node && child isa AbstractDict && haskey(child, "ranges")
-            union!(captures, intersect(outputs, keys(child["ranges"])))
+        if child !== node && child isa AbstractDict
+            union!(captures, intersect(outputs, _lift_bound(child, Set{String}())))
         end
         return true
     end
@@ -364,7 +393,7 @@ function _lift_uncaptured_faq(node, used)
     union!(used, fresh)
     renamed = Dict{String, String}(zip(shadowed, fresh))
     out = copy(node)
-    out["output_idx"] = String[get(renamed, name, name) for name in outputs]
+    out["output_idx"] = Any[name isa AbstractString ? get(renamed, name, name) : name for name in _lift_output_slots(node)]
     ranges = OrderedDict{String, Any}()
     for (name, range) in pairs(_lift_ranges(node))
         if _raw_haskey(range, "of")

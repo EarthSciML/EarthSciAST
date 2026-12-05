@@ -205,6 +205,16 @@ fn output_idx(o: &Map<String, Value>) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// The output rank of a FAQ, including literal singleton dimensions.
+fn faq_rank(o: &Map<String, Value>) -> usize {
+    if o.get("op").and_then(Value::as_str) != Some("faq") {
+        return 0;
+    }
+    o.get("output_idx")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len)
+}
+
 /// The index set a `ranges` entry iterates, when it is `{"from": <set>}`.
 fn range_from(o: &Map<String, Value>, sym: &str) -> Option<String> {
     o.get("ranges")?
@@ -411,15 +421,14 @@ impl Cell<'_> {
                 a
             }
             Value::Object(b)
-                if b.get("op").and_then(Value::as_str) == Some("faq")
-                    && !output_idx(b).is_empty()
-                    && output_idx(b).len() == args.len() - 1
+                if args.len() > 1
+                    && faq_rank(b) == args.len() - 1
                     && self.reads_component(base, bound) =>
             {
                 // The index and its FAQ base keep separate scopes. Read
                 // the FAQ's body at the column, and let the index select
                 // from the actual array with its authored output loops.
-                let mut a = vec![Value::Object(self.rewrite_faq_fields(b, bound)?)];
+                let mut a = vec![Value::Object(self.rewrite_indexed_faq(b, bound)?)];
                 a.extend(subs);
                 a
             }
@@ -467,10 +476,8 @@ impl Cell<'_> {
         // names: their indices, including the new host axes, live in `expr`.
         if let Some(inputs) = out.get_mut("args").and_then(Value::as_array_mut) {
             for input in inputs {
-                if let Some(faq) = input.as_object().filter(|f| {
-                    f.get("op").and_then(Value::as_str) == Some("faq") && !output_idx(f).is_empty()
-                }) {
-                    *input = Value::Object(self.rewrite_faq_fields(faq, &inner)?);
+                if let Some(faq) = input.as_object().filter(|f| faq_rank(f) > 0) {
+                    *input = Value::Object(self.rewrite_indexed_faq(faq, &inner)?);
                 }
             }
         }
@@ -479,6 +486,58 @@ impl Cell<'_> {
                 out.insert(k.to_string(), self.rewrite(x, &inner)?);
             }
         }
+        Ok(out)
+    }
+
+    fn rewrite_indexed_faq(
+        &self,
+        faq: &Map<String, Value>,
+        bound: &HashSet<String>,
+    ) -> Result<Map<String, Value>, DiagnosticError> {
+        fn collect(value: &Value, lift: &[String], inputs: &mut Vec<Value>) {
+            match value {
+                Value::Array(items) => {
+                    for item in items {
+                        collect(item, lift, inputs);
+                    }
+                }
+                Value::Object(node) if op_of(value) != Some("faq") => {
+                    if op_of(value) == Some("index")
+                        && let Some(args) = node.get("args").and_then(Value::as_array)
+                        && let Some(name @ Value::String(_)) = args.first()
+                        && let Some(axes) = args.get(1..1 + lift.len())
+                        && axes
+                            .iter()
+                            .zip(lift)
+                            .all(|(axis, sym)| axis.as_str() == Some(sym))
+                        && !inputs.contains(name)
+                    {
+                        inputs.push(name.clone());
+                    }
+                    for field in VALUE_FIELDS {
+                        if let Some(child) = node.get(*field) {
+                            collect(child, lift, inputs);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let mut out = self.rewrite_faq_fields(faq, bound)?;
+        let mut inputs = out
+            .remove("args")
+            .and_then(|value| match value {
+                Value::Array(args) => Some(args),
+                _ => None,
+            })
+            .unwrap_or_default();
+        for field in ["expr", "filter", "key"] {
+            if let Some(value) = out.get(field) {
+                collect(value, self.q, &mut inputs);
+            }
+        }
+        out.insert("args".into(), Value::Array(inputs));
         Ok(out)
     }
 

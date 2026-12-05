@@ -269,8 +269,7 @@ def _replace_symbols(
 
 def _unshadow_loops(
     expr: Any,
-    protected: set[str],
-    used: set[str],
+    shadow_renames: dict[str, str],
     enclosing: dict[str, str],
     index_sets: dict[str, Any],
     own_renames: dict[str, str] | None = None,
@@ -279,19 +278,18 @@ def _unshadow_loops(
     if isinstance(expr, str):
         return enclosing.get(expr, expr)
     if isinstance(expr, list):
-        return [_unshadow_loops(child, protected, used, enclosing, index_sets) for child in expr]
+        return [_unshadow_loops(child, shadow_renames, enclosing, index_sets) for child in expr]
     if not isinstance(expr, dict):
         return expr
 
     binders = _tpl_binders(expr)
-    shadowed = sorted(binders & protected)
-    fresh = _fresh(used, len(shadowed)) if shadowed else []
-    used.update(fresh)
-    local = dict(zip(shadowed, fresh, strict=True)) if own_renames is None else own_renames
+    local = {key: shadow_renames[key] for key in binders & shadow_renames.keys()}
+    if own_renames is not None:
+        local = own_renames
     visible = {key: value for key, value in enclosing.items() if key not in binders} | local
 
     def visit(child: Any) -> Any:
-        return _unshadow_loops(child, protected, used, visible, index_sets)
+        return _unshadow_loops(child, shadow_renames, visible, index_sets)
 
     out = dict(expr)
     for key in _value_fields(expr, index_sets):
@@ -345,7 +343,7 @@ def _preserve_integral_axes(
     used = set(_strings(node)) | set(lift_loops) | (extra_used or set())
     fresh = _fresh(used, len(conflicting))
     aliases = dict(zip(sorted(conflicting), fresh, strict=True))
-    return _unshadow_loops(node, set(), used, {}, index_sets, own_renames=aliases)
+    return _unshadow_loops(node, {}, {}, index_sets, own_renames=aliases)
 
 
 @dataclass
@@ -398,7 +396,7 @@ class _Cell:
                 if isinstance(base, str):
                     rewritten = [*self.lift_loops, *rewritten]
                 elif _op(base) == "faq" and _output(base) and len(_output(base)) == len(subscripts):
-                    base = self.faq_body(base, bound)
+                    base = self.indexed_faq(base, bound)
                 else:
                     raise self.fail("cannot index an expression that reads the component")
             return {**expr, "args": [base, *rewritten]}
@@ -430,23 +428,51 @@ class _Cell:
             # Named inputs denote whole arrays. A computed input keeps its output
             # loops and reads the component at this cell, like an indexed FAQ base.
             out["args"] = [
-                self.faq_body(arg, inner) if _op(arg) == "faq" and _output(arg) else arg
+                self.indexed_faq(arg, inner) if _op(arg) == "faq" and _output(arg) else arg
                 for arg in node["args"]
             ]
         return out
 
+    def indexed_faq(self, node: dict[str, Any], bound: set[str]) -> dict[str, Any]:
+        out = self.faq_body(node, bound)
+        inputs = list(out.get("args", ()))
+
+        def collect(expr: Any) -> None:
+            if isinstance(expr, list):
+                for child in expr:
+                    collect(child)
+            elif isinstance(expr, dict) and _op(expr) != "faq":
+                if _op(expr) == "index":
+                    args = expr["args"]
+                    if (
+                        args
+                        and isinstance(args[0], str)
+                        and args[1 : 1 + len(self.lift_loops)] == self.lift_loops
+                        and args[0] not in inputs
+                    ):
+                        inputs.append(args[0])
+                for key in _value_fields(expr, self.variables.index_sets):
+                    collect(expr[key])
+
+        for key in _FAQ_BODY:
+            if key in out:
+                collect(out[key])
+        out["args"] = inputs
+        return out
+
     def prepend_faq(self, node: dict[str, Any], lift_ranges: dict[str, Any]) -> dict[str, Any]:
-        protected = set(self.own_loops)
         used = set(_strings(node)) | set(self.lift_loops)
-        scoped = dict(node)
-        for key in ("args", *_FAQ_BODY):
-            if key in node:
-                # Operand declarations and the corresponding body expression have
-                # separate scopes but must choose the same fresh binder names.
-                names = used.copy() if key == "args" else used
-                scoped[key] = _unshadow_loops(
-                    node[key], protected, names, {}, self.variables.index_sets
-                )
+        # Reuse one rename per shadowing name throughout the body and its operand list.
+        names = _fresh(used, len(self.own_loops))
+        renames = dict(zip(self.own_loops, names, strict=True))
+        scoped = {
+            **node,
+            **{
+                key: _unshadow_loops(node[key], renames, {}, self.variables.index_sets)
+                for key in ("args", *_FAQ_BODY)
+                if key in node
+            },
+        }
         return {
             **self.faq_body(scoped, set()),
             "output_idx": [*self.lift_loops, *_output(node)],

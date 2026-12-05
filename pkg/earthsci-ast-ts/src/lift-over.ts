@@ -30,7 +30,7 @@ function strings(value: unknown): string[] {
 }
 
 function isArrayFaq(value: unknown): value is JsonObject {
-  return isObject(value) && value.op === 'faq' && strings(value.output_idx).length > 0
+  return isObject(value) && value.op === 'faq' && array(value.output_idx).length > 0
 }
 
 function integer(value: unknown): number | undefined {
@@ -392,8 +392,8 @@ class Cell {
         return { ...value, args: [base, ...this.lift, ...rewritten] }
       }
       if (this.readsComponent(base, bound)) {
-        if (isArrayFaq(base) && strings(base.output_idx).length === subscripts.length) {
-          return { ...value, args: [this.rewriteFaq(base, bound), ...rewritten] }
+        if (isArrayFaq(base) && array(base.output_idx).length === subscripts.length) {
+          return { ...value, args: [this.rewriteIndexedFaq(base, bound), ...rewritten] }
         }
         this.fail('an index into a component-dependent expression has no per-cell form')
       }
@@ -411,9 +411,31 @@ class Cell {
     // Named inputs stay names; their new host indices are in expr.
     if (Array.isArray(faq.args)) {
       out.args = faq.args.map((input) =>
-        isArrayFaq(input) ? this.rewriteFaq(input, inner) : input,
+        isArrayFaq(input) ? this.rewriteIndexedFaq(input, inner) : input,
       )
     }
+    return out
+  }
+
+  private rewriteIndexedFaq(faq: JsonObject, bound: ReadonlySet<string>): JsonObject {
+    const out = this.rewriteFaq(faq, bound)
+    const inputs = array(out.args).slice()
+    const collect = (value: Expr): void => {
+      if (!isObject(value) || typeof value.op !== 'string' || value.op === 'faq') return
+      if (value.op === 'index') {
+        const [name, ...subscripts] = array(value.args)
+        if (
+          typeof name === 'string' &&
+          this.lift.every((symbol, i) => symbol === subscripts[i]) &&
+          !inputs.includes(name)
+        ) {
+          inputs.push(name)
+        }
+      }
+      forEachChild(value as ExpressionNode, collect)
+    }
+    for (const key of faqBodyFields) collect(out[key] as Expr)
+    if (inputs.length > 0) out.args = inputs
     return out
   }
 
