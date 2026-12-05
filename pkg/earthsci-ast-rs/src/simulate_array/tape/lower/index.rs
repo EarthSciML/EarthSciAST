@@ -111,7 +111,7 @@ impl<'m> TapeBuilder<'m> {
     /// axes in the FAQ's output and select them at the caller's coordinates.
     /// The resulting gather can lower one array for the whole box, while the
     /// interpreter evaluates the original FAQ only in the column it is in.
-    fn close_indexed_faq(&self, node: &ExpressionNode, bx: &LBox) -> Option<Arc<ExpressionNode>> {
+    fn close_indexed_faq(&mut self, node: &ExpressionNode, bx: &LBox) -> Option<Arc<ExpressionNode>> {
         let Expr::Operator(faq) = node.args.first()? else {
             return None;
         };
@@ -173,7 +173,7 @@ impl<'m> TapeBuilder<'m> {
             .extend(ranges);
 
         let mut index = node.clone();
-        index.args = std::iter::once(Expr::operator(faq))
+        index.args = std::iter::once(Expr::Operator(self.closed_faqs.intern(faq)))
             .chain(subs)
             .chain(node.args[1..].iter().cloned())
             .collect();
@@ -202,16 +202,11 @@ impl<'m> TapeBuilder<'m> {
             );
         }
         if let Some(closed) = self.close_indexed_faq(node, bx) {
-            // The temporary AST's addresses must not escape into either
-            // the enclosing value-numbering scope or the cross-rule hoist.
-            let hoist_start = self.hoist_journal.len();
-            self.push_scope();
-            let result = self.lower_index(&closed, bx);
-            self.pop_scope();
-            for key in self.hoist_journal.drain(hoist_start..) {
-                self.hoist.remove(&key);
-            }
-            return result;
+            // Different projections of the same closed FAQ lower in the caller's
+            // value-numbering frame: its canonical base is computed there once.
+            // Keep generated subscript nodes alive for any address-keyed entries.
+            self.held_exprs.push(Expr::Operator(Arc::clone(&closed)));
+            return self.lower_index(&closed, bx);
         }
         if let Some(v) = self.lower_index_on_sub_box(node, bx)? {
             return Ok(v);

@@ -1477,6 +1477,32 @@ fn scan_micro_ops(prog: &TapeProgram) -> usize {
         .count()
 }
 
+/// Adjacent face reads close the same column prefix over the horizontal
+/// index. The prefix is evaluated once; both vertical subscripts still
+/// select their own value, including the clamped first face.
+#[test]
+fn two_projections_share_the_closed_column_prefix() {
+    let u = ix("u", vec![json!("j"), json!("s")]);
+    let column = json!({
+        "op": "faq", "args": ["u"], "output_idx": ["k"], "ranges": {"k": [1, 8], "s": [1, 8]},
+        "reduce": "+", "filter": op("<=", vec![json!("s"), json!("k")]),
+        "expr": op("*", vec![u.clone(), plus(u, json!(1))])
+    });
+    let previous = op("max", vec![json!(1), minus(json!("i"), json!(1))]);
+    let diff = minus(idx(column.clone(), &[json!("i")]), idx(column, &[previous]));
+    let doc = document(
+        "closed_column_prefix",
+        json!({"cols": {"kind": "interval", "size": 3}, "lev": {"kind": "interval", "size": 8}}),
+        json!({
+            "variables": {"u": {"type": "unknown", "shape": ["cols", "lev"]}},
+            "equations": [{"lhs": {"op": "D", "args": ["u"], "wrt": "t"},
+                "rhs": faq(&["j", "i"], json!({"j": [1, 3], "i": [1, 8]}), diff)}]
+        }),
+    );
+    let prog = ab_check(doc, -3.0, 3.0);
+    assert_eq!(opcount(&prog, "Scan") + scan_micro_ops(&prog), 1);
+}
+
 /// A scan joins the fused group that computes its source, and the scan's
 /// readers join it too (the identity read of the scanned observed and its
 /// export no longer split the group). Scans longer than the executor's
