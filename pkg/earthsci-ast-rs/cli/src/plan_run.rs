@@ -107,9 +107,12 @@ mod imp {
     use crate::stream_output::{self, Layout};
     use earthsci_integrator::forcing::DataOptions;
     use earthsci_integrator::planned::load_plan_with;
-    use earthsci_integrator::schedule::RunSpec;
+    use earthsci_integrator::schedule::{ForwardRun, RunSpec};
     use earthsci_integrator_planner::astdiff::AstDiffBands;
     use earthsci_integrator_planner::settings::sha256_hex;
+    use indexmap::IndexMap;
+    use serde::Serialize;
+    use serde::ser::{SerializeSeq, Serializer};
     use serde_json::{Value, json};
     use std::collections::BTreeMap;
     use std::io::Write;
@@ -427,6 +430,39 @@ mod imp {
         line
     }
 
+    #[derive(Serialize)]
+    struct JsonRun<'a> {
+        time: Vec<f64>,
+        index_sets: Option<&'a BTreeMap<String, u64>>,
+        states: IndexMap<&'a str, JsonState<'a>>,
+    }
+
+    #[derive(Serialize)]
+    struct JsonState<'a> {
+        shape: Option<&'a [String]>,
+        values: JsonStateValues<'a>,
+    }
+
+    struct JsonStateValues<'a> {
+        run: &'a ForwardRun<f64>,
+        fixed_step: bool,
+        dofs: &'a [usize],
+    }
+
+    impl Serialize for JsonStateValues<'_> {
+        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            // Reuse one row while writing samples from the solver checkpoints.
+            let mut sequence = serializer.serialize_seq(None)?;
+            let mut row = Vec::with_capacity(self.dofs.len());
+            for sample in stream_output::samples(self.run, self.fixed_step) {
+                row.extend(self.dofs.iter().map(|&j| sample.u[j]));
+                sequence.serialize_element(&row)?;
+                row.clear();
+            }
+            sequence.end()
+        }
+    }
+
     pub(super) fn run(
         dir: PathBuf,
         model: Option<PathBuf>,
@@ -536,26 +572,29 @@ mod imp {
                 println!("Streamed {} states to {}", names.len(), path.display());
             }
             Some(path) => {
-                let samples = stream_output::samples(&fwd, spec.macro_dt.is_finite());
-                let times: Vec<_> = samples.clone().map(|c| c.t).collect();
-                let mut states = serde_json::Map::new();
-                for name in &names {
-                    let dofs = &state_dofs[name];
-                    let values: Vec<Vec<f64>> = samples
-                        .clone()
-                        .map(|c| dofs.iter().map(|&j| c.u[j]).collect())
-                        .collect();
-                    let shape = side
-                        .as_ref()
-                        .and_then(|s| s.states.get(name))
-                        .map_or(Value::Null, |s| json!(s));
-                    states.insert(name.clone(), json!({ "shape": shape, "values": values }));
-                }
-                let doc = json!({
-                    "time": times,
-                    "index_sets": side.as_ref().map_or(Value::Null, |s| json!(s.index_sets)),
-                    "states": states,
-                });
+                let fixed_step = spec.macro_dt.is_finite();
+                let doc = JsonRun {
+                    time: stream_output::samples(&fwd, fixed_step)
+                        .map(|c| c.t)
+                        .collect(),
+                    index_sets: side.as_ref().map(|s| &s.index_sets),
+                    states: names
+                        .iter()
+                        .map(|name| {
+                            let shape = side.as_ref().and_then(|s| s.states.get(name));
+                            let values = JsonStateValues {
+                                run: &fwd,
+                                fixed_step,
+                                dofs: &state_dofs[name],
+                            };
+                            let state = JsonState {
+                                shape: shape.map(Vec::as_slice),
+                                values,
+                            };
+                            (name.as_str(), state)
+                        })
+                        .collect(),
+                };
                 let file = std::fs::File::create(&path)
                     .map_err(|e| fail(format!("{}: {e}", path.display())))?;
                 let mut w = std::io::BufWriter::new(file);
@@ -566,7 +605,7 @@ mod imp {
                 println!(
                     "Wrote {} states at {} times to {}",
                     names.len(),
-                    times.len(),
+                    doc.time.len(),
                     path.display()
                 );
             }
