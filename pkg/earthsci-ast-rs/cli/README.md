@@ -59,7 +59,7 @@ step) and then runs the plan:
 ```bash
 # Default: the integrator's own schedule ("auto"), inside fixed macro steps
 # of --dt seconds (default: a hundredth of the run)
-esm simulate model.esm --time 3600 --backend integrator --dt 60 -o out.json
+esm simulate model.esm --time 3600 --backend integrator --dt 60 -o out.zarr
 
 # Your own run configuration; its `model` must name model.esm
 esm simulate model.esm --time 3600 --backend integrator --run-config run.json
@@ -69,18 +69,13 @@ esm simulate model.esm --time 3600 --backend integrator --run-config run.json
 esm simulate model.esm --time 3600 --backend integrator --plan-dir plan/
 ```
 
-The integrator's runtime needs a fixed macro step, so a `--run-config` must
-give `step.dt`.
+For a dynamic simulation on the integrator, `-o` streams to a local Zarr v3
+store by default. Use `--format flat` (alias `json`) or `--format grid` for
+JSON. The CLI samples the initial state and every fixed macro-step boundary,
+including the end. With variable macro steps it samples the initial and final
+states. Diffsol supports `--observed` along the trajectory and runs `esm test`.
 
-With a fixed macro step, the integrator reports the state at the start and
-at every macro-step boundary; otherwise at the end of the run. The diffsol
-backend alone evaluates `--observed` fields along the trajectory, and
-`esm test` runs on diffsol only.
-
-EarthSciIntegrator 0.4.0 reads models with `earthsci-ast` 0.17. For Typst or
-Markdown documents that use the new `#operator(…)` or `:::operator{…}`
-notation, run `esm convert model.typ -o model.esm` (substitute the input
-filename for Markdown) and point the run configuration at `model.esm`.
+EarthSciIntegrator 0.5.0 uses `earthsci-ast` 0.18.
 
 Because the integrator reads the document from disk itself, it also refuses
 what it cannot match with the Problem `esm` builds: `--observed`,
@@ -105,10 +100,13 @@ esm plan run.json -o plan/ --start 5400 --duration "2 h"
 # Run it. Without -o, prints each state's min, mean and max at the end.
 esm run plan/ --cache-dir /path/to/earthsci-data
 
-# Write the states at the start and every macro-step boundary; --state
-# selects which (repeat for several), and --url SOURCE=TEMPLATE replaces a
+# Stream states to Zarr. --state selects which (repeat for several),
+# and --url SOURCE=TEMPLATE replaces a
 # data source's URL template.
-esm run plan/ --state Chem.O3 -o out.json
+esm run plan/ --state Chem.O3 -o out.zarr
+
+# Write the same samples as JSON.
+esm run plan/ --state Chem.O3 --format json -o out.json
 ```
 
 `esm run` finds the model the plan reads data for from `--model`, else the
@@ -117,7 +115,18 @@ cache is `--cache-dir`, else `$ESM_CACHE_DIR`, else EarthSciIO's data
 directory (`$EARTHSCIDATADIR`). `esm simulate --backend integrator` reads the plan's data
 through the same cache (`$ESM_CACHE_DIR`, else EarthSciIO's data directory).
 
-`-o` writes JSON:
+`esm run -o` streams to a fresh local Zarr v3 destination by default. Each
+array has time first, followed by the state's declared dimensions. The
+integrator writes samples as the run advances and retains only the initial
+and final samples in the returned trajectory. Its solver tape and
+checkpoints have separate lifetimes.
+
+A run configuration can also define `output.sinks` with a path, optional
+group, selected variables, and a sampling cadence. These sinks run with or
+without a CLI output path. Relative sink paths resolve from the run
+configuration's directory. See the [EarthSciIntegrator output specification](https://github.com/EarthSciML/EarthSciIntegrator/blob/v0.5.0/spec/run-config.md#73-output-and-restart).
+
+With `--format json`, the output has this structure.
 
 ```json
 {
@@ -131,10 +140,9 @@ through the same cache (`$ESM_CACHE_DIR`, else EarthSciIO's data directory).
 
 with one `values` array per output time, column-major over the state's shape
 (first index fastest). The plan directory is EarthSciIntegrator's own format;
-`esm plan` adds `states.json` (each state's index sets, their sizes, and the
-model's path), which `esm run` reads to label its output. A plan directory
-written by another planner has no `states.json`, and `esm run` then writes each
-state's values with `"shape": null`.
+`esm plan` adds `states.json` with state layout, coordinate metadata, and the
+model's path. With plans that lack this file, Zarr takes the state dimensions
+from the derived documents and JSON writes `"shape": null`.
 
 ## Other features
 

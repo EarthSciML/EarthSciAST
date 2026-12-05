@@ -9,8 +9,8 @@
 //! checks the command line before anything is loaded, and lets a build with
 //! no integrator through, so a static document still evaluates.
 //!
-//! Both answer with an [`earthsci_ast::Solution`], so everything after the
-//! integration (the summary lines, `--output` in either format) is shared.
+//! Both answer with an [`earthsci_ast::Solution`] for summaries and buffered
+//! formats. The integrator can also stream to Zarr during integration.
 
 use earthsci_ast::{EsmFile, EsmProblem, Solution, SolveOptions};
 use std::path::{Path, PathBuf};
@@ -34,6 +34,10 @@ pub struct SimulateRun<'a> {
     pub opts: &'a SolveOptions,
     /// The run interval, in seconds of model time.
     pub tspan: (f64, f64),
+    /// A CLI destination for the integrator's streaming writer.
+    pub zarr_output: Option<&'a Path>,
+    /// A buffered file was requested in addition to any configured sinks.
+    pub retain_trajectory: bool,
 }
 
 /// A time integrator `esm simulate` can run on.
@@ -163,7 +167,6 @@ impl Backend for Diffsol {
 #[cfg(feature = "integrator")]
 mod integrator {
     use super::{Backend, IntegratorOptions, SimulateRun};
-    use earthsci_ast::extension::simulate::fixed_step_output_times;
     use earthsci_ast::{ReturnCode, Solution, SolutionMetadata};
     use earthsci_integrator::forcing::DataOptions;
     use earthsci_integrator::planned::load_plan_with;
@@ -230,12 +233,29 @@ mod integrator {
                 cache_dir: crate::data_sources::integrator_cache_dir(None),
                 ..Default::default()
             };
-            let lp = load_plan_with::<f64>(&dir, &data).map_err(|e| e.to_string())?;
+            let mut lp = load_plan_with::<f64>(&dir, &data).map_err(|e| e.to_string())?;
             // Labeled before integrating, so a state that cannot be labeled is
             // refused before the run rather than after it.
             let (names, dofs) = columns(run.prob, &planned.model, &lp.state_dofs, lp.problem.n)?;
-            let step_dt = crate::plan_run::fixed_step(&lp.run_config)?;
-            let saveat = fixed_step_output_times(step_dt, lp.tspan)?;
+            let saveat = if let Some(path) = run.zarr_output {
+                let times = crate::plan_run::output_times(&lp.run_config, lp.tspan)?;
+                let states: Vec<_> = lp.state_dofs.keys().cloned().collect();
+                crate::stream_output::Layout::from_model(&planned.model).add_sink(
+                    &mut lp.run_config,
+                    path,
+                    times,
+                    &states,
+                    &lp.state_dofs,
+                )?;
+                None
+            } else if run.retain_trajectory || lp.run_config.output.is_none() {
+                if let Some(configured) = &mut lp.run_config.output {
+                    configured["stream_only"] = serde_json::json!(false);
+                }
+                Some(crate::plan_run::output_times(&lp.run_config, lp.tspan)?)
+            } else {
+                Some(vec![lp.tspan.1])
+            };
             let spec = RunSpec::<f64>::with_problem_and_tstops(
                 lp.problem,
                 &lp.run_config,

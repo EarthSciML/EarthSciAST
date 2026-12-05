@@ -16,7 +16,7 @@ pub(crate) fn run_simulate(
     output: Option<PathBuf>,
     observed: Vec<String>,
     model: Option<String>,
-    format: SimulateFormat,
+    format: Option<SimulateFormat>,
     compiler: Option<String>,
     no_count_fold: bool,
     backend: Option<String>,
@@ -26,6 +26,9 @@ pub(crate) fn run_simulate(
     // build lacks says nothing about the document. A build with no integrator
     // is refused only below, once the document turns out to integrate.
     let choice = crate::backend::choose(backend.as_deref(), &integrator).map_err(fail)?;
+    if format == Some(SimulateFormat::Zarr) && choice != Some("integrator") {
+        return Err(fail("--format zarr requires --backend integrator"));
+    }
     // A value outside the closed vocabulary is `compiler_unknown` (esm-spec
     // §9.6.6) and is refused HERE, before anything is loaded: it is the one of
     // the three failures that says nothing about the document.
@@ -105,6 +108,17 @@ pub(crate) fn run_simulate(
     };
 
     let prob = build(false)?;
+    let format = format.unwrap_or_else(|| {
+        if choice == Some("integrator") && prob.is_dynamic() && output.is_some() {
+            SimulateFormat::Zarr
+        } else {
+            SimulateFormat::Flat
+        }
+    });
+    if format == SimulateFormat::Zarr && !prob.is_dynamic() {
+        return Err(fail("--format zarr requires a dynamic document"));
+    }
+    let zarr_output = output.as_deref().filter(|_| format == SimulateFormat::Zarr);
     // Filled only on the static path: `--format csv` writes from the FIELDS,
     // not from flattened cell keys.
     let mut evaluated: Vec<(String, ndarray::ArrayD<f64>)> = Vec::new();
@@ -151,11 +165,17 @@ pub(crate) fn run_simulate(
             prob: &prob,
             opts: &opts,
             tspan: (0.0, time),
+            zarr_output,
+            retain_trajectory: output.is_some() && zarr_output.is_none(),
         })?;
+        let samples = if zarr_output.is_some() {
+            String::new()
+        } else {
+            format!("{} output points, ", sol.time.len())
+        };
         println!(
-            "✓ Simulation complete ({} backend): {} output points, alg {}, retcode {}",
+            "✓ Simulation complete ({} backend): {samples}alg {}, retcode {}",
             backend.name(),
-            sol.time.len(),
             sol.metadata.alg,
             sol.retcode
         );
@@ -214,6 +234,10 @@ pub(crate) fn run_simulate(
 
     if let Some(output_path) = output {
         let out = match format {
+            SimulateFormat::Zarr => {
+                println!("Results streamed to: {}", output_path.display());
+                return Ok(());
+            }
             SimulateFormat::Flat => serde_json::json!({
                 "time": sol.time,
                 "state": sol.state,

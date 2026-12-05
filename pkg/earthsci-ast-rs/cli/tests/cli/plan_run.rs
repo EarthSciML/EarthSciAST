@@ -14,6 +14,7 @@ const GRID: &str = r#"{
   "esm": "1.3.0",
   "metadata": {"name": "grid_ramp"},
   "index_sets": {"x": {"kind": "interval", "size": 3}, "y": {"kind": "interval", "size": 2}},
+  "coordinates": {"x": {"values": [100, 200, 300], "units": "m", "axis": "X"}},
   "models": {
     "Ramp": {
       "variables": {
@@ -127,6 +128,8 @@ mod integrator {
         let out = esm(&[
             "run",
             plan.to_str().unwrap(),
+            "--format",
+            "json",
             "-o",
             out_json.to_str().unwrap(),
         ]);
@@ -177,6 +180,8 @@ mod integrator {
             plan.to_str().unwrap(),
             "--state",
             "Ramp.s",
+            "--format",
+            "json",
             "-o",
             out_json.to_str().unwrap(),
         ]);
@@ -188,6 +193,86 @@ mod integrator {
         let out = esm(&["run", plan.to_str().unwrap(), "--state", "Ramp.q"]);
         assert!(!out.status.success());
         assert!(stderr(&out).contains("no such state"), "{}", stderr(&out));
+    }
+
+    #[test]
+    fn run_streams_zarr_by_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let plan = plan(dir.path(), &[]);
+        let store = dir.path().join("out.zarr");
+        let args = ["run", plan.to_str().unwrap(), "-o", store.to_str().unwrap()];
+        let out = esm(&args);
+        assert!(out.status.success(), "{}", stderr(&out));
+        assert_eq!(read(&store.join("zarr.json"))["zarr_format"], 3);
+        assert_eq!(read(&store.join("output_manifest.json"))["n_records"], 5);
+        let c = read(&store.join("Ramp.c/zarr.json"));
+        assert_eq!(c["dimension_names"], serde_json::json!(["time", "x", "y"]));
+        assert_eq!(c["shape"], serde_json::json!([5, 3, 2]));
+        assert_eq!(c["attributes"]["units"], "1");
+        assert_eq!(read(&store.join("x/zarr.json"))["attributes"]["units"], "m");
+        assert_eq!(
+            read(&store.join("Ramp.s/zarr.json"))["shape"],
+            serde_json::json!([5])
+        );
+
+        let out = esm(&args);
+        assert!(!out.status.success());
+        assert!(
+            stderr(&out).contains("existing output stream"),
+            "{}",
+            stderr(&out)
+        );
+        assert_eq!(read(&store.join("output_manifest.json"))["n_records"], 5);
+    }
+
+    #[test]
+    fn run_streams_only_selected_states_without_a_sidecar() {
+        let dir = tempfile::tempdir().unwrap();
+        let plan = plan(dir.path(), &[]);
+        std::fs::remove_file(plan.join("states.json")).unwrap();
+        let store = dir.path().join("out.zarr");
+        let out = esm(&[
+            "run",
+            plan.to_str().unwrap(),
+            "--state",
+            "Ramp.c",
+            "--format",
+            "zarr",
+            "-o",
+            store.to_str().unwrap(),
+        ]);
+        assert!(out.status.success(), "{}", stderr(&out));
+        let c = read(&store.join("Ramp.c/zarr.json"));
+        assert_eq!(c["shape"], serde_json::json!([5, 3, 2]));
+        assert!(!store.join("Ramp.s").exists());
+    }
+
+    #[test]
+    fn run_honors_configured_sinks_without_a_cli_output_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = inputs(dir.path());
+        let mut doc = read(&config);
+        doc["step"]["hit"] = serde_json::json!(["output"]);
+        doc["output"] = serde_json::json!({
+            "stream_only": true,
+            "sinks": [{"path": "planned.zarr", "group": "ramp", "variables": ["Ramp.s"], "saveat": 0.5}]
+        });
+        std::fs::write(&config, doc.to_string()).unwrap();
+        let plan = dir.path().join("plan");
+        let out = esm(&[
+            "plan",
+            config.to_str().unwrap(),
+            "-o",
+            plan.to_str().unwrap(),
+        ]);
+        assert!(out.status.success(), "{}", stderr(&out));
+        let out = esm(&["run", plan.to_str().unwrap()]);
+        assert!(out.status.success(), "{}", stderr(&out));
+        assert!(String::from_utf8_lossy(&out.stdout).contains("At t = 1 s"));
+        let store = dir.path().join("planned.zarr/ramp");
+        assert_eq!(read(&store.join("output_manifest.json"))["n_records"], 3);
+        assert!(store.join("Ramp.s/zarr.json").is_file());
+        assert!(!store.join("Ramp.c").exists());
     }
 
     /// Without --output, the end-of-run summary.
@@ -212,6 +297,8 @@ mod integrator {
         let out = esm(&[
             "run",
             plan.to_str().unwrap(),
+            "--format",
+            "json",
             "-o",
             out_json.to_str().unwrap(),
         ]);
@@ -229,6 +316,8 @@ mod integrator {
         let out = esm(&[
             "run",
             plan.to_str().unwrap(),
+            "--format",
+            "json",
             "-o",
             out_json.to_str().unwrap(),
         ]);

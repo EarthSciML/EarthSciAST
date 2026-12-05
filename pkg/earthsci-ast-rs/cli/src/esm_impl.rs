@@ -125,7 +125,8 @@ pub fn main() -> std::process::ExitCode {
             url,
             state,
             output,
-        } => crate::plan_run::run_run(plan_dir, model, cache_dir, url, state, output),
+            format,
+        } => crate::plan_run::run_run(plan_dir, model, cache_dir, url, state, output, format),
         Commands::Info { file } => run_info(file),
         Commands::Units { file, check } => run_units(file, check),
         Commands::ValidateFixtures {

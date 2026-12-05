@@ -42,7 +42,7 @@ const plan = esm.IntegratorPlan.plan(runConfigText, modelText);
 const { time, index_sets, states, stats } = plan.run();
 // states["Chem.O3"] = { shape: ["x", "y"], values: [[...], ...] }: one array
 // per output time (the start and every macro-step boundary), column-major
-// over the shape (first index fastest), as `esm run -o` writes.
+// over the shape (first index fastest), as `esm run --format json -o` writes.
 
 plan.planJson();   // plan.json
 plan.report();     // plan.report.json

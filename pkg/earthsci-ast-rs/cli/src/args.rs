@@ -101,7 +101,7 @@ pub(crate) enum Commands {
         /// Simulation duration
         #[arg(long, default_value = "10.0")]
         time: f64,
-        /// Output file for results
+        /// Output path for results
         #[arg(short, long)]
         output: Option<PathBuf>,
         /// Observed field to write alongside the state; repeat for several.
@@ -122,13 +122,15 @@ pub(crate) enum Commands {
         /// Build this model when the document holds several.
         #[arg(long = "model", value_name = "NAME")]
         model: Option<String>,
-        /// Shape of --output: `flat` is the flat state rows keyed by cell key;
+        /// Format for --output: `zarr` streams an integrator trajectory and is
+        /// the default for that backend; `flat` (JSON) is the default otherwise.
+        /// `flat` writes state rows keyed by cell key;
         /// `grid` is the derived output plan — dimension-labeled, row-major
         /// [time, …spatial] arrays with CF coordinates and attributes; `csv`
         /// is one row per index tuple over the shape the written fields share
         /// — a RELATIONAL document's rows, for a row-by-row comparator.
-        #[arg(long, default_value = "flat")]
-        format: SimulateFormat,
+        #[arg(long, requires_if("zarr", "output"))]
+        format: Option<SimulateFormat>,
         /// WHICH strategy builds the right-hand side (API_SPEC §5.8's closed
         /// vocabulary): `native` (the default — the tape, for every document,
         /// and strict: a rule it cannot express is a build error naming the
@@ -200,9 +202,9 @@ pub(crate) enum Commands {
     /// Run a plan directory `esm plan` (or another EarthSciIntegrator
     /// planner) wrote, and write the states (needs the `integrator` feature)
     ///
-    /// The states are written at the start and at every macro-step boundary.
-    /// Without --output, a summary of each state at the end of the run is
-    /// printed instead.
+    /// With --output, write the initial state and each fixed macro-step
+    /// boundary (or the final state for variable steps). Without --output,
+    /// print an end-of-run summary. Configured plan sinks also run.
     Run {
         /// The plan directory
         #[arg(value_name = "PLAN_DIR")]
@@ -224,11 +226,12 @@ pub(crate) enum Commands {
         /// Write only this state; repeat for several. Default every state
         #[arg(long = "state", value_name = "NAME")]
         state: Vec<String>,
-        /// Output file (JSON): `time`, `index_sets`, and for each state its
-        /// `shape` (index-set names) and `values`, one array per output time,
-        /// column-major over the shape (first index fastest)
-        #[arg(short, long, value_name = "FILE")]
+        /// Output path for a Zarr store or JSON file
+        #[arg(short, long, value_name = "PATH")]
         output: Option<PathBuf>,
+        /// Format for --output
+        #[arg(long, default_value = "zarr")]
+        format: RunFormat,
     },
     /// Show information about an ESM file
     Info {
@@ -337,6 +340,7 @@ pub(crate) enum GraphFormat {
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub(crate) enum SimulateFormat {
     /// The flat solver state: one row per cell key, no axis metadata.
+    #[value(alias = "json")]
     Flat,
     /// The `derive_output_plan` result: one entry per emergent grid, each with
     /// its dimensions, CF dimension coordinates and row-major variable arrays.
@@ -347,6 +351,15 @@ pub(crate) enum SimulateFormat {
     /// row-by-row comparator reads. Only for a document evaluated once; a
     /// trajectory is not a row set.
     Csv,
+    /// Stream states to a local Zarr v3 store (integrator backend).
+    Zarr,
+}
+
+/// `run --format`.
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum RunFormat {
+    Zarr,
+    Json,
 }
 
 /// `convert --to`.
