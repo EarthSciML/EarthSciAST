@@ -876,6 +876,7 @@ impl RhsProgram {
 
     /// The program of `compiled`, a build of `flat` under `compiler`, as
     /// [`Self::compile`] makes it.
+    #[allow(clippy::too_many_arguments)]
     fn from_compiled(
         mut compiled: ArrayCompiled,
         flat: Arc<FlattenedSystem>,
