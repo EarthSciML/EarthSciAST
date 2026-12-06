@@ -3,7 +3,7 @@
 //! stride 0, bit-identical to the full box on every executor.
 
 use super::ir::*;
-use super::narrow::variation_masks;
+use super::narrow::{const_mask, variation_masks};
 use super::test_support::{ab_check, d_eq_over, ix, op, plus};
 use serde_json::json;
 
@@ -127,4 +127,44 @@ fn variation_masks_follow_the_definitions() {
     }
     // `2 w[k] + i` varies along both axes: nothing to narrow, and it is
     // still bit-identical (checked by `ab_check`).
+}
+
+/// The per-axis bitwise scan agrees with a brute-force comparison of every
+/// element against its predecessor along each axis.
+#[test]
+fn const_mask_matches_a_brute_force_scan() {
+    let cases: Vec<(Vec<usize>, Box<dyn Fn(&[usize]) -> f64>)> = vec![
+        (vec![3, 4], Box::new(|c| c[1] as f64)),
+        (vec![2, 3, 2], Box::new(|c| 10.0 * c[0] as f64)),
+        (vec![4, 1, 5], Box::new(|c| (c[0] * 7 + c[2]) as f64)),
+        (vec![3, 3], Box::new(|_| 1.5)),
+        (
+            vec![2, 2, 3],
+            Box::new(|c| if c == [1, 1, 2] { -0.0 } else { 0.0 }),
+        ),
+    ];
+    for (shape, f) in cases {
+        let n: usize = shape.iter().product();
+        let coords = |mut k: usize| {
+            let mut c = vec![0; shape.len()];
+            for a in (0..shape.len()).rev() {
+                c[a] = k % shape[a];
+                k /= shape[a];
+            }
+            c
+        };
+        let values: Vec<f64> = (0..n).map(|k| f(&coords(k))).collect();
+        let mut want = 0u32;
+        for a in 0..shape.len() {
+            let st: usize = shape[a + 1..].iter().product();
+            if (0..n).any(|k| coords(k)[a] > 0 && values[k].to_bits() != values[k - st].to_bits()) {
+                want |= 1 << a;
+            }
+        }
+        let cd = ConstArrayData {
+            shape: shape.iter().copied().collect(),
+            values: std::sync::Arc::new(values),
+        };
+        assert_eq!(const_mask(&cd), want, "shape {shape:?}");
+    }
 }

@@ -64,6 +64,8 @@ pub(super) fn variation_masks(prog: &TapeProgram, upto: usize) -> Vec<u32> {
     let du = DefUse::of(prog);
     let guarded = prog.guarded_positions();
     let tables = prog.slot_tables();
+    // Shared payloads are scanned once.
+    let mut cmask: Vec<Option<u32>> = vec![None; prog.tables.const_data.len()];
     let opm = |o: &Operand, mask: &[u32], out: SlotId| -> u32 {
         match o {
             Operand::Slot(s) => {
@@ -96,9 +98,10 @@ pub(super) fn variation_masks(prog: &TapeProgram, upto: usize) -> Vec<u32> {
                     Some(opm(cond, &mask, *out) | opm(a, &mask, *out) | opm(b, &mask, *out))
                 }
                 Instr::Ramp { axis, .. } => Some(1u32 << *axis),
-                Instr::ConstArray { data, .. } => {
-                    Some(const_mask(&prog.tables.const_data[*data as usize]))
-                }
+                Instr::ConstArray { data, .. } => Some(
+                    *cmask[*data as usize]
+                        .get_or_insert_with(|| const_mask(&prog.tables.const_data[*data as usize])),
+                ),
                 Instr::Gather { src, plan, .. } => {
                     let srcm = match src {
                         SrcRef::Slot(s) => mask[*s as usize],
@@ -123,7 +126,7 @@ pub(super) fn variation_masks(prog: &TapeProgram, upto: usize) -> Vec<u32> {
 }
 
 /// The axes along which an inline array's elements differ (bitwise).
-fn const_mask(cd: &ConstArrayData) -> u32 {
+pub(super) fn const_mask(cd: &ConstArrayData) -> u32 {
     let sh = &cd.shape;
     let r = sh.len();
     if r > MAX_RANK {
@@ -133,18 +136,26 @@ fn const_mask(cd: &ConstArrayData) -> u32 {
     if v.len() != sh.iter().product::<usize>() {
         return all_bits(r);
     }
-    let mut stride = vec![1usize; r];
-    for a in (0..r.saturating_sub(1)).rev() {
-        stride[a] = stride[a + 1] * sh[a + 1];
-    }
     let mut m = 0u32;
     for a in 0..r {
-        if sh[a] <= 1 {
+        let n = sh[a];
+        if n <= 1 {
             continue;
         }
-        let st = stride[a];
-        let varies = (0..v.len())
-            .any(|k| !(k / st).is_multiple_of(sh[a]) && v[k].to_bits() != v[k - st].to_bits());
+        // Row-major: `outer` blocks of `n` runs of `inner` contiguous
+        // elements; the axis is invariant iff every run equals the one
+        // before it, bitwise.
+        let inner: usize = sh[a + 1..].iter().product();
+        let block = n * inner;
+        let same = |x: &[f64], y: &[f64]| x.iter().zip(y).all(|(p, q)| p.to_bits() == q.to_bits());
+        let varies = v.chunks_exact(block).any(|b| {
+            (1..n).any(|j| {
+                !same(
+                    &b[j * inner..(j + 1) * inner],
+                    &b[(j - 1) * inner..j * inner],
+                )
+            })
+        });
         if varies {
             m |= 1 << a;
         }
