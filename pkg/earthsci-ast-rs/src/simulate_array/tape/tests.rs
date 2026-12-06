@@ -2420,6 +2420,11 @@ fn export_demotion_skips_unread_publishes() {
         !ctx.exec.obs.contains_key("M.s"),
         "demoted export must not publish"
     );
+    assert_eq!(
+        ctx.export_elems_allocated(),
+        0,
+        "an export never published allocates nothing"
+    );
 
     // Re-enabled (an explicit request): the same call
     // publishes the computed value, and dy is unchanged.
@@ -2433,6 +2438,7 @@ fn export_demotion_skips_unread_publishes() {
         3.0f64.to_bits(),
         "active export must publish the slot value"
     );
+    assert_eq!(ctx.export_elems_allocated(), 1);
 }
 
 /// Superop composition: arith chains and the extended (mask / clamp) pairs

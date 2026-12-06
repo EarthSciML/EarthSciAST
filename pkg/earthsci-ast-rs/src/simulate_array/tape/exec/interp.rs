@@ -328,8 +328,8 @@ pub(super) fn run_range(
                     continue;
                 }
                 let e = *export as usize;
-                if let Some((name, arr)) = parked[e].take() {
-                    obs.insert(name, arr);
+                if let Some((name, shape)) = parked[e].take() {
+                    obs.insert(name, ArrayD::<f64>::zeros(IxDyn(&shape)));
                 }
                 let a = obs
                     .get_mut(&prog.exports[e].0)

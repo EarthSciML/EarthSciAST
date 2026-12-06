@@ -214,10 +214,12 @@ pub(crate) struct TapeExec {
     /// `Export` runs, and later publishes overwrite it in place. Nothing in
     /// a call reads it; it is for the caller that asked for exports.
     pub(crate) obs: ArrMap,
-    /// Export target arrays, preallocated and indexed like `prog.exports`:
-    /// `Some` until the export's first publish moves it into `obs`, so no
-    /// publish allocates.
-    parked: Vec<Option<(String, ArrayD<f64>)>>,
+    /// Export targets, indexed like `prog.exports`: each export's name and
+    /// logical shape, `Some` until its first publish allocates the array and
+    /// moves it into `obs`. Nothing is allocated for an export that is never
+    /// published (exports run only when a caller asked for them,
+    /// [`TapeCtx::set_exports_active`]); later publishes overwrite in place.
+    parked: Vec<Option<(String, Vec<usize>)>>,
     /// Pending `(resume_pc, skip)` records for taken `JmpIfZero` branches
     /// (the reference executor's discipline). Capacity preallocated.
     pending: Vec<(u32, u32)>,
@@ -431,7 +433,7 @@ impl FuncFrames {
 impl TapeExec {
     pub(crate) fn new(prog: &TapeProgram) -> Self {
         let slab = vec![0.0f64; prog.slab.total_elems];
-        let obs: ArrMap = ArrMap::with_capacity_and_hasher(prog.exports.len(), Default::default());
+        let obs: ArrMap = ArrMap::default();
         let parked = prog
             .exports
             .iter()
@@ -446,7 +448,7 @@ impl TapeExec {
                 } else {
                     desc.shape.to_vec()
                 };
-                Some((name.clone(), ArrayD::<f64>::zeros(IxDyn(&shape))))
+                Some((name.clone(), shape))
             })
             .collect();
         let max_fregs = prog
@@ -750,6 +752,13 @@ impl TapeCtx {
         for p in &mut self.exec.peers {
             p.funcs.clear();
         }
+    }
+
+    /// Elements of export arrays allocated so far. Only a published export
+    /// has an array: one never published costs nothing.
+    #[cfg(test)]
+    pub(crate) fn export_elems_allocated(&self) -> usize {
+        self.exec.obs.values().map(|a| a.len()).sum()
     }
 
     /// Force `Export` instructions on/off (off by default; a harvesting
