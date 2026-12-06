@@ -475,16 +475,10 @@ pub fn compile_kernels(
         });
     }
     let _precision = prob.precision.enter();
-    let flat = match (prob.program_source.as_deref(), prob.strip_source.as_deref()) {
-        (Some(ProgramSource::Flattened(f)), _) => (**f).clone(),
-        (Some(ProgramSource::File(file)), _) => {
-            let annotated =
-                crate::precision_infer::annotated(file).map_err(SimulateError::Compile)?;
-            crate::flatten::flatten(annotated.as_ref().unwrap_or(file))
-                .map_err(|e| SimulateError::Compile(e.into()))?
-        }
+    let flat = match (prob.program_source.as_ref(), prob.strip_source.as_deref()) {
+        (Some(source), _) => Arc::clone(&source.flat),
         (None, Some(file)) => {
-            crate::flatten::flatten(file).map_err(|e| SimulateError::Compile(e.into()))?
+            Arc::new(crate::flatten::flatten(file).map_err(|e| SimulateError::Compile(e.into()))?)
         }
         (None, None) => {
             return Err(build_error(
@@ -505,12 +499,12 @@ pub fn compile_kernels(
         .cloned()
         .collect();
     let rhs = RhsProgram::compile(
-        Arc::new(flat.clone()),
+        Arc::clone(&flat),
         compiler,
         Some(&u_names),
         ForcingSource::Problem(&forcing),
         prob.runtime_array_parameters,
-        super::problem_precision_source(prob)?,
+        super::problem_precision_source(prob),
     )?;
     let u_layout = layout_of(&rhs.layout().u);
     let z_layout = layout_of(&rhs.layout().aux);

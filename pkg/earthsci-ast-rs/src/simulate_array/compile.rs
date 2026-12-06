@@ -18,6 +18,7 @@ use crate::types::{TreeOrder, component_tree};
 use crate::value_invention::{Factors, ValueInventionResult, invent_values};
 use indexmap::IndexMap;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::sync::Arc;
 
 // ============================================================================
 // Detection: does the file contain array-op expressions anywhere?
@@ -671,6 +672,7 @@ impl ArrayCompiled {
             runtime_array_parameters,
             compiler,
         )
+        .map(|(compiled, _)| compiled)
     }
 
     /// [`Self::from_file`], consuming the file, which is dropped as soon as it
@@ -695,12 +697,14 @@ impl ArrayCompiled {
             runtime_array_parameters,
             compiler,
         )
+        .map(|(compiled, _)| compiled)
     }
 
     /// The one build of a document into the array runtime: refuse an event
     /// `flatten` would not carry, flatten the document (or take `flattened`,
     /// its flattened system, when the caller holds it), drop the document, and
-    /// compile the flattened system ([`Self::from_flattened_with`]).
+    /// compile the flattened system ([`Self::from_flattened_with`]). Return
+    /// that system alongside the model so external programs can reuse it.
     ///
     /// Every name the build makes is the flattened, model-qualified one. A
     /// document that is exactly one model ([`crate::simulate::whole_document_is_one_model`])
@@ -712,11 +716,11 @@ impl ArrayCompiled {
     /// it rather than running value invention again.
     pub(crate) fn from_document(
         file: std::borrow::Cow<'_, EsmFile>,
-        flattened: Option<&FlattenedSystem>,
+        flattened: Option<&Arc<FlattenedSystem>>,
         invented: Option<InventedSets<'_>>,
         runtime_array_parameters: bool,
         compiler: crate::Compiler,
-    ) -> Result<Self, CompileError> {
+    ) -> Result<(Self, Arc<FlattenedSystem>), CompileError> {
         let shown = one_model_name(&file);
         let show = |e: CompileError| match &shown {
             Some(ns) => e.unqualified(ns),
@@ -731,13 +735,9 @@ impl ArrayCompiled {
                 name.as_deref(),
             )));
         }
-        let owned;
         let flat = match flattened {
-            Some(flat) => flat,
-            None => {
-                owned = crate::flatten::flatten(&file)?;
-                &owned
-            }
+            Some(flat) => Arc::clone(flat),
+            None => Arc::new(crate::flatten::flatten(&file)?),
         };
         drop(file);
         let supplied = BuildTimeData {
@@ -745,10 +745,10 @@ impl ArrayCompiled {
             invented,
         };
         let mut compiled =
-            Self::compile_flattened(flat, runtime_array_parameters, None, supplied, compiler)
+            Self::compile_flattened(&flat, runtime_array_parameters, None, supplied, compiler)
                 .map_err(show)?;
         compiled.namespace = shown;
-        Ok(compiled)
+        Ok((compiled, flat))
     }
 
     /// Build from a [`FlattenedSystem`]: every build into the array runtime

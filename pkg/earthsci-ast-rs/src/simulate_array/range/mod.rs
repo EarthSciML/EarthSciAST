@@ -44,7 +44,7 @@ use super::tape::{CallInputs, ForcingView, TapeCtx, TapeProgram, run_tape_inputs
 use super::{ArrayCompiled, RhsCall, RhsScratch, RhsStats, evaluate_rhs_with_scratch};
 use crate::flatten::{FlattenedSystem, TermOrigin};
 use crate::precision::{Precision, PrecisionSource, StateScalar, precision_source};
-use crate::problem::{Compiler, EsmProblem, ProblemOptions, ProgramSource};
+use crate::problem::{Backend, Compiler, EsmProblem, ProblemOptions};
 use crate::simulate::SimulateError;
 use crate::simulate_array::ShapeTable;
 use ndarray::{ArrayD, IxDyn, ShapeBuilder};
@@ -608,19 +608,16 @@ impl std::fmt::Debug for RhsProgram {
 /// `compiler_unavailable`. Under `native` a rule the tape cannot express is
 /// `compiler_refused_rule`.
 pub fn rhs_program(prob: &EsmProblem) -> Result<RhsProgram, SimulateError> {
-    rhs_program_at_precision(prob, problem_precision_source(prob)?)
+    rhs_program_at_precision(prob, problem_precision_source(prob))
 }
 
 /// The precision source (esm-spec §11.3.3) of the document `prob` was built
 /// from, which every program compiled against it reports.
-pub(super) fn problem_precision_source(
-    prob: &EsmProblem,
-) -> Result<PrecisionSource, SimulateError> {
-    Ok(match prob.program_source.as_deref() {
-        Some(ProgramSource::File(file)) => precision_source(file, None)?,
-        // A caller-supplied flattened system carries no source version.
-        _ => PrecisionSource::Declared(prob.precision.document),
-    })
+pub(super) fn problem_precision_source(prob: &EsmProblem) -> PrecisionSource {
+    prob.program_source.as_ref().map_or(
+        PrecisionSource::Declared(prob.precision.document),
+        |source| source.precision,
+    )
 }
 
 /// Build an external RHS with a working precision for unspecified variables.
@@ -700,46 +697,24 @@ fn rhs_program_at_precision(
             details: "`rhs_program` serves the `native` and `interpreter` compilers".to_string(),
         });
     }
-    let Some(source) = prob.program_source.as_ref() else {
+    let (Some(source), Backend::Array(c)) = (&prob.program_source, &*prob.backend) else {
         return Err(build_error(
             "`rhs_program`: this problem has no right-hand side to restrict".to_string(),
         ));
     };
     let _precision = prob.precision.enter();
-    let flat = match &**source {
-        ProgramSource::Flattened(f) => (**f).clone(),
-        ProgramSource::File(file) => {
-            let annotated =
-                crate::precision_infer::annotated(file).map_err(SimulateError::Compile)?;
-            let file = annotated.as_ref().unwrap_or(file);
-            crate::flatten::flatten(file)
-                .map_err(|e| SimulateError::Compile(crate::compile_error::CompileError::from(e)))?
-        }
-    };
-    match &*prob.backend {
-        // The Problem's own compiled model, copied rather than compiled again:
-        // the program and the Problem run the same rules under the same names.
-        crate::problem::Backend::Array(c) => {
-            let forcing = problem_forcing(c, &flat);
-            RhsProgram::from_compiled(
-                c.program_copy(),
-                Arc::new(flat),
-                compiler,
-                None,
-                ForcingSource::Problem(&forcing),
-                prob.runtime_array_parameters,
-                document_source,
-            )
-        }
-        crate::problem::Backend::Static(_) => RhsProgram::compile(
-            Arc::new(flat),
-            compiler,
-            None,
-            ForcingSource::Problem(&HashMap::new()),
-            prob.runtime_array_parameters,
-            document_source,
-        ),
-    }
+    // The Problem and its program use the same rules under the same names.
+    let forcing = problem_forcing(c, &source.flat);
+    RhsProgram::from_compiled(
+        c.program_copy(),
+        Arc::clone(&source.flat),
+        compiler,
+        None,
+        ForcingSource::Problem(&forcing),
+        prob.runtime_array_parameters,
+        document_source,
+        Some(c),
+    )
 }
 
 fn choice_error(details: String) -> SimulateError {
@@ -895,6 +870,7 @@ impl RhsProgram {
             forcing,
             runtime_array_parameters,
             document_precision_source,
+            None,
         )
     }
 
@@ -908,6 +884,7 @@ impl RhsProgram {
         forcing: ForcingSource,
         runtime_array_parameters: bool,
         document_precision_source: PrecisionSource,
+        original: Option<&ArrayCompiled>,
     ) -> Result<RhsProgram, SimulateError> {
         let shape_table = Arc::clone(&compiled.built_variables().shapes);
         // Every forcing read compiles against the shape the data has.
@@ -934,7 +911,11 @@ impl RhsProgram {
         let tape = match compiler {
             Compiler::Native => {
                 let discrete: HashSet<String> = compiled.forcing_decls.keys().cloned().collect();
-                Some(compiled.strict_tape(&discrete)?)
+                let tape = original.and_then(|c| compiled.cached_program_tape(c, &discrete));
+                Some(match tape {
+                    Some(tape) => tape,
+                    None => compiled.strict_tape(&discrete)?,
+                })
             }
             _ => None,
         };
@@ -1851,6 +1832,67 @@ mod tests {
 
     fn names(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn rhs_program_reuses_problem_build_when_forcing_cadence_matches() {
+        let doc = json!({
+            "esm": "2.6.0",
+            "metadata": {"name": "shared build"},
+            "index_sets": {"cell": {"kind": "interval", "size": 2}},
+            "models": {"M": {
+                "variables": {
+                    "x": {"type": "unknown", "default": 0.0},
+                    "gain": {"type": "unknown"},
+                    "weights": {"type": "parameter", "shape": ["cell"], "default": [3.0, 2.0]}
+                },
+                "equations": [
+                    {"lhs": "gain", "rhs": {"op": "index", "args": ["weights", 1]}},
+                    {"lhs": {"op": "D", "args": ["x"], "wrt": "t"}, "rhs": "gain"}
+                ]
+            }}
+        });
+        for runtime_array_parameters in [false, true] {
+            let prob = crate::esm_problem(
+                &doc,
+                (0.0, 1.0),
+                ProblemOptions {
+                    compiler: Some(Compiler::Native),
+                    runtime_array_parameters,
+                    ..Default::default()
+                },
+            )
+            .expect("problem");
+            let prog = rhs_program(&prob).expect("program");
+            assert!(Arc::ptr_eq(
+                &prob.program_source.as_ref().unwrap().flat,
+                prog.inner.flat.as_ref().unwrap(),
+            ));
+            let Backend::Array(c) = &*prob.backend else {
+                panic!("expected the array backend");
+            };
+            let (Ok(report_tape), _) = c.tape(&HashSet::new()) else {
+                panic!("the report's tape must lower");
+            };
+            assert_eq!(
+                Arc::ptr_eq(&report_tape, prog.inner.tape.as_ref().unwrap()),
+                !runtime_array_parameters,
+            );
+
+            let forcing = prog.default_forcing();
+            let mut ws = prog.new_workspace();
+            let mut du = [f64::NAN];
+            let p = prog.parameter_vector(&HashMap::new()).unwrap();
+            prog.eval_into(&[0.0], &[], &p, 0.0, &forcing, &mut du, &mut ws)
+                .unwrap();
+            assert_eq!(du[0].to_bits(), 3.0_f64.to_bits());
+            if runtime_array_parameters {
+                let replaced = forcing.replace(0, Arc::from([7.0, 2.0])).unwrap();
+                prog.eval_into(&[0.0], &[], &p, 0.0, &replaced, &mut du, &mut ws)
+                    .unwrap();
+                assert_eq!(du[0].to_bits(), 7.0_f64.to_bits());
+            }
+        }
     }
 
     #[test]

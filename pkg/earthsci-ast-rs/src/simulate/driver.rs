@@ -1,4 +1,5 @@
 use super::*;
+use std::sync::Arc;
 
 // ============================================================================
 // Routing from a document into the array runtime
@@ -30,7 +31,7 @@ pub(crate) fn is_array_file(file: &EsmFile) -> bool {
 
 /// Build the array/spatial runtime for `file`: flatten it, then compile the
 /// flattened system ([`crate::simulate_array::ArrayCompiled::from_document`]).
-/// Shared by all three public entry points.
+/// Keep the flattened system for external programs built from the Problem.
 ///
 /// `runtime_array_parameters` (API_SPEC §5.8): every shaped parameter that
 /// has a value and no `update` is read from the forcing buffer, seeded with
@@ -45,11 +46,11 @@ pub(crate) fn is_array_file(file: &EsmFile) -> bool {
 /// which the compile then uses rather than running it again.
 pub(crate) fn build_array_compiled(
     file: &EsmFile,
-    flattened: Option<&crate::flatten::FlattenedSystem>,
+    flattened: Option<&Arc<FlattenedSystem>>,
     invented: Option<crate::simulate_array::InventedSets<'_>>,
     runtime_array_parameters: bool,
     compiler: crate::Compiler,
-) -> Result<crate::simulate_array::ArrayCompiled, SimulateError> {
+) -> Result<(crate::simulate_array::ArrayCompiled, Arc<FlattenedSystem>), SimulateError> {
     build_array(
         std::borrow::Cow::Borrowed(file),
         flattened,
@@ -63,11 +64,11 @@ pub(crate) fn build_array_compiled(
 /// one is dropped right after flattening.
 fn build_array(
     file: std::borrow::Cow<'_, EsmFile>,
-    flattened: Option<&crate::flatten::FlattenedSystem>,
+    flattened: Option<&Arc<FlattenedSystem>>,
     invented: Option<crate::simulate_array::InventedSets<'_>>,
     runtime_array_parameters: bool,
     compiler: crate::Compiler,
-) -> Result<crate::simulate_array::ArrayCompiled, SimulateError> {
+) -> Result<(crate::simulate_array::ArrayCompiled, Arc<FlattenedSystem>), SimulateError> {
     use std::borrow::Cow;
     // Arm the document's whole precision environment for the build
     // (`crate::precision`) — its `domain.element_type` AND the per-variable
@@ -130,4 +131,5 @@ pub fn compile_array(file: EsmFile) -> Result<crate::simulate_array::ArrayCompil
         false,
         crate::Compiler::Native,
     )
+    .map(|(compiled, _)| compiled)
 }
