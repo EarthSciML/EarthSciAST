@@ -2320,6 +2320,8 @@ fn lower_inline_array_parameters(
 ) -> Result<HashSet<String>, CompileError> {
     let mut lowered: Vec<(String, crate::ConstValue)> = Vec::new();
     let mut kept: HashSet<String> = HashSet::new();
+    let mut unread: Vec<String> = Vec::new();
+    let mentioned = mentioned_names(model);
     for (name, var) in &mut model.variables {
         if var.var_type != VariableType::Parameter {
             continue;
@@ -2370,6 +2372,18 @@ fn lower_inline_array_parameters(
             let Some(scalar) = default.as_scalar() else {
                 continue;
             };
+            // A broadcast nothing reads is dropped rather than materialized:
+            // the dense array would be `product(want)` copies of one number,
+            // built, interned and carried through every later stage for a
+            // variable no equation, event, update, test or analysis names. A
+            // coupled model mounts every component's input columns, and a
+            // document derived for one operator keeps all of them while its
+            // equations read a handful, so this is most of such a build's
+            // memory.
+            if !mentioned.contains(name.as_str()) {
+                unread.push(name.clone());
+                continue;
+            }
             let values = vec![scalar; want.iter().copied().product::<usize>().max(1)];
             var.var_type = VariableType::Unknown;
             var.default = None;
@@ -2383,6 +2397,9 @@ fn lower_inline_array_parameters(
         var.var_type = VariableType::Unknown;
         var.default = None;
         lowered.push((name.clone(), crate::ConstValue::from_dense(&shape, values)));
+    }
+    for name in &unread {
+        model.variables.shift_remove(name);
     }
     for (name, value) in lowered {
         // A bare-variable LHS makes it an OBSERVED (esm-spec §6.3.1), and a
@@ -2400,6 +2417,42 @@ fn lower_inline_array_parameters(
         });
     }
     Ok(kept)
+}
+
+/// Every string any expression-bearing part of `model` carries, other than
+/// the variable declarations' own keys and defaults: its equations,
+/// initialization equations, events, parameter updates, tests and analyses.
+/// Variable references are among them, so a name absent from the set is read
+/// by nothing. Over-inclusive by design (operator names and other string
+/// fields come along), which only ever keeps a variable.
+fn mentioned_names(model: &Model) -> HashSet<String> {
+    fn strings(v: serde_json::Value, out: &mut HashSet<String>) {
+        match v {
+            serde_json::Value::String(s) => {
+                out.insert(s);
+            }
+            serde_json::Value::Array(a) => a.into_iter().for_each(|x| strings(x, out)),
+            serde_json::Value::Object(o) => o.into_iter().for_each(|(_, x)| strings(x, out)),
+            _ => {}
+        }
+    }
+    let mut out = HashSet::new();
+    let mut take = |v: Result<serde_json::Value, serde_json::Error>| {
+        if let Ok(v) = v {
+            strings(v, &mut out);
+        }
+    };
+    take(serde_json::to_value(&model.equations));
+    take(serde_json::to_value(&model.initialization_equations));
+    take(serde_json::to_value(&model.discrete_events));
+    take(serde_json::to_value(&model.continuous_events));
+    take(serde_json::to_value(&model.tests));
+    take(serde_json::to_value(&model.analyses));
+    take(serde_json::to_value(&model.guesses));
+    for var in model.variables.values() {
+        take(serde_json::to_value(&var.update));
+    }
+    out
 }
 
 /// Parameter `name`'s inline array `default` as a dense array, checked
@@ -7237,6 +7290,47 @@ mod updated_array_default_tests {
             .map(|(n, _)| n)
             .collect();
         assert_eq!(names, vec!["inline".to_string()]);
+    }
+
+    /// A scalar broadcast nothing reads is dropped instead of being
+    /// materialized over the grid; one an equation reads is still lowered.
+    #[test]
+    fn an_unread_broadcast_parameter_is_dropped_not_materialized() {
+        let faq = |e: Value| {
+            json!({"op": "faq", "args": [], "output_idx": ["i"],
+            "ranges": {"i": {"from": "x"}}, "expr": e})
+        };
+        let (mut model, sets) = model_of(
+            json!({
+                "c": {"type": "unknown", "shape": ["x"], "default": 0.0},
+                "p": {"type": "parameter", "shape": ["x"], "default": 2.0},
+                "unread": {"type": "parameter", "shape": ["x"], "default": 5.0}
+            }),
+            json!([{
+                "lhs": faq(json!({"op": "D", "args": [{"op": "index", "args": ["c", "i"]}], "wrt": "t"})),
+                "rhs": faq(json!({"op": "index", "args": ["p", "i"]}))
+            }]),
+        );
+        lower_inline_array_parameters(&mut model, &sets, None, false).unwrap();
+        assert!(!model.variables.contains_key("unread"));
+        assert!(
+            !model
+                .equations
+                .iter()
+                .any(|e| e.lhs == Expr::Variable("unread".into()))
+        );
+        let lowered = model
+            .equations
+            .iter()
+            .find(|e| e.lhs == Expr::Variable("p".into()))
+            .expect("p lowered to a const observed");
+        let Expr::Operator(node) = &lowered.rhs else {
+            panic!("expected a const node, got {:?}", lowered.rhs);
+        };
+        let dense = node.value.as_ref().and_then(crate::ConstValue::as_dense);
+        assert_eq!(dense.map(|a| a.iter().copied().collect::<Vec<_>>()), Some(vec![2.0; 3]));
+        // The model still builds and integrates without it.
+        ArrayCompiled::from_model_with_arrays(&model, &sets, None).expect("builds");
     }
 
     /// A caller-supplied array of the same name leaves the parameter as it
