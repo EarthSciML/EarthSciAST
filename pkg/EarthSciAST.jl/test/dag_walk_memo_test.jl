@@ -4,9 +4,8 @@
 # with IDENTITY-PRESERVING substitution (`_sub_preserving`), so resolved
 # bodies are compact DAGs: O(n) distinct nodes for a depth-n chain, but
 # exponentially many root-to-leaf PATHS when each level references its
-# predecessor more than once. `_resolve_observed` calls `_referenced_var_names`
-# inside its own fixed-point loop, so a walk over PATHS would cost a depth-32
-# doubling chain (o_k = o_{k-1} + o_{k-1}) ~2^31 node visits, an effective hang.
+# predecessor more than once. A name scan over PATHS of the resolved depth-32
+# doubling chain (o_k = o_{k-1} + o_{k-1}) would make ~2^31 node visits.
 # `foreach_subexpr_once` (expression.jl) memoizes on `OpExpr` identity so the
 # walk is O(distinct nodes + edges). These tests pin BOTH properties:
 # memoization must not change the collected name set, and the trigger must
@@ -106,6 +105,44 @@ const _CHAIN_ICS = Dict("M.psi[1]" => 1.0, "M.psi[2]" => 2.0, "M.psi[3]" => 3.0)
         # Fully collapsed: every observed body bottoms out on the state alone.
         @test ESM._referenced_var_names(resolved["o32"]) == Set(["x"])
         @test ESM._referenced_var_names(resolved["o1"]) == Set(["x"])
+    end
+
+    @testset "shared dependencies resolve to the same AST across readers" begin
+        obs = Dict{String, ESM.ASTExpr}(
+            "a0" => _op("+", _v("x"), _n(2.0)),
+            "b0" => _op("-", _v("x"), _n(1.0))
+        )
+        depth = 24
+        for k in 1:depth
+            obs["a$k"] = _op("+", _v("a$(k - 1)"), _v("b$(k - 1)"))
+            obs["b$k"] = _op("-", _v("a$(k - 1)"), _v("b$(k - 1)"))
+        end
+
+        resolved = ESM._resolve_observed(obs)
+        # Each of the two readers reuses the two final producers directly.
+        # Substituting partial chains created separate copies of those producers.
+        @test all(
+            resolved["$name$k"].args[1] === resolved["a$(k - 1)"] &&
+                resolved["$name$k"].args[2] === resolved["b$(k - 1)"]
+                for k in 1:depth for name in ('a', 'b')
+        )
+        @test ESM._referenced_var_names(resolved["a$depth"]) == Set(["x"])
+    end
+
+    @testset "observed dependencies respect faq scope" begin
+        producer = _op("*", _v("x"), _n(2.0))
+        loop = _op(
+            "faq";
+            output_idx = Any["i"], ranges = Dict{String, Any}("i" => [1, 2]),
+            expr_body = _op("+", _v("upstream"), _v("i"))
+        )
+        # The same name is an observed elsewhere, but the faq's read is local.
+        # Treating it as an observed read would invent a cycle.
+        obs = Dict{String, ESM.ASTExpr}("a" => loop, "i" => _v("a"), "upstream" => producer)
+        resolved = ESM._resolve_observed(obs)
+        @test resolved["i"] === resolved["a"]
+        @test resolved["a"].expr_body.args[1] === producer
+        @test resolved["a"].expr_body.args[2] === loop.expr_body.args[2]
     end
 
     @testset "depth-32 doubling chain through the build" begin
