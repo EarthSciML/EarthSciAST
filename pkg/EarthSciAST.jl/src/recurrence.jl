@@ -839,15 +839,14 @@ end
 # ===========================================================================
 #
 # `_resolve_observed` (tree_walk/build_classify.jl) collapses observed-into-observed
-# references by SUBSTITUTION to a fixed point. Substituting a variable's body
-# into itself never terminates, so a self-reference of any kind hit its
-# iteration cap and came out as `E_TREEWALK_OBSERVED_CYCLE` — which is the
+# references by SUBSTITUTION in dependency order. An unclassified self-reference
+# would be a self edge and come out as `E_TREEWALK_OBSERVED_CYCLE` — the
 # wrong diagnosis for a recurrence: esm-spec §4.3.1.1 says in as many words
 # that "a recurrence definition is NOT a cyclic algebraic system", the self-edge
 # `V → V` being an ORDERING within one variable rather than a dependency
 # between two.
 #
-# So the two shapes have to be told apart before the fixed point runs:
+# Both forms must be distinguished before ordering the dependencies:
 #
 #   * `:indexed` — every self-reference goes through `index(V, …)`. That is a
 #     recurrence, whose static well-foundedness `validate()` has already
