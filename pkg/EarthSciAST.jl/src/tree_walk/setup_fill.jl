@@ -84,7 +84,8 @@ function _setup_fill_loops(def::ASTExpr, nd::Int)
 end
 
 """
-    _compile_setup_fill(def, lo, hi; const_arrays, p, param_sym_set, pgather) -> Union{_SetupFill,Nothing}
+    _compile_setup_fill(def, lo, hi; const_arrays, p, param_sym_set, pgather, index_at_cell)
+        -> Union{_SetupFill,Nothing}
 
 Compile the fill of the field expression `def` over the box `lo:hi` (see the
 file header), or return `nothing` when no whole-array compiled form serves it.
@@ -97,7 +98,8 @@ reference untouched.
 function _compile_setup_fill(
         def::ASTExpr, lo::Vector{Int}, hi::Vector{Int};
         const_arrays::AbstractDict, p, param_sym_set::Dict{Symbol, Int},
-        pgather::AbstractDict = Dict{String, _PGatherArray}()
+        pgather::AbstractDict = Dict{String, _PGatherArray}(),
+        index_at_cell = _index_at_cell_sym
     )
     nd = length(lo)
     (nd >= 1 && length(hi) == nd && all(d -> lo[d] <= hi[d], 1:nd)) || return nothing
@@ -113,7 +115,7 @@ function _compile_setup_fill(
         "faq", ASTExpr[]; output_idx = Any[l for l in loops], ranges = ranges,
         expr_body = OpExpr("D", ASTExpr[target]; wrt = "t")
     )
-    eq = Equation(lhs, _index_at_cell_sym(def, loops))
+    eq = Equation(lhs, index_at_cell(def, loops))
     box = (copy(lo), copy(hi))
     cs = _CompileScope(
         Dict{String, Tuple{Vector{Int}, Vector{Int}}}(_SETUP_FILL_NAME => box),
@@ -307,9 +309,15 @@ function _init_equation_fill(
     isempty(subs) || (agg = _sub_preserving(agg, subs)::OpExpr)
     lo = Int[first(r) for r in range_iters]
     hi = Int[last(r) for r in range_iters]
+    # Initialize the cells at the FAQ's loop coordinates. An explicit `index`
+    # into the FAQ takes positions relative to the start of each range.
+    function gather_at_coordinate(faq, loops)
+        coords = ASTExpr[VarExpr(l) for l in loops]
+        return OpExpr("index", ASTExpr[faq; _faq_positions_at_coordinates(faq, coords)])
+    end
     sf = _compile_setup_fill(
         agg, lo, hi; const_arrays = const_arrays, p = p,
-        param_sym_set = cs.param_index, pgather = cs.pgather
+        param_sym_set = cs.param_index, pgather = cs.pgather, index_at_cell = gather_at_coordinate
     )
     sf === nothing && return nothing
     buf = _try_run_setup_fill(sf)

@@ -55,7 +55,7 @@ function _faq_positions_at_coordinates(faq::OpExpr, coords::Vector{ASTExpr})
     ranges = _ranges_dict(faq)
     return ASTExpr[
         name isa AbstractString ? _faq_position(ranges, name, coord) : coord
-        for (name, coord) in zip(_faq_subscript_slots(faq, length(coords)), coords)
+            for (name, coord) in zip(_faq_subscript_slots(faq, length(coords)), coords)
     ]
 end
 
@@ -63,7 +63,7 @@ function _faq_bound_subscripts(faq::OpExpr, subs::Vector{ASTExpr}, normalize = i
     ranges = _ranges_dict(faq)
     return ASTExpr[
         positions ? _faq_coordinate(ranges, name, normalize(sub)) : sub
-        for (name, sub) in zip(_faq_subscript_slots(faq, length(subs)), subs) if name isa AbstractString
+            for (name, sub) in zip(_faq_subscript_slots(faq, length(subs)), subs) if name isa AbstractString
     ]
 end
 
@@ -91,12 +91,12 @@ function _resolve_index_of_faq(faq_expr::OpExpr, idx_args::Vector{ASTExpr}, rc::
     rank = length(something(faq_expr.output_idx, ()))
     (rank == length(idx_args) || length(output_idx_strs) == length(idx_args)) ||
         throw(
-            TreeWalkError(
-                "E_TREEWALK_ARRAYOP_INDEX_NDIM",
-                "faq output_idx has $rank dims " *
-                    "but $(length(idx_args)) index args"
-            )
+        TreeWalkError(
+            "E_TREEWALK_ARRAYOP_INDEX_NDIM",
+            "faq output_idx has $rank dims " *
+                "but $(length(idx_args)) index args"
         )
+    )
     body = faq_expr.expr_body
     body === nothing &&
         throw(
