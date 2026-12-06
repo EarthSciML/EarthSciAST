@@ -330,6 +330,7 @@ pub(super) fn finish_program(
         if !prog.is_function {
             super::super::reroll::reroll_program(prog);
         }
+        super::super::narrow::narrow_const_broadcasts(prog);
         super::super::prune::split_output_only(prog);
         super::super::sink::sink_const_broadcasts(prog);
         super::super::fuse::fuse_program(prog, cfg);

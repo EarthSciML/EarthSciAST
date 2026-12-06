@@ -2321,6 +2321,7 @@ fn lower_inline_array_parameters(
     let mut lowered: Vec<(String, crate::ConstValue)> = Vec::new();
     let mut kept: HashSet<String> = HashSet::new();
     let mut unread: Vec<String> = Vec::new();
+    let mut broadcast: Vec<(String, Vec<String>, f64)> = Vec::new();
     let mentioned = mentioned_names(model);
     for (name, var) in &mut model.variables {
         if var.var_type != VariableType::Parameter {
@@ -2366,9 +2367,9 @@ fn lower_inline_array_parameters(
             // A shape that does not resolve (an unmaterialized derived set) has
             // no extent to broadcast over; leave the parameter alone so the
             // build's own extent checks report any real disagreement.
-            let Some(want) = resolve_declared_shape(declared, index_sets) else {
+            if resolve_declared_shape(declared, index_sets).is_none() {
                 continue;
-            };
+            }
             let Some(scalar) = default.as_scalar() else {
                 continue;
             };
@@ -2384,10 +2385,14 @@ fn lower_inline_array_parameters(
                 unread.push(name.clone());
                 continue;
             }
-            let values = vec![scalar; want.iter().copied().product::<usize>().max(1)];
+            // Read, it becomes an observed broadcasting the one number over
+            // the declared grid (`p[i, j] = scalar` for every `(i, j)`), not
+            // `product(want)` copies of it: the tape lowers that to a fill
+            // it can keep at its natural size and read with stride 0
+            // (`tape::narrow`), and the interpreter evaluates the literal.
             var.var_type = VariableType::Unknown;
             var.default = None;
-            lowered.push((name.clone(), crate::ConstValue::from_dense(&want, values)));
+            broadcast.push((name.clone(), declared.to_vec(), scalar));
             continue;
         }
         let (shape, values) = inline_array_default(name, var, default, index_sets)?;
@@ -2400,6 +2405,35 @@ fn lower_inline_array_parameters(
     }
     for name in &unread {
         model.variables.shift_remove(name);
+    }
+    for (name, declared, scalar) in broadcast {
+        let idx: Vec<String> = (0..declared.len())
+            .map(|d| format!("__broadcast_{name}_{d}"))
+            .collect();
+        let ranges: HashMap<String, crate::types::RangeSpec> = idx
+            .iter()
+            .zip(&declared)
+            .map(|(i, set)| {
+                (
+                    i.clone(),
+                    crate::types::RangeSpec::IndexSetRef {
+                        from: set.clone(),
+                        of: None,
+                    },
+                )
+            })
+            .collect();
+        model.equations.push(crate::types::Equation {
+            lhs: Expr::Variable(name),
+            rhs: Expr::operator(ExpressionNode {
+                op: "faq".to_string(),
+                output_idx: Some(idx),
+                ranges: Some(ranges),
+                expr: Some(Box::new(Expr::Number(scalar))),
+                ..Default::default()
+            }),
+            comment: None,
+        });
     }
     for (name, value) in lowered {
         // A bare-variable LHS makes it an OBSERVED (esm-spec §6.3.1), and a
@@ -7323,12 +7357,16 @@ mod updated_array_default_tests {
             .equations
             .iter()
             .find(|e| e.lhs == Expr::Variable("p".into()))
-            .expect("p lowered to a const observed");
+            .expect("p lowered to an observed");
+        // Read, it broadcasts its one number over the grid instead of
+        // holding a copy per cell.
         let Expr::Operator(node) = &lowered.rhs else {
-            panic!("expected a const node, got {:?}", lowered.rhs);
+            panic!("expected a broadcast faq, got {:?}", lowered.rhs);
         };
-        let dense = node.value.as_ref().and_then(crate::ConstValue::as_dense);
-        assert_eq!(dense.map(|a| a.iter().copied().collect::<Vec<_>>()), Some(vec![2.0; 3]));
+        assert_eq!(node.op, "faq");
+        assert!(node.value.is_none(), "no dense payload");
+        assert_eq!(node.output_idx.as_ref().map(Vec::len), Some(1));
+        assert_eq!(node.expr.as_deref(), Some(&Expr::Number(2.0)));
         // The model still builds and integrates without it.
         ArrayCompiled::from_model_with_arrays(&model, &sets, None).expect("builds");
     }

@@ -79,6 +79,9 @@ mod lower;
 mod lowering_limit_tests;
 #[cfg(test)]
 mod makearray_index_tests;
+mod narrow;
+#[cfg(test)]
+mod narrow_tests;
 mod prepared;
 mod prune;
 #[cfg(test)]

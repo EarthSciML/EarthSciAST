@@ -182,10 +182,19 @@ pub(super) fn resolve_rv(op: &Operand, shape: &[usize], env: &Env, slab: Slab) -
                 // runs.
                 Rv::S(unsafe { slab.read(*s) })
             } else {
-                debug_assert_eq!(&desc.shape[..], shape, "slot box mismatch");
-                Rv::V {
-                    ptr: slab.slot(*s),
-                    strides: rm_strides(shape),
+                if desc.shape[..] == *shape {
+                    Rv::V {
+                        ptr: slab.slot(*s),
+                        strides: rm_strides(shape),
+                    }
+                } else {
+                    // A narrow build-time value (`tape::narrow`): the same
+                    // rank, extent 1 along the axes it is broadcast over,
+                    // read there with stride 0.
+                    Rv::V {
+                        ptr: slab.slot(*s),
+                        strides: bcast_strides(&desc.shape, shape),
+                    }
                 }
             }
         }
@@ -202,6 +211,23 @@ pub(super) fn resolve_rv(op: &Operand, shape: &[usize], env: &Env, slab: Slab) -
             }
         }
     }
+}
+
+/// Row-major strides of a `src` box read over the consumer box `shape`:
+/// the same rank, each extent equal to the consumer's or 1, an extent-1 axis
+/// read with stride 0.
+pub(super) fn bcast_strides(src: &[usize], shape: &[usize]) -> DimI {
+    assert!(
+        src.len() == shape.len() && src.iter().zip(shape).all(|(&a, &b)| a == b || a == 1),
+        "slot box mismatch: {src:?} read over {shape:?}"
+    );
+    let mut st = rm_strides(src);
+    for (a, (&n, &m)) in src.iter().zip(shape).enumerate() {
+        if n == 1 && m != 1 {
+            st[a] = 0;
+        }
+    }
+    st
 }
 
 /// A gather/load source's base pointer and its own shape, without the

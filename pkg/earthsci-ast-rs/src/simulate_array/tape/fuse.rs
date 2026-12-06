@@ -2698,8 +2698,19 @@ fn fuse_section(fx: &mut FuseCtx, range: std::ops::Range<usize>) {
         {
             let spec_ref = &prog.tables.index_gathers[*spec as usize];
             let out_desc = &prog.tables.slots[*out as usize];
+            // A narrow subscript (`super::narrow`), read with stride 0 along
+            // its extent-1 axes, is not an aligned input: the gather runs
+            // on its own.
+            let idx_aligned = match idx {
+                Operand::Slot(s) => {
+                    let d = &prog.tables.slots[*s as usize];
+                    d.scalar || d.shape == out_desc.shape
+                }
+                _ => true,
+            };
             if let Some(fold) = folded_index_of(spec_ref)
                 && !out_desc.shape.is_empty()
+                && idx_aligned
             {
                 let shape = out_desc.shape.clone();
                 let prec = prec_at(prog, i);

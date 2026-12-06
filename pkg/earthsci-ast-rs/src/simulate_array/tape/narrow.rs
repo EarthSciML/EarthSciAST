@@ -1,0 +1,409 @@
+//! A build-time value that varies along only some axes of its box is kept
+//! at its natural size and read with stride 0 along the rest.
+//!
+//! A column program lifted over a horizontal grid computes its build-time
+//! bookkeeping (a g-point's band, a layer's reference pressure, a ramp of
+//! coordinates) once per solve, in the CONST section, over the whole
+//! `[x, y, ...]` box its readers iterate: the lowering broadcasts the small
+//! source into the box first and does the arithmetic there. Each such value
+//! the CONTINUOUS section reads then owns a dedicated slab storage of the
+//! full box, although it holds `product(varying extents)` distinct numbers.
+//! In RRTM over 125x85 columns those boxes were 26 of the 28 GB of the
+//! CONST section (EarthSciAST #900).
+//!
+//! This pass finds them by an exact dependence analysis (which axes each
+//! CONST or SEGMENT slot can vary along, from what defines it) and gives each
+//! one the CONTINUOUS section reads a NARROW copy: the same rank, extent 1
+//! along every axis it does not vary along, taken from the full value once
+//! per solve right after it is computed. Its readers then read the narrow
+//! copy instead:
+//!
+//! - an elementwise reader (`Bin`, `Un`, `Neg`, `Select`) reads a broadcast
+//!   `Gather` of it, placed in the CONST section, which
+//!   [`super::sink::sink_const_broadcasts`] moves next to the reader where
+//!   fusion folds it as a stride-0 input (no box is written at all);
+//! - the subscript of an `IndexGather` or a `DataGather` reads the narrow copy
+//!   itself, with stride 0 along its extent-1 axes ([`super::exec`]'s
+//!   operand resolution broadcasts a same-rank operand whose extents are 1
+//!   or the box's);
+//! - any other reader (a `DyWrite`, an export, a reduction, a guarded
+//!   instruction) keeps reading the full value, as before.
+//!
+//! The full value is then read only inside its own section, so the slab
+//! coloring recycles its storage like any other temporary. The values every
+//! instruction computes are unchanged: a narrow copy holds exactly the
+//! elements the full value repeats, and every read returns the element it
+//! returned before.
+
+use super::super::DimU;
+use super::ir::*;
+use smallvec::SmallVec;
+
+/// How much smaller the narrow copy must be than the full box.
+const MIN_NARROW_RATIO: usize = 4;
+
+/// Per-axis variation masks are `u32` bit sets; deeper boxes are left alone.
+const MAX_RANK: usize = 16;
+
+fn all_bits(rank: usize) -> u32 {
+    (1u32 << rank) - 1
+}
+
+/// Per slot, the set of its own axes along which its value can vary (bit
+/// `a` set: may vary along axis `a`), over instructions in program order.
+/// Exact for the instructions it knows, the full set otherwise; a slot
+/// defined more than once, or inside a conditional region or a recurrence
+/// body, varies along every axis.
+pub(super) fn variation_masks(prog: &TapeProgram, upto: usize) -> Vec<u32> {
+    let ns = prog.tables.slots.len();
+    let full = |s: SlotId| {
+        let r = prog.tables.slots[s as usize].shape.len();
+        if r > MAX_RANK { u32::MAX } else { all_bits(r) }
+    };
+    let mut mask: Vec<u32> = (0..ns as SlotId).map(full).collect();
+    let du = DefUse::of(prog);
+    let guarded = prog.guarded_positions();
+    let tables = prog.slot_tables();
+    let opm = |o: &Operand, mask: &[u32], out: SlotId| -> u32 {
+        match o {
+            Operand::Slot(s) => {
+                let d = &prog.tables.slots[*s as usize];
+                if d.scalar {
+                    0
+                } else if d.shape == prog.tables.slots[out as usize].shape {
+                    mask[*s as usize]
+                } else {
+                    full(out)
+                }
+            }
+            Operand::State(_) => full(out),
+            Operand::Lit(_) | Operand::Param(_) | Operand::Time => 0,
+        }
+    };
+    for (pc, ins) in prog.instrs.iter().enumerate().take(upto) {
+        let mut defs: SmallVec<[SlotId; 2]> = SmallVec::new();
+        ins.for_each_def(&tables, |s| defs.push(s));
+        let m: Option<u32> = if guarded[pc] {
+            None
+        } else {
+            match ins {
+                Instr::Bin { a, b, out, .. } => Some(opm(a, &mask, *out) | opm(b, &mask, *out)),
+                Instr::Un { a, out, .. } | Instr::Neg { a, out } | Instr::Copy { a, out } => {
+                    Some(opm(a, &mask, *out))
+                }
+                Instr::Fill { v, out } => Some(opm(v, &mask, *out)),
+                Instr::Select { cond, a, b, out } => {
+                    Some(opm(cond, &mask, *out) | opm(a, &mask, *out) | opm(b, &mask, *out))
+                }
+                Instr::Ramp { axis, .. } => Some(1u32 << *axis),
+                Instr::ConstArray { data, .. } => {
+                    Some(const_mask(&prog.tables.const_data[*data as usize]))
+                }
+                Instr::Gather { src, plan, .. } => {
+                    let srcm = match src {
+                        SrcRef::Slot(s) => mask[*s as usize],
+                        SrcRef::State(_) => u32::MAX,
+                    };
+                    Some(gather_mask(&prog.tables.plans[*plan as usize], srcm))
+                }
+                _ => None,
+            }
+        };
+        for s in defs {
+            if prog.tables.slots[s as usize].scalar {
+                continue;
+            }
+            mask[s as usize] = match m {
+                Some(x) if du.n_defs[s as usize] == 1 => x & full(s),
+                _ => full(s),
+            };
+        }
+    }
+    mask
+}
+
+/// The axes along which an inline array's elements differ (bitwise).
+fn const_mask(cd: &ConstArrayData) -> u32 {
+    let sh = &cd.shape;
+    let r = sh.len();
+    if r > MAX_RANK {
+        return u32::MAX;
+    }
+    let v = &cd.values;
+    if v.len() != sh.iter().product::<usize>() {
+        return all_bits(r);
+    }
+    let mut stride = vec![1usize; r];
+    for a in (0..r.saturating_sub(1)).rev() {
+        stride[a] = stride[a + 1] * sh[a + 1];
+    }
+    let mut m = 0u32;
+    for a in 0..r {
+        if sh[a] <= 1 {
+            continue;
+        }
+        let st = stride[a];
+        let varies = (0..v.len())
+            .any(|k| !(k / st).is_multiple_of(sh[a]) && v[k].to_bits() != v[k - st].to_bits());
+        if varies {
+            m |= 1 << a;
+        }
+    }
+    m
+}
+
+/// The output axes a gather's value can vary along, given its source's
+/// mask: a mapped axis varies where its source axis does, any axis the
+/// segments do not cover whole (a ghost zero) varies, and a broadcast axis
+/// fully covered does not.
+fn gather_mask(p: &GatherPlan, srcm: u32) -> u32 {
+    let r = p.shape.len();
+    if r > MAX_RANK || p.src_shape.len() > MAX_RANK {
+        return u32::MAX;
+    }
+    let rem: SmallVec<[usize; 4]> = (0..p.src_shape.len())
+        .filter(|a| !p.fixed_desc.iter().any(|(f, _)| f == a))
+        .collect();
+    let mut m = 0u32;
+    let mut mi = 0usize;
+    for a in 0..r {
+        let covered: usize = p.segs.get(a).map_or(0, |v| v.iter().map(|s| s.1).sum());
+        let partial = covered != p.shape[a];
+        let varies = if p.mapped[a] {
+            let sa = p.perm.get(mi).and_then(|&k| rem.get(k).copied());
+            mi += 1;
+            sa.is_none_or(|sa| srcm & (1 << sa) != 0)
+        } else {
+            false
+        };
+        if varies || partial {
+            m |= 1 << a;
+        }
+    }
+    m
+}
+
+/// The narrow-copy rewrite (module docs). Runs on the unfused program,
+/// before [`super::prune::split_output_only`] and the sinking of broadcasts.
+pub(super) fn narrow_const_broadcasts(prog: &mut TapeProgram) {
+    let cont = prog.section_range(Cadence::Continuous);
+    if cont.is_empty() || cont.start == 0 {
+        return;
+    }
+    let masks = variation_masks(prog, cont.start);
+    let du = DefUse::of(prog);
+    let guarded = prog.guarded_positions();
+    // Per defining position: the instructions to insert right after it.
+    let mut after: Vec<(usize, Vec<Instr>)> = Vec::new();
+    // Reader rewrites: (reader, full slot, replacement, as a subscript).
+    let mut rewrites: Vec<(usize, SlotId, SlotId, bool)> = Vec::new();
+    for s in 0..prog.tables.slots.len() {
+        let d = &prog.tables.slots[s];
+        let r = d.shape.len();
+        if d.scalar || r == 0 || r > MAX_RANK || du.n_defs[s] != 1 {
+            continue;
+        }
+        let def = du.first_def[s];
+        if def >= cont.start || guarded[def] {
+            continue;
+        }
+        let m = masks[s];
+        if m == all_bits(r) {
+            continue;
+        }
+        let narrow: DimU = d
+            .shape
+            .iter()
+            .enumerate()
+            .map(|(a, &n)| if m & (1 << a) != 0 { n } else { 1 })
+            .collect();
+        let n_full = d.elems();
+        let n_narrow: usize = narrow.iter().product();
+        if n_full < MIN_NARROW_RATIO * n_narrow.max(1) {
+            continue;
+        }
+        let sid = s as SlotId;
+        // Classify the readers past the defining section.
+        let mut arith: SmallVec<[usize; 4]> = SmallVec::new();
+        let mut subs: SmallVec<[usize; 4]> = SmallVec::new();
+        for &rd in &du.readers[s] {
+            let rd = rd as usize;
+            if rd < cont.start || guarded[rd] {
+                continue;
+            }
+            let ins = &prog.instrs[rd];
+            match ins {
+                Instr::Bin { out, .. }
+                | Instr::Un { out, .. }
+                | Instr::Neg { out, .. }
+                | Instr::Select { out, .. }
+                    if prog.tables.slots[*out as usize].shape == d.shape
+                        && !prog.tables.slots[*out as usize].scalar =>
+                {
+                    arith.push(rd)
+                }
+                Instr::IndexGather { src, idx, spec, .. }
+                    if *src != SrcRef::Slot(sid)
+                        && *idx == Operand::Slot(sid)
+                        && prog.tables.index_gathers[*spec as usize].shape == d.shape =>
+                {
+                    subs.push(rd)
+                }
+                Instr::DataGather { src, spec, .. }
+                    if *src != SrcRef::Slot(sid)
+                        && prog.tables.data_gathers[*spec as usize].shape == d.shape =>
+                {
+                    subs.push(rd)
+                }
+                _ => {}
+            }
+        }
+        arith.dedup();
+        subs.dedup();
+        if arith.is_empty() && subs.is_empty() {
+            continue;
+        }
+        // A broadcast gather read only by arithmetic of the call is already
+        // folded where its readers run (`super::sink`), without a box at all.
+        if subs.is_empty()
+            && matches!(prog.instrs[def], Instr::Gather { .. })
+            && du.readers[s].iter().all(|r| arith.contains(&(*r as usize)))
+            && !prog.exports.iter().any(|(_, e)| *e == sid)
+        {
+            continue;
+        }
+        let cadence = d.cadence;
+        let origin = d.origin.clone();
+        let shape = d.shape.clone();
+        let mut new_instrs = Vec::new();
+        // The narrow copy: element 0 along every axis it does not vary along.
+        let n_slot = push_slot(prog, &narrow, &origin, cadence);
+        let slice = GatherPlan {
+            fixed_desc: SmallVec::new(),
+            perm: (0..r).collect(),
+            mapped: SmallVec::from_elem(true, r),
+            segs: narrow
+                .iter()
+                .map(|&n| SmallVec::from_elem((0, n, 0), 1))
+                .collect(),
+            shape: narrow.clone(),
+            origin: origin.clone(),
+            src_shape: shape.clone(),
+            src_origin: origin.clone(),
+        };
+        new_instrs.push(Instr::Gather {
+            src: SrcRef::Slot(sid),
+            plan: push_plan(prog, slice),
+            out: n_slot,
+        });
+        for &rd in &subs {
+            rewrites.push((rd, sid, n_slot, true));
+        }
+        if !arith.is_empty() {
+            let mut fixed_desc: SmallVec<[(usize, usize); 4]> = (0..r)
+                .filter(|&a| m & (1 << a) == 0)
+                .map(|a| (a, 0usize))
+                .collect();
+            fixed_desc.sort_by_key(|x| std::cmp::Reverse(x.0));
+            let n_mapped = (0..r).filter(|&a| m & (1 << a) != 0).count();
+            let bcast = GatherPlan {
+                fixed_desc,
+                perm: (0..n_mapped).collect(),
+                mapped: (0..r).map(|a| m & (1 << a) != 0).collect(),
+                segs: shape
+                    .iter()
+                    .map(|&n| SmallVec::from_elem((0, n, 0), 1))
+                    .collect(),
+                shape: shape.clone(),
+                origin: origin.clone(),
+                src_shape: narrow.clone(),
+                src_origin: origin.clone(),
+            };
+            // One broadcast per reader: `super::sink` places each just before
+            // its reader, whose fused group folds it. A broadcast shared by
+            // readers in different groups would be written whole at the
+            // first and kept live to the last.
+            let plan = push_plan(prog, bcast);
+            for &rd in &arith {
+                let g_slot = push_slot(prog, &shape, &origin, cadence);
+                new_instrs.push(Instr::Gather {
+                    src: SrcRef::Slot(n_slot),
+                    plan,
+                    out: g_slot,
+                });
+                rewrites.push((rd, sid, g_slot, false));
+            }
+        }
+        after.push((def, new_instrs));
+    }
+    if after.is_empty() {
+        return;
+    }
+    // Rewrite the readers first: positions are still the old ones.
+    for (rd, from, to, as_sub) in rewrites {
+        let replace = |o: &mut Operand| {
+            if *o == Operand::Slot(from) {
+                *o = Operand::Slot(to);
+            }
+        };
+        match &mut prog.instrs[rd] {
+            Instr::Bin { a, b, .. } => {
+                replace(a);
+                replace(b);
+            }
+            Instr::Un { a, .. } | Instr::Neg { a, .. } => replace(a),
+            Instr::Select { cond, a, b, .. } => {
+                replace(cond);
+                replace(a);
+                replace(b);
+            }
+            Instr::IndexGather { idx, .. } => {
+                debug_assert!(as_sub);
+                replace(idx);
+            }
+            Instr::DataGather { spec, .. } => {
+                debug_assert!(as_sub);
+                // The spec may be shared: rewrite a copy of it.
+                let mut sp = prog.tables.data_gathers[*spec as usize].clone();
+                sp.subs.iter_mut().for_each(replace);
+                *spec = prog.tables.data_gathers.len() as u32;
+                prog.tables.data_gathers.push(sp);
+            }
+            _ => unreachable!("only classified readers are rewritten"),
+        }
+    }
+    after.sort_by_key(|(d, _)| *d);
+    let mut merged: Vec<(usize, Vec<Instr>)> = Vec::new();
+    for (d, extra) in after {
+        match merged.last_mut() {
+            Some((ld, v)) if *ld == d => v.extend(extra),
+            _ => merged.push((d, extra)),
+        }
+    }
+    let edits = merged.into_iter().map(|(d, extra)| {
+        let mut body = Vec::with_capacity(extra.len() + 1);
+        body.push((prog.instrs[d].clone(), d));
+        body.extend(extra.into_iter().map(|i| (i, d)));
+        (d..d + 1, body)
+    });
+    let edits: Vec<_> = edits.collect();
+    prog.splice(edits);
+}
+
+fn push_slot(prog: &mut TapeProgram, shape: &[usize], origin: &[i64], cadence: Cadence) -> SlotId {
+    let id = prog.tables.slots.len() as SlotId;
+    prog.tables.slots.push(SlotDesc {
+        shape: shape.iter().copied().collect(),
+        origin: origin.iter().copied().collect(),
+        scalar: false,
+        cadence,
+        storage: u32::MAX,
+    });
+    id
+}
+
+fn push_plan(prog: &mut TapeProgram, plan: GatherPlan) -> u32 {
+    let ix = prog.tables.plans.len() as u32;
+    prog.tables.plans.push(plan);
+    ix
+}
