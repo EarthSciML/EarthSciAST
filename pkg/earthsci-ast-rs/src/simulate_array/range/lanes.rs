@@ -674,6 +674,8 @@ impl LaneProgram {
 struct Rewriter<'a> {
     /// The index-set name of each axis of each state and array observed.
     axes: &'a HashMap<String, Vec<Option<String>>>,
+    /// Report a read that would need an axis to stay whole in each lane.
+    off_cell: &'a mut dyn FnMut(&str, usize),
     /// The states and state-dependent observeds that become lane blocks.
     lane_vars: &'a HashSet<String>,
     /// The scalar observeds that depend on a state or on `t`: one value per
@@ -1090,6 +1092,7 @@ impl Rewriter<'_> {
                         Some(set) => {
                             let own = self.own_set(s, sc).as_deref() == Some(set);
                             if !own {
+                                (self.off_cell)(&root, d);
                                 return self.refuse(format_args!(
                                     "reads `{v}` off its own lane's cell along `{set}`, which is \
                                      not {} locality",
@@ -1303,6 +1306,7 @@ impl Rewriter<'_> {
         }
         let ranges = f.ranges.clone().unwrap_or_default();
         let mut binds = Vec::with_capacity(outs.len());
+        let mut guards = Vec::new();
         for (d, o) in outs.iter().enumerate() {
             let Some([lo, hi]) = crate::types::region_bounds(&region[d]) else {
                 return self.refuse("holds a makearray with a symbolic region bound");
@@ -1333,12 +1337,29 @@ impl Rewriter<'_> {
                     let Expr::Variable(x) = &subs[d] else {
                         return self.refuse("subscripts a makearray at a computed position");
                     };
-                    OutBind::At(sc.alias(x).cloned().unwrap_or_else(|| subs[d].clone()))
+                    let sub = sc.alias(x).cloned().unwrap_or_else(|| subs[d].clone());
+                    let extent = sc.inner_extent(x).map(|(_, extent)| extent);
+                    if extent.is_none_or(|(start, _)| start < lo) {
+                        guards.push(op_node(">=", vec![sub.clone(), Expr::Integer(lo)]));
+                    }
+                    if extent.is_none_or(|(_, stop)| stop > hi) {
+                        guards.push(op_node("<=", vec![sub.clone(), Expr::Integer(hi)]));
+                    }
+                    OutBind::At(sub)
                 }
             };
             binds.push((o.clone(), b));
         }
-        self.faq_at(f, binds, sc)
+        let value = self.faq_at(f, binds, sc)?;
+        // Scalarizing an array FAQ must keep its evaluation within its
+        // original output ranges. A per-cell makearray can evaluate a
+        // scalar region value even at cells outside that region.
+        let guard = match guards.as_slice() {
+            [] => return Ok(value),
+            [guard] => guard.clone(),
+            _ => op_node("and", guards),
+        };
+        Ok(op_node("ifelse", vec![guard, value, Expr::Number(0.0)]))
     }
 
     /// Whether the range `r` runs over the whole lane set `set`: `from` it,
@@ -1882,11 +1903,13 @@ fn rewrite(
     sizes: &HashMap<String, i64>,
     cells: bool,
     capacity: i64,
+    off_cell: &mut dyn FnMut(&str, usize),
 ) -> RResult<Rewritten> {
     let (lane_vars, dependent) = (&timing.lane_vars, &timing.dependent);
     let lane = fresh_lane_symbol(compiled, lane_rules);
     let mut rw = Rewriter {
         axes,
+        off_cell,
         lane_vars,
         lane_scalars: &timing.lane_scalars,
         timed: timing.timed,
@@ -2255,6 +2278,9 @@ pub(super) fn build(
     // for), which the rewrite reads by index-set name. One with no axes
     // recorded anywhere that is defined whole by an array `faq` (a
     // derivative the planner writes) has those its output runs over.
+    // Keep the positional layout of partially inferred observeds available
+    // for columns whose readers cannot use an inferred lane axis.
+    let mut original_axes = HashMap::new();
     for rule in &compiled.observed_rules {
         let var = observed_var(rule);
         if !axes.get(var).is_none_or(Vec::is_empty) {
@@ -2268,6 +2294,14 @@ pub(super) fn build(
             AlgebraicRule::Scalar { body, .. } if !named => faq_output_sets(body, &sizes, &axes),
             _ => None,
         };
+        if !cells_mode
+            && from_faq
+                .as_ref()
+                .is_some_and(|a| a.iter().any(Option::is_none))
+            && let Some(table) = table
+        {
+            original_axes.insert(var.to_string(), table);
+        }
         let found = from_faq.or_else(|| table.map(|a| a.iter().cloned().map(Some).collect()));
         if let Some(a) = found {
             axes.insert(var.to_string(), a);
@@ -2331,11 +2365,12 @@ pub(super) fn build(
     // reads), one value per call; the program then serves a batch at one
     // time only, and a batch at mixed times is an error naming why.
     let no_hoist = lane_dependent(compiled);
-    let lane_rules = lane_forms(compiled, &no_hoist, &axes, &sizes);
     let cap = capacity as i64;
-    let rewrite_with = |timed: bool, whole: &HashSet<String>| {
+    let mut lane_rules = lane_forms(compiled, &no_hoist, &axes, &sizes);
+    let mut rewrite_with = |timed: bool, whole: &HashSet<String>| loop {
         let timing = Timing::new(compiled, &lane_rules, &axes, timed, scalar_lanes, whole);
-        rewrite(
+        let mut keep_whole = None;
+        let result = rewrite(
             compiled,
             &lane_rules,
             &axes,
@@ -2345,7 +2380,25 @@ pub(super) fn build(
             &sizes,
             cells_mode,
             cap,
-        )
+            &mut |var, axis| {
+                if timed
+                    && keep_whole.is_none()
+                    && !timing.state.contains(var)
+                    && let Some(original) = original_axes.get(var).and_then(|a| a.get(axis))
+                    && !sets.contains(original)
+                {
+                    keep_whole = Some((var.to_string(), axis, original.clone()));
+                }
+            },
+        );
+        // A column can compute a state-free observed at its own time over
+        // the full extent of an inferred axis when a reader needs other
+        // cells. Keep the other inferred axes and try the rewrite again.
+        let Some((var, axis, original)) = keep_whole else {
+            return result;
+        };
+        axes.get_mut(&var).expect("an inferred observed axis")[axis] = Some(original);
+        lane_rules = lane_forms(compiled, &no_hoist, &axes, &sizes);
     };
     let (rw, timing) = if reads_t(compiled) {
         per_lane_times(compiled, &no_hoist, |whole| rewrite_with(true, whole)).or_else(|why| {
