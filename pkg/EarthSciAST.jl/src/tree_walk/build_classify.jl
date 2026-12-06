@@ -1052,6 +1052,62 @@ function _plan_observed_slots(
     return (; defs, inline, n_inlined = n_total - length(defs))
 end
 
+# Collect free reads of observed names into one result set per definition.
+# Visit the expression DAG parents first so a shared child can combine its
+# incoming scopes. A name is shadowed there only if every incoming path binds it.
+function _observed_dependencies(body::ASTExpr, obs::Dict{String, ASTExpr})
+    if body isa VarExpr
+        return haskey(obs, body.name) ? String[body.name] : String[]
+    end
+    body isa OpExpr || return String[]
+
+    postorder = OpExpr[]
+    seen = Base.IdSet{OpExpr}()
+    function visit(e)
+        e isa OpExpr || return nothing
+        e in seen && return nothing
+        push!(seen, e)
+        foreach_child(visit, e)
+        push!(postorder, e)
+        return nothing
+    end
+    visit(body)
+
+    refs = Set{String}()
+    unbound = Set{String}()
+    incoming = IdDict{OpExpr, Set{String}}(body => unbound)
+    for e in Iterators.reverse(postorder)
+        bound = pop!(incoming, e)
+        # As in `free_variables`, this node's wrt is outside its own scope.
+        w = e.wrt
+        if w !== nothing && haskey(obs, w) && !(w in bound)
+            push!(refs, w)
+        end
+        inner = bound
+        if _binds_any(e, obs)
+            for name in _bound_symbols(e)
+                haskey(obs, name) && !(name in inner) || continue
+                inner === bound && (inner = copy(bound))
+                push!(inner, name)
+            end
+        end
+        foreach_child(e) do child
+            if child isa VarExpr
+                name = child.name
+                haskey(obs, name) && !(name in inner) && push!(refs, name)
+            elseif child isa OpExpr
+                prior = get(incoming, child, nothing)
+                if prior === nothing
+                    incoming[child] = inner
+                elseif prior !== inner && !isempty(prior)
+                    incoming[child] = isempty(inner) ? inner : intersect(prior, inner)
+                end
+            end
+        end
+    end
+    return collect(refs)
+end
+
 # Resolve observed-into-observed substitutions in dependency order. After
 # this runs, no RHS in the returned dict contains another observed
 # variable as a free variable — so inlining observed names into a
@@ -1065,17 +1121,11 @@ end
 # references by-name — this resolved map then covers only the non-slot names.
 function _resolve_observed(obs::Dict{String, ASTExpr})
     # Read dependencies from the original RHSs before inserting any observed
-    # bodies. The scoped free-variable walk descends through faq bodies and
-    # ignores local loop variables even if their names match an observed.
-    free_by_expr = IdDict{OpExpr, Set{String}}()
-    deps = Dict{String, Vector{String}}()
-    for (name, body) in obs
-        refs = body isa OpExpr ? _free_variables_dag(body, free_by_expr) : free_variables(body)
-        deps[name] = String[n for n in refs if haskey(obs, n)]
-    end
+    # bodies, so substitution keeps each resolved producer shared by its readers.
+    deps = Dict(name => _observed_dependencies(body, obs) for (name, body) in obs)
     names = sort!(collect(keys(obs)))
     order = _dependency_order(
-        names, name -> deps[name];
+        names, deps;
         on_cycle = _ -> throw(
             TreeWalkError("E_TREEWALK_OBSERVED_CYCLE", join(names, ","))
         )

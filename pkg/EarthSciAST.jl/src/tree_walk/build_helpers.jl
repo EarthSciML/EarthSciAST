@@ -151,6 +151,32 @@ function _dependency_order(names, deps::F; on_cycle::G) where {F, G}
     return order
 end
 
+# When dependencies are already stored, use the output vector as a FIFO of
+# ready names. Visit each edge once, with ties driven by the input name order.
+function _dependency_order(names, deps::AbstractDict; on_cycle)
+    dependents = Dict{String, Vector{String}}()
+    pending = Dict{String, Int}()
+    order = String[]
+    for name in names
+        upstream = deps[name]
+        pending[name] = length(upstream)
+        isempty(upstream) && push!(order, name)
+        for dep in upstream
+            push!(get!(Vector{String}, dependents, dep), name)
+        end
+    end
+    cursor = 1
+    while cursor <= length(order)
+        for name in get(dependents, order[cursor], ())
+            pending[name] -= 1
+            iszero(pending[name]) && push!(order, name)
+        end
+        cursor += 1
+    end
+    length(order) == length(names) || on_cycle(Set(order))
+    return order
+end
+
 # True iff `e` is a `const`-op node (build-time literal data — a vertex ring
 # array, a source field). Its value lives in `e.value`, not `e.args`.
 _is_const_op(e) = e isa OpExpr && (e::OpExpr).op == "const"

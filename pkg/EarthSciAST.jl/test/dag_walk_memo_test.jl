@@ -145,6 +145,44 @@ const _CHAIN_ICS = Dict("M.psi[1]" => 1.0, "M.psi[2]" => 2.0, "M.psi[3]" => 3.0)
         @test resolved["a"].expr_body.args[2] === loop.expr_body.args[2]
     end
 
+    @testset "a shared node is free if any path leaves its name unbound" begin
+        shared = _op("+", _v("i"), _v("j"))
+        fold(index) = _op(
+            "faq"; output_idx = Any[], ranges = Dict{String, Any}(index => [1, 2]),
+            expr_body = shared
+        )
+        folded_i = fold("i")
+        folded_j = fold("j")
+        obs = Dict{String, ESM.ASTExpr}("i" => _n(2.0), "j" => _n(3.0))
+        @test ESM._observed_dependencies(_op("+", folded_i, fold("i")), obs) == ["j"]
+        @test Set(ESM._observed_dependencies(_op("+", folded_i, folded_j), obs)) == Set(["i", "j"])
+    end
+
+    @testset "wide expressions do not retain subtree name sets" begin
+        body = _op("+", (_v("x$i") for i in 1:4096)...)
+        for _ in 1:40
+            body = _op("*", body, _n(2.0))
+        end
+        obs = Dict{String, ESM.ASTExpr}("wide" => body)
+        @test ESM._resolve_observed(obs)["wide"] === body
+        @test (@allocated ESM._resolve_observed(obs)) < 2^21
+    end
+
+    @testset "reverse-ordered alias chain is traversed once" begin
+        names = ["a" * lpad(string(i), 4, '0') for i in 1:2048]
+        deps = Dict(names[i] => [names[i + 1]] for i in 1:(length(names) - 1))
+        deps[last(names)] = String[]
+        visits = Ref(0)
+        counted_names = ((visits[] += 1; name) for name in names)
+        @test ESM._dependency_order(counted_names, deps; on_cycle = _ -> error("unexpected cycle")) == reverse(names)
+        @test visits[] == length(names)
+
+        terminal = _v("state")
+        obs = Dict{String, ESM.ASTExpr}(name => _v(only(deps[name])) for name in names[1:(end - 1)])
+        obs[last(names)] = terminal
+        @test all(e -> e === terminal, values(ESM._resolve_observed(obs)))
+    end
+
     @testset "depth-32 doubling chain through the build" begin
         # Same trigger driven through the full build path, including
         # `_split_observed_and_derivatives`. o32 = 2^32 · x,
