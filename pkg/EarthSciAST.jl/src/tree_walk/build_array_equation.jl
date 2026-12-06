@@ -459,7 +459,8 @@ function _unwrap_identity_gather(
     )
     # The gather must be the IDENTITY one the fill synthesizer emits — this
     # equation's own loop symbols, in order. Anything else is a real reindex.
-    prod = _identity_gather_operand(rhs, idx_names)
+    rhs isa OpExpr && rhs.op == "index" && length(rhs.args) == length(idx_names) + 1 || return rhs
+    prod = rhs.args[1]
     (prod isa OpExpr && _is_faq_op((prod::OpExpr).op)) || return rhs
     a = prod::OpExpr
     a.expr_body === nothing && return rhs
@@ -468,6 +469,10 @@ function _unwrap_identity_gather(
     nd = length(idx_names)
     aout = _output_idx_strings(a)
     length(aout) == nd || return rhs
+    for d in eachindex(aout)
+        coord = _faq_coordinate(aranges, aout[d], rhs.args[d + 1])
+        coord isa VarExpr && coord.name == idx_names[d] || return rhs
+    end
     # Rename the producer's own output symbols onto this equation's loops. A loop
     # name colliding with one of the producer's CONTRACTED symbols would capture
     # it, so decline rather than rename into a capture.
@@ -852,11 +857,16 @@ function _gather_nested_faqs_at_cell(
         r = _ranges_dict(o)
         all(n -> haskey(r, n) && haskey(ranges_dict, n) && r[n] == ranges_dict[n], idx_names)
     end
-    return _wrap_bare_array_refs(
-        body, Set{String}(), idx_names;
-        wrap_node = same_box,
-        stop_node = e -> _is_array_producer(e) || e.op in _SELF_INDEXED_OPS
-    )
+    coords = ASTExpr[VarExpr(n) for n in idx_names]
+    function at_cell(e, _)
+        if same_box(e)
+            # The surrounding loop holds coordinates, whereas index reads the
+            # position in this computed array, including on a shifted range.
+            return OpExpr("index", ASTExpr[e; _faq_positions_at_coordinates(e, coords)])
+        end
+        return _is_array_producer(e) || e.op in _SELF_INDEXED_OPS ? e : nothing
+    end
+    return _read_at_cell((v, _) -> v, at_cell, body; elementwise = false, inner = Returns(false))
 end
 
 # ---- The array-equation cascade ----
@@ -1585,10 +1595,13 @@ function _beta_identity_gather(rhs::ASTExpr, idx_names::Vector{String})
         return nothing
     aout = _output_idx_strings(a)
     length(aout) == nd || return nothing
-    isempty(_contracted_index_names(_ranges_dict(a), aout)) || return nothing
+    ranges = _ranges_dict(a)
+    isempty(_contracted_index_names(ranges, aout)) || return nothing
     ren = Dict{String, ASTExpr}()
     for d in 1:nd
-        aout[d] == idx_names[d] || (ren[aout[d]] = VarExpr(idx_names[d]))
+        coord = _faq_coordinate(ranges, aout[d], VarExpr(idx_names[d]))
+        coord isa VarExpr && coord.name == aout[d] && continue
+        ren[aout[d]] = coord
     end
     return isempty(ren) ? a.expr_body : _sub_preserving(a.expr_body, ren)
 end
@@ -1604,9 +1617,10 @@ function _makearray_region_rhs(
     if _is_array_producer(val)
         v = val::OpExpr
         rank = _producer_rank(v)
-        sel = loops[_region_value_axes(rank, nd, d -> box[d][1] == box[d][2])]
-        length(sel) == rank || return nothing
-        return OpExpr("index", ASTExpr[v, (VarExpr(l) for l in sel)...])
+        axes = _region_value_axes(rank, nd, d -> box[d][1] == box[d][2])
+        length(axes) == rank || return nothing
+        positions = _region_faq_positions(v, ASTExpr[VarExpr(l) for l in loops], box, axes)
+        return OpExpr("index", ASTExpr[v; positions])
     end
     return val
 end

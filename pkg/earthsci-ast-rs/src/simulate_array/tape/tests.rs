@@ -1477,6 +1477,69 @@ fn scan_micro_ops(prog: &TapeProgram) -> usize {
         .count()
 }
 
+/// Adjacent face reads close the same column prefix over the horizontal
+/// index. The prefix is evaluated once; both vertical subscripts still
+/// select their own value, including the clamped first face.
+#[test]
+fn two_projections_share_the_closed_column_prefix() {
+    let u = ix("u", vec![json!("j"), json!("s")]);
+    let column = json!({
+        "op": "faq", "args": ["u"], "output_idx": ["k"], "ranges": {"k": [1, 8], "s": [1, 8]},
+        "reduce": "+", "filter": op("<=", vec![json!("s"), json!("k")]),
+        "expr": op("*", vec![u.clone(), plus(u, json!(1))])
+    });
+    let previous = op("max", vec![json!(1), minus(json!("i"), json!(1))]);
+    let diff = minus(idx(column.clone(), &[json!("i")]), idx(column, &[previous]));
+    let doc = document(
+        "closed_column_prefix",
+        json!({"cols": {"kind": "interval", "size": 3}, "lev": {"kind": "interval", "size": 8}}),
+        json!({
+            "variables": {"u": {"type": "unknown", "shape": ["cols", "lev"]}},
+            "equations": [{"lhs": {"op": "D", "args": ["u"], "wrt": "t"},
+                "rhs": faq(&["j", "i"], json!({"j": [1, 3], "i": [1, 8]}), diff)}]
+        }),
+    );
+    let prog = ab_check(doc, -3.0, 3.0);
+    assert_eq!(opcount(&prog, "Scan") + scan_micro_ops(&prog), 1);
+}
+
+#[test]
+fn closed_faq_reuse_respects_rule_precision() {
+    // The filter captures j. The FAQ's children are all leaves, so rebuilding
+    // the parsed operators for precision inference still leaves equal closures.
+    // The Float32 rule rounds 16_777_217, while the Float64 rule preserves it.
+    let column = json!({
+        "op": "faq", "args": [], "output_idx": ["k"], "ranges": {"k": [1, 2]},
+        "expr": 16_777_217, "filter": "j"
+    });
+    let rhs = faq(
+        &["j", "i"],
+        json!({"j": [1, 2], "i": [1, 2]}),
+        idx(column, &[json!("i")]),
+    );
+    let file = typed(document(
+        "closed_faq_precision",
+        json!({"cols": {"kind": "interval", "size": 2}, "lev": {"kind": "interval", "size": 2}}),
+        json!({
+            "variables": {
+                "u32": {"type": "unknown", "shape": ["cols", "lev"], "element_type": "Float32"},
+                "u64": {"type": "unknown", "shape": ["cols", "lev"], "element_type": "Float64"}
+            },
+            "equations": [
+                {"lhs": {"op": "D", "args": ["u32"], "wrt": "t"}, "rhs": rhs.clone()},
+                {"lhs": {"op": "D", "args": ["u64"], "wrt": "t"}, "rhs": rhs}
+            ]
+        }),
+    ));
+    let env = crate::precision_infer::env_of_file(&file).expect("precision environment");
+    let annotated = crate::precision_infer::annotated(&file)
+        .expect("precision inference")
+        .expect("the fixture declares element types");
+    let _env = env.enter();
+    let compiled = ArrayCompiled::from_file(&annotated).expect("fixture compiles");
+    ab(&compiled, &no_params());
+}
+
 /// A scan joins the fused group that computes its source, and the scan's
 /// readers join it too (the identity read of the scanned observed and its
 /// export no longer split the group). Scans longer than the executor's
@@ -3223,6 +3286,44 @@ fn ab_index_gather_unstructured() {
     let spec = &prog.tables.index_gathers[0];
     assert_eq!(spec.axes[..], [GatherAxis::Data]);
     assert_eq!(&spec.shape[..], &[3, n as usize], "the promoted (k, i) box");
+}
+
+#[test]
+fn index_gather_keeps_broadcast_subscripts_materialized() {
+    // This box makes row[c] a chunk gather with strides [1, 0]:
+    // the per-cell indices are broadcast across levels.
+    let (cells, levels, rows) = (10, 12, 3);
+    let row = ix("row", vec![json!("c")]);
+    let doc = json!({
+        "esm": "2.0.0",
+        "metadata": {"name": "tape_broadcast_subscript"},
+        "models": {"M": {
+            "variables": {
+                "u": {"type": "unknown", "shape": ["c", "l"]},
+                "row": {"type": "unknown", "shape": ["c"]},
+                "table": {"type": "unknown", "shape": ["r", "l"]}
+            },
+            "equations": [
+                d_eq_over("row", &["c"], json!({"c": [1, cells]}), json!(0)),
+                d_eq_over("table", &["r", "l"], json!({"r": [1, rows], "l": [1, levels]}), json!(0)),
+                d_eq_over("u", &["c", "l"], json!({"c": [1, cells], "l": [1, levels]}),
+                    op("*", vec![
+                        plus(ix("u", vec![json!("c"), json!("l")]), row.clone()),
+                        ix("table", vec![row, json!("l")]),
+                    ]))
+            ]
+        }}
+    });
+    let compiled = compile(doc.clone());
+    let (prog, _) = taped(compiled.build_tape_layout(&HashSet::new(), Some(superop_cfg()), false));
+    // Check before execution: folding a gather onto the short row input
+    // can read past the end of that input.
+    assert_eq!(
+        opcount(&prog, "IndexGather"),
+        1,
+        "the broadcast subscript needs a materialized gather"
+    );
+    ab_check(doc, 1.0, 3.0);
 }
 
 /// A two-axis source with one data subscript and one affine axis

@@ -186,8 +186,12 @@ mod imp {
         end: Option<f64>,
         duration: Option<String>,
     ) -> Res {
+        #[allow(clippy::needless_update)]
         let options = earthsci_integrator_planner::Options {
             time: interval(&run_config, start, end, duration)?,
+            // Every other planner option keeps its default (EarthSciIntegrator
+            // 0.5.0 has none; main adds `validate`, D188).
+            ..Default::default()
         };
         let t0 = Instant::now();
         println!("Planning {}", run_config.display());

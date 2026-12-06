@@ -155,6 +155,8 @@ jobs:
     defaults:
       run:
         working-directory: pkg/EarthSciAST.jl
+    env:
+      JULIA_CPU_TARGET: generic
     steps:
       - uses: actions/checkout@v7
 
@@ -196,12 +198,12 @@ jobs:
       # bounds that drift: main's first run of each week misses, falls back to
       # the newest depot through `restore-keys`, and saves a fresh one; the
       # old week's entry goes unread and GitHub evicts it after seven days.
-      # Bump `v2` by hand to discard every depot at once.
+      # Bump the cache version by hand to discard every depot at once.
       - name: Cache key
         id: depot-key
         run: |
-          echo "key=julia-depot-v2-${{ runner.os }}-${{ steps.setup-julia.outputs.julia-version }}-${{ hashFiles('pkg/EarthSciAST.jl/Project.toml') }}-$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
-          echo "prefix=julia-depot-v2-${{ runner.os }}-${{ steps.setup-julia.outputs.julia-version }}-" >> "$GITHUB_OUTPUT"
+          echo "key=julia-depot-v3-generic-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-julia.outputs.julia-version }}-${{ hashFiles('pkg/EarthSciAST.jl/Project.toml') }}-$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+          echo "prefix=julia-depot-v3-generic-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-julia.outputs.julia-version }}-" >> "$GITHUB_OUTPUT"
 
       - name: Restore Julia depot
         id: julia-depot
@@ -261,6 +263,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.julia == 'true'
     timeout-minutes: 30
+    env:
+      JULIA_CPU_TARGET: generic
     steps:
       - uses: actions/checkout@v7
 
@@ -274,8 +278,8 @@ jobs:
       - name: Cache key
         id: depot-key
         run: |
-          echo "key=julia-depot-v2-${{ runner.os }}-${{ steps.setup-julia.outputs.julia-version }}-${{ hashFiles('pkg/EarthSciAST.jl/Project.toml') }}-$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
-          echo "prefix=julia-depot-v2-${{ runner.os }}-${{ steps.setup-julia.outputs.julia-version }}-" >> "$GITHUB_OUTPUT"
+          echo "key=julia-depot-v3-generic-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-julia.outputs.julia-version }}-${{ hashFiles('pkg/EarthSciAST.jl/Project.toml') }}-$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+          echo "prefix=julia-depot-v3-generic-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-julia.outputs.julia-version }}-" >> "$GITHUB_OUTPUT"
 
       - name: Restore Julia depot
         uses: actions/cache/restore@v6
@@ -458,7 +462,6 @@ jobs:
         uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ matrix.rust }}
-          components: rustfmt, clippy
 
       # Registry + git checkouts ONLY -- deliberately NOT `target`.
       #
@@ -481,17 +484,15 @@ jobs:
       # part actually worth keeping. Compile time is unchanged: these builds
       # were already cold on every run.
       #
-      # (Note that `hashFiles` resolves to the empty string here -- Cargo.lock
-      # is gitignored for this library crate -- so the key is effectively the
-      # restore-key. Harmless for a download cache; it is why the entry is
-      # rewritten on every run.)
+      # This library has no tracked Cargo.lock. Key the download cache on
+      # dependency declarations, including the nested workspace manifests.
       - name: Cache Rust dependencies
         uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-          key: ${{ runner.os }}-cargo-${{ matrix.rust }}-${{ hashFiles('pkg/earthsci-ast-rs/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-${{ matrix.rust }}-${{ hashFiles('pkg/earthsci-ast-rs/**/Cargo.toml', 'pkg/earthsci-narrative/Cargo.toml') }}
           restore-keys: |
             ${{ runner.os }}-cargo-${{ matrix.rust }}-
 
@@ -503,7 +504,7 @@ jobs:
       # them, so the library compiles once. (The integrator-only build of the
       # tool is linted in lint.yml, off this job's critical path.)
       - name: Build Rust library and CLI binary
-        run: cargo build --workspace --verbose
+        run: cargo build --workspace --verbose --timings
 
       # A consumer that only builds problems (EarthSciIntegrator's planner)
       # depends on the crate with `default-features = false`, so the library
@@ -528,19 +529,31 @@ jobs:
           # it shares this workspace's target directory.
           cargo build --target wasm32-unknown-unknown --manifest-path wasm/Cargo.toml --target-dir target --verbose
 
+      - name: Resolve WebAssembly test runner version
+        if: matrix.rust == 'stable'
+        id: wasm-bindgen
+        run: |
+          # The runner must match the crate version in the generated lockfile.
+          version=$(awk '/^name = "wasm-bindgen"$/{getline; print; exit}' Cargo.lock | grep -oE '[0-9]+\.[0-9]+\.[0-9]+')
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Restore WebAssembly test runner
+        if: matrix.rust == 'stable'
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/wasm-test-runner
+          key: ast-wasm-test-runner-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.wasm-bindgen.outputs.version }}
       - name: Run WASM test suite
         if: matrix.rust == 'stable'
         env:
           RUSTFLAGS: --cfg getrandom_backend="wasm_js"
+          WASM_BINDGEN_VERSION: ${{ steps.wasm-bindgen.outputs.version }}
         run: |
-          # `wasm-bindgen-test-runner` must match the resolved `wasm-bindgen`
-          # crate version exactly (it checks a schema version), so read the
-          # version from Cargo.lock — written by the build steps above — and
-          # install the matching runner. Node (preinstalled on the runner) drives
-          # it via the `runner` set in .cargo/config.toml.
-          wb=$(awk '/^name = "wasm-bindgen"$/{getline; print}' Cargo.lock | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)
-          echo "Installing wasm-bindgen-cli $wb to match the crate"
-          cargo install wasm-bindgen-cli --version "$wb"
+          root="$RUNNER_TEMP/wasm-test-runner"
+          if [[ ! -x "$root/bin/wasm-bindgen-test-runner" ]]; then
+            cargo install wasm-bindgen-cli --bin wasm-bindgen-test-runner --version "$WASM_BINDGEN_VERSION" --locked --root "$root"
+          fi
+          export PATH="$root/bin:$PATH"
           # Builds only the library + tests/wasm_suite.rs (a wasm32-gated target),
           # NOT the native-only unit/integration tests (filesystem / tempfiles /
           # native s2 C++ kernel), which cannot compile for wasm32.
@@ -577,9 +590,9 @@ jobs:
         # (MSRV 1.91, through zarrs), so the MSRV leg runs diffsol only.
         run: |
           if [ "${{ matrix.rust }}" = "1.89.0" ]; then
-            cargo test --verbose --workspace --features "$FEATURES"
+            cargo test --verbose --timings --workspace --features "$FEATURES"
           else
-            cargo test --verbose --workspace --features "$FEATURES,$FEATURES_ESIO"
+            cargo test --verbose --timings --workspace --features "$FEATURES,$FEATURES_ESIO"
           fi
 
       # The narrative crate (pkg/earthsci-narrative) prints its equations with
@@ -638,6 +651,15 @@ jobs:
       - name: Generate Rust documentation
         if: matrix.rust == 'stable'
         run: cargo doc --no-deps --workspace --features "$FEATURES,$FEATURES_ESIO"
+
+      - name: Upload Cargo build timings
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: cargo-timings-${{ matrix.rust }}
+          path: pkg/earthsci-ast-rs/target/cargo-timings/cargo-timing-*.html
+          retention-days: 7
+          if-no-files-found: ignore
 
   go-tests:
     runs-on: ubuntu-latest
@@ -729,6 +751,8 @@ jobs:
     # Julia batches the inline-test tiers in one process per compiler, but the
     # conformance producers still need headroom for cold builds.
     timeout-minutes: 90
+    env:
+      JULIA_CPU_TARGET: generic
     steps:
       - uses: actions/checkout@v7
 
@@ -757,40 +781,32 @@ jobs:
         with:
           toolchain: ${{ env.RUST_VERSION }}
 
-      - name: Cache dependencies
-        uses: actions/cache@v6
+      - name: Conformance dependency cache key
+        id: conformance-cache-key
+        env:
+          JULIA_VERSION_RESOLVED: ${{ steps.setup-julia.outputs.julia-version }}
+          PYTHON_VERSION_RESOLVED: ${{ steps.setup-python.outputs.python-version }}
+          DEPS: ${{ hashFiles('pkg/EarthSciAST.jl/Project.toml', 'pkg/EarthSciAST.jl/scripts/compiler_agreement_env/Project.toml', 'pkg/EarthSciAST.jl/scripts/pde_sim_adapter/Project.toml', 'pkg/earthsci-ast-py/pyproject.toml', 'pkg/earthsci-ast-rs/**/Cargo.toml') }}
+        run: |
+          prefix="ast-standard-v1-$RUNNER_OS-$RUNNER_ARCH-$JULIA_VERSION_RESOLVED-$PYTHON_VERSION_RESOLVED-$DEPS"
+          echo "prefix=$prefix" >> "$GITHUB_OUTPUT"
+          echo "key=$prefix-$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+      - name: Restore conformance dependencies
+        id: conformance-cache
+        uses: actions/cache/restore@v6
         with:
-          path: |
-            ~/.julia
+          # setup-node caches npm downloads; npm ci replaces node_modules.
+          path: &conformance-cache |
+            ~/.julia/artifacts
+            ~/.julia/packages
+            ~/.julia/registries
+            ~/.julia/compiled
+            ~/.julia/scratchspaces
             ~/.cache/pip
             ~/.cargo/registry
             ~/.cargo/git
-            pkg/earthsci-ast-ts/node_modules
-          # The adapter environments are hashed as well as the packages. The
-          # compiler-agreement and inline-test adapters share
-          # pkg/EarthSciAST.jl/scripts/compiler_agreement_env. That file is not
-          # under `pkg/*/Project.toml`, so without it here the key does not move
-          # when a dependency is added to it: the run restores a depot that
-          # predates that dependency, resolves and precompiles it, then hits the
-          # exact key and saves nothing — paying the same precompile on every
-          # run, forever.
-          #
-          # Its `mtk` sibling (scripts/compiler_agreement_mtk_env) is NOT hashed
-          # here, and must not be: `--compiler mtk` is not run by this workflow
-          # any more. It has its own job, its own depot cache and its own key in
-          # .github/workflows/mtk-compiler.yml, which is also where
-          # ModelingToolkit and OrdinaryDiffEqNonlinearSolve now live. Taking
-          # those two out of the shared project is what stopped every Julia
-          # stage here precompiling the SciML symbolic stack for a compiler none
-          # of them names.
-          #
-          # The key also carries the RESOLVED Julia, Node and Python versions.
-          # The env above names aliases, so when one moves (a new Julia LTS, say)
-          # a key without them would exact-hit a depot compiled for the old
-          # release, recompile everything and never save the new one.
-          key: ${{ runner.os }}-conformance-jl${{ steps.setup-julia.outputs.julia-version }}-node${{ steps.setup-node.outputs.node-version }}-py${{ steps.setup-python.outputs.python-version }}-${{ hashFiles('pkg/*/Project.toml', 'pkg/EarthSciAST.jl/scripts/compiler_agreement_env/Project.toml', 'pkg/*/package*.json', 'pkg/*/pyproject.toml', 'pkg/*/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-conformance-jl${{ steps.setup-julia.outputs.julia-version }}-node${{ steps.setup-node.outputs.node-version }}-py${{ steps.setup-python.outputs.python-version }}-
+          key: ${{ steps.conformance-cache-key.outputs.key }}
+          restore-keys: ${{ steps.conformance-cache-key.outputs.prefix }}-
 
       # Install dependencies for all languages
       - name: Install Julia dependencies
@@ -835,6 +851,13 @@ jobs:
           ESM_RUST_CONFORMANCE_BIN_DIR: ${{ github.workspace }}/pkg/earthsci-ast-rs/target/debug
         run: |
           ./scripts/test-conformance.sh --skip-binding-suites
+
+      - name: Save conformance dependencies
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.conformance-cache.outcome == 'success' && steps.conformance-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: *conformance-cache
+          key: ${{ steps.conformance-cache-key.outputs.key }}
 
       # Upload conformance results (best-effort — partial output is useful for debugging)
       - name: Upload standard conformance results

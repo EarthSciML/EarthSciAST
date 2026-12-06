@@ -629,30 +629,31 @@ end
 # Walk `index(target, subs…)` at the cells `env` binds.
 function _need_index!(
         ctx::_NeedCtx, target::ASTExpr, subs::Vector{ASTExpr},
-        env::Dict{String, _Bind}, anchors::Dict{String, String}, rule::String
+        env::Dict{String, _Bind}, anchors::Dict{String, String}, rule::String;
+        positions::Bool = true
     )
     for s in subs
         _need_walk!(ctx, s, env, anchors, rule)
     end
     gsubs = ctx.scope === nothing ? subs : ASTExpr[_need_ground(ctx, s) for s in subs]
-    return _need_index_g!(ctx, target, gsubs, env, anchors, rule)
+    return _need_index_g!(ctx, target, gsubs, env, anchors, rule; positions)
 end
 
 # `_need_index!` past the subscripts' own reads, the subscripts grounded (they
 # read no body argument, so they hold in any scope).
 function _need_index_g!(
         ctx::_NeedCtx, target::ASTExpr, subs::Vector{ASTExpr},
-        env::Dict{String, _Bind}, anchors::Dict{String, String}, rule::String
+        env::Dict{String, _Bind}, anchors::Dict{String, String}, rule::String; positions::Bool = true
     )
     if target isa VarExpr && ctx.scope !== nothing && _need_is_arg((target::VarExpr).name)
         b, up = _need_arg(ctx.scope, (target::VarExpr).name)
-        return _need_in(() -> _need_index_g!(ctx, b, subs, env, anchors, rule), ctx, up)
+        return _need_in(() -> _need_index_g!(ctx, b, subs, env, anchors, rule; positions), ctx, up)
     end
     if _tpl_is_call(target) && !_tpl_is_elem(target::OpExpr)
         st = _need_enter(ctx, target::OpExpr)
         if st !== nothing
             body, sc, _ = st
-            return _need_in(() -> _need_index_g!(ctx, body, subs, env, anchors, rule), ctx, sc)
+            return _need_in(() -> _need_index_g!(ctx, body, subs, env, anchors, rule; positions), ctx, sc)
         end
     end
     if target isa VarExpr
@@ -680,6 +681,7 @@ function _need_index_g!(
     if kind === _IT_FAQ && o.expr_body !== nothing
         outs = _output_idx_strings(o)
         rd = _ranges_dict(o)
+        subs = _faq_bound_subscripts(o, subs; positions)
         env2 = copy(env)
         anchors2 = copy(anchors)
         for (d, x) in enumerate(outs)
@@ -761,7 +763,7 @@ function _need_index_g!(
     # An elementwise combination of arrays: the index pushes down to each.
     for a in o.args
         if _is_arrayish(ctx, a)
-            _need_index_g!(ctx, a, subs, env, anchors, rule)
+            _need_index_g!(ctx, a, subs, env, anchors, rule; positions)
         else
             _need_walk!(ctx, a, env, anchors, rule)
         end
@@ -771,7 +773,7 @@ end
 
 # A `makearray` region's value at the cells `env` binds: an array producer is
 # gathered at the cell (at the region's non-singleton axes when its rank is
-# lower), anything else is the cell's value as it stands.
+# lower). A FAQ gather uses positions relative to the region's origin.
 function _need_region_value!(
         ctx::_NeedCtx, val::ASTExpr, box::Vector{UnitRange{Int}},
         subs::Vector{ASTExpr}, env, anchors, rule::String
@@ -791,9 +793,11 @@ function _need_region_value!(
         v = val::OpExpr
         rank = _producer_rank(v)
         if rank > 0
-            sel = subs[_region_value_axes(rank, length(subs), d -> length(box[d]) == 1)]
-            length(sel) == rank &&
-                return _need_index_g!(ctx, v, sel, env, anchors, rule)
+            axes = _region_value_axes(rank, length(subs), d -> length(box[d]) == 1)
+            if length(axes) == rank
+                positions = _region_faq_positions(v, subs, box, axes)
+                return _need_index_g!(ctx, v, positions, env, anchors, rule)
+            end
         end
     end
     return _need_walk!(ctx, val, env, anchors, rule)

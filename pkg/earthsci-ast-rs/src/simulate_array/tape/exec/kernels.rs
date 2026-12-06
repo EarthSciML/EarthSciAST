@@ -1480,6 +1480,12 @@ mod tests {
             bc.clone(),
             SmallVec::from_slice(&[8, 2, 0]),
         ));
+        // A contiguous inner row broadcast across the middle axis.
+        cases.push((
+            SmallVec::from_slice(&[5, 3, 4]),
+            bc.clone(),
+            SmallVec::from_slice(&[4, 0, 1]),
+        ));
         cases.push((
             SmallVec::from_slice(&[5, 3, 4]),
             bc,

@@ -466,7 +466,8 @@ function _need_root!(ctx::_NeedCtx, eq::Equation, rule::String)
         if !none
             if rhs isa OpExpr && _is_faq_op((rhs::OpExpr).op) &&
                     length(_output_idx_strings(rhs::OpExpr)) == length(outs)
-                _need_index!(ctx, rhs, ASTExpr[VarExpr(x) for x in outs], env, anchors, rule)
+                # The bare RHS runs at the LHS loop coordinates.
+                _need_index!(ctx, rhs, ASTExpr[VarExpr(x) for x in outs], env, anchors, rule; positions = false)
             else
                 _need_walk!(ctx, rhs, env, anchors, rule)
             end

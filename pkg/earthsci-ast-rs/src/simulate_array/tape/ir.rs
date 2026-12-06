@@ -1573,24 +1573,39 @@ impl ChunkGather {
         }
         let last = nd - 1;
         let (n_last, s_last) = (self.shape[last], self.strides[last]);
-        for k in 0..c {
-            unsafe { *dst.add(k) = *src.offset(off as isize) };
-            idx[last] += 1;
-            off += s_last;
-            if idx[last] == n_last {
-                idx[last] = 0;
-                off -= s_last * n_last as i64;
-                let mut a = last;
-                while a > 0 {
-                    a -= 1;
-                    idx[a] += 1;
-                    off += self.strides[a];
-                    if idx[a] < self.shape[a] {
-                        break;
+        let mut col = idx[last];
+        let mut copied = 0;
+        while copied < c {
+            let len = (c - copied).min(n_last - col);
+            // The innermost stride is constant for the rest of this row.
+            // Update the leading coordinates only when crossing a row boundary.
+            unsafe {
+                let row = src.offset(off as isize);
+                let out = std::slice::from_raw_parts_mut(dst.add(copied), len);
+                match s_last {
+                    0 => out.fill(*row),
+                    1 => out.copy_from_slice(std::slice::from_raw_parts(row, len)),
+                    stride => {
+                        for (j, x) in out.iter_mut().enumerate() {
+                            *x = *row.offset(j as isize * stride as isize);
+                        }
                     }
-                    idx[a] = 0;
-                    off -= self.strides[a] * self.shape[a] as i64;
                 }
+            }
+            copied += len;
+            if copied == c {
+                break;
+            }
+            off -= col as i64 * s_last;
+            col = 0;
+            for a in (0..last).rev() {
+                idx[a] += 1;
+                off += self.strides[a];
+                if idx[a] < self.shape[a] {
+                    break;
+                }
+                idx[a] = 0;
+                off -= self.strides[a] * self.shape[a] as i64;
             }
         }
     }

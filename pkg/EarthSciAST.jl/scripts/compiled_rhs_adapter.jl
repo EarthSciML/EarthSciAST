@@ -82,11 +82,12 @@
 # compiled_rhs_reactant_env (the same, plus Reactant).
 include(joinpath(@__DIR__, "adapter_support.jl"))
 const ENGINE = flag_value(ARGS, "--engine", "interpreter")
-activate_adapter_env(
-    joinpath(
-        @__DIR__, ENGINE == "compiled" ? "compiled_rhs_reactant_env" : "pde_sim_adapter"
-    )
-)
+const ADAPTER_ENV = if ENGINE == "compiled"
+    get(ENV, "ESM_COMPILED_RHS_REACTANT_ENV", joinpath(@__DIR__, "compiled_rhs_reactant_env"))
+else
+    joinpath(@__DIR__, "pde_sim_adapter")
+end
+activate_adapter_env(ADAPTER_ENV)
 
 using EarthSciAST
 using JSON3
