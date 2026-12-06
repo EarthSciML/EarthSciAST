@@ -302,14 +302,18 @@ mod tests {
                 "sinks": []
             }
         });
+        // A forcing refresh can move a fixed boundary by a floating-point ULP.
+        let refresh = 0.5_f64.next_up();
         for (sample_macro_steps, expected) in [
             (false, &[0.0, 1.0][..]),
-            (true, &[0.0, 0.25, 0.5, 0.75, 1.0][..]),
+            (true, &[0.0, 0.25, refresh, 0.75, 1.0][..]),
         ] {
             let mut rc = RunConfig::from_value(&config).unwrap();
             let problem = toy_problem(&rc.model).unwrap();
-            let spec = forward_spec(problem, &mut rc, (0.0, 1.0), &[], sample_macro_steps).unwrap();
+            let spec =
+                forward_spec(problem, &mut rc, (0.0, 1.0), &[refresh], sample_macro_steps).unwrap();
             assert!(spec.stop_times.contains(&0.125));
+            assert!(spec.refresh_times.contains(&refresh));
             let run = spec.forward(&spec.u0(), &spec.problem.p).unwrap();
             assert_eq!(run.checkpoints.len(), 2);
             assert!(run.tape.records.is_empty());
@@ -331,6 +335,8 @@ mod tests {
         let problem = toy_problem(&rc.model).unwrap();
         let spec = forward_spec(problem, &mut rc, (0.0, 1.0), &[], true).unwrap();
         let run = spec.forward(&spec.u0(), &spec.problem.p).unwrap();
+        assert_eq!(run.checkpoints.len(), 2);
+        assert!(run.tape.records.is_empty());
         let times: Vec<_> = run.outputs.iter().map(|(t, _)| *t).collect();
         assert_eq!(times, [0.0, 1.0]);
     }

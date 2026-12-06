@@ -119,14 +119,15 @@ through the same cache (`$ESM_CACHE_DIR`, else EarthSciIO's data directory).
 array has time first, followed by the state's declared dimensions. The
 integrator writes samples as the run advances and retains only the initial
 and final samples in the returned trajectory. Forward-only runs discard each
-macro step's tape records and retain the initial and latest solver checkpoints.
+macro step's tape records and return only the initial and final solver checkpoints.
 
 A run configuration can also define `output.sinks` with a path, optional
 group, selected variables, and a sampling cadence. These sinks run with or
 without a CLI output path. Relative sink paths resolve from the run
 configuration's directory. See the [EarthSciIntegrator output specification](https://github.com/EarthSciML/EarthSciIntegrator/blob/v0.5.0/spec/run-config.md#73-output-and-restart).
 
-With `--format json`, the output has this structure.
+With `--format json`, the integrator keeps the requested samples in memory
+and the CLI writes them one row at a time. The output has this structure.
 
 ```json
 {
