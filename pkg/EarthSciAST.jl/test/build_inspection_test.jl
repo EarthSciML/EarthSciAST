@@ -389,6 +389,11 @@ end
     @test length(native) == 3
     for (rn, ri) in zip(native, results)
         @test rn.passed
-        @test rn.actual === ri.actual
+        if ri.variable == "u"
+            # The integrated state can differ by a few rounding bits.
+            @test isapprox(rn.actual, ri.actual; rtol = 1.0e-12, atol = 1.0e-12)
+        else
+            @test rn.actual === ri.actual
+        end
     end
 end

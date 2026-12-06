@@ -65,6 +65,14 @@ pub(crate) struct Layout {
     variables: BTreeMap<String, Variable>,
 }
 
+#[derive(Default)]
+struct CoordinateMetadata<'a> {
+    units: Option<&'a str>,
+    standard_name: Option<&'a str>,
+    axis: Option<&'a str>,
+    values: Option<&'a [f64]>,
+}
+
 impl Layout {
     pub(crate) fn from_model(model: &ModelInfo) -> Self {
         let variables = model
@@ -75,8 +83,18 @@ impl Layout {
                 (name.clone(), variable(name, shape.clone(), units))
             })
             .collect();
-        Self::new(&model.file, variables, |axis| {
-            model.index_sets[axis] as usize
+        // The planner can use a different version of EarthSciAST from the CLI.
+        let doc = &model.file;
+        let temporal = doc.domain.as_ref().and_then(|d| d.temporal.as_ref());
+        Self::new(temporal, variables, |name| {
+            let coord = doc.coordinates.as_ref().and_then(|coords| coords.get(name));
+            let metadata = coord.map(|c| CoordinateMetadata {
+                units: c.units.as_deref(),
+                standard_name: c.standard_name.as_deref(),
+                axis: c.axis.as_deref(),
+                values: c.values.as_deref(),
+            });
+            (model.index_sets[name] as usize, metadata)
         })
     }
 
@@ -109,13 +127,23 @@ impl Layout {
                 variable(name, shape, declaration.units.clone()),
             );
         }
-        let mut layout = Self::new(&doc, variables, |axis| {
-            doc.index_sets
+        let temporal = doc.domain.as_ref().and_then(|d| d.temporal.as_ref());
+        let mut layout = Self::new(temporal, variables, |name| {
+            let length = doc
+                .index_sets
                 .as_ref()
-                .and_then(|sets| sets.get(axis))
+                .and_then(|sets| sets.get(name))
                 .and_then(|set| set.size)
                 .and_then(|size| usize::try_from(size).ok())
-                .unwrap_or(0)
+                .unwrap_or(0);
+            let coord = doc.coordinates.as_ref().and_then(|coords| coords.get(name));
+            let metadata = coord.map(|c| CoordinateMetadata {
+                units: c.units.as_deref(),
+                standard_name: c.standard_name.as_deref(),
+                axis: c.axis.as_deref(),
+                values: c.values.as_deref(),
+            });
+            (length, metadata)
         });
         if let Some(output) = plan.get("output") {
             let output: Output =
@@ -139,42 +167,37 @@ impl Layout {
         Ok(layout)
     }
 
-    fn new(
-        doc: &EsmFile,
+    fn new<'a>(
+        temporal: Option<&Value>,
         variables: BTreeMap<String, Variable>,
-        length: impl Fn(&str) -> usize,
+        axis_metadata: impl Fn(&str) -> (usize, Option<CoordinateMetadata<'a>>),
     ) -> Self {
         let axis_names: BTreeSet<_> = variables.values().flat_map(|v| &v.axes).collect();
         let axes = axis_names
             .into_iter()
             .map(|name| {
-                let coord = doc.coordinates.as_ref().and_then(|coords| coords.get(name));
-                let attrs = coord
-                    .into_iter()
-                    .flat_map(|c| {
-                        [
-                            ("units", &c.units),
-                            ("standard_name", &c.standard_name),
-                            ("axis", &c.axis),
-                        ]
-                    })
-                    .filter_map(|(key, value)| Some((key.into(), Value::String(value.clone()?))))
-                    .collect();
+                let (length, coord) = axis_metadata(name);
+                let coord = coord.unwrap_or_default();
+                let attrs = [
+                    ("units", coord.units),
+                    ("standard_name", coord.standard_name),
+                    ("axis", coord.axis),
+                ]
+                .into_iter()
+                .filter_map(|(key, value)| Some((key.into(), Value::String(value?.into()))))
+                .collect();
                 (
                     name.clone(),
                     Axis {
                         node: node_name(name),
-                        length: length(name),
-                        values: coord.and_then(|c| c.values.clone()),
+                        length,
+                        values: coord.values.map(<[f64]>::to_vec),
                         attrs,
                     },
                 )
             })
             .collect();
-        let origin = doc
-            .domain
-            .as_ref()
-            .and_then(|domain| domain.temporal.as_ref())
+        let origin = temporal
             .and_then(|time| time.get("reference_time").or_else(|| time.get("start")))
             .and_then(Value::as_str)
             .unwrap_or("1970-01-01T00:00:00Z");
