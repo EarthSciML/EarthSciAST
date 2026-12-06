@@ -1703,14 +1703,14 @@ fn elementwise_loop(
 /// The index set each output axis of the array `faq` `body` runs over: the
 /// set a range is `from`; for a range `[1, n]`, the one set of length `n`
 /// the body reads the output index along (as a subscript of a variable
-/// whose axes are known). `None` when an axis has no such set (one read
-/// only at an offset, or bare, or along two sets of that length) or the
-/// output indices repeat (a diagonal, not an array of that rank).
+/// whose axes are known). An axis with no such set stays anonymous without
+/// obscuring the named axes. The output indices must be distinct (repeated
+/// indices define a diagonal, not an array of that rank).
 fn faq_output_sets(
     body: &Expr,
     sizes: &HashMap<String, i64>,
     axes: &HashMap<String, Vec<Option<String>>>,
-) -> Option<Vec<String>> {
+) -> Option<Vec<Option<String>>> {
     let Expr::Operator(f) = body else {
         return None;
     };
@@ -1720,21 +1720,23 @@ fn faq_output_sets(
         return None;
     }
     outs.iter()
-        .map(|o| match ranges.get(o)? {
-            crate::types::RangeSpec::IndexSetRef { from, of: None } => Some(from.clone()),
-            crate::types::RangeSpec::Interval([1, n]) => {
-                let mut read = HashSet::new();
-                if let Some(e) = f.expr.as_deref() {
-                    subscript_sets(e, o, axes, &mut read);
+        .map(|o| {
+            Some(match ranges.get(o)? {
+                crate::types::RangeSpec::IndexSetRef { from, of: None } => Some(from.clone()),
+                crate::types::RangeSpec::Interval([1, n]) => {
+                    let mut read = HashSet::new();
+                    if let Some(e) = f.expr.as_deref() {
+                        subscript_sets(e, o, axes, &mut read);
+                    }
+                    read.retain(|s| sizes.get(s) == Some(n));
+                    let mut read = read.into_iter();
+                    match (read.next(), read.next()) {
+                        (Some(k), None) => Some(k),
+                        _ => None,
+                    }
                 }
-                read.retain(|s| sizes.get(s) == Some(n));
-                let mut read = read.into_iter();
-                match (read.next(), read.next()) {
-                    (Some(k), None) => Some(k),
-                    _ => None,
-                }
-            }
-            _ => None,
+                _ => return None,
+            })
         })
         .collect()
 }
@@ -2266,9 +2268,9 @@ pub(super) fn build(
             AlgebraicRule::Scalar { body, .. } if !named => faq_output_sets(body, &sizes, &axes),
             _ => None,
         };
-        let found = from_faq.or_else(|| table.map(<[String]>::to_vec));
+        let found = from_faq.or_else(|| table.map(|a| a.iter().cloned().map(Some).collect()));
         if let Some(a) = found {
-            axes.insert(var.to_string(), a.into_iter().map(Some).collect());
+            axes.insert(var.to_string(), a);
         }
     }
     // A state the lanes cannot hold that no rule reads and whose own rows
@@ -2444,6 +2446,7 @@ pub(super) fn build(
         states: Vec::new(),
         observed: FxHashMap::default(),
         faq_subscripts_are_global: false,
+        makearray_regions_are_clipped: false,
         names: Vec::new(),
     };
     let build_tape = |c: &ArrayCompiled| -> Result<TapeProgram, SimulateError> {

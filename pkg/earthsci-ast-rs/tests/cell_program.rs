@@ -968,3 +968,117 @@ fn a_lane_level_both_value_and_row_subscript() {
         );
     }
 }
+
+#[test]
+fn indexed_makearray_can_have_fewer_axes_than_its_column_rule() {
+    let kbi = json!({"k": {"from": "lev"}, "b": {"from": "bin"}, "i": {"from": "ion"}});
+    for region_value in [ix("a", &["k"]), ix("x", &["k", "b", "i"])] {
+        let read = json!({"op": "index", "args": [
+            {"op": "makearray", "args": [], "regions": [[[1, 2]], [[2, 2]], [[4, 4]]],
+             "values": [region_value, ix("upper", &["k"]), -1.0]},
+            "i"
+        ]});
+        let doc = json!({
+            "esm": "2.6.0",
+            "metadata": {"name": "cell_program_makearray"},
+            "index_sets": {
+                "lev": {"kind": "interval", "size": NLEV},
+                "bin": {"kind": "interval", "size": NBIN},
+                "ion": {"kind": "interval", "size": 4}
+            },
+            "models": {"M": {
+                "variables": {
+                    "a": {"type": "parameter", "shape": ["lev"], "default": [6.0, 7.0, 8.0, 9.0, 10.0]},
+                    "upper": {"type": "parameter", "shape": ["lev"], "default": [1.0, 2.0, 3.0, 4.0, 5.0]},
+                    "m": {"type": "unknown", "shape": ["lev", "bin", "ion"]},
+                    "x": {"type": "unknown", "shape": ["lev", "bin", "ion"], "default": 1.0}
+                },
+                "equations": [
+                    {"lhs": "m", "rhs": faq(&["k", "b", "i"], kbi.clone(), read)},
+                    deq("x", &["k", "b", "i"], kbi.clone(), ix("m", &["k", "b", "i"]))
+                ]
+            }}
+        });
+        check_level_cells(&doc);
+    }
+}
+
+#[test]
+fn an_unshaped_observed_with_an_anonymous_inner_axis_reads_its_own_level() {
+    let kb = json!({"k": {"from": "lev"}, "b": {"from": "bin"}});
+    let kbi = json!({"k": {"from": "lev"}, "b": {"from": "bin"}, "i": {"from": "ion"}});
+    let kbe = json!({"k": {"from": "lev"}, "b": {"from": "bin"}, "e": {"from": "species"}});
+    let mut doc = json!({
+        "esm": "2.6.0",
+        "metadata": {"name": "cell_program_unshaped"},
+        "index_sets": {
+            "lev": {"kind": "interval", "size": NLEV},
+            "bin": {"kind": "interval", "size": NBIN},
+            "ion": {"kind": "interval", "size": 2},
+            "species": {"kind": "interval", "size": 4}
+        },
+        "models": {"M": {
+            "variables": {
+                "z": {"type": "unknown", "shape": ["lev", "bin"], "default": 1.0},
+                "aer": {"type": "unknown", "shape": ["lev", "bin", "ion"]},
+                "camsa": {"type": "unknown"},
+                "elec": {"type": "unknown"},
+                "x": {"type": "unknown", "shape": ["lev", "bin", "species"], "default": 1.0}
+            },
+            "equations": [
+                {"lhs": "aer", "rhs": faq(&["k", "b", "i"], kbi, json!({"op": "index", "args": [
+                    {"op": "makearray", "args": [], "regions": [[[1, 1]], [[2, 2]]],
+                     "values": [ix("z", &["k", "b"]), 0.0]}, "i"
+                ]}))},
+                {"lhs": "camsa", "rhs": faq(&["_r1", "_r2"], json!({"_r1": [1, NLEV], "_r2": [1, NBIN]}),
+                    json!({"op": "index", "args": ["aer", "_r1", "_r2", 1]}))},
+                {"lhs": "elec", "rhs": faq(&["k", "b", "e"], json!({"k": [1, NLEV], "b": [1, NBIN], "e": [1, 4]}),
+                    json!({"op": "ifelse", "args": [
+                        {"op": "==", "args": ["e", 1]}, ix("camsa", &["k", "b"]), 0.0
+                    ]}))},
+                deq("x", &["k", "b", "e"], kbe, ix("elec", &["k", "b", "e"])),
+                deq("z", &["k", "b"], kb, json!(0.0))
+            ]
+        }}
+    });
+    check_level_cells(&doc);
+
+    // With no state dependence these intermediates need no lane form.
+    let model = &mut doc["models"]["M"];
+    model["variables"]["aer"] =
+        json!({"type": "parameter", "shape": ["lev", "bin", "ion"], "default": 1.0});
+    model["equations"].as_array_mut().unwrap().remove(0);
+    check_level_cells(&doc);
+}
+
+fn check_level_cells(doc: &Value) {
+    let prog = program(doc);
+    let u = varied(prog.layout().u_len);
+    let c = evaluated_case(prog, u);
+    let levels = [4, 1, 5, 1];
+    for capacity in [1, 3] {
+        let cp = c
+            .prog
+            .cell_program(&["lev".to_string()], capacity)
+            .expect("cell program");
+        let mut du = vec![f64::NAN; c.u.len()];
+        cp.eval_cells_into(
+            &c.u,
+            &c.aux,
+            &c.p,
+            0.0,
+            &c.prog.default_forcing(),
+            &levels,
+            &mut du,
+            &mut cp.new_workspace(),
+        )
+        .expect("cells");
+        for (slot, value) in du.iter().enumerate() {
+            if levels.contains(&(slot as i32 % NLEV + 1)) {
+                assert_eq!(value.to_bits(), c.whole[slot].to_bits(), "slot {slot}");
+            } else {
+                assert!(value.is_nan(), "slot {slot}");
+            }
+        }
+    }
+}
