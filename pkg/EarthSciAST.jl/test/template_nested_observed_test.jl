@@ -172,7 +172,11 @@ same_bits(a, b) = keys(a) == keys(b) && all(all(a[k] .=== b[k]) for k in keys(a)
         write(path, JSON3.write(nested_doc(n; tests = true)))
         rows = Dict{Symbol, Any}()
         for c in (:native, :interpreter)
-            t = @elapsed rows[c] = run_inline_tests(path; compiler = c)
+            # Adaptive steps near the bilinear table's knots can move the
+            # reduced values by more than the compiler comparison allows.
+            t = @elapsed rows[c] = run_inline_tests(
+                path; compiler = c, reltol = 1.0e-14, abstol = 1.0e-16
+            )
             @test !isempty(rows[c])
             @test all(r -> r.status == EA.PASS, rows[c])
             # Generous: the shared-query walk this guards against does not finish.
@@ -183,8 +187,10 @@ same_bits(a, b) = keys(a) == keys(b) && all(all(a[k] .=== b[k]) for k in keys(a)
             if iszero(a.time)
                 @test a.actual !== nothing && a.actual === b.actual
             else
-                @test a.actual !== nothing && b.actual !== nothing &&
-                    isapprox(a.actual, b.actual; rtol = 1.0e-12, atol = 1.0e-12)
+                @test isapprox(
+                    something(a.actual, NaN), something(b.actual, NaN);
+                    rtol = 1.0e-12, atol = 1.0e-12
+                )
             end
         end
     end
