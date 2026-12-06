@@ -22,8 +22,10 @@
 //! # Parse cache
 //!
 //! Within a [`ParseCacheScope`] (one per top-level load), each file is read and
-//! parsed once; later reads of the same identity get a clone of the parsed
-//! document. Outside a scope every read goes to the file.
+//! parsed once per format. Read-only callers share the parsed document.
+//! A caller that opens the document for processing takes an owned copy so its
+//! transformations cannot affect other references. Outside a scope every read
+//! goes to the file.
 //!
 //! # In-memory sources
 //!
@@ -39,6 +41,7 @@ use serde_json::Value;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
+use std::rc::Rc;
 
 /// A located reference: where it is, and what it is called.
 pub(crate) struct Located {
@@ -230,13 +233,13 @@ pub(crate) fn identity_key(expanded: &str, base: &Path) -> PathBuf {
 /// Read and parse a located file, through the parse cache when one is open.
 /// The cache key is the identity and the format together: two refs that
 /// spell one file with different extensions read it differently.
-pub(crate) fn read(located: &Located) -> Result<Value, RefError> {
+pub(crate) fn read(located: &Located) -> Result<Rc<Value>, RefError> {
     let key = (located.identity.clone(), located.format);
     if let Some(hit) = PARSE_CACHE.with(|c| c.borrow().as_ref().and_then(|m| m.get(&key).cloned()))
     {
         return Ok(hit);
     }
-    let parsed = match &located.text {
+    let parsed = Rc::new(match &located.text {
         Some(text) => parse(text, located)?,
         None => {
             let text =
@@ -246,10 +249,10 @@ pub(crate) fn read(located: &Located) -> Result<Value, RefError> {
                 })?;
             parse(&text, located)?
         }
-    };
+    });
     PARSE_CACHE.with(|c| {
         if let Some(m) = c.borrow_mut().as_mut() {
-            m.insert(key, parsed.clone());
+            m.insert(key, Rc::clone(&parsed));
         }
     });
     Ok(parsed)
@@ -317,7 +320,7 @@ pub(crate) fn open(
     located: &Located,
     kind: crate::version_gates::DocKind,
 ) -> Result<Value, OpenError> {
-    let mut doc = read(located).map_err(OpenError::Ref)?;
+    let mut doc = Rc::unwrap_or_clone(read(located).map_err(OpenError::Ref)?);
     let authored = crate::parse::prepare_document_ops_scanned(&mut doc).map_err(OpenError::Wire)?;
     crate::version_gates::check_file_gates(&doc, kind, None, &authored).map_err(OpenError::Gate)?;
     Ok(doc)
@@ -346,7 +349,7 @@ fn parent_dir(identity: &Path, fallback: &Path) -> PathBuf {
 type CacheKey = (PathBuf, Option<crate::DocumentFormat>);
 
 thread_local! {
-    static PARSE_CACHE: RefCell<Option<HashMap<CacheKey, Value>>> = const { RefCell::new(None) };
+    static PARSE_CACHE: RefCell<Option<HashMap<CacheKey, Rc<Value>>>> = const { RefCell::new(None) };
 }
 
 /// Opens the per-load parse cache for the current thread while alive. Nested
@@ -598,9 +601,11 @@ mod tests {
         {
             let _scope = ParseCacheScope::on();
             let loc = locate("a.esm", dir.path()).ok().unwrap();
-            assert_eq!(read(&loc).ok().unwrap()["v"], 1);
+            let first = read(&loc).ok().unwrap();
+            assert_eq!(first["v"], 1);
             std::fs::write(&file, r#"{"v": 2}"#).unwrap();
-            assert_eq!(read(&loc).ok().unwrap()["v"], 1, "cached within the scope");
+            let second = read(&loc).ok().unwrap();
+            assert!(Rc::ptr_eq(&first, &second), "shared within the scope");
         }
         let loc = locate("a.esm", dir.path()).ok().unwrap();
         assert_eq!(read(&loc).ok().unwrap()["v"], 2, "no cache outside a scope");
