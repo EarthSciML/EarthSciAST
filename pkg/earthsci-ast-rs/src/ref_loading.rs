@@ -159,6 +159,9 @@ pub fn resolve_subsystem_refs(
 /// document's closed metaparameter environment (defaults overlaid with the API
 /// bindings) at the mount. Mirrors the Python `resolve_model_refs(...,
 /// parent_metaparameters=root_meta_env)`.
+///
+/// The full load pipeline supplies a shared reference parse cache. Standalone
+/// calls can release each source document as soon as its mount finishes.
 pub fn resolve_subsystem_refs_with_metaparameters(
     value: &mut Value,
     base_path: &Path,
@@ -978,14 +981,13 @@ fn resolve_loaded_leaf(
     let mut leaf_mount_declared =
         crate::template_imports::collect_mount_declared_metaparameters(comp, leaf_dir);
     leaf_mount_declared.extend(leaf_mount_declared_pre);
-    let mut resolved = crate::template_imports::resolve_template_machinery_scoped(
+    crate::template_imports::resolve_template_machinery_scoped_owned(
         comp,
         leaf_dir,
         &bindings,
         &leaf_mount_declared,
         true,
-    )?
-    .unwrap_or_else(|| std::mem::take(comp));
+    )?;
     // The leaf keeps its references (esm-spec §9.6.4 rule 1): it is lowered
     // here, in its own file, and each component keeps the match-less template
     // definitions its references read (its `match` rules have fired), which
@@ -994,9 +996,8 @@ fn resolve_loaded_leaf(
     // (`lower_expression_templates::hoist_mounted_templates`), or as the
     // mounted component's own registry at a top-level mount. Mirrors the Julia
     // reference `_mounted_registries!`.
-    crate::lower_expression_templates::lower_mounted_leaf(&mut resolved)?;
-    crate::lower_expression_templates::mounted_registries(&mut resolved);
-    *comp = resolved;
+    crate::lower_expression_templates::lower_mounted_leaf(comp)?;
+    crate::lower_expression_templates::mounted_registries(comp);
 
     // esm-spec §9.3: the leaf's `enum` ops resolve against ITS OWN `enums`
     // block, here, while that block is still at hand. The mounting document's
@@ -1170,7 +1171,7 @@ fn inline_toplevel_refs(
             .and_then(|v| v.as_str())
             .expect("edge filter admits only a string ref");
         let mount_noun = format!("top-level {} ref '{ref_str}'", form.noun);
-        let leaf = resolve_mount_edge(
+        let mut leaf = resolve_mount_edge(
             entry_obj,
             ref_str,
             form.ref_noun,
@@ -1184,8 +1185,18 @@ fn inline_toplevel_refs(
         )?;
 
         let sel = entry_obj.get(form.selector).and_then(|v| v.as_str());
-        let mut component =
-            extract_toplevel_component(form, &leaf.doc, sel, ref_str, &leaf.canonical)?;
+        check_toplevel_component(form, &leaf.doc, sel, ref_str, &leaf.canonical)?;
+        let systems = leaf.doc[form.block]
+            .as_object_mut()
+            .expect("checked component block");
+        let mut component = match sel {
+            Some(name) => systems.get_mut(name).expect("checked selector").take(),
+            None => systems
+                .values_mut()
+                .next()
+                .expect("checked one component")
+                .take(),
+        };
         // esm-spec §6.6: inline tests do NOT cross a mount edge. They are
         // assertions about the leaf under the leaf's OWN standalone conditions,
         // and the mounting document may couple it — replacing a parameter,
@@ -1264,16 +1275,15 @@ fn lower_mounted_enums_at_edge(doc: &mut Value, mount_noun: &str) -> Result<(), 
     })
 }
 
-/// Extract the single top-level component of `form`'s kind from a referenced
-/// file (or the `sel`-named one when the file holds several), for a top-level
-/// `models.<k>` / `reaction_systems.<k>` ref mount.
-fn extract_toplevel_component(
+/// Check that a top-level `models.<k>` / `reaction_systems.<k>` ref mount has
+/// exactly one component of `form`'s kind, or that its selector names one.
+fn check_toplevel_component(
     form: &TopLevelMountForm,
     comp: &Value,
     sel: Option<&str>,
     ref_str: &str,
     source: &Path,
-) -> Result<Value, DiagnosticError> {
+) -> Result<(), DiagnosticError> {
     let noun = form.noun;
     let code = form.ref_noun.code;
     let systems = comp
@@ -1296,31 +1306,25 @@ fn extract_toplevel_component(
         avail.join(", ")
     };
     match sel {
-        Some(name) => systems.get(name).cloned().ok_or_else(|| {
-            err(
-                code,
-                format!(
-                    "top-level {noun} ref '{ref_str}' has no {noun} '{name}' (available: {})",
-                    available()
-                ),
-            )
-        }),
-        None => {
-            if systems.len() == 1 {
-                Ok(systems.values().next().cloned().expect("one component"))
-            } else {
-                Err(err(
-                    code,
-                    format!(
-                        "top-level {noun} ref '{ref_str}' resolves to {} {noun}s; add a \"{}\" \
-                         selector to choose one (available: {})",
-                        systems.len(),
-                        form.selector,
-                        available()
-                    ),
-                ))
-            }
-        }
+        Some(name) if systems.contains_key(name) => Ok(()),
+        Some(name) => Err(err(
+            code,
+            format!(
+                "top-level {noun} ref '{ref_str}' has no {noun} '{name}' (available: {})",
+                available()
+            ),
+        )),
+        None if systems.len() == 1 => Ok(()),
+        None => Err(err(
+            code,
+            format!(
+                "top-level {noun} ref '{ref_str}' resolves to {} {noun}s; add a \"{}\" \
+                 selector to choose one (available: {})",
+                systems.len(),
+                form.selector,
+                available()
+            ),
+        )),
     }
 }
 
@@ -1538,7 +1542,7 @@ fn close_mount_edge(
 ///
 /// What this form adds to the shared pipeline is where the component lands —
 /// in this `subsystems.<k>` slot — and that the leaf must hold exactly one
-/// system ([`extract_single_system`]); its `tests` stay (a subsystem's tests
+/// system ([`single_system_block`]); its `tests` stay (a subsystem's tests
 /// are never run by the mounting document). The leaf's renamed `index_sets`
 /// merge into `registry` when it is `Some` (model subsystems; reaction-system
 /// subsystems do not merge).
@@ -1555,7 +1559,7 @@ fn resolve_value(
             .as_str()
             .ok_or_else(|| err(SUBSYSTEM_REF.code, "subsystem ref must be a string"))?;
         let mount_noun = format!("subsystem ref '{ref_str}'");
-        let leaf = resolve_mount_edge(
+        let mut leaf = resolve_mount_edge(
             obj,
             ref_str,
             &SUBSYSTEM_REF,
@@ -1568,7 +1572,12 @@ fn resolve_value(
             visited,
         )?;
 
-        let mut system = extract_single_system(&leaf.doc, &leaf.canonical)?;
+        let block = single_system_block(&leaf.doc, &leaf.canonical)?;
+        let mut system = leaf.doc[block]
+            .as_object_mut()
+            .and_then(|systems| systems.values_mut().next())
+            .expect("checked one system")
+            .take();
         apply_edge_lift_over(&mut system, obj, &leaf, scope, &mount_noun)?;
         finish_mounted_component(&mut system, &leaf, scope, mount_noun.clone(), &mount_noun)?;
 
@@ -1638,7 +1647,7 @@ pub fn mount_edge_errors(document: &Value, base_dir: &Path) -> Vec<crate::Struct
                     continue;
                 };
                 let outcome = read(ref_str, &SUBSYSTEM_REF)
-                    .and_then(|(located, doc)| extract_single_system(&doc, &located.identity));
+                    .and_then(|(located, doc)| single_system_block(&doc, &located.identity));
                 if let Err(e) = outcome {
                     out.push(finding(
                         format!("/{container}/{sys_name}/subsystems/{sub_name}"),
@@ -1666,7 +1675,7 @@ pub fn mount_edge_errors(document: &Value, base_dir: &Path) -> Vec<crate::Struct
             }
             let sel = entry.get(form.selector).and_then(Value::as_str);
             let outcome = read(ref_str, form.ref_noun).and_then(|(located, doc)| {
-                extract_toplevel_component(form, &doc, sel, ref_str, &located.identity)
+                check_toplevel_component(form, &doc, sel, ref_str, &located.identity)
             });
             if let Err(e) = outcome {
                 let mut details = serde_json::json!({ "ref": ref_str });
@@ -1827,11 +1836,9 @@ fn stamp_element_type(
     Ok(())
 }
 
-/// A referenced file must contain exactly one top-level model, reaction
-/// system, or data loader. Extract that single entry as a JSON value to inline
-/// into the caller's subsystem slot. Precedence is models -> reaction_systems
-/// -> data_sources.
-fn extract_single_system(value: &Value, source: &Path) -> Result<Value, DiagnosticError> {
+/// Identify the block containing the referenced file's only top-level model or
+/// reaction system, for inlining into the caller's subsystem slot.
+fn single_system_block(value: &Value, source: &Path) -> Result<&'static str, DiagnosticError> {
     let obj = value.as_object().ok_or_else(|| {
         err(
             SUBSYSTEM_REF.code,
@@ -1855,14 +1862,13 @@ fn extract_single_system(value: &Value, source: &Path) -> Result<Value, Diagnost
     // that model consumes still declares exactly one mountable system. Counting
     // sources made that shape, which is the natural 1.0.0 one now that a loader
     // is no longer a component, the one shape a `ref` could not mount.
-    let systems: Vec<&Value> = ["models", "reaction_systems"]
-        .iter()
-        .filter_map(|key| obj.get(*key).and_then(|v| v.as_object()))
-        .flat_map(|m| m.values())
-        .collect();
+    let mut systems = ["models", "reaction_systems"]
+        .into_iter()
+        .filter_map(|key| Some((key, obj.get(key)?.as_object()?)))
+        .flat_map(|(key, components)| components.values().map(move |_| key));
 
-    match systems.as_slice() {
-        [only] => Ok((*only).clone()),
+    match (systems.next(), systems.next()) {
+        (Some(only), None) => Ok(only),
         // The file WAS found and read — it just does not contain exactly one
         // top-level system (zero, or several), so which system to mount is
         // AMBIGUOUS. This is a different defect from a ref that could not be
