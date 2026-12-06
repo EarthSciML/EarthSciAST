@@ -159,12 +159,14 @@ pub fn resolve_subsystem_refs(
 /// document's closed metaparameter environment (defaults overlaid with the API
 /// bindings) at the mount. Mirrors the Python `resolve_model_refs(...,
 /// parent_metaparameters=root_meta_env)`.
+///
+/// The full load pipeline supplies a shared reference parse cache. Standalone
+/// calls can release each source document as soon as its mount finishes.
 pub fn resolve_subsystem_refs_with_metaparameters(
     value: &mut Value,
     base_path: &Path,
     api_meta: &BTreeMap<String, i64>,
 ) -> Result<Map<String, Value>, DiagnosticError> {
-    let _parse_cache = crate::ref_reader::ParseCacheScope::on();
     let root_meta = root_metaparameter_env(value, api_meta);
     let mut visited = HashSet::new();
     let root_precision =
