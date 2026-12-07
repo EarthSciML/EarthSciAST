@@ -32,6 +32,8 @@ pub(crate) fn forward_spec(
         // Select the exact boundaries after the solver has scheduled them.
         spec.output_times = spec.bounds[1..].to_vec();
     }
+    // Already the 0.6 default; kept explicit to state the bounded-memory
+    // intent. A run config with an adjoint `functional` still keeps history.
     spec.history = false;
     Ok(spec)
 }
