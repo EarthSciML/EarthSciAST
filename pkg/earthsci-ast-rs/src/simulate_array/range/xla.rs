@@ -32,7 +32,7 @@ use crate::compile_error::CompileError;
 use crate::problem::Compiler;
 use crate::simulate::SimulateError;
 use std::collections::HashSet;
-use xla::Literal;
+use xla::PjRtBuffer;
 
 /// A program the emitter produced, before its forcing loads are resolved to
 /// the program's slots.
@@ -51,15 +51,28 @@ pub(super) struct XlaRhs {
     forcing: Option<(Vec<(ForcingRef, usize, usize)>, usize)>,
     checks: Vec<RuntimeCheck>,
     out_len: usize,
+    /// The state blocks the program reads and writes ([`xla_emit::SubsetIo`]).
+    io: xla_emit::SubsetIo,
+    /// Length of the `du` part of the output (the written blocks).
+    du_len: usize,
 }
 
 /// A workspace's buffers for [`XlaRhs::eval`].
+///
+/// Inputs are handed to the program as owned device buffers
+/// (`execute_b`), never as literals: the `xla` crate's literal `execute`
+/// releases the device buffer it makes for each input without freeing it,
+/// which leaked `u`, `p` and `f` on every call. `p` and `f` keep their
+/// buffers across calls until their contents change.
 #[derive(Default)]
 pub(super) struct XlaWs {
     f: Vec<f64>,
     /// The forcing-set epoch `f` was packed for (`None`: not yet packed).
     epoch: Option<u64>,
+    f_buf: Option<PjRtBuffer>,
     p: Vec<f64>,
+    p_buf: Option<PjRtBuffer>,
+    t_buf: Option<(u64, PjRtBuffer)>,
     out: Vec<f64>,
 }
 
@@ -133,7 +146,13 @@ impl XlaRhs {
             .compile(emitted.rhs.computation())
             .map_err(|e| unavailable(format!("XLA compilation failed: {e}")))?;
         let n_states = emitted.rhs.n_states();
-        let out_len = n_states + emitted.checks.iter().map(RuntimeCheck::len).sum::<usize>();
+        let io = emitted
+            .rhs
+            .io()
+            .cloned()
+            .ok_or_else(|| unavailable("the program was not emitted in subset form".into()))?;
+        let du_len: usize = io.outputs.iter().map(|&(_, n)| n).sum();
+        let out_len = du_len + emitted.checks.iter().map(RuntimeCheck::len).sum::<usize>();
         Ok(XlaRhs {
             exe,
             n_states,
@@ -141,6 +160,8 @@ impl XlaRhs {
             forcing,
             checks: emitted.checks,
             out_len,
+            io,
+            du_len,
         })
     }
 
@@ -165,12 +186,33 @@ impl XlaRhs {
                 p.len()
             ));
         }
-        ws.p.clear();
-        ws.p.extend_from_slice(p);
-        ws.p.resize(self.params_len, 0.0);
-        let mut args = vec![Literal::vec1(state), Literal::vec1(&ws.p), Literal::scalar(t)];
+        let client = self.exe.client();
+        let host = |data: &[f64], dims: &[usize]| {
+            client
+                .buffer_from_host_buffer(data, dims, None)
+                .map_err(|e| format!("XLA host-to-device copy failed: {e}"))
+        };
+        let p_same = ws.p_buf.is_some()
+            && ws.p.len() == self.params_len
+            && ws.p[..p.len()] == *p
+            && ws.p[p.len()..].iter().all(|&x| x == 0.0);
+        if !p_same {
+            ws.p.clear();
+            ws.p.extend_from_slice(p);
+            ws.p.resize(self.params_len, 0.0);
+            ws.p_buf = Some(host(&ws.p, &[self.params_len])?);
+        }
+        if ws.t_buf.as_ref().map(|(bits, _)| *bits) != Some(t.to_bits()) {
+            ws.t_buf = Some((t.to_bits(), host(&[t], &[])?));
+        }
+        let u_bufs = self
+            .io
+            .inputs
+            .iter()
+            .map(|&(off, n)| host(&state[off..off + n], &[n]))
+            .collect::<Result<Vec<_>, _>>()?;
         if let Some((layout, len)) = &self.forcing {
-            if ws.epoch != Some(epoch) || ws.f.len() != *len {
+            if ws.epoch != Some(epoch) || ws.f.len() != *len || ws.f_buf.is_none() {
                 ws.f.clear();
                 ws.f.resize(*len, 0.0);
                 for (fr, off, k) in layout {
@@ -182,12 +224,21 @@ impl XlaRhs {
                     load_forcing_slot(fr, &bufs[*k], false, &mut ws.f[*off..*off + n]);
                 }
                 ws.epoch = Some(epoch);
+                ws.f_buf = Some(host(&ws.f, &[*len])?);
             }
-            args.push(Literal::vec1(&ws.f));
         }
+        let mut args: Vec<&PjRtBuffer> = vec![
+            ws.p_buf.as_ref().expect("p buffer"),
+            &ws.t_buf.as_ref().expect("t buffer").1,
+        ];
+        if self.forcing.is_some() {
+            args.push(ws.f_buf.as_ref().expect("f buffer"));
+        }
+        args.extend(u_bufs.iter());
+        let t_exec = std::time::Instant::now();
         let result = self
             .exe
-            .execute::<Literal>(&args)
+            .execute_b(&args)
             .map_err(|e| format!("XLA execute failed: {e}"))?;
         let buf = result
             .first()
@@ -207,8 +258,17 @@ impl XlaRhs {
         ws.out.resize(self.out_len, 0.0);
         buf.copy_raw_to_host_sync(&mut ws.out, 0)
             .map_err(|e| format!("XLA copy back failed: {e}"))?;
-        dy.copy_from_slice(&ws.out[..self.n_states]);
-        let mut at = self.n_states;
+        prof::add(state.len(), t_exec.elapsed().as_secs_f64());
+        let mut at = 0;
+        let mut next = 0;
+        for &(off, n) in &self.io.outputs {
+            dy[next..off].fill(0.0);
+            dy[off..off + n].copy_from_slice(&ws.out[at..at + n]);
+            at += n;
+            next = off + n;
+        }
+        dy[next..].fill(0.0);
+        debug_assert_eq!(at, self.du_len);
         for check in &self.checks {
             let n = check.len();
             if let Some(msg) = check.first_fault(&ws.out[at..at + n]) {
@@ -217,5 +277,44 @@ impl XlaRhs {
             at += n;
         }
         Ok(())
+    }
+}
+
+/// Opt-in (`ESI_PROFILE`) totals of the time spent in `execute_b` plus the
+/// copy back, by program size, printed at exit.
+mod prof {
+    use std::collections::BTreeMap;
+    use std::sync::{Mutex, OnceLock};
+    type Table = Mutex<BTreeMap<usize, (u64, f64)>>;
+    fn table() -> Option<&'static Table> {
+        static T: OnceLock<Option<Table>> = OnceLock::new();
+        T.get_or_init(|| {
+            std::env::var_os("ESI_PROFILE").map(|_| {
+                extern "C" fn dump() {
+                    if let Some(t) = table() {
+                        let t = t.lock().unwrap();
+                        let total: f64 = t.values().map(|v| v.1).sum();
+                        eprintln!("XLA_PROFILE: {total:.3} s in execute + copy back");
+                        for (n, (c, s)) in t.iter() {
+                            eprintln!("  n_states {n:9} {c:7} calls {s:9.3} s {:8.3} ms/call", 1e3 * s / *c as f64);
+                        }
+                    }
+                }
+                unsafe extern "C" {
+                    fn atexit(f: extern "C" fn()) -> i32;
+                }
+                unsafe { atexit(dump) };
+                Mutex::new(BTreeMap::new())
+            })
+        })
+        .as_ref()
+    }
+    pub(super) fn add(n: usize, secs: f64) {
+        if let Some(t) = table() {
+            let mut t = t.lock().unwrap();
+            let e = t.entry(n).or_insert((0, 0.0));
+            e.0 += 1;
+            e.1 += secs;
+        }
     }
 }
