@@ -328,8 +328,18 @@ pub(super) fn run_range(
                     continue;
                 }
                 let e = *export as usize;
-                if let Some((name, shape)) = parked[e].take() {
-                    obs.insert(name, ArrayD::<f64>::zeros(IxDyn(&shape)));
+                if std::mem::take(&mut parked[e]) {
+                    // First publish of this export: allocate its array. The
+                    // map is sized for every export on its first insert, so
+                    // the rest of a harvesting call's publishes do not rehash.
+                    if obs.is_empty() {
+                        obs.reserve(prog.exports.len());
+                    }
+                    let shape = super::export_shape(prog, e);
+                    obs.insert(
+                        prog.exports[e].0.clone(),
+                        ArrayD::<f64>::zeros(IxDyn(&shape)),
+                    );
                 }
                 let a = obs
                     .get_mut(&prog.exports[e].0)

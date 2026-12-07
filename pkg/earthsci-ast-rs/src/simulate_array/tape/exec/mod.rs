@@ -214,12 +214,12 @@ pub(crate) struct TapeExec {
     /// `Export` runs, and later publishes overwrite it in place. Nothing in
     /// a call reads it; it is for the caller that asked for exports.
     pub(crate) obs: ArrMap,
-    /// Export targets, indexed like `prog.exports`: each export's name and
-    /// logical shape, `Some` until its first publish allocates the array and
-    /// moves it into `obs`. Nothing is allocated for an export that is never
+    /// Indexed like `prog.exports`: `true` until the export's first publish,
+    /// which allocates its array (name and shape from [`export_shape`]) and
+    /// inserts it into `obs`. Nothing is allocated for an export that is never
     /// published (exports run only when a caller asked for them,
     /// [`TapeCtx::set_exports_active`]); later publishes overwrite in place.
-    parked: Vec<Option<(String, Vec<usize>)>>,
+    parked: Vec<bool>,
     /// Pending `(resume_pc, skip)` records for taken `JmpIfZero` branches
     /// (the reference executor's discipline). Capacity preallocated.
     pending: Vec<(u32, u32)>,
@@ -430,27 +430,24 @@ impl FuncFrames {
     }
 }
 
+/// The logical shape of export `e`'s published array: empty for a scalar,
+/// and axis-reversed in a column-major program, whose box is stored reversed.
+pub(super) fn export_shape(prog: &TapeProgram, e: usize) -> Vec<usize> {
+    let desc = &prog.tables.slots[prog.exports[e].1 as usize];
+    if desc.scalar {
+        Vec::new()
+    } else if prog.col_major {
+        desc.shape.iter().rev().copied().collect()
+    } else {
+        desc.shape.to_vec()
+    }
+}
+
 impl TapeExec {
     pub(crate) fn new(prog: &TapeProgram) -> Self {
         let slab = vec![0.0f64; prog.slab.total_elems];
         let obs: ArrMap = ArrMap::default();
-        let parked = prog
-            .exports
-            .iter()
-            .map(|(name, slot)| {
-                let desc = &prog.tables.slots[*slot as usize];
-                // The published array is logical: a column-major program's
-                // box is stored reversed.
-                let shape: Vec<usize> = if desc.scalar {
-                    Vec::new()
-                } else if prog.col_major {
-                    desc.shape.iter().rev().copied().collect()
-                } else {
-                    desc.shape.to_vec()
-                };
-                Some((name.clone(), shape))
-            })
-            .collect();
+        let parked = vec![true; prog.exports.len()];
         let max_fregs = prog
             .fused
             .iter()
