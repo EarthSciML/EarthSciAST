@@ -186,11 +186,8 @@ end
     end
 
     # ========================================================
-    # Observed-into-observed chains resolve to a fixed point in dependency
-    # (topological) order, and a CYCLE is a clean build error — never an
-    # infinite substitution loop or a silently-truncated body. `_resolve_observed`
-    # caps the fixed-point iteration at the longest possible acyclic chain, so
-    # exceeding it can only mean a cycle.
+    # Observed-into-observed chains resolve in dependency order, and a cycle
+    # is a build error.
     # ========================================================
     @testset "Observed dependency chains and cycle detection" begin
         # Acyclic chain c → b → a: `_resolve_observed` must fully collapse it,

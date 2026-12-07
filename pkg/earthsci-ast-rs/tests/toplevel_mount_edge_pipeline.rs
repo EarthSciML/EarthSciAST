@@ -90,6 +90,32 @@ fn edge_bindings_close_the_leaf_at_a_toplevel_mount() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn repeated_mounts_close_the_same_leaf_independently() {
+    let dir = tempfile::tempdir().expect("scratch dir");
+    let mut leaf: serde_json::Value = serde_json::from_str(SELF_CONTAINED_LEAF).unwrap();
+    leaf["models"]["Column"]["equations"][0]["rhs"]["args"][0] = serde_json::json!("NLEV");
+    write(dir.path(), "leaf.esm", &leaf.to_string());
+    let host = write(
+        dir.path(),
+        "host.esm",
+        r#"{"esm":"2.0.0","metadata":{"name":"host"},"models":{
+            "Air":{"ref":"leaf.esm","model":"Column","bindings":{"NLEV":9}},
+            "Soil":{"ref":"./leaf.esm","bindings":{"NLEV":3},
+                    "index_set_rename":{"lev":"soil_lev"}}
+        }}"#,
+    );
+
+    let doc = serde_json::to_value(load_path(&host).expect("both mounts load")).unwrap();
+    assert_eq!(doc["index_sets"]["lev"]["size"], 9);
+    assert_eq!(doc["index_sets"]["soil_lev"]["size"], 3);
+    for (model, axis, size) in [("Air", "lev", 9), ("Soil", "soil_lev", 3)] {
+        let component = &doc["models"][model];
+        assert_eq!(component["variables"]["u"]["shape"][0], axis);
+        assert_eq!(component["equations"][0]["rhs"]["args"][0], size);
+    }
+}
+
 /// FALSIFICATION 1 — the merge must not become permissive. A mounted leaf whose
 /// axis collides non-deep-equal with the importer's own declaration is still a
 /// load-time `subsystem_index_set_conflict` naming both contributors and the

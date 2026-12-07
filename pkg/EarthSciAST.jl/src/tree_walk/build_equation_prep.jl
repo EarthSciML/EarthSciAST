@@ -1009,9 +1009,9 @@ function _fold_elementwise_array_observeds(
     # with an explicit permutation for whole-array readers.
     aliases = intersect(folded, keys(live_aliases))
     alias_fold = isempty(aliases) ? nothing : (
-        substitutions = Dict{String, ASTExpr}(n => live_alias_expr(n) for n in aliases),
-        producers = Dict{String, ASTExpr}(n => producers[n] for n in aliases if haskey(producers, n)),
-    )
+            substitutions = Dict{String, ASTExpr}(n => live_alias_expr(n) for n in aliases),
+            producers = Dict{String, ASTExpr}(n => producers[n] for n in aliases if haskey(producers, n)),
+        )
     return (out, folded, alias_fold)
 end
 

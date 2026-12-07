@@ -809,6 +809,7 @@ pub(super) fn build(
         states: doms,
         observed: clipped.need,
         faq_subscripts_are_global: true,
+        makearray_regions_are_clipped: true,
         names: Vec::new(),
     };
     let held: HashSet<String> = prog.inner.aux.iter().cloned().collect();

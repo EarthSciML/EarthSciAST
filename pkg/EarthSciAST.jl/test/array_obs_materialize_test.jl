@@ -382,10 +382,9 @@ end
     # `w` is a bit-exact copy of `s`, so A and B must agree at every cell.
     @testset "D of an array observed == D of the identical state" begin
         M = 6
-        rngM = Dict("i" => Any[1, M])
-        aggM(body) = ESM_AOM.OpExpr(
+        aggM(body, lo = 1, hi = M) = ESM_AOM.OpExpr(
             "faq", ESM_AOM.ASTExpr[];
-            output_idx = Any["i"], ranges = copy(rngM),
+            output_idx = Any["i"], ranges = Dict("i" => Any[lo, hi]),
             expr_body = body
         )
         # the lowered centered-difference-with-periodic-wrap region form
@@ -397,10 +396,10 @@ end
                         _idx(f, _op("-", _v("i"), _i(1)))
                     ),
                     _n(2.0)
-                )
+                ), 2, M - 1
             )
-            west = aggM(_op("/", _op("-", _idx(f, _i(2)), _idx(f, _i(M))), _n(2.0)))
-            east = aggM(_op("/", _op("-", _idx(f, _i(1)), _idx(f, _i(M - 1))), _n(2.0)))
+            west = _op("/", _op("-", _idx(f, _i(2)), _idx(f, _i(M))), _n(2.0))
+            east = _op("/", _op("-", _idx(f, _i(1)), _idx(f, _i(M - 1))), _n(2.0))
             return ESM_AOM.OpExpr(
                 "makearray", ESM_AOM.ASTExpr[];
                 regions = [[[1, 1]], [[2, M - 1]], [[M, M]]],
