@@ -949,6 +949,10 @@ pub struct ArrayCompiled {
     /// per-cell read cannot index; [`crate::problem::esm_problem`] refuses the
     /// build naming each one (esm-spec §10.10).
     unvalued_shaped_params: Vec<String>,
+    /// The scalar-broadcast parameters the build dropped because nothing it
+    /// evaluates reads them ([`compile::UnreadBroadcast`]). A solve still
+    /// reports one asked for by name, as the constant rows it denotes.
+    unread_broadcasts: Vec<compile::UnreadBroadcast>,
     /// The state variables with neither a `D` equation nor an algebraic
     /// definition, held at their initial value. Not ODE states, so the
     /// front door's missing-initial-value gate leaves them alone, as the

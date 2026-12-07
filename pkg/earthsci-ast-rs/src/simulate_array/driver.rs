@@ -2714,6 +2714,12 @@ impl ArrayCompiled {
             output_observed,
             tape,
         );
+        self.append_unread_broadcast_rows(
+            time.len(),
+            &mut state,
+            &mut state_variable_names,
+            output_observed,
+        );
         if let Some(fault) = faults.take() {
             return Err(fault_error(fault));
         }
@@ -2853,6 +2859,50 @@ impl ArrayCompiled {
                 let Some(row) = rows.next() else { break };
                 state_variable_names.push(name);
                 state.push(row);
+            }
+        }
+    }
+
+    /// Rows for each requested scalar-broadcast parameter the build dropped as
+    /// unread ([`super::compile::UnreadBroadcast`]): one row per cell, named
+    /// as a requested array-valued observed's are, holding its one value at
+    /// every output node. A request is matched as
+    /// [`Self::resolve_requested_observeds`] matches one, over the observed
+    /// rules and these parameters together, so it means here what it meant
+    /// when the build lowered the parameter to a `const` observed.
+    #[cfg(feature = "solve")]
+    fn append_unread_broadcast_rows(
+        &self,
+        nt: usize,
+        state: &mut Vec<Vec<f64>>,
+        state_variable_names: &mut Vec<String>,
+        requested: &[String],
+    ) {
+        if self.unread_broadcasts.is_empty() || requested.is_empty() || nt == 0 {
+            return;
+        }
+        let vars: Vec<&str> = self
+            .observed_rules
+            .iter()
+            .map(|r| observed_rule_var(r).as_str())
+            .chain(self.unread_broadcasts.iter().map(|u| u.name.as_str()))
+            .collect();
+        let wanted: HashSet<&str> = requested
+            .iter()
+            .filter_map(
+                |r| match crate::data_output::match_output_request(r, &vars) {
+                    crate::data_output::RequestMatch::Named(var) => Some(var),
+                    _ => None,
+                },
+            )
+            .collect();
+        for u in &self.unread_broadcasts {
+            if !wanted.contains(u.name.as_str()) {
+                continue;
+            }
+            for name in ObservedRows::gridded(u.name.clone(), u.shape.clone()).row_names() {
+                state_variable_names.push(name);
+                state.push(vec![u.value; nt]);
             }
         }
     }
