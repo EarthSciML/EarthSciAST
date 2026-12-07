@@ -1842,7 +1842,11 @@ impl<'a> Emitter<'a> {
                 // producer fused into its reduce; the partial results combine
                 // in chunk order.
                 const CHUNK: usize = 32;
-                let v = if axes.len() == 1 && have[axes[0] as usize] > CHUNK {
+                // Only sums are chunked: measured on the 3-D storm, chunking
+                // the `Max` reductions of WSM6 sedimentation made that kernel
+                // 1.4x slower, while chunked sums sped the acoustic step's
+                // cumulative integral up by 1.35x.
+                let v = if matches!(op, BinCode::Add) && axes.len() == 1 && have[axes[0] as usize] > CHUNK {
                     let ax = axes[0] as usize;
                     let len = have[ax];
                     let pieces = len.div_ceil(CHUNK);
