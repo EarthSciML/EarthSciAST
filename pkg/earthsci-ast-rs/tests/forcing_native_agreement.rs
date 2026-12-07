@@ -11,10 +11,10 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use earthsci_ast::provider::{DataProvider, ProviderError};
-use earthsci_ast::{Compiler, ProblemOptions, SolveOptions, esm_problem, solve};
+use earthsci_ast::{Compiler, ProblemInput, ProblemOptions, SolveOptions, esm_problem, solve};
 use ndarray::{ArrayD, IxDyn};
+use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::path::Path;
 
 use crate::common;
 
@@ -56,8 +56,9 @@ impl DataProvider for Scripted {
 /// `(key, shape, anchors, base)` per forcing the document reads.
 type Feed<'a> = (&'a str, &'a [usize], &'a [f64], f64);
 
-fn solve_under(
-    path: &Path,
+fn solve_under<'a>(
+    label: &str,
+    input: impl Into<ProblemInput<'a>>,
     compiler: Compiler,
     feeds: &[Feed<'_>],
     u0: &HashMap<String, f64>,
@@ -78,7 +79,7 @@ fn solve_under(
         })
         .collect();
     let prob = esm_problem(
-        path,
+        input,
         tspan,
         ProblemOptions {
             compiler: Some(compiler),
@@ -87,17 +88,16 @@ fn solve_under(
             ..Default::default()
         },
     )
-    .unwrap_or_else(|e| panic!("{} [{compiler}]: {e}", path.display()));
+    .unwrap_or_else(|e| panic!("{label} [{compiler}]: {e}"));
     if compiler == Compiler::Native {
         let report = prob.compiler_report();
         assert_eq!(
             report.n_oracle(),
             0,
-            "{}: every rule is taped under native: {:?}",
-            path.display(),
+            "{label}: every rule is taped under native: {:?}",
             report.rules()
         );
-        assert!(report.n_taped() > 0, "{}", path.display());
+        assert!(report.n_taped() > 0, "{label}");
     }
     solve(
         &prob,
@@ -106,14 +106,26 @@ fn solve_under(
             ..Default::default()
         },
     )
-    .unwrap_or_else(|e| panic!("{} [{compiler}] solve: {e}", path.display()))
+    .unwrap_or_else(|e| panic!("{label} [{compiler}] solve: {e}"))
 }
 
 fn agree(rel: &str, feeds: &[Feed<'_>], u0: &[(&str, f64)], tspan: (f64, f64), saveat: &[f64]) {
     let path = common::repo_fixture(rel);
+    agree_on(rel, path.as_path(), feeds, u0, tspan, saveat);
+}
+
+/// [`agree`] on the document `input`, named `rel` in messages.
+fn agree_on<'a>(
+    rel: &str,
+    input: impl Into<ProblemInput<'a>> + Copy,
+    feeds: &[Feed<'_>],
+    u0: &[(&str, f64)],
+    tspan: (f64, f64),
+    saveat: &[f64],
+) {
     let u0: HashMap<String, f64> = u0.iter().map(|&(k, v)| (k.to_string(), v)).collect();
-    let want = solve_under(&path, Compiler::Interpreter, feeds, &u0, tspan, saveat);
-    let got = solve_under(&path, Compiler::Native, feeds, &u0, tspan, saveat);
+    let want = solve_under(rel, input, Compiler::Interpreter, feeds, &u0, tspan, saveat);
+    let got = solve_under(rel, input, Compiler::Native, feeds, &u0, tspan, saveat);
     assert_eq!(got.state_variable_names, want.state_variable_names, "{rel}");
     assert_eq!(got.time, want.time, "{rel}");
     for (name, (g, w)) in got
@@ -230,5 +242,31 @@ fn forcings_sized_from_their_uses_agree() {
         &[],
         (0.0, 3.0),
         &[1.0, 2.0, 3.0],
+    );
+}
+
+/// The native probe `makearray_region_reads_array_parameter` with the
+/// parameters its makearray's region values read fed by providers: the
+/// shaped `h`, read at the cell, and the scalar `c`. Each is a forcing load
+/// inside a makearray read per cell, which native lowers at the cell.
+#[test]
+fn makearray_region_values_read_data_fed_parameters() {
+    let path =
+        common::repo_fixture("fixtures/native_probes/makearray_region_reads_array_parameter.esm");
+    let mut doc: Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).expect("fixture")).expect("json");
+    doc["data_sources"] =
+        json!({"Src": {"kind": "static", "source": {"url_template": "{unused_placeholder}"}}});
+    for (name, file_variable) in [("h", "H"), ("c", "C")] {
+        doc["models"]["P"]["variables"][name]["update"] =
+            json!({"kind": "data", "source": "Src", "from": {"file_variable": file_variable}});
+    }
+    agree_on(
+        "makearray_region_reads_array_parameter (data-fed)",
+        &doc,
+        &[("h", &[3, 2], &[0.0, 0.5], 0.6), ("c", &[], &[], 1.7)],
+        &[],
+        (0.0, 1.0),
+        &[0.25, 0.5, 1.0],
     );
 }

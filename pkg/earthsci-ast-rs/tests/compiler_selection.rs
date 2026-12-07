@@ -33,7 +33,7 @@
 use std::path::{Path, PathBuf};
 
 use earthsci_ast::{
-    CompileError, Compiler, EsmProblem, ProblemOptions, Rhs, SimulateError, SolveOptions,
+    CompileError, Compiler, EsmProblem, ProblemOptions, Rhs, SimulateError, Solution, SolveOptions,
     esm_problem, solve,
 };
 use serde_json::{Value, json};
@@ -358,8 +358,9 @@ fn native_runs_per_variable_element_types_bit_for_bit() {
 /// not a full roll, a derivative left-hand side that is not a constant shift,
 /// the calendar templates for Float32 variables, an array observed whose
 /// ranges start past 1, the interpolation templates on an array-valued
-/// query (#660), and a per-cell makearray read inside an faq over more
-/// indices than it has (#709). Each builds under
+/// query (#660), a per-cell makearray read inside an faq over more
+/// indices than it has (#709), and one whose region values read shaped
+/// parameters at the cell. Each builds under
 /// `native` with every rule on the tape, with the routing decided
 /// (`Rhs::Auto`) and forced, and lands where the interpreter does.
 #[test]
@@ -372,6 +373,7 @@ fn native_runs_the_lowering_limit_probes_bit_for_bit() {
         "offset_origin_observed.esm",
         "interp_array_query.esm",
         "makearray_in_multi_index_faq.esm",
+        "makearray_region_reads_array_parameter.esm",
     ] {
         let rel = format!("tests/fixtures/native_probes/{f}");
         for rhs in [Rhs::Auto, Rhs::Always] {
@@ -425,15 +427,69 @@ fn operator_compose_observed_meets_tendency_builds_as_the_tendency() {
     assert!((a1 - b1).abs() <= 1e-9 * b1.abs(), "{a1} vs {b1}");
 }
 
+/// A makearray read per cell whose region values read shaped parameters at
+/// the cell, with every shaped parameter a run-time input
+/// (`runtime_array_parameters`), so each such read is a forcing load: native
+/// lowers it per cell (it used to refuse it, the region value "not one
+/// number per cell"), lands where the interpreter does, and gives what the
+/// same quantity written with `ifelse` gives.
+#[test]
+fn a_makearray_region_reads_a_runtime_array_parameter() {
+    let rel = "tests/fixtures/native_probes/makearray_region_reads_array_parameter.esm";
+    let path = fixture(rel);
+    let sol = assert_native_agrees_on(rel, |compiler| {
+        esm_problem(
+            path.as_path(),
+            (0.0, 1.0),
+            ProblemOptions {
+                rhs: Rhs::Always,
+                compiler: Some(compiler),
+                runtime_array_parameters: true,
+                ..Default::default()
+            },
+        )
+    });
+    let names = &sol.state_variable_names;
+    let bits = |row: &[f64]| row.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+    let mut compared = 0;
+    for (r, name) in names.iter().enumerate() {
+        if !name.contains("yq[") {
+            continue;
+        }
+        let twin = name.replace("yq[", "yg[");
+        let g = names
+            .iter()
+            .position(|n| *n == twin)
+            .unwrap_or_else(|| panic!("{twin} is a state"));
+        assert_eq!(bits(&sol.state[r]), bits(&sol.state[g]), "{name} vs {twin}");
+        assert!(
+            sol.state[r].last().is_some_and(|&x| x != 0.0),
+            "{name} moves"
+        );
+        compared += 1;
+    }
+    assert_eq!(compared, 3 * 2 * 4, "every cell of yq is compared");
+}
+
 /// Solve `rel` under `native` and under `interpreter` and require the same
 /// trajectory, bit for bit.
 fn assert_native_agrees(rel: &str, u0: &[(&str, f64)]) {
+    let path = fixture(rel);
+    assert_native_agrees_on(rel, |compiler| {
+        build_with_u0(&path, compiler, Rhs::Always, u0)
+    });
+}
+
+/// [`assert_native_agrees`] over the problems `build` makes for each
+/// compiler. Returns the native solution.
+fn assert_native_agrees_on(
+    rel: &str,
+    build: impl Fn(Compiler) -> Result<EsmProblem, SimulateError>,
+) -> Solution {
     let opts = SolveOptions {
         saveat: Some(vec![0.0, 0.25, 0.5, 0.75, 1.0]),
         ..Default::default()
     };
-    let path = fixture(rel);
-    let build = |compiler: Compiler| build_with_u0(&path, compiler, Rhs::Always, u0);
     let native =
         build(Compiler::Native).unwrap_or_else(|e| panic!("{rel} must build under native: {e}"));
     assert_eq!(native.compiler(), Compiler::Native);
@@ -463,6 +519,7 @@ fn assert_native_agrees(rel: &str, u0: &[(&str, f64)]) {
             );
         }
     }
+    a
 }
 
 // ---------------------------------------------------------------------------

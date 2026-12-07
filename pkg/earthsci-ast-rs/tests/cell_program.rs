@@ -1144,8 +1144,61 @@ fn mixed_time_columns_can_read_a_fixed_level_of_a_state_free_observed() {
     }
 }
 
+/// A makearray region value that reads a shaped parameter at the cell, here
+/// over (lev, bin), with the parameters folded in and as run-time inputs
+/// (forcing loads): the lane program lowers it per cell and lands on the
+/// whole-domain value.
+#[test]
+fn a_makearray_region_can_read_a_runtime_array_parameter() {
+    let kbi = json!({"k": {"from": "lev"}, "b": {"from": "bin"}, "i": {"from": "ion"}});
+    let read = json!({"op": "index", "args": [
+        {"op": "makearray", "args": [], "regions": [[[1, 1]], [[2, 2]], [[3, 3]]],
+         "values": [ix("x", &["k", "b", "i"]), ix("h", &["k", "b"]),
+                    {"op": "*", "args": [ix("a", &["k"]), "c"]}]},
+        "i"
+    ]});
+    let h: Vec<Vec<f64>> = (0..NLEV)
+        .map(|k| {
+            (0..NBIN)
+                .map(|b| 0.5 + (k * NBIN + b) as f64 / 8.0)
+                .collect()
+        })
+        .collect();
+    let doc = json!({
+        "esm": "2.6.0",
+        "metadata": {"name": "cell_program_makearray_parameter"},
+        "index_sets": {
+            "lev": {"kind": "interval", "size": NLEV},
+            "bin": {"kind": "interval", "size": NBIN},
+            "ion": {"kind": "interval", "size": 3}
+        },
+        "models": {"M": {
+            "variables": {
+                "a": {"type": "parameter", "shape": ["lev"], "default": [6.0, 7.0, 8.0, 9.0, 10.0]},
+                "h": {"type": "parameter", "shape": ["lev", "bin"], "default": h},
+                "c": {"type": "parameter", "default": 0.25},
+                "m": {"type": "unknown", "shape": ["lev", "bin", "ion"]},
+                "x": {"type": "unknown", "shape": ["lev", "bin", "ion"], "default": 1.0}
+            },
+            "equations": [
+                {"lhs": "m", "rhs": faq(&["k", "b", "i"], kbi.clone(), read)},
+                deq("x", &["k", "b", "i"], kbi, ix("m", &["k", "b", "i"]))
+            ]
+        }}
+    });
+    for arrays in [false, true] {
+        check_level_cells_with(&doc, arrays);
+    }
+}
+
 fn check_level_cells(doc: &Value) {
-    let prog = program(doc);
+    check_level_cells_with(doc, false);
+}
+
+/// [`check_level_cells`], with the array parameters run-time inputs when
+/// `arrays`.
+fn check_level_cells_with(doc: &Value, arrays: bool) {
+    let prog = program_with(doc, arrays);
     let u = varied(prog.layout().u_len);
     let c = evaluated_case(prog, u);
     let levels = [4, 1, 5, 1];

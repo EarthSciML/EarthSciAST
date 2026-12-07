@@ -3647,7 +3647,11 @@ impl<'m> TapeBuilder<'m> {
                 Some(ObsVal::Taped(lv)) => Some(self.lv_box(lv).map_or(0, |(s, _)| s.len())),
                 Some(ObsVal::Declined) => None,
                 None if self.param_ix.contains_key(v.as_str()) => Some(0),
-                None => self.var_shapes.get(v).map(|s| s.shape.len()),
+                None => self
+                    .var_shapes
+                    .get(v)
+                    .map(|s| s.shape.len())
+                    .or_else(|| self.forcing_shapes.get(v).map(|s| s.len())),
             },
             Expr::Operator(n) if n.op == "makearray" => n.regions.as_ref()?.first().map(Vec::len),
             Expr::Operator(n) if n.op == "const" => match eval_const(n) {
@@ -3660,7 +3664,7 @@ impl<'m> TapeBuilder<'m> {
 
     /// A name that reads as one number everywhere in `bx` (its own symbols
     /// aside): the time, a bound contraction index, a parameter, or a 0-D
-    /// observed or state.
+    /// observed, state or forcing input.
     fn scalar_name(&self, v: &str, bx: &LBox) -> bool {
         v == "t"
             || bx.cbind(v).is_some()
@@ -3668,7 +3672,10 @@ impl<'m> TapeBuilder<'m> {
             || match self.obs_defined.get(v) {
                 Some(ObsVal::Taped(lv)) => self.lv_box(lv).is_none(),
                 Some(ObsVal::Declined) => false,
-                None => self.var_shapes.get(v).is_some_and(|s| s.shape.is_empty()),
+                None => match self.var_shapes.get(v) {
+                    Some(s) => s.shape.is_empty(),
+                    None => self.forcing_shapes.get(v).is_some_and(|s| s.is_empty()),
+                },
             }
     }
 
