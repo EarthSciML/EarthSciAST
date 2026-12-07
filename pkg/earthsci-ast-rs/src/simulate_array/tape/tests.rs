@@ -2441,6 +2441,99 @@ fn export_demotion_skips_unread_publishes() {
     assert_eq!(ctx.export_elems_allocated(), 1);
 }
 
+/// A column-major program's array export: the first publish allocates the
+/// logical (un-reversed) array, and a second publish on the same executor
+/// overwrites it in place with the new values, allocating nothing more.
+#[test]
+fn array_export_republishes_in_place_col_major() {
+    let (nx, ny) = (3usize, 2usize);
+    let doc = json!({
+        "esm": "2.0.0",
+        "metadata": {"name": "tape_export_col_major"},
+        "index_sets": {"x": {"kind": "interval", "size": nx},
+                       "y": {"kind": "interval", "size": ny}},
+        "models": {"M": {
+            "variables": {
+                "u": {"type": "unknown", "shape": ["x", "y"]},
+                "s": {"type": "unknown", "shape": ["x", "y"]}
+            },
+            "equations": [
+                {"lhs": "s", "rhs": {"op": "faq", "args": [], "output_idx": ["i", "j"],
+                    "ranges": {"i": [1, nx], "j": [1, ny]},
+                    "expr": {"op": "+", "args": [
+                        {"op": "*", "args": [2.0, {"op": "index", "args": ["u", "i", "j"]}]},
+                        {"op": "*", "args": [10.0, "i"]},
+                        "j"]}}},
+                {"lhs": {"op": "faq", "args": [], "output_idx": ["i", "j"],
+                    "expr": {"op": "D", "args": [{"op": "index", "args": ["u", "i", "j"]}], "wrt": "t"},
+                    "ranges": {"i": [1, nx], "j": [1, ny]}},
+                 "rhs": {"op": "faq", "args": [], "output_idx": ["i", "j"],
+                    "ranges": {"i": [1, nx], "j": [1, ny]},
+                    "expr": {"op": "neg", "args": [{"op": "index", "args": ["s", "i", "j"]}]}}}
+            ]
+        }}
+    });
+    let compiled = compile(doc);
+    let (prog, report) = taped(compiled.build_tape(&HashSet::new()));
+    assert!(report.fallbacks.is_empty(), "{:?}", report.fallbacks);
+    assert!(
+        prog.col_major,
+        "a 2-D state lays the program out column-major"
+    );
+    assert!(
+        prog.exports.iter().any(|(n, _)| n == "M.s"),
+        "fixture must export `s`"
+    );
+    let n = nx * ny;
+    let params = HashMap::new();
+    let param_vec = compiled.debug_resolve_params(&params);
+    let mut ctx = super::exec::TapeCtx::new(std::sync::Arc::new(prog));
+    ctx.set_exports_active(true);
+    let mut allocated = None;
+    for seed in [3u64, 11] {
+        let state = seeded_state(n, seed, -2.0, 2.0);
+        let (dy_ref, _) = compiled.debug_eval_rhs(&state, 0.0, &params);
+        let mut dy = vec![f64::NAN; n];
+        let mut stats = RhsStats::default();
+        let call = super::super::RhsCall {
+            rhs_rules: &compiled.rhs_rules,
+            observed_rules: &compiled.observed_rules,
+            var_shapes: &compiled.var_shapes,
+            param_names: &compiled.param_names,
+            state: &state,
+            params: &param_vec,
+            forcing: &compiled.forcing,
+            t: 0.0,
+            declared: &compiled.declared_names,
+            ops: &compiled.operators,
+        };
+        super::exec::run_tape_call(&mut ctx, &call, &mut dy, &mut stats);
+        for (k, (a, b)) in dy.iter().zip(&dy_ref).enumerate() {
+            assert_eq!(a.to_bits(), b.to_bits(), "seed {seed}: dy[{k}]");
+        }
+        let s = ctx.exec.obs.get("M.s").expect("s published");
+        assert_eq!(s.shape(), &[nx, ny], "the published array is logical");
+        for i in 0..nx {
+            for j in 0..ny {
+                // The state vector is column-major: u[i, j] at i + nx * j.
+                let u = state[i + nx * j];
+                let want = 2.0 * u + 10.0 * (i + 1) as f64 + (j + 1) as f64;
+                assert_eq!(
+                    s[ndarray::IxDyn(&[i, j])].to_bits(),
+                    want.to_bits(),
+                    "seed {seed}: s[{i}, {j}]"
+                );
+            }
+        }
+        let now = ctx.export_elems_allocated();
+        assert!(now >= n, "s's array is allocated");
+        match allocated {
+            None => allocated = Some(now),
+            Some(first) => assert_eq!(now, first, "a second publish allocates nothing"),
+        }
+    }
+}
+
 /// Superop composition: arith chains and the extended (mask / clamp) pairs
 /// merge into `Bin2`, with bitwise `dy` equality across fused/unfused
 /// programs on BOTH executors (the fixture A/B) — a superop applies the
