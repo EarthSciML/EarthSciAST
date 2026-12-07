@@ -867,7 +867,7 @@ pub(in crate::simulate_array) enum ForcingView<'a> {
 /// field: a column-major program's box is the column-major order itself, a
 /// row-major program's is transposed on the way, and a 0-d entry is rounded
 /// to the active precision.
-pub(in crate::simulate_array::tape) fn load_forcing_slot(
+pub(crate) fn load_forcing_slot(
     fr: &ForcingRef,
     src: &[f64],
     col_major: bool,

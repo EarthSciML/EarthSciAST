@@ -109,6 +109,8 @@ pub mod xla_emit;
 pub use crate::problem::CompilerRewrites;
 #[cfg(test)]
 pub(crate) use exec::section_primes;
+#[cfg(feature = "xla")]
+pub(crate) use exec::load_forcing_slot;
 pub(in crate::simulate_array) use exec::{
     CallInputs, ForcingView, TapeCtx, run_tape_call, run_tape_inputs,
 };
