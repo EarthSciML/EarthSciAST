@@ -86,6 +86,7 @@ impl ArrayCompiled {
             declared_forcing_shapes: self.declared_forcing_shapes.clone(),
             forcing_defaults: self.forcing_defaults.clone(),
             unvalued_shaped_params: self.unvalued_shaped_params.clone(),
+            unread_broadcasts: self.unread_broadcasts.clone(),
             held_at_ic: self.held_at_ic.clone(),
             tape_cache: crate::simulate_array::tape::TapeCache::new(),
         }
@@ -220,6 +221,7 @@ impl ProgramModel {
             declared_forcing_shapes: self.declared_forcing_shapes.clone(),
             forcing_defaults: self.forcing_defaults.clone(),
             unvalued_shaped_params: self.unvalued_shaped_params.clone(),
+            unread_broadcasts: Vec::new(),
             held_at_ic: held,
             tape_cache: crate::simulate_array::tape::TapeCache::new(),
         }

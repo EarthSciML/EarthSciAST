@@ -876,6 +876,7 @@ impl ArrayCompiled {
         let mut compiled = Self::compile_normalized(
             normalized,
             &flat.field_ics,
+            &reads_beside_model(flat),
             supplied,
             runtime_array_parameters,
         )?;
@@ -971,10 +972,12 @@ impl ArrayCompiled {
 
     /// Compile a [`NormalizedModel`]. `flat_ics` are the flattened system's
     /// `ic` right-hand sides (`field_ics`), which flatten moved out of the
-    /// model's equations.
+    /// model's equations; `outside_reads` is every name the build reads of
+    /// the system from outside the model ([`reads_beside_model`]).
     fn compile_normalized(
         normalized: NormalizedModel,
         flat_ics: &[(String, Expr)],
+        outside_reads: &HashSet<String>,
         supplied: BuildTimeData<'_>,
         runtime_array_parameters: bool,
     ) -> Result<Self, CompileError> {
@@ -988,6 +991,7 @@ impl ArrayCompiled {
             model: mut model_owned,
             index_sets,
             runtime_params,
+            unread_broadcasts,
             const_scope,
             any_index,
             ops,
@@ -995,6 +999,7 @@ impl ArrayCompiled {
             model,
             index_sets,
             &shapes,
+            outside_reads,
             supplied,
             runtime_array_parameters,
             operators,
@@ -1125,6 +1130,7 @@ impl ArrayCompiled {
             declared_forcing_shapes,
             forcing_defaults,
             unvalued_shaped_params,
+            unread_broadcasts,
             held_at_ic: held_at_ic_names,
             tape_cache: tape::TapeCache::new(),
             operators: ops,
@@ -1141,6 +1147,8 @@ struct ResolvedModel {
     index_sets: HashMap<String, IndexSet>,
     /// Shaped parameters kept as run-time inputs.
     runtime_params: HashSet<String>,
+    /// The scalar-broadcast parameters dropped as unread.
+    unread_broadcasts: Vec<UnreadBroadcast>,
     /// The const-array registry (CONFORMANCE_SPEC §5.5.5).
     const_scope: std::sync::Arc<ConstArrayScope>,
     /// Whether any `index` node survives, which is all shape inference needs
@@ -1163,6 +1171,7 @@ fn resolve_for_compile(
     mut model: Model,
     mut index_sets: HashMap<String, IndexSet>,
     shapes: &ShapeTable,
+    outside_reads: &HashSet<String>,
     supplied: BuildTimeData<'_>,
     runtime_array_parameters: bool,
     operators: crate::operator_refs::OperatorRegistry,
@@ -1178,11 +1187,12 @@ fn resolve_for_compile(
     // is lowered under its namespaced name too; `vi_arrays` is passed so a
     // caller-supplied factor array stays authoritative over a declared
     // default.
-    let runtime_params = lower_inline_array_parameters(
+    let (runtime_params, unread_broadcasts) = lower_inline_array_parameters(
         &mut model,
         &index_sets,
         supplied.vi_arrays,
         runtime_array_parameters,
+        outside_reads,
     )?;
     apply_ragged_factor_scope(&mut index_sets, &model.variables)?;
     // Under `element_type: "Float32"`, reject an index set whose subscripts
@@ -1286,6 +1296,7 @@ fn resolve_for_compile(
         model,
         index_sets,
         runtime_params,
+        unread_broadcasts,
         const_scope,
         any_index: census.index,
         ops: std::sync::Arc::new(ops),
@@ -2311,15 +2322,24 @@ fn capture_ic_scope(
 /// the declared `shape` resolved against the index-set registry — the
 /// load-time shape check esm-spec §6.6.2 requires. Every parameter's inline
 /// array is checked, including one this pass leaves untouched.
+///
+/// A scalar broadcast nothing the build reads names ([`broadcast_is_read`]:
+/// the model's equations, initialization equations and parameter updates,
+/// `outside_reads`, and the index sets' keyed factors) is removed from
+/// the model instead of being lowered, and returned as an
+/// [`UnreadBroadcast`] so a solve can still report it on request.
 #[allow(clippy::type_complexity)]
 fn lower_inline_array_parameters(
     model: &mut Model,
     index_sets: &HashMap<String, IndexSet>,
     external: Option<&HashMap<String, ArrayD<f64>>>,
     keep_at_runtime: bool,
-) -> Result<HashSet<String>, CompileError> {
+    outside_reads: &HashSet<String>,
+) -> Result<(HashSet<String>, Vec<UnreadBroadcast>), CompileError> {
     let mut lowered: Vec<(String, crate::ConstValue)> = Vec::new();
     let mut kept: HashSet<String> = HashSet::new();
+    let mut unread: Vec<UnreadBroadcast> = Vec::new();
+    let read = model_reads(model);
     for (name, var) in &mut model.variables {
         if var.var_type != VariableType::Parameter {
             continue;
@@ -2370,6 +2390,21 @@ fn lower_inline_array_parameters(
             let Some(scalar) = default.as_scalar() else {
                 continue;
             };
+            // A broadcast nothing reads is dropped rather than materialized:
+            // the dense array would be `product(want)` copies of one number,
+            // built, interned and carried through every later stage for a
+            // variable nothing the build evaluates names. A coupled model
+            // mounts every component's input columns, and a document derived
+            // for one operator keeps all of them while its equations read a
+            // handful, so this is most of such a build's memory.
+            if !broadcast_is_read(name, &read, outside_reads, index_sets) {
+                unread.push(UnreadBroadcast {
+                    name: name.clone(),
+                    shape: want,
+                    value: crate::precision::active().round(scalar),
+                });
+                continue;
+            }
             let values = vec![scalar; want.iter().copied().product::<usize>().max(1)];
             var.var_type = VariableType::Unknown;
             var.default = None;
@@ -2383,6 +2418,9 @@ fn lower_inline_array_parameters(
         var.var_type = VariableType::Unknown;
         var.default = None;
         lowered.push((name.clone(), crate::ConstValue::from_dense(&shape, values)));
+    }
+    for u in &unread {
+        model.variables.shift_remove(&u.name);
     }
     for (name, value) in lowered {
         // A bare-variable LHS makes it an OBSERVED (esm-spec §6.3.1), and a
@@ -2399,7 +2437,116 @@ fn lower_inline_array_parameters(
             comment: None,
         });
     }
-    Ok(kept)
+    Ok((kept, unread))
+}
+
+/// A shaped parameter with a scalar default that nothing the build reads
+/// names, which [`lower_inline_array_parameters`] drops instead of
+/// broadcasting over its grid. Its value is one number over `shape`, so a
+/// solve that is asked for it by name (`SolveOptions::output_observed`) can
+/// still report it without the build ever materializing it.
+#[derive(Clone, Debug)]
+pub(crate) struct UnreadBroadcast {
+    /// The parameter's (qualified) name.
+    pub(crate) name: String,
+    /// Its declared shape, resolved against the index-set registry.
+    pub(crate) shape: Vec<usize>,
+    /// The one value of every element, rounded to the working precision.
+    pub(crate) value: f64,
+}
+
+/// Every name the expressions of a flattened system read that the model
+/// [`model_from_flattened_with`] assembles from it does not carry, but that
+/// the build compiles against that model all the same: each field `ic`
+/// right-hand side ([`FlattenedSystem::field_ics`], read by
+/// [`capture_ic_scope`] and [`classify_field_ics`]), each `guesses` entry
+/// (the initialization's starting points), and every initialization equation,
+/// including the implicit part a caller may take. A variable one of these
+/// reads is not unread.
+fn reads_beside_model(flat: &FlattenedSystem) -> HashSet<String> {
+    let mut out = HashSet::new();
+    for (_, rhs) in &flat.field_ics {
+        note_reads(rhs, &mut out);
+    }
+    for guess in flat.guesses.values() {
+        note_reads(guess, &mut out);
+    }
+    for eq in &flat.initialization_equations {
+        note_reads(&eq.lhs, &mut out);
+        note_reads(&eq.rhs, &mut out);
+    }
+    out
+}
+
+/// Every name the build evaluates out of `model` itself: the free names of
+/// its equations and initialization equations, and of each expression of a
+/// variable's `update`, with the join columns they carry ([`note_reads`]).
+fn model_reads(model: &Model) -> HashSet<String> {
+    let mut out = HashSet::new();
+    for eq in model
+        .equations
+        .iter()
+        .chain(model.initialization_equations.iter().flatten())
+    {
+        note_reads(&eq.lhs, &mut out);
+        note_reads(&eq.rhs, &mut out);
+    }
+    for update in model.variables.values().filter_map(|v| v.update.as_ref()) {
+        update.for_each_expression_at(&mut |e, _| note_reads(e, &mut out));
+    }
+    out
+}
+
+/// Add to `out` every name `expr` reads: its free variable references
+/// ([`free_names`]) and the variable references its `join` clauses carry as
+/// plain strings ([`crate::join::JoinClause::map_reference_names`]).
+fn note_reads(expr: &Expr, out: &mut HashSet<String>) {
+    crate::binders::for_each_free_name(expr, Binders::BODY, &mut |n| {
+        if !out.contains(n) {
+            out.insert(n.to_string());
+        }
+    });
+    fn joins(expr: &Expr, out: &mut HashSet<String>) {
+        let Expr::Operator(node) = expr else { return };
+        for clause in node.join.iter().flatten() {
+            let seen = RefCell::new(Vec::new());
+            clause.map_reference_names(|n| {
+                seen.borrow_mut().push(n.clone());
+                n.clone()
+            });
+            out.extend(seen.into_inner());
+        }
+        node.for_each_child(&mut |child| joins(child, out));
+    }
+    joins(expr, out);
+}
+
+/// Whether the build reads the shaped parameter `name`: the model's own
+/// expressions name it (`model_reads`), something compiled against the model
+/// from outside it does (`outside_reads`, [`reads_beside_model`]), or an
+/// index set's keyed factor — a ragged set's `offsets` / `values`, a derived
+/// set's `member_factor` — may resolve to it: by exact name or as a dotted
+/// suffix, the candidates [`apply_ragged_factor_scope`] and
+/// [`bind_member_factors`] choose among after this pass.
+fn broadcast_is_read(
+    name: &str,
+    model_reads: &HashSet<String>,
+    outside_reads: &HashSet<String>,
+    index_sets: &HashMap<String, IndexSet>,
+) -> bool {
+    model_reads.contains(name)
+        || outside_reads.contains(name)
+        || index_sets
+            .values()
+            .flat_map(|s| {
+                [
+                    s.offsets.as_deref(),
+                    s.values.as_deref(),
+                    s.member_factor.as_deref(),
+                ]
+            })
+            .flatten()
+            .any(|f| name == f || name.strip_suffix(f).is_some_and(|head| head.ends_with('.')))
 }
 
 /// Parameter `name`'s inline array `default` as a dense array, checked
@@ -2447,12 +2594,17 @@ fn inline_array_default(
     Ok((shape, values))
 }
 
-/// The values [`lower_inline_array_parameters`] gives each shaped parameter
-/// the document supplies — inline array data, or one scalar broadcast over
-/// its declared grid — as dense arrays, without rewriting the model. The
-/// build pipeline binds these, as the compile path does, so an observed it
-/// evaluates can read them. A parameter whose data does not resolve to its
-/// declared shape is left out: the compile path reports it.
+/// The value of each shaped parameter the document supplies — inline array
+/// data, or one scalar broadcast over its declared grid — as dense arrays,
+/// without rewriting the model: the values [`lower_inline_array_parameters`]
+/// lowers. The build pipeline binds these, as the compile path does, so an
+/// observed it evaluates can read them. A parameter whose data does not
+/// resolve to its declared shape is left out: the compile path reports it.
+///
+/// Unlike the compile path, this does not drop a scalar broadcast nothing
+/// reads ([`UnreadBroadcast`]): every such parameter is returned, because
+/// the build pipeline evaluates its observed graph against these arrays
+/// before any read set of the compiled model is known.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn inline_parameter_arrays(
     model: &Model,
@@ -7239,6 +7391,176 @@ mod updated_array_default_tests {
         assert_eq!(names, vec!["inline".to_string()]);
     }
 
+    /// A scalar broadcast nothing reads is dropped instead of being
+    /// materialized over the grid; one an equation reads is still lowered.
+    #[test]
+    fn an_unread_broadcast_parameter_is_dropped_not_materialized() {
+        let faq = |e: Value| {
+            json!({"op": "faq", "args": [], "output_idx": ["i"],
+            "ranges": {"i": {"from": "x"}}, "expr": e})
+        };
+        let (mut model, sets) = model_of(
+            json!({
+                "c": {"type": "unknown", "shape": ["x"], "default": 0.0},
+                "p": {"type": "parameter", "shape": ["x"], "default": 2.0},
+                "unread": {"type": "parameter", "shape": ["x"], "default": 5.0}
+            }),
+            json!([{
+                "lhs": faq(json!({"op": "D", "args": [{"op": "index", "args": ["c", "i"]}], "wrt": "t"})),
+                "rhs": faq(json!({"op": "index", "args": ["p", "i"]}))
+            }]),
+        );
+        lower_inline_array_parameters(&mut model, &sets, None, false, &HashSet::new()).unwrap();
+        assert!(!model.variables.contains_key("unread"));
+        assert!(
+            !model
+                .equations
+                .iter()
+                .any(|e| e.lhs == Expr::Variable("unread".into()))
+        );
+        let lowered = model
+            .equations
+            .iter()
+            .find(|e| e.lhs == Expr::Variable("p".into()))
+            .expect("p lowered to a const observed");
+        let Expr::Operator(node) = &lowered.rhs else {
+            panic!("expected a const node, got {:?}", lowered.rhs);
+        };
+        let dense = node.value.as_ref().and_then(crate::ConstValue::as_dense);
+        assert_eq!(
+            dense.map(|a| a.iter().copied().collect::<Vec<_>>()),
+            Some(vec![2.0; 3])
+        );
+        // The model still builds and integrates without it.
+        ArrayCompiled::from_model_with_arrays(&model, &sets, None).expect("builds");
+    }
+
+    /// A document over `x` (size 3) whose model `M` declares `vars` and
+    /// `equations`, solved through `esm_problem` and `solve` on `[0, 1]`,
+    /// asking for `observed`.
+    #[cfg(feature = "solve")]
+    fn solved(
+        vars: Value,
+        equations: Value,
+        observed: &[&str],
+    ) -> Result<crate::Solution, crate::SimulateError> {
+        let file: EsmFile = serde_json::from_value(json!({
+            "esm": "2.0.0",
+            "metadata": {"name": "unread_broadcast"},
+            "index_sets": {"x": {"kind": "interval", "size": 3}},
+            "models": {"M": {"variables": vars, "equations": equations}}
+        }))
+        .expect("test document deserializes");
+        let prob = crate::esm_problem(&file, (0.0, 1.0), Default::default())?;
+        crate::solve(
+            &prob,
+            &crate::SolveOptions {
+                saveat: Some(vec![0.0, 1.0]),
+                output_observed: observed.iter().map(|s| s.to_string()).collect(),
+                ..Default::default()
+            },
+        )
+    }
+
+    /// `D(u[i]) = 0` over `x`.
+    #[cfg(feature = "solve")]
+    fn u_held() -> Value {
+        json!({
+            "lhs": {"op": "faq", "args": [], "output_idx": ["i"],
+                    "ranges": {"i": {"from": "x"}},
+                    "expr": {"op": "D", "args": [{"op": "index", "args": ["u", "i"]}], "wrt": "t"}},
+            "rhs": {"op": "faq", "args": [], "output_idx": ["i"],
+                    "ranges": {"i": {"from": "x"}}, "expr": 0.0}
+        })
+    }
+
+    /// A broadcast read only by a field initial condition — which `flatten`
+    /// moves out of the model's equations into `field_ics` — is read: the
+    /// `ic` sees its value instead of a missing name.
+    #[cfg(feature = "solve")]
+    #[test]
+    fn a_broadcast_read_only_by_a_field_ic_is_kept() {
+        let sol = solved(
+            json!({
+                "u": {"type": "unknown", "shape": ["x"]},
+                "p": {"type": "parameter", "shape": ["x"], "default": 2.0}
+            }),
+            json!([{"lhs": {"op": "ic", "args": ["u"]}, "rhs": "p"}, u_held()]),
+            &[],
+        )
+        .unwrap_or_else(|e| panic!("solves: {e}"));
+        for k in 1..=3 {
+            let name = format!("M.u[{k}]");
+            let row = sol
+                .get(&name)
+                .unwrap_or_else(|| panic!("no {name} row: {:?}", sol.state_variable_names));
+            assert_eq!(row, &[2.0, 2.0][..], "{name}");
+        }
+    }
+
+    /// An unread broadcast asked for by name is still reported, one row per
+    /// cell, though the build never materialized it; unasked, it stays out.
+    #[cfg(feature = "solve")]
+    #[test]
+    fn a_requested_unread_broadcast_is_still_output() {
+        let vars = json!({
+            "u": {"type": "unknown", "shape": ["x"], "default": 1.0},
+            "p": {"type": "parameter", "shape": ["x"], "default": 5.0}
+        });
+        for request in ["p", "M.p"] {
+            let sol = solved(vars.clone(), json!([u_held()]), &[request])
+                .unwrap_or_else(|e| panic!("solves: {e}"));
+            for k in 1..=3 {
+                let name = format!("M.p[{k}]");
+                let row = sol.get(&name).unwrap_or_else(|| {
+                    panic!("[{request}] no {name} row: {:?}", sol.state_variable_names)
+                });
+                assert_eq!(row, &[5.0, 5.0][..], "[{request}] {name}");
+            }
+        }
+        let plain = solved(vars, json!([u_held()]), &[]).expect("solves");
+        assert!(
+            !plain
+                .state_variable_names
+                .iter()
+                .any(|n| n.starts_with("M.p")),
+            "{:?}",
+            plain.state_variable_names
+        );
+    }
+
+    /// A ragged index set's keyed factor names a broadcast the expressions
+    /// never do, by exact name or as the dotted suffix
+    /// `apply_ragged_factor_scope` resolves it by: it is read.
+    #[test]
+    fn a_ragged_keyed_factor_keeps_its_broadcast() {
+        let (mut model, mut sets) = model_of(
+            json!({
+                "Sub.nEdges": {"type": "parameter", "shape": ["x"], "default": 2.0},
+                "vals": {"type": "parameter", "shape": ["x"], "default": 1.0},
+                "unread": {"type": "parameter", "shape": ["x"], "default": 3.0}
+            }),
+            json!([]),
+        );
+        sets.insert(
+            "edges".to_string(),
+            serde_json::from_value(json!({
+                "kind": "ragged", "of": ["x"], "offsets": "nEdges", "values": "vals"
+            }))
+            .expect("ragged set deserializes"),
+        );
+        let (_, unread) =
+            lower_inline_array_parameters(&mut model, &sets, None, false, &HashSet::new()).unwrap();
+        let names: Vec<&str> = unread.iter().map(|u| u.name.as_str()).collect();
+        assert_eq!(names, vec!["unread"]);
+        assert_eq!(
+            (unread[0].shape.as_slice(), unread[0].value),
+            (&[3][..], 3.0)
+        );
+        assert!(model.variables.contains_key("Sub.nEdges"));
+        assert!(model.variables.contains_key("vals"));
+    }
+
     /// A caller-supplied array of the same name leaves the parameter as it
     /// is, as it does for a scalar default.
     #[test]
@@ -7252,7 +7574,8 @@ mod updated_array_default_tests {
         )]
         .into_iter()
         .collect();
-        lower_inline_array_parameters(&mut model, &sets, Some(&external), false).unwrap();
+        lower_inline_array_parameters(&mut model, &sets, Some(&external), false, &HashSet::new())
+            .unwrap();
         assert_eq!(model.variables["p"].var_type, VariableType::Parameter);
         assert!(model.variables["p"].default.is_some());
         assert!(
@@ -7264,7 +7587,7 @@ mod updated_array_default_tests {
 
         // Without the caller's array the default is lowered, its data held
         // dense on the `const` node.
-        lower_inline_array_parameters(&mut model, &sets, None, false).unwrap();
+        lower_inline_array_parameters(&mut model, &sets, None, false, &HashSet::new()).unwrap();
         let lowered = model
             .equations
             .iter()
