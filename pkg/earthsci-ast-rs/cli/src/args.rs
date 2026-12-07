@@ -232,6 +232,14 @@ pub(crate) enum Commands {
         /// Format for --output
         #[arg(long, default_value = "zarr")]
         format: RunFormat,
+        /// WHICH compiler builds each operator's right-hand side: `native`
+        /// (the default, the tape) or `xla` (each document's whole-domain
+        /// program lowered to XLA and run through PJRT; needs a build with
+        /// the `xla` feature and a usable `xla_extension`). It changes how
+        /// the plan is evaluated, not the plan: results agree with `native`
+        /// to the XLA emitter's tolerance, not bit for bit.
+        #[arg(long, value_name = "NAME")]
+        compiler: Option<String>,
     },
     /// Show information about an ESM file
     Info {

@@ -55,6 +55,7 @@ pub(crate) fn run_plan(
 }
 
 /// `esm run`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn run_run(
     plan_dir: PathBuf,
     model: Option<PathBuf>,
@@ -63,15 +64,16 @@ pub(crate) fn run_run(
     state: Vec<String>,
     output: Option<PathBuf>,
     format: RunFormat,
+    compiler: Option<String>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(not(feature = "integrator"))]
     {
-        let _ = (plan_dir, model, cache_dir, url, state, output, format);
+        let _ = (plan_dir, model, cache_dir, url, state, output, format, compiler);
         Err(needs_integrator("esm run"))
     }
     #[cfg(feature = "integrator")]
     {
-        imp::run(plan_dir, model, cache_dir, url, state, output, format)
+        imp::run(plan_dir, model, cache_dir, url, state, output, format, compiler)
     }
 }
 
@@ -465,6 +467,7 @@ mod imp {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn run(
         dir: PathBuf,
         model: Option<PathBuf>,
@@ -473,7 +476,15 @@ mod imp {
         wanted: Vec<String>,
         output: Option<PathBuf>,
         format: RunFormat,
+        compiler: Option<String>,
     ) -> Res {
+        // A value outside the closed vocabulary is `compiler_unknown`; one this
+        // build or the integrator cannot serve is refused when the plan loads.
+        let compiler = compiler
+            .as_deref()
+            .map(earthsci_ast::Compiler::parse_named)
+            .transpose()
+            .map_err(|e| fail(e.to_string()))?;
         let plan_json = dir.join("plan.json");
         let plan_bytes =
             std::fs::read(&plan_json).map_err(|e| fail(format!("{}: {e}", plan_json.display())))?;
@@ -483,6 +494,7 @@ mod imp {
         let mut data = DataOptions {
             model: model_path(model, side.as_ref(), &plan)?,
             cache_dir: crate::data_sources::integrator_cache_dir(cache_dir),
+            compiler,
             ..Default::default()
         };
         for kv in &url {
