@@ -57,6 +57,13 @@ pub(super) struct XlaRhs {
     du_len: usize,
 }
 
+impl XlaRhs {
+    /// The `(offset, length)` blocks of the state the program reads.
+    pub(super) fn inputs(&self) -> &[(usize, usize)] {
+        &self.io.inputs
+    }
+}
+
 /// A workspace's buffers for [`XlaRhs::eval`].
 ///
 /// Inputs are handed to the program as owned device buffers
@@ -176,6 +183,7 @@ impl XlaRhs {
         set: &crate::ForcingSet,
         ws: &mut XlaWs,
         dy: &mut [f64],
+        keep_unwritten: bool,
     ) -> Result<(), String> {
         let (bufs, epoch) = (set.bufs(), set.epoch());
         debug_assert_eq!(state.len(), self.n_states);
@@ -262,12 +270,16 @@ impl XlaRhs {
         let mut at = 0;
         let mut next = 0;
         for &(off, n) in &self.io.outputs {
-            dy[next..off].fill(0.0);
+            if !keep_unwritten {
+                dy[next..off].fill(0.0);
+            }
             dy[off..off + n].copy_from_slice(&ws.out[at..at + n]);
             at += n;
             next = off + n;
         }
-        dy[next..].fill(0.0);
+        if !keep_unwritten {
+            dy[next..].fill(0.0);
+        }
         debug_assert_eq!(at, self.du_len);
         for check in &self.checks {
             let n = check.len();

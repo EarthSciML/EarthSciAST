@@ -86,6 +86,7 @@ impl TileProgram {
             dy: Vec::new(),
             ingress: Default::default(),
             exec: WsExec::Tape(Box::new(ctx)),
+            keep_unwritten: false,
             _not_sync: std::marker::PhantomData,
         }
     }
