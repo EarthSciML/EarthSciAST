@@ -666,6 +666,12 @@ fn gather_fold(plan: &GatherPlan, out_shape: &[usize]) -> Option<GatherFold> {
     }
 }
 
+/// Whether a gather through `plan` onto a box of `out_shape` folds into a
+/// fused group as an input (the plan-level half of [`sunk_gather_fuses`]).
+pub(super) fn gather_plan_folds(plan: &GatherPlan, out_shape: &[usize]) -> bool {
+    gather_fold(plan, out_shape).is_some()
+}
+
 /// Whether the gather at `ix`, placed just before its first reader, folds
 /// into the fused group its readers compute in (`sink`): fusion absorbs
 /// it, and every reader is arithmetic over the gather's box that joins that
@@ -2189,7 +2195,7 @@ impl Sink {
 }
 
 /// Instruction `i`'s precision tag, when the program carries them.
-fn prec_at(prog: &TapeProgram, i: usize) -> Option<Precision> {
+pub(super) fn prec_at(prog: &TapeProgram, i: usize) -> Option<Precision> {
     prog.precision.get(i).copied()
 }
 
@@ -2818,7 +2824,7 @@ fn fuse_section(fx: &mut FuseCtx, range: std::ops::Range<usize>) {
 /// The [`FoldedIndex`] of an [`Instr::IndexGather`] (its `by` still unset),
 /// when every source axis but the data axis is fixed or read along the
 /// output box's innermost axis; `None` otherwise.
-fn folded_index_of(spec: &IndexGatherSpec) -> Option<FoldedIndex> {
+pub(super) fn folded_index_of(spec: &IndexGatherSpec) -> Option<FoldedIndex> {
     let m = spec.src_shape.len();
     let nd = spec.shape.len();
     let mut strides = vec![1usize; m];

@@ -21,21 +21,27 @@
 //! - an elementwise reader (`Bin`, `Un`, `Neg`, `Select`) reads a broadcast
 //!   `Gather` of it, placed in the CONST section, which
 //!   [`super::sink::sink_const_broadcasts`] moves next to the reader where
-//!   fusion folds it as a stride-0 input (no box is written at all);
+//!   fusion folds it as a stride-0 input (no box is written at all) — when
+//!   fusion would fold it ([`super::fuse::sunk_gather_fuses`]: not a tuple
+//!   instruction of a segmented-reduction chain, the same precision);
 //! - the subscript of an `IndexGather` or a `DataGather` reads the narrow copy
 //!   itself, with stride 0 along its extent-1 axes ([`super::exec`]'s
 //!   operand resolution broadcasts a same-rank operand whose extents are 1
-//!   or the box's);
+//!   or the box's) — unless fusion folds that `IndexGather` into its box's
+//!   group as an aligned input, which a stride-0 subscript is not;
 //! - any other reader (a `DyWrite`, an export, a reduction, a guarded
-//!   instruction) keeps reading the full value, as before.
+//!   instruction, an elementwise reader or subscript just excluded) keeps
+//!   reading the full value, as before.
 //!
-//! The full value is then read only inside its own section, so the slab
-//! coloring recycles its storage like any other temporary. The values every
+//! When every reader reads a narrow copy, the full value is read only inside
+//! its own section, so the slab coloring recycles its storage like any other
+//! temporary. The values every
 //! instruction computes are unchanged: a narrow copy holds exactly the
 //! elements the full value repeats, and every read returns the element it
 //! returned before.
 
 use super::super::DimU;
+use super::fuse;
 use super::ir::*;
 use smallvec::SmallVec;
 
@@ -136,6 +142,11 @@ pub(super) fn const_mask(cd: &ConstArrayData) -> u32 {
     if v.len() != sh.iter().product::<usize>() {
         return all_bits(r);
     }
+    // No elements: nothing differs along any axis (and a zero extent past
+    // an axis would make its runs empty).
+    if v.is_empty() {
+        return 0;
+    }
     let mut m = 0u32;
     for a in 0..r {
         let n = sh[a];
@@ -204,6 +215,7 @@ pub(super) fn narrow_const_broadcasts(prog: &mut TapeProgram) {
     let masks = variation_masks(prog, cont.start);
     let du = DefUse::of(prog);
     let guarded = prog.guarded_positions();
+    let chained = fuse::chained_tuple_instrs(prog);
     // Per defining position: the instructions to insert right after it.
     let mut after: Vec<(usize, Vec<Instr>)> = Vec::new();
     // Reader rewrites: (reader, full slot, replacement, as a subscript).
@@ -234,6 +246,31 @@ pub(super) fn narrow_const_broadcasts(prog: &mut TapeProgram) {
             continue;
         }
         let sid = s as SlotId;
+        // The broadcast of the narrow copy over the box an arithmetic
+        // reader reads.
+        let bcast = {
+            let mut fixed_desc: SmallVec<[(usize, usize); 4]> = (0..r)
+                .filter(|&a| m & (1 << a) == 0)
+                .map(|a| (a, 0usize))
+                .collect();
+            fixed_desc.sort_by_key(|x| std::cmp::Reverse(x.0));
+            let n_mapped = (0..r).filter(|&a| m & (1 << a) != 0).count();
+            GatherPlan {
+                fixed_desc,
+                perm: (0..n_mapped).collect(),
+                mapped: (0..r).map(|a| m & (1 << a) != 0).collect(),
+                segs: d
+                    .shape
+                    .iter()
+                    .map(|&n| SmallVec::from_elem((0, n, 0), 1))
+                    .collect(),
+                shape: d.shape.clone(),
+                origin: d.origin.clone(),
+                src_shape: narrow.clone(),
+                src_origin: d.origin.clone(),
+            }
+        };
+        let bcast_folds = fuse::gather_plan_folds(&bcast, &d.shape);
         // Classify the readers past the defining section.
         let mut arith: SmallVec<[usize; 4]> = SmallVec::new();
         let mut subs: SmallVec<[usize; 4]> = SmallVec::new();
@@ -244,19 +281,32 @@ pub(super) fn narrow_const_broadcasts(prog: &mut TapeProgram) {
             }
             let ins = &prog.instrs[rd];
             match ins {
+                // Only a reader whose broadcast fusion folds as an input
+                // (`fuse::sunk_gather_fuses`, which `super::sink` asks of
+                // it): any other would materialize the broadcast's full box
+                // for itself alone, in place of the shared full value.
                 Instr::Bin { out, .. }
                 | Instr::Un { out, .. }
                 | Instr::Neg { out, .. }
                 | Instr::Select { out, .. }
-                    if prog.tables.slots[*out as usize].shape == d.shape
-                        && !prog.tables.slots[*out as usize].scalar =>
+                    if bcast_folds
+                        && prog.tables.slots[*out as usize].shape == d.shape
+                        && !prog.tables.slots[*out as usize].scalar
+                        && !chained[rd]
+                        && fuse::prec_at(prog, rd) == fuse::prec_at(prog, def) =>
                 {
                     arith.push(rd)
                 }
+                // Not a subscript fusion folds into its box's group as an
+                // aligned input (`fuse::folded_index_of`): read with stride
+                // 0, the gather would run on its own and write its box on
+                // every call.
                 Instr::IndexGather { src, idx, spec, .. }
                     if *src != SrcRef::Slot(sid)
                         && *idx == Operand::Slot(sid)
-                        && prog.tables.index_gathers[*spec as usize].shape == d.shape =>
+                        && prog.tables.index_gathers[*spec as usize].shape == d.shape
+                        && fuse::folded_index_of(&prog.tables.index_gathers[*spec as usize])
+                            .is_none() =>
                 {
                     subs.push(rd)
                 }
@@ -311,25 +361,6 @@ pub(super) fn narrow_const_broadcasts(prog: &mut TapeProgram) {
             rewrites.push((rd, sid, n_slot, true));
         }
         if !arith.is_empty() {
-            let mut fixed_desc: SmallVec<[(usize, usize); 4]> = (0..r)
-                .filter(|&a| m & (1 << a) == 0)
-                .map(|a| (a, 0usize))
-                .collect();
-            fixed_desc.sort_by_key(|x| std::cmp::Reverse(x.0));
-            let n_mapped = (0..r).filter(|&a| m & (1 << a) != 0).count();
-            let bcast = GatherPlan {
-                fixed_desc,
-                perm: (0..n_mapped).collect(),
-                mapped: (0..r).map(|a| m & (1 << a) != 0).collect(),
-                segs: shape
-                    .iter()
-                    .map(|&n| SmallVec::from_elem((0, n, 0), 1))
-                    .collect(),
-                shape: shape.clone(),
-                origin: origin.clone(),
-                src_shape: narrow.clone(),
-                src_origin: origin.clone(),
-            };
             // One broadcast per reader: `super::sink` places each just before
             // its reader, whose fused group folds it. A broadcast shared by
             // readers in different groups would be written whole at the

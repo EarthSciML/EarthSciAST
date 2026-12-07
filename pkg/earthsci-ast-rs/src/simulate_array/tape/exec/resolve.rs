@@ -219,7 +219,9 @@ pub(super) fn resolve_rv(op: &Operand, shape: &[usize], env: &Env, slab: Slab) -
 pub(super) fn bcast_strides(src: &[usize], shape: &[usize]) -> DimI {
     assert!(
         src.len() == shape.len() && src.iter().zip(shape).all(|(&a, &b)| a == b || a == 1),
-        "slot box mismatch: {src:?} read over {shape:?}"
+        "slot box mismatch: an operand of shape {src:?} is read over the box {shape:?}; \
+         a narrow build-time value (`tape::narrow`) has the box's rank and, along each \
+         axis, the box's extent or 1"
     );
     let mut st = rm_strides(src);
     for (a, (&n, &m)) in src.iter().zip(shape).enumerate() {

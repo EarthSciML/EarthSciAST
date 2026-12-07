@@ -142,6 +142,10 @@ fn const_mask_matches_a_brute_force_scan() {
             vec![2, 2, 3],
             Box::new(|c| if c == [1, 1, 2] { -0.0 } else { 0.0 }),
         ),
+        // No elements: a zero extent past a varying-looking axis.
+        (vec![3, 0], Box::new(|_| 1.0)),
+        (vec![0, 4], Box::new(|_| 1.0)),
+        (vec![2, 0, 3], Box::new(|_| 1.0)),
     ];
     for (shape, f) in cases {
         let n: usize = shape.iter().product();
@@ -168,3 +172,4 @@ fn const_mask_matches_a_brute_force_scan() {
         assert_eq!(const_mask(&cd), want, "shape {shape:?}");
     }
 }
+
