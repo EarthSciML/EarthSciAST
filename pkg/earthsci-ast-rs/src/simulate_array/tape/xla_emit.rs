@@ -453,6 +453,58 @@ impl FragmentCheck {
     pub fn first_fault(&self, out: &[f64]) -> Option<String> {
         self.check.first_fault(out)
     }
+
+    /// Whether the check raises a fault, as a scalar `PRED` computed on the
+    /// device from [`Self::values`], for a caller that runs the document
+    /// inside a larger program and cannot stop after each evaluation: it
+    /// holds exactly when [`Self::first_fault`] would return `Some`. `None`
+    /// for a check that has no device form (a fault scan), which such a
+    /// caller has to refuse.
+    pub fn fault(&self) -> Option<Result<XlaOp, XlaEmitError>> {
+        let FaultCheckKind::Gather(spec) = &self.check.what else {
+            return None;
+        };
+        let err = |e: xla::Error| XlaEmitError::new("<check>", format!("{e}"));
+        Some((|| {
+            use crate::value_invention::BoundaryKind;
+            let b = match self.values.first() {
+                Some(v) => v.builder().clone(),
+                None => return Err(XlaEmitError::new("<check>", "a check with no values")),
+            };
+            let mut any = b
+                .c0(0i32)
+                .and_then(|x| x.convert(PrimitiveType::Pred))
+                .map_err(err)?;
+            let ScalarReadKind::ConstArray { policy, .. } = &spec.kind else {
+                // Out of range reads the zero ghost: never a fault.
+                return Ok(any);
+            };
+            for (d, &n) in spec.src_shape.iter().enumerate() {
+                let resolves = matches!(policy[d], BoundaryKind::Periodic | BoundaryKind::Clamp);
+                if resolves && n >= 1 {
+                    continue;
+                }
+                let Some(v) = self.values.get(d) else {
+                    continue;
+                };
+                // `subscript_of(v)` (round half away from zero; NaN and
+                // infinities out of range) lies in `1..=n` exactly when
+                // `0.5 <= v < n + 0.5`.
+                let lo = v.ge(&b.c0(0.5f64).map_err(err)?).map_err(err)?;
+                let hi = v.lt(&b.c0(n as f64 + 0.5).map_err(err)?).map_err(err)?;
+                let out = lo.and(&hi).and_then(|x| x.not()).map_err(err)?;
+                let rank = out.rank().map_err(err)?;
+                let dims: Vec<i64> = (0..rank as i64).collect();
+                let f = out
+                    .convert(PrimitiveType::S32)
+                    .and_then(|x| x.reduce_max(&dims, false))
+                    .and_then(|x| x.gt(&b.c0(0i32)?))
+                    .map_err(err)?;
+                any = any.or(&f).map_err(err)?;
+            }
+            Ok(any)
+        })())
+    }
 }
 
 /// What one [`XlaFragment::emit`] produced.
@@ -3896,6 +3948,87 @@ mod tests {
             "{}",
             err.reason
         );
+    }
+
+    /// A checked fragment's device fault predicate ([`FragmentCheck::fault`])
+    /// holds exactly when its host check ([`FragmentCheck::first_fault`])
+    /// finds a fault: a state-decided gather `C[floor(u[i]) + 3]` from a
+    /// four-element const, in range for `u` in `[-2, 2)`, at states in range,
+    /// past either end, on the rounding edges, NaN and infinite.
+    #[test]
+    fn a_checks_device_fault_is_its_host_fault() {
+        use super::super::test_support::{compile, d_eq, doc, idx, lit, plus};
+        if std::env::var_os("XLA_EXTENSION_DIR").is_none() {
+            eprintln!("SKIP: XLA_EXTENSION_DIR is unset");
+            return;
+        }
+        let n = 3usize;
+        let sub = plus(
+            serde_json::json!({"op": "floor", "args": [idx(serde_json::json!("u"), &[serde_json::json!("i")])]}),
+            serde_json::json!(3),
+        );
+        let c = compile(doc(
+            serde_json::json!({
+                "u": {"type": "unknown", "shape": ["i"]},
+                "C": {"type": "unknown", "shape": ["c"]}
+            }),
+            vec![
+                serde_json::json!({"lhs": "C", "rhs": lit(&[1.0, 2.0, 3.0, 4.0])}),
+                d_eq("u", n as i64, idx(serde_json::json!("C"), &[sub])),
+            ],
+        ));
+        let f = XlaFragment::build(&c, &HashSet::new(), true).expect("fragment");
+        let b = XlaBuilder::new("checked");
+        let s = b
+            .parameter(0, f64::TY, &[f.n_states() as i64], "s")
+            .expect("s");
+        let p = b.c1(&vec![0.0f64; f.params_len()]).expect("p");
+        let t = b.c0(0.0f64).expect("t");
+        let mut bind = StateBinding::new();
+        for (name, vs) in &c.var_shapes {
+            bind.bind(name.clone(), 0, vs.flat_offset);
+        }
+        let out = f
+            .emit(
+                &b,
+                &bind,
+                FragmentArgs {
+                    slots: &[s],
+                    p,
+                    t,
+                    forcing: None,
+                },
+            )
+            .expect("emit");
+        assert_eq!(out.checks.len(), 1, "one gather check");
+        let check = &out.checks[0];
+        let fault = check
+            .fault()
+            .expect("a gather has a device form")
+            .expect("fault");
+        let flag = fault
+            .convert(PrimitiveType::F64)
+            .and_then(|x| x.reshape(&[1]))
+            .expect("flag");
+        let root = flag.concat_in_dim(&check.values, 0).expect("concat");
+        let comp = b.build(&root).expect("build");
+        let cases: [[f64; 3]; 9] = [
+            [0.0, 1.5, -2.0],
+            [1.999, -1.999, 0.5],
+            [2.0, 0.0, 0.0],
+            [0.0, -2.0001, 0.0],
+            [0.0, 0.0, f64::NAN],
+            [f64::INFINITY, 0.0, 0.0],
+            [0.0, f64::NEG_INFINITY, 0.0],
+            [-1.0e300, 0.0, 0.0],
+            [1.5, 1.9999999999999998, -1.9999999999999998],
+        ];
+        for u in cases {
+            let lit = xla::Literal::vec1(&u);
+            let got = run_flat(&comp, &[lit]);
+            let host = check.first_fault(&got[1..]);
+            assert_eq!(got[0] != 0.0, host.is_some(), "u = {u:?}: host {host:?}");
+        }
     }
 
     /// [`Emitter::count_search`] against a direct count, over a
