@@ -1164,6 +1164,19 @@ impl RhsProgram {
         None
     }
 
+    /// The document as an XLA emission fragment
+    /// ([`crate::simulate_array::tape::xla_emit::XlaFragment`]), for a
+    /// caller that emits it into a larger XLA computation of its own (a
+    /// whole integrator step). `Some` only for a program built with the
+    /// `xla` compiler. Bind its reads by name
+    /// ([`crate::simulate_array::tape::xla_emit::StateBinding`]); its `du`
+    /// blocks carry each variable's name and its offset in the compiled
+    /// state vector.
+    #[cfg(feature = "xla")]
+    pub fn xla_fragment(&self) -> Option<&crate::simulate_array::tape::xla_emit::XlaFragment> {
+        self.inner.xla.as_deref().map(xla::XlaRhs::fragment)
+    }
+
     /// The document's arithmetic precision (Float64 when unspecified).
     pub fn precision(&self) -> Precision {
         self.inner.model.precision.document

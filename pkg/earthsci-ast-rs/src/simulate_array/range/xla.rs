@@ -40,6 +40,7 @@ use xla::PjRtBuffer;
 pub(super) struct Emitted {
     rhs: xla_emit::EmittedRhs,
     checks: Vec<RuntimeCheck>,
+    fragment: xla_emit::XlaFragment,
 }
 
 /// The compiled XLA right-hand side of one program.
@@ -59,12 +60,20 @@ pub(super) struct XlaRhs {
     io: xla_emit::SubsetIo,
     /// Length of the `du` part of the output (the written blocks).
     du_len: usize,
+    /// The fragment the executable was wrapped around, for a caller that
+    /// emits this document into a larger computation.
+    fragment: xla_emit::XlaFragment,
 }
 
 impl XlaRhs {
     /// The `(offset, length)` blocks of the state the program reads.
     pub(super) fn inputs(&self) -> &[(usize, usize)] {
         &self.io.inputs
+    }
+
+    /// The document as an emission fragment.
+    pub(super) fn fragment(&self) -> &xla_emit::XlaFragment {
+        &self.fragment
     }
 }
 
@@ -110,9 +119,13 @@ pub(super) fn emit(
     compiled: &ArrayCompiled,
     discrete: &HashSet<String>,
 ) -> Result<Emitted, SimulateError> {
-    let (rhs, checks) =
+    let (rhs, checks, fragment) =
         xla_emit::emit_rhs_checked(compiled, discrete).map_err(|e| refused(e.rule, e.reason))?;
-    Ok(Emitted { rhs, checks })
+    Ok(Emitted {
+        rhs,
+        checks,
+        fragment,
+    })
 }
 
 impl XlaRhs {
@@ -173,6 +186,7 @@ impl XlaRhs {
             out_len,
             io,
             du_len,
+            fragment: emitted.fragment,
         })
     }
 
