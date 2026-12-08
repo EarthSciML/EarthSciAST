@@ -264,3 +264,155 @@ end
         )
     end
 end
+
+# Each level of `levels` equal bit for bit to the whole-domain evaluation,
+# every other element left as it was; with `runtime_array_parameters`, array
+# parameters are read from the forcing buffer. The Rust binding's
+# tests/cell_program.rs runs the same documents.
+function _cp_check_levels(doc; runtime_array_parameters::Bool = false)
+    prob = esm_problem(doc, (0.0, 1.0); runtime_array_parameters = runtime_array_parameters)
+    prog = rhs_program(prob)
+    L = tile_layout(prog)
+    u = [0.1 + ((k * 7919) % 101) / 101 for k in 0:(L.n_u - 1)]
+    aux = zeros(L.n_aux)
+    fs = default_forcing_set(prog)
+    whole = fill(NaN, L.n_u)
+    rhs!(whole, prog, rhs_workspace(prog), u, aux, prob.p, 0.0, fs)
+    levels = Int32[4, 1, 5, 1]
+    for chunk in (1, 3)
+        cp = cell_program(prog, ["lev"]; chunk = chunk)
+        du = fill(NaN, L.n_u)
+        rhs!(du, cp, rhs_workspace(cp), u, aux, prob.p, 0.0, fs, reshape(levels, 1, :))
+        for s in eachindex(du)
+            if ((s - 1) % _CP_NLEV + 1) in levels
+                @test _cp_bits(du[s]) == _cp_bits(whole[s])
+            else
+                @test isnan(du[s])
+            end
+        end
+    end
+    return nothing
+end
+
+_cp_model(index_sets, variables, equations) = Dict{String, Any}(
+    "esm" => "2.6.0",
+    "metadata" => Dict("name" => "cell_program_levels"),
+    "index_sets" => Dict(k => Dict("kind" => "interval", "size" => n) for (k, n) in index_sets),
+    "models" => Dict("M" => Dict("variables" => variables, "equations" => equations)),
+)
+
+@testset "cell_program at levels" begin
+    from(sets...) = Dict(k => Dict("from" => s) for (k, s) in sets)
+
+    @testset "a select reads an array parameter and an observed of the state" begin
+        kb = from("k" => "lev", "b" => "bin")
+        doc = _cp_model(
+            ["lev" => _CP_NLEV, "bin" => _CP_NBIN],
+            Dict(
+                "code" => Dict(
+                    "type" => "parameter", "shape" => ["lev", "bin"], "default" => Any[
+                        Any[0.0, 2.0, 1.0], Any[2.0, 3.0, 2.0], Any[1.0, 1.0, 2.0],
+                        Any[2.0, 0.0, 3.0], Any[3.0, 2.0, 2.0],
+                    ]
+                ),
+                "x" => Dict("type" => "unknown", "shape" => ["lev", "bin"], "default" => 1.0),
+                "y" => Dict("type" => "unknown", "shape" => ["lev", "bin"], "default" => 1.0),
+                "left" => Dict("type" => "unknown", "shape" => ["lev", "bin"]),
+                "kept" => Dict("type" => "unknown", "shape" => ["lev", "bin"]),
+            ),
+            Any[
+                Dict("lhs" => "left", "rhs" => Dict("op" => "max", "args" => Any[0, Dict("op" => "-", "args" => Any["x", "y"])])),
+                Dict(
+                    "lhs" => "kept", "rhs" => Dict(
+                        "op" => "ifelse", "args" => Any[
+                            Dict(
+                                "op" => "and", "args" => Any[
+                                    Dict("op" => ">", "args" => Any["code", 1.5]),
+                                    Dict("op" => "<", "args" => Any["code", 2.5]),
+                                ]
+                            ), 0, "left",
+                        ]
+                    )
+                ),
+                _cp_deq("x", ["k", "b"], kb, _cp_ix("kept", "k", "b")),
+                _cp_deq("y", ["k", "b"], kb, 0.0),
+            ]
+        )
+        _cp_check_levels(doc)
+        _cp_check_levels(doc; runtime_array_parameters = true)
+    end
+
+    @testset "a makearray overwrites part of a region with an unshaped observed" begin
+        nel = 4
+        whole = Dict("k" => Any[1, _CP_NLEV], "b" => Any[1, _CP_NBIN], "e" => Any[1, nel])
+        tail = Dict("k" => Any[1, _CP_NLEV], "b" => Any[1, _CP_NBIN], "e" => Any[nel - 1, nel])
+        doc = _cp_model(
+            ["lev" => _CP_NLEV, "bin" => _CP_NBIN, "el" => nel],
+            Dict(
+                "z" => Dict("type" => "unknown", "shape" => ["lev", "bin", "el"], "default" => 1.0),
+                "rate" => Dict("type" => "unknown"),
+                "picked" => Dict("type" => "unknown"),
+            ),
+            Any[
+                Dict(
+                    "lhs" => "rate", "rhs" => _cp_faq(
+                        ["k", "b", "e"], whole, Dict(
+                            "op" => "ifelse", "args" => Any[
+                                Dict("op" => "==", "args" => Any["e", 2]), 0,
+                                Dict("op" => "*", "args" => Any[2.0, _cp_ix("z", "k", "b", "e")]),
+                            ]
+                        )
+                    )
+                ),
+                Dict(
+                    "lhs" => "picked", "rhs" => _cp_faq(
+                        ["m1", "m2", "m3"], Dict("m1" => Any[1, _CP_NLEV], "m2" => Any[1, _CP_NBIN], "m3" => Any[1, nel]),
+                        Dict(
+                            "op" => "index", "args" => Any[
+                                Dict(
+                                    "op" => "makearray", "args" => Any[],
+                                    "regions" => Any[
+                                        Any[Any[1, _CP_NLEV], Any[1, _CP_NBIN], Any[1, nel]],
+                                        Any[Any[1, _CP_NLEV], Any[1, _CP_NBIN], Any[nel - 1, nel]],
+                                    ],
+                                    "values" => Any[0, _cp_faq(["k", "b", "e"], tail, _cp_ix("rate", "k", "b", "e"))]
+                                ),
+                                "m1", "m2", "m3",
+                            ]
+                        )
+                    )
+                ),
+                _cp_deq("z", ["k", "b", "e"], from("k" => "lev", "b" => "bin", "e" => "el"), _cp_ix("picked", "k", "b", "e")),
+            ]
+        )
+        _cp_check_levels(doc)
+    end
+
+    @testset "a recurrence along another axis runs in each lane" begin
+        ks = from("k" => "lev", "s" => "seq")
+        body = Dict(
+            "op" => "ifelse", "args" => Any[
+                Dict("op" => "<=", "args" => Any["s", 2]),
+                _cp_ix("x", "k", "s"),
+                Dict(
+                    "op" => "+", "args" => Any[
+                        Dict("op" => "*", "args" => Any[0.5, _cp_ix("g", "k", Dict("op" => "-", "args" => Any["s", 2]))]),
+                        _cp_ix("x", "k", "s"),
+                    ]
+                ),
+            ]
+        )
+        doc = _cp_model(
+            ["lev" => _CP_NLEV, "seq" => 7],
+            Dict(
+                "x" => Dict("type" => "unknown", "shape" => ["lev", "seq"], "default" => 1.0),
+                "g" => Dict("type" => "unknown", "shape" => ["lev", "seq"]),
+            ),
+            Any[
+                Dict("lhs" => "g", "rhs" => _cp_faq(["k", "s"], ks, body)),
+                _cp_deq("x", ["k", "s"], ks, Dict("op" => "-", "args" => Any[_cp_ix("g", "k", "s")])),
+            ]
+        )
+        _cp_check_levels(doc)
+    end
+end

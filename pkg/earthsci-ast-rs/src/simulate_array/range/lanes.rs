@@ -1600,7 +1600,9 @@ impl Timing {
         };
         for rule in observed {
             match rule {
-                AlgebraicRule::ArrayLoop { var, .. } if dependent.contains(var) => {
+                AlgebraicRule::ArrayLoop { var, .. } | AlgebraicRule::Recurrence { var, .. }
+                    if dependent.contains(var) =>
+                {
                     lane_vars.insert(var.clone());
                 }
                 AlgebraicRule::Scalar { var, .. }
@@ -1778,14 +1780,11 @@ fn subscript_sets(
         return;
     }
     if n.op == "index"
-        && let Some(Expr::Variable(v)) = n.args.first()
-        && let Some(a) = axes.get(v)
+        && let Some(base) = n.args.first()
     {
         for (d, s) in n.args[1..].iter().enumerate() {
-            if matches!(s, Expr::Variable(x) if x == o)
-                && let Some(Some(set)) = a.get(d)
-            {
-                out.insert(set.clone());
+            if matches!(s, Expr::Variable(x) if x == o) {
+                array_axis_sets(base, d, n.args.len() - 1, axes, out);
             }
         }
     }
@@ -1793,6 +1792,54 @@ fn subscript_sets(
         subscript_sets(c, o, axes, out);
         false
     });
+}
+
+/// The index sets axis `d` of the rank-`rank` array `base` runs along: a
+/// variable's recorded axis; for an array `faq` the set its output index
+/// there runs over, or the sets its body reads that index along; for a
+/// `makearray` those of each region value (an array `faq` region value
+/// carries its region's axes, esm-spec §4.3.2), so an observed assembled
+/// from regions keeps the axes its values read along.
+fn array_axis_sets(
+    base: &Expr,
+    d: usize,
+    rank: usize,
+    axes: &HashMap<String, Vec<Option<String>>>,
+    out: &mut HashSet<String>,
+) {
+    match base {
+        Expr::Variable(v) => {
+            if let Some(Some(set)) = axes.get(v).and_then(|a| a.get(d)) {
+                out.insert(set.clone());
+            }
+        }
+        Expr::Operator(f) if f.op == "faq" => {
+            let Some(o) = f
+                .output_idx
+                .as_deref()
+                .filter(|o| o.len() == rank)
+                .map(|o| &o[d])
+            else {
+                return;
+            };
+            match f.ranges.as_ref().and_then(|r| r.get(o)) {
+                Some(crate::types::RangeSpec::IndexSetRef { from, of: None }) => {
+                    out.insert(from.clone());
+                }
+                _ => {
+                    if let Some(e) = f.expr.as_deref() {
+                        subscript_sets(e, o, axes, out);
+                    }
+                }
+            }
+        }
+        Expr::Operator(m) if m.op == "makearray" => {
+            for v in m.values.iter().flatten() {
+                array_axis_sets(v, d, rank, axes, out);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// `var = f`, `f` an array `faq` over the whole of each of `var`'s axes, as
@@ -2002,6 +2049,38 @@ fn rewrite(
                         output_idx_names: syms,
                         output_ranges: ranges,
                         body: std::sync::Arc::new(rw.expr(body, &sc)?),
+                    })
+                }),
+            // A recurrence folding along an axis that is not a lane set
+            // (esm-spec §4.3.1.1): each lane folds its own cells in order, so
+            // it is the same sweep over the lane box. Its self-reads are at
+            // the lane's own cell along every lane set, which the rewrite
+            // checks like any other read. One folding along a lane set reads
+            // other cells of that set and keeps no lane form.
+            AlgebraicRule::Recurrence {
+                output_idx_names,
+                output_ranges,
+                body,
+                axis,
+                max_lag,
+                lag_proven,
+                ..
+            } if lane_vars.contains(var) => lane_box(&rw, var, output_idx_names, output_ranges)
+                .and_then(|(sc, syms, ranges)| {
+                    let fold = &output_idx_names[*axis];
+                    let Some(axis) = syms.iter().position(|s| s == fold) else {
+                        return rw.refuse(format_args!(
+                            "is a recurrence along the lane set of its axis `{fold}`"
+                        ));
+                    };
+                    Ok(AlgebraicRule::Recurrence {
+                        var: var.clone(),
+                        output_idx_names: syms,
+                        output_ranges: ranges,
+                        body: std::sync::Arc::new(rw.expr(body, &sc)?),
+                        axis,
+                        max_lag: *max_lag,
+                        lag_proven: *lag_proven,
                     })
                 }),
             AlgebraicRule::Scalar { body, .. }
@@ -2281,6 +2360,27 @@ pub(super) fn build(
     // Keep the positional layout of partially inferred observeds available
     // for columns whose readers cannot use an inferred lane axis.
     let mut original_axes = HashMap::new();
+    // A forcing array (a data-fed parameter, or an array parameter read at
+    // run time, API_SPEC §5.8) has the axes it is declared over, along which
+    // an elementwise rule reads it (`x = ifelse(p > 1, 0, y)`, `p` an array
+    // parameter) and an array `faq` reads its output index.
+    for (name, shape) in &compiled.forcing_decls {
+        let Some(shape) = shape.as_ref().filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        if !axes.get(name).is_none_or(Vec::is_empty) {
+            continue;
+        }
+        if let Some(table) = prog.inner.shapes.axes(name)
+            && table.len() == shape.len()
+            && table
+                .iter()
+                .zip(shape)
+                .all(|(s, &n)| sizes.get(s) == Some(&(n as i64)))
+        {
+            axes.insert(name.clone(), table.iter().cloned().map(Some).collect());
+        }
+    }
     for rule in &compiled.observed_rules {
         let var = observed_var(rule);
         if !axes.get(var).is_none_or(Vec::is_empty) {

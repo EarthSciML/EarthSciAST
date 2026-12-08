@@ -3041,12 +3041,15 @@ impl<'m> TapeBuilder<'m> {
             }
         };
         if cb.is_some() {
-            let box_ok = |v: Option<(DimU, DimI)>| match v {
-                None => true,
-                Some((s, o)) => s == shape && o == origin,
-            };
-            if !box_ok(self.lv_box(&a)) || !box_ok(self.lv_box(&b)) {
-                bail_tape!("select: operand box does not match the condition box");
+            for v in [&a, &b] {
+                if let Some((s, o)) = self.lv_box(v)
+                    && (s != shape || o != origin)
+                {
+                    bail_tape!(
+                        "select: operand box does not match the condition box \
+                         ({s:?}@{o:?} vs {shape:?}@{origin:?})"
+                    );
+                }
             }
         }
         let want = self

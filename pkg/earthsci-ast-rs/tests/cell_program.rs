@@ -1145,7 +1145,13 @@ fn mixed_time_columns_can_read_a_fixed_level_of_a_state_free_observed() {
 }
 
 fn check_level_cells(doc: &Value) {
-    let prog = program(doc);
+    check_level_cells_with(doc, false);
+}
+
+/// [`check_level_cells`], with array parameters as runtime inputs when
+/// `arrays`.
+fn check_level_cells_with(doc: &Value, arrays: bool) {
+    let prog = program_with(doc, arrays);
     let u = varied(prog.layout().u_len);
     let c = evaluated_case(prog, u);
     let levels = [4, 1, 5, 1];
@@ -1174,4 +1180,113 @@ fn check_level_cells(doc: &Value) {
             }
         }
     }
+}
+
+#[test]
+fn a_select_reads_an_array_parameter_and_an_observed_of_the_state() {
+    let kb = json!({"k": {"from": "lev"}, "b": {"from": "bin"}});
+    let doc = json!({
+        "esm": "2.6.0",
+        "metadata": {"name": "cell_program_select"},
+        "index_sets": {
+            "lev": {"kind": "interval", "size": NLEV},
+            "bin": {"kind": "interval", "size": NBIN}
+        },
+        "models": {"M": {
+            "variables": {
+                "code": {"type": "parameter", "shape": ["lev", "bin"], "default": [
+                    [0.0, 2.0, 1.0], [2.0, 3.0, 2.0], [1.0, 1.0, 2.0], [2.0, 0.0, 3.0], [3.0, 2.0, 2.0]
+                ]},
+                "x": {"type": "unknown", "shape": ["lev", "bin"], "default": 1.0},
+                "y": {"type": "unknown", "shape": ["lev", "bin"], "default": 1.0},
+                "left": {"type": "unknown", "shape": ["lev", "bin"]},
+                "kept": {"type": "unknown", "shape": ["lev", "bin"]}
+            },
+            "equations": [
+                {"lhs": "left", "rhs": {"op": "max", "args": [0, {"op": "-", "args": ["x", "y"]}]}},
+                {"lhs": "kept", "rhs": {"op": "ifelse", "args": [
+                    {"op": "and", "args": [
+                        {"op": ">", "args": ["code", 1.5]},
+                        {"op": "<", "args": ["code", 2.5]}
+                    ]}, 0, "left"
+                ]}},
+                deq("x", &["k", "b"], kb.clone(), ix("kept", &["k", "b"])),
+                deq("y", &["k", "b"], kb, json!(0.0))
+            ]
+        }}
+    });
+    check_level_cells_with(&doc, false);
+    check_level_cells_with(&doc, true);
+}
+
+#[test]
+fn a_makearray_overwrites_part_of_a_region_with_an_unshaped_observed() {
+    const NEL: i64 = 4;
+    let kbe = json!({"k": {"from": "lev"}, "b": {"from": "bin"}, "e": {"from": "el"}});
+    let whole = json!({"k": [1, NLEV], "b": [1, NBIN], "e": [1, NEL]});
+    let tail = json!({"k": [1, NLEV], "b": [1, NBIN], "e": [NEL - 1, NEL]});
+    let doc = json!({
+        "esm": "2.6.0",
+        "metadata": {"name": "cell_program_overwrite"},
+        "index_sets": {
+            "lev": {"kind": "interval", "size": NLEV},
+            "bin": {"kind": "interval", "size": NBIN},
+            "el": {"kind": "interval", "size": NEL}
+        },
+        "models": {"M": {
+            "variables": {
+                "z": {"type": "unknown", "shape": ["lev", "bin", "el"], "default": 1.0},
+                "rate": {"type": "unknown"},
+                "picked": {"type": "unknown"}
+            },
+            "equations": [
+                {"lhs": "rate", "rhs": faq(&["k", "b", "e"], whole, json!({"op": "ifelse", "args": [
+                    {"op": "==", "args": ["e", 2]}, 0, {"op": "*", "args": [2.0, ix("z", &["k", "b", "e"])]}
+                ]}))},
+                {"lhs": "picked", "rhs": faq(&["m1", "m2", "m3"], json!({"m1": [1, NLEV], "m2": [1, NBIN], "m3": [1, NEL]}), json!({"op": "index", "args": [
+                    {"op": "makearray", "args": [],
+                     "regions": [[[1, NLEV], [1, NBIN], [1, NEL]], [[1, NLEV], [1, NBIN], [NEL - 1, NEL]]],
+                     "values": [0, faq(&["k", "b", "e"], tail, ix("rate", &["k", "b", "e"]))]},
+                    "m1", "m2", "m3"
+                ]}))},
+                deq("z", &["k", "b", "e"], kbe, ix("picked", &["k", "b", "e"]))
+            ]
+        }}
+    });
+    check_level_cells(&doc);
+}
+
+#[test]
+fn a_recurrence_along_another_axis_runs_in_each_lane() {
+    const NSEQ: i64 = 7;
+    let ks = json!({"k": {"from": "lev"}, "s": {"from": "seq"}});
+    // g[k, s] = x[k, s] for s ≤ 2, else g[k, s − 2]/2 + x[k, s]: each level
+    // folds along `seq` on its own.
+    let body = json!({"op": "ifelse", "args": [
+        {"op": "<=", "args": ["s", 2]},
+        ix("x", &["k", "s"]),
+        {"op": "+", "args": [
+            {"op": "*", "args": [0.5, {"op": "index", "args": ["g", "k", {"op": "-", "args": ["s", 2]}]}]},
+            ix("x", &["k", "s"])
+        ]}
+    ]});
+    let doc = json!({
+        "esm": "2.6.0",
+        "metadata": {"name": "cell_program_recurrence"},
+        "index_sets": {
+            "lev": {"kind": "interval", "size": NLEV},
+            "seq": {"kind": "interval", "size": NSEQ}
+        },
+        "models": {"M": {
+            "variables": {
+                "x": {"type": "unknown", "shape": ["lev", "seq"], "default": 1.0},
+                "g": {"type": "unknown", "shape": ["lev", "seq"]}
+            },
+            "equations": [
+                {"lhs": "g", "rhs": faq(&["k", "s"], ks.clone(), body)},
+                deq("x", &["k", "s"], ks, json!({"op": "-", "args": [ix("g", &["k", "s"])]}))
+            ]
+        }}
+    });
+    check_level_cells(&doc);
 }
