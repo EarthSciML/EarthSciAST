@@ -425,6 +425,9 @@ impl<'m> TapeBuilder<'m> {
         ) {
             return self.lower_prefix_scan(c, ranges, scan);
         }
+        if let Some(v) = self.lower_offset_prefix_scan(c, ranges, static_ranges.as_deref())? {
+            return Ok(v);
+        }
         // A filter that pins an output index by equality: one pass over the
         // contracted box, each admitted term scattered into its cell
         // (esm-spec §4.3.1, [`scatter`]). A body the tuple-list form cannot

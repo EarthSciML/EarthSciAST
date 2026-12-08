@@ -1177,6 +1177,86 @@ fn ab_prefix_scan_observeds() {
     assert_eq!(opcount(&prog, "Region"), 0, "no per-step region writes");
 }
 
+/// A scan whose output index runs over a different interval from the
+/// contracted one, as a cumulative integral from the cells onto the
+/// interfaces does (`F[k] = Σ_{m < k} f[m]`, `k` over `N + 1` nodes): one
+/// running fold over the contracted interval plus a gather that places it,
+/// bit-identical to the oracle's filtered per-cell fold, and never the
+/// triangular `[k, m]` box.
+fn offset_scan_doc(
+    cmp: &str,
+    reduce: &str,
+    (k_lo, k_hi): (i64, i64),
+    nk: i64,
+    ni: i64,
+) -> serde_json::Value {
+    let nout = k_hi - k_lo + 1;
+    json!({
+        "esm": "2.0.0",
+        "metadata": {"name": "tape_offset_scan"},
+        "models": {"M": {
+            "variables": {
+                "u": {"type": "unknown", "shape": ["i", "m"]},
+                "F": {"type": "unknown", "shape": ["i", "kn"]}
+            },
+            "equations": [
+                {"lhs": "F", "rhs": {"op": "faq", "args": [], "output_idx": ["i", "k"],
+                    "reduce": reduce,
+                    "ranges": {"i": [1, ni], "k": [k_lo, k_hi], "m": [1, nk]},
+                    "filter": {"op": cmp, "args": ["m", "k"]},
+                    "expr": {"op": "*", "args": [
+                        {"op": "+", "args": [0.3, {"op": "*", "args": [0.01, "m"]}]},
+                        {"op": "index", "args": ["u", "i", "m"]}]}}},
+                {"lhs": {"op": "faq", "args": [], "output_idx": ["i", "m"],
+                    "expr": {"op": "D", "args": [{"op": "index", "args": ["u", "i", "m"]}],
+                        "wrt": "t"},
+                    "ranges": {"i": [1, ni], "m": [1, nk]}},
+                 "rhs": {"op": "faq", "args": [], "output_idx": ["i", "m"],
+                    "ranges": {"i": [1, ni], "m": [1, nk]},
+                    "expr": {"op": "*", "args": [-0.1, {"op": "-", "args": [
+                        {"op": "index", "args": ["F", "i",
+                            {"op": "min", "args": [nout, {"op": "+", "args": ["m", 1]}]}]},
+                        {"op": "index", "args": ["F", "i", "m"]}]}]}}}
+            ]
+        }}
+    })
+}
+
+#[test]
+fn ab_offset_prefix_scans() {
+    let nk = 6;
+    for cmp in ["<", "<=", ">", ">="] {
+        // Interfaces (one more output row than terms), a window starting
+        // below the terms, and one ending inside them.
+        for range in [(1, nk + 1), (-1, nk + 2), (2, nk - 2)] {
+            let prog = ab_check(offset_scan_doc(cmp, "+", range, nk, 3), -2.0, 2.0);
+            assert_eq!(
+                opcount(&prog, "Scan") + scan_micro_ops(&prog),
+                1,
+                "[{cmp} {range:?}] one running fold"
+            );
+            let widest = prog
+                .tables
+                .slots
+                .iter()
+                .map(|s| s.elems())
+                .max()
+                .unwrap_or(0);
+            assert!(
+                widest <= 3 * (nk as usize + 4),
+                "[{cmp} {range:?}] a slot of {widest} cells: lowered as the triangular box"
+            );
+        }
+    }
+    // A `max` with an empty window has the identity `-inf`, which the
+    // gather's `+0.0` ghost cannot give: it keeps the filtered contraction,
+    // and still matches.
+    ab_check(offset_scan_doc("<", "max", (1, nk + 1), nk, 3), -2.0, 2.0);
+    // `max` with no empty window is a scan.
+    let prog = ab_check(offset_scan_doc("<=", "max", (1, nk + 1), nk, 3), -2.0, 2.0);
+    assert_eq!(opcount(&prog, "Scan") + scan_micro_ops(&prog), 1);
+}
+
 /// A `makearray` whose region value is a forward prefix scan (issue #533,
 /// the column-integral shape: the running sum on the interfaces below the
 /// top and the column total, or a zero, on the remaining one; or the reverse

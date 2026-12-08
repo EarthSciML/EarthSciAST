@@ -4678,6 +4678,40 @@ pub(super) fn detect_prefix_scan(
     body: &Expr,
     filter: Option<&Expr>,
 ) -> Option<PrefixScan> {
+    let (scan, contract) = detect_offset_prefix_scan(
+        output_idx_names,
+        contract_names,
+        static_ranges,
+        body,
+        filter,
+    )?;
+    // Same interval, or `j = i` is not the term entering the window at step `i`.
+    if output_ranges.get(scan.axis)? != &contract {
+        return None;
+    }
+    Some(scan)
+}
+
+/// [`detect_prefix_scan`] without its same-interval requirement: a `faq`
+/// whose one contracted index `j` runs over `contract = (c_lo, c_hi)` and is
+/// admitted by a monotone comparison against the output index `i`, where `i`
+/// may run over a DIFFERENT interval. The commonest case is a cumulative
+/// integral onto cell interfaces: `F[k] = Σ_{m < k} f[m]` with `k` over the
+/// `N + 1` nodes and `m` over the `N` cells.
+///
+/// Each output cell's window is then a prefix (or, reversed, a suffix) of the
+/// contracted interval, clipped to it — so every cell's value is one entry of
+/// the inclusive scan over `contract`, the scan's last entry (the window
+/// covers the whole interval), or the empty fold. Returns the scan (with the
+/// comparison's own inclusivity) and the contracted interval; the caller
+/// maps cells to scan entries.
+pub(super) fn detect_offset_prefix_scan(
+    output_idx_names: &[String],
+    contract_names: &[String],
+    static_ranges: Option<&[(i64, i64)]>,
+    body: &Expr,
+    filter: Option<&Expr>,
+) -> Option<(PrefixScan, (i64, i64))> {
     let filter = filter?;
     let [j_name] = contract_names else {
         return None;
@@ -4691,19 +4725,18 @@ pub(super) fn detect_prefix_scan(
         reverse,
     } = scan_window(output_idx_names, j_name, filter)?;
     let i_name = &output_idx_names[axis];
-    // Same interval, or `j = i` is not the term entering the window at step `i`.
-    if output_ranges.get(axis)? != &(c_lo, c_hi) {
-        return None;
-    }
     // A body that reads the scanned symbol makes each cell's summand distinct.
     if expr_references(body, i_name) {
         return None;
     }
-    Some(PrefixScan {
-        axis,
-        inclusive,
-        reverse,
-    })
+    Some((
+        PrefixScan {
+            axis,
+            inclusive,
+            reverse,
+        },
+        (c_lo, c_hi),
+    ))
 }
 
 /// The window a `filter` admits when it is exactly one comparison between
