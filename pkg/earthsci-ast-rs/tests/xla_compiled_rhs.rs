@@ -942,6 +942,78 @@ fn a_multi_axis_state_and_forcing_lower_without_a_transpose() {
     }
 }
 
+/// A contraction whose summed index is logically LAST (`Σ_m u[i,m]·cos(j·m)`,
+/// box `[i, j, m]`) folds over the first, major axis of the axis-reversed
+/// program (`[m, j, i]`). The emitter folds that axis as short chunks, one
+/// `reduce` each (`MAJOR_REDUCE_CHUNK` = 6 terms, so 20 terms take 4), and
+/// the numbers are the interpreter's.
+#[test]
+fn a_contraction_over_a_major_axis_reduces_in_short_chunks() {
+    if !runtime_available() {
+        return;
+    }
+    use earthsci_ast::simulate_array::tape::xla_emit::emit_rhs;
+    let ix = |v: &str, a: &str, b: &str| serde_json::json!({"op": "index", "args": [v, a, b]});
+    let doc = serde_json::json!({
+        "esm": "2.0.0",
+        "metadata": {"name": "MajorFold"},
+        "index_sets": {"xs": {"kind": "interval", "size": 5}, "ys": {"kind": "interval", "size": 20}},
+        "models": {"M": {
+            "variables": {
+                "u": {"type": "unknown", "units": "1", "shape": ["xs", "ys"], "default": 0.5}
+            },
+            "equations": [
+                {"lhs": {"op": "faq", "args": [], "output_idx": ["i", "j"],
+                    "expr": {"op": "D", "args": [ix("u", "i", "j")], "wrt": "t"},
+                    "ranges": {"i": {"from": "xs"}, "j": {"from": "ys"}}},
+                 "rhs": {"op": "faq", "args": [], "output_idx": ["i", "j"],
+                    "ranges": {"i": {"from": "xs"}, "j": {"from": "ys"}, "m": {"from": "ys"}},
+                    "expr": {"op": "*", "args": [
+                        ix("u", "i", "m"),
+                        {"op": "cos", "args": [{"op": "*", "args": ["j", "m"]}]}]}}}
+            ]
+        }}
+    })
+    .to_string();
+    let file = load_string(&doc).expect("loads");
+    let compiled = Rc::new(ArrayCompiled::from_file(&file).expect("compiles"));
+    let hlo = emit_rhs(&compiled)
+        .expect("lowers")
+        .hlo_text()
+        .expect("HLO text");
+    assert!(
+        !hlo.contains("transpose"),
+        "the program is not stored axis-reversed:\n{hlo}"
+    );
+    assert_eq!(
+        hlo.matches(" reduce(").count(),
+        4,
+        "the 20-term major-axis contraction should fold as four chunks:\n{hlo}"
+    );
+    let program = match CompiledRhs::compile(&compiled) {
+        Ok(p) => p,
+        Err(CompileRhsError::Refused(e)) => panic!("refused rule {}: {}", e.rule, e.reason),
+        Err(CompileRhsError::Runtime(m)) => panic!("xla runtime: {m}"),
+    };
+    assert_eq!(program.opcode_count("Reduce"), 1);
+    let params: HashMap<String, f64> = HashMap::new();
+    let pv = oracle(&compiled, &params).params().to_vec();
+    for seed in 0..3 {
+        let u: Vec<f64> = (0..100)
+            .map(|k| ((k * 7 + seed * 5) % 13) as f64 * 0.31 - 1.7)
+            .collect();
+        let want = oracle(&compiled, &params).eval(&u, 0.0);
+        let got = program.eval(&u, &pv, 0.0).expect("compiled eval");
+        let scale = want.iter().fold(0.0f64, |a, v| a.max(v.abs()));
+        for (i, (g, w)) in got.iter().zip(want.iter()).enumerate() {
+            assert!(
+                within("reduction", *g, *w, scale),
+                "seed {seed} du[{i}]: compiled {g:e} vs interpreter {w:e}"
+            );
+        }
+    }
+}
+
 /// The array forms phase 3 put on the tape — a column-major `reshape` (an
 /// `Instr::Reshape` between two reversal gathers), `transpose`, `concat`, the
 /// positional broadcast of anonymous operands, a makearray whose face regions
