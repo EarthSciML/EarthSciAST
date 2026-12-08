@@ -29,14 +29,20 @@
 //!
 //! * **A slot's array value is ROW-MAJOR over `SlotDesc::shape`**, the same
 //!   convention `refexec`'s `ArrayD` values use. Scalars are rank-0.
-//! * **The flat state vector `u` is COLUMN-MAJOR per variable block**, while
-//!   the tape reads state arrays row-major (that is exactly what the fast
-//!   executor's `state_rm` mirror is for). So an [`Operand::State`] is
-//!   `u[off..off+n]` reshaped to the REVERSED shape and transposed — the
-//!   column-major-to-row-major relabelling, which costs nothing in XLA.
-//! * **`dy` is column-major per variable block** for the same reason, so the
-//!   root does the inverse transpose per variable and concatenates the blocks
-//!   in `flat_offset` order.
+//! * **The flat state vector `u` and `dy` are COLUMN-MAJOR per variable
+//!   block.** The emitter asks for the tape's state-layout alignment
+//!   ([`super::layout`]), the same pass the native executor runs: when it
+//!   applies ([`TapeProgram::col_major`]) every box of the program is stored
+//!   axis-reversed, so a column-major block of `u` IS the row-major slot over
+//!   the reversed box. A state view is then a reshape and a `du` block a
+//!   flatten — bitcasts, with no transpose for XLA to fuse into its
+//!   consumers as a strided read. Forcings are packed reversed on the host for
+//!   the same reason. When the pass declines (an instruction with no reversed
+//!   meaning, or a model whose state is all order-free) the program stays in
+//!   logical order, and a state view is the column-major block reshaped to the
+//!   REVERSED shape and transposed, with the inverse transpose per `du` block.
+//!   [`Emitter::layout_box`] is the one place that turns a logical box into
+//!   the program's.
 //!
 //! ## Cadence
 //!
@@ -182,6 +188,10 @@ pub struct ForcingFeed {
     declared: HashSet<String>,
     layout: Vec<(ForcingRef, usize)>,
     len: usize,
+    /// The program is stored axis-reversed ([`TapeProgram::col_major`]): each
+    /// forcing goes into `f` in its reversed box's row-major order, which is
+    /// the column-major order of its logical box.
+    col_major: bool,
 }
 
 impl ForcingFeed {
@@ -200,13 +210,25 @@ impl ForcingFeed {
         &self.layout
     }
 
+    /// Whether each forcing goes into `f` column-major (the program is
+    /// stored axis-reversed) rather than row-major.
+    pub(crate) fn col_major(&self) -> bool {
+        self.col_major
+    }
+
     /// `f` as the buffer stands now.
     pub fn pack(&self) -> Vec<f64> {
         let mut f = vec![0.0f64; self.len()];
         let buffer = self.buffer.borrow();
         for (fr, off) in &self.layout {
             let n = super::exec::forcing_len(fr);
-            super::exec::load_forcing(fr, &buffer, &self.declared, false, &mut f[*off..*off + n]);
+            super::exec::load_forcing(
+                fr,
+                &buffer,
+                &self.declared,
+                self.col_major,
+                &mut f[*off..*off + n],
+            );
         }
         f
     }
@@ -288,9 +310,9 @@ pub fn emit_rhs(compiled: &ArrayCompiled) -> Result<EmittedRhs, XlaEmitError> {
     }
     // `None` = the fusion pass off. The emitter is defined over the unfused
     // instruction set; see the module docs.
-    // Row-major: the emitter lowers every box in its logical axis order.
-    let (prog, _report) =
-        compiled.build_tape_layout(&std::collections::HashSet::new(), None, false);
+    // Aligned: the program's boxes are axis-reversed whenever the pass
+    // applies, so the state and `du` blocks need no transpose (module docs).
+    let (prog, _report) = compiled.build_tape_layout(&std::collections::HashSet::new(), None, true);
     match prog {
         Ok(prog) => emit_program(&prog, compiled),
         Err(declined) => {
@@ -337,7 +359,7 @@ pub(crate) fn emit_rhs_checked(
             "this emitter lowers Float64 documents without per-variable element types only",
         ));
     }
-    let (prog, _report) = compiled.build_tape_layout(discrete_forcing, None, false);
+    let (prog, _report) = compiled.build_tape_layout(discrete_forcing, None, true);
     match prog {
         Ok(prog) => emit_program_opts(&prog, compiled, true, true),
         Err(declined) => {
@@ -362,6 +384,8 @@ pub(crate) struct RuntimeCheck {
     what: FaultCheckKind,
     /// The length of each value the check reads, in output order.
     lens: Vec<usize>,
+    /// The values are stored axis-reversed ([`TapeProgram::col_major`]).
+    col_major: bool,
 }
 
 impl RuntimeCheck {
@@ -402,7 +426,7 @@ impl RuntimeCheck {
                         .position(|o| o == op)
                         .expect("every operand a fault scan reads was evaluated");
                     match cell {
-                        Some((shape, c)) => vals[i][super::ir::slab_flat(shape, c, false)],
+                        Some((shape, c)) => vals[i][super::ir::slab_flat(shape, c, self.col_major)],
                         None => vals[i][0],
                     }
                 })
@@ -417,7 +441,6 @@ fn emit_program_opts(
     checked: bool,
     subset: bool,
 ) -> Result<(EmittedRhs, Vec<RuntimeCheck>), XlaEmitError> {
-    debug_assert!(!prog.col_major, "the emitter lowers row-major programs");
     let hoisted = hoist(prog, compiled)?;
     let builder = XlaBuilder::new("earthsci_rhs");
     let mut em = Emitter::new_opts(&builder, prog, compiled, subset)?;
@@ -448,6 +471,7 @@ fn emit_program_opts(
                     rule: check.rule,
                     what: check.what,
                     lens,
+                    col_major: prog.col_major,
                 });
             }
             em.wrap(du.concat_in_dim(&pieces, 0), "runtime check: concatenate")?
@@ -458,6 +482,7 @@ fn emit_program_opts(
         declared: compiled.declared_names.clone(),
         layout: em.forcing_layout.clone(),
         len: em.forcing_len,
+        col_major: prog.col_major,
     });
     let computation = du
         .build()
@@ -836,7 +861,7 @@ fn hoist(prog: &TapeProgram, compiled: &ArrayCompiled) -> R<Option<Hoisted>> {
                         .position(|o| o == op)
                         .expect("every operand a fault scan reads was evaluated");
                     match cell {
-                        Some((shape, c)) => vals[i][super::ir::slab_flat(shape, c, false)],
+                        Some((shape, c)) => vals[i][super::ir::slab_flat(shape, c, prog.col_major)],
                         None => vals[i][0],
                     }
                 });
@@ -1099,11 +1124,17 @@ impl<'a> Emitter<'a> {
         Ok(out)
     }
 
-    /// A state variable's flat, column-major block relabelled row-major.
+    /// A state variable's flat, column-major block as the program's box over
+    /// it: a reshape when the program is stored axis-reversed (`sv.shape` is
+    /// then already the reversed box), else relabelled row-major.
     fn state_view(&self, sv: &StateRef, flat: XlaOp) -> R<XlaOp> {
         {
             let op = if sv.shape.is_empty() {
                 flat.reshape(&[])
+                    .map_err(|e| self.err(format!("state reshape for {}: {e}", sv.name)))?
+            } else if self.prog.col_major || super::layout::order_free(&sv.shape) {
+                let d: Vec<i64> = sv.shape.iter().map(|&d| d as i64).collect();
+                flat.reshape(&d)
                     .map_err(|e| self.err(format!("state reshape for {}: {e}", sv.name)))?
             } else {
                 let rev: Vec<i64> = sv.shape.iter().rev().map(|&d| d as i64).collect();
@@ -1142,6 +1173,19 @@ impl<'a> Emitter<'a> {
 
     fn err(&self, reason: impl Into<String>) -> XlaEmitError {
         XlaEmitError::new(self.cur_rule.clone(), reason)
+    }
+
+    /// The box this program stores a value of LOGICAL box `logical` as:
+    /// reversed when the program is axis-reversed ([`TapeProgram::col_major`]),
+    /// else unchanged. Every box the emitter derives from the model rather
+    /// than from the (already rewritten) tape goes through here; the tape's
+    /// own shapes, axes and positions arrive in the program's coordinates.
+    fn layout_box(&self, logical: &[usize]) -> Vec<usize> {
+        if self.prog.col_major {
+            logical.iter().rev().copied().collect()
+        } else {
+            logical.to_vec()
+        }
     }
 
     /// Lower the whole program and return the root `du`.
@@ -2753,10 +2797,11 @@ impl<'a> Emitter<'a> {
     /// Apply one [`DyWrite`] to the accumulator block of its variable.
     ///
     /// `refexec` writes straight into the flat, COLUMN-MAJOR `dy`. Here each
-    /// variable keeps a ROW-MAJOR block of its own logical shape and the whole
-    /// set is relabelled to column-major once, in [`Self::assemble_du`], so a
-    /// write is a plain `dynamic_update_slice` at `dest_lo` rather than a
-    /// strided scatter.
+    /// variable keeps a ROW-MAJOR block over its box in the program's
+    /// coordinates ([`Self::layout_box`]), so a write is a plain
+    /// `dynamic_update_slice` at `dest_lo` rather than a strided scatter, and
+    /// [`Self::assemble_du`] flattens the set (an axis-reversed block is
+    /// already column-major; a logical one is relabelled there).
     fn emit_dy_write(&mut self, w: &DyWrite) -> R<()> {
         if w.scatter.is_some() {
             return Err(self.err(
@@ -2781,7 +2826,8 @@ impl<'a> Emitter<'a> {
         };
         let (var_name, vs) = &self.var_order[vi];
         let var_name = var_name.clone();
-        let shape: Vec<usize> = vs.shape.clone();
+        let logical: Vec<usize> = vs.shape.clone();
+        let shape: Vec<usize> = self.layout_box(&logical);
         let var_offset = vs.flat_offset;
         let val = self.slots[w.slot as usize]
             .clone()
@@ -2811,14 +2857,15 @@ impl<'a> Emitter<'a> {
                     val
                 } else {
                     let mut rem = flat - var_offset;
-                    let mut multi = vec![0usize; shape.len()];
-                    for d in 0..shape.len() {
-                        multi[d] = rem % shape[d];
-                        rem /= shape[d];
+                    let mut multi = vec![0usize; logical.len()];
+                    for d in 0..logical.len() {
+                        multi[d] = rem % logical[d];
+                        rem /= logical[d];
                     }
                     if rem != 0 {
                         return Err(self.err("scalar dy write lands past its variable block"));
                     }
+                    let multi = self.layout_box(&multi);
                     let ones: Vec<i64> = shape.iter().map(|_| 1i64).collect();
                     let upd = self.wrap(val.reshape(&ones), "dy write: reshape scalar")?;
                     let starts: Vec<XlaOp> = multi
@@ -3060,11 +3107,15 @@ impl<'a> Emitter<'a> {
             let blk = match &self.blocks[i] {
                 Some(b) => b.clone(),
                 None if subset => continue,
-                None => self.zeros(&vs.shape)?,
+                None => self.zeros(&self.layout_box(&vs.shape))?,
             };
             outputs.push((vs.flat_offset, n));
             let f = if vs.shape.is_empty() {
                 self.wrap(blk.reshape(&[1]), "du: reshape scalar block")?
+            } else if self.prog.col_major || super::layout::order_free(&vs.shape) {
+                // The block is over the reversed box: row-major there is
+                // column-major over the logical one, so this is a bitcast.
+                self.wrap(blk.reshape(&[n as i64]), "du: flatten block")?
             } else {
                 // Row-major -> column-major is the reversing transpose.
                 let perm: Vec<i64> = (0..vs.shape.len() as i64).rev().collect();

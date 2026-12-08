@@ -9,10 +9,11 @@
 //! * `u` is the compiled model's flat state vector (column-major per block)
 //!   and `du` is written in the same layout;
 //! * `p` is the program's positional parameter vector;
-//! * `f` packs every forcing the program loads, row-major, from the call's
-//!   [`ForcingSet`](crate::ForcingSet), the way the tape loads a slot
-//!   (`load_forcing_slot`). It is packed again only when the set's epoch
-//!   moves.
+//! * `f` packs every forcing the program loads, in the program's layout
+//!   (column-major when the program is stored axis-reversed, else row-major),
+//!   from the call's [`ForcingSet`](crate::ForcingSet), the way the tape
+//!   loads a slot (`load_forcing_slot`). It is packed again only when the
+//!   set's epoch moves.
 //!
 //! **Faults.** A compiled program has no channel to raise the tape's
 //! fail-closed faults through, so the program returns, after `du`, the values
@@ -47,8 +48,11 @@ pub(super) struct XlaRhs {
     n_states: usize,
     params_len: usize,
     /// Per forcing the program loads: its reference, its offset in `f` and
-    /// the forcing slot it reads. `None` for a program without `f`.
-    forcing: Option<(Vec<(ForcingRef, usize, usize)>, usize)>,
+    /// the forcing slot it reads; then `f`'s length, and whether each forcing
+    /// goes in column-major (the program is stored axis-reversed, so the
+    /// slot's own column-major buffer is copied as it is). `None` for a
+    /// program without `f`.
+    forcing: Option<(Vec<(ForcingRef, usize, usize)>, usize, bool)>,
     checks: Vec<RuntimeCheck>,
     out_len: usize,
     /// The state blocks the program reads and writes ([`xla_emit::SubsetIo`]).
@@ -145,7 +149,7 @@ impl XlaRhs {
                     }
                     layout.push((fr.clone(), *off, k));
                 }
-                Some((layout, feed.len()))
+                Some((layout, feed.len(), feed.col_major()))
             }
         };
         let client = crate::xla_runtime::client().map_err(unavailable)?;
@@ -219,7 +223,7 @@ impl XlaRhs {
             .iter()
             .map(|&(off, n)| host(&state[off..off + n], &[n]))
             .collect::<Result<Vec<_>, _>>()?;
-        if let Some((layout, len)) = &self.forcing {
+        if let Some((layout, len, col_major)) = &self.forcing {
             if ws.epoch != Some(epoch) || ws.f.len() != *len || ws.f_buf.is_none() {
                 ws.f.clear();
                 ws.f.resize(*len, 0.0);
@@ -229,7 +233,7 @@ impl XlaRhs {
                     } else {
                         fr.shape.iter().product()
                     };
-                    load_forcing_slot(fr, &bufs[*k], false, &mut ws.f[*off..*off + n]);
+                    load_forcing_slot(fr, &bufs[*k], *col_major, &mut ws.f[*off..*off + n]);
                 }
                 ws.epoch = Some(epoch);
                 ws.f_buf = Some(host(&ws.f, &[*len])?);

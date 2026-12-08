@@ -837,6 +837,111 @@ fn forcing_reads_lower_and_follow_the_buffer() {
     assert!(got.iter().any(|v| v.is_nan()));
 }
 
+/// `D(c[i,j]) = bc[i,j]*k - r*c[i,j] + c[i-1,j] + 2*c[i,j-1]` over the first
+/// three columns and one scalar rule per cell of the last, with `bc` a 2-D
+/// forcing and `k` a 0-d one.
+fn forced_2d_doc() -> String {
+    let fed = |var: &str| serde_json::json!({"kind": "data", "source": "met", "from": {"file_variable": var}});
+    let ix = |v: &str, a: serde_json::Value, b: serde_json::Value| serde_json::json!({"op": "index", "args": [v, a, b]});
+    let mut eqs = vec![serde_json::json!(
+        {"lhs": {"op": "faq", "args": [], "output_idx": ["i", "j"],
+            "expr": {"op": "D", "args": [ix("c", "i".into(), "j".into())], "wrt": "t"},
+            "ranges": {"i": [1, 3], "j": [1, 3]}},
+         "rhs": {"op": "faq", "args": [], "output_idx": ["i", "j"],
+            "ranges": {"i": [1, 3], "j": [1, 3]},
+            "expr": {"op": "+", "args": [
+                {"op": "-", "args": [
+                    {"op": "*", "args": [ix("bc", "i".into(), "j".into()), "k"]},
+                    {"op": "*", "args": ["r", ix("c", "i".into(), "j".into())]}]},
+                {"op": "+", "args": [
+                    ix("c", serde_json::json!({"op": "-", "args": ["i", 1]}), "j".into()),
+                    {"op": "*", "args": [2.0, ix("c", "i".into(), serde_json::json!({"op": "-", "args": ["j", 1]}))]}]}]}}})];
+    for i in 1..=3 {
+        eqs.push(serde_json::json!(
+            {"lhs": {"op": "D", "args": [ix("c", i.into(), 4.into())], "wrt": "t"},
+             "rhs": {"op": "-", "args": [
+                {"op": "*", "args": [f64::from(i), ix("bc", i.into(), 4.into())]},
+                ix("c", i.into(), 3.into())]}}));
+    }
+    serde_json::json!({
+        "esm": "2.0.0",
+        "metadata": {"name": "Forced2d"},
+        "index_sets": {"xs": {"kind": "interval", "size": 3}, "ys": {"kind": "interval", "size": 4}},
+        "data_sources": {"met": {"kind": "grid", "source": {"url_template": "file:///met.nc"}}},
+        "models": {"M": {
+            "variables": {
+                "c": {"type": "unknown", "units": "1", "shape": ["xs", "ys"], "default": 0.5},
+                "bc": {"type": "parameter", "units": "1", "shape": ["xs", "ys"], "update": fed("bc")},
+                "k": {"type": "parameter", "units": "1", "shape": [], "update": fed("k")},
+                "r": {"type": "parameter", "units": "1", "default": 0.3}
+            },
+            "equations": eqs
+        }}
+    })
+    .to_string()
+}
+
+/// A multi-axis state and forcing lower in the state vector's own
+/// column-major order: the program is stored axis-reversed (the tape's
+/// state-layout alignment), so no state view, `du` block or forcing load
+/// transposes, and a scalar rule's flat slot lands in the right cell. The
+/// numbers are the interpreter's, element for element, with distinct values
+/// in every cell so a transposed block would show.
+#[test]
+fn a_multi_axis_state_and_forcing_lower_without_a_transpose() {
+    if !runtime_available() {
+        return;
+    }
+    use earthsci_ast::simulate_array::tape::xla_emit::emit_rhs;
+    let file = load_string(&forced_2d_doc()).expect("loads");
+    let compiled = Rc::new(ArrayCompiled::from_file(&file).expect("compiles"));
+    let feed = |scale: f64| {
+        let buf = compiled.forcing_handle();
+        let mut buf = buf.borrow_mut();
+        buf.insert(
+            "M.bc".into(),
+            ndarray::ArrayD::from_shape_vec(
+                ndarray::IxDyn(&[3, 4]),
+                (0..12).map(|i| scale * (0.1 + i as f64 * 0.37)).collect(),
+            )
+            .expect("2-D"),
+        );
+        buf.insert(
+            "M.k".into(),
+            ndarray::ArrayD::from_elem(ndarray::IxDyn(&[]), 0.7),
+        );
+    };
+    feed(1.0);
+    let hlo = emit_rhs(&compiled)
+        .expect("lowers")
+        .hlo_text()
+        .expect("HLO text");
+    assert!(
+        !hlo.contains("transpose"),
+        "the program relabels a block it should read in place:\n{hlo}"
+    );
+    let program = match CompiledRhs::compile(&compiled) {
+        Ok(p) => p,
+        Err(CompileRhsError::Refused(e)) => panic!("refused rule {}: {}", e.rule, e.reason),
+        Err(CompileRhsError::Runtime(m)) => panic!("xla runtime: {m}"),
+    };
+    let params: HashMap<String, f64> = HashMap::new();
+    let pv = oracle(&compiled, &params).params().to_vec();
+    let u: Vec<f64> = (0..12).map(|i| 0.2 + i as f64 * 0.11).collect();
+    for scale in [1.0, 3.0] {
+        feed(scale);
+        let want = oracle(&compiled, &params).eval(&u, 0.0);
+        let got = program.eval(&u, &pv, 0.0).expect("compiled eval");
+        assert_eq!(got.len(), 12);
+        for (i, (g, w)) in got.iter().zip(&want).enumerate() {
+            assert!(
+                (g - w).abs() <= 4e-16 * w.abs().max(1.0),
+                "scale {scale}: du[{i}] compiled {g:e} vs interpreter {w:e}"
+            );
+        }
+    }
+}
+
 /// The array forms phase 3 put on the tape — a column-major `reshape` (an
 /// `Instr::Reshape` between two reversal gathers), `transpose`, `concat`, the
 /// positional broadcast of anonymous operands, a makearray whose face regions
