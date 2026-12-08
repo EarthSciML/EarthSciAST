@@ -94,6 +94,17 @@ use xla::{ArrayElement, ElementType, PrimitiveType, XlaBuilder, XlaComputation, 
 /// comparison per key.
 const COUNT_SEARCH_MIN: usize = 64;
 
+/// The most keys one compare-and-sum of an [`Instr::Count`] spans; a longer
+/// window is counted in chunks of at most this many, whose integer counts are
+/// added (exact in any order, so the same count bit for bit).
+///
+/// XLA:CPU's row reduction is several times slower per key once the reduced
+/// axis is longer than 32: on a 40x40x40 box of queries (single thread,
+/// 2026-12-08), 32 keys counted in 0.60 ms and 40 keys in 2.3 ms, while 40
+/// keys as chunks of 32 + 8 took 0.66 ms, 64 keys 3.2 ms against 0.65 ms, and
+/// 128 keys 19 ms against 1.2 ms.
+const COUNT_LINEAR_CHUNK: usize = 32;
+
 const RECURRENCE_REFUSAL: &str = "a causal self-reference (recurrence, esm-spec §4.3.1.1) is a \
      sequential sweep whose self-read fails closed at run time; this emitter lowers neither \
      the ordered per-cell loop nor a channel for that fault, so the model is refused \
@@ -715,6 +726,9 @@ struct Emitter<'a> {
     /// is then emitted and its subscripts recorded for the host to check,
     /// instead of refused.
     fault_checks: Option<FaultChecks>,
+    /// Hoisted slots that hold one value everywhere, by that value: what
+    /// [`Self::uniform_value`] reads for a slot [`hoist`] evaluated.
+    uniform_hoisted: HashMap<SlotId, f64>,
 }
 
 impl<'a> Emitter<'a> {
@@ -810,6 +824,7 @@ impl<'a> Emitter<'a> {
             compiled,
             func_hoists: Rc::new(RefCell::new(HashMap::new())),
             fault_checks: None,
+            uniform_hoisted: HashMap::new(),
         };
         em.state = if prog.is_function {
             // A function's state variables are its call's array arguments,
@@ -1335,8 +1350,19 @@ impl<'a> Emitter<'a> {
                 let av = self.operand(a)?;
                 let bv = self.operand(b)?;
                 let av = self.to_shape(&av, &dims)?;
-                let bv = self.to_shape(&bv, &dims)?;
-                let v = self.bin(*op, &av, &bv)?;
+                // `x ^ c` for a constant `c` that has an exact spelling in
+                // multiplies and square roots, instead of XLA's `power` (a
+                // scalar libm call per element on the CPU).
+                let planned = match op {
+                    BinCode::Pow => self.uniform_value(b).and_then(super::xla_pow::plan),
+                    _ => None,
+                };
+                let v = if let Some(p) = planned {
+                    self.wrap(super::xla_pow::emit(&av, p), "pow by a constant")?
+                } else {
+                    let bv = self.to_shape(&bv, &dims)?;
+                    self.bin(*op, &av, &bv)?
+                };
                 self.define(*out, v);
             }
             Instr::Un { op, a, out } => {
@@ -1649,23 +1675,61 @@ impl<'a> Emitter<'a> {
                     self.define(*out, v);
                     return Ok(());
                 }
-                let mut wide: Vec<i64> = dims.iter().map(|&d| d as i64).collect();
-                wide.push(n as i64);
                 let keep: Vec<i64> = (0..dims.len() as i64).collect();
-                let qb = self.wrap(q.broadcast_in_dim(&wide, &keep), "count: broadcast query")?;
-                let ab = self.wrap(
-                    win.broadcast_in_dim(&wide, &[dims.len() as i64]),
-                    "count: broadcast axis",
-                )?;
-                let pred = match rel {
-                    CountRel::Le => ab.le(&qb),
-                    CountRel::Lt => ab.lt(&qb),
-                    CountRel::Ge => ab.ge(&qb),
-                    CountRel::Gt => ab.gt(&qb),
+                let mut total: Option<XlaOp> = None;
+                let mut c0 = 0usize;
+                while c0 < n {
+                    let c1 = (c0 + COUNT_LINEAR_CHUNK).min(n);
+                    let part = if c0 == 0 && c1 == n {
+                        win.clone()
+                    } else {
+                        self.wrap(
+                            win.slice_in_dim(c0 as i64, c1 as i64, 1, 0),
+                            "count: key chunk",
+                        )?
+                    };
+                    let mut wide: Vec<i64> = dims.iter().map(|&d| d as i64).collect();
+                    wide.push((c1 - c0) as i64);
+                    let qb =
+                        self.wrap(q.broadcast_in_dim(&wide, &keep), "count: broadcast query")?;
+                    let ab = self.wrap(
+                        part.broadcast_in_dim(&wide, &[dims.len() as i64]),
+                        "count: broadcast axis",
+                    )?;
+                    let pred = match rel {
+                        CountRel::Le => ab.le(&qb),
+                        CountRel::Lt => ab.lt(&qb),
+                        CountRel::Ge => ab.ge(&qb),
+                        CountRel::Gt => ab.gt(&qb),
+                    };
+                    let pred = self.wrap(pred, "count: compare")?;
+                    let ones = self.wrap(pred.convert(PrimitiveType::S32), "count: pred -> s32")?;
+                    let c =
+                        self.wrap(ones.reduce_sum(&[dims.len() as i64], false), "count: sum")?;
+                    total = Some(match total {
+                        None => c,
+                        Some(t) => self.wrap(t.add_(&c), "count: add chunk")?,
+                    });
+                    c0 = c1;
+                }
+                let c = match total {
+                    Some(c) => c,
+                    None => self.wrap(
+                        self.b.c0(0i32).and_then(|z| {
+                            if dims.is_empty() {
+                                Ok(z)
+                            } else {
+                                z.broadcast(
+                                    &keep
+                                        .iter()
+                                        .map(|&k| dims[k as usize] as i64)
+                                        .collect::<Vec<_>>(),
+                                )
+                            }
+                        }),
+                        "count: empty window",
+                    )?,
                 };
-                let pred = self.wrap(pred, "count: compare")?;
-                let ones = self.wrap(pred.convert(PrimitiveType::S32), "count: pred -> s32")?;
-                let c = self.wrap(ones.reduce_sum(&[dims.len() as i64], false), "count: sum")?;
                 let v = self.wrap(c.convert(PrimitiveType::F64), "count: s32 -> f64")?;
                 self.define(*out, v);
             }
@@ -1900,6 +1964,7 @@ impl<'a> Emitter<'a> {
             compiled: self.compiled,
             func_hoists: Rc::clone(&self.func_hoists),
             fault_checks: self.fault_checks.clone(),
+            uniform_hoisted: HashMap::new(),
         };
         if let Some(h) = hoisted {
             sub.define_hoisted(&h)?;
@@ -1925,9 +1990,75 @@ impl<'a> Emitter<'a> {
                 "hoisted constant",
             )?;
             self.define(*slot, lit);
+            if let Some(&v0) = values.first() {
+                if values.iter().all(|v| v.to_bits() == v0.to_bits()) {
+                    self.uniform_hoisted.insert(*slot, v0);
+                }
+            }
         }
         self.hoisted = h.slots.clone();
         Ok(())
+    }
+
+    /// The one value `op` holds everywhere, when the build knows it: a
+    /// literal, or a slot every definition of which is a fill or copy of such
+    /// a value, a negation of one, a `select` between two equal ones (the
+    /// phi a branch's arms leave), an all-equal literal array, or a hoisted
+    /// constant holding one value. `None` whenever any definition is anything
+    /// else. Used to spell `x ^ c` for a constant `c` ([`super::xla_pow`]).
+    fn uniform_value(&self, op: &Operand) -> Option<f64> {
+        self.uniform_value_at(op, 0)
+    }
+
+    fn uniform_value_at(&self, op: &Operand, depth: usize) -> Option<f64> {
+        let slot = match op {
+            Operand::Lit(v) => return Some(*v),
+            Operand::Slot(s) => *s,
+            _ => return None,
+        };
+        if depth > 8 {
+            return None;
+        }
+        if let Some(v) = self.uniform_hoisted.get(&slot) {
+            return Some(*v);
+        }
+        let mut found: Option<f64> = None;
+        for i in self.prog.instrs.iter().filter(|i| i.out() == Some(slot)) {
+            let v = match i {
+                Instr::Fill { v, .. } | Instr::Copy { a: v, .. } => {
+                    if matches!(v, Operand::Slot(s) if *s == slot) {
+                        return None;
+                    }
+                    self.uniform_value_at(v, depth + 1)?
+                }
+                Instr::Neg { a, .. } => -self.uniform_value_at(a, depth + 1)?,
+                Instr::Select { a, b, .. } => {
+                    let (x, y) = (
+                        self.uniform_value_at(a, depth + 1)?,
+                        self.uniform_value_at(b, depth + 1)?,
+                    );
+                    if x.to_bits() != y.to_bits() {
+                        return None;
+                    }
+                    x
+                }
+                Instr::ConstArray { data, .. } => {
+                    let vals = &self.prog.tables.const_data[*data as usize].values;
+                    let v0 = *vals.first()?;
+                    if !vals.iter().all(|v| v.to_bits() == v0.to_bits()) {
+                        return None;
+                    }
+                    v0
+                }
+                _ => return None,
+            };
+            match found {
+                None => found = Some(v),
+                Some(f) if f.to_bits() == v.to_bits() => {}
+                Some(_) => return None,
+            }
+        }
+        found
     }
 
     fn define(&mut self, slot: SlotId, v: XlaOp) {
