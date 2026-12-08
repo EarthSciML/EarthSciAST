@@ -100,6 +100,11 @@ use xla::{ArrayElement, ElementType, PrimitiveType, XlaBuilder, XlaComputation, 
 /// comparison per key.
 const COUNT_SEARCH_MIN: usize = 64;
 
+/// The most terms one `reduce` folds along a MAJOR axis
+/// ([`Emitter::emit_major_reduce`]); a longer axis is folded as chunks of at
+/// most this many, combined in order.
+const MAJOR_REDUCE_CHUNK: usize = 6;
+
 const RECURRENCE_REFUSAL: &str = "a causal self-reference (recurrence, esm-spec §4.3.1.1) is a \
      sequential sweep whose self-read fails closed at run time; this emitter lowers neither \
      the ordered per-cell loop nor a channel for that fault, so the model is refused \
@@ -1875,6 +1880,10 @@ impl<'a> Emitter<'a> {
                         &src_shape[..]
                     )));
                 }
+                if let Some(v) = self.emit_major_reduce(*op, *init, &s, &have, axes)? {
+                    self.define(*out, v);
+                    return Ok(());
+                }
                 let comp = self.reduce_computation(*op)?;
                 let init_op = self.c(*init)?;
                 let dims: Vec<i64> = axes.iter().map(|&a| a as i64).collect();
@@ -2906,6 +2915,64 @@ impl<'a> Emitter<'a> {
         };
         self.blocks[vi] = Some(next);
         Ok(())
+    }
+
+    /// Lower a single-axis [`Instr::Reduce`] over a MAJOR axis (one with a
+    /// non-trivial axis after it) as `reduce`s over chunks of at most
+    /// [`MAJOR_REDUCE_CHUNK`] terms along it, combined in ascending chunk
+    /// order. `None` when the reduction is not of that kind or the axis is no
+    /// longer than one chunk; the caller then emits it as before.
+    ///
+    /// XLA:CPU emits a fused `reduce` as a loop over the output elements with
+    /// the folded axis innermost, so a major folded axis is read at a stride
+    /// of the whole trailing box. That is the common case in an axis-reversed
+    /// program ([`TapeProgram::col_major`]), where a contraction's summed
+    /// index, logically last, becomes the first axis: a constant-triangular
+    /// cumulative integral or a data-dependent overlap contraction such as
+    /// WSM6 sedimentation's (`f64[40,41,40,40]` folded over axis 0). Short
+    /// chunks keep each output element's strided walk short and let XLA
+    /// vectorize the chunk reductions along the trailing axes, with the
+    /// chunk's producer still fused in. Measured in the 3-D WRF storm, against
+    /// one `reduce` (or the 32-term chunks below) over the major axis:
+    /// sedimentation 149 -> 68 ms per call, the acoustic step's right-hand
+    /// side 10.4 -> 8.0 ms; 2-, 3-, 4-, 5- and 8-term chunks and an ordered or
+    /// pairwise fold of single planes were each slower on some document.
+    ///
+    /// Like any `reduce` here this pins no association (module docs).
+    fn emit_major_reduce(
+        &self,
+        op: BinCode,
+        init: f64,
+        src: &XlaOp,
+        dims: &[usize],
+        axes: &[u8],
+    ) -> R<Option<XlaOp>> {
+        let [ax] = axes else { return Ok(None) };
+        let ax = *ax as usize;
+        let len = dims[ax];
+        let trailing: usize = dims[ax + 1..].iter().product();
+        if trailing <= 1 || len <= MAJOR_REDUCE_CHUNK {
+            return Ok(None);
+        }
+        let init_op = self.c(init)?;
+        let fold = [ax as i64];
+        let mut acc: Option<XlaOp> = None;
+        let mut lo = 0usize;
+        while lo < len {
+            let hi = (lo + MAJOR_REDUCE_CHUNK).min(len);
+            let kernel = self.reduce_computation(op)?;
+            let part = self.wrap(
+                src.slice_in_dim(lo as i64, hi as i64, 1, ax as i64)
+                    .and_then(|p| p.reduce(init_op.clone(), kernel, &fold, false)),
+                "major reduce: chunk",
+            )?;
+            acc = Some(match acc {
+                None => part,
+                Some(a) => self.bin(op, &a, &part)?,
+            });
+            lo = hi;
+        }
+        Ok(acc)
     }
 
     /// The scalar `(a, b) -> kernel(op)(a, b)` sub-computation an
