@@ -2372,8 +2372,8 @@ def _check_coupling_role_references(data: dict[str, Any], errors: list) -> None:
 def _check_coupling_references(
     data: dict[str, Any], tables: dict[str, Any], errors: list[str]
 ) -> None:
-    """Check that coupling 'from' references resolve to valid scoped refs.
-    'to' is intentionally lenient since variable_map can introduce new target vars."""
+    """Check coupling sources at load time. Validation checks variable-map
+    targets after subsystem references are loaded."""
     # In a coupling-library file (esm-spec §10.9) the from/to prefixes name
     # declared ROLES, not systems, and the library holds no models by
     # definition — resolving them against the symbol tables would reject every
