@@ -315,7 +315,7 @@ diagnostic_code_registry! {
     //      (`coupling_imports.rs`) ----
 
     /// A coupling edge naming a role the library does not declare.
-    COUPLING_EDGE_UNKNOWN_ROLE = "coupling_edge_unknown_role";
+    COUPLING_EDGE_UNKNOWN_ROLE = "coupling_edge_unknown_role" => CouplingEdgeUnknownRole;
     /// A role `bind` target that is not a component.
     COUPLING_IMPORT_BIND_NOT_A_COMPONENT = "coupling_import_bind_not_a_component";
     /// A `coupling_imports` entry resolving to a document that is not a
@@ -332,8 +332,8 @@ diagnostic_code_registry! {
     /// A coupling library that itself declares an import (nesting is not
     /// permitted).
     COUPLING_LIBRARY_NESTED_IMPORT = "coupling_library_nested_import";
-    /// A declared role that no imported coupling edge ever uses.
-    COUPLING_ROLE_UNUSED = "coupling_role_unused";
+    /// A declared role that no coupling edge uses.
+    COUPLING_ROLE_UNUSED = "coupling_role_unused" => CouplingRoleUnused;
 
     // ---- enums: §9.3 load-time enum lowering (`lower_enums.rs`) ----
 

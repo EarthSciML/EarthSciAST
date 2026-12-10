@@ -348,6 +348,56 @@ fn default_load_ref(ref_str: &str, base_path: &str) -> Result<Value, DiagnosticE
 // Library validation + expansion
 // ---------------------------------------------------------------------------
 
+/// The role references and declarations of a standalone library (esm-spec §10.9).
+pub(crate) fn coupling_library_role_errors(file: &EsmFile) -> Vec<crate::validate::StructuralError> {
+    use crate::validate::{StructuralError, StructuralErrorCode};
+
+    let Some(roles) = &file.coupling_roles else {
+        return Vec::new();
+    };
+    let mut errors = Vec::new();
+    let mut used = HashSet::new();
+    for (i, entry) in file.coupling.iter().flatten().enumerate() {
+        let Ok(edge) = serde_json::to_value(entry) else {
+            continue;
+        };
+        let mut segments: Vec<_> = collect_role_segments(&edge).into_iter().collect();
+        segments.sort_unstable();
+        for role in segments {
+            if !roles.contains_key(&role) {
+                errors.push(StructuralError {
+                    path: format!("/coupling/{i}"),
+                    code: StructuralErrorCode::CouplingEdgeUnknownRole,
+                    message: format!(
+                        "edge references '{role}', which is not a declared role (esm-spec §10.9)"
+                    ),
+                    details: serde_json::json!({ "role": role, "expected_in": "coupling_roles" }),
+                });
+            }
+            used.insert(role);
+        }
+    }
+    if !errors.is_empty() {
+        return errors;
+    }
+    let mut unused: Vec<_> = roles.keys().filter(|role| !used.contains(*role)).collect();
+    unused.sort_unstable();
+    unused
+        .into_iter()
+        .map(|role| StructuralError {
+            path: format!(
+                "/coupling_roles/{}",
+                crate::inline_test_checks::pointer_token(role)
+            ),
+            code: StructuralErrorCode::CouplingRoleUnused,
+            message: format!(
+                "role '{role}' is declared but referenced by no edge (esm-spec §10.9)"
+            ),
+            details: serde_json::json!({ "role": role }),
+        })
+        .collect()
+}
+
 /// Validate a resolved coupling-library document and expand one
 /// `coupling_import` entry into its concrete edges, bound to `bind`. Raises the
 /// esm-spec §10.11 diagnostics.

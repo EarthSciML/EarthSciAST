@@ -614,6 +614,22 @@ func TestValidateCouplingLibraryRoleRefs(t *testing.T) {
 	}
 }
 
+func TestValidateCouplingLibraryRefusesUnusedRole(t *testing.T) {
+	path := filepath.Join("..", "..", "..", "..", "tests", "coupling_libraries", "lib_unused_role.esm")
+	text, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := ValidateText(string(text))
+	if result.IsValid || len(result.StructuralErrors) != 1 {
+		t.Fatalf("expected one unused-role error, got %+v", result.StructuralErrors)
+	}
+	finding := result.StructuralErrors[0]
+	if finding.Code != CodeCouplingRoleUnused || finding.Path != "/coupling_roles/Extra" {
+		t.Errorf("unexpected finding: %+v", finding)
+	}
+}
+
 // The shared corpus pins the standalone verdict too, not just an in-memory
 // document: tests/coupling_libraries/rothermel_fuel.esm must validate clean and
 // lib_unknown_role_edge.esm must name its undeclared role.

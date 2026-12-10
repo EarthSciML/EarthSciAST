@@ -482,6 +482,15 @@ end
     @test occursin("'Ghost'", bad.structural_errors[1].message)
 end
 
+@testset "root coupling library refuses unused roles" begin
+    path = joinpath(TESTUTILS_REPO_ROOT, "tests", "coupling_libraries", "lib_unused_role.esm")
+    result = EarthSciAST.validate(EarthSciAST.load_path(path))
+    @test length(result.structural_errors) == 1
+    finding = only(result.structural_errors)
+    @test finding.error_type == EarthSciAST.ERROR_CODES.COUPLING_ROLE_UNUSED
+    @test finding.path == "/coupling_roles/Extra"
+end
+
 # esm-spec §10.10: a `coupling_import` ref "resolves by the §4.7 reference
 # formats (relative path, absolute path, URL, `${VAR}`), with the same
 # per-binding capability rules as a template import" — so the §4.7 env-var

@@ -5,6 +5,7 @@
  */
 
 import { ERROR_CODES } from '../errors.js'
+import { pointerToken } from '../json-pointer.js'
 import type {
   EsmFile,
   Model,
@@ -143,15 +144,29 @@ function systemPathExists(ref: string, esmFile: EsmFile): boolean {
 function validateCouplingRoleRefs(esmFile: EsmFile): StructuralError[] {
   const errors: StructuralError[] = []
   const roles = new Set(Object.keys(esmFile.coupling_roles || {}))
+  const used = new Set<string>()
   const entries = esmFile.coupling || []
   for (let i = 0; i < entries.length; i++) {
-    const unknown = [...collectRoleSegments(entries[i])].filter((seg) => !roles.has(seg)).sort()
+    const segments = collectRoleSegments(entries[i])
+    for (const segment of segments) used.add(segment)
+    const unknown = [...segments].filter((seg) => !roles.has(seg)).sort()
     for (const role of unknown) {
       errors.push({
         path: `/coupling/${i}`,
         code: ERROR_CODES.COUPLING_EDGE_UNKNOWN_ROLE,
         message: `edge references "${role}", which is not a declared role (esm-spec §10.9: a coupling library's refs name a role in \`coupling_roles\`)`,
         details: { role, expected_in: 'coupling_roles' },
+      })
+    }
+  }
+  if (errors.length === 0) {
+    for (const role of [...roles].sort()) {
+      if (used.has(role)) continue
+      errors.push({
+        path: `/coupling_roles/${pointerToken(role)}`,
+        code: ERROR_CODES.COUPLING_ROLE_UNUSED,
+        message: `role '${role}' is declared but referenced by no edge (esm-spec §10.9)`,
+        details: { role },
       })
     }
   }
@@ -164,14 +179,14 @@ function validateCouplingRoleRefs(esmFile: EsmFile): StructuralError[] {
 export function validateCouplingIntegrity(esmFile: EsmFile): StructuralError[] {
   const errors: StructuralError[] = []
 
-  if (!esmFile.coupling) return errors
-
   // In a coupling-library file (esm-spec §10.9) every endpoint prefix names a
   // declared ROLE, not a system, and the library holds no models by definition —
   // resolving them against the model/reaction-system key set would reject every
   // well-formed library. `coupling_roles` is the sole positive identifier of the
   // kind.
   if (esmFile.coupling_roles) return validateCouplingRoleRefs(esmFile)
+
+  if (!esmFile.coupling) return errors
 
   // Collect all available systems
   // Data sources are deliberately absent: a source cannot be a coupling
