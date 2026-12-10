@@ -1287,7 +1287,7 @@ accounting and JUnit output ([`write_junit_xml`](@ref)) are those of
 
 Keywords:
 * `alg` — the ODE algorithm for every document. Left `nothing`, each document
-  gets `Rosenbrock23` when it declares `solver.stiffness: "high"` (esm-spec §2.2),
+  gets `Rodas5P` when it declares `solver.stiffness: "high"` (esm-spec §2.2),
   else `Tsit5`; that needs OrdinaryDiffEqRosenbrock or OrdinaryDiffEqTsit5
   loaded, and a document with tests and no available solver raises an
   `ArgumentError`.

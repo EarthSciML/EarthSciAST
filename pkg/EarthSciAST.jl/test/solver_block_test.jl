@@ -2,7 +2,7 @@
 
 using EarthSciAST, Test, JSON3
 # `_pick_solver` hands out a loaded solver: both must be in the session.
-import OrdinaryDiffEqRosenbrock, OrdinaryDiffEqTsit5
+import OrdinaryDiffEqRosenbrock, OrdinaryDiffEqTsit5, SciMLBase
 include("testutils.jl")
 
 const _SOLVER_FIXTURE = joinpath(TESTUTILS_REPO_ROOT, "tests", "valid", "solver_block.esm")
@@ -115,19 +115,27 @@ _solver_emit(f) = JSON3.read(EarthSciAST.to_json(f), Dict{String, Any})
 
     @testset "stiffness picks the stiff solver, and only for `high`" begin
         # A portable declaration mapped to THIS binding's integrator. The
-        # document never carries `Rosenbrock23` — an algorithm name would not
+        # document never carries `Rodas5P` — an algorithm name would not
         # travel (§2.2.3). `low`/`moderate` are ignored: they say nothing the
         # default does not already handle.
         rb = EarthSciAST._try_require(EarthSciAST._ROSENBROCK_PKGID)
         # The stiff solver's package is a test dependency: missing, this fails.
         @test rb !== nothing
         if rb !== nothing
-            @test EarthSciAST._pick_solver(""; stiffness = "high")[2] === :rosenbrock23
+            @test EarthSciAST._pick_solver(""; stiffness = "high")[2] === :rodas5p
             for declared in ("moderate", "low", nothing)
-                @test EarthSciAST._pick_solver(""; stiffness = declared)[2] !== :rosenbrock23
+                @test EarthSciAST._pick_solver(""; stiffness = declared)[2] !== :rodas5p
             end
             # The basename fallback still works for documents that declare nothing.
-            @test EarthSciAST._pick_solver("pollu.esm")[2] === :rosenbrock23
+            @test EarthSciAST._pick_solver("pollu.esm")[2] === :rodas5p
         end
     end
+    @testset "stiff solver meets the fixture's assertion at its declared tolerances" begin
+        for compiler in (:native, :interpreter)
+            rows = run_inline_tests(_SOLVER_FIXTURE; compiler)
+            @test length(rows) == 1
+            @test all(r -> r.status == EarthSciAST.PASS, rows)
+        end
+    end
+
 end
