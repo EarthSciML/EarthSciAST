@@ -164,16 +164,28 @@ same_bits(a, b) = keys(a) == keys(b) && all(all(a[k] .=== b[k]) for k in keys(a)
         end
     end
 
-    # Compare the initial reads exactly and the integrated reads within
-    # floating-point tolerance. The RHS and observed reads above check exact parity.
+    # Compare the initial reads exactly and the integrated reads within the
+    # integrator's accuracy. The RHS and observed reads above check exact parity;
+    # the integrated reads can still differ, for a reason outside both compilers.
+    # The integrator's own arithmetic (`@muladd` in the Tsit5 stages and error
+    # estimate) fuses into FMA instructions or not depending on the CPU target
+    # its code was compiled for. The interpreter's RHS type is the same in every
+    # session, so the solver workload precompiles Tsit5 for it into a package
+    # image; the native RHS is a runtime-generated function, so Tsit5 is compiled
+    # for it in the session. When package images are built for a different
+    # target than the session's (CI builds them with JULIA_CPU_TARGET=generic,
+    # which has no FMA), the two solves round differently, and at these tight
+    # tolerances the step controller then takes a different step sequence. Both
+    # solutions are within the integration tolerance of the true one, so they
+    # are compared at a tolerance well above that, not at the last few bits.
     @testset "inline tests: both compilers agree" begin
         dir = mktempdir()
         path = joinpath(dir, "template_nested_observed.esm")
         write(path, JSON3.write(nested_doc(n; tests = true)))
         rows = Dict{Symbol, Any}()
         for c in (:native, :interpreter)
-            # Adaptive steps near the bilinear table's knots can move the
-            # reduced values by more than the compiler comparison allows.
+            # Tight, so the integrated reads stay close enough to the exact
+            # solution for the comparison below to mean something.
             t = @elapsed rows[c] = run_inline_tests(
                 path; compiler = c, reltol = 1.0e-14, abstol = 1.0e-16
             )
@@ -189,7 +201,7 @@ same_bits(a, b) = keys(a) == keys(b) && all(all(a[k] .=== b[k]) for k in keys(a)
             else
                 @test isapprox(
                     something(a.actual, NaN), something(b.actual, NaN);
-                    rtol = 1.0e-12, atol = 1.0e-12
+                    rtol = 1.0e-9, atol = 1.0e-12
                 )
             end
         end

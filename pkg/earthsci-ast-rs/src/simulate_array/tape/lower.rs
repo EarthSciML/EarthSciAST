@@ -62,6 +62,16 @@ macro_rules! bail_tape {
     };
 }
 
+/// The refusal of a read of forcing `name`, whose declared shape the registry
+/// cannot size.
+fn unsized_forcing(name: &str) -> Bail {
+    Bail::new(format!(
+        "forcing `{name}`: its declared shape names an index set the registry cannot size, \
+         and the forcing buffer held no entry for it when the tape was built, so there is no \
+         box to compile its read against"
+    ))
+}
+
 /// The IR index of entry `n` of one of the program's operand tables (state
 /// variables, observed reads, parameters). The IR stores these as `u32`; a
 /// table that outgrows that refuses the rule by name rather than wrapping onto
@@ -2148,11 +2158,7 @@ impl<'m> TapeBuilder<'m> {
     fn forcing_read(&mut self, name: &str) -> LResult<Option<LV>> {
         let Some(shape) = self.forcing_shapes.get(name).cloned() else {
             if self.forcing_unsized.contains(name) {
-                bail_tape!(
-                    "forcing `{name}`: its declared shape names an index set the registry \
-                     cannot size, and the forcing buffer held no entry for it when the tape \
-                     was built, so there is no box to compile its read against"
-                );
+                return Err(unsized_forcing(name));
             }
             return Ok(None);
         };
@@ -3367,9 +3373,22 @@ impl<'m> TapeBuilder<'m> {
             {
                 Ok(None)
             }
-            Some(_) => bail_tape!(
-                "index: a makearray read per cell whose region value is not one number per cell"
-            ),
+            Some(_) => {
+                // A region value that reads a forcing the registry cannot
+                // size has no known rank, so it is refused here before the
+                // read would reach `forcing_read`; give that read's reason.
+                if let Some(name) = values
+                    .iter()
+                    .flat_map(free_variable_names)
+                    .find(|v| self.forcing_unsized.contains(v) && self.name_rank(v).is_none())
+                {
+                    return Err(unsized_forcing(&name));
+                }
+                bail_tape!(
+                    "index: a makearray read per cell whose region value is not one number per \
+                     cell"
+                )
+            }
             None => bail_tape!(
                 "index: a makearray read per cell at a subscript that is not a unit shift of a \
                  box axis or a constant"
@@ -3646,12 +3665,7 @@ impl<'m> TapeBuilder<'m> {
     /// without lowering it.
     fn rank_of(&self, e: &Expr) -> Option<usize> {
         match e {
-            Expr::Variable(v) => match self.obs_defined.get(v) {
-                Some(ObsVal::Taped(lv)) => Some(self.lv_box(lv).map_or(0, |(s, _)| s.len())),
-                Some(ObsVal::Declined) => None,
-                None if self.param_ix.contains_key(v.as_str()) => Some(0),
-                None => self.var_shapes.get(v).map(|s| s.shape.len()),
-            },
+            Expr::Variable(v) => self.name_rank(v),
             Expr::Operator(n) if n.op == "makearray" => n.regions.as_ref()?.first().map(Vec::len),
             Expr::Operator(n) if n.op == "const" => match eval_const(n) {
                 Value::Scalar(_) => Some(0),
@@ -3661,18 +3675,28 @@ impl<'m> TapeBuilder<'m> {
         }
     }
 
+    /// The rank of what the name `v` reads — an observed, a parameter, a
+    /// state or a forcing input, as [`Self::resolve_var`] serves it past the
+    /// box and frame symbols — where that is known without lowering it. `None` for a declined observed, a forcing
+    /// whose shape the registry cannot size, or a name nothing serves.
+    fn name_rank(&self, v: &str) -> Option<usize> {
+        match self.obs_defined.get(v) {
+            Some(ObsVal::Taped(lv)) => Some(self.lv_box(lv).map_or(0, |(s, _)| s.len())),
+            Some(ObsVal::Declined) => None,
+            None if self.param_ix.contains_key(v) => Some(0),
+            None => self
+                .var_shapes
+                .get(v)
+                .map(|s| s.shape.len())
+                .or_else(|| self.forcing_shapes.get(v).map(|s| s.len())),
+        }
+    }
+
     /// A name that reads as one number everywhere in `bx` (its own symbols
-    /// aside): the time, a bound contraction index, a parameter, or a 0-D
-    /// observed or state.
+    /// aside): the time, a bound contraction index, or a rank-0 name
+    /// ([`Self::name_rank`]).
     fn scalar_name(&self, v: &str, bx: &LBox) -> bool {
-        v == "t"
-            || bx.cbind(v).is_some()
-            || self.param_ix.contains_key(v)
-            || match self.obs_defined.get(v) {
-                Some(ObsVal::Taped(lv)) => self.lv_box(lv).is_none(),
-                Some(ObsVal::Declined) => false,
-                None => self.var_shapes.get(v).is_some_and(|s| s.shape.is_empty()),
-            }
+        v == "t" || bx.cbind(v).is_some() || self.name_rank(v) == Some(0)
     }
 
     /// `index(w, s…)` where `w` combines one or more makearrays elementwise

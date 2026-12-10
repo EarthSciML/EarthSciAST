@@ -38,6 +38,10 @@ pub struct SimulateRun<'a> {
     pub zarr_output: Option<&'a Path>,
     /// A buffered file destination requested alongside any configured sinks.
     pub buffered_output: Option<&'a Path>,
+    /// The compiler `--compiler` named. Diffsol integrates [`Self::prob`],
+    /// built with it; the integrator builds each operator's program with it
+    /// (`DataOptions::compiler`), as `esm run --compiler` does.
+    pub compiler: Option<earthsci_ast::Compiler>,
 }
 
 /// A time integrator `esm simulate` can run on.
@@ -231,6 +235,7 @@ mod integrator {
             let data = DataOptions {
                 model: Some(model),
                 cache_dir: crate::data_sources::integrator_cache_dir(None),
+                compiler: run.compiler,
                 ..Default::default()
             };
             let mut lp = load_plan_with::<f64>(&dir, &data).map_err(|e| e.to_string())?;

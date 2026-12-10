@@ -23,7 +23,7 @@
 use super::ir::*;
 
 /// How much larger the broadcast box must be than its source to move.
-const MIN_BROADCAST_RATIO: usize = 4;
+pub(super) const MIN_BROADCAST_RATIO: usize = 4;
 
 /// Move every CONST or SEGMENT broadcast gather only the CONTINUOUS section
 /// reads, and only by readers whose fused group takes it in, to just before

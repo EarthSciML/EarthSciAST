@@ -291,6 +291,7 @@ impl LaneProgram {
                 ctx: Box::new(ctx),
                 gather: self.gather_bufs(),
             },
+            keep_unwritten: false,
             _not_sync: std::marker::PhantomData,
         }
     }

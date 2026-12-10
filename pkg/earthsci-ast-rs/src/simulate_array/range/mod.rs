@@ -27,6 +27,8 @@ mod select;
 pub(crate) use select::derivative_target;
 mod tile;
 mod walk;
+#[cfg(feature = "xla")]
+mod xla;
 
 pub use cells::{CellProgram, CellWorkspace};
 use forcing::column_major;
@@ -402,6 +404,8 @@ pub struct RhsWorkspace {
     dy: Vec<f64>,
     ingress: Ingress,
     exec: WsExec,
+    /// [`RhsWorkspace::set_keep_unwritten`].
+    keep_unwritten: bool,
     _not_sync: PhantomData<Cell<()>>,
 }
 
@@ -485,6 +489,9 @@ enum WsExec {
         ctx: Box<TapeCtx>,
         gather: lanes::GatherBufs,
     },
+    /// A whole-domain program compiled by XLA: the host buffers of its calls.
+    #[cfg(feature = "xla")]
+    Xla(Box<xla::XlaWs>),
 }
 
 /// The interpreter's per-call state: its scratch, and the forcing buffer it
@@ -549,8 +556,13 @@ struct ProgramInner {
     model: Arc<ProgramModel>,
     compiler: Compiler,
     runtime_array_parameters: bool,
-    /// The native tape, built at construction (`None` under `interpreter`).
+    /// The native tape, built at construction (`None` under `interpreter`
+    /// and `xla`).
     tape: Option<Arc<TapeProgram>>,
+    /// The compiled XLA program (`xla` only), which every workspace of the
+    /// program runs.
+    #[cfg(feature = "xla")]
+    xla: Option<Arc<xla::XlaRhs>>,
     /// The forcing slot each of the tape's forcing loads reads.
     slot_of: Vec<u32>,
     writes: Vec<String>,
@@ -694,9 +706,52 @@ fn rhs_program_at_precision(
     if !matches!(compiler, Compiler::Native | Compiler::Interpreter) {
         return Err(SimulateError::CompilerUnavailable {
             compiler: compiler.as_str(),
-            details: "`rhs_program` serves the `native` and `interpreter` compilers".to_string(),
+            details: "`rhs_program` serves the `native` and `interpreter` compilers; \
+                      build a `native` problem and call `rhs_program_compiled` for `xla`"
+                .to_string(),
         });
     }
+    rhs_program_built(prob, document_source, compiler)
+}
+
+/// [`rhs_program`] of `prob`, compiled by `compiler` rather than the
+/// problem's own: `native` and `interpreter` as [`rhs_program`] builds them,
+/// or `xla` (feature `xla`), the whole-domain program lowered to XLA and run
+/// through PJRT ([`RhsProgram::eval_into`] only: a tile, lane or cell
+/// program of it is refused).
+///
+/// `prob` must have been built with `native`: the program is cut from the
+/// problem's compiled model, and an `xla` problem compiles a second,
+/// whole-problem XLA program of its own that this one would not use.
+pub fn rhs_program_compiled(
+    prob: &EsmProblem,
+    compiler: Compiler,
+) -> Result<RhsProgram, SimulateError> {
+    if compiler == prob.compiler {
+        return rhs_program(prob);
+    }
+    let supported =
+        compiler == Compiler::Xla && cfg!(feature = "xla") && prob.compiler == Compiler::Native;
+    if !supported {
+        return Err(SimulateError::CompilerUnavailable {
+            compiler: compiler.as_str(),
+            details: format!(
+                "`rhs_program_compiled` builds a `{}` program from a problem built with `{}`; \
+                 it builds an `xla` program (feature `xla`) from a `native` problem, and any \
+                 other program from a problem built with its own compiler",
+                compiler.as_str(),
+                prob.compiler.as_str()
+            ),
+        });
+    }
+    rhs_program_built(prob, problem_precision_source(prob), compiler)
+}
+
+fn rhs_program_built(
+    prob: &EsmProblem,
+    document_source: PrecisionSource,
+    compiler: Compiler,
+) -> Result<RhsProgram, SimulateError> {
     let (Some(source), Backend::Array(c)) = (&prob.program_source, &*prob.backend) else {
         return Err(build_error(
             "`rhs_program`: this problem has no right-hand side to restrict".to_string(),
@@ -920,6 +975,16 @@ impl RhsProgram {
             }
             _ => None,
         };
+        // The XLA program is lowered from the same tape build, before the
+        // compiled model is consumed, and compiled once the slots are known.
+        #[cfg(feature = "xla")]
+        let emitted = match compiler {
+            Compiler::Xla => {
+                let discrete: HashSet<String> = compiled.forcing_decls.keys().cloned().collect();
+                Some(xla::emit(&compiled, &discrete)?)
+            }
+            _ => None,
+        };
         let model = ProgramModel::from_compiled(compiled);
         let array_params: HashSet<String> = if runtime_array_parameters {
             model
@@ -948,6 +1013,11 @@ impl RhsProgram {
             ForcingSource::Parent(p) => p.default_set.clone(),
         };
         let slots = default_set.slots_arc();
+        #[cfg(feature = "xla")]
+        let xla = match emitted {
+            Some(e) => Some(Arc::new(xla::XlaRhs::compile(e, &slots)?)),
+            None => None,
+        };
         let slot_of = match &tape {
             Some(t) => slot_map(t, &slots)?,
             None => Vec::new(),
@@ -1024,6 +1094,8 @@ impl RhsProgram {
                 compiler,
                 runtime_array_parameters,
                 tape,
+                #[cfg(feature = "xla")]
+                xla,
                 slot_of,
                 writes,
                 aux,
@@ -1074,6 +1146,21 @@ impl RhsProgram {
     /// the `u` half of [`Self::layout`].
     pub fn state_layout(&self) -> &[StateBlock] {
         &self.inner.state_layout
+    }
+
+    /// The `(offset, length)` ranges of `u` the program reads, ascending,
+    /// when they are known: the values of `u` outside them do not change
+    /// what [`Self::eval_into`] writes, so a caller may leave them stale.
+    /// `None` means the program may read all of `u` (a `native` or
+    /// `interpreter` program, or one whose state is laid out again).
+    pub fn state_reads(&self) -> Option<Vec<(usize, usize)>> {
+        #[cfg(feature = "xla")]
+        if let (Some(x), true) = (&self.inner.xla, self.inner.identity) {
+            let mut r = x.inputs().to_vec();
+            r.sort_unstable();
+            return Some(r);
+        }
+        None
     }
 
     /// The document's arithmetic precision (Float64 when unspecified).
@@ -1247,13 +1334,18 @@ impl RhsProgram {
     /// Buffers for [`Self::eval_into`].
     pub fn new_workspace(&self) -> RhsWorkspace {
         let inner = &*self.inner;
-        let exec = match &inner.tape {
-            Some(t) => {
+        #[cfg(feature = "xla")]
+        let xla_exec = inner.xla.as_ref().map(|_| WsExec::Xla(Box::default()));
+        #[cfg(not(feature = "xla"))]
+        let xla_exec: Option<WsExec> = None;
+        let exec = match (xla_exec, &inner.tape) {
+            (Some(exec), _) => exec,
+            (None, Some(t)) => {
                 let mut ctx = TapeCtx::new(Arc::clone(t));
                 ctx.set_serial();
                 WsExec::Tape(Box::new(ctx))
             }
-            None => {
+            (None, None) => {
                 let mut s = RhsScratch::new(&inner.model.var_shapes);
                 s.set_const_arrays(Arc::clone(&inner.model.const_scope));
                 WsExec::Interp(Box::new(InterpWs {
@@ -1274,6 +1366,7 @@ impl RhsProgram {
             dy: vec![0.0; n],
             ingress: Ingress::default(),
             exec,
+            keep_unwritten: false,
             _not_sync: PhantomData,
         }
     }
@@ -1314,12 +1407,12 @@ impl RhsProgram {
         }
         let scope = super::FaultScope::enter();
         if let Some(du) = T::as_f64_mut(du).filter(|_| !inner.inputs.any_f32) {
-            self.run(&T::widen_slice(u), aux, p, t, Forcing::Set(forcing), du, ws);
+            self.run(&T::widen_slice(u), aux, p, t, Forcing::Set(forcing), du, ws)?;
         } else {
             let mut ingress = std::mem::take(&mut ws.ingress);
             inner.inputs.round_into(&mut ingress, u, aux, p);
             ingress.du.resize(du.len(), 0.0);
-            self.run(
+            let ran = self.run(
                 &ingress.u,
                 &ingress.aux,
                 &ingress.params,
@@ -1332,6 +1425,7 @@ impl RhsProgram {
                 *target = T::narrow(prec.round(value));
             }
             ws.ingress = ingress;
+            ran?;
         }
         match scope.finish() {
             Some(msg) => {
@@ -1381,6 +1475,8 @@ impl RhsProgram {
                 compiler: Compiler::Native,
                 runtime_array_parameters: false,
                 tape: Some(tape),
+                #[cfg(feature = "xla")]
+                xla: None,
                 slot_of: Vec::new(),
                 writes: c.var_shapes.keys().cloned().collect(),
                 aux: Vec::new(),
@@ -1418,6 +1514,7 @@ impl RhsProgram {
             dy: Vec::new(),
             ingress: Ingress::default(),
             exec: WsExec::Tape(Box::new(TapeCtx::new(Arc::clone(tape)))),
+            keep_unwritten: false,
             _not_sync: PhantomData,
         }
     }
@@ -1438,11 +1535,14 @@ impl RhsProgram {
         ws: &mut RhsWorkspace,
     ) {
         let _precision = self.inner.model.precision.enter();
-        self.run(u, &[], p, t, Forcing::Buffer(forcing), du, ws);
+        self.run(u, &[], p, t, Forcing::Buffer(forcing), du, ws)
+            .expect("the solve's program is taped, and a tape call cannot fail");
     }
 
     /// One evaluation: `u`/`aux` into the state the program addresses, the
-    /// program run, the written rows out to `du`.
+    /// program run, the written rows out to `du`. A model fault is latched;
+    /// `Err` is a compiled program's runtime failing
+    /// ([`RhsError::Runtime`]).
     #[allow(clippy::too_many_arguments)]
     fn run(
         &self,
@@ -1453,11 +1553,17 @@ impl RhsProgram {
         forcing: Forcing,
         du: &mut [f64],
         ws: &mut RhsWorkspace,
-    ) {
+    ) -> Result<(), RhsError> {
         let inner = &*self.inner;
         let RhsWorkspace {
-            state, dy, exec, ..
+            state,
+            dy,
+            exec,
+            keep_unwritten,
+            ..
         } = ws;
+        #[cfg(not(feature = "xla"))]
+        let _ = keep_unwritten;
         let (state, dy): (&[f64], &mut [f64]) = if inner.identity {
             (u, &mut *du)
         } else {
@@ -1493,6 +1599,22 @@ impl RhsProgram {
                 run_tape_inputs(ctx, &inputs, dy, true);
             }
             WsExec::Lanes { .. } => unreachable!("a whole-domain workspace runs one program"),
+            #[cfg(feature = "xla")]
+            WsExec::Xla(xw) => {
+                let Forcing::Set(set) = forcing else {
+                    unreachable!("the solve's program is taped");
+                };
+                let program = inner
+                    .xla
+                    .as_ref()
+                    .expect("an xla workspace's program is xla");
+                program
+                    .eval(state, p, t, set, xw, dy, *keep_unwritten)
+                    .map_err(|detail| RhsError::Runtime {
+                        compiler: Compiler::Xla.as_str(),
+                        detail,
+                    })?;
+            }
             WsExec::Interp(iw) => {
                 let Forcing::Set(set) = forcing else {
                     unreachable!("the solve's program is taped");
@@ -1528,6 +1650,7 @@ impl RhsProgram {
                 }
             }
         }
+        Ok(())
     }
 }
 
@@ -1542,6 +1665,17 @@ enum Forcing<'a> {
 }
 
 impl RhsWorkspace {
+    /// Whether a call with this workspace may leave the elements of `du`
+    /// its program never writes as they are instead of zeroing them. For a
+    /// caller that keeps those elements zero (a `du` buffer of its own that
+    /// nothing else writes, zero when allocated), every call's result is
+    /// the same either way; on an `xla` program it saves zeroing the
+    /// unwritten part of `du` on every call. A program that writes every
+    /// element ignores it. Off by default.
+    pub fn set_keep_unwritten(&mut self, keep: bool) {
+        self.keep_unwritten = keep;
+    }
+
     /// The solve refreshed its forcing buffer: the next call re-runs the
     /// SEGMENT section.
     #[cfg(feature = "solve")]
