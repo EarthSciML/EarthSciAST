@@ -24,8 +24,8 @@
 //!
 //! The readers stay ports of the Lean functions, which return `None` for every
 //! refusal; [`reading`] collects what a read ran into, so the refusal can say
-//! which bound it hit, which removed operator its math names, and how far
-//! into its tokens the math parser got.
+//! which bound it hit, which removed operator its math names, or where an
+//! exponent is missing its digits. Math reads also record token progress.
 
 use std::cell::Cell;
 
@@ -48,6 +48,8 @@ struct State {
     /// length.
     tokens: Option<(usize, usize)>,
     reach: Option<usize>,
+    source: Option<(usize, usize)>,
+    exponent_error: Option<ExponentError>,
 }
 
 thread_local! {
@@ -58,6 +60,8 @@ thread_local! {
             removed_op: None,
             tokens: None,
             reach: None,
+            source: None,
+            exponent_error: None,
         })
     };
 }
@@ -76,6 +80,14 @@ pub struct Findings {
     /// list's length when it got to the end). A refused math text went wrong
     /// at or about that token.
     pub reach: Option<usize>,
+    /// The first malformed exponent the reader encountered.
+    pub exponent_error: Option<ExponentError>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExponentError {
+    /// Code-point offset in the decoded source when the token is in it.
+    pub source_offset: Option<usize>,
 }
 
 /// Run one read and collect its [`Findings`].
@@ -89,6 +101,7 @@ pub fn reading<T>(f: impl FnOnce() -> T) -> (T, Findings) {
             too_deep: st.too_deep,
             removed_op: st.removed_op,
             reach: st.reach,
+            exponent_error: st.exponent_error,
         },
     )
 }
@@ -110,6 +123,24 @@ pub fn too_deep() {
 pub fn removed_op(op: &'static str) {
     update(|st| {
         st.removed_op.get_or_insert(op);
+    });
+}
+
+/// Remember the decoded document to locate an exponent encountered within it.
+pub fn track_source(chars: &[char]) {
+    update(|st| st.source = Some((chars.as_ptr() as usize, chars.len())));
+}
+
+pub fn malformed_exponent(rest: &[char]) {
+    let addr = rest.as_ptr() as usize;
+    let size = std::mem::size_of::<char>();
+    update(|st| {
+        let source_offset = st.source.and_then(|(base, len)| {
+            let delta = addr.checked_sub(base)?;
+            (delta < len * size).then_some(delta / size)
+        });
+        st.exponent_error
+            .get_or_insert(ExponentError { source_offset });
     });
 }
 

@@ -318,7 +318,7 @@ pub fn ends_alpha(t: &Tok) -> bool {
 /// with `c`.
 pub fn merges(t: &Tok, c: char) -> bool {
     (ends_alpha(t) && is_letter(c))
-        || (matches!(t, Tok::Num(_)) && (is_dig(c) || c == '.' || c == 'e'))
+        || (matches!(t, Tok::Num(_)) && (is_dig(c) || c == '.' || c == 'e' || c == 'E'))
         || (matches!(t, Tok::Kw(Kw::Minus)) && is_dig(c))
 }
 

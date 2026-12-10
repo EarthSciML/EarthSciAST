@@ -219,7 +219,9 @@ pub fn lex_doc_spanned(s: &[char]) -> Option<(Kvs, Vec<Spanned>)> {
 /// `Typ.parseTyp`: read a Typst document, after `decodeText`.
 pub fn parse_typ(s: &str) -> Option<Json> {
     let cs: Vec<char> = s.chars().collect();
-    let (front, its) = lex_doc(&decode_text(&cs))?;
+    let decoded = decode_text(&cs);
+    crate::document::limits::track_source(&decoded);
+    let (front, its) = lex_doc(&decoded)?;
     parse_items_t(front, its)
 }
 

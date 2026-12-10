@@ -76,10 +76,11 @@ pub fn parse_nat(input: &[char]) -> Option<(i128, &[char])> {
     Some((digits_val(&ds)?, r))
 }
 
-/// `Number.parseInt`: an optional `-`, then digits.
+/// `Number.parseInt`: an optional sign, then digits.
 pub fn parse_int(input: &[char]) -> Option<(i128, &[char])> {
     match input {
         ['-', r @ ..] => parse_nat(r).map(|(n, r)| (-n, r)),
+        ['+', r @ ..] => parse_nat(r),
         _ => parse_nat(input),
     }
 }
@@ -154,13 +155,22 @@ pub fn mk_dec(neg: bool, ds: &[u8], e10: i64) -> Option<JNum> {
     })
 }
 
-/// `Number.finishDec`: an optional `e` exponent after the fraction digits.
+/// `Number.finishDec`: an optional exponent after the mantissa.
 pub fn finish_dec<'a>(neg: bool, ds: &[u8], e10: i64, r: &'a [char]) -> Option<(JNum, &'a [char])> {
     match r {
-        ['e', r4 @ ..] => parse_int(r4).and_then(|(x, rest)| {
+        ['e' | 'E', r4 @ ..] => {
+            let digits = match r4 {
+                ['+' | '-', tail @ ..] => tail,
+                _ => r4,
+            };
+            if !digits.first().is_some_and(char::is_ascii_digit) {
+                super::limits::malformed_exponent(r);
+                return None;
+            }
+            let (x, rest) = parse_int(r4)?;
             let x = i64::try_from(x).ok()?;
             Some((mk_dec(neg, ds, e10.checked_add(x)?)?, rest))
-        }),
+        }
         _ => Some((mk_dec(neg, ds, e10)?, r)),
     }
 }
@@ -178,6 +188,7 @@ pub fn after_int<'a>(neg: bool, ip: &[u8], r: &'a [char]) -> Option<(JNum, &'a [
                 finish_dec(neg, &ds, i64::try_from(ip.len()).ok()? - 1, rest)
             }
         }
+        ['e' | 'E', ..] => finish_dec(neg, ip, i64::try_from(ip.len()).ok()? - 1, r),
         _ => {
             let v = digits_val(ip)?;
             Some((JNum::Int(if neg { -v } else { v }), r))
@@ -235,6 +246,9 @@ mod tests {
         assert_eq!(p("0.000123456"), "0.000123456");
         assert_eq!(p("999999.5"), "999999.5");
         assert_eq!(p("1.0e-9"), "1.0e-9");
+        assert_eq!(p("8e-11"), "8.0e-11");
+        assert_eq!(p("1.6E-11"), "1.6e-11");
+        assert_eq!(p("1.6e+1"), "16");
         assert_eq!(p("1000000.5"), "1.0000005e6");
         assert_eq!(p("1.0e19"), "1.0e19");
         assert!(parse(&"007".chars().collect::<Vec<_>>()).is_none());

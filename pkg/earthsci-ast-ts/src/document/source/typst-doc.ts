@@ -6,6 +6,7 @@
  * (`markdown-doc.ts`).
  */
 
+import { trackSource } from '../limits.js'
 import type { Json } from '../json.js'
 import {
   nameOk,
@@ -164,6 +165,8 @@ function parseItemsT(front: Kvs, its: readonly RItem[]): Json | undefined {
 
 /** `Typ.parseTyp`: read a Typst document, after `decodeText`. */
 export function parseTyp(s: string): Json | undefined {
-  const r = lexDoc(chars(decodeText(s)))
+  const decoded = chars(decodeText(s))
+  trackSource(decoded)
+  const r = lexDoc(decoded)
   return r && parseItemsT(r[0], r[1])
 }

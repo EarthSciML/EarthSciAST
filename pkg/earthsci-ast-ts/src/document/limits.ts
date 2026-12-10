@@ -38,13 +38,22 @@ export interface Findings {
   tooDeep: boolean
   /** The first removed operator (esm-spec §4.2) the math parser met in a call or escape form. */
   removedOp: string | undefined
+  /** Offset in the decoded text of an invalid exponent, when it is available. */
+  exponentError: { offset: number | undefined } | undefined
 }
 
 interface State extends Findings {
   depth: number
+  source: readonly string[] | undefined
 }
 
-const fresh = (): State => ({ depth: 0, tooDeep: false, removedOp: undefined })
+const fresh = (): State => ({
+  depth: 0,
+  tooDeep: false,
+  removedOp: undefined,
+  exponentError: undefined,
+  source: undefined,
+})
 
 let state: State = fresh()
 
@@ -54,7 +63,14 @@ export function reading<T>(f: () => T): [T, Findings] {
   state = fresh()
   try {
     const out = f()
-    return [out, { tooDeep: state.tooDeep, removedOp: state.removedOp }]
+    return [
+      out,
+      {
+        tooDeep: state.tooDeep,
+        removedOp: state.removedOp,
+        exponentError: state.exponentError,
+      },
+    ]
   } finally {
     state = saved
   }
@@ -68,6 +84,15 @@ export function tooDeep(): void {
 /** Record a removed operator the math names (the first one is kept). */
 export function removedOp(op: string): void {
   if (state.removedOp === undefined) state.removedOp = op
+}
+
+/** Remember the decoded document to locate an exponent encountered within it. */
+export function trackSource(source: readonly string[]): void {
+  state.source = source
+}
+
+export function malformedExponent(source: readonly string[], offset: number): void {
+  state.exponentError ??= { offset: source === state.source ? offset : undefined }
 }
 
 /**
