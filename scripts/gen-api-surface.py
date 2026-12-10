@@ -371,23 +371,6 @@ PLANNED = [
         "affects": ["rust"],
     },
     {
-        "canonical": "system_kind",
-        "issue": "Julia / Python / Rust / Go export a FUNCTION `system_kind`; "
-        "TypeScript exports both the function `systemKind` and the type "
-        "`SystemKind`, and Go additionally has `EffectiveSystemKind` with "
-        "no counterpart elsewhere.",
-        "resolution": "RULED (phase 6, API_SPEC.md §8 item 11): the family is three "
-        "distinct questions plus one composition. `system_kind(model)` "
-        "derives, `declared_system_kind(model)` reads the field, and "
-        "`effective_system_kind(model)` is `declared ?? derived` — the "
-        "question a caller choosing a solver actually asks. "
-        "`declared_system_kind_mismatch` is deleted. TypeScript has all "
-        "three as of phase 6; Julia, Python and Go still owe "
-        "`effective_system_kind`. The function/type pair stays (they are "
-        "distinct symbols under the (name, kind) identity rule).",
-        "affects": ["julia", "typescript", "python", "go"],
-    },
-    {
         "canonical": "compiler",
         "issue": "Each simulating binding picks its build strategy by inspecting the "
         "document; a caller can neither ask for one nor read back which ran. "
