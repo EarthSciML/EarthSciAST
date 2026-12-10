@@ -826,12 +826,14 @@ the factor's declared `dims`). The closed set of per-dimension policies and thei
 | `clamp` | `clamp(i, 1, N)` = edge-extend | The correct finite policy for a metric / geometry factor at a non-periodic boundary (e.g. a latitude pole). **NOT** the zero-ghost convention, which is physically wrong for a metric. |
 | `error` *(default)* | throw / raise `E_TREEWALK_CONSTARRAY_OOB` | Any factor **without** a declared policy. Genuine out-of-bounds bugs in connectivity / stencil-weight factors stay caught. |
 
-**Which gathers are const-array gathers.** The `index` base is a const array when
-it is a `const` node written inline, or a variable whose defining equation is a
-`const` node (esm-spec §4.3.3). An inline literal has no declared policy, so it
-takes the `error` default. Each index `e_d` is checked against its own dimension
-size `N_d`. A check on the flattened offset alone is not conforming: it lets an
-overflow on one axis read another element.
+**Which gathers are const-array gathers.** The `index` base is a const array
+when it is an inline `const` node, a variable defined by a `const` node, a shaped
+parameter bound to an array or scalar broadcast, or a fixed problem input
+(esm-spec §4.3.3). Fixed problem inputs include caller-supplied `const_arrays`
+and loader or provider snapshots that remain fixed for the run. Fields with a
+refresh cadence use ordinary array gathers. An inline literal has no declared
+policy and takes the `error` default. Check each index `e_d` against its own
+dimension size `N_d` so an overflow on one axis cannot read another element.
 
 In-range gathers are unaffected. The zero-ghost convention (`u[OOB] → 0`) remains
 the state-**variable** gather's boundary default and is **never** applied to a
@@ -6051,10 +6053,9 @@ refusals here are what an empty `strip` keeps.
 ### 5.40 An Out-of-Range Const-Array Gather Fails, on Every Axis and in Both Spellings (normative)
 
 §5.5.5 makes `E_TREEWALK_CONSTARRAY_OOB` the default for a const-array gather
-out of range, and esm-spec §4.3.3 says which bases are const arrays: a `const`
-literal written inline, or a variable whose defining equation is one. This
-category pins both halves across the evaluating bindings, through each binding's
-own inline-test runner.
+out of range. This category exercises inline and named `const` nodes and shaped
+parameter broadcasts across the evaluating bindings through each binding's own
+inline-test runner.
 
 #### 5.40.1 Fixture
 

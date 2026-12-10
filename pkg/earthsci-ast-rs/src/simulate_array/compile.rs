@@ -1250,7 +1250,13 @@ fn resolve_for_compile(
             .into_iter()
             .filter(|(_, body)| matches!(body, Expr::Operator(n) if n.op == "const"))
             .map(|(n, _)| n)
-            .chain(broadcast_params),
+            .chain(broadcast_params)
+            .chain(supplied.vi_arrays.into_iter().flat_map(|arrays| {
+                arrays
+                    .iter()
+                    .filter(|(_, value)| value.ndim() > 0)
+                    .map(|(name, _)| name.clone())
+            })),
     ));
     // Resolve `join.on` value-equality clauses (RFC §5.3) FIRST, while each
     // aggregate range still carries its `{ "from": <index set> }` linkage so

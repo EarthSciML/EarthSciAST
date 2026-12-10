@@ -300,6 +300,7 @@ class SegmentedSeed:
 
     loader_arrays: dict[str, np.ndarray]
     refresh_fn: Callable[[float], None]
+    refreshable_inputs: frozenset[str]
     seg_ends: list[float]
     build: _NumpyRhsBuild
     static_cache: dict[str, Any]
@@ -316,6 +317,7 @@ def _seed_first_segment(
     refresh_fn: Callable[[float], None],
     seg_ends: list[float],
     static_cache: dict[str, Any] | None,
+    refreshable_inputs: frozenset[str],
 ) -> SegmentedSeed:
     """Build the FIRST cadence segment, and keep it for the run.
 
@@ -350,11 +352,13 @@ def _seed_first_segment(
         # Segment 0's initial state is the run's: its `ic` right-hand sides read
         # `t` and the data refreshed above at t0 (esm-spec §11.4.2).
         start_time=t0,
+        refreshable_inputs=refreshable_inputs,
     )
     exercise_every_evaluation(flat, build, t0)
     return SegmentedSeed(
         loader_arrays=loader_arrays,
         refresh_fn=refresh_fn,
+        refreshable_inputs=refreshable_inputs,
         seg_ends=list(seg_ends),
         build=build,
         static_cache=static_cache,
@@ -377,6 +381,7 @@ def _run_cadence_segmented_solve(
     maxiters: int | None = None,
     static_cache: dict[str, Any] | None = None,
     seed: SegmentedSeed | None = None,
+    refreshable_inputs: frozenset[str] = frozenset(),
 ) -> Solution:
     """The ONE discrete-cadence segmented solve — both the ``providers=`` seam
     (:func:`_simulate_with_discrete_providers`) and the ``loader_fields`` seam
@@ -444,6 +449,7 @@ def _run_cadence_segmented_solve(
                 # start: there the data was just refreshed at t0, and `t` is t0
                 # (esm-spec §11.4.2). A later segment continues from the state.
                 start_time=t_current,
+                refreshable_inputs=refreshable_inputs,
             )
         if seg_idx == 0:
             y_current = build.y0
@@ -572,6 +578,7 @@ def _simulate_with_loaders(
                 maxiters=maxiters,
                 static_cache=seed.static_cache,
                 seed=seed,
+                refreshable_inputs=seed.refreshable_inputs,
             )
         except UnsupportedDimensionalityError:
             raise
@@ -585,6 +592,7 @@ def _simulate_with_loaders(
 
         const_fields = [f for f in flat.loader_fields if f.cadence == "const"]
         discrete_fields = [f for f in flat.loader_fields if f.cadence != "const"]
+        refreshable_inputs = frozenset(f.name for f in discrete_fields)
 
         # The shared registry the RHS reads each step. Mutated in place (never
         # rebound) so every per-step EvalContext sees the current segment's data.
@@ -693,6 +701,7 @@ def _simulate_with_loaders(
                 _refresh_discrete,
                 seg_ends,
                 static_cache,
+                refreshable_inputs,
             )
 
         # One segmented driver for both loader seams: `_seed()` above already
@@ -712,6 +721,7 @@ def _simulate_with_loaders(
             _refresh_discrete,
             maxiters=maxiters,
             static_cache=static_cache,
+            refreshable_inputs=refreshable_inputs,
         )
 
     except UnsupportedDimensionalityError:
@@ -898,6 +908,7 @@ def _simulate_with_discrete_providers(
                 maxiters=maxiters,
                 static_cache=seed.static_cache,
                 seed=seed,
+                refreshable_inputs=seed.refreshable_inputs,
             )
         except UnsupportedDimensionalityError:
             raise
@@ -910,6 +921,7 @@ def _simulate_with_discrete_providers(
         t0, t1 = float(tspan[0]), float(tspan[1])
 
         discrete_names = [n for n, p in providers.items() if _provider_is_discrete(p)]
+        refreshable_inputs = frozenset(discrete_names)
         const_names = [n for n in providers if n not in discrete_names]
 
         # Sim-clock ↔ datetime epoch. Prefer the run domain's reference_time
@@ -977,6 +989,7 @@ def _simulate_with_discrete_providers(
                 _refresh_discrete,
                 seg_ends,
                 static_cache,
+                refreshable_inputs,
             )
 
         return _run_cadence_segmented_solve(
@@ -993,6 +1006,7 @@ def _simulate_with_discrete_providers(
             inspect,
             maxiters=maxiters,
             static_cache=static_cache,
+            refreshable_inputs=refreshable_inputs,
         )
 
     except UnsupportedDimensionalityError:

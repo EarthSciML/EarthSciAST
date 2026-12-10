@@ -12,6 +12,7 @@ index lies outside its own axis.
 from __future__ import annotations
 
 import json
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import numpy as np
@@ -21,11 +22,14 @@ from earthsci_ast.esm_types import ExprNode
 from earthsci_ast.inline_tests import run_inline_tests
 from earthsci_ast.numpy_codegen import _gather_hoisted, compile_box_body
 from earthsci_ast.numpy_interpreter import (
+    ConstArrayOutOfRangeError,
     EvalContext,
     NumpyInterpreterError,
     _compile_expr,
     eval_expr,
 )
+from earthsci_ast.parse import load_path
+from earthsci_ast.problem import ReturnCode, esm_problem, solve
 
 _ROOT = Path(__file__).resolve().parents[3] / "tests" / "conformance" / "const_array_gather_bounds"
 
@@ -57,6 +61,41 @@ def test_fixture(fixture: dict) -> None:
         assert not r.passed
         assert r.actual is None
         assert fixture["error_code"] in (r.message or ""), r.message
+
+
+class _FixedColumn:
+    def sample(self, t: float) -> np.ndarray:
+        return np.ones(4)
+
+
+class _RefreshedColumn(_FixedColumn):
+    time_origin = datetime(2020, 1, 1, tzinfo=timezone.utc)
+
+    def refresh_times(self) -> list[datetime]:
+        return [self.time_origin + timedelta(seconds=0.5)]
+
+    def refresh(self, when: datetime) -> np.ndarray:
+        return np.full(4, 2.0)
+
+
+@pytest.mark.parametrize("source", ["caller", "provider"])
+def test_fixed_problem_inputs_get_const_bounds(source: str) -> None:
+    file = load_path(_ROOT / "fixtures" / "broadcast_parameter_1d_past_end.esm")
+    if source == "caller":
+        kwargs = {"const_arrays": {"M.p": np.ones(4)}}
+    else:
+        kwargs = {"providers": {"M.p": _FixedColumn()}}
+    with pytest.raises(ConstArrayOutOfRangeError, match=r"E_TREEWALK_CONSTARRAY_OOB.*M\.p"):
+        esm_problem(file, (0.0, 1.0), **kwargs)
+
+
+def test_refreshed_problem_input_is_not_const() -> None:
+    pytest.importorskip("scipy")
+    file = load_path(_ROOT / "fixtures" / "broadcast_parameter_1d_past_end.esm")
+    problem = esm_problem(file, (0.0, 1.0), providers={"M.p": _RefreshedColumn()})
+    result = solve(problem, alg="RK45")
+    assert result.retcode is ReturnCode.Failure
+    assert "E_TREEWALK_CONSTARRAY_OOB" not in result.message
 
 
 def _ctx(const_names: frozenset[str] = frozenset()) -> EvalContext:

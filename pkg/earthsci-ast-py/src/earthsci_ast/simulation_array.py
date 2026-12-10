@@ -3021,6 +3021,7 @@ def _build_numpy_rhs(
     build_only: bool = False,
     start_time: float | None = None,
     ic_loader_arrays: dict[str, np.ndarray] | None = None,
+    refreshable_inputs: frozenset[str] = frozenset(),
 ) -> _NumpyRhsBuild:
     """Assemble the NumPy-interpreter RHS closure + state layout for a flattened
     array/PDE system. Shared by :func:`_simulate_with_numpy` (which integrates
@@ -3044,7 +3045,12 @@ def _build_numpy_rhs(
     it and data is read at it. ``None`` takes ``sample_time``. A caller whose
     ``loader_arrays`` hold data sampled at some other instant (construction's
     ``sample_time``) passes the ``t0`` samples as ``ic_loader_arrays``, which
-    overlay ``loader_arrays`` for the ``ic`` evaluation only."""
+    overlay ``loader_arrays`` for the ``ic`` evaluation only.
+
+    ``refreshable_inputs`` names the loader arrays which can be replaced at a
+    cadence boundary. They use ordinary array gathers even within a segment.
+    Other supplied arrays are fixed inputs and use the const-array boundary
+    policy."""
     shapes = infer_variable_shapes(flat)
     # Prefer the concrete grid shapes assigned by the pointwise lift (esm-spec
     # §10.5). A lifted species' own operator makearray reads offset cells
@@ -3249,17 +3255,22 @@ def _build_numpy_rhs(
         _bare_owners.setdefault(_n.rsplit(".", 1)[-1], []).append(_n)
     param_values: dict[str, float] = {}
     param_array_names: set[str] = set()
-    # The shaped parameters whose OWN value (inline array data or a scalar
-    # broadcast) is bound, not a provider's: build-time data, so const arrays
-    # (CONFORMANCE_SPEC §5.5.5), as Julia's `_register_inline_array_parameters`
-    # and Rust's lowering make them.
-    const_param_names: set[str] = set()
+    # §5.5.5 binds supplied snapshots and authored shaped defaults as const
+    # arrays. A cadence-driven field stays refreshable even with a default.
+    const_param_names = {
+        name for name, arr in loader_arrays.items() if arr.ndim and name not in refreshable_inputs
+    }
 
-    def _bind_param_array(name: str, arr: np.ndarray) -> None:
-        if name not in loader_arrays:
+    def _bind_param_array(name: str, arr: np.ndarray, bare: str) -> None:
+        if name not in loader_arrays and name not in refreshable_inputs:
             const_param_names.add(name)
-        loader_arrays.setdefault(name, arr)
+        bound = loader_arrays.setdefault(name, arr)
         param_array_names.add(name)
+        if bare != name and bare not in _all_names and len(_bare_owners[bare]) == 1:
+            if bare not in loader_arrays and name in const_param_names:
+                const_param_names.add(bare)
+            loader_arrays.setdefault(bare, bound)
+            param_array_names.add(bare)
 
     # The whole flattened parameter set: §6.6.2 rule 2 resolves a key FORWARD to
     # the single name it designates, so a key that exactly names one parameter is
@@ -3292,9 +3303,7 @@ def _build_numpy_rhs(
                 if (pname in parameters or any(s in parameters for s in dotted_suffixes(pname)))
                 else "default",
             )
-            _bind_param_array(pname, arr)
-            if bare != pname and bare not in _all_names and len(_bare_owners[bare]) == 1:
-                _bind_param_array(bare, arr)
+            _bind_param_array(pname, arr, bare)
             continue
         val = _resolve_override(
             pname, parameters, pvar.default, known=known_params, namespaces=param_namespaces
@@ -3320,9 +3329,7 @@ def _build_numpy_rhs(
             # keeps its scalar binding and the build's own extent checks report
             # any real disagreement.
             arr = np.full(tuple(want), float(val), dtype=float)
-            _bind_param_array(pname, arr)
-            if bare != pname and bare not in _all_names and len(_bare_owners[bare]) == 1:
-                _bind_param_array(bare, arr)
+            _bind_param_array(pname, arr, bare)
 
     # Keyed-factor scope (esm-spec §5.4 / RFC §5.2): a RAGGED index set's
     # `offsets`/`values` keyed factors bind by BARE name in the model scope, but
@@ -3385,7 +3392,9 @@ def _build_numpy_rhs(
     # A SHAPED parameter's inline column (above) is DECLARED axis-valued: its
     # extent is an index set by declaration, so a one-element column must stay an
     # ndarray rather than being scalarised by the bare-reference rule.
-    axis_valued_input_names: set[str] = set(param_array_names)
+    axis_valued_input_names = param_array_names | {
+        name for name in loader_arrays if shapes.get(name)
+    }
     if vi_members:
         for _k, _v in _feed_back_vi_members(flat.index_sets, vi_members, _all_var_names).items():
             loader_arrays[_k] = _v  # engine-derived: overwrites, like Julia merge!
@@ -3408,6 +3417,8 @@ def _build_numpy_rhs(
         ).items():
             loader_arrays[_k] = _v
             axis_valued_input_names.add(_k)
+            if _v.ndim and _k not in refreshable_inputs:
+                const_param_names.add(_k)
     axis_valued_names = frozenset(axis_valued_input_names)
 
     # esm-spec §10.10: a parameter with neither a default nor a supplied value

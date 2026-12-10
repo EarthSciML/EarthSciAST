@@ -1999,7 +1999,13 @@ Non-affine index expressions are legal; it is the author's responsibility to ens
 
 A stencil gather of a **const array** (a pre-computed factor: Fornberg weights, mesh connectivity, or a per-cell metric / geometry array) at an out-of-range index resolves per a declared **per-dimension boundary policy** — `periodic` (wrap, `mod1`), `clamp` (edge-extend), or the `error` default (raise `E_TREEWALK_CONSTARRAY_OOB`). This mirrors the grid periodicity honored by a state-variable gather and is normative across bindings; see `CONFORMANCE_SPEC.md` §5.5.5.
 
-The `index` base is a const array when it is **either** a `const` node written inline (`index({"op": "const", "value": [...]}, k)`) **or** a variable whose defining equation is a `const` node. The two spellings are the same data and gather identically: an inline literal has no declared boundary policy, so an out-of-range index on it raises `E_TREEWALK_CONSTARRAY_OOB` and never reads the zero ghost. Any other array-valued base — a state, an observed computed from other quantities, a `reshape` or `broadcast` result — is not a const array. Each index is checked against **its own** dimension, so `index(A, 4, 1)` on a 3×2 array is out of range even though a flattened offset for it would fall inside the array.
+The `index` base is a const array in the following cases.
+
+- A `const` node is written inline (`index({"op": "const", "value": [...]}, k)`) or defines the named base.
+- The base is a shaped parameter bound to its declared array value or a scalar value broadcast over its shape (§6.3).
+- The base is a fixed problem input. This includes arrays supplied through `const_arrays` and fields materialized from a loader or provider for the whole run. Aliases of a fixed input carry the same boundary policy.
+
+An inline literal has no declared boundary policy, so an out-of-range index raises `E_TREEWALK_CONSTARRAY_OOB`. States, computed array expressions, and fields refreshed during integration use the ordinary gather rules. Each index is checked against its own dimension, so `index(A, 4, 1)` on a 3×2 const array is out of range even when its flattened offset is inside the array.
 
 *Only a read that happens can fault (normative).* An out-of-range const-array read raises `E_TREEWALK_CONSTARRAY_OOB` only for a cell whose evaluation actually takes it. A read in the branch of an `ifelse` that the condition does not select for that cell, or in a `faq` term that the node's `filter` excludes, is never performed and never faults, under every compiler. The same read in a branch or term that IS taken raises the error exactly as an unguarded read does. The guard is how a document says "this neighbour does not exist here" (`ifelse(i > 1, c[i-1], 0)`), so a binding that evaluates both branches eagerly, or every term before filtering, rejects a correct document. See `CONFORMANCE_SPEC.md` §5.5.5.
 

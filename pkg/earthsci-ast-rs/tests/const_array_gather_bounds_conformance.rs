@@ -10,8 +10,10 @@
 
 #![cfg(not(target_arch = "wasm32"))]
 
-use earthsci_ast::{Alg, SolveOptions, load_string};
-use std::fs;
+use earthsci_ast::provider::{DataProvider, ProviderError};
+use earthsci_ast::{Alg, Compiler, ProblemOptions, SolveOptions, esm_problem, load_string, solve};
+use ndarray::{ArrayD, IxDyn};
+use std::{collections::HashMap, fs};
 
 use crate::common;
 
@@ -92,6 +94,46 @@ fn const_array_gathers_out_of_range_fail_with_the_spec_code() {
                 );
             }
             other => panic!("{id}: unknown outcome {other}"),
+        }
+    }
+}
+
+struct FixedColumn;
+
+impl DataProvider for FixedColumn {
+    fn sample(&mut self) -> Result<ArrayD<f64>, ProviderError> {
+        Ok(ArrayD::ones(IxDyn(&[4])))
+    }
+}
+
+#[test]
+fn fixed_problem_inputs_get_const_bounds() {
+    let path = common::repo_fixture(
+        "conformance/const_array_gather_bounds/fixtures/broadcast_parameter_1d_past_end.esm",
+    );
+    let file = load_string(&fs::read_to_string(path).unwrap()).expect("fixture loads");
+    for compiler in [Compiler::Interpreter, Compiler::Native] {
+        for mut opts in [
+            ProblemOptions {
+                const_arrays: HashMap::from([("M.p".into(), ArrayD::ones(IxDyn(&[4])))]),
+                ..Default::default()
+            },
+            ProblemOptions {
+                providers: HashMap::from([(
+                    "M.p".into(),
+                    Box::new(FixedColumn) as Box<dyn DataProvider>,
+                )]),
+                ..Default::default()
+            },
+        ] {
+            opts.compiler = Some(compiler);
+            let err = esm_problem(&file, (0.0, 1.0), opts)
+                .and_then(|problem| solve(&problem, &SolveOptions::default()))
+                .expect_err("the fixed array is read beyond its only axis");
+            assert!(
+                err.to_string().contains("E_TREEWALK_CONSTARRAY_OOB"),
+                "{err}"
+            );
         }
     }
 }

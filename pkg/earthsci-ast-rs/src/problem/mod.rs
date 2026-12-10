@@ -2000,8 +2000,8 @@ fn build_problem(
         .cloned()
         .collect();
     build.dropped_data_fields.sort();
-    if let Backend::Array(c) = &backend {
-        supplied.refuse_missing_array(
+    if let Backend::Array(c) = &mut backend {
+        let fixed_arrays = supplied.refuse_missing_array(
             c,
             owned_file.as_ref(),
             &opts.p,
@@ -2009,6 +2009,9 @@ fn build_problem(
             &mut ingested,
             &retained_data_keys,
         )?;
+        Rc::get_mut(c)
+            .expect("the array compile is private until the Problem is built")
+            .register_fixed_arrays(fixed_arrays);
     }
     // Keep only the ingested columns a caller asked to read back; the rest
     // (those the right-hand side took were moved, not copied) are dropped.
