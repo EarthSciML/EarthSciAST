@@ -181,6 +181,50 @@ fn a_guard_that_reaches_an_out_of_range_read_raises_it() {
     all_fault(&agree(&text), 5);
 }
 
+#[test]
+fn a_guard_applies_to_const_gathers_inside_an_operator_call() {
+    let mut document: Value = serde_json::from_str(&doc(
+        json!({
+            "c": {"type": "parameter", "units": "1", "shape": ["rows"], "default": 3.0},
+            "limit": unknown(&[]),
+            "y": unknown(&["nodes"])
+        }),
+        json!([
+            {"lhs": "limit", "rhs": op("+", vec![json!(4), json!(1)])},
+            {"lhs": "y", "rhs": faq(&["i"], &["nodes"], op("ifelse", vec![
+                op(">=", vec![json!("i"), json!("limit")]),
+                json!(0),
+                json!({"op": "apply_operator", "args": [], "name": "double",
+                       "bindings": {"x": ix(json!("c"), json!("i"))}})
+            ]))}
+        ]),
+        json!([
+            at("y", "nodes", 1, 6.0),
+            at("y", "nodes", 4, 6.0),
+            at("y", "nodes", 5, 0.0)
+        ]),
+    ))
+    .unwrap();
+    document["models"]["M"]["operators"] = json!({
+        "double": {"params": ["x"], "body": op("*", vec![json!("x"), json!(2)])}
+    });
+    all_pass(&agree(&document.to_string()));
+
+    // Move the guard past the last cell so that the same call is reached at i = 5.
+    document["models"]["M"]["equations"][0]["rhs"]["args"][1] = json!(2);
+    all_fault(&agree(&document.to_string()), 5);
+
+    // The same fault must survive even if the whole call folds to a scalar.
+    let model = &mut document["models"]["M"];
+    model["equations"][1]["rhs"]["expr"]["args"][2]["bindings"]["x"] = ix(json!("c"), json!(5));
+    model["equations"][0]["rhs"] = json!(1);
+    model["tests"][0]["assertions"] = json!([at("y", "nodes", 1, 0.0), at("y", "nodes", 5, 0.0)]);
+    all_pass(&agree(&document.to_string()));
+
+    document["models"]["M"]["equations"][0]["rhs"] = json!(2);
+    all_fault(&agree(&document.to_string()), 5);
+}
+
 /// `y[i] = ifelse(p[i] > a, c[i+1], 0) + ifelse(p[i] < b, c[i-1], 0)` with
 /// `p = [1, 2, 3, 4]`: the first arm faults at i = 4 (subscript 5) when
 /// `a < 4`, the second at i = 1 (subscript 0) when `b > 1`. The oracle meets
