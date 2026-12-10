@@ -44,6 +44,7 @@ from .esm_types import (
     Domain,
     Equation,
     EsmFile,
+    EventCoupling,
     Expr,
     ExprNode,
     Model,
@@ -1090,6 +1091,8 @@ def _describe_coupling(entry: CouplingEntry) -> str:
         return f"operator_apply({entry.operator})"
     if isinstance(entry, CallbackCoupling):
         return f"callback({entry.callback_id})"
+    if isinstance(entry, EventCoupling):
+        return f"event({entry.name or 'unnamed'}, {entry.event_type})"
     return f"unknown({type(entry).__name__})"
 
 

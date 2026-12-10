@@ -3,8 +3,9 @@
 import json
 
 import pytest
-from conftest import canonical_expr
+from conftest import FIXTURES_ROOT, canonical_expr
 
+from earthsci_ast import load_path, print_math
 from earthsci_ast.flatten import (
     ConflictingDerivativeError,
     VariableMapUnresolvedEndpointError,
@@ -87,6 +88,20 @@ def test_flatten_reaction_system_namespaces_species_and_params():
     assert "Chem.O3" in flat.state_variables
     assert "Chem.k1" in flat.parameters
     assert flat.metadata.source_systems == ["Chem"]
+
+
+def test_flatten_rendering_of_negated_terms_and_call_arguments():
+    negated = [{"op": "-", "args": [name]} for name in ("b", "c", "d")]
+    sum_expr = {"op": "+", "args": ["a", *negated]}
+    assert print_math(sum_expr, ["a", "b", "c", "d"], "typst") == "a + -b + -c + -d"
+    call = {"op": "max", "args": [0, {"op": "-", "args": ["x", "y"]}]}
+    assert print_math(call, ["x", "y"], "typst") == "max(0, x - y)"
+
+
+def test_flatten_describes_coupling_event():
+    file = load_path(FIXTURES_ROOT / "end_to_end" / "land_atmosphere_hydrology.esm")
+    rules = flatten(file).metadata.coupling_rules
+    assert "event(soil_moisture_saturation_runoff, continuous)" in rules
 
 
 def test_flatten_records_coupling_rules():

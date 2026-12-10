@@ -1070,6 +1070,12 @@ func describeCoupling(entry CouplingEntry, file *ESMFile, index int) string {
 		return fmt.Sprintf("operator_apply(%s)", c.Operator)
 	case CallbackCoupling:
 		return fmt.Sprintf("callback(%s)", c.CallbackID)
+	case EventCoupling:
+		name := c.Name
+		if name == "" {
+			name = "unnamed"
+		}
+		return fmt.Sprintf("event(%s, %s)", name, c.EventType)
 	default:
 		return fmt.Sprintf("unknown(%T)", entry)
 	}
