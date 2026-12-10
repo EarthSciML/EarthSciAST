@@ -95,17 +95,17 @@
     }
   },
   "counts": {
-    "symbols": 1027,
+    "symbols": 1035,
     "note": "`by_binding` counts exported SPELLINGS (so alias pairs count twice); `symbols` counts canonical (name, kind) entries.",
     "by_binding": {
       "julia": 374,
       "typescript": 241,
       "python": 273,
-      "rust": 415,
+      "rust": 423,
       "go": 467
     },
     "by_tier": {
-      "extension": 714,
+      "extension": 722,
       "stable": 313
     }
   },
@@ -3164,6 +3164,15 @@
       }
     },
     {
+      "name": "du_block",
+      "kind": "type",
+      "tier": "extension",
+      "bindings": {
+        "rust": "DuBlock"
+      },
+      "notes": "Rust only (feature `xla`), by ruling: an `xla` RhsProgram as a fragment of a caller's XLA computation (API_SPEC §5.8, \"XLA emission fragments\")."
+    },
+    {
       "name": "e_canonical_divby_zero",
       "kind": "constant",
       "tier": "extension",
@@ -4442,6 +4451,15 @@
       }
     },
     {
+      "name": "forcing_block",
+      "kind": "type",
+      "tier": "extension",
+      "bindings": {
+        "rust": "ForcingBlock"
+      },
+      "notes": "Rust only (feature `xla`), by ruling: an `xla` RhsProgram as a fragment of a caller's XLA computation (API_SPEC §5.8, \"XLA emission fragments\")."
+    },
+    {
       "name": "forcing_buffer_index",
       "kind": "function",
       "tier": "extension",
@@ -4526,6 +4544,33 @@
         "rust": "format_canonical_float",
         "typescript": "formatCanonicalFloat"
       }
+    },
+    {
+      "name": "fragment_args",
+      "kind": "type",
+      "tier": "extension",
+      "bindings": {
+        "rust": "FragmentArgs"
+      },
+      "notes": "Rust only (feature `xla`), by ruling: an `xla` RhsProgram as a fragment of a caller's XLA computation (API_SPEC §5.8, \"XLA emission fragments\")."
+    },
+    {
+      "name": "fragment_check",
+      "kind": "type",
+      "tier": "extension",
+      "bindings": {
+        "rust": "FragmentCheck"
+      },
+      "notes": "Rust only (feature `xla`), by ruling: an `xla` RhsProgram as a fragment of a caller's XLA computation (API_SPEC §5.8, \"XLA emission fragments\")."
+    },
+    {
+      "name": "fragment_output",
+      "kind": "type",
+      "tier": "extension",
+      "bindings": {
+        "rust": "FragmentOutput"
+      },
+      "notes": "Rust only (feature `xla`), by ruling: an `xla` RhsProgram as a fragment of a caller's XLA computation (API_SPEC §5.8, \"XLA emission fragments\")."
     },
     {
       "name": "free_parameters",
@@ -7767,6 +7812,15 @@
       }
     },
     {
+      "name": "state_binding",
+      "kind": "type",
+      "tier": "extension",
+      "bindings": {
+        "rust": "StateBinding"
+      },
+      "notes": "Rust only (feature `xla`), by ruling: an `xla` RhsProgram as a fragment of a caller's XLA computation (API_SPEC §5.8, \"XLA emission fragments\")."
+    },
+    {
       "name": "state_block",
       "kind": "type",
       "tier": "stable",
@@ -9236,6 +9290,24 @@
       "bindings": {
         "go": "WritePathCompact"
       }
+    },
+    {
+      "name": "xla_emit_error",
+      "kind": "type",
+      "tier": "extension",
+      "bindings": {
+        "rust": "XlaEmitError"
+      },
+      "notes": "Rust only (feature `xla`), by ruling: an `xla` RhsProgram as a fragment of a caller's XLA computation (API_SPEC §5.8, \"XLA emission fragments\")."
+    },
+    {
+      "name": "xla_fragment",
+      "kind": "type",
+      "tier": "extension",
+      "bindings": {
+        "rust": "XlaFragment"
+      },
+      "notes": "Rust only (feature `xla`), by ruling: an `xla` RhsProgram as a fragment of a caller's XLA computation (API_SPEC §5.8, \"XLA emission fragments\")."
     },
     {
       "name": "z_block",

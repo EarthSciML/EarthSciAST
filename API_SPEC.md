@@ -1535,6 +1535,47 @@ compiled as kernels instead ("Strip and expose" below). Precision semantics of a
 program in any binding but Rust, and the tile and lane programs of one.
 Internal parallelism of one evaluation.
 
+##### XLA emission fragments (Rust only)
+
+**Status.** Rust only, by ruling: the compiled XLA program is a Rust
+feature (Cargo feature `xla`), and no other binding is expected to follow.
+Every name below is `extension` tier and exists only in a build with the
+feature.
+
+`rhs_program_compiled(&prob, Compiler::Xla)` builds the program of a
+`native` Problem as one XLA executable that `eval_into` runs, and `select`
+on it gives `xla` programs too. `RhsProgram::xla_fragment(&self) ->
+Result<&XlaFragment, SimulateError>` is that program as an **emission
+fragment**, for a caller that puts it inside an XLA computation of its own (a
+whole integrator step, several programs at once) instead of calling
+`eval_into`. Any other program is `compiler_unavailable`. The fragment is
+built on the first call and kept; a program that is only evaluated never
+holds it.
+
+`XlaFragment::emit(&self, &XlaBuilder, &StateBinding, FragmentArgs) ->
+Result<FragmentOutput, XlaEmitError>` adds the program's ops to the caller's
+builder and returns them; it may be called any number of times. Inputs:
+
+- `StateBinding` places each variable the program reads, by name, at an
+  offset of one of the caller's `f64` slots. `StateBinding::program(layout,
+  u_slot, aux_slot)` binds a program's `u` and `aux` (`RhsProgram::layout`)
+  as `eval_into` reads them. An unbound read is an error naming the variable.
+- `FragmentArgs { slots, p, t, forcing }`: the slots, `p` as
+  `parameter_vector` zero-padded to `XlaFragment::params_len`, the scalar
+  `t`, and, exactly when `XlaFragment::forcing_len` is `Some`, `f` packed as
+  `XlaFragment::forcing_layout` says (one `ForcingBlock { name, offset, len,
+  shape }` per forcing). Every element type and shape is checked before
+  anything is emitted. The ops must belong to the builder passed to `emit`,
+  which the `xla` crate gives no way to check.
+
+Output: `FragmentOutput { blocks, checks }`. Each `DuBlock { name, offset,
+len, value }` is one written block of the program's `du`, at its offset in
+the program's own `u` / `du` layout (`RhsProgram::state_layout`) — for a
+selection, not the compiled model's state vector. Every other element of
+`du` is zero. Each `FragmentCheck` is a fail-closed check: its `values` are
+ops, `first_fault` runs it on the host and `fault` gives a device predicate
+(`None` for a fault scan, which has no device form).
+
 #### Range-restricted right-hand sides: selection, tiles and lanes
 
 **Status.** Julia and Rust, under `compiler = native` (issue #540, RFC U3).

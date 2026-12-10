@@ -415,15 +415,8 @@ impl<'m> TapeBuilder<'m> {
         // reverse scan folds each suffix from its high end, which only the
         // sweep reproduces.
         let static_ranges = static_contract_ranges(contract_dims);
-        if let Some(scan) = detect_prefix_scan(
-            idx_names,
-            ranges,
-            contract_names,
-            static_ranges.as_deref(),
-            body,
-            filter,
-        ) {
-            return self.lower_prefix_scan(c, ranges, scan);
+        if let Some(v) = self.lower_detected_prefix_scan(c, ranges, static_ranges.as_deref())? {
+            return Ok(v);
         }
         // A filter that pins an output index by equality: one pass over the
         // contracted box, each admitted term scattered into its cell
