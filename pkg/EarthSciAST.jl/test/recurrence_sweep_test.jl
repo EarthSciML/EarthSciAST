@@ -212,7 +212,7 @@ end
                 k for (k, v) in model.variables
                     if v.shape !== nothing && !isempty(v.shape)
             ]
-            fields = Dict{Symbol, Vector{Vector{Float64}}}()
+            fields = Dict{Symbol, Vector{Array{Float64}}}()
             for c in (:native, :interpreter)
                 prob = esm_problem(path, (0.0, 1.0); compiler = c)
                 fields[c] = [observed_field(prob, k) for k in shaped]
@@ -253,7 +253,7 @@ end
             "ifelse", jop("==", "l", 1), jop("-", "seed"),
             jidx("matches", jop("-", "l", 1), "r")
         )
-        expected = _rs_bits(repeat([-0.0, 0.0, -0.0], 4))
+        expected = _rs_bits(repeat([-0.0 0.0 -0.0], 4, 1))
         for compiler in (:native, :interpreter)
             prob = esm_problem(doc, (0.0, 1.0); compiler)
             @test _rs_bits(observed_field(prob, "matches")) == expected
@@ -569,19 +569,19 @@ end
                 for t in tests for a in t["assertions"]
         ]
         dyn = _rs_with_state(raw, "V", 2)
-        _rs_cells(x) = permutedims(reshape(x, 6, 64))
         fields = Dict{Symbol, Vector{Float64}}()
         for c in (:native, :interpreter)
             # The build-time route: the state-free document.
-            # `observed_field` lists a rank-2 field's cells row-major.
-            V0 = _rs_cells(observed_field(esm_problem(path, (0.0, 1.0); compiler = c), "V"))
+            V0 = observed_field(esm_problem(path, (0.0, 1.0); compiler = c), "V")
+            @test size(V0) == (64, 6)
             # The per-call route: a right-hand side that reads the recurrence.
             prob = esm_problem(dyn, (0.0, 1.0); compiler = c)
             @test _rs_tier(prob, "RecurrenceSliceBatch.V") ===
                 (c === :native ? :recurrence_sweep : :interpreter)
             du = similar(prob.u0)
             prob.f!(du, prob.u0, prob.p, 0.0)
-            V1 = _rs_cells(observed_field(prob, "V"; u = prob.u0, t = 0.0))
+            V1 = observed_field(prob, "V"; u = prob.u0, t = 0.0)
+            @test size(V1) == (64, 6)
             for (j, k, v) in pinned
                 @test _rs_bits([V0[j, k]]) == _rs_bits([v])
                 @test _rs_bits([V1[j, k]]) == _rs_bits([v])

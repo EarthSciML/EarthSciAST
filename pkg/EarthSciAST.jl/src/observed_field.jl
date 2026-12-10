@@ -7,10 +7,10 @@
 # order.
 
 """
-    observed_field(prob::EsmProblem, name; u = nothing, t = nothing) -> Vector{Float64}
+    observed_field(prob::EsmProblem, name; u = nothing, t = nothing) -> Union{Float64, Array}
 
-The observed `name` of the problem, as a flat vector in row-major cell order
-(last index fastest; one element for a scalar observed).
+The observed `name` of the problem, as a scalar for a rank-zero field or an
+array in the field's declared dimension order.
 
 With no `u`, it is the field the BUILD defines: a state-free observed evaluated
 with the parameters the problem was built with, at `t = 0` unless `t` is given.
@@ -54,7 +54,7 @@ function observed_field(
         u::Union{Nothing, AbstractVector} = nothing,
         t::Union{Nothing, Real} = nothing
     )
-    return _observed_field_read(prob, String(name), u, t, prob.p)
+    return _observed_field_read(prob, String(name), u, t, prob.p; shaped = true)
 end
 
 # `observed_field` with the parameter carrier `p` to read at: the problem's own,
@@ -62,21 +62,21 @@ end
 function _observed_field_read(
         prob::EsmProblem, name::String,
         u::Union{Nothing, AbstractVector},
-        t::Union{Nothing, Real}, p
+        t::Union{Nothing, Real}, p; shaped::Bool = false
     )
     # A compiler that built its own program answers for its own observeds: under
     # `:mtk` the value lives in the compiled system's OBSERVED EQUATIONS, which
     # this package's build-time observed graph knows nothing about.
     backend = _compiler_backend(prob.f!)
     backend === nothing ||
-        return _backend_observed_field(backend, prob, name; u = u, t = t)
+        return _backend_observed_field(backend, prob, name; u, t, shaped)
     # Reading an observed at output time is one of the evaluations
     # esm-libraries-spec §2.5.10 puts under the compiler's refusal rule, so it
     # runs under the plan that BUILT the problem rather than under whatever
     # plan (if any) happens to be in scope on the reader's task.
     return _with_compiler_plan(_plan(compiler(prob))) do
         _with_problem_calls(prob) do
-            _observed_field_memo(prob, name, u, t, p)
+            _observed_field_memo(prob, name, u, t, p; shaped)
         end
     end
 end
@@ -119,11 +119,12 @@ const _OUTPUT_TIERS = (:output_compiled, :output_compiled_once, :output_percell)
 function _observed_field_memo(
         prob::EsmProblem, name::String,
         u::Union{Nothing, AbstractVector} = nothing,
-        t::Union{Nothing, Real} = nothing, p = nothing
+        t::Union{Nothing, Real} = nothing, p = nothing; shaped::Bool = false
     )
     build = prob.build
-    memoizable = u === nothing && t === nothing
-    memoizable && (p = nothing)
+    build_time = u === nothing && t === nothing
+    build_time && (p = nothing)
+    memoizable = shaped && build_time
     # The read gathers the discrete-cadence caches, so bring them up to an
     # announced forcing write first, as `f!` does; a read between the
     # announcement and the next `f!` would otherwise store the old fill under
@@ -137,7 +138,7 @@ function _observed_field_memo(
     end
     (v, nprog), percell = _counting_percell() do
         _counting_program_reads() do
-            _observed_field_impl(prob, name; u = u, t = t, p = p)
+            _observed_field_impl(prob, name; u, t, p, shaped)
         end
     end
     lock(build.observed_lock) do
@@ -159,7 +160,7 @@ end
 function _observed_field_impl(
         prob::EsmProblem, name::AbstractString;
         u::Union{Nothing, AbstractVector} = nothing,
-        t::Union{Nothing, Real} = nothing, p = nothing
+        t::Union{Nothing, Real} = nothing, p = nothing, shaped::Bool = false
     )
     insp = prob.build.products
     ctx = _obs_ctx(prob)
@@ -173,7 +174,7 @@ function _observed_field_impl(
     mname = String(first(keys(file.models)))
     field_of(k) = _observed_field(
         insp, file, mname, k; ctx = ctx, u = u, t = t,
-        var_map = prob.var_map, p = p
+        var_map = prob.var_map, p = p, with_extents = shaped
     )
     # A name an `operator_compose` renaming match DELETED addresses a field that
     # MOVED (issue #230). The merge only ever REMOVES a spelling, so resolving
@@ -269,9 +270,18 @@ function _observed_field_impl(
                 ERROR_CODES.OBSERVED_FIELD_UNAVAILABLE
             )
         )
+        shaped && return ndims(arr) == 0 ? Float64(arr[]) : Array(arr)
         return ndims(arr) > 1 ? vec(permutedims(arr, reverse(1:ndims(arr)))) : vec(arr)
     end
-    return fld[1]
+    return shaped ? _shape_observed_values(fld...) : fld[1]
+end
+
+# Input is row-major, so reshape with reversed dimensions before permuting
+# back to the field's authored axis order.
+function _shape_observed_values(values, extents)
+    isempty(extents) && return only(values)
+    length(extents) == 1 && return values
+    return permutedims(reshape(values, reverse(extents)...), length(extents):-1:1)
 end
 
 # Build-time scalar-parameter scope for §6.6.5 cellwise references, as the
@@ -653,7 +663,7 @@ function _observed_field(
         u::Union{Nothing, AbstractVector} = nothing,
         t::Union{Nothing, Real} = nothing,
         var_map::Union{Nothing, AbstractDict} = nothing,
-        p = nothing
+        p = nothing, with_extents::Bool = false
     )
     # `models === nothing` for a document of reaction systems only, whose
     # components declare species rather than variables: no observed here.
@@ -668,7 +678,7 @@ function _observed_field(
     return _with_build_calls(insp) do
         for route in _OBSERVED_ROUTES
             got = route(r)
-            got === nothing || return got
+            got === nothing || return with_extents ? (first(got), exts) : got
         end
         nothing
     end

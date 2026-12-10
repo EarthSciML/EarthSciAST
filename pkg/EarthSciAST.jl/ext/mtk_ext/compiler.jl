@@ -1000,7 +1000,7 @@ end
 function EarthSciAST._backend_observed_field(
         b::MTKCompiler, prob,
         name::AbstractString;
-        u = nothing, t = nothing
+        u = nothing, t = nothing, shaped::Bool = false
     )
     want = get(prob.merged_renames, String(name), String(name))
     target = _mtk_resolve_field_name(b, prob, want, String(name))
@@ -1049,7 +1049,10 @@ function EarthSciAST._backend_observed_field(
         u === nothing ? prob.u0 : u, prob.p,
         t === nothing ? prob.tspan[1] : t
     )
-    return Float64[Float64(v) for v in vals]
+    values = Float64[Float64(v) for v in vals]
+    shaped || return values
+    extents = target isa AbstractVector ? last(EarthSciAST._parse_cell_key(last(cells))) : Int[]
+    return EarthSciAST._shape_observed_values(values, extents)
 end
 
 # The name(s) to read: one for a scalar observed, the row-major cell list for a
@@ -1121,9 +1124,8 @@ function _mtk_resolve_field_name(
     )
 end
 
-# `"M.f"` → its cells in ROW-MAJOR order, which is the flattening
-# `observed_field` returns at every rank and the order the Python `np.ndindex`
-# and the Rust enumeration agree on.
+# `"M.f"` → its cells in ROW-MAJOR order, the order the Python
+# `np.ndindex` and Rust enumeration agree on.
 function _mtk_field_cells(b::MTKCompiler, stem::String)
     hits = Tuple{Vector{Int}, String}[]
     for nm in b.observed_names
