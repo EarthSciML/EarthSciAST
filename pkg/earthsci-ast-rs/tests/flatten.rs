@@ -183,6 +183,40 @@ fn flatten_reactions_only_file_produces_mass_action_odes() {
     assert_eq!(flat.metadata.source_systems, vec!["chem".to_string()]);
 }
 
+#[test]
+fn flatten_keeps_reaction_system_constraint_equations() {
+    let mut rs = reaction_system(
+        vec![("A", Some(1.0)), ("B", Some(2.0))],
+        vec![("fixed_rate", Some(0.0))],
+        vec![Reaction {
+            id: None,
+            name: Some("loss".to_string()),
+            substrates: Some(vec![stoich("A", 1.0)]),
+            products: None,
+            rate: Expr::Number(1.0),
+            reference: None,
+        }],
+    );
+    rs.constraint_equations = Some(vec![Equation {
+        lhs: ddt("B"),
+        rhs: var("fixed_rate"),
+        comment: None,
+    }]);
+    let file = EsmFile {
+        reaction_systems: Some(IndexMap::from([("chem".to_string(), rs)])),
+        ..empty_file()
+    };
+
+    let flat = flatten(&file).unwrap();
+    assert_eq!(flat.equations.len(), 2);
+    let constraint = flat
+        .equations
+        .iter()
+        .find(|eq| eq.lhs == ddt("chem.B"))
+        .expect("the nonreactive species still has its authored ODE");
+    assert_eq!(constraint.rhs, var("chem.fixed_rate"));
+}
+
 // ============================================================================
 // (2) mixed equations + reactions (disjoint vars) → both contributions
 // ============================================================================

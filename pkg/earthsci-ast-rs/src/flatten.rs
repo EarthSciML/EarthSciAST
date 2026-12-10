@@ -3660,18 +3660,19 @@ fn build_reaction_block(
         .collect();
 
     let lowered = crate::reactions::lower_reactions_to_equations(&rs.reactions, &rs.species)?;
-    // A rate's references bind their definitions' added parameters in this
-    // system's scope, as a model's do (esm-spec §9.6.4 rule 7).
+    // A rate or constraint binds referenced operators' added parameters in
+    // the reaction system's scope (esm-spec §9.6.4 rule 7).
     let no_subsys = HashSet::new();
-    let mut rate_ns = Namespacer::new(system_name, &no_subsys, &locals).with_refs(refs);
+    let mut ns = Namespacer::new(system_name, &no_subsys, &locals).with_refs(refs);
     let equations = lowered
-        .into_iter()
+        .iter()
+        .chain(rs.constraint_equations.iter().flatten())
         .map(|eq| {
             FlatEq::authored(
                 Equation {
-                    lhs: namespace_expr(&eq.lhs, system_name, &HashSet::new(), &locals),
-                    rhs: rate_ns.expr(&eq.rhs),
-                    comment: eq.comment,
+                    lhs: ns.expr(&eq.lhs),
+                    rhs: ns.expr(&eq.rhs),
+                    comment: eq.comment.clone(),
                 },
                 TermOrigin::Component {
                     component: system_name.to_string(),
