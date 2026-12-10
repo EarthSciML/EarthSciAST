@@ -1184,7 +1184,7 @@ fn ab_prefix_scan_observeds() {
 /// bit-identical to the oracle's filtered per-cell fold, and never the
 /// triangular `[k, m]` box.
 fn offset_scan_doc(
-    cmp: &str,
+    (a, cmp, b): (&str, &str, &str),
     reduce: &str,
     (k_lo, k_hi): (i64, i64),
     nk: i64,
@@ -1203,7 +1203,7 @@ fn offset_scan_doc(
                 {"lhs": "F", "rhs": {"op": "faq", "args": [], "output_idx": ["i", "k"],
                     "reduce": reduce,
                     "ranges": {"i": [1, ni], "k": [k_lo, k_hi], "m": [1, nk]},
-                    "filter": {"op": cmp, "args": ["m", "k"]},
+                    "filter": {"op": cmp, "args": [a, b]},
                     "expr": {"op": "*", "args": [
                         {"op": "+", "args": [0.3, {"op": "*", "args": [0.01, "m"]}]},
                         {"op": "index", "args": ["u", "i", "m"]}]}}},
@@ -1225,7 +1225,17 @@ fn offset_scan_doc(
 #[test]
 fn ab_offset_prefix_scans() {
     let nk = 6;
-    for cmp in ["<", "<=", ">", ">="] {
+    // Each window spelled both ways round: `m < k` and `k > m` alike.
+    for cmp in [
+        ("m", "<", "k"),
+        ("m", "<=", "k"),
+        ("m", ">", "k"),
+        ("m", ">=", "k"),
+        ("k", ">", "m"),
+        ("k", ">=", "m"),
+        ("k", "<", "m"),
+        ("k", "<=", "m"),
+    ] {
         // Interfaces (one more output row than terms), a window starting
         // below the terms, and one ending inside them.
         for range in [(1, nk + 1), (-1, nk + 2), (2, nk - 2)] {
@@ -1233,7 +1243,7 @@ fn ab_offset_prefix_scans() {
             assert_eq!(
                 opcount(&prog, "Scan") + scan_micro_ops(&prog),
                 1,
-                "[{cmp} {range:?}] one running fold"
+                "[{cmp:?} {range:?}] one running fold"
             );
             let widest = prog
                 .tables
@@ -1244,16 +1254,24 @@ fn ab_offset_prefix_scans() {
                 .unwrap_or(0);
             assert!(
                 widest <= 3 * (nk as usize + 4),
-                "[{cmp} {range:?}] a slot of {widest} cells: lowered as the triangular box"
+                "[{cmp:?} {range:?}] a slot of {widest} cells: lowered as the triangular box"
             );
         }
     }
     // A `max` with an empty window has the identity `-inf`, which the
     // gather's `+0.0` ghost cannot give: it keeps the filtered contraction,
     // and still matches.
-    ab_check(offset_scan_doc("<", "max", (1, nk + 1), nk, 3), -2.0, 2.0);
+    ab_check(
+        offset_scan_doc(("m", "<", "k"), "max", (1, nk + 1), nk, 3),
+        -2.0,
+        2.0,
+    );
     // `max` with no empty window is a scan.
-    let prog = ab_check(offset_scan_doc("<=", "max", (1, nk + 1), nk, 3), -2.0, 2.0);
+    let prog = ab_check(
+        offset_scan_doc(("m", "<=", "k"), "max", (1, nk + 1), nk, 3),
+        -2.0,
+        2.0,
+    );
     assert_eq!(opcount(&prog, "Scan") + scan_micro_ops(&prog), 1);
 }
 

@@ -1223,6 +1223,7 @@ here except where that section says otherwise.
 | Canonical | Julia | Rust | Python |
 |---|---|---|---|
 | `rhs_program(prob)` | `rhs_program(prob)` | `rhs_program(&prob) -> Result<RhsProgram, SimulateError>` | raises `compiler_unavailable` |
+| program under another compiler | — | `rhs_program_compiled(&prob, Compiler) -> Result<RhsProgram, SimulateError>` (Rust only; see "Compilers") | — |
 | workspace | `rhs_workspace(x)` | `new_workspace(&self) -> RhsWorkspace` on `RhsProgram`, `TileProgram`, `LaneProgram` | — |
 | states | `n_states(prog)`, `state_layout(prog) -> Vector{StateBlock}` | `RhsProgram::n_states(&self) -> usize`, `RhsProgram::state_layout(&self) -> &[StateBlock]` | — |
 | parameters | `parameters(prog) -> Vector{ParamSlot}`, `parameter_vector(prog, overrides = Dict{String,Float64}()) -> Vector{Float64}` | `RhsProgram::parameters(&self) -> &[ParamSlot]`, `RhsProgram::parameter_vector(&self, &HashMap<String, f64>) -> Result<Vec<f64>, SimulateError>` | — |
@@ -1265,6 +1266,8 @@ pub enum RhsError {
     SlotIndex { slot: usize, slots: usize },
     NotGathered,
     StatePrecision { variable: String, declared: Precision },
+    MixedTimes { detail: String },
+    Runtime { compiler: &'static str, detail: String },
 }
 ```
 
@@ -1274,7 +1277,11 @@ All of them are re-exported at the crate root. `RhsError` implements
 program is `ForeignProgram`, a forcing set for other slots is
 `ForcingSignature` (its `detail` names the first slot that differs), an
 out-of-range slot index to `replace` is `SlotIndex`, and lane inputs whose last
-gather failed, or that were never gathered, are `NotGathered`. Build-time calls (`rhs_program`, `select`,
+gather failed, or that were never gathered, are `NotGathered`. `Runtime` is
+the runtime of a compiled program (the Rust-only `xla` program, "Compilers"
+below) failing to evaluate a call: the execution, the size of its result, or
+the copy back to the host. It is never a fault of the model and carries no
+`E_TREEWALK_*` code; `du` is then unspecified. Build-time calls (`rhs_program`, `select`,
 `halo`, `tile`, `lanes`, `parameter_vector`) keep `SimulateError`.
 
 **Rust simulation precision extensions.** `SolutionMetadata.integrator_precision`
@@ -1503,10 +1510,30 @@ surviving a call); under any other compiler `rhs_program` raises
 program (one workspace held by the solver), so there is one code path and the
 solve's numbers do not change.
 
+**Rust only: an `xla` program.** Rust's `rhs_program_compiled(&prob, compiler)`
+builds the program of a Problem under a compiler other than the Problem's own.
+With `compiler = xla` (Cargo feature `xla`) and a Problem built with `native`,
+it lowers the same tape the native program runs to one XLA computation, run
+through PJRT; with the Problem's own compiler it is `rhs_program`. Any other
+pairing, and `xla` in a build without the feature, raises
+`compiler_unavailable`. `eval_into`, the program's metadata (states,
+parameters, forcing slots) and `select` (whose result is again an `xla`
+program) behave as above; `halo`, `tile`, `lanes` and `cell_program` of it are
+`native` only and refused. It is `Send + Sync + Clone` like every program here: the compiled
+executable is shared, and a workspace holds only host buffers (a forcing set's
+packed values stay on the device until its epoch changes). A fail-closed fault
+the compiled program cannot raise (a computed-subscript gather that can go out
+of range, or a fault scan) is checked on the host after the call from values
+the program returns, and is returned as `RhsError::Fault` with the code and
+message the `native` program returns, naming the same element. Such a check
+inside a branch is refused at build with `compiler_refused_rule`. A failure of
+the XLA runtime is `RhsError::Runtime`. Julia has no `xla` program, and none
+is planned: Julia's XLA route is the Problem's own compiler.
+
 **Not here.** Observed outputs are not readable from a workspace; they are
-compiled as kernels instead ("Strip and expose" below). Precision semantics of a `Float32` document (#542, RFC U5). XLA programs are
-not `Send + Sync` by this section (#544, RFC U13). Internal parallelism of one
-evaluation.
+compiled as kernels instead ("Strip and expose" below). Precision semantics of a `Float32` document (#542, RFC U5). An `xla`
+program in any binding but Rust, and the tile and lane programs of one.
+Internal parallelism of one evaluation.
 
 ##### XLA emission fragments (Rust only)
 

@@ -1447,12 +1447,12 @@ impl RhsProgram {
         }
         let scope = super::FaultScope::enter();
         if let Some(du) = T::as_f64_mut(du).filter(|_| !inner.inputs.any_f32) {
-            self.run(&T::widen_slice(u), aux, p, t, Forcing::Set(forcing), du, ws);
+            self.run(&T::widen_slice(u), aux, p, t, Forcing::Set(forcing), du, ws)?;
         } else {
             let mut ingress = std::mem::take(&mut ws.ingress);
             inner.inputs.round_into(&mut ingress, u, aux, p);
             ingress.du.resize(du.len(), 0.0);
-            self.run(
+            let ran = self.run(
                 &ingress.u,
                 &ingress.aux,
                 &ingress.params,
@@ -1465,6 +1465,7 @@ impl RhsProgram {
                 *target = T::narrow(prec.round(value));
             }
             ws.ingress = ingress;
+            ran?;
         }
         match scope.finish() {
             Some(msg) => {
@@ -1574,11 +1575,14 @@ impl RhsProgram {
         ws: &mut RhsWorkspace,
     ) {
         let _precision = self.inner.model.precision.enter();
-        self.run(u, &[], p, t, Forcing::Buffer(forcing), du, ws);
+        self.run(u, &[], p, t, Forcing::Buffer(forcing), du, ws)
+            .expect("the solve's program is taped, and a tape call cannot fail");
     }
 
     /// One evaluation: `u`/`aux` into the state the program addresses, the
-    /// program run, the written rows out to `du`.
+    /// program run, the written rows out to `du`. A model fault is latched;
+    /// `Err` is a compiled program's runtime failing
+    /// ([`RhsError::Runtime`]).
     #[allow(clippy::too_many_arguments)]
     fn run(
         &self,
@@ -1589,7 +1593,7 @@ impl RhsProgram {
         forcing: Forcing,
         du: &mut [f64],
         ws: &mut RhsWorkspace,
-    ) {
+    ) -> Result<(), RhsError> {
         let inner = &*self.inner;
         let RhsWorkspace {
             state,
@@ -1644,9 +1648,12 @@ impl RhsProgram {
                     .xla
                     .as_ref()
                     .expect("an xla workspace's program is xla");
-                if let Err(msg) = program.eval(state, p, t, set, xw, dy, *keep_unwritten) {
-                    super::eval::latch_fault(super::eval::fault_code::UNCODED, msg);
-                }
+                program
+                    .eval(state, p, t, set, xw, dy, *keep_unwritten)
+                    .map_err(|detail| RhsError::Runtime {
+                        compiler: Compiler::Xla.as_str(),
+                        detail,
+                    })?;
             }
             WsExec::Interp(iw) => {
                 let Forcing::Set(set) = forcing else {
@@ -1683,6 +1690,7 @@ impl RhsProgram {
                 }
             }
         }
+        Ok(())
     }
 }
 
