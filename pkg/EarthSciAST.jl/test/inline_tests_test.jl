@@ -652,6 +652,26 @@ end
     @test results[1].actual < 1.0e-12
 end
 
+@testset "inline-test references resolve expression templates in their component" begin
+    doc = _pit_decay_doc(Any[
+        Dict{String, Any}(
+            "variable" => "u", "time" => 0.0, "expected" => 0.0,
+            "tolerance" => Dict("abs" => 1.0e-12), "reduce" => "L2_error",
+            "reference" => Dict{String, Any}(
+                "op" => "apply_expression_template", "args" => Any[], "name" => "profile",
+                "bindings" => Dict{String, Any}()
+            )
+        ),
+    ])
+    doc["models"]["M"]["expression_templates"] = Dict(
+        "profile" => Dict("params" => Any[], "body" => _pit_cos_pi_x())
+    )
+    rows = _pit_run(_pit_load(doc))
+    @test length(rows) == 1
+    @test rows[1].passed
+    @test rows[1].actual < 1.0e-12
+end
+
 @testset "AssertionResult status enum + JUnit emission" begin
     # A doc with one passing and one failing assertion: statuses must be the
     # shared AssertionStatus values, `passed` must mirror `status == PASS`,

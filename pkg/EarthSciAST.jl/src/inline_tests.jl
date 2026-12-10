@@ -782,6 +782,16 @@ function _evaluate_assertion(
             # index set is a name the reference could already read and the
             # wrap would silently rebind it to the cell index (issue #226).
             arrays = _array_scope_names(insp.const_arrays, insp.setup_arrays)
+            # The reference belongs to the component that declares the test,
+            # even if the asserted variable names a different component.
+            reference = a.reference
+            if eval_file.component_templates !== nothing
+                root = first(split(mname, '.'; limit = 2))
+                kind = _component_at(eval_file, root) isa ReactionSystem ?
+                    "reaction_systems" : "models"
+                reg = get(eval_file.component_templates, "$kind.$root", nothing)
+                reg === nothing || (reference = _expand_expr_refs(reference, reg, nothing, _ExpandCache()))
+            end
             # THE SPLIT between the model and the test's oracle. Everything above
             # is a value OF THE MODEL and runs under the plan of the compiler that
             # built it. An analytic `reference` is not: it is the expected value
@@ -792,7 +802,7 @@ function _evaluate_assertion(
             ref = _with_compiler_plan(_plan(:interpreter)) do
                 evaluate_cellwise(
                     bind_dimension_names(
-                        a.reference, dims, scope, arrays;
+                        reference, dims, scope, arrays;
                         independent_variable = _indep_var(eval_file)
                     ),
                     cell_tuples;
