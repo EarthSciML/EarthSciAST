@@ -465,10 +465,7 @@
       ],
       "outcome": "error",
       "error_code": "E_TREEWALK_CONSTARRAY_OOB",
-      "note": "a parameter `p` over `k` (4 cells) with the scalar default 2.0 is build-time data, a const array like an observed defined by a `const` literal; `r[i] = p[i + 1]` on the last cell reads one past the end. A binding that lowers the broadcast to a run-time observed and applies the state gather's zero ghost reads 0.",
-      "skip_bindings": {
-        "python": "Python's simulation gather has no const-array rule for a broadcast parameter: the read past the end surfaces as a bare NumPy IndexError, not E_TREEWALK_CONSTARRAY_OOB."
-      }
+      "note": "a parameter `p` over `k` (4 cells) with the scalar default 2.0 is build-time data, a const array like an observed defined by a `const` literal; `r[i] = p[i + 1]` on the last cell reads one past the end. A binding that lowers the broadcast to a run-time observed and applies the state gather's zero ghost reads 0."
     }
   ]
 }
