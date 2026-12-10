@@ -1191,7 +1191,8 @@ end
                 ["M.y[$i]" => 0.0 for i in 1:4]...
             )
             fo, u0, p, _, _ = _de_halo_build(doc, ics)
-            fi!, _, _, _, _ = _de_halo_build(doc, ics; form = :inplace)
+            fi!, u0i, _, _, _ = _de_halo_build(doc, ics; form = :inplace, batch = false)
+            @test u0 == u0i
             d, _ = _de_compare("counted box, n = $n", fo, fi!, p, [(u0, 0.0)])
             @test get(d.stats, :counted_reduce_box, 0) == 1
             @test get(d.stats, :reduce, 0) == 1
