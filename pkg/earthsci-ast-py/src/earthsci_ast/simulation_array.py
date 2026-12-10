@@ -114,27 +114,23 @@ def _saveat_times(saveat: Any, t0: float, t1: float) -> np.ndarray | None:
     """The output grid ``saveat`` names (API_SPEC §4), or ``None`` when the
     caller named none.
 
-    ``saveat`` is either the times themselves or a scalar output STEP measured
-    from ``t0``; either way the result is clipped to ``[t0, t1]``, sorted and
-    de-duplicated. One definition, because every pathway that can honour
-    ``saveat`` has to honour the SAME thing, and the two STATELESS paths did
-    not. The scalar engine's
-    (:func:`~earthsci_ast.simulation_scalar._simulate_scalar`) ignored
-    ``saveat`` outright, so an inline test asserting an algebraic quantity at a
-    time off its 1001-node sampling grid was reported as "no saved state at
-    t=...". The array engine's (:func:`_simulate_observeds_only`) read the
-    request literally instead — a one-element sequence as a time rather than a
-    step, and times outside the span returned as asked — so one ``saveat`` had
-    two answers depending on which engine a document routed to. Both now come
-    through here.
+    A sequence supplies explicit times, clipped to ``[t0, t1]``, sorted and
+    de-duplicated. A scalar supplies a positive output step measured from
+    ``t0`` and includes both endpoints, even when the step does not divide the
+    span evenly.
     """
     if saveat is None:
         return None
-    arr = np.atleast_1d(np.asarray(saveat, dtype=float))
-    if arr.size == 1 and float(arr[0]) > 0.0:
-        step = float(arr[0])
-        n_steps = int(np.floor((t1 - t0) / step + 1e-9))
-        arr = t0 + step * np.arange(n_steps + 1, dtype=float)
+    arr = np.asarray(saveat, dtype=float)
+    if arr.ndim == 0:
+        step = float(arr)
+        if not np.isfinite(step) or step <= 0.0:
+            raise ValueError("saveat step must be finite and positive")
+        n_steps = int(np.floor((t1 - t0) / step))
+        interior = t0 + step * np.arange(1, n_steps + 1, dtype=float)
+        # Replace a final step rounded one ULP below the endpoint with t1.
+        interior = interior[interior < np.nextafter(t1, t0)]
+        arr = np.concatenate(([t0], interior, [t1]))
     return np.unique(arr[(arr >= t0) & (arr <= t1)])
 
 
@@ -3925,16 +3921,8 @@ def _simulate_observeds_only(
     """
     t0, t1 = float(tspan[0]), float(tspan[1])
     # ``saveat`` resolves through the SAME helper as every other pathway that
-    # honours it (:func:`_saveat_times`, and through it the dense path here and
-    # the scalar engine's own stateless path). This branch used to read the
-    # request literally — a one-element sequence as one TIME rather than as the
-    # output STEP API_SPEC §4 defines it, and times outside ``tspan`` returned
-    # as asked — so the answer to one ``saveat`` depended on which engine the
-    # document happened to route to, which is the one thing a document must not
-    # be able to notice. Clipping to the span is the visible part of the
-    # change: an algebraic body can be evaluated at any time at all, but the
-    # run was asked for ``tspan`` and the trajectory it returns is over
-    # ``tspan``.
+    # honours it: an algebraic body can be evaluated at any time, but its
+    # trajectory is restricted to the requested span.
     requested = _saveat_times(saveat, t0, t1)
     if requested is not None and requested.size:
         t_out = requested

@@ -108,30 +108,18 @@ def test_parameter_overrides_reach_the_static_fields():
 
 @pytest.mark.parametrize("compiler,expected_engine", COMPILERS)
 def test_saveat_reads_the_same_under_both_compilers(compiler, expected_engine):
-    """One ``saveat``, one answer, whichever compiler built the document.
-
-    A state-free document is answered by the NumPy machinery under ``native``
-    and by the lambdified SymPy form under ``sympy``, so the two must read a
-    ``saveat`` identically or the request means different things for reasons the
-    document cannot see. They did not: the array engine's observed-only
-    path read the sequence literally, while everything else in this package
-    resolves it through ``_saveat_times`` — which reads a ONE-element positive
-    sequence as an output STEP measured from the span start (API_SPEC §4) and
-    clips the result to the span.
-
-    Sabotage check: restore the literal reading in ``_simulate_observeds_only``
-    (``t_out = np.asarray(sorted(saveat_list))``) and the array case of both
-    assertions below fails — the first with the single node ``[2.0]``, the
-    second with the out-of-span times ``[-1.0, 3.0, 99.0]`` returned as asked.
-    """
+    """The stateless scalar and array engines use the same output grid."""
     prob = esm_problem(str(ONE_COMPONENT), (0.0, 6.0), compiler=compiler)
     assert prob.engine == expected_engine
     assert not prob.flat.state_variables
 
-    # A one-element positive sequence is an output STEP from ``tspan[0]``.
-    stepped = solve(prob, saveat=[2.0])
+    single = solve(prob, saveat=[2.0])
+    assert single.retcode == ReturnCode.Success
+    np.testing.assert_array_equal(single.t, [2.0])
+
+    stepped = solve(prob, saveat=2.5)
     assert stepped.retcode == ReturnCode.Success
-    np.testing.assert_allclose(stepped.t, [0.0, 2.0, 4.0, 6.0])
+    np.testing.assert_array_equal(stepped.t, [0.0, 2.5, 5.0, 6.0])
 
     # Times outside the span are clipped away, however evaluable the observed
     # bodies are there: the run was asked for ``tspan``.
