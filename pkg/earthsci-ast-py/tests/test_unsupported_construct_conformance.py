@@ -39,12 +39,14 @@ MANIFEST = _load_manifest()
 CASES = MANIFEST["cases"]
 REFUSALS = [c for c in CASES if c["expect"] == "refuse"]
 CONTROLS = [c for c in CASES if c["expect"] == "run"]
-EVALUATORS = {"array": "Python array interpreter", "scalar": "Python scalar interpreter"}
 
 
 def test_the_manifest_names_the_registered_code():
     assert MANIFEST["code"] == UNSUPPORTED_CONSTRUCT == UnsupportedConstructError.code
     assert REFUSALS and CONTROLS
+    for case in REFUSALS:
+        assert set(case["evaluators"]) == set(MANIFEST["bindings"]), case["id"]
+        assert all(isinstance(name, str) and name for name in case["evaluators"].values())
 
 
 @pytest.mark.parametrize("case", REFUSALS, ids=[c["id"] for c in REFUSALS])
@@ -55,7 +57,7 @@ def test_the_build_refuses_the_construct(case):
     err = info.value
     assert err.code == UNSUPPORTED_CONSTRUCT
     assert err.construct == case["construct"]
-    assert err.evaluator == EVALUATORS[case["evaluator_path"]]
+    assert err.evaluator == case["evaluators"]["python"]
     assert str(err).startswith(f"{UNSUPPORTED_CONSTRUCT}: {case['construct']}")
 
 
@@ -69,7 +71,7 @@ def test_inline_tests_report_the_refusal_rather_than_a_number(case):
         assert r.passed is False, f"{case['id']}: {r.message}"
         assert r.actual is None, f"{case['id']}: produced {r.actual!r}: {r.message}"
         assert f"{UNSUPPORTED_CONSTRUCT}: {case['construct']}" in r.message
-        assert EVALUATORS[case["evaluator_path"]] in r.message
+        assert case["evaluators"]["python"] in r.message
 
 
 @pytest.mark.parametrize("case", CONTROLS, ids=[c["id"] for c in CONTROLS])
