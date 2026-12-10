@@ -91,6 +91,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+The Rust diffsol backend defaults to the implicit BDF solver, including for
+documents with `"solver": {"stiffness": "high"}`. The stiffness hint leaves
+the selected algorithm in place. Library callers can select another method
+through `SolveOptions::alg`. The `solver.abstol` and `solver.reltol` fields
+supply integration tolerances when the caller leaves them unset.
+
 ### CLI
 
 ```bash
