@@ -100,11 +100,6 @@ use xla::{ArrayElement, ElementType, PrimitiveType, XlaBuilder, XlaComputation, 
 /// comparison per key.
 const COUNT_SEARCH_MIN: usize = 64;
 
-/// The most terms one `reduce` folds along a MAJOR axis
-/// ([`Emitter::emit_major_reduce`]); a longer axis is folded as chunks of at
-/// most this many, combined in order.
-const MAJOR_REDUCE_CHUNK: usize = 6;
-
 const RECURRENCE_REFUSAL: &str = "a causal self-reference (recurrence, esm-spec §4.3.1.1) is a \
      sequential sweep whose self-read fails closed at run time; this emitter lowers neither \
      the ordered per-cell loop nor a channel for that fault, so the model is refused \
@@ -649,6 +644,54 @@ enum FaultCheckKind {
 }
 
 type FaultChecks = Rc<RefCell<Vec<FaultCheck>>>;
+
+/// The most terms one `reduce` folds along a MINOR axis ([`chunked_axis`]).
+const REDUCE_CHUNK: usize = 32;
+
+/// The most terms one `reduce` folds along a MAJOR axis ([`chunked_axis`]).
+const MAJOR_REDUCE_CHUNK: usize = 6;
+
+/// The one chunking policy for an [`Instr::Reduce`]: `Some((axis, step))`
+/// when a single-axis reduction is folded as chunks of at most `step` terms
+/// along `axis` ([`Emitter::chunked_reduce`]), `None` for one `reduce`.
+///
+/// The rule depends on where the folded axis sits, because XLA:CPU emits a
+/// fused `reduce` as a loop over the output elements with the folded axis
+/// innermost:
+///
+/// * **A MAJOR axis** (a non-trivial axis after it) is then read at a stride
+///   of the whole trailing box. That is the common case in an axis-reversed
+///   program ([`TapeProgram::col_major`]), where a contraction's summed index,
+///   logically last, becomes the first axis (a constant-triangular cumulative
+///   integral, or a data-dependent overlap contraction such as WSM6
+///   sedimentation's). Any operator is chunked, in chunks of
+///   [`MAJOR_REDUCE_CHUNK`]: short chunks keep each output element's strided
+///   walk short and let XLA vectorize the chunk reductions along the trailing
+///   axes, with the chunk's producer still fused in. Shorter and longer
+///   chunks, and an ordered or pairwise fold of single planes, were each
+///   slower on some document of the 3-D WRF storm.
+/// * **A MINOR axis** is read contiguously, and the only cost is XLA:CPU
+///   rewriting a reduction longer than its tree window (32) as a
+///   reduce-window then a reduce: no producer fuses into the reduce-window,
+///   so a masked contraction's whole source box is written out and read
+///   back. Only sums longer than [`REDUCE_CHUNK`] are chunked, as near-equal
+///   chunks of at most that many: on the same storm, chunking the `Max`
+///   reductions of WSM6 sedimentation (then a minor axis) slowed that kernel
+///   down, while chunked sums sped the acoustic step's cumulative integral
+///   up.
+fn chunked_axis(op: BinCode, axes: &[u8], have: &[usize]) -> Option<(usize, usize)> {
+    let [ax] = axes else { return None };
+    let ax = *ax as usize;
+    let len = have[ax];
+    let major = have[ax + 1..].iter().product::<usize>() > 1;
+    if major {
+        (len > MAJOR_REDUCE_CHUNK).then_some((ax, MAJOR_REDUCE_CHUNK))
+    } else if matches!(op, BinCode::Add) && len > REDUCE_CHUNK {
+        Some((ax, len.div_ceil(len.div_ceil(REDUCE_CHUNK))))
+    } else {
+        None
+    }
+}
 
 /// The axes a row-major array over `dims` varies along, and its values on
 /// them: element-wise (bitwise) equal to its first slice along every other
@@ -1880,49 +1923,16 @@ impl<'a> Emitter<'a> {
                         &src_shape[..]
                     )));
                 }
-                if let Some(v) = self.emit_major_reduce(*op, *init, &s, &have, axes)? {
-                    self.define(*out, v);
-                    return Ok(());
-                }
-                let comp = self.reduce_computation(*op)?;
                 let init_op = self.c(*init)?;
-                let dims: Vec<i64> = axes.iter().map(|&a| a as i64).collect();
-                // XLA:CPU rewrites a reduction longer than its tree window
-                // (32) as a reduce-window then a reduce, and no producer
-                // fuses into the reduce-window: a masked contraction's whole
-                // source box is then written out and read back. Folding a long
-                // single axis as chunks of at most 32 keeps each chunk's
-                // producer fused into its reduce; the partial results combine
-                // in chunk order.
-                const CHUNK: usize = 32;
-                // Only sums are chunked: measured on the 3-D storm, chunking
-                // the `Max` reductions of WSM6 sedimentation made that kernel
-                // 1.4x slower, while chunked sums sped the acoustic step's
-                // cumulative integral up by 1.35x.
-                let v = if matches!(op, BinCode::Add) && axes.len() == 1 && have[axes[0] as usize] > CHUNK {
-                    let ax = axes[0] as usize;
-                    let len = have[ax];
-                    let pieces = len.div_ceil(CHUNK);
-                    let step = len.div_ceil(pieces);
-                    let mut acc: Option<XlaOp> = None;
-                    let mut lo = 0usize;
-                    while lo < len {
-                        let hi = (lo + step).min(len);
-                        let kernel = self.reduce_computation(*op)?;
-                        let part = self.wrap(
-                            s.slice_in_dim(lo as i64, hi as i64, 1, ax as i64)
-                                .and_then(|c| c.reduce(init_op.clone(), kernel, &dims, false)),
-                            "reduce: chunk",
-                        )?;
-                        acc = Some(match acc {
-                            None => part,
-                            Some(a) => self.bin(*op, &a, &part)?,
-                        });
-                        lo = hi;
+                let v = match chunked_axis(*op, axes, &have) {
+                    Some((ax, step)) => self.chunked_reduce(*op, &s, ax, step, &have, &init_op)?,
+                    None => {
+                        let dims: Vec<i64> = axes.iter().map(|&a| a as i64).collect();
+                        self.wrap(
+                            s.reduce(init_op, self.reduce_computation(*op)?, &dims, false),
+                            "reduce",
+                        )?
                     }
-                    acc.expect("at least one chunk")
-                } else {
-                    self.wrap(s.reduce(init_op, comp, &dims, false), "reduce")?
                 };
                 // `keep_dims = false` drops exactly `axes`, which is how the
                 // tape defines the output box; check rather than trust.
@@ -2917,62 +2927,39 @@ impl<'a> Emitter<'a> {
         Ok(())
     }
 
-    /// Lower a single-axis [`Instr::Reduce`] over a MAJOR axis (one with a
-    /// non-trivial axis after it) as `reduce`s over chunks of at most
-    /// [`MAJOR_REDUCE_CHUNK`] terms along it, combined in ascending chunk
-    /// order. `None` when the reduction is not of that kind or the axis is no
-    /// longer than one chunk; the caller then emits it as before.
+    /// The fold of `s` by `op` along `ax` (of length `have[ax]`) as chunks
+    /// of at most `step` terms, whose partial results combine in ascending
+    /// chunk order. [`chunked_axis`] says when and why. The chunking regroups
+    /// the fold, which no `reduce` here pins anyway (module docs).
     ///
-    /// XLA:CPU emits a fused `reduce` as a loop over the output elements with
-    /// the folded axis innermost, so a major folded axis is read at a stride
-    /// of the whole trailing box. That is the common case in an axis-reversed
-    /// program ([`TapeProgram::col_major`]), where a contraction's summed
-    /// index, logically last, becomes the first axis: a constant-triangular
-    /// cumulative integral or a data-dependent overlap contraction such as
-    /// WSM6 sedimentation's (`f64[40,41,40,40]` folded over axis 0). Short
-    /// chunks keep each output element's strided walk short and let XLA
-    /// vectorize the chunk reductions along the trailing axes, with the
-    /// chunk's producer still fused in. Measured in the 3-D WRF storm, against
-    /// one `reduce` (or the 32-term chunks below) over the major axis:
-    /// sedimentation 149 -> 68 ms per call, the acoustic step's right-hand
-    /// side 10.4 -> 8.0 ms; 2-, 3-, 4-, 5- and 8-term chunks and an ordered or
-    /// pairwise fold of single planes were each slower on some document.
-    ///
-    /// Like any `reduce` here this pins no association (module docs).
-    fn emit_major_reduce(
+    /// The `xla` crate's `reduce` consumes its kernel and an
+    /// [`XlaComputation`] cannot be cloned, so each chunk takes a kernel of
+    /// its own.
+    fn chunked_reduce(
         &self,
         op: BinCode,
-        init: f64,
-        src: &XlaOp,
-        dims: &[usize],
-        axes: &[u8],
-    ) -> R<Option<XlaOp>> {
-        let [ax] = axes else { return Ok(None) };
-        let ax = *ax as usize;
-        let len = dims[ax];
-        let trailing: usize = dims[ax + 1..].iter().product();
-        if trailing <= 1 || len <= MAJOR_REDUCE_CHUNK {
-            return Ok(None);
-        }
-        let init_op = self.c(init)?;
-        let fold = [ax as i64];
+        s: &XlaOp,
+        ax: usize,
+        step: usize,
+        have: &[usize],
+        init: &XlaOp,
+    ) -> R<XlaOp> {
+        let len = have[ax];
         let mut acc: Option<XlaOp> = None;
-        let mut lo = 0usize;
-        while lo < len {
-            let hi = (lo + MAJOR_REDUCE_CHUNK).min(len);
+        for lo in (0..len).step_by(step) {
+            let hi = (lo + step).min(len);
             let kernel = self.reduce_computation(op)?;
             let part = self.wrap(
-                src.slice_in_dim(lo as i64, hi as i64, 1, ax as i64)
-                    .and_then(|p| p.reduce(init_op.clone(), kernel, &fold, false)),
-                "major reduce: chunk",
+                s.slice_in_dim(lo as i64, hi as i64, 1, ax as i64)
+                    .and_then(|c| c.reduce(init.clone(), kernel, &[ax as i64], false)),
+                "reduce: chunk",
             )?;
             acc = Some(match acc {
                 None => part,
                 Some(a) => self.bin(op, &a, &part)?,
             });
-            lo = hi;
         }
-        Ok(acc)
+        acc.ok_or_else(|| self.err("chunked reduce over an empty axis"))
     }
 
     /// The scalar `(a, b) -> kernel(op)(a, b)` sub-computation an

@@ -641,8 +641,9 @@ impl ArrayCompiled {
     }
 
     /// [`Self::build_tape_opts`] with the state-layout alignment
-    /// ([`layout`]) explicitly on/off. The XLA emitter builds with it off: it
-    /// lowers logical boxes.
+    /// ([`layout`]) explicitly on/off. The native executor and the XLA
+    /// emitter both build with it on; off is for tests that compare the two
+    /// layouts.
     pub(crate) fn build_tape_layout(
         &self,
         discrete_forcing: &HashSet<String>,
