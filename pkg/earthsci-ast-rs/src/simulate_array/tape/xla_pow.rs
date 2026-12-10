@@ -1,16 +1,18 @@
 //! `x ^ c` for a build-time constant exponent `c`, without XLA's `power`.
 //!
 //! XLA:CPU lowers `power` to one scalar call of the C library's `pow` per
-//! element (about 28 ns on the storm's host, against well under 1 ns for a
-//! vectorized multiply and about 2 ns for a `sqrt`). Most exponents a model
+//! element, an order of magnitude or more slower than a vectorized multiply,
+//! divide or `sqrt`. Most exponents a model
 //! writes are constants, and most of those are integers or multiples of a
 //! quarter — `x^1.5`, `x^0.25`, `x^0.75` in bulk-microphysics fall speeds and
 //! moments. Those have spellings in a few correctly rounded operations:
 //!
-//! * `c = n` (integer, `1 <= |n| <= MAX_INT`): repeated squaring, then one
-//!   reciprocal when `c < 0`;
+//! * `c = n` (integer, `1 <= |n| <= MAX_INT`): repeated squaring;
 //! * `c = n + q`, `q` in {1/4, 1/2, 3/4}: `x^n * sqrt(x)` / `* sqrt(sqrt(x))`
-//!   / `* sqrt(x)*sqrt(sqrt(x))`, then one reciprocal when `c < 0`.
+//!   / `* sqrt(x)*sqrt(sqrt(x))`;
+//!
+//! and for `c < 0` one reciprocal: of the base, `(1/x)^|c|`, when `|c| >= 1`,
+//! and of the result, `1 / x^|c|`, when `|c| < 1` (see "Range" for why).
 //!
 //! Every exponent of any other form, and every exponent not known at build
 //! time, keeps XLA's `power`.
@@ -18,31 +20,48 @@
 //! ## Accuracy
 //!
 //! `pow` is within about half an ulp. Each rounding here adds at most half
-//! an ulp of relative error, and a squaring doubles what its operand already
-//! carries, so `x^n` by repeated squaring is within about `(n - 1)/2` ulp and
-//! each square root, the final product and the reciprocal add half an ulp
-//! more. `MAX_INT = 4` keeps every plan within a few ulp of `pow` (the test
-//! below checks 6 ulp, counted in the result's binade, over 20,000 bases per
-//! exponent); a larger integer part would let the squarings' error grow. That is the same kind of
-//! difference the emitter already accepts against the interpreter (XLA's
-//! `exp`/`log`/`pow` are not Rust's libm; the `transcendental` tolerance
-//! class is rtol 1e-12), and XLA's own algebraic simplifier already rewrites
-//! `x^2` to `x*x` the same way.
+//! an ulp of relative error, and raising a value to the power `k` multiplies
+//! the relative error it already carries by `k`: `x^n` by repeated squaring
+//! is within about `(n - 1)/2` ulp, each square root, the final product and
+//! a final reciprocal add half an ulp more, and a reciprocal taken first
+//! carries its half ulp times `|c|` into the result. `MAX_INT = 4` keeps every
+//! plan within several ulp of `pow` (the test below checks 8 ulp, counted in
+//! the result's binade, over 40,000 bases per exponent); a larger integer
+//! part would let the squarings' error grow. So this lane differs from
+//! `pow` (which the native lanes and the Julia XLA lane call) by up to a few
+//! units in the last place: the same kind of difference the emitter already
+//! accepts against the interpreter (XLA's `exp`/`log`/`pow` are not Rust's
+//! libm; the `transcendental` tolerance class is rtol 1e-12), and XLA's own
+//! algebraic simplifier already rewrites `x^2` to `x*x` the same way.
 //!
-//! No intermediate overflows or underflows where the result does not: for
-//! `|x| > 1` every partial power is at most the result, and for `|x| < 1` at
-//! least it.
+//! ## Range
+//!
+//! XLA:CPU flushes subnormal values to zero, so an intermediate that leaves
+//! the normal range where the result does not would change the result. With
+//! the base `b` (`x`, or `1/x`) raised to `|c|`, every partial power is
+//! `b^k` for some `0 < k <= |c|`: at most the result when `|b| > 1` and at
+//! least it when `|b| < 1`, so none overflows or underflows unless the
+//! result does. The reciprocal is what needs placing:
+//!
+//! * `|c| >= 1`: `1 / x^|c|` would underflow `x^|c|` to a subnormal (flushed
+//!   to zero, so `+inf`) for `|x|` small enough that the result is still
+//!   finite (`x = 1e-77, c = -4` gives `pow = 1.0e308`). `(1/x)^|c|` has no
+//!   such gap: `1/x` is subnormal only for `|x| > 2^1022`, where the result
+//!   `|x|^c <= 2^-1022` is subnormal or zero itself.
+//! * `|c| < 1`: `1/x` would be subnormal for `|x| > 2^1022` where the result
+//!   (`1.7e308 ^ -0.25 = 8.7e-78`) is normal; but `x^|c|` stays normal for
+//!   every normal `x`, so the reciprocal goes last.
 //!
 //! ## IEEE special values
 //!
 //! An integer exponent's product reproduces `pow` on every special operand
-//! (signed zeros, infinities, NaN, negative bases) by itself. With a quarter
-//! or half, `sqrt` differs from `pow` at two operands: `sqrt(-0) = -0` where
-//! `pow(-0, c) = +0` (or `+inf` for `c < 0`), and `sqrt(-inf) = NaN` where
-//! `pow(-inf, c) = +inf` (or `+0`). The base is replaced by `|x|` exactly
-//! there, so the result agrees with `pow` on every special operand; a
-//! negative finite base still gives NaN through `sqrt`, as `pow` does for a
-//! non-integer exponent.
+//! (signed zeros, infinities, NaN, negative bases) by itself. For a
+//! non-integer exponent `pow` is NaN at a negative finite base and otherwise
+//! its value at `|x|`; `sqrt` alone would differ at `-0` (`sqrt(-0) = -0`)
+//! and `-inf` (NaN). So the powers are taken of `|x|` (or `|1/x|`) and a
+//! negative finite `x` is mapped to NaN by a select, read from `x` itself
+//! (`1/x` of a huge negative `x` is a flushed `-0`). The result agrees with
+//! `pow` on every special operand.
 
 use xla::XlaOp;
 
@@ -113,38 +132,52 @@ fn int_pow(x: &XlaOp, n: u32) -> xla::Result<XlaOp> {
     Ok(acc.expect("n >= 1 sets a bit"))
 }
 
+/// `|b| ^ (quarters/4)`, `quarters` in 1..=3.
+fn quarter_pow(b: &XlaOp, quarters: u32) -> xla::Result<XlaOp> {
+    let s = b.sqrt()?;
+    Ok(match quarters {
+        1 => s.sqrt()?,
+        2 => s,
+        3 => {
+            let q = s.sqrt()?;
+            s.mul_(&q)?
+        }
+        _ => unreachable!("quarters < 4"),
+    })
+}
+
 /// Emit `x ^ c` by `plan` (see the module docs).
 pub(crate) fn emit(x: &XlaOp, p: PowPlan) -> xla::Result<XlaOp> {
-    let r = if p.quarters == 0 {
-        int_pow(x, p.n)?
+    let recip_first = p.recip && p.n >= 1;
+    let b = if recip_first {
+        splat(x, 1.0)?.div_(x)?
     } else {
-        // pow's value at -0 and -inf for a non-integer exponent is its value
-        // at +0 and +inf.
-        let zero = splat(x, 0.0)?;
-        let ninf = splat(x, f64::NEG_INFINITY)?;
-        let edge = x.eq(&zero)?.or(&x.eq(&ninf)?)?;
-        let xs = edge.select(&x.abs()?, x)?;
-        let s = xs.sqrt()?;
-        let frac = match p.quarters {
-            1 => s.sqrt()?,
-            2 => s,
-            3 => {
-                let q = s.sqrt()?;
-                s.mul_(&q)?
-            }
-            _ => unreachable!("quarters < 4"),
-        };
-        if p.n == 0 {
-            frac
-        } else {
-            int_pow(&xs, p.n)?.mul_(&frac)?
-        }
+        x.clone()
     };
-    if p.recip {
-        splat(x, 1.0)?.div_(&r)
-    } else {
-        Ok(r)
+    if p.quarters == 0 {
+        let r = int_pow(&b, p.n)?;
+        return if p.recip && !recip_first {
+            splat(x, 1.0)?.div_(&r)
+        } else {
+            Ok(r)
+        };
     }
+    // A non-integer exponent: pow's value at every base but a negative
+    // finite one is its value at `|x|`, and NaN at a negative finite one.
+    // The test reads `x`, not `b`: `1/x` of a huge negative `x` flushes to
+    // `-0`.
+    let a = b.abs()?;
+    let mut r = quarter_pow(&a, p.quarters)?;
+    if p.n >= 1 {
+        r = int_pow(&a, p.n)?.mul_(&r)?;
+    }
+    if p.recip && !recip_first {
+        r = splat(x, 1.0)?.div_(&r)?;
+    }
+    let neg = x
+        .lt(&splat(x, 0.0)?)?
+        .and(&x.gt(&splat(x, f64::NEG_INFINITY)?)?)?;
+    neg.select(&splat(x, f64::NAN)?, &r)
 }
 
 #[cfg(test)]
@@ -209,7 +242,8 @@ mod tests {
     }
 
     /// Every plan against libm's `pow`: within a few ulp on random normal
-    /// bases of both signs over many binades, and bit-identical (signs of
+    /// bases of both signs over every binade, finite wherever `pow` is (the
+    /// negative exponents whose `x^|c|` is subnormal), and bit-identical (signs of
     /// zero included) on every special operand.
     #[test]
     fn matches_pow_within_a_few_ulp_and_on_special_operands() {
@@ -231,14 +265,34 @@ mod tests {
             -0.5,
             f64::MIN_POSITIVE,
             f64::MAX,
+            // `x^|c|` subnormal while `x^c` is finite (c <= -1), and the
+            // other side of the range.
+            1e-77,
+            1.2e-77,
+            -1e-77,
+            2e-103,
+            1e-62,
+            3e-155,
+            1.7e308,
+            1.5 * 2f64.powi(1022),
+            2f64.powi(-1022) * 1.5,
+            2f64.powi(-255),
+            2f64.powi(256),
         ];
         let mut seed = 0x9e3779b97f4a7c15u64;
-        for _ in 0..20000 {
+        for k in 0..40000 {
             seed = seed
                 .wrapping_mul(6364136223846793005)
                 .wrapping_add(1442695040888963407);
             let m = 1.0 + (seed >> 11) as f64 / (1u64 << 53) as f64;
-            let e = ((seed >> 3) % 120) as i32 - 60;
+            // Half the bases over 120 binades around 1, half over every
+            // normal binade (where most results overflow or underflow, and
+            // those near the edges must still match).
+            let e = if k % 2 == 0 {
+                ((seed >> 3) % 120) as i32 - 60
+            } else {
+                ((seed >> 3) % 2046) as i32 - 1022
+            };
             let s = if seed & 1 == 1 { -1.0 } else { 1.0 };
             xs.push(s * m * 2f64.powi(e));
         }
@@ -277,6 +331,9 @@ mod tests {
             for (i, &xi) in xs.iter().enumerate() {
                 let want = xi.powf(c);
                 let g = got[i];
+                if (xi == 1e-77 || xi == 1.2e-77) && (c == -4.0 || c == -3.75) {
+                    eprintln!("{xi:e}^{c} = {g:e}, pow gives {want:e}");
+                }
                 // XLA:CPU flushes subnormal results to zero.
                 if want != 0.0 && want.abs() < f64::MIN_POSITIVE {
                     continue;
@@ -292,7 +349,7 @@ mod tests {
                         "special operand: {xi:e}^{c} = {g:e}, pow gives {want:e}"
                     );
                 } else {
-                    assert!(u <= 6, "{xi:e}^{c}: {g:e} vs pow {want:e} ({u} ulp)");
+                    assert!(u <= 8, "{xi:e}^{c}: {g:e} vs pow {want:e} ({u} ulp)");
                     worst = worst.max(u);
                 }
             }
