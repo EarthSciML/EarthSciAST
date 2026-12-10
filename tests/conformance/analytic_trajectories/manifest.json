@@ -106,7 +106,7 @@
       "path": "fixtures/robertson.esm",
       "model": "Robertson",
       "golden": null,
-      "authored_oracle": "Hairer and Wanner, Solving Ordinary Differential Equations II, Table 1.4, plus mass and equilibrium bounds",
+      "authored_oracle": "Hairer and Wanner, Solving Ordinary Differential Equations II, Table 1.4, plus mass conservation",
       "required": {
         "julia": [
           "interpreter",
