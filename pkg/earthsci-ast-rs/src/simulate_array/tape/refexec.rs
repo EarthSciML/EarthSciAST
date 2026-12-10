@@ -1017,13 +1017,21 @@ fn resolve_src(
     }
 }
 
-/// Broadcast a value to `shape` (scalar fill; array must match exactly).
+/// Broadcast a value to `shape`: a scalar fills it; an array matches it
+/// exactly, or (a narrow build-time value, `super::narrow`) has the same
+/// rank with extent 1 along the axes it is broadcast over.
 fn to_shape(v: &RefVal, shape: &[usize]) -> ArrayD<f64> {
     match v {
         RefVal::Scalar(s) => ArrayD::from_elem(IxDyn(shape), *s),
+        RefVal::Arr(a) if a.shape() == shape => a.clone(),
         RefVal::Arr(a) => {
-            assert_eq!(a.shape(), shape, "operand shape");
-            a.clone()
+            assert!(
+                a.ndim() == shape.len()
+                    && a.shape().iter().zip(shape).all(|(&n, &m)| n == m || n == 1),
+                "operand shape {:?} read over {shape:?}",
+                a.shape()
+            );
+            a.broadcast(IxDyn(shape)).expect("broadcastable").to_owned()
         }
     }
 }
