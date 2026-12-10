@@ -78,6 +78,9 @@ recognised set is:
 > `cf` `ic` `rhs` `lhs` `cse` `faq` `api` `http` `https` `uuid` `csv` `ascii`
 > `html` `cli` `mtk` `ml` `db` `os` `ip` `tls`
 
+A plural initialism uppercases the stem and keeps the trailing `s` lowercase,
+as in `DeriveODEs` and `URLs`.
+
 Every other binding **may** uppercase an embedded initialism but is not required
 to: `AstExpr` and `ASTExpr` are both conforming Julia, `EsmFile` and `ESMFile`
 both conforming Python. Pick one per binding and stay consistent. TypeScript's

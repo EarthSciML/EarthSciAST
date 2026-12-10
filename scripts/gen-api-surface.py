@@ -213,6 +213,8 @@ def _pascal(tokens: list[str], go: bool) -> str:
     for t in tokens:
         if go and t in INITIALISMS:
             out.append(t.upper())
+        elif go and t.endswith("s") and t[:-1] in INITIALISMS:
+            out.append(t[:-1].upper() + "s")
         else:
             out.append(t[:1].upper() + t[1:])
     return "".join(out)
