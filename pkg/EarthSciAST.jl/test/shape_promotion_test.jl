@@ -355,3 +355,29 @@ end
         flat_of(chain(Any[]; rhs = inline))
     )
 end
+
+
+@testset "shaped observed aliases a state whose indexed derivative fixes its extent" begin
+    rhs = 2.0
+    variable = Dict("type" => "unknown", "default" => 1.0)
+    read = Dict("op" => "index", "args" => Any["state", "i"])
+    lhs = Dict{String, Any}(
+        "op" => "faq", "args" => [], "output_idx" => ["i"], "ranges" => Dict("i" => [1, 3]),
+        "expr" => Dict("op" => "D", "args" => [read], "wrt" => "t")
+    )
+    doc = Dict{String, Any}(
+        "esm" => "2.0.0", "metadata" => Dict("name" => "inferred_alias"),
+        "index_sets" => Dict("cells" => Dict("kind" => "interval", "size" => 3)),
+        "models" => Dict("M" => Dict(
+            "variables" => Dict(
+                "state" => variable,
+                "view" => Dict("type" => "unknown", "shape" => ["cells"])
+            ),
+            "equations" => [Dict("lhs" => lhs, "rhs" => rhs), Dict("lhs" => "view", "rhs" => "state")]
+        ))
+    )
+    for compiler in (:native, :interpreter)
+        prob = E.esm_problem(doc, (0.0, 1.0); compiler)
+        @test E.observed_field(prob, "view"; u = [3.0, 7.0, 11.0]) == [3.0, 7.0, 11.0]
+    end
+end

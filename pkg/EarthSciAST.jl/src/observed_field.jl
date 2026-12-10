@@ -518,6 +518,12 @@ function _authored_observed_body(
     # The shape `exts` was resolved from, when the caller had it from the build.
     shape === nothing || (var_shapes[String(variable)] = shape)
     arrayvars = Set{String}(n for (n, sh) in var_shapes if !isempty(sh))
+    for (n, decl) in model.variables
+        decl.shape === nothing || continue
+        if haskey(state_arrays, mname * "." * n) || haskey(state_arrays, n)
+            push!(arrayvars, n)
+        end
+    end
 
     # (1) Resolve the other observeds this body names.
     subs = Dict{String, ASTExpr}()

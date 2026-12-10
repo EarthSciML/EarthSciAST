@@ -791,6 +791,20 @@ function _fold_elementwise_array_observeds(
         return var !== nothing && name in observed_here &&
             _is_array_shape(var.shape)
     end
+    # A derivative can establish a state's array through indexed writes,
+    # even when the variable has no named axes. A shaped alias reads that
+    # state at its corresponding positions instead of broadcasting a scalar.
+    indexed_states = _detect_array_vars(equations, Set(solver_unknowns(model)), Dict{String, Float64}())
+    if !isempty(indexed_states)
+        equations = map(equations) do eq
+            lhs, rhs = eq.lhs, eq.rhs
+            lhs isa VarExpr && rhs isa VarExpr && is_array_obs(lhs.name) &&
+                rhs.name in indexed_states && model.variables[rhs.name].shape === nothing || return eq
+            shape = model.variables[lhs.name].shape
+            body = _lift_to_faq(rhs, shape, Set([rhs.name]))
+            return Equation(lhs, body; _comment = eq._comment)
+        end
+    end
     # A bare `name = rhs` algebraic definition per name (the D(state,t) equation
     # has an OpExpr lhs, so it is never a target — only its RHS is rewritten).
     defs = Dict{String, ASTExpr}()
