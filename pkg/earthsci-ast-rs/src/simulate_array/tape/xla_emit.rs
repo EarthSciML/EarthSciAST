@@ -620,6 +620,22 @@ enum FaultCheckKind {
 
 type FaultChecks = Rc<RefCell<Vec<FaultCheck>>>;
 
+/// The longest reduction axis [`Emitter::chunked_sum`] leaves whole.
+const REDUCE_CHUNK: usize = 32;
+
+/// The axis a reduction is folded along in chunks ([`Emitter::chunked_sum`]):
+/// a sum over one axis longer than [`REDUCE_CHUNK`]. Only sums are chunked:
+/// on the out-of-repo storm run that motivated it, chunking `Max`
+/// reductions slowed them down while chunking sums sped them up.
+fn chunked_axis(op: BinCode, axes: &[u8], have: &[usize]) -> Option<usize> {
+    match axes {
+        [ax] if matches!(op, BinCode::Add) && have[*ax as usize] > REDUCE_CHUNK => {
+            Some(*ax as usize)
+        }
+        _ => None,
+    }
+}
+
 /// The axes a row-major array over `dims` varies along, and its values on
 /// them: element-wise (bitwise) equal to its first slice along every other
 /// axis. Small arrays are left whole.
@@ -879,8 +895,10 @@ type R<T> = Result<T, XlaEmitError>;
 struct Emitter<'a> {
     b: &'a XlaBuilder,
     prog: &'a TapeProgram,
-    /// `u`, `p`, `t` parameters.
-    u: XlaOp,
+    /// `u`, `p`, `t` parameters. `u` is `None` in subset form
+    /// ([`SubsetIo`]), which has no whole-state parameter: a read of the
+    /// state there goes through [`Self::state_at`].
+    u: Option<XlaOp>,
     p: XlaOp,
     t: XlaOp,
     /// Per-slot SSA value; `None` until the defining instruction is emitted.
@@ -972,10 +990,6 @@ impl<'a> Emitter<'a> {
         let t = b
             .parameter(base + 1, f64::TY, &[], "t")
             .map_err(|e| XlaEmitError::new("<program>", format!("parameter t: {e}")))?;
-        // Only a called function's sub-emitter and a test read `u`
-        // directly; a subset-form program has no `u`, so `p` stands in.
-        let u = u.unwrap_or_else(|| p.clone());
-
         // The flat layout is the model's, not the tape's: a variable the tape
         // never touches still owns its slice of `du`.
         let mut var_order: Vec<(String, VarShape)> = compiled
@@ -1092,6 +1106,8 @@ impl<'a> Emitter<'a> {
             let n: usize = sv.shape.iter().product::<usize>().max(1);
             let flat = self
                 .u
+                .as_ref()
+                .ok_or_else(|| self.err("whole-state `u` read in subset form"))?
                 .slice_in_dim(off, off + n as i64, 1, 0)
                 .map_err(|e| self.err(format!("state slice for {}: {e}", sv.name)))?;
             out.push(self.state_view(sv, flat)?);
@@ -1101,19 +1117,16 @@ impl<'a> Emitter<'a> {
 
     /// A state variable's flat, column-major block relabelled row-major.
     fn state_view(&self, sv: &StateRef, flat: XlaOp) -> R<XlaOp> {
-        {
-            let op = if sv.shape.is_empty() {
-                flat.reshape(&[])
-                    .map_err(|e| self.err(format!("state reshape for {}: {e}", sv.name)))?
-            } else {
-                let rev: Vec<i64> = sv.shape.iter().rev().map(|&d| d as i64).collect();
-                let perm: Vec<i64> = (0..sv.shape.len() as i64).rev().collect();
-                flat.reshape(&rev)
-                    .and_then(|a| a.transpose(&perm))
-                    .map_err(|e| self.err(format!("state relabel for {}: {e}", sv.name)))?
-            };
-            Ok(op)
+        if sv.shape.is_empty() {
+            return flat
+                .reshape(&[])
+                .map_err(|e| self.err(format!("state reshape for {}: {e}", sv.name)));
         }
+        let rev: Vec<i64> = sv.shape.iter().rev().map(|&d| d as i64).collect();
+        let perm: Vec<i64> = (0..sv.shape.len() as i64).rev().collect();
+        flat.reshape(&rev)
+            .and_then(|a| a.transpose(&perm))
+            .map_err(|e| self.err(format!("state relabel for {}: {e}", sv.name)))
     }
 
     /// The state variable `ix` as the tape reads it. In subset form its
@@ -1831,45 +1844,14 @@ impl<'a> Emitter<'a> {
                         &src_shape[..]
                     )));
                 }
-                let comp = self.reduce_computation(*op)?;
                 let init_op = self.c(*init)?;
                 let dims: Vec<i64> = axes.iter().map(|&a| a as i64).collect();
-                // XLA:CPU rewrites a reduction longer than its tree window
-                // (32) as a reduce-window then a reduce, and no producer
-                // fuses into the reduce-window: a masked contraction's whole
-                // source box is then written out and read back. Folding a long
-                // single axis as chunks of at most 32 keeps each chunk's
-                // producer fused into its reduce; the partial results combine
-                // in chunk order.
-                const CHUNK: usize = 32;
-                // Only sums are chunked: measured on the 3-D storm, chunking
-                // the `Max` reductions of WSM6 sedimentation made that kernel
-                // 1.4x slower, while chunked sums sped the acoustic step's
-                // cumulative integral up by 1.35x.
-                let v = if matches!(op, BinCode::Add) && axes.len() == 1 && have[axes[0] as usize] > CHUNK {
-                    let ax = axes[0] as usize;
-                    let len = have[ax];
-                    let pieces = len.div_ceil(CHUNK);
-                    let step = len.div_ceil(pieces);
-                    let mut acc: Option<XlaOp> = None;
-                    let mut lo = 0usize;
-                    while lo < len {
-                        let hi = (lo + step).min(len);
-                        let kernel = self.reduce_computation(*op)?;
-                        let part = self.wrap(
-                            s.slice_in_dim(lo as i64, hi as i64, 1, ax as i64)
-                                .and_then(|c| c.reduce(init_op.clone(), kernel, &dims, false)),
-                            "reduce: chunk",
-                        )?;
-                        acc = Some(match acc {
-                            None => part,
-                            Some(a) => self.bin(*op, &a, &part)?,
-                        });
-                        lo = hi;
-                    }
-                    acc.expect("at least one chunk")
-                } else {
-                    self.wrap(s.reduce(init_op, comp, &dims, false), "reduce")?
+                let v = match chunked_axis(*op, axes, &have) {
+                    Some(ax) => self.chunked_sum(&s, ax, &have, &init_op)?,
+                    None => self.wrap(
+                        s.reduce(init_op, self.reduce_computation(*op)?, &dims, false),
+                        "reduce",
+                    )?,
                 };
                 // `keep_dims = false` drops exactly `axes`, which is how the
                 // tape defines the output box; check rather than trust.
@@ -2289,20 +2271,38 @@ impl<'a> Emitter<'a> {
     }
 
     /// Whether `slot` is `+0.0` everywhere at build time: a hoisted constant
-    /// of zeros, a fill or copy of a literal `+0.0`, or an all-zero literal
-    /// array.
+    /// of zeros, or a slot whose every definition (a branch's arms each
+    /// define it) is a fill or copy of a literal `+0.0` or of such a slot,
+    /// or an all-zero literal array. A slot any other instruction defines
+    /// (a fused group, sweep or lane block among them) is not, nor is one
+    /// reached again along a chain of copies.
     fn is_zero_slot(&self, slot: SlotId) -> bool {
+        self.is_zero_slot_from(slot, &mut HashSet::new())
+    }
+
+    fn is_zero_slot_from(&self, slot: SlotId, seen: &mut HashSet<SlotId>) -> bool {
         if self.zero_hoisted.contains(&slot) {
             return true;
         }
-        let zero = |o: &Operand| matches!(o, Operand::Lit(x) if x.to_bits() == 0);
-        // Every definition of the slot (a branch's arms each define it).
-        let mut defs = self.prog.instrs.iter().filter(|i| i.out() == Some(slot)).peekable();
-        defs.peek().is_some()
-            && defs.all(|i| match i {
-                Instr::Fill { v, .. } | Instr::Copy { a: v, .. } => {
-                    zero(v) || matches!(v, Operand::Slot(s) if *s != slot && self.is_zero_slot(*s))
-                }
+        if !seen.insert(slot) {
+            return false;
+        }
+        let tables = self.prog.slot_tables();
+        let mut defs = Vec::new();
+        for ins in &self.prog.instrs {
+            let mut defines = false;
+            ins.for_each_def(&tables, |s| defines |= s == slot);
+            if defines {
+                defs.push(ins);
+            }
+        }
+        !defs.is_empty()
+            && defs.into_iter().all(|ins| match ins {
+                Instr::Fill { v, .. } | Instr::Copy { a: v, .. } => match v {
+                    Operand::Lit(x) => x.to_bits() == 0,
+                    Operand::Slot(s) => self.is_zero_slot_from(*s, seen),
+                    _ => false,
+                },
                 Instr::ConstArray { data, .. } => self.prog.tables.const_data[*data as usize]
                     .values
                     .iter()
@@ -2877,6 +2877,40 @@ impl<'a> Emitter<'a> {
             .map_err(|e| self.err(format!("reduce kernel build: {e}")))
     }
 
+    /// The sum of `s` along `ax` (of length `have[ax]`, more than
+    /// [`REDUCE_CHUNK`]), folded as near-equal chunks of at most
+    /// [`REDUCE_CHUNK`] elements whose partial sums combine in chunk order.
+    ///
+    /// XLA:CPU rewrites a reduction longer than its tree window (32) as a
+    /// reduce-window then a reduce, and no producer fuses into the
+    /// reduce-window: a masked contraction's whole source box is then
+    /// written out and read back. Chunks of at most 32 keep each chunk's
+    /// producer fused into its own reduce. The chunking regroups the
+    /// additions, so the result may differ from an unchunked sum in the last
+    /// bits, as the reduction tolerance class allows.
+    ///
+    /// The `xla` crate's `reduce` consumes its kernel, so each chunk takes a
+    /// kernel of its own.
+    fn chunked_sum(&self, s: &XlaOp, ax: usize, have: &[usize], init: &XlaOp) -> R<XlaOp> {
+        let len = have[ax];
+        let step = len.div_ceil(len.div_ceil(REDUCE_CHUNK));
+        let mut acc: Option<XlaOp> = None;
+        for lo in (0..len).step_by(step) {
+            let hi = (lo + step).min(len);
+            let kernel = self.reduce_computation(BinCode::Add)?;
+            let part = self.wrap(
+                s.slice_in_dim(lo as i64, hi as i64, 1, ax as i64)
+                    .and_then(|c| c.reduce(init.clone(), kernel, &[ax as i64], false)),
+                "reduce: chunk",
+            )?;
+            acc = Some(match acc {
+                None => part,
+                Some(a) => self.bin(BinCode::Add, &a, &part)?,
+            });
+        }
+        acc.ok_or_else(|| self.err("chunked sum over an empty axis"))
+    }
+
     /// Lower one [`Instr::TableGather`]: the source flattened row-major, one
     /// `take` at the build-time positions, and the ghost positions selected
     /// to `+0.0`.
@@ -3091,6 +3125,44 @@ impl<'a> Emitter<'a> {
 mod tests {
     use super::*;
 
+    /// [`narrow_constant`] keeps the axes a box-sized table varies along
+    /// and the values on them, and leaves a table that varies along every
+    /// axis, or is too small to be worth it, whole.
+    #[test]
+    fn narrow_constant_keeps_the_axes_a_table_varies_along() {
+        // [level, row, col] = per-level value, invariant over the grid.
+        let dims = [4usize, 32, 40];
+        let level = |l: usize| -(l as f64) - 0.5;
+        let values: Vec<f64> = (0..dims.iter().product::<usize>())
+            .map(|i| level(i / (dims[1] * dims[2])))
+            .collect();
+        let (natural, keep) = narrow_constant(&values, &dims);
+        assert_eq!(keep, vec![0]);
+        assert_eq!(natural, (0..4).map(level).collect::<Vec<_>>());
+
+        // [node, level] mask over columns: varies along axes 0 and 2.
+        let dims = [3usize, 50, 30];
+        let mask = |n: usize, l: usize| ((n * 7 + l) % 3) as f64;
+        let values: Vec<f64> = (0..dims.iter().product::<usize>())
+            .map(|i| mask(i / (dims[1] * dims[2]), i % dims[2]))
+            .collect();
+        let (natural, keep) = narrow_constant(&values, &dims);
+        assert_eq!(keep, vec![0, 2]);
+        let want: Vec<f64> = (0..3)
+            .flat_map(|n| (0..30).map(move |l| mask(n, l)))
+            .collect();
+        assert_eq!(natural, want);
+
+        // Invariance is bitwise: a signed zero breaks it.
+        let mut signed = vec![0.0; 64 * 64];
+        signed[64 * 5] = -0.0;
+        assert_eq!(narrow_constant(&signed, &[64, 64]).1, vec![0, 1]);
+
+        // Too small, or rank 1: left whole.
+        assert_eq!(narrow_constant(&[1.0; 16], &[4, 4]).1, vec![0, 1]);
+        assert_eq!(narrow_constant(&[1.0; 5000], &[5000]).1, vec![0]);
+    }
+
     /// [`Emitter::count_search`] against a direct count, over a
     /// non-decreasing window with signed zeros (in both orders) and
     /// duplicates, for every relation, at queries on, between and outside
@@ -3142,7 +3214,13 @@ mod tests {
             let em = Emitter::new(&b, &prog, &compiled).expect("emitter");
             let kv = b.constant_r1(&keys[..]).expect("keys");
             let c = em
-                .count_search(rel, &kv, keys.len(), &[n], &em.u)
+                .count_search(
+                    rel,
+                    &kv,
+                    keys.len(),
+                    &[n],
+                    em.u.as_ref().expect("whole-state u"),
+                )
                 .expect("bisection");
             let exe = client.compile(&c.build().expect("build")).expect("compile");
             let args = [

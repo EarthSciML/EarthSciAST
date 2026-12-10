@@ -174,7 +174,10 @@ impl XlaRhs {
 
     /// Run the program: `dy = f(state, p, t)` reading the forcing set `set`.
     /// A run-time failure or a fault the checks find is returned as the
-    /// message to latch.
+    /// message to latch. With `keep_unwritten`, the rows of `dy` the
+    /// program never writes are left as they are
+    /// ([`super::RhsWorkspace::set_keep_unwritten`]).
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn eval(
         &self,
         state: &[f64],
@@ -200,10 +203,13 @@ impl XlaRhs {
                 .buffer_from_host_buffer(data, dims, None)
                 .map_err(|e| format!("XLA host-to-device copy failed: {e}"))
         };
+        // Bitwise, as for `t`: `+0.0 == -0.0` and `NaN != NaN` under `==`,
+        // so a change of sign of a zero would keep the stale buffer.
+        let same = |a: &f64, b: &f64| a.to_bits() == b.to_bits();
         let p_same = ws.p_buf.is_some()
             && ws.p.len() == self.params_len
-            && ws.p[..p.len()] == *p
-            && ws.p[p.len()..].iter().all(|&x| x == 0.0);
+            && ws.p[..p.len()].iter().zip(p).all(|(a, b)| same(a, b))
+            && ws.p[p.len()..].iter().all(|x| same(x, &0.0));
         if !p_same {
             ws.p.clear();
             ws.p.extend_from_slice(p);
@@ -243,7 +249,6 @@ impl XlaRhs {
             args.push(ws.f_buf.as_ref().expect("f buffer"));
         }
         args.extend(u_bufs.iter());
-        let t_exec = std::time::Instant::now();
         let result = self
             .exe
             .execute_b(&args)
@@ -266,7 +271,6 @@ impl XlaRhs {
         ws.out.resize(self.out_len, 0.0);
         buf.copy_raw_to_host_sync(&mut ws.out, 0)
             .map_err(|e| format!("XLA copy back failed: {e}"))?;
-        prof::add(state.len(), t_exec.elapsed().as_secs_f64());
         let mut at = 0;
         let mut next = 0;
         for &(off, n) in &self.io.outputs {
@@ -292,41 +296,169 @@ impl XlaRhs {
     }
 }
 
-/// Opt-in (`ESI_PROFILE`) totals of the time spent in `execute_b` plus the
-/// copy back, by program size, printed at exit.
-mod prof {
-    use std::collections::BTreeMap;
-    use std::sync::{Mutex, OnceLock};
-    type Table = Mutex<BTreeMap<usize, (u64, f64)>>;
-    fn table() -> Option<&'static Table> {
-        static T: OnceLock<Option<Table>> = OnceLock::new();
-        T.get_or_init(|| {
-            std::env::var_os("ESI_PROFILE").map(|_| {
-                extern "C" fn dump() {
-                    if let Some(t) = table() {
-                        let t = t.lock().unwrap();
-                        let total: f64 = t.values().map(|v| v.1).sum();
-                        eprintln!("XLA_PROFILE: {total:.3} s in execute + copy back");
-                        for (n, (c, s)) in t.iter() {
-                            eprintln!("  n_states {n:9} {c:7} calls {s:9.3} s {:8.3} ms/call", 1e3 * s / *c as f64);
-                        }
-                    }
-                }
-                unsafe extern "C" {
-                    fn atexit(f: extern "C" fn()) -> i32;
-                }
-                unsafe { atexit(dump) };
-                Mutex::new(BTreeMap::new())
-            })
-        })
-        .as_ref()
-    }
-    pub(super) fn add(n: usize, secs: f64) {
-        if let Some(t) = table() {
-            let mut t = t.lock().unwrap();
-            let e = t.entry(n).or_insert((0, 0.0));
-            e.0 += 1;
-            e.1 += secs;
+#[cfg(test)]
+mod tests {
+    use super::super::{RhsProgram, rhs_program, rhs_program_compiled};
+    use crate::{Compiler, ProblemOptions};
+    use serde_json::{Value, json};
+    use std::collections::HashMap;
+
+    /// Cells of `x`: longer than the emitter's 32-element reduction chunk.
+    const N: usize = 75;
+
+    fn available() -> bool {
+        if std::env::var_os("XLA_EXTENSION_DIR").is_none() {
+            eprintln!("SKIP: XLA_EXTENSION_DIR is unset");
+            return false;
         }
+        true
+    }
+
+    /// `x` decays, `s` integrates the sum of `x` over its `N` cells, `q`
+    /// grows at `1/g`, and `z` is held still by a literal `D(z) = 0`: the
+    /// program reads only `x`, and writes `x`, `s` and `q`. The names sort
+    /// scalars first, so the program's state layout is the model's own and
+    /// `state_reads` is known.
+    fn doc() -> Value {
+        let ai = json!({"op": "index", "args": ["x", "i"]});
+        let d = |x: Value| json!({"op": "D", "args": [x], "wrt": "t"});
+        let over_i = |lhs: Value, rhs: Value| {
+            json!({
+                "lhs": {"op": "faq", "args": [], "output_idx": ["i"],
+                        "ranges": {"i": {"from": "i"}}, "expr": lhs},
+                "rhs": {"op": "faq", "args": [], "output_idx": ["i"],
+                        "ranges": {"i": {"from": "i"}}, "expr": rhs}
+            })
+        };
+        json!({
+            "esm": "2.6.0",
+            "metadata": {"name": "xla subset form"},
+            "index_sets": {"i": {"kind": "interval", "size": N}},
+            "models": {"M": {
+                "variables": {
+                    "x": {"type": "unknown", "shape": ["i"], "default": 1.0},
+                    "z": {"type": "unknown", "shape": ["i"], "default": 1.0},
+                    "s": {"type": "unknown", "default": 0.0},
+                    "q": {"type": "unknown", "default": 0.0},
+                    "g": {"type": "parameter", "default": 1.0}
+                },
+                "equations": [
+                    over_i(d(ai.clone()), json!({"op": "-", "args": [ai.clone()]})),
+                    over_i(d(json!({"op": "index", "args": ["z", "i"]})), json!(0.0)),
+                    {"lhs": d(json!("s")), "rhs": {"op": "faq", "args": [], "output_idx": [],
+                        "reduce": "+", "ranges": {"i": {"from": "i"}}, "expr": ai}},
+                    {"lhs": d(json!("q")), "rhs": {"op": "/", "args": [1.0, "g"]}}
+                ]
+            }}
+        })
+    }
+
+    /// The `native` program and the `xla` one cut from the same problem.
+    fn programs() -> (RhsProgram, RhsProgram) {
+        let prob = crate::esm_problem(
+            crate::ProblemInput::Json(&doc()),
+            (0.0, 1.0),
+            ProblemOptions {
+                compiler: Some(Compiler::Native),
+                ..Default::default()
+            },
+        )
+        .expect("problem");
+        let native = rhs_program(&prob).expect("native program");
+        let xla = rhs_program_compiled(&prob, Compiler::Xla).expect("xla program");
+        (native, xla)
+    }
+
+    fn block(prog: &RhsProgram, name: &str) -> (usize, usize) {
+        let b = prog
+            .state_layout()
+            .iter()
+            .find(|b| b.name == name)
+            .unwrap_or_else(|| panic!("no state {name}"));
+        (b.flat_offset, b.shape.iter().product::<usize>().max(1))
+    }
+
+    /// A state whose `x` cells span several magnitudes, so a regrouped sum
+    /// of them rounds differently from a left fold.
+    fn state(prog: &RhsProgram) -> Vec<f64> {
+        let (mut u, _) = prog.default_state();
+        let (off, n) = block(prog, "M.x");
+        for k in 0..n {
+            u[off + k] = 1.0 / (k as f64 + 1.0) + 1e6 * ((k % 7) as f64);
+        }
+        u
+    }
+
+    fn eval(
+        prog: &RhsProgram,
+        ws: &mut super::super::RhsWorkspace,
+        u: &[f64],
+        p: &[f64],
+    ) -> Vec<f64> {
+        let mut du = vec![f64::NAN; u.len()];
+        prog.eval_into(u, &[], p, 0.0, &prog.default_forcing(), &mut du, ws)
+            .expect("eval");
+        du
+    }
+
+    /// The program reads only `x`'s block and leaves `z`, written only as a
+    /// literal `+0.0`, out of its output: `state_reads` names `x` alone, the
+    /// emitted outputs skip `z`, and `z`'s rows of `du` are zeroed by the
+    /// host, or left as they were under `set_keep_unwritten`.
+    #[test]
+    fn subset_form_moves_only_the_blocks_it_reads_and_writes() {
+        if !available() {
+            return;
+        }
+        let (native, xla) = programs();
+        let x = block(&xla, "M.x");
+        let z = block(&xla, "M.z");
+        assert_eq!(xla.state_reads(), Some(vec![x]));
+        assert_eq!(native.state_reads(), None);
+        let io = &xla.inner.xla.as_ref().expect("an xla program").io;
+        assert_eq!(io.inputs, vec![x]);
+        assert!(io.outputs.contains(&x));
+        assert!(!io.outputs.contains(&z), "D(z) = 0 is not an output");
+        assert_eq!(io.outputs.len(), 3, "x, s and q are written");
+
+        let u = state(&xla);
+        let p = xla.parameter_vector(&HashMap::new()).unwrap();
+        let want = eval(&native, &mut native.new_workspace(), &u, &p);
+        let mut ws = xla.new_workspace();
+        let got = eval(&xla, &mut ws, &u, &p);
+        assert!(got[z.0..z.0 + z.1].iter().all(|v| v.to_bits() == 0));
+        ws.set_keep_unwritten(true);
+        let kept = eval(&xla, &mut ws, &u, &p);
+        assert!(kept[z.0..z.0 + z.1].iter().all(|v| v.is_nan()));
+        for (k, (g, w)) in got.iter().zip(&want).enumerate() {
+            let in_z = (z.0..z.0 + z.1).contains(&k);
+            assert!(in_z || kept[k].to_bits() == g.to_bits(), "du[{k}]");
+            // The sum over `x`'s 75 cells is folded in chunks of at most 32,
+            // which regroups its additions: equal within the reduction
+            // tolerance class, not bitwise.
+            let scale = want.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+            assert!(
+                (g - w).abs() <= 1e-14 * scale + 1e-11 * w.abs(),
+                "du[{k}]: xla {g} vs native {w}"
+            );
+        }
+    }
+
+    /// A parameter that changes only in the sign of a zero reaches the
+    /// device: the cached parameter buffer is compared bitwise.
+    #[test]
+    fn a_parameter_changing_sign_of_zero_is_re_sent() {
+        if !available() {
+            return;
+        }
+        let (_, xla) = programs();
+        let (q, _) = block(&xla, "M.q");
+        let u = state(&xla);
+        let mut p = xla.parameter_vector(&HashMap::new()).unwrap();
+        let mut ws = xla.new_workspace();
+        p.iter_mut().for_each(|x| *x = 0.0);
+        assert_eq!(eval(&xla, &mut ws, &u, &p)[q], f64::INFINITY);
+        p.iter_mut().for_each(|x| *x = -0.0);
+        assert_eq!(eval(&xla, &mut ws, &u, &p)[q], f64::NEG_INFINITY);
     }
 }

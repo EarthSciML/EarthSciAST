@@ -7163,14 +7163,6 @@
       }
     },
     {
-      "name": "rhs_program_compiled",
-      "kind": "function",
-      "tier": "extension",
-      "bindings": {
-        "rust": "rhs_program_compiled"
-      }
-    },
-    {
       "name": "rhs_program_with_options",
       "kind": "function",
       "tier": "extension",
