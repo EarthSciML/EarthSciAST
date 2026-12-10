@@ -1241,7 +1241,7 @@ end
 # SILENTLY either — a document that vanishes from the result list is
 # indistinguishable from one that passed.
 _load_failure_result(path::AbstractString, err) = AssertionResult(
-    String(path), :file, "<parse>", "<load>", 0, "", NaN, NaN, nothing,
+    String(path), :file, String(path), "<load>", 0, "", NaN, NaN, nothing,
     ERROR, "load failed: $(sprint(showerror, err))", 0.0, nothing, 0.0, 0.0,
     _result_code(err)
 )
@@ -1302,9 +1302,10 @@ Keywords:
   `nothing`.
 
 A document that fails to load throws when `inputs` names a single document; in
-a batch (an iterable or a directory) it contributes one error row naming the
-path instead. `r.file` is the path each row's document was loaded from (`""`
-for an in-memory `EsmFile`).
+a batch (an iterable or a directory) it contributes one error row with
+`container_kind = :file`, `test_id = "<load>"`, and the path in both `file`
+and `container_name` (also exposed as `model`). For other rows, `file` is the
+path the document was loaded from (`""` for an in-memory `EsmFile`).
 """
 function run_inline_tests(
         inputs; model_name::Union{Nothing, AbstractString} = nothing,
