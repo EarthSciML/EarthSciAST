@@ -6672,6 +6672,195 @@
    ]
   },
   {
+   "id": "lanes_select",
+   "kind": "lanes",
+   "document": "fixtures/lanes_select.esm",
+   "selection": {
+    "writes": "all",
+    "terms": "all"
+   },
+   "lane_kind": "columns",
+   "lane_sets": [
+    "lev"
+   ],
+   "capacity": 4,
+   "batches": [
+    {
+     "id": "levels",
+     "cells": [
+      [
+       4
+      ],
+      [
+       1
+      ],
+      [
+       5
+      ],
+      [
+       1
+      ]
+     ],
+     "n": 4
+    },
+    {
+     "id": "levels_padded",
+     "cells": [
+      [
+       2
+      ],
+      [
+       3
+      ],
+      [
+       2
+      ],
+      [
+       2
+      ]
+     ],
+     "n": 2
+    }
+   ],
+   "negative_control": {
+    "batch": "levels",
+    "swap_lanes": [
+     1,
+     2
+    ]
+   },
+   "covers": [
+    "lanes",
+    "select_on_array_parameter"
+   ]
+  },
+  {
+   "id": "lanes_makearray_overwrite",
+   "kind": "lanes",
+   "document": "fixtures/lanes_makearray_overwrite.esm",
+   "selection": {
+    "writes": "all",
+    "terms": "all"
+   },
+   "lane_kind": "columns",
+   "lane_sets": [
+    "lev"
+   ],
+   "capacity": 4,
+   "batches": [
+    {
+     "id": "levels",
+     "cells": [
+      [
+       4
+      ],
+      [
+       1
+      ],
+      [
+       5
+      ],
+      [
+       1
+      ]
+     ],
+     "n": 4
+    },
+    {
+     "id": "levels_padded",
+     "cells": [
+      [
+       2
+      ],
+      [
+       3
+      ],
+      [
+       2
+      ],
+      [
+       2
+      ]
+     ],
+     "n": 2
+    }
+   ],
+   "negative_control": {
+    "batch": "levels",
+    "swap_lanes": [
+     1,
+     2
+    ]
+   },
+   "covers": [
+    "lanes",
+    "makearray_region_overwrite"
+   ]
+  },
+  {
+   "id": "lanes_recurrence_other_axis",
+   "kind": "lanes",
+   "document": "fixtures/lanes_recurrence_other_axis.esm",
+   "selection": {
+    "writes": "all",
+    "terms": "all"
+   },
+   "lane_kind": "columns",
+   "lane_sets": [
+    "lev"
+   ],
+   "capacity": 4,
+   "batches": [
+    {
+     "id": "levels",
+     "cells": [
+      [
+       4
+      ],
+      [
+       1
+      ],
+      [
+       5
+      ],
+      [
+       1
+      ]
+     ],
+     "n": 4
+    },
+    {
+     "id": "levels_padded",
+     "cells": [
+      [
+       2
+      ],
+      [
+       3
+      ],
+      [
+       2
+      ],
+      [
+       2
+      ]
+     ],
+     "n": 2
+    }
+   ],
+   "negative_control": {
+    "batch": "levels",
+    "swap_lanes": [
+     1,
+     2
+    ]
+   },
+   "covers": [
+    "lanes",
+    "recurrence_along_other_axis"
+   ]
+  },
+  {
    "id": "lanes_refuse_stencil",
    "kind": "lanes_error",
    "document": "fixtures/stencil_1d_centered.esm",

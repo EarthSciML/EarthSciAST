@@ -63,6 +63,9 @@ DOCS = {
         "document": "fixtures/lanes_time_observed_whole_domain.esm"
     },
     "lanes_scalar_model": {"document": "fixtures/lanes_scalar_model.esm"},
+    "lanes_select": {"document": "fixtures/lanes_select.esm"},
+    "lanes_makearray_overwrite": {"document": "fixtures/lanes_makearray_overwrite.esm"},
+    "lanes_recurrence_other_axis": {"document": "fixtures/lanes_recurrence_other_axis.esm"},
     "global_horizontal_sum": {"document": "fixtures/global_horizontal_sum.esm"},
     "global_scalar_state": {"document": "fixtures/global_scalar_state.esm"},
     "esd_ppm_1d_periodic": {
@@ -831,6 +834,34 @@ def lane_cases():
             "covers": ["lanes", "lanes_over_no_index_set", "per_lane_times"],
         }
     )
+    # Column lanes over one level each (the other axes whole per lane) of
+    # three rule shapes: a select between an observed of the state and zero by an array
+    # parameter, a makearray whose later region overwrites part of the first
+    # with an array faq of a shape-less observed, and a recurrence folding
+    # along an axis that is not the lane set, which each lane runs over its
+    # own cells. Levels repeat, and a short batch is padded.
+    for case_id, cover in (
+        ("lanes_select", "select_on_array_parameter"),
+        ("lanes_makearray_overwrite", "makearray_region_overwrite"),
+        ("lanes_recurrence_other_axis", "recurrence_along_other_axis"),
+    ):
+        out.append(
+            {
+                "id": case_id,
+                "kind": "lanes",
+                **doc_ref(case_id),
+                "selection": SELECT_ALL,
+                "lane_kind": "columns",
+                "lane_sets": ["lev"],
+                "capacity": 4,
+                "batches": [
+                    {"id": "levels", "cells": [[4], [1], [5], [1]], "n": 4},
+                    {"id": "levels_padded", "cells": [[2], [3], [2], [2]], "n": 2},
+                ],
+                "negative_control": {"batch": "levels", "swap_lanes": [1, 2]},
+                "covers": ["lanes", cover],
+            }
+        )
     # A lane program over an operator that reads a neighbour is refused.
     out.append(
         {

@@ -1,0 +1,275 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "lanes_makearray_overwrite",
+    "description": "A makearray on a 5 x 3 x 4 (lev, bin, el) grid whose later region (el 3..4) overwrites part of the first (zero everywhere) with an array faq reading the shape-less observed `rate`, itself an array faq of the state that is zero at el 2. D(z) = picked. Lanes over lev read each region at the lane's own level.",
+    "authors": [
+      "EarthSciAST test suite"
+    ],
+    "created": "2026-12-09T00:00:00Z",
+    "tags": [
+      "conformance",
+      "range_restricted_rhs"
+    ]
+  },
+  "index_sets": {
+    "lev": {
+      "kind": "interval",
+      "size": 5
+    },
+    "bin": {
+      "kind": "interval",
+      "size": 3
+    },
+    "el": {
+      "kind": "interval",
+      "size": 4
+    }
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "z": {
+          "type": "unknown",
+          "shape": [
+            "lev",
+            "bin",
+            "el"
+          ],
+          "default": 1.0
+        },
+        "rate": {
+          "type": "unknown"
+        },
+        "picked": {
+          "type": "unknown"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "rate",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k",
+              "b",
+              "e"
+            ],
+            "ranges": {
+              "k": [
+                1,
+                5
+              ],
+              "b": [
+                1,
+                3
+              ],
+              "e": [
+                1,
+                4
+              ]
+            },
+            "expr": {
+              "op": "ifelse",
+              "args": [
+                {
+                  "op": "==",
+                  "args": [
+                    "e",
+                    2
+                  ]
+                },
+                0,
+                {
+                  "op": "*",
+                  "args": [
+                    2.0,
+                    {
+                      "op": "index",
+                      "args": [
+                        "z",
+                        "k",
+                        "b",
+                        "e"
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "picked",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "m1",
+              "m2",
+              "m3"
+            ],
+            "ranges": {
+              "m1": [
+                1,
+                5
+              ],
+              "m2": [
+                1,
+                3
+              ],
+              "m3": [
+                1,
+                4
+              ]
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                {
+                  "op": "makearray",
+                  "args": [],
+                  "regions": [
+                    [
+                      [
+                        1,
+                        5
+                      ],
+                      [
+                        1,
+                        3
+                      ],
+                      [
+                        1,
+                        4
+                      ]
+                    ],
+                    [
+                      [
+                        1,
+                        5
+                      ],
+                      [
+                        1,
+                        3
+                      ],
+                      [
+                        3,
+                        4
+                      ]
+                    ]
+                  ],
+                  "values": [
+                    0,
+                    {
+                      "op": "faq",
+                      "args": [],
+                      "output_idx": [
+                        "k",
+                        "b",
+                        "e"
+                      ],
+                      "ranges": {
+                        "k": [
+                          1,
+                          5
+                        ],
+                        "b": [
+                          1,
+                          3
+                        ],
+                        "e": [
+                          3,
+                          4
+                        ]
+                      },
+                      "expr": {
+                        "op": "index",
+                        "args": [
+                          "rate",
+                          "k",
+                          "b",
+                          "e"
+                        ]
+                      }
+                    }
+                  ]
+                },
+                "m1",
+                "m2",
+                "m3"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k",
+              "b",
+              "e"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              },
+              "b": {
+                "from": "bin"
+              },
+              "e": {
+                "from": "el"
+              }
+            },
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "z",
+                    "k",
+                    "b",
+                    "e"
+                  ]
+                }
+              ],
+              "wrt": "t"
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k",
+              "b",
+              "e"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              },
+              "b": {
+                "from": "bin"
+              },
+              "e": {
+                "from": "el"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "picked",
+                "k",
+                "b",
+                "e"
+              ]
+            }
+          }
+        }
+      ]
+    }
+  }
+}
