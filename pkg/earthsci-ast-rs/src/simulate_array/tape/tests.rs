@@ -1431,6 +1431,43 @@ fn ab_const_broadcast_sinks_only_into_a_fusing_reader() {
     }
 }
 
+#[test]
+fn two_rules_share_one_literal_operator_buffer_across_boxes() {
+    let table = vec![5.0, 8.0, 13.0];
+    let tendency = |state: &str, i: &str| {
+        json!({
+            "lhs": {"op": "faq", "args": [], "output_idx": [i],
+                "ranges": {i: [1, 3]},
+                "expr": {"op": "D", "args": [{"op": "index", "args": [state, i]}], "wrt": "t"}},
+            "rhs": {"op": "faq", "args": [], "output_idx": [i],
+                "ranges": {i: [1, 3]},
+                "expr": {"op": "*", "args": [
+                    {"op": "index", "args": [
+                        {"op": "apply_operator", "args": [], "name": "table", "bindings": {}}, i]},
+                    {"op": "index", "args": [state, i]}
+                ]}}
+        })
+    };
+    let prog = ab_check(json!({
+        "esm": "2.6.0",
+        "metadata": {"name": "SharedOperatorLiteral"},
+        "index_sets": {"x": {"kind": "interval", "size": 3}},
+        "models": {"M": {
+            "variables": {
+                "u": {"type": "unknown", "shape": ["x"], "default": 1.0},
+                "v": {"type": "unknown", "shape": ["x"], "default": 1.0}
+            },
+            "operators": {"table": {"params": [], "body":
+                {"op": "const", "args": [], "value": table}}},
+            "equations": [tendency("u", "i"), tendency("v", "j")]
+        }}
+    }), -2.0, 2.0);
+    assert_eq!(
+        prog.tables.const_data.iter().filter(|d| d.values.as_slice() == table).count(),
+        1
+    );
+}
+
 /// A reverse window whose body reads the output index is not a scan, but
 /// still folds each cell's suffix from the top (esm-spec §4.3.1): a reverse
 /// `Reduce` over the promoted box, matching the interpreter's descending

@@ -943,7 +943,7 @@ enum VnKey {
     Ramp(usize),
     /// An inline array `const` read whole (interned node address): the
     /// materialized literal, whatever box it is read in.
-    ConstLit(usize),
+    ConstLit(usize, Precision),
 }
 
 #[derive(Default)]
@@ -2300,16 +2300,21 @@ impl<'m> TapeBuilder<'m> {
             || matches!(operand, Expr::Operator(node) if self.referenced_literal(node).is_some())
     }
 
-    /// An inline or referenced array `const` read whole, materialized once per frame (and
-    /// once per box through the hoist): its value does not depend on where
-    /// it is read, so a hit in any open frame serves.
+    /// An inline or referenced array `const` read whole. A payload in the
+    /// unconditional CONST section serves every box in the tape at the
+    /// same precision. Sweeps and deferred constants keep local numbering.
     fn const_literal_array(
         &mut self,
         lit: &Arc<ExpressionNode>,
         a: &ndarray::ArrayD<f64>,
         bx: Option<&LBox>,
     ) -> LResult<LV> {
-        let key = VnKey::ConstLit(Arc::as_ptr(lit) as usize);
+        let key = VnKey::ConstLit(Arc::as_ptr(lit) as usize, crate::precision::active());
+        let shared_key = (BoxKey::of(&LBox::new(&[], DimI::new(), DimU::new())), key);
+        if let Some(lv) = self.hoist.get(&shared_key) {
+            self.vn_hoist_hits += 1;
+            return Ok(lv.clone());
+        }
         if let Some(lv) = self
             .rule
             .scope_frames
@@ -2327,6 +2332,16 @@ impl<'m> TapeBuilder<'m> {
             return Ok(lv);
         }
         let lv = self.emit_const_array(a)?;
+        // emit_const_data places this definition in the unconditional
+        // CONST stream even if the read itself is inside a branch. Use
+        // the hoist journal so a failed trial drops the emitted slot and
+        // its key together.
+        if self.rule.sweep.is_none() && !self.defer_consts {
+            self.held_exprs.push(Expr::Operator(Arc::clone(lit)));
+            self.hoist.insert(shared_key.clone(), lv.clone());
+            self.hoist_journal.push(shared_key);
+            return Ok(lv);
+        }
         match bx {
             Some(bx) if !self.rule.scope_frames.last().is_some_and(|f| f.wholesale) => {
                 self.vn_put(key, &lv, bx)
