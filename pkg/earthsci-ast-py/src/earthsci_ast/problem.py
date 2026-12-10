@@ -103,6 +103,7 @@ from .simulation_array import (
     _fill_build_inspection,
     _NumpyRhsBuild,
     _resolve_index_set_shape,
+    _saveat_times,
     _simulate_with_numpy,
     classify_second_whole_definition,
     ic_start_reads,
@@ -2445,12 +2446,10 @@ def _finish_segmented(sol: Solution, saveat: Any, cb: Any) -> Solution:
     every consumer of these trajectories already does.
     """
     if saveat is not None and sol.t.size:
-        want = np.atleast_1d(np.asarray(saveat, dtype=float))
-        if want.size == 1 and float(want[0]) > 0.0:
-            step = float(want[0])
-            t0, t1 = float(sol.t[0]), float(sol.t[-1])
-            want = t0 + step * np.arange(int(np.floor((t1 - t0) / step + 1e-9)) + 1, dtype=float)
-        y = np.vstack([np.interp(want, sol.t, sol.y[i]) for i in range(sol.y.shape[0])])
+        want = _saveat_times(saveat, float(sol.t[0]), float(sol.t[-1]))
+        y = np.empty((sol.y.shape[0], want.size), dtype=float)
+        for i, row in enumerate(sol.y):
+            y[i] = np.interp(want, sol.t, row)
         sol = Solution(
             t=want,
             y=y,
