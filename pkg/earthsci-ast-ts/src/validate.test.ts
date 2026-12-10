@@ -19,7 +19,7 @@ describe('Structural validation', () => {
     ])
   })
 
-  it('refuses a free time reference and admits a dimension or binder named t', () => {
+  it('refuses a free time reference and admits dimension coordinates and FAQ loop variables', () => {
     const result = validateText(readFixture('invalid', 'reference_mentions_time.esm'))
     expect(result.schema_errors).toEqual([])
     expect(result.structural_errors.map(({ code, path }) => [code, path])).toEqual([
