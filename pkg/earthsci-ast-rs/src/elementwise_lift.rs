@@ -42,7 +42,7 @@ use indexmap::IndexMap;
 use serde_json::Value;
 
 use crate::binders::Binders;
-use crate::operator_refs::APPLY_OP;
+use crate::operator_refs::{APPLY_OP, Frame, OperatorRegistry};
 use crate::types::{Expr, ExpressionNode, Model, RangeSpec};
 
 /// A parameter's role in its definition's body.
@@ -87,6 +87,7 @@ type ParamsBody = Rc<(Vec<String>, Expr)>;
 /// and the registry the cellwise variants it makes are added to.
 pub(crate) struct EwContext<'r> {
     registry: &'r mut IndexMap<String, Value>,
+    operators: Option<OperatorRegistry>,
     bodies: HashMap<String, Option<ParamsBody>>,
     roles: HashMap<String, Rc<EwRoles>>,
     names: HashMap<String, Rc<HashSet<String>>>,
@@ -128,11 +129,41 @@ impl<'r> EwContext<'r> {
     pub(crate) fn new(registry: &'r mut IndexMap<String, Value>) -> Self {
         EwContext {
             registry,
+            operators: None,
             bodies: HashMap::new(),
             roles: HashMap::new(),
             names: HashMap::new(),
             cellwise: HashMap::new(),
         }
+    }
+
+    /// The output axes of a named-range FAQ, directly or through a reference.
+    /// Resolve range parameters in the call's frame while keeping the call intact.
+    fn faq_axes(&mut self, node: &ExpressionNode) -> Option<Vec<String>> {
+        let (root, frame);
+        let node = if node.op == APPLY_OP {
+            let registry = self
+                .operators
+                .get_or_insert_with(|| OperatorRegistry::from_json(self.registry.iter()));
+            (root, frame) = registry.denoted_root(node, &Frame::root())?;
+            let Expr::Operator(root) = &root else {
+                return None;
+            };
+            root.as_ref()
+        } else {
+            frame = Frame::root();
+            node
+        };
+        if !crate::faq::is_faq_op(&node.op) || is_reduction(node) {
+            return None;
+        }
+        crate::structural::producer_index_sets(node)?
+            .into_iter()
+            .map(|axis| match frame.leaf(&axis).0 {
+                Expr::Variable(name) => Some(name),
+                _ => None,
+            })
+            .collect()
     }
 
     /// The parameters and typed body of `name`.
@@ -439,6 +470,7 @@ impl<'r> EwContext<'r> {
         }
         if !self.registry.contains_key(&vn) {
             self.registry.insert(vn.clone(), decl);
+            self.operators = None;
         }
         let res = (vn, Rc::new(m));
         self.cellwise.insert(key, res.clone());
@@ -1039,7 +1071,7 @@ impl<'c, 'r, 'a> Lift<'c, 'r, 'a> {
         let node = match expr {
             Expr::Variable(n) if !bound.contains(n) => {
                 return match self.shapes.get(n) {
-                    Some(shape) if !shape.is_empty() => self.gather(n, shape),
+                    Some(shape) if !shape.is_empty() => self.gather(expr, shape),
                     _ => Ok(expr.clone()),
                 };
             }
@@ -1066,6 +1098,11 @@ impl<'c, 'r, 'a> Lift<'c, 'r, 'a> {
         bound: &BTreeSet<String>,
         inside: bool,
     ) -> Result<Expr, String> {
+        // The outer lift needs one cell of a FAQ in a value position. Its
+        // output index names are local, so align by the index sets they range over.
+        if let Some(axes) = self.ctx.faq_axes(node) {
+            return self.gather(expr, &axes);
+        }
         if node.op == APPLY_OP {
             return self.reference(expr, node, bound);
         }
@@ -1179,13 +1216,13 @@ impl<'c, 'r, 'a> Lift<'c, 'r, 'a> {
         Ok(Expr::operator(out))
     }
 
-    /// `index(name, …)` with each of `name`'s index sets read at the loop over
+    /// `index(expr, …)` with each of `expr`'s index sets read at the loop over
     /// the same index set of the result, so a read over a subset of the
     /// result's index sets replicates along the rest (§4.3.4). A shape that
     /// repeats an index set, or the result's own shape, is read positionally.
-    fn gather(&self, name: &str, shape: &[String]) -> Result<Expr, String> {
+    fn gather(&self, expr: &Expr, shape: &[String]) -> Result<Expr, String> {
         let mut args = Vec::with_capacity(shape.len() + 1);
-        args.push(Expr::Variable(name.to_string()));
+        args.push(expr.clone());
         let repeats = (1..shape.len()).any(|d| shape[..d].contains(&shape[d]));
         if repeats || shape == self.axes {
             args.extend(self.loops.iter().map(|l| Expr::Variable(l.clone())));
@@ -1197,7 +1234,7 @@ impl<'c, 'r, 'a> Lift<'c, 'r, 'a> {
                     Some(p) if unique => args.push(Expr::Variable(self.loops[p].clone())),
                     _ => {
                         return Err(format!(
-                            "array_shape_mismatch: '{}': '{name}' (shape {shape:?}) is an array \
+                            "array_shape_mismatch: '{}': '{expr}' (shape {shape:?}) is an array \
                              argument of an elementwise application over {:?}, which is not \
                              shaped over its index set '{axis}' exactly once (esm-spec §9.6.11, \
                              §4.3.4)",

@@ -467,9 +467,9 @@ impl<'m> TapeBuilder<'m> {
                 }
                 continue;
             }
-            // The names the binding reads free: a loop symbol a node of the
-            // binding binds is its own.
-            let reads = crate::binders::free_names(b, crate::binders::Binders::SCOPE);
+            // Only capture runtime reads. A nested reference can bind a
+            // name to a structural parameter, such as a FAQ's index set.
+            let reads = crate::operator_refs::site_reads(b, ops.registry());
             // A column of a tuple list is a loop symbol of the call's box as
             // an axis is.
             let reads_box = reads.iter().any(|n| bx.syms.contains(n) || is_col(self, n));
@@ -495,11 +495,10 @@ impl<'m> TapeBuilder<'m> {
                         .filter(|n| !binders.contains(*n) && is_col(self, n))
                         .cloned(),
                 );
-                let mut caller_names: Vec<&String> = reads
+                let caller_names: Vec<&String> = reads
                     .iter()
                     .filter(|n| !binders.contains(*n) && !bx.syms.contains(n) && !is_col(self, n))
                     .collect();
-                caller_names.sort();
                 let mut rename: FxHashMap<String, String> = FxHashMap::default();
                 for n in caller_names {
                     // A constant array keeps its name (the function reads it
@@ -583,17 +582,15 @@ impl<'m> TapeBuilder<'m> {
         // (esm-spec §9.6.4 rule 3); a name of the caller that it spells and
         // the body also reads as a variable is an argument under that name.
         {
-            let mut free: Vec<String> =
-                crate::binders::free_names(&inst.body, crate::binders::Binders::SCOPE)
-                    .into_iter()
-                    .filter(|n| {
-                        n != "t"
-                            && !n.starts_with('\0')
-                            && !inst.definition.params.iter().any(|p| p == n)
-                            && !params.iter().any(|(q, _)| q == n)
-                    })
-                    .collect();
-            free.sort();
+            let free: Vec<String> = crate::operator_refs::site_reads(&inst.body, ops.registry())
+                .into_iter()
+                .filter(|n| {
+                    n != "t"
+                        && !n.starts_with('\0')
+                        && !inst.definition.params.iter().any(|p| p == n)
+                        && !params.iter().any(|(q, _)| q == n)
+                })
+                .collect();
             // The key columns and envelope factors of a `join` in the body
             // name build-time data as strings: each is passed as data.
             let mut join_names: Vec<String> = Vec::new();
