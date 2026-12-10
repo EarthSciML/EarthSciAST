@@ -78,7 +78,9 @@ pub(crate) fn run_simulate(
     let ingesting = providers.is_some();
     let mut rewrites = earthsci_ast::simulate_array::tape::CompilerRewrites::default();
     rewrites.count_fold = !no_count_fold;
-    let build = |pipeline: bool| -> Result<earthsci_ast::EsmProblem, Box<dyn std::error::Error>> {
+    let build = |pipeline: bool,
+                 compiler: Option<earthsci_ast::Compiler>|
+     -> Result<earthsci_ast::EsmProblem, Box<dyn std::error::Error>> {
         let mut popts = earthsci_ast::ProblemOptions {
             // `Auto`, not `Always`. A document with no differential equations
             // has nothing to integrate, and compiling a right-hand side for it
@@ -107,7 +109,18 @@ pub(crate) fn run_simulate(
             .map_err(|e| fail(format!("problem build failed: {e}")))
     };
 
-    let prob = build(false)?;
+    // Under the integrator, `--compiler` builds the integrator's operator
+    // programs, not this Problem, which only labels the state and says
+    // whether the document integrates: it is built with the default
+    // compiler, so a document the named compiler can serve only as an
+    // operator program (a gather whose fault the `xla` program checks on the
+    // host) is not refused here.
+    let first_compiler = if choice == Some("integrator") {
+        None
+    } else {
+        compiler
+    };
+    let prob = build(false, first_compiler)?;
     let format = format.unwrap_or_else(|| {
         if choice == Some("integrator") && prob.is_dynamic() && output.is_some() {
             SimulateFormat::Zarr
@@ -131,7 +144,6 @@ pub(crate) fn run_simulate(
         if choice == Some("integrator") {
             let ignored: Vec<&str> = [
                 (!observed.is_empty(), "--observed"),
-                (compiler.is_some(), "--compiler"),
                 (no_count_fold, "--no-count-fold"),
             ]
             .into_iter()
@@ -167,6 +179,7 @@ pub(crate) fn run_simulate(
             tspan: (0.0, time),
             zarr_output,
             buffered_output: output.as_deref().filter(|_| zarr_output.is_none()),
+            compiler,
         })?;
         let samples = if zarr_output.is_some() {
             String::new()
@@ -202,10 +215,17 @@ pub(crate) fn run_simulate(
         // EVERY observed rule of the flattened system, or no fields at all),
         // and the pipeline evaluates a subset of those rules — one model's
         // observed definitions, value-invention assignments excluded.
+        // Evaluated here whichever backend was chosen, so under the named
+        // compiler.
+        let prob = if first_compiler == compiler {
+            prob
+        } else {
+            build(false, compiler)?
+        };
         let prob = if ingesting || !prob.observed_fields().is_empty() {
             prob
         } else {
-            build(true)?
+            build(true, compiler)?
         };
         println!("{}", prob.compiler_report());
         evaluated = static_fields(&prob, &observed)?;

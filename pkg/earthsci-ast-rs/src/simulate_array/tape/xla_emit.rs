@@ -268,8 +268,21 @@ impl EmittedRhs {
 /// beyond the tape — the flat state layout, the parameter count, the working
 /// precision — it reads off `compiled`.
 pub fn emit_rhs(compiled: &ArrayCompiled) -> Result<EmittedRhs, XlaEmitError> {
-    // Evaluate under the model's own captured precision, exactly as
-    // `debug_eval_rhs` does: the tape lowering consults it.
+    with_tape(compiled, &HashSet::new(), |prog| {
+        emit_program(prog, compiled)
+    })
+}
+
+/// Build `compiled`'s tape the way the emitter lowers it — row-major, fusion
+/// off, with the discrete-forcing set `discrete_forcing` — and run `emit` on
+/// it under the model's own captured precision, exactly as `debug_eval_rhs`
+/// evaluates (the tape lowering consults it). A document the emitter cannot
+/// lower, or a rule that did not tape, is refused.
+fn with_tape<T>(
+    compiled: &ArrayCompiled,
+    discrete_forcing: &HashSet<String>,
+    emit: impl FnOnce(&TapeProgram) -> R<T>,
+) -> R<T> {
     let _guard = compiled.precision.enter();
     if compiled.precision.is_f32() {
         return Err(XlaEmitError::new(
@@ -289,10 +302,9 @@ pub fn emit_rhs(compiled: &ArrayCompiled) -> Result<EmittedRhs, XlaEmitError> {
     // `None` = the fusion pass off. The emitter is defined over the unfused
     // instruction set; see the module docs.
     // Row-major: the emitter lowers every box in its logical axis order.
-    let (prog, _report) =
-        compiled.build_tape_layout(&std::collections::HashSet::new(), None, false);
+    let (prog, _report) = compiled.build_tape_layout(discrete_forcing, None, false);
     match prog {
-        Ok(prog) => emit_program(&prog, compiled),
+        Ok(prog) => emit(&prog),
         Err(declined) => {
             let (rule, reason) = declined
                 .declined_rules()
@@ -330,33 +342,14 @@ pub(crate) fn emit_rhs_checked(
     compiled: &ArrayCompiled,
     discrete_forcing: &HashSet<String>,
 ) -> Result<(EmittedRhs, Vec<RuntimeCheck>), XlaEmitError> {
-    let _guard = compiled.precision.enter();
-    if compiled.precision.is_f32() || crate::precision::has_variable_overrides() {
-        return Err(XlaEmitError::new(
-            "<program>",
-            "this emitter lowers Float64 documents without per-variable element types only",
-        ));
-    }
-    let (prog, _report) = compiled.build_tape_layout(discrete_forcing, None, false);
-    match prog {
-        Ok(prog) => emit_program_opts(&prog, compiled, true, true),
-        Err(declined) => {
-            let (rule, reason) = declined
-                .declined_rules()
-                .into_iter()
-                .next()
-                .expect("a declined tape names at least one rule");
-            Err(XlaEmitError::new(
-                rule,
-                format!("rule is not on the tape (the lowering bailed: {reason})"),
-            ))
-        }
-    }
+    with_tape(compiled, discrete_forcing, |prog| {
+        emit_program_opts(prog, compiled, true, true)
+    })
 }
 
 /// A fail-closed fault the compiled program cannot raise, checked on the host
-/// after each call from values the program returns beside `du`: exactly the
-/// check the tape makes ([`DataGatherSpec::at`], [`FaultScanSpec::first`]).
+/// from values the program returns beside its result: exactly the check the
+/// tape makes ([`DataGatherSpec::first_fault`], [`FaultScanSpec::first`]).
 pub(crate) struct RuntimeCheck {
     rule: String,
     what: FaultCheckKind,
@@ -364,20 +357,20 @@ pub(crate) struct RuntimeCheck {
     lens: Vec<usize>,
 }
 
+/// The fault a [`RuntimeCheck`] found, positioned as the tape latches it
+/// (`latch_ordered_fault`): the rule's ordinal, the fault's evaluation-order
+/// key within the rule, and its message.
+pub(crate) type CheckedFault = (u32, FaultOrderKey, String);
+
 impl RuntimeCheck {
     /// Elements of the program's output this check reads.
     pub(crate) fn len(&self) -> usize {
         self.lens.iter().sum()
     }
 
-    /// The rule the check belongs to.
-    pub(crate) fn rule(&self) -> &str {
-        &self.rule
-    }
-
-    /// The first fault the values `out` (this check's slice of the output)
-    /// raise, as the tape's message.
-    pub(crate) fn first_fault(&self, out: &[f64]) -> Option<String> {
+    /// The fault the tape would latch first among the values `out` (this
+    /// check's slice of the output), with its position in evaluation order.
+    pub(crate) fn first_fault(&self, out: &[f64]) -> Option<CheckedFault> {
         let mut vals: Vec<&[f64]> = Vec::with_capacity(self.lens.len());
         let mut at = 0;
         for &n in &self.lens {
@@ -386,11 +379,9 @@ impl RuntimeCheck {
         }
         match &self.what {
             FaultCheckKind::Gather(spec) => {
-                let n_out = vals.first().map_or(0, |s| s.len());
-                (0..n_out).find_map(|e| match spec.at(|d| vals[d][e]) {
-                    DataAt::Fault { d, raw } => Some(spec.fault_message(d, raw)),
-                    _ => None,
-                })
+                let rule = spec.order.as_ref()?.rule;
+                spec.first_fault(|d, k| vals[d][k])
+                    .map(|(key, msg)| (rule, key, msg))
             }
             FaultCheckKind::Scan { spec, faults, ops } => spec
                 .first(faults, |op, cell| {
@@ -406,9 +397,34 @@ impl RuntimeCheck {
                         None => vals[i][0],
                     }
                 })
-                .map(|(_, msg)| msg),
+                .map(|(key, msg)| (spec.rule, key, msg)),
         }
     }
+}
+
+/// Flatten each of `checks`' values onto `pieces`, in check order, and return
+/// the host-side checks that read them back.
+fn flatten_checks(
+    em: &Emitter,
+    checks: Vec<FaultCheck>,
+    pieces: &mut Vec<XlaOp>,
+) -> R<Vec<RuntimeCheck>> {
+    checks
+        .into_iter()
+        .map(|check| {
+            let mut lens = Vec::with_capacity(check.vals.len());
+            for v in &check.vals {
+                let n: usize = em.dims(v)?.iter().product::<usize>();
+                pieces.push(em.wrap(v.reshape(&[n as i64]), "runtime check: flatten")?);
+                lens.push(n);
+            }
+            Ok(RuntimeCheck {
+                rule: check.rule,
+                what: check.what,
+                lens,
+            })
+        })
+        .collect()
 }
 
 fn emit_program_opts(
@@ -430,28 +446,12 @@ fn emit_program_opts(
     }
     let du = em.run()?;
     em.fault_checks = None;
-    let mut runtime = Vec::new();
-    let du = {
-        let checks = checks.take();
-        if checks.is_empty() {
-            du
-        } else {
-            let mut pieces: Vec<XlaOp> = Vec::new();
-            for check in checks {
-                let mut lens = Vec::with_capacity(check.vals.len());
-                for v in &check.vals {
-                    let n: usize = em.dims(v)?.iter().product::<usize>();
-                    pieces.push(em.wrap(v.reshape(&[n as i64]), "runtime check: flatten")?);
-                    lens.push(n);
-                }
-                runtime.push(RuntimeCheck {
-                    rule: check.rule,
-                    what: check.what,
-                    lens,
-                });
-            }
-            em.wrap(du.concat_in_dim(&pieces, 0), "runtime check: concatenate")?
-        }
+    let mut pieces: Vec<XlaOp> = Vec::new();
+    let runtime = flatten_checks(&em, checks.take(), &mut pieces)?;
+    let du = if pieces.is_empty() {
+        du
+    } else {
+        em.wrap(du.concat_in_dim(&pieces, 0), "runtime check: concatenate")?
     };
     let forcing = em.forcing_param.take().map(|_| ForcingFeed {
         buffer: Rc::clone(&compiled.forcing),
@@ -765,28 +765,19 @@ fn hoist(prog: &TapeProgram, compiled: &ArrayCompiled) -> R<Option<Hoisted>> {
             Err(_) => return Ok(None),
         }
     }
-    let checks = checks.take();
     // Everything the host needs, flattened into one vector: the frontier
-    // slots, then each faulting gather's subscripts over its box.
+    // slots, then the values each fault check reads.
     let mut pieces: Vec<XlaOp> = Vec::new();
     let mut lens: Vec<usize> = Vec::new();
-    let mut flat = |em: &Emitter, v: &XlaOp| -> R<()> {
-        let n: usize = em.dims(v)?.iter().product::<usize>();
-        pieces.push(em.wrap(v.reshape(&[n as i64]), "hoist: flatten")?);
-        lens.push(n);
-        Ok(())
-    };
     for &s in &frontier {
         let v = em.slots[s as usize]
             .clone()
             .ok_or_else(|| em.err(format!("hoisted slot {s} was not defined")))?;
-        flat(&em, &v)?;
+        let n: usize = em.dims(&v)?.iter().product::<usize>();
+        pieces.push(em.wrap(v.reshape(&[n as i64]), "hoist: flatten")?);
+        lens.push(n);
     }
-    for check in &checks {
-        for v in &check.vals {
-            flat(&em, v)?;
-        }
-    }
+    let checks = flatten_checks(&em, checks.take(), &mut pieces)?;
     if pieces.is_empty() {
         return Ok(Some(Hoisted {
             slots: k,
@@ -816,7 +807,7 @@ fn hoist(prog: &TapeProgram, compiled: &ArrayCompiled) -> R<Option<Hoisted>> {
     if em.forcing_param.is_some() {
         args.push(xla::Literal::vec1(&vec![0.0f64; em.forcing_len.max(1)]));
     }
-    let total: usize = lens.iter().sum();
+    let total = lens.iter().sum::<usize>() + checks.iter().map(RuntimeCheck::len).sum::<usize>();
     let mut host = vec![0.0f64; total];
     let copied = exe.execute::<xla::Literal>(&args).ok().and_then(|r| {
         let buf = r.first()?.first()?;
@@ -828,60 +819,22 @@ fn hoist(prog: &TapeProgram, compiled: &ArrayCompiled) -> R<Option<Hoisted>> {
 
     let mut at = 0usize;
     let mut values = Vec::with_capacity(frontier.len());
-    for (i, &s) in frontier.iter().enumerate() {
-        values.push((s, host[at..at + lens[i]].to_vec()));
-        at += lens[i];
+    for (&s, &n) in frontier.iter().zip(&lens) {
+        values.push((s, host[at..at + n].to_vec()));
+        at += n;
     }
-    let mut li = frontier.len();
     for check in &checks {
-        let mut vals: Vec<&[f64]> = Vec::with_capacity(check.vals.len());
-        for _ in &check.vals {
-            vals.push(&host[at..at + lens[li]]);
-            at += lens[li];
-            li += 1;
+        let n = check.len();
+        if let Some((_, _, msg)) = check.first_fault(&host[at..at + n]) {
+            return Err(XlaEmitError::new(
+                check.rule.clone(),
+                format!(
+                    "the program {FAULTS_ON_EVERY_CALL} (over compile-time data), which a \
+                     compiled program cannot report: {msg}"
+                ),
+            ));
         }
-        let spec = match &check.what {
-            FaultCheckKind::Gather(spec) => spec,
-            FaultCheckKind::Scan { spec, faults, ops } => {
-                let first = spec.first(faults, |op, cell| {
-                    if let Operand::Lit(v) = op {
-                        return *v;
-                    }
-                    let i = ops
-                        .iter()
-                        .position(|o| o == op)
-                        .expect("every operand a fault scan reads was evaluated");
-                    match cell {
-                        Some((shape, c)) => vals[i][super::ir::slab_flat(shape, c, false)],
-                        None => vals[i][0],
-                    }
-                });
-                if let Some((_, msg)) = first {
-                    return Err(XlaEmitError::new(
-                        check.rule.clone(),
-                        format!(
-                            "the program {FAULTS_ON_EVERY_CALL}, which a compiled program \
-                             cannot report: {msg}"
-                        ),
-                    ));
-                }
-                continue;
-            }
-        };
-        let subs = vals;
-        let n_out = subs.first().map_or(0, |s| s.len());
-        for e in 0..n_out {
-            if let DataAt::Fault { d, raw } = spec.at(|d| subs[d][e]) {
-                return Err(XlaEmitError::new(
-                    check.rule.clone(),
-                    format!(
-                        "the program {FAULTS_ON_EVERY_CALL} (a computed-subscript gather \
-                         over compile-time data), which a compiled program cannot report: {}",
-                        spec.fault_message(d, raw)
-                    ),
-                ));
-            }
-        }
+        at += n;
     }
     Ok(Some(Hoisted { slots: k, values }))
 }
@@ -2017,9 +1970,10 @@ impl<'a> Emitter<'a> {
                 )));
             }
             Instr::FaultScan { spec } if self.fault_checks.is_some() && self.branch_depth == 0 => {
-                // Hoisting a constant section: every condition and subscript
-                // the scan reads is a constant, so the host decides once
-                // whether it fires.
+                // Emitted for a host-side check: the program returns every
+                // operand the scan reads, and the host resolves the scan on
+                // them ([`RuntimeCheck`]) — once, when hoisting a constant
+                // section, or after every call of a checked program.
                 let scan = self.prog.tables.fault_scans[*spec as usize].clone();
                 let mut ops: Vec<Operand> = Vec::new();
                 let mut push = |o: &Operand| {
