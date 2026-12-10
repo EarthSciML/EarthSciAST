@@ -761,7 +761,7 @@ impl TapeBuilder<'_> {
             Some(ObsVal::Taped(value)) => value.clone(),
             Some(ObsVal::Declined) => return false,
             None => {
-                let Some(&slot) = self.state_ix.get(name) else {
+                let Some(&slot) = self.state_ix.get(name.as_str()) else {
                     return false;
                 };
                 let Ok(slot) = u32::try_from(slot) else {
