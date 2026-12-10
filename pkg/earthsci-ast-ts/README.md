@@ -125,7 +125,9 @@ the doc comments) covers every export. The most common entry points:
 ### Core Functions
 
 - **`loadString(json: string, options?: LoadOptions): EsmFile`** - Parse JSON text into an ESM document
-- **`loadPath(path: string, options?: LoadOptions): EsmFile`** - Read and parse an `.esm` file, resolving subsystem references relative to it
+- **`loadPath(path: string, options?: LoadOptions): EsmFile`** - Read and parse an `.esm` file
+- **`resolveSubsystemRefs(file: EsmFile, basePath: string): Promise<void>`** - Inline local and remote component mounts before flattening
+- **`isReferenceStub(entry)`** - Narrow a component entry to a `{ ref }` mount
 - **`toJson(file: EsmFile, options?: ToJsonOptions): string`** - Serialize a document to JSON text
 - **`writePath(file: EsmFile, path: string, options?: ToJsonOptions): void`** - Serialize a document to a file
 - **`validate(document: EsmFile, options?: ValidateOptions): ValidationResult`** - Schema and structural validation of a loaded document

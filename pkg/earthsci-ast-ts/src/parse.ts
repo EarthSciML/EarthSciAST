@@ -444,8 +444,9 @@ export interface LoadOptions {
 /**
  * Read and parse an ESM document from a filesystem path.
  *
- * The file's own directory anchors relative `operator_imports`
- * refs and `{ref}` subsystem refs unless `options.basePath` overrides it.
+ * The file's own directory anchors relative `operator_imports` refs unless
+ * `options.basePath` overrides it. Pass that directory to
+ * `resolveSubsystemRefs` to inline component `{ref}` mounts before flattening.
  * Requires synchronous file access (Node); browser hosts should read the
  * bytes themselves and call {@link loadString}.
  *
