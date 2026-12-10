@@ -19,6 +19,10 @@
 #     (`param_to_var`) to gridded states, so its unshaped observeds take an
 #     array-valued query and are evaluated elementwise, one lookup per cell
 #     (issue #660, FastJX's actinic-flux lookups in reseact);
+#   * makearray_region_reads_array_parameter — a makearray read per cell whose
+#     region values read shaped parameters at the cell, built with
+#     `runtime_array_parameters = true` so each such read is a run-time input
+#     rather than a folded constant;
 #   * native_inline_const_subscript — inline `const` tables as index
 #     subscripts: an enum-resolved (scalar `const`) subscript and a permutation
 #     table inside a state subscript. It lives under test/fixtures/ rather than
@@ -40,9 +44,9 @@ const _NPF_DIR = joinpath(TESTUTILS_REPO_ROOT, "tests", "fixtures", "native_prob
 _npf_path(f) = f in ("native_inline_const_subscript.esm", "native_neg_weight_gather.esm") ?
     joinpath(@__DIR__, "fixtures", f) : joinpath(_NPF_DIR, f)
 
-function _npf_build(file, compiler)
+function _npf_build(file, compiler; kw...)
     return _NPF.Internal.counting() do
-        _NPF.esm_problem(file, (0.0, 1.0); compiler = compiler)
+        _NPF.esm_problem(file, (0.0, 1.0); compiler = compiler, kw...)
     end
 end
 
@@ -65,10 +69,10 @@ function _npf_du(prob, u)
     return du
 end
 
-function _npf_agree(path)
+function _npf_agree(path; kw...)
     file = _NPF.load_path(path)
-    pn, tally = _npf_build(file, :native)
-    pi_, _ = _npf_build(file, :interpreter)
+    pn, tally = _npf_build(file, :native; kw...)
+    pi_, _ = _npf_build(file, :interpreter; kw...)
     un = _npf_state(pn)
     ui = _npf_relayout(un, pn, pi_)
     dn, di = _npf_du(pn, un), _npf_du(pi_, ui)
@@ -106,6 +110,17 @@ end
             @test any(occursin("Fill.w", rr.rule) for rr in _NPF.compiler_report(r.pn).rules)
             @test get(r.tally, :cg_foreign_scratch_emit, 0) >= 1
         end
+    end
+
+    # Every shaped parameter a run-time input, so the region values' reads
+    # of them are run-time loads at the cell.
+    @testset "makearray_region_reads_array_parameter.esm (runtime array parameters)" begin
+        r = _npf_agree(
+            _npf_path("makearray_region_reads_array_parameter.esm");
+            runtime_array_parameters = true
+        )
+        @test r.same
+        @test r.jsame
     end
 
     # The corpus's own categorical lookup (esm-spec §9.3): a const table read
