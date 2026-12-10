@@ -74,12 +74,13 @@ from typing import Any
 import numpy as np
 
 from .classification import is_observed_unknown
+from .errors import SimulationError
 from .esm_types import EsmFile, Expr, ExprNode, Tolerance
 from .expr_walk import iter_children
 from .flatten import flatten
 from .json_walk import decode_document
 from .parse import load_path, load_string, rewrite_old_spellings
-from .problem import DEFAULT_ALG, esm_problem, solve
+from .problem import DEFAULT_ALG, _static_data_parameter_fields, esm_problem, observed_field, solve
 from .simulation import BuildInspection, _eval_buildtime_field, observed_at_state
 from .simulation_common import ReturnCode, dotted_suffixes
 
@@ -298,6 +299,8 @@ class InlineTestOptions:
     initial_conditions: Mapping[str, Any] | None = None
     #: Parameter-override seed, applied beneath each test's own map.
     parameter_overrides: Mapping[str, Any] | None = None
+    #: Data providers, keyed by the fully scoped parameter name as in esm_problem.
+    providers: Mapping[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -320,6 +323,7 @@ class _ResolvedOptions:
     compiler: str | None = None
     initial_conditions: Mapping[str, Any] = field(default_factory=dict)
     parameter_overrides: Mapping[str, Any] = field(default_factory=dict)
+    providers: Mapping[str, Any] = field(default_factory=dict)
 
 
 def evaluate_cellwise(
@@ -862,7 +866,11 @@ def _array_observed_field(
     state: np.ndarray,
     time: float,
 ) -> np.ndarray | None:
-    """Read the owner's array observed from the build or at this output sample."""
+    """Read the owner's array observed or data-fed parameter."""
+    if sim.problem is not None:
+        data = _static_data_parameter_fields(sim.problem).get(f"{owner}.{name}")
+        if data is not None and data.ndim:
+            return data
     if not _declares_observed(file, owner, name):
         return None
     field = _inspection_field(insp, owner, name)
@@ -1209,6 +1217,8 @@ def simulate_states(
     cse: bool = True,
     inspect: BuildInspection | None = None,
     compiler: str | None = None,
+    providers: Mapping[str, Any] | None = None,
+    source: str | None = None,
 ) -> SimulatedStates:
     """Run the official :func:`earthsci_ast.problem.solve` pathway
     and sample the trajectory at each time of ``saveat``.
@@ -1229,20 +1239,30 @@ def simulate_states(
     pathway fills with the build-time setup arrays / observed map (results
     are identical with or without it).
 
+    ``providers`` uses the same bindings as ``esm_problem``. When a provider
+    discovers a shape extent, ``source`` gives the original document path so
+    the build can bind its metaparameter before loading closes it.
+
     ``cse`` is forwarded too. It is the right-hand-side build's
     common-subexpression elimination, and it is a knob rather than a constant
     because a large enough document can make the CSE pass itself the
     expensive part of a build that is then run once — so a corpus gate that
     is memory- or time-bounded per document needs to be able to say
     ``cse=False``. It does not change what is computed."""
+    uses_provider_extents = any(
+        getattr(provider, "extent_metaparameter", None) for provider in (providers or {}).values()
+    )
+    if uses_provider_extents and source is None:
+        raise RuntimeError("provide the document path for inline tests with provider-bound extents")
     prob = esm_problem(
-        file,
+        source if source is not None and uses_provider_extents else file,
         tspan,
         p=dict(parameters or {}),
         u0=dict(initial_conditions or {}),
         cse=cse,
         inspect=inspect,
         compiler=compiler,
+        providers=dict(providers or {}),
     )
     # esm-spec §2.2.2, most-specific first: an explicit `rtol` / `atol` here
     # wins, else this document's `solver` block, else the runner's own
@@ -1500,6 +1520,7 @@ def _evaluate_assertion(
         scoped = owner != str(mname)
         ti = times.index(float(a.time))
         state = sim.states[ti]
+        index_sets = sim.problem.flat.index_sets if sim.problem is not None else eval_file.index_sets
         if a.coords is not None and a.reduce is not None:
             raise RuntimeError("`coords` and `reduce` are mutually exclusive")
         if a.coords is None and a.reduce is None:
@@ -1513,7 +1534,17 @@ def _evaluate_assertion(
             else:
                 element = _CELL_NAME_RE.fullmatch(local)
                 if element is None:
-                    raise RuntimeError(f"scalar state '{a.variable}' not found")
+                    try:
+                        data = (
+                            observed_field(sim.problem, f"{owner}.{local}")
+                            if sim.problem is not None
+                            else None
+                        )
+                    except SimulationError:
+                        data = None
+                    if data is None or np.ndim(data):
+                        raise RuntimeError(f"scalar state '{a.variable}' not found")
+                    return float(data), msg
                 name, subscripts = element.groups()
                 obs = _array_observed_field(eval_file, insp, sim, owner, name, state, times[ti])
                 if obs is None:
@@ -1532,7 +1563,7 @@ def _evaluate_assertion(
             coords_target: list[int] | None = None
             if a.coords is not None:
                 shape = _variable_shape(eval_file, owner, local)
-                coords_target = _coords_cell(a.coords, shape, eval_file.index_sets)
+                coords_target = _coords_cell(a.coords, shape, index_sets)
             cells = (
                 _scoped_state_cells(sim.var_map, owner, local)
                 if scoped
@@ -1613,7 +1644,7 @@ def _evaluate_assertion(
                         ref = evaluate_cellwise(
                             bind_dimension_names(a.reference, dims, scope, arrays),
                             cell_tuples,
-                            index_sets=eval_file.index_sets,
+                            index_sets=index_sets,
                             params=scope,
                         )
                     else:
@@ -1715,6 +1746,8 @@ def _run_document_tests(
                         cse=opts.cse,
                         inspect=insp,
                         compiler=opts.compiler,
+                        providers=opts.providers,
+                        source=source if not t.expression_template_imports else None,
                     )
                 except Exception as err:  # noqa: BLE001 — recorded per assertion
                     sim_err = f"solve failed: {err}"
@@ -1911,6 +1944,7 @@ def _fold_options(
         compiler=compiler if override.compiler is None else str(override.compiler),
         initial_conditions=dict(override.initial_conditions or {}),
         parameter_overrides=dict(override.parameter_overrides or {}),
+        providers=dict(override.providers or {}),
     )
 
 
