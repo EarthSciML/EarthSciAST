@@ -388,7 +388,9 @@ _cp_model(index_sets, variables, equations) = Dict{String, Any}(
         _cp_check_levels(doc)
     end
 
-    @testset "a recurrence along another axis runs in each lane" begin
+    # g[k, s] = x[k, s] for s ≤ 2, else g[k, s − 2]/2 + `step`: a recurrence
+    # along `seq` on a (lev, seq) grid, D(x) = −g.
+    function recurrence_doc(step)
         ks = from("k" => "lev", "s" => "seq")
         body = Dict(
             "op" => "ifelse", "args" => Any[
@@ -397,12 +399,12 @@ _cp_model(index_sets, variables, equations) = Dict{String, Any}(
                 Dict(
                     "op" => "+", "args" => Any[
                         Dict("op" => "*", "args" => Any[0.5, _cp_ix("g", "k", Dict("op" => "-", "args" => Any["s", 2]))]),
-                        _cp_ix("x", "k", "s"),
+                        step,
                     ]
                 ),
             ]
         )
-        doc = _cp_model(
+        return _cp_model(
             ["lev" => _CP_NLEV, "seq" => 7],
             Dict(
                 "x" => Dict("type" => "unknown", "shape" => ["lev", "seq"], "default" => 1.0),
@@ -413,6 +415,50 @@ _cp_model(index_sets, variables, equations) = Dict{String, Any}(
                 _cp_deq("x", ["k", "s"], ks, Dict("op" => "-", "args" => Any[_cp_ix("g", "k", "s")])),
             ]
         )
-        _cp_check_levels(doc)
     end
+
+    @testset "a recurrence along another axis runs in each lane" begin
+        # Each level folds along `seq` on its own.
+        _cp_check_levels(recurrence_doc(_cp_ix("x", "k", "s")))
+    end
+
+    # A recurrence folding along the lane set itself reads other lanes' cells
+    # of that set, so it has no lane form.
+    @testset "a recurrence along the lane set is refused" begin
+        prog = rhs_program(esm_problem(recurrence_doc(_cp_ix("x", "k", "s")), (0.0, 1.0)))
+        @test_throws Exception cell_program(prog, ["seq"]; chunk = 4)
+    end
+
+    # A recurrence along another axis whose body reads the level below reads
+    # a neighbouring lane, so it is refused like any other read of another
+    # cell.
+    @testset "a recurrence reading a neighbouring lane is refused" begin
+        below = Dict(
+            "op" => "index", "args" => Any[
+                "x", Dict("op" => "max", "args" => Any[Dict("op" => "-", "args" => Any["k", 1]), 1]), "s",
+            ]
+        )
+        prog = rhs_program(esm_problem(recurrence_doc(below), (0.0, 1.0)))
+        @test_throws Exception cell_program(prog, ["lev"]; chunk = 4)
+    end
+end
+
+# The set an array `faq`'s output axis runs along, as a lane program reads it:
+# a `from` range with no `of` names it; one that spells `of`, even as an empty
+# list, does not, and the body's reads decide, as in the Rust binding's
+# `array_axis_sets`.
+@testset "an array faq's axis set ignores a range that spells `of`" begin
+    G = EarthSciAST.expression_from_json(
+        Dict(
+            "op" => "faq", "args" => Any[], "output_idx" => ["o"],
+            "ranges" => Dict("o" => Dict("from" => "lev")),
+            "expr" => Dict("op" => "index", "args" => Any["x", "o"]),
+        )
+    )
+    axes = Dict("x" => ["bin"])
+    sets(r) = EarthSciAST._range_array_axis_sets!(
+        Set{String}(), EarthSciAST.reconstruct(G; ranges = Dict{String, Any}("o" => r)), 1, 1, axes
+    )
+    @test sets(Dict{String, Any}("from" => "lev")) == Set(["lev"])
+    @test sets(Dict{String, Any}("from" => "lev", "of" => String[])) == Set(["bin"])
 end

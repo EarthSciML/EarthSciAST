@@ -695,13 +695,15 @@ function _lane_range_bounds(spec::_LaneSpec, r)
     return nothing
 end
 
-# The index set a `from` range runs over whole (no `of`), or `nothing`.
+# The index set a `from` range runs over whole (no `of`), or `nothing`. A
+# wire-form range that spells `of`, even as an empty list, is not a whole set,
+# as in the Rust binding (`RangeSpec::IndexSetRef { of: None }`); a parsed
+# `IndexSetRef` stores an absent `of` as an empty list.
 function _lane_range_set(r)
     if r isa IndexSetRef
         return isempty(r.of) ? r.from : nothing
     elseif r isa AbstractDict && haskey(r, "from")
-        of = get(r, "of", nothing)
-        (of === nothing || isempty(of)) || return nothing
+        haskey(r, "of") && return nothing
         return String(r["from"])
     end
     return nothing
