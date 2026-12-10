@@ -318,7 +318,8 @@ function _collect_materialized_array_obs(
         why::Union{Nothing, Dict{String, String}} = nothing,
         roots = ()
     )
-    (_array_obs_inline_forced() || isempty(array_inline_vars)) && return Set{String}()
+    inline = _array_obs_inline_forced()
+    (isempty(array_inline_vars) || (inline && isempty(roots))) && return Set{String}()
     defs = Dict{String, ASTExpr}()
     for eq in equations
         eq.lhs isa VarExpr && (defs[(eq.lhs::VarExpr).name] = eq.rhs)
@@ -346,12 +347,18 @@ function _collect_materialized_array_obs(
     live = Set{String}()
     let frontier = String[]
         seed(e) = append!(frontier, collect(_referenced_var_names(e)))
-        for eq in equations
-            eq.lhs isa VarExpr && continue      # an observed definition, not a root
-            seed(eq.lhs); seed(eq.rhs)
-        end
-        for eq in model.initialization_equations
-            seed(eq.lhs); seed(eq.rhs)
+        # The interpreter keeps the dependencies of a forced recurrence in
+        # buffers, each filled through its own per-cell evaluator. Inlining
+        # the complete producer chain into a symbolic sweep can duplicate
+        # that chain for every nested gather or region.
+        if !inline
+            for eq in equations
+                eq.lhs isa VarExpr && continue  # an observed definition, not a root
+                seed(eq.lhs); seed(eq.rhs)
+            end
+            for eq in model.initialization_equations
+                seed(eq.lhs); seed(eq.rhs)
+            end
         end
         # Names the build fills whatever reads them (`roots`: the
         # recurrences, which are materialized read or not): what their
