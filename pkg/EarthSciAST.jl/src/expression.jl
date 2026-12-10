@@ -261,8 +261,8 @@ end
 # the result with declared variable names (which drops the bound indices).
 #
 # Do NOT re-hand-roll the field list here. This walker feeds the setup-geometry
-# dependency closure, the live-taint pass, `_resolve_observed`'s inlining
-# trigger AND the cadence materialization split (`_discrete_materialize_split`),
+# dependency closure, the live-taint pass AND the cadence materialization
+# split (`_discrete_materialize_split`),
 # where a missed reference is a silent wrong answer (a def whose only state read
 # sits in an aggregate `filter` would be frozen into a discrete-cadence cache at
 # `u = 0`). Routing through `child_exprs` keeps this walker in step with the
@@ -272,7 +272,7 @@ end
 # IDENTITY-MEMOIZED (`foreach_subexpr_once`, expression.jl — the same generated
 # field walk, deduplicated by `OpExpr` identity): the inputs here are routinely
 # DAGs — `_resolve_observed` bodies keep sharing via `_sub_preserving`'s
-# identity memo, and this walker runs INSIDE that resolver's fixed-point loop —
+# identity memo —
 # so the plain path-walk (`foreach_subexpr`) was exponential on an observed
 # chain whose levels each reference their predecessor ≥2×. A name set
 # is dedup-insensitive, so the result is identical to the un-memoized walk.

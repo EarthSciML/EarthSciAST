@@ -460,9 +460,9 @@ pub(crate) type TapeBuild = Result<std::sync::Arc<TapeProgram>, Rc<DeclinedTape>
 ///   with an empty cache.
 /// * the DISCRETE-forcing set, which decides each observed's cadence tier and
 ///   the section each forcing load runs in;
-/// * the NAMES and SHAPES the forcing buffer holds, which decide which reads
-///   are forcing loads and the box each one compiles against (a name the
-///   buffer does not hold compiles against its declared shape);
+/// * the NAMES and SHAPES of the forcing inputs, which decide which reads
+///   are forcing loads and the box each one compiles against (from the
+///   forcing buffer when it holds the name, else its declared shape);
 /// * the precision in force (`crate::precision::active`), which rounds every
 ///   literal the build folds;
 /// * whether the tape serves the observed passes (the runtime mode), which
@@ -482,13 +482,19 @@ pub(crate) struct TapeCache {
 }
 
 struct CachedTape {
+    key: TapeKey,
+    prog: TapeBuild,
+    report: Rc<TapeBuildReport>,
+}
+
+#[derive(PartialEq, Eq)]
+struct TapeKey {
     discrete_forcing: Vec<String>,
-    forcing_buffer: Vec<(String, Vec<usize>)>,
+    forcing_shapes: rustc_hash::FxHashMap<String, super::DimU>,
+    unsized_forcing: HashSet<String>,
     precision: crate::precision::Precision,
     serves_passes: bool,
     rewrites: crate::problem::CompilerRewrites,
-    prog: TapeBuild,
-    report: Rc<TapeBuildReport>,
 }
 
 impl TapeCache {
@@ -496,6 +502,14 @@ impl TapeCache {
         TapeCache {
             entries: RefCell::new(Vec::new()),
         }
+    }
+
+    fn get(&self, key: &TapeKey) -> Option<(TapeBuild, Rc<TapeBuildReport>)> {
+        self.entries
+            .borrow()
+            .iter()
+            .find(|e| &e.key == key)
+            .map(|e| (e.prog.clone(), Rc::clone(&e.report)))
     }
 }
 
@@ -507,20 +521,9 @@ impl ArrayCompiled {
         &self,
         discrete_forcing: &HashSet<String>,
     ) -> (TapeBuild, Rc<TapeBuildReport>) {
-        let mut forcing: Vec<String> = discrete_forcing.iter().cloned().collect();
-        forcing.sort();
-        let forcing_buffer = self.forcing_buffer_signature();
-        let precision = crate::precision::active();
-        let serves_passes = self.tape_serves_passes();
-        let rewrites = self.rewrites;
-        if let Some(e) = self.tape_cache.entries.borrow().iter().find(|e| {
-            e.discrete_forcing == forcing
-                && e.forcing_buffer == forcing_buffer
-                && e.precision == precision
-                && e.serves_passes == serves_passes
-                && e.rewrites == rewrites
-        }) {
-            return (e.prog.clone(), Rc::clone(&e.report));
+        let key = self.tape_key(discrete_forcing);
+        if let Some(built) = self.tape_cache.get(&key) {
+            return built;
         }
         let (prog, report) = self.build_tape(discrete_forcing);
         let (prog, report) = (
@@ -528,15 +531,38 @@ impl ArrayCompiled {
             Rc::new(report),
         );
         self.tape_cache.entries.borrow_mut().push(CachedTape {
-            discrete_forcing: forcing,
-            forcing_buffer,
-            precision,
-            serves_passes,
-            rewrites,
+            key,
             prog: prog.clone(),
             report: Rc::clone(&report),
         });
         (prog, report)
+    }
+
+    fn tape_key(&self, discrete_forcing: &HashSet<String>) -> TapeKey {
+        let forcing = self.forcing_inputs(discrete_forcing);
+        let mut discrete_forcing: Vec<_> = discrete_forcing.iter().cloned().collect();
+        discrete_forcing.sort();
+        TapeKey {
+            discrete_forcing,
+            forcing_shapes: forcing.shapes,
+            unsized_forcing: forcing.unsized_,
+            precision: crate::precision::active(),
+            serves_passes: self.tape_serves_passes(),
+            rewrites: self.rewrites,
+        }
+    }
+
+    /// Reuse a Problem's tape for its `program_copy` when the copy lowers
+    /// against the same forcing names and boxes. An external program treats
+    /// every forcing input as discrete, so the cache entry must also have
+    /// been built for that cadence.
+    pub(super) fn cached_program_tape(
+        &self,
+        original: &Self,
+        discrete_forcing: &HashSet<String>,
+    ) -> Option<std::sync::Arc<TapeProgram>> {
+        let (prog, _) = original.tape_cache.get(&self.tape_key(discrete_forcing))?;
+        prog.ok()
     }
 
     /// The tape a STRICT compiler (`native`, `xla`) runs for
@@ -555,19 +581,6 @@ impl ArrayCompiled {
                 Err(declined.refusal(if self.is_xla() { "xla" } else { "native" }, None))
             }
         }
-    }
-
-    /// Every entry the forcing buffer holds, as `(name, shape)` sorted by name:
-    /// the part of the buffer a tape build reads (see [`TapeCache`]).
-    fn forcing_buffer_signature(&self) -> Vec<(String, Vec<usize>)> {
-        let mut sig: Vec<(String, Vec<usize>)> = self
-            .forcing
-            .borrow()
-            .iter()
-            .map(|(name, a)| (name.clone(), a.shape().to_vec()))
-            .collect();
-        sig.sort();
-        sig
     }
 
     /// The forcing half of a build's inputs: every name the forcing buffer can

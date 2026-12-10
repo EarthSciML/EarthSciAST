@@ -1268,6 +1268,9 @@ pub(crate) struct TileLowering {
     pub(crate) states: Vec<Vec<TileAxisDom>>,
     pub(crate) observed: FxHashMap<String, TileObserved>,
     pub(crate) faq_subscripts_are_global: bool,
+    /// Tile rules clip makearray regions to their storage boxes. The lane
+    /// and gather rules instead retain an indexed array's own coordinates.
+    pub(crate) makearray_regions_are_clipped: bool,
     /// The name a diagnostic gives each state, in `var_shapes` order, where
     /// it is not the state's own: a called function's array argument is the
     /// caller's array (`tape/lower/calls.rs`). Empty in a tile's own build.
@@ -3372,12 +3375,15 @@ impl<'m> TapeBuilder<'m> {
     }
 
     /// Whether [`Self::lower_index_of_makearray`] applies in `bx`: a box of
-    /// cells, outside a tuple-list body and a recurrence sweep, in a
-    /// whole-domain build. A tile build keeps the positional route: its
-    /// rules were rewritten for it, with every makearray's regions clipped
-    /// to what the tile reads in the makearray's own coordinates.
+    /// cells outside a tuple-list body and a recurrence sweep. A tile
+    /// build keeps the positional route for its clipped regions.
     fn per_cell_makearray_box(&self, bx: &LBox) -> bool {
-        bx.tuple == 0 && !bx.shape.is_empty() && self.rule.sweep.is_none() && self.tile.is_none()
+        bx.tuple == 0
+            && !bx.shape.is_empty()
+            && self.rule.sweep.is_none()
+            && self
+                .tile
+                .is_none_or(|tile| !tile.makearray_regions_are_clipped)
     }
 
     /// Whether the array value `e`, read in `bx`, is the same array at every
@@ -3393,7 +3399,10 @@ impl<'m> TapeBuilder<'m> {
     /// makearray's regions clipped to what the tile reads in the makearray's
     /// own coordinates.
     fn same_array_at_every_cell(&self, e: &Expr, bx: &LBox) -> bool {
-        if self.tile.is_some() {
+        if self
+            .tile
+            .is_some_and(|tile| tile.makearray_regions_are_clipped)
+        {
             return false;
         }
         let reads = |s: &str| mentions_unshadowed(e, s);

@@ -823,10 +823,12 @@ function _publish_build_time!(
     end
     mat_defs = split.materialized
     recur_pub = _recurrence_names(mat_defs, mat_vars)
+    # Resolve the combined graph from the raw definitions. Scanning an already
+    # inlined body here would revisit every upstream definition it absorbed.
     published = isempty(mat_defs) ? split.resolved :
         _resolve_observed(
             merge(
-                Dict{String, ASTExpr}(split.resolved),
+                split.raw,
                 Dict{String, ASTExpr}(k => v for (k, v) in mat_defs if !(k in recur_pub))
             )
         )

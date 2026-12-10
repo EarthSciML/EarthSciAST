@@ -2,8 +2,8 @@
 
 use earthsci_ast::{EsmFile, HasSubsystems};
 use earthsci_integrator::config::RunConfig;
-use earthsci_integrator::schedule::ForwardRun;
-use earthsci_integrator::tape::Checkpoint;
+use earthsci_integrator::schedule::RunSpec;
+use earthsci_integrator::toy::ToyProblem;
 use earthsci_integrator_planner::model::ModelInfo;
 use earthsci_integrator_planner::output::{Axis, Output, Sink, Variable, local_path, node_name};
 use serde::{Deserialize, Serialize};
@@ -12,26 +12,30 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
 use std::path::Path;
 
-/// Read the CLI's fixed-step samples or the two endpoints of a variable-step
-/// run from accepted checkpoints. The plan keeps its own solver stops.
-pub(crate) fn samples(
-    run: &ForwardRun<f64>,
-    fixed_step: bool,
-) -> impl Iterator<Item = &Checkpoint<f64>> + Clone {
-    let checkpoints = &run.checkpoints;
-    let (early, last) = checkpoints.split_at(checkpoints.len().saturating_sub(1));
-    let early = if fixed_step {
-        early
-    } else {
-        &early[..early.len().min(1)]
-    };
-    early.iter().chain(last)
-}
-
-pub(crate) fn retain_endpoints(rc: &mut RunConfig) {
+/// Retain only the samples the CLI consumes. The plan determines the solver
+/// stops and the CLI selects samples from the resulting macro-step boundaries.
+pub(crate) fn forward_spec(
+    problem: ToyProblem<f64>,
+    rc: &mut RunConfig,
+    tspan: (f64, f64),
+    refresh_times: &[f64],
+    sample_macro_steps: bool,
+) -> Result<RunSpec<f64>, String> {
+    let sample_macro_steps = sample_macro_steps && rc.step.as_ref().is_some_and(|s| s.dt.is_some());
     if let Some(output) = &mut rc.output {
-        output["stream_only"] = Value::Bool(true);
+        output["stream_only"] = Value::Bool(!sample_macro_steps);
     }
+    let mut spec = RunSpec::with_problem_and_tstops(problem, rc, tspan, None, refresh_times)
+        .map_err(|e| e.to_string())?;
+    if sample_macro_steps {
+        // The accepted boundary can snap to a forcing or planned output stop.
+        // Select the exact boundaries after the solver has scheduled them.
+        spec.output_times = spec.bounds[1..].to_vec();
+    }
+    // Already the 0.6 default; kept explicit to state the bounded-memory
+    // intent. A run config with an adjoint `functional` still keeps history.
+    spec.history = false;
+    Ok(spec)
 }
 
 pub(crate) fn check_buffered_path(rc: &RunConfig, path: &Path) -> Result<(), String> {
@@ -65,6 +69,14 @@ pub(crate) struct Layout {
     variables: BTreeMap<String, Variable>,
 }
 
+#[derive(Default)]
+struct CoordinateMetadata<'a> {
+    units: Option<&'a str>,
+    standard_name: Option<&'a str>,
+    axis: Option<&'a str>,
+    values: Option<&'a [f64]>,
+}
+
 impl Layout {
     pub(crate) fn from_model(model: &ModelInfo) -> Self {
         let variables = model
@@ -75,8 +87,18 @@ impl Layout {
                 (name.clone(), variable(name, shape.clone(), units))
             })
             .collect();
-        Self::new(&model.file, variables, |axis| {
-            model.index_sets[axis] as usize
+        // The planner can use a different version of EarthSciAST from the CLI.
+        let doc = &model.file;
+        let temporal = doc.domain.as_ref().and_then(|d| d.temporal.as_ref());
+        Self::new(temporal, variables, |name| {
+            let coord = doc.coordinates.as_ref().and_then(|coords| coords.get(name));
+            let metadata = coord.map(|c| CoordinateMetadata {
+                units: c.units.as_deref(),
+                standard_name: c.standard_name.as_deref(),
+                axis: c.axis.as_deref(),
+                values: c.values.as_deref(),
+            });
+            (model.index_sets[name] as usize, metadata)
         })
     }
 
@@ -109,13 +131,23 @@ impl Layout {
                 variable(name, shape, declaration.units.clone()),
             );
         }
-        let mut layout = Self::new(&doc, variables, |axis| {
-            doc.index_sets
+        let temporal = doc.domain.as_ref().and_then(|d| d.temporal.as_ref());
+        let mut layout = Self::new(temporal, variables, |name| {
+            let length = doc
+                .index_sets
                 .as_ref()
-                .and_then(|sets| sets.get(axis))
+                .and_then(|sets| sets.get(name))
                 .and_then(|set| set.size)
                 .and_then(|size| usize::try_from(size).ok())
-                .unwrap_or(0)
+                .unwrap_or(0);
+            let coord = doc.coordinates.as_ref().and_then(|coords| coords.get(name));
+            let metadata = coord.map(|c| CoordinateMetadata {
+                units: c.units.as_deref(),
+                standard_name: c.standard_name.as_deref(),
+                axis: c.axis.as_deref(),
+                values: c.values.as_deref(),
+            });
+            (length, metadata)
         });
         if let Some(output) = plan.get("output") {
             let output: Output =
@@ -139,42 +171,37 @@ impl Layout {
         Ok(layout)
     }
 
-    fn new(
-        doc: &EsmFile,
+    fn new<'a>(
+        temporal: Option<&Value>,
         variables: BTreeMap<String, Variable>,
-        length: impl Fn(&str) -> usize,
+        axis_metadata: impl Fn(&str) -> (usize, Option<CoordinateMetadata<'a>>),
     ) -> Self {
         let axis_names: BTreeSet<_> = variables.values().flat_map(|v| &v.axes).collect();
         let axes = axis_names
             .into_iter()
             .map(|name| {
-                let coord = doc.coordinates.as_ref().and_then(|coords| coords.get(name));
-                let attrs = coord
-                    .into_iter()
-                    .flat_map(|c| {
-                        [
-                            ("units", &c.units),
-                            ("standard_name", &c.standard_name),
-                            ("axis", &c.axis),
-                        ]
-                    })
-                    .filter_map(|(key, value)| Some((key.into(), Value::String(value.clone()?))))
-                    .collect();
+                let (length, coord) = axis_metadata(name);
+                let coord = coord.unwrap_or_default();
+                let attrs = [
+                    ("units", coord.units),
+                    ("standard_name", coord.standard_name),
+                    ("axis", coord.axis),
+                ]
+                .into_iter()
+                .filter_map(|(key, value)| Some((key.into(), Value::String(value?.into()))))
+                .collect();
                 (
                     name.clone(),
                     Axis {
                         node: node_name(name),
-                        length: length(name),
-                        values: coord.and_then(|c| c.values.clone()),
+                        length,
+                        values: coord.values.map(<[f64]>::to_vec),
                         attrs,
                     },
                 )
             })
             .collect();
-        let origin = doc
-            .domain
-            .as_ref()
-            .and_then(|domain| domain.temporal.as_ref())
+        let origin = temporal
             .and_then(|time| time.get("reference_time").or_else(|| time.get("start")))
             .and_then(Value::as_str)
             .unwrap_or("1970-01-01T00:00:00Z");
@@ -274,5 +301,68 @@ fn variable(name: &str, axes: Vec<String>, units: Option<String>) -> Variable {
         node: node_name(name),
         axes,
         units,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use earthsci_integrator::toy::toy_problem;
+    use serde_json::json;
+
+    #[test]
+    fn forward_samples_without_solver_history() {
+        let config = json!({
+            "esm_integrator": earthsci_integrator::SPEC_VERSION,
+            "model": "toy:forced_decay",
+            "schedule": {
+                "leaf": "decay", "alg": "Tsit5",
+                "control": {"reltol": 1e-6, "abstol": 1e-8}
+            },
+            "step": {"dt": 0.25},
+            "output": {
+                "times": [0.125],
+                "stream_only": false,
+                "time_units": "seconds since 1970-01-01T00:00:00Z",
+                "sinks": []
+            }
+        });
+        // A forcing refresh can move a fixed boundary by a floating-point ULP.
+        let refresh = 0.5_f64.next_up();
+        for (sample_macro_steps, expected) in [
+            (false, &[0.0, 1.0][..]),
+            (true, &[0.0, 0.25, refresh, 0.75, 1.0][..]),
+        ] {
+            let mut rc = RunConfig::from_value(&config).unwrap();
+            let problem = toy_problem(&rc.model).unwrap();
+            let spec =
+                forward_spec(problem, &mut rc, (0.0, 1.0), &[refresh], sample_macro_steps).unwrap();
+            assert!(spec.stop_times.contains(&0.125));
+            assert!(spec.refresh_times.contains(&refresh));
+            let run = spec.forward(&spec.u0(), &spec.problem.p).unwrap();
+            assert_eq!(run.checkpoints.len(), 2);
+            assert!(run.tape.records.is_empty());
+            assert!(run.accepted > 0);
+            let times: Vec<_> = run.outputs.iter().map(|(t, _)| *t).collect();
+            assert_eq!(times, expected);
+        }
+    }
+
+    #[test]
+    fn variable_steps_keep_endpoints_without_configured_output() {
+        let mut rc = RunConfig::from_value(&json!({
+            "esm_integrator": earthsci_integrator::SPEC_VERSION,
+            "model": "toy:forced_decay",
+            "schedule": {"leaf": "decay", "alg": "ForwardEuler", "dt": "step"},
+            "step": {"limits": [{"max": 0.25}]}
+        }))
+        .unwrap();
+        let problem = toy_problem(&rc.model).unwrap();
+        let spec = forward_spec(problem, &mut rc, (0.0, 1.0), &[], true).unwrap();
+        let run = spec.forward(&spec.u0(), &spec.problem.p).unwrap();
+        assert_eq!(run.checkpoints.len(), 2);
+        assert!(run.tape.records.is_empty());
+        let times: Vec<_> = run.outputs.iter().map(|(t, _)| *t).collect();
+        assert_eq!(times, [0.0, 1.0]);
     }
 }

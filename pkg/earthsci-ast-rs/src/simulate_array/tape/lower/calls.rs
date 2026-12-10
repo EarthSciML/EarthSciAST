@@ -1001,6 +1001,7 @@ impl<'m> TapeBuilder<'m> {
                 states,
                 observed: FxHashMap::default(),
                 faq_subscripts_are_global: self.faq_subscripts_are_global,
+                makearray_regions_are_clipped: true,
                 names,
             }
         });

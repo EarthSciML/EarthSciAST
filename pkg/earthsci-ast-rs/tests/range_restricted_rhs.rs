@@ -1593,6 +1593,31 @@ fn makearray_faq_region_values_build_lanes() {
     );
 }
 
+#[test]
+fn a_makearray_region_faq_keeps_its_const_reads_inside_the_region() {
+    let (nx, nz) = (3, 4);
+    let read = json!({"op": "index", "args": [
+        {"op": "makearray", "args": [], "regions": [[[1, nx], [1, nz]], [[1, nx], [2, 3]]],
+         "values": [-1.0, faq_node(&["i", "k"], json!({"i": {"from": "x"}, "k": [2, 3]}),
+             ix("c", vec![json!({"op": "-", "args": ["k", 1]})]))]},
+        "i", "k"
+    ]});
+    let doc = model(
+        json!({"x": {"kind": "interval", "size": nx},
+               "z": {"kind": "interval", "size": nz}}),
+        json!({
+            "u": {"type": "unknown", "shape": ["x", "z"], "default": 1.0},
+            "c": {"type": "parameter", "shape": ["z"], "default": [0.5, 1.5, 2.5, 3.5]}
+        }),
+        json!([{"lhs": d_of(json!("u")),
+                "rhs": faq_node(&["i", "k"], json!({"i": {"from": "x"}, "k": {"from": "z"}}), read)}]),
+    );
+    let prog = program(&doc, Compiler::Native);
+    let lanes = prog.lanes(columns(&["x"]), 2).expect("column lanes");
+    // The region FAQ never reads c[0], even when the lane computes row k=1.
+    assert_lanes_match(&prog, &lanes, &[nx], 0.0);
+}
+
 /// An array `faq` whose `args` name only its operand arrays (esm-spec
 /// §4.3.1) builds lanes, equal to the whole-domain program; `args` holding
 /// anything else is a structured lane refusal, not a wrong value or a panic.

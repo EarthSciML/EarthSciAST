@@ -1,6 +1,6 @@
 [package]
 name = "earthsci-ast-wasm"
-version = "0.18.0"
+version = "0.19.0"
 edition = "2024"
 rust-version = "1.89.0"
 authors = ["EarthSciML Authors and Contributors"]
@@ -36,7 +36,7 @@ earthsci-ast-compat = { package = "earthsci-ast", path = "compat" }
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-earthsci-ast = { path = "..", version = "=0.18.0", features = ["wasm"] }
+earthsci-ast = { path = "..", version = "=0.19.0", features = ["wasm"] }
 # EarthSciIntegrator and its planner, without EarthSciIO (`esio`), which does
 # not build for wasm32: a plan that reads data is refused.
 earthsci-integrator = { version = "0.4.0", default-features = false }

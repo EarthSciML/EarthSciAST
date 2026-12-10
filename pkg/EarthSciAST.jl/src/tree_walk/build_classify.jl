@@ -810,7 +810,7 @@ end
 # ---- Stage: observed substitution / derivative-equation split ----
 # Partition the surviving equations into derivative equations (scalar,
 # indexed, and faq `D` forms) and the observed substitution map, then
-# resolve observed-into-observed references to a fixed point. A live-field
+# resolve observed-into-observed references in dependency order. A live-field
 # geometry observed (F_tgt …) or a promoted array observed enters the
 # substitution map as a faq value; `index(obs, j)` in a reader
 # beta-reduces to its body via `_resolve_indices` (
@@ -886,8 +886,8 @@ function _split_observed_and_derivatives(
         end
     end
     # A CAUSAL SELF-REFERENCE is not a cycle (esm-spec §4.3.1.1), and it must
-    # not reach `_resolve_observed` — which would substitute the body into
-    # itself, hit its iteration cap, and report `E_TREEWALK_OBSERVED_CYCLE` for
+    # not reach `_resolve_observed` — which would find a self-edge and report
+    # `E_TREEWALK_OBSERVED_CYCLE` for
     # a document the spec calls acyclic. A recurrence is materialized (its fill
     # is an ordered sweep, recurrence_sweep.jl), so it sits in `mat_defs`; one
     # left in the substitution map is one whose buffer could not be laid out,
@@ -1052,11 +1052,66 @@ function _plan_observed_slots(
     return (; defs, inline, n_inlined = n_total - length(defs))
 end
 
-# Resolve observed-into-observed substitutions to a fixed point. After
+# Collect free reads of observed names into one result set per definition.
+# Visit the expression DAG parents first so a shared child can combine its
+# incoming scopes. A name is shadowed there only if every incoming path binds it.
+function _observed_dependencies(body::ASTExpr, obs::Dict{String, ASTExpr})
+    if body isa VarExpr
+        return haskey(obs, body.name) ? String[body.name] : String[]
+    end
+    body isa OpExpr || return String[]
+
+    postorder = OpExpr[]
+    seen = Base.IdSet{OpExpr}()
+    function visit(e)
+        e isa OpExpr || return nothing
+        e in seen && return nothing
+        push!(seen, e)
+        foreach_child(visit, e)
+        push!(postorder, e)
+        return nothing
+    end
+    visit(body)
+
+    refs = Set{String}()
+    unbound = Set{String}()
+    incoming = IdDict{OpExpr, Set{String}}(body => unbound)
+    for e in Iterators.reverse(postorder)
+        bound = pop!(incoming, e)
+        # As in `free_variables`, this node's wrt is outside its own scope.
+        w = e.wrt
+        if w !== nothing && haskey(obs, w) && !(w in bound)
+            push!(refs, w)
+        end
+        inner = bound
+        if _binds_any(e, obs)
+            for name in _bound_symbols(e)
+                haskey(obs, name) && !(name in inner) || continue
+                inner === bound && (inner = copy(bound))
+                push!(inner, name)
+            end
+        end
+        foreach_child(e) do child
+            if child isa VarExpr
+                name = child.name
+                haskey(obs, name) && !(name in inner) && push!(refs, name)
+            elseif child isa OpExpr
+                prior = get(incoming, child, nothing)
+                if prior === nothing
+                    incoming[child] = inner
+                elseif prior !== inner && !isempty(prior)
+                    incoming[child] = isempty(inner) ? inner : intersect(prior, inner)
+                end
+            end
+        end
+    end
+    return collect(refs)
+end
+
+# Resolve observed-into-observed substitutions in dependency order. After
 # this runs, no RHS in the returned dict contains another observed
 # variable as a free variable — so inlining observed names into a
-# model equation is a single `_sub_preserving` call. Iteration cap =
-# depth of the longest valid chain; exceeding it means there's a cycle.
+# model equation is a single `_sub_preserving` call.
 #
 # CONSUMERS: the ARRAY paths (faq kernels, stencil /
 # affine builds, discrete-cadence fills) and the inline FALLBACK of the scalar
@@ -1065,38 +1120,24 @@ end
 # which compiles each safe scalar observed's RAW body once and leaves its
 # references by-name — this resolved map then covers only the non-slot names.
 function _resolve_observed(obs::Dict{String, ASTExpr})
-    resolved = Dict{String, ASTExpr}()
-    for (k, v) in obs
-        resolved[k] = v
-    end
-    names = Set(keys(obs))
-    # Max chain depth before we call it a cycle. One pass per observer
-    # is always enough to collapse any acyclic chain.
-    for _ in 1:(length(obs) + 1)
-        any_change = false
-        for (k, v) in resolved
-            # `_referenced_var_names` (not `free_variables`) so a chain that runs
-            # THROUGH a faq body is detected — a live-field geometry
-            # observed reads its upstream regrid output inside a faq, which
-            # `free_variables` treats as bound-away and would leave un-inlined
-            #. For a scalar value the two agree, so scalar observeds are
-            # byte-identical; only array-valued observeds gain transitive collapse.
-            # The `n in names` guard means only observed-named references trigger a
-            # rewrite, so the extra bound loop indices it surfaces are inert.
-            fv = _referenced_var_names(v)
-            if any(n -> n in names, fv)
-                resolved[k] = _sub_preserving(v, resolved)
-                any_change = true
-            end
-        end
-        any_change || return resolved
-    end
-    throw(
-        TreeWalkError(
-            "E_TREEWALK_OBSERVED_CYCLE",
-            join(sort(collect(keys(obs))), ",")
+    # Read dependencies from the original RHSs before inserting any observed
+    # bodies, so substitution keeps each resolved producer shared by its readers.
+    deps = Dict(name => _observed_dependencies(body, obs) for (name, body) in obs)
+    names = sort!(collect(keys(obs)))
+    order = _dependency_order(
+        names, deps;
+        on_cycle = _ -> throw(
+            TreeWalkError("E_TREEWALK_OBSERVED_CYCLE", join(names, ","))
         )
     )
+    # Substitute each original body once. All its free observed references
+    # already have their final bodies, shared by every downstream reader.
+    resolved = Dict{String, ASTExpr}()
+    for name in order
+        body = obs[name]
+        resolved[name] = isempty(deps[name]) ? body : _sub_preserving(body, resolved)
+    end
+    return resolved
 end
 
 # ============================================================

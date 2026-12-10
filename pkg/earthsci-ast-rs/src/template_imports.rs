@@ -401,45 +401,43 @@ fn collect_metaparam_decls(
 /// importer's still-open names) spliced in for a deferred fold at the
 /// importer's close (esm-spec §9.7.6 binding value flow, site 1).
 /// Hand-rolled rather than `crate::json_visit`: descent is key-dependent
-/// (the [`is_meta_subst_skipped`] entries are copied verbatim, not walked, and
+/// (the [`is_meta_subst_skipped`] entries are left alone, and
 /// the entries of a [`NAME_KEYED_MAP_KEYS`] map are walked without a skip test
 /// on their names).
-fn substitute_metaparams(x: &Value, values: &BTreeMap<String, Value>) -> Value {
+fn substitute_metaparams(x: &mut Value, values: &BTreeMap<String, Value>) {
     match x {
-        Value::String(s) => match values.get(s) {
-            Some(v) => v.clone(),
-            None => x.clone(),
-        },
-        Value::Array(arr) => Value::Array(
-            arr.iter()
-                .map(|v| substitute_metaparams(v, values))
-                .collect(),
-        ),
-        Value::Object(obj) => {
-            let mut out = Map::new();
-            for (k, v) in obj {
-                out.insert(k.clone(), substitute_metaparams_field(k, v, values));
+        Value::String(s) => {
+            if let Some(v) = values.get(s) {
+                *x = v.clone();
             }
-            Value::Object(out)
         }
-        _ => x.clone(),
+        Value::Array(arr) => {
+            for v in arr {
+                substitute_metaparams(v, values);
+            }
+        }
+        Value::Object(obj) => {
+            for (k, v) in obj {
+                substitute_metaparams_field(k, v, values);
+            }
+        }
+        _ => {}
     }
 }
 
 /// [`substitute_metaparams`] applied to the value `v` of the object field `k`,
 /// for a caller that iterates an object's fields itself: the field is skipped,
 /// walked as a name-keyed map, or walked, exactly as inside the recursive walk.
-fn substitute_metaparams_field(k: &str, v: &Value, values: &BTreeMap<String, Value>) -> Value {
+fn substitute_metaparams_field(k: &str, v: &mut Value, values: &BTreeMap<String, Value>) {
     if is_meta_subst_skipped(k) {
-        return v.clone();
+        return;
     }
     match v {
-        Value::Object(entries) if NAME_KEYED_MAP_KEYS.contains(&k) => Value::Object(
-            entries
-                .iter()
-                .map(|(name, entry)| (name.clone(), substitute_metaparams(entry, values)))
-                .collect(),
-        ),
+        Value::Object(entries) if NAME_KEYED_MAP_KEYS.contains(&k) => {
+            for entry in entries.values_mut() {
+                substitute_metaparams(entry, values);
+            }
+        }
         _ => substitute_metaparams(v, values),
     }
 }
@@ -448,24 +446,20 @@ fn substitute_metaparams_field(k: &str, v: &Value, values: &BTreeMap<String, Val
 /// template's own `params` shadow like-named metaparameters inside its
 /// `body` and `match` (a param is the inner binder; substitution must not
 /// capture it).
-fn substitute_metaparams_decl(decl: &Value, values: &BTreeMap<String, Value>) -> Value {
-    let params: Vec<String> = decl
+fn substitute_metaparams_decl(decl: &mut Value, values: &BTreeMap<String, Value>) {
+    let params: Vec<&str> = decl
         .get("params")
         .and_then(|p| p.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|v| v.as_str().map(String::from))
-                .collect()
-        })
+        .map(|arr| arr.iter().filter_map(Value::as_str).collect())
         .unwrap_or_default();
-    if params.iter().any(|p| values.contains_key(p)) {
+    if params.iter().any(|p| values.contains_key(*p)) {
         let mut shadowed = values.clone();
-        for p in &params {
+        for p in params {
             shadowed.remove(p);
         }
-        substitute_metaparams(decl, &shadowed)
+        substitute_metaparams(decl, &shadowed);
     } else {
-        substitute_metaparams(decl, values)
+        substitute_metaparams(decl, values);
     }
 }
 
@@ -666,7 +660,8 @@ pub(crate) fn eval_meta_expr(
         .iter()
         .map(|(k, v)| (k.clone(), Value::from(*v)))
         .collect();
-    let substituted = substitute_metaparams(expr, &env_values);
+    let mut substituted = expr.clone();
+    substitute_metaparams(&mut substituted, &env_values);
     match try_fold(&substituted, ctx)? {
         Some(v) => Ok(v),
         None => {
@@ -1919,20 +1914,14 @@ fn instantiate_scope(
     values: &BTreeMap<String, Value>,
     ctx: &str,
 ) -> Result<(), ExpressionTemplateError> {
-    let mut new_templates = Map::new();
-    for (n, d) in &scope.templates {
-        let mut nd = substitute_metaparams_decl(d, values);
-        fold_structural_sites(&mut nd, ctx)?;
-        new_templates.insert(n.clone(), nd);
+    for decl in scope.templates.values_mut() {
+        substitute_metaparams_decl(decl, values);
+        fold_structural_sites(decl, ctx)?;
     }
-    scope.templates = new_templates;
-    let mut new_index_sets = Map::new();
-    for (n, d) in &scope.index_sets {
-        new_index_sets.insert(n.clone(), substitute_metaparams(d, values));
+    for decl in scope.index_sets.values_mut() {
+        substitute_metaparams(decl, values);
     }
-    fold_index_set_sizes(&mut new_index_sets, ctx, false)?;
-    scope.index_sets = new_index_sets;
-    Ok(())
+    fold_index_set_sizes(&mut scope.index_sets, ctx, false)
 }
 
 /// The import-cycle key of a ref (esm-spec §9.7.2, as §4.7): the file
@@ -3585,33 +3574,25 @@ fn substitute_closed_metaparams(
             let Value::Object(comp) = comp_value else {
                 continue;
             };
-            let keys: Vec<String> = comp.keys().cloned().collect();
-            for k in keys {
-                if k == "operators" && comp.get(&k).map(Value::is_object).unwrap_or(false) {
-                    if let Some(Value::Object(tpl)) = comp.get_mut(&k) {
-                        let tnames: Vec<String> = tpl.keys().cloned().collect();
-                        for tn in tnames {
-                            let nd = substitute_metaparams_decl(&tpl[&tn], values);
-                            tpl.insert(tn, nd);
-                        }
+            for (key, value) in comp {
+                if key == "operators"
+                    && let Some(templates) = value.as_object_mut()
+                {
+                    for decl in templates.values_mut() {
+                        substitute_metaparams_decl(decl, values);
                     }
-                } else if let Some(v) = comp.get(&k) {
-                    let nv = substitute_metaparams_field(&k, v, values);
-                    comp.insert(k, nv);
+                } else {
+                    substitute_metaparams_field(key, value, values);
                 }
             }
         }
     }
-    let tnames: Vec<String> = top_templates.keys().cloned().collect();
-    for tn in tnames {
-        let nd = substitute_metaparams_decl(&top_templates[&tn], values);
-        top_templates.insert(tn, nd);
+    for decl in top_templates.values_mut() {
+        substitute_metaparams_decl(decl, values);
     }
-    let mut new_isets = Map::new();
-    for (n, d) in doc_isets.iter() {
-        new_isets.insert(n.clone(), substitute_metaparams(d, values));
+    for decl in doc_isets.values_mut() {
+        substitute_metaparams(decl, values);
     }
-    *doc_isets = new_isets;
 }
 
 /// Phase 6 of [`resolve_template_machinery`]: fold the structural integer
@@ -3641,11 +3622,8 @@ fn fold_closed_document(
             fold_structural_sites(comp, &format!("{compkind}.{cname}"))?;
         }
     }
-    let tnames: Vec<String> = top_templates.keys().cloned().collect();
-    for tn in tnames {
-        let mut td = top_templates[&tn].clone();
-        fold_structural_sites(&mut td, &format!("document.expression_templates.{tn}"))?;
-        top_templates.insert(tn, td);
+    for (name, decl) in top_templates {
+        fold_structural_sites(decl, &format!("document.expression_templates.{name}"))?;
     }
     fold_index_set_sizes(doc_isets, "document", strict)
 }

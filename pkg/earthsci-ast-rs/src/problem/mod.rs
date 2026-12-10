@@ -36,13 +36,14 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use ndarray::ArrayD;
 use serde_json::Value as JsonValue;
 
 use crate::classification::DeclaredRank;
 use crate::flatten::FlattenedSystem;
-use crate::precision::{self, Precision};
+use crate::precision::{self, Precision, PrecisionSource};
 #[cfg_attr(not(feature = "solve"), allow(unused_imports))]
 use crate::simulate::Solution;
 use crate::simulate::{Flow, Progress, ProgressFn, SimulateError, SolveOptions};
@@ -948,11 +949,10 @@ pub struct EsmProblem {
     /// did whenever it fails.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) provider_keys: HashMap<String, String>,
-    /// The typed input the right-hand side was compiled from, kept so
-    /// [`crate::range_rhs::rhs_program`] can flatten it once and select terms
-    /// by provenance (API_SPEC §5.8). `None` for a problem with no array
-    /// backend.
-    pub(crate) program_source: Option<Rc<ProgramSource>>,
+    /// The flattened input the right-hand side was compiled from, kept so
+    /// [`crate::range_rhs::rhs_program`] can select terms by provenance
+    /// (API_SPEC §5.8). `None` for a problem with no array backend.
+    pub(crate) program_source: Option<ProgramSource>,
     /// [`ProblemOptions::runtime_array_parameters`], for `rhs_program`.
     pub(crate) runtime_array_parameters: bool,
     /// What [`ProblemOptions::strip`] removed (empty when nothing was).
@@ -962,11 +962,12 @@ pub struct EsmProblem {
     pub(crate) strip_source: Option<Rc<EsmFile>>,
 }
 
-/// What [`EsmProblem::program_source`] holds: the prepared typed document, or
-/// the caller's flattened system.
-pub(crate) enum ProgramSource {
-    File(Box<EsmFile>),
-    Flattened(Box<FlattenedSystem>),
+/// A Problem's canonical flattened system and the root precision provenance
+/// that flattening does not carry.
+#[derive(Clone)]
+pub(crate) struct ProgramSource {
+    pub(crate) flat: Arc<FlattenedSystem>,
+    pub(crate) precision: PrecisionSource,
 }
 
 impl std::fmt::Debug for EsmProblem {
@@ -1618,7 +1619,7 @@ fn build_problem(
     // from (`PreparedBuild::flattened`): every stage below that changes that
     // document drops it.
     #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
-    let mut pipeline_flat: Option<FlattenedSystem> = None;
+    let mut pipeline_flat: Option<Arc<FlattenedSystem>> = None;
     let compiler = opts.compiler.unwrap_or_default();
     // A compiler this build or process cannot provide is refused before
     // anything is evaluated for it: that failure says nothing about the
@@ -1750,7 +1751,7 @@ fn build_problem(
             // The whole-document build (several models, none selected) keeps
             // `None`: its names are qualified already, as on the compile path.
             model_name = prepared.model_name;
-            pipeline_flat = prepared.flattened;
+            pipeline_flat = prepared.flattened.map(Arc::new);
             build = prepared.products;
             pipeline_evaluated_cone = prepared.observed_cone_applied;
             retained_data_keys = retained_data_keys_of(
@@ -1905,7 +1906,7 @@ fn build_problem(
         extents: &build.extents,
         members: &build.members,
     });
-    let mut backend = compile_backend(
+    let (mut backend, program_source) = compile_backend(
         owned_file.as_ref(),
         flat_only,
         pipeline_flat.as_ref(),
@@ -1936,7 +1937,7 @@ fn build_problem(
     {
         supplied.refuse_missing_static(
             f,
-            pipeline_flat.as_ref(),
+            pipeline_flat.as_deref(),
             &opts.p,
             model_name.as_deref(),
         )?;
@@ -1966,7 +1967,7 @@ fn build_problem(
         let t0 = opts.sample_time.unwrap_or(tspan.0);
         let (fields, rows, eval_error) = static_observed_fields(
             owned_file.as_ref(),
-            flat_only.or(pipeline_flat.as_ref()),
+            flat_only.or(pipeline_flat.as_deref()),
             &opts.p,
             t0,
             model_name.as_deref(),
@@ -2093,13 +2094,6 @@ fn build_problem(
         )?;
     }
 
-    let program_source = match (&backend, owned_file, flat_only) {
-        (Backend::Array(_), Some(file), _) => Some(Rc::new(ProgramSource::File(Box::new(file)))),
-        (Backend::Array(_), None, Some(flat)) => {
-            Some(Rc::new(ProgramSource::Flattened(Box::new(flat.clone()))))
-        }
-        _ => None,
-    };
     let prob = EsmProblem {
         doc: Rc::new(match (owned_json, source_text) {
             (None, Some(text)) => RawDocument::from_text(text),
@@ -2558,14 +2552,14 @@ fn static_observed_fields(
 fn compile_backend(
     file: Option<&EsmFile>,
     flat: Option<&FlattenedSystem>,
-    file_flattened: Option<&FlattenedSystem>,
+    file_flattened: Option<&Arc<FlattenedSystem>>,
     invented: Option<crate::simulate_array::InventedSets<'_>>,
     model_name: Option<&str>,
     mode: Rhs,
     compiler: Compiler,
     rewrites: CompilerRewrites,
     runtime_array_parameters: bool,
-) -> Result<Backend, SimulateError> {
+) -> Result<(Backend, Option<ProgramSource>), SimulateError> {
     if let Some(details) = unavailable_reason(compiler) {
         return Err(SimulateError::CompilerUnavailable {
             compiler: compiler.as_str(),
@@ -2577,8 +2571,9 @@ fn compile_backend(
     // with the parameter's default.
     refuse_parameter_definitions(file, flat)?;
     if mode == Rhs::Never {
-        return Ok(Backend::Static(
-            "the caller asked for Rhs::Never".to_string(),
+        return Ok((
+            Backend::Static("the caller asked for Rhs::Never".into()),
+            None,
         ));
     }
     if let Some(flat) = flat {
@@ -2588,8 +2583,9 @@ fn compile_backend(
         // failing inside the solver, and `observed_field` sees the static
         // fields.
         if mode == Rhs::Auto && flat.state_variables.is_empty() {
-            return Ok(Backend::Static(
-                "the flattened system declares no state variables".to_string(),
+            return Ok((
+                Backend::Static("the flattened system declares no state variables".into()),
+                None,
             ));
         }
         let mut compiled = crate::simulate_array::ArrayCompiled::from_flattened_with(
@@ -2598,7 +2594,12 @@ fn compile_backend(
             compiler,
         )?;
         compiled.rewrites = rewrites;
-        return Ok(Backend::Array(Rc::new(compiled)));
+        let source = ProgramSource {
+            flat: Arc::new(flat.clone()),
+            // A caller-supplied flattened system carries no source version.
+            precision: PrecisionSource::Declared(precision::active()),
+        };
+        return Ok((Backend::Array(Rc::new(compiled)), Some(source)));
     }
     let Some(file) = file else {
         if mode == Rhs::Always {
@@ -2606,8 +2607,9 @@ fn compile_backend(
                 crate::compile_error::CompileError::build_err("no typed document to compile"),
             ));
         }
-        return Ok(Backend::Static(
-            "the prepared document has no typed form to compile".to_string(),
+        return Ok((
+            Backend::Static("the prepared document has no typed form to compile".into()),
+            None,
         ));
     };
 
@@ -2638,8 +2640,9 @@ fn compile_backend(
         // the static evaluation below honours none of them. The array route
         // refuses each by name, and so does this one.
         refuse_static_unsupported_construct(file, model_name)?;
-        return Ok(Backend::Static(
-            "the document declares no differential equations".to_string(),
+        return Ok((
+            Backend::Static("the document declares no differential equations".into()),
+            None,
         ));
     }
 
@@ -2647,7 +2650,7 @@ fn compile_backend(
     // content: a scalar document and a gridded one are built by the same
     // machinery, so that what ran is a property of the name and not of the
     // input." So every document, scalar or gridded, builds the array runtime.
-    let mut compiled = crate::simulate::build_array_compiled(
+    let (mut compiled, flat) = crate::simulate::build_array_compiled(
         file,
         file_flattened,
         invented,
@@ -2655,7 +2658,11 @@ fn compile_backend(
         compiler,
     )?;
     compiled.rewrites = rewrites;
-    Ok(Backend::Array(Rc::new(compiled)))
+    let source = ProgramSource {
+        flat,
+        precision: precision::precision_source(file, None)?,
+    };
+    Ok((Backend::Array(Rc::new(compiled)), Some(source)))
 }
 
 /// Refuse an equation whose left-hand side names a parameter
