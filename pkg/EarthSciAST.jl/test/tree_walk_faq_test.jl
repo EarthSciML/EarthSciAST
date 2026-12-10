@@ -752,3 +752,15 @@ _faq2d(body, i, ilo, ihi, j, jlo, jhi) = OpExpr(
     end
 
 end
+
+@testset "whole-array FAQ preserves a literal singleton output axis" begin
+    path = joinpath(_REPO_ROOT, "tests", "fixtures", "faq", "32_faq_singleton_output.esm")
+    u0 = Dict("M.u[1,1]" => 2.0, "M.u[1,2]" => 3.0)
+    for compiler in (:native, :interpreter)
+        prob = esm_problem(path, (0.0, 0.5); u0, compiler)
+        du = similar(prob.u0)
+        prob.f!(du, prob.u0, prob.p, 0.0)
+        @test du[prob.var_map["M.u[1,1]"]] == 4.0
+        @test du[prob.var_map["M.u[1,2]"]] == 6.0
+    end
+end

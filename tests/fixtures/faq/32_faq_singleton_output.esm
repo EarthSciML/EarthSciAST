@@ -1,0 +1,37 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "FaqSingletonOutput",
+    "description": "A whole-array derivative reads a FAQ with an unnamed extent-one output axis."
+  },
+  "index_sets": {
+    "face": {"kind": "interval", "size": 1},
+    "column": {"kind": "interval", "size": 2}
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "u": {"type": "unknown", "units": "1", "shape": ["face", "column"]},
+        "rate": {"type": "parameter", "units": "1/s", "default": 2.0}
+      },
+      "equations": [{
+        "lhs": {"op": "D", "args": ["u"], "wrt": "t"},
+        "rhs": {
+          "op": "faq", "args": ["u"], "output_idx": [1, "j"],
+          "ranges": {"j": {"from": "column"}},
+          "expr": {"op": "*", "args": ["rate", {"op": "index", "args": ["u", 1, "j"]}]}
+        }
+      }],
+      "tolerance": {"rel": 1e-6},
+      "tests": [{
+        "id": "both_columns_grow",
+        "time_span": {"start": 0.0, "end": 0.5},
+        "initial_conditions": {"u[1,1]": 2.0, "u[1,2]": 3.0},
+        "assertions": [
+          {"variable": "u[1,1]", "time": 0.5, "expected": 5.43656365691809},
+          {"variable": "u[1,2]", "time": 0.5, "expected": 8.154845485377136}
+        ]
+      }]
+    }
+  }
+}
