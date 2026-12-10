@@ -486,7 +486,7 @@ function _run_test_frame!(
             if handle isa _EngineFailure   # engine setup failed for this test
                 push!(
                     outcomes, (
-                        idx = i, variable = a.variable, time = a.time,
+                        idx = i, variable = a.expression === nothing ? a.variable : "expression", time = a.time,
                         reduce = a.reduce, expected = a.expected,
                         actual = nothing, rtol = rtol, atol = atol,
                         status = ERROR, message = handle.message, code = handle.code,
@@ -519,7 +519,7 @@ function _run_test_frame!(
 
             push!(
                 outcomes, (
-                    idx = i, variable = a.variable, time = a.time,
+                    idx = i, variable = a.expression === nothing ? a.variable : "expression", time = a.time,
                     reduce = a.reduce, expected = a.expected,
                     actual = actual_val, rtol = rtol, atol = atol,
                     status = status, message = msg, code = code,

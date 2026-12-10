@@ -191,6 +191,7 @@ export const COMP_EXPR_PATHS: readonly (readonly Seg[])[] = [
   ['parameters', ANY, 'update', ELEM, 'expression'],
   ['parameters', ANY, 'update', ELEM, 'from', 'unit_conversion'],
   ['parameters', ANY, 'update', ELEM, 'when'],
+  ['tests', ANY, 'assertions', ANY, 'expression'],
   ['tests', ANY, 'assertions', ANY, 'reference'],
   ['variables', ANY, 'update', 'expression'],
   ['variables', ANY, 'update', 'from', 'unit_conversion'],

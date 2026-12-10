@@ -1486,6 +1486,14 @@ fn resolve_asserted_name<'v>(
 /// Evaluate one assertion against a solved trajectory; `Err` carries the
 /// reason text (recorded verbatim into the result's `message`). The document
 /// is `view.file`.
+fn assertion_label(assertion: &crate::types::ModelTestAssertion) -> &str {
+    if assertion.expression.is_some() {
+        "expression"
+    } else {
+        &assertion.variable
+    }
+}
+
 fn eval_assertion(
     sol: &Solution,
     assertion: &crate::types::ModelTestAssertion,
@@ -1495,6 +1503,24 @@ fn eval_assertion(
     base_dir: Option<&Path>,
     view: &BuildView<'_>,
 ) -> Result<f64, String> {
+    if let Some(expression) = &assertion.expression {
+        let mut values = HashMap::from([("t".to_owned(), assertion.time)]);
+        let mut names: Vec<_> = crate::free_variables(expression).into_iter().collect();
+        names.sort();
+        for name in names {
+            if name == "t" {
+                continue;
+            }
+            let sample = crate::types::ModelTestAssertion {
+                variable: name.clone(),
+                expression: None,
+                ..assertion.clone()
+            };
+            let value = eval_assertion(sol, &sample, model_name, index_sets, insp, base_dir, view)?;
+            values.insert(name, value);
+        }
+        return crate::evaluate(expression, &values).map_err(|errors| errors.join("; "));
+    }
     let file = view.file;
     let ti = time_index(&sol.time, assertion.time)?;
     // The asserting component's registry: the references the assertion's
@@ -1798,8 +1824,18 @@ fn assertion_observed_requests(
     let mut classes: HashMap<String, Option<crate::classification::Classification>> =
         HashMap::new();
     let mut out: Vec<String> = Vec::new();
-    for a in &t.assertions {
-        let (owner, asserted) = resolve_asserted_name(file, model_name, &a.variable);
+    for (a, target) in t.assertions.iter().flat_map(|a| {
+        let mut names: Vec<_> = match &a.expression {
+            Some(expr) => crate::free_variables(expr)
+                .into_iter()
+                .filter(|name| name != "t")
+                .collect(),
+            None => vec![a.variable.clone()],
+        };
+        names.sort();
+        names.into_iter().map(move |name| (a, name))
+    }) {
+        let (owner, asserted) = resolve_asserted_name(file, model_name, &target);
         // A `coords` / `reduce` assertion reads a FIELD, a pointwise one a
         // scalar, and a pointwise one on an element name one cell of a field.
         let wants_array = a.coords.is_some() || a.reduce.is_some();
@@ -1878,7 +1914,7 @@ fn push_test_error(
             model: model_name.to_string(),
             test_id: t.id.clone(),
             assertion_idx: i + 1,
-            variable: a.variable.clone(),
+            variable: assertion_label(a).to_owned(),
             time: a.time,
             reduce: a.reduce.clone(),
             expected: a.expected,
@@ -3133,7 +3169,7 @@ fn run_component_tests(
                 model: model_name.to_string(),
                 test_id: t.id.clone(),
                 assertion_idx: i + 1,
-                variable: a.variable.clone(),
+                variable: assertion_label(a).to_owned(),
                 time: a.time,
                 reduce: a.reduce.clone(),
                 expected: a.expected,

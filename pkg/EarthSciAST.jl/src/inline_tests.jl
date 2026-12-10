@@ -649,6 +649,18 @@ function _evaluate_assertion(
         renames::AbstractDict = Dict{String, String}();
         ctx = nothing, backend_prob = nothing
     )::Float64
+    if a.expression !== nothing
+        values = Dict{String, Float64}("t" => a.time)
+        for name in sort!(collect(free_variables(a.expression)))
+            name == "t" && continue
+            sample = Assertion(name, a.time, a.expected)
+            values[name] = _evaluate_assertion(
+                sample, sim, var_map, insp, eval_file, mname, resolved_base, renames;
+                ctx, backend_prob
+            )
+        end
+        return evaluate_expr(a.expression, values)
+    end
     # A solve whose `saveat` lies entirely outside the span saves NOTHING, and
     # `argmin` over the empty trajectory raised `ArgumentError: reducing over an
     # empty collection is not allowed` — an internal Julia message where the

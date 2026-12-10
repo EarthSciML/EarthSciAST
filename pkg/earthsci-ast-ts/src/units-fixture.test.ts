@@ -144,6 +144,7 @@ describe('Units fixtures inline tests execution (gt-dt0o)', () => {
             const bindings = buildBindings(model, t)
             resolveObserved(model, bindings)
             for (const a of t.assertions as Assertion[]) {
+              if (a.variable === undefined) throw new Error('Units fixture needs a variable target')
               const { rel, abs } = resolveTolerance(
                 model.tolerance as AnyTol,
                 t.tolerance as AnyTol,

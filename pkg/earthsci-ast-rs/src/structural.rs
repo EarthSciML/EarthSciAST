@@ -469,6 +469,17 @@ impl<'a> ModelCtx<'a> {
     fn check_test_reference_refs(&self, errors: &mut Vec<StructuralError>) {
         for (t_idx, test) in self.model.tests.iter().flatten().enumerate() {
             for (a_idx, assertion) in test.assertions.iter().enumerate() {
+                if let Some(expression) = &assertion.expression {
+                    self.check_refs(
+                        expression,
+                        &format!(
+                            "{}/tests/{t_idx}/assertions/{a_idx}/expression",
+                            self.model_path
+                        ),
+                        0,
+                        errors,
+                    );
+                }
                 // Only the inline analytic-Expression form names symbols; a
                 // `{type: "from_file"}` reference points at a snapshot.
                 let Some(crate::types::AssertionReference::Expression(reference)) =
@@ -4590,6 +4601,17 @@ pub(crate) fn validate_reaction_system(
     // reaction system as on a model.
     for (t_idx, test) in rs.tests.iter().flatten().enumerate() {
         for (a_idx, assertion) in test.assertions.iter().enumerate() {
+            if let Some(expression) = &assertion.expression {
+                validate_expression_references_with_systems(
+                    expression,
+                    &rs_scope,
+                    system_refs,
+                    &HashSet::new(),
+                    &format!("{rs_path}/tests/{t_idx}/assertions/{a_idx}/expression"),
+                    0,
+                    errors,
+                );
+            }
             let Some(crate::types::AssertionReference::Expression(reference)) =
                 &assertion.reference
             else {

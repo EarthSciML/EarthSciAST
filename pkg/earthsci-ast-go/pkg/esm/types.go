@@ -594,10 +594,11 @@ type TimeSpan struct {
 // exclusive. Error-norm reductions require a `reference` solution. These extra
 // fields round-trip verbatim; this binding does not evaluate them.
 type Assertion struct {
-	Variable  string     `json:"variable"`
-	Time      float64    `json:"time"`
-	Expected  float64    `json:"expected"`
-	Tolerance *Tolerance `json:"tolerance,omitempty"`
+	Variable   string     `json:"variable,omitempty"`
+	Expression Expression `json:"expression,omitempty"`
+	Time       float64    `json:"time"`
+	Expected   float64    `json:"expected"`
+	Tolerance  *Tolerance `json:"tolerance,omitempty"`
 	// Coords pins a spatial-point evaluation: index-set/dimension name → numeric
 	// coordinate. Mutually exclusive with Reduce (esm-spec §6.6.5).
 	Coords map[string]float64 `json:"coords,omitempty"`

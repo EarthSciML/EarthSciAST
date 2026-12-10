@@ -85,6 +85,7 @@ function _check_inline_tests!(
             end
         end
         for (ai, assertion) in enumerate(test.assertions)
+            assertion.expression === nothing || continue
             bare, is_element = _strip_element_suffix(assertion.variable)
             occursin('.', bare) && continue
             pointer = _pointer(base, "assertions", ai)

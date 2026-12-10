@@ -1,0 +1,138 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "Reversible",
+    "description": "A ⇌ B with forward and reverse rates 1 and 0.5. The exact B(t) is (2/3)*(1-exp(-1.5*t))."
+  },
+  "models": {
+    "Reversible": {
+      "variables": {
+        "A": {
+          "type": "unknown",
+          "units": "1",
+          "default": 1
+        },
+        "B": {
+          "type": "unknown",
+          "units": "1",
+          "default": 0
+        },
+        "kf": {
+          "type": "parameter",
+          "units": "1/s",
+          "default": 1
+        },
+        "kr": {
+          "type": "parameter",
+          "units": "1/s",
+          "default": 0.5
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "A"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "-",
+            "args": [
+              {
+                "op": "-",
+                "args": [
+                  {
+                    "op": "*",
+                    "args": [
+                      "kf",
+                      "A"
+                    ]
+                  },
+                  {
+                    "op": "*",
+                    "args": [
+                      "kr",
+                      "B"
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "B"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "-",
+            "args": [
+              {
+                "op": "*",
+                "args": [
+                  "kf",
+                  "A"
+                ]
+              },
+              {
+                "op": "*",
+                "args": [
+                  "kr",
+                  "B"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "tolerance": {
+        "rel": 2e-06,
+        "abs": 1e-09
+      },
+      "tests": [
+        {
+          "id": "closed_form",
+          "time_span": {
+            "start": 0,
+            "end": 50
+          },
+          "assertions": [
+            {"variable": "A", "time": 0, "expected": 1.0},
+            {"variable": "B", "time": 0, "expected": 0.0},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 0, "expected": 1, "tolerance": {"rel": 0, "abs": 1e-09}},
+            {"variable": "A", "time": 0.25, "expected": 0.7915261858606482},
+            {"variable": "B", "time": 0.25, "expected": 0.20847381413935184},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 0.25, "expected": 1, "tolerance": {"rel": 0, "abs": 1e-09}},
+            {"variable": "A", "time": 0.5, "expected": 0.6482443684940098},
+            {"variable": "B", "time": 0.5, "expected": 0.3517556315059902},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 0.5, "expected": 1, "tolerance": {"rel": 0, "abs": 1e-09}},
+            {"variable": "A", "time": 1, "expected": 0.48208677343228656},
+            {"variable": "B", "time": 1, "expected": 0.5179132265677134},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 1, "expected": 1, "tolerance": {"rel": 0, "abs": 1e-09}},
+            {"variable": "A", "time": 2, "expected": 0.36652471224524263},
+            {"variable": "B", "time": 2, "expected": 0.6334752877547574},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 2, "expected": 1, "tolerance": {"rel": 0, "abs": 1e-09}},
+            {"variable": "A", "time": 4, "expected": 0.3349858347844443},
+            {"variable": "B", "time": 4, "expected": 0.6650141652155557},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 4, "expected": 1, "tolerance": {"rel": 0, "abs": 1e-09}},
+            {"variable": "A", "time": 10, "expected": 0.3333335372682137},
+            {"variable": "B", "time": 10, "expected": 0.6666664627317863},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 10, "expected": 1, "tolerance": {"rel": 0, "abs": 1e-09}},
+            {"variable": "A", "time": 20, "expected": 0.33333333333339576},
+            {"variable": "B", "time": 20, "expected": 0.6666666666666042},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 20, "expected": 1, "tolerance": {"rel": 0, "abs": 1e-09}},
+            {"variable": "A", "time": 50, "expected": 0.33333333333333337},
+            {"variable": "B", "time": 50, "expected": 0.6666666666666666},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 50, "expected": 1, "tolerance": {"rel": 0, "abs": 1e-09}}
+          ]
+        }
+      ]
+    }
+  }
+}

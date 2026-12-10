@@ -1,0 +1,127 @@
+{
+  "category": "analytic_trajectories",
+  "version": "1.0",
+  "runner": "inline_tests",
+  "description": "Scalar solutions of ODE models, checked at common sample times against exact formulas and published stiff kinetics values, with inline conservation and endpoint assertions.",
+  "reference_binding": "julia",
+  "reference_compiler": "interpreter",
+  "bindings_required": [
+    "julia",
+    "python",
+    "rust"
+  ],
+  "scope_excluded": {
+    "go": "This binding has no simulator or inline test runner.",
+    "typescript": "This binding has no simulator or inline test runner."
+  },
+  "tolerances": {
+    "golden_rtol": 0,
+    "golden_atol": 0
+  },
+  "integrators": {
+    "julia": {
+      "reltol": 1e-10,
+      "abstol": 1e-14
+    },
+    "python": {
+      "method": null,
+      "rtol": 1e-10,
+      "atol": 1e-14
+    },
+    "rust": {
+      "solver": "Bdf",
+      "reltol": 1e-10,
+      "abstol": 1e-14
+    }
+  },
+  "fixtures": [
+    {
+      "id": "decay",
+      "path": "fixtures/decay.esm",
+      "model": "Decay",
+      "golden": null,
+      "authored_oracle": "Closed-form exponential mass transfer",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": []
+    },
+    {
+      "id": "reversible",
+      "path": "fixtures/reversible.esm",
+      "model": "Reversible",
+      "golden": null,
+      "authored_oracle": "Closed-form first-order two-state reaction",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": []
+    },
+    {
+      "id": "autocatalysis",
+      "path": "fixtures/autocatalysis.esm",
+      "model": "Autocatalysis",
+      "golden": null,
+      "authored_oracle": "Closed-form logistic trajectory",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": []
+    },
+    {
+      "id": "robertson",
+      "path": "fixtures/robertson.esm",
+      "model": "Robertson",
+      "golden": null,
+      "authored_oracle": "Hairer and Wanner, Solving Ordinary Differential Equations II, Table 1.4, plus mass and equilibrium bounds",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": []
+    }
+  ]
+}

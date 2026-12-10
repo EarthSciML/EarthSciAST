@@ -6846,6 +6846,11 @@ held to the document's authored `expected`, which is an oracle outside every
 binding. What it loses is the cross-compiler drift check, and that returns the
 moment the reference gains the rule and the golden can be minted.
 
+An analytic trajectory fixture can state an independent `authored_oracle`
+instead of a numerical golden. Its manifest gives the source of the reference
+values and sets `golden: null`. Every required adapter is scored against the
+fixture's `expected` values and tolerances, including the Julia interpreter.
+
 #### 5.45.3 Outcomes and gate
 
 Per fixture, per binding, per compiler, an adapter answers exactly one of:
@@ -6925,6 +6930,7 @@ runs through the ordinary binding adapters with the same golden.
 |---|---|
 | `broadcast_alignment` | esm-spec §4.3.4 name-based operand alignment in an array-level equation, its ANONYMOUS-shape boundary, and the one-operand `broadcast` node |
 | `scalar_operator_semantics` | what each scalar operator of esm-spec §4.2's evaluable core COMPUTES |
+| `analytic_trajectories` | Scalar trajectory samples, conservation expressions and endpoint inequalities for first-order decay, reversible kinetics, autocatalysis and the stiff Robertson benchmark (esm-spec §6.6.3). |
 | `faq_pointwise_filter` | a `faq` `filter` on a node with no contracted index: each output cell is one combination, and a false predicate makes it the semiring's 0̄ (esm-schema `filter`) |
 | `recurrence` | a causal self-reference along one index axis (esm-spec §4.3.1.1): the ordered sweep's values at zero tolerance, under every compiler each fixture's `required` map names (§5.19) |
 | `value_invention_geometry` | build-time value invention (a `distinct` producer over a ragged set, an `argmin` definition assignment, a bin-key candidate set) and polygon overlap areas (the `lib/geometry.esm` overlap-area definitions over unequal rings) feeding a right-hand side, every producer input a constant factor held in the document (esm-spec §4.2) |

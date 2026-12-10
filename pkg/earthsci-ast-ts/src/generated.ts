@@ -538,7 +538,7 @@ export type DiscreteEventTrigger =
       times: [number, ...number[]];
     };
 /**
- * A single scalar check against a model variable at a specific (variable, time) point. PDE-aware variants pin a spatial point via `coords`, or reduce the field to a scalar via `reduce` (domain-integral, mean, max, min, or error-norm). `coords` and `reduce` are mutually exclusive; if neither is given the assertion is pointwise and is valid only on a variable declared without a `shape` or on an element name such as `u[1]` (esm-spec §6.6.5). Error-norm reductions (L2_error, Linf_error) require `reference`.
+ * A single scalar check of a variable or expression at a specified time. PDE-aware variable checks pin a spatial point via coords or reduce a field to a scalar. Error-norm reductions require reference (esm-spec §6.6.5).
  */
 export type Assertion = {
   [k: string]: unknown;
@@ -546,7 +546,11 @@ export type Assertion = {
   /**
    * Name of the variable or species to check. Use the local name (e.g., "O3") or a scoped reference relative to this component (e.g., "subsystem.X").
    */
-  variable: string;
+  variable?: string;
+  /**
+   * Mathematical expression: a number literal, a variable/parameter reference string, or an operator node.
+   */
+  expression?: number | string | ExpressionNode;
   /**
    * Simulation time at which to evaluate the assertion. Must lie within [time_span.start, time_span.end].
    */
@@ -576,41 +580,52 @@ export type Assertion = {
         path: string;
         format?: string;
       };
-} & {
-  /**
-   * Name of the variable or species to check. Use the local name (e.g., "O3") or a scoped reference relative to this component (e.g., "subsystem.X").
-   */
-  variable: string;
-  /**
-   * Simulation time at which to evaluate the assertion. Must lie within [time_span.start, time_span.end].
-   */
-  time: number;
-  /**
-   * Expected scalar value of the variable at the given time.
-   */
-  expected?: number;
-  tolerance?: Tolerance2;
-  /**
-   * Spatial-point evaluation: map from a spatial index-set / dimension name (e.g., "x", "lon") to the numeric coordinate at which to sample the field. All keys MUST be names of index sets the field is defined over. Mutually exclusive with `reduce`.
-   */
-  coords?: {
-    [k: string]: number;
-  };
-  /**
-   * Domain reduction: collapse the spatial field to a single scalar before comparison. `integral`/`mean`/`max`/`min` are pure reductions; `L2_error`/`Linf_error` require a `reference` solution and compute ||u_actual - u_reference||_norm. Mutually exclusive with `coords`.
-   */
-  reduce?: "integral" | "mean" | "max" | "min" | "L2_error" | "Linf_error";
-  /**
-   * Reference (analytic or precomputed) solution required by error-norm reductions. Either an inline Expression evaluated over the component's domain coordinates, or a from_file shape pointing at a precomputed snapshot.
-   */
-  reference?:
-    | Expression
-    | {
-        type: "from_file";
-        path: string;
-        format?: string;
-      };
-};
+} & Assertion1 & {
+    /**
+     * Name of the variable or species to check. Use the local name (e.g., "O3") or a scoped reference relative to this component (e.g., "subsystem.X").
+     */
+    variable?: string;
+    /**
+     * Mathematical expression: a number literal, a variable/parameter reference string, or an operator node.
+     */
+    expression?: number | string | ExpressionNode;
+    /**
+     * Simulation time at which to evaluate the assertion. Must lie within [time_span.start, time_span.end].
+     */
+    time: number;
+    /**
+     * Expected scalar value of the variable at the given time.
+     */
+    expected?: number;
+    tolerance?: Tolerance2;
+    /**
+     * Spatial-point evaluation: map from a spatial index-set / dimension name (e.g., "x", "lon") to the numeric coordinate at which to sample the field. All keys MUST be names of index sets the field is defined over. Mutually exclusive with `reduce`.
+     */
+    coords?: {
+      [k: string]: number;
+    };
+    /**
+     * Domain reduction: collapse the spatial field to a single scalar before comparison. `integral`/`mean`/`max`/`min` are pure reductions; `L2_error`/`Linf_error` require a `reference` solution and compute ||u_actual - u_reference||_norm. Mutually exclusive with `coords`.
+     */
+    reduce?: "integral" | "mean" | "max" | "min" | "L2_error" | "Linf_error";
+    /**
+     * Reference (analytic or precomputed) solution required by error-norm reductions. Either an inline Expression evaluated over the component's domain coordinates, or a from_file shape pointing at a precomputed snapshot.
+     */
+    reference?:
+      | Expression
+      | {
+          type: "from_file";
+          path: string;
+          format?: string;
+        };
+  } & Assertion1;
+export type Assertion1 =
+  | {
+      [k: string]: unknown;
+    }
+  | {
+      [k: string]: unknown;
+    };
 /**
  * One axis of a parameter sweep: exactly one of values or range must be given.
  */

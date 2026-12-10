@@ -234,6 +234,7 @@ var skCompExprPaths = [][]PathSeg{
 	{segKey("parameters"), segAny, segKey("update"), segElem, segKey("expression")},
 	{segKey("parameters"), segAny, segKey("update"), segElem, segKey("from"), segKey("unit_conversion")},
 	{segKey("parameters"), segAny, segKey("update"), segElem, segKey("when")},
+	{segKey("tests"), segAny, segKey("assertions"), segAny, segKey("expression")},
 	{segKey("tests"), segAny, segKey("assertions"), segAny, segKey("reference")},
 	{segKey("variables"), segAny, segKey("update"), segKey("expression")},
 	{segKey("variables"), segAny, segKey("update"), segKey("from"), segKey("unit_conversion")},

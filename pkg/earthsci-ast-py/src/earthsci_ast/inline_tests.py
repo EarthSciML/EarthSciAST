@@ -68,7 +68,7 @@ import math
 import os
 import re
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import numpy as np
@@ -76,8 +76,10 @@ import numpy as np
 from .classification import is_observed_unknown
 from .esm_types import EsmFile, Expr, ExprNode, Tolerance
 from .expr_walk import iter_children
+from .expression import free_variables
 from .flatten import flatten
 from .json_walk import decode_document
+from .numpy_interpreter import evaluate
 from .parse import load_path, load_string, rewrite_old_spellings
 from .problem import DEFAULT_ALG, esm_problem, solve
 from .simulation import BuildInspection, _eval_buildtime_field, observed_at_state
@@ -1459,7 +1461,7 @@ def _result(
         str(mname),
         test.id,
         idx,
-        assertion.variable,
+        assertion.variable or "expression",
         assertion.time,
         assertion.reduce,
         assertion.expected,
@@ -1491,6 +1493,17 @@ def _evaluate_assertion(
     actual: float | None = None
     msg = ""
     try:
+        if a.expression is not None:
+            values = {"t": float(a.time)}
+            for name in sorted(free_variables(a.expression) - {"t"}):
+                sample = replace(a, variable=name, expression=None)
+                value, error = _evaluate_assertion(
+                    sample, sim, times, mname, eval_file, insp, resolved_base
+                )
+                if value is None:
+                    return None, error
+                values[name] = value
+            return evaluate(a.expression, values), ""
         # A scoped `variable` reads the component it names (schema
         # `Assertion.variable`); every lookup below runs against that owner.
         owner, local = _resolve_asserted_name(eval_file, str(mname), str(a.variable))

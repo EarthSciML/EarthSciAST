@@ -79,6 +79,7 @@ pub struct FromFileReference {
 #[serde(deny_unknown_fields)]
 pub struct ModelTestAssertion {
     /// Name of the variable or species to check.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub variable: String,
 
     /// Simulation time at which to evaluate the assertion.
@@ -108,6 +109,10 @@ pub struct ModelTestAssertion {
     /// error-norm reductions (esm-spec §6.6.5).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference: Option<AssertionReference>,
+
+    /// An alternative to a variable target, evaluated at the sampled time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expression: Option<Expr>,
 }
 
 /// Inline validation test for a [`Model`].
