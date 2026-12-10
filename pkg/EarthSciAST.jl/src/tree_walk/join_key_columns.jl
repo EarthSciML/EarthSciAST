@@ -235,28 +235,28 @@ function _cc_values(
     # The compile-once evaluator first: a key column is a small table, and
     # its one compiled tree costs no code generation, where a fill emits and
     # compiles a function of its own.
-    cells = _row_major_cells(ext)
-    out = Array{Float64}(undef, ext...)
     ce = _cell_evaluator(e, _cell_oidx_syms(length(ext)), ca, used; index_outputs = true)
-    if ce !== nothing
-        for c in cells
-            out[c...] = ce(c)
-        end
+    out = if ce !== nothing
+        # Reuse the coordinate buffer when walking the compiled expression.
+        # No index vector or dynamic evaluator dispatch per row.
+        _fill_map_fast(ce, ext, length(ext))
     else
         fill = _setup_fill_array(
             e, ext; const_arrays = ca, params = used
         )
         if fill !== nothing
-            out = fill
+            fill
         else
             # A gated reduction, or a `makearray` read at the cell, with no
             # symbolic compile-once form: resolved at each cell, under license.
+            cells = _row_major_cells(ext)
             _percell_evaluation_license(
                 "join key column $name",
                 "the join gate's key column", length(cells)
             )
             psyms = Set{Symbol}(Symbol(k) for k in keys(used))
             pnt = NamedTuple{Tuple(Symbol(k) for k in keys(used))}(Tuple(values(used)))
+            arr = Array{Float64}(undef, ext...)
             for c in cells
                 v = try
                     r = _resolve_indices(
@@ -272,8 +272,9 @@ function _cc_values(
                     err isa EarthSciASTError || rethrow()
                     return nothing
                 end
-                out[c...] = v
+                arr[c...] = v
             end
+            arr
         end
     end
     foreach(_record_param_read, keys(used))

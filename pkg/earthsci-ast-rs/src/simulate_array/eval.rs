@@ -4292,8 +4292,13 @@ pub(super) fn data_key_column(a: &ArrayD<f64>) -> Option<(Vec<i64>, Vec<crate::r
     if a.ndim() != 1 {
         return None;
     }
-    let mut keys = Vec::with_capacity(a.len());
-    for &v in a.iter() {
+    data_key_values(a.len(), a.iter().copied())
+}
+
+/// Share integer-key conversion with the tape's already-contiguous columns.
+pub(super) fn data_key_values(len: usize, values: impl Iterator<Item = f64>) -> Option<KeyPart> {
+    let mut keys = Vec::with_capacity(len);
+    for v in values {
         if !v.is_finite() || v.fract() != 0.0 {
             return None;
         }
@@ -4301,7 +4306,7 @@ pub(super) fn data_key_column(a: &ArrayD<f64>) -> Option<(Vec<i64>, Vec<crate::r
     }
     // A 1-D data column is addressed 1-based by `index(col, sym)`, and
     // its shape index set resolves the symbol's range to `[1, N]`.
-    Some(((1..=a.len() as i64).collect(), keys))
+    Some(((1..=len as i64).collect(), keys))
 }
 
 /// One side's per-position key: the single column's key for a simple `on`, or
