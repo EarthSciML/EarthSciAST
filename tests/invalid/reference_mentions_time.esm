@@ -19,7 +19,7 @@
           {"variable": "u", "time": 1, "reduce": "Linf_error", "reference": "t", "expected": 0},
           {"variable": "M.v", "time": 1, "reduce": "Linf_error", "reference": "t", "expected": 0},
           {"variable": "u", "time": 1, "reduce": "Linf_error", "reference": {
-            "op": "faq", "args": [], "output_idx": ["t"], "ranges": {"t": {"from": "x"}}, "expr": "t"
+            "op": "faq", "args": [], "output_idx": ["i"], "ranges": {"i": {"from": "x"}}, "expr": "i"
           }, "expected": 0}
         ]
       }]
