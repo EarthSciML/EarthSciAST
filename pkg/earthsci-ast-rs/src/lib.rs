@@ -428,6 +428,13 @@ pub use simulate_array::range::{
     RhsProgram, RhsSelection, RhsWorkspace, SlotKind, StateBlock, TileBlock, TileBox, TileLayout,
     TileProgram, forcing_from_sample, rhs_program, rhs_program_compiled, rhs_program_with_options,
 };
+// A program as a fragment of a caller's own XLA computation
+// (`RhsProgram::xla_fragment`; Rust only, API_SPEC §5.8).
+#[cfg(feature = "xla")]
+pub use simulate_array::tape::xla_emit::{
+    DuBlock, ForcingBlock, FragmentArgs, FragmentCheck, FragmentOutput, StateBinding, XlaEmitError,
+    XlaFragment,
+};
 // Strip and expose (API_SPEC §5.8): stripped constructs and standalone kernels.
 pub use problem::stripped;
 pub use simulate_array::range::{

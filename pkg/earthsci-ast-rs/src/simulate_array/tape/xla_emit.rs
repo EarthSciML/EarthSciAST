@@ -8,13 +8,31 @@
 //! rhs(u: f64[N], p: f64[M], t: f64[]) -> du: f64[N]
 //! ```
 //!
-//! A program that reads the forcing buffer ([`Instr::LoadForcing`]) takes a
-//! fourth parameter, `f: f64[F]`: every forcing it loads, row-major, one after
-//! another ([`ForcingFeed`] says where each one sits and packs it).
-//!
 //! that reproduces what [`super::exec`] / `super::refexec` compute for the
 //! same inputs — numerically, within the tier's tolerance classes, never bit
 //! for bit (XLA's `exp`/`log`/`pow` are not Rust's libm).
+//!
+//! A program that reads the forcing buffer ([`Instr::LoadForcing`]) takes a
+//! fourth parameter, `f: f64[F]`: every forcing it loads, one after another
+//! ([`ForcingFeed`] says where each one sits and packs it).
+//!
+//! ## Fragments: one emission path, two forms
+//!
+//! The lowering itself is an [`XlaFragment`]: a document built once, host
+//! only, that emits its ops into ANY [`XlaBuilder`] from input ops its caller
+//! supplies ([`XlaFragment::emit`]) — slots of state bound by variable name
+//! ([`StateBinding`]), `p`, `t` and `f` — and hands back the `du` blocks it
+//! writes ([`DuBlock`]) and its fail-closed checks ([`FragmentCheck`]) as ops
+//! of that builder. That is how a caller puts a document inside a larger XLA
+//! program of its own (a whole integrator step, several documents at once).
+//! The `xla` crate's builder has no sub-computation call, so every emission
+//! inlines the document's ops.
+//!
+//! The stand-alone programs — [`emit_rhs`]'s `rhs(u, p, t[, f]) -> du`, and
+//! the subset form `RhsProgram` runs under the `xla` compiler ([`SubsetIo`])
+//! — are a fragment wrapped in a builder of its own that declares those
+//! inputs as parameters (`XlaFragment::standalone`). There is no second
+//! emitter.
 //!
 //! ## Hard error, never a fallback
 //!
@@ -308,15 +326,14 @@ pub fn emit_rhs(compiled: &ArrayCompiled) -> Result<EmittedRhs, XlaEmitError> {
 /// values each check reads. `discrete_forcing` is the tape's discrete-forcing
 /// set, as `ArrayCompiled::strict_tape` takes it.
 ///
-/// Returns the fragment the program was wrapped around too, for a caller that
-/// emits the same document into a larger computation ([`XlaFragment`]).
+/// The fragment the program is wrapped around is dropped: a caller that
+/// wants it builds it again ([`XlaFragment::build`]) rather than every
+/// program holding a second copy of its tape.
 pub(crate) fn emit_rhs_checked(
     compiled: &ArrayCompiled,
     discrete_forcing: &HashSet<String>,
-) -> Result<(EmittedRhs, Vec<RuntimeCheck>, XlaFragment), XlaEmitError> {
-    let fragment = XlaFragment::build(compiled, discrete_forcing, true)?;
-    let (emitted, checks) = fragment.standalone(true)?;
-    Ok((emitted, checks, fragment))
+) -> Result<(EmittedRhs, Vec<RuntimeCheck>), XlaEmitError> {
+    XlaFragment::build(compiled, discrete_forcing, true)?.standalone(true)
 }
 
 // ---------------------------------------------------------------------------
@@ -367,6 +384,22 @@ impl StateBinding {
         b
     }
 
+    /// A program's own inputs, as `RhsProgram::eval_into` takes them: every
+    /// `u` block of `layout` (`RhsProgram::layout`) in slot `u_slot` and
+    /// every `aux` block in slot `aux_slot`, each at its base offset. The
+    /// binding a program's [`XlaFragment`] (`RhsProgram::xla_fragment`)
+    /// reads with, whose [`DuBlock`] offsets are in the same `u`.
+    pub fn program(layout: &crate::TileLayout, u_slot: usize, aux_slot: usize) -> Self {
+        let mut b = Self::new();
+        for blk in &layout.u {
+            b.bind(blk.name.clone(), u_slot, blk.base);
+        }
+        for blk in &layout.aux {
+            b.bind(blk.name.clone(), aux_slot, blk.base);
+        }
+        b
+    }
+
     /// Where `name` is placed, if anywhere.
     pub fn get(&self, name: &str) -> Option<(usize, usize)> {
         self.vars.get(name).copied()
@@ -374,9 +407,14 @@ impl StateBinding {
 }
 
 /// The inputs of one [`XlaFragment::emit`]: ops of the caller's builder.
+///
+/// Every op must belong to the builder passed to [`XlaFragment::emit`]. The
+/// `xla` crate gives no way to ask which builder an op belongs to, so this is
+/// not checked; an op of another builder fails when the caller builds its
+/// computation, not at `emit`. Shapes and element types are checked.
 pub struct FragmentArgs<'s> {
-    /// The slots the binding refers to, each a flat `f64` vector (any rank-1
-    /// shape; a slot is reshaped to rank 1 before slicing).
+    /// The slots the binding refers to, each `f64` of any shape (a slot is
+    /// reshaped to rank 1 before slicing).
     pub slots: &'s [XlaOp],
     /// `f64[params_len]`: the program's positional parameters,
     /// [`crate::RhsProgram::parameter_vector`] zero-padded to
@@ -391,12 +429,31 @@ pub struct FragmentArgs<'s> {
     pub forcing: Option<XlaOp>,
 }
 
+/// One forcing a fragment loads, and where it sits in the forcing input
+/// ([`FragmentArgs::forcing`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ForcingBlock {
+    /// The forcing's name, as the program's forcing slots spell it.
+    pub name: String,
+    /// Its offset in `f`.
+    pub offset: usize,
+    /// Its number of values: the product of `shape`, or 1 for a scalar.
+    pub len: usize,
+    /// The box the document was built against (empty for a scalar). Its
+    /// values go in column-major over it when [`XlaFragment::col_major`]
+    /// holds, else row-major.
+    pub shape: Vec<usize>,
+}
+
 /// One `du` block a fragment produced.
 pub struct DuBlock {
     /// The state variable it is the derivative of.
     pub name: String,
-    /// Its offset in the compiled model's flat state vector (the program's
-    /// own `du` layout when the program's state is the identity layout).
+    /// Its offset in the `du` vector of [`XlaFragment::du_len`] values: for
+    /// `RhsProgram::xla_fragment`, the program's own `u` / `du` layout
+    /// (`RhsProgram::state_layout`, the `u` of `RhsProgram::layout`), the
+    /// same `u` [`StateBinding::program`] binds; for a fragment of a whole
+    /// compiled model, the model's flat state vector.
     pub offset: usize,
     /// Its length.
     pub len: usize,
@@ -510,9 +567,10 @@ impl FragmentCheck {
 /// What one [`XlaFragment::emit`] produced.
 #[derive(Debug)]
 pub struct FragmentOutput {
-    /// The `du` blocks the document writes, in flat-offset order. Every other
-    /// variable's derivative is zero. A block the document writes only as a
-    /// literal `+0.0` is left out too.
+    /// The `du` blocks the document writes, in the compiled model's
+    /// flat-state order (each carries its own [`DuBlock::offset`]). Every
+    /// other element of `du` is zero: a block the document writes only as
+    /// a literal `+0.0` is left out too.
     pub blocks: Vec<DuBlock>,
     /// The fail-closed checks the document carries, in program order. Empty
     /// for a fragment built without checks.
@@ -536,9 +594,17 @@ pub struct FragmentOutput {
 /// What a fragment folds at build time: only values that depend on neither
 /// the state, `p`, `t` nor a forcing (the program's literal-only constant
 /// section, evaluated once — [`hoist`]). Everything else is traced.
+///
+/// A program's fragment comes from `RhsProgram::xla_fragment`; its reads
+/// bind with [`StateBinding::program`] and its `du` blocks land in the
+/// program's own `du` ([`DuBlock::offset`]).
 pub struct XlaFragment {
     prog: Arc<TapeProgram>,
     model: ModelLayout,
+    /// The document's precision, entered around every emission: the
+    /// lowering and the constant evaluation consult it, and an emission
+    /// runs long after the build that captured it.
+    precision: crate::precision::Env,
     hoisted: Option<Hoisted>,
     /// [`hoist`]'s results for called functions, keyed by function program
     /// address inside `prog` (stable: `prog` is behind an `Arc`).
@@ -546,12 +612,18 @@ pub struct XlaFragment {
     checked: bool,
     forcing_layout: Vec<(ForcingRef, usize)>,
     forcing_len: usize,
+    /// Per `model.var_order` entry: the offset of its [`DuBlock`] in the
+    /// caller's `du`, or `None` to leave the block out of [`Self::emit`]'s
+    /// output (a variable the caller's `du` does not carry).
+    du_at: Vec<Option<usize>>,
+    /// Length of the caller's `du`.
+    du_len: usize,
 }
 
 impl std::fmt::Debug for XlaFragment {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("XlaFragment")
-            .field("n_states", &self.model.n_states)
+            .field("du_len", &self.du_len)
             .field("params_len", &self.params_len())
             .field("forcing_len", &self.forcing_len())
             .field("checked", &self.checked)
@@ -617,23 +689,57 @@ impl XlaFragment {
         compiled: &ArrayCompiled,
         checked: bool,
     ) -> Result<Self, XlaEmitError> {
+        let precision = compiled.precision.clone();
+        let _guard = precision.enter();
         let model = ModelLayout::of(compiled)?;
         let hoisted = hoist(&prog, &model)?;
         let (_, forcing_layout, forcing_len) = forcing_layout_of(&prog);
+        let du_at = model
+            .var_order
+            .iter()
+            .map(|(_, vs)| Some(vs.flat_offset))
+            .collect();
+        let du_len = model.n_states;
         Ok(XlaFragment {
             prog: Arc::new(prog),
             model,
+            precision,
             hoisted,
             func_hoists: Mutex::new(HashMap::new()),
             checked,
             forcing_layout,
             forcing_len,
+            du_at,
+            du_len,
         })
     }
 
-    /// Length of the compiled model's flat state vector.
-    pub fn n_states(&self) -> usize {
-        self.model.n_states
+    /// This fragment writing into a `du` of `du_len` values of the caller's,
+    /// variable `name`'s block at `du_at(name)`, and leaving out of
+    /// [`Self::emit`]'s output a block `du_at` places nowhere. How
+    /// `RhsProgram::xla_fragment` reports offsets in the program's own `du`
+    /// rather than the compiled model's. The stand-alone programs keep the
+    /// model's layout.
+    pub(crate) fn with_du_layout(
+        mut self,
+        du_at: impl Fn(&str) -> Option<usize>,
+        du_len: usize,
+    ) -> Self {
+        self.du_at = self.model.var_order.iter().map(|(n, _)| du_at(n)).collect();
+        self.du_len = du_len;
+        self
+    }
+
+    /// Length of the `du` vector the [`DuBlock`] offsets index: the
+    /// program's `u` for `RhsProgram::xla_fragment`, else the compiled
+    /// model's flat state vector.
+    pub fn du_len(&self) -> usize {
+        self.du_len
+    }
+
+    /// The number of tape instructions the fragment lowers.
+    pub(crate) fn n_instrs(&self) -> usize {
+        self.prog.instrs.len()
     }
 
     /// Length of `p` ([`FragmentArgs::p`]): `max(tape params, 1)`.
@@ -647,13 +753,17 @@ impl XlaFragment {
         (!self.forcing_layout.is_empty()).then(|| self.forcing_len.max(1))
     }
 
-    /// Each forcing the document loads — its name and its offset in `f` —
-    /// in `f` order. A forcing's values go in column-major over its box when
-    /// [`Self::col_major`] holds, else row-major.
-    pub fn forcing_layout(&self) -> Vec<(String, usize)> {
+    /// Each forcing the document loads, in `f` order: its name, offset,
+    /// length and box ([`ForcingBlock`]).
+    pub fn forcing_layout(&self) -> Vec<ForcingBlock> {
         self.forcing_layout
             .iter()
-            .map(|(fr, off)| (fr.name.clone(), *off))
+            .map(|(fr, off)| ForcingBlock {
+                name: fr.name.clone(),
+                offset: *off,
+                len: super::exec::forcing_len(fr),
+                shape: fr.shape.to_vec(),
+            })
             .collect()
     }
 
@@ -679,13 +789,16 @@ impl XlaFragment {
     ///
     /// May be called any number of times, on one builder or several; every
     /// call inlines the document's ops again. The ops in `args` must belong
-    /// to `b`.
+    /// to `b` (not checked: see [`FragmentArgs`]). Every input's shape and
+    /// element type is checked before anything is added to `b`, so a
+    /// mismatched input is an error here, never a half-emitted builder.
     pub fn emit(
         &self,
         b: &XlaBuilder,
         binding: &StateBinding,
         args: FragmentArgs<'_>,
     ) -> Result<FragmentOutput, XlaEmitError> {
+        self.check_args(&args)?;
         let at: Vec<Option<(usize, usize)>> = self
             .prog
             .state_vars
@@ -697,39 +810,19 @@ impl XlaFragment {
             at,
             views: RefCell::new(vec![None; self.prog.state_vars.len()]),
         };
-        let f = if self.forcing_layout.is_empty() {
-            None
-        } else {
-            Some(args.forcing.ok_or_else(|| {
-                XlaEmitError::new(
-                    "<program>",
-                    "the document loads a forcing but no forcing input `f` was supplied",
-                )
-            })?)
-        };
-        let check_p = args
-            .p
-            .dims()
-            .map_err(|e| XlaEmitError::new("<program>", format!("dims of p: {e}")))?;
-        if check_p != [self.params_len()] {
-            return Err(XlaEmitError::new(
-                "<program>",
-                format!(
-                    "`p` is {check_p:?}, the document takes {} parameters",
-                    self.params_len()
-                ),
-            ));
-        }
+        let f = args.forcing.filter(|_| !self.forcing_layout.is_empty());
         let mut em =
             Emitter::with_inputs(b, &self.prog, &self.model, args.p, args.t, f, source, true)?;
         let (blocks, checks) = self.emit_with(&mut em)?;
         let blocks = blocks
             .into_iter()
-            .map(|(vi, offset, len, value)| DuBlock {
-                name: self.model.var_order[vi].0.clone(),
-                offset,
-                len,
-                value,
+            .filter_map(|(vi, _, len, value)| {
+                Some(DuBlock {
+                    name: self.model.var_order[vi].0.clone(),
+                    offset: self.du_at[vi]?,
+                    len,
+                    value,
+                })
             })
             .collect();
         let checks = checks
@@ -739,8 +832,55 @@ impl XlaFragment {
         Ok(FragmentOutput { blocks, checks })
     }
 
+    /// Check [`Self::emit`]'s inputs: every one `f64`, `p` of
+    /// [`Self::params_len`] values, `t` a scalar, and `f` (when the document
+    /// loads a forcing) of [`Self::forcing_len`] values.
+    fn check_args(&self, args: &FragmentArgs<'_>) -> R<()> {
+        let bad = |what: &str, e: xla::Error| {
+            XlaEmitError::new("<program>", format!("the input {what}: {e}"))
+        };
+        let f64_input = |what: &str, op: &XlaOp| -> R<Vec<usize>> {
+            let ty = op.ty().map_err(|e| bad(what, e))?;
+            if ty != PrimitiveType::F64 {
+                return Err(XlaEmitError::new(
+                    "<program>",
+                    format!("the input {what} is {ty:?}; a fragment reads f64 inputs only"),
+                ));
+            }
+            op.dims().map_err(|e| bad(what, e))
+        };
+        for (k, s) in args.slots.iter().enumerate() {
+            f64_input(&format!("slot {k}"), s)?;
+        }
+        let shaped = |what: &str, op: &XlaOp, want: &[usize]| -> R<()> {
+            let have = f64_input(what, op)?;
+            if have != want {
+                return Err(XlaEmitError::new(
+                    "<program>",
+                    format!("the input {what} is {have:?}; the document takes {want:?}"),
+                ));
+            }
+            Ok(())
+        };
+        shaped("`p`", &args.p, &[self.params_len()])?;
+        shaped("`t`", &args.t, &[])?;
+        match (self.forcing_len(), &args.forcing) {
+            (Some(n), Some(f)) => shaped("`f`", f, &[n])?,
+            (Some(_), None) => {
+                return Err(XlaEmitError::new(
+                    "<program>",
+                    "the document loads a forcing but no forcing input `f` was supplied",
+                ));
+            }
+            (None, _) => {}
+        }
+        Ok(())
+    }
+
     /// The one emission: hoisted constants, the program, its `du` blocks and
-    /// its checks (each check's values flattened).
+    /// its checks (each check's values flattened). Runs under the document's
+    /// precision, which the lowering and the constant evaluation of a called
+    /// function's constant section consult.
     #[allow(clippy::type_complexity)]
     fn emit_with(
         &self,
@@ -749,6 +889,7 @@ impl XlaFragment {
         Vec<(usize, usize, usize, XlaOp)>,
         Vec<(RuntimeCheck, Vec<XlaOp>)>,
     )> {
+        let _precision = self.precision.enter();
         em.func_hoists = Rc::new(RefCell::new(
             self.func_hoists.lock().expect("func hoists").clone(),
         ));
@@ -1516,6 +1657,7 @@ impl<'a> Emitter<'a> {
     /// `source`. This is the one constructor: a stand-alone program declares
     /// its parameters first ([`StandaloneParams`]) and hands them in, exactly
     /// as a fragment's caller hands in its own ops.
+    #[allow(clippy::too_many_arguments)]
     fn with_inputs(
         b: &'a XlaBuilder,
         prog: &'a TapeProgram,
@@ -3767,7 +3909,7 @@ mod tests {
         let states: Vec<Vec<f64>> = frags
             .iter()
             .enumerate()
-            .map(|(i, f)| seeded_state(f.n_states(), 11 + i as u64, 0.25, 2.5))
+            .map(|(i, f)| seeded_state(f.du_len(), 11 + i as u64, 0.25, 2.5))
             .collect();
         let params: Vec<Vec<f64>> = compiled
             .iter()
@@ -3801,8 +3943,8 @@ mod tests {
         // (after junk the binding must skip); document 1 fills slot 1.
         let pad = 3usize;
         let b = XlaBuilder::new("two_fragments");
-        let n0 = frags[0].n_states();
-        let n1 = frags[1].n_states();
+        let n0 = frags[0].du_len();
+        let n1 = frags[1].du_len();
         let s0 = b
             .parameter(0, f64::TY, &[(pad + n0) as i64], "slot0")
             .expect("slot0");
@@ -3913,7 +4055,7 @@ mod tests {
         let f = XlaFragment::build(&c, &HashSet::new(), false).expect("fragment");
         let b = XlaBuilder::new("unbound");
         let s = b
-            .parameter(0, f64::TY, &[f.n_states() as i64], "s")
+            .parameter(0, f64::TY, &[f.du_len() as i64], "s")
             .expect("s");
         let p = b
             .parameter(1, f64::TY, &[f.params_len() as i64], "p")
@@ -3950,6 +4092,65 @@ mod tests {
         );
     }
 
+    /// An input of the wrong element type or shape is refused by name before
+    /// anything is added to the caller's builder.
+    #[test]
+    fn mistyped_and_misshaped_inputs_are_refused_up_front() {
+        if std::env::var_os("XLA_EXTENSION_DIR").is_none() {
+            eprintln!("SKIP: XLA_EXTENSION_DIR is unset");
+            return;
+        }
+        let c = super::super::test_support::compile(two_axis_doc());
+        let f = XlaFragment::build(&c, &HashSet::new(), false).expect("fragment");
+        let mut bind = StateBinding::new();
+        for (name, vs) in &c.var_shapes {
+            bind.bind(name.clone(), 0, vs.flat_offset);
+        }
+        let np = f.params_len();
+        let refusal = |slot_f32: bool, p_len: usize, p_f32: bool, t_shape: &[i64]| {
+            let b = XlaBuilder::new("inputs");
+            let ty = |f32: bool| {
+                if f32 {
+                    ElementType::F32
+                } else {
+                    ElementType::F64
+                }
+            };
+            let s = b
+                .parameter(0, ty(slot_f32), &[f.du_len() as i64], "s")
+                .expect("s");
+            let p = b.parameter(1, ty(p_f32), &[p_len as i64], "p").expect("p");
+            let t = b.parameter(2, f64::TY, t_shape, "t").expect("t");
+            f.emit(
+                &b,
+                &bind,
+                FragmentArgs {
+                    slots: &[s],
+                    p,
+                    t,
+                    forcing: None,
+                },
+            )
+            .err()
+            .map(|e| e.reason)
+        };
+        assert_eq!(
+            refusal(false, np, false, &[]),
+            None,
+            "well-formed inputs emit"
+        );
+        let cases = [
+            (refusal(true, np, false, &[]), "slot 0"),
+            (refusal(false, np, true, &[]), "`p`"),
+            (refusal(false, np + 1, false, &[]), "`p`"),
+            (refusal(false, np, false, &[1]), "`t`"),
+        ];
+        for (got, what) in cases {
+            let reason = got.unwrap_or_else(|| panic!("{what}: refused"));
+            assert!(reason.contains(what), "{what}: {reason}");
+        }
+    }
+
     /// A checked fragment's device fault predicate ([`FragmentCheck::fault`])
     /// holds exactly when its host check ([`FragmentCheck::first_fault`])
     /// finds a fault: a state-decided gather `C[floor(u[i]) + 3]` from a
@@ -3980,7 +4181,7 @@ mod tests {
         let f = XlaFragment::build(&c, &HashSet::new(), true).expect("fragment");
         let b = XlaBuilder::new("checked");
         let s = b
-            .parameter(0, f64::TY, &[f.n_states() as i64], "s")
+            .parameter(0, f64::TY, &[f.du_len() as i64], "s")
             .expect("s");
         let p = b.c1(&vec![0.0f64; f.params_len()]).expect("p");
         let t = b.c0(0.0f64).expect("t");

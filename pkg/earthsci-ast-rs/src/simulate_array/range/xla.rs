@@ -26,13 +26,15 @@
 //! The executable is shared by every workspace (`PjRtLoadedExecutable` is
 //! `Send + Sync`); a workspace holds only its host buffers.
 
+use super::super::ArrayCompiled;
 use super::super::tape::xla_emit::{self, RuntimeCheck};
 use super::super::tape::{ForcingRef, load_forcing_slot};
-use super::super::ArrayCompiled;
+use super::model::ProgramModel;
 use crate::compile_error::CompileError;
 use crate::problem::Compiler;
 use crate::simulate::SimulateError;
 use std::collections::HashSet;
+use std::sync::OnceLock;
 use xla::PjRtBuffer;
 
 /// A program the emitter produced, before its forcing loads are resolved to
@@ -40,7 +42,6 @@ use xla::PjRtBuffer;
 pub(super) struct Emitted {
     rhs: xla_emit::EmittedRhs,
     checks: Vec<RuntimeCheck>,
-    fragment: xla_emit::XlaFragment,
 }
 
 /// The compiled XLA right-hand side of one program.
@@ -60,9 +61,13 @@ pub(super) struct XlaRhs {
     io: xla_emit::SubsetIo,
     /// Length of the `du` part of the output (the written blocks).
     du_len: usize,
-    /// The fragment the executable was wrapped around, for a caller that
-    /// emits this document into a larger computation.
-    fragment: xla_emit::XlaFragment,
+    /// Tape instructions the executable lowered: what a fragment built
+    /// again ([`Self::fragment`]) is checked against.
+    n_instrs: usize,
+    /// The document as an emission fragment, built the first time a caller
+    /// asks ([`Self::fragment`]): it holds a second copy of the tape and its
+    /// constant tables, which a program that is only evaluated never needs.
+    fragment: OnceLock<Result<xla_emit::XlaFragment, xla_emit::XlaEmitError>>,
 }
 
 impl XlaRhs {
@@ -71,9 +76,46 @@ impl XlaRhs {
         &self.io.inputs
     }
 
-    /// The document as an emission fragment.
-    pub(super) fn fragment(&self) -> &xla_emit::XlaFragment {
-        &self.fragment
+    /// The document as an emission fragment over `model` — the compiled
+    /// model this program was lowered from — writing `du` block `name` at
+    /// `du_at(name)` of a `du` of `du_len` values. Built on the first call,
+    /// from the same tape build the executable was: a fragment that lowers a
+    /// different number of instructions, or takes a different `p`, is
+    /// refused rather than returned.
+    pub(super) fn fragment(
+        &self,
+        model: &ProgramModel,
+        du_at: impl Fn(&str) -> Option<usize>,
+        du_len: usize,
+    ) -> Result<&xla_emit::XlaFragment, SimulateError> {
+        let built = self.fragment.get_or_init(|| {
+            let _precision = model.precision.enter();
+            let shell = model.shell(
+                model.var_shapes.clone(),
+                model.rhs_rules.clone(),
+                model.observed_rules.clone(),
+                HashSet::new(),
+            );
+            let discrete: HashSet<String> = model.forcing_decls.keys().cloned().collect();
+            let fragment = xla_emit::XlaFragment::build(&shell, &discrete, true)?;
+            if fragment.n_instrs() != self.n_instrs || fragment.params_len() != self.params_len {
+                return Err(xla_emit::XlaEmitError::new(
+                    "<program>",
+                    format!(
+                        "the fragment built again lowers {} instructions over {} parameters, \
+                         the program {} over {}",
+                        fragment.n_instrs(),
+                        fragment.params_len(),
+                        self.n_instrs,
+                        self.params_len
+                    ),
+                ));
+            }
+            Ok(fragment.with_du_layout(du_at, du_len))
+        });
+        built
+            .as_ref()
+            .map_err(|e| refused(e.rule.clone(), e.reason.clone()))
     }
 }
 
@@ -119,13 +161,9 @@ pub(super) fn emit(
     compiled: &ArrayCompiled,
     discrete: &HashSet<String>,
 ) -> Result<Emitted, SimulateError> {
-    let (rhs, checks, fragment) =
+    let (rhs, checks) =
         xla_emit::emit_rhs_checked(compiled, discrete).map_err(|e| refused(e.rule, e.reason))?;
-    Ok(Emitted {
-        rhs,
-        checks,
-        fragment,
-    })
+    Ok(Emitted { rhs, checks })
 }
 
 impl XlaRhs {
@@ -135,12 +173,13 @@ impl XlaRhs {
         mut emitted: Emitted,
         slots: &[crate::ForcingSlot],
     ) -> Result<XlaRhs, SimulateError> {
-        let forcing = match emitted.rhs.take_forcing() {
-            None => None,
-            Some(feed) => {
-                let mut layout = Vec::with_capacity(feed.layout().len());
-                for (fr, off) in feed.layout() {
-                    let k = slots.iter().position(|s| s.name == fr.name).ok_or_else(|| {
+        let forcing =
+            match emitted.rhs.take_forcing() {
+                None => None,
+                Some(feed) => {
+                    let mut layout = Vec::with_capacity(feed.layout().len());
+                    for (fr, off) in feed.layout() {
+                        let k = slots.iter().position(|s| s.name == fr.name).ok_or_else(|| {
                         refused(
                             "<program>".into(),
                             format!(
@@ -149,22 +188,22 @@ impl XlaRhs {
                             ),
                         )
                     })?;
-                    if slots[k].shape[..] != fr.shape[..] {
-                        return Err(refused(
-                            "<program>".into(),
-                            format!(
-                                "the program reads forcing `{}` as {:?}, its slot is {:?}",
-                                fr.name,
-                                &fr.shape[..],
-                                slots[k].shape
-                            ),
-                        ));
+                        if slots[k].shape[..] != fr.shape[..] {
+                            return Err(refused(
+                                "<program>".into(),
+                                format!(
+                                    "the program reads forcing `{}` as {:?}, its slot is {:?}",
+                                    fr.name,
+                                    &fr.shape[..],
+                                    slots[k].shape
+                                ),
+                            ));
+                        }
+                        layout.push((fr.clone(), *off, k));
                     }
-                    layout.push((fr.clone(), *off, k));
+                    Some((layout, feed.len(), feed.col_major()))
                 }
-                Some((layout, feed.len(), feed.col_major()))
-            }
-        };
+            };
         let client = crate::xla_runtime::client().map_err(unavailable)?;
         let exe = client
             .compile(emitted.rhs.computation())
@@ -186,13 +225,15 @@ impl XlaRhs {
             out_len,
             io,
             du_len,
-            fragment: emitted.fragment,
+            n_instrs: emitted.rhs.n_instrs(),
+            fragment: OnceLock::new(),
         })
     }
 
     /// Run the program: `dy = f(state, p, t)` reading the forcing set `set`.
     /// A run-time failure or a fault the checks find is returned as the
     /// message to latch.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn eval(
         &self,
         state: &[f64],
@@ -326,7 +367,10 @@ mod prof {
                         let total: f64 = t.values().map(|v| v.1).sum();
                         eprintln!("XLA_PROFILE: {total:.3} s in execute + copy back");
                         for (n, (c, s)) in t.iter() {
-                            eprintln!("  n_states {n:9} {c:7} calls {s:9.3} s {:8.3} ms/call", 1e3 * s / *c as f64);
+                            eprintln!(
+                                "  n_states {n:9} {c:7} calls {s:9.3} s {:8.3} ms/call",
+                                1e3 * s / *c as f64
+                            );
                         }
                     }
                 }
