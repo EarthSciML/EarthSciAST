@@ -12,6 +12,7 @@ correct.
 from __future__ import annotations
 
 import math
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -142,6 +143,32 @@ def test_saveat_names_the_output_times() -> None:
     sol = solve(prob, saveat=want, reltol=TEST_RELTOL, abstol=TEST_ABSTOL)
     np.testing.assert_allclose(sol.t, want)
     np.testing.assert_allclose(sol["Decay.A"], [2.0 * math.exp(-0.5 * t) for t in want], rtol=1e-6)
+
+
+@pytest.mark.parametrize("alg", ["LSODA", "BDF", "Radau", "RK45"])
+def test_coupled_states_integrate_with_scipy_methods(alg: str) -> None:
+    fixture = Path(__file__).resolve().parents[3] / "docs/api/examples/fixtures/coupled.esm"
+    prob = esm_problem(fixture, (0.0, 1_000.0))
+    times = np.array([0.0, 500.0, 1_000.0])
+    sol = solve(prob, alg=alg, saveat=times)
+
+    assert sol.retcode is ReturnCode.Success, sol.message
+    np.testing.assert_array_equal(sol.t, times)
+    np.testing.assert_allclose(sol["Heater.T"], 300.0 + 0.5 * times)
+    np.testing.assert_allclose(sol["Box.T_air"], 290.0 + 0.5 * times)
+
+
+def test_failed_solve_keeps_only_requested_times_it_reached() -> None:
+    # dA/dt = A², A(0) = 1 diverges at t = 1.
+    file = _decay_file()
+    file.reaction_systems["Decay"].reactions[0].reactants = {"A": 2.0}
+    file.reaction_systems["Decay"].reactions[0].products = {"A": 3.0}
+    prob = esm_problem(file, (0.0, 3.0), u0={"A": 1.0}, p={"Decay.k": 1.0})
+    sol = solve(prob, alg="RK45", saveat=[0.25, 0.5, 2.0])
+
+    assert sol.retcode is ReturnCode.Failure
+    np.testing.assert_array_equal(sol.t, [0.25, 0.5])
+    np.testing.assert_allclose(sol["Decay.A"], [4 / 3, 2.0], rtol=1e-3)
 
 
 # --------------------------------------------------------------------------- #
