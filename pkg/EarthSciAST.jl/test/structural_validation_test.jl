@@ -86,6 +86,27 @@ include("testutils.jl")  # TESTUTILS_REPO_ROOT + _require_fixture
             @test errors[1].error_type == "equation_count_mismatch"
         end
 
+        @testset "Model balance accepts self-qualified left-hand sides" begin
+            variables = Dict("x" => ModelVariable(UnknownVariable, default = 1.0))
+            for scoped in ("Mini.x", "Mini.Inner.x")
+                lhs = OpExpr("D", ASTExpr[VarExpr(scoped)]; wrt = "t")
+                inner = Model(variables, [Equation(lhs, NumExpr(0.0))])
+                root = scoped == "Mini.x" ? inner :
+                    Model(Dict{String, ModelVariable}(), Equation[]; subsystems = Dict("Inner" => inner))
+                file = EsmFile("2.6.0", metadata; models = Dict("Mini" => root))
+
+                @test isempty(EarthSciAST.validate_structural(file))
+            end
+
+            other_lhs = OpExpr("D", ASTExpr[VarExpr("Other.x")]; wrt = "t")
+            lhs = OpExpr("D", ASTExpr[VarExpr("x")]; wrt = "t")
+            mini = Model(variables, [Equation(other_lhs, NumExpr(0.0))])
+            other = Model(variables, [Equation(lhs, NumExpr(0.0))])
+            file = EsmFile("2.6.0", metadata; models = Dict("Mini" => mini, "Other" => other))
+            errors = EarthSciAST.validate_structural(file)
+            @test any(e -> e.path == "/models/Mini" && e.error_type == "equation_count_mismatch", errors)
+        end
+
         @testset "Reaction system with undefined species" begin
             species = [EarthSciAST.Species("A"), EarthSciAST.Species("B")]
             reactions = [
