@@ -135,8 +135,10 @@ fn a_broadcast_subscript_is_read_with_stride_zero() {
     let narrow_subs = prog
         .instrs
         .iter()
-        .filter(|i| matches!(i, Instr::IndexGather { idx: Operand::Slot(s), .. }
-            if prog.tables.slots[*s as usize].elems() == NK))
+        .filter(|i| {
+            matches!(i, Instr::IndexGather { idx: Operand::Slot(s), .. }
+            if prog.tables.slots[*s as usize].elems() == NK)
+        })
         .count();
     assert_eq!(narrow_subs, 1, "the gather reads the narrow column");
     assert_eq!(const_boxes(&prog), 0, "no build-time subscript box is kept");
@@ -155,13 +157,24 @@ fn a_folded_subscript_still_fuses() {
             ix("u", vec![json!("i"), json!("k")]),
         ],
     );
-    let prog = ab_check(with_v("narrow_folded_subscript", &["r", "i"], rhs), -2.0, 2.0);
+    let prog = ab_check(
+        with_v("narrow_folded_subscript", &["r", "i"], rhs),
+        -2.0,
+        2.0,
+    );
     assert!(
-        !prog.instrs.iter().any(|i| matches!(i, Instr::IndexGather { .. })),
+        !prog
+            .instrs
+            .iter()
+            .any(|i| matches!(i, Instr::IndexGather { .. })),
         "the gather is folded into a fused group: {:?}",
         prog.instrs
     );
-    assert_eq!(const_boxes(&prog), 1, "its subscript box is kept for the group");
+    assert_eq!(
+        const_boxes(&prog),
+        1,
+        "its subscript box is kept for the group"
+    );
 }
 
 /// A computed-subscript read with two data subscripts, `v[floor(4 w[k]),
@@ -204,8 +217,18 @@ fn a_data_gather_reads_its_subscripts_narrow() {
         v.iter_mut().for_each(|x| x.sort_unstable());
         v
     };
-    assert_eq!(sorted(subs_of(&before)), vec![vec![NI * NK; 3]], "{:?}", before.instrs);
-    assert_eq!(sorted(subs_of(&after)), vec![vec![NK, NK, NI]], "{:?}", after.instrs);
+    assert_eq!(
+        sorted(subs_of(&before)),
+        vec![vec![NI * NK; 3]],
+        "{:?}",
+        before.instrs
+    );
+    assert_eq!(
+        sorted(subs_of(&after)),
+        vec![vec![NK, NK, NI]],
+        "{:?}",
+        after.instrs
+    );
     let prog = ab_check(doc, -2.0, 2.0);
     assert_eq!(const_boxes(&prog), 0, "no build-time subscript box is kept");
 }
@@ -231,7 +254,11 @@ fn check_reference(compiled: &ArrayCompiled, prog: &TapeProgram) {
             let (oracle, _) = compiled.debug_eval_rhs(&state, t, &params);
             let mut dy = vec![0.0; n];
             run_reference(prog, compiled, &state, &pv, t, &mut dy);
-            assert_bits_eq(&dy, &oracle, &format!("seed {seed} t {t}: narrowed reference"));
+            assert_bits_eq(
+                &dy,
+                &oracle,
+                &format!("seed {seed} t {t}: narrowed reference"),
+            );
         }
     }
 }
@@ -278,7 +305,10 @@ fn every_arithmetic_reader_gets_its_own_broadcast() {
     let uik = ix("u", vec![json!("i"), json!("k")]);
     let rhs = plus(
         op("*", vec![scaled.clone(), uik.clone()]),
-        op("/", vec![scaled, plus(op("*", vec![uik.clone(), uik]), json!(1.0))]),
+        op(
+            "/",
+            vec![scaled, plus(op("*", vec![uik.clone(), uik]), json!(1.0))],
+        ),
     );
     let doc = column_doc("narrow_two_readers", json!({}), rhs);
     let (before, after) = narrowed(&compile(doc.clone()), &HashSet::new());
@@ -291,7 +321,11 @@ fn every_arithmetic_reader_gets_its_own_broadcast() {
     let cont = after.section_range(Cadence::Continuous);
     let mut gathers: Vec<(SlotId, SlotId)> = Vec::new();
     for pc in 0..cont.start {
-        if let Instr::Gather { src: SrcRef::Slot(src), out, .. } = after.instrs[pc]
+        if let Instr::Gather {
+            src: SrcRef::Slot(src),
+            out,
+            ..
+        } = after.instrs[pc]
             && after.tables.slots[src as usize].elems() == NK
             && after.tables.slots[src as usize].shape.len() == 2
             && after.tables.slots[out as usize].elems() == NI * NK
@@ -303,7 +337,11 @@ fn every_arithmetic_reader_gets_its_own_broadcast() {
     assert_eq!(gathers[0].0, gathers[1].0);
     assert_ne!(gathers[0].1, gathers[1].1);
     let prog = ab_check(doc, -2.0, 2.0);
-    assert_eq!(const_boxes(&prog), 0, "no build-time box is kept for the call");
+    assert_eq!(
+        const_boxes(&prog),
+        0,
+        "no build-time box is kept for the call"
+    );
 }
 
 /// A reader at another precision than the value (whose broadcast fusion
@@ -357,18 +395,23 @@ fn a_segment_value_is_narrowed_in_its_section() {
     let compiled = compile(doc);
     compiled.forcing_handle().borrow_mut().insert(
         "M.bc".into(),
-        ArrayD::from_shape_vec(IxDyn(&[NK]), (0..NK).map(|k| 0.3 + 0.17 * k as f64).collect())
-            .unwrap(),
+        ArrayD::from_shape_vec(
+            IxDyn(&[NK]),
+            (0..NK).map(|k| 0.3 + 0.17 * k as f64).collect(),
+        )
+        .unwrap(),
     );
     let discrete: HashSet<String> = ["M.bc".to_string()].into();
     let (_, after) = narrowed(&compiled, &discrete);
     let seg = after.section_range(Cadence::Segment);
     let narrow_in_seg = seg
         .clone()
-        .filter(|&pc| matches!(after.instrs[pc], Instr::Gather { out, .. }
+        .filter(|&pc| {
+            matches!(after.instrs[pc], Instr::Gather { out, .. }
             if after.tables.slots[out as usize].elems() == NK
                 && after.tables.slots[out as usize].shape.len() == 2
-                && after.tables.slots[out as usize].cadence == Cadence::Segment))
+                && after.tables.slots[out as usize].cadence == Cadence::Segment)
+        })
         .count();
     assert_eq!(narrow_in_seg, 1, "{seg:?}: {:?}", after.instrs);
     let prog = taped(compiled.build_tape_opts(&discrete, Some(superop_cfg()))).0;
@@ -424,7 +467,11 @@ fn variation_masks_follow_the_definitions() {
                 assert_eq!(masks[*out as usize], want, "inline array at {pc}");
                 arrays += 1;
             }
-            Instr::Gather { src: SrcRef::Slot(src), plan, out } => {
+            Instr::Gather {
+                src: SrcRef::Slot(src),
+                plan,
+                out,
+            } => {
                 // A rank-1 column broadcast over the box: it varies along
                 // the axis its column maps to, never the broadcast one.
                 let p = &prog.tables.plans[*plan as usize];
@@ -513,4 +560,3 @@ fn const_mask_matches_a_brute_force_scan() {
         assert_eq!(const_mask(&cd), want, "shape {shape:?}");
     }
 }
-
