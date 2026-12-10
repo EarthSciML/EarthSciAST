@@ -500,9 +500,8 @@ fn lower_node_joins(
                 ),
             })?;
 
-            // A right key resolving to no loop symbol at all is the degenerate
-            // positional case: the factors already combine on the shared symbol,
-            // so the join is a structural no-op.
+            // An unresolved legacy positional key leaves the pair unchanged.
+            // A declared column with an unranged axis is rejected by resolve_side.
             let Some(r) = resolve_side(
                 right,
                 &declared,
@@ -786,9 +785,21 @@ fn resolve_side(
         }));
     }
     if let Some(shape) = var_shapes.get(key)
-        && shape.len() == 1
-        && let Some(sym) = resolve_key(&shape[0], declared, set_to_syms, pick, Via::ColumnAxis)?
+        && let [axis] = shape.as_slice()
     {
+        let sym = resolve_key(axis, declared, set_to_syms, pick, Via::ColumnAxis)?
+            .ok_or_else(|| {
+                let mut sets: Vec<_> = set_to_syms.keys().copied().collect();
+                sets.sort_unstable();
+                CompileError::UnsupportedFeatureError {
+                    feature: "value-equality join over data-derived columns".to_string(),
+                    message: format!(
+                        "join key column '{key}' has axis '{axis}', which no range of this \
+                         aggregate draws from (ranged index sets: {sets:?}; \
+                         RFC semiring-faq-unified-ir §5.3)"
+                    ),
+                }
+            })?;
         return Ok(Some(ResolvedSide {
             sym,
             col: KeyColumn::Column(key.to_string()),
@@ -1684,6 +1695,20 @@ mod tests {
             }
             other => panic!("expected UnsupportedFeatureError, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn rejects_right_join_column_over_an_unranged_set() {
+        let join = vec![JoinClause {
+            on: vec![["src".into(), "wrong_key".into()]],
+            ..Default::default()
+        }];
+        let mut expr = agg_with_join(join, vec!["src", "fuel"]);
+        let shapes = HashMap::from([("wrong_key".into(), vec!["another_relation".into()])]);
+        let error = lower_expr_joins(&mut expr, &HashMap::new(), &shapes).unwrap_err();
+        let message = error.to_string();
+        assert!(message.contains("'wrong_key'"), "{message}");
+        assert!(message.contains("'another_relation'"), "{message}");
     }
 
     #[test]
