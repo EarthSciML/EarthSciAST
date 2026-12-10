@@ -179,7 +179,15 @@ end
 
 # True iff `e` is a `const`-op node (build-time literal data — a vertex ring
 # array, a source field). Its value lives in `e.value`, not `e.args`.
-_is_const_op(e) = e isa OpExpr && (e::OpExpr).op == "const"
+_is_const_op(e) = _constant_operand(e) !== nothing
+
+# Materialize each literal once per build, including all its reference aliases.
+function _constant_array_values(literal::OpExpr)
+    tt = _build_templates()
+    tt === nothing && return _const_op_to_array(literal.value)
+    memo = get!(() -> IdDict{OpExpr, Array{Float64}}(), tt.root_memos, :constant_array_values)
+    return get!(() -> _const_op_to_array(literal.value), memo, literal)
+end
 
 # Probe the extents of a rectangular nested-vector const without allocating its cells.
 function _const_op_dims(val)::Vector{Int}

@@ -232,7 +232,7 @@ impl<'m> TapeBuilder<'m> {
             return result;
         }
         // A const-array gather may not use the ghost-0 fill (§5.5.5).
-        let const_base = self.const_arrays.is_const_base(&node.args[0]);
+        let const_base = self.const_gather_base(&node.args[0]);
         // An inline array literal as the base is read whole, as the oracle's
         // gather reads it (the payload's own array): one CONST-section literal. It
         // is lowered here and nowhere else in a box, where an array value in
@@ -478,7 +478,7 @@ impl<'m> TapeBuilder<'m> {
         // still taken when its lowering over the sub-box notes no fault and
         // emits no gather that checks at run time; see below.
         let mut used = vec![false; bx.syms.len()];
-        if self.const_arrays.is_const_base(&node.args[0])
+        if self.const_gather_base(&node.args[0])
             || !self.fault_free_reads(&Expr::Operator(Arc::clone(node)), bx, &mut used)
         {
             let Some(m) = self.sub_box_mask(node, bx) else {
@@ -841,7 +841,7 @@ impl<'m> TapeBuilder<'m> {
                 {
                     return false;
                 }
-                if n.op == "index" && self.const_arrays.is_const_base(&n.args[0]) {
+                if n.op == "index" && self.const_gather_base(&n.args[0]) {
                     return false;
                 }
                 n.args.iter().all(|a| self.fault_free_reads(a, bx, used))
@@ -1041,7 +1041,7 @@ impl<'m> TapeBuilder<'m> {
     /// (`error` for an empty axis, whatever is declared), else the zero
     /// ghost.
     pub(super) fn gather_kind(&self, base: &Expr, shape: &[usize]) -> ScalarReadKind {
-        if !self.const_arrays.is_const_base(base) {
+        if !self.const_gather_base(base) {
             return ScalarReadKind::ZeroGhost;
         }
         let name = match base {
@@ -1292,9 +1292,9 @@ impl<'m> TapeBuilder<'m> {
         // The same read of an inline literal (`index([…], k)`).
         if let Expr::Operator(n) = e
             && n.op == "index"
-            && let Some(Expr::Operator(c)) = n.args.first()
-            && c.op == "const"
-            && let Value::Array(a) = eval_const(c)
+            && let Some(Expr::Operator(op)) = n.args.first()
+            && let Some(literal) = self.const_operand(op)
+            && let Some(a) = literal.value.as_ref().and_then(crate::ConstValue::array)
             && a.ndim() + 1 == n.args.len()
         {
             let shape: Vec<usize> = a.shape().to_vec();
@@ -1364,7 +1364,7 @@ impl<'m> TapeBuilder<'m> {
                 if origin.iter().any(|&o| o != 1) {
                     bail_tape!("index: run-time-subscript read of a source not at origin 1");
                 }
-                let kind = if self.const_arrays.is_const_base(base) {
+                let kind = if self.const_gather_base(base) {
                     let name = match base {
                         Expr::Variable(v) => v.clone(),
                         _ => INLINE_CONST_NAME.to_string(),

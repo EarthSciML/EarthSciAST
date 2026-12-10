@@ -362,6 +362,11 @@ impl<'m> TapeBuilder<'m> {
     }
 
     fn lower_call_in(&mut self, node: &Arc<ExpressionNode>, bx: Option<&LBox>) -> LResult<LV> {
+        if let Some(literal) = self.referenced_literal(node)
+            && let Some(array) = literal.value.as_ref().and_then(crate::ConstValue::array)
+        {
+            return self.const_literal_array(&literal, &array, bx);
+        }
         let empty_syms: [String; 0] = [];
         let plain = LBox::new(&empty_syms, DimI::new(), DimU::new());
         let wholesale = bx.is_none();
@@ -436,18 +441,18 @@ impl<'m> TapeBuilder<'m> {
             // An inline `const` is build-time data the lowering reads (a
             // sorted axis, a lookup table): it is compiled into the instance,
             // as a literal is.
-            if let Expr::Operator(c) = b
-                && c.op == "const"
+            if let Expr::Operator(op) = b
+                && let Some(c) = self.const_operand(op)
             {
-                match eval_const(c) {
+                match eval_const(&c) {
                     // An empty array has no slot form: compiled into the
                     // instance, as a literal is.
                     Value::Array(a) if a.is_empty() => {
-                        let text = serde_json::to_string(b).unwrap_or_default();
+                        let text = serde_json::to_string(&c).unwrap_or_default();
                         params.push((p.clone(), ArgKind::Inline(text)));
                     }
                     Value::Array(a) => {
-                        let lv = self.const_literal_array(c, &a, None)?;
+                        let lv = self.const_literal_array(&c, &a, None)?;
                         let LV::Arr(slot) = lv else {
                             bail_tape!("operator reference `{name}`: a constant array argument");
                         };

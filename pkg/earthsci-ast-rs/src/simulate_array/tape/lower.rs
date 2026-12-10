@@ -2280,7 +2280,27 @@ impl<'m> TapeBuilder<'m> {
         out
     }
 
-    /// An inline array `const` read whole, materialized once per frame (and
+    fn referenced_literal(&self, node: &ExpressionNode) -> Option<Arc<ExpressionNode>> {
+        if node.op != crate::operator_refs::APPLY_OP {
+            return None;
+        }
+        self.ops?.registry().const_array_literal(node.name.as_deref()?)
+    }
+
+    fn const_operand(&self, node: &Arc<ExpressionNode>) -> Option<Arc<ExpressionNode>> {
+        if node.op == "const" {
+            Some(Arc::clone(node))
+        } else {
+            self.referenced_literal(node)
+        }
+    }
+
+    fn const_gather_base(&self, operand: &Expr) -> bool {
+        self.const_arrays.is_const_base(operand)
+            || matches!(operand, Expr::Operator(node) if self.referenced_literal(node).is_some())
+    }
+
+    /// An inline or referenced array `const` read whole, materialized once per frame (and
     /// once per box through the hoist): its value does not depend on where
     /// it is read, so a hit in any open frame serves.
     fn const_literal_array(
@@ -3609,13 +3629,15 @@ impl<'m> TapeBuilder<'m> {
             Expr::Number(_) | Expr::Integer(_) => true,
             Expr::Variable(v) => !self.const_arrays.is_const(v),
             Expr::Operator(n) => {
-                if n.op == "const" && !n.value.as_ref().is_some_and(crate::ConstValue::is_number) {
+                if self.referenced_literal(n).is_some()
+                    || n.op == "const" && !n.value.as_ref().is_some_and(crate::ConstValue::is_number)
+                {
                     return false;
                 }
                 if n.op == "index"
                     && n.args
                         .first()
-                        .is_some_and(|b| self.const_arrays.is_const_base(b))
+                        .is_some_and(|b| self.const_gather_base(b))
                 {
                     return false;
                 }
@@ -3667,10 +3689,13 @@ impl<'m> TapeBuilder<'m> {
         match e {
             Expr::Variable(v) => self.name_rank(v),
             Expr::Operator(n) if n.op == "makearray" => n.regions.as_ref()?.first().map(Vec::len),
-            Expr::Operator(n) if n.op == "const" => match eval_const(n) {
-                Value::Scalar(_) => Some(0),
-                Value::Array(a) => Some(a.ndim()),
-            },
+            Expr::Operator(n) => Some(
+                self.const_operand(n)?
+                    .value
+                    .as_ref()
+                    .and_then(crate::ConstValue::array)
+                    .map_or(0, |a| a.ndim()),
+            ),
             _ => None,
         }
     }

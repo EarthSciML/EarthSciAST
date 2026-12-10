@@ -502,7 +502,7 @@ function _index_pushdown_arrayish(
         o = e::OpExpr
         cached = get(memo, o, nothing)
         cached === nothing || return cached::Bool
-        r = _is_array_producer(o) || _is_inline_const_array(o) || o.op in _SHAPE_REMAP_OPS ||
+        r = _is_array_producer(o) || _constant_array_operand(o) !== nothing || o.op in _SHAPE_REMAP_OPS ||
             (
             _is_scalar_op(o.op) &&
                 _anyof(a -> _index_pushdown_arrayish(a, is_array_leaf, memo), o.args)
@@ -597,7 +597,7 @@ function _lift_elementwise_array_def(
         end
         # `Pre` is a `:control` op but not elementwise (esm-spec §4.3.4): it
         # reads the value before an event, not a cell.
-        if x isa OpExpr && _is_scalar_op(x.op) && x.op != "Pre" && !_is_inline_const_array(x) && _tpl_structless(x) &&
+        if x isa OpExpr && _is_scalar_op(x.op) && x.op != "Pre" && _constant_array_operand(x) === nothing && _tpl_structless(x) &&
                 isempty(_bound_symbols(x)) && !_tpl_is_call(x)
             return reconstruct(x; args = ASTExpr[lift(a) for a in x.args])
         end
@@ -691,7 +691,7 @@ function _undeclared_array_test(model::Model, defs::AbstractDict)
                 return true
             return any(is_array, @view o.args[2:end])
         end
-        o.op == "const" && return o.value isa AbstractArray
+        _constant_array_operand(o) !== nothing && return true
         return any(is_array, o.args)
     end
     return n -> is_array(VarExpr(n))

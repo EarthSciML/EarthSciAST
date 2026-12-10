@@ -1824,7 +1824,7 @@ impl TapeBuilder<'_> {
         // zero ghost.
         let const_name: Option<&str> = match base_e {
             Expr::Variable(name) if self.const_arrays.is_const(name) => Some(name.as_str()),
-            b if ConstArrayScope::is_inline_const(b) => Some(INLINE_CONST_NAME),
+            b if self.const_gather_base(b) => Some(INLINE_CONST_NAME),
             _ => None,
         };
         let base = self.lower_wholesale(base_e)?;
