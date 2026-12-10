@@ -11,7 +11,10 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use earthsci_ast::provider::{DataProvider, ProviderError};
-use earthsci_ast::{Compiler, ProblemInput, ProblemOptions, SolveOptions, esm_problem, solve};
+use earthsci_ast::{
+    CompileError, Compiler, ProblemInput, ProblemOptions, SimulateError, SolveOptions, esm_problem,
+    solve,
+};
 use ndarray::{ArrayD, IxDyn};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -269,4 +272,63 @@ fn makearray_region_values_read_data_fed_parameters() {
         (0.0, 1.0),
         &[0.25, 0.5, 1.0],
     );
+}
+
+/// A makearray read per cell whose region value reads a forcing input the
+/// registry cannot size (its shape names an index set nothing declares, and
+/// no equation indexes it to size it from) and the buffer does not hold yet
+/// (a DISCRETE provider, sampled at its first refresh): native refuses it with the forcing read's own reason, not the generic
+/// "not one number per cell".
+#[test]
+fn a_makearray_region_reading_an_unsized_forcing_names_the_forcing() {
+    let read = json!({"op": "index", "args": [
+        {"op": "makearray", "args": [], "regions": [[[1, 1]], [[2, 2]]],
+         "values": [{"op": "index", "args": ["x", "k"]}, "G"]},
+        "k"
+    ]});
+    let doc = json!({
+        "esm": "2.6.0",
+        "metadata": {"name": "makearray_region_unsized_forcing"},
+        "models": {"M": {
+            "variables": {
+                "G": {"type": "parameter", "shape": ["site"], "update": {
+                    "kind": "schedule", "times": [0.0],
+                    "handler": {"handler_id": "forcing_snapshot"}}},
+                "x": {"type": "unknown", "shape": ["k"], "default": 1.0}
+            },
+            "equations": [{
+                "lhs": {"op": "faq", "args": [], "output_idx": ["k"], "ranges": {"k": [1, 2]},
+                        "expr": {"op": "D", "args": [{"op": "index", "args": ["x", "k"]}],
+                                 "wrt": "t"}},
+                "rhs": {"op": "faq", "args": [], "output_idx": ["k"], "ranges": {"k": [1, 2]},
+                        "expr": read}
+            }]
+        }}
+    });
+    let provider = Scripted {
+        shape: vec![2],
+        anchors: vec![0.0],
+        base: 0.5,
+    };
+    let got = esm_problem(
+        &doc,
+        (0.0, 1.0),
+        ProblemOptions {
+            compiler: Some(Compiler::Native),
+            providers: HashMap::from([(
+                "M.G".to_string(),
+                Box::new(provider) as Box<dyn DataProvider>,
+            )]),
+            ..Default::default()
+        },
+    );
+    match got {
+        Err(SimulateError::Compile(CompileError::CompilerRefusedRule { reason, .. })) => {
+            assert!(
+                reason.contains("forcing `M.G`") && reason.contains("cannot size"),
+                "the forcing read's reason is carried: {reason}"
+            );
+        }
+        other => panic!("native must refuse the unsized forcing read, got {other:?}"),
+    }
 }
