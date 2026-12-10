@@ -404,6 +404,8 @@ pub struct RhsWorkspace {
     dy: Vec<f64>,
     ingress: Ingress,
     exec: WsExec,
+    /// [`RhsWorkspace::set_keep_unwritten`].
+    keep_unwritten: bool,
     _not_sync: PhantomData<Cell<()>>,
 }
 
@@ -1146,6 +1148,21 @@ impl RhsProgram {
         &self.inner.state_layout
     }
 
+    /// The `(offset, length)` ranges of `u` the program reads, ascending,
+    /// when they are known: the values of `u` outside them do not change
+    /// what [`Self::eval_into`] writes, so a caller may leave them stale.
+    /// `None` means the program may read all of `u` (a `native` or
+    /// `interpreter` program, or one whose state is laid out again).
+    pub fn state_reads(&self) -> Option<Vec<(usize, usize)>> {
+        #[cfg(feature = "xla")]
+        if let (Some(x), true) = (&self.inner.xla, self.inner.identity) {
+            let mut r = x.inputs().to_vec();
+            r.sort_unstable();
+            return Some(r);
+        }
+        None
+    }
+
     /// The document's arithmetic precision (Float64 when unspecified).
     pub fn precision(&self) -> Precision {
         self.inner.model.precision.document
@@ -1349,6 +1366,7 @@ impl RhsProgram {
             dy: vec![0.0; n],
             ingress: Ingress::default(),
             exec,
+            keep_unwritten: false,
             _not_sync: PhantomData,
         }
     }
@@ -1496,6 +1514,7 @@ impl RhsProgram {
             dy: Vec::new(),
             ingress: Ingress::default(),
             exec: WsExec::Tape(Box::new(TapeCtx::new(Arc::clone(tape)))),
+            keep_unwritten: false,
             _not_sync: PhantomData,
         }
     }
@@ -1537,8 +1556,14 @@ impl RhsProgram {
     ) -> Result<(), RhsError> {
         let inner = &*self.inner;
         let RhsWorkspace {
-            state, dy, exec, ..
+            state,
+            dy,
+            exec,
+            keep_unwritten,
+            ..
         } = ws;
+        #[cfg(not(feature = "xla"))]
+        let _ = keep_unwritten;
         let (state, dy): (&[f64], &mut [f64]) = if inner.identity {
             (u, &mut *du)
         } else {
@@ -1584,7 +1609,7 @@ impl RhsProgram {
                     .as_ref()
                     .expect("an xla workspace's program is xla");
                 program
-                    .eval(state, p, t, set, xw, dy)
+                    .eval(state, p, t, set, xw, dy, *keep_unwritten)
                     .map_err(|detail| RhsError::Runtime {
                         compiler: Compiler::Xla.as_str(),
                         detail,
@@ -1640,6 +1665,17 @@ enum Forcing<'a> {
 }
 
 impl RhsWorkspace {
+    /// Whether a call with this workspace may leave the elements of `du`
+    /// its program never writes as they are instead of zeroing them. For a
+    /// caller that keeps those elements zero (a `du` buffer of its own that
+    /// nothing else writes, zero when allocated), every call's result is
+    /// the same either way; on an `xla` program it saves zeroing the
+    /// unwritten part of `du` on every call. A program that writes every
+    /// element ignores it. Off by default.
+    pub fn set_keep_unwritten(&mut self, keep: bool) {
+        self.keep_unwritten = keep;
+    }
+
     /// The solve refreshed its forcing buffer: the next call re-runs the
     /// SEGMENT section.
     #[cfg(feature = "solve")]

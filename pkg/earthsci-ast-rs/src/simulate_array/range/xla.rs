@@ -58,9 +58,26 @@ pub(super) struct XlaRhs {
     forcing: Option<(Vec<(ForcingRef, usize, usize)>, usize)>,
     checks: Vec<RuntimeCheck>,
     out_len: usize,
+    /// The state blocks the program reads and writes ([`xla_emit::SubsetIo`]).
+    io: xla_emit::SubsetIo,
+    /// Length of the `du` part of the output (the written blocks).
+    du_len: usize,
+}
+
+impl XlaRhs {
+    /// The `(offset, length)` blocks of the state the program reads.
+    pub(super) fn inputs(&self) -> &[(usize, usize)] {
+        &self.io.inputs
+    }
 }
 
 /// A workspace's buffers for [`XlaRhs::eval`].
+///
+/// Inputs are handed to the program as owned device buffers
+/// (`execute_b`), never as literals: the `xla` crate's literal `execute`
+/// releases the device buffer it makes for each input without freeing it,
+/// which leaked `u`, `p` and `f` on every call. `p` and `f` keep their
+/// buffers across calls until their contents change.
 #[derive(Default)]
 pub(super) struct XlaWs {
     f: Vec<f64>,
@@ -68,6 +85,8 @@ pub(super) struct XlaWs {
     /// (`None`: not yet packed).
     f_dev: Option<(PjRtBuffer, u64)>,
     p: Vec<f64>,
+    p_buf: Option<PjRtBuffer>,
+    t_buf: Option<(u64, PjRtBuffer)>,
     out: Vec<f64>,
 }
 
@@ -142,7 +161,13 @@ impl XlaRhs {
             .compile(emitted.rhs.computation())
             .map_err(|e| unavailable(format!("XLA compilation failed: {e}")))?;
         let n_states = emitted.rhs.n_states();
-        let out_len = n_states + emitted.checks.iter().map(RuntimeCheck::len).sum::<usize>();
+        let io = emitted
+            .rhs
+            .io()
+            .cloned()
+            .ok_or_else(|| unavailable("the program was not emitted in subset form".into()))?;
+        let du_len: usize = io.outputs.iter().map(|&(_, n)| n).sum();
+        let out_len = du_len + emitted.checks.iter().map(RuntimeCheck::len).sum::<usize>();
         Ok(XlaRhs {
             exe,
             n_states,
@@ -150,12 +175,17 @@ impl XlaRhs {
             forcing,
             checks: emitted.checks,
             out_len,
+            io,
+            du_len,
         })
     }
 
     /// Run the program: `dy = f(state, p, t)` reading the forcing set `set`.
     /// A fault the checks find is latched as the tape latches it; `Err` is a
-    /// failure of the runtime, with what failed.
+    /// failure of the runtime, with what failed. With `keep_unwritten`, the
+    /// rows of `dy` the program never writes are left as they are
+    /// ([`super::RhsWorkspace::set_keep_unwritten`]).
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn eval(
         &self,
         state: &[f64],
@@ -164,6 +194,7 @@ impl XlaRhs {
         set: &crate::ForcingSet,
         ws: &mut XlaWs,
         dy: &mut [f64],
+        keep_unwritten: bool,
     ) -> Result<(), String> {
         debug_assert_eq!(state.len(), self.n_states);
         debug_assert!(p.len() <= self.params_len, "`eval_into` checks `p`");
@@ -173,31 +204,53 @@ impl XlaRhs {
                 .buffer_from_host_buffer(v, dims, None)
                 .map_err(|e| format!("upload of {what} failed: {e}"))
         };
-        ws.p.clear();
-        ws.p.extend_from_slice(p);
-        ws.p.resize(self.params_len, 0.0);
-        let u = upload("u", state, &[self.n_states])?;
-        let pb = upload("p", &ws.p, &[self.params_len])?;
-        let tb = upload("t", &[t], &[])?;
-        let out = match &self.forcing {
-            None => self.exe.execute_b(&[&u, &pb, &tb]),
-            Some((layout, len)) => {
-                let epoch = set.epoch();
-                if ws.f_dev.as_ref().is_none_or(|(_, e)| *e != epoch) {
-                    let bufs = set.bufs();
-                    ws.f.clear();
-                    ws.f.resize(*len, 0.0);
-                    for (fr, off, k) in layout {
-                        let n = forcing_len(fr);
-                        load_forcing_slot(fr, &bufs[*k], false, &mut ws.f[*off..*off + n]);
-                    }
-                    ws.f_dev = Some((upload("f", &ws.f, &[*len])?, epoch));
+        // Bitwise, as for `t`: `+0.0 == -0.0` and `NaN != NaN` under `==`,
+        // so a change of sign of a zero would keep the stale buffer.
+        let same = |a: &f64, b: &f64| a.to_bits() == b.to_bits();
+        let p_same = ws.p_buf.is_some()
+            && ws.p.len() == self.params_len
+            && ws.p[..p.len()].iter().zip(p).all(|(a, b)| same(a, b))
+            && ws.p[p.len()..].iter().all(|x| same(x, &0.0));
+        if !p_same {
+            ws.p.clear();
+            ws.p.extend_from_slice(p);
+            ws.p.resize(self.params_len, 0.0);
+            ws.p_buf = Some(upload("p", &ws.p, &[self.params_len])?);
+        }
+        if ws.t_buf.as_ref().map(|(bits, _)| *bits) != Some(t.to_bits()) {
+            ws.t_buf = Some((t.to_bits(), upload("t", &[t], &[])?));
+        }
+        let u_bufs = self
+            .io
+            .inputs
+            .iter()
+            .map(|&(off, n)| upload("u", &state[off..off + n], &[n]))
+            .collect::<Result<Vec<_>, _>>()?;
+        if let Some((layout, len)) = &self.forcing {
+            let epoch = set.epoch();
+            if ws.f_dev.as_ref().is_none_or(|(_, e)| *e != epoch) {
+                let bufs = set.bufs();
+                ws.f.clear();
+                ws.f.resize(*len, 0.0);
+                for (fr, off, k) in layout {
+                    let n = forcing_len(fr);
+                    load_forcing_slot(fr, &bufs[*k], false, &mut ws.f[*off..*off + n]);
                 }
-                let (f, _) = ws.f_dev.as_ref().expect("packed above");
-                self.exe.execute_b(&[&u, &pb, &tb, f])
+                ws.f_dev = Some((upload("f", &ws.f, &[*len])?, epoch));
             }
         }
-        .map_err(|e| format!("execute failed: {e}"))?;
+        let mut args: Vec<&PjRtBuffer> = vec![
+            ws.p_buf.as_ref().expect("uploaded above"),
+            &ws.t_buf.as_ref().expect("uploaded above").1,
+        ];
+        if self.forcing.is_some() {
+            args.push(&ws.f_dev.as_ref().expect("packed above").0);
+        }
+        args.extend(u_bufs.iter());
+        let out = self
+            .exe
+            .execute_b(&args)
+            .map_err(|e| format!("execute failed: {e}"))?;
         let buf = out
             .first()
             .and_then(|replica| replica.first())
@@ -216,11 +269,23 @@ impl XlaRhs {
         ws.out.resize(self.out_len, 0.0);
         buf.copy_raw_to_host_sync(&mut ws.out, 0)
             .map_err(|e| format!("copy back failed: {e}"))?;
-        dy.copy_from_slice(&ws.out[..self.n_states]);
+        let mut at = 0;
+        let mut next = 0;
+        for &(off, n) in &self.io.outputs {
+            if !keep_unwritten {
+                dy[next..off].fill(0.0);
+            }
+            dy[off..off + n].copy_from_slice(&ws.out[at..at + n]);
+            at += n;
+            next = off + n;
+        }
+        if !keep_unwritten {
+            dy[next..].fill(0.0);
+        }
+        debug_assert_eq!(at, self.du_len);
         // Every check, in the program's order, latched as the tape latches
         // its faults: across rules the first latched stays, within a rule the
         // smaller evaluation-order key wins.
-        let mut at = self.n_states;
         for check in &self.checks {
             let n = check.len();
             if let Some((rule, key, msg)) = check.first_fault(&ws.out[at..at + n]) {
@@ -229,5 +294,172 @@ impl XlaRhs {
             at += n;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{RhsProgram, rhs_program, rhs_program_compiled};
+    use crate::{Compiler, ProblemOptions};
+    use serde_json::{Value, json};
+    use std::collections::HashMap;
+
+    /// Cells of `x`: longer than the emitter's 32-element reduction chunk.
+    const N: usize = 75;
+
+    fn available() -> bool {
+        if std::env::var_os("XLA_EXTENSION_DIR").is_none() {
+            eprintln!("SKIP: XLA_EXTENSION_DIR is unset");
+            return false;
+        }
+        true
+    }
+
+    /// `x` decays, `s` integrates the sum of `x` over its `N` cells, `q`
+    /// grows at `1/g`, and `z` is held still by a literal `D(z) = 0`: the
+    /// program reads only `x`, and writes `x`, `s` and `q`. The names sort
+    /// scalars first, so the program's state layout is the model's own and
+    /// `state_reads` is known.
+    fn doc() -> Value {
+        let ai = json!({"op": "index", "args": ["x", "i"]});
+        let d = |x: Value| json!({"op": "D", "args": [x], "wrt": "t"});
+        let over_i = |lhs: Value, rhs: Value| {
+            json!({
+                "lhs": {"op": "faq", "args": [], "output_idx": ["i"],
+                        "ranges": {"i": {"from": "i"}}, "expr": lhs},
+                "rhs": {"op": "faq", "args": [], "output_idx": ["i"],
+                        "ranges": {"i": {"from": "i"}}, "expr": rhs}
+            })
+        };
+        json!({
+            "esm": "2.6.0",
+            "metadata": {"name": "xla subset form"},
+            "index_sets": {"i": {"kind": "interval", "size": N}},
+            "models": {"M": {
+                "variables": {
+                    "x": {"type": "unknown", "shape": ["i"], "default": 1.0},
+                    "z": {"type": "unknown", "shape": ["i"], "default": 1.0},
+                    "s": {"type": "unknown", "default": 0.0},
+                    "q": {"type": "unknown", "default": 0.0},
+                    "g": {"type": "parameter", "default": 1.0}
+                },
+                "equations": [
+                    over_i(d(ai.clone()), json!({"op": "-", "args": [ai.clone()]})),
+                    over_i(d(json!({"op": "index", "args": ["z", "i"]})), json!(0.0)),
+                    {"lhs": d(json!("s")), "rhs": {"op": "faq", "args": [], "output_idx": [],
+                        "reduce": "+", "ranges": {"i": {"from": "i"}}, "expr": ai}},
+                    {"lhs": d(json!("q")), "rhs": {"op": "/", "args": [1.0, "g"]}}
+                ]
+            }}
+        })
+    }
+
+    /// The `native` program and the `xla` one cut from the same problem.
+    fn programs() -> (RhsProgram, RhsProgram) {
+        let prob = crate::esm_problem(
+            crate::ProblemInput::Json(&doc()),
+            (0.0, 1.0),
+            ProblemOptions {
+                compiler: Some(Compiler::Native),
+                ..Default::default()
+            },
+        )
+        .expect("problem");
+        let native = rhs_program(&prob).expect("native program");
+        let xla = rhs_program_compiled(&prob, Compiler::Xla).expect("xla program");
+        (native, xla)
+    }
+
+    fn block(prog: &RhsProgram, name: &str) -> (usize, usize) {
+        let b = prog
+            .state_layout()
+            .iter()
+            .find(|b| b.name == name)
+            .unwrap_or_else(|| panic!("no state {name}"));
+        (b.flat_offset, b.shape.iter().product::<usize>().max(1))
+    }
+
+    /// A state whose `x` cells span several magnitudes, so a regrouped sum
+    /// of them rounds differently from a left fold.
+    fn state(prog: &RhsProgram) -> Vec<f64> {
+        let (mut u, _) = prog.default_state();
+        let (off, n) = block(prog, "M.x");
+        for k in 0..n {
+            u[off + k] = 1.0 / (k as f64 + 1.0) + 1e6 * ((k % 7) as f64);
+        }
+        u
+    }
+
+    fn eval(
+        prog: &RhsProgram,
+        ws: &mut super::super::RhsWorkspace,
+        u: &[f64],
+        p: &[f64],
+    ) -> Vec<f64> {
+        let mut du = vec![f64::NAN; u.len()];
+        prog.eval_into(u, &[], p, 0.0, &prog.default_forcing(), &mut du, ws)
+            .expect("eval");
+        du
+    }
+
+    /// The program reads only `x`'s block and leaves `z`, written only as a
+    /// literal `+0.0`, out of its output: `state_reads` names `x` alone, the
+    /// emitted outputs skip `z`, and `z`'s rows of `du` are zeroed by the
+    /// host, or left as they were under `set_keep_unwritten`.
+    #[test]
+    fn subset_form_moves_only_the_blocks_it_reads_and_writes() {
+        if !available() {
+            return;
+        }
+        let (native, xla) = programs();
+        let x = block(&xla, "M.x");
+        let z = block(&xla, "M.z");
+        assert_eq!(xla.state_reads(), Some(vec![x]));
+        assert_eq!(native.state_reads(), None);
+        let io = &xla.inner.xla.as_ref().expect("an xla program").io;
+        assert_eq!(io.inputs, vec![x]);
+        assert!(io.outputs.contains(&x));
+        assert!(!io.outputs.contains(&z), "D(z) = 0 is not an output");
+        assert_eq!(io.outputs.len(), 3, "x, s and q are written");
+
+        let u = state(&xla);
+        let p = xla.parameter_vector(&HashMap::new()).unwrap();
+        let want = eval(&native, &mut native.new_workspace(), &u, &p);
+        let mut ws = xla.new_workspace();
+        let got = eval(&xla, &mut ws, &u, &p);
+        assert!(got[z.0..z.0 + z.1].iter().all(|v| v.to_bits() == 0));
+        ws.set_keep_unwritten(true);
+        let kept = eval(&xla, &mut ws, &u, &p);
+        assert!(kept[z.0..z.0 + z.1].iter().all(|v| v.is_nan()));
+        for (k, (g, w)) in got.iter().zip(&want).enumerate() {
+            let in_z = (z.0..z.0 + z.1).contains(&k);
+            assert!(in_z || kept[k].to_bits() == g.to_bits(), "du[{k}]");
+            // The sum over `x`'s 75 cells is folded in chunks of at most 32,
+            // which regroups its additions: equal within the reduction
+            // tolerance class, not bitwise.
+            let scale = want.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+            assert!(
+                (g - w).abs() <= 1e-14 * scale + 1e-11 * w.abs(),
+                "du[{k}]: xla {g} vs native {w}"
+            );
+        }
+    }
+
+    /// A parameter that changes only in the sign of a zero reaches the
+    /// device: the cached parameter buffer is compared bitwise.
+    #[test]
+    fn a_parameter_changing_sign_of_zero_is_re_sent() {
+        if !available() {
+            return;
+        }
+        let (_, xla) = programs();
+        let (q, _) = block(&xla, "M.q");
+        let u = state(&xla);
+        let mut p = xla.parameter_vector(&HashMap::new()).unwrap();
+        let mut ws = xla.new_workspace();
+        p.iter_mut().for_each(|x| *x = 0.0);
+        assert_eq!(eval(&xla, &mut ws, &u, &p)[q], f64::INFINITY);
+        p.iter_mut().for_each(|x| *x = -0.0);
+        assert_eq!(eval(&xla, &mut ws, &u, &p)[q], f64::NEG_INFINITY);
     }
 }

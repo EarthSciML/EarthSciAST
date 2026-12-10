@@ -150,6 +150,23 @@ pub struct EmittedRhs {
     n_instrs: usize,
     opcode_counts: Vec<(&'static str, usize)>,
     forcing: Option<ForcingFeed>,
+    io: Option<SubsetIo>,
+}
+
+/// The state blocks a program emitted in subset form reads and writes
+/// (`(flat offset, length)` in the model's flat layout).
+///
+/// In subset form the program's parameters are `p`, `t`, then `f` when it
+/// loads a forcing, then ONE parameter per state block it reads, in
+/// `inputs` order, each that block of `u` as it sits in `u` (column-major).
+/// Its output is the blocks of `du` it writes, in `outputs` order and the
+/// same layout, followed by any runtime-check values; every other block of
+/// `du` is zero. A program that reads or writes a few of a large model's
+/// variables then moves only those across the call.
+#[derive(Debug, Clone, Default)]
+pub struct SubsetIo {
+    pub inputs: Vec<(usize, usize)>,
+    pub outputs: Vec<(usize, usize)>,
 }
 
 /// Where the forcing parameter `f` of a program that reads the forcing buffer
@@ -225,6 +242,11 @@ impl EmittedRhs {
     /// buffer; `None` for the three-parameter form.
     pub fn forcing(&self) -> Option<&ForcingFeed> {
         self.forcing.as_ref()
+    }
+    /// The subset-form inputs and outputs ([`SubsetIo`]); `None` for the
+    /// whole-state `rhs(u, p, t)` form.
+    pub fn io(&self) -> Option<&SubsetIo> {
+        self.io.as_ref()
     }
     /// Take the forcing feed, for the runtime that will own it.
     pub fn take_forcing(&mut self) -> Option<ForcingFeed> {
@@ -307,7 +329,7 @@ pub(crate) fn emit_program(
     prog: &TapeProgram,
     compiled: &ArrayCompiled,
 ) -> Result<EmittedRhs, XlaEmitError> {
-    emit_program_opts(prog, compiled, false).map(|(e, _)| e)
+    emit_program_opts(prog, compiled, false, false).map(|(e, _)| e)
 }
 
 /// [`emit_rhs`] for a caller that checks the program's fail-closed faults on
@@ -321,7 +343,7 @@ pub(crate) fn emit_rhs_checked(
     discrete_forcing: &HashSet<String>,
 ) -> Result<(EmittedRhs, Vec<RuntimeCheck>), XlaEmitError> {
     with_tape(compiled, discrete_forcing, |prog| {
-        emit_program_opts(prog, compiled, true)
+        emit_program_opts(prog, compiled, true, true)
     })
 }
 
@@ -409,11 +431,12 @@ fn emit_program_opts(
     prog: &TapeProgram,
     compiled: &ArrayCompiled,
     checked: bool,
+    subset: bool,
 ) -> Result<(EmittedRhs, Vec<RuntimeCheck>), XlaEmitError> {
     debug_assert!(!prog.col_major, "the emitter lowers row-major programs");
     let hoisted = hoist(prog, compiled)?;
     let builder = XlaBuilder::new("earthsci_rhs");
-    let mut em = Emitter::new(&builder, prog, compiled)?;
+    let mut em = Emitter::new_opts(&builder, prog, compiled, subset)?;
     if let Some(h) = hoisted {
         em.define_hoisted(&h)?;
     }
@@ -449,6 +472,10 @@ fn emit_program_opts(
             n_instrs: prog.instrs.len(),
             opcode_counts: opcode_counts(prog),
             forcing,
+            io: em.lazy.as_ref().map(|l| SubsetIo {
+                inputs: l.borrow().inputs.clone(),
+                outputs: em.outputs.clone(),
+            }),
         },
         runtime,
     ))
@@ -592,6 +619,65 @@ enum FaultCheckKind {
 }
 
 type FaultChecks = Rc<RefCell<Vec<FaultCheck>>>;
+
+/// The longest reduction axis [`Emitter::chunked_sum`] leaves whole.
+const REDUCE_CHUNK: usize = 32;
+
+/// The axis a reduction is folded along in chunks ([`Emitter::chunked_sum`]):
+/// a sum over one axis longer than [`REDUCE_CHUNK`]. Only sums are chunked:
+/// on the out-of-repo storm run that motivated it, chunking `Max`
+/// reductions slowed them down while chunking sums sped them up.
+fn chunked_axis(op: BinCode, axes: &[u8], have: &[usize]) -> Option<usize> {
+    match axes {
+        [ax] if matches!(op, BinCode::Add) && have[*ax as usize] > REDUCE_CHUNK => {
+            Some(*ax as usize)
+        }
+        _ => None,
+    }
+}
+
+/// The axes a row-major array over `dims` varies along, and its values on
+/// them: element-wise (bitwise) equal to its first slice along every other
+/// axis. Small arrays are left whole.
+fn narrow_constant(values: &[f64], dims: &[usize]) -> (Vec<f64>, Vec<usize>) {
+    let all: Vec<usize> = (0..dims.len()).collect();
+    if dims.len() < 2 || values.len() < 4096 || values.len() != dims.iter().product::<usize>() {
+        return (Vec::new(), all);
+    }
+    let mut strides = vec![1usize; dims.len()];
+    for k in (0..dims.len() - 1).rev() {
+        strides[k] = strides[k + 1] * dims[k + 1];
+    }
+    let invariant = |k: usize| -> bool {
+        if dims[k] == 1 {
+            return true;
+        }
+        let (n, st) = (dims[k], strides[k]);
+        values.iter().enumerate().all(|(i, v)| {
+            let ik = (i / st) % n;
+            ik == 0 || v.to_bits() == values[i - ik * st].to_bits()
+        })
+    };
+    let keep: Vec<usize> = all.iter().copied().filter(|&k| !invariant(k)).collect();
+    if keep.len() == dims.len() {
+        return (Vec::new(), all);
+    }
+    let nat: usize = keep.iter().map(|&k| dims[k]).product();
+    let mut natural = Vec::with_capacity(nat);
+    let mut idx = vec![0usize; keep.len()];
+    for _ in 0..nat {
+        let off: usize = keep.iter().zip(&idx).map(|(&k, &i)| i * strides[k]).sum();
+        natural.push(values[off]);
+        for j in (0..idx.len()).rev() {
+            idx[j] += 1;
+            if idx[j] < dims[keep[j]] {
+                break;
+            }
+            idx[j] = 0;
+        }
+    }
+    (natural, keep)
+}
 
 /// What [`hoist`] evaluated: which slots are constants, and the values of
 /// those the rest of the program reads.
@@ -762,8 +848,10 @@ type R<T> = Result<T, XlaEmitError>;
 struct Emitter<'a> {
     b: &'a XlaBuilder,
     prog: &'a TapeProgram,
-    /// `u`, `p`, `t` parameters.
-    u: XlaOp,
+    /// `u`, `p`, `t` parameters. `u` is `None` in subset form
+    /// ([`SubsetIo`]), which has no whole-state parameter: a read of the
+    /// state there goes through [`Self::state_at`].
+    u: Option<XlaOp>,
     p: XlaOp,
     t: XlaOp,
     /// Per-slot SSA value; `None` until the defining instruction is emitted.
@@ -808,22 +896,53 @@ struct Emitter<'a> {
     /// evaluated (`select`), so a check inside one could fire for the arm the
     /// tape never takes.
     branch_depth: usize,
+    /// Subset form ([`SubsetIo`]): the state views made so far, one
+    /// parameter per block read, created on its first read.
+    lazy: Option<RefCell<LazyState>>,
+    /// Subset form: the `du` blocks the root carries, in output order.
+    outputs: Vec<(usize, usize)>,
+    /// Hoisted constant slots whose every value is `+0.0`.
+    zero_hoisted: HashSet<SlotId>,
+}
+
+/// The state blocks of a subset-form program, made as they are first read.
+struct LazyState {
+    views: Vec<Option<XlaOp>>,
+    next_param: i64,
+    inputs: Vec<(usize, usize)>,
 }
 
 impl<'a> Emitter<'a> {
     fn new(b: &'a XlaBuilder, prog: &'a TapeProgram, compiled: &'a ArrayCompiled) -> R<Self> {
+        Self::new_opts(b, prog, compiled, false)
+    }
+
+    fn new_opts(
+        b: &'a XlaBuilder,
+        prog: &'a TapeProgram,
+        compiled: &'a ArrayCompiled,
+        subset: bool,
+    ) -> R<Self> {
+        let subset = subset && !prog.is_function;
         let n_states = compiled.n_states;
         let pm = prog.params_len.max(1);
-        let u = b
-            .parameter(0, f64::TY, &[n_states as i64], "u")
-            .map_err(|e| XlaEmitError::new("<program>", format!("parameter u: {e}")))?;
+        // Whole-state form: (u, p, t[, f]). Subset form: (p, t[, f], then
+        // one parameter per state block read).
+        let base: i64 = if subset { 0 } else { 1 };
+        let u = if subset {
+            None
+        } else {
+            Some(
+                b.parameter(0, f64::TY, &[n_states as i64], "u")
+                    .map_err(|e| XlaEmitError::new("<program>", format!("parameter u: {e}")))?,
+            )
+        };
         let p = b
-            .parameter(1, f64::TY, &[pm as i64], "p")
+            .parameter(base, f64::TY, &[pm as i64], "p")
             .map_err(|e| XlaEmitError::new("<program>", format!("parameter p: {e}")))?;
         let t = b
-            .parameter(2, f64::TY, &[], "t")
+            .parameter(base + 1, f64::TY, &[], "t")
             .map_err(|e| XlaEmitError::new("<program>", format!("parameter t: {e}")))?;
-
         // The flat layout is the model's, not the tape's: a variable the tape
         // never touches still owns its slice of `du`.
         let mut var_order: Vec<(String, VarShape)> = compiled
@@ -878,7 +997,7 @@ impl<'a> Emitter<'a> {
             None
         } else {
             Some(
-                b.parameter(3, f64::TY, &[forcing_len.max(1) as i64], "f")
+                b.parameter(base + 2, f64::TY, &[forcing_len.max(1) as i64], "f")
                     .map_err(|e| XlaEmitError::new("<program>", format!("parameter f: {e}")))?,
             )
         };
@@ -904,7 +1023,19 @@ impl<'a> Emitter<'a> {
             func_hoists: Rc::new(RefCell::new(HashMap::new())),
             fault_checks: None,
             branch_depth: 0,
+            lazy: None,
+            outputs: Vec::new(),
+            zero_hoisted: HashSet::new(),
         };
+        if subset {
+            let next = base + 2 + i64::from(em.forcing_param.is_some());
+            em.lazy = Some(RefCell::new(LazyState {
+                views: vec![None; prog.state_vars.len()],
+                next_param: next,
+                inputs: Vec::new(),
+            }));
+            return Ok(em);
+        }
         em.state = if prog.is_function {
             // A function's state variables are its call's array arguments,
             // not blocks of `u`. Only [`hoist`] builds an emitter for one on
@@ -928,21 +1059,51 @@ impl<'a> Emitter<'a> {
             let n: usize = sv.shape.iter().product::<usize>().max(1);
             let flat = self
                 .u
+                .as_ref()
+                .ok_or_else(|| self.err("whole-state `u` read in subset form"))?
                 .slice_in_dim(off, off + n as i64, 1, 0)
                 .map_err(|e| self.err(format!("state slice for {}: {e}", sv.name)))?;
-            let op = if sv.shape.is_empty() {
-                flat.reshape(&[])
-                    .map_err(|e| self.err(format!("state reshape for {}: {e}", sv.name)))?
-            } else {
-                let rev: Vec<i64> = sv.shape.iter().rev().map(|&d| d as i64).collect();
-                let perm: Vec<i64> = (0..sv.shape.len() as i64).rev().collect();
-                flat.reshape(&rev)
-                    .and_then(|a| a.transpose(&perm))
-                    .map_err(|e| self.err(format!("state relabel for {}: {e}", sv.name)))?
-            };
-            out.push(op);
+            out.push(self.state_view(sv, flat)?);
         }
         Ok(out)
+    }
+
+    /// A state variable's flat, column-major block relabelled row-major.
+    fn state_view(&self, sv: &StateRef, flat: XlaOp) -> R<XlaOp> {
+        if sv.shape.is_empty() {
+            return flat
+                .reshape(&[])
+                .map_err(|e| self.err(format!("state reshape for {}: {e}", sv.name)));
+        }
+        let rev: Vec<i64> = sv.shape.iter().rev().map(|&d| d as i64).collect();
+        let perm: Vec<i64> = (0..sv.shape.len() as i64).rev().collect();
+        flat.reshape(&rev)
+            .and_then(|a| a.transpose(&perm))
+            .map_err(|e| self.err(format!("state relabel for {}: {e}", sv.name)))
+    }
+
+    /// The state variable `ix` as the tape reads it. In subset form its
+    /// parameter is made on the first read.
+    fn state_at(&self, ix: usize) -> R<XlaOp> {
+        let Some(lazy) = &self.lazy else {
+            return Ok(self.state[ix].clone());
+        };
+        if let Some(v) = &lazy.borrow().views[ix] {
+            return Ok(v.clone());
+        }
+        let sv = &self.prog.state_vars[ix];
+        let n: usize = sv.shape.iter().product::<usize>().max(1);
+        let num = lazy.borrow().next_param;
+        let flat = self
+            .b
+            .parameter(num, f64::TY, &[n as i64], &format!("u_{}", sv.name))
+            .map_err(|e| self.err(format!("state parameter for {}: {e}", sv.name)))?;
+        let view = self.state_view(sv, flat)?;
+        let mut l = lazy.borrow_mut();
+        l.next_param += 1;
+        l.inputs.push((sv.flat_offset, n));
+        l.views[ix] = Some(view.clone());
+        Ok(view)
     }
 
     fn err(&self, reason: impl Into<String>) -> XlaEmitError {
@@ -1047,7 +1208,7 @@ impl<'a> Emitter<'a> {
             Operand::Slot(s) => self.slots[*s as usize]
                 .clone()
                 .ok_or_else(|| self.err(format!("read of slot {s} before its definition"))),
-            Operand::State(ix) => Ok(self.state[*ix as usize].clone()),
+            Operand::State(ix) => self.state_at(*ix as usize),
         }
     }
 
@@ -1056,7 +1217,7 @@ impl<'a> Emitter<'a> {
             SrcRef::Slot(id) => self.slots[*id as usize]
                 .clone()
                 .ok_or_else(|| self.err(format!("gather source slot {id} is undefined"))),
-            SrcRef::State(ix) => Ok(self.state[*ix as usize].clone()),
+            SrcRef::State(ix) => self.state_at(*ix as usize),
         }
     }
 
@@ -1636,10 +1797,15 @@ impl<'a> Emitter<'a> {
                         &src_shape[..]
                     )));
                 }
-                let comp = self.reduce_computation(*op)?;
                 let init_op = self.c(*init)?;
                 let dims: Vec<i64> = axes.iter().map(|&a| a as i64).collect();
-                let v = self.wrap(s.reduce(init_op, comp, &dims, false), "reduce")?;
+                let v = match chunked_axis(*op, axes, &have) {
+                    Some(ax) => self.chunked_sum(&s, ax, &have, &init_op)?,
+                    None => self.wrap(
+                        s.reduce(init_op, self.reduce_computation(*op)?, &dims, false),
+                        "reduce",
+                    )?,
+                };
                 // `keep_dims = false` drops exactly `axes`, which is how the
                 // tape defines the output box; check rather than trust.
                 let got = self.dims(&v)?;
@@ -2004,6 +2170,9 @@ impl<'a> Emitter<'a> {
             func_hoists: Rc::clone(&self.func_hoists),
             fault_checks: self.fault_checks.clone(),
             branch_depth: self.branch_depth,
+            lazy: None,
+            outputs: Vec::new(),
+            zero_hoisted: HashSet::new(),
         };
         if let Some(h) = hoisted {
             sub.define_hoisted(&h)?;
@@ -2024,14 +2193,76 @@ impl<'a> Emitter<'a> {
         for (slot, values) in &h.values {
             let dims = self.out_dims(*slot);
             let d: Vec<i64> = dims.iter().map(|&x| x as i64).collect();
-            let lit = self.wrap(
-                self.b.constant_r1(&values[..]).and_then(|c| c.reshape(&d)),
-                "hoisted constant",
-            )?;
+            // A value invariant along some axes of its box (a per-level
+            // table broadcast over the grid, a [node, level] mask over the
+            // columns) enters as a literal of its natural shape broadcast to
+            // the box, which XLA fuses into its readers, rather than as a
+            // box-sized literal every call streams through memory.
+            if values.iter().all(|v| v.to_bits() == 0) {
+                self.zero_hoisted.insert(*slot);
+            }
+            let (natural, keep) = narrow_constant(values, &dims);
+            let lit = if keep.len() == dims.len() {
+                self.wrap(
+                    self.b.constant_r1(&values[..]).and_then(|c| c.reshape(&d)),
+                    "hoisted constant",
+                )?
+            } else {
+                let nd: Vec<i64> = keep.iter().map(|&k| dims[k] as i64).collect();
+                let bd: Vec<i64> = keep.iter().map(|&k| k as i64).collect();
+                self.wrap(
+                    self.b
+                        .constant_r1(&natural[..])
+                        .and_then(|c| c.reshape(&nd))
+                        .and_then(|c| c.broadcast_in_dim(&d, &bd)),
+                    "hoisted constant (broadcast)",
+                )?
+            };
             self.define(*slot, lit);
         }
         self.hoisted = h.slots.clone();
         Ok(())
+    }
+
+    /// Whether `slot` is `+0.0` everywhere at build time: a hoisted constant
+    /// of zeros, or a slot whose every definition (a branch's arms each
+    /// define it) is a fill or copy of a literal `+0.0` or of such a slot,
+    /// or an all-zero literal array. A slot any other instruction defines
+    /// (a fused group, sweep or lane block among them) is not, nor is one
+    /// reached again along a chain of copies.
+    fn is_zero_slot(&self, slot: SlotId) -> bool {
+        self.is_zero_slot_from(slot, &mut HashSet::new())
+    }
+
+    fn is_zero_slot_from(&self, slot: SlotId, seen: &mut HashSet<SlotId>) -> bool {
+        if self.zero_hoisted.contains(&slot) {
+            return true;
+        }
+        if !seen.insert(slot) {
+            return false;
+        }
+        let tables = self.prog.slot_tables();
+        let mut defs = Vec::new();
+        for ins in &self.prog.instrs {
+            let mut defines = false;
+            ins.for_each_def(&tables, |s| defines |= s == slot);
+            if defines {
+                defs.push(ins);
+            }
+        }
+        !defs.is_empty()
+            && defs.into_iter().all(|ins| match ins {
+                Instr::Fill { v, .. } | Instr::Copy { a: v, .. } => match v {
+                    Operand::Lit(x) => x.to_bits() == 0,
+                    Operand::Slot(s) => self.is_zero_slot_from(*s, seen),
+                    _ => false,
+                },
+                Instr::ConstArray { data, .. } => self.prog.tables.const_data[*data as usize]
+                    .values
+                    .iter()
+                    .all(|v| v.to_bits() == 0),
+                _ => false,
+            })
     }
 
     fn define(&mut self, slot: SlotId, v: XlaOp) {
@@ -2511,6 +2742,13 @@ impl<'a> Emitter<'a> {
             .ok_or_else(|| self.err("dy-write slot is undefined"))?;
         let val_dims = self.dims(&val)?;
 
+        // Subset form: a write of a literal `+0.0` into a block nothing has
+        // written leaves it out of the output (the host zeroes it), so a
+        // document that writes `D(x) = 0` for the states it does not advance
+        // moves none of them.
+        if self.lazy.is_some() && self.blocks[vi].is_none() && self.is_zero_slot(w.slot) {
+            return Ok(());
+        }
         let cur = match &self.blocks[vi] {
             Some(b) => b.clone(),
             None => self.zeros(&shape)?,
@@ -2591,6 +2829,40 @@ impl<'a> Emitter<'a> {
         let body = self.bin(op, &a, &b)?;
         body.build()
             .map_err(|e| self.err(format!("reduce kernel build: {e}")))
+    }
+
+    /// The sum of `s` along `ax` (of length `have[ax]`, more than
+    /// [`REDUCE_CHUNK`]), folded as near-equal chunks of at most
+    /// [`REDUCE_CHUNK`] elements whose partial sums combine in chunk order.
+    ///
+    /// XLA:CPU rewrites a reduction longer than its tree window (32) as a
+    /// reduce-window then a reduce, and no producer fuses into the
+    /// reduce-window: a masked contraction's whole source box is then
+    /// written out and read back. Chunks of at most 32 keep each chunk's
+    /// producer fused into its own reduce. The chunking regroups the
+    /// additions, so the result may differ from an unchunked sum in the last
+    /// bits, as the reduction tolerance class allows.
+    ///
+    /// The `xla` crate's `reduce` consumes its kernel, so each chunk takes a
+    /// kernel of its own.
+    fn chunked_sum(&self, s: &XlaOp, ax: usize, have: &[usize], init: &XlaOp) -> R<XlaOp> {
+        let len = have[ax];
+        let step = len.div_ceil(len.div_ceil(REDUCE_CHUNK));
+        let mut acc: Option<XlaOp> = None;
+        for lo in (0..len).step_by(step) {
+            let hi = (lo + step).min(len);
+            let kernel = self.reduce_computation(BinCode::Add)?;
+            let part = self.wrap(
+                s.slice_in_dim(lo as i64, hi as i64, 1, ax as i64)
+                    .and_then(|c| c.reduce(init.clone(), kernel, &[ax as i64], false)),
+                "reduce: chunk",
+            )?;
+            acc = Some(match acc {
+                None => part,
+                Some(a) => self.bin(BinCode::Add, &a, &part)?,
+            });
+        }
+        acc.ok_or_else(|| self.err("chunked sum over an empty axis"))
     }
 
     /// Lower one [`Instr::TableGather`]: the source flattened row-major, one
@@ -2768,13 +3040,17 @@ impl<'a> Emitter<'a> {
     /// Concatenate the per-variable blocks into the flat, column-major `du`.
     fn assemble_du(&mut self) -> R<XlaOp> {
         self.cur_rule = "<program>".to_string();
+        let subset = self.lazy.is_some();
         let mut flat: Vec<XlaOp> = Vec::with_capacity(self.var_order.len());
+        let mut outputs = Vec::new();
         for (i, (_, vs)) in self.var_order.iter().enumerate() {
             let n: usize = vs.shape.iter().product::<usize>().max(1);
             let blk = match &self.blocks[i] {
                 Some(b) => b.clone(),
+                None if subset => continue,
                 None => self.zeros(&vs.shape)?,
             };
+            outputs.push((vs.flat_offset, n));
             let f = if vs.shape.is_empty() {
                 self.wrap(blk.reshape(&[1]), "du: reshape scalar block")?
             } else {
@@ -2787,6 +3063,7 @@ impl<'a> Emitter<'a> {
             };
             flat.push(f);
         }
+        self.outputs = outputs;
         match flat.len() {
             0 => self.zeros(&[0]),
             1 => Ok(flat.remove(0)),
@@ -2801,6 +3078,44 @@ impl<'a> Emitter<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// [`narrow_constant`] keeps the axes a box-sized table varies along
+    /// and the values on them, and leaves a table that varies along every
+    /// axis, or is too small to be worth it, whole.
+    #[test]
+    fn narrow_constant_keeps_the_axes_a_table_varies_along() {
+        // [level, row, col] = per-level value, invariant over the grid.
+        let dims = [4usize, 32, 40];
+        let level = |l: usize| -(l as f64) - 0.5;
+        let values: Vec<f64> = (0..dims.iter().product::<usize>())
+            .map(|i| level(i / (dims[1] * dims[2])))
+            .collect();
+        let (natural, keep) = narrow_constant(&values, &dims);
+        assert_eq!(keep, vec![0]);
+        assert_eq!(natural, (0..4).map(level).collect::<Vec<_>>());
+
+        // [node, level] mask over columns: varies along axes 0 and 2.
+        let dims = [3usize, 50, 30];
+        let mask = |n: usize, l: usize| ((n * 7 + l) % 3) as f64;
+        let values: Vec<f64> = (0..dims.iter().product::<usize>())
+            .map(|i| mask(i / (dims[1] * dims[2]), i % dims[2]))
+            .collect();
+        let (natural, keep) = narrow_constant(&values, &dims);
+        assert_eq!(keep, vec![0, 2]);
+        let want: Vec<f64> = (0..3)
+            .flat_map(|n| (0..30).map(move |l| mask(n, l)))
+            .collect();
+        assert_eq!(natural, want);
+
+        // Invariance is bitwise: a signed zero breaks it.
+        let mut signed = vec![0.0; 64 * 64];
+        signed[64 * 5] = -0.0;
+        assert_eq!(narrow_constant(&signed, &[64, 64]).1, vec![0, 1]);
+
+        // Too small, or rank 1: left whole.
+        assert_eq!(narrow_constant(&[1.0; 16], &[4, 4]).1, vec![0, 1]);
+        assert_eq!(narrow_constant(&[1.0; 5000], &[5000]).1, vec![0]);
+    }
 
     /// [`Emitter::count_search`] against a direct count, over a
     /// non-decreasing window with signed zeros (in both orders) and
@@ -2853,7 +3168,13 @@ mod tests {
             let em = Emitter::new(&b, &prog, &compiled).expect("emitter");
             let kv = b.constant_r1(&keys[..]).expect("keys");
             let c = em
-                .count_search(rel, &kv, keys.len(), &[n], &em.u)
+                .count_search(
+                    rel,
+                    &kv,
+                    keys.len(),
+                    &[n],
+                    em.u.as_ref().expect("whole-state u"),
+                )
                 .expect("bisection");
             let exe = client.compile(&c.build().expect("build")).expect("compile");
             let args = [
