@@ -68,12 +68,16 @@ pub(crate) fn run_run(
 ) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(not(feature = "integrator"))]
     {
-        let _ = (plan_dir, model, cache_dir, url, state, output, format, compiler);
+        let _ = (
+            plan_dir, model, cache_dir, url, state, output, format, compiler,
+        );
         Err(needs_integrator("esm run"))
     }
     #[cfg(feature = "integrator")]
     {
-        imp::run(plan_dir, model, cache_dir, url, state, output, format, compiler)
+        imp::run(
+            plan_dir, model, cache_dir, url, state, output, format, compiler,
+        )
     }
 }
 
