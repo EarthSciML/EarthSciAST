@@ -523,6 +523,46 @@ _de_halo_build(doc, ics; form = :oop, batch = true) =
     )
 end
 
+function _de_counted_box_doc(n)
+    faq(indices, ranges, expr) = Dict{String, Any}(
+        "op" => "faq", "args" => Any[], "output_idx" => indices,
+        "ranges" => ranges, "expr" => expr
+    )
+    out = Dict("i" => [1, 4])
+    src = Dict("j" => [1, n])
+    # Include a ghost read at (i, k) = (1, 1) and at the high end
+    # of the other lanes. Every output sees different weights.
+    weight = Dict("op" => "const", "args" => Any[], "value" => [
+        [Float64(mod(i + 2k, 7) + 1) for k in 1:n] for i in 1:4
+    ])
+    donor = _de_o("-", _de_o("+", "k", "i"), 2)
+    terms = faq(
+        ["i"], merge(out, Dict("k" => [1, n])),
+        Dict(
+            "op" => "*", "args" => Any[
+                Dict("op" => "index", "args" => Any[weight, "i", "k"]),
+                Dict("op" => "index", "args" => Any["q", donor]),
+            ]
+        )
+    )
+    terms["semiring"] = "sum_product"
+    return Dict{String, Any}(
+        "esm" => "2.0.0", "metadata" => Dict("name" => "CountedBox"),
+        "models" => Dict("M" => Dict(
+            "variables" => Dict(
+                "q" => _de_state(shape = Any["j"]),
+                "y" => _de_state(shape = Any["i"])
+            ),
+            "equations" => [
+                Dict("lhs" => faq(["j"], src, _de_Dt(_de_ix("q", "j"))),
+                    "rhs" => faq(["j"], src, 0.0)),
+                Dict("lhs" => faq(["i"], out, _de_Dt(_de_ix("y", "i"))),
+                    "rhs" => terms),
+            ]
+        ))
+    )
+end
+
 @testset "direct StableHLO emission from the compiled IR" begin
     @testset "elementwise_gather conformance fixture" begin
         fixture = joinpath(
@@ -1140,6 +1180,26 @@ end
         # cell.
         @test get(d.stats, :arith, 0) * 4 < get(dn.stats, :arith, 0)
         @test get(d.stats, :slice, 0) < get(dn.stats, :slice, 0)
+    end
+
+    @testset "a long counted fold emits one rectangular term body" begin
+        operation_counts = Int[]
+        for n in (48, 96)
+            doc = _de_counted_box_doc(n)
+            ics = Dict{String, Any}(
+                ["M.q[$j]" => sin(j) for j in 1:n]...,
+                ["M.y[$i]" => 0.0 for i in 1:4]...
+            )
+            fo, u0, p, _, _ = _de_halo_build(doc, ics)
+            fi!, _, _, _, _ = _de_halo_build(doc, ics; form = :inplace)
+            d, _ = _de_compare("counted box, n = $n", fo, fi!, p, [(u0, 0.0)])
+            @test get(d.stats, :counted_reduce_box, 0) == 1
+            @test get(d.stats, :reduce, 0) == 1
+            @test get(d.stats, Symbol("gather@rhs_scalar.x"), 0) == 1
+            push!(operation_counts, get(d.stats, :arith, 0))
+        end
+        @test operation_counts[1] > 0
+        @test operation_counts[1] == operation_counts[2]
     end
 
     @testset "`log10`" begin
