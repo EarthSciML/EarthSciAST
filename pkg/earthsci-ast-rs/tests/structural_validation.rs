@@ -443,6 +443,20 @@ fn test_coupling_library_corpus_validates_standalone() {
     );
 }
 
+#[test]
+fn a_reaction_rate_with_incompatible_operands_fails_structural_validation() {
+    let source = include_str!("../../../tests/invalid/units_reaction_rate_expression_mismatch.esm");
+    let result = validate(&load_string(source).unwrap());
+    let [error] = result.structural_errors.as_slice() else {
+        panic!(
+            "expected one dimensional finding: {:?}",
+            result.structural_errors
+        );
+    };
+    assert_eq!(error.path, "/reaction_systems/M/reactions/0");
+    assert_eq!(error.code.as_str(), "unit_inconsistency");
+}
+
 /// Test event variable undeclared errors.
 ///
 /// This binding rejects undeclared event variables at LOAD time (after

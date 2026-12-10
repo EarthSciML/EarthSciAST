@@ -1495,6 +1495,16 @@ describe('observed unknowns: declared units are compared against the computed di
  * loader's `unit_conversion`, and the two coupling expression slots.
  */
 describe('(h) reference integrity covers the non-model expression sites', () => {
+  it('reports a dimensional inconsistency inside a reaction rate', () => {
+    const result = validateText(
+      readFixture('invalid', 'units_reaction_rate_expression_mismatch.esm'),
+    )
+    expect(result.schema_errors).toEqual([])
+    expect(result.structural_errors.map(({ code, path }) => [code, path])).toEqual([
+      ['unit_inconsistency', '/reaction_systems/M/reactions/0'],
+    ])
+  })
+
   it('checks a test assertion reference (site 8)', () => {
     const withTests = (reference: unknown) => ({
       esm: '1.0.0',

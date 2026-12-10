@@ -4693,6 +4693,15 @@ fn validate_reaction_rate_units(
         // Rate dimension from expression propagation.
         let rate_unit = match Unit::propagate_in(&reaction.rate, &env) {
             Ok(u) => u,
+            Err(crate::units::UnitError::DimensionMismatch(message)) => {
+                errors.push(StructuralError {
+                    path: rxn_path,
+                    code: StructuralErrorCode::UnitInconsistency,
+                    message,
+                    details: serde_json::json!({ "reaction_id": reaction_label }),
+                });
+                continue;
+            }
             Err(_) => continue,
         };
 
