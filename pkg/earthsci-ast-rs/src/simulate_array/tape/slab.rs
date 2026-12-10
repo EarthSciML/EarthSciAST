@@ -95,25 +95,24 @@ pub(super) fn color_slab(prog: &mut TapeProgram) {
     // A lifted column program can have similarly sized temporaries on
     // distinct vertical axes. Reuse a free storage across those sizes, but
     // keep exact-size recycling when the greedy choice costs more space.
-    let mut sizes = exact.1.iter().filter(|st| !st.dedicated).map(|st| st.elems);
-    let (slot_storage, mut storages) = if sizes.next().is_some_and(|n| sizes.any(|m| m != n)) {
+    let mut sizes = exact
+        .storages
+        .iter()
+        .filter(|st| !st.dedicated)
+        .map(|st| st.elems);
+    let assignment = if sizes.next().is_some_and(|n| sizes.any(|m| m != n)) {
         let flexible = assign(prog, def, &dedicated, &dying_at, true);
-        let elems = |storages: &[StorageDesc]| {
-            storages
-                .iter()
-                .fold(0usize, |total, st| total.saturating_add(st.elems))
-        };
-        if elems(&flexible.1) < elems(&exact.1) {
-            flexible
-        } else {
-            exact
-        }
+        let improves = flexible.total_elems() < exact.total_elems();
+        #[cfg(not(target_arch = "wasm32"))]
+        let improves = improves && retains_segmented_chains(prog, &exact, &flexible);
+        if improves { flexible } else { exact }
     } else {
         exact
     };
-    for (slot, storage) in prog.tables.slots.iter_mut().zip(slot_storage) {
+    for (slot, storage) in prog.tables.slots.iter_mut().zip(assignment.slot_storage) {
         slot.storage = storage;
     }
+    let mut storages = assignment.storages;
 
     // Flat offsets + summary.
     let mut offset = 0usize;
@@ -142,6 +141,65 @@ pub(super) fn color_slab(prog: &mut TapeProgram) {
     };
 }
 
+struct Assignment {
+    slot_storage: Vec<u32>,
+    storages: Vec<StorageDesc>,
+}
+
+impl Assignment {
+    fn total_elems(&self) -> usize {
+        self.storages
+            .iter()
+            .fold(0usize, |total, st| total.saturating_add(st.elems))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn slot_offsets(&self) -> Vec<usize> {
+        let mut offset = 0;
+        let offsets: Vec<_> = self
+            .storages
+            .iter()
+            .map(|st| {
+                let start = offset;
+                offset += st.elems;
+                start
+            })
+            .collect();
+        self.slot_storage
+            .iter()
+            .map(|&s| offsets.get(s as usize).copied().unwrap_or(usize::MAX))
+            .collect()
+    }
+}
+
+/// The worker blocks of a segmented reduction execute several instructions
+/// together. Even when their slots' straight-line lifetimes are disjoint,
+/// sharing storage can force the chain to run instruction by instruction.
+#[cfg(not(target_arch = "wasm32"))]
+fn retains_segmented_chains(prog: &TapeProgram, exact: &Assignment, flexible: &Assignment) -> bool {
+    use super::prepared::chains::seg_chains;
+
+    if !prog.instrs[prog.section_range(Cadence::Continuous)]
+        .iter()
+        .any(|instr| matches!(instr, Instr::SegReduce { .. }))
+    {
+        return true;
+    }
+    let guarded = prog.guarded_positions();
+    let exact_chains = seg_chains(prog, &exact.slot_offsets(), &guarded);
+    if exact_chains.is_empty() {
+        return true;
+    }
+    let flexible_chains = seg_chains(prog, &flexible.slot_offsets(), &guarded);
+    // An accepted chain's range is determined by the instructions around
+    // its reduction. Storage overlap only affects whether it is accepted.
+    exact_chains.iter().all(|chain| {
+        flexible_chains
+            .binary_search_by_key(&chain.seg, |c| c.seg)
+            .is_ok()
+    })
+}
+
 /// Assign storage ids without changing their occupants' shapes. A recycled
 /// storage may grow while it is free, before offsets have been assigned.
 fn assign(
@@ -150,7 +208,7 @@ fn assign(
     dedicated: &[bool],
     dying_at: &[Vec<u32>],
     flexible: bool,
-) -> (Vec<u32>, Vec<StorageDesc>) {
+) -> Assignment {
     let tables = prog.slot_tables();
     let mut slot_storage = vec![u32::MAX; def.len()];
     let mut storages: Vec<StorageDesc> = Vec::new();
@@ -210,7 +268,10 @@ fn assign(
                 .push(st);
         }
     }
-    (slot_storage, storages)
+    Assignment {
+        slot_storage,
+        storages,
+    }
 }
 
 fn take_free(free: &mut BTreeMap<usize, Vec<u32>>, elems: usize, flexible: bool) -> Option<u32> {
