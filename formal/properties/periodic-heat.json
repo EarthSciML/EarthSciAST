@@ -1,0 +1,12 @@
+{
+  "properties": [
+    {
+      "id": "P-periodic-heat-4-trajectory",
+      "defined_by": "formal/Esm/Simulation/PeriodicHeat.lean",
+      "statement": "The modal trajectory for the four-cell periodic heat stencil reproduces any initial condition and has the stencil's tendency as its time derivative in every cell.",
+      "lean_statement": "∀ (α : ℝ) (initial : Fin 4 → ℝ), Esm.Simulation.PeriodicHeat.trajectory α initial 0 = initial ∧ ∀ (time : ℝ) (cell : Fin 4), HasDerivAt (fun t => Esm.Simulation.PeriodicHeat.trajectory α initial t cell) (Esm.Simulation.PeriodicHeat.tendency α (Esm.Simulation.PeriodicHeat.trajectory α initial time) cell) time",
+      "status": "proven",
+      "theorem": "Esm.Simulation.PeriodicHeat.trajectory_solves"
+    }
+  ]
+}
