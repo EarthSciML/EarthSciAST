@@ -2481,16 +2481,10 @@ func checkVariableMapEndpoints(components map[string]*componentSystem,
 
 // applyVariableMap substitutes the target parameter with the source variable.
 //
-// For `param_to_var`, `conversion_factor`, and the empty/absent transform the
-// target parameter is PROMOTED — removed from the parameter list, since it
-// becomes a shared variable. For the remaining transforms (`identity`,
-// `additive`, `multiplicative`) the target stays a parameter; the substitution
-// still runs so the equation set references the canonical name.
-//
-// The promoted target's replacement is the source's own declaration, which
-// flattening leaves as declared (esm-libraries-spec §4.7.3). A data source is
-// not a coupling endpoint (esm-spec §8), so no parameter is ever built here for
-// a `from` that names one.
+// Every named transform removes the replaced target from the parameter list.
+// A data-fed source may inherit the target's shape for `param_to_var`,
+// `conversion_factor`, or the empty/absent transform (esm-libraries-spec §4.7.3).
+// The source keeps its other declaration fields.
 //
 // shapeless is dataFedWithoutShape of the document: the data-fed parameters
 // that take a shaped target's shape rather than keep their own.
@@ -2525,13 +2519,10 @@ func applyVariableMap(components map[string]*componentSystem, order []string, en
 	rewriteBounds(components, func(e Expression) Expression { return substituteExpr(e, bindings) })
 
 	transform := strings.ToLower(entry.TransformKind())
-	if transform != "param_to_var" && transform != "conversion_factor" && transform != "" {
-		return nil
-	}
 	for _, sysName := range order {
 		comp := components[sysName]
 		toVar, ok := comp.parameters.remove(entry.To)
-		if !ok {
+		if !ok || (transform != "param_to_var" && transform != "conversion_factor" && transform != "") {
 			continue
 		}
 		if err := carryDataFedSourceShape(components, order, entry, toVar, shapeless); err != nil {

@@ -2845,9 +2845,9 @@ fn in_document_order(
 }
 
 /// Phase 5a of [`flatten`]: apply post-collection `variable_map` parameter
-/// removals. A promoting transform (`param_to_var`, `conversion_factor`)
-/// removes the target parameter; the source survives as declared, a data-fed
-/// source that declares no shape takes a shaped target's, and one whose shape
+/// removals. A named transform removes the target parameter. For
+/// `param_to_var` and `conversion_factor`, a data-fed source that declares no
+/// shape takes a shaped target's, and one whose shape
 /// differs from a shaped target's is refused
 /// ([`FlattenError::VariableMapShapeConflict`], esm-libraries-spec §4.7.3).
 /// An expression transform replaces the target with an observed.
@@ -2939,7 +2939,9 @@ fn apply_variable_map_removals(
                         TermOrigin::Coupling { coupling: index },
                     ));
                 }
-                VariableMapTransform::Named(_) => {}
+                VariableMapTransform::Named(_) => {
+                    parts.parameters.shift_remove(to);
+                }
             }
         }
     }

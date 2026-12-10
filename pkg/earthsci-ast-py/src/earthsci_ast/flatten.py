@@ -2561,16 +2561,10 @@ def _apply_variable_map(
 ) -> None:
     """Substitute the target parameter with the source variable.
 
-    For ``param_to_var``, ``conversion_factor``, and the empty/absent transform,
-    the target parameter is *promoted* — removed from the parameter list (it
-    becomes a shared variable). For the remaining transforms (``identity``,
-    ``additive``, ``multiplicative``) the target is left in the parameter list;
-    we still substitute so the equation set references the canonical name.
-
-    The promoted target's replacement is the source's own declaration, which
-    flattening leaves as declared (esm-libraries-spec §4.7.3). A data source is
-    not a coupling endpoint (esm-spec §8), so no parameter is ever built here
-    for a ``from`` that names one.
+    Every named transform removes the replaced target from the parameter list.
+    A data-fed source may inherit the target's shape for ``param_to_var``,
+    ``conversion_factor``, or the empty/absent transform (esm-libraries-spec
+    §4.7.3). The source keeps its other declaration fields.
     """
     if not entry.from_var or not entry.to_var:
         return
@@ -2601,16 +2595,10 @@ def _apply_variable_map(
             for name, var in table.items():
                 table[name] = _map_bounds(var, lambda ref: substitute(ref, bindings))
 
-    # Guard the string comparison: an ExprNode transform never reaches here
-    # (handled by _apply_variable_map_expression above), but keep the promotion
-    # logic crash-safe against non-string transforms regardless.
     transform = entry.transform.lower() if isinstance(entry.transform, str) else ""
-    promoted = transform in ("param_to_var", "conversion_factor", "")
-    if promoted:
-        for comp in components.values():
-            to_var = comp.parameters.pop(entry.to_var, None)
-            if to_var is None:
-                continue
+    for comp in components.values():
+        to_var = comp.parameters.pop(entry.to_var, None)
+        if to_var is not None and transform in ("param_to_var", "conversion_factor", ""):
             _carry_data_fed_source_shape(components, entry, to_var, shapeless)
 
 

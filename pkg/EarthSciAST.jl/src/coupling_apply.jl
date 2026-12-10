@@ -1086,8 +1086,8 @@ end
 
 """
 Apply a `CouplingVariableMap` entry: substitute the `to` parameter/variable
-with the `from` variable in every flattened equation. For `param_to_var` and
-`conversion_factor`, also promote `to` out of the parameters map.
+with the `from` variable in every flattened equation. Every named transform
+removes the replaced target from the parameters map.
 
 When `transform` is an `ASTExpr` (esm-spec §10.4 expression transform), the target
 parameter instead becomes an observed defined by the transform expression —
@@ -1257,11 +1257,9 @@ function _rename_join_clauses(expr::OpExpr, renames::AbstractDict{String, String
     return reconstruct(expr; join = Any[renclause(c) for c in expr.join])
 end
 
-# For param_to_var / conversion_factor, remove the target param from the
-# parameter list — it is now driven by `from`. The source survives as its own
-# declaration — units, default, `update` (esm-libraries-spec §4.7.3). When the
-# removed target is shaped and the source is a data-fed parameter, the
-# rewritten equations index the source with the target's indices:
+# Remove the target parameter for every named transform. For param_to_var
+# and conversion_factor, a shaped target can give a data-fed source its
+# shape (esm-libraries-spec §4.7.3):
 #
 # * a source that DECLARES NO `shape` (`shapeless` holds its scoped name, see
 #   `_data_fed_without_shape`) takes the target's. Every further edge from it
@@ -1276,11 +1274,10 @@ function _promote_variable_map_param!(
         entry::CouplingVariableMap,
         shapeless::AbstractSet{String} = Set{String}()
     )
+    target = pop!(params, entry.to, nothing)
+    target === nothing && return
     (entry.transform == "param_to_var" || entry.transform == "conversion_factor") ||
         return
-    haskey(params, entry.to) || return
-    target = params[entry.to]
-    delete!(params, entry.to)
     target_shape = target.shape === nothing ? String[] : target.shape
     isempty(target_shape) && return
     source = get(params, entry.from, nothing)

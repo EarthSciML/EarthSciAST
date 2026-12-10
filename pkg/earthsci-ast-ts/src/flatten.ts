@@ -2231,17 +2231,10 @@ function applyVariableMapExpression(
 /**
  * Substitute the target parameter with the source variable.
  *
- * For `param_to_var`, `conversion_factor`, and the empty/absent transform, the
- * target is PROMOTED — removed from the parameter list, since it becomes a shared
- * variable. For `identity` / `additive` / `multiplicative` the target stays a
- * parameter; the substitution still runs so the equation set references the
- * canonical name.
- *
- * The promoted target's replacement is the source's own declaration; only a
- * data-fed source that declares no `shape` takes the target's
- * (esm-libraries-spec §4.7.3, see {@link carryDataFedSourceShape}). A data source is
- * not a coupling endpoint (esm-spec §8), so no parameter is ever built here for
- * a `from` that names one.
+ * Every named transform removes the replaced target from the parameter list.
+ * A data-fed source may inherit the target's shape for `param_to_var`,
+ * `conversion_factor`, or the empty/absent transform (esm-libraries-spec §4.7.3).
+ * The source keeps its other declaration fields.
  */
 function applyVariableMap(
   components: Record<string, ComponentSystem>,
@@ -2288,13 +2281,13 @@ function applyVariableMap(
   }
 
   const transform = typeof e.transform === 'string' ? e.transform.toLowerCase() : ''
-  if (!['param_to_var', 'conversion_factor', ''].includes(transform)) return
-
   for (const comp of Object.values(components)) {
     const target = comp.parameters[toVar]
     if (target === undefined) continue
     delete comp.parameters[toVar]
-    carryDataFedSourceShape(components, fromVar, toVar, target, shapeless)
+    if (['param_to_var', 'conversion_factor', ''].includes(transform)) {
+      carryDataFedSourceShape(components, fromVar, toVar, target, shapeless)
+    }
   }
 }
 
