@@ -222,6 +222,7 @@ def test_a_reference_that_mentions_t_is_refused() -> None:
     """
     from earthsci_ast.inline_tests import REFERENCE_MENTIONS_TIME
     from earthsci_ast.parse import load_string
+    from earthsci_ast.structural_checks import StructuralValidationError
 
     doc = """
     {
@@ -244,14 +245,9 @@ def test_a_reference_that_mentions_t_is_refused() -> None:
       }}
     }
     """
-    results = run_inline_tests(load_string(doc))
-    assert len(results) == 1
-    r = results[0]
-    assert not r.passed, f"actual={r.actual}"
-    assert r.actual is None
-    # The sentence is BYTE-IDENTICAL in Rust and Julia; the three bindings must
-    # reject the same document the same way.
-    assert REFERENCE_MENTIONS_TIME in r.message
+    with pytest.raises(StructuralValidationError) as error:
+        load_string(doc)
+    assert error.value.findings == [("reference_mentions_time", REFERENCE_MENTIONS_TIME)]
     assert REFERENCE_MENTIONS_TIME == (
         "inline `reference` mentions `t`, which esm-spec §6.6.5 does not admit: a reference's free variables are the field's dimension names, and its other names are the model's parameters. A reference is evaluated at build time, where the independent variable has no value, so `t` would silently read 0 rather than the asserted time."
     )

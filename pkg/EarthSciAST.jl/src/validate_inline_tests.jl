@@ -38,8 +38,7 @@ end
 # (`<component>.<name>`, `<component>.<subsystem>.<name>` at any depth), the
 # component and subsystem names §6.6.2 rule 2 validates a key's leading segments
 # against, and whether every mount is resolved.
-function _declared_override_names(file::EsmFile)
-    ix = _scoped_index(file)
+function _declared_override_names(ix::_ScopedIndex)
     names = Set{String}(keys(ix.members))
     namespaces = Set{String}(String(last(split(c, '.'))) for c in ix.components)
     return names, namespaces, ix.complete
@@ -63,6 +62,7 @@ end
 
 function _check_inline_tests!(
         errors::Vector{StructuralError}, tests, component_path::String,
+        ix::_ScopedIndex, owner::String, independent::AbstractString,
         shapes::Dict{String, Vector{String}}, names, namespaces, complete
     )
     for (ti, test) in enumerate(tests)
@@ -86,8 +86,19 @@ function _check_inline_tests!(
         end
         for (ai, assertion) in enumerate(test.assertions)
             bare, is_element = _strip_element_suffix(assertion.variable)
-            occursin('.', bare) && continue
             pointer = _pointer(base, "assertions", ai)
+            reference = assertion.reference
+            if reference isa ASTExpr && _mentions_free(reference, independent)
+                scoped = owner * "." * bare
+                target = haskey(ix.members, scoped) ? scoped : bare
+                if haskey(ix.members, target) && !(independent in something(_declared_shape_of(ix, target), ()))
+                    _report!(
+                        errors, ERROR_CODES.REFERENCE_MENTIONS_TIME, "$pointer/reference",
+                        _reference_mentions_time(independent), Dict{String, Any}("variable" => independent)
+                    )
+                end
+            end
+            occursin('.', bare) && continue
             if !haskey(shapes, bare)
                 _report!(
                     errors, ERROR_CODES.UNDEFINED_VARIABLE,
@@ -124,12 +135,14 @@ end
 # so the findings do not depend on dictionary iteration.
 function _validate_inline_tests(file::EsmFile)::Vector{StructuralError}
     errors = StructuralError[]
-    names, namespaces, complete = _declared_override_names(file)
+    ix = _scoped_index(file)
+    names, namespaces, complete = _declared_override_names(ix)
+    independent = _indep_var(file)
     if file.models !== nothing
         for name in sort!(collect(keys(file.models)))
             model = file.models[name]
             _check_inline_tests!(
-                errors, model.tests, _pointer("", "models", name),
+                errors, model.tests, _pointer("", "models", name), ix, name, independent,
                 _test_target_shapes(model), names, namespaces, complete
             )
         end
@@ -138,7 +151,7 @@ function _validate_inline_tests(file::EsmFile)::Vector{StructuralError}
         for name in sort!(collect(keys(file.reaction_systems)))
             rs = file.reaction_systems[name]
             _check_inline_tests!(
-                errors, rs.tests, _pointer("", "reaction_systems", name),
+                errors, rs.tests, _pointer("", "reaction_systems", name), ix, name, independent,
                 _test_target_shapes(rs), names, namespaces, complete
             )
         end

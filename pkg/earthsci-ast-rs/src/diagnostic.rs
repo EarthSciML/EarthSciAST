@@ -652,6 +652,8 @@ diagnostic_code_registry! {
     UNKNOWN_OVERRIDE_KEY = "unknown_override_key" => UnknownOverrideKey;
     /// An assertion whose form does not match its target's declared rank (esm-spec §6.6.5).
     ASSERTION_RANK_MISMATCH = "assertion_rank_mismatch" => AssertionRankMismatch;
+    /// An analytic reference reads the independent variable free (esm-spec §6.6.5).
+    REFERENCE_MENTIONS_TIME = "reference_mentions_time" => ReferenceMentionsTime;
     /// A provable dimensional inconsistency, promoted from a unit finding.
     UNIT_INCONSISTENCY = "unit_inconsistency" => UnitInconsistency;
     /// A declared unit string that denotes no real unit, promoted from a

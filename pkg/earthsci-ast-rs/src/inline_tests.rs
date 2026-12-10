@@ -74,6 +74,9 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
+use crate::inline_test_checks::{
+    ComponentAt, REFERENCE_MENTIONS_TIME, component_at, declared_shape, mentions_free,
+};
 use crate::problem::{EsmProblem, ProblemOptions, esm_problem, solve};
 use crate::simulate::{Solution, SolveOptions};
 
@@ -168,8 +171,7 @@ fn lay_under(
 
 use crate::simulate_array::{BuildEval, BuildInspection, Value, eval_buildtime_field_routed};
 use crate::types::{
-    AssertionReference, EsmFile, Expr, FromFileReference, HasSubsystems, IndexSet, InlineValue,
-    Model, Tolerance,
+    AssertionReference, EsmFile, Expr, FromFileReference, IndexSet, InlineValue, Model, Tolerance,
 };
 
 /// esm-spec §6.6.4: the default relative tolerance when neither the
@@ -332,43 +334,8 @@ fn cellwise(
     }
 }
 
-/// Whether `name` occurs FREE in `expr`: as a variable reference not bound by
-/// an enclosing `faq` / `makearray` loop symbol (`output_idx`,
-/// a `ranges` key) or an `integral`'s integration variable. A node that binds
-/// `name` shadows it for its whole subtree.
-fn mentions_free(expr: &Expr, name: &str) -> bool {
-    match expr {
-        Expr::Variable(v) => v == name,
-        Expr::Operator(node) => {
-            let binds = node
-                .output_idx
-                .as_ref()
-                .is_some_and(|ix| ix.iter().any(|s| s == name))
-                || node.ranges.as_ref().is_some_and(|r| r.contains_key(name))
-                || node.int_var.as_deref() == Some(name);
-            !binds && node.any_child(&mut |c| mentions_free(c, name))
-        }
-        Expr::Number(_) | Expr::Integer(_) => false,
-    }
-}
-
 /// The independent (time) variable, as an expression spells it.
 const TIME_VARIABLE: &str = crate::dependency::TIME;
-
-/// The refusal for a §6.6.5 analytic `reference` that mentions `t`.
-///
-/// esm-spec §6.6.5 says what a reference may read: the asserted field's
-/// DIMENSION NAMES, free, plus the model's PARAMETERS. The independent variable
-/// is neither. It is not rejected by the evaluator either, because a reference
-/// is evaluated by the BUILD-TIME cellwise evaluator, whose time slot is
-/// `0.0` — so a reference of `t` used to answer with the expression at the
-/// start of the span and report a plausible wrong number, in all three
-/// executing bindings at once. Refusing names the mistake instead.
-///
-/// The text is BYTE-IDENTICAL in Julia (`_REFERENCE_MENTIONS_TIME`) and Python
-/// (`REFERENCE_MENTIONS_TIME`); the three bindings must reject the same
-/// document with the same sentence.
-pub(crate) const REFERENCE_MENTIONS_TIME: &str = "inline `reference` mentions `t`, which esm-spec §6.6.5 does not admit: a reference's free variables are the field's dimension names, and its other names are the model's parameters. A reference is evaluated at build time, where the independent variable has no value, so `t` would silently read 0 rather than the asserted time.";
 
 /// esm-spec §6.6.5: an inline `reference`'s free variables are the domain
 /// DIMENSION NAMES. For a field shaped over index sets those are the asserted
@@ -1043,25 +1010,6 @@ fn scalar_observed(
     arr.iter().next().copied()
 }
 
-/// How the component at `owner` declares `variable`: `None` when it declares
-/// no such variable (or `owner` names no component), `Some(None)` when it
-/// declares it WITHOUT a `shape`, and `Some(Some(shape))` with the declared
-/// shape (`[]` for a declared scalar). A reaction-system species has no
-/// `shape` member, so it is always declared without one; a reaction-system
-/// parameter carries its own.
-fn declared_shape(file: &EsmFile, owner: &str, variable: &str) -> Option<Option<Vec<String>>> {
-    match component_at(file, owner)? {
-        ComponentAt::Model(m) => m.variables.get(variable).map(|v| v.shape.clone()),
-        ComponentAt::ReactionSystem(r) => {
-            if r.species.contains_key(variable) {
-                Some(None)
-            } else {
-                r.parameters.get(variable).map(|p| p.shape.clone())
-            }
-        }
-    }
-}
-
 /// [`is_build_field_variable`] for the component at `owner`, a reaction system
 /// included: a reaction system has no observeds, so only a data-fed parameter
 /// of one is a field the build carries.
@@ -1391,38 +1339,12 @@ fn from_file_reference(
         .collect()
 }
 
-/// A component a dotted component path names (esm-spec §4.6).
-enum ComponentAt<'a> {
-    Model(&'a Model),
-    ReactionSystem(&'a crate::types::ReactionSystem),
-}
-
 impl ComponentAt<'_> {
     fn has_subsystem(&self, name: &str) -> bool {
         match self {
             Self::Model(m) => m.subsystems.as_ref().is_some_and(|s| s.contains_key(name)),
             Self::ReactionSystem(r) => r.subsystems.as_ref().is_some_and(|s| s.contains_key(name)),
         }
-    }
-}
-
-/// The component a dotted component PATH names, or `None` (esm-spec §4.6): the
-/// first segment is a top-level `models` / `reaction_systems` key and each later
-/// one a key of its parent's `subsystems`. An unresolved `{"ref": …}` ends the
-/// walk. Identical to the Julia and Python `_component_at`.
-fn component_at<'a>(file: &'a EsmFile, path: &str) -> Option<ComponentAt<'a>> {
-    let (head, rest) = path
-        .split_once('.')
-        .map_or((path, None), |(h, r)| (h, Some(r)));
-    let rest: Vec<&str> = rest.map(|r| r.split('.').collect()).unwrap_or_default();
-    match file.models.as_ref().and_then(|ms| ms.get(head)) {
-        Some(m) => Some(ComponentAt::Model(m.inline_subsystem_at(&rest)?)),
-        None => Some(ComponentAt::ReactionSystem(
-            file.reaction_systems
-                .as_ref()?
-                .get(head)?
-                .inline_subsystem_at(&rest)?,
-        )),
     }
 }
 

@@ -10,6 +10,14 @@ import type { ValidationResult } from './validate.js'
 import { readFixture, REPO_ROOT } from './test-helpers.js'
 
 describe('Structural validation', () => {
+  it('refuses a free time reference and admits a dimension or binder named t', () => {
+    const result = validateText(readFixture('invalid', 'reference_mentions_time.esm'))
+    expect(result.schema_errors).toEqual([])
+    expect(result.structural_errors.map(({ code, path }) => [code, path])).toEqual([
+      ['reference_mentions_time', '/models/M/tests/0/assertions/0/reference'],
+    ])
+  })
+
   it('should detect equation count mismatch', () => {
     const data = {
       esm: '1.0.0',

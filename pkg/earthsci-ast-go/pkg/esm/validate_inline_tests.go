@@ -3,6 +3,7 @@ package esm
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -19,6 +20,32 @@ import (
 //     into;
 //   - an assertion whose form does not match the declared rank of its target is
 //     `assertion_rank_mismatch` (§6.6.5).
+
+const referenceMentionsTimeMessage = "inline `reference` mentions `t`, which esm-spec §6.6.5 does not admit: a reference's free variables are the field's dimension names, and its other names are the model's parameters. A reference is evaluated at build time, where the independent variable has no value, so `t` would silently read 0 rather than the asserted time."
+
+func referenceMentionsTime(expr Expression) bool {
+	if name, ok := expr.(string); ok {
+		return name == "t"
+	}
+	node, ok := asExprNode(expr)
+	if !ok {
+		return false
+	}
+	if _, bound := node.Ranges["t"]; bound || node.Var != nil && *node.Var == "t" {
+		return false
+	}
+	for _, axis := range node.OutputIdx {
+		if axis == "t" {
+			return false
+		}
+	}
+	found := false
+	_, _ = mapExprChildren(node, func(child Expression) (Expression, error) {
+		found = found || referenceMentionsTime(child)
+		return child, nil
+	})
+	return found
+}
 
 var inlineTestElementSuffix = regexp.MustCompile(`^(.*?)\[[^\]]*\]$`)
 
@@ -149,7 +176,7 @@ func (s *structuralScan) validateInlineTests() {
 				shapes[v] = *decl.Shape
 			}
 		}
-		s.checkInlineTests(model.Tests, "/models/"+name, shapes, declared)
+		s.checkInlineTests(model.Tests, "/models/"+name, name, shapes, declared)
 	}
 	for _, name := range sortedKeys(s.file.ReactionSystems) {
 		system := s.file.ReactionSystems[name]
@@ -163,11 +190,11 @@ func (s *structuralScan) validateInlineTests() {
 				shapes[p] = *decl.Shape
 			}
 		}
-		s.checkInlineTests(system.Tests, "/reaction_systems/"+name, shapes, declared)
+		s.checkInlineTests(system.Tests, "/reaction_systems/"+name, name, shapes, declared)
 	}
 }
 
-func (s *structuralScan) checkInlineTests(tests []Test, componentPath string,
+func (s *structuralScan) checkInlineTests(tests []Test, componentPath, owner string,
 	shapes map[string][]string, declared *declaredOverrideNames) {
 	for ti, test := range tests {
 		base := fmt.Sprintf("%s/tests/%d", componentPath, ti)
@@ -200,10 +227,24 @@ func (s *structuralScan) checkInlineTests(tests []Test, componentPath string,
 		}
 		for ai, assertion := range test.Assertions {
 			bare, isElement := stripElementSuffix(assertion.Variable)
+			pointer := fmt.Sprintf("%s/assertions/%d", base, ai)
+			if referenceMentionsTime(assertion.Reference) {
+				axes, found := declaredShapeOf(s.file, owner+"."+bare)
+				if !found && strings.Contains(bare, ".") {
+					axes, found = declaredShapeOf(s.file, bare)
+				}
+				if found && !slices.Contains(axes, "t") {
+					s.addErr(StructuralError{
+						Path:    pointer + "/reference",
+						Code:    ErrorReferenceMentionsTime,
+						Message: referenceMentionsTimeMessage,
+						Details: map[string]any{"variable": "t"},
+					})
+				}
+			}
 			if strings.Contains(bare, ".") {
 				continue
 			}
-			pointer := fmt.Sprintf("%s/assertions/%d", base, ai)
 			shape, ok := shapes[bare]
 			if !ok {
 				s.addErr(StructuralError{

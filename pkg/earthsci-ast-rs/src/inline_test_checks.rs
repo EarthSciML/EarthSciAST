@@ -12,8 +12,93 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::types::HasSubsystems;
 use crate::validate::{StructuralError, StructuralErrorCode};
-use crate::{EsmFile, ModelTest};
+use crate::{EsmFile, Expr, Model, ModelTest};
+
+/// Whether `name` occurs FREE in `expr`: as a variable reference not bound by
+/// an enclosing `faq` / `makearray` loop symbol (`output_idx`,
+/// a `ranges` key) or an `integral`'s integration variable. A node that binds
+/// `name` shadows it for its whole subtree.
+pub(crate) fn mentions_free(expr: &Expr, name: &str) -> bool {
+    match expr {
+        Expr::Variable(v) => v == name,
+        Expr::Operator(node) => {
+            let binds = node
+                .output_idx
+                .as_ref()
+                .is_some_and(|ix| ix.iter().any(|s| s == name))
+                || node.ranges.as_ref().is_some_and(|r| r.contains_key(name))
+                || node.int_var.as_deref() == Some(name);
+            !binds && node.any_child(&mut |c| mentions_free(c, name))
+        }
+        Expr::Number(_) | Expr::Integer(_) => false,
+    }
+}
+
+/// The refusal for a §6.6.5 analytic `reference` that mentions `t`.
+///
+/// esm-spec §6.6.5 says what a reference may read: the asserted field's
+/// DIMENSION NAMES, free, plus the model's PARAMETERS. The independent variable
+/// is neither. It is not rejected by the evaluator either, because a reference
+/// is evaluated by the BUILD-TIME cellwise evaluator, whose time slot is
+/// `0.0` — so a reference of `t` used to answer with the expression at the
+/// start of the span and report a plausible wrong number, in all three
+/// executing bindings at once. Refusing names the mistake instead.
+///
+/// The text is BYTE-IDENTICAL in Julia (`_REFERENCE_MENTIONS_TIME`) and Python
+/// (`REFERENCE_MENTIONS_TIME`); the three bindings must reject the same
+/// document with the same sentence.
+pub(crate) const REFERENCE_MENTIONS_TIME: &str = "inline `reference` mentions `t`, which esm-spec §6.6.5 does not admit: a reference's free variables are the field's dimension names, and its other names are the model's parameters. A reference is evaluated at build time, where the independent variable has no value, so `t` would silently read 0 rather than the asserted time.";
+
+/// How the component at `owner` declares `variable`: `None` when it declares
+/// no such variable (or `owner` names no component), `Some(None)` when it
+/// declares it WITHOUT a `shape`, and `Some(Some(shape))` with the declared
+/// shape (`[]` for a declared scalar). A reaction-system species has no
+/// `shape` member, so it is always declared without one; a reaction-system
+/// parameter carries its own.
+pub(crate) fn declared_shape(
+    file: &EsmFile,
+    owner: &str,
+    variable: &str,
+) -> Option<Option<Vec<String>>> {
+    match component_at(file, owner)? {
+        ComponentAt::Model(m) => m.variables.get(variable).map(|v| v.shape.clone()),
+        ComponentAt::ReactionSystem(r) => {
+            if r.species.contains_key(variable) {
+                Some(None)
+            } else {
+                r.parameters.get(variable).map(|p| p.shape.clone())
+            }
+        }
+    }
+}
+
+/// A component a dotted component path names (esm-spec §4.6).
+pub(crate) enum ComponentAt<'a> {
+    Model(&'a Model),
+    ReactionSystem(&'a crate::types::ReactionSystem),
+}
+
+/// The component a dotted component PATH names, or `None` (esm-spec §4.6): the
+/// first segment is a top-level `models` / `reaction_systems` key and each later
+/// one a key of its parent's `subsystems`. An unresolved `{"ref": …}` ends the
+/// walk. Identical to the Julia and Python `_component_at`.
+pub(crate) fn component_at<'a>(file: &'a EsmFile, path: &str) -> Option<ComponentAt<'a>> {
+    let (head, rest) = path
+        .split_once('.')
+        .map_or((path, None), |(h, r)| (h, Some(r)));
+    let rest: Vec<&str> = rest.map(|r| r.split('.').collect()).unwrap_or_default();
+    match file.models.as_ref().and_then(|ms| ms.get(head)) {
+        Some(m) => Some(ComponentAt::Model(m.inline_subsystem_at(&rest)?)),
+        None => Some(ComponentAt::ReactionSystem(
+            file.reaction_systems
+                .as_ref()?
+                .get(head)?
+                .inline_subsystem_at(&rest)?,
+        )),
+    }
+}
 
 /// `u[1]` -> `("u", true)`; a name without an element suffix is unchanged.
 fn strip_element_suffix(name: &str) -> (&str, bool) {
@@ -124,6 +209,8 @@ pub(crate) fn validate_inline_tests(esm_file: &EsmFile, errors: &mut Vec<Structu
             check_tests(
                 tests,
                 &format!("/models/{name}"),
+                esm_file,
+                name,
                 &shapes,
                 &declared,
                 errors,
@@ -144,6 +231,8 @@ pub(crate) fn validate_inline_tests(esm_file: &EsmFile, errors: &mut Vec<Structu
             check_tests(
                 tests,
                 &format!("/reaction_systems/{name}"),
+                esm_file,
+                name,
                 &shapes,
                 &declared,
                 errors,
@@ -155,6 +244,8 @@ pub(crate) fn validate_inline_tests(esm_file: &EsmFile, errors: &mut Vec<Structu
 fn check_tests(
     tests: &[ModelTest],
     component_path: &str,
+    file: &EsmFile,
+    owner: &str,
     shapes: &HashMap<&str, &[String]>,
     declared: &DeclaredNames,
     errors: &mut Vec<StructuralError>,
@@ -186,10 +277,30 @@ fn check_tests(
         }
         for (ai, assertion) in test.assertions.iter().enumerate() {
             let (bare, is_element) = strip_element_suffix(&assertion.variable);
+            let pointer = format!("{base}/assertions/{ai}");
+            if let Some(crate::types::AssertionReference::Expression(reference)) =
+                &assertion.reference
+                && mentions_free(reference, "t")
+            {
+                let shape = if let Some((head, local)) = bare.rsplit_once('.') {
+                    declared_shape(file, &format!("{owner}.{head}"), local)
+                        .or_else(|| declared_shape(file, head, local))
+                        .map(Option::unwrap_or_default)
+                } else {
+                    shapes.get(bare).map(|s| s.to_vec())
+                };
+                if shape.is_some_and(|axes| !axes.iter().any(|axis| axis == "t")) {
+                    errors.push(StructuralError {
+                        path: format!("{pointer}/reference"),
+                        code: StructuralErrorCode::ReferenceMentionsTime,
+                        message: REFERENCE_MENTIONS_TIME.to_string(),
+                        details: serde_json::json!({ "variable": "t" }),
+                    });
+                }
+            }
             if bare.contains('.') {
                 continue;
             }
-            let pointer = format!("{base}/assertions/{ai}");
             let Some(shape) = shapes.get(bare) else {
                 errors.push(StructuralError {
                     path: format!("{pointer}/variable"),

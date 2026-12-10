@@ -72,6 +72,7 @@ from .error_handling import (
     OBSERVED_CYCLE,
     RAGGED_VALUES_NOT_GATHERED,
     RECURRENCE_GROUP_AXIS_MISMATCH,
+    REFERENCE_MENTIONS_TIME_MESSAGE,
     ErrorCode,
 )
 from .index_alignment import (
@@ -1878,12 +1879,12 @@ def _test_target_declarations(component: dict[str, Any], section: str) -> dict[s
     return out
 
 
-def _declared_override_names(data: dict[str, Any]) -> tuple[set, set, bool]:
-    """The document's declared names qualified as a flatten qualifies them
+def _declared_override_names(data: dict[str, Any]) -> tuple[dict, set, bool]:
+    """The document's declared names and shapes qualified as a flatten qualifies them
     (``<component>.<name>``, ``<component>.<subsystem>.<name>`` at any depth),
     the component and subsystem names rule 2 of esm-spec §6.6.2 validates a
     key's leading segments against, and whether every mount is resolved."""
-    names: set = set()
+    names: dict[str, Any] = {}
     namespaces: set = set()
     complete = True
 
@@ -1893,8 +1894,8 @@ def _declared_override_names(data: dict[str, Any]) -> tuple[set, set, bool]:
             complete = False
             return
         namespaces.add(prefix.rsplit(".", 1)[-1])
-        for name in _test_target_declarations(component, section):
-            names.add(f"{prefix}.{name}")
+        for name, shape in _test_target_declarations(component, section).items():
+            names[f"{prefix}.{name}"] = shape
         for sub_name, sub in (component.get("subsystems") or {}).items():
             walk(f"{prefix}.{sub_name}", sub, section)
 
@@ -1904,7 +1905,7 @@ def _declared_override_names(data: dict[str, Any]) -> tuple[set, set, bool]:
     return names, namespaces, complete
 
 
-def _override_key_matches(key: str, names: set, namespaces: set) -> bool:
+def _override_key_matches(key: str, names: dict, namespaces: set) -> bool:
     """Whether ``key`` reaches a declared name under esm-spec §6.6.2 rules 1-3:
     an exact hit; a dotted suffix of the key that is a name, every dropped
     leading segment naming a component or subsystem; or the key a dotted suffix
@@ -1931,6 +1932,9 @@ def _check_inline_tests(data: dict[str, Any], errors: list) -> None:
     * an assertion whose form does not match the declared rank of its target is
       ``assertion_rank_mismatch`` (§6.6.5).
     """
+    from .expr_walk import mentions_free
+    from .parse import _parse_expression
+
     names, namespaces, complete = _declared_override_names(data)
     for section in ("models", "reaction_systems"):
         for cname, component in (data.get(section) or {}).items():
@@ -1961,9 +1965,28 @@ def _check_inline_tests(data: dict[str, Any], errors: list) -> None:
                     if not isinstance(target, str):
                         continue
                     bare, is_element = _strip_element_suffix(target)
+                    pointer = f"{base}/assertions/{ai}"
+                    scoped = f"{cname}.{bare}"
+                    known = scoped if scoped in names else bare
+                    reference = assertion.get("reference")
+                    is_file = isinstance(reference, dict) and reference.get("type") == "from_file"
+                    if (
+                        known in names
+                        and "t" not in (names[known] or [])
+                        and reference is not None
+                        and not is_file
+                        and mentions_free(_parse_expression(reference), "t")
+                    ):
+                        errors.append(
+                            (
+                                "reference_mentions_time",
+                                f"{pointer}/reference",
+                                REFERENCE_MENTIONS_TIME_MESSAGE,
+                                {"variable": "t"},
+                            )
+                        )
                     if "." in bare:
                         continue
-                    pointer = f"{base}/assertions/{ai}"
                     if bare not in declared:
                         errors.append(
                             (

@@ -45,6 +45,7 @@ const ERROR_CODES = (
     # the variable it names -- pointwise on a shaped variable, or `coords` /
     # `reduce` on a scalar one.
     ASSERTION_RANK_MISMATCH = "assertion_rank_mismatch",
+    REFERENCE_MENTIONS_TIME = "reference_mentions_time",
     CIRCULAR_DEPENDENCY = "circular_dependency",
     CONFLICTING_DERIVATIVE = "conflicting_derivative",
     # ── Flatten refusals (esm-libraries-spec §4.7.5, §4.7.6; `FlattenError`).

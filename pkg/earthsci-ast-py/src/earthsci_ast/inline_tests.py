@@ -74,8 +74,9 @@ from typing import Any
 import numpy as np
 
 from .classification import is_observed_unknown
+from .error_handling import REFERENCE_MENTIONS_TIME_MESSAGE as REFERENCE_MENTIONS_TIME
 from .esm_types import EsmFile, Expr, ExprNode, Tolerance
-from .expr_walk import iter_children
+from .expr_walk import mentions_free as _mentions_free
 from .flatten import flatten
 from .json_walk import decode_document
 from .parse import load_path, load_string, rewrite_old_spellings
@@ -357,20 +358,6 @@ def evaluate_cellwise(
     return out
 
 
-def _mentions_free(expr: Expr, name: str) -> bool:
-    """Whether ``name`` occurs FREE in ``expr``: as a variable reference not
-    bound by an enclosing ``faq`` / ``makearray`` loop
-    symbol (``output_idx``, a ``ranges`` key) or an ``integral``'s integration
-    variable. A node that binds ``name`` shadows it for its whole subtree."""
-    if isinstance(expr, str):
-        return expr == name
-    if not isinstance(expr, ExprNode):
-        return False
-    if name in (expr.output_idx or []) or name in (expr.ranges or {}) or expr.var == name:
-        return False
-    return any(_mentions_free(child, name) for child in iter_children(expr))
-
-
 def _array_scope_names(*registries: Mapping[str, Any] | Iterable[str] | None) -> set[str]:
     """The ARRAY half of the §6.6.5 build-time clash scope: every name the
     build's array registries bind, plus each one's UNAMBIGUOUS bare alias.
@@ -402,28 +389,6 @@ def _array_scope_names(*registries: Mapping[str, Any] | Iterable[str] | None) ->
 
 #: The independent (time) variable, as an expression spells it.
 TIME_VARIABLE = "t"
-
-#: The refusal for a §6.6.5 analytic ``reference`` that mentions ``t``.
-#:
-#: esm-spec §6.6.5 says what a reference may read: the asserted field's
-#: DIMENSION NAMES, free, plus the model's PARAMETERS. The independent variable
-#: is neither. It is not rejected by the evaluator either, because a reference
-#: is evaluated by the BUILD-TIME cellwise evaluator, whose time slot is
-#: ``0.0`` — so a reference of ``t`` used to answer with the expression at the
-#: start of the span and report a plausible wrong number, in all three
-#: executing bindings at once. Refusing names the mistake instead.
-#:
-#: The text is BYTE-IDENTICAL in Rust (``REFERENCE_MENTIONS_TIME``) and Julia
-#: (``_REFERENCE_MENTIONS_TIME``); the three bindings must reject the same
-#: document with the same sentence.
-REFERENCE_MENTIONS_TIME = (
-    "inline `reference` mentions `t`, which esm-spec §6.6.5 does not admit: a "
-    "reference's free variables are the field's dimension names, and its other "
-    "names are the model's parameters. A reference is evaluated at build time, "
-    "where the independent variable has no value, so `t` would silently read 0 "
-    "rather than the asserted time."
-)
-
 
 def bind_dimension_names(
     expr: Expr,

@@ -55,6 +55,20 @@ def iter_children(node: ExprNode) -> Iterator[Expr]:
             yield from child
 
 
+def mentions_free(expr: Expr, name: str) -> bool:
+    """Whether ``name`` occurs FREE in ``expr``: as a variable reference not
+    bound by an enclosing ``faq`` / ``makearray`` loop
+    symbol (``output_idx``, a ``ranges`` key) or an ``integral``'s integration
+    variable. A node that binds ``name`` shadows it for its whole subtree."""
+    if isinstance(expr, str):
+        return expr == name
+    if not isinstance(expr, ExprNode):
+        return False
+    if name in (expr.output_idx or []) or name in (expr.ranges or {}) or expr.var == name:
+        return False
+    return any(mentions_free(child, name) for child in iter_children(expr))
+
+
 def any_child(node: ExprNode, predicate: Callable[[Expr], bool]) -> bool:
     """True if ``predicate`` holds for any child of ``node``."""
     return any(predicate(child) for child in iter_children(node))

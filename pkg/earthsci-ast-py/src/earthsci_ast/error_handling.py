@@ -125,6 +125,7 @@ class ErrorCode(Enum):
     # the variable it names -- pointwise on a shaped variable, or `coords` /
     # `reduce` on a scalar one.
     ASSERTION_RANK_MISMATCH = "assertion_rank_mismatch"
+    REFERENCE_MENTIONS_TIME = "reference_mentions_time"
     # Inline array data as the `default` of a variable that declares no `shape`
     # (esm-spec §6.3). Inline array data is a SHAPED variable's value, so with no
     # shape there is nothing for the array to fill.
@@ -846,3 +847,25 @@ def canonical_error_code(code: str) -> str:
 #: ``values`` / ``items``) work; an unknown name raises ``AttributeError`` and
 #: any assignment raises.
 ERROR_CODES = _build_error_codes()
+
+
+#: The refusal for a §6.6.5 analytic ``reference`` that mentions ``t``.
+#:
+#: esm-spec §6.6.5 says what a reference may read: the asserted field's
+#: DIMENSION NAMES, free, plus the model's PARAMETERS. The independent variable
+#: is neither. It is not rejected by the evaluator either, because a reference
+#: is evaluated by the BUILD-TIME cellwise evaluator, whose time slot is
+#: ``0.0`` — so a reference of ``t`` used to answer with the expression at the
+#: start of the span and report a plausible wrong number, in all three
+#: executing bindings at once. Refusing names the mistake instead.
+#:
+#: The text is BYTE-IDENTICAL in Rust (``REFERENCE_MENTIONS_TIME``) and Julia
+#: (``_REFERENCE_MENTIONS_TIME``); the three bindings must reject the same
+#: document with the same sentence.
+REFERENCE_MENTIONS_TIME_MESSAGE = (
+    "inline `reference` mentions `t`, which esm-spec §6.6.5 does not admit: a "
+    "reference's free variables are the field's dimension names, and its other "
+    "names are the model's parameters. A reference is evaluated at build time, "
+    "where the independent variable has no value, so `t` would silently read 0 "
+    "rather than the asserted time."
+)

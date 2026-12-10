@@ -12,6 +12,7 @@
  *   `assertion_rank_mismatch` (§6.6.5).
  */
 
+import { forEachChild, isExprNode } from '../expression.js'
 import { ERROR_CODES } from '../errors.js'
 import { pointerToken } from '../json-pointer.js'
 import type { EsmFile } from '../types.js'
@@ -56,7 +57,7 @@ function targetDeclarations(component: JsonObject, section: Section): Map<string
 }
 
 interface DeclaredNames {
-  names: Set<string>
+  names: Map<string, string[]>
   namespaces: Set<string>
   complete: boolean
 }
@@ -68,15 +69,15 @@ interface DeclaredNames {
  * against, and whether every mount is resolved.
  */
 function declaredOverrideNames(esmFile: EsmFile): DeclaredNames {
-  const out: DeclaredNames = { names: new Set(), namespaces: new Set(), complete: true }
+  const out: DeclaredNames = { names: new Map(), namespaces: new Set(), complete: true }
   const walk = (prefix: string, component: unknown, section: Section): void => {
     if (!isObject(component) || 'ref' in component) {
       out.complete = false
       return
     }
     out.namespaces.add(prefix.slice(prefix.lastIndexOf('.') + 1))
-    for (const name of targetDeclarations(component, section).keys()) {
-      out.names.add(`${prefix}.${name}`)
+    for (const [name, shape] of targetDeclarations(component, section)) {
+      out.names.set(`${prefix}.${name}`, shape)
     }
     for (const [subName, sub] of entries(component.subsystems)) {
       walk(`${prefix}.${subName}`, sub, section)
@@ -107,8 +108,24 @@ function overrideKeyMatches(key: string, declared: DeclaredNames): boolean {
     }
   }
   const tail = `.${key}`
-  for (const name of declared.names) if (name.endsWith(tail)) return true
+  for (const name of declared.names.keys()) if (name.endsWith(tail)) return true
   return false
+}
+
+const REFERENCE_MENTIONS_TIME =
+  "inline `reference` mentions `t`, which esm-spec §6.6.5 does not admit: a reference's free variables are the field's dimension names, and its other names are the model's parameters. A reference is evaluated at build time, where the independent variable has no value, so `t` would silently read 0 rather than the asserted time."
+
+function referenceMentionsTime(expr: unknown): boolean {
+  if (typeof expr === 'string') return expr === 't'
+  if (!isExprNode(expr)) return false
+  if (expr.output_idx?.includes('t') || Object.hasOwn(expr.ranges ?? {}, 't') || expr.var === 't') {
+    return false
+  }
+  let found = false
+  forEachChild(expr, (child) => {
+    found ||= referenceMentionsTime(child)
+  })
+  return found
 }
 
 export function validateInlineTests(esmFile: EsmFile): StructuralError[] {
@@ -142,8 +159,22 @@ export function validateInlineTests(esmFile: EsmFile): StructuralError[] {
         assertions.forEach((assertion: unknown, ai: number) => {
           if (!isObject(assertion) || typeof assertion.variable !== 'string') return
           const [bare, isElement] = stripElementSuffix(assertion.variable)
-          if (bare.includes('.')) return
           const pointer = `${base}/assertions/${ai}`
+          const axes =
+            declaredNames.names.get(`${componentName}.${bare}`) ?? declaredNames.names.get(bare)
+          if (
+            axes !== undefined &&
+            !axes.includes('t') &&
+            referenceMentionsTime(assertion.reference)
+          ) {
+            errors.push({
+              path: `${pointer}/reference`,
+              code: ERROR_CODES.REFERENCE_MENTIONS_TIME,
+              message: REFERENCE_MENTIONS_TIME,
+              details: { variable: 't' },
+            })
+          }
+          if (bare.includes('.')) return
           const shape = declared.get(bare)
           if (shape === undefined) {
             errors.push({

@@ -350,6 +350,7 @@ export const ERROR_CODES = {
   //   declared rank of the variable it names (esm-spec §6.6.5): pointwise on a
   //   shaped variable, or `coords` / `reduce` on a scalar one.
   ASSERTION_RANK_MISMATCH: 'assertion_rank_mismatch',
+  REFERENCE_MENTIONS_TIME: 'reference_mentions_time',
   UNIT_ERROR: 'unit_error',
   // A PROVABLE dimensional inconsistency (metres plus kilograms, log of a
   // dimensional quantity, an equation whose sides cannot agree).
