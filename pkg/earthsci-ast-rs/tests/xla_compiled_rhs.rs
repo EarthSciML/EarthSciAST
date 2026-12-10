@@ -722,6 +722,125 @@ fn scan_lowering_is_flat_in_the_scanned_length() {
     }
 }
 
+/// A prefix scan whose output axis runs over a different interval from the
+/// contracted one (a cumulative integral onto the `N + 1` interfaces, and
+/// windows that start below or end inside the `N` terms) lowers as one
+/// running fold plus a gather of its entries, never the filtered triangular
+/// box, and the program agrees with the native tape bit for bit. The four
+/// windows cover both directions, both inclusivities, both operand orders
+/// (`m < k` and `k >= m`), and output rows whose window is empty, which read
+/// the gather's `+0.0`.
+#[test]
+fn offset_prefix_scans_lower_and_match_native() {
+    if !runtime_available() {
+        return;
+    }
+    let n = 7;
+    // (variable, window, output interval of `k`)
+    let scans = [
+        ("ff", ["m", "<", "k"], (1, n + 1)),
+        ("fm", ["k", ">=", "m"], (-1, n + 2)),
+        ("rr", ["m", ">=", "k"], (-1, n + 2)),
+        ("rm", ["k", "<", "m"], (2, n - 2)),
+    ];
+    let mut sets = format!(
+        r#""col": {{"kind": "interval", "size": 3}}, "lev": {{"kind": "interval", "size": {n}}}"#
+    );
+    let mut vars = String::from(
+        r#""u": {"type": "unknown", "units": "1", "shape": ["col", "lev"], "default": 1.0}"#,
+    );
+    let mut eqs = String::new();
+    for (name, [a, cmp, b], (lo, hi)) in scans {
+        let size = hi - lo + 1;
+        sets += &format!(r#", "{name}_k": {{"kind": "interval", "size": {size}}}"#);
+        vars += &format!(
+            r#", "{name}": {{"type": "unknown", "units": "1", "shape": ["col", "{name}_k"]}}"#
+        );
+        eqs += &format!(
+            r#"{{"lhs": "{name}", "rhs": {{"op": "faq", "args": [], "output_idx": ["i", "k"],
+                "ranges": {{"i": [1, 3], "k": [{lo}, {hi}], "m": [1, {n}]}},
+                "filter": {{"op": "{cmp}", "args": ["{a}", "{b}"]}},
+                "expr": {{"op": "*", "args": [
+                    {{"op": "+", "args": [0.3, {{"op": "*", "args": [0.01, "m"]}}]}},
+                    {{"op": "index", "args": ["u", "i", "m"]}}]}}}}}},
+"#
+        );
+    }
+    // Every output row of each scan reaches the tendency, the empty ones
+    // included: `fm`'s first two rows, `rr`'s last two, `ff`'s first.
+    let read = |v: &str, at: String| format!(r#"{{"op": "index", "args": ["{v}", "i", {at}]}}"#);
+    let terms = [
+        read("ff", r#""m""#.into()),
+        read("ff", r#"{"op": "+", "args": ["m", 1]}"#.into()),
+        read("fm", r#""m""#.into()),
+        read("fm", r#"{"op": "+", "args": ["m", 2]}"#.into()),
+        read("rr", r#""m""#.into()),
+        read("rr", r#"{"op": "+", "args": ["m", 4]}"#.into()),
+        read(
+            "rm",
+            format!(r#"{{"op": "min", "args": [{}, "m"]}}"#, n - 3),
+        ),
+    ]
+    .join(", ");
+    let doc = format!(
+        r#"{{
+  "esm": "2.0.0",
+  "metadata": {{"name": "XlaOffsetScanProbe"}},
+  "index_sets": {{{sets}}},
+  "models": {{"M": {{
+    "variables": {{{vars}}},
+    "equations": [
+      {eqs}
+      {{"lhs": {{"op": "faq", "args": [], "output_idx": ["i", "m"],
+               "expr": {{"op": "D", "args": [{{"op": "index", "args": ["u", "i", "m"]}}], "wrt": "t"}},
+               "ranges": {{"i": [1, 3], "m": [1, {n}]}}}},
+       "rhs": {{"op": "faq", "args": [], "output_idx": ["i", "m"],
+          "ranges": {{"i": [1, 3], "m": [1, {n}]}},
+          "expr": {{"op": "*", "args": [-0.1, {{"op": "+", "args": [{terms}]}}]}}}}}}
+    ]
+  }}}}
+}}"#
+    );
+    let file = load_string(&doc).expect("the probe document loads");
+    let compiled = Rc::new(ArrayCompiled::from_file(&file).expect("it compiles"));
+    let program = match CompiledRhs::compile(&compiled) {
+        Ok(p) => p,
+        Err(CompileRhsError::Refused(e)) => {
+            panic!("the emitter refused rule {}: {}", e.rule, e.reason)
+        }
+        Err(CompileRhsError::Runtime(m)) => panic!("xla runtime: {m}"),
+    };
+    assert_eq!(
+        program.opcode_count("Scan"),
+        scans.len(),
+        "one running fold per scan"
+    );
+    assert_eq!(
+        program.opcode_count("Reduce"),
+        0,
+        "no filtered triangular box"
+    );
+    let params: HashMap<String, f64> = HashMap::new();
+    let mut native = SolveRhs::new(Rc::clone(&compiled), &params).expect("the native tape builds");
+    let pv = native.params().to_vec();
+    let m = compiled.state_variable_names().len();
+    for seed in 0..3 {
+        let u: Vec<f64> = (0..m)
+            .map(|k| ((k * 13 + seed * 5) % 17) as f64 * 0.29 - 2.1)
+            .collect();
+        let want = native.eval(&u, 0.0);
+        let oracle = oracle(&compiled, &params).eval(&u, 0.0);
+        let got = program.eval(&u, &pv, 0.0).expect("compiled eval");
+        for (i, ((g, w), o)) in got.iter().zip(&want).zip(&oracle).enumerate() {
+            assert_eq!(
+                (g.to_bits(), w.to_bits()),
+                (w.to_bits(), o.to_bits()),
+                "seed {seed} tendency {i}: compiled {g:e}, native {w:e}, interpreter {o:e}"
+            );
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Forcing reads (`Instr::LoadForcing`)
 // ---------------------------------------------------------------------------
@@ -1235,5 +1354,146 @@ fn special_functions_lower_or_refuse_by_name() {
             ),
             Err(CompileRhsError::Runtime(m)) => panic!("xla runtime: {m}"),
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// `RhsProgram` under `xla` (`rhs_program_compiled`) against `native`.
+// ---------------------------------------------------------------------------
+
+/// `D(u[i]) = w[i] * u[i] + index(w, i + k) + index(w, k + 1)` over `n` cells
+/// (and, with `two_d`, `D(v[i, j]) = u[i] * index(w, j + k)` over `n × n`): `w`
+/// a const array, `k` a parameter, so every gather of `w` has a computed
+/// subscript that is a fail-closed `E_TREEWALK_CONSTARRAY_OOB` once `k`
+/// pushes it past the end.
+fn shifted_gather_doc(n: i64, two_d: bool) -> Value {
+    let idx = |v: &str, args: Vec<Value>| {
+        let mut a = vec![Value::from(v)];
+        a.extend(args);
+        serde_json::json!({"op": "index", "args": a})
+    };
+    let add = |a: Value, b: Value| serde_json::json!({"op": "+", "args": [a, b]});
+    let w: Vec<f64> = (1..=n).map(|i| 0.5 + 0.125 * i as f64).collect();
+    let mut variables = serde_json::json!({
+        "u": {"type": "unknown", "units": "1", "shape": ["x"], "default": 1.0},
+        "w": {"type": "parameter", "units": "1", "shape": ["x"], "default": w},
+        "k": {"type": "parameter", "units": "1", "default": 0.0}
+    });
+    let i = || Value::from("i");
+    let mut equations = vec![serde_json::json!({
+        "lhs": {"op": "faq", "args": [], "output_idx": ["i"], "ranges": {"i": {"from": "x"}},
+                "expr": {"op": "D", "args": [idx("u", vec![i()])], "wrt": "t"}},
+        "rhs": {"op": "faq", "args": [], "output_idx": ["i"], "ranges": {"i": {"from": "x"}},
+                "expr": add(
+                    add(
+                        serde_json::json!({"op": "*", "args": [idx("w", vec![i()]), idx("u", vec![i()])]}),
+                        idx("w", vec![add(i(), "k".into())])
+                    ),
+                    idx("w", vec![add("k".into(), 1.0.into())])
+                )}
+    })];
+    if two_d {
+        variables["v"] = serde_json::json!({"type": "unknown", "units": "1", "shape": ["x", "x"], "default": 0.0});
+        let ranges = serde_json::json!({"i": {"from": "x"}, "j": {"from": "x"}});
+        equations.push(serde_json::json!({
+            "lhs": {"op": "faq", "args": [], "output_idx": ["i", "j"], "ranges": ranges,
+                    "expr": {"op": "D", "args": [idx("v", vec![i(), "j".into()])], "wrt": "t"}},
+            "rhs": {"op": "faq", "args": [], "output_idx": ["i", "j"], "ranges": ranges,
+                    "expr": {"op": "*", "args": [idx("u", vec![i()]), idx("w", vec![add("j".into(), "k".into())])]}}
+        }));
+    }
+    serde_json::json!({
+        "esm": "2.0.0",
+        "metadata": {"name": "shifted_gather", "authors": ["test"]},
+        "index_sets": {"x": {"kind": "interval", "size": n}},
+        "models": {"M": {"variables": variables, "equations": equations}}
+    })
+}
+
+/// The `native` and `xla` programs of one `native` problem of `doc`.
+fn native_and_xla(doc: &Value) -> (earthsci_ast::RhsProgram, earthsci_ast::RhsProgram) {
+    use earthsci_ast::{Compiler, ProblemOptions, esm_problem, rhs_program, rhs_program_compiled};
+    let prob = esm_problem(
+        doc,
+        (0.0, 1.0),
+        ProblemOptions {
+            compiler: Some(Compiler::Native),
+            ..Default::default()
+        },
+    )
+    .unwrap_or_else(|e| panic!("builds: {e}"));
+    let native = rhs_program(&prob).expect("native program");
+    let xla = rhs_program_compiled(&prob, Compiler::Xla).expect("xla program");
+    (native, xla)
+}
+
+/// One `eval_into` of `prog` at `k`, from a fresh workspace.
+fn eval_at_k(
+    prog: &earthsci_ast::RhsProgram,
+    k: f64,
+) -> (Result<(), earthsci_ast::RhsError>, Vec<f64>) {
+    let k_at = prog
+        .parameters()
+        .iter()
+        .position(|s| s.name == "k" || s.name.ends_with(".k"))
+        .expect("k");
+    let mut p = prog.parameter_vector(&HashMap::new()).expect("defaults");
+    p[k_at] = k;
+    let u: Vec<f64> = (0..prog.n_states())
+        .map(|i| 1.0 + 0.25 * i as f64)
+        .collect();
+    let fs = prog.default_forcing();
+    let mut ws = prog.new_workspace();
+    let mut du = vec![f64::NAN; prog.n_states()];
+    let r = prog.eval_into(&u, &[], &p, 0.0, &fs, &mut du, &mut ws);
+    (r, du)
+}
+
+/// In range, the `xla` program's `eval_into` agrees with the `native`
+/// program's, element for element.
+#[test]
+fn xla_program_agrees_with_native_on_a_gather_in_range() {
+    if !runtime_available() {
+        return;
+    }
+    for two_d in [false, true] {
+        let (native, xla) = native_and_xla(&shifted_gather_doc(5, two_d));
+        assert_eq!(native.state_layout(), xla.state_layout());
+        let (rn, want) = eval_at_k(&native, 0.0);
+        let (rx, got) = eval_at_k(&xla, 0.0);
+        rn.expect("native: in range");
+        rx.expect("xla: in range");
+        for (e, (g, w)) in got.iter().zip(&want).enumerate() {
+            assert!(
+                within("algebraic", *g, *w, w.abs()),
+                "two_d={two_d} element {e}: xla {g:e} vs native {w:e}"
+            );
+        }
+    }
+}
+
+/// Out of range, the `xla` program returns the fault the `native` program
+/// returns: the same code and the same message, naming the same element
+/// (the one the evaluation order reaches first, not the first in memory).
+#[test]
+fn xla_program_returns_the_native_fault() {
+    if !runtime_available() {
+        return;
+    }
+    for (two_d, k) in [(false, 2.0), (false, 7.0), (true, 2.0), (true, -3.0)] {
+        let (native, xla) = native_and_xla(&shifted_gather_doc(4, two_d));
+        let (rn, _) = eval_at_k(&native, k);
+        let (rx, _) = eval_at_k(&xla, k);
+        let Err(earthsci_ast::RhsError::Fault { code, message }) = rn else {
+            panic!("two_d={two_d} k={k}: native must fault, got {rn:?}");
+        };
+        assert_eq!(code, "E_TREEWALK_CONSTARRAY_OOB");
+        assert_eq!(
+            rx,
+            Err(earthsci_ast::RhsError::Fault { code, message }),
+            "two_d={two_d} k={k}"
+        );
+        // A faulted workspace's program recovers on an in-range call.
+        eval_at_k(&xla, 0.0).0.expect("xla: in range after a fault");
     }
 }
