@@ -158,7 +158,7 @@ fn an_array_state_two_mounts_down_keeps_its_derivative() {
             "metadata": {"name": "Leaf"},
             "index_sets": {"level": {"kind": "interval", "size": 2}},
             "models": {"Leaf": {
-                "variables": {"u": {"type": "unknown", "shape": ["level"], "units": "1"}},
+                "variables": {"u": {"type": "unknown", "shape": ["level"], "units": "1", "default": 1.0}},
                 "equations": [{"lhs": lhs, "rhs": rhs}]
             }}
         }));
