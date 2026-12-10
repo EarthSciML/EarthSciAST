@@ -211,7 +211,15 @@ fn validates_and_checks_units_for_files_and_recursive_directories() {
     std::fs::create_dir(&nested).unwrap();
     let good = nested.join("a_good.esm");
     let bad = nested.join("z_bad.esm");
-    std::fs::write(&good, r#"{"esm":"2.0.0","metadata":{"name":"Good"}}"#).unwrap();
+    let valid = json!({
+        "esm": "2.0.0",
+        "metadata": { "name": "Good" },
+        "models": { "M": {
+            "variables": { "p": { "type": "parameter", "units": "1", "default": 1 } },
+            "equations": []
+        } }
+    });
+    std::fs::write(&good, valid.to_string()).unwrap();
     std::fs::write(&bad, "malformed JSON").unwrap();
     std::fs::write(nested.join("ignored.txt"), "malformed JSON").unwrap();
 
