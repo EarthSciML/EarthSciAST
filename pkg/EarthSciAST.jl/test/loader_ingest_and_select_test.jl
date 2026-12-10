@@ -24,6 +24,7 @@ using EarthSciIO: Cache, LocalStore, const_provider
 import Blosc
 import JSON
 import ZipFile
+import Parquet2
 import OrdinaryDiffEqTsit5, SciMLBase
 
 include("testutils.jl")  # TESTUTILS_REPO_ROOT
@@ -436,7 +437,6 @@ end
         end
     end
 end
-
 
 @testset "inline tests read ingested parameters and integrate their consumers" begin
     path = joinpath(

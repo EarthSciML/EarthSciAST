@@ -1293,7 +1293,8 @@ evaluated with [`evaluate_cellwise`](@ref), or a
 `{type: "from_file", path, format?}` JSON snapshot resolved against `base_dir`).
 `base_dir` defaults to the `.esm` file's directory, else the working directory.
 If EarthSciIO is loaded, declared data sources feed the integration and can be
-asserted by their consuming parameter names.
+asserted by their consuming parameter names. Load the EarthSciIO reader
+extension required by the declared format, such as Parquet2 for Parquet.
 
 Assertion tolerances resolve per field over four levels (esm-spec §6.6.4:
 assertion > test > model > `rel=1e-6`), and the pass predicate, wall-time
