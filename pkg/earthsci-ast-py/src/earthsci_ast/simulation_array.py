@@ -1372,6 +1372,10 @@ class _NumpyRhsBuild:
     # and setup factors. Output-time reads must preserve one-element axes too.
     input_arrays: dict[str, np.ndarray] = field(default_factory=dict)
     axis_valued_input_names: frozenset[str] = frozenset()
+    # The const-array registry (CONFORMANCE_SPEC §5.5.5): the observeds defined
+    # by a ``const`` array and the shaped parameters whose document-supplied
+    # value is bound as an array. An ``index`` on one fails closed out of range.
+    const_array_names: frozenset[str] = frozenset()
     # State-free observeds materialized ONCE at build (the const-geometry hoist):
     # ``static_observed`` scalars land in ``static_observed_values``, arrays in
     # ``static_derived_rings``; ``varying_observed`` is the (dependency-ordered)
@@ -2689,6 +2693,7 @@ def _partition_and_materialize_observeds(
     axis_valued_input_names: frozenset[str] = frozenset(),
     var_index_sets: dict[str, str] | None = None,
     element_types: dict[str, str] | None = None,
+    const_array_names: frozenset[str] = frozenset(),
 ) -> tuple[list[tuple[str, Expr]], dict[str, float], dict[str, np.ndarray], dict[str, str]]:
     """Split the dependency-ordered observeds and materialize the static ones ONCE.
 
@@ -2723,7 +2728,6 @@ def _partition_and_materialize_observeds(
     _varying_names = _time_varying_observeds(ordered_observed, set(state_names))
     static_observed = [(n, r) for n, r in ordered_observed if n not in _varying_names]
     varying_observed = [(n, r) for n, r in ordered_observed if n in _varying_names]
-    const_array_names = _const_array_observed_names(ordered_observed)
 
     # Cadence split of the STATE-FREE static observeds (esm-spec §5.7 / cadence.py):
     # loader-INVARIANT geometry (no loader dependence at all — the regrid weights
@@ -3245,6 +3249,18 @@ def _build_numpy_rhs(
         _bare_owners.setdefault(_n.rsplit(".", 1)[-1], []).append(_n)
     param_values: dict[str, float] = {}
     param_array_names: set[str] = set()
+    # The shaped parameters whose OWN value (inline array data or a scalar
+    # broadcast) is bound, not a provider's: build-time data, so const arrays
+    # (CONFORMANCE_SPEC §5.5.5), as Julia's `_register_inline_array_parameters`
+    # and Rust's lowering make them.
+    const_param_names: set[str] = set()
+
+    def _bind_param_array(name: str, arr: np.ndarray) -> None:
+        if name not in loader_arrays:
+            const_param_names.add(name)
+        loader_arrays.setdefault(name, arr)
+        param_array_names.add(name)
+
     # The whole flattened parameter set: §6.6.2 rule 2 resolves a key FORWARD to
     # the single name it designates, so a key that exactly names one parameter is
     # never also read as a more-qualified spelling of another.
@@ -3276,11 +3292,9 @@ def _build_numpy_rhs(
                 if (pname in parameters or any(s in parameters for s in dotted_suffixes(pname)))
                 else "default",
             )
-            loader_arrays.setdefault(pname, arr)
-            param_array_names.add(pname)
+            _bind_param_array(pname, arr)
             if bare != pname and bare not in _all_names and len(_bare_owners[bare]) == 1:
-                loader_arrays.setdefault(bare, arr)
-                param_array_names.add(bare)
+                _bind_param_array(bare, arr)
             continue
         val = _resolve_override(
             pname, parameters, pvar.default, known=known_params, namespaces=param_namespaces
@@ -3306,11 +3320,9 @@ def _build_numpy_rhs(
             # keeps its scalar binding and the build's own extent checks report
             # any real disagreement.
             arr = np.full(tuple(want), float(val), dtype=float)
-            loader_arrays.setdefault(pname, arr)
-            param_array_names.add(pname)
+            _bind_param_array(pname, arr)
             if bare != pname and bare not in _all_names and len(_bare_owners[bare]) == 1:
-                loader_arrays.setdefault(bare, arr)
-                param_array_names.add(bare)
+                _bind_param_array(bare, arr)
 
     # Keyed-factor scope (esm-spec §5.4 / RFC §5.2): a RAGGED index set's
     # `offsets`/`values` keyed factors bind by BARE name in the model scope, but
@@ -3529,6 +3541,7 @@ def _build_numpy_rhs(
     # STATE-FREE (loader-invariant, then loader-volatile) observeds ONCE here and
     # return the dependency-ordered TIME-VARYING subset the per-step RHS must
     # re-evaluate. See :func:`_partition_and_materialize_observeds`.
+    const_array_names = _const_array_observed_names(ordered_observed) | frozenset(const_param_names)
     varying_observed, static_observed_values, static_derived_rings, static_skip_reasons = (
         _partition_and_materialize_observeds(
             ordered_observed,
@@ -3545,6 +3558,7 @@ def _build_numpy_rhs(
             axis_valued_input_names=axis_valued_names,
             var_index_sets=var_index_sets,
             element_types=element_types,
+            const_array_names=const_array_names,
         )
     )
 
@@ -3566,7 +3580,6 @@ def _build_numpy_rhs(
     # predicate (all-finite) is unchanged.
     dy = np.zeros(total_size, dtype=float)
     _finite_mask = np.empty(total_size, dtype=bool)
-    const_array_names = _const_array_observed_names(ordered_observed)
 
     def rhs_function(t: float, y: np.ndarray) -> np.ndarray:
         ctx = EvalContext(
@@ -3645,6 +3658,7 @@ def _build_numpy_rhs(
         elem_names=elem_names,
         input_arrays=loader_arrays,
         axis_valued_input_names=axis_valued_names,
+        const_array_names=const_array_names,
         varying_observed=varying_observed,
         static_observed_values=static_observed_values,
         static_derived_rings=static_derived_rings,
@@ -3749,7 +3763,7 @@ def observed_at_state(
 
     def _ctx() -> EvalContext:
         return EvalContext(
-            const_array_names=_const_array_observed_names(build.ordered_observed),
+            const_array_names=build.const_array_names,
             state_layout=build.state_layout,
             state_shapes=build.shapes,
             param_values=build.param_values,
@@ -3858,7 +3872,7 @@ def probe_output_time_observeds(
     if not pending:
         return
     ctx = EvalContext(
-        const_array_names=_const_array_observed_names(ordered),
+        const_array_names=build.const_array_names,
         state_layout=build.state_layout,
         state_shapes=build.shapes,
         param_values=build.param_values,
@@ -3935,7 +3949,7 @@ def _simulate_observeds_only(
     ordered_observed = build.ordered_observed
     varying = _time_varying_observeds(ordered_observed, set(build.state_names))
     y_empty = np.zeros(0, dtype=float)
-    const_array_names = _const_array_observed_names(ordered_observed)
+    const_array_names = build.const_array_names
 
     def _ctx(t: float) -> EvalContext:
         return EvalContext(
@@ -4092,7 +4106,7 @@ def _simulate_with_numpy(
         out_vars: list[str] = list(elem_names)
         if ordered_observed and y_out.size:
             try:
-                const_array_names = _const_array_observed_names(ordered_observed)
+                const_array_names = build.const_array_names
                 varying = _time_varying_observeds(ordered_observed, set(state_names))
                 if not varying:
                     # All observeds are constant along the trajectory: evaluate

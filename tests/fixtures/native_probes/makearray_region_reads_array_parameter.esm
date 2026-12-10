@@ -1,0 +1,514 @@
+{
+  "esm": "2.0.0",
+  "metadata": {
+    "name": "native_probe_makearray_region_reads_array_parameter",
+    "description": "A rank-1 makearray read per cell inside an faq over three output indices, q[k,b,m] = [r[k,b,1], r[k,b,2], h[k,b], s[k]*c][m], whose region values read a shaped parameter at the cell: h over (lev, bin), and s over lev times the scalar c. Built with runtime array parameters, h and s are read from the forcing buffer, and native used to refuse the read ('a makearray read per cell whose region value is not one number per cell'), because the check for one number per cell did not know the rank of a forcing input. g is the same quantity written with ifelse, so the states yq and yg, driven by q and g, must agree bit for bit.",
+    "authors": [
+      "EarthSciML"
+    ],
+    "tags": [
+      "native",
+      "probe"
+    ]
+  },
+  "index_sets": {
+    "lev": {
+      "kind": "interval",
+      "size": 3
+    },
+    "bin": {
+      "kind": "interval",
+      "size": 2
+    },
+    "comp": {
+      "kind": "interval",
+      "size": 2
+    },
+    "slot": {
+      "kind": "interval",
+      "size": 4
+    }
+  },
+  "models": {
+    "P": {
+      "variables": {
+        "h": {
+          "type": "parameter",
+          "shape": [
+            "lev",
+            "bin"
+          ],
+          "default": [
+            [
+              0.5,
+              0.25
+            ],
+            [
+              1.5,
+              2.0
+            ],
+            [
+              3.0,
+              0.125
+            ]
+          ]
+        },
+        "s": {
+          "type": "parameter",
+          "shape": [
+            "lev"
+          ],
+          "default": [
+            0.75,
+            1.25,
+            2.5
+          ]
+        },
+        "c": {
+          "type": "parameter",
+          "default": 4.0
+        },
+        "r": {
+          "type": "unknown",
+          "shape": [
+            "lev",
+            "bin",
+            "comp"
+          ],
+          "default": 1.0
+        },
+        "q": {
+          "type": "unknown",
+          "shape": [
+            "lev",
+            "bin",
+            "slot"
+          ]
+        },
+        "g": {
+          "type": "unknown",
+          "shape": [
+            "lev",
+            "bin",
+            "slot"
+          ]
+        },
+        "yq": {
+          "type": "unknown",
+          "shape": [
+            "lev",
+            "bin",
+            "slot"
+          ],
+          "default": 0.0
+        },
+        "yg": {
+          "type": "unknown",
+          "shape": [
+            "lev",
+            "bin",
+            "slot"
+          ],
+          "default": 0.0
+        }
+      },
+      "equations": [
+        {
+          "lhs": "q",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k",
+              "b",
+              "m"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              },
+              "b": {
+                "from": "bin"
+              },
+              "m": {
+                "from": "slot"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                {
+                  "op": "makearray",
+                  "args": [],
+                  "regions": [
+                    [
+                      [
+                        1,
+                        1
+                      ]
+                    ],
+                    [
+                      [
+                        2,
+                        2
+                      ]
+                    ],
+                    [
+                      [
+                        3,
+                        3
+                      ]
+                    ],
+                    [
+                      [
+                        4,
+                        4
+                      ]
+                    ]
+                  ],
+                  "values": [
+                    {
+                      "op": "index",
+                      "args": [
+                        "r",
+                        "k",
+                        "b",
+                        1
+                      ]
+                    },
+                    {
+                      "op": "index",
+                      "args": [
+                        "r",
+                        "k",
+                        "b",
+                        2
+                      ]
+                    },
+                    {
+                      "op": "index",
+                      "args": [
+                        "h",
+                        "k",
+                        "b"
+                      ]
+                    },
+                    {
+                      "op": "*",
+                      "args": [
+                        {
+                          "op": "index",
+                          "args": [
+                            "s",
+                            "k"
+                          ]
+                        },
+                        "c"
+                      ]
+                    }
+                  ]
+                },
+                "m"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "g",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k",
+              "b",
+              "m"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              },
+              "b": {
+                "from": "bin"
+              },
+              "m": {
+                "from": "slot"
+              }
+            },
+            "expr": {
+              "op": "ifelse",
+              "args": [
+                {
+                  "op": "<=",
+                  "args": [
+                    "m",
+                    2
+                  ]
+                },
+                {
+                  "op": "index",
+                  "args": [
+                    "r",
+                    "k",
+                    "b",
+                    {
+                      "op": "min",
+                      "args": [
+                        "m",
+                        2
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "op": "ifelse",
+                  "args": [
+                    {
+                      "op": "==",
+                      "args": [
+                        "m",
+                        3
+                      ]
+                    },
+                    {
+                      "op": "index",
+                      "args": [
+                        "h",
+                        "k",
+                        "b"
+                      ]
+                    },
+                    {
+                      "op": "*",
+                      "args": [
+                        {
+                          "op": "index",
+                          "args": [
+                            "s",
+                            "k"
+                          ]
+                        },
+                        "c"
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k",
+              "b",
+              "c"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              },
+              "b": {
+                "from": "bin"
+              },
+              "c": {
+                "from": "comp"
+              }
+            },
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "r",
+                    "k",
+                    "b",
+                    "c"
+                  ]
+                }
+              ],
+              "wrt": "t"
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k",
+              "b",
+              "c"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              },
+              "b": {
+                "from": "bin"
+              },
+              "c": {
+                "from": "comp"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                -0.5,
+                {
+                  "op": "index",
+                  "args": [
+                    "r",
+                    "k",
+                    "b",
+                    "c"
+                  ]
+                },
+                {
+                  "op": "index",
+                  "args": [
+                    "h",
+                    "k",
+                    "b"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k",
+              "b",
+              "m"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              },
+              "b": {
+                "from": "bin"
+              },
+              "m": {
+                "from": "slot"
+              }
+            },
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "yq",
+                    "k",
+                    "b",
+                    "m"
+                  ]
+                }
+              ],
+              "wrt": "t"
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k",
+              "b",
+              "m"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              },
+              "b": {
+                "from": "bin"
+              },
+              "m": {
+                "from": "slot"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "q",
+                "k",
+                "b",
+                "m"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k",
+              "b",
+              "m"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              },
+              "b": {
+                "from": "bin"
+              },
+              "m": {
+                "from": "slot"
+              }
+            },
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "yg",
+                    "k",
+                    "b",
+                    "m"
+                  ]
+                }
+              ],
+              "wrt": "t"
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k",
+              "b",
+              "m"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              },
+              "b": {
+                "from": "bin"
+              },
+              "m": {
+                "from": "slot"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "g",
+                "k",
+                "b",
+                "m"
+              ]
+            }
+          }
+        }
+      ]
+    }
+  }
+}

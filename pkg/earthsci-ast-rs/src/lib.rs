@@ -426,7 +426,7 @@ pub use simulate_array::range::{
     AxisCut, CellProgram, CellWorkspace, Decomposition, ForcingSet, ForcingSlot, HaloReport,
     LaneBlock, LaneInputs, LaneKind, LaneLayout, LaneProgram, ParamSlot, RhsError, RhsOptions,
     RhsProgram, RhsSelection, RhsWorkspace, SlotKind, StateBlock, TileBlock, TileBox, TileLayout,
-    TileProgram, forcing_from_sample, rhs_program, rhs_program_with_options,
+    TileProgram, forcing_from_sample, rhs_program, rhs_program_compiled, rhs_program_with_options,
 };
 // Strip and expose (API_SPEC §5.8): stripped constructs and standalone kernels.
 pub use problem::stripped;
