@@ -781,18 +781,7 @@ impl<'m> TapeBuilder<'m> {
             return Ok(self.reorigin_to_one(v));
         }
         let static_ranges = static_contract_ranges(&spec.contract_dims);
-        if let Some(scan) = detect_prefix_scan(
-            spec.idx_names,
-            &spec.ranges,
-            &spec.contract_names,
-            static_ranges.as_deref(),
-            spec.body,
-            spec.filter,
-        ) {
-            let v = self.lower_prefix_scan(&Contraction::of(&spec), &spec.ranges, scan)?;
-            return Ok(self.reorigin_to_one(v));
-        }
-        if let Some(v) = self.lower_offset_prefix_scan(
+        if let Some(v) = self.lower_detected_prefix_scan(
             &Contraction::of(&spec),
             &spec.ranges,
             static_ranges.as_deref(),
@@ -1293,6 +1282,32 @@ impl<'m> TapeBuilder<'m> {
         Ok(LV::Arr(out))
     }
 
+    /// A `faq` that is a prefix scan ([`detect_offset_prefix_scan`], detected
+    /// once here): over the same interval as its output axis, the running
+    /// fold itself ([`Self::lower_prefix_scan`]); over a different one, the
+    /// fold placed by a gather ([`Self::lower_offset_prefix_scan`]). `None`
+    /// when it is neither, and the caller keeps its own lowering.
+    pub(super) fn lower_detected_prefix_scan(
+        &mut self,
+        c: &Contraction,
+        ranges: &[(i64, i64)],
+        static_ranges: Option<&[(i64, i64)]>,
+    ) -> LResult<Option<LV>> {
+        let Some((scan, contract)) = detect_offset_prefix_scan(
+            c.idx_names,
+            c.contract_names,
+            static_ranges,
+            c.body,
+            c.filter,
+        ) else {
+            return Ok(None);
+        };
+        if ranges.get(scan.axis) == Some(&contract) {
+            return self.lower_prefix_scan(c, ranges, scan).map(Some);
+        }
+        self.lower_offset_prefix_scan(c, ranges, scan, contract)
+    }
+
     /// A prefix scan whose output axis and contracted index run over
     /// DIFFERENT intervals ([`detect_offset_prefix_scan`]), such as a
     /// cumulative integral from the cell centres onto the interfaces,
@@ -1310,24 +1325,16 @@ impl<'m> TapeBuilder<'m> {
     /// bit; a [`Instr::Gather`] then places the entries, the empty folds
     /// reading its `+0.0` ghost.
     ///
-    /// Returns `None` (the caller keeps its own lowering) when the shape does
-    /// not match, when no cell admits any term, or when some cell is an empty
-    /// fold of a reduction whose identity is not `+0.0`.
-    pub(super) fn lower_offset_prefix_scan(
+    /// Returns `None` (the caller keeps its own lowering) when no cell admits
+    /// any term, or when some cell is an empty fold of a reduction whose
+    /// identity is not `+0.0`.
+    fn lower_offset_prefix_scan(
         &mut self,
         c: &Contraction,
         ranges: &[(i64, i64)],
-        static_ranges: Option<&[(i64, i64)]>,
+        scan: PrefixScan,
+        (c_lo, c_hi): (i64, i64),
     ) -> LResult<Option<LV>> {
-        let Some((scan, (c_lo, c_hi))) = detect_offset_prefix_scan(
-            c.idx_names,
-            c.contract_names,
-            static_ranges,
-            c.body,
-            c.filter,
-        ) else {
-            return Ok(None);
-        };
         let ax = scan.axis;
         if ranges.iter().any(|(l, h)| h < l) || c_hi < c_lo {
             return Ok(None);
