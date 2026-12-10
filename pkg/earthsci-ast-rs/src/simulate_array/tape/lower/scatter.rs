@@ -724,6 +724,63 @@ impl TapeBuilder<'_> {
 }
 
 impl TapeBuilder<'_> {
+    /// Outside the input interval, a term made only of aligned zero-ghost
+    /// gathers and arithmetic that combines zeros evaluates to the additive
+    /// identity. A const-array gather can fault there, and a gather whose
+    /// source extends beyond the input interval can read a real value.
+    fn shift_scatter_zero_ghosts(
+        &self,
+        term: &Expr,
+        index: &str,
+        output_indices: &[String],
+        lo: i64,
+        hi: i64,
+    ) -> bool {
+        let Expr::Operator(op) = term else {
+            return false;
+        };
+        if matches!(op.op.as_str(), "+" | "-" | "*") {
+            return !op.args.is_empty()
+                && op.args.iter().all(|arg| {
+                    self.shift_scatter_zero_ghosts(arg, index, output_indices, lo, hi)
+                });
+        }
+        let [Expr::Variable(name), Expr::Variable(subscript)] = op.args.as_slice() else {
+            return false;
+        };
+        if op.op != "index"
+            || subscript != index
+            || name == index
+            || output_indices.contains(name)
+            || name == "t"
+            || self.const_arrays.is_const(name)
+        {
+            return false;
+        }
+        let value = match self.obs_defined.get(name) {
+            Some(ObsVal::Taped(value)) => value.clone(),
+            Some(ObsVal::Declined) => return false,
+            None => {
+                let Some(&slot) = self.state_ix.get(name) else {
+                    return false;
+                };
+                let Ok(slot) = u32::try_from(slot) else {
+                    return false;
+                };
+                LV::State(slot)
+            }
+        };
+        self.lv_box(&value).is_some_and(|(shape, origin)| {
+            shape.len() == 1
+                && shape[0] > 0
+                && origin[0] == lo
+                && i64::try_from(shape[0] - 1)
+                    .ok()
+                    .and_then(|extent| lo.checked_add(extent))
+                    == Some(hi)
+        })
+    }
+
     /// The scatter whose one pin is a unit shift of the one contracted index,
     /// `j == i + k` (or `i - k`, `i`, mirrored), with nothing else in the
     /// filter: each cell `j` of the shifted range receives exactly one term,
@@ -801,6 +858,17 @@ impl TapeBuilder<'_> {
                 ..Default::default()
             }),
         };
+        // Whole-range, zero-ghost reads give the sum's identity in excluded
+        // cells. Skip the mask so the shifted gathers can fuse directly with
+        // the consumer. Keep the guard for any source that could read a
+        // different value, fault, or use a tile-local origin.
+        let needs_guard = reduce != ReduceKind::Sum
+            || self.tile.is_some()
+            || self.is_function
+            || self.rule.sweep.is_some()
+            || lo[d].checked_sub(k).is_none()
+            || out_hi.checked_sub(k).is_none()
+            || !self.shift_scatter_zero_ghosts(body, i_name, idx_names, *ilo, *ihi);
         let body = substitute(body, i_name, &i_as);
         // The cells outside the shifted range receive no term: a filter on
         // `j` alone, under which the body is a lazily evaluated position
@@ -814,10 +882,10 @@ impl TapeBuilder<'_> {
                 ..Default::default()
             })
         };
-        if a > lo[d] {
+        if needs_guard && a > lo[d] {
             keep.push(cmp(">=", jv(), Expr::Integer(a)));
         }
-        if b < out_hi {
+        if needs_guard && b < out_hi {
             keep.push(cmp("<=", jv(), Expr::Integer(b)));
         }
         let keep = match keep.len() {
