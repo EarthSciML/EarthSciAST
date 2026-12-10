@@ -1727,8 +1727,14 @@ function _esm_problem(
     # Under the build's plan: a `seed_ic!` hook (`seed_expression_ic!`) is an
     # evaluation for this problem, and §2.5.10 puts the seed under the same
     # refusal rule as the right-hand side.
-    u0_run = _with_compiler_plan(_plan(compiler)) do
-        _seed_u0(u0_built, var_map, u0, req.seed_ic!)
+    u0_run = if compiler !== :xla && u0 === nothing && req.seed_ic! === nothing
+        # The tree walk already seeded this fresh vector. It can become the
+        # problem's state directly when there are no caller values to apply.
+        u0_built
+    else
+        _with_compiler_plan(_plan(compiler)) do
+            _seed_u0(u0_built, var_map, u0, req.seed_ic!)
+        end
     end
     # `_problem_build_run` refused a state with no starting value; a program
     # build is checked here.
