@@ -701,7 +701,7 @@
       "class": "semantic",
       "phase": 3,
       "area": "diagnostics",
-      "note": "A non-value-invention faq over a ragged range whose expr/filter never reads that set's values is rejected with ragged_values_not_gathered (undecided for surviving template references and undeclared sets)."
+      "note": "A non-value-invention faq over a ragged range whose expr/filter never reads that set's values is rejected with ragged_values_not_gathered (including reads through template references; undeclared sets are deferred)."
     },
     {
       "id": "conf.5.6.4.faq-bare-array-operand",

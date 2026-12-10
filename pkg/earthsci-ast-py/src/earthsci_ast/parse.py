@@ -3591,6 +3591,7 @@ def _load_data(
     from ._data_source_urls import resolve_data_source_urls
     from .lower_expression_templates import (
         _authored_template_names,
+        _expand_all,
         _has_template_machinery,
         expand_document,
         lower_expression_templates,
@@ -3792,6 +3793,13 @@ def _load_data(
     # leaves join (below, after the mounts resolve).
     _pre_lower = data
     data = lower_expression_templates(data)
+    if _has_template_machinery(data):
+        # Run the checks that need to see a referenced body at its call site
+        # against one expression at a time, before building the typed tree.
+        def instantiate_site(expr, component, location):
+            return _expand_all(expr, component.get("operators") or {}, location)
+
+        _validate_structural(data, file_path=file_path, template_sites=instantiate_site)
     # Capture the per-component registries while the Option-B image still holds
     # them: `expand_document` below strips every `expression_templates` block,
     # and esm-libraries-spec §4.7.5 step 4 requires `flatten` to carry the MERGED

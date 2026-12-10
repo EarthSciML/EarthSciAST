@@ -286,7 +286,7 @@
       "class": "semantic",
       "phase": 3,
       "area": "arrays",
-      "note": "validate rejects a non-value-invention faq ranging over a declared ragged set whose expr/filter never reads that set's values array (template references and injected sets excepted)."
+      "note": "validate rejects a non-value-invention faq ranging over a declared ragged set whose expr/filter never reads that set's values array (including reads through template references; injected sets are deferred)."
     },
     {
       "id": "spec.4.3.1.faq-bare-array-operand",

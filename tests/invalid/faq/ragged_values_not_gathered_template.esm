@@ -1,0 +1,42 @@
+{
+  "esm": "2.6.0",
+  "metadata": {"name": "RaggedTemplateMissingGather"},
+  "index_sets": {
+    "parents": {"kind": "interval", "size": 2},
+    "members": {"kind": "interval", "size": 3},
+    "ragged": {"kind": "ragged", "of": ["parents"], "offsets": "counts", "values": "members_by_parent"}
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "counts": {"type": "unknown", "shape": ["parents"], "units": "1"},
+        "members_by_parent": {"type": "unknown", "shape": ["parents", "members"], "units": "1"},
+        "payload": {"type": "unknown", "shape": ["members"], "units": "1"},
+        "total": {"type": "unknown", "shape": ["parents"], "units": "1"}
+      },
+      "operators": {
+        "at": {"params": ["position"], "body": {"op": "index", "args": ["payload", "position"]}},
+        "read_member": {
+          "params": ["position"],
+          "body": {"op": "apply_operator", "name": "at", "args": [], "bindings": {"position": "position"}}
+        }
+      },
+      "equations": [
+        {"lhs": "counts", "rhs": {"op": "const", "args": [], "value": [1, 2]}},
+        {"lhs": "members_by_parent", "rhs": {"op": "const", "args": [], "value": [[1, 0, 0], [2, 3, 0]]}},
+        {"lhs": "payload", "rhs": {"op": "const", "args": [], "value": [10, 20, 30]}},
+        {
+          "lhs": "total",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "semiring": "sum_product",
+            "output_idx": ["i"],
+            "ranges": {"i": {"from": "parents"}, "j": {"from": "ragged", "of": ["i"]}},
+            "expr": {"op": "apply_operator", "name": "read_member", "args": [], "bindings": {"position": "j"}}
+          }
+        }
+      ]
+    }
+  }
+}
