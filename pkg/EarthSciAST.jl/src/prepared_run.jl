@@ -94,6 +94,7 @@ the defaults are the tree-walk build's.
 function _prepare_run(
         input; metaparameters::AbstractDict = Dict{String, Int}(),
         base_path::AbstractString = pwd(),
+        model_name::Union{Nothing, AbstractString} = nothing,
         supplied_names = (),
         strip_taken = String[],
         refuse_file = _refuse_tree_walk_file,
@@ -103,6 +104,11 @@ function _prepare_run(
         input = _load_run_path(String(input), metaparameters)
     elseif input isa AbstractDict
         input = load_document(input; base_path = base_path, metaparameters = metaparameters)
+    end
+    if model_name !== nothing && model_name != _RUN_MODEL
+        source = input isa PreparedRun ? input.file : input
+        source isa EsmFile || throw(TreeWalkError("E_TREEWALK_NO_MODEL", String(model_name)))
+        input = _select_problem_component(source, String(model_name))
     end
     if input isa EsmFile
         _refuse_unsupported_major_version(input.esm)
@@ -143,6 +149,65 @@ end
 
 # The name of the one model of a run file.
 const _RUN_MODEL = "Flattened"
+
+# A selected model keeps the components connected to it by coupling and the
+# components its equations and parameters reference. Resolve those names
+# while the original namespaces still exist, then flatten the selected graph.
+function _select_problem_component(file::EsmFile, name::String)
+    models = something(file.models, OrderedDict{String, Model}())
+    reactions = something(file.reaction_systems, OrderedDict{String, ReactionSystem}())
+    components = merge(reactions, models)
+    haskey(components, name) || throw(TreeWalkError("E_TREEWALK_NO_MODEL", name))
+
+    root(n) = String(first(split(n, '.'; limit = 2)))
+    function expression_roots!(dst, expression, table = nothing)
+        expr = table === nothing ? expression : _tpl_augment(table, expression)
+        for ref in _referenced_var_names(expr)
+            occursin('.', ref) && push!(dst, root(ref))
+        end
+        return dst
+    end
+    roots = map(file.coupling) do entry
+        if entry isa CouplingImport
+            return Set{String}(root(n) for n in values(entry.bind))
+        end
+        refs = Set{String}(root(n) for n in _coupling_referenced_systems(serialize_coupling_entry(entry)))
+        foreach_expression(entry, "") do expr, _, _
+            expression_roots!(refs, expr)
+        end
+        return refs
+    end
+    keep = Set([name])
+    visited = Set{String}()
+    _saturate!() do
+        n0 = length(keep)
+        for n in collect(setdiff(keep, visited))
+            component = get(components, n, nothing)
+            component === nothing && continue
+            kind = component isa Model ? "models" : "reaction_systems"
+            table = _tpl_component_table(file, kind, n)
+            foreach_expression(component) do expr, _, site
+                site === :test_reference || expression_roots!(keep, expr, table)
+            end
+            push!(visited, n)
+        end
+        for edge in roots
+            isdisjoint(edge, keep) || union!(keep, edge)
+        end
+        return length(keep) != n0
+    end
+    all(n -> n in keep, keys(components)) && return file
+    return reconstruct(
+        file;
+        models = file.models === nothing ? nothing : filter(kv -> first(kv) in keep, models),
+        reaction_systems = file.reaction_systems === nothing ? nothing :
+            filter(kv -> first(kv) in keep, reactions),
+        coupling = CouplingEntry[
+            entry for (entry, refs) in zip(file.coupling, roots)
+                if isempty(refs) || !isdisjoint(refs, keep)
+        ]
+    )
+end
 
 """
     _run_file(prep::PreparedRun; flat = prep.flat, init, shape_transforms = true) -> EsmFile
