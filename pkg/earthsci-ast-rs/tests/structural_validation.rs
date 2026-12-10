@@ -2190,3 +2190,37 @@ fn a_free_coordinate_in_an_explicit_initial_condition_is_not_undefined() {
         );
     }
 }
+
+#[test]
+fn warns_when_default_relative_tolerance_can_loosen_an_authored_absolute_bound() {
+    let source = r#"{
+        "esm": "2.6.0",
+        "metadata": {"name": "ToleranceWarning"},
+        "models": {"M": {
+            "variables": {"y": {"type": "unknown"}},
+            "equations": [{"lhs": "y", "rhs": 1}],
+            "tolerance": {"abs": 0},
+            "tests": [
+                {"id": "inherits_abs", "time_span": {"start": 0, "end": 1},
+                 "assertions": [
+                    {"variable": "y", "time": 1, "expected": 1},
+                    {"variable": "y", "time": 1, "expected": 0},
+                    {"variable": "y", "time": 1, "expected": 1, "tolerance": {"rel": 0}}
+                 ]},
+                {"id": "inherits_rel", "time_span": {"start": 0, "end": 1},
+                 "tolerance": {"rel": 1e-5},
+                 "assertions": [{"variable": "y", "time": 1, "expected": 1}]}
+            ]
+        }}
+    }"#;
+    let result = validate(&load_string(source).unwrap());
+    assert!(result.is_valid, "{:?}", result.structural_errors);
+    let warnings = result
+        .warnings
+        .iter()
+        .filter(|w| w.code == "tolerance_abs_not_binding");
+    assert_eq!(
+        warnings.map(|w| w.path.as_str()).collect::<Vec<_>>(),
+        ["/models/M/tests/0/assertions/0/tolerance"]
+    );
+}
