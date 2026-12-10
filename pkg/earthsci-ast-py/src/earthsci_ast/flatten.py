@@ -3022,6 +3022,7 @@ def _assemble_system(
     flat.guesses.update(combined.guesses)
 
     seen_lhs: dict[str, FlattenedEquation] = {}
+    seen_sources: set[tuple[str, str]] = set()
     for eq in combined.equations:
         dep = _lhs_dependent_var(eq.lhs)
         # Equations that use array ops may legitimately define different
@@ -3030,28 +3031,22 @@ def _assemble_system(
         # in that case — the array simulation path resolves per-element.
         is_array_eq = _has_array_op(eq.lhs) or _has_array_op(eq.rhs)
         if dep is not None and not is_array_eq:
-            if dep in seen_lhs:
-                existing = seen_lhs[dep]
+            existing = seen_lhs.get(dep)
+            authored_by = (dep, eq.source_system)
+            same_source = authored_by in seen_sources
+            seen_sources.add(authored_by)
+            # Keep every equation authored by one system. The simulation tier
+            # classifies duplicate definitions and algebraic constraints.
+            if existing is not None and existing.source_system != eq.source_system:
+                # A coupling can identify one scalar equation across systems.
+                # Coalesce equivalent copies and report conflicting definitions.
                 if _same_expression_key(existing.rhs) != _same_expression_key(eq.rhs):
-                    # A single source system that authored two equations
-                    # with the same scalar LHS expressed an algebraic
-                    # constraint on purpose — e.g. an equilibrium model
-                    # where K = f(T) AND K = [H+][OH-]. The second equation
-                    # constrains a different unknown on its RHS. Pass it
-                    # through; structural simplification in the simulation
-                    # tier resolves which variable each equation defines.
-                    # Cross-system conflicts (typically introduced by
-                    # variable_map coupling that unifies two state vars
-                    # without operator_compose merging) remain errors.
-                    if existing.source_system != eq.source_system and not (
-                        _has_array_op(existing.lhs) or _has_array_op(existing.rhs)
-                    ):
-                        raise ConflictingDerivativeError(
-                            f"Two systems define non-additive equations for "
-                            f"variable {dep!r}: "
-                            f"{existing.source_system} vs {eq.source_system}"
-                        )
-                else:
+                    raise ConflictingDerivativeError(
+                        f"Two systems define non-additive equations for "
+                        f"variable {dep!r}: "
+                        f"{existing.source_system} vs {eq.source_system}"
+                    )
+                if not same_source:
                     continue
             seen_lhs[dep] = eq
         flat.equations.append(eq)
