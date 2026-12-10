@@ -867,12 +867,7 @@ pub(in crate::simulate_array) enum ForcingView<'a> {
 /// field: a column-major program's box is the column-major order itself, a
 /// row-major program's is transposed on the way, and a 0-d entry is rounded
 /// to the active precision.
-pub(in crate::simulate_array::tape) fn load_forcing_slot(
-    fr: &ForcingRef,
-    src: &[f64],
-    col_major: bool,
-    dst: &mut [f64],
-) {
+pub(crate) fn load_forcing_slot(fr: &ForcingRef, src: &[f64], col_major: bool, dst: &mut [f64]) {
     if fr.shape.is_empty() {
         dst[0] = crate::precision::active().round(src[0]);
     } else if col_major || super::layout::order_free(&fr.shape) {
@@ -888,7 +883,7 @@ pub(in crate::simulate_array::tape) fn load_forcing_slot(
 
 /// The number of `f64`s [`load_forcing`] writes for `fr`: one for a 0-d entry,
 /// else the element count of its box (zero for an empty one).
-pub(in crate::simulate_array::tape) fn forcing_len(fr: &ForcingRef) -> usize {
+pub(crate) fn forcing_len(fr: &ForcingRef) -> usize {
     if fr.shape.is_empty() {
         1
     } else {
