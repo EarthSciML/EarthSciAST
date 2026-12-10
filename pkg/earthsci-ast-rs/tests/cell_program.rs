@@ -1256,21 +1256,20 @@ fn a_makearray_overwrites_part_of_a_region_with_an_unshaped_observed() {
     check_level_cells(&doc);
 }
 
-#[test]
-fn a_recurrence_along_another_axis_runs_in_each_lane() {
+/// g[k, s] = x[k, s] for s ≤ 2, else g[k, s − 2]/2 + `step`: a recurrence
+/// along `seq` on a (lev, seq) grid, D(x) = −g.
+fn recurrence_doc(step: Value) -> Value {
     const NSEQ: i64 = 7;
     let ks = json!({"k": {"from": "lev"}, "s": {"from": "seq"}});
-    // g[k, s] = x[k, s] for s ≤ 2, else g[k, s − 2]/2 + x[k, s]: each level
-    // folds along `seq` on its own.
     let body = json!({"op": "ifelse", "args": [
         {"op": "<=", "args": ["s", 2]},
         ix("x", &["k", "s"]),
         {"op": "+", "args": [
             {"op": "*", "args": [0.5, {"op": "index", "args": ["g", "k", {"op": "-", "args": ["s", 2]}]}]},
-            ix("x", &["k", "s"])
+            step
         ]}
     ]});
-    let doc = json!({
+    json!({
         "esm": "2.6.0",
         "metadata": {"name": "cell_program_recurrence"},
         "index_sets": {
@@ -1287,6 +1286,40 @@ fn a_recurrence_along_another_axis_runs_in_each_lane() {
                 deq("x", &["k", "s"], ks, json!({"op": "-", "args": [ix("g", &["k", "s"])]}))
             ]
         }}
-    });
-    check_level_cells(&doc);
+    })
+}
+
+#[test]
+fn a_recurrence_along_another_axis_runs_in_each_lane() {
+    // Each level folds along `seq` on its own.
+    check_level_cells(&recurrence_doc(ix("x", &["k", "s"])));
+}
+
+/// A recurrence folding along the lane set itself reads other lanes' cells of
+/// that set, so it has no lane form.
+#[test]
+fn a_recurrence_along_the_lane_set_is_refused() {
+    let prog = program(&recurrence_doc(ix("x", &["k", "s"])));
+    let err = prog
+        .cell_program(&["seq".to_string()], 4)
+        .expect_err("a recurrence along the lane set is refused")
+        .to_string();
+    assert!(
+        err.contains("recurrence along the lane set"),
+        "unexpected error: {err}"
+    );
+}
+
+/// A recurrence along another axis whose body reads the level below reads a
+/// neighbouring lane, so it is refused like any other read of another cell.
+#[test]
+fn a_recurrence_reading_a_neighbouring_lane_is_refused() {
+    let below = json!({"op": "index", "args": ["x",
+        {"op": "max", "args": [{"op": "-", "args": ["k", 1]}, 1]}, "s"]});
+    let prog = program(&recurrence_doc(below));
+    let err = prog
+        .cell_program(&["lev".to_string()], 4)
+        .expect_err("a recurrence reading a neighbouring lane is refused")
+        .to_string();
+    assert!(err.contains("lane"), "unexpected error: {err}");
 }
