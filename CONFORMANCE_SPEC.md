@@ -5684,15 +5684,12 @@ reports the `k` in `w_offset[k+1]` as an undeclared variable, while Python's
 loads the document. The runners do not validate, so the gate is unaffected. The
 disagreement is recorded here and not settled.
 
-Neither is EXTENT agreement, which this section's rank check does not reach and
-which is **not specific to the bare-index spelling**. With `V` declared over
-`lev` (size 4) and its defining `faq` ranging over a different index set of size
-2, the three bindings answer three ways — Julia fills `V` from its declared
-shape and answers as though the range were `lev`, Rust answers `0` for the cells
-the `faq` did not produce, and Python raises an uncoded index-out-of-bounds. The
-SHELLED spelling of §5.36.1 does the same three things on `main` today, so this
-is a standing gap in arrayed-observed extent checking rather than a property of
-either gate, and it is recorded rather than settled here.
+For either indexed spelling, a statically sized dense frame starting at 1 must
+have the same extents as the declared array it defines. The bare-index form
+gets this frame from the RHS `faq`. The shelled form gets it from the LHS `faq`.
+If the extents disagree, the build refuses the definition with
+`array_shape_mismatch`, naming the observed variable. The shared refusal
+fixtures use a declared extent of 4 and a frame extent of 2.
 
 ### 5.37 The §6.6.3 Assertion Predicate Itself (normative)
 

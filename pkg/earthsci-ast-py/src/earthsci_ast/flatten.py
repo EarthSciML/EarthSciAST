@@ -24,6 +24,7 @@ from .classification import (
     cells_set,
     explicit_initial_condition,
     index_set_extent,
+    indexed_observed_extent_mismatch,
     inlined_unknowns,
     is_initial_condition,
     observed_unknowns,
@@ -1365,7 +1366,9 @@ def _frame_symbol_occurs_free(expr: Expr, syms: set[str]) -> bool:
     return any(_frame_symbol_occurs_free(child, inner) for child in iter_children(expr))
 
 
-def _normalized_indexed_definition(eq: Equation, model: Model, states: set[str]) -> Equation | None:
+def _normalized_indexed_definition(
+    eq: Equation, model: Model, states: set[str], index_sets: dict[str, Any] | None = None
+) -> Equation | None:
     """The bare-LHS rewrite of one indexed array-observed definition, or None.
 
     Recognition is deliberately narrow: the shell must carry no
@@ -1416,6 +1419,9 @@ def _normalized_indexed_definition(eq: Equation, model: Model, states: set[str])
         return None
     if len(var.shape or []) != len(frame):
         return None
+    mismatch = indexed_observed_extent_mismatch(head, var.shape, lhs, index_sets)
+    if mismatch is not None:
+        raise FlattenError(mismatch)
     rhs = eq.rhs
     if _frame_symbol_occurs_free(rhs, set(frame)):
         # A per-cell body: wrap it in the LHS's own frame, so the definition
@@ -1424,7 +1430,9 @@ def _normalized_indexed_definition(eq: Equation, model: Model, states: set[str])
     return replace(eq, lhs=head, rhs=rhs)
 
 
-def _normalize_indexed_observed_lhs(model: Model) -> list[Equation]:
+def _normalize_indexed_observed_lhs(
+    model: Model, index_sets: dict[str, Any] | None = None
+) -> list[Equation]:
     """Rewrite the INDEXED spelling of an array-observed definition to the bare one.
 
     esm-spec §6.3.1 admits two LHS spellings for the equation that DEFINES an
@@ -1456,7 +1464,7 @@ def _normalize_indexed_observed_lhs(model: Model) -> list[Equation]:
     out: list[Equation] = []
     changed = False
     for eq in model.equations:
-        rewritten = _normalized_indexed_definition(eq, model, states)
+        rewritten = _normalized_indexed_definition(eq, model, states, index_sets)
         out.append(eq if rewritten is None else rewritten)
         changed = changed or rewritten is not None
     return out if changed else model.equations
@@ -1467,6 +1475,7 @@ def _collect_model(
     model: Model,
     prefix: str | None = None,
     data_sources: dict[str, DataSource] | None = None,
+    index_sets: dict[str, Any] | None = None,
 ) -> _ComponentSystem:
     """Collect a Model (recursively, including subsystems) into a _ComponentSystem."""
     full_prefix = prefix or name
@@ -1486,7 +1495,7 @@ def _collect_model(
     # unknown, and reads the defining form through the LHS's base name. Normalize
     # the `aggregate{k}(y[k]) ~ …` shell to the bare one, so downstream consumers
     # see one form (issue #232's Python half).
-    equations = _normalize_indexed_observed_lhs(model)
+    equations = _normalize_indexed_observed_lhs(model, index_sets)
     if equations is not model.equations:
         model = replace(model, equations=equations)
 
@@ -1619,7 +1628,7 @@ def _collect_model(
 
     for sub_name, sub_model in model.subsystems.items():
         sub_prefix = f"{full_prefix}.{sub_name}"
-        sub_component = _collect_model(sub_name, sub_model, sub_prefix, data_sources)
+        sub_component = _collect_model(sub_name, sub_model, sub_prefix, data_sources, index_sets)
         component.merge(sub_component)
 
     return component
@@ -2854,7 +2863,9 @@ def _collect_components(
     # SOURCE's `temporal` block.
     doc_data_sources = getattr(esm_file, "data_sources", None) or {}
     for name, model in esm_file.models.items():
-        components[name] = _collect_model(name, model, data_sources=doc_data_sources)
+        components[name] = _collect_model(
+            name, model, data_sources=doc_data_sources, index_sets=esm_file.index_sets
+        )
         source_systems.append(name)
     for name, rs in esm_file.reaction_systems.items():
         components[name] = _collect_reaction_system(name, rs, data_sources=doc_data_sources)
