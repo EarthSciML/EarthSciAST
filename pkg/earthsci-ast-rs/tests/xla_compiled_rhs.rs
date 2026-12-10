@@ -722,6 +722,125 @@ fn scan_lowering_is_flat_in_the_scanned_length() {
     }
 }
 
+/// A prefix scan whose output axis runs over a different interval from the
+/// contracted one (a cumulative integral onto the `N + 1` interfaces, and
+/// windows that start below or end inside the `N` terms) lowers as one
+/// running fold plus a gather of its entries, never the filtered triangular
+/// box, and the program agrees with the native tape bit for bit. The four
+/// windows cover both directions, both inclusivities, both operand orders
+/// (`m < k` and `k >= m`), and output rows whose window is empty, which read
+/// the gather's `+0.0`.
+#[test]
+fn offset_prefix_scans_lower_and_match_native() {
+    if !runtime_available() {
+        return;
+    }
+    let n = 7;
+    // (variable, window, output interval of `k`)
+    let scans = [
+        ("ff", ["m", "<", "k"], (1, n + 1)),
+        ("fm", ["k", ">=", "m"], (-1, n + 2)),
+        ("rr", ["m", ">=", "k"], (-1, n + 2)),
+        ("rm", ["k", "<", "m"], (2, n - 2)),
+    ];
+    let mut sets = format!(
+        r#""col": {{"kind": "interval", "size": 3}}, "lev": {{"kind": "interval", "size": {n}}}"#
+    );
+    let mut vars = String::from(
+        r#""u": {"type": "unknown", "units": "1", "shape": ["col", "lev"], "default": 1.0}"#,
+    );
+    let mut eqs = String::new();
+    for (name, [a, cmp, b], (lo, hi)) in scans {
+        let size = hi - lo + 1;
+        sets += &format!(r#", "{name}_k": {{"kind": "interval", "size": {size}}}"#);
+        vars += &format!(
+            r#", "{name}": {{"type": "unknown", "units": "1", "shape": ["col", "{name}_k"]}}"#
+        );
+        eqs += &format!(
+            r#"{{"lhs": "{name}", "rhs": {{"op": "faq", "args": [], "output_idx": ["i", "k"],
+                "ranges": {{"i": [1, 3], "k": [{lo}, {hi}], "m": [1, {n}]}},
+                "filter": {{"op": "{cmp}", "args": ["{a}", "{b}"]}},
+                "expr": {{"op": "*", "args": [
+                    {{"op": "+", "args": [0.3, {{"op": "*", "args": [0.01, "m"]}}]}},
+                    {{"op": "index", "args": ["u", "i", "m"]}}]}}}}}},
+"#
+        );
+    }
+    // Every output row of each scan reaches the tendency, the empty ones
+    // included: `fm`'s first two rows, `rr`'s last two, `ff`'s first.
+    let read = |v: &str, at: String| format!(r#"{{"op": "index", "args": ["{v}", "i", {at}]}}"#);
+    let terms = [
+        read("ff", r#""m""#.into()),
+        read("ff", r#"{"op": "+", "args": ["m", 1]}"#.into()),
+        read("fm", r#""m""#.into()),
+        read("fm", r#"{"op": "+", "args": ["m", 2]}"#.into()),
+        read("rr", r#""m""#.into()),
+        read("rr", r#"{"op": "+", "args": ["m", 4]}"#.into()),
+        read(
+            "rm",
+            format!(r#"{{"op": "min", "args": [{}, "m"]}}"#, n - 3),
+        ),
+    ]
+    .join(", ");
+    let doc = format!(
+        r#"{{
+  "esm": "2.0.0",
+  "metadata": {{"name": "XlaOffsetScanProbe"}},
+  "index_sets": {{{sets}}},
+  "models": {{"M": {{
+    "variables": {{{vars}}},
+    "equations": [
+      {eqs}
+      {{"lhs": {{"op": "faq", "args": [], "output_idx": ["i", "m"],
+               "expr": {{"op": "D", "args": [{{"op": "index", "args": ["u", "i", "m"]}}], "wrt": "t"}},
+               "ranges": {{"i": [1, 3], "m": [1, {n}]}}}},
+       "rhs": {{"op": "faq", "args": [], "output_idx": ["i", "m"],
+          "ranges": {{"i": [1, 3], "m": [1, {n}]}},
+          "expr": {{"op": "*", "args": [-0.1, {{"op": "+", "args": [{terms}]}}]}}}}}}
+    ]
+  }}}}
+}}"#
+    );
+    let file = load_string(&doc).expect("the probe document loads");
+    let compiled = Rc::new(ArrayCompiled::from_file(&file).expect("it compiles"));
+    let program = match CompiledRhs::compile(&compiled) {
+        Ok(p) => p,
+        Err(CompileRhsError::Refused(e)) => {
+            panic!("the emitter refused rule {}: {}", e.rule, e.reason)
+        }
+        Err(CompileRhsError::Runtime(m)) => panic!("xla runtime: {m}"),
+    };
+    assert_eq!(
+        program.opcode_count("Scan"),
+        scans.len(),
+        "one running fold per scan"
+    );
+    assert_eq!(
+        program.opcode_count("Reduce"),
+        0,
+        "no filtered triangular box"
+    );
+    let params: HashMap<String, f64> = HashMap::new();
+    let mut native = SolveRhs::new(Rc::clone(&compiled), &params).expect("the native tape builds");
+    let pv = native.params().to_vec();
+    let m = compiled.state_variable_names().len();
+    for seed in 0..3 {
+        let u: Vec<f64> = (0..m)
+            .map(|k| ((k * 13 + seed * 5) % 17) as f64 * 0.29 - 2.1)
+            .collect();
+        let want = native.eval(&u, 0.0);
+        let oracle = oracle(&compiled, &params).eval(&u, 0.0);
+        let got = program.eval(&u, &pv, 0.0).expect("compiled eval");
+        for (i, ((g, w), o)) in got.iter().zip(&want).zip(&oracle).enumerate() {
+            assert_eq!(
+                (g.to_bits(), w.to_bits()),
+                (w.to_bits(), o.to_bits()),
+                "seed {seed} tendency {i}: compiled {g:e}, native {w:e}, interpreter {o:e}"
+            );
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Forcing reads (`Instr::LoadForcing`)
 // ---------------------------------------------------------------------------
