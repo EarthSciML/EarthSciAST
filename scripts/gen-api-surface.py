@@ -496,14 +496,7 @@ def build() -> dict:
             entry["notes"] = "; ".join(notes)
         symbols.append(entry)
 
-    def _spellings(sym, binding):
-        v = sym["bindings"].get(binding)
-        if v is None:
-            return []
-        return [v] if isinstance(v, str) else v
-
-    counts_by_binding = {b: sum(len(_spellings(s, b)) for s in symbols) for b in BINDINGS}
-    counts_by_tier = collections.Counter(s["tier"] for s in symbols)
+    counts = _ex.manifest_counts(symbols)
 
     return {
         "$schema_note": "Companion manifest to API_SPEC.md. Regenerate with "
@@ -563,11 +556,11 @@ def build() -> dict:
             },
         },
         "counts": {
-            "symbols": len(symbols),
+            "symbols": counts["symbols"],
             "note": "`by_binding` counts exported SPELLINGS (so alias pairs count "
             "twice); `symbols` counts canonical (name, kind) entries.",
-            "by_binding": counts_by_binding,
-            "by_tier": dict(sorted(counts_by_tier.items())),
+            "by_binding": counts["by_binding"],
+            "by_tier": counts["by_tier"],
         },
         "planned": PLANNED,
         "symbols": symbols,

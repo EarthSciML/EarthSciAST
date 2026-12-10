@@ -24,6 +24,7 @@ Extraction points, one per binding, each the binding's single declaration of
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import json
 import os
 import re
@@ -294,6 +295,30 @@ def manifest_names(manifest: dict) -> dict[str, set[str]]:
     return out
 
 
+def manifest_counts(symbols: list[dict]) -> dict:
+    by_binding = dict.fromkeys(BINDINGS, 0)
+    by_tier = Counter(symbol["tier"] for symbol in symbols)
+    for symbol in symbols:
+        for binding, spelling in symbol["bindings"].items():
+            by_binding[binding] += 1 if isinstance(spelling, str) else len(spelling)
+    return {
+        "symbols": len(symbols),
+        "by_binding": by_binding,
+        "by_tier": dict(sorted(by_tier.items())),
+    }
+
+
+def check_manifest_counts(manifest: dict) -> bool:
+    expected = manifest_counts(manifest["symbols"])
+    actual = {key: manifest.get("counts", {}).get(key) for key in expected}
+    if actual != expected:
+        print(f"[api-surface.json] counts are stale: {actual} != {expected}")
+        print("Regenerate with `python3 scripts/gen-api-surface.py`")
+        return False
+    print("[api-surface.json] ok (counts match symbols)")
+    return True
+
+
 def live_names(surfaces: dict) -> dict[str, set[str]]:
     ts = surfaces["typescript"]
     rs = surfaces["rust"]
@@ -308,11 +333,19 @@ def live_names(surfaces: dict) -> dict[str, set[str]]:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument(
+    checks = ap.add_mutually_exclusive_group()
+    checks.add_argument(
         "--check", action="store_true", help="diff live surfaces against api-surface.json"
+    )
+    checks.add_argument(
+        "--check-counts", action="store_true", help="verify the manifest counts without bindings"
     )
     ap.add_argument("--binding", choices=BINDINGS, help="restrict --check / output to one binding")
     args = ap.parse_args()
+
+    if args.check_counts:
+        with open(os.path.join(ROOT, "api-surface.json")) as manifest_file:
+            return 0 if check_manifest_counts(json.load(manifest_file)) else 1
 
     surfaces = extract_all()
     if not args.check:
@@ -325,7 +358,7 @@ def main() -> int:
     manifest = json.load(open(os.path.join(ROOT, "api-surface.json")))
     declared = manifest_names(manifest)
     live = live_names(surfaces)
-    failed = False
+    failed = not check_manifest_counts(manifest)
     for binding in BINDINGS:
         if args.binding and binding != args.binding:
             continue
