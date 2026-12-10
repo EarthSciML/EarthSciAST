@@ -21,6 +21,7 @@
 //! gather runs changes.
 
 use super::ir::*;
+use std::collections::HashMap;
 
 /// How much larger the broadcast box must be than its source to move.
 pub(super) const MIN_BROADCAST_RATIO: usize = 4;
@@ -30,10 +31,11 @@ pub(super) const MIN_BROADCAST_RATIO: usize = 4;
 /// its first reader, one copy for the derivative path
 /// and one for the output-only work (module docs). Runs after
 /// [`super::prune::split_output_only`], whose split it keeps.
-pub(super) fn sink_const_broadcasts(prog: &mut TapeProgram) {
+pub(super) fn sink_const_broadcasts(prog: &mut TapeProgram) -> HashMap<SlotId, Cadence> {
+    let mut origins = HashMap::new();
     let cont = prog.section_range(Cadence::Continuous);
     if cont.is_empty() || cont.start == 0 {
-        return;
+        return origins;
     }
     let bound = cont.start + prog.n_rhs as usize;
     let n = prog.instrs.len();
@@ -74,6 +76,8 @@ pub(super) fn sink_const_broadcasts(prog: &mut TapeProgram) {
         }
         let (head, tail): (Vec<usize>, Vec<usize>) =
             rs.iter().map(|&r| r as usize).partition(|&r| r < bound);
+        let cadence = prog.section_of(i);
+        origins.insert(out, cadence);
         moved[i] = true;
         match (head.first(), tail.first()) {
             (Some(&h), Some(&t)) => {
@@ -81,6 +85,7 @@ pub(super) fn sink_const_broadcasts(prog: &mut TapeProgram) {
                 let o2 = prog.tables.slots.len() as SlotId;
                 prog.tables.slots.push(prog.tables.slots[o].clone());
                 place[t].push((i, o2));
+                origins.insert(o2, cadence);
                 renames.extend(tail.iter().map(|&r| (r, out, o2)));
             }
             (Some(&h), None) => place[h].push((i, out)),
@@ -89,7 +94,7 @@ pub(super) fn sink_const_broadcasts(prog: &mut TapeProgram) {
         }
     }
     if !moved.iter().any(|&m| m) {
-        return;
+        return origins;
     }
     {
         let (instrs, mut tables) = prog.instrs_and_tables_mut();
@@ -121,4 +126,54 @@ pub(super) fn sink_const_broadcasts(prog: &mut TapeProgram) {
         edits.push((k..k + 1, body));
     }
     prog.splice(edits);
+    origins
+}
+
+/// Put any materialized sunk gather back into its original cadence. Fusion
+/// can leave one behind when its arithmetic readers land in separate groups.
+/// Its only operand is defined by the end of that section: the original
+/// definition ran there and no reader in that section could use the slot.
+pub(super) fn restore_unfused_broadcasts(
+    prog: &mut TapeProgram,
+    origins: &HashMap<SlotId, Cadence>,
+) {
+    if origins.is_empty() {
+        return;
+    }
+    let mut edits = Vec::new();
+    let mut restored = [Vec::new(), Vec::new()];
+    for i in prog.section_range(Cadence::Continuous) {
+        let Instr::Gather { out, .. } = prog.instrs[i] else {
+            continue;
+        };
+        let Some(&cadence) = origins.get(&out) else {
+            continue;
+        };
+        prog.tables.slots[out as usize].cadence = cadence;
+        restored[cadence as usize].push((
+            prog.instrs[i].clone(),
+            prog.provenance[i],
+            prog.precision.get(i).copied(),
+        ));
+        edits.push((i..i + 1, Vec::new()));
+    }
+    if edits.is_empty() {
+        return;
+    }
+    prog.splice(edits);
+    for (cadence, items) in [Cadence::Const, Cadence::Segment].into_iter().zip(restored) {
+        let at = prog.section_range(cadence).end;
+        let count = items.len() as u32;
+        prog.provenance.splice(at..at, items.iter().map(|(_, p, _)| *p));
+        if !prog.precision.is_empty() {
+            prog.precision
+                .splice(at..at, items.iter().map(|(_, _, p)| p.expect("tagged")));
+        }
+        prog.instrs.splice(at..at, items.into_iter().map(|(i, _, _)| i));
+        match cadence {
+            Cadence::Const => prog.n_const += count,
+            Cadence::Segment => prog.n_segment += count,
+            Cadence::Continuous => unreachable!("only setup broadcasts move"),
+        }
+    }
 }

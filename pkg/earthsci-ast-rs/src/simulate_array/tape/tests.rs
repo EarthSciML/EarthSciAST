@@ -1431,6 +1431,35 @@ fn ab_const_broadcast_sinks_only_into_a_fusing_reader() {
     }
 }
 
+#[test]
+fn broadcast_with_readers_in_separate_groups_keeps_setup_cadence() {
+    let mut doc = broadcast_const_doc("product");
+    let read_w = json!({"op": "index", "args": ["w", "k"]});
+    let read_u = json!({"op": "index", "args": ["u", "i", "k"]});
+    let rhs = &mut doc["models"]["M"]["equations"][1]["rhs"]["expr"];
+    *rhs = json!({"op": "+", "args": [
+        rhs.clone(),
+        {"op": "*", "args": [
+            {"op": "ifelse", "args": [
+                {"op": ">", "args": ["t", 0]},
+                read_u.clone(),
+                {"op": "-", "args": [read_u]}
+            ]},
+            read_w
+        ]}
+    ]});
+    let prog = ab_check(doc, -2.0, 2.0);
+    let broadcasts = |cadence| {
+        prog.instrs[prog.section_range(cadence)]
+            .iter()
+            .filter(|i| matches!(i, Instr::Gather { plan, .. }
+                if prog.tables.plans[*plan as usize].mapped.iter().any(|&m| !m)))
+            .count()
+    };
+    assert_eq!(broadcasts(Cadence::Const), 1);
+    assert_eq!(broadcasts(Cadence::Continuous), 0);
+}
+
 /// A reverse window whose body reads the output index is not a scan, but
 /// still folds each cell's suffix from the top (esm-spec §4.3.1): a reverse
 /// `Reduce` over the promoted box, matching the interpreter's descending
