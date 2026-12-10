@@ -95,19 +95,27 @@ fn worker(pool: &'static Pool, share: usize, mut seen: u64) {
 /// Shares beyond the threads the pool has run on the calling thread after its
 /// own, so every share runs whatever the pool could spawn.
 pub(super) fn run(ways: usize, job: &(dyn Fn(usize) + Sync)) {
-    let want = ways;
-    let ways = ways.min((1 << WAYS_BITS) - 1);
-    if want <= 1 {
+    if ways <= 1 {
         job(0);
-        return;
+    } else if !dispatch(ways, job, false) {
+        (0..ways).for_each(job);
     }
+}
+
+/// Dispatch a job whose shares synchronize with one another. On failure no
+/// share runs and the caller can execute its phases independently.
+pub(super) fn try_run_team(ways: usize, job: &(dyn Fn(usize) + Sync)) -> bool {
+    debug_assert!(ways > 1);
+    dispatch(ways, job, true)
+}
+
+fn dispatch(want: usize, job: &(dyn Fn(usize) + Sync), require_all: bool) -> bool {
+    let ways = want.min((1 << WAYS_BITS) - 1);
     #[cfg(test)]
     DISPATCHES.fetch_add(1, Ordering::Relaxed);
     let pool = pool();
-    let serial = || (0..want).for_each(job);
     if pool.busy.swap(true, Ordering::Acquire) {
-        serial();
-        return;
+        return false;
     }
     // SAFETY: we hold `busy`.
     let workers = unsafe { &mut *pool.workers.get() };
@@ -123,10 +131,9 @@ pub(super) fn run(ways: usize, job: &(dyn Fn(usize) + Sync)) {
         }
     }
     let ways = ways.min(workers.len() + 1);
-    if ways <= 1 {
+    if ways <= 1 || (require_all && ways < want) {
         pool.busy.store(false, Ordering::Release);
-        serial();
-        return;
+        return false;
     }
     // SAFETY: we hold `busy` and the previous dispatch has drained, so no
     // worker reads the cell; the lifetime is erased only for the duration of
@@ -162,6 +169,7 @@ pub(super) fn run(ways: usize, job: &(dyn Fn(usize) + Sync)) {
         !panicked,
         "a worker of a split right-hand-side call panicked"
     );
+    true
 }
 
 /// Test hook: dispatches of more than one share so far, process-wide.

@@ -294,16 +294,15 @@ fn steady_dispatches(path: &Path, ways: usize) -> usize {
 
 /// A chemistry grid's call is twenty species' advection (a face group, the
 /// assembled box and the interior group each) and the mechanism: split one
-/// instruction at a time it entered the pool about forty times. Planned in
-/// phases of independent instructions, with the species' recycled storage
-/// given apart, it forks once per phase.
+/// instruction at a time it entered the pool about forty times. Its planned
+/// parallel phases can share a worker team for the duration of the call.
 #[test]
-fn a_chemistry_call_forks_once_per_phase() {
+fn a_chemistry_call_reuses_its_worker_team_between_phases() {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/conformance/scaling/fixtures/chemistry_grid/chemistry_grid_N1000.esm");
     let forks = steady_dispatches(&path, 4);
     assert!(
-        forks <= 6,
+        forks == 1,
         "a steady chemistry call made {forks} fork-joins"
     );
 }
