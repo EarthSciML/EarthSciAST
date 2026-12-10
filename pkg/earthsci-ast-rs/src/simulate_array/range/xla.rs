@@ -36,10 +36,12 @@ use super::super::ArrayCompiled;
 use super::super::eval::latch_ordered_fault;
 use super::super::tape::xla_emit::{self, RuntimeCheck};
 use super::super::tape::{ForcingRef, forcing_len, load_forcing_slot};
+use super::model::ProgramModel;
 use crate::compile_error::CompileError;
 use crate::problem::Compiler;
 use crate::simulate::SimulateError;
 use std::collections::HashSet;
+use std::sync::OnceLock;
 use xla::PjRtBuffer;
 
 /// A program the emitter produced, before its forcing loads are resolved to
@@ -66,12 +68,61 @@ pub(super) struct XlaRhs {
     io: xla_emit::SubsetIo,
     /// Length of the `du` part of the output (the written blocks).
     du_len: usize,
+    /// Tape instructions the executable lowered: what a fragment built
+    /// again ([`Self::fragment`]) is checked against.
+    n_instrs: usize,
+    /// The document as an emission fragment, built the first time a caller
+    /// asks ([`Self::fragment`]): it holds a second copy of the tape and its
+    /// constant tables, which a program that is only evaluated never needs.
+    fragment: OnceLock<Result<xla_emit::XlaFragment, xla_emit::XlaEmitError>>,
 }
 
 impl XlaRhs {
     /// The `(offset, length)` blocks of the state the program reads.
     pub(super) fn inputs(&self) -> &[(usize, usize)] {
         &self.io.inputs
+    }
+
+    /// The document as an emission fragment over `model` — the compiled
+    /// model this program was lowered from — writing `du` block `name` at
+    /// `du_at(name)` of a `du` of `du_len` values. Built on the first call,
+    /// from the same tape build the executable was: a fragment that lowers a
+    /// different number of instructions, or takes a different `p`, is
+    /// refused rather than returned.
+    pub(super) fn fragment(
+        &self,
+        model: &ProgramModel,
+        du_at: impl Fn(&str) -> Option<usize>,
+        du_len: usize,
+    ) -> Result<&xla_emit::XlaFragment, SimulateError> {
+        let built = self.fragment.get_or_init(|| {
+            let _precision = model.precision.enter();
+            let shell = model.shell(
+                model.var_shapes.clone(),
+                model.rhs_rules.clone(),
+                model.observed_rules.clone(),
+                HashSet::new(),
+            );
+            let discrete: HashSet<String> = model.forcing_decls.keys().cloned().collect();
+            let fragment = xla_emit::XlaFragment::build(&shell, &discrete, true)?;
+            if fragment.n_instrs() != self.n_instrs || fragment.params_len() != self.params_len {
+                return Err(xla_emit::XlaEmitError::new(
+                    "<program>",
+                    format!(
+                        "the fragment built again lowers {} instructions over {} parameters, \
+                         the program {} over {}",
+                        fragment.n_instrs(),
+                        fragment.params_len(),
+                        self.n_instrs,
+                        self.params_len
+                    ),
+                ));
+            }
+            Ok(fragment.with_du_layout(du_at, du_len))
+        });
+        built
+            .as_ref()
+            .map_err(|e| refused(e.rule.clone(), e.reason.clone()))
     }
 }
 
@@ -181,6 +232,8 @@ impl XlaRhs {
             out_len,
             io,
             du_len,
+            n_instrs: emitted.rhs.n_instrs(),
+            fragment: OnceLock::new(),
         })
     }
 
