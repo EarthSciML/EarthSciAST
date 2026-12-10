@@ -11,7 +11,7 @@
   "models": {
     "M": {
       "variables": {
-        "u": {"type": "unknown", "units": "1", "shape": ["face", "column"]},
+        "u": {"type": "unknown", "units": "1", "shape": ["face", "column"], "default": 1.0},
         "rate": {"type": "parameter", "units": "1/s", "default": 2.0}
       },
       "equations": [{
