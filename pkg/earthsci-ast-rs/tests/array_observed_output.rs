@@ -110,6 +110,43 @@ fn an_array_observed_leaves_no_trace_unless_it_is_asked_for() {
 }
 
 #[test]
+fn an_ambiguous_request_does_not_materialize_either_array_observed() {
+    let mut file = doc(GRID);
+    let models = file.models.as_mut().unwrap();
+    let second = models["Grid"].clone();
+    models.insert("Other".to_string(), second);
+    let prob = esm_problem(
+        ProblemInput::File(&file),
+        (0.0, 1.0),
+        ProblemOptions {
+            rhs: earthsci_ast::Rhs::Always,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let run = |name: &str| {
+        solve(
+            &prob,
+            &SolveOptions {
+                output_observed: vec![name.to_string()],
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    };
+
+    let ambiguous = run("flux");
+    assert!(
+        ambiguous.state_variable_names.iter().all(|name| !name.contains(".flux[")),
+        "ambiguous request left observed rows: {:?}",
+        ambiguous.state_variable_names,
+    );
+    let exact = run("Grid.flux");
+    assert!(exact.index_of("Grid.flux[1,1]").is_some());
+    assert!(exact.index_of("Other.flux[1,1]").is_none());
+}
+
+#[test]
 fn a_requested_array_observed_becomes_one_row_per_cell() {
     let sol = run(&["flux"]);
 
