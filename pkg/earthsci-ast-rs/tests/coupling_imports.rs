@@ -235,6 +235,13 @@ fn illegal_payload_when_the_library_declares_models() {
 }
 
 #[test]
+fn a_valid_root_library_resolves_its_endpoints_against_roles() {
+    let file = earthsci_ast::load_path(coupling_corpus("rothermel_fuel.esm")).unwrap();
+    let result = earthsci_ast::validate(&file);
+    assert!(result.is_valid, "{:?}", result.structural_errors);
+}
+
+#[test]
 fn root_library_refuses_unused_role() {
     let error = earthsci_ast::load_path(coupling_corpus("lib_unused_role.esm")).unwrap_err();
     assert_eq!(error.code(), Some("coupling_role_unused"));

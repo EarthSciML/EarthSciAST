@@ -315,7 +315,7 @@ diagnostic_code_registry! {
     //      (`coupling_imports.rs`) ----
 
     /// A coupling edge naming a role the library does not declare.
-    COUPLING_EDGE_UNKNOWN_ROLE = "coupling_edge_unknown_role";
+    COUPLING_EDGE_UNKNOWN_ROLE = "coupling_edge_unknown_role" => CouplingEdgeUnknownRole;
     /// A role `bind` target that is not a component.
     COUPLING_IMPORT_BIND_NOT_A_COMPONENT = "coupling_import_bind_not_a_component";
     /// A `coupling_imports` entry resolving to a document that is not a

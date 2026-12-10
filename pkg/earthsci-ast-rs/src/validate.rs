@@ -233,7 +233,7 @@ pub(crate) enum ValidationScope {
 /// [`validate`], limited to `scope`.
 pub(crate) fn validate_scoped(esm_file: &EsmFile, scope: ValidationScope) -> ValidationResult {
     let schema_errors = Vec::new();
-    let mut structural_errors = crate::coupling_imports::unused_coupling_library_roles(esm_file);
+    let mut structural_errors = crate::coupling_imports::coupling_library_role_errors(esm_file);
     let mut unit_warnings = Vec::new();
 
     // First validate schema if we have access to JSON
@@ -341,18 +341,20 @@ pub(crate) fn validate_scoped(esm_file: &EsmFile, scope: ValidationScope) -> Val
     // `record_axis_time_invariant_source`, `records_per_sample_invalid`).
     crate::structural::validate_record_axes(esm_file, &mut structural_errors);
 
-    // Validate coupling
-    if let Some(ref coupling) = esm_file.coupling {
-        crate::coupling::validate_coupling(
-            coupling,
-            &system_refs,
-            esm_file,
-            &mut structural_errors,
-        );
+    // A library's edges are checked against its roles, independent of an assembly.
+    if esm_file.coupling_roles.is_none() {
+        if let Some(ref coupling) = esm_file.coupling {
+            crate::coupling::validate_coupling(
+                coupling,
+                &system_refs,
+                esm_file,
+                &mut structural_errors,
+            );
+        }
+        // esm-spec §10.10.3: a mis-bound `coupling_import` is a bad edge, and the
+        // coupled-system reference check MUST see the expanded edges.
+        crate::coupling::validate_imported_coupling(esm_file, &system_refs, &mut structural_errors);
     }
-    // esm-spec §10.10.3: a mis-bound `coupling_import` is a bad edge, and the
-    // coupled-system reference check MUST see the expanded edges.
-    crate::coupling::validate_imported_coupling(esm_file, &system_refs, &mut structural_errors);
 
     let floor = crate::precision::FLOAT32_RELTOL_FLOOR;
     if scope == ValidationScope::Full
