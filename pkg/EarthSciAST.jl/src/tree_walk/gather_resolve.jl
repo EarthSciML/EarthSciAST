@@ -88,6 +88,21 @@ function _subscript_from_counters(e::OpExpr, bound_syms::Set{String})
 end
 _subscript_from_counters(::ASTExpr, ::Set{String}) = false
 
+# A run-time subscript of a live forcing gather (`_resolve_index_of_forcing`):
+# one built from loop counters (`_subscript_from_counters`), or a read of a
+# live forcing buffer at such subscripts, which the gather evaluates per call
+# as a nested gather (`_index_int`). A lane program reads each lane's global
+# index along a lane set this way, `__lane_<set>[l]`, so it reads an array
+# parameter served from the forcing buffer at the lane's own cell. A
+# subscript that reads a state, an observed, a parameter or `t` is not one.
+function _subscript_from_live_counters(e::ASTExpr, rc)
+    _subscript_from_counters(e, rc.bound) && return true
+    (e isa OpExpr && e.op == "index" && length(e.args) >= 2) || return false
+    b = e.args[1]
+    (b isa VarExpr && haskey(rc.pgather, b.name)) || return false
+    return all(a -> _subscript_from_counters(a, rc.bound), @view e.args[2:end])
+end
+
 # ── Guarded out-of-range reads ───────────────────────────────────────────────
 # esm-spec evaluates `ifelse` lazily and `and` / `or` with short circuit, so a
 # const read out of range under a branch the cell does not take is no error

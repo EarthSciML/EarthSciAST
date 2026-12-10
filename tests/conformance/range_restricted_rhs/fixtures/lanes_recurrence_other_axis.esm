@@ -1,0 +1,181 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "lanes_recurrence_other_axis",
+    "description": "A recurrence on a 5 x 7 (lev, seq) grid folding along seq, not along the lane set: g[k, s] = x[k, s] for s <= 2, else g[k, s - 2] / 2 + x[k, s], and D(x) = -g. Lanes over lev each run the fold over their own level's seq cells in order (esm-spec \u00a74.3.1.1).",
+    "authors": [
+      "EarthSciAST test suite"
+    ],
+    "created": "2026-12-09T00:00:00Z",
+    "tags": [
+      "conformance",
+      "range_restricted_rhs"
+    ]
+  },
+  "index_sets": {
+    "lev": {
+      "kind": "interval",
+      "size": 5
+    },
+    "seq": {
+      "kind": "interval",
+      "size": 7
+    }
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "x": {
+          "type": "unknown",
+          "shape": [
+            "lev",
+            "seq"
+          ],
+          "default": 1.0
+        },
+        "g": {
+          "type": "unknown",
+          "shape": [
+            "lev",
+            "seq"
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": "g",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k",
+              "s"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              },
+              "s": {
+                "from": "seq"
+              }
+            },
+            "expr": {
+              "op": "ifelse",
+              "args": [
+                {
+                  "op": "<=",
+                  "args": [
+                    "s",
+                    2
+                  ]
+                },
+                {
+                  "op": "index",
+                  "args": [
+                    "x",
+                    "k",
+                    "s"
+                  ]
+                },
+                {
+                  "op": "+",
+                  "args": [
+                    {
+                      "op": "*",
+                      "args": [
+                        0.5,
+                        {
+                          "op": "index",
+                          "args": [
+                            "g",
+                            "k",
+                            {
+                              "op": "-",
+                              "args": [
+                                "s",
+                                2
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "op": "index",
+                      "args": [
+                        "x",
+                        "k",
+                        "s"
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k",
+              "s"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              },
+              "s": {
+                "from": "seq"
+              }
+            },
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "x",
+                    "k",
+                    "s"
+                  ]
+                }
+              ],
+              "wrt": "t"
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k",
+              "s"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              },
+              "s": {
+                "from": "seq"
+              }
+            },
+            "expr": {
+              "op": "-",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "g",
+                    "k",
+                    "s"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ]
+    }
+  }
+}

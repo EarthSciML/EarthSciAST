@@ -1,0 +1,247 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "lanes_select",
+    "description": "A per-cell select on a 5 x 3 (lev, bin) grid: `kept` is 0 where the array parameter `code` lies in (1.5, 2.5) and otherwise the observed `left = max(0, x - y)` of the state, and D(x) = kept. Lanes over lev compute each level's select from that level's own `code` and state.",
+    "authors": [
+      "EarthSciAST test suite"
+    ],
+    "created": "2026-12-09T00:00:00Z",
+    "tags": [
+      "conformance",
+      "range_restricted_rhs"
+    ]
+  },
+  "index_sets": {
+    "lev": {
+      "kind": "interval",
+      "size": 5
+    },
+    "bin": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "code": {
+          "type": "parameter",
+          "shape": [
+            "lev",
+            "bin"
+          ],
+          "default": [
+            [
+              0.0,
+              2.0,
+              1.0
+            ],
+            [
+              2.0,
+              3.0,
+              2.0
+            ],
+            [
+              1.0,
+              1.0,
+              2.0
+            ],
+            [
+              2.0,
+              0.0,
+              3.0
+            ],
+            [
+              3.0,
+              2.0,
+              2.0
+            ]
+          ]
+        },
+        "x": {
+          "type": "unknown",
+          "shape": [
+            "lev",
+            "bin"
+          ],
+          "default": 1.0
+        },
+        "y": {
+          "type": "unknown",
+          "shape": [
+            "lev",
+            "bin"
+          ],
+          "default": 1.0
+        },
+        "left": {
+          "type": "unknown",
+          "shape": [
+            "lev",
+            "bin"
+          ]
+        },
+        "kept": {
+          "type": "unknown",
+          "shape": [
+            "lev",
+            "bin"
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": "left",
+          "rhs": {
+            "op": "max",
+            "args": [
+              0,
+              {
+                "op": "-",
+                "args": [
+                  "x",
+                  "y"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "lhs": "kept",
+          "rhs": {
+            "op": "ifelse",
+            "args": [
+              {
+                "op": "and",
+                "args": [
+                  {
+                    "op": ">",
+                    "args": [
+                      "code",
+                      1.5
+                    ]
+                  },
+                  {
+                    "op": "<",
+                    "args": [
+                      "code",
+                      2.5
+                    ]
+                  }
+                ]
+              },
+              0,
+              "left"
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k",
+              "b"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              },
+              "b": {
+                "from": "bin"
+              }
+            },
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "x",
+                    "k",
+                    "b"
+                  ]
+                }
+              ],
+              "wrt": "t"
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k",
+              "b"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              },
+              "b": {
+                "from": "bin"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "kept",
+                "k",
+                "b"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k",
+              "b"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              },
+              "b": {
+                "from": "bin"
+              }
+            },
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "y",
+                    "k",
+                    "b"
+                  ]
+                }
+              ],
+              "wrt": "t"
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k",
+              "b"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              },
+              "b": {
+                "from": "bin"
+              }
+            },
+            "expr": 0.0
+          }
+        }
+      ]
+    }
+  }
+}

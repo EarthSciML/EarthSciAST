@@ -403,13 +403,14 @@ function _resolve_index_of_forcing(name::String, idx_args_expr::Vector{ASTExpr},
     # counter, `F[i]`) has no build-time value: the gather stays a read of
     # the live buffer at an offset computed per call (`_LiveGatherRef`),
     # with each constant subscript bounds-checked here as below. Only
-    # loop counters and literals qualify; any other run-time subscript
-    # (one reading a state, a parameter or `t`) is refused below.
+    # loop counters and literals, and live forcing reads at them
+    # (`_subscript_from_live_counters`), qualify; any other run-time
+    # subscript (one reading a state, a parameter or `t`) is refused below.
     if _is_symbolic(rc) &&
             _anyof(a -> _subscript_is_runtime(a, const_arrays), idx_args_expr) &&
             all(
             a -> !_subscript_is_runtime(a, const_arrays) ||
-                _subscript_from_counters(a, rc.bound),
+                _subscript_from_live_counters(a, rc),
             idx_args_expr
         )
         sub_nodes = Vector{ASTExpr}(undef, length(idx_args_expr))

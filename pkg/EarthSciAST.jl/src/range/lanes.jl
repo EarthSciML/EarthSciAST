@@ -695,13 +695,15 @@ function _lane_range_bounds(spec::_LaneSpec, r)
     return nothing
 end
 
-# The index set a `from` range runs over whole (no `of`), or `nothing`.
+# The index set a `from` range runs over whole (no `of`), or `nothing`. A
+# wire-form range that spells `of`, even as an empty list, is not a whole set,
+# as in the Rust binding (`RangeSpec::IndexSetRef { of: None }`); a parsed
+# `IndexSetRef` stores an absent `of` as an empty list.
 function _lane_range_set(r)
     if r isa IndexSetRef
         return isempty(r.of) ? r.from : nothing
     elseif r isa AbstractDict && haskey(r, "from")
-        of = get(r, "of", nothing)
-        (of === nothing || isempty(of)) || return nothing
+        haskey(r, "of") && return nothing
         return String(r["from"])
     end
     return nothing
@@ -2092,6 +2094,33 @@ function _range_faq_output_sets(spec::_LaneSpec, body, axes, extent)
     return sets, reconstruct(F; ranges = newr)
 end
 
+# The index sets axis `d` of the rank-`rank` array `base` runs along: a
+# variable's recorded axis; for an array `faq` (the lifted form
+# `index(faq{r…}, o…)`) the set its output index there runs over, or the sets
+# its body reads that index along; for a `makearray` those of each region
+# value (an array `faq` region value carries its region's axes, esm-spec
+# §4.3.2), so an observed assembled from regions keeps the axes its values
+# read along. The Rust binding's `array_axis_sets` is the same rule.
+function _range_array_axis_sets!(out::Set{String}, base, d::Int, rank::Int, axes)
+    if base isa VarExpr
+        a = get(axes, (base::VarExpr).name, nothing)
+        (a !== nothing && d <= length(a)) && push!(out, a[d])
+    elseif base isa OpExpr && _is_faq_op((base::OpExpr).op)
+        G = base::OpExpr
+        gouts = _output_idx_strings(G)
+        length(gouts) == rank || return out
+        set = _lane_range_set(get(_ranges_dict(G), gouts[d], nothing))
+        if set !== nothing
+            push!(out, set)
+        elseif G.expr_body !== nothing
+            _range_subscript_sets!(out, G.expr_body, gouts[d], axes)
+        end
+    elseif base isa OpExpr && (base::OpExpr).op == "makearray" && (base::OpExpr).values !== nothing
+        foreach(v -> _range_array_axis_sets!(out, v, d, rank, axes), (base::OpExpr).values)
+    end
+    return out
+end
+
 # The index sets `e` reads the loop symbol `o` along: the axis of each
 # `index(v, …)` subscript that is `o` itself, `v` a variable with known axes.
 # A nested binder of `o` hides it.
@@ -2099,24 +2128,11 @@ function _range_subscript_sets!(out::Set{String}, e, o::String, axes)
     e isa OpExpr || return out
     E = e::OpExpr
     E.ranges !== nothing && haskey(E.ranges, o) && return out
-    if E.op == "index" && !isempty(E.args) && E.args[1] isa VarExpr
-        a = get(axes, (E.args[1]::VarExpr).name, nothing)
-        if a !== nothing
-            for (d, x) in enumerate(E.args[2:end])
-                (x isa VarExpr && (x::VarExpr).name == o && d <= length(a)) && push!(out, a[d])
-            end
-        end
-    elseif E.op == "index" && !isempty(E.args) && E.args[1] isa OpExpr &&
-            _is_faq_op((E.args[1]::OpExpr).op)
-        # An array `faq` read at `o` (the lifted form `index(faq{r…}, o…)`):
-        # `o` runs along what the `faq` body reads its output index along.
-        G = E.args[1]::OpExpr
-        gouts = _output_idx_strings(G)
+    if E.op == "index" && !isempty(E.args)
+        rank = length(E.args) - 1
         for (d, x) in enumerate(E.args[2:end])
-            (x isa VarExpr && (x::VarExpr).name == o && d <= length(gouts)) || continue
-            set = _lane_range_set(get(_ranges_dict(G), gouts[d], nothing))
-            set === nothing || push!(out, set)
-            G.expr_body === nothing || _range_subscript_sets!(out, G.expr_body, gouts[d], axes)
+            (x isa VarExpr && (x::VarExpr).name == o) &&
+                _range_array_axis_sets!(out, E.args[1], d, rank, axes)
         end
     end
     for c in E.args
