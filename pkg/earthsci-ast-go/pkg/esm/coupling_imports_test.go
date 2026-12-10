@@ -639,3 +639,117 @@ func TestValidateCouplingLibraryCorpusStandalone(t *testing.T) {
 		t.Errorf("want %s naming 'Ghost', got %s / %s", CodeCouplingEdgeUnknownRole, e.Code, e.Message)
 	}
 }
+
+func TestCouplingLibraryManifest(t *testing.T) {
+	corpus := filepath.Join("..", "..", "..", "..", "tests", "coupling_libraries")
+	type fixture struct {
+		Code               string
+		Driver             string
+		Site               string
+		UnresolvedEndpoint string `json:"unresolved_endpoint"`
+	}
+	var cases struct {
+		Pass map[string]fixture
+		Fail map[string]fixture
+	}
+	raw, err := os.ReadFile(filepath.Join(corpus, "expected_errors.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &cases); err != nil {
+		t.Fatal(err)
+	}
+	files, err := filepath.Glob(filepath.Join(corpus, "*.esm"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range files {
+		name := filepath.Base(path)
+		_, pass := cases.Pass[name]
+		_, fail := cases.Fail[name]
+		if pass == fail {
+			t.Errorf("%s must appear in exactly one of pass or fail", name)
+		}
+	}
+	for _, name := range sortedKeys(cases.Pass) {
+		t.Run(name, func(t *testing.T) {
+			file, err := LoadPath(filepath.Join(corpus, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch driver := cases.Pass[name].Driver; driver {
+			case "load":
+			case "validate":
+				if result := Validate(file); !result.IsValid {
+					t.Fatalf("validation failed: %+v", result.StructuralErrors)
+				}
+			case "flatten":
+				if _, err := Flatten(file); err != nil {
+					t.Fatal(err)
+				}
+			case "expand":
+				if _, err := expandCouplingImports(file, CouplingImportOptions{}); err != nil {
+					t.Fatal(err)
+				}
+			default:
+				t.Fatalf("unknown pass driver %q", driver)
+			}
+		})
+	}
+	for _, name := range sortedKeys(cases.Fail) {
+		t.Run(name, func(t *testing.T) {
+			c := cases.Fail[name]
+			path := filepath.Join(corpus, name)
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.Driver == "validateSchema" {
+				for _, e := range ValidateText(string(raw)).SchemaErrors {
+					if e.Keyword == c.Code {
+						return
+					}
+				}
+				t.Fatalf("missing schema keyword %s", c.Code)
+			}
+			var file *ESMFile
+			if c.Site == "library" && (c.Driver == "flatten" || c.Driver == "flatten+validate") {
+				file, err = LoadPath(filepath.Join(corpus, "assembly_import.esm"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				entry := file.Coupling[0].(CouplingImport)
+				entry.Ref = "./" + name
+				file.Coupling[0] = entry
+			} else {
+				file, err = LoadPath(path)
+			}
+			switch c.Driver {
+			case "load", "resolveSubsystemRefs":
+			case "flatten", "flatten+validate":
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, err = Flatten(file)
+			default:
+				t.Fatalf("unknown fail driver %q", c.Driver)
+			}
+			if c.UnresolvedEndpoint != "" {
+				var endpoint *variableMapUnresolvedEndpointError
+				if !errors.As(err, &endpoint) || endpoint.Endpoint != c.UnresolvedEndpoint {
+					t.Errorf("want unresolved endpoint %q, got %v", c.UnresolvedEndpoint, err)
+				}
+			} else if got := couplingErrCode(t, err); got != c.Code {
+				t.Errorf("got %s, want %s", got, c.Code)
+			}
+			if c.Driver == "flatten+validate" {
+				for _, e := range ValidateText(string(raw), WithBasePath(corpus)).StructuralErrors {
+					if e.Code == c.Code {
+						return
+					}
+				}
+				t.Fatalf("validate did not report %s", c.Code)
+			}
+		})
+	}
+}

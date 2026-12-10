@@ -7,7 +7,10 @@ instantiation, the §4.2 substitution surface, and each §10.11 diagnostic code.
 
 import json
 import os
+import re
+from pathlib import Path
 
+import pytest
 
 from earthsci_ast import (
     flatten,
@@ -15,6 +18,8 @@ from earthsci_ast import (
     load_document,
     load_path,
     load_string,
+    validate,
+    validate_text,
 )
 from earthsci_ast.coupling_imports import (
     _rewrite_entry_in_place,
@@ -22,6 +27,7 @@ from earthsci_ast.coupling_imports import (
     expand_coupling_imports,
 )
 from earthsci_ast.esm_types import CouplingImport, VariableMapCoupling
+from earthsci_ast.flatten import VariableMapUnresolvedEndpointError
 from earthsci_ast.lower_expression_templates import ExpressionTemplateError
 
 
@@ -477,6 +483,59 @@ def test_template_import_of_coupling_library_is_rejected(tmp_path):
 _CORPUS = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "tests", "coupling_libraries"
 )
+
+_CORPUS_CASES = json.loads((Path(_CORPUS) / "expected_errors.json").read_text())
+
+
+def test_coupling_library_manifest_covers_the_directory():
+    passed, failed = _CORPUS_CASES["pass"], _CORPUS_CASES["fail"]
+    assert not (passed.keys() & failed.keys())
+    assert {path.name for path in Path(_CORPUS).glob("*.esm")} == passed.keys() | failed.keys()
+
+
+@pytest.mark.parametrize("name,case", _CORPUS_CASES["pass"].items(), ids=_CORPUS_CASES["pass"])
+def test_coupling_library_manifest_pass(name, case):
+    file = load_path(Path(_CORPUS) / name)
+    driver = case["driver"]
+    if driver == "load":
+        return
+    if driver == "validate":
+        result = validate(file)
+        assert result.is_valid, result.structural_errors
+    elif driver == "flatten":
+        flatten(file)
+    elif driver == "expand":
+        expand_coupling_imports(file)
+    else:
+        pytest.fail(f"unknown pass driver {driver}")
+
+
+@pytest.mark.parametrize("name,case", _CORPUS_CASES["fail"].items(), ids=_CORPUS_CASES["fail"])
+def test_coupling_library_manifest_fail(name, case):
+    path = Path(_CORPUS) / name
+    driver, code = case["driver"], case["code"]
+    if driver == "validateSchema":
+        result = validate_text(path.read_text())
+        assert code in {e.code for e in result.schema_errors}
+    elif driver in ("load", "resolveSubsystemRefs"):
+        assert _err_code(lambda: load_path(path)) == code
+    elif driver in ("flatten", "flatten+validate"):
+        if case["site"] == "library":
+            harness = json.loads((Path(_CORPUS) / "assembly_import.esm").read_text())
+            harness["coupling"][0]["ref"] = "./" + name
+            file = load_document(harness, base_path=_CORPUS)
+        else:
+            file = load_path(path)
+        if endpoint := case.get("unresolved_endpoint"):
+            with pytest.raises(VariableMapUnresolvedEndpointError, match=re.escape(endpoint)):
+                flatten(file)
+        else:
+            assert _err_code(lambda: flatten(file)) == code
+        if driver == "flatten+validate":
+            errors = validate_text(path.read_text(), base_path=_CORPUS).structural_errors
+            assert code in {e.code for e in errors}
+    else:
+        pytest.fail(f"unknown fail driver {driver}")
 
 
 def test_relative_import_resolves_against_importing_document(monkeypatch, tmp_path):
