@@ -711,6 +711,16 @@ include("testutils.jl")  # TESTUTILS_REPO_ROOT + _require_fixture
                 end
             end
         end
+        @testset "inline reference parameter suffixes" begin
+            fixture = joinpath(TESTUTILS_REPO_ROOT, "tests", "valid", "inline_test_reference_unique_parameter_suffix.esm")
+            source = read(fixture, String)
+            @test isempty(validate(load_string(source)).structural_errors)
+            raw = JSON3.read(source, Dict{String, Any})
+            raw["models"]["R"] = raw["models"]["P"]["subsystems"]["sub"]
+            errors = validate(load_string(JSON3.write(raw))).structural_errors
+            @test [(e.error_type, e.path) for e in errors] ==
+                [("undefined_variable", "/models/P/tests/0/assertions/0/reference")]
+        end
         # esm-spec §8 (esm 1.0.0): a data source is not a coupling endpoint or a
         # scoped-name root, so a `variable_map` whose `from` is owned by a
         # `data_sources` key resolves to nothing.

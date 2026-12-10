@@ -612,6 +612,28 @@ fn test_inline_test_static_checks() {
     }
 }
 
+#[test]
+fn inline_reference_accepts_only_unique_parameter_suffixes() {
+    let source =
+        include_str!("../../../tests/valid/inline_test_reference_unique_parameter_suffix.esm");
+    let file = load_string(source).unwrap();
+    let result = validate(&file);
+    assert!(result.is_valid, "{:?}", result.structural_errors);
+
+    let mut doc: serde_json::Value = serde_json::from_str(source).unwrap();
+    doc["models"]["R"] = doc["models"]["P"]["subsystems"]["sub"].clone();
+    let file = load_string(&doc.to_string()).unwrap();
+    let result = validate(&file);
+    let [finding] = result.structural_errors.as_slice() else {
+        panic!(
+            "expected only the ambiguous reference to fail: {:?}",
+            result.structural_errors
+        );
+    };
+    assert_eq!(finding.code.as_str(), "undefined_variable");
+    assert_eq!(finding.path, "/models/P/tests/0/assertions/0/reference");
+}
+
 /// Every spelling the inline-test static checks must accept validates clean.
 #[test]
 fn test_inline_test_static_check_spellings_are_accepted() {

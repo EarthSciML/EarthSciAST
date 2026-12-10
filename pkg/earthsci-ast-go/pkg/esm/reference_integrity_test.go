@@ -317,6 +317,32 @@ func indexCorpus(t *testing.T, root string) map[string]string {
 	return index
 }
 
+func TestInlineReferenceAllowsOnlyUniqueParameterSuffixes(t *testing.T) {
+	path := filepath.Join("..", "..", "..", "..", "tests", "valid", "inline_test_reference_unique_parameter_suffix.esm")
+	source, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result := ValidateText(string(source)); !result.IsValid {
+		t.Fatalf("unique parameter suffix was rejected: %+v", result)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(source, &doc); err != nil {
+		t.Fatal(err)
+	}
+	models := doc["models"].(map[string]any)
+	models["R"] = models["P"].(map[string]any)["subsystems"].(map[string]any)["sub"]
+	ambiguous, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := ValidateText(string(ambiguous))
+	if len(result.StructuralErrors) != 1 || result.StructuralErrors[0].Path != "/models/P/tests/0/assertions/0/reference" ||
+		result.StructuralErrors[0].Code != ErrorUndefinedVariable {
+		t.Fatalf("ambiguous parameter suffix should report one finding: %+v", result)
+	}
+}
+
 // TestValidCorpusIsAccepted sweeps tests/valid RECURSIVELY and asserts the Go
 // binding accepts every fixture in it.
 //

@@ -53,9 +53,15 @@ function validate_reference_integrity(
             push!(scope, _indep_var(file))
             union!(scope, names.coordinates)
             union!(scope, names.injected)
+            reference_scope = nothing
             foreach_expression(rs, _pointer("", "reaction_systems", rs_name); subsystems = false) do e, at, kind
                 kind in _REFERENCE_CHECKED_SITES || return nothing
-                append!(errors, validate_expression_references(file, e, at; scope = scope))
+                if kind === :test_reference
+                    reference_scope === nothing && (reference_scope = union(scope, _declared_parameter_suffixes(file)))
+                    append!(errors, validate_expression_references(file, e, at; scope = reference_scope))
+                else
+                    append!(errors, validate_expression_references(file, e, at; scope))
+                end
                 return nothing
             end
         end
@@ -71,6 +77,17 @@ function validate_reference_integrity(
     append!(errors, _validate_imported_coupling_edges(file))
 
     return errors
+end
+
+# The runner uses the same NameTable suffix index for its flattened parameters.
+function _declared_parameter_suffixes(file::EsmFile)
+    replaced = Set{String}(entry.to for entry in file.coupling if entry isa CouplingVariableMap)
+    params = String[
+        name for (name, member) in _scoped_index(file).members
+            if !(name in replaced) && (member.kind === :parameter ||
+                (member.decl isa ModelVariable && member.decl.type === ParameterVariable))
+    ]
+    return Set{String}(suffix for (suffix, names) in NameTable(params).by_suffix if length(names) == 1)
 end
 
 # The document-wide name sets reference integrity scopes with, computed once
@@ -421,9 +438,15 @@ function _check_component_references!(
     # and each binding the body uses in an expression position. One bound to a
     # scalar field (`K_manifold => "planar"` filling a `manifold`) or to a
     # range's `from` is a literal, not a read (`_tpl_reads_binding`).
+    reference_scope = nothing
     foreach_expression(model, path; subsystems = false) do e, at, kind
         kind in _REFERENCE_CHECKED_SITES || return nothing
-        append!(errors, validate_expression_references(file, e, at; scope = scope, templates = templates))
+        if kind === :test_reference
+            reference_scope === nothing && (reference_scope = union(scope, _declared_parameter_suffixes(file)))
+            append!(errors, validate_expression_references(file, e, at; scope = reference_scope, templates))
+        else
+            append!(errors, validate_expression_references(file, e, at; scope, templates))
+        end
         return nothing
     end
     return errors

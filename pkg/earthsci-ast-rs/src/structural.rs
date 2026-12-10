@@ -467,6 +467,7 @@ impl<'a> ModelCtx<'a> {
     /// `tests[].assertions[].reference` (§6.6) — an analytic reference solution is
     /// an Expression over the model's symbols.
     fn check_test_reference_refs(&self, errors: &mut Vec<StructuralError>) {
+        let mut reference_names = None;
         for (t_idx, test) in self.model.tests.iter().flatten().enumerate() {
             for (a_idx, assertion) in test.assertions.iter().enumerate() {
                 // Only the inline analytic-Expression form names symbols; a
@@ -476,14 +477,28 @@ impl<'a> ModelCtx<'a> {
                 else {
                     continue;
                 };
-                self.check_refs(
+                let local_scoped = reference_names.get_or_insert_with(|| {
+                    let mut names =
+                        crate::reference_aliases::declared_parameter_suffixes(self.esm_file);
+                    names.extend(self.local_scoped.iter().cloned());
+                    names
+                });
+                let mut binders = HashSet::new();
+                collect_bound_symbols(reference, &mut binders);
+                let is_declared = |name: &str| self.defined_vars.declares(name);
+                let declared = NameScope::Set(&is_declared);
+                references_in_scope(
                     reference,
+                    &NameScope::WithSet(&declared, &binders),
+                    self.system_refs,
+                    local_scoped,
                     &format!(
                         "{}/tests/{t_idx}/assertions/{a_idx}/reference",
                         self.model_path
                     ),
                     0,
                     errors,
+                    &mut self.ref_walk(),
                 );
             }
         }
@@ -4588,6 +4603,7 @@ pub(crate) fn validate_reaction_system(
 
     // An inline test's assertion `reference` (§6.6) is the same site on a
     // reaction system as on a model.
+    let mut reference_names = None;
     for (t_idx, test) in rs.tests.iter().flatten().enumerate() {
         for (a_idx, assertion) in test.assertions.iter().enumerate() {
             let Some(crate::types::AssertionReference::Expression(reference)) =
@@ -4601,7 +4617,9 @@ pub(crate) fn validate_reaction_system(
                 reference,
                 &ref_scope,
                 system_refs,
-                &HashSet::new(),
+                reference_names.get_or_insert_with(|| {
+                    crate::reference_aliases::declared_parameter_suffixes(esm_file)
+                }),
                 &format!("{rs_path}/tests/{t_idx}/assertions/{a_idx}/reference"),
                 0,
                 errors,

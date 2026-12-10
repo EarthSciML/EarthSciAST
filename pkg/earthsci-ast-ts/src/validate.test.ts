@@ -10,6 +10,16 @@ import type { ValidationResult } from './validate.js'
 import { readFixture, REPO_ROOT } from './test-helpers.js'
 
 describe('Structural validation', () => {
+  it('accepts only unique global parameter suffixes in assertion references', () => {
+    const source = readFixture('valid', 'inline_test_reference_unique_parameter_suffix.esm')
+    expect(validateText(source).structural_errors).toEqual([])
+    const ambiguous = JSON.parse(source)
+    ambiguous.models.R = ambiguous.models.P.subsystems.sub
+    expect(validate(ambiguous).structural_errors.map(({ code, path }) => [code, path])).toEqual([
+      ['undefined_variable', '/models/P/tests/0/assertions/0/reference'],
+    ])
+  })
+
   it('should detect equation count mismatch', () => {
     const data = {
       esm: '1.0.0',
