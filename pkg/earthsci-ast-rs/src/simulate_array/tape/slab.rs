@@ -2,13 +2,13 @@
 //! slot of a finished program its storage.
 
 use super::ir::*;
-use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
+use std::collections::BTreeMap;
 
 /// Assign each slot a storage bucket. Cross-section-live slots (a CONST ramp
 /// read by the CONTINUOUS section every call) get dedicated storages; slots
-/// whose whole lifetime sits inside one section recycle storage greedily by
-/// element count (linear-scan last-use over the straight-line program —
+/// whose whole lifetime sits inside one section recycle storage greedily
+/// (linear-scan last-use over the straight-line program —
 /// conservative and sound under the structured `JmpIfZero` skips, which only
 /// ever shorten execution).
 ///
@@ -77,89 +77,42 @@ pub(super) fn color_slab(prog: &mut TapeProgram) {
         }
     }
 
-    // Persistence: read from a later section than the defining one.
-    let mut dedicated: Vec<bool> = vec![false; n_slots];
+    // Slots whose storage frees after instruction i: (i → slots).
+    let mut dying_at: Vec<Vec<u32>> = vec![Vec::new(); prog.instrs.len() + 1];
+    let mut dedicated = vec![false; n_slots];
     for s in 0..n_slots {
         if def[s] == usize::MAX {
             continue; // never defined (unused slot — possible after rollbacks)
         }
-        let def_sec = prog.section_of(def[s]);
-        let use_sec = prog.section_of(last_use[s].max(def[s]));
-        if use_sec > def_sec {
-            dedicated[s] = true;
+        let last = last_use[s].max(def[s]);
+        dedicated[s] = prog.section_of(last) > prog.section_of(def[s]);
+        if !dedicated[s] {
+            dying_at[last].push(s as u32);
         }
     }
 
-    // Storage assignment.
-    let mut storages: Vec<StorageDesc> = Vec::new();
-    // Free storages per element count (recycled class only).
-    let mut free: FxHashMap<usize, Vec<u32>> = FxHashMap::default();
-    // Slots whose storage frees after instruction i: (i → slots).
-    let mut dying_at: Vec<Vec<u32>> = vec![Vec::new(); prog.instrs.len() + 1];
-    for s in 0..n_slots {
-        if def[s] != usize::MAX && !dedicated[s] {
-            dying_at[last_use[s].max(def[s])].push(s as u32);
+    let exact = assign(prog, def, &dedicated, &dying_at, false);
+    // A lifted column program can have similarly sized temporaries on
+    // distinct vertical axes. Reuse a free storage across those sizes, but
+    // keep exact-size recycling when the greedy choice costs more space.
+    let mut sizes = exact.1.iter().filter(|st| !st.dedicated).map(|st| st.elems);
+    let (slot_storage, mut storages) = if sizes.next().is_some_and(|n| sizes.any(|m| m != n)) {
+        let flexible = assign(prog, def, &dedicated, &dying_at, true);
+        let elems = |storages: &[StorageDesc]| {
+            storages
+                .iter()
+                .fold(0usize, |total, st| total.saturating_add(st.elems))
+        };
+        if elems(&flexible.1) < elems(&exact.1) {
+            flexible
+        } else {
+            exact
         }
-    }
-
-    for i in 0..prog.instrs.len() {
-        // Aliasing hazard: a Gather/Region reads its source through shifted
-        // offsets while writing out — and a Fused group's outputs are written
-        // run-by-run while inputs may still be read at shifted offsets by
-        // later runs — so out must not reuse a source buffer freed by this
-        // very instruction. Release dying operands BEFORE allocating out only
-        // for alias-safe (index-aligned elementwise) instructions.
-        let alias_safe = prog.instrs[i].may_overwrite_source();
-        let mut defs_here: SmallVec<[SlotId; 2]> = SmallVec::new();
-        prog.instrs[i].for_each_def(&prog.slot_tables(), |o| {
-            if def[o as usize] == i {
-                defs_here.push(o);
-            }
-        });
-        if alias_safe {
-            for &s in &dying_at[i] {
-                let st = prog.tables.slots[s as usize].storage;
-                if st != u32::MAX {
-                    free.entry(storages[st as usize].elems)
-                        .or_default()
-                        .push(st);
-                }
-            }
-        }
-        for &o in &defs_here {
-            let desc = &prog.tables.slots[o as usize];
-            let elems = desc.elems();
-            let storage = if dedicated[o as usize] {
-                storages.push(StorageDesc {
-                    elems,
-                    offset: 0,
-                    cadence: desc.cadence,
-                    dedicated: true,
-                });
-                (storages.len() - 1) as u32
-            } else if let Some(st) = free.get_mut(&elems).and_then(|v| v.pop()) {
-                st
-            } else {
-                storages.push(StorageDesc {
-                    elems,
-                    offset: 0,
-                    cadence: desc.cadence,
-                    dedicated: false,
-                });
-                (storages.len() - 1) as u32
-            };
-            prog.tables.slots[o as usize].storage = storage;
-        }
-        if !alias_safe {
-            for &s in &dying_at[i] {
-                let st = prog.tables.slots[s as usize].storage;
-                if st != u32::MAX {
-                    free.entry(storages[st as usize].elems)
-                        .or_default()
-                        .push(st);
-                }
-            }
-        }
+    } else {
+        exact
+    };
+    for (slot, storage) in prog.tables.slots.iter_mut().zip(slot_storage) {
+        slot.storage = storage;
     }
 
     // Flat offsets + summary.
@@ -187,4 +140,97 @@ pub(super) fn color_slab(prog: &mut TapeProgram) {
         segment_elems,
         recycled_elems,
     };
+}
+
+/// Assign storage ids without changing their occupants' shapes. A recycled
+/// storage may grow while it is free, before offsets have been assigned.
+fn assign(
+    prog: &TapeProgram,
+    def: &[usize],
+    dedicated: &[bool],
+    dying_at: &[Vec<u32>],
+    flexible: bool,
+) -> (Vec<u32>, Vec<StorageDesc>) {
+    let tables = prog.slot_tables();
+    let mut slot_storage = vec![u32::MAX; def.len()];
+    let mut storages: Vec<StorageDesc> = Vec::new();
+    let mut free: BTreeMap<usize, Vec<u32>> = BTreeMap::new();
+    for (i, instr) in prog.instrs.iter().enumerate() {
+        let mut defs_here: SmallVec<[SlotId; 2]> = SmallVec::new();
+        instr.for_each_def(&tables, |o| {
+            if def[o as usize] == i {
+                defs_here.push(o);
+            }
+        });
+        // An index-aligned instruction may overwrite a source of the same
+        // logical size as its output. Keep deaths at this instruction
+        // separate from the earlier free storages, where any size can fit.
+        let alias_safe = instr.may_overwrite_source();
+        let mut dying: SmallVec<[SlotId; 4]> = dying_at[i]
+            .iter()
+            .copied()
+            .filter(|&s| !alias_safe || def[s as usize] != i)
+            .collect();
+        for &o in &defs_here {
+            let o = o as usize;
+            let desc = &prog.tables.slots[o];
+            let elems = desc.elems();
+            let reusable = if dedicated[o] {
+                None
+            } else {
+                let source = if alias_safe {
+                    dying
+                        .iter()
+                        .rposition(|&s| prog.tables.slots[s as usize].elems() == elems)
+                        .map(|j| slot_storage[dying.remove(j) as usize])
+                } else {
+                    None
+                };
+                source.or_else(|| take_free(&mut free, elems, flexible))
+            };
+            slot_storage[o] = if let Some(st) = reusable {
+                let capacity = &mut storages[st as usize].elems;
+                *capacity = (*capacity).max(elems);
+                st
+            } else {
+                let st = storages.len() as u32;
+                storages.push(StorageDesc {
+                    elems,
+                    offset: 0,
+                    cadence: desc.cadence,
+                    dedicated: dedicated[o],
+                });
+                st
+            };
+        }
+        for s in dying {
+            let st = slot_storage[s as usize];
+            free.entry(storages[st as usize].elems)
+                .or_default()
+                .push(st);
+        }
+    }
+    (slot_storage, storages)
+}
+
+fn take_free(free: &mut BTreeMap<usize, Vec<u32>>, elems: usize, flexible: bool) -> Option<u32> {
+    let size = if flexible {
+        // First try the smallest sufficient storage. Otherwise grow the
+        // largest free one, paying the least additional capacity.
+        *free
+            .range(elems..)
+            .next()
+            .or_else(|| free.last_key_value())?
+            .0
+    } else {
+        elems
+    };
+    let std::collections::btree_map::Entry::Occupied(mut bucket) = free.entry(size) else {
+        return None;
+    };
+    let storage = bucket.get_mut().pop();
+    if flexible && bucket.get().is_empty() {
+        bucket.remove();
+    }
+    storage
 }

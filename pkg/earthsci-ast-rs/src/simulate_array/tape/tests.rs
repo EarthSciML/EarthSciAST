@@ -979,6 +979,9 @@ fn coloring_invariants() {
     let mut recycled_any = false;
     for (st, slots) in by_storage {
         let sd = &prog.slab.storages[st as usize];
+        for &s in &slots {
+            assert!(prog.tables.slots[s].elems() <= sd.elems);
+        }
         if sd.dedicated {
             assert_eq!(slots.len(), 1, "dedicated storage {st} shared");
             continue;
@@ -992,11 +995,19 @@ fn coloring_invariants() {
             for &b in &slots[ai + 1..] {
                 let (a0, a1) = (def[a], last[a].max(def[a]));
                 let (b0, b1) = (def[b], last[b].max(def[b]));
-                let overlap = a0.max(b0) < a1.min(b1);
-                assert!(
-                    !overlap,
-                    "storage {st}: slots {a} [{a0},{a1}] and {b} [{b0},{b1}] overlap"
-                );
+                let (last, first, end, start) = if a0 <= b0 {
+                    (a, b, a1, b0)
+                } else {
+                    (b, a, b1, a0)
+                };
+                assert!(end <= start, "storage {st}: slots {a} and {b} overlap");
+                if end == start {
+                    assert!(prog.instrs[start].may_overwrite_source());
+                    assert_eq!(
+                        prog.tables.slots[last].elems(),
+                        prog.tables.slots[first].elems()
+                    );
+                }
             }
         }
     }
@@ -1004,6 +1015,60 @@ fn coloring_invariants() {
     // Slab totals agree with the storage list.
     let sum: usize = prog.slab.storages.iter().map(|s| s.elems).sum();
     assert_eq!(sum, prog.slab.total_elems);
+}
+
+/// Successive rules over two vertical grids can share a buffer even though
+/// their lifted array shapes differ. Both tapes still agree with the oracle.
+#[test]
+fn coloring_recycles_different_column_sizes() {
+    let nx = 8;
+    let ny = 6;
+    let rhs = |var: &str, axis: &str, levels: usize| {
+        json!({"op": "faq", "args": [], "output_idx": ["x", "y", axis],
+            "ranges": {"x": [1, nx], "y": [1, ny], (axis): [1, levels]},
+            "expr": {"op": "sin", "args": [ix(var, vec![json!("x"), json!("y"), json!(axis)])]}})
+    };
+    let doc = json!({
+        "esm": "2.0.0",
+        "metadata": {"name": "tape_column_sizes"},
+        "index_sets": {
+            "x": {"kind": "interval", "size": nx},
+            "y": {"kind": "interval", "size": ny},
+            "layer": {"kind": "interval", "size": 4},
+            "level": {"kind": "interval", "size": 5}
+        },
+        "models": {"M": {
+            "variables": {
+                "u": {"type": "unknown", "shape": ["x", "y", "layer"]},
+                "v": {"type": "unknown", "shape": ["x", "y", "level"]}
+            },
+            "equations": [
+                {"lhs": {"op": "D", "args": ["u"], "wrt": "t"}, "rhs": rhs("u", "layer", 4)},
+                {"lhs": {"op": "D", "args": ["v"], "wrt": "t"}, "rhs": rhs("v", "level", 5)}
+            ]
+        }}
+    });
+    // Inspect the unfused build too: fusion may eliminate a buffer entirely.
+    let compiled = compile(doc.clone());
+    let (prog, _) = taped(compiled.build_tape_opts(&HashSet::new(), None));
+    let mut sizes_by_storage: HashMap<u32, HashSet<usize>> = HashMap::new();
+    for slot in &prog.tables.slots {
+        if slot.storage != u32::MAX {
+            sizes_by_storage
+                .entry(slot.storage)
+                .or_default()
+                .insert(slot.elems());
+        }
+    }
+    assert_eq!(
+        sizes_by_storage
+            .values()
+            .filter(|sizes| sizes.contains(&(nx * ny * 4)) && sizes.contains(&(nx * ny * 5)))
+            .count(),
+        2
+    );
+    assert_eq!(prog.slab.recycled_elems, 2 * nx * ny * 5);
+    ab_check(doc, -2.0, 2.0);
 }
 
 /// Value numbering must collapse a subtree repeated within one scope to ONE
