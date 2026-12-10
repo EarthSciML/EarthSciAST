@@ -28,7 +28,7 @@ from earthsci_ast.numpy_interpreter import (
     _compile_expr,
     eval_expr,
 )
-from earthsci_ast.parse import load_path
+from earthsci_ast.parse import load_string
 from earthsci_ast.problem import ReturnCode, esm_problem, solve
 
 _ROOT = Path(__file__).resolve().parents[3] / "tests" / "conformance" / "const_array_gather_bounds"
@@ -78,9 +78,21 @@ class _RefreshedColumn(_FixedColumn):
         return np.full(4, 2.0)
 
 
+def _supplied_column_problem():
+    fixture = _ROOT / "fixtures" / "broadcast_parameter_1d_past_end.esm"
+    doc = json.loads(fixture.read_text())
+    param = doc["models"]["M"]["variables"]["p"]
+    param.pop("default")
+    param["update"] = {"kind": "data", "source": "src", "from": {"file_variable": "p"}}
+    doc["data_sources"] = {
+        "src": {"kind": "static", "source": {"url_template": "unused.parquet"}}
+    }
+    return load_string(json.dumps(doc))
+
+
 @pytest.mark.parametrize("source", ["caller", "provider"])
 def test_fixed_problem_inputs_get_const_bounds(source: str) -> None:
-    file = load_path(_ROOT / "fixtures" / "broadcast_parameter_1d_past_end.esm")
+    file = _supplied_column_problem()
     if source == "caller":
         kwargs = {"const_arrays": {"M.p": np.ones(4)}}
     else:
@@ -91,7 +103,7 @@ def test_fixed_problem_inputs_get_const_bounds(source: str) -> None:
 
 def test_refreshed_problem_input_is_not_const() -> None:
     pytest.importorskip("scipy")
-    file = load_path(_ROOT / "fixtures" / "broadcast_parameter_1d_past_end.esm")
+    file = _supplied_column_problem()
     problem = esm_problem(file, (0.0, 1.0), providers={"M.p": _RefreshedColumn()})
     result = solve(problem, alg="RK45")
     assert result.retcode is ReturnCode.Failure

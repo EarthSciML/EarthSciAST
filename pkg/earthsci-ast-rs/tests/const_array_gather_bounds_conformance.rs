@@ -111,7 +111,17 @@ fn fixed_problem_inputs_get_const_bounds() {
     let path = common::repo_fixture(
         "conformance/const_array_gather_bounds/fixtures/broadcast_parameter_1d_past_end.esm",
     );
-    let file = load_string(&fs::read_to_string(path).unwrap()).expect("fixture loads");
+    let text = fs::read_to_string(path).unwrap();
+    let mut doc: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let p = &mut doc["models"]["M"]["variables"]["p"];
+    p.as_object_mut().unwrap().remove("default");
+    p["update"] = serde_json::json!({
+        "kind": "data", "source": "src", "from": {"file_variable": "p"}
+    });
+    doc["data_sources"] = serde_json::json!({
+        "src": {"kind": "static", "source": {"url_template": "unused.parquet"}}
+    });
+    let file = load_string(&doc.to_string()).expect("fixture loads");
     for compiler in [Compiler::Interpreter, Compiler::Native] {
         for mut opts in [
             ProblemOptions {
