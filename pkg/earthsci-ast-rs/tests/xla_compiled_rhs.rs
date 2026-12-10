@@ -726,7 +726,10 @@ fn scan_lowering_is_flat_in_the_scanned_length() {
 /// contracted one (a cumulative integral onto the `N + 1` interfaces, and
 /// windows that start below or end inside the `N` terms) lowers as one
 /// running fold plus a gather of its entries, never the filtered triangular
-/// box, and the program agrees with the native tape bit for bit. The four
+/// box. The native tape agrees with the interpreter bit for bit, and the
+/// program with the native tape within the `reduction` tolerance class: XLA
+/// does not pin how each term's product and the running sum round (with the
+/// program stored column-major they come out a few ulps apart). The four
 /// windows cover both directions, both inclusivities, both operand orders
 /// (`m < k` and `k >= m`), and output rows whose window is empty, which read
 /// the gather's `+0.0`.
@@ -831,11 +834,16 @@ fn offset_prefix_scans_lower_and_match_native() {
         let want = native.eval(&u, 0.0);
         let oracle = oracle(&compiled, &params).eval(&u, 0.0);
         let got = program.eval(&u, &pv, 0.0).expect("compiled eval");
+        let scale = want.iter().fold(0.0f64, |m, v| m.max(v.abs()));
         for (i, ((g, w), o)) in got.iter().zip(&want).zip(&oracle).enumerate() {
             assert_eq!(
-                (g.to_bits(), w.to_bits()),
-                (w.to_bits(), o.to_bits()),
-                "seed {seed} tendency {i}: compiled {g:e}, native {w:e}, interpreter {o:e}"
+                w.to_bits(),
+                o.to_bits(),
+                "seed {seed} tendency {i}: native {w:e}, interpreter {o:e}"
+            );
+            assert!(
+                (g - w).abs() <= 1e-14 * scale + 1e-11 * w.abs(),
+                "seed {seed} tendency {i}: compiled {g:e}, native {w:e}"
             );
         }
     }
