@@ -79,7 +79,7 @@
 use super::super::{ArrayCompiled, BinCode, UnCode, VarShape};
 use super::ir::*;
 use ndarray::ArrayD;
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::rc::Rc;
@@ -93,6 +93,15 @@ use xla::{ArrayElement, ElementType, PrimitiveType, XlaBuilder, XlaComputation, 
 /// is lowered as a bisection ([`Emitter::count_search`]) rather than as one
 /// comparison per key.
 const COUNT_SEARCH_MIN: usize = 64;
+
+/// The most keys one compare-and-sum of an [`Instr::Count`] spans; a longer
+/// window is counted in chunks of at most this many, whose integer counts are
+/// added (exact in any order, so the same count bit for bit).
+///
+/// XLA:CPU's row reduction is several times slower per key once the reduced
+/// axis is longer than 32, and a longer window counted in chunks of 32 costs
+/// about what its keys would at 32 each.
+const COUNT_LINEAR_CHUNK: usize = 32;
 
 const RECURRENCE_REFUSAL: &str = "a causal self-reference (recurrence, esm-spec §4.3.1.1) is a \
      sequential sweep whose self-read fails closed at run time; this emitter lowers neither \
@@ -901,8 +910,12 @@ struct Emitter<'a> {
     lazy: Option<RefCell<LazyState>>,
     /// Subset form: the `du` blocks the root carries, in output order.
     outputs: Vec<(usize, usize)>,
-    /// Hoisted constant slots whose every value is `+0.0`.
-    zero_hoisted: HashSet<SlotId>,
+    /// Hoisted slots that hold one value everywhere, by that value: what
+    /// [`Self::uniform_value`] reads for a slot [`hoist`] evaluated.
+    uniform_hoisted: HashMap<SlotId, f64>,
+    /// Every instruction defining each slot, by slot ([`Instr::for_each_def`]),
+    /// built on the first [`Self::uniform_value`] query.
+    defs_by_slot: OnceCell<Vec<Vec<u32>>>,
 }
 
 /// The state blocks of a subset-form program, made as they are first read.
@@ -1025,7 +1038,8 @@ impl<'a> Emitter<'a> {
             branch_depth: 0,
             lazy: None,
             outputs: Vec::new(),
-            zero_hoisted: HashSet::new(),
+            uniform_hoisted: HashMap::new(),
+            defs_by_slot: OnceCell::new(),
         };
         if subset {
             let next = base + 2 + i64::from(em.forcing_param.is_some());
@@ -1595,8 +1609,19 @@ impl<'a> Emitter<'a> {
                 let av = self.operand(a)?;
                 let bv = self.operand(b)?;
                 let av = self.to_shape(&av, &dims)?;
-                let bv = self.to_shape(&bv, &dims)?;
-                let v = self.bin(*op, &av, &bv)?;
+                // `x ^ c` for a constant `c` that has an exact spelling in
+                // multiplies and square roots, instead of XLA's `power` (a
+                // scalar libm call per element on the CPU).
+                let planned = match op {
+                    BinCode::Pow => self.uniform_operand(b).and_then(super::xla_pow::plan),
+                    _ => None,
+                };
+                let v = if let Some(p) = planned {
+                    self.wrap(super::xla_pow::emit(&av, p), "pow by a constant")?
+                } else {
+                    let bv = self.to_shape(&bv, &dims)?;
+                    self.bin(*op, &av, &bv)?
+                };
                 self.define(*out, v);
             }
             Instr::Un { op, a, out } => {
@@ -1914,23 +1939,56 @@ impl<'a> Emitter<'a> {
                     self.define(*out, v);
                     return Ok(());
                 }
-                let mut wide: Vec<i64> = dims.iter().map(|&d| d as i64).collect();
-                wide.push(n as i64);
                 let keep: Vec<i64> = (0..dims.len() as i64).collect();
-                let qb = self.wrap(q.broadcast_in_dim(&wide, &keep), "count: broadcast query")?;
-                let ab = self.wrap(
-                    win.broadcast_in_dim(&wide, &[dims.len() as i64]),
-                    "count: broadcast axis",
-                )?;
-                let pred = match rel {
-                    CountRel::Le => ab.le(&qb),
-                    CountRel::Lt => ab.lt(&qb),
-                    CountRel::Ge => ab.ge(&qb),
-                    CountRel::Gt => ab.gt(&qb),
+                let mut total: Option<XlaOp> = None;
+                let mut c0 = 0usize;
+                while c0 < n {
+                    let c1 = (c0 + COUNT_LINEAR_CHUNK).min(n);
+                    let part = if c0 == 0 && c1 == n {
+                        win.clone()
+                    } else {
+                        self.wrap(
+                            win.slice_in_dim(c0 as i64, c1 as i64, 1, 0),
+                            "count: key chunk",
+                        )?
+                    };
+                    let mut wide: Vec<i64> = dims.iter().map(|&d| d as i64).collect();
+                    wide.push((c1 - c0) as i64);
+                    let qb =
+                        self.wrap(q.broadcast_in_dim(&wide, &keep), "count: broadcast query")?;
+                    let ab = self.wrap(
+                        part.broadcast_in_dim(&wide, &[dims.len() as i64]),
+                        "count: broadcast axis",
+                    )?;
+                    let pred = match rel {
+                        CountRel::Le => ab.le(&qb),
+                        CountRel::Lt => ab.lt(&qb),
+                        CountRel::Ge => ab.ge(&qb),
+                        CountRel::Gt => ab.gt(&qb),
+                    };
+                    let pred = self.wrap(pred, "count: compare")?;
+                    let ones = self.wrap(pred.convert(PrimitiveType::S32), "count: pred -> s32")?;
+                    let c =
+                        self.wrap(ones.reduce_sum(&[dims.len() as i64], false), "count: sum")?;
+                    total = Some(match total {
+                        None => c,
+                        Some(t) => self.wrap(t.add_(&c), "count: add chunk")?,
+                    });
+                    c0 = c1;
+                }
+                let c = match total {
+                    Some(c) => c,
+                    None => self.wrap(
+                        self.b.c0(0i32).and_then(|z| {
+                            if dims.is_empty() {
+                                Ok(z)
+                            } else {
+                                z.broadcast(&dims.iter().map(|&d| d as i64).collect::<Vec<_>>())
+                            }
+                        }),
+                        "count: empty window",
+                    )?,
                 };
-                let pred = self.wrap(pred, "count: compare")?;
-                let ones = self.wrap(pred.convert(PrimitiveType::S32), "count: pred -> s32")?;
-                let c = self.wrap(ones.reduce_sum(&[dims.len() as i64], false), "count: sum")?;
                 let v = self.wrap(c.convert(PrimitiveType::F64), "count: s32 -> f64")?;
                 self.define(*out, v);
             }
@@ -2172,7 +2230,8 @@ impl<'a> Emitter<'a> {
             branch_depth: self.branch_depth,
             lazy: None,
             outputs: Vec::new(),
-            zero_hoisted: HashSet::new(),
+            uniform_hoisted: HashMap::new(),
+            defs_by_slot: OnceCell::new(),
         };
         if let Some(h) = hoisted {
             sub.define_hoisted(&h)?;
@@ -2198,9 +2257,6 @@ impl<'a> Emitter<'a> {
             // columns) enters as a literal of its natural shape broadcast to
             // the box, which XLA fuses into its readers, rather than as a
             // box-sized literal every call streams through memory.
-            if values.iter().all(|v| v.to_bits() == 0) {
-                self.zero_hoisted.insert(*slot);
-            }
             let (natural, keep) = narrow_constant(values, &dims);
             let lit = if keep.len() == dims.len() {
                 self.wrap(
@@ -2219,50 +2275,88 @@ impl<'a> Emitter<'a> {
                 )?
             };
             self.define(*slot, lit);
+            if let Some(&v0) = values.first() {
+                if values.iter().all(|v| v.to_bits() == v0.to_bits()) {
+                    self.uniform_hoisted.insert(*slot, v0);
+                }
+            }
         }
         self.hoisted = h.slots.clone();
         Ok(())
     }
 
-    /// Whether `slot` is `+0.0` everywhere at build time: a hoisted constant
-    /// of zeros, or a slot whose every definition (a branch's arms each
-    /// define it) is a fill or copy of a literal `+0.0` or of such a slot,
-    /// or an all-zero literal array. A slot any other instruction defines
-    /// (a fused group, sweep or lane block among them) is not, nor is one
-    /// reached again along a chain of copies.
-    fn is_zero_slot(&self, slot: SlotId) -> bool {
-        self.is_zero_slot_from(slot, &mut HashSet::new())
+    /// The one value `slot` holds in every element on every call, when the
+    /// build can prove it: `None` unless every instruction defining the slot
+    /// (each arm of a branch defines it once) gives the same value, bit for
+    /// bit (so `-0.0` and `+0.0` differ, and a NaN matches only itself), as
+    ///
+    /// * a hoisted constant, or a literal array, whose elements all hold it;
+    /// * a fill or copy of a literal or of such a slot, or a negation of one;
+    /// * a `select` between two such operands holding it (the phi a branch's
+    ///   arms leave).
+    ///
+    /// A slot defined by anything else (a sweep, lane or fused group among
+    /// them) holds no proven value. The chain of slots followed is cut off
+    /// at a fixed depth, which also ends a cycle of copies.
+    ///
+    /// Spells `x ^ c` for a constant `c` ([`super::xla_pow`]); "this slot is
+    /// `+0.0` everywhere" is `uniform_value(slot).is_some_and(|v| v.to_bits()
+    /// == 0)`.
+    fn uniform_value(&self, slot: SlotId) -> Option<f64> {
+        self.uniform_slot_at(slot, 0)
     }
 
-    fn is_zero_slot_from(&self, slot: SlotId, seen: &mut HashSet<SlotId>) -> bool {
-        if self.zero_hoisted.contains(&slot) {
-            return true;
+    /// [`Self::uniform_value`] of an operand: a literal's own value, or its
+    /// slot's; `None` for state, parameters and time.
+    fn uniform_operand(&self, op: &Operand) -> Option<f64> {
+        match op {
+            Operand::Lit(v) => Some(*v),
+            Operand::Slot(s) => self.uniform_value(*s),
+            _ => None,
         }
-        if !seen.insert(slot) {
-            return false;
+    }
+
+    fn uniform_slot_at(&self, slot: SlotId, depth: usize) -> Option<f64> {
+        const MAX_DEPTH: usize = 8;
+        if let Some(v) = self.uniform_hoisted.get(&slot) {
+            return Some(*v);
         }
-        let tables = self.prog.slot_tables();
-        let mut defs = Vec::new();
-        for ins in &self.prog.instrs {
-            let mut defines = false;
-            ins.for_each_def(&tables, |s| defines |= s == slot);
-            if defines {
-                defs.push(ins);
+        if depth > MAX_DEPTH {
+            return None;
+        }
+        let defs = self.defs_by_slot.get_or_init(|| {
+            let tables = self.prog.slot_tables();
+            let mut defs = vec![Vec::new(); self.prog.tables.slots.len()];
+            for (pc, ins) in self.prog.instrs.iter().enumerate() {
+                ins.for_each_def(&tables, |s| defs[s as usize].push(pc as u32));
             }
+            defs
+        });
+        let same = |x: f64, y: f64| (x.to_bits() == y.to_bits()).then_some(x);
+        let next = |o: &Operand| match o {
+            Operand::Lit(v) => Some(*v),
+            Operand::Slot(s) => self.uniform_slot_at(*s, depth + 1),
+            _ => None,
+        };
+        let mut found: Option<f64> = None;
+        for &pc in defs.get(slot as usize)? {
+            let v = match &self.prog.instrs[pc as usize] {
+                Instr::Fill { v, .. } | Instr::Copy { a: v, .. } => next(v)?,
+                Instr::Neg { a, .. } => -next(a)?,
+                Instr::Select { a, b, .. } => same(next(a)?, next(b)?)?,
+                Instr::ConstArray { data, .. } => {
+                    let vals = &self.prog.tables.const_data[*data as usize].values;
+                    let v0 = *vals.first()?;
+                    vals.iter().try_fold(v0, |v, &w| same(v, w))?
+                }
+                _ => return None,
+            };
+            found = Some(match found {
+                None => v,
+                Some(f) => same(f, v)?,
+            });
         }
-        !defs.is_empty()
-            && defs.into_iter().all(|ins| match ins {
-                Instr::Fill { v, .. } | Instr::Copy { a: v, .. } => match v {
-                    Operand::Lit(x) => x.to_bits() == 0,
-                    Operand::Slot(s) => self.is_zero_slot_from(*s, seen),
-                    _ => false,
-                },
-                Instr::ConstArray { data, .. } => self.prog.tables.const_data[*data as usize]
-                    .values
-                    .iter()
-                    .all(|v| v.to_bits() == 0),
-                _ => false,
-            })
+        found
     }
 
     fn define(&mut self, slot: SlotId, v: XlaOp) {
@@ -2746,7 +2840,10 @@ impl<'a> Emitter<'a> {
         // written leaves it out of the output (the host zeroes it), so a
         // document that writes `D(x) = 0` for the states it does not advance
         // moves none of them.
-        if self.lazy.is_some() && self.blocks[vi].is_none() && self.is_zero_slot(w.slot) {
+        if self.lazy.is_some()
+            && self.blocks[vi].is_none()
+            && self.uniform_value(w.slot).is_some_and(|v| v.to_bits() == 0)
+        {
             return Ok(());
         }
         let cur = match &self.blocks[vi] {

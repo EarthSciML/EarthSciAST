@@ -106,6 +106,8 @@ mod xla_template_tests;
 // in the list because it is the only optional one.
 #[cfg(feature = "xla")]
 pub mod xla_emit;
+#[cfg(feature = "xla")]
+mod xla_pow;
 
 /// The A/B seam of the compiler rewrites ([`crate::ProblemOptions::rewrites`]).
 #[doc(hidden)]
