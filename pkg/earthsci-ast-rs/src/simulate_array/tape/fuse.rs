@@ -692,21 +692,36 @@ pub(super) fn sunk_gather_fuses(
     if gather_fold(&prog.tables.plans[plan as usize], shape).is_none() {
         return false;
     }
-    readers.iter().all(|&r| {
-        let r = r as usize;
-        let ins = &prog.instrs[r];
-        let arith = matches!(
-            ins,
-            Instr::Bin { .. } | Instr::Un { .. } | Instr::Neg { .. } | Instr::Select { .. }
-        );
-        arith
-            && !chained[r]
-            && prec_at(prog, r) == prec_at(prog, ix)
-            && ins.out().is_some_and(|o| {
-                !prog.tables.slots[o as usize].scalar
-                    && prog.tables.slots[o as usize].shape == *shape
-            })
-    })
+    let prec = prec_at(prog, ix);
+    readers
+        .iter()
+        .all(|&r| arith_reader_fuses(prog, chained, r as usize, shape, prec))
+}
+
+/// Whether instruction `r`, reading a broadcast of box `shape` defined at
+/// precision `prec`, is arithmetic over that box that joins the fused group
+/// the broadcast folds into as an input (the reader half of
+/// [`sunk_gather_fuses`], which `super::narrow` asks of each reader too). Any
+/// other reader (a `DyWrite`, a reduction, a scan, a table read, an
+/// instruction of a segmented-reduction chain) reads the broadcast's
+/// materialized box. `chained` is [`chained_tuple_instrs`] of `prog`.
+pub(super) fn arith_reader_fuses(
+    prog: &TapeProgram,
+    chained: &[bool],
+    r: usize,
+    shape: &[usize],
+    prec: Option<Precision>,
+) -> bool {
+    let ins = &prog.instrs[r];
+    matches!(
+        ins,
+        Instr::Bin { .. } | Instr::Un { .. } | Instr::Neg { .. } | Instr::Select { .. }
+    ) && !chained[r]
+        && prec_at(prog, r) == prec
+        && ins.out().is_some_and(|o| {
+            !prog.tables.slots[o as usize].scalar
+                && prog.tables.slots[o as usize].shape.as_slice() == shape
+        })
 }
 
 /// A gather plan is foldable as a shifted read when it is a pure constant
@@ -2706,7 +2721,10 @@ fn fuse_section(fx: &mut FuseCtx, range: std::ops::Range<usize>) {
             let out_desc = &prog.tables.slots[*out as usize];
             // A narrow subscript (`super::narrow`), read with stride 0 along
             // its extent-1 axes, is not an aligned input: the gather runs
-            // on its own.
+            // on its own. A safety net only: `narrow` never narrows a
+            // subscript whose gather `folded_index_of` would fold, so
+            // nothing it produces reaches this test; it keeps a later pass
+            // that did from folding a misaligned subscript.
             let idx_aligned = match idx {
                 Operand::Slot(s) => {
                     let d = &prog.tables.slots[*s as usize];

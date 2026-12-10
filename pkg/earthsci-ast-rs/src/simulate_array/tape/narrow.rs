@@ -45,9 +45,6 @@ use super::fuse;
 use super::ir::*;
 use smallvec::SmallVec;
 
-/// How much smaller the narrow copy must be than the full box.
-const MIN_NARROW_RATIO: usize = 4;
-
 /// Per-axis variation masks are `u32` bit sets; deeper boxes are left alone.
 const MAX_RANK: usize = 16;
 
@@ -227,6 +224,7 @@ pub(super) fn narrow_const_broadcasts(prog: &mut TapeProgram) {
             continue;
         }
         let def = du.first_def[s];
+        let def_prec = fuse::prec_at(prog, def);
         if def >= cont.start || guarded[def] {
             continue;
         }
@@ -242,7 +240,9 @@ pub(super) fn narrow_const_broadcasts(prog: &mut TapeProgram) {
             .collect();
         let n_full = d.elems();
         let n_narrow: usize = narrow.iter().product();
-        if n_full < MIN_NARROW_RATIO * n_narrow.max(1) {
+        // The narrow copy must be as much smaller than the full box as a
+        // broadcast `super::sink` moves must be larger than its source.
+        if n_full < super::sink::MIN_BROADCAST_RATIO * n_narrow.max(1) {
             continue;
         }
         let sid = s as SlotId;
@@ -282,18 +282,11 @@ pub(super) fn narrow_const_broadcasts(prog: &mut TapeProgram) {
             let ins = &prog.instrs[rd];
             match ins {
                 // Only a reader whose broadcast fusion folds as an input
-                // (`fuse::sunk_gather_fuses`, which `super::sink` asks of
-                // it): any other would materialize the broadcast's full box
-                // for itself alone, in place of the shared full value.
-                Instr::Bin { out, .. }
-                | Instr::Un { out, .. }
-                | Instr::Neg { out, .. }
-                | Instr::Select { out, .. }
-                    if bcast_folds
-                        && prog.tables.slots[*out as usize].shape == d.shape
-                        && !prog.tables.slots[*out as usize].scalar
-                        && !chained[rd]
-                        && fuse::prec_at(prog, rd) == fuse::prec_at(prog, def) =>
+                // (the rule `super::sink` asks of its readers too): any other
+                // would materialize the broadcast's full box for itself
+                // alone, in place of the shared full value.
+                _ if bcast_folds
+                    && fuse::arith_reader_fuses(prog, &chained, rd, &d.shape, def_prec) =>
                 {
                     arith.push(rd)
                 }
