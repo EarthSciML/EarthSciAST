@@ -2670,10 +2670,7 @@ function namespaceEventTrigger(
 }
 
 /**
- * Collect the file's events, dot-namespacing references that unambiguously match
- * a known state variable or parameter. A component's events are not tagged with
- * their source system in the file's flat event view, so the rewrite is by bare
- * name — first match wins.
+ * Collect the file's events, resolving references in their declaring scopes.
  */
 function namespaceEvents(file: EsmFile, flat: FlattenedSystem): void {
   const varToNamespaced: Record<string, string> = {}
@@ -2706,35 +2703,50 @@ function namespaceEvents(file: EsmFile, flat: FlattenedSystem): void {
     bind(gone.slice(gone.lastIndexOf('.') + 1), survivor)
   }
 
-  const components: Array<Model | ReactionSystem> = []
-  for (const c of Object.values(file.models ?? {})) {
-    if (!isSubsystemRef(c)) components.push(c as Model)
-  }
-  for (const c of Object.values(file.reaction_systems ?? {})) {
-    if (!isSubsystemRef(c)) components.push(c as ReactionSystem)
-  }
-
-  for (const component of components) {
+  const allNames = [
+    ...Object.keys(flat.stateVariables),
+    ...Object.keys(flat.parameters),
+    ...Object.keys(flat.observedVariables),
+  ]
+  function collect(component: Model | ReactionSystem, owner: string): void {
+    const scope = { ...varToNamespaced }
+    const prefix = owner + '.'
+    if (component.discrete_events?.length || component.continuous_events?.length) {
+      for (const [gone, survivor] of Object.entries(flat.metadata.mergedVariableRenames)) {
+        if (gone.startsWith(prefix)) scope[gone.slice(prefix.length)] = survivor
+      }
+      for (const name of allNames) {
+        if (name.startsWith(prefix)) scope[name.slice(prefix.length)] = name
+      }
+    }
     for (const event of component.discrete_events ?? []) {
       flat.discreteEvents.push({
         ...event,
-        trigger: namespaceEventTrigger(event.trigger, varToNamespaced),
-        affects: namespaceEventAffects(event.affects, varToNamespaced),
+        trigger: namespaceEventTrigger(event.trigger, scope),
+        affects: namespaceEventAffects(event.affects, scope),
       })
     }
     for (const event of component.continuous_events ?? []) {
       const next: ContinuousEvent = {
         ...event,
-        conditions: event.conditions.map((c) => substitute(c, varToNamespaced) as Expression) as [
+        conditions: event.conditions.map((c) => substitute(c, scope) as Expression) as [
           Expression,
           ...Expression[],
         ],
-        affects: namespaceEventAffects(event.affects, varToNamespaced),
+        affects: namespaceEventAffects(event.affects, scope),
       }
       if (event.affect_neg !== undefined && event.affect_neg !== null) {
-        next.affect_neg = namespaceEventAffects(event.affect_neg, varToNamespaced)
+        next.affect_neg = namespaceEventAffects(event.affect_neg, scope)
       }
       flat.continuousEvents.push(next)
+    }
+    for (const [key, child] of Object.entries(component.subsystems ?? {})) {
+      if (!isSubsystemRef(child)) collect(child as Model | ReactionSystem, prefix + key)
+    }
+  }
+  for (const table of [file.models, file.reaction_systems]) {
+    for (const [name, component] of Object.entries(table ?? {})) {
+      if (!isSubsystemRef(component)) collect(component as Model | ReactionSystem, name)
     }
   }
 }

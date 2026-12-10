@@ -369,6 +369,11 @@ CASES: list[tuple[str, str, str]] = [
         "reaction_system_discrete_event",
         "conformance/unsupported_construct/fixtures/discrete_event_on_a_reaction_system.esm",
     ),
+    (
+        "events",
+        "nested_event_scopes",
+        "conformance/flatten/fixtures/nested_event_scopes.esm",
+    ),
     # --- field_ics: deferred `ic` equations (esm-spec §11.4.1) ---------------
     # Also the richest loader_fields / lifted_shapes case in the tree.
     (

@@ -3573,11 +3573,6 @@ fn build_model_block(
     // Order matters and is the oracle's: the parent's own tables first, the
     // subsystems' appended in declaration order.
     //
-    // EVENTS ARE DELIBERATELY NOT lifted: the document's event view aggregates
-    // only TOP-LEVEL components' events (parse.py's `EsmFile.events`), so a
-    // subsystem-owned event is not part of the flattened system in any
-    // binding. Folding them in here would make Rust the outlier.
-    //
     // A `{ "ref": … }` entry is not a subsystem to lower: reference resolution
     // runs before flattening, so one still unresolved contributes nothing.
     for (sub_name, sub_model) in model.inline_subsystems() {
@@ -3587,6 +3582,8 @@ fn build_model_block(
         block.observed_vars.extend(sub_block.observed_vars);
         block.equations.extend(sub_block.equations);
         block.guesses.extend(sub_block.guesses);
+        block.continuous_events.extend(sub_block.continuous_events);
+        block.discrete_events.extend(sub_block.discrete_events);
     }
 
     Ok(block)
@@ -3652,24 +3649,29 @@ fn build_reaction_block(
 
     // Declared local names for the §5.5.6 `join` gate: a reaction system's
     // species and parameters. Mirrors Julia `_collect_reaction_system!`.
+    let sub_keys: HashSet<String> = rs
+        .subsystems
+        .as_ref()
+        .map(|subs| subs.keys().cloned().collect())
+        .unwrap_or_default();
     let locals: HashSet<String> = rs
         .species
         .keys()
         .chain(rs.parameters.keys())
+        .chain(sub_keys.iter())
         .cloned()
         .collect();
 
     let lowered = crate::reactions::lower_reactions_to_equations(&rs.reactions, &rs.species)?;
     // A rate's references bind their definitions' added parameters in this
     // system's scope, as a model's do (esm-spec §9.6.4 rule 7).
-    let no_subsys = HashSet::new();
-    let mut rate_ns = Namespacer::new(system_name, &no_subsys, &locals).with_refs(refs);
+    let mut rate_ns = Namespacer::new(system_name, &sub_keys, &locals).with_refs(refs);
     let equations = lowered
         .into_iter()
         .map(|eq| {
             FlatEq::authored(
                 Equation {
-                    lhs: namespace_expr(&eq.lhs, system_name, &HashSet::new(), &locals),
+                    lhs: namespace_expr(&eq.lhs, system_name, &sub_keys, &locals),
                     rhs: rate_ns.expr(&eq.rhs),
                     comment: eq.comment,
                 },
@@ -3691,17 +3693,17 @@ fn build_reaction_block(
         .clone()
         .unwrap_or_default()
         .into_iter()
-        .map(|e| namespace_continuous_event(e, system_name, &HashSet::new(), &locals, refs))
+        .map(|e| namespace_continuous_event(e, system_name, &sub_keys, &locals, refs))
         .collect();
     let discrete_events = rs
         .discrete_events
         .clone()
         .unwrap_or_default()
         .into_iter()
-        .map(|e| namespace_discrete_event(e, system_name, &HashSet::new(), &locals, refs))
+        .map(|e| namespace_discrete_event(e, system_name, &sub_keys, &locals, refs))
         .collect();
 
-    Ok(SystemBlock {
+    let mut block = SystemBlock {
         name: system_name.to_string(),
         state_vars,
         parameters,
@@ -3710,7 +3712,17 @@ fn build_reaction_block(
         guesses: IndexMap::new(),
         continuous_events,
         discrete_events,
-    })
+    };
+    for (sub_name, sub_system) in rs.inline_subsystems() {
+        let sub_block =
+            build_reaction_block(&format!("{system_name}.{sub_name}"), sub_system, refs)?;
+        block.state_vars.extend(sub_block.state_vars);
+        block.parameters.extend(sub_block.parameters);
+        block.equations.extend(sub_block.equations);
+        block.continuous_events.extend(sub_block.continuous_events);
+        block.discrete_events.extend(sub_block.discrete_events);
+    }
+    Ok(block)
 }
 
 /// Dot-prefix every un-namespaced variable reference in `expr` with
@@ -4101,9 +4113,8 @@ pub(crate) enum ComponentEvent {
 /// equations: the model's own (continuous, then discrete, each in declaration
 /// order), then each subsystem's in declaration order, depth first.
 ///
-/// `flatten` lifts only top-level components' events; strip-and-expose
-/// (API_SPEC §5.8) must see the subsystems' too, or it would hand back a
-/// document's events minus the nested ones.
+/// Strip-and-expose (API_SPEC §5.8) reads the events directly to retain their
+/// declaring component paths alongside the namespaced events.
 pub(crate) fn namespaced_model_events(
     path: &str,
     model: &Model,

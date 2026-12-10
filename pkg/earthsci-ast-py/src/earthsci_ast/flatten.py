@@ -3059,13 +3059,7 @@ def _assemble_system(
 
 
 def _namespace_events(esm_file: EsmFile, flat: FlattenedSystem) -> None:
-    """Collect the file's events into ``flat``, dot-namespacing variable
-    references where they unambiguously match a known state variable/parameter.
-
-    We just collect them — namespacing per-system is hard because the file's
-    events list isn't tagged with a source system. We rewrite affect-equation
-    LHS names where they unambiguously match a known state variable.
-    """
+    """Collect events from components and their resolved subsystems in order."""
     var_to_namespaced: dict[str, str] = {}
     for name in list(flat.state_variables) + list(flat.parameters):
         bare = name.rsplit(".", 1)[-1]
@@ -3091,12 +3085,43 @@ def _namespace_events(esm_file: EsmFile, flat: FlattenedSystem) -> None:
         var_to_namespaced.setdefault(gone, survivor)
         var_to_namespaced.setdefault(gone.rsplit(".", 1)[-1], survivor)
 
-    for event in esm_file.events:
+    names = [*flat.state_variables, *flat.parameters, *flat.observed_variables]
+    merged = flat.metadata.merged_variable_renames or {}
+    owned: set[int] = set()
+
+    def component_events(component, path):
+        if not isinstance(component, (Model, ReactionSystem)):
+            return
+        events = (*component.discrete_events, *component.continuous_events)
+        if events:
+            prefix = path + "."
+            local = dict(var_to_namespaced)
+            for gone, survivor in merged.items():
+                if gone.startswith(prefix):
+                    local[gone[len(prefix):]] = survivor
+            for name in names:
+                if name.startswith(prefix):
+                    local[name[len(prefix):]] = name
+            for event in events:
+                owned.add(id(event))
+                yield event, local
+        for key, child in component.subsystems.items():
+            yield from component_events(child, path + "." + key)
+
+    def events_with_scope():
+        for table in (esm_file.models, esm_file.reaction_systems):
+            for name, component in (table or {}).items():
+                yield from component_events(component, name)
+        for event in esm_file.events:
+            if id(event) not in owned:
+                yield event, var_to_namespaced
+
+    for event, scope in events_with_scope():
         if isinstance(event, ContinuousEvent):
-            new_conditions = [substitute(c, var_to_namespaced) for c in event.conditions]
-            new_affects = _namespace_event_affects(event.affects, var_to_namespaced)
+            new_conditions = [substitute(c, scope) for c in event.conditions]
+            new_affects = _namespace_event_affects(event.affects, scope)
             new_affect_neg = (
-                _namespace_event_affects(event.affect_neg, var_to_namespaced)
+                _namespace_event_affects(event.affect_neg, scope)
                 if event.affect_neg is not None
                 else None
             )
@@ -3113,11 +3138,11 @@ def _namespace_events(esm_file: EsmFile, flat: FlattenedSystem) -> None:
                 )
             )
         elif isinstance(event, DiscreteEvent):
-            new_affects = _namespace_event_affects(event.affects, var_to_namespaced)
+            new_affects = _namespace_event_affects(event.affects, scope)
             flat.discrete_events.append(
                 DiscreteEvent(
                     name=event.name,
-                    trigger=_namespace_event_trigger(event.trigger, var_to_namespaced),
+                    trigger=_namespace_event_trigger(event.trigger, scope),
                     affects=new_affects,
                     priority=event.priority,
                 )

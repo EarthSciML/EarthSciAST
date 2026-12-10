@@ -3705,7 +3705,18 @@
         }
       ],
       "continuous_events": [],
-      "discrete_events": [],
+      "discrete_events": [
+        {
+          "name": "daily_reset",
+          "conditions": [],
+          "affects": [
+            {
+              "lhs": "SimpleChemistry.Photochemistry.photolysis_rate",
+              "rhs": 0
+            }
+          ]
+        }
+      ],
       "domain": {
         "independent_variable": null,
         "element_type": null,
@@ -6821,6 +6832,250 @@
       "metadata": {
         "source_systems": [
           "DiscreteEventOnAReactionSystem"
+        ],
+        "coupling_rules": [],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [],
+      "template_registry": [],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {}
+    },
+    {
+      "id": "nested_event_scopes",
+      "tier": "events",
+      "fixture": "conformance/flatten/fixtures/nested_event_scopes.esm",
+      "system_kind": "ode",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [
+        {
+          "name": "Outer.x",
+          "role": "state",
+          "units": "1",
+          "default": 0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Outer"
+        },
+        {
+          "name": "Outer.Inner.x",
+          "role": "state",
+          "units": "1",
+          "default": 1,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Outer.Inner"
+        },
+        {
+          "name": "Outer.Inner.Leaf.x",
+          "role": "state",
+          "units": "1",
+          "default": 2,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Outer.Inner.Leaf"
+        },
+        {
+          "name": "Chem.x",
+          "role": "species",
+          "units": "1",
+          "default": 1,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Chem"
+        },
+        {
+          "name": "Chem.Pool.x",
+          "role": "species",
+          "units": "1",
+          "default": 2,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Chem.Pool"
+        }
+      ],
+      "parameters": [
+        {
+          "name": "Chem.k",
+          "role": "parameter",
+          "units": "1/s",
+          "default": 0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Chem"
+        },
+        {
+          "name": "Chem.Pool.k",
+          "role": "parameter",
+          "units": "1/s",
+          "default": 0,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Chem.Pool"
+        }
+      ],
+      "observed_variables": [],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 5,
+      "equations": [
+        {
+          "lhs": {"op": "D", "args": ["Outer.x"], "wrt": "t"},
+          "rhs": 0,
+          "source_system": "Outer",
+          "contributions": [
+            {
+              "rhs": 0,
+              "origins": [
+                {
+                  "component": "Outer"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "D", "args": ["Outer.Inner.x"], "wrt": "t"},
+          "rhs": 0,
+          "source_system": "Outer.Inner",
+          "contributions": [
+            {
+              "rhs": 0,
+              "origins": [
+                {
+                  "component": "Outer.Inner"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "D", "args": ["Outer.Inner.Leaf.x"], "wrt": "t"},
+          "rhs": 0,
+          "source_system": "Outer.Inner.Leaf",
+          "contributions": [
+            {
+              "rhs": 0,
+              "origins": [
+                {
+                  "component": "Outer.Inner.Leaf"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "D", "args": ["Chem.x"], "wrt": "t"},
+          "rhs": "Chem.k",
+          "source_system": "Chem",
+          "contributions": [
+            {
+              "rhs": "Chem.k",
+              "origins": [
+                {
+                  "component": "Chem"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lhs": {"op": "D", "args": ["Chem.Pool.x"], "wrt": "t"},
+          "rhs": "Chem.Pool.k",
+          "source_system": "Chem.Pool",
+          "contributions": [
+            {
+              "rhs": "Chem.Pool.k",
+              "origins": [
+                {
+                  "component": "Chem.Pool"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [
+        {
+          "name": "outer_reset",
+          "conditions": [
+            "Outer.x"
+          ],
+          "affects": [
+            {
+              "lhs": "Outer.x",
+              "rhs": 0
+            }
+          ]
+        },
+        {
+          "name": "inner_reset",
+          "conditions": [
+            "Outer.Inner.x"
+          ],
+          "affects": [
+            {
+              "lhs": "Outer.Inner.x",
+              "rhs": 0
+            }
+          ]
+        },
+        {
+          "name": "pool_reset",
+          "conditions": [
+            "Chem.Pool.x"
+          ],
+          "affects": [
+            {
+              "lhs": "Chem.Pool.x",
+              "rhs": 0
+            }
+          ]
+        }
+      ],
+      "discrete_events": [
+        {
+          "name": "leaf_increment",
+          "conditions": [],
+          "affects": [
+            {
+              "lhs": "Outer.Inner.Leaf.x",
+              "rhs": {"op": "+", "args": [{"op": "Pre", "args": ["Outer.Inner.Leaf.x"]}, 1]}
+            }
+          ]
+        }
+      ],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "Outer",
+          "Chem"
         ],
         "coupling_rules": [],
         "operator_applies": [],
