@@ -277,9 +277,9 @@ const LOAD_PASSES: &[Pass] = &[
         run: pass_template_gates,
     },
     Pass {
-        name: "impure template library",
+        name: "impure library",
         roles: ROOT,
-        run: pass_impure_template_library,
+        run: pass_impure_library,
     },
     Pass {
         name: "solver gates",
@@ -561,7 +561,9 @@ fn pass_template_gates(doc: &mut Doc<'_>) -> Result<(), PassError> {
 
 /// Top-level `expression_templates` beside a component payload is a
 /// template-library payload no component can see (esm-spec §9.7.1).
-fn pass_impure_template_library(doc: &mut Doc<'_>) -> Result<(), PassError> {
+fn pass_impure_library(doc: &mut Doc<'_>) -> Result<(), PassError> {
+    crate::coupling_imports::reject_impure_coupling_library(&doc.value, "<root>")
+        .map_err(PassError::Schema)?;
     crate::template_imports::reject_impure_template_library(&doc.value).map_err(PassError::Schema)
 }
 
