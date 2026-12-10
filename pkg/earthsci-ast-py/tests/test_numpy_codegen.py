@@ -327,6 +327,16 @@ def test_compile_box_body_declines_on_bad_static_subtree() -> None:
     assert NC.compile_box_body(body, env) is None
 
 
+@pytest.mark.parametrize("error_type", [MemoryError, RecursionError, SyntaxError])
+def test_compile_box_body_propagates_unexpected_compile_errors(monkeypatch, error_type) -> None:
+    def fail(*args):
+        raise error_type("compile failed")
+
+    monkeypatch.setattr(NC, "compile", fail, raising=False)
+    with pytest.raises(error_type, match="compile failed"):
+        NC.compile_box_body("u", {})
+
+
 def test_gather_hoisted_matches_gather_index_errors() -> None:
     """`_gather_hoisted` reproduces `_gather_index`'s vectorized-branch errors
     verbatim (scalar array value; rank mismatch)."""
