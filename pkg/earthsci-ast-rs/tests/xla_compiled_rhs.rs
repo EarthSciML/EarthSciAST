@@ -1060,3 +1060,144 @@ fn special_functions_lower_or_refuse_by_name() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// `RhsProgram` under `xla` (`rhs_program_compiled`) against `native`.
+// ---------------------------------------------------------------------------
+
+/// `D(u[i]) = w[i] * u[i] + index(w, i + k) + index(w, k + 1)` over `n` cells
+/// (and, with `two_d`, `D(v[i, j]) = u[i] * index(w, j + k)` over `n × n`): `w`
+/// a const array, `k` a parameter, so every gather of `w` has a computed
+/// subscript that is a fail-closed `E_TREEWALK_CONSTARRAY_OOB` once `k`
+/// pushes it past the end.
+fn shifted_gather_doc(n: i64, two_d: bool) -> Value {
+    let idx = |v: &str, args: Vec<Value>| {
+        let mut a = vec![Value::from(v)];
+        a.extend(args);
+        serde_json::json!({"op": "index", "args": a})
+    };
+    let add = |a: Value, b: Value| serde_json::json!({"op": "+", "args": [a, b]});
+    let w: Vec<f64> = (1..=n).map(|i| 0.5 + 0.125 * i as f64).collect();
+    let mut variables = serde_json::json!({
+        "u": {"type": "unknown", "units": "1", "shape": ["x"], "default": 1.0},
+        "w": {"type": "parameter", "units": "1", "shape": ["x"], "default": w},
+        "k": {"type": "parameter", "units": "1", "default": 0.0}
+    });
+    let i = || Value::from("i");
+    let mut equations = vec![serde_json::json!({
+        "lhs": {"op": "faq", "args": [], "output_idx": ["i"], "ranges": {"i": {"from": "x"}},
+                "expr": {"op": "D", "args": [idx("u", vec![i()])], "wrt": "t"}},
+        "rhs": {"op": "faq", "args": [], "output_idx": ["i"], "ranges": {"i": {"from": "x"}},
+                "expr": add(
+                    add(
+                        serde_json::json!({"op": "*", "args": [idx("w", vec![i()]), idx("u", vec![i()])]}),
+                        idx("w", vec![add(i(), "k".into())])
+                    ),
+                    idx("w", vec![add("k".into(), 1.0.into())])
+                )}
+    })];
+    if two_d {
+        variables["v"] = serde_json::json!({"type": "unknown", "units": "1", "shape": ["x", "x"], "default": 0.0});
+        let ranges = serde_json::json!({"i": {"from": "x"}, "j": {"from": "x"}});
+        equations.push(serde_json::json!({
+            "lhs": {"op": "faq", "args": [], "output_idx": ["i", "j"], "ranges": ranges,
+                    "expr": {"op": "D", "args": [idx("v", vec![i(), "j".into()])], "wrt": "t"}},
+            "rhs": {"op": "faq", "args": [], "output_idx": ["i", "j"], "ranges": ranges,
+                    "expr": {"op": "*", "args": [idx("u", vec![i()]), idx("w", vec![add("j".into(), "k".into())])]}}
+        }));
+    }
+    serde_json::json!({
+        "esm": "2.0.0",
+        "metadata": {"name": "shifted_gather", "authors": ["test"]},
+        "index_sets": {"x": {"kind": "interval", "size": n}},
+        "models": {"M": {"variables": variables, "equations": equations}}
+    })
+}
+
+/// The `native` and `xla` programs of one `native` problem of `doc`.
+fn native_and_xla(doc: &Value) -> (earthsci_ast::RhsProgram, earthsci_ast::RhsProgram) {
+    use earthsci_ast::{Compiler, ProblemOptions, esm_problem, rhs_program, rhs_program_compiled};
+    let prob = esm_problem(
+        doc,
+        (0.0, 1.0),
+        ProblemOptions {
+            compiler: Some(Compiler::Native),
+            ..Default::default()
+        },
+    )
+    .unwrap_or_else(|e| panic!("builds: {e}"));
+    let native = rhs_program(&prob).expect("native program");
+    let xla = rhs_program_compiled(&prob, Compiler::Xla).expect("xla program");
+    (native, xla)
+}
+
+/// One `eval_into` of `prog` at `k`, from a fresh workspace.
+fn eval_at_k(
+    prog: &earthsci_ast::RhsProgram,
+    k: f64,
+) -> (Result<(), earthsci_ast::RhsError>, Vec<f64>) {
+    let k_at = prog
+        .parameters()
+        .iter()
+        .position(|s| s.name == "k" || s.name.ends_with(".k"))
+        .expect("k");
+    let mut p = prog.parameter_vector(&HashMap::new()).expect("defaults");
+    p[k_at] = k;
+    let u: Vec<f64> = (0..prog.n_states())
+        .map(|i| 1.0 + 0.25 * i as f64)
+        .collect();
+    let fs = prog.default_forcing();
+    let mut ws = prog.new_workspace();
+    let mut du = vec![f64::NAN; prog.n_states()];
+    let r = prog.eval_into(&u, &[], &p, 0.0, &fs, &mut du, &mut ws);
+    (r, du)
+}
+
+/// In range, the `xla` program's `eval_into` agrees with the `native`
+/// program's, element for element.
+#[test]
+fn xla_program_agrees_with_native_on_a_gather_in_range() {
+    if !runtime_available() {
+        return;
+    }
+    for two_d in [false, true] {
+        let (native, xla) = native_and_xla(&shifted_gather_doc(5, two_d));
+        assert_eq!(native.state_layout(), xla.state_layout());
+        let (rn, want) = eval_at_k(&native, 0.0);
+        let (rx, got) = eval_at_k(&xla, 0.0);
+        rn.expect("native: in range");
+        rx.expect("xla: in range");
+        for (e, (g, w)) in got.iter().zip(&want).enumerate() {
+            assert!(
+                within("algebraic", *g, *w, w.abs()),
+                "two_d={two_d} element {e}: xla {g:e} vs native {w:e}"
+            );
+        }
+    }
+}
+
+/// Out of range, the `xla` program returns the fault the `native` program
+/// returns: the same code and the same message, naming the same element
+/// (the one the evaluation order reaches first, not the first in memory).
+#[test]
+fn xla_program_returns_the_native_fault() {
+    if !runtime_available() {
+        return;
+    }
+    for (two_d, k) in [(false, 2.0), (false, 7.0), (true, 2.0), (true, -3.0)] {
+        let (native, xla) = native_and_xla(&shifted_gather_doc(4, two_d));
+        let (rn, _) = eval_at_k(&native, k);
+        let (rx, _) = eval_at_k(&xla, k);
+        let Err(earthsci_ast::RhsError::Fault { code, message }) = rn else {
+            panic!("two_d={two_d} k={k}: native must fault, got {rn:?}");
+        };
+        assert_eq!(code, "E_TREEWALK_CONSTARRAY_OOB");
+        assert_eq!(
+            rx,
+            Err(earthsci_ast::RhsError::Fault { code, message }),
+            "two_d={two_d} k={k}"
+        );
+        // A faulted workspace's program recovers on an in-range call.
+        eval_at_k(&xla, 0.0).0.expect("xla: in range after a fault");
+    }
+}

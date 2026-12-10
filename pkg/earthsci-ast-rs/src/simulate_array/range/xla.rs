@@ -11,28 +11,35 @@
 //! * `p` is the program's positional parameter vector;
 //! * `f` packs every forcing the program loads, row-major, from the call's
 //!   [`ForcingSet`](crate::ForcingSet), the way the tape loads a slot
-//!   (`load_forcing_slot`). It is packed again only when the set's epoch
-//!   moves.
+//!   (`load_forcing_slot`). It is packed and uploaded again only when the
+//!   set's epoch moves.
 //!
 //! **Faults.** A compiled program has no channel to raise the tape's
 //! fail-closed faults through, so the program returns, after `du`, the values
 //! each such check reads (a computed-subscript gather's subscripts, a fault
 //! scan's operands), and the host runs the tape's own check on them after the
-//! call ([`RuntimeCheck`]). A fault latches as the tape's would, and
-//! `RhsProgram::eval_into` returns it. A check the emitter cannot place (one
-//! inside a branch) is still a refusal at build time, never a silent `NaN`.
+//! call ([`RuntimeCheck`]). Each fault latches as the tape latches it
+//! (`latch_ordered_fault`, at the element the tape's evaluation order reaches
+//! first), so `RhsProgram::eval_into` returns the code and message the
+//! `native` program returns. A check the emitter cannot place (one inside a
+//! branch) is still a refusal at build time, never a silent `NaN`.
+//!
+//! A failure of the runtime itself (the execution, the result's size, the
+//! copy back) is no fault of the model: it is returned as
+//! [`RhsError::Runtime`](crate::RhsError::Runtime).
 //!
 //! The executable is shared by every workspace (`PjRtLoadedExecutable` is
 //! `Send + Sync`); a workspace holds only its host buffers.
 
-use super::super::tape::xla_emit::{self, RuntimeCheck};
-use super::super::tape::{ForcingRef, load_forcing_slot};
 use super::super::ArrayCompiled;
+use super::super::eval::latch_ordered_fault;
+use super::super::tape::xla_emit::{self, RuntimeCheck};
+use super::super::tape::{ForcingRef, forcing_len, load_forcing_slot};
 use crate::compile_error::CompileError;
 use crate::problem::Compiler;
 use crate::simulate::SimulateError;
 use std::collections::HashSet;
-use xla::Literal;
+use xla::PjRtBuffer;
 
 /// A program the emitter produced, before its forcing loads are resolved to
 /// the program's slots.
@@ -57,8 +64,9 @@ pub(super) struct XlaRhs {
 #[derive(Default)]
 pub(super) struct XlaWs {
     f: Vec<f64>,
-    /// The forcing-set epoch `f` was packed for (`None`: not yet packed).
-    epoch: Option<u64>,
+    /// `f` on the device, and the forcing-set epoch it was packed for
+    /// (`None`: not yet packed).
+    f_dev: Option<(PjRtBuffer, u64)>,
     p: Vec<f64>,
     out: Vec<f64>,
 }
@@ -98,12 +106,13 @@ impl XlaRhs {
         mut emitted: Emitted,
         slots: &[crate::ForcingSlot],
     ) -> Result<XlaRhs, SimulateError> {
-        let forcing = match emitted.rhs.take_forcing() {
-            None => None,
-            Some(feed) => {
-                let mut layout = Vec::with_capacity(feed.layout().len());
-                for (fr, off) in feed.layout() {
-                    let k = slots.iter().position(|s| s.name == fr.name).ok_or_else(|| {
+        let forcing =
+            match emitted.rhs.take_forcing() {
+                None => None,
+                Some(feed) => {
+                    let mut layout = Vec::with_capacity(feed.layout().len());
+                    for (fr, off) in feed.layout() {
+                        let k = slots.iter().position(|s| s.name == fr.name).ok_or_else(|| {
                         refused(
                             "<program>".into(),
                             format!(
@@ -112,22 +121,22 @@ impl XlaRhs {
                             ),
                         )
                     })?;
-                    if slots[k].shape[..] != fr.shape[..] {
-                        return Err(refused(
-                            "<program>".into(),
-                            format!(
-                                "the program reads forcing `{}` as {:?}, its slot is {:?}",
-                                fr.name,
-                                &fr.shape[..],
-                                slots[k].shape
-                            ),
-                        ));
+                        if slots[k].shape[..] != fr.shape[..] {
+                            return Err(refused(
+                                "<program>".into(),
+                                format!(
+                                    "the program reads forcing `{}` as {:?}, its slot is {:?}",
+                                    fr.name,
+                                    &fr.shape[..],
+                                    slots[k].shape
+                                ),
+                            ));
+                        }
+                        layout.push((fr.clone(), *off, k));
                     }
-                    layout.push((fr.clone(), *off, k));
+                    Some((layout, feed.len()))
                 }
-                Some((layout, feed.len()))
-            }
-        };
+            };
         let client = crate::xla_runtime::client().map_err(unavailable)?;
         let exe = client
             .compile(emitted.rhs.computation())
@@ -145,8 +154,8 @@ impl XlaRhs {
     }
 
     /// Run the program: `dy = f(state, p, t)` reading the forcing set `set`.
-    /// A run-time failure or a fault the checks find is returned as the
-    /// message to latch.
+    /// A fault the checks find is latched as the tape latches it; `Err` is a
+    /// failure of the runtime, with what failed.
     pub(super) fn eval(
         &self,
         state: &[f64],
@@ -156,47 +165,47 @@ impl XlaRhs {
         ws: &mut XlaWs,
         dy: &mut [f64],
     ) -> Result<(), String> {
-        let (bufs, epoch) = (set.bufs(), set.epoch());
         debug_assert_eq!(state.len(), self.n_states);
-        if p.len() > self.params_len {
-            return Err(format!(
-                "the program takes {} parameters, the call passes {}",
-                self.params_len,
-                p.len()
-            ));
-        }
+        debug_assert!(p.len() <= self.params_len, "`eval_into` checks `p`");
+        let client = crate::xla_runtime::client()?;
+        let upload = |what: &str, v: &[f64], dims: &[usize]| {
+            client
+                .buffer_from_host_buffer(v, dims, None)
+                .map_err(|e| format!("upload of {what} failed: {e}"))
+        };
         ws.p.clear();
         ws.p.extend_from_slice(p);
         ws.p.resize(self.params_len, 0.0);
-        let mut args = vec![Literal::vec1(state), Literal::vec1(&ws.p), Literal::scalar(t)];
-        if let Some((layout, len)) = &self.forcing {
-            if ws.epoch != Some(epoch) || ws.f.len() != *len {
-                ws.f.clear();
-                ws.f.resize(*len, 0.0);
-                for (fr, off, k) in layout {
-                    let n = if fr.shape.is_empty() {
-                        1
-                    } else {
-                        fr.shape.iter().product()
-                    };
-                    load_forcing_slot(fr, &bufs[*k], false, &mut ws.f[*off..*off + n]);
+        let u = upload("u", state, &[self.n_states])?;
+        let pb = upload("p", &ws.p, &[self.params_len])?;
+        let tb = upload("t", &[t], &[])?;
+        let out = match &self.forcing {
+            None => self.exe.execute_b(&[&u, &pb, &tb]),
+            Some((layout, len)) => {
+                let epoch = set.epoch();
+                if ws.f_dev.as_ref().is_none_or(|(_, e)| *e != epoch) {
+                    let bufs = set.bufs();
+                    ws.f.clear();
+                    ws.f.resize(*len, 0.0);
+                    for (fr, off, k) in layout {
+                        let n = forcing_len(fr);
+                        load_forcing_slot(fr, &bufs[*k], false, &mut ws.f[*off..*off + n]);
+                    }
+                    ws.f_dev = Some((upload("f", &ws.f, &[*len])?, epoch));
                 }
-                ws.epoch = Some(epoch);
+                let (f, _) = ws.f_dev.as_ref().expect("packed above");
+                self.exe.execute_b(&[&u, &pb, &tb, f])
             }
-            args.push(Literal::vec1(&ws.f));
         }
-        let result = self
-            .exe
-            .execute::<Literal>(&args)
-            .map_err(|e| format!("XLA execute failed: {e}"))?;
-        let buf = result
+        .map_err(|e| format!("execute failed: {e}"))?;
+        let buf = out
             .first()
             .and_then(|replica| replica.first())
-            .ok_or_else(|| "XLA execute returned no buffer".to_string())?;
+            .ok_or_else(|| "execute returned no buffer".to_string())?;
         let returned = buf
             .on_device_shape()
             .and_then(|s| xla::ArrayShape::try_from(&s))
-            .map_err(|e| format!("XLA result shape: {e}"))?
+            .map_err(|e| format!("result shape: {e}"))?
             .element_count();
         if returned != self.out_len {
             return Err(format!(
@@ -206,13 +215,16 @@ impl XlaRhs {
         }
         ws.out.resize(self.out_len, 0.0);
         buf.copy_raw_to_host_sync(&mut ws.out, 0)
-            .map_err(|e| format!("XLA copy back failed: {e}"))?;
+            .map_err(|e| format!("copy back failed: {e}"))?;
         dy.copy_from_slice(&ws.out[..self.n_states]);
+        // Every check, in the program's order, latched as the tape latches
+        // its faults: across rules the first latched stays, within a rule the
+        // smaller evaluation-order key wins.
         let mut at = self.n_states;
         for check in &self.checks {
             let n = check.len();
-            if let Some(msg) = check.first_fault(&ws.out[at..at + n]) {
-                return Err(format!("{} (rule {})", msg, check.rule()));
+            if let Some((rule, key, msg)) = check.first_fault(&ws.out[at..at + n]) {
+                latch_ordered_fault(rule, &key, || msg);
             }
             at += n;
         }
