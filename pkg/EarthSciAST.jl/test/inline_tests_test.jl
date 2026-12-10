@@ -1054,10 +1054,14 @@ _pit_free_x_cos() = Dict{String, Any}(
                     "reference" => Dict{String, Any}(
                         "op" => "faq", "args" => Any[],
                         "output_idx" => Any["i"],
-                        "ranges" => Dict{String, Any}("i" => Dict("from" => "x")),
+                        "ranges" => Dict{String, Any}(
+                            "i" => Dict("from" => "x"), "k" => Dict("from" => "x")
+                        ),
+                        "semiring" => "sum_product",
+                        "filter" => Dict("op" => "==", "args" => Any["i", "k"]),
                         "expr" => Dict{String, Any}(
                             "op" => "index", "args" => Any[
-                                Dict("op" => "const", "args" => Any[], "value" => table), "i",
+                                Dict("op" => "const", "args" => Any[], "value" => table), "k",
                             ]
                         )
                     )
