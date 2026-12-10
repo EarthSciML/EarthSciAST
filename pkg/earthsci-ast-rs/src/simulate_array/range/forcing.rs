@@ -45,6 +45,14 @@ pub enum RhsError {
     /// and why. The lane program evaluates a batch whose lanes' times are
     /// all equal.
     MixedTimes { detail: String },
+    /// The runtime a compiled program runs on failed to evaluate the call
+    /// (under `xla`: the execution, the result's size, or the copy back to
+    /// the host). No fault of the model; `du` is unspecified. `compiler` is
+    /// the program's compiler and `detail` what failed.
+    Runtime {
+        compiler: &'static str,
+        detail: String,
+    },
 }
 
 impl std::fmt::Display for RhsError {
@@ -84,6 +92,10 @@ impl std::fmt::Display for RhsError {
                 "lanes at different times: this lane program evaluates a batch only when its \
                  lanes' times are all equal, because an observed that depends on `t` has no \
                  per-lane form ({detail})"
+            ),
+            RhsError::Runtime { compiler, detail } => write!(
+                f,
+                "the `{compiler}` runtime failed to evaluate the program: {detail}"
             ),
         }
     }
