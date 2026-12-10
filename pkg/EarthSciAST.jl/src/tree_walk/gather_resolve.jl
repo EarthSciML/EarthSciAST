@@ -73,6 +73,20 @@ _subscript_is_runtime(e::ASTExpr, const_arrays::AbstractDict) =
 _subscript_from_counters(e::VarExpr, bound_syms::Set{String}) =
     e.name in bound_syms || startswith(e.name, _LOOPVAR_PREFIX)
 _subscript_from_counters(::IntExpr, ::Set{String}) = true
+_subscript_from_counters(e::NumExpr, ::Set{String}) = isinteger(e.value)
+function _subscript_from_counters(e::OpExpr, bound_syms::Set{String})
+    op = e.op
+    if op == "+" || op == "-" || op == "*"
+        return all(a -> _subscript_from_counters(a, bound_syms), e.args)
+    elseif (op == "floor" || op == "ceil") && length(e.args) == 1
+        q = e.args[1]
+        q isa OpExpr && q.op == "/" && length(q.args) == 2 &&
+            return all(a -> _subscript_from_counters(a, bound_syms), q.args)
+        return _subscript_from_counters(q, bound_syms)
+    end
+    return false
+end
+_subscript_from_counters(::ASTExpr, ::Set{String}) = false
 
 # A run-time subscript of a live forcing gather (`_resolve_index_of_forcing`):
 # one built from loop counters (`_subscript_from_counters`), or a read of a
@@ -88,20 +102,6 @@ function _subscript_from_live_counters(e::ASTExpr, rc)
     (b isa VarExpr && haskey(rc.pgather, b.name)) || return false
     return all(a -> _subscript_from_counters(a, rc.bound), @view e.args[2:end])
 end
-_subscript_from_counters(e::NumExpr, ::Set{String}) = isinteger(e.value)
-function _subscript_from_counters(e::OpExpr, bound_syms::Set{String})
-    op = e.op
-    if op == "+" || op == "-" || op == "*"
-        return all(a -> _subscript_from_counters(a, bound_syms), e.args)
-    elseif (op == "floor" || op == "ceil") && length(e.args) == 1
-        q = e.args[1]
-        q isa OpExpr && q.op == "/" && length(q.args) == 2 &&
-            return all(a -> _subscript_from_counters(a, bound_syms), q.args)
-        return _subscript_from_counters(q, bound_syms)
-    end
-    return false
-end
-_subscript_from_counters(::ASTExpr, ::Set{String}) = false
 
 # ── Guarded out-of-range reads ───────────────────────────────────────────────
 # esm-spec evaluates `ifelse` lazily and `and` / `or` with short circuit, so a
