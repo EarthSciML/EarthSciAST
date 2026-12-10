@@ -83,6 +83,51 @@ fn run_shared_fixture(name: &str) {
     }
 }
 
+#[test]
+fn scalar_broadcast_cannot_size_an_undeclared_axis() {
+    use earthsci_ast::simulate_array::ArrayCompiled;
+    use serde_json::json;
+
+    for (declaration, equations) in [
+        (json!({"type": "parameter", "default": 2}), json!([])),
+        (
+            json!({"type": "unknown"}),
+            json!([{"lhs": "value", "rhs": 2}]),
+        ),
+    ] {
+        let mut value = declaration;
+        value["shape"] = json!(["missing_cells"]);
+        let document = json!({
+            "esm": "2.0.0",
+            "metadata": {"name": "unsized_broadcast"},
+            "models": {"M": {"variables": {"value": value}, "equations": equations}}
+        });
+        let file = load_string(&document.to_string()).expect("loads");
+        let flat = earthsci_ast::flatten(&file).expect("flattens");
+        let result = ArrayCompiled::from_flattened(&flat);
+        let message = result
+            .err()
+            .expect("build refuses the unsized grid")
+            .to_string();
+        assert!(
+            message.contains("M.value") && message.contains("missing_cells"),
+            "{message}"
+        );
+    }
+
+    let document = json!({
+        "esm": "2.0.0",
+        "metadata": {"name": "data_sized_array"},
+        "models": {"M": {
+            "variables": {"value": {"type": "parameter", "shape": ["cells"], "default": [2, 3]}},
+            "equations": []
+        }}
+    });
+    let file = load_string(&document.to_string()).expect("loads with an array default");
+    let flat = earthsci_ast::flatten(&file).expect("flattens with an array default");
+    assert!(ArrayCompiled::from_flattened(&flat).is_ok());
+}
+
 /// Case A — a rank-1 `[lat]` operand under a rank-3 `[lon,lat,lev]` result
 /// replicates along `lon` and `lev`.
 #[test]
