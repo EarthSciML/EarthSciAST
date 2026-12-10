@@ -1861,40 +1861,41 @@ impl TapeBuilder<'_> {
         if n_src >= GATHER_GHOST as usize {
             bail_tape!("index: gather source too large for a position table");
         }
-        let mut strides: Vec<usize> = vec![1; src_shape.len()];
-        for d in (0..src_shape.len().saturating_sub(1)).rev() {
-            strides[d] = strides[d + 1] * src_shape[d + 1];
+        // Build row-major positions one subscript column at a time. The
+        // column is contiguous, and its extent and boundary policy are the
+        // same for every tuple.
+        if n_src == 0 && m > 0 && const_name.is_some() {
+            bail_tape!("index: const-array gather out of range (§5.5.5) in a tuple-list body");
         }
-        let mut pos: Vec<u32> = Vec::with_capacity(m);
-        for k in 0..m {
-            let mut flat = 0usize;
-            let mut ghost = false;
-            for (d, vals) in sub_vals.iter().enumerate() {
-                // `eval_index_args`: the subscript rounded (NaN reads as 0).
-                let raw = round_to_i64(vals[k]);
-                let n = src_shape[d] as i64;
-                let mut i1 = raw;
-                if raw < 1 || raw > n {
-                    match const_name {
-                        None => ghost = true,
-                        // `index_into`: an empty axis can never be wrapped
-                        // or clamped into, so it is the error whatever the
-                        // policy.
-                        Some(name) => match (n >= 1).then(|| self.const_arrays.boundary(name, d)) {
-                            Some(BoundaryKind::Periodic) => {
-                                i1 = crate::simulate_array::eval::periodic_offset(raw, n) as i64 + 1
-                            }
-                            Some(BoundaryKind::Clamp) => i1 = raw.clamp(1, n),
-                            Some(BoundaryKind::Error) | None => bail_tape!(
-                                "index: const-array gather out of range (§5.5.5) in a \
-                                 tuple-list body"
-                            ),
-                        },
-                    }
+        let mut pos = vec![if n_src == 0 { GATHER_GHOST } else { 0 }; m];
+        for (d, (&extent, vals)) in src_shape.iter().zip(&sub_vals).enumerate() {
+            let n = extent as i64;
+            let boundary = const_name.map(|name| self.const_arrays.boundary(name, d));
+            for (flat, &value) in pos.iter_mut().zip(vals.iter()) {
+                if *flat == GATHER_GHOST {
+                    continue;
                 }
-                flat += ((i1 - 1).max(0) as usize) * strides[d];
+                // `eval_index_args`: the subscript rounded (NaN reads as 0).
+                let raw = round_to_i64(value);
+                let i1 = if (1..=n).contains(&raw) {
+                    raw
+                } else {
+                    match boundary {
+                        None => {
+                            *flat = GATHER_GHOST;
+                            continue;
+                        }
+                        Some(BoundaryKind::Periodic) => {
+                            crate::simulate_array::eval::periodic_offset(raw, n) as i64 + 1
+                        }
+                        Some(BoundaryKind::Clamp) => raw.clamp(1, n),
+                        Some(BoundaryKind::Error) => bail_tape!(
+                            "index: const-array gather out of range (§5.5.5) in a tuple-list body"
+                        ),
+                    }
+                };
+                *flat = (*flat as usize * extent + (i1 - 1) as usize) as u32;
             }
-            pos.push(if ghost { GATHER_GHOST } else { flat as u32 });
         }
         // The gathered values, when the base's are known (a subscript of a
         // later gather reads them).
