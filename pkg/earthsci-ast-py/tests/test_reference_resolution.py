@@ -16,7 +16,7 @@ import json
 import pytest
 from conftest import FIXTURES_ROOT, load_fixture
 
-from earthsci_ast import load_path, to_json
+from earthsci_ast import esm_problem, load_path, load_string, solve, to_json
 from earthsci_ast.reference_resolution import (
     E_REF_CYCLE,
     E_REF_DUPLICATE_NODE_ID,
@@ -29,6 +29,7 @@ from earthsci_ast.reference_resolution import (
     build_reference_graph,
     resolve_references,
 )
+from earthsci_ast.value_invention import ValueInventionError
 
 
 def _agg(**kw):
@@ -348,6 +349,32 @@ def test_cross_model_from_faq_corpus_fixture_resolves():
     assert [(e.source, e.target) for e in faq] == [
         (f"{VertexKind.INDEX_SET}:edges", f"{VertexKind.NODE}:edge_enum")
     ]
+
+
+@pytest.mark.parametrize(
+    "fixture,target",
+    [
+        ("cross_model_from_faq", "FluxConsumer.flux"),
+        ("node_addressing_from_faq", "NodeAddressingDemo.flux"),
+    ],
+)
+def test_from_faq_fixture_materializes_and_runs(fixture, target):
+    path = FIXTURES_ROOT / "valid" / "faq" / f"{fixture}.esm"
+    problem = esm_problem(load_path(path), (0.0, 1.0))
+    result = solve(problem, saveat=[0.0, 1.0])
+
+    assert list(result.t) == [0.0, 1.0]
+    assert result[target] == pytest.approx([0.0, 16.0])
+
+
+def test_build_rejects_an_unmaterialized_from_faq_producer():
+    doc = load_fixture("valid/faq/cross_model_from_faq.esm")
+    rhs = doc["models"]["EdgeProducer"]["equations"][0]["rhs"]
+    del rhs["distinct"]
+    del rhs["key"]
+    with pytest.raises(ValueInventionError, match="derived_index_set_unmaterialized:.*edges.*edge_enum") as exc:
+        esm_problem(load_string(json.dumps(doc)), (0.0, 1.0))
+    assert exc.value.code == "derived_index_set_unmaterialized"
 
 
 def test_wildfire_fixture_resolves_fully():

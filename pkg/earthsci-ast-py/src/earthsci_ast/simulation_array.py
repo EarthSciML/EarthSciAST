@@ -22,7 +22,7 @@ import numpy as np
 
 from . import compiler as _compiler
 from ._show import show_equation, show_expr
-from .classification import _derivative_targets, faq_output_box, ic_as_values, is_implicit_lhs
+from .classification import _derivative_targets, faq_output_box, ic_as_values, is_implicit_lhs, walk
 from .compiler import (
     CompilerPolicy,
     CompilerRefusedRuleError,
@@ -30,7 +30,7 @@ from .compiler import (
     resolve_compiler,
     use_policy,
 )
-from .error_handling import INDEXED_DEFINITION_UNSUPPORTED_FORM
+from .error_handling import INDEXED_DEFINITION_UNSUPPORTED_FORM, ErrorCode
 from .errors import IcReadsStateError, MissingDataError, MissingInitialValueError
 from .esm_types import EsmFile, Expr, ExprNode, is_aggregate_op
 from .expr_walk import iter_children, map_children
@@ -2270,7 +2270,6 @@ def _frontdoor_extents_and_members(
         res = materialize_value_invention(
             model_json, const_arrays, param_values, index_sets=flat.index_sets
         )
-        return dict(res.extents), dict(res.members)
     except ValueInventionError as exc:
         if exc.code == KEY_OUT_OF_RANGE:
             raise  # already names the column (esm-spec §9.6.6)
@@ -2290,6 +2289,30 @@ def _frontdoor_extents_and_members(
                 ) from exc
         # Otherwise the failure is in a join column no derived set depends on.
         return {}, {}
+    missing = {
+        name: spec["from_faq"]
+        for name, spec in flat.index_sets.items()
+        if isinstance(spec, dict)
+        and spec.get("kind") == "derived"
+        and "from_faq" in spec
+        and spec["from_faq"] not in res.extents
+    }
+    if missing:
+        for eq in flat.equations:
+            for expr in (eq.lhs, eq.rhs):
+                for node in walk(expr):
+                    if not isinstance(node, ExprNode) or not is_aggregate_op(node.op):
+                        continue
+                    for spec in (node.ranges or {}).values():
+                        name = spec.get("from") if isinstance(spec, dict) else None
+                        if name in missing:
+                            raise ValueInventionError(
+                                f"derived_index_set_unmaterialized: derived index set {name!r} "
+                                f"(from_faq {missing[name]!r}) has no materialized producer; "
+                                "a value-invention FAQ needs distinct: true and an integer key",
+                                code=ErrorCode.DERIVED_INDEX_SET_UNMATERIALIZED.value,
+                            )
+    return dict(res.extents), dict(res.members)
 
 
 # --------------------------------------------------------------------------- #
