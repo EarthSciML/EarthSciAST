@@ -107,10 +107,13 @@ fn default_threads() -> usize {
 /// Whether a test is forcing this thread's calls to split.
 pub(super) fn forced() -> bool {
     #[cfg(test)]
-    if FORCE.with(std::cell::Cell::get).is_some() {
-        return true;
+    {
+        FORCE.with(std::cell::Cell::get).is_some()
     }
-    false
+    #[cfg(not(test))]
+    {
+        false
+    }
 }
 
 /// The workers an instruction over `n` independent elements splits across
