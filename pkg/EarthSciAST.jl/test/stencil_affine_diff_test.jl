@@ -287,3 +287,44 @@ end
         @test du_aff[vmap["M.u[$(ihi + 1),$(jlo)]"]] == -1.0 * u(ihi + 1, jlo)
     end
 end
+
+
+@testset "nested region producers give periodic flux derivatives" begin
+    function flux_document(nx::Int)
+        ix(v, i) = Dict("op" => "index", "args" => Any[v, i])
+        sub(a, b) = Dict("op" => "-", "args" => Any[a, b])
+        add(a, b) = Dict("op" => "+", "args" => Any[a, b])
+        flux(c, w) = sub(Dict("op" => "*", "args" => Any[0.5, ix("u", c)]),
+                         Dict("op" => "*", "args" => Any[0.25, ix("u", w)]))
+        faq(e) = Dict("op" => "faq", "args" => Any[], "output_idx" => Any["i"],
+                      "ranges" => Dict("i" => Dict("from" => "x")), "expr" => e)
+        ma(regions, values) = Dict("op" => "makearray", "args" => Any[], "regions" => regions,
+                                   "values" => values)
+        F = faq(ix(ma(Any[Any[Any[2, nx]], Any[Any[1, 1]]], Any[flux("i", sub("i", 1)), flux(1, nx)]), "i"))
+        du = faq(ix(ma(Any[Any[Any[1, nx - 1]], Any[Any[nx, nx]]],
+                       Any[sub(ix("F", add("i", 1)), ix("F", "i")), sub(ix("F", 1), ix("F", nx))]),
+                    "i"))
+        lhs = faq(Dict("op" => "D", "args" => Any[ix("u", "i")], "wrt" => "t"))
+        return Dict{String,Any}(
+            "esm" => "1.2.0",
+            "metadata" => Dict("name" => "rrt_flux"),
+            "index_sets" => Dict("x" => Dict("kind" => "interval", "size" => nx)),
+            "models" => Dict("Flux" => Dict(
+                "variables" => Dict(
+                    "u" => Dict("type" => "unknown", "shape" => ["x"], "default" => 1.0),
+                    "F" => Dict("type" => "unknown", "shape" => ["x"])),
+                "equations" => Any[Dict("lhs" => "F", "rhs" => F),
+                                   Dict("lhs" => lhs, "rhs" => du)])))
+    end
+    nx = 40
+    state = collect(0.5 .+ (1:nx) ./ 47)
+    function derivatives(compiler)
+        p = esm_problem(flux_document(nx), (0.0, 1.0); compiler)
+        du = zeros(nx)
+        p.f!(du, state, p.p, 0.0)
+        return du
+    end
+    oracle = derivatives(:interpreter)
+    @test first(oracle) ≈ 0.21808510638297865
+    @test isequal(derivatives(:native), oracle)
+end
