@@ -1105,6 +1105,14 @@ pub(crate) enum BinCode {
 }
 
 impl BinCode {
+    /// Comparisons return exactly `1.0` or positive `0.0`, even for NaN inputs.
+    pub(crate) fn is_comparison(self) -> bool {
+        matches!(
+            self,
+            Self::Eq | Self::Ne | Self::Lt | Self::Le | Self::Gt | Self::Ge
+        )
+    }
+
     /// Resolve an operator name.
     pub(crate) fn of(op: &str) -> BinCode {
         crate::op_registry::CoreOp::from_name(op).map_or(BinCode::Unknown, BinCode::from_core)

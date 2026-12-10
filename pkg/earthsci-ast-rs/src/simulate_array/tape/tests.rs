@@ -7,7 +7,7 @@
 //! scratch across every state/time, so slab recycling, CONST-section
 //! retention and the section re-run discipline are all exercised.
 
-use super::super::{ArrayCompiled, DimU, RhsStats};
+use super::super::{ArrayCompiled, BinCode, DimU, RhsStats};
 use super::ir::*;
 use super::refexec::{RefVal, run_reference};
 use super::taped;
@@ -1930,6 +1930,39 @@ fn ab_index_gather_reduction_interleaved() {
             .all(|f| super::exec::fold_fused_op(f).is_some()),
         "the scaled difference folds straight into the accumulator"
     );
+}
+
+#[test]
+fn ab_column_search_counts_comparisons_directly() {
+    let doc = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/conformance/scaling/fixtures/column_search/column_search_N1000.esm"
+    )))
+    .expect("scaling fixture parses");
+    let prog = ab_check(doc, 0.5, 1.5);
+    let count = prog
+        .fused
+        .iter()
+        .find(|group| {
+            group.reduce.is_some()
+                && group.micro.iter().any(|op| {
+                    matches!(
+                        op,
+                        MicroOp::Bin {
+                            op: BinCode::Gt,
+                            ..
+                        }
+                    )
+                })
+        })
+        .expect("column search contains a comparison reduction");
+    assert!(
+        !count
+            .micro
+            .iter()
+            .any(|op| matches!(op, MicroOp::Select { .. }))
+    );
+    assert!(super::exec::fold_fused_op(count).is_some());
 }
 
 /// A dense source-receptor contraction `dc[i] = sum_j K[i, j] e[j]` over a
