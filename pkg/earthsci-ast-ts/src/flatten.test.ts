@@ -32,6 +32,10 @@ it('describes an event coupling by name and event type', () => {
   expect(flatten(file).metadata.couplingRules).toContain(
     'event(soil_moisture_saturation_runoff, continuous)',
   )
+  const event = file.coupling?.find((entry) => entry.type === 'event')
+  if (event === undefined) throw new Error('no coupling event in the fixture')
+  event.name = ''
+  expect(flatten(file).metadata.couplingRules).toContain('event(unnamed, continuous)')
 })
 
 /** `D(x)/Dt`. */
