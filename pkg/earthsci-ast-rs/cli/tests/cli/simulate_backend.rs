@@ -366,21 +366,49 @@ mod integrator {
         );
     }
 
-    /// The integrator builds its own right-hand side, so the options that
-    /// steer `earthsci-ast`'s are refused rather than silently ignored.
+    /// The integrator builds its own right-hand side, so an option that
+    /// steers only `earthsci-ast`'s is refused rather than silently ignored.
     #[test]
-    fn compiler_options_are_refused_by_the_integrator() {
+    fn count_fold_is_refused_by_the_integrator() {
         let dir = tempfile::tempdir().unwrap();
         let doc = document(dir.path());
-        for flag in [&["--compiler", "interpreter"][..], &["--no-count-fold"][..]] {
-            let mut args = vec!["simulate", doc.to_str().unwrap(), "--backend", "integrator"];
-            args.extend_from_slice(flag);
-            let out = esm(&args);
-            assert!(!out.status.success(), "{flag:?}");
-            let err = stderr(&out);
-            assert!(err.contains(flag[0]), "{flag:?}: {err}");
-            assert!(err.contains("integrator backend builds its own"), "{err}");
-        }
+        let out = esm(&[
+            "simulate",
+            doc.to_str().unwrap(),
+            "--backend",
+            "integrator",
+            "--no-count-fold",
+        ]);
+        assert!(!out.status.success());
+        let err = stderr(&out);
+        assert!(err.contains("--no-count-fold"), "{err}");
+        assert!(err.contains("integrator backend builds its own"), "{err}");
+    }
+
+    /// `--compiler` reaches the integrator's operator programs, as under
+    /// `esm run`: `native` runs, and a compiler it cannot build an operator
+    /// program with is refused by name when the plan loads.
+    #[test]
+    fn the_integrator_takes_the_compiler() {
+        let dir = tempfile::tempdir().unwrap();
+        let doc = document(dir.path());
+        let args = |c| {
+            [
+                "simulate",
+                doc.to_str().unwrap(),
+                "--backend",
+                "integrator",
+                "--compiler",
+                c,
+            ]
+        };
+        let out = esm(&args("native"));
+        assert!(out.status.success(), "{}", stderr(&out));
+        let out = esm(&args("interpreter"));
+        assert!(!out.status.success());
+        let err = stderr(&out);
+        assert!(err.contains("interpreter"), "{err}");
+        assert!(!err.contains("integrator backend builds its own"), "{err}");
     }
 
     /// The integrator never evaluates `earthsci-ast`'s right-hand side, so
