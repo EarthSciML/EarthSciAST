@@ -615,6 +615,17 @@ def test_coupling_library_refs_resolve_against_roles_not_systems():
     assert "'Ghost'" in message
 
 
+def test_root_library_refuses_unused_role():
+    import pytest
+
+    from earthsci_ast.structural_checks import StructuralValidationError
+
+    with pytest.raises(StructuralValidationError) as error:
+        load_path(os.path.join(_CORPUS, "lib_unused_role.esm"))
+    assert [(r["code"], r["path"]) for r in error.value.records] == [
+        ("coupling_role_unused", "/coupling_roles/Extra")
+    ]
+
 def test_coupling_library_corpus_validates_standalone():
     """The shared corpus pins the standalone verdict, not just an in-memory doc.
 

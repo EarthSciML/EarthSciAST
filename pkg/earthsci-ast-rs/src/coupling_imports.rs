@@ -348,6 +348,36 @@ fn default_load_ref(ref_str: &str, base_path: &str) -> Result<Value, DiagnosticE
 // Library validation + expansion
 // ---------------------------------------------------------------------------
 
+/// Declared roles that occur in no standalone library edge (esm-spec §10.9).
+pub(crate) fn unused_coupling_library_roles(file: &EsmFile) -> Vec<crate::validate::StructuralError> {
+    let Some(roles) = &file.coupling_roles else {
+        return Vec::new();
+    };
+    let used: HashSet<_> = file
+        .coupling
+        .iter()
+        .flatten()
+        .filter_map(|entry| serde_json::to_value(entry).ok())
+        .flat_map(|edge| collect_role_segments(&edge))
+        .collect();
+    let mut unused: Vec<_> = roles.keys().filter(|role| !used.contains(*role)).collect();
+    unused.sort_unstable();
+    unused
+        .into_iter()
+        .map(|role| crate::validate::StructuralError {
+            path: format!(
+                "/coupling_roles/{}",
+                crate::inline_test_checks::pointer_token(role)
+            ),
+            code: crate::validate::StructuralErrorCode::CouplingRoleUnused,
+            message: format!(
+                "role '{role}' is declared but referenced by no edge (esm-spec §10.9)"
+            ),
+            details: serde_json::json!({ "role": role }),
+        })
+        .collect()
+}
+
 /// Validate a resolved coupling-library document and expand one
 /// `coupling_import` entry into its concrete edges, bound to `bind`. Raises the
 /// esm-spec §10.11 diagnostics.

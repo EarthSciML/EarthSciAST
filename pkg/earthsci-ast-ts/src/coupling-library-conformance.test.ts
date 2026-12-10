@@ -210,6 +210,13 @@ describe('coupling-library conformance (esm-spec §10.9–§10.11)', () => {
     expect(errors[0].message).toContain('"Ghost"')
   })
 
+  it('validating a root library reports a declared role used by no edge', () => {
+    const { structural_errors } = validate(loadPath(cl('lib_unused_role.esm')))
+    expect(structural_errors.map(({ code, path }) => [code, path])).toEqual([
+      ['coupling_role_unused', '/coupling_roles/Extra'],
+    ])
+  })
+
   // --- Invalid imports (defect in the assembly bind; driven via flatten) --
 
   const importCases: Array<[string, string]> = [

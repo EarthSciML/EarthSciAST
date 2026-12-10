@@ -233,7 +233,7 @@ pub(crate) enum ValidationScope {
 /// [`validate`], limited to `scope`.
 pub(crate) fn validate_scoped(esm_file: &EsmFile, scope: ValidationScope) -> ValidationResult {
     let schema_errors = Vec::new();
-    let mut structural_errors = Vec::new();
+    let mut structural_errors = crate::coupling_imports::unused_coupling_library_roles(esm_file);
     let mut unit_warnings = Vec::new();
 
     // First validate schema if we have access to JSON

@@ -62,8 +62,12 @@ function validate_reference_integrity(
     end
 
     # Validate coupling references
-    for (i, coupling_entry) in enumerate(file.coupling)
-        append!(errors, validate_coupling_references(file, coupling_entry, _pointer("", "coupling", i)))
+    if file.coupling_roles === nothing
+        for (i, coupling_entry) in enumerate(file.coupling)
+            append!(errors, validate_coupling_references(file, coupling_entry, _pointer("", "coupling", i)))
+        end
+    else
+        append!(errors, _check_coupling_library_roles(file))
     end
 
     # esm-spec §10.10.3: a mis-bound `coupling_import` is a bad edge, and the
@@ -767,10 +771,13 @@ library validated on its own and requires the top-level segment at every
 §10.10.2 occurrence site to name a declared role instead. The site walk is shared
 with the import-time check in `coupling_imports.jl`, so the two cannot drift.
 """
-function _check_coupling_role_references(file::EsmFile, coupling_entry::CouplingEntry, path::String)::Vector{StructuralError}
+function _check_coupling_role_references(
+        file::EsmFile, coupling_entry::CouplingEntry, path::String; used = nothing
+    )::Vector{StructuralError}
     errors = StructuralError[]
     roles = file.coupling_roles === nothing ? Dict{String, Any}() : file.coupling_roles
     segments = _collect_role_segments(serialize_coupling_entry(coupling_entry))
+    used === nothing || union!(used, segments)
     for role in sort!(collect(Iterators.filter(s -> !haskey(roles, s), segments)))
         _report!(
             errors, ERROR_CODES.COUPLING_EDGE_UNKNOWN_ROLE,
@@ -778,6 +785,25 @@ function _check_coupling_role_references(file::EsmFile, coupling_entry::Coupling
             "edge references '$role', which is not a declared role " *
                 "(esm-spec §10.9: a coupling library's refs name a role in `coupling_roles`)",
             Dict{String, Any}("role" => role, "expected_in" => "coupling_roles")
+        )
+    end
+    return errors
+end
+
+function _check_coupling_library_roles(file::EsmFile)::Vector{StructuralError}
+    errors = StructuralError[]
+    used = Set{String}()
+    for (i, entry) in enumerate(file.coupling)
+        path = _pointer("", "coupling", i)
+        append!(errors, _check_coupling_role_references(file, entry, path; used))
+    end
+    isempty(errors) || return errors
+    for role in sort!(collect(keys(file.coupling_roles)))
+        role in used && continue
+        _report!(
+            errors, ERROR_CODES.COUPLING_ROLE_UNUSED, _pointer("", "coupling_roles", role),
+            "role '$role' is declared but referenced by no edge (esm-spec §10.9)",
+            Dict{String, Any}("role" => role)
         )
     end
     return errors

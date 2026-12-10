@@ -332,8 +332,8 @@ diagnostic_code_registry! {
     /// A coupling library that itself declares an import (nesting is not
     /// permitted).
     COUPLING_LIBRARY_NESTED_IMPORT = "coupling_library_nested_import";
-    /// A declared role that no imported coupling edge ever uses.
-    COUPLING_ROLE_UNUSED = "coupling_role_unused";
+    /// A declared role that no coupling edge uses.
+    COUPLING_ROLE_UNUSED = "coupling_role_unused" => CouplingRoleUnused;
 
     // ---- enums: §9.3 load-time enum lowering (`lower_enums.rs`) ----
 
