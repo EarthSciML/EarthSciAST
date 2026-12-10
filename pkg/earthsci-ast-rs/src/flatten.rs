@@ -3742,6 +3742,7 @@ fn build_reaction_block(
 /// are therefore namespaced by [`namespace_join_names`], under the same
 /// declared-local gate Julia's `_namespace_join` uses, so a name that is a loop
 /// symbol or a document-scoped index set passes through untouched.
+#[cfg(test)]
 fn namespace_expr(
     expr: &Expr,
     system_name: &str,
@@ -3751,8 +3752,7 @@ fn namespace_expr(
     Namespacer::new(system_name, subsys, locals).expr(expr)
 }
 
-/// One component's namespacing ([`namespace_expr`]), remembered per shared
-/// subtree. A loaded document shares structurally identical subtrees
+/// One component's namespacing, remembered per shared subtree. A loaded document shares structurally identical subtrees
 /// ([`crate::intern`]); the namespacer answers each shared node once per
 /// enclosing loop-symbol scope and hands every other occurrence the same
 /// result, so the flattened system shares exactly what the document shared.
