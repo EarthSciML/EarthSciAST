@@ -95,7 +95,9 @@ func WithBasePath(dir string) LoadOption {
 func applyLoadOptions(opts []LoadOption) loadOptions {
 	o := loadOptions{basePath: "."}
 	for _, opt := range opts {
-		opt(&o)
+		if opt != nil {
+			opt(&o)
+		}
 	}
 	return o
 }
