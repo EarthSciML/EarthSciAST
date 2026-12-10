@@ -139,7 +139,9 @@ pub(crate) enum Commands {
         /// through XLA; needs a build with the `xla` feature and a usable
         /// `xla_extension`, and refuses with `compiler_unavailable`
         /// otherwise). `mtk` and `sympy` belong to the Julia and Python
-        /// bindings and are always `compiler_unavailable` here.
+        /// bindings and are always `compiler_unavailable` here. Under
+        /// `--backend integrator` it builds each operator's program, as
+        /// `esm run --compiler` does.
         #[arg(long, value_name = "NAME")]
         compiler: Option<String>,
         /// Build without the counted-bracket rewrite
@@ -151,7 +153,7 @@ pub(crate) enum Commands {
         /// default) or `integrator` (EarthSciIntegrator; cargo feature
         /// `integrator`). Omitted, the first of those this build has. A name
         /// this build lacks is refused, naming the feature to build with.
-        /// The integrator refuses `--observed` and `--compiler`. (Not `--solver`:
+        /// The integrator refuses `--observed`. (Not `--solver`:
         /// `esm test --solver` names diffsol's method.)
         #[arg(long, value_name = "NAME")]
         backend: Option<String>,
