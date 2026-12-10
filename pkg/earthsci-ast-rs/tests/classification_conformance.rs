@@ -245,7 +245,8 @@ fn broadcast_operands_do_not_define_a_base_variable() {
     let broadcast = serde_json::json!({
         "op": "broadcast",
         "args": ["u"],
-        "shape": ["x"],
+        "shape": [2],
+        "fn": "+",
     });
     for lhs in [
         serde_json::json!({"op": "index", "args": [broadcast, 1]}),
