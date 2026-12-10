@@ -448,7 +448,7 @@ impl<'m> TapeBuilder<'m> {
                     // An empty array has no slot form: compiled into the
                     // instance, as a literal is.
                     Value::Array(a) if a.is_empty() => {
-                        let text = serde_json::to_string(&c).unwrap_or_default();
+                        let text = serde_json::to_string(c.as_ref()).unwrap_or_default();
                         params.push((p.clone(), ArgKind::Inline(text)));
                     }
                     Value::Array(a) => {
