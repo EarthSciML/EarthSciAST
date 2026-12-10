@@ -647,7 +647,7 @@ function _evaluate_assertion(
         mname::AbstractString,
         resolved_base::AbstractString,
         renames::AbstractDict = Dict{String, String}();
-        ctx = nothing, backend_prob = nothing
+        ctx = nothing, problem = nothing
     )::Float64
     # A solve whose `saveat` lies entirely outside the span saves NOTHING, and
     # `argmin` over the empty trajectory raised `ArgumentError: reducing over an
@@ -683,7 +683,7 @@ function _evaluate_assertion(
         # function, same scope, same ordering as the `coords` / `reduce` path
         # below — this is a second entry to it, not a second evaluator.
         obs = _assertion_observed(
-            backend_prob, insp, eval_file, owner, loc, ctx, state, Float64(sim.t[ti]), var_map
+            problem, insp, eval_file, owner, loc, ctx, state, Float64(sim.t[ti]), var_map
         )
         if obs === nothing
             # An element name (`z[2,3]`) of an ARRAY observed reads that one
@@ -692,7 +692,7 @@ function _evaluate_assertion(
             elem = _parse_cell_key(loc)
             elem === nothing || (
                 obs = _assertion_observed(
-                    backend_prob, insp, eval_file, owner, first(elem), ctx, state,
+                    problem, insp, eval_file, owner, first(elem), ctx, state,
                     Float64(sim.t[ti]), var_map
                 )
             )
@@ -746,7 +746,7 @@ function _evaluate_assertion(
         # the state the solver had; a state-free one never reads those names and
         # is unaffected.
         obs = _assertion_observed(
-            backend_prob, insp, eval_file, owner, loc, ctx, state, Float64(sim.t[ti]), var_map
+            problem, insp, eval_file, owner, loc, ctx, state, Float64(sim.t[ti]), var_map
         )
         obs === nothing && _refuse_unmatched_assertion(var_map, a, owner, loc, "array state")
         field, cell_tuples = obs
@@ -812,11 +812,12 @@ end
 # The observed `loc` of the component at `owner`, at the sampled `state` and
 # time, as `(values, cells)` in row-major cell order, or `nothing` when it is
 # not an observed of that component. A compiler that built its own program
-# (`backend_prob`, `:mtk`) answers out of its compiled system's observed
+# (`:mtk`) answers out of its compiled system's observed
 # equations, as `observed_field` does; otherwise `_observed_field` reads it.
-function _assertion_observed(backend_prob, insp, file, owner, loc, ctx, state, t, var_map)
-    backend_prob === nothing && return _observed_field(
-        insp, file, owner, loc; ctx = ctx, u = state, t = t, var_map = var_map
+function _assertion_observed(prob, insp, file, owner, loc, ctx, state, t, var_map)
+    backend = prob === nothing ? nothing : _compiler_backend(prob.f!)
+    backend === nothing && return _observed_field(
+        insp, file, owner, loc; ctx, u = state, t, var_map, data_problem = prob
     )
     # Any variable the compiled system does not integrate is one of its
     # observeds (its compilation may eliminate a state the document declares).
@@ -824,7 +825,7 @@ function _assertion_observed(backend_prob, insp, file, owner, loc, ctx, state, t
     (model isa Model && haskey(model.variables, loc)) || return nothing
     vals = try
         _backend_observed_field(
-            _compiler_backend(backend_prob.f!), backend_prob, owner * "." * loc;
+            backend, prob, owner * "." * loc;
             u = state, t = t
         )
     catch err
@@ -890,6 +891,7 @@ struct SimulateTestEngine
     # `file` loaded, checked and flattened once for every test that runs
     # against it (`_prepare_tests_document`), or why that failed.
     prep::Union{PreparedRun, _EngineFailure}
+    provider_cache::Union{Nothing, String}
 end
 
 # Per-test handle: the successful simulation plus the build-observability sink
@@ -914,9 +916,8 @@ struct _SimulateHandle
     # an assertion on an observed reads it through the same program
     # `observed_field(prob, name; u, t)` runs.
     ctx::Any
-    # The problem, for a compiler that built its own program (`:mtk`), whose
-    # observeds live in its compiled system; `nothing` otherwise.
-    backend_prob::Union{Nothing, EsmProblem}
+    # The problem owns the ingested data and any compiler-specific observeds.
+    problem::EsmProblem
 end
 
 # The §6.6 stand-in for a solution when the document has NOTHING TO INTEGRATE:
@@ -1064,15 +1065,25 @@ function _engine_setup(e::SimulateTestEngine, t)
     target = _resolve_test_target(e.file, e.input, e.mname, t, e.resolved_base)
     target isa _EngineFailure && return target   # injection failed
     times = sort!(unique(Float64[a.time for a in t.assertions]))
-    local prob, sim
+    local prob, sim, eval_file
     try
         p = _seeded_overrides(e.seed_p, t.parameter_overrides)
         u0 = _seeded_overrides(e.seed_u0, t.initial_conditions)
         # The target is flattened for the scope only when a key needs one.
         scope = (isempty(something(p, ())) && isempty(something(u0, ()))) ? nothing :
             _test_name_scope(target === e.file ? e.prep : target)
-        # A test with no injection runs against the document prepared once.
-        if target === e.file
+        providers = if e.provider_cache !== nothing && target.data_sources !== nothing
+            origin = time_origin(target)
+            window = (origin + t.time_span.start, origin + t.time_span.stop)
+            providers_from_document(target; cache_root = e.provider_cache, window)
+        else
+            nothing
+        end
+        # Reopen the source when a provider discovers a metaparameter extent.
+        # Its value must be supplied to the loader before index sets close.
+        if providers !== nothing && !isempty(providers)
+            input = target === e.file && e.input isa AbstractString ? e.input : target
+        elseif target === e.file
             e.prep isa _EngineFailure && return e.prep
             input = e.prep
         else
@@ -1082,8 +1093,11 @@ function _engine_setup(e::SimulateTestEngine, t)
             input, (t.time_span.start, t.time_span.stop);
             p = _overrides_or_empty(_scope_to_component(p, e.mname, scope)),
             u0 = _scope_to_component(u0, e.mname, scope),
-            compiler = e.compiler
+            compiler = e.compiler, providers
         )
+        # The problem's prepared file carries any provider-discovered extents.
+        eval_file = prob.build.seed === nothing || providers === nothing || isempty(providers) ?
+            target : something(prob.build.seed.prep.file, target)
         # A document with NOTHING TO INTEGRATE is EVALUATED, not solved.
         #
         # esm-spec §6.6.3 defines an assertion's `time` as "Simulation time at
@@ -1118,10 +1132,9 @@ function _engine_setup(e::SimulateTestEngine, t)
     Symbol(sim.retcode) === :Success ||
         return _EngineFailure("solver retcode $(sim.retcode)", nothing)
     return _SimulateHandle(
-        sim, prob.var_map, prob.build.products, target,
+        sim, prob.var_map, prob.build.products, eval_file,
         Dict{String, String}(prob.merged_renames),
-        compiler(prob), _obs_ctx(prob),
-        _compiler_backend(prob.f!) === nothing ? nothing : prob
+        compiler(prob), _obs_ctx(prob), prob
     )
 end
 
@@ -1132,7 +1145,7 @@ _engine_actual(e::SimulateTestEngine, h::_SimulateHandle, a) =
     _with_compiler_plan(_plan(h.compiler)) do
     _evaluate_assertion(
         a, h.sim, h.var_map, h.insp, h.eval_file, e.mname,
-        e.resolved_base, h.merged_renames; ctx = h.ctx, backend_prob = h.backend_prob
+        e.resolved_base, h.merged_renames; ctx = h.ctx, problem = h.problem
     )
 end
 
@@ -1279,6 +1292,8 @@ per `reduce` (error norms against a `reference`: an analytic expression,
 evaluated with [`evaluate_cellwise`](@ref), or a
 `{type: "from_file", path, format?}` JSON snapshot resolved against `base_dir`).
 `base_dir` defaults to the `.esm` file's directory, else the working directory.
+If EarthSciIO is loaded, declared data sources feed the integration and can be
+asserted by their consuming parameter names.
 
 Assertion tolerances resolve per field over four levels (esm-spec §6.6.4:
 assertion > test > model > `rel=1e-6`), and the pass predicate, wall-time
@@ -1410,16 +1425,22 @@ function _run_document_tests!(
     source = document isa AbstractString ? String(document) : ""
     d_compiler = _opt_or(o, :compiler, compiler)
     prep = _prepare_tests_document(file)
-    for (mname, kind, component) in components
-        engine = SimulateTestEngine(
-            file, document, mname, resolved_base,
-            d_alg, d_reltol, d_abstol, seed_p, seed_u0,
-            d_compiler, prep
-        )
-        _run_test_frame!(
-            results, engine, source, kind, mname,
-            component.tolerance, component.tests
-        )
+    provider_cache = Base.get_extension(@__MODULE__, :EarthSciASTEarthSciIOExt) === nothing ||
+        file.data_sources === nothing ? nothing : mktempdir()
+    try
+        for (mname, kind, component) in components
+            engine = SimulateTestEngine(
+                file, document, mname, resolved_base,
+                d_alg, d_reltol, d_abstol, seed_p, seed_u0,
+                d_compiler, prep, provider_cache
+            )
+            _run_test_frame!(
+                results, engine, source, kind, mname,
+                component.tolerance, component.tests
+            )
+        end
+    finally
+        provider_cache === nothing || rm(provider_cache; recursive = true, force = true)
     end
     return results
 end

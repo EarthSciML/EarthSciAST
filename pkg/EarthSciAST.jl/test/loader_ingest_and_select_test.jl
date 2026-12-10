@@ -24,6 +24,7 @@ using EarthSciIO: Cache, LocalStore, const_provider
 import Blosc
 import JSON
 import ZipFile
+import OrdinaryDiffEqTsit5, SciMLBase
 
 include("testutils.jl")  # TESTUTILS_REPO_ROOT
 
@@ -433,5 +434,18 @@ end
             @test err !== nothing               # an unknown selector is not ignored
             @test occursin("unrecognised axis selector keys", sprint(showerror, err))
         end
+    end
+end
+
+
+@testset "inline tests read ingested parameters and integrate their consumers" begin
+    path = joinpath(
+        TESTUTILS_REPO_ROOT, "tests", "conformance", "native_model_shapes",
+        "ingest", "assert_ingested_parameter.esm"
+    )
+    for compiler in (:native, :interpreter)
+        rows = run_inline_tests(path; compiler)
+        @test length(rows) == 5
+        @test all(r -> r.passed, rows)
     end
 end
