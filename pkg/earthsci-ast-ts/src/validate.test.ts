@@ -10,6 +10,15 @@ import type { ValidationResult } from './validate.js'
 import { readFixture, REPO_ROOT } from './test-helpers.js'
 
 describe('Structural validation', () => {
+  it('refuses array data on scalar overrides and accepts an array on a shaped target', () => {
+    const result = validateText(readFixture('invalid', 'array_override_without_shape.esm'))
+    expect(result.schema_errors).toEqual([])
+    expect(result.structural_errors.map(({ code, path }) => [code, path])).toEqual([
+      ['array_override_without_shape', '/models/M/tests/0/initial_conditions/y'],
+      ['array_override_without_shape', '/models/M/tests/0/parameter_overrides/k'],
+    ])
+  })
+
   it('refuses a free time reference and admits a dimension or binder named t', () => {
     const result = validateText(readFixture('invalid', 'reference_mentions_time.esm'))
     expect(result.schema_errors).toEqual([])

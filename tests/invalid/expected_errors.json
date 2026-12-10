@@ -2838,6 +2838,30 @@
     ],
     "is_valid": false
   },
+  "array_override_without_shape.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/models/M/tests/0/initial_conditions/y",
+        "code": "array_override_without_shape",
+        "message": "Inline array override \"y\" in initial_conditions requires a non-empty shape",
+        "details": {
+          "key": "y",
+          "field": "initial_conditions"
+        }
+      },
+      {
+        "path": "/models/M/tests/0/parameter_overrides/k",
+        "code": "array_override_without_shape",
+        "message": "Inline array override \"k\" in parameter_overrides requires a non-empty shape",
+        "details": {
+          "key": "k",
+          "field": "parameter_overrides"
+        }
+      }
+    ],
+    "is_valid": false
+  },
   "assertion_rank_mismatch_pointwise_on_shaped.esm": {
     "schema_errors": [],
     "structural_errors": [
