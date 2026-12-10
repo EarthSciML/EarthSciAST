@@ -1061,6 +1061,23 @@ function _prepare_tests_document(file::EsmFile)
     end
 end
 
+function _test_providers(target::EsmFile, time_span, cache_root)
+    target.data_sources === nothing && return nothing
+    cache_root === nothing && return nothing
+    origin = time_origin(target)
+    window = (origin + time_span.start, origin + time_span.stop)
+    # The test times are already relative to the model's clock. Record the
+    # default Unix epoch explicitly so EarthSciIO uses the window to bound
+    # its refreshes without making the test's start a different time origin.
+    domain = something(target.domain, Domain())
+    temporal = something(domain.temporal, Dict{String, Any}())
+    if all(key -> isempty(something(get(temporal, key, nothing), "")), ("reference_time", "start"))
+        clock = merge(temporal, Dict("reference_time" => "1970-01-01T00:00:00Z"))
+        target = reconstruct(target; domain = reconstruct(domain; temporal = clock))
+    end
+    return providers_from_document(target; cache_root, window)
+end
+
 function _engine_setup(e::SimulateTestEngine, t)
     target = _resolve_test_target(e.file, e.input, e.mname, t, e.resolved_base)
     target isa _EngineFailure && return target   # injection failed
@@ -1072,13 +1089,7 @@ function _engine_setup(e::SimulateTestEngine, t)
         # The target is flattened for the scope only when a key needs one.
         scope = (isempty(something(p, ())) && isempty(something(u0, ()))) ? nothing :
             _test_name_scope(target === e.file ? e.prep : target)
-        providers = if e.provider_cache !== nothing && target.data_sources !== nothing
-            origin = time_origin(target)
-            window = (origin + t.time_span.start, origin + t.time_span.stop)
-            providers_from_document(target; cache_root = e.provider_cache, window)
-        else
-            nothing
-        end
+        providers = _test_providers(target, t.time_span, e.provider_cache)
         # Reopen the source when a provider discovers a metaparameter extent.
         # Its value must be supplied to the loader before index sets close.
         if providers !== nothing && !isempty(providers)
