@@ -253,7 +253,11 @@ function _de_contraction_loop(ctx::_DECtx, fr::_DEFrame, nd::_E._Node)::_DEVal
     cnt = ctx.precision === Float64 ? _de_count_loop(ctx, nd) : nothing
     cnt === nothing ||
         return _de_emit_count(ctx, cnt, _de_walk(ctx, fr, cnt.query))
-    # Emission-time unroll of the static range, in the interpreter's
+    if fr isa _DEScalarFrame
+        rectangular = _de_scalar_counted(ctx, nd, fr.cache)
+        rectangular === nothing || return rectangular
+    end
+    # For the remaining forms, unroll the static range in the interpreter's
     # ascending order. A loop whose BODY is host data never gets here — it
     # folded above — and a long one lands in `stablehlo.reduce` rather than a
     # chain of `range` binary ops (see `_de_fold_terms`).

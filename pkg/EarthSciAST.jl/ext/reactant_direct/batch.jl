@@ -178,14 +178,17 @@ end
 # Bound the temporary table by the read planner's default base budget so an
 # exceptionally large contraction does not allocate a dense host term box.
 # Short, binary32, and explicit balanced folds retain their existing order.
+function _de_counted_box_fits(ctx::_DECtx, L::Int, n::Int)
+    return !ctx.tree_fold && ctx.precision === Float64 && ctx.opts.read !== :runs &&
+        max(1, ctx.opts.reduce_min) <= n <= _de_gather_base_max(length(ctx.ue.m)) ÷ L
+end
+
 function _de_batch_counted(
         ctx::_DECtx, b::_E._OopBatchNode, L::Int, cache::Vector{_DEVal}
     )::Union{Nothing, _DEVal}
-    (ctx.tree_fold || ctx.precision !== Float64 || ctx.opts.read === :runs) && return nothing
     terms = b.lo:b.step:b.hi
     n = length(terms)
-    n >= max(1, ctx.opts.reduce_min) || return nothing
-    n <= _de_gather_base_max(length(ctx.ue.m)) ÷ L || return nothing
+    _de_counted_box_fits(ctx, L, n) || return nothing
     body = only(b.children)
     _de_batch_rectangular(body) || return nothing
     previous = copy(ctx.counters)
@@ -197,6 +200,19 @@ function _de_batch_counted(
     flat = _de_bcast(ctx, _de_batch(ctx, rectangular, L * n, cache), L * n)
     _de_tally!(ctx, :counted_reduce_box)
     return _de_reduce_flat(ctx, b.op, b.literal, flat, L, n)
+end
+
+# The scalar surface can share the same rectangular lowering with one output
+# lane. Access kernels use their own leaves and CSE tiers and stay on their
+# original walk.
+function _de_scalar_counted(
+        ctx::_DECtx, nd::_E._Node, cache::Vector{_DEVal}
+    )::Union{Nothing, _DEVal}
+    spec = nd.payload::_E._ContractLoop
+    _de_counted_box_fits(ctx, 1, length(spec.lo:spec.step:spec.hi)) || return nothing
+    loop = _E._oop_batch_lower(_E._Node[nd])
+    loop === nothing && return nothing
+    return _de_batch_counted(ctx, loop, 1, cache)
 end
 #
 # Returns a length-`L` lane vector, or a length-1 value where the subtree is
