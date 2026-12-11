@@ -244,6 +244,17 @@ fn validates_and_checks_units_for_files_and_recursive_directories() {
         assert!(!stdout.contains("ignored.txt"), "{stdout}");
 
         let out = Command::new(env!("CARGO_BIN_EXE_esm"))
+            .current_dir(temp.path())
+            .args(flags)
+            .arg(".")
+            .arg(&good)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(!out.status.success(), "{flags:?} unexpectedly passed");
+        assert!(stdout.contains("TOTAL 1 passed, 1 failed"), "{stdout}");
+
+        let out = Command::new(env!("CARGO_BIN_EXE_esm"))
             .args(flags)
             .arg(&good)
             .output()

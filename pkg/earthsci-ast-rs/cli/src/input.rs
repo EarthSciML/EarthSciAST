@@ -1,6 +1,7 @@
 //! Reading the documents a command is handed: the text, the base directory a
 //! document resolves against, and the `.esm` files under a directory.
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
 
@@ -98,7 +99,18 @@ pub(crate) fn discover_inputs(
         }
     }
     out.sort();
-    out.dedup();
+    let mut seen = HashSet::new();
+    out.retain(|path| {
+        let target = fs::canonicalize(path).unwrap_or_else(|_| path.clone());
+        // A file symlink can have a different document base. Keep those
+        // inputs separate because their relative refs can resolve differently.
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| std::path::Path::new("."));
+        let base = fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
+        seen.insert((target, base))
+    });
     Ok(out)
 }
 
