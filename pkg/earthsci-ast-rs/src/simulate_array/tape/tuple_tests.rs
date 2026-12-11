@@ -431,6 +431,30 @@ fn a_tuple_gather_from_an_empty_const_axis_is_refused_under_any_policy() {
     }
 }
 
+#[test]
+fn a_fixed_tuple_subscript_obeys_the_const_boundary_policy() {
+    use crate::value_invention::BoundaryKind;
+    let body = json!({"op": "*", "args": [
+        idx(json!("C"), &[json!(2.5)]), idx(json!("v"), &[json!("k")])]
+    });
+    let mut doc = ragged_doc(konst(json!([2, 3, 1])), body, None);
+    doc["index_sets"]["two"] = json!({"kind": "interval", "size": 2});
+    doc["models"]["M"]["variables"]["C"] =
+        json!({"type": "unknown", "units": "1", "shape": ["two"]});
+    doc["models"]["M"]["equations"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"lhs": "C", "rhs": konst(json!([0.25, 2.0]))}));
+    for kind in [BoundaryKind::Periodic, BoundaryKind::Clamp] {
+        let mut compiled = super::test_support::compile(doc.clone());
+        let scope = (*compiled.const_scope)
+            .clone()
+            .with_boundary("M.C", vec![kind]);
+        compiled.const_scope = std::sync::Arc::new(scope);
+        super::test_support::ab(&compiled, &both_branches());
+    }
+}
+
 // ---------------------------------------------------------------------------
 // The tuple-list budget: a CONST contraction is folded a chunk at a time.
 // ---------------------------------------------------------------------------

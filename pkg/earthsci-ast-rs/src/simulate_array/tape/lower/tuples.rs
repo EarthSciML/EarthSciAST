@@ -187,6 +187,30 @@ pub(super) struct TupleList {
     pub(super) cols: Vec<Vec<f64>>,
 }
 
+enum TupleSubscript {
+    Scalar(i64),
+    Column(Arc<Vec<f64>>),
+}
+
+/// A zero-based position within one axis, or the zero ghost for a read
+/// whose source is not a const array. Called only with a nonempty axis.
+#[inline]
+fn tuple_axis_offset(raw: i64, n: i64, boundary: Option<BoundaryKind>) -> LResult<u32> {
+    if (1..=n).contains(&raw) {
+        return Ok((raw - 1) as u32);
+    }
+    match boundary {
+        None => Ok(GATHER_GHOST),
+        Some(BoundaryKind::Periodic) => {
+            Ok(crate::simulate_array::eval::periodic_offset(raw, n) as u32)
+        }
+        Some(BoundaryKind::Clamp) => Ok((raw.clamp(1, n) - 1) as u32),
+        Some(BoundaryKind::Error) => {
+            bail_tape!("index: const-array gather out of range (§5.5.5) in a tuple-list body")
+        }
+    }
+}
+
 impl TupleList {
     /// How many tuples the list holds.
     fn len(&self) -> usize {
@@ -1692,15 +1716,31 @@ impl TapeBuilder<'_> {
     /// kernel ([`apply_binary`], left to right as `eval` folds an n-ary node)
     /// so the positions are the ones `eval_index_args` computes. Arithmetic
     /// emits nothing: only the positions it yields are used.
-    pub(super) fn tuple_known_values(
-        &mut self,
-        e: &Expr,
-        bx: &LBox,
-    ) -> LResult<Option<Arc<Vec<f64>>>> {
-        self.known_over_list(e, bx, false)
+    fn tuple_subscript(&mut self, e: &Expr, bx: &LBox) -> LResult<Option<TupleSubscript>> {
+        let scalar = |value| Some(TupleSubscript::Scalar(round_to_i64(value)));
+        // Scalar indices and existing loop columns need no tape slot. In
+        // particular, a coordinate such as the final 1 in ring[c, v, 1]
+        // should not allocate one identical value for every admitted tuple.
+        match e {
+            Expr::Number(v) => return Ok(scalar(crate::precision::round(*v))),
+            Expr::Integer(v) => return Ok(scalar(crate::precision::round(*v as f64))),
+            Expr::Variable(name) if name != "t" => {
+                if let Some(v) = bx.cbind(name) {
+                    return Ok(scalar(v as f64));
+                }
+                if let Some((values, len)) = self.tuple_column_values(bx.tuple, name) {
+                    debug_assert_eq!(len, bx.shape[0]);
+                    return Ok(Some(TupleSubscript::Column(values)));
+                }
+            }
+            _ => {}
+        }
+        Ok(self
+            .known_over_list(e, bx, false)?
+            .map(TupleSubscript::Column))
     }
 
-    /// [`Self::tuple_known_values`]; `in_body` while folding an operator
+    /// [`Self::tuple_subscript`]; `in_body` while folding an operator
     /// body ([`Self::call_known_values`]), where a leaf is only a literal or
     /// a column of the list and nothing is lowered.
     pub(super) fn known_over_list(
@@ -1852,9 +1892,9 @@ impl TapeBuilder<'_> {
         }
         let m = bx.shape[0];
         // Each subscript's per-tuple values.
-        let mut sub_vals: Vec<Arc<Vec<f64>>> = Vec::with_capacity(subs.len());
+        let mut sub_vals: SmallVec<[TupleSubscript; 4]> = SmallVec::with_capacity(subs.len());
         for e in subs {
-            match self.tuple_known_values(e, bx)? {
+            match self.tuple_subscript(e, bx)? {
                 Some(vals) => sub_vals.push(vals),
                 None => bail_tape!("index: a subscript that is not build-time data over the list"),
             }
@@ -1870,33 +1910,47 @@ impl TapeBuilder<'_> {
             bail_tape!("index: const-array gather out of range (§5.5.5) in a tuple-list body");
         }
         let mut pos = vec![if n_src == 0 { GATHER_GHOST } else { 0 }; m];
-        for (d, (&extent, vals)) in src_shape.iter().zip(&sub_vals).enumerate() {
+        for (d, (&extent, subscript)) in src_shape.iter().zip(&sub_vals).enumerate() {
+            if n_src == 0 || m == 0 {
+                break;
+            }
             let n = extent as i64;
             let boundary = const_name.map(|name| self.const_arrays.boundary(name, d));
-            for (flat, &value) in pos.iter_mut().zip(vals.iter()) {
-                if *flat == GATHER_GHOST {
-                    continue;
+            match subscript {
+                TupleSubscript::Scalar(raw) => {
+                    let offset = tuple_axis_offset(*raw, n, boundary)?;
+                    if offset == GATHER_GHOST {
+                        pos.fill(GATHER_GHOST);
+                        break;
+                    }
+                    if boundary.is_some() {
+                        // Const arrays either resolved the earlier axes or
+                        // reported a bounds error. No position can be a ghost.
+                        for flat in &mut pos {
+                            *flat = *flat * extent as u32 + offset;
+                        }
+                    } else {
+                        for flat in &mut pos {
+                            if *flat != GATHER_GHOST {
+                                *flat = *flat * extent as u32 + offset;
+                            }
+                        }
+                    }
                 }
-                // `eval_index_args`: the subscript rounded (NaN reads as 0).
-                let raw = round_to_i64(value);
-                let i1 = if (1..=n).contains(&raw) {
-                    raw
-                } else {
-                    match boundary {
-                        None => {
-                            *flat = GATHER_GHOST;
+                TupleSubscript::Column(values) => {
+                    for (flat, &value) in pos.iter_mut().zip(values.iter()) {
+                        if *flat == GATHER_GHOST {
                             continue;
                         }
-                        Some(BoundaryKind::Periodic) => {
-                            crate::simulate_array::eval::periodic_offset(raw, n) as i64 + 1
-                        }
-                        Some(BoundaryKind::Clamp) => raw.clamp(1, n),
-                        Some(BoundaryKind::Error) => bail_tape!(
-                            "index: const-array gather out of range (§5.5.5) in a tuple-list body"
-                        ),
+                        // `eval_index_args`: round, then cast (NaN reads as 0).
+                        let offset = tuple_axis_offset(round_to_i64(value), n, boundary)?;
+                        *flat = if offset == GATHER_GHOST {
+                            GATHER_GHOST
+                        } else {
+                            *flat * extent as u32 + offset
+                        };
                     }
-                };
-                *flat = (*flat as usize * extent + (i1 - 1) as usize) as u32;
+                }
             }
         }
         // The gathered values, when the base's are known (a subscript of a
