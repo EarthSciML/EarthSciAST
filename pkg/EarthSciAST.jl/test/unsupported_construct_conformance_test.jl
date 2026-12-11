@@ -24,7 +24,6 @@ const _UC_DIR = joinpath(TESTUTILS_REPO_ROOT, "tests", "conformance", "unsupport
 
 @assert isfile(joinpath(_UC_DIR, "manifest.json")) "manifest not found in $(_UC_DIR)"
 const _UC_MANIFEST = JSON3.read(read(joinpath(_UC_DIR, "manifest.json"), String))
-const _UC_EVALUATOR = "Julia tree-walk evaluator"
 
 @testset "conformance: unsupported_construct (esm-spec §9.6.6)" begin
     @test _UC_MANIFEST.code == EarthSciAST.ERROR_CODES.UNSUPPORTED_CONSTRUCT
@@ -37,6 +36,8 @@ const _UC_EVALUATOR = "Julia tree-walk evaluator"
         @testset "$(case.id)" begin
             if case.expect == "refuse"
                 construct = String(case.construct)
+                evaluator = String(case.evaluators.julia)
+                @test !isempty(evaluator)
                 # The build itself refuses, with the registered code.
                 err = try
                     EarthSciAST.Internal.build(path)
@@ -47,7 +48,7 @@ const _UC_EVALUATOR = "Julia tree-walk evaluator"
                 @test err isa EarthSciAST.TreeWalkError
                 @test err !== nothing && err.code == "unsupported_construct"
                 @test err !== nothing && startswith(err.detail, construct)
-                @test err !== nothing && occursin(_UC_EVALUATOR, err.detail)
+                @test err !== nothing && occursin(evaluator, err.detail)
 
                 # And an inline test reports the refusal, not a number.
                 results = run_inline_tests(path; alg = Tsit5())
@@ -58,7 +59,7 @@ const _UC_EVALUATOR = "Julia tree-walk evaluator"
                     # The refusal as `showerror` renders it:
                     # `TreeWalkError [unsupported_construct]: <construct> …`.
                     @test occursin("[unsupported_construct]: $(construct)", r.message)
-                    @test occursin(_UC_EVALUATOR, r.message)
+                    @test occursin(evaluator, r.message)
                 end
             else
                 results = run_inline_tests(path; alg = Tsit5())

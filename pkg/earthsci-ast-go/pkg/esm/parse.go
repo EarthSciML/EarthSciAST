@@ -95,7 +95,9 @@ func WithBasePath(dir string) LoadOption {
 func applyLoadOptions(opts []LoadOption) loadOptions {
 	o := loadOptions{basePath: "."}
 	for _, opt := range opts {
-		opt(&o)
+		if opt != nil {
+			opt(&o)
+		}
 	}
 	return o
 }
@@ -252,6 +254,10 @@ func prepareRoot(jsonStr string) (string, map[string]any, error) {
 		return prepared, nil, nil
 	}
 	if err := fileVersionGates(view); err != nil {
+		return "", nil, err
+	}
+	// Classify the authored root before LoadPath follows its component refs.
+	if err := rejectImpureCouplingLibrary(view, "<root>"); err != nil {
 		return "", nil, err
 	}
 	if err := validateMountLiftAxes(view); err != nil {

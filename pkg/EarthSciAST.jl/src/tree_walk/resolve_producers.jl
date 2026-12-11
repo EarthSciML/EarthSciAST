@@ -426,7 +426,7 @@ function _resolve_index_of_makearray_symbolic(
     )
     for (d, a) in enumerate(idx_args)
         rounded[d] || _is_exact_int_subscript(a) || decline(
-            "a subscript that is not a sum, difference or product of integers and symbols"
+            "a subscript that does not resolve to an integer expression"
         )
     end
     ndim = length(idx_args)
@@ -518,7 +518,8 @@ _rounded_subscript(e::ASTExpr) = OpExpr("floor", ASTExpr[OpExpr("+", ASTExpr[e, 
 
 # A subscript whose value is the same in integer and in floating-point
 # arithmetic: integers and names under `+`, `-`, `*`, `min` and `max`, an
-# `ifelse` between two such subscripts, a sum of one over a reduction, and a
+# `ifelse` between two such subscripts, a sum of one over a reduction, the
+# floor or ceiling of an integer divided by a nonzero integer literal, and a
 # reference to a scalar template whose body is such a subscript of its
 # parameters, bound to such subscripts (`model_level_index(j) = min(j, n)`).
 function _is_exact_int_subscript(e::ASTExpr)::Bool
@@ -549,6 +550,14 @@ function _exact_int_value(e::ASTExpr, names)::Bool
     # `ifelse` picks one of two such subscripts, whatever its condition.
     o.op == "ifelse" && length(o.args) == 3 &&
         return _exact_int_value(o.args[2], names) && _exact_int_value(o.args[3], names)
+    if o.op in ("floor", "ceil") && length(o.args) == 1
+        quotient = only(o.args)
+        if quotient isa OpExpr && quotient.op == "/" && length(quotient.args) == 2
+            numerator, divisor = quotient.args
+            return divisor isa IntExpr && !iszero(divisor.value) && _exact_int_value(numerator, names)
+        end
+        return _exact_int_value(quotient, names)
+    end
     o.op in ("+", "-", "*", "min", "max") || return false
     return all(a -> _exact_int_value(a, names), o.args)
 end

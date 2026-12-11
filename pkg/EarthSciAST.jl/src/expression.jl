@@ -523,7 +523,7 @@ end
 # ========================================
 
 """
-    substitute(expr::ASTExpr, bindings::Dict{String,ASTExpr})::ASTExpr
+    substitute(expr::ASTExpr, bindings::AbstractDict{<:AbstractString, <:ASTExpr})::ASTExpr
 
 Replace every variable named in `bindings` with its replacement expression,
 throughout `expr` (including faq bodies, filter predicates, integral bounds and
@@ -531,28 +531,26 @@ every other sub-expression a node carries). A variable not in `bindings` is
 left unchanged. Substitution is single-pass: a replacement is inserted as is
 and never substituted again. Returns a new expression; `expr` is not modified.
 
-`bindings` must have value type `ASTExpr` exactly: a `Dict("x" => NumExpr(2.0))`
-is a `Dict{String,NumExpr}` and has no method, so build it as
-`Dict{String,ASTExpr}(...)`.
-
 # Examples
 ```julia
 names = ["k", "k0", "T_wall", "T_air"]
 e = expression_from_json(parse_math("k (T_(upright(\"wall\")) - T_(upright(\"air\")))", names, :typst))
-bindings = Dict{String,ASTExpr}("T_wall" => NumExpr(300.5),
-                                "k" => expression_from_json(parse_math("2 italic(\"k0\")", names, :typst)))
+bindings = Dict{String, ASTExpr}(
+    "T_wall" => NumExpr(300.5),
+    "k" => expression_from_json(parse_math("2 italic(\"k0\")", names, :typst)),
+)
 substitute(e, bindings)  # shows as Typst math: (2 italic("k0")) (300.5 - T_(upright("air")))
 ```
 """
-function substitute(expr::NumExpr, bindings::Dict{String, ASTExpr})::ASTExpr
+function substitute(expr::NumExpr, bindings::AbstractDict{<:AbstractString, <:ASTExpr})::ASTExpr
     return expr  # Numeric literals are unchanged
 end
 
-function substitute(expr::IntExpr, bindings::Dict{String, ASTExpr})::ASTExpr
+function substitute(expr::IntExpr, bindings::AbstractDict{<:AbstractString, <:ASTExpr})::ASTExpr
     return expr  # Integer literals are unchanged
 end
 
-function substitute(expr::VarExpr, bindings::Dict{String, ASTExpr})::ASTExpr
+function substitute(expr::VarExpr, bindings::AbstractDict{<:AbstractString, <:ASTExpr})::ASTExpr
     return get(bindings, expr.name, expr)  # Replace if bound, otherwise keep original
 end
 
@@ -572,7 +570,7 @@ end
 # precisely the symbols binders bind — so it cannot assume this and does
 # capture-avoiding descent instead. Do not carry this paragraph over to a
 # binding map whose keys are loop variables.
-substitute(expr::OpExpr, bindings::Dict{String, ASTExpr})::ASTExpr =
+substitute(expr::OpExpr, bindings::AbstractDict{<:AbstractString, <:ASTExpr})::ASTExpr =
     map_children(x -> substitute(x, bindings), expr)
 
 # ========================================

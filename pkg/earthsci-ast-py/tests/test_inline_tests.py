@@ -237,6 +237,35 @@ def _decay_doc() -> dict:
 # ---------------------------------------------------------------------------
 
 
+def test_reduce_over_a_state_with_a_categorical_axis():
+    doc = {
+        "esm": "2.6.0",
+        "metadata": {"name": "categorical_shape"},
+        "index_sets": {"region": {"kind": "categorical", "members": ["a", "b", "c"]}},
+        "models": {
+            "M": {
+                "variables": {
+                    "u": {"type": "unknown", "shape": ["region"], "default": [1, 2, 6]},
+                },
+                "equations": [{"lhs": {"op": "D", "args": ["u"], "wrt": "t"}, "rhs": 0}],
+                "tests": [
+                    {
+                        "id": "reduce_categories",
+                        "time_span": {"start": 0.0, "end": 1.0},
+                        "assertions": [
+                            {"variable": "u", "time": 1.0, "reduce": "mean", "expected": 3},
+                            {"variable": "u", "time": 1.0, "reduce": "max", "expected": 6},
+                        ],
+                    },
+                ],
+            },
+        },
+    }
+    results = run_inline_tests(load_string(json.dumps(doc)))
+    assert len(results) == 2
+    assert all(result.passed for result in results), [result.message for result in results]
+
+
 def test_assertion_reduce_reference_parse_and_roundtrip():
     f = load_string(json.dumps(_decay_doc()))
     a = f.models["M"].tests[0].assertions[0]

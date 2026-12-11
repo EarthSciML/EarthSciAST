@@ -8,6 +8,18 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestValidateTextIgnoresNilLoadOptions(t *testing.T) {
+	const document = `{
+		"esm": "1.0.0",
+		"metadata": {"name": "nil load option"},
+		"models": {"M": {"variables": {"x": {"type": "unknown"}}, "equations": [{"lhs": "x", "rhs": 1}]}}
+	}`
+	result := ValidateText(document, nil, WithBasePath(t.TempDir()), nil)
+	if !result.IsValid {
+		t.Fatalf("expected valid document with nil load options: %+v", result)
+	}
+}
+
 func TestValidateValidModel(t *testing.T) {
 	esmFile := &ESMFile{
 		ESM: "0.1.0",

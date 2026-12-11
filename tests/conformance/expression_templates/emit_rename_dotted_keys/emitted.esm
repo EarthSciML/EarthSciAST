@@ -55,67 +55,95 @@
       "operators": {
         "coarse.central_D_x": {
           "body": {
-            "args": [
-              "f"
+            "args": [],
+            "op": "makearray",
+            "regions": [
+              [
+                [
+                  2,
+                  7
+                ]
+              ],
+              [
+                [
+                  1,
+                  1
+                ]
+              ],
+              [
+                [
+                  8,
+                  8
+                ]
+              ]
             ],
-            "expr": {
-              "args": [
-                {
+            "values": [
+              {
+                "args": [
+                  "f"
+                ],
+                "expr": {
                   "args": [
                     {
                       "args": [
-                        "f",
                         {
                           "args": [
-                            "i",
-                            1
+                            "f",
+                            {
+                              "args": [
+                                "i",
+                                1
+                              ],
+                              "op": "+"
+                            }
                           ],
-                          "op": "+"
+                          "op": "index"
+                        },
+                        {
+                          "args": [
+                            "f",
+                            {
+                              "args": [
+                                "i",
+                                1
+                              ],
+                              "op": "-"
+                            }
+                          ],
+                          "op": "index"
                         }
                       ],
-                      "op": "index"
+                      "op": "-"
                     },
                     {
                       "args": [
-                        "f",
+                        2,
                         {
-                          "args": [
-                            "i",
-                            1
-                          ],
-                          "op": "-"
+                          "args": [],
+                          "bindings": {},
+                          "name": "coarse.dx",
+                          "op": "apply_operator"
                         }
                       ],
-                      "op": "index"
+                      "op": "*"
                     }
                   ],
-                  "op": "-"
+                  "op": "/"
                 },
-                {
-                  "args": [
+                "op": "faq",
+                "output_idx": [
+                  "i"
+                ],
+                "ranges": {
+                  "i": [
                     2,
-                    {
-                      "args": [],
-                      "bindings": {},
-                      "name": "coarse.dx",
-                      "op": "apply_operator"
-                    }
-                  ],
-                  "op": "*"
+                    7
+                  ]
                 }
-              ],
-              "op": "/"
-            },
-            "op": "faq",
-            "output_idx": [
-              "i"
-            ],
-            "ranges": {
-              "i": [
-                2,
-                7
-              ]
-            }
+              },
+              0,
+              0
+            ]
           },
           "defines": "partial",
           "params": [
@@ -136,67 +164,95 @@
         },
         "fine.central_D_x": {
           "body": {
-            "args": [
-              "f"
+            "args": [],
+            "op": "makearray",
+            "regions": [
+              [
+                [
+                  2,
+                  15
+                ]
+              ],
+              [
+                [
+                  1,
+                  1
+                ]
+              ],
+              [
+                [
+                  16,
+                  16
+                ]
+              ]
             ],
-            "expr": {
-              "args": [
-                {
+            "values": [
+              {
+                "args": [
+                  "f"
+                ],
+                "expr": {
                   "args": [
                     {
                       "args": [
-                        "f",
                         {
                           "args": [
-                            "i",
-                            1
+                            "f",
+                            {
+                              "args": [
+                                "i",
+                                1
+                              ],
+                              "op": "+"
+                            }
                           ],
-                          "op": "+"
+                          "op": "index"
+                        },
+                        {
+                          "args": [
+                            "f",
+                            {
+                              "args": [
+                                "i",
+                                1
+                              ],
+                              "op": "-"
+                            }
+                          ],
+                          "op": "index"
                         }
                       ],
-                      "op": "index"
+                      "op": "-"
                     },
                     {
                       "args": [
-                        "f",
+                        2,
                         {
-                          "args": [
-                            "i",
-                            1
-                          ],
-                          "op": "-"
+                          "args": [],
+                          "bindings": {},
+                          "name": "fine.dx",
+                          "op": "apply_operator"
                         }
                       ],
-                      "op": "index"
+                      "op": "*"
                     }
                   ],
-                  "op": "-"
+                  "op": "/"
                 },
-                {
-                  "args": [
+                "op": "faq",
+                "output_idx": [
+                  "i"
+                ],
+                "ranges": {
+                  "i": [
                     2,
-                    {
-                      "args": [],
-                      "bindings": {},
-                      "name": "fine.dx",
-                      "op": "apply_operator"
-                    }
-                  ],
-                  "op": "*"
+                    15
+                  ]
                 }
-              ],
-              "op": "/"
-            },
-            "op": "faq",
-            "output_idx": [
-              "i"
-            ],
-            "ranges": {
-              "i": [
-                2,
-                15
-              ]
-            }
+              },
+              0,
+              0
+            ]
           },
           "defines": "partial",
           "params": [
@@ -218,6 +274,7 @@
       },
       "variables": {
         "cc": {
+          "default": 0,
           "description": "tracer on the coarse instance",
           "shape": [
             "coarse.x"
@@ -226,6 +283,7 @@
           "units": "1"
         },
         "cf": {
+          "default": 0,
           "description": "tracer on the fine instance",
           "shape": [
             "fine.x"

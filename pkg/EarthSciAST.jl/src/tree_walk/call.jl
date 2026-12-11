@@ -1120,7 +1120,7 @@ function _inl_mark(leaf, arr, v::ASTExpr, B::Set{String}, tt::_TplTable, parent 
     end
     if v.op == "index" && (
             v.args[1] isa VarExpr ||
-                (v.args[1] isa OpExpr && v.args[1].op == "const" && v.args[1].value isa AbstractVector)
+                _constant_array_operand(tt, v.args[1]) !== nothing
         )
         return reconstruct(v; args = ASTExpr[arr(v.args[1]), (_inl_mark(leaf, arr, x, B, tt, "index", i + 1) for (i, x) in enumerate(v.args[2:end]))...])
     end
@@ -1180,8 +1180,9 @@ function _arr_arg_marker(v::ASTExpr, rc)
         end
         return OpExpr("__arrarg", ASTExpr[]; value = a)
     end
-    a = if v isa OpExpr && v.op == "const" && v.value isa AbstractVector
-        vals, cname = _intern_inline_const(v, rc.const_arrays)
+    literal = _constant_array_operand(v)
+    a = if literal !== nothing
+        vals, cname = _intern_inline_const(literal, rc.const_arrays)
         _arrarg_interned(:const, vals) do
             _ArrArg(:const, _const_gather_payload(vals, cname), cname)
         end
@@ -1239,8 +1240,9 @@ end
 
 # A binding the build passes as an array argument as it stands
 # (`_arr_arg_marker`): a name, an inline `const` array, or a marker already.
-_call_passable_array(v::ASTExpr) =
-    v isa VarExpr || (v isa OpExpr && (v.op == "__arrarg" || (v.op == "const" && v.value isa AbstractVector)))
+_call_passable_array(tt::_TplTable, v::ASTExpr) =
+    v isa VarExpr || (v isa OpExpr && v.op == "__arrarg") ||
+    _constant_array_operand(tt, v) !== nothing
 
 """
     _call_expanded_for_array(tt, call) -> Union{Nothing, ASTExpr}
@@ -1260,7 +1262,7 @@ function _call_expanded_for_array(tt::_TplTable, call::OpExpr)
     arrs = _call_array_slots(tt, call)
     arrs === nothing && return nothing
     any(
-        kv -> !_call_passable_array(kv[2]) &&
+        kv -> !_call_passable_array(tt, kv[2]) &&
             ((startswith(kv[1], _TPL_FREE) ? kv[1] : _TPL_ARG * kv[1]) in arrs),
         b
     ) || return nothing
@@ -1469,11 +1471,8 @@ function _tpl_whole_views(tt::_TplTable, e::ASTExpr, memo::IdDict{OpExpr, ASTExp
     e isa OpExpr || return e
     r = get(memo, e, nothing)
     r === nothing || return r
-    if (c = _tpl_const_table(tt, e.op == "index" && !isempty(e.args) ? e.args[1] : nothing)) !== nothing &&
-            _tpl_structless(e) && length(e.args) >= 2
-        # A read of a literal table a reference denotes (frames.jl
-        # `_tpl_const_table_read`).
-        r = reconstruct(e; args = ASTExpr[c, (_tpl_whole_views(tt, a, memo) for a in e.args[2:end])...])
+    if _constant_array_operand(tt, e) !== nothing
+        r = e
     elseif e.op == "index" && _tpl_structless(e) && length(e.args) >= 2 &&
             _tpl_view_rank(tt, e.args[1]) == length(e.args) - 1
         a1 = map_children(c -> _tpl_whole_views(tt, c, memo), e.args[1]::OpExpr)
@@ -1933,6 +1932,8 @@ end
 function _eval_through_call(ev::F, expr::OpExpr, env::AbstractDict{String, V}) where {F, V}
     ct = _call_table()
     ct === nothing && throw(_no_call_table(expr.name))
+    literal = _constant_array_operand(ct.tt, expr)
+    literal === nothing || return ev(literal, env)
     def = _tpl_def(ct.tt, expr.name)
     if def.closed === nothing
         # A parameter in a structural position: the instance's own prepared
@@ -2176,6 +2177,7 @@ end
 function _tpl_refuse_walk(tt::_TplTable, e, buffered_ok::Bool, at::AbstractString)
     e isa OpExpr || return
     if _tpl_is_call(e)
+        _constant_array_operand(tt, e) !== nothing && return
         _tpl_compiles(tt, e) || throw(_tpl_refusal_error(tt, e))
         for k in _tpl_array_param_keys(tt, e)
             b = e.bindings[k]

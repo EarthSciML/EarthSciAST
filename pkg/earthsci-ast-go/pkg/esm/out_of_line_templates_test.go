@@ -26,6 +26,48 @@ func oolConf(parts ...string) string {
 	return filepath.Join(append(base, parts...)...)
 }
 
+func TestExpansionMemoRetainsInstantiatedKeys(t *testing.T) {
+	inner := applyNode("double")
+	inner["bindings"] = map[string]any{"x": "y"}
+	templates := map[string]any{
+		"double": map[string]any{
+			"params": []any{"x"},
+			"body":   map[string]any{"op": "+", "args": []any{"x", "x"}},
+		},
+		"outer": map[string]any{"params": []any{"y"}, "body": inner},
+	}
+	left, right := applyNode("outer"), applyNode("outer")
+	left["bindings"] = map[string]any{"y": "east"}
+	right["bindings"] = map[string]any{"y": "west"}
+	memo := expandMemo{}
+	got, _, err := expandAllShared([]any{left, right}, templates, "test", memo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []any{
+		map[string]any{"op": "+", "args": []any{"east", "east"}},
+		map[string]any{"op": "+", "args": []any{"west", "west"}},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("expanded calls = %v, want %v", got, want)
+	}
+	// The inner calls are fresh maps made by substitution. They vanish from
+	// the expanded result, so the memo must keep them themselves reachable
+	// or the runtime can reuse their addresses (issue #574).
+	instantiated := 0
+	for key, entry := range memo {
+		if entry.in == nil || reflect.ValueOf(entry.in).Pointer() != key {
+			t.Fatalf("expansion memo does not retain the map at address %#x", key)
+		}
+		if entry.in["name"] == "double" {
+			instantiated++
+		}
+	}
+	if instantiated != 2 {
+		t.Fatalf("memo retains %d instantiated inner calls, want 2", instantiated)
+	}
+}
+
 // oolLoad loads a fixture under Option B (references preserved), returning the
 // raw loaded document view.
 func oolLoad(t *testing.T, dir string, fixture ...string) map[string]any {

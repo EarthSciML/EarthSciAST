@@ -98,6 +98,37 @@ def test_manifest_requires_python() -> None:
     assert manifest["cases"]
 
 
+def test_observed_trajectories_use_the_provider_slice_for_each_segment():
+    document = {
+        "esm": "2.6.0",
+        "metadata": {"name": "DiscreteObserved"},
+        "index_sets": {"x": {"kind": "interval", "size": 2}},
+        "models": {"M": {
+            "variables": {
+                "u": {"type": "unknown", "shape": ["x"], "default": 0},
+                "forcing": {"type": "parameter", "shape": ["x"]},
+                "observed": {"type": "unknown", "shape": ["x"]},
+            },
+            "equations": [
+                {"lhs": {"op": "D", "args": ["u"], "wrt": "t"}, "rhs": "forcing"},
+                {"lhs": "observed", "rhs": "forcing"},
+            ],
+        }},
+    }
+    provider = _LinearDiscreteProvider(np.array([2.0, 3.0]), 10.0, [0.0, 0.5])
+    prob = esm_problem(document, (0.0, 1.0), providers={"M.forcing": provider})
+    times = [0.0, 0.4999, 0.5, 0.5001, 1.0]
+    # Exercise the seed build and a new build after its provider registry has
+    # advanced to the last cadence record.
+    for _ in range(2):
+        sol = solve(prob, saveat=times)
+        assert sol.retcode is ReturnCode.Success, sol.message
+        np.testing.assert_array_equal(sol.t, times)
+        np.testing.assert_array_equal(sol["M.observed[1]"], [2, 2, 7, 7, 7])
+        np.testing.assert_array_equal(sol["M.observed[2]"], [3, 3, 8, 8, 8])
+        np.testing.assert_allclose(sol["M.u[1]"], [0, 0.9998, 1, 1.0007, 4.5])
+
+
 _CASES = _manifest()["cases"]
 
 
@@ -162,7 +193,15 @@ def test_remake_with_a_new_start_re_evaluates_the_ic() -> None:
     moved = remake(prob, tspan=(0.0, 1.0))
     sol = solve(moved, saveat=[0.0])
     start = {name: float(sol.y[k][0]) for k, name in enumerate(sol.vars)}
-    assert start == {"T.a": 1.0, "T.u[1]": 1.0, "T.u[2]": 2.0, "T.u[3]": 3.0}
+    assert start == {
+        "T.a": 1.0,
+        "T.u[1]": 1.0,
+        "T.u[2]": 2.0,
+        "T.u[3]": 3.0,
+        "T.rate[1]": 1.0,
+        "T.rate[2]": 2.0,
+        "T.rate[3]": 3.0,
+    }
 
 
 def test_materialize_once_provider_is_read_at_run_start_for_the_ic() -> None:

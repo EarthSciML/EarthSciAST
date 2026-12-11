@@ -17,6 +17,7 @@ import {
 } from './numeric-literal.js'
 import { lowerEnums } from './lower-enums.js'
 import { checkLiftOverEdges } from './lift-over.js'
+import { rejectImpureCouplingLibrary } from './coupling-imports.js'
 import {
   atLeastEmitVersion,
   authoredTemplateNames,
@@ -1227,6 +1228,7 @@ function declaredBelow(doc: unknown, wantMajor: number, wantMinor: number): bool
 function rejectRootLoadGates(validationView: unknown): void {
   // A mounted leaf runs the same list against its own `esm` (esm-spec §4.7).
   rejectVersionGatedConstructs(validationView)
+  rejectImpureCouplingLibrary(validationView)
   // Top-level `operators` beside a component payload is a
   // template-library payload no component can see (esm-spec §9.7.1).
   rejectImpureTemplateLibrary(validationView)
