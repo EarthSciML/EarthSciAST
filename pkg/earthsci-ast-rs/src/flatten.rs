@@ -2176,24 +2176,12 @@ pub fn first_unlowered_call(flat: &FlattenedSystem) -> Option<(String, String)> 
 /// diagnostic, not a variable that can be looked up: `D` of a compound has no
 /// name, so it renders as the expression.
 pub fn first_unresolved_rhs_time_derivative(flat: &FlattenedSystem) -> Option<String> {
-    first_unresolved_rhs_time_derivative_in(&flat.equations)
-}
-
-/// [`first_unresolved_rhs_time_derivative`] over a bare equation list.
-///
-/// The array runtime's SINGLE-MODEL entry point (`ArrayCompiled::from_file` →
-/// `from_model_owned_with_arrays`) deliberately never flattens — it exists so a
-/// large expanded discretization is not copied through a `FlattenedSystem` — so
-/// it needs both the resolution phase and this gate applied to the model's own
-/// equations. Same two functions, same order, so the two array routes cannot
-/// answer a document differently.
-pub(crate) fn first_unresolved_rhs_time_derivative_in(equations: &[Equation]) -> Option<String> {
-    for eq in equations {
-        if let Some(target) = first_rhs_time_derivative(&eq.rhs) {
-            return Some(target);
-        }
-    }
-    None
+    flat.equations
+        .iter()
+        .map(|eq| &eq.rhs)
+        .chain(flat.field_ics.iter().map(|(_, rhs)| rhs))
+        .chain(flat.initialization_equations.iter().map(|eq| &eq.rhs))
+        .find_map(first_rhs_time_derivative)
 }
 
 /// The operand of the first structural `D` anywhere inside `expr`, rendered.
