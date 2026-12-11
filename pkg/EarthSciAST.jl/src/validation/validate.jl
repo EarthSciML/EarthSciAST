@@ -91,7 +91,7 @@ function _check_balance!(errors, ctx)
         name ∈ ctx.coupled && continue
         append!(
             errors, validate_model_balance(
-                model, _pointer("", "models", name); check_excess = name ∉ ctx.composed
+                model, _pointer("", "models", name), name; check_excess = name ∉ ctx.composed
             )
         )
     end
