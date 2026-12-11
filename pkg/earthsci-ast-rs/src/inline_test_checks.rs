@@ -295,7 +295,8 @@ fn check_tests(
                     errors.push(StructuralError {
                         path: format!("{pointer}/reference"),
                         code: StructuralErrorCode::ReferenceMentionsTime,
-                        message: REFERENCE_MENTIONS_TIME.replace("`t`", &format!("`{independent}`")),
+                        message: REFERENCE_MENTIONS_TIME
+                            .replace("`t`", &format!("`{independent}`")),
                         details: serde_json::json!({ "variable": independent }),
                     });
                 }
