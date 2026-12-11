@@ -107,24 +107,28 @@ func rewriteExprRaw(expr any, fn refFn) any {
 	switch e := expr.(type) {
 	case string:
 		return fn(e)
+	case []any:
+		for i, child := range e {
+			e[i] = rewriteExprRaw(child, fn)
+		}
 	case map[string]any:
-		if args, ok := e["args"].([]any); ok {
-			for i := range args {
-				args[i] = rewriteExprRaw(args[i], fn)
+		for field := range rawExprFields {
+			child, present := e[field]
+			if !present {
+				continue
 			}
-			e["args"] = args
-		}
-		if op, _ := e["op"].(string); op == applyExpressionTemplateOp {
-			if b, ok := e["bindings"].(map[string]any); ok {
-				for k := range b {
-					b[k] = rewriteExprRaw(b[k], fn)
+			if field == "bindings" {
+				if bindings, ok := child.(map[string]any); ok {
+					for name, value := range bindings {
+						bindings[name] = rewriteExprRaw(value, fn)
+					}
 				}
+			} else {
+				e[field] = rewriteExprRaw(child, fn)
 			}
 		}
-		return e
-	default:
-		return expr
 	}
+	return expr
 }
 
 // mapStringArrayRaw applies fn to every string element of a raw array in place.

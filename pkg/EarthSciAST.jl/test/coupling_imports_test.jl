@@ -471,7 +471,7 @@ end
     corpus = joinpath(TESTUTILS_REPO_ROOT, "tests", "coupling_libraries")
     # `full_surface_lib.esm` exercises every §10.10.2 occurrence site, so it is
     # what proves the shared walk raises no FALSE positive off `variable_map`.
-    for name in ("rothermel_fuel.esm", "full_surface_lib.esm")
+    for name in ("rothermel_fuel.esm", "full_surface_lib.esm", "lib_role_in_faq_body.esm")
         good = EarthSciAST.validate(load_string(read(joinpath(corpus, name), String)))
         @test isempty(good.structural_errors)
     end

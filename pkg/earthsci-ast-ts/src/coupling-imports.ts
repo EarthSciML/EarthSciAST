@@ -16,6 +16,7 @@
  */
 
 import type { EsmFile, CouplingEntry, CouplingImport, Expression } from './types.js'
+import { EXPRESSION_CHILD_KEYS } from './expression.js'
 import { numericValue } from './numeric-literal.js'
 import { deepClone, isObject } from './object-utils.js'
 import { decodeDocument, expandRefEnv, isRemoteRef, joinPath } from './path-utils.js'
@@ -104,14 +105,17 @@ function rewriteExprInPlace(expr: unknown, fn: RefFn): unknown {
   if (typeof expr === 'string') return fn(expr)
   if (!isObject(expr)) return expr
   const node = expr
-  if (Array.isArray(node.args)) {
-    node.args = (node.args as unknown[]).map((a) => rewriteExprInPlace(a, fn))
-  }
-  // `apply_operator` bindings VALUES are free-variable targets
-  // (esm-spec §10.10.2) — Expressions in their own right.
-  if (node.op === 'apply_operator' && isObject(node.bindings)) {
-    const b = node.bindings
-    for (const k of Object.keys(b)) b[k] = rewriteExprInPlace(b[k], fn)
+  for (const field of EXPRESSION_CHILD_KEYS) {
+    const child = node[field]
+    if (field === 'bindings') {
+      if (isObject(child)) {
+        for (const name of Object.keys(child)) child[name] = rewriteExprInPlace(child[name], fn)
+      }
+    } else if (Array.isArray(child)) {
+      node[field] = child.map((value) => rewriteExprInPlace(value, fn))
+    } else if (child !== undefined) {
+      node[field] = rewriteExprInPlace(child, fn)
+    }
   }
   return node
 }
@@ -204,12 +208,17 @@ function forEachExprRef(expr: unknown, visit: RefVisit): void {
     return
   }
   if (!isObject(expr)) return
-  if (Array.isArray(expr.args)) {
-    for (const a of expr.args) forEachExprRef(a, visit)
-  }
-  if (expr.op === 'apply_operator' && isObject(expr.bindings)) {
-    const b = expr.bindings
-    for (const k of Object.keys(b)) forEachExprRef(b[k], visit)
+  for (const field of EXPRESSION_CHILD_KEYS) {
+    const child = expr[field]
+    if (field === 'bindings') {
+      if (isObject(child)) {
+        for (const value of Object.values(child)) forEachExprRef(value, visit)
+      }
+    } else if (Array.isArray(child)) {
+      for (const value of child) forEachExprRef(value, visit)
+    } else {
+      forEachExprRef(child, visit)
+    }
   }
 }
 

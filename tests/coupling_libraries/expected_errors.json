@@ -26,6 +26,10 @@
       "kind": "assembly",
       "note": "Imports full_surface_lib.esm; expandCouplingImports rewrites every role occurrence (no residual role names in the expanded edges)."
     },
+    "lib_role_in_faq_body.esm": {
+      "kind": "coupling_library",
+      "note": "The Weights role is used only inside the FAQ body of a variable-map transform."
+    },
     "plain_model.esm": {
       "kind": "model",
       "note": "An ordinary model document (no coupling_roles). Not itself under test; the non-library import target for import_not_library.esm."

@@ -874,7 +874,8 @@ export function validateDataSourceExpressions(esmFile: EsmFile): StructuralError
  */
 export function validateCouplingExpressions(esmFile: EsmFile): StructuralError[] {
   const errors: StructuralError[] = []
-  if (!esmFile.coupling) return errors
+  // A standalone library's expression prefixes are checked as roles.
+  if (!esmFile.coupling || esmFile.coupling_roles) return errors
 
   const check = (expr: unknown, path: string, context: string): void => {
     if (!isExpressionLike(expr)) return

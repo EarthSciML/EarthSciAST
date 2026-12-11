@@ -204,6 +204,19 @@ describe('coupling-library conformance (esm-spec §10.9–§10.11)', () => {
     expect(validate(loadPath(cl('rothermel_fuel.esm'))).structural_errors).toEqual([])
   })
 
+  it('uses and rewrites a role that occurs only in a FAQ body', () => {
+    const fixture = 'lib_role_in_faq_body.esm'
+    expect(validate(loadPath(cl(fixture))).structural_errors).toEqual([])
+
+    const harness = libHarness(`./${fixture}`, {
+      Source: 'Fuel',
+      Target: 'Spread',
+      Weights: 'Fuel',
+    })
+    const expanded = expandCouplingImports(harness, { basePath: dir })
+    expect(expanded).toMatchObject([{ transform: { args: ['Fuel.x', { expr: 'Fuel.w' }] } }])
+  })
+
   it('validate() on the library reports the unknown role itself (§10.9)', () => {
     const errors = validate(loadPath(cl('lib_unknown_role_edge.esm'))).structural_errors
     expect(errors.map((e) => e.code)).toEqual(['coupling_edge_unknown_role'])

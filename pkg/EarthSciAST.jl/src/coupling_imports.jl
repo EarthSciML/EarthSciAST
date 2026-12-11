@@ -63,30 +63,30 @@ end
 Rewrite/visit every scoped reference inside a (native) Expression tree.
 
 Deliberately NOT a `_walk_json`/`_map_json` traversal: this is an in-place
-SELECTIVE walker whose descent set — `args` plus `apply_expression_template`
-binding VALUES — IS the §10.10.2 expression-position surface; a full-tree
-combinator would visit (and rewrite strings in) non-expression positions.
+Only the raw expression children are walked, including a FAQ body and
+operator binding values. Structural fields such as ranges are preserved.
 """
 function _rewrite_expr!(expr, fn)
     if expr isa AbstractString
         return fn(expr)
     elseif expr isa AbstractDict
-        if haskey(expr, "args") && expr["args"] isa AbstractVector
-            expr["args"] = Any[_rewrite_expr!(a, fn) for a in expr["args"]]
-        end
-        # `apply_expression_template` bindings VALUES are free-variable targets
-        # (esm-spec §10.10.2) — Expressions in their own right.
-        if get(expr, "op", nothing) == "apply_operator" &&
-                haskey(expr, "bindings") && expr["bindings"] isa AbstractDict
-            b = expr["bindings"]
-            for k in collect(keys(b))
-                b[k] = _rewrite_expr!(b[k], fn)
+        for field in _RAW_EXPRESSION_FIELDS
+            haskey(expr, field) || continue
+            child = expr[field]
+            if field == "bindings"
+                if child isa AbstractDict
+                    for name in keys(child)
+                        child[name] = _rewrite_expr!(child[name], fn)
+                    end
+                end
+            elseif child isa AbstractVector
+                expr[field] = Any[_rewrite_expr!(value, fn) for value in child]
+            else
+                expr[field] = _rewrite_expr!(child, fn)
             end
         end
-        return expr
-    else
-        return expr
     end
+    return expr
 end
 
 """
