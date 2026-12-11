@@ -56,6 +56,14 @@ func substituteRec(expr Expression, bindings map[string]Expression, file *ESMFil
 			return nil, nil
 		}
 		return substituteNode(*e, bindings, file, currentSystem, bound)
+	case map[string]any:
+		// Decoding an event can leave nested expressions as raw JSON maps.
+		if bound != nil {
+			if node, ok := asExprNode(e); ok {
+				return substituteNode(node, bindings, file, currentSystem, bound)
+			}
+		}
+		return e, nil
 
 	case float64, int, int32, int64, float32:
 		// Numeric literals - no substitution needed
