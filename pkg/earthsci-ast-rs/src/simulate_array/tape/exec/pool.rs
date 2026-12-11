@@ -53,7 +53,11 @@ static POOL: OnceLock<Pool> = OnceLock::new();
 
 fn pool() -> &'static Pool {
     #[cfg(test)]
-    let pool = if USE_TEST_POOL.get() { &TEST_POOL } else { &POOL };
+    let pool = if USE_TEST_POOL.get() {
+        &TEST_POOL
+    } else {
+        &POOL
+    };
     #[cfg(not(test))]
     let pool = &POOL;
     pool.get_or_init(|| Pool {
