@@ -466,7 +466,7 @@ EA_LIS.provider_sample(::_InlineTestCadencedColumn, t::Real) =
     providers = Dict(owner * ".m_val" => _InlineTestCadencedColumn())
     for compiler in (:native, :interpreter)
         prob = esm_problem(file, (0.0, 1.0); providers, compiler)
-        sim = solve(prob, OrdinaryDiffEqTsit5.Tsit5(); saveat = [0.0, 1.0])
+        sim = SciMLBase.solve(prob, OrdinaryDiffEqTsit5.Tsit5(); saveat = [0.0, 1.0])
         @test SciMLBase.successful_retcode(sim)
         forcing_time = Ref{Union{Nothing, Float64}}(nothing)
         check(a) = EA_LIS._with_compiler_plan(EA_LIS._plan(compiler)) do
