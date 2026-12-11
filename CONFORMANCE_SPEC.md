@@ -69,6 +69,14 @@ tests/
 
 The `lib/` files are mirrored to `docs/static/lib/` so the documentation site can serve them. That mirror is enforced by `scripts/sync-lib.sh --check` in CI, the same way `scripts/sync-schema.sh --check` enforces the schema copies; before it existed the docs could have shipped a stale or broken standard library indefinitely with nothing to notice.
 
+The shared validation manifest may include an `environment` map of
+`ESM_CONFORMANCE_` variable names to literal string values. The harness
+passes these values to each validation producer in its own process. This lets
+the shared corpus exercise environment-dependent features without requiring
+the per-binding suites to set up the same environment. The fixture in
+`tests/conformance/env_var_refs/` uses it to resolve a template-library
+reference containing `${ESM_CONFORMANCE_LIBRARY_PATH}` under esm-spec §4.7.
+
 **File naming convention:**
 ```
 <category>_<description>.esm
