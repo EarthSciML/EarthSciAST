@@ -126,10 +126,10 @@ def _saveat_times(saveat: Any, t0: float, t1: float) -> np.ndarray | None:
         step = float(arr)
         if not np.isfinite(step) or step <= 0.0:
             raise ValueError("saveat step must be finite and positive")
-        n_steps = int(np.floor((t1 - t0) / step))
-        interior = t0 + step * np.arange(1, n_steps + 1, dtype=float)
-        # Replace a final step rounded one ULP below the endpoint with t1.
-        interior = interior[interior < np.nextafter(t1, t0)]
+        # Only generate step indices strictly below the end of the span. The
+        # explicit endpoint supplies the final sample on an even step grid.
+        end_step = int(np.ceil((t1 - t0) / step))
+        interior = t0 + step * np.arange(1, end_step, dtype=float)
         arr = np.concatenate(([t0], interior, [t1]))
     return np.unique(arr[(arr >= t0) & (arr <= t1)])
 
@@ -3924,14 +3924,11 @@ def _simulate_observeds_only(
     # honours it: an algebraic body can be evaluated at any time, but its
     # trajectory is restricted to the requested span.
     requested = _saveat_times(saveat, t0, t1)
-    if requested is not None and requested.size:
+    if requested is not None:
         t_out = requested
     elif t0 == t1:
         t_out = np.asarray([t0], dtype=float)
     else:
-        # Nothing asked for, or nothing asked for that lies in the span: the
-        # dense default grid, which is what the scalar engine's stateless path
-        # falls back to for the same two cases.
         t_out = np.linspace(t0, t1, DENSE_OUTPUT_MIN_POINTS)
 
     ordered_observed = build.ordered_observed
@@ -3958,7 +3955,9 @@ def _simulate_observeds_only(
         )
 
     scalar_names: list[str] = []
-    if varying:
+    if not t_out.size:
+        y_out = np.empty((0, 0), dtype=float)
+    elif varying:
         columns: list[list[float]] = []
         for t in t_out:
             ctx = _ctx(float(t))

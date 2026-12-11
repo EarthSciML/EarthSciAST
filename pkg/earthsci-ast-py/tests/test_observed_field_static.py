@@ -127,9 +127,22 @@ def test_saveat_reads_the_same_under_both_compilers(compiler, expected_engine):
     assert clipped.retcode == ReturnCode.Success
     np.testing.assert_allclose(clipped.t, [3.0])
 
+    for saveat in ([], [99.0]):
+        empty = solve(prob, saveat=saveat)
+        assert empty.retcode == ReturnCode.Success
+        assert empty.t.size == empty.y.shape[1] == 0
+
     # And the values are the document's static fields at every node.
     ur, _ = mogi_oracle()
     np.testing.assert_allclose(stepped["MogiModel.ur"], [ur] * 4, rtol=1e-12)
+
+
+def test_saveat_keeps_a_distinct_step_immediately_before_the_endpoint():
+    end = float(np.nextafter(1.0, 2.0))
+    prob = esm_problem(str(ONE_COMPONENT), (0.0, end))
+    sol = solve(prob, saveat=1.0)
+    assert sol.retcode == ReturnCode.Success
+    np.testing.assert_array_equal(sol.t, [0.0, 1.0, end])
 
 
 @pytest.mark.parametrize("compiler,expected_engine", COMPILERS)
