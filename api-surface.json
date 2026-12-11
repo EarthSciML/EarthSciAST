@@ -2839,7 +2839,7 @@
           "deriveOdes"
         ]
       },
-      "notes": "spelling differs from the §2 rule: go=DeriveODEs (expected DeriveOdes); typescript=deriveODEs (expected deriveOdes); multiple spellings exported by: typescript"
+      "notes": "multiple spellings exported by: typescript"
     },
     {
       "name": "derive_output_gridding",
