@@ -1692,6 +1692,7 @@ def _run_document_tests(
     # These are INTEGRATION tolerances; the tolerance each assertion is COMPARED
     # at resolves separately (§6.6.4) and is untouched here.
     doc_rtol, doc_atol = _integration_tolerances(file, opts.rtol, opts.atol)
+    prefetched = extents
     for mname, component in _test_components(file, opts.model_name):
         for t in component.tests:
             times = sorted({float(a.time) for a in t.assertions})
@@ -1709,8 +1710,10 @@ def _run_document_tests(
                 try:
                     bindings = None
                     if extents is not None:
-                        current = extents
-                        if t.time_span.start != extents.time:
+                        # Only the first test can reuse the pre-load sample.
+                        # A provider may reuse its backing buffer on later reads.
+                        current, prefetched = prefetched, None
+                        if current is None or t.time_span.start != current.time:
                             current = _discover_inline_extents(opts.providers, t.time_span.start)
                         bindings = current.bindings
                         providers = current.providers

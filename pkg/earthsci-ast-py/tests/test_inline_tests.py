@@ -92,7 +92,9 @@ def test_inline_tests_bind_loader_extents_before_loading(tmp_path, inject_templa
     for assertion, expected in zip(later["assertions"], [9, 3, 6, 4.5, 9]):
         assertion["time"] += 2.0
         assertion["expected"] = expected
-    tests.append(later)
+    again = copy.deepcopy(test)
+    again["id"] = "first_sample_again"
+    tests.extend([later, again])
 
     path = tmp_path / "ingest.esm"
     path.write_text(json.dumps(doc))
@@ -101,19 +103,25 @@ def test_inline_tests_bind_loader_extents_before_loading(tmp_path, inject_templa
     class Provider:
         extent_metaparameter = "n_rows"
 
+        def __init__(self):
+            self.buffer = np.zeros(4)
+
         def sample(self, t):
             calls.append(t)
-            return [1, 2, 4, 8] if t == 2.0 else [3, 6]
+            values = [1, 2, 4, 8] if t == 2.0 else [3, 6]
+            view = self.buffer[: len(values)]
+            view[:] = values
+            return view
 
     results = run_inline_tests(
         path,
         options_for=lambda _: InlineTestOptions(providers={_INGESTED_NAME: Provider()}),
     )
     assert [row.actual for row in results] == pytest.approx(
-        [15, 1, 8, 3.75, 15, 9, 3, 6, 4.5, 9]
+        [15, 1, 8, 3.75, 15, 9, 3, 6, 4.5, 9, 15, 1, 8, 3.75, 15]
     )
     assert all(row.passed for row in results)
-    assert calls == [2.0, 4.0]
+    assert calls == [2.0, 4.0, 2.0]
 
 
 def test_inline_assertions_read_a_parquet_parameter_with_discovered_extent(tmp_path):
