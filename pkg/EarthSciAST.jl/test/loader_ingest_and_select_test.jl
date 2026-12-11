@@ -24,6 +24,8 @@ using EarthSciIO: Cache, LocalStore, const_provider
 import Blosc
 import JSON
 import ZipFile
+import Parquet2
+import OrdinaryDiffEqTsit5, SciMLBase
 
 include("testutils.jl")  # TESTUTILS_REPO_ROOT
 
@@ -433,5 +435,50 @@ end
             @test err !== nothing               # an unknown selector is not ignored
             @test occursin("unrecognised axis selector keys", sprint(showerror, err))
         end
+    end
+end
+
+@testset "inline tests read ingested parameters and integrate their consumers" begin
+    path = joinpath(
+        TESTUTILS_REPO_ROOT, "tests", "conformance", "native_model_shapes",
+        "ingest", "assert_ingested_parameter.esm"
+    )
+    loaded = load_path(path; metaparameters = Dict("n_rows" => 4))
+    for compiler in (:native, :interpreter), input in (path, loaded)
+        rows = run_inline_tests(input; compiler)
+        @test length(rows) == 5
+        @test all(r -> r.passed, rows)
+    end
+end
+
+struct _InlineTestCadencedColumn end
+EA_LIS.provider_refresh_times(::_InlineTestCadencedColumn) = [0.5]
+EA_LIS.provider_sample(::_InlineTestCadencedColumn, t::Real) =
+    t < 0.5 ? [1.0, 2.0, 4.0, 8.0] : [3.0, 4.0, 6.0, 10.0]
+
+@testset "inline assertions read an observed at its historical forcing" begin
+    path = joinpath(
+        TESTUTILS_REPO_ROOT, "tests", "conformance", "native_model_shapes",
+        "ingest", "assert_ingested_parameter.esm"
+    )
+    owner = "AssertIngestedParameter"
+    file = load_path(path; metaparameters = Dict("n_rows" => 4))
+    providers = Dict(owner * ".m_val" => _InlineTestCadencedColumn())
+    for compiler in (:native, :interpreter)
+        prob = esm_problem(file, (0.0, 1.0); providers, compiler)
+        sim = solve(prob, OrdinaryDiffEqTsit5.Tsit5(); saveat = [0.0, 1.0])
+        @test SciMLBase.successful_retcode(sim)
+        forcing_time = Ref{Union{Nothing, Float64}}(nothing)
+        check(a) = EA_LIS._with_compiler_plan(EA_LIS._plan(compiler)) do
+            EA_LIS._evaluate_assertion(
+                a, sim, prob.var_map, prob.build.products, file, owner, dirname(path);
+                ctx = EA_LIS._obs_ctx(prob), problem = prob, forcing_time
+            )
+        end
+        @test check(EA_LIS.Assertion("v_total", 0.0, 15.0)) == 15.0
+        @test check(EA_LIS.Assertion("m_val", 0.0, 1.0; coords = Dict("rows" => 1))) == 1.0
+        @test check(EA_LIS.Assertion("v_total", 1.0, 23.0)) == 23.0
+        @test check(EA_LIS.Assertion("", 0.0, 15.0; expression = EA_LIS.VarExpr("v_total"))) == 15.0
+        @test check(EA_LIS.Assertion("v_total", 0.0, 15.0)) == 15.0
     end
 end

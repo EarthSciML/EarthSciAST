@@ -10,7 +10,8 @@
     observed_field(prob::EsmProblem, name; u = nothing, t = nothing) -> Union{Float64, Array}
 
 The observed `name` of the problem, as a scalar for a rank-zero field or an
-array in the field's declared dimension order.
+array in the field's declared dimension order. A data-fed parameter can also
+be read when the problem has its ingested values.
 
 With no `u`, it is the field the BUILD defines: a state-free observed evaluated
 with the parameters the problem was built with, at `t = 0` unless `t` is given.
@@ -174,14 +175,16 @@ function _observed_field_impl(
     mname = String(first(keys(file.models)))
     field_of(k) = _observed_field(
         insp, file, mname, k; ctx = ctx, u = u, t = t,
-        var_map = prob.var_map, p = p, with_extents = shaped
+        var_map = prob.var_map, p = p, with_extents = shaped, data_problem = prob
     )
     # A name an `operator_compose` renaming match DELETED addresses a field that
     # MOVED (issue #230). The merge only ever REMOVES a spelling, so resolving
     # here can never shadow a live field.
     v = get(prob.merged_renames, String(name), String(name))
     model = file.models[mname]
-    observeds = NameTable(observed_unknowns(model))
+    names = observed_unknowns(model)
+    append!(names, (String(k) for (k, decl) in model.variables if _is_data_parameter(decl)))
+    observeds = NameTable(names)
     comps = _name_components(observeds)
     single = length(comps) == 1
     fld = field_of(v)
@@ -641,6 +644,36 @@ function _params_at(params::AbstractDict, p::AbstractVector, ctx)
     return _params_at(params, NamedTuple{names}(Tuple(p)), ctx)
 end
 
+_is_data_parameter(v::ModelVariable) = v.type == ParameterVariable && _is_data_fed(v)
+
+# Data-fed parameters use the build's inputs, or the provider sample at the
+# preceding refresh anchor when reading an earlier trajectory point.
+function _data_parameter_field(prob, mname, variable, decl, t; with_extents)
+    name = mname * "." * variable
+    key = get(prob.merged_renames, name, name)
+    arrays = prob.build.products.const_arrays
+    if !haskey(arrays, key) && !haskey(prob.param_buffers, key)
+        key = get(prob.merged_renames, String(variable), String(variable))
+        occursin('.', variable) || return nothing
+    end
+    buf = get(prob.param_buffers, key, nothing)
+    if buf === nothing
+        buf = get(arrays, key, nothing)
+    elseif t !== nothing && haskey(prob.discrete_providers, key)
+        provider = prob.discrete_providers[key]
+        lo, hi = prob.tspan
+        anchor = maximum(
+            (q for q in provider_refresh_times(provider) if lo <= q <= min(t, hi)); init = lo
+        )
+        buf = forcing_from_sample(provider_sample(provider, anchor), key; shape = collect(Int, size(buf)))
+    end
+    buf isa AbstractArray || return nothing
+    extents = decl.shape !== nothing && isempty(decl.shape) ? Int[] : collect(Int, size(buf))
+    vals = ndims(buf) <= 1 ? Vector{Float64}(vec(buf)) :
+        Vector{Float64}(vec(permutedims(buf, ndims(buf):-1:1)))
+    return (vals, with_extents ? extents : _row_major_cells(extents))
+end
+
 """
     _observed_field(products, file, mname, variable; ctx, u, t, var_map, p) -> (values, cells) | nothing
 
@@ -676,14 +709,20 @@ function _observed_field(
         u::Union{Nothing, AbstractVector} = nothing,
         t::Union{Nothing, Real} = nothing,
         var_map::Union{Nothing, AbstractDict} = nothing,
-        p = nothing, with_extents::Bool = false
+        p = nothing, with_extents::Bool = false, data_problem = nothing,
+        current_forcing::Bool = false
     )
     # `models === nothing` for a document of reaction systems only, whose
     # components declare species rather than variables: no observed here.
     model = _component_at(file, mname)
     model isa Model || return nothing
     v = get(model.variables, String(variable), nothing)
-    (v !== nothing && String(variable) in observed_unknowns(model)) || return nothing
+    v === nothing && return nothing
+    if _is_data_parameter(v)
+        return data_problem === nothing ? nothing :
+            _data_parameter_field(data_problem, mname, variable, v, current_forcing ? nothing : t; with_extents)
+    end
+    String(variable) in observed_unknowns(model) || return nothing
     shape = _observed_shape(model, v, ctx, mname, variable)
     exts = _shape_extents(insp, file, shape)
     exts === nothing && return nothing
