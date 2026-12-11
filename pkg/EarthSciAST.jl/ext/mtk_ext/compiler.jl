@@ -819,7 +819,7 @@ function _mtk_problem_impl(input, req::EarthSciAST._ProblemRequest)
     span = req.span
     prep = EarthSciAST._prepare_run(
         input; metaparameters = req.metaparameters, base_path = req.base_path,
-        refuse_file = _mtk_refuse_unsupported_file, refuse_flat = _mtk_refuse_ic_trajectory_reads
+        model_name = req.model_name, refuse_file = _mtk_refuse_unsupported_file, refuse_flat = _mtk_refuse_ic_trajectory_reads
     )
     flat = prep.flat
     EarthSciAST._refuse_parameter_definitions(
@@ -833,11 +833,6 @@ function _mtk_problem_impl(input, req::EarthSciAST._ProblemRequest)
     run_file = EarthSciAST._run_file(
         prep; init = EarthSciAST.Equation[], shape_transforms = false
     )
-    # `model_name` selects under the SAME rule `:native` applies: its build runs
-    # `_select_model` against the run document, whose one model is the whole
-    # flattened system — so both compilers accept the same names and raise the
-    # same error for any other.
-    EarthSciAST._select_model(run_file, req.model_name)
     # Expand surviving template references first, so the operator scan below
     # sees what the lowering will (`System` expands too; a second call is a
     # no-op).

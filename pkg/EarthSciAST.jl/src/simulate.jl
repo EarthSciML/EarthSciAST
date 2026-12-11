@@ -1222,7 +1222,9 @@ Keywords (API_SPEC §5.8):
   discrete providers get a live buffer and a [`build_refresh_callback`](@ref). A
   key naming a data-fed parameter may be local or namespaced (esm-spec §6.6.2).
   A scalar parameter fed this way has no slot in `p`.
-* `model_name` — the model to build when the document holds several.
+* `model_name` — select a named component and the components connected to
+  it by coupling or referenced by its rules. Omit it (or use `"Flattened"`)
+  to build the whole document.
 * `metaparameters::AbstractDict` — binds open metaparameters, as
   [`load_path`](@ref)`(path; metaparameters=…)` does (esm-spec §9.7.6).
 * `base_path::AbstractString = pwd()` — where a `Dict` input's relative `{ref}`s
@@ -1422,6 +1424,9 @@ function _stripped_problem(input, req::_ProblemRequest, classes::Vector{String})
         input isa AbstractDict ?
         load_document(input; base_path = req.base_path, metaparameters = found.metaparameters) :
         _load_run_path(String(input), found.metaparameters)
+    if req.model_name !== nothing && req.model_name != _RUN_MODEL
+        file = _select_problem_component(file, req.model_name)
+    end
     sfile, sobj, flat = _strip_document(file, classes)
     # A `u0` entry of an algebraic unknown the strip moved to `z` is that
     # unknown's warm start, never a state element (esm-spec §11.4.3
@@ -1577,7 +1582,7 @@ function _esm_problem(
     )
     prep = _prepare_run(
         input; metaparameters = metaparams, base_path = req.base_path,
-        supplied_names = supplied, strip_taken = strip_taken
+        supplied_names = supplied, strip_taken = strip_taken, model_name = req.model_name
     )
     # The state spellings an `operator_compose` renaming match DELETED (issue
     # #230). A caller holding `"Sink.O3"` after the merge folded it into
@@ -1661,7 +1666,7 @@ function _esm_problem(
     # prepared run and the merged const registry, so a program is lowered from
     # the document this build compiled, without loading it again.
     seed = compiler in (:native, :interpreter) ? _ProgramSeed(
-            prep, compiler, req.model_name, overrides, merged_const, merged_param,
+            prep, compiler, nothing, overrides, merged_const, merged_param,
             gated_providers, t_sample, req.runtime_array_parameters, span[1], ic_data
         ) : nothing
     # `:xla` is built OUT OF PLACE — the compiled tree-walk intermediate
@@ -1686,7 +1691,6 @@ function _esm_problem(
                 file;
                 compiler = compiler,
                 form = compiler === :xla ? :oop : :inplace,
-                model_name = req.model_name,
                 parameter_overrides = overrides,
                 const_arrays = merged_const,
                 param_arrays = merged_param,
