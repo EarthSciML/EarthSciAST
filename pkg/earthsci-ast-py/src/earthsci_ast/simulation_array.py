@@ -143,6 +143,8 @@ def _densify_solution(
     tspan: tuple[float, float],
     min_points: int = DENSE_OUTPUT_MIN_POINTS,
     saveat: Any = None,
+    *,
+    densify_partial: bool = False,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Resample a ``solve_ivp`` result onto a dense uniform grid.
 
@@ -153,6 +155,9 @@ def _densify_solution(
     so we lean on ``dense_output=True`` and sample a uniform grid of at
     least ``min_points`` nodes (plus the solver's native step points so
     event-driven kinks are preserved).
+
+    A segmented caller can request the same dense grid on a failed segment
+    so interpolation of its stitched trajectory uses the accepted prefix.
     """
     t0, t1 = float(tspan[0]), float(tspan[1])
     if saveat is not None:
@@ -169,8 +174,10 @@ def _densify_solution(
         if arr.size == 0:
             return np.asarray([], dtype=float), np.empty((sol.y.shape[0], 0), dtype=float)
         return arr, sol.sol(arr)
-    if not sol.success or getattr(sol, "sol", None) is None:
+    if getattr(sol, "sol", None) is None or (not sol.success and not densify_partial):
         return sol.t, sol.y
+    if not sol.success:
+        t1 = float(sol.t[-1])
     # Resample onto at least ``min_points`` nodes, but scale to 4× the solver's own
     # step count so a stiff / eventful run (many native steps) gets proportionally
     # denser output than the flat ``min_points`` floor would give — enough

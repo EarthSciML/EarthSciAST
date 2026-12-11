@@ -407,6 +407,7 @@ def _run_cadence_segmented_solve(
     y_chunks: list[np.ndarray] = []
     nfev = njev = nlu = 0
     last_message = ""
+    retcode = ReturnCode.Success
     # Persist the loader-INVARIANT build products (join-key bins + the const regrid
     # GEOMETRY A_ij/A_j/W_ij) across segment rebuilds: only the loader-VOLATILE
     # observeds (the regrid APPLY W·field) change per segment, so the expensive
@@ -463,14 +464,9 @@ def _run_cadence_segmented_solve(
         njev += int(sol.njev)
         nlu += int(sol.nlu)
         last_message = sol.message
-        if not sol.success:
-            return _failure_result(
-                f"Simulation failed in cadence segment [{t_current}, {seg_end}]: {sol.message}",
-                nfev=nfev,
-                njev=njev,
-                nlu=nlu,
-            )
-        seg_t, seg_y = _densify_solution(sol, (t_current, seg_end), min_points=per_seg_pts)
+        seg_t, seg_y = _densify_solution(
+            sol, (t_current, seg_end), min_points=per_seg_pts, densify_partial=True
+        )
         # Drop the seam node (shared with the previous segment's end; state is
         # continuous across a refresh, only the forcing jumps).
         if seg_idx == 0:
@@ -479,6 +475,12 @@ def _run_cadence_segmented_solve(
         else:
             t_chunks.append(seg_t[1:])
             y_chunks.append(seg_y[:, 1:])
+        if not sol.success:
+            retcode = ReturnCode.Failure
+            last_message = (
+                f"Simulation failed in cadence segment [{t_current}, {seg_end}]: {sol.message}"
+            )
+            break
         t_current = seg_end
         y_current = sol.y[:, -1]
 
@@ -486,7 +488,7 @@ def _run_cadence_segmented_solve(
         t=np.concatenate(t_chunks),
         y=np.concatenate(y_chunks, axis=1),
         vars=list(elem_names),
-        retcode=ReturnCode.Success,
+        retcode=retcode,
         message=last_message,
         nfev=nfev,
         njev=njev,
