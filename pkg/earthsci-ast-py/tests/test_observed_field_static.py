@@ -136,6 +136,37 @@ def test_solve_exposes_each_cell_of_a_shaped_observed(integrates):
         np.testing.assert_allclose(result[f"M.theta[{i}]"], expected)
 
 
+@pytest.mark.parametrize("compiler", ["native", "interpreter"])
+def test_observed_faq_keeps_a_literal_singleton_axis(compiler):
+    document = {
+        "esm": "2.6.0",
+        "metadata": {"name": "SingletonObserved"},
+        "index_sets": {
+            "face": {"kind": "interval", "size": 1},
+            "column": {"kind": "interval", "size": 2},
+        },
+        "models": {"M": {
+            "variables": {
+                "u": {"type": "unknown", "shape": ["face", "column"], "default": [[1, 2]]},
+                "g": {"type": "unknown", "shape": ["face", "column"]},
+            },
+            "equations": [
+                {"lhs": {"op": "D", "args": ["u"], "wrt": "t"}, "rhs": 1},
+                {"lhs": "g", "rhs": {
+                    "op": "faq", "args": [], "output_idx": [1, "j"],
+                    "ranges": {"j": {"from": "column"}},
+                    "expr": {"op": "index", "args": ["u", 1, "j"]},
+                }},
+            ],
+        }},
+    }
+    result = solve(esm_problem(document, (0.0, 1.0), compiler=compiler), saveat=[0, 0.5, 1])
+
+    assert result.retcode is ReturnCode.Success, result.message
+    np.testing.assert_allclose(result["M.g[1,1]"], [1, 1.5, 2])
+    np.testing.assert_allclose(result["M.g[1,2]"], [2, 2.5, 3])
+
+
 @pytest.mark.parametrize("compiler,expected_engine", COMPILERS)
 def test_saveat_reads_the_same_under_both_compilers(compiler, expected_engine):
     """One ``saveat``, one answer, whichever compiler built the document.

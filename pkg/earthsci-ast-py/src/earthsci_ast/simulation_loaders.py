@@ -30,6 +30,7 @@ from .simulation_array import (
     _element_names,
     _fill_build_inspection,
     _NumpyRhsBuild,
+    _observed_trajectory,
 )
 from .simulation_common import (
     DENSE_OUTPUT_MIN_POINTS,
@@ -377,6 +378,7 @@ def _run_cadence_segmented_solve(
     maxiters: int | None = None,
     static_cache: dict[str, Any] | None = None,
     seed: SegmentedSeed | None = None,
+    output_times: np.ndarray | None = None,
 ) -> Solution:
     """The ONE discrete-cadence segmented solve — both the ``providers=`` seam
     (:func:`_simulate_with_discrete_providers`) and the ``loader_fields`` seam
@@ -405,6 +407,7 @@ def _run_cadence_segmented_solve(
     elem_names: list[str] = []
     t_chunks: list[np.ndarray] = []
     y_chunks: list[np.ndarray] = []
+    observed_chunks: list[dict[str, np.ndarray]] = []
     nfev = njev = nlu = 0
     last_message = ""
     # Persist the loader-INVARIANT build products (join-key bins + the const regrid
@@ -471,21 +474,36 @@ def _run_cadence_segmented_solve(
                 nlu=nlu,
             )
         seg_t, seg_y = _densify_solution(sol, (t_current, seg_end), min_points=per_seg_pts)
-        # Drop the seam node (shared with the previous segment's end; state is
-        # continuous across a refresh, only the forcing jumps).
-        if seg_idx == 0:
-            t_chunks.append(seg_t)
-            y_chunks.append(seg_y)
-        else:
-            t_chunks.append(seg_t[1:])
-            y_chunks.append(seg_y[:, 1:])
+        if output_times is not None:
+            requested = output_times[(output_times >= t_current) & (output_times <= seg_end)]
+            if requested.size:
+                seg_t = np.union1d(seg_t, requested)
+                seg_y = sol.sol(seg_t)
+        # Use the refreshed model's value at a shared seam. The state is
+        # continuous, but observations of discrete inputs can jump there.
+        if seg_idx + 1 < len(seg_ends):
+            seg_t = seg_t[:-1]
+            seg_y = seg_y[:, :-1]
+        t_chunks.append(seg_t)
+        y_chunks.append(seg_y)
+        observed_names, observed_rows = _observed_trajectory(flat, build, seg_t, seg_y)
+        observed_chunks.append(dict(zip(observed_names, observed_rows)))
         t_current = seg_end
         y_current = sol.y[:, -1]
 
+    # An observed may be unevaluable in one segment. Keep only rows available
+    # over the whole trajectory, as in the nonsegmented output sampler.
+    names = [
+        name for name in observed_chunks[0] if all(name in chunk for chunk in observed_chunks)
+    ]
+    y_out = np.concatenate(y_chunks, axis=1)
+    if names:
+        observed_rows = [np.concatenate([chunk[name] for chunk in observed_chunks]) for name in names]
+        y_out = np.vstack([y_out, *observed_rows])
     return Solution(
         t=np.concatenate(t_chunks),
-        y=np.concatenate(y_chunks, axis=1),
-        vars=list(elem_names),
+        y=y_out,
+        vars=[*elem_names, *names],
         retcode=ReturnCode.Success,
         message=last_message,
         nfev=nfev,
@@ -508,6 +526,7 @@ def _simulate_with_loaders(
     static_cache: dict[str, Any] | None = None,
     seed_only: bool = False,
     seed: SegmentedSeed | None = None,
+    output_times: np.ndarray | None = None,
 ) -> Solution | None:
     """Integrate a system whose RHS reads data-loader fields (RFC §4.3).
 
@@ -572,6 +591,7 @@ def _simulate_with_loaders(
                 maxiters=maxiters,
                 static_cache=seed.static_cache,
                 seed=seed,
+                output_times=output_times,
             )
         except UnsupportedDimensionalityError:
             raise
@@ -712,6 +732,7 @@ def _simulate_with_loaders(
             _refresh_discrete,
             maxiters=maxiters,
             static_cache=static_cache,
+            output_times=output_times,
         )
 
     except UnsupportedDimensionalityError:
@@ -854,6 +875,7 @@ def _simulate_with_discrete_providers(
     static_cache: dict[str, Any] | None = None,
     seed_only: bool = False,
     seed: SegmentedSeed | None = None,
+    output_times: np.ndarray | None = None,
 ) -> Solution | None:
     """Cadence-aware ``providers=`` integration: segment on the DISCRETE
     providers' refresh boundaries so a time-varying loader changes in-sim.
@@ -898,6 +920,7 @@ def _simulate_with_discrete_providers(
                 maxiters=maxiters,
                 static_cache=seed.static_cache,
                 seed=seed,
+                output_times=output_times,
             )
         except UnsupportedDimensionalityError:
             raise
@@ -993,6 +1016,7 @@ def _simulate_with_discrete_providers(
             inspect,
             maxiters=maxiters,
             static_cache=static_cache,
+            output_times=output_times,
         )
 
     except UnsupportedDimensionalityError:

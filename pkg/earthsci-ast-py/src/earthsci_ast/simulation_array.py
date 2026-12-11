@@ -1279,6 +1279,11 @@ def _materialize_observeds(
         val = _require_real(val, f"observed '{name}'")
         target_shape = ctx.state_shapes.get(name)
         if isinstance(val, np.ndarray) and val.ndim > 0:
+            if target_shape and isinstance(rhs, ExprNode) and rhs.op == "faq":
+                slots = rhs.output_idx or []
+                singletons = tuple(i for i, slot in enumerate(slots) if slot == 1)
+                if singletons and val.ndim + len(singletons) == len(slots) == len(target_shape):
+                    val = np.expand_dims(val, axis=singletons)
             if (
                 target_shape
                 and val.shape != target_shape
