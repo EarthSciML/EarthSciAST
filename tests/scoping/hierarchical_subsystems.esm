@@ -163,6 +163,12 @@
                 "notes": "Transport within troposphere"
               },
               "variables": {
+                "u": {
+                  "type": "unknown",
+                  "units": "m/s",
+                  "default": 0.0,
+                  "description": "Transported velocity component"
+                },
                 "horizontal_diffusivity": {
                   "type": "parameter",
                   "units": "m^2/s",
