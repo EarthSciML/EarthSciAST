@@ -175,6 +175,29 @@ impl DeclaredNames {
     /// hit; a dotted suffix of the key that is a name, every dropped leading
     /// segment naming a component or subsystem; or the key a dotted suffix of
     /// some name. Ambiguity is a runtime diagnostic, so one match suffices.
+    // The same precedence as the override resolver, with the test owner's
+    // relative spelling expanded before globally unique suffix lookup.
+    fn unique_target(&self, owner: &str, key: &str) -> Option<&str> {
+        for exact in [format!("{owner}.{key}"), key.to_owned()] {
+            if let Some(name) = self.names.get(&exact) {
+                return Some(name);
+            }
+        }
+        for (dot, _) in key.match_indices('.') {
+            if key[..dot]
+                .split('.')
+                .all(|part| self.namespaces.contains(part))
+                && let Some(name) = self.names.get(&key[dot + 1..])
+            {
+                return Some(name);
+            }
+        }
+        let tail = format!(".{key}");
+        let mut candidates = self.names.iter().filter(|name| name.ends_with(&tail));
+        let first = candidates.next()?;
+        candidates.next().is_none().then_some(first.as_str())
+    }
+
     fn matches(&self, key: &str) -> bool {
         if self.names.contains(key) {
             return true;
@@ -259,21 +282,36 @@ fn check_tests(
                 ("initial_conditions", &test.initial_conditions),
                 ("parameter_overrides", &test.parameter_overrides),
             ] {
-                let mut keys: Vec<&String> = keys.iter().flat_map(|m| m.keys()).collect();
-                keys.sort();
-                for key in keys {
+                let mut entries: Vec<_> = keys.iter().flatten().collect();
+                entries.sort_unstable_by_key(|(key, _)| *key);
+                for (key, value) in entries {
                     let (bare_key, _) = strip_element_suffix(key);
-                    if declared.matches(bare_key) {
-                        continue;
+                    let path = format!("{base}/{field}/{}", pointer_token(key));
+                    if !declared.matches(bare_key) {
+                        errors.push(StructuralError {
+                            path,
+                            code: StructuralErrorCode::UnknownOverrideKey,
+                            message: format!(
+                                "Override key \"{key}\" in {field} matches no declared name"
+                            ),
+                            details: serde_json::json!({ "key": key, "field": field }),
+                        });
+                    } else if value.is_array()
+                        && let Some(target) = declared.unique_target(owner, bare_key)
+                        && (key != bare_key
+                            || key == target
+                            || !keys.as_ref().is_some_and(|map| map.contains_key(target)))
+                        && let Some((component, variable)) = target.rsplit_once('.')
+                        && declared_shape(file, component, variable)
+                            .is_some_and(|shape| shape.unwrap_or_default().is_empty())
+                    {
+                        errors.push(StructuralError {
+                            path,
+                            code: StructuralErrorCode::ArrayOverrideWithoutShape,
+                            message: format!("Inline array override \"{key}\" in {field} requires a non-empty shape"),
+                            details: serde_json::json!({ "key": key, "field": field }),
+                        });
                     }
-                    errors.push(StructuralError {
-                        path: format!("{base}/{field}/{}", pointer_token(key)),
-                        code: StructuralErrorCode::UnknownOverrideKey,
-                        message: format!(
-                            "Override key \"{key}\" in {field} matches no declared name"
-                        ),
-                        details: serde_json::json!({ "key": key, "field": field }),
-                    });
                 }
             }
         }

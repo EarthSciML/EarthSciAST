@@ -127,6 +127,41 @@ func collectDeclaredOverrideNames(file *ESMFile) *declaredOverrideNames {
 	return d
 }
 
+// uniqueTarget resolves an override spelling whose declaration is unambiguous.
+func (d *declaredOverrideNames) uniqueTarget(owner, key string) string {
+	for _, exact := range []string{owner + "." + key, key} {
+		if d.names[exact] {
+			return exact
+		}
+	}
+	parts := strings.Split(key, ".")
+	for i := 1; i < len(parts); i++ {
+		suffix := strings.Join(parts[i:], ".")
+		if d.names[suffix] && namespacesContainAll(parts[:i], d.namespaces) {
+			return suffix
+		}
+	}
+	var target string
+	for name := range d.names {
+		if strings.HasSuffix(name, "."+key) {
+			if target != "" {
+				return ""
+			}
+			target = name
+		}
+	}
+	return target
+}
+
+func namespacesContainAll(parts []string, namespaces map[string]bool) bool {
+	for _, part := range parts {
+		if !namespaces[part] {
+			return false
+		}
+	}
+	return true
+}
+
 // matches reports whether key reaches a declared name under §6.6.2 rules 1-3: an
 // exact hit; a dotted suffix of the key that is a name, every dropped leading
 // segment naming a component or subsystem; or the key a dotted suffix of some
@@ -213,15 +248,28 @@ func (s *structuralScan) checkInlineTests(tests []Test, componentPath, owner str
 				sort.Strings(keys)
 				for _, key := range keys {
 					bareKey, _ := stripElementSuffix(key)
-					if declared.matches(bareKey) {
-						continue
+					path := fmt.Sprintf("%s/%s/%s", base, field.name, jsonPointerToken(key))
+					if !declared.matches(bareKey) {
+						s.addErr(StructuralError{
+							Path:    path,
+							Code:    ErrorUnknownOverrideKey,
+							Message: fmt.Sprintf("Override key %q in %s matches no declared name", key, field.name),
+							Details: map[string]any{"key": key, "field": field.name},
+						})
+					} else if _, isArray := field.keys[key].([]any); isArray {
+						target := declared.uniqueTarget(owner, bareKey)
+						if _, exact := field.keys[target]; exact && key == bareKey && key != target {
+							continue
+						}
+						if axes, found := declaredShapeOf(s.file, target); found && len(axes) == 0 {
+							s.addErr(StructuralError{
+								Path:    path,
+								Code:    ErrorArrayOverrideWithoutShape,
+								Message: fmt.Sprintf("Inline array override %q in %s requires a non-empty shape", key, field.name),
+								Details: map[string]any{"key": key, "field": field.name},
+							})
+						}
 					}
-					s.addErr(StructuralError{
-						Path:    fmt.Sprintf("%s/%s/%s", base, field.name, jsonPointerToken(key)),
-						Code:    ErrorUnknownOverrideKey,
-						Message: fmt.Sprintf("Override key %q in %s matches no declared name", key, field.name),
-						Details: map[string]any{"key": key, "field": field.name},
-					})
 				}
 			}
 		}

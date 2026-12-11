@@ -482,7 +482,8 @@ const (
 	// declared rank of the variable it names (esm-spec §6.6.5): pointwise on a
 	// shaped variable, or `coords` / `reduce` on a scalar one
 	// (tests/invalid/assertion_rank_mismatch_*.esm).
-	ErrorAssertionRankMismatch = "assertion_rank_mismatch"
+	ErrorAssertionRankMismatch     = "assertion_rank_mismatch"
+	ErrorArrayOverrideWithoutShape = "array_override_without_shape"
 	// An analytic reference reads the independent variable free (esm-spec §6.6.5).
 	ErrorReferenceMentionsTime = "reference_mentions_time"
 	// ErrorArrayDefaultWithoutShape is inline array data as the `default` of a

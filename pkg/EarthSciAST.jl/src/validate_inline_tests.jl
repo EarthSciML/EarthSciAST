@@ -60,6 +60,20 @@ function _override_key_matches(key::AbstractString, names::Set{String}, namespac
     return any(n -> endswith(n, tail), names)
 end
 
+function _unique_override_target(owner, key, names, namespaces)
+    for exact in (owner * "." * key, key)
+        exact in names && return exact
+    end
+    parts = split(key, '.')
+    for i in 2:length(parts)
+        suffix = join(parts[i:end], '.')
+        suffix in names && all(p -> String(p) in namespaces, parts[1:(i - 1)]) && return suffix
+    end
+    tail = "." * key
+    candidates = [name for name in names if endswith(name, tail)]
+    return length(candidates) == 1 ? only(candidates) : nothing
+end
+
 function _check_inline_tests!(
         errors::Vector{StructuralError}, tests, component_path::String,
         ix::_ScopedIndex, owner::String, independent::AbstractString,
@@ -74,13 +88,25 @@ function _check_inline_tests!(
                 )
                 for key in sort!(collect(keys(overrides)))
                     bare_key, _ = _strip_element_suffix(key)
-                    _override_key_matches(bare_key, names, namespaces) && continue
-                    _report!(
-                        errors, ERROR_CODES.UNKNOWN_OVERRIDE_KEY,
-                        _pointer(base, field, key),
-                        "Override key \"$key\" in $field matches no declared name",
-                        Dict{String, Any}("key" => key, "field" => field)
-                    )
+                    path = _pointer(base, field, key)
+                    if !_override_key_matches(bare_key, names, namespaces)
+                        _report!(
+                            errors, ERROR_CODES.UNKNOWN_OVERRIDE_KEY, path,
+                            "Override key \"$key\" in $field matches no declared name",
+                            Dict{String, Any}("key" => key, "field" => field)
+                        )
+                    elseif overrides[key] isa AbstractArray
+                        target = _unique_override_target(owner, bare_key, names, namespaces)
+                        key == bare_key && target !== nothing && target != key &&
+                            haskey(overrides, target) && continue
+                        if target !== nothing && isempty(something(_declared_shape_of(ix, target), ()))
+                            _report!(
+                                errors, ERROR_CODES.ARRAY_OVERRIDE_WITHOUT_SHAPE, path,
+                                "Inline array override \"$key\" in $field requires a non-empty shape",
+                                Dict{String, Any}("key" => key, "field" => field)
+                            )
+                        end
+                    end
                 end
             end
         end

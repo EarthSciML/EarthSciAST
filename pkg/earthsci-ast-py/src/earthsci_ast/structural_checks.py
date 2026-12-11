@@ -1920,6 +1920,21 @@ def _override_key_matches(key: str, names: dict, namespaces: set) -> bool:
     return any(n.endswith(tail) for n in names)
 
 
+def _unique_override_target(
+    owner: str, key: str, names: dict[str, Any], namespaces: set[str]
+) -> str | None:
+    for exact in (f"{owner}.{key}", key):
+        if exact in names:
+            return exact
+    parts = key.split(".")
+    for i in range(1, len(parts)):
+        suffix = ".".join(parts[i:])
+        if suffix in names and all(part in namespaces for part in parts[:i]):
+            return suffix
+    candidates = [name for name in names if name.endswith(f".{key}")]
+    return candidates[0] if len(candidates) == 1 else None
+
+
 def _check_inline_tests(data: dict[str, Any], errors: list) -> None:
     """Static checks on every inline test (esm-spec §6.6):
 
@@ -1948,17 +1963,33 @@ def _check_inline_tests(data: dict[str, Any], errors: list) -> None:
                 base = f"/{section}/{cname}/tests/{ti}"
                 if complete:
                     for field in ("initial_conditions", "parameter_overrides"):
-                        for key in test.get(field) or {}:
+                        overrides = test.get(field) or {}
+                        for key, value in overrides.items():
                             bare_key, _ = _strip_element_suffix(key)
+                            path = f"{base}/{field}/{_pointer_token(key)}"
                             if not _override_key_matches(bare_key, names, namespaces):
                                 errors.append(
                                     (
                                         "unknown_override_key",
-                                        f"{base}/{field}/{_pointer_token(key)}",
+                                        path,
                                         f'Override key "{key}" in {field} matches no declared name',
                                         {"key": key, "field": field},
                                     )
                                 )
+                            elif isinstance(value, list):
+                                target = _unique_override_target(cname, bare_key, names, namespaces)
+                                if key == bare_key and target != key and target in overrides:
+                                    continue
+                                if target is not None and not names[target]:
+                                    errors.append(
+                                        (
+                                            "array_override_without_shape",
+                                            path,
+                                            f'Inline array override "{key}" in {field} requires '
+                                            "a non-empty shape",
+                                            {"key": key, "field": field},
+                                        )
+                                    )
                 for ai, assertion in enumerate(test.get("assertions") or []):
                     if not isinstance(assertion, dict):
                         continue

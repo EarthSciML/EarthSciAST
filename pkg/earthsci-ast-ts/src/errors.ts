@@ -349,6 +349,7 @@ export const ERROR_CODES = {
   // `assertion_rank_mismatch` — an assertion whose form does not match the
   //   declared rank of the variable it names (esm-spec §6.6.5): pointwise on a
   //   shaped variable, or `coords` / `reduce` on a scalar one.
+  ARRAY_OVERRIDE_WITHOUT_SHAPE: 'array_override_without_shape',
   ASSERTION_RANK_MISMATCH: 'assertion_rank_mismatch',
   REFERENCE_MENTIONS_TIME: 'reference_mentions_time',
   UNIT_ERROR: 'unit_error',

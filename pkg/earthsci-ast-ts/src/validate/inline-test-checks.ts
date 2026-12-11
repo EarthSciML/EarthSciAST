@@ -113,6 +113,26 @@ function overrideKeyMatches(key: string, declared: DeclaredNames): boolean {
   return false
 }
 
+/** The unambiguous declaration for an override in its owner's scope. */
+function uniqueOverrideTarget(
+  owner: string,
+  key: string,
+  declared: DeclaredNames,
+): string | undefined {
+  for (const exact of [`${owner}.${key}`, key]) {
+    if (declared.names.has(exact)) return exact
+  }
+  const parts = key.split('.')
+  for (let i = 1; i < parts.length; i++) {
+    const suffix = parts.slice(i).join('.')
+    if (declared.names.has(suffix) && parts.slice(0, i).every((p) => declared.namespaces.has(p))) {
+      return suffix
+    }
+  }
+  const matches = [...declared.names.keys()].filter((name) => name.endsWith(`.${key}`))
+  return matches.length === 1 ? matches[0] : undefined
+}
+
 const REFERENCE_MENTIONS_TIME =
   "inline `reference` mentions `t`, which esm-spec §6.6.5 does not admit: a reference's free variables are the field's dimension names, and its other names are the model's parameters. A reference is evaluated at build time, where the independent variable has no value, so `t` would silently read 0 rather than the asserted time."
 
@@ -148,15 +168,34 @@ export function validateInlineTests(esmFile: EsmFile): StructuralError[] {
         const base = `/${section}/${componentName}/tests/${ti}`
         if (declaredNames.complete) {
           for (const field of ['initial_conditions', 'parameter_overrides']) {
-            for (const [key] of entries(test[field])) {
+            const overrides = test[field]
+            for (const [key, value] of entries(overrides)) {
               const [bareKey] = stripElementSuffix(key)
+              const path = `${base}/${field}/${pointerToken(key)}`
               if (!overrideKeyMatches(bareKey, declaredNames)) {
                 errors.push({
-                  path: `${base}/${field}/${pointerToken(key)}`,
+                  path,
                   code: ERROR_CODES.UNKNOWN_OVERRIDE_KEY,
                   message: `Override key "${key}" in ${field} matches no declared name`,
                   details: { key, field },
                 })
+              } else if (Array.isArray(value)) {
+                const target = uniqueOverrideTarget(componentName, bareKey, declaredNames)
+                if (
+                  target !== undefined &&
+                  key === bareKey &&
+                  target !== key &&
+                  isObject(overrides) &&
+                  Object.hasOwn(overrides, target)
+                ) continue
+                if (target !== undefined && declaredNames.names.get(target)?.length === 0) {
+                  errors.push({
+                    path,
+                    code: ERROR_CODES.ARRAY_OVERRIDE_WITHOUT_SHAPE,
+                    message: `Inline array override "${key}" in ${field} requires a non-empty shape`,
+                    details: { key, field },
+                  })
+                }
               }
             }
           }
