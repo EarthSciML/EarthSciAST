@@ -169,30 +169,18 @@ def test_observed_faq_keeps_a_literal_singleton_axis(compiler):
 
 @pytest.mark.parametrize("compiler,expected_engine", COMPILERS)
 def test_saveat_reads_the_same_under_both_compilers(compiler, expected_engine):
-    """One ``saveat``, one answer, whichever compiler built the document.
-
-    A state-free document is answered by the NumPy machinery under ``native``
-    and by the lambdified SymPy form under ``sympy``, so the two must read a
-    ``saveat`` identically or the request means different things for reasons the
-    document cannot see. They did not: the array engine's observed-only
-    path read the sequence literally, while everything else in this package
-    resolves it through ``_saveat_times`` — which reads a ONE-element positive
-    sequence as an output STEP measured from the span start (API_SPEC §4) and
-    clips the result to the span.
-
-    Sabotage check: restore the literal reading in ``_simulate_observeds_only``
-    (``t_out = np.asarray(sorted(saveat_list))``) and the array case of both
-    assertions below fails — the first with the single node ``[2.0]``, the
-    second with the out-of-span times ``[-1.0, 3.0, 99.0]`` returned as asked.
-    """
+    """The stateless scalar and array engines use the same output grid."""
     prob = esm_problem(str(ONE_COMPONENT), (0.0, 6.0), compiler=compiler)
     assert prob.engine == expected_engine
     assert not prob.flat.state_variables
 
-    # A one-element positive sequence is an output STEP from ``tspan[0]``.
-    stepped = solve(prob, saveat=[2.0])
+    single = solve(prob, saveat=[2.0])
+    assert single.retcode == ReturnCode.Success
+    np.testing.assert_array_equal(single.t, [2.0])
+
+    stepped = solve(prob, saveat=2.5)
     assert stepped.retcode == ReturnCode.Success
-    np.testing.assert_allclose(stepped.t, [0.0, 2.0, 4.0, 6.0])
+    np.testing.assert_array_equal(stepped.t, [0.0, 2.5, 5.0, 6.0])
 
     # Times outside the span are clipped away, however evaluable the observed
     # bodies are there: the run was asked for ``tspan``.
@@ -200,9 +188,22 @@ def test_saveat_reads_the_same_under_both_compilers(compiler, expected_engine):
     assert clipped.retcode == ReturnCode.Success
     np.testing.assert_allclose(clipped.t, [3.0])
 
+    for saveat in ([], [99.0]):
+        empty = solve(prob, saveat=saveat)
+        assert empty.retcode == ReturnCode.Success
+        assert empty.t.size == empty.y.shape[1] == 0
+
     # And the values are the document's static fields at every node.
     ur, _ = mogi_oracle()
     np.testing.assert_allclose(stepped["MogiModel.ur"], [ur] * 4, rtol=1e-12)
+
+
+def test_saveat_keeps_a_distinct_step_immediately_before_the_endpoint():
+    end = float(np.nextafter(1.0, 2.0))
+    prob = esm_problem(str(ONE_COMPONENT), (0.0, end))
+    sol = solve(prob, saveat=1.0)
+    assert sol.retcode == ReturnCode.Success
+    np.testing.assert_array_equal(sol.t, [0.0, 1.0, end])
 
 
 @pytest.mark.parametrize("compiler,expected_engine", COMPILERS)

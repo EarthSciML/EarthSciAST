@@ -1171,22 +1171,7 @@ def _requested_output_times(tspan: tuple[float, float], saveat: Sequence[float])
     whatever the integrator's own step/dense-output schedule produced, and an
     assertion strictly inside its test's span then has no saved state to read.
 
-    The two span ends are there to disambiguate, and are not cosmetic:
-    ``saveat`` is overloaded (API_SPEC §4) — a sequence of ONE positive number
-    is read as an output STEP measured from ``tspan[0]``, not as a time — and a
-    test whose assertions all sit at one instant (the common shape) reduces to
-    exactly that. Two consequences, both bad. A requested time could vanish:
-    ``[150.0]`` on a 100..200 span became the step grid ``[100.0]``, which is
-    the very "no saved state at t=150.0" this runner is trying to stop
-    reporting. And a small ``tspan[0]`` on a long span made the step grid
-    enormous: a single assertion at ``t = 1e-3`` of a 86400 s span asks for a
-    1 ms step, i.e. 86 million output nodes, for one number. Keeping both ends
-    in the set makes it at least two values wide whenever the span has any
-    width, so the step reading is unreachable and every entry is read as a
-    time. (When the span has no width the step reading is harmless: its grid is
-    the single node ``tspan[0]``.)
-
-    This is a set, sorted: duplicates — an assertion at a span end — collapse.
+    The set is sorted and de-duplicated before solving.
 
     The Rust binding composes the same set for its state-free documents
     (``static_evaluation_times`` in ``pkg/earthsci-ast-rs/src/inline_tests.rs``:

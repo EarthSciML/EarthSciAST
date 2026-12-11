@@ -103,6 +103,7 @@ from .simulation_array import (
     _fill_build_inspection,
     _NumpyRhsBuild,
     _resolve_index_set_shape,
+    _saveat_times,
     _simulate_with_numpy,
     classify_second_whole_definition,
     ic_start_reads,
@@ -2347,7 +2348,7 @@ def _solve_engine(
     """Dispatch a resolved run onto its segmenting engine, under the problem's
     own compiler policy (installed by :func:`solve`)."""
     output_times = (
-        _segmented_output_times(saveat, prob.tspan)
+        _saveat_times(saveat, *prob.tspan)
         if prob.engine in ("discrete_providers", "loaders")
         else None
     )
@@ -2441,21 +2442,12 @@ def _with_merged_renames(prob: EsmProblem, sol: Solution) -> Solution:
     return sol
 
 
-def _segmented_output_times(saveat: Any, tspan: tuple[float, float]) -> np.ndarray | None:
-    if saveat is None:
-        return None
-    times = np.atleast_1d(np.asarray(saveat, dtype=float))
-    if times.size == 1 and float(times[0]) > 0.0:
-        step = float(times[0])
-        t0, t1 = tspan
-        return t0 + step * np.arange(int(np.floor((t1 - t0) / step + 1e-9)) + 1, dtype=float)
-    return times
-
-
 def _finish_segmented(sol: Solution, want: np.ndarray | None, cb: Any) -> Solution:
     """Select saved nodes from the stitched trajectory and run the callback."""
     if want is not None and sol.t.size:
-        y = np.vstack([np.interp(want, sol.t, sol.y[i]) for i in range(sol.y.shape[0])])
+        y = np.empty((sol.y.shape[0], want.size), dtype=float)
+        for i, row in enumerate(sol.y):
+            y[i] = np.interp(want, sol.t, row)
         sol = Solution(
             t=want,
             y=y,

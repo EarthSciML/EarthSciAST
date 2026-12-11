@@ -550,19 +550,7 @@ def test_a_stateless_document_answers_at_the_asserted_time():
 
 
 def test_one_assertion_on_a_span_that_does_not_start_at_zero():
-    """A test whose assertions sit at ONE instant still gets that instant.
-
-    ``saveat`` is overloaded (API_SPEC §4): a sequence of one positive number
-    is an output STEP from ``tspan[0]``, not a time. ``simulate_states`` builds
-    its ``saveat`` from ``sorted({a.time for ...})``, so a single-assertion
-    test — the common shape — reduces to exactly that, and the step grid
-    contains the requested time only by luck (it does whenever the span starts
-    at 0, which every other test here does). On a 100..200 span, ``[150.0]``
-    became the grid ``[100.0]``.
-
-    Sabotage check: drop ``float(tspan[0])`` from the ``requested`` set in
-    ``simulate_states`` and this errors with ``no saved state at t=150.0``.
-    """
+    """A test whose assertions sit at one instant still gets that instant."""
     doc = _scalar_decay_doc([150.0])
     span = doc["models"]["M"]["tests"][0]["time_span"]
     span["start"], span["end"] = 100.0, 200.0
@@ -578,27 +566,13 @@ def test_one_assertion_on_a_span_that_does_not_start_at_zero():
 
 
 def test_requested_output_times_are_never_read_as_an_output_step():
-    """The times handed to ``solve`` are TIMES, never an output step.
-
-    ``saveat`` is overloaded (API_SPEC §4) and a one-element sequence of a
-    positive number is a STEP measured from ``tspan[0]``. Both span ends are in
-    the requested set, so the sequence is at least two values wide whenever the
-    span has any width and that reading is unreachable. Without them a single
-    assertion at ``t = 1e-3`` of a 86400 s span would ask for a 1 ms output
-    step — 86 million nodes for one number — and a single assertion at
-    ``t = 150`` of a 100..200 span would ask for a 100 s step, whose grid does
-    not contain 150 at all.
-
-    Sabotage check: drop the span ends from ``_requested_output_times`` and
-    both cases here collapse to one element.
-    """
+    """Save the assertion times and both span endpoints."""
     assert _requested_output_times((100.0, 200.0), [150.0]) == [100.0, 150.0, 200.0]
     assert _requested_output_times((1e-3, 86400.0), [1e-3]) == [1e-3, 86400.0]
     # An assertion ON a span end is not a second node, and the times come back
     # sorted however they went in.
     assert _requested_output_times((0.0, 10.0), [10.0, 0.0, 2.0]) == [0.0, 2.0, 10.0]
-    # A zero-width span is the one case that stays a single value — harmless,
-    # because the step reading of ``[t0]`` is the grid ``[t0]``.
+    # The endpoints of a zero-width span collapse to a single time.
     assert _requested_output_times((5.0, 5.0), [5.0]) == [5.0]
 
 
