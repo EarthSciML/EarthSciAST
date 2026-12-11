@@ -1384,6 +1384,16 @@ unsafe fn fold_chunk(
     }
 }
 
+#[derive(Clone, Copy)]
+enum FoldSrc<'a> {
+    Plain(MSrc),
+    /// An in-range table whose positions can be read inside the fold.
+    Indexed {
+        src: *const f64,
+        pos: &'a [u32],
+    },
+}
+
 /// [`fold_chunk`] of the values `g(a[k], b[k])`, computed in the same loop
 /// instead of read back from a register: the group's last micro-op fused
 /// into its reduction (see [`fold_fused_op`]). Each element applies `g`
@@ -1395,8 +1405,8 @@ unsafe fn fold_chunk_bin(
     n_inner: usize,
     at: usize,
     init: f64,
-    a: MSrc,
-    b: MSrc,
+    a: &FoldSrc<'_>,
+    b: &FoldSrc<'_>,
     c: usize,
     g: impl Fn(f64, f64) -> f64 + Copy,
     f: impl Fn(f64, f64) -> f64 + Copy,
@@ -1426,8 +1436,8 @@ unsafe fn fold_chunk_bin(
         let first = p < n_inner;
         unsafe {
             let ac = std::slice::from_raw_parts_mut(acc.wrapping_add(o), len);
-            match (a, b) {
-                (MSrc::P(pa), MSrc::P(pb)) => {
+            match (*a, *b) {
+                (FoldSrc::Plain(MSrc::P(pa)), FoldSrc::Plain(MSrc::P(pb))) => {
                     let xa = std::slice::from_raw_parts(pa.add(k), len);
                     let xb = std::slice::from_raw_parts(pb.add(k), len);
                     piece!(
@@ -1438,15 +1448,62 @@ unsafe fn fold_chunk_bin(
                         *xb.get_unchecked(i)
                     )
                 }
-                (MSrc::P(pa), MSrc::C(y)) => {
+                (FoldSrc::Plain(MSrc::P(pa)), FoldSrc::Plain(MSrc::C(y))) => {
                     let xa = std::slice::from_raw_parts(pa.add(k), len);
                     piece!(ac, len, first, |i| *xa.get_unchecked(i), y)
                 }
-                (MSrc::C(x), MSrc::P(pb)) => {
+                (FoldSrc::Plain(MSrc::C(x)), FoldSrc::Plain(MSrc::P(pb))) => {
                     let xb = std::slice::from_raw_parts(pb.add(k), len);
                     piece!(ac, len, first, |i| x, *xb.get_unchecked(i))
                 }
-                (MSrc::C(x), MSrc::C(y)) => fold_piece_const(ac, first, init, x, y, g, f),
+                (FoldSrc::Plain(MSrc::C(x)), FoldSrc::Plain(MSrc::C(y))) => {
+                    fold_piece_const(ac, first, init, x, y, g, f)
+                }
+                (FoldSrc::Indexed { src, pos }, FoldSrc::Plain(MSrc::P(pb))) => {
+                    let pos = &pos[k..k + len];
+                    let xb = std::slice::from_raw_parts(pb.add(k), len);
+                    piece!(
+                        ac,
+                        len,
+                        first,
+                        |i| *src.add(*pos.get_unchecked(i) as usize),
+                        *xb.get_unchecked(i)
+                    )
+                }
+                (FoldSrc::Plain(MSrc::P(pa)), FoldSrc::Indexed { src, pos }) => {
+                    let xa = std::slice::from_raw_parts(pa.add(k), len);
+                    let pos = &pos[k..k + len];
+                    piece!(
+                        ac,
+                        len,
+                        first,
+                        |i| *xa.get_unchecked(i),
+                        *src.add(*pos.get_unchecked(i) as usize)
+                    )
+                }
+                (FoldSrc::Indexed { src, pos }, FoldSrc::Plain(MSrc::C(y))) => {
+                    let pos = &pos[k..k + len];
+                    piece!(
+                        ac,
+                        len,
+                        first,
+                        |i| *src.add(*pos.get_unchecked(i) as usize),
+                        y
+                    )
+                }
+                (FoldSrc::Plain(MSrc::C(x)), FoldSrc::Indexed { src, pos }) => {
+                    let pos = &pos[k..k + len];
+                    piece!(
+                        ac,
+                        len,
+                        first,
+                        |i| x,
+                        *src.add(*pos.get_unchecked(i) as usize)
+                    )
+                }
+                (FoldSrc::Indexed { .. }, FoldSrc::Indexed { .. }) => {
+                    unreachable!("at most one indexed operand is selected")
+                }
             }
         }
         k += len;
@@ -1548,6 +1605,20 @@ unsafe fn exec_fused_runs(
     let scan_fused = !fs.scan_fuse.is_empty() && !crate::precision::is_f32();
     // The last micro-op folded straight into the reduction, if it can be.
     let fold_op = fold_fused_op(fs);
+    // A one-op reduction with no live-out elementwise outputs can read an
+    // in-range index table in the fold itself. Other users still need the
+    // ordinary loaded chunk, including a gather read by both operands.
+    let fold_index = (fold_op == Some(0) && fs.outputs.is_empty())
+        .then(|| match fs.micro.first() {
+            Some(MicroOp::Bin { a, b, .. } | MicroOp::Bin2 { a, b, .. }) if a != b => {
+                [a, b].into_iter().find_map(|r| match *r {
+                    MRef::In(i) if idx.get(i as usize)?.as_ref()?.all_in => Some(i as usize),
+                    _ => None,
+                })
+            }
+            _ => None,
+        })
+        .flatten();
     debug_assert!(fs.direct.windows(2).all(|w| w[0].0 < w[1].0));
     // The outputs a micro-op stores directly (no end-of-chunk copy).
     let direct_mask = fs
@@ -1585,7 +1656,7 @@ unsafe fn exec_fused_runs(
             // Pre-load strided shifted inputs into their dedicated chunk
             // registers (a ghost run needs no load — reads resolve to 0.0).
             for (i, inp) in fs.inputs.iter().enumerate() {
-                if inp.load_reg == GroupIx::MAX {
+                if inp.load_reg == GroupIx::MAX || fold_index == Some(i) {
                     continue;
                 }
                 // A gather read through its plan, one chunk at a time.
@@ -1701,6 +1772,17 @@ unsafe fn exec_fused_runs(
                         }
                     }
                 }
+            };
+            let fold_src = |m: &MRef| match *m {
+                MRef::In(i) if fold_index == Some(i as usize) => {
+                    let i = i as usize;
+                    let t = idx[i].as_ref().expect("the selected index table");
+                    FoldSrc::Indexed {
+                        src: bases[i],
+                        pos: &t.pos[at..at + c],
+                    }
+                }
+                _ => FoldSrc::Plain(msrc(m)),
             };
             // Where micro-op `mi` writes: its register, or straight into its
             // output when it is that output's last writer and nothing after
@@ -1926,7 +2008,7 @@ unsafe fn exec_fused_runs(
                     ..
                 }) = fold_op.map(|mi| &fs.micro[mi])
                 {
-                    let (a, b, z) = (msrc(a), msrc(b), svals[*z as usize]);
+                    let (a, b, z) = (fold_src(a), fold_src(b), svals[*z as usize]);
                     use BinCode::{Add, Div, Mul, Sub};
                     // `g` composes the superop's two kernels in its order.
                     macro_rules! ff {
@@ -1939,8 +2021,8 @@ unsafe fn exec_fused_runs(
                                         r.n_inner,
                                         at,
                                         r.init,
-                                        a,
-                                        b,
+                                        &a,
+                                        &b,
                                         c,
                                         move |x, y| f2(z, f1(x, y)),
                                         |x: f64, y: f64| x + y,
@@ -1953,8 +2035,8 @@ unsafe fn exec_fused_runs(
                                         r.n_inner,
                                         at,
                                         r.init,
-                                        a,
-                                        b,
+                                        &a,
+                                        &b,
                                         c,
                                         move |x, y| f2(f1(x, y), z),
                                         |x: f64, y: f64| x + y,
@@ -1982,11 +2064,11 @@ unsafe fn exec_fused_runs(
                     }
                 } else if let Some(MicroOp::Bin { op, a, b, .. }) = fold_op.map(|mi| &fs.micro[mi])
                 {
-                    let (a, b) = (msrc(a), msrc(b));
+                    let (a, b) = (fold_src(a), fold_src(b));
                     use BinCode::{Add, Div, Eq, Ge, Gt, Le, Lt, Mul, Ne, Sub};
                     macro_rules! ff {
                         ($g:expr, $f:expr) => {
-                            unsafe { fold_chunk_bin(red, r.n_inner, at, r.init, a, b, c, $g, $f) }
+                            unsafe { fold_chunk_bin(red, r.n_inner, at, r.init, &a, &b, c, $g, $f) }
                         };
                     }
                     let add = |x: f64, y: f64| x + y;

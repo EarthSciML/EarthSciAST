@@ -2111,7 +2111,12 @@ fn ab_index_gather_reduction_interleaved() {
             ]
         }}
     });
+    let mut ghost_doc = doc.clone();
+    ghost_doc["models"]["M"]["equations"][0]["rhs"]["value"][0][0] = json!(0);
     let prog = ab_check(doc, -2.0, 2.0);
+    // With an out-of-range neighbour the table needs the ordinary ghost
+    // load. Both routes agree with the interpreter, including split execution.
+    ab_check(ghost_doc, -2.0, 2.0);
     assert!(
         prog.fused
             .iter()
