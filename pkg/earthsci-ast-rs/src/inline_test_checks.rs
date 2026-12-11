@@ -295,9 +295,11 @@ fn check_tests(
                             details: serde_json::json!({ "key": key, "field": field }),
                         });
                     } else if value.is_array()
-                        && let Some((component, variable)) = declared
-                            .unique_target(owner, bare_key)
-                            .and_then(|qualified| qualified.rsplit_once('.'))
+                        && let Some(target) = declared.unique_target(owner, bare_key)
+                        && (key != bare_key
+                            || key == target
+                            || !keys.as_ref().is_some_and(|map| map.contains_key(target)))
+                        && let Some((component, variable)) = target.rsplit_once('.')
                         && declared_shape(file, component, variable)
                             .is_some_and(|shape| shape.unwrap_or_default().is_empty())
                     {

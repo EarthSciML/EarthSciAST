@@ -217,7 +217,9 @@
             "end": 1.0
           },
           "parameter_overrides": {
-            "Chem.kr": 0.1
+            "Chem.kr": 0.1,
+            "P.k": 1.0,
+            "k": [2.0]
           },
           "initial_conditions": {
             "A": 1.0

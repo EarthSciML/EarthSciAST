@@ -258,6 +258,9 @@ func (s *structuralScan) checkInlineTests(tests []Test, componentPath, owner str
 						})
 					} else if _, isArray := field.keys[key].([]any); isArray {
 						target := declared.uniqueTarget(owner, bareKey)
+						if _, exact := field.keys[target]; exact && key == bareKey && key != target {
+							continue
+						}
 						if axes, found := declaredShapeOf(s.file, target); found && len(axes) == 0 {
 							s.addErr(StructuralError{
 								Path:    path,

@@ -162,7 +162,8 @@ export function validateInlineTests(esmFile: EsmFile): StructuralError[] {
         const base = `/${section}/${componentName}/tests/${ti}`
         if (declaredNames.complete) {
           for (const field of ['initial_conditions', 'parameter_overrides']) {
-            for (const [key, value] of entries(test[field])) {
+            const overrides = test[field]
+            for (const [key, value] of entries(overrides)) {
               const [bareKey] = stripElementSuffix(key)
               const path = `${base}/${field}/${pointerToken(key)}`
               if (!overrideKeyMatches(bareKey, declaredNames)) {
@@ -174,6 +175,13 @@ export function validateInlineTests(esmFile: EsmFile): StructuralError[] {
                 })
               } else if (Array.isArray(value)) {
                 const target = uniqueOverrideTarget(componentName, bareKey, declaredNames)
+                if (
+                  target !== undefined &&
+                  key === bareKey &&
+                  target !== key &&
+                  isObject(overrides) &&
+                  Object.hasOwn(overrides, target)
+                ) continue
                 if (target !== undefined && declaredNames.names.get(target)?.length === 0) {
                   errors.push({
                     path,

@@ -1962,7 +1962,8 @@ def _check_inline_tests(data: dict[str, Any], errors: list) -> None:
                 base = f"/{section}/{cname}/tests/{ti}"
                 if complete:
                     for field in ("initial_conditions", "parameter_overrides"):
-                        for key, value in (test.get(field) or {}).items():
+                        overrides = test.get(field) or {}
+                        for key, value in overrides.items():
                             bare_key, _ = _strip_element_suffix(key)
                             path = f"{base}/{field}/{_pointer_token(key)}"
                             if not _override_key_matches(bare_key, names, namespaces):
@@ -1976,6 +1977,8 @@ def _check_inline_tests(data: dict[str, Any], errors: list) -> None:
                                 )
                             elif isinstance(value, list):
                                 target = _unique_override_target(cname, bare_key, names, namespaces)
+                                if key == bare_key and target != key and target in overrides:
+                                    continue
                                 if target is not None and not names[target]:
                                     errors.append(
                                         (

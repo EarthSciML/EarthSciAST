@@ -97,6 +97,8 @@ function _check_inline_tests!(
                         )
                     elseif overrides[key] isa AbstractArray
                         target = _unique_override_target(owner, bare_key, names, namespaces)
+                        key == bare_key && target !== nothing && target != key &&
+                            haskey(overrides, target) && continue
                         if target !== nothing && isempty(something(_declared_shape_of(ix, target), ()))
                             _report!(
                                 errors, ERROR_CODES.ARRAY_OVERRIDE_WITHOUT_SHAPE, path,
