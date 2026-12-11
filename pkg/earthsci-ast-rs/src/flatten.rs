@@ -3660,19 +3660,42 @@ fn build_reaction_block(
         .collect();
 
     let lowered = crate::reactions::lower_reactions_to_equations(&rs.reactions, &rs.species)?;
-    // A rate's references bind their definitions' added parameters in this
-    // system's scope, as a model's do (esm-spec §9.6.4 rule 7).
+    // A rate or constraint binds referenced operators' added parameters in
+    // the reaction system's scope (esm-spec §9.6.4 rule 7).
     let no_subsys = HashSet::new();
-    let mut rate_ns = Namespacer::new(system_name, &no_subsys, &locals).with_refs(refs);
-    let equations = lowered
+    let mut ns = Namespacer::new(system_name, &no_subsys, &locals).with_refs(refs);
+    let equations: Vec<Equation> = lowered
+        .iter()
+        .chain(rs.constraint_equations.iter().flatten())
+        .map(|eq| Equation {
+            lhs: ns.expr(&eq.lhs),
+            rhs: ns.rhs(&eq.lhs, &eq.rhs),
+            comment: eq.comment.clone(),
+        })
+        .collect();
+
+    let mut observed_vars = IndexMap::new();
+    if rs
+        .constraint_equations
+        .as_ref()
+        .is_some_and(|eqs| !eqs.is_empty())
+    {
+        let class = crate::classification::Classification::from_parts(&state_vars, &equations);
+        state_vars.retain(|name, var| {
+            if class.is_observed(name) {
+                observed_vars.insert(name.clone(), var.clone());
+                !class.is_inlined(name)
+            } else {
+                true
+            }
+        });
+    }
+
+    let equations = equations
         .into_iter()
         .map(|eq| {
             FlatEq::authored(
-                Equation {
-                    lhs: namespace_expr(&eq.lhs, system_name, &HashSet::new(), &locals),
-                    rhs: rate_ns.expr(&eq.rhs),
-                    comment: eq.comment,
-                },
+                eq,
                 TermOrigin::Component {
                     component: system_name.to_string(),
                 },
@@ -3705,7 +3728,7 @@ fn build_reaction_block(
         name: system_name.to_string(),
         state_vars,
         parameters,
-        observed_vars: IndexMap::new(),
+        observed_vars,
         equations,
         guesses: IndexMap::new(),
         continuous_events,
@@ -3741,6 +3764,7 @@ fn build_reaction_block(
 /// are therefore namespaced by [`namespace_join_names`], under the same
 /// declared-local gate Julia's `_namespace_join` uses, so a name that is a loop
 /// symbol or a document-scoped index set passes through untouched.
+#[cfg(test)]
 fn namespace_expr(
     expr: &Expr,
     system_name: &str,
@@ -3750,8 +3774,7 @@ fn namespace_expr(
     Namespacer::new(system_name, subsys, locals).expr(expr)
 }
 
-/// One component's namespacing ([`namespace_expr`]), remembered per shared
-/// subtree. A loaded document shares structurally identical subtrees
+/// One component's namespacing, remembered per shared subtree. A loaded document shares structurally identical subtrees
 /// ([`crate::intern`]); the namespacer answers each shared node once per
 /// enclosing loop-symbol scope and hands every other occurrence the same
 /// result, so the flattened system shares exactly what the document shared.
