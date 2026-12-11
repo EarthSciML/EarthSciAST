@@ -129,6 +129,19 @@ impl ObservedReadout {
 }
 
 impl ArrayCompiled {
+    /// Register fixed external arrays before any tape is lowered. These are
+    /// resolved forcing names, so the registry uses the same spelling as `index`.
+    pub(crate) fn register_fixed_arrays(
+        &mut self,
+        names: Vec<String>,
+        boundaries: &HashMap<String, Vec<BoundaryKind>>,
+    ) {
+        let namespace = self.namespace.clone();
+        let scope = std::sync::Arc::make_mut(&mut self.const_scope);
+        scope.names.extend(names);
+        scope.bind_boundaries(boundaries, namespace.as_deref());
+    }
+
     /// The observed read-out of a solve: from `tape` when the solve has one,
     /// else per cell, seeded with the CONST observeds `static_obs` and
     /// evaluating `rules` at each call.

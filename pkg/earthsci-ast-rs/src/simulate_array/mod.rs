@@ -1181,6 +1181,66 @@ impl ConstArrayScope {
         self
     }
 
+    pub(crate) fn bind_boundaries(
+        &mut self,
+        policies: &HashMap<String, Vec<BoundaryKind>>,
+        namespace: Option<&str>,
+    ) {
+        if policies.is_empty() {
+            return;
+        }
+        let index = crate::simulate::SuffixIndex::new(self.names.iter().map(String::as_str));
+        let namespaces = namespace.into_iter().map(str::to_owned).collect();
+        let mut entries: Vec<_> = policies.iter().collect();
+        entries.sort_unstable_by_key(|(key, _)| *key);
+        for (key, policy) in entries {
+            use crate::simulate::KeyHit;
+            let target = match crate::simulate::resolve_key(&index, &namespaces, key) {
+                KeyHit::Exact(name) => name,
+                KeyHit::Alias(name) if !policies.contains_key(&name) => name,
+                KeyHit::Unknown => {
+                    let Some(local) = namespace
+                        .and_then(|prefix| key.strip_prefix(prefix))
+                        .and_then(|name| name.strip_prefix('.'))
+                        .filter(|name| self.names.contains(*name) && !policies.contains_key(*name))
+                    else {
+                        continue;
+                    };
+                    local.to_owned()
+                }
+                _ => continue,
+            };
+            self.boundaries
+                .entry(target)
+                .or_insert_with(|| policy.clone());
+        }
+        if let Some(namespace) = namespace {
+            for name in &self.names {
+                let Some(local) = name
+                    .strip_prefix(namespace)
+                    .and_then(|s| s.strip_prefix('.'))
+                else {
+                    continue;
+                };
+                if self.names.contains(local) {
+                    if let Some(policy) = self.boundaries.get(name).cloned() {
+                        self.boundaries.entry(local.to_owned()).or_insert(policy);
+                    } else if let Some(policy) = self.boundaries.get(local).cloned() {
+                        self.boundaries.insert(name.clone(), policy);
+                    }
+                }
+            }
+        }
+    }
+
+    pub(crate) fn boundaries(&self) -> &HashMap<String, Vec<BoundaryKind>> {
+        &self.boundaries
+    }
+
+    pub(crate) fn add_fixed_name(&mut self, name: String) {
+        self.names.insert(name);
+    }
+
     /// This scope with `alias` a const array too, with no declared policy (an
     /// inline `const` literal's): how a called function reads an inline
     /// constant it is passed by reference (esm-spec §9.6.4 rule 2).

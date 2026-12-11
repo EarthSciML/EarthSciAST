@@ -30,7 +30,7 @@ Design notes
 from __future__ import annotations
 
 import math
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable
 
@@ -170,6 +170,7 @@ class EvalContext:
     # const-array gather: an out-of-range index raises
     # ``E_TREEWALK_CONSTARRAY_OOB`` (CONFORMANCE_SPEC §5.5.5).
     const_array_names: frozenset[str] = field(default_factory=frozenset)
+    const_array_boundaries: Mapping[str, Sequence[str]] = field(default_factory=dict)
     # Ranges of active Cartesian vector loops, for indexed FAQs that capture them.
     index_box: dict[str, Sequence[int]] = field(default_factory=dict)
 
@@ -1390,7 +1391,7 @@ def _build_compiled_node(expr: ExprNode) -> Callable[[EvalContext], Any]:
                 cell = select(ctx)
                 if cell is not None and len(cell.shape) == len(idxs):
                     return float(cell.read(_selected_coordinate(idxs, cell.shape)))
-            return _gather_index(arr_c(ctx), idxs, _const_gather_name(base, ctx))
+            return _gather_index(arr_c(ctx), idxs, _const_gather_name(base, ctx), ctx.const_array_boundaries)
 
         return f_index
 
@@ -1502,31 +1503,45 @@ def _const_gather_name(base: Any, ctx: EvalContext) -> str | None:
     return None
 
 
-def _check_const_gather_bounds(
-    arr_val: np.ndarray, idxs: Sequence[float | np.ndarray], name: str
-) -> None:
-    """Raise ``E_TREEWALK_CONSTARRAY_OOB`` when a 1-based subscript of a const-array
-    gather lies outside its own axis (CONFORMANCE_SPEC §5.5.5). NumPy would otherwise
-    wrap an index of 0 or below to the far end of the axis, and report one past the
-    end as a bare ``IndexError``."""
+def _const_gather_subscripts(
+    arr_val: np.ndarray,
+    idxs: list[float | np.ndarray],
+    name: str,
+    boundaries: Mapping[str, Sequence[str]] | None = None,
+) -> list[float | np.ndarray]:
+    """Apply the declared policy to each 1-based subscript (CONFORMANCE §5.5.5)."""
+    policy = () if boundaries is None or name == _INLINE_CONST_NAME else boundaries.get(name, ())
+    resolved = idxs
     for d, i in enumerate(idxs[: arr_val.ndim]):
         n = arr_val.shape[d]
         z = np.rint(np.asarray(i, dtype=float))
         if z.size == 0:
             continue
         lo, hi = z.min(), z.max()
-        if lo < 1 or hi > n:
+        if not (lo < 1 or hi > n):
+            continue
+        mode = policy[d] if d < len(policy) else "error"
+        if n and mode == "periodic":
+            z = (z - 1) % n + 1
+        elif n and mode == "clamp":
+            z = np.clip(z, 1, n)
+        else:
             bad = int(lo if lo < 1 else hi)
             raise ConstArrayOutOfRangeError(
                 f"E_TREEWALK_CONSTARRAY_OOB: const array '{name}' index {bad} "
                 f"out of range 1..{n} in dim {d + 1}"
             )
+        if resolved is idxs:
+            resolved = list(idxs)
+        resolved[d] = z if isinstance(i, np.ndarray) else float(z)
+    return resolved
 
 
 def _gather_index(
     arr_val: float | np.ndarray,
     idxs: list[float | np.ndarray],
     const_name: str | None = None,
+    boundaries: Mapping[str, Sequence[str]] | None = None,
 ) -> float | np.ndarray:
     """The gather at the core of an ``index`` node: ``arr_val`` already evaluated
     to a value and ``idxs`` to its (1-based) subscripts. Factored out of
@@ -1540,7 +1555,7 @@ def _gather_index(
             return float(arr_val)
         raise NumpyInterpreterError("index applied to scalar value")
     if const_name is not None:
-        _check_const_gather_bounds(arr_val, idxs, const_name)
+        idxs = _const_gather_subscripts(arr_val, idxs, const_name, boundaries)
     # Vectorized gather: at least one subscript is an ndarray (the stencil fast
     # path binds index symbols to ranges). Convert 1-based -> 0-based and gather
     # with the *same* NumPy indexing semantics as the scalar branch below
@@ -1760,7 +1775,7 @@ def _eval_index(expr: ExprNode, ctx: EvalContext) -> float | np.ndarray:
         return _gather_faq_value(base, eval_expr(base, ctx), idxs)
     arr_val = eval_expr(base, ctx)
     idxs = [eval_expr(a, ctx) for a in expr.args[1:]]
-    return _gather_index(arr_val, idxs, _const_gather_name(base, ctx))
+    return _gather_index(arr_val, idxs, _const_gather_name(base, ctx), ctx.const_array_boundaries)
 
 
 def _decompose_body_as_scaled_product(

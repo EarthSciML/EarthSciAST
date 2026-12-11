@@ -10,8 +10,10 @@
 
 #![cfg(not(target_arch = "wasm32"))]
 
-use earthsci_ast::{Alg, SolveOptions, load_string};
-use std::fs;
+use earthsci_ast::provider::{DataProvider, ProviderError};
+use earthsci_ast::{Alg, Compiler, ProblemOptions, SolveOptions, esm_problem, load_string, solve};
+use ndarray::{ArrayD, IxDyn};
+use std::{collections::HashMap, fs};
 
 use crate::common;
 
@@ -92,6 +94,92 @@ fn const_array_gathers_out_of_range_fail_with_the_spec_code() {
                 );
             }
             other => panic!("{id}: unknown outcome {other}"),
+        }
+    }
+}
+
+struct FixedColumn;
+
+impl DataProvider for FixedColumn {
+    fn sample(&mut self) -> Result<ArrayD<f64>, ProviderError> {
+        Ok(ArrayD::ones(IxDyn(&[4])))
+    }
+}
+
+#[test]
+fn fixed_problem_inputs_get_const_bounds() {
+    let path = common::repo_fixture(
+        "conformance/const_array_gather_bounds/fixtures/broadcast_parameter_1d_past_end.esm",
+    );
+    let text = fs::read_to_string(path).unwrap();
+    let mut doc: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let p = &mut doc["models"]["M"]["variables"]["p"];
+    p.as_object_mut().unwrap().remove("default");
+    p["update"] = serde_json::json!({
+        "kind": "data", "source": "src", "from": {"file_variable": "p"}
+    });
+    doc["data_sources"] = serde_json::json!({
+        "src": {"kind": "static", "source": {"url_template": "unused.parquet"}}
+    });
+    let file = load_string(&doc.to_string()).expect("fixture loads");
+    for compiler in [Compiler::Interpreter, Compiler::Native] {
+        for mut opts in [
+            ProblemOptions {
+                const_arrays: HashMap::from([("M.p".into(), ArrayD::ones(IxDyn(&[4])))]),
+                ..Default::default()
+            },
+            ProblemOptions {
+                providers: HashMap::from([(
+                    "M.p".into(),
+                    Box::new(FixedColumn) as Box<dyn DataProvider>,
+                )]),
+                ..Default::default()
+            },
+        ] {
+            opts.compiler = Some(compiler);
+            let err = esm_problem(&file, (0.0, 1.0), opts)
+                .and_then(|problem| solve(&problem, &SolveOptions::default()))
+                .expect_err("the fixed array is read beyond its only axis");
+            assert!(
+                err.to_string().contains("E_TREEWALK_CONSTARRAY_OOB"),
+                "{err}"
+            );
+        }
+    }
+}
+
+#[test]
+fn fixed_problem_input_uses_its_declared_boundary() {
+    use earthsci_ast::BoundaryKind;
+
+    let path = common::repo_fixture(
+        "conformance/const_array_gather_bounds/fixtures/broadcast_parameter_1d_past_end.esm",
+    );
+    let file = load_string(&fs::read_to_string(path).unwrap()).unwrap();
+    for compiler in [Compiler::Interpreter, Compiler::Native] {
+        for (policy, expected) in [(BoundaryKind::Periodic, 10.0), (BoundaryKind::Clamp, 40.0)] {
+            let problem = esm_problem(
+                &file,
+                (0.0, 1.0),
+                ProblemOptions {
+                    compiler: Some(compiler),
+                    const_arrays: HashMap::from([(
+                        "M.p".into(),
+                        ArrayD::from_shape_vec(IxDyn(&[4]), vec![10.0, 20.0, 30.0, 40.0]).unwrap(),
+                    )]),
+                    const_array_boundaries: HashMap::from([("p".into(), vec![policy])]),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let sol = solve(&problem, &SolveOptions::default()).unwrap();
+            let slot = sol
+                .state_variable_names
+                .iter()
+                .position(|name| name.ends_with("u[4]"))
+                .unwrap();
+            let actual = *sol.state[slot].last().unwrap();
+            assert!((actual - expected).abs() < 1e-6, "{actual} != {expected}");
         }
     }
 }
