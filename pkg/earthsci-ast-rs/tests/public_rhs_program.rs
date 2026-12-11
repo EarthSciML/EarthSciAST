@@ -198,6 +198,23 @@ fn program(doc: &serde_json::Value, compiler: Compiler) -> RhsProgram {
     rhs_program(&problem(doc, compiler, false)).expect("program")
 }
 
+#[test]
+fn a_whole_faq_tendency_preserves_its_singleton_output_axis() {
+    let doc = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/faq/32_faq_singleton_output.esm"
+    ))
+    .unwrap();
+    for compiler in [Compiler::Native, Compiler::Interpreter] {
+        let prog = program(&doc, compiler);
+        let params = prog.parameter_vector(&HashMap::new()).unwrap();
+        assert_eq!(
+            eval(&prog, &[2.0, 3.0], &params, 0.0, &prog.default_forcing()),
+            [4.0, 6.0],
+            "{compiler}",
+        );
+    }
+}
+
 /// SplitMix64: a fixed-seed stream with no dependency.
 struct Rng(u64);
 

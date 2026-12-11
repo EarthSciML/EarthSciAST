@@ -69,6 +69,14 @@ tests/
 
 The `lib/` files are mirrored to `docs/static/lib/` so the documentation site can serve them. That mirror is enforced by `scripts/sync-lib.sh --check` in CI, the same way `scripts/sync-schema.sh --check` enforces the schema copies; before it existed the docs could have shipped a stale or broken standard library indefinitely with nothing to notice.
 
+The shared validation manifest may include an `environment` map of
+`ESM_CONFORMANCE_` variable names to literal string values. The harness
+passes these values to each validation producer in its own process. This lets
+the shared corpus exercise environment-dependent features without requiring
+the per-binding suites to set up the same environment. The fixture in
+`tests/conformance/env_var_refs/` uses it to resolve a template-library
+reference containing `${ESM_CONFORMANCE_LIBRARY_PATH}` under esm-spec §4.7.
+
 **File naming convention:**
 ```
 <category>_<description>.esm
@@ -1776,14 +1784,16 @@ explicitly, `index(values, i, k)`. Every evaluating binding MUST bind positions,
 not members, in an ordinary `faq`, and every binding's `validate()` MUST reject a
 `faq` whose ragged range's `values` array its body (`expr` / `filter`) never
 reads, with `ragged_values_not_gathered` at the containing expression field —
-such a body reads positions where members were meant. Two cases are not decided:
-a body still holding an `apply_operator` reference, and a set the
-document does not declare. **The one exception is value invention:** a
+such a body reads positions where members were meant. The check follows
+`apply_operator` references (§9.6.9) and is deferred for a set the document
+does not declare. **The one exception is value invention:** a
 value-invention `faq` (`distinct: true`, a `key`, or a `distinct` body,
 §5.5) binds the member
 `values[i, k]` itself, so no gather is authored and the check does not apply.
 Positive control: `tests/valid/faq/ragged_member_gather.esm` (10, 50, 150);
 rejection: `tests/invalid/faq/ragged_values_not_gathered.esm`.
+The paired fixtures `ragged_member_gather_template.esm` and
+`ragged_values_not_gathered_template.esm` exercise reads through nested references.
 
 **A shaped variable inside a `faq` is read through `index` (normative; esm-spec
 §4.3.1 "Shaped variables inside a `faq` are read through `index`").** A `faq`'s
@@ -6014,6 +6024,12 @@ which MUST still run and pass. The control is the non-vacuity anchor: a binding
 that refused every array document would otherwise satisfy the refusal cases.
 
 The manifest and fixtures live in `tests/conformance/unsupported_construct/`.
+Each refusal case declares `evaluators`, a map from binding name to the
+evaluator name expected in that binding's diagnostic. Python distinguishes
+its scalar and array interpreters. Julia's tree-walk evaluator and Rust's
+array runtime each serve both document shapes. Controls omit the map because
+they exercise successful execution.
+
 Adapters: `pkg/EarthSciAST.jl/test/unsupported_construct_conformance_test.jl`;
 `pkg/earthsci-ast-py/tests/test_unsupported_construct_conformance.py`;
 `pkg/earthsci-ast-rs/tests/unsupported_construct_conformance.rs`. Go and

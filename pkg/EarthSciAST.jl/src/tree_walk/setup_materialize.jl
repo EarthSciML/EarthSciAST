@@ -529,7 +529,7 @@ function _build_setup_env(
         v = model.variables[n]
         (_is_array_shape(v.shape) && _is_const_op(defn)) || continue
         haskey(env, n) && continue
-        env[n] = _const_op_to_array((defn::OpExpr).value)
+        env[n] = _constant_array_values(_constant_operand(defn)::OpExpr)
     end
     if const_obs_arrays !== nothing
         for (n, v) in const_obs_arrays

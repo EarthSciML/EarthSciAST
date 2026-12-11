@@ -19,7 +19,6 @@
 # other symbolic remap needs integer division or a per-cell operand choice and
 # is refused by name.
 const _SHAPE_REMAP_OPS = Tuple(sort!(collect(_ops_with(:shape_remap))))
-_is_inline_const_array(o::OpExpr) = o.op == "const" && o.value isa AbstractVector
 
 _try_const_int(a::ASTExpr, const_arrays) =
 try
@@ -55,8 +54,9 @@ function _remap_operand_shape(e::ASTExpr, rc::_ResolveCtx; whole::Bool = false)
     end
     e isa OpExpr || return nothing
     o = e::OpExpr
-    if _is_inline_const_array(o)
-        ext = _const_op_dims(o.value)
+    literal = _constant_array_operand(o)
+    if literal !== nothing
+        ext = _const_op_dims(literal.value)
         return (ones(Int, length(ext)), ext)
     elseif o.op == "index"
         # Infer the rank without evaluating a gather. A partial gather keeps
@@ -238,7 +238,7 @@ end
 
 # Anonymous arrays use positional broadcasting, through nested elementwise ops.
 _mentions_anonymous_array(e::ASTExpr) = e isa OpExpr && (
-    _is_inline_const_array(e) || (e::OpExpr).op in _SHAPE_REMAP_OPS ||
+    _constant_array_operand(e) !== nothing || (e::OpExpr).op in _SHAPE_REMAP_OPS ||
         (_is_scalar_op((e::OpExpr).op) && _anyof(_mentions_anonymous_array, (e::OpExpr).args))
 )
 

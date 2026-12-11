@@ -213,14 +213,22 @@ same rejection diagnostic.
       "params": ["f"],
       "match": { "op": "D", "args": ["f"], "wrt": "x" },
       "body": {
-        "op": "faq", "output_idx": ["i"], "args": ["f"],
-        "ranges": { "i": [2, { "op": "-", "args": ["N", 1] }] },
-        "expr": { "op": "/", "args": [
-          { "op": "-", "args": [
-            { "op": "index", "args": ["f", { "op": "+", "args": ["i", 1] }] },
-            { "op": "index", "args": ["f", { "op": "-", "args": ["i", 1] }] } ] },
-          { "op": "*", "args": [2, { "op": "apply_expression_template",
-                                     "args": [], "name": "dx", "bindings": {} }] } ] }
+        "op": "makearray", "args": [],
+        "regions": [[[2, { "op": "-", "args": ["N", 1] }]], [[1, 1]], [["N", "N"]]],
+        "values": [
+          {
+            "op": "faq", "output_idx": ["i"], "args": ["f"],
+            "ranges": { "i": [2, { "op": "-", "args": ["N", 1] }] },
+            "expr": { "op": "/", "args": [
+              { "op": "-", "args": [
+                { "op": "index", "args": ["f", { "op": "+", "args": ["i", 1] }] },
+                { "op": "index", "args": ["f", { "op": "-", "args": ["i", 1] }] } ] },
+              { "op": "*", "args": [2, { "op": "apply_expression_template",
+                                         "args": [], "name": "dx", "bindings": {} }] } ] }
+          },
+          0,
+          0
+        ]
       }
     }
   }
@@ -259,8 +267,9 @@ body); `bindings` instantiate `N`; the prefix renames `x → fine.x` (transitive
 registry key, and `wrt: "x"` inside the rule's `match`) and `dx → fine.dx`,
 `central_D_x → fine.central_D_x`. The merged registry carries `fine.x` (16) and `coarse.x`
 (8) without conflict; each rule instance fires only on its own axis; the expanded
-equations hold per-instance ranges (`[2, 15]` vs `[2, 7]`) and spacings (`1/16` vs `1/8`,
-AST divisions). This is the `import_rename_two_instances/` conformance fixture, golden
+equations hold per-instance interior ranges (`[2, 15]` vs `[2, 7]`) and spacings
+(`1/16` vs `1/8`, AST divisions). The two endpoint regions set the boundary
+derivatives to zero on each grid. This is the `import_rename_two_instances/` conformance fixture, golden
 included. A convergence *pair* in one file is now a two-line difference of the same edges.
 
 ## 6. Diagnostics (into §9.6.6; gated like all of §9.7 by `template_import_version_too_old`)

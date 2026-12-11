@@ -300,8 +300,8 @@ const _INLINE_CONST_PREFIX = "__inline_const#"
 # for correctness — it is the task's "intern into `const_arrays`" contract plus a
 # single shared array object; it is skipped for the read-only empty sentinel.
 function _intern_inline_const(cexpr::OpExpr, const_arrays::AbstractDict)
-    vals = _const_op_to_array(cexpr.value)
-    same(v) = _dynamic((a, b) -> size(a) == size(b) && a == b, v, vals)::Bool
+    vals = _constant_array_values(cexpr)
+    same(v) = v === vals || _dynamic((a, b) -> size(a) == size(b) && a == b, v, vals)::Bool
     name = string(_INLINE_CONST_PREFIX, hash(vals))
     # Every interned literal is registered under its own content hash and no
     # two registered ones are equal, so an equal literal is normally the one

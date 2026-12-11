@@ -943,7 +943,7 @@ enum VnKey {
     Ramp(usize),
     /// An inline array `const` read whole (interned node address): the
     /// materialized literal, whatever box it is read in.
-    ConstLit(usize),
+    ConstLit(usize, Precision),
 }
 
 #[derive(Default)]
@@ -1209,6 +1209,9 @@ struct FaultTrack {
     /// The [`FaultKey`] prefix of the box being lowered: one entry per
     /// enclosing box the oracle evaluates whole at each cell of its parent.
     prefix: FaultKey,
+    /// Enclosing boxes that can contribute per-cell guards and coordinates to
+    /// the order key of a fault inside a whole evaluation.
+    levels: Vec<FaultLevel>,
     /// Depth of positions the oracle evaluates for only SOME cells or tuples:
     /// the arms of an elementwise `ifelse`, a filtered term. A fault there
     /// may not fire where the tape would place it, so it goes to the rule's
@@ -1242,12 +1245,21 @@ struct FaultTrack {
     rule_sec: Cadence,
 }
 
+struct FaultLevel {
+    reach_end: usize,
+    prefix_at: usize,
+    shape: DimU,
+    lo: DimI,
+    visit: SmallVec<[u8; 4]>,
+}
+
 impl Default for FaultTrack {
     fn default() -> Self {
         FaultTrack {
             first: None,
             seq: 0,
             prefix: FaultKey::new(),
+            levels: Vec::new(),
             lazy_depth: 0,
             notes: 0,
             reach: Vec::new(),
@@ -1264,6 +1276,7 @@ impl FaultTrack {
     fn reset_rule(&mut self) {
         self.first = None;
         self.prefix.clear();
+        self.levels.clear();
         self.lazy_depth = 0;
         self.reach.clear();
         self.lazy.clear();
@@ -2280,16 +2293,41 @@ impl<'m> TapeBuilder<'m> {
         out
     }
 
-    /// An inline array `const` read whole, materialized once per frame (and
-    /// once per box through the hoist): its value does not depend on where
-    /// it is read, so a hit in any open frame serves.
+    fn referenced_literal(&self, node: &ExpressionNode) -> Option<Arc<ExpressionNode>> {
+        if node.op != crate::operator_refs::APPLY_OP {
+            return None;
+        }
+        self.ops?.registry().const_array_literal(node.name.as_deref()?)
+    }
+
+    fn const_operand(&self, node: &Arc<ExpressionNode>) -> Option<Arc<ExpressionNode>> {
+        if node.op == "const" {
+            Some(Arc::clone(node))
+        } else {
+            self.referenced_literal(node)
+        }
+    }
+
+    fn const_gather_base(&self, operand: &Expr) -> bool {
+        self.const_arrays.is_const_base(operand)
+            || matches!(operand, Expr::Operator(node) if self.referenced_literal(node).is_some())
+    }
+
+    /// An inline or referenced array `const` read whole. A payload in the
+    /// unconditional CONST section serves every box in the tape at the
+    /// same precision. Sweeps and deferred constants keep local numbering.
     fn const_literal_array(
         &mut self,
         lit: &Arc<ExpressionNode>,
         a: &ndarray::ArrayD<f64>,
         bx: Option<&LBox>,
     ) -> LResult<LV> {
-        let key = VnKey::ConstLit(Arc::as_ptr(lit) as usize);
+        let key = VnKey::ConstLit(Arc::as_ptr(lit) as usize, crate::precision::active());
+        let shared_key = (BoxKey::of(&LBox::new(&[], DimI::new(), DimU::new())), key);
+        if let Some(lv) = self.hoist.get(&shared_key) {
+            self.vn_hoist_hits += 1;
+            return Ok(lv.clone());
+        }
         if let Some(lv) = self
             .rule
             .scope_frames
@@ -2307,6 +2345,16 @@ impl<'m> TapeBuilder<'m> {
             return Ok(lv);
         }
         let lv = self.emit_const_array(a)?;
+        // emit_const_data places this definition in the unconditional
+        // CONST stream even if the read itself is inside a branch. Use
+        // the hoist journal so a failed trial drops the emitted slot and
+        // its key together.
+        if self.rule.sweep.is_none() && !self.defer_consts {
+            self.held_exprs.push(Expr::Operator(Arc::clone(lit)));
+            self.hoist.insert(shared_key.clone(), lv.clone());
+            self.hoist_journal.push(shared_key);
+            return Ok(lv);
+        }
         match bx {
             Some(bx) if !self.rule.scope_frames.last().is_some_and(|f| f.wholesale) => {
                 self.vn_put(key, &lv, bx)
@@ -2435,8 +2483,8 @@ impl<'m> TapeBuilder<'m> {
     /// evaluated position over `bx` (`None`: a single evaluation) whose first
     /// possible key is `key`: `None` when some lazily evaluated position on
     /// the way to it has no condition in [`FaultTrack::reach`] (a tuple-list
-    /// body), or a condition over a box other than the read's own, which
-    /// the scan cannot read cell by cell.
+    /// body), or a condition whose box cannot be matched to the read's own
+    /// box or to an enclosing whole evaluation.
     fn lazy_fault_cand(
         &mut self,
         bx: Option<&LBox>,
@@ -2451,12 +2499,42 @@ impl<'m> TapeBuilder<'m> {
             return None;
         }
         let mut path = Vec::with_capacity(self.fault.reach.len());
-        for (lv, want) in &self.fault.reach {
+        let mut parents: Vec<FaultParent> = Vec::new();
+        let mut levels = self.fault.levels.iter().peekable();
+        for (index, (lv, want)) in self.fault.reach.iter().enumerate() {
+            while levels.peek().is_some_and(|level| index >= level.reach_end) {
+                levels.next();
+            }
             let array = match self.lv_box(lv) {
                 None => false,
                 Some((s, o)) => {
+                    if !matches!(lv, LV::Arr(_)) {
+                        return None;
+                    }
+                    if let Some(level) = levels.peek() {
+                        if s != level.shape || o != level.lo {
+                            return None;
+                        }
+                        if parents
+                            .last()
+                            .is_none_or(|p| p.prefix_at != level.prefix_at)
+                        {
+                            parents.push(FaultParent {
+                                prefix_at: level.prefix_at,
+                                shape: s,
+                                visit: level.visit.clone(),
+                                path: Vec::new(),
+                            });
+                        }
+                        parents.last_mut()?.path.push(PathCond {
+                            op: self.op_of(lv),
+                            want: *want,
+                            array: true,
+                        });
+                        continue;
+                    }
                     let b = bx.filter(|b| !b.syms.is_empty())?;
-                    if !matches!(lv, LV::Arr(_)) || s != b.shape || o != b.lo {
+                    if s != b.shape || o != b.lo {
                         return None;
                     }
                     true
@@ -2495,6 +2573,7 @@ impl<'m> TapeBuilder<'m> {
         };
         Some(FaultCand {
             prefix: self.fault.prefix.iter().copied().collect(),
+            parents,
             cells,
             shape,
             lo,
@@ -2524,11 +2603,20 @@ impl<'m> TapeBuilder<'m> {
 
     /// Enter a box the oracle evaluates whole at each cell of `parent` (a
     /// nested aggregate; with `None`, an aggregate on the wholesale path):
-    /// its faults sort at the parent's first cell, in expression order.
+    /// its faults sort at the parent's first reached cell, in expression order.
     /// Returns the prefix [`Self::leave_fault_level`] restores.
-    fn enter_fault_level(&mut self, parent: Option<&LBox>) -> FaultKey {
-        let saved = self.fault.prefix.clone();
+    fn enter_fault_level(&mut self, parent: Option<&LBox>) -> (FaultKey, usize) {
+        let saved = (self.fault.prefix.clone(), self.fault.levels.len());
         if let Some(p) = parent {
+            if !p.syms.is_empty() && p.tuple == 0 && !self.fault.reach.is_empty() {
+                self.fault.levels.push(FaultLevel {
+                    reach_end: self.fault.reach.len(),
+                    prefix_at: self.fault.prefix.len(),
+                    shape: p.shape.clone(),
+                    lo: p.lo.clone(),
+                    visit: (0..p.shape.len()).map(|k| p.visit_axis(k) as u8).collect(),
+                });
+            }
             let first: SmallVec<[i64; 4]> = SmallVec::from_elem(0, p.shape.len());
             let k = Self::fault_cell_key(p, &first);
             self.fault.prefix.extend(k);
@@ -2538,8 +2626,9 @@ impl<'m> TapeBuilder<'m> {
         saved
     }
 
-    fn leave_fault_level(&mut self, saved: FaultKey) {
-        self.fault.prefix = saved;
+    fn leave_fault_level(&mut self, (prefix, levels): (FaultKey, usize)) {
+        self.fault.prefix = prefix;
+        self.fault.levels.truncate(levels);
     }
 
     // -- expression lowering ---------------------------------------------------
@@ -3609,13 +3698,15 @@ impl<'m> TapeBuilder<'m> {
             Expr::Number(_) | Expr::Integer(_) => true,
             Expr::Variable(v) => !self.const_arrays.is_const(v),
             Expr::Operator(n) => {
-                if n.op == "const" && !n.value.as_ref().is_some_and(crate::ConstValue::is_number) {
+                if self.referenced_literal(n).is_some()
+                    || n.op == "const" && !n.value.as_ref().is_some_and(crate::ConstValue::is_number)
+                {
                     return false;
                 }
                 if n.op == "index"
                     && n.args
                         .first()
-                        .is_some_and(|b| self.const_arrays.is_const_base(b))
+                        .is_some_and(|b| self.const_gather_base(b))
                 {
                     return false;
                 }
@@ -3667,10 +3758,13 @@ impl<'m> TapeBuilder<'m> {
         match e {
             Expr::Variable(v) => self.name_rank(v),
             Expr::Operator(n) if n.op == "makearray" => n.regions.as_ref()?.first().map(Vec::len),
-            Expr::Operator(n) if n.op == "const" => match eval_const(n) {
-                Value::Scalar(_) => Some(0),
-                Value::Array(a) => Some(a.ndim()),
-            },
+            Expr::Operator(n) => Some(
+                self.const_operand(n)?
+                    .value
+                    .as_ref()
+                    .and_then(crate::ConstValue::array)
+                    .map_or(0, |a| a.ndim()),
+            ),
             _ => None,
         }
     }

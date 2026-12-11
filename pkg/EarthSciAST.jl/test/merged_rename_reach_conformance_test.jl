@@ -187,6 +187,10 @@ _mrr_flatten(case) = flatten(load_path(joinpath(_MRR_DIR, String(case.path))))
             @test sol[[dead, live]] == sol[[live, live]]          # several names at once
             @test sol[dead, 2] == sol[live, 2]
             @test SII.getsym(sol, dead)(sol) == sol[live]
+            for expression in (Expr(:call, :+, dead, 1), Meta.parse("$dead + 1"))
+                @test sol[expression] == sol[live] .+ 1
+                @test SII.getsym(sol, expression)(sol) == sol[live] .+ 1
+            end
             @test sol(0.5; idxs = dead) == sol(0.5; idxs = live)  # interpolated
             @test sol([0.1, 0.2]; idxs = [dead]).u == sol([0.1, 0.2]; idxs = [live]).u
             # The plot recipe's data path: it classifies each name by its

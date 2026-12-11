@@ -69,6 +69,20 @@ evaluates `faq`-rich ASTs end-to-end (reshape / transpose / concat /
 broadcast / index / elementwise stencils), so PDEs, 2-D and 3-D grids, and
 mixed ODE/algebraic systems are all in scope.
 
+### Running inline tests through a derivative discontinuity
+
+SciPy's default LSODA method can take many tiny steps around a hard clamp.
+If progress stalls, select BDF explicitly for that model. For example, from
+the root of a checkout of EarthSciModels:
+
+```python
+from earthsci_ast.inline_tests import run_inline_tests
+
+results = run_inline_tests("components/environmental_transport/puff.esm", method="BDF")
+```
+
+This runs all 28 Puff assertions, including the two vertical boundary tests.
+
 ### What `esm_problem()` accepts
 
 `esm_problem(input, tspan, ...)` enforces a single rule on its input:
