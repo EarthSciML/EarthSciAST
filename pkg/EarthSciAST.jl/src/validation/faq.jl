@@ -159,14 +159,25 @@ function _check_site_aggregates!(
     return errors
 end
 
-# Check instantiated ranges and ragged reads at sites that reach templates.
+# Check instantiated ranges, joins and ragged reads at template call sites.
 # The prepared body uses the call's structural bindings for `ranges`, and the
 # frame resolves the bindings used in the body. Findings keep the site pointer.
 function _check_template_aggregates!(
         errors::Vector{StructuralError}, file::EsmFile, model::Model,
         path::String, registry::Set{String}, tt
     )
-    foreach_expression(model, path) do e, anchor, _
+    _foreach_component(model, path) do component, component_path, _
+        _check_template_aggregates_here!(errors, file, component, component_path, registry, tt)
+    end
+    return errors
+end
+
+function _check_template_aggregates_here!(errors, file, model, path, registry, tt)
+    var_shapes = Dict{String, Vector{String}}(
+        name => String[String(axis) for axis in var.shape]
+            for (name, var) in model.variables if var.shape !== nothing
+    )
+    foreach_expression(model, path; subsystems = false) do e, anchor, _
         _contains_template_reference(e) || return nothing
         reported_index_set = any(
             x -> x.path == anchor && x.error_type == ERROR_CODES.UNDEFINED_INDEX_SET, errors
@@ -181,8 +192,12 @@ function _check_template_aggregates!(
                 end
                 _tpl_step(visit, tt, sub, fr) && return nothing
                 sub isa OpExpr || return nothing
-                if sub.op == "faq" && fr !== nothing && !reported_index_set
-                    _check_undefined_index_set!(errors, sub, anchor, registry)
+                if sub.op == "faq" && fr !== nothing
+                    if !reported_index_set
+                        _check_undefined_index_set!(errors, sub, anchor, registry)
+                    end
+                    _check_join_key_type!(errors, file, sub, anchor)
+                    _check_join_sides!(errors, sub, anchor, var_shapes)
                 end
                 if sub.op == "faq" && (fr !== nothing || any(
                         b -> b !== nothing && _contains_template_reference(b), (sub.expr_body, sub.filter)

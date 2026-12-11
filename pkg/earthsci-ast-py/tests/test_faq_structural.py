@@ -128,6 +128,18 @@ def test_ragged_range_with_the_values_gather_is_valid() -> None:
     assert result.is_valid
 
 
+@pytest.mark.parametrize(
+    "code", ["join_key_invalid_type", "join_side_ambiguous", "join_syms_unknown_symbol"]
+)
+def test_joins_inside_templates_use_the_call_site_diagnostic(code: str) -> None:
+    fixture = INVALID_DIR / "faq" / "build_time" / f"template_{code}.esm"
+    result = validate_text(fixture.read_text())
+
+    assert [(e.code, e.path) for e in result.structural_errors] == [
+        (code, "/models/M/equations/0/rhs")
+    ]
+
+
 def test_faq_filter_reading_a_shaped_variable_bare_is_rejected() -> None:
     """Issue #441: a ``faq`` filter naming a shaped variable bare. With two
     output indices Rust's reference ignored it silently and this binding's

@@ -2331,6 +2331,36 @@
     "is_valid": false,
     "notes": "Issue #396: two levels of template references still read only the position. The matching valid control gathers the member inside the innermost template."
   },
+  "template_join_key_invalid_type.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/models/M/equations/0/rhs",
+        "code": "join_key_invalid_type"
+      }
+    ],
+    "is_valid": false
+  },
+  "template_join_side_ambiguous.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/models/M/equations/0/rhs",
+        "code": "join_side_ambiguous"
+      }
+    ],
+    "is_valid": false
+  },
+  "template_join_syms_unknown_symbol.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/models/M/equations/0/rhs",
+        "code": "join_syms_unknown_symbol"
+      }
+    ],
+    "is_valid": false
+  },
   "ragged_values_not_gathered.esm": {
     "schema_errors": [],
     "structural_errors": [

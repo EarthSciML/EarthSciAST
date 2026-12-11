@@ -498,11 +498,6 @@ def _check_aggregate_semantics(data: dict[str, Any], errors: list, *, template_s
     # peers), which is where the typo-catching value actually lives. A document
     # that DOES declare a registry is resolved against it, unchanged.
     check_index_sets = bool(index_sets)
-    if template_sites is not None and not any(
-        isinstance(entry, dict) and entry.get("kind") == "ragged"
-        for entry in index_sets.values()
-    ):
-        return
     seen: set[tuple[str, str]] = set()
 
     def emit(code: str, pointer: str, message: str, details: dict) -> None:
@@ -607,9 +602,6 @@ def _check_aggregate_semantics(data: dict[str, Any], errors: list, *, template_s
                         f"{miss['range']})",
                         miss,
                     )
-
-                if template_sites is not None:
-                    continue
 
                 # --- join_key_invalid_type: a value-equality join key column
                 # drawn from a categorical set with a float/null member.
@@ -748,6 +740,9 @@ def _check_aggregate_semantics(data: dict[str, Any], errors: list, *, template_s
                                 break
                         if done:
                             break
+
+                if template_sites is not None:
+                    continue
 
                 # --- relational_node_in_continuous: a distinct value-invention
                 # node under a relational semiring that reads a STATE variable.
