@@ -72,8 +72,9 @@ mixed ODE/algebraic systems are all in scope.
 ### Running inline tests through a derivative discontinuity
 
 SciPy's default LSODA method can take many tiny steps around a hard clamp.
-If progress stalls, select BDF explicitly for that model. For example, from
-the root of a checkout of EarthSciModels:
+When LSODA makes negligible progress in a self-contained inline test, the
+runner retries the same problem with BDF at the requested tolerances. You can
+also select BDF directly. For example, from the root of EarthSciModels:
 
 ```python
 from earthsci_ast.inline_tests import run_inline_tests
