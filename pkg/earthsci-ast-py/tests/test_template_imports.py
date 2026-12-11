@@ -143,6 +143,27 @@ def test_build_rejects_an_incomplete_whole_state_stencil():
         esm_problem(load_string(json.dumps(doc)), (0.0, 1.0))
 
 
+def test_build_rejects_a_short_whole_faq_with_a_literal_singleton_axis():
+    doc = {
+        "esm": "2.6.0",
+        "metadata": {"name": "ShortSingletonFaq"},
+        "index_sets": {
+            "face": {"kind": "interval", "size": 1},
+            "column": {"kind": "interval", "size": 3},
+        },
+        "models": {"M": {
+            "variables": {"u": {"type": "unknown", "shape": ["face", "column"], "default": 0}},
+            "equations": [{
+                "lhs": {"op": "D", "args": ["u"], "wrt": "t"},
+                "rhs": {"op": "faq", "args": [], "output_idx": [1, "j"],
+                        "ranges": {"j": [1, 2]}, "expr": "j"},
+            }],
+        }},
+    }
+    with pytest.raises(SimulationError, match=r"D\(M\.u\): RHS produces 2 elements"):
+        esm_problem(load_string(json.dumps(doc)), (0.0, 1.0))
+
+
 # ---------------------------------------------------------------------------
 # Conformance fixture groups vs the committed Julia goldens
 # ---------------------------------------------------------------------------
