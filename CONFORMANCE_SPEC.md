@@ -1786,8 +1786,9 @@ not members, in an ordinary `faq`, and every binding's `validate()` MUST reject 
 reads, with `ragged_values_not_gathered` at the containing expression field —
 such a body reads positions where members were meant. The check follows
 `apply_operator` references (§9.6.9) and direct observed aliases in the
-enclosing component. A scoped suffix only matches when the component has no
-local declaration of the factor. The check is deferred for a set the document
+enclosing component. A qualified factor matches its full path. A scoped suffix
+can match a bare factor when the component has no local declaration of that
+factor. The check is deferred for a set the document
 does not declare. **The one exception is value invention:** a
 value-invention `faq` (`distinct: true`, a `key`, or a `distinct` body,
 §5.5) binds the member
@@ -1796,8 +1797,9 @@ Positive control: `tests/valid/faq/ragged_member_gather.esm` (10, 50, 150);
 rejection: `tests/invalid/faq/ragged_values_not_gathered.esm`.
 The paired fixtures `ragged_member_gather_template.esm` and
 `ragged_values_not_gathered_template.esm` exercise reads through nested references.
-`ragged_member_gather_alias.esm` and `ragged_values_factor_collision.esm` cover
-alias chains and factors with shared suffixes.
+`ragged_member_gather_alias.esm` covers alias chains.
+`ragged_values_factor_collision.esm` and
+`ragged_values_qualified_factor_collision.esm` cover factors with shared suffixes.
 
 **A shaped variable inside a `faq` is read through `index` (normative; esm-spec
 §4.3.1 "Shaped variables inside a `faq` are read through `index`").** A `faq`'s

@@ -3847,13 +3847,18 @@ impl<'a> RaggedReadScope<'a> {
         }
     }
 
-    fn matches(&self, reference: &str, values: &str, scoped: &str) -> bool {
-        let local = self.model.variables.contains_key(values);
+    fn local_name<'b>(&self, name: &'b str) -> &'b str {
+        name.strip_prefix(&self.prefix)
+            .filter(|local| self.model.variables.contains_key(*local))
+            .unwrap_or(name)
+    }
+
+    fn matches(&self, reference: &str, values: &str, scoped: Option<&str>) -> bool {
         let mut seen = HashSet::new();
         let mut name = reference;
         loop {
-            name = name.strip_prefix(&self.prefix).unwrap_or(name);
-            if name == values || (!local && name.ends_with(scoped)) {
+            name = self.local_name(name);
+            if name == values || scoped.is_some_and(|suffix| name.ends_with(suffix)) {
                 return true;
             }
             let Some(next) = self.aliases.get(name).filter(|_| seen.insert(name)) else {
@@ -3893,7 +3898,7 @@ fn check_ragged_gathers(
         scope: &'a RaggedReadScope<'a>,
         bound: &'a HashMap<String, crate::types::RangeSpec>,
         values: &'a str,
-        scoped: &'a str,
+        scoped: Option<&'a str>,
     }
 
     fn reads_member(
@@ -3945,9 +3950,15 @@ fn check_ragged_gathers(
             let Some(values) = iset.values.as_deref() else {
                 continue;
             };
-            let local_values = values.strip_prefix(&scope.prefix).unwrap_or(values);
-            let scoped = format!(".{local_values}");
-            let read = Read { scope, bound: ranges, values: local_values, scoped: &scoped };
+            let local_values = scope.local_name(values);
+            let scoped = (!values.contains('.') && !scope.model.variables.contains_key(local_values))
+                .then(|| format!(".{values}"));
+            let read = Read {
+                scope,
+                bound: ranges,
+                values: local_values,
+                scoped: scoped.as_deref(),
+            };
             let mut seen = HashSet::new();
             if [node.expr.as_deref(), node.filter.as_deref()]
                 .into_iter()

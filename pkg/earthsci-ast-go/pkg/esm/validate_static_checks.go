@@ -437,6 +437,13 @@ func (s *structuralScan) checkAggregateRaggedValuesGathered(
 	if containsTemplateReference(node.Expr) || containsTemplateReference(node.Filter) {
 		return
 	}
+	localName := func(name string) string {
+		local := strings.TrimPrefix(name, modelName+".")
+		if _, declared := model.Variables[local]; declared {
+			return local
+		}
+		return name
+	}
 	direct := make(map[string]bool)
 	collectStringLeaves(node.Expr, direct)
 	collectStringLeaves(node.Filter, direct)
@@ -446,7 +453,7 @@ func (s *structuralScan) checkAggregateRaggedValuesGathered(
 			continue
 		}
 		for ref != "" {
-			ref = strings.TrimPrefix(ref, modelName+".")
+			ref = localName(ref)
 			if refs[ref] {
 				break
 			}
@@ -464,11 +471,12 @@ func (s *structuralScan) checkAggregateRaggedValuesGathered(
 			continue
 		}
 		values := *iset.Values
-		localValues := strings.TrimPrefix(values, modelName+".")
+		localValues := localName(values)
 		_, local := model.Variables[localValues]
+		allowSuffix := !local && !strings.Contains(values, ".")
 		gathered := false
 		for ref := range refs {
-			if ref == localValues || (!local && strings.HasSuffix(ref, "."+localValues)) {
+			if ref == localValues || (allowSuffix && strings.HasSuffix(ref, "."+values)) {
 				gathered = true
 				break
 			}

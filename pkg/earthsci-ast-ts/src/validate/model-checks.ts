@@ -1190,8 +1190,11 @@ export function validateRaggedValuesGathered(
     .split('/')
     .filter((_, i) => i >= 2 && i % 2 === 0)
     .join('.')
-  const localName = (name: string) =>
-    name.startsWith(`${owner}.`) ? name.slice(owner.length + 1) : name
+  const variables = model.variables ?? {}
+  const localName = (name: string) => {
+    const local = name.startsWith(`${owner}.`) ? name.slice(owner.length + 1) : name
+    return Object.hasOwn(variables, local) ? local : name
+  }
   const aliases = observedDefinitions(model, { bareOnly: true })
   forEachExpressionScope(model, modelPath, (scope) => {
     for (const site of scope) {
@@ -1223,8 +1226,9 @@ export function validateRaggedValuesGathered(
           const localValues = localName(values)
           if (
             refs.has(localValues) ||
-            (!Object.hasOwn(model.variables ?? {}, localValues) &&
-              [...refs].some((ref) => ref.endsWith(`.${localValues}`)))
+            (!values.includes('.') &&
+              !Object.hasOwn(variables, localValues) &&
+              [...refs].some((ref) => ref.endsWith(`.${values}`)))
           )
             continue
           const of = (ranges[sym] as { of?: unknown }).of

@@ -143,6 +143,21 @@ def test_ragged_gather_distinguishes_local_and_scoped_factors() -> None:
     ]
 
 
+def test_ragged_gather_matches_the_full_qualified_factor() -> None:
+    fixture = INVALID_DIR / "faq" / "ragged_values_qualified_factor_collision.esm"
+    text = fixture.read_text()
+    result = validate_text(text)
+
+    assert [(e.code, e.path) for e in result.structural_errors] == [
+        ("ragged_values_not_gathered", "/models/RaggedQualifiedFactorCollision/equations/2/rhs")
+    ]
+    matching = text.replace(
+        "RaggedQualifiedFactorCollision.other.mesh.parentMember",
+        "RaggedQualifiedFactorCollision.mesh.parentMember",
+    )
+    assert validate_text(matching).is_valid
+
+
 def test_faq_filter_reading_a_shaped_variable_bare_is_rejected() -> None:
     """Issue #441: a ``faq`` filter naming a shaped variable bare. With two
     output indices Rust's reference ignored it silently and this binding's

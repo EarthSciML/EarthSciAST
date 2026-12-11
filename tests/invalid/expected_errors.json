@@ -2342,6 +2342,17 @@
     "is_valid": false,
     "notes": "Issue #397. The subtree's mesh.parentMember is a separate factor and its suffix does not satisfy the local parentMember gather."
   },
+  "ragged_values_qualified_factor_collision.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/models/RaggedQualifiedFactorCollision/equations/2/rhs",
+        "code": "ragged_values_not_gathered"
+      }
+    ],
+    "is_valid": false,
+    "notes": "A ragged factor named by its full path cannot be read by gathering from a different array with the same scoped suffix."
+  },
   "ragged_values_not_gathered.esm": {
     "schema_errors": [],
     "structural_errors": [

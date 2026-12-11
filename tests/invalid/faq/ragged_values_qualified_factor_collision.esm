@@ -1,0 +1,67 @@
+{
+  "esm": "1.1.0",
+  "metadata": {
+    "name": "RaggedQualifiedFactorCollision",
+    "description": "The ragged factor and a deeper subsystem array share a scoped suffix. Only the deeper one is read."
+  },
+  "index_sets": {
+    "parent_rows": {"kind": "interval", "size": 2},
+    "max_members": {"kind": "interval", "size": 2},
+    "flat_member_rows": {"kind": "interval", "size": 3},
+    "members_of_parent": {
+      "kind": "ragged", "of": ["parent_rows"],
+      "offsets": "parentMemberCount", "values": "RaggedQualifiedFactorCollision.mesh.parentMember"
+    }
+  },
+  "models": {
+    "RaggedQualifiedFactorCollision": {
+      "variables": {
+        "parentMemberCount": {"type": "unknown", "shape": ["parent_rows"], "units": "1"},
+        "flatValue": {"type": "unknown", "shape": ["flat_member_rows"], "units": "1"},
+        "perParentTotal": {"type": "unknown", "shape": ["parent_rows"], "units": "1"}
+      },
+      "equations": [
+        {"lhs": "parentMemberCount", "rhs": {"op": "const", "args": [], "value": [1, 2]}},
+        {"lhs": "flatValue", "rhs": {"op": "const", "args": [], "value": [10, 20, 30]}},
+        {
+          "lhs": {
+            "op": "faq", "args": [], "output_idx": ["i"], "ranges": {"i": {"from": "parent_rows"}},
+            "expr": {"op": "D", "args": [{"op": "index", "args": ["perParentTotal", "i"]}], "wrt": "t"}
+          },
+          "rhs": {
+            "op": "faq", "args": [], "semiring": "sum_product", "output_idx": ["i"],
+            "ranges": {"i": {"from": "parent_rows"}, "j": {"from": "members_of_parent", "of": ["i"]}},
+            "expr": {
+              "op": "index",
+              "args": ["flatValue", {"op": "index", "args": ["RaggedQualifiedFactorCollision.other.mesh.parentMember", "i", "j"]}]
+            }
+          }
+        }
+      ],
+      "subsystems": {
+        "mesh": {
+          "variables": {
+            "parentMember": {"type": "unknown", "shape": ["parent_rows", "max_members"], "units": "1"}
+          },
+          "equations": [
+            {"lhs": "parentMember", "rhs": {"op": "const", "args": [], "value": [[1, 0], [2, 3]]}}
+          ]
+        },
+        "other": {
+          "variables": {},
+          "equations": [],
+          "subsystems": {
+            "mesh": {
+              "variables": {
+                "parentMember": {"type": "unknown", "shape": ["parent_rows", "max_members"], "units": "1"}
+              },
+              "equations": [
+                {"lhs": "parentMember", "rhs": {"op": "const", "args": [], "value": [[2, 0], [1, 3]]}}
+              ]
+            }
+          }
+        }
+      }
+    }
+  }
+}

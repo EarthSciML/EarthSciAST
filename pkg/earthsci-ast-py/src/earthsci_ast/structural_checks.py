@@ -421,7 +421,12 @@ def _ragged_ranges_missing_values_gather(
         return []
     visited = set() if instance else None
     refs = _bare_string_leaves(body[0], visited) | _bare_string_leaves(body[1], visited)
-    pending = [ref.removeprefix(scope + ".") for ref in refs if ref not in ranges]
+
+    def local_name(name: str) -> str:
+        local = name.removeprefix(scope + ".")
+        return local if local in variables else name
+
+    pending = [local_name(ref) for ref in refs if ref not in ranges]
     refs = set()
     while pending:
         ref = pending.pop()
@@ -429,7 +434,7 @@ def _ragged_ranges_missing_values_gather(
             continue
         refs.add(ref)
         if ref in aliases:
-            pending.append(aliases[ref].removeprefix(scope + "."))
+            pending.append(local_name(aliases[ref]))
     found: list[dict[str, Any]] = []
     for sym in sorted(ranges):
         spec = ranges[sym]
@@ -440,9 +445,11 @@ def _ragged_ranges_missing_values_gather(
         values = entry.get("values")
         if not isinstance(values, str):
             continue
-        local_values = values.removeprefix(scope + ".")
+        local_values = local_name(values)
         if local_values in refs or (
-            local_values not in variables and any(ref.endswith("." + local_values) for ref in refs)
+            "." not in values
+            and local_values not in variables
+            and any(ref.endswith("." + values) for ref in refs)
         ):
             continue
         of = spec.get("of")

@@ -471,7 +471,11 @@ function _check_ragged_values_gathered!(
     _is_value_invention_faq(agg, templates, frame) && return errors
     body = ASTExpr[b for b in (agg.expr_body, agg.filter) if b !== nothing]
     templates === nothing && any(_contains_template_reference, body) && return errors
-    local_name(name) = scope === nothing ? name : chopprefix(name, scope.prefix)
+    function local_name(name)
+        scope === nothing && return name
+        local_ref = chopprefix(name, scope.prefix)
+        return haskey(scope.variables, local_ref) ? local_ref : name
+    end
     refs = Set{String}()
     seen = Set{Tuple{UInt, UInt}}()
     function collect_refs(e, fr)
@@ -506,8 +510,9 @@ function _check_ragged_values_gathered!(
         (iset isa IndexSet && iset.kind == "ragged" && iset.values !== nothing) || continue
         values = iset.values::String
         local_values = local_name(values)
-        local_factor = scope !== nothing && haskey(scope.variables, local_values)
-        (local_values in refs || (!local_factor && any(r -> endswith(r, "." * local_values), refs))) && continue
+        allow_suffix = !occursin('.', values) &&
+            (scope === nothing || !haskey(scope.variables, local_values))
+        (local_values in refs || (allow_suffix && any(r -> endswith(r, "." * values), refs))) && continue
         parent = isempty(rv.of) ? "<parent>" : join(rv.of, ", ")
         _report!(
             errors, ERROR_CODES.RAGGED_VALUES_NOT_GATHERED,
