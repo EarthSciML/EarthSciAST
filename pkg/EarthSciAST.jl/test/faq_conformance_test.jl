@@ -668,3 +668,52 @@ end
     bc = E.validate_broadcast_semantics(file_with(nofn))
     @test at(bc, "invalid_broadcast_fn") == Set(pointers)
 end
+
+@testset "referenced joins in reaction rates and coupling transforms" begin
+    E = EarthSciAST
+    fixture = joinpath(
+        _AGG_REPO_ROOT, "tests", "invalid", "faq", "build_time", "template_join_syms_unknown_symbol.esm"
+    )
+    base = JSON3.read(read(fixture, String), Dict{String, Any})
+
+    reaction_doc = deepcopy(base)
+    model = pop!(reaction_doc, "models")["M"]
+    reaction_doc["reaction_systems"] = Dict(
+        "R" => Dict(
+            "species" => Dict("A" => Dict("default" => 0.0)),
+            "parameters" => Dict{String, Any}(),
+            "reactions" => [
+                Dict(
+                    "id" => "birth", "substrates" => nothing,
+                    "products" => [Dict("species" => "A", "stoichiometry" => 1)],
+                    "rate" => model["equations"][1]["rhs"]
+                ),
+            ],
+            "operators" => model["operators"]
+        )
+    )
+
+    coupling_doc = deepcopy(base)
+    receiver = coupling_doc["models"]["M"]
+    call = receiver["equations"][1]["rhs"]
+    receiver["variables"]["input"] = Dict("type" => "parameter", "default" => 0.0)
+    receiver["equations"][1]["rhs"] = "input"
+    coupling_doc["models"]["Src"] = Dict(
+        "variables" => Dict("value" => Dict("type" => "unknown")),
+        "equations" => [Dict("lhs" => "value", "rhs" => 1)]
+    )
+    coupling_doc["coupling"] = [
+        Dict(
+            "type" => "variable_map", "from" => "Src.value", "to" => "M.input",
+            "transform" => Dict("op" => "+", "args" => Any["Src.value", call])
+        ),
+    ]
+
+    for (doc, pointer) in (
+            (reaction_doc, "/reaction_systems/R/reactions/0/rate"),
+            (coupling_doc, "/coupling/0/transform"),
+        )
+        findings = E.validate_aggregate_semantics(E.load_string(JSON3.write(doc)))
+        @test [(f.error_type, f.path) for f in findings] == [("join_syms_unknown_symbol", pointer)]
+    end
+end

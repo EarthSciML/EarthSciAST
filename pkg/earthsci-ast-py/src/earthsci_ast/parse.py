@@ -3351,6 +3351,7 @@ from .structural_checks import (  # noqa: E402
     _refuse_circular_dependency,
     _refuse_variable_bounds,
     _validate_structural,  # used by load(); re-exported for compatibility
+    _validate_template_joins,
 )
 
 _LOAD_ARGS_DOC = """
@@ -3797,12 +3798,14 @@ def _load_data(
     # leaves join (below, after the mounts resolve).
     _pre_lower = data
     data = lower_expression_templates(data)
-    if _has_template_machinery(data):
+
+    def instantiate_site(expr, component, location):
+        return _expand_all(expr, component.get("operators") or {}, location)
+
+    join_document = data if _has_template_machinery(data) else None
+    if join_document is not None:
         # Run the checks that need to see a referenced body at its call site
         # against one expression at a time, before building the typed tree.
-        def instantiate_site(expr, component, location):
-            return _expand_all(expr, component.get("operators") or {}, location)
-
         _validate_structural(data, file_path=file_path, template_sites=instantiate_site)
     # Capture the per-component registries while the Option-B image still holds
     # them: `expand_document` below strips every `expression_templates` block,
@@ -3884,6 +3887,7 @@ def _load_data(
         _shadow = copy.deepcopy(_pre_lower)
         if _splice_mounted_forms(_shadow, esm_file):
             _lowered_shadow = lower_expression_templates(_shadow)
+            join_document = _lowered_shadow
             esm_file.component_templates = _capture_component_templates(
                 _lowered_shadow, _authored_templates
             )
@@ -3902,6 +3906,12 @@ def _load_data(
                 declared = _parse_semver_tuple(esm_file.version)
                 if declared is None or declared < _OPERATORS_MIN_ESM:
                     esm_file.version = ".".join(str(v) for v in _OPERATORS_MIN_ESM)
+    if join_document is not None:
+        # A mounted call uses the assembly's merged index sets and the lowered
+        # registry of its top-level owner, including any host-side rewrites.
+        _validate_template_joins(
+            {**join_document, "index_sets": esm_file.index_sets}, instantiate_site
+        )
     _drop_mounted_forms(esm_file)
     # The mounts have merged; the merge bookkeeping does not outlive the load.
     esm_file.data_sources = dict(esm_file.data_sources)

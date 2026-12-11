@@ -343,10 +343,8 @@ def _walk_expression_strings(expr, seen: set[int] | None = None) -> list[str]:
 _RELATIONAL_SEMIRINGS: frozenset[str] = frozenset({"bool_and_or"})
 
 
-def _models_and_subsystems(data: dict[str, Any]):
-    """Every model as ``(location name, model, top-level model)``: each
-    top-level model, then its inline subsystem models at every depth, named by
-    their path below ``models`` (``M/subsystems/Sub``)."""
+def _components_and_subsystems(data: dict[str, Any], section: str):
+    """Yield each component with its location and its top-level registry owner."""
 
     def walk(name: str, m: dict[str, Any], top: dict[str, Any]):
         yield name, m, top
@@ -354,9 +352,13 @@ def _models_and_subsystems(data: dict[str, Any]):
             if isinstance(sub, dict):
                 yield from walk(f"{name}/subsystems/{sname}", sub, top)
 
-    for mname, m in (data.get("models") or {}).items():
+    for mname, m in (data.get(section) or {}).items():
         if isinstance(m, dict):
             yield from walk(mname, m, m)
+
+
+def _models_and_subsystems(data: dict[str, Any]):
+    yield from _components_and_subsystems(data, "models")
 
 
 def _iter_aggregate_nodes(expr, seen: set[int] | None = None):
@@ -456,6 +458,124 @@ def _join_key_columns(agg: dict[str, Any]) -> set[str]:
     return cols
 
 
+def _check_aggregate_joins(agg, index_sets, var_shapes, pointer, emit) -> None:
+    """Apply the same join checks to an authored or an instantiated FAQ."""
+    clauses = agg.get("join")
+    ranges = agg.get("ranges") or {}
+    if not clauses or not isinstance(ranges, dict):
+        return
+
+    # Value-equality keys may use integer or string categorical members.
+    for col in _join_key_columns(agg):
+        spec = ranges.get(col)
+        if not isinstance(spec, dict):
+            continue
+        name = spec.get("from")
+        iset = index_sets.get(name) if isinstance(name, str) else None
+        if not (isinstance(iset, dict) and iset.get("kind") == "categorical"):
+            continue
+        for mem in iset.get("members") or []:
+            # bool is a subclass of int, not float, so booleans
+            # pass; only genuine floats and null are rejected.
+            if mem is None or isinstance(mem, float):
+                kind = "null" if mem is None else "float"
+                emit(
+                    "join_key_invalid_type",
+                    pointer,
+                    f"join key column '{col}' draws from categorical "
+                    f"index set '{name}' with a {kind} "
+                    f"member ({mem!r}); floats and null are invalid "
+                    f"join keys",
+                    {
+                        "column": col,
+                        "index_set": name,
+                        "member": mem,
+                    },
+                )
+                break
+
+    # Under CONFORMANCE_SPEC §5.5.8, an explicit side must name a range
+    # symbol. Without it, only data columns with two candidate ranges can
+    # use the default assignment. A key naming a set must be unambiguous.
+    set_to_syms: dict[str, list[str]] = {}
+    for sym, spec in ranges.items():
+        if isinstance(spec, dict) and isinstance(spec.get("from"), str):
+            set_to_syms.setdefault(spec["from"], []).append(str(sym))
+    for v in set_to_syms.values():
+        v.sort()
+    for clause in clauses:
+        if not isinstance(clause, dict):
+            continue
+        csyms = clause.get("syms")
+        if csyms is not None:
+            invalid = (
+                [c for c in csyms if not isinstance(c, str) or c not in ranges]
+                if isinstance(csyms, (list, tuple))
+                else [csyms]
+            )
+            if invalid:
+                bad = invalid[0]
+                emit(
+                    "join_syms_unknown_symbol",
+                    pointer,
+                    f"aggregate join `syms` names {bad!r}, which is not a "
+                    f"range symbol of this aggregate; both entries must "
+                    f"name one of its `ranges`",
+                    {
+                        "join_syms_entry": bad,
+                        "declared_ranges": sorted(ranges),
+                    },
+                )
+                return
+            # An explicit `syms` answers every pair of the clause.
+            continue
+        for pair in clause.get("on") or []:
+            if not (isinstance(pair, (list, tuple)) and len(pair) == 2):
+                continue
+            for side, key in (("left", pair[0]), ("right", pair[1])):
+                if not isinstance(key, str) or key in ranges:
+                    continue
+                if key in set_to_syms:
+                    set_name, via_column = key, False
+                else:
+                    shape = var_shapes.get(key)
+                    if not (isinstance(shape, list) and len(shape) == 1):
+                        continue
+                    set_name, via_column = str(shape[0]), True
+                cands = set_to_syms.get(set_name)
+                # One candidate: two distinct relations. Two: the
+                # default assignment, but only for a data column.
+                # Three or more: never.
+                if not cands or len(cands) < 2:
+                    continue
+                if len(cands) == 2 and via_column:
+                    continue
+                msg = (
+                    f"aggregate join key column {key!r} lives on index set "
+                    f"{set_name!r}, which {len(cands)} range symbols of this "
+                    f"aggregate draw, so the document does not determine "
+                    f"which one the key is read at; name the clause's two "
+                    f"sides with `syms`"
+                    if via_column
+                    else f"aggregate join key {key!r} names an index set that "
+                    f"{len(cands)} range symbols of this aggregate draw; "
+                    f"reference the range symbol directly, or name the "
+                    f"clause's two sides with `syms`"
+                )
+                emit(
+                    "join_side_ambiguous",
+                    pointer,
+                    msg,
+                    {
+                        "join_key": key,
+                        "side": side,
+                        "index_set": set_name,
+                        "candidate_range_symbols": cands,
+                    },
+                )
+                return
+
+
 def _check_aggregate_semantics(data: dict[str, Any], errors: list, *, template_sites=None) -> None:
     """Three statically-decidable ``faq`` defects that are SCHEMA-VALID (so
     they slip past JSON Schema), each reported at the CONTAINING expression field
@@ -498,11 +618,11 @@ def _check_aggregate_semantics(data: dict[str, Any], errors: list, *, template_s
     # peers), which is where the typo-catching value actually lives. A document
     # that DOES declare a registry is resolved against it, unchanged.
     check_index_sets = bool(index_sets)
-    has_ragged_sets = any(
+    if template_sites is not None and not any(
         isinstance(entry, dict) and entry.get("kind") == "ragged"
         for entry in index_sets.values()
-    )
-    template_join_scopes: dict[int, bool] = {}
+    ):
+        return
     seen: set[tuple[str, str]] = set()
 
     def emit(code: str, pointer: str, message: str, details: dict) -> None:
@@ -512,18 +632,6 @@ def _check_aggregate_semantics(data: dict[str, Any], errors: list, *, template_s
         errors.append((code, pointer, message, details))
 
     for mname, m, top in _models_and_subsystems(data):
-        if template_sites is not None and not has_ragged_sets:
-            # Without ragged sets, only a join inside a template needs a second
-            # aggregate walk. Check the top-level registry once per component.
-            scope = id(top)
-            if scope not in template_join_scopes:
-                template_join_scopes[scope] = any(
-                    agg.get("join")
-                    for template in _model_template_registry(data, top).values()
-                    for agg in _iter_aggregate_nodes(template.get("body"))
-                )
-            if not template_join_scopes[scope]:
-                continue
         # The unknowns the solver integrates or solves for -- DERIVED from the
         # equations (esm-spec §6.3.1). An observed unknown is eliminable, so it
         # is not a "state" for the purposes of the continuous-relational guard.
@@ -620,146 +728,10 @@ def _check_aggregate_semantics(data: dict[str, Any], errors: list, *, template_s
                         miss,
                     )
 
-                # --- join_key_invalid_type: a value-equality join key column
-                # drawn from a categorical set with a float/null member.
-                if isinstance(ranges, dict):
-                    for col in _join_key_columns(agg):
-                        spec = ranges.get(col)
-                        if not isinstance(spec, dict):
-                            continue
-                        iset = index_sets.get(spec.get("from"))
-                        if not (isinstance(iset, dict) and iset.get("kind") == "categorical"):
-                            continue
-                        for mem in iset.get("members") or []:
-                            # bool is a subclass of int, not float, so booleans
-                            # pass; only genuine floats and null are rejected.
-                            if mem is None or isinstance(mem, float):
-                                kind = "null" if mem is None else "float"
-                                emit(
-                                    "join_key_invalid_type",
-                                    pointer,
-                                    f"join key column '{col}' draws from categorical "
-                                    f"index set '{spec.get('from')}' with a {kind} "
-                                    f"member ({mem!r}); floats and null are invalid "
-                                    f"join keys",
-                                    {
-                                        "column": col,
-                                        "index_set": spec.get("from"),
-                                        "member": mem,
-                                    },
-                                )
-                                break
-
-                # --- join_side_ambiguous / join_syms_unknown_symbol: the two
-                # static SIDE checks of CONFORMANCE_SPEC §5.5.8, decidable from
-                # this ONE document -- the node's ``ranges``, the declared
-                # variable shapes and the clause are all here. Stated about the
-                # DOCUMENT rather than about where any implementation resolves a
-                # join, which is what lets all five bindings pin the same
-                # fixtures (``tests/invalid/expected_errors.json``).
-                #
-                # ``join_syms_unknown_symbol``: a clause's ``syms`` entry that is
-                # not a key of the node's ``ranges``. Unchecked, that side
-                # resolves to no symbol at all and RFC §5.3's
-                # degenerate-positional rule silently DROPS the pair -- an
-                # ungated full product reported as a number.
-                #
-                # ``join_side_ambiguous``: an ``on`` key for which the document
-                # does not determine a range symbol. The symbol comes from an
-                # index set (named outright, or the sole shape axis of the
-                # declared 1-D variable that names it); if that set is drawn by
-                # MORE THAN ONE of the node's ranges and the clause carries no
-                # ``syms``, the key does not say which. TWO candidates resolve by
-                # the default side assignment only for a DATA COLUMN -- a key
-                # naming the index set can already say which side it means by
-                # naming the range symbol instead.
-                if isinstance(ranges, dict):
-                    set_to_syms: dict[str, list[str]] = {}
-                    for sym, spec in ranges.items():
-                        if isinstance(spec, dict) and isinstance(spec.get("from"), str):
-                            set_to_syms.setdefault(spec["from"], []).append(str(sym))
-                    for v in set_to_syms.values():
-                        v.sort()
-                    for clause in agg.get("join") or []:
-                        if not isinstance(clause, dict):
-                            continue
-                        csyms = clause.get("syms")
-                        if csyms is not None:
-                            bad = next(
-                                (c for c in csyms if c not in ranges)
-                                if isinstance(csyms, (list, tuple))
-                                else iter(()),
-                                None,
-                            )
-                            if bad is not None:
-                                emit(
-                                    "join_syms_unknown_symbol",
-                                    pointer,
-                                    f"aggregate join `syms` names {bad!r}, which is not a "
-                                    f"range symbol of this aggregate; both entries must "
-                                    f"name one of its `ranges`",
-                                    {
-                                        "join_syms_entry": bad,
-                                        "declared_ranges": sorted(ranges),
-                                    },
-                                )
-                                break
-                            # An explicit `syms` answers every pair of the clause.
-                            continue
-                        done = False
-                        for pair in clause.get("on") or []:
-                            if not (isinstance(pair, (list, tuple)) and len(pair) == 2):
-                                continue
-                            for side, key in (("left", pair[0]), ("right", pair[1])):
-                                if not isinstance(key, str) or key in ranges:
-                                    continue
-                                if key in set_to_syms:
-                                    set_name, via_column = key, False
-                                else:
-                                    shape = var_shapes.get(key)
-                                    if not (isinstance(shape, list) and len(shape) == 1):
-                                        continue
-                                    set_name, via_column = str(shape[0]), True
-                                cands = set_to_syms.get(set_name)
-                                # One candidate: two distinct relations. Two: the
-                                # default assignment, but only for a data column.
-                                # Three or more: never.
-                                if not cands or len(cands) < 2:
-                                    continue
-                                if len(cands) == 2 and via_column:
-                                    continue
-                                msg = (
-                                    f"aggregate join key column {key!r} lives on index set "
-                                    f"{set_name!r}, which {len(cands)} range symbols of this "
-                                    f"aggregate draw, so the document does not determine "
-                                    f"which one the key is read at; name the clause's two "
-                                    f"sides with `syms`"
-                                    if via_column
-                                    else f"aggregate join key {key!r} names an index set that "
-                                    f"{len(cands)} range symbols of this aggregate draw; "
-                                    f"reference the range symbol directly, or name the "
-                                    f"clause's two sides with `syms`"
-                                )
-                                emit(
-                                    "join_side_ambiguous",
-                                    pointer,
-                                    msg,
-                                    {
-                                        "join_key": key,
-                                        "side": side,
-                                        "index_set": set_name,
-                                        "candidate_range_symbols": cands,
-                                    },
-                                )
-                                done = True
-                                break
-                            if done:
-                                break
-                        if done:
-                            break
-
                 if template_sites is not None:
                     continue
+
+                _check_aggregate_joins(agg, index_sets, var_shapes, pointer, emit)
 
                 # --- relational_node_in_continuous: a distinct value-invention
                 # node under a relational semiring that reads a STATE variable.
@@ -782,6 +754,103 @@ def _check_aggregate_semantics(data: dict[str, Any], errors: list, *, template_s
                                 "semiring": agg.get("semiring"),
                             },
                         )
+
+
+def _validate_template_joins(data: dict[str, Any], template_sites) -> None:
+    """Check joins reached through operator references in every component scope."""
+    from .lower_expression_templates import _variable_map_transforms
+
+    index_sets = data.get("index_sets") or {}
+    findings: list[tuple[str, str]] = []
+    records: list[dict] = []
+    seen: set[tuple[str, str]] = set()
+    joins_by_owner: dict[int, bool] = {}
+
+    def emit(code, pointer, message, details):
+        if (code, pointer) not in seen:
+            seen.add((code, pointer))
+            findings.append((code, message))
+            records.append({"code": code, "path": pointer, "message": message, "details": details})
+
+    def shapes(members):
+        return {
+            name: decl["shape"]
+            for name, decl in members
+            if isinstance(decl, dict) and isinstance(decl.get("shape"), list)
+        }
+
+    def has_join(expr):
+        # The template may supply the op by binding a scalar parameter to "faq".
+        pending = [expr]
+        visited: set[int] = set()
+        while pending:
+            node = pending.pop()
+            if isinstance(node, dict) and not _already_seen(node, visited):
+                if node.get("join"):
+                    return True
+                pending.extend(child for _, child in iter_child_values(node))
+        return False
+
+    def check(expr, top, location, var_shapes):
+        if not _contains_template_reference(expr):
+            return
+        owner = id(top)
+        if owner not in joins_by_owner:
+            joins_by_owner[owner] = any(
+                has_join(template.get("body")) for template in top["operators"].values()
+            )
+        if not joins_by_owner[owner] and not has_join(expr):
+            return
+        expanded = template_sites(expr, top, location)
+        pointer = _pointer(location)
+        for agg in _iter_aggregate_nodes(expanded, set()):
+            _check_aggregate_joins(agg, index_sets, var_shapes, pointer, emit)
+
+    for section in ("models", "reaction_systems"):
+        for name, component, top in _components_and_subsystems(data, section):
+            if not top.get("operators"):
+                continue
+            var_shapes = shapes(_members(component))
+            if section == "models":
+                for location, expr, *_ in _model_expression_sites(component, name):
+                    check(expr, top, location, var_shapes)
+            else:
+                for location, expr, *_ in _reaction_system_expression_sites(component, name):
+                    check(expr, top, location, var_shapes)
+                for i, reaction in enumerate(component.get("reactions") or []):
+                    check(
+                        reaction.get("rate"),
+                        top,
+                        f"reaction_systems/{name}/reactions[{i}]/rate",
+                        var_shapes,
+                    )
+                for pname, param in (component.get("parameters") or {}).items():
+                    for suffix, rule in _update_rules_with_paths(param.get("update")):
+                        location = f"reaction_systems/{name}/parameters/{pname}/update{suffix}"
+                        if isinstance(rule, dict):
+                            for field in ("when", "expression"):
+                                check(rule.get(field), top, f"{location}/{field}", var_shapes)
+                            binding = rule.get("from")
+                            if isinstance(binding, dict):
+                                check(
+                                    binding.get("unit_conversion"),
+                                    top,
+                                    f"{location}/from/unit_conversion",
+                                    var_shapes,
+                                )
+
+    scoped_shapes = None
+    for i, entry, name in _variable_map_transforms(data):
+        top = (data.get("models") or {}).get(name)
+        if top is None:
+            top = (data.get("reaction_systems") or {}).get(name)
+        if top is None or not top.get("operators"):
+            continue
+        if scoped_shapes is None:
+            scoped_shapes = shapes(declared_scoped_members(data).items())
+        check(entry["transform"], top, f"coupling[{i}]/transform", scoped_shapes)
+
+    _raise_structural_findings(findings, records)
 
 
 # ---------------------------------------------------------------------------
