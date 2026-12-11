@@ -404,9 +404,20 @@ end
 # such a node a ragged range binds the MEMBER `values[parent, k]` itself
 # (esm-spec §4.3.1 "Ragged ranges"), so its `values` gather is implicit rather
 # than authored.
-function _is_value_invention_faq(agg::OpExpr)
+function _is_value_invention_faq(agg::OpExpr, templates, frame)
     agg.distinct === true && return true
-    return agg.expr_body isa OpExpr && agg.expr_body.op == "distinct"
+    body = agg.expr_body
+    body === nothing && return false
+    body, frame = _tpl_leaf(body, frame)
+    while templates !== nothing && _tpl_is_call(body)
+        # An element call denotes a gather, so the whole-array body's root
+        # does not determine the operation this FAQ term performs.
+        isempty(_tpl_out_bindings(body)) || return false
+        instance = _tpl_frame_or_nothing(templates, body, frame)
+        instance === nothing && return false
+        body, frame = _tpl_leaf(instance.body, instance)
+    end
+    return body isa OpExpr && body.op == "distinct"
 end
 
 # Whether `expr` holds a surviving `apply_expression_template` reference
@@ -434,7 +445,7 @@ function _check_ragged_values_gathered!(
         agg::OpExpr, anchor::String; templates = nothing, frame = nothing
     )
     (agg.ranges === nothing || isempty(file.index_sets)) && return errors
-    _is_value_invention_faq(agg) && return errors
+    _is_value_invention_faq(agg, templates, frame) && return errors
     body = ASTExpr[b for b in (agg.expr_body, agg.filter) if b !== nothing]
     templates === nothing && any(_contains_template_reference, body) && return errors
     refs = Set{String}()
