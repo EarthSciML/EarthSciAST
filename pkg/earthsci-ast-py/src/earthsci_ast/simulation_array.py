@@ -2051,7 +2051,8 @@ def _resolve_index_set_shape(
     """Resolve a declared ``shape`` (index-set names) to an integer tuple.
 
     Each axis names an index set: an ``interval`` contributes its ``size``, a
-    ``derived`` set its materialized ``from_faq`` extent (when known). Returns
+    ``categorical`` set its member count, and a ``derived`` set its
+    materialized ``from_faq`` extent (when known). Returns
     ``None`` if any axis cannot be resolved (an unmaterialized derived set, an
     unknown name) so the caller can fall back to usage-inferred shapes.
     """
@@ -2067,6 +2068,11 @@ def _resolve_index_set_shape(
             if not isinstance(size, int):
                 return None
             dims.append(int(size))
+        elif kind == "categorical":
+            members = entry.get("members")
+            if not isinstance(members, list):
+                return None
+            dims.append(len(members))
         elif kind == "derived":
             ext = derived_extents.get(entry.get("from_faq"))
             if ext is None:
