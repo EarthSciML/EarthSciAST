@@ -10,10 +10,23 @@
       ],
       "subsystems": {
         "Inner": {
-          "variables": {"x": {"type": "unknown", "units": "1", "default": 1}},
+          "variables": {
+            "x": {"type": "unknown", "units": "1", "default": 1},
+            "i": {"type": "parameter", "units": "1", "default": 7}
+          },
           "equations": [{"lhs": {"op": "D", "args": ["x"], "wrt": "t"}, "rhs": 0}],
           "continuous_events": [
-            {"name": "inner_reset", "conditions": ["x"], "affects": [{"lhs": "x", "rhs": 0}]}
+            {
+              "name": "inner_reset",
+              "conditions": [
+                "x",
+                {"op": "+", "args": [
+                  {"op": "faq", "args": [], "output_idx": [], "ranges": {"i": [1, 2]}, "expr": "i"},
+                  "i"
+                ]}
+              ],
+              "affects": [{"lhs": "x", "rhs": 0}]
+            }
           ],
           "subsystems": {
             "Leaf": {

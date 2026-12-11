@@ -862,6 +862,7 @@ def _namespace_expr(
     subsystem_keys: set[str] | None = None,
     locals_: set[str] | None = None,
     bound: frozenset[str] = frozenset(),
+    renames: dict[str, str] | None = None,
 ) -> Expr:
     """Recursively prefix every variable reference in ``expr`` with ``prefix.``.
 
@@ -879,6 +880,9 @@ def _namespace_expr(
     "Shadowing"). A bare bound name is the loop index and is left alone; a
     dotted name is never a loop index, so its head is still checked against
     ``subsystem_keys``.
+
+    Event namespacing supplies ``renames`` for the free references, including
+    names displaced by coupling. Unmapped names are kept as written.
     """
     leave_alone = leave_alone or set()
     if expr is None or _is_number(expr):
@@ -886,6 +890,8 @@ def _namespace_expr(
     if isinstance(expr, str):
         if expr in leave_alone or expr in bound:
             return expr
+        if renames is not None:
+            return renames.get(expr, expr)
         if "." in expr:
             head = expr.split(".", 1)[0]
             if head not in leave_alone and subsystem_keys and head in subsystem_keys:
@@ -930,7 +936,9 @@ def _namespace_expr(
         # before this fix (esm-6ka).
         out = map_children(
             expr,
-            lambda c: _namespace_expr(c, prefix, leave_alone, subsystem_keys, locals_, child_bound),
+            lambda c: _namespace_expr(
+                c, prefix, leave_alone, subsystem_keys, locals_, child_bound, renames
+            ),
         )
         if locals_ and getattr(expr, "join", None):
             # THIS node's own loop symbols, not ``child_bound`` (which also holds
@@ -2822,11 +2830,7 @@ def _namespace_event_affects(affects: list, system_var_names: dict[str, str]) ->
     for affect in affects:
         if isinstance(affect, AffectEquation):
             ns_lhs = system_var_names.get(affect.lhs, affect.lhs)
-            ns_rhs = affect.rhs
-            if isinstance(ns_rhs, str):
-                ns_rhs = system_var_names.get(ns_rhs, ns_rhs)
-            elif isinstance(ns_rhs, ExprNode):
-                ns_rhs = substitute(ns_rhs, system_var_names)
+            ns_rhs = _namespace_expr(affect.rhs, "", renames=system_var_names)
             out.append(AffectEquation(lhs=ns_lhs, rhs=ns_rhs))
         else:
             out.append(affect)
@@ -3118,7 +3122,7 @@ def _namespace_events(esm_file: EsmFile, flat: FlattenedSystem) -> None:
 
     for event, scope in events_with_scope():
         if isinstance(event, ContinuousEvent):
-            new_conditions = [substitute(c, scope) for c in event.conditions]
+            new_conditions = [_namespace_expr(c, "", renames=scope) for c in event.conditions]
             new_affects = _namespace_event_affects(event.affects, scope)
             new_affect_neg = (
                 _namespace_event_affects(event.affect_neg, scope)
@@ -3157,10 +3161,8 @@ def _namespace_event_trigger(trigger: Any, system_var_names: dict[str, str]) -> 
     if getattr(trigger, "type", None) != "condition":
         return trigger
     value = getattr(trigger, "value", None)
-    if isinstance(value, str):
-        return replace(trigger, value=system_var_names.get(value, value))
-    if isinstance(value, ExprNode):
-        return replace(trigger, value=substitute(value, system_var_names))
+    if isinstance(value, (str, ExprNode)):
+        return replace(trigger, value=_namespace_expr(value, "", renames=system_var_names))
     return trigger
 
 

@@ -783,6 +783,30 @@ func namespaceExprBound(expr Expression, prefix string, leaveAlone, subsystemKey
 		return expr
 	}
 
+	childBound := expressionBoundNames(node, bound)
+
+	out, _ := mapExprRefChildren(node, func(child Expression) (Expression, error) {
+		return namespaceExprBound(child, prefix, leaveAlone, subsystemKeys, locals, childBound), nil
+	})
+	if len(out.Join) > 0 && len(locals) > 0 {
+		// THIS node's own loop symbols, not childBound (which also holds
+		// enclosing nodes'). A join column resolves against this node's
+		// `ranges`, so its own binders are the exact shadowing set.
+		binders := make(map[string]bool, len(out.OutputIdx)+len(out.Ranges))
+		for _, s := range out.OutputIdx {
+			if name, ok := s.(string); ok {
+				binders[name] = true
+			}
+		}
+		for name := range out.Ranges {
+			binders[name] = true
+		}
+		out.Join = namespaceJoinNames(out.Join, binders, prefix, locals)
+	}
+	return out
+}
+
+func expressionBoundNames(node ExprNode, bound map[string]bool) map[string]bool {
 	// A node's loop symbols — its `output_idx` entries, `ranges` keys and an
 	// `integral`'s `var`, whatever its `op` — are local to its children and
 	// must not be namespaced. They are binder NAMES, not child expressions, so
@@ -806,25 +830,7 @@ func namespaceExprBound(expr Expression, prefix string, leaveAlone, subsystemKey
 		}
 	}
 
-	out, _ := mapExprRefChildren(node, func(child Expression) (Expression, error) {
-		return namespaceExprBound(child, prefix, leaveAlone, subsystemKeys, locals, childBound), nil
-	})
-	if len(out.Join) > 0 && len(locals) > 0 {
-		// THIS node's own loop symbols, not childBound (which also holds
-		// enclosing nodes'). A join column resolves against this node's
-		// `ranges`, so its own binders are the exact shadowing set.
-		binders := make(map[string]bool, len(out.OutputIdx)+len(out.Ranges))
-		for _, s := range out.OutputIdx {
-			if name, ok := s.(string); ok {
-				binders[name] = true
-			}
-		}
-		for name := range out.Ranges {
-			binders[name] = true
-		}
-		out.Join = namespaceJoinNames(out.Join, binders, prefix, locals)
-	}
-	return out
+	return childBound
 }
 
 // namespaceVariableUpdate namespaces the expression-bearing slots of a
@@ -3325,7 +3331,7 @@ func namespaceEvents(file *ESMFile, flat *FlattenedSystem) {
 			// but a trigger left un-namespaced references a variable the
 			// flattened system no longer declares.)
 			if de.Trigger.Type == "condition" && de.Trigger.Expression != nil {
-				out.Trigger.Expression = substituteExpr(de.Trigger.Expression, scope)
+				out.Trigger.Expression = namespaceEventExpr(de.Trigger.Expression, scope)
 			}
 			flat.DiscreteEvents = append(flat.DiscreteEvents, out)
 		}
@@ -3333,7 +3339,7 @@ func namespaceEvents(file *ESMFile, flat *FlattenedSystem) {
 			out := ce
 			conditions := make([]Expression, len(ce.Conditions))
 			for i, c := range ce.Conditions {
-				conditions[i] = substituteExpr(c, scope)
+				conditions[i] = namespaceEventExpr(c, scope)
 			}
 			out.Conditions = conditions
 			out.Affects = namespaceAffects(ce.Affects, scope)
@@ -3382,7 +3388,16 @@ func namespaceAffects(affects []AffectEquation, bare map[string]Expression) []Af
 		if ns, ok := bare[lhs].(string); ok {
 			lhs = ns
 		}
-		out[i] = AffectEquation{LHS: lhs, RHS: substituteExpr(affect.RHS, bare)}
+		out[i] = AffectEquation{LHS: lhs, RHS: namespaceEventExpr(affect.RHS, bare)}
+	}
+	return out
+}
+
+// namespaceEventExpr applies the event's coupling-aware renames to free names.
+func namespaceEventExpr(expr Expression, renames map[string]Expression) Expression {
+	out, err := substituteRec(expr, renames, nil, "", map[string]bool{})
+	if err != nil {
+		return expr
 	}
 	return out
 }

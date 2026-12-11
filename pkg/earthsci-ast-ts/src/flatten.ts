@@ -662,11 +662,13 @@ function namespaceExpr(
   subsystemKeys?: ReadonlySet<string>,
   locals?: ReadonlySet<string>,
   bound: ReadonlySet<string> = NO_BOUND,
+  renames?: Record<string, string>,
 ): Expression {
   if (expr === null || expr === undefined || isNumberExpr(expr)) return expr
 
   if (typeof expr === 'string') {
     if (leaveAlone.has(expr) || bound.has(expr)) return expr
+    if (renames !== undefined) return renamed(renames, expr)
     if (expr.includes('.')) {
       const head = expr.slice(0, expr.indexOf('.'))
       if (!leaveAlone.has(head) && subsystemKeys?.has(head) === true) return `${prefix}.${expr}`
@@ -685,7 +687,7 @@ function namespaceExpr(
     if (typeof intVar === 'string') syms.push(intVar)
     const childBound = syms.length > 0 ? new Set([...bound, ...syms]) : bound
     let out = mapChildren(expr, (child) =>
-      namespaceExpr(child as Expression, prefix, leaveAlone, subsystemKeys, locals, childBound),
+      namespaceExpr(child as Expression, prefix, leaveAlone, subsystemKeys, locals, childBound, renames),
     )
     const join = (expr as { join?: unknown }).join
     if (locals !== undefined && Array.isArray(join) && join.length > 0) {
@@ -2644,11 +2646,12 @@ function namespaceEventAffects(
 ): AffectEquation[] {
   return (affects ?? []).map((affect) => {
     const lhs = varToNamespaced[affect.lhs] ?? affect.lhs
-    let rhs: Expression = affect.rhs
-    if (typeof rhs === 'string') rhs = varToNamespaced[rhs] ?? rhs
-    else if (isNode(rhs)) rhs = substitute(rhs, varToNamespaced) as Expression
-    return { lhs, rhs }
+    return { lhs, rhs: namespaceEventExpr(affect.rhs, varToNamespaced) }
   })
+}
+
+function namespaceEventExpr(expr: Expression, renames: Record<string, string>): Expression {
+  return namespaceExpr(expr, '', NO_BOUND, undefined, undefined, NO_BOUND, renames)
 }
 
 /**
@@ -2662,11 +2665,7 @@ function namespaceEventTrigger(
   varToNamespaced: Record<string, string>,
 ): DiscreteEventTrigger {
   if (trigger.type !== 'condition') return trigger
-  const expression = trigger.expression
-  if (typeof expression === 'string') {
-    return { ...trigger, expression: renamed(varToNamespaced, expression) }
-  }
-  return { ...trigger, expression: substitute(expression, varToNamespaced) as Expression }
+  return { ...trigger, expression: namespaceEventExpr(trigger.expression, varToNamespaced) }
 }
 
 /**
@@ -2729,7 +2728,7 @@ function namespaceEvents(file: EsmFile, flat: FlattenedSystem): void {
     for (const event of component.continuous_events ?? []) {
       const next: ContinuousEvent = {
         ...event,
-        conditions: event.conditions.map((c) => substitute(c, scope) as Expression) as [
+        conditions: event.conditions.map((c) => namespaceEventExpr(c, scope)) as [
           Expression,
           ...Expression[],
         ],

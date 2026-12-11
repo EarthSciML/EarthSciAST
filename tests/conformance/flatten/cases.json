@@ -6915,6 +6915,18 @@
       ],
       "parameters": [
         {
+          "name": "Outer.Inner.i",
+          "role": "parameter",
+          "units": "1",
+          "default": 7,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Outer.Inner"
+        },
+        {
           "name": "Chem.k",
           "role": "parameter",
           "units": "1/s",
@@ -7037,7 +7049,8 @@
         {
           "name": "inner_reset",
           "conditions": [
-            "Outer.Inner.x"
+            "Outer.Inner.x",
+            {"op": "+", "args": [{"op": "faq", "args": [], "output_idx": [], "expr": "i", "ranges": {"i": [1, 2]}}, "Outer.Inner.i"]}
           ],
           "affects": [
             {
