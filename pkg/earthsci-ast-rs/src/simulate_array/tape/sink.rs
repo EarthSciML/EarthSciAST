@@ -38,9 +38,7 @@ pub(super) struct BroadcastOrigin {
 /// its first reader, one copy for the derivative path
 /// and one for the output-only work (module docs). Runs after
 /// [`super::prune::split_output_only`], whose split it keeps.
-pub(super) fn sink_const_broadcasts(
-    prog: &mut TapeProgram,
-) -> HashMap<SlotId, BroadcastOrigin> {
+pub(super) fn sink_const_broadcasts(prog: &mut TapeProgram) -> HashMap<SlotId, BroadcastOrigin> {
     let mut origins = HashMap::new();
     let cont = prog.section_range(Cadence::Continuous);
     if cont.is_empty() || cont.start == 0 {
@@ -204,12 +202,14 @@ pub(super) fn restore_unfused_broadcasts(
     for (cadence, items) in [Cadence::Const, Cadence::Segment].into_iter().zip(restored) {
         let at = prog.section_range(cadence).end;
         let count = items.len() as u32;
-        prog.provenance.splice(at..at, items.iter().map(|(_, p, _)| *p));
+        prog.provenance
+            .splice(at..at, items.iter().map(|(_, p, _)| *p));
         if !prog.precision.is_empty() {
             prog.precision
                 .splice(at..at, items.iter().map(|(_, _, p)| p.expect("tagged")));
         }
-        prog.instrs.splice(at..at, items.into_iter().map(|(i, _, _)| i));
+        prog.instrs
+            .splice(at..at, items.into_iter().map(|(i, _, _)| i));
         match cadence {
             Cadence::Const => prog.n_const += count,
             Cadence::Segment => prog.n_segment += count,

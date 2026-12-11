@@ -1452,8 +1452,10 @@ fn broadcast_with_readers_in_separate_groups_keeps_setup_cadence() {
     let broadcasts = |cadence| {
         prog.instrs[prog.section_range(cadence)]
             .iter()
-            .filter(|i| matches!(i, Instr::Gather { plan, .. }
-                if prog.tables.plans[*plan as usize].mapped.iter().any(|&m| !m)))
+            .filter(|i| {
+                matches!(i, Instr::Gather { plan, .. }
+                if prog.tables.plans[*plan as usize].mapped.iter().any(|&m| !m))
+            })
             .count()
     };
     assert_eq!(broadcasts(Cadence::Const), 1);
@@ -1509,7 +1511,10 @@ fn restoring_broadcast_twins_shares_one_setup_buffer() {
 
     let setups = &prog.instrs[prog.section_range(Cadence::Const)];
     assert_eq!(
-        setups.iter().filter(|i| matches!(i, Instr::Gather { .. })).count(),
+        setups
+            .iter()
+            .filter(|i| matches!(i, Instr::Gather { .. }))
+            .count(),
         1
     );
     assert!(
