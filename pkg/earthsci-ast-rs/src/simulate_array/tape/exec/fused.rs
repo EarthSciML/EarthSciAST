@@ -1460,7 +1460,7 @@ fn fold_piece_const(
 }
 
 /// The micro-op a group's absorbed reduction folds straight from: its last
-/// one, when it is a `+ - * /` [`MicroOp::Bin`] (or a [`MicroOp::Bin2`] of
+/// one, when it is an arithmetic or comparison [`MicroOp::Bin`] (or a [`MicroOp::Bin2`] of
 /// one scaled by a scalar, into a sum) writing the reduction's register,
 /// nothing else reads that register (not a stored output, not a direct
 /// store), the fold is a sum or product, and the arithmetic is Float64 (the
@@ -1473,7 +1473,8 @@ pub(in crate::simulate_array::tape) fn fold_fused_op(fs: &FusedSpec) -> Option<u
     let (out, kinds_ok) = match &fs.micro[mi] {
         MicroOp::Bin { op, out, .. } => (
             out,
-            matches!(op, Add | Sub | Mul | Div) && matches!(r.op, Add | Mul),
+            matches!(op, Add | Sub | Mul | Div) && matches!(r.op, Add | Mul)
+                || op.is_comparison() && r.op == Add,
         ),
         // A superop scaled by a scalar (`(a op1 b) op2 s`, either order),
         // folded into a sum.
@@ -1966,7 +1967,7 @@ unsafe fn exec_fused_runs(
                 } else if let Some(MicroOp::Bin { op, a, b, .. }) = fold_op.map(|mi| &fs.micro[mi])
                 {
                     let (a, b) = (msrc(a), msrc(b));
-                    use BinCode::{Add, Div, Mul, Sub};
+                    use BinCode::{Add, Div, Eq, Ge, Gt, Le, Lt, Mul, Ne, Sub};
                     macro_rules! ff {
                         ($g:expr, $f:expr) => {
                             unsafe { fold_chunk_bin(red, r.n_inner, at, r.init, a, b, c, $g, $f) }
@@ -1985,7 +1986,13 @@ unsafe fn exec_fused_runs(
                         (Sub, Mul) => ff!(sub, mul),
                         (Mul, Mul) => ff!(mul, mul),
                         (Div, Mul) => ff!(div, mul),
-                        other => unreachable!("fold fusion admits + - * / into + * ({other:?})"),
+                        (Eq, Add) => ff!(|x, y| (x == y) as i32 as f64, add),
+                        (Ne, Add) => ff!(|x, y| (x != y) as i32 as f64, add),
+                        (Lt, Add) => ff!(|x, y| (x < y) as i32 as f64, add),
+                        (Le, Add) => ff!(|x, y| (x <= y) as i32 as f64, add),
+                        (Gt, Add) => ff!(|x, y| (x > y) as i32 as f64, add),
+                        (Ge, Add) => ff!(|x, y| (x >= y) as i32 as f64, add),
+                        other => unreachable!("unsupported folded reduction ({other:?})"),
                     }
                 } else {
                     let v = unsafe { rp.add(r.reg as usize * cs) as *const f64 };

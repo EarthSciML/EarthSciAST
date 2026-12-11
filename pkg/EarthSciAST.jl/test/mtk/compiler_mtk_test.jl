@@ -221,9 +221,9 @@ end
 
 # `:mtk` and `:native` integrate the same states to the same values, compared by
 # NAME because the two compilers order the state vector differently.
-function _mtkc_same_trajectory(doc, span)
-    pm = esm_problem(doc, span; compiler = :mtk)
-    pn = esm_problem(doc, span; compiler = :native)
+function _mtkc_same_trajectory(doc, span; model_name = nothing)
+    pm = esm_problem(doc, span; compiler = :mtk, model_name)
+    pn = esm_problem(doc, span; compiler = :native, model_name)
     @test Set(keys(pm.var_map)) == Set(keys(pn.var_map))
     for (nm, i) in pn.var_map
         @test pm.u0[pm.var_map[nm]] ≈ pn.u0[i] rtol = 1.0e-12
@@ -594,11 +594,7 @@ end
 
     # ── Model selection ─────────────────────────────────────────────────────
     #
-    # `model_name` means what it means under `:native`, which runs
-    # `_select_model` against the FLATTENED run document: with no name both
-    # models build together, and a name that is not the flattened system's is
-    # the same `E_TREEWALK_NO_MODEL` from both compilers — never a build of the
-    # whole document under a borrowed name.
+    # Select the authored model before the common flattening step.
     @testset "model_name selects as it does under :native" begin
         two = _mtkc_doc(
             [
@@ -608,20 +604,14 @@ end
         )
         pm, pn = _mtkc_same_trajectory(two, (0.0, 1.0))
         @test Set(keys(pm.var_map)) == Set(["A.x", "B.x"])
-        for mn in ("A", "B", "Nope")
-            em = _mtkc_raise(
-                esm_problem, two, (0.0, 1.0); model_name = mn,
-                compiler = :mtk
-            )
-            en = _mtkc_raise(
-                esm_problem, two, (0.0, 1.0); model_name = mn,
-                compiler = :native
-            )
-            @test en isa TreeWalkError && en.code == "E_TREEWALK_NO_MODEL"
-            @test em isa TreeWalkError && em.code == en.code
-            @test em !== nothing && en !== nothing && em.detail == en.detail
+        for mn in ("A", "B")
+            pm, pn = _mtkc_same_trajectory(two, (0.0, 1.0); model_name = mn)
+            @test Set(keys(pm.var_map)) == Set(keys(pn.var_map)) == Set(["$mn.x"])
         end
-        # The one name the run document has is accepted by both.
+        for c in (:mtk, :native)
+            err = _mtkc_raise(esm_problem, two, (0.0, 1.0); model_name = "Nope", compiler = c)
+            @test err isa TreeWalkError && err.code == "E_TREEWALK_NO_MODEL"
+        end
         pf = esm_problem(two, (0.0, 1.0); model_name = "Flattened", compiler = :mtk)
         @test Set(keys(pf.var_map)) ==
             Set(keys(esm_problem(two, (0.0, 1.0); model_name = "Flattened").var_map))
@@ -767,6 +757,16 @@ end
         @test !isempty(sink.rows)
         @test last(sink.rows)[1] ≈ 2.5 atol = 1.0e-9
         @test only(last(sink.rows)[2]) ≈ 0.5 atol = 1.0e-6
+    end
+
+    @testset "compiled observed cell coordinates can start above one" begin
+        ext = Base.get_extension(EarthSciAST, :EarthSciASTMTKExt)
+        names = ["M.f[4,2]", "M.f[3,1]", "M.f[4,1]", "M.f[3,2]"]
+        backend = ext.MTKCompiler(nothing, nothing, Dict{String, Any}(), String[], names)
+        cells = ext._mtk_field_cells(backend, "M.f")
+        @test last.(cells) == ["M.f[3,1]", "M.f[3,2]", "M.f[4,1]", "M.f[4,2]"]
+        @test ext._mtk_observed_extents(cells, "M.f") == [2, 2]
+        @test_throws SimulateError ext._mtk_observed_extents(cells[1:3], "M.f")
     end
 
     @testset "observed_field reads the compiled system's observed equations" begin

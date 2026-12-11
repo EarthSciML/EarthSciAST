@@ -14,8 +14,29 @@
  */
 import { describe, it, expect } from 'vitest'
 import { flatten, CoupleMultiplicativeNoTendencyError, FlattenError } from './flatten.js'
-import { canonicalJson, sameExpr } from './test-helpers.js'
+import { canonicalJson, fixturesDir, sameExpr } from './test-helpers.js'
+import { loadPath } from './parse.js'
+import { printMath } from './document/index.js'
 import type { EsmFile } from './types.js'
+
+it('renders negated summands and compound call arguments in Typst', () => {
+  const negated = ['b', 'c', 'd'].map((name) => ({ op: '-', args: [name] }))
+  const sum = { op: '+', args: ['a', ...negated] }
+  expect(printMath(sum, ['a', 'b', 'c', 'd'], 'typst')).toBe('a + -b + -c + -d')
+  const call = { op: 'max', args: [0, { op: '-', args: ['x', 'y'] }] }
+  expect(printMath(call, ['x', 'y'], 'typst')).toBe('max(0, x - y)')
+})
+
+it('describes an event coupling by name and event type', () => {
+  const file = loadPath(fixturesDir('end_to_end', 'land_atmosphere_hydrology.esm'))
+  expect(flatten(file).metadata.couplingRules).toContain(
+    'event(soil_moisture_saturation_runoff, continuous)',
+  )
+  const event = file.coupling?.find((entry) => entry.type === 'event')
+  if (event === undefined) throw new Error('no coupling event in the fixture')
+  event.name = ''
+  expect(flatten(file).metadata.couplingRules).toContain('event(unnamed, continuous)')
+})
 
 /** `D(x)/Dt`. */
 const D = (x: string) => ({ op: 'D', args: [x], wrt: 't' })

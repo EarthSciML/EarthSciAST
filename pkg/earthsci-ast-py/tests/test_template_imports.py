@@ -15,8 +15,10 @@ import json
 import os
 
 import conftest
+import numpy as np
 import pytest
 
+from earthsci_ast import esm_problem
 from earthsci_ast.lower_expression_templates import (
     ExpressionTemplateError,
     emit_document,
@@ -30,6 +32,7 @@ from earthsci_ast.parse import (
     rewrite_old_spellings,
 )
 from earthsci_ast.serialize import _serialize_esm_file, emit_esm_string, to_json
+from earthsci_ast.sympy_bridge import SimulationError
 from earthsci_ast.template_imports import (
     _META_SUBST_SKIP_KEYS,
     _NAME_KEYED_MAP_KEYS,
@@ -110,6 +113,55 @@ def _err_code(fn) -> str | None:
         return None
     except ExpressionTemplateError as e:
         return e.code
+
+
+@pytest.mark.parametrize(
+    "group,fixture",
+    [
+        ("import_rename_two_instances", "fixture.esm"),
+        ("import_rename_two_instances", "expanded.esm"),
+        ("emit_rename_dotted_keys", "fixture.esm"),
+        ("emit_rename_dotted_keys", "emitted.esm"),
+    ],
+)
+def test_two_grid_stencil_covers_the_boundaries(group, fixture):
+    file = load_path(os.path.join(CONF, group, fixture))
+    u0 = {"TwoGrids.cf": list(range(16)), "TwoGrids.cc": list(range(8))}
+    problem = esm_problem(file, (0.0, 1.0), u0=u0)
+    build = problem.build
+    dy = build.rhs_function(0.0, build.y0)
+    for name, n in (("TwoGrids.cf", 16), ("TwoGrids.cc", 8)):
+        np.testing.assert_array_equal(dy[build.state_layout[name]], [0, *([n] * (n - 2)), 0])
+
+
+def test_build_rejects_an_incomplete_whole_state_stencil():
+    path = os.path.join(CONF, "import_rename_two_instances", "expanded.esm")
+    doc = _read_json(path)
+    equation = doc["models"]["TwoGrids"]["equations"][0]
+    equation["rhs"] = equation["rhs"]["values"][0]
+    with pytest.raises(SimulationError, match=r"D\(TwoGrids\.cf\): RHS produces 14 elements"):
+        esm_problem(load_string(json.dumps(doc)), (0.0, 1.0))
+
+
+def test_build_rejects_a_short_whole_faq_with_a_literal_singleton_axis():
+    doc = {
+        "esm": "2.6.0",
+        "metadata": {"name": "ShortSingletonFaq"},
+        "index_sets": {
+            "face": {"kind": "interval", "size": 1},
+            "column": {"kind": "interval", "size": 3},
+        },
+        "models": {"M": {
+            "variables": {"u": {"type": "unknown", "shape": ["face", "column"], "default": 0}},
+            "equations": [{
+                "lhs": {"op": "D", "args": ["u"], "wrt": "t"},
+                "rhs": {"op": "faq", "args": [], "output_idx": [1, "j"],
+                        "ranges": {"j": [1, 2]}, "expr": "j"},
+            }],
+        }},
+    }
+    with pytest.raises(SimulationError, match=r"D\(M\.u\): RHS produces 2 elements"):
+        esm_problem(load_string(json.dumps(doc)), (0.0, 1.0))
 
 
 # ---------------------------------------------------------------------------

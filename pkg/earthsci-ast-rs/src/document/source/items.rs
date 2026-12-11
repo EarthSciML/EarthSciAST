@@ -167,13 +167,18 @@ pub fn step(st: &mut St, it: RItem) -> Option<()> {
 /// `Source.unitems`: read a construct sequence (with the front matter) into a
 /// skeleton.
 pub fn unitems(front: Kvs, its: Vec<RItem>) -> Option<Doc<MR>> {
+    unitems_indexed(front, its).ok()
+}
+
+/// A refused construct's index in the input sequence.
+pub fn unitems_indexed(front: Kvs, its: impl IntoIterator<Item = RItem>) -> Result<Doc<MR>, usize> {
     let mut st = St::default();
-    for it in its {
-        step(&mut st, it)?;
+    for (i, it) in its.into_iter().enumerate() {
+        step(&mut st, it).ok_or(i)?;
     }
     let mut comps = st.comps;
     comps.extend(st.cur);
-    Some(Doc {
+    Ok(Doc {
         front,
         desc: st.desc,
         blocks: st.blocks,
@@ -314,13 +319,6 @@ pub fn cook_o(ck: &dyn Fn(&str) -> Option<Json>, kvs: &mut Kvs) -> Option<()> {
     Some(())
 }
 
-/// `Source.cookBlocks`, in place: read a section's path blocks: every math
-/// leaf, wherever it is, read back as an expression under the symbol table
-/// `s`.
-pub fn cook_blocks(ck_r: &dyn Fn(&Sym, &str) -> Option<Json>, s: &Sym, bs: &mut Kvs) -> Option<()> {
-    cook_o(&|t| ck_r(s, t), bs)
-}
-
 /// `Source.mathifyDoc`: print the path blocks of a skeleton: each section's
 /// under its symbol table (a component's, or the document's for the top-level
 /// blocks); `ok` is the container's test of math text.
@@ -341,17 +339,26 @@ pub fn mathify_doc(
 
 /// `Source.cookDocBlocks`: read the path blocks of a skeleton: every math leaf
 /// of a section's blocks under the section's symbol table.
-pub fn cook_doc_blocks(
+pub fn cook_doc_blocks(ck_r: &dyn Fn(&Sym, &str) -> Option<Json>, d: Doc<MR>) -> Option<Doc<MR>> {
+    cook_doc_blocks_indexed(ck_r, d).ok()
+}
+
+/// A refused path block's index, counting top-level blocks first, then each
+/// component's blocks in order. The component's separate `math_blocks` do
+/// not contain source-math leaves.
+pub fn cook_doc_blocks_indexed(
     ck_r: &dyn Fn(&Sym, &str) -> Option<Json>,
     mut d: Doc<MR>,
-) -> Option<Doc<MR>> {
+) -> Result<Doc<MR>, usize> {
     let top = top_sym(&d);
     let syms: Vec<Sym> = d.comps.iter().map(|c| sym_for(&d, c)).collect();
-    cook_blocks(ck_r, &top, &mut d.blocks)?;
-    for (c, s) in d.comps.iter_mut().zip(&syms) {
-        cook_blocks(ck_r, s, &mut c.blocks)?;
+    let sections = std::iter::once((&mut d.blocks, &top))
+        .chain(d.comps.iter_mut().map(|c| &mut c.blocks).zip(&syms));
+    let blocks = sections.flat_map(|(blocks, s)| blocks.iter_mut().map(move |(_, v)| (v, s)));
+    for (i, (v, s)) in blocks.enumerate() {
+        cook_v(&|t| ck_r(s, t), v).ok_or(i)?;
     }
-    Some(d)
+    Ok(d)
 }
 
 /// `Source.cookComp`: read a component's math entries under its symbol table;

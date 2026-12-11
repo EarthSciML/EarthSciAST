@@ -134,8 +134,13 @@ function _de_reduce_terms(
         ctx::_DECtx, op::Symbol, zbar::Float64,
         terms::Vector{_DEVal}, L::Int
     )::_DEVal
-    n = length(terms)
     flat = _de_concat(ctx, _DEVal[_de_bcast(ctx, x, L) for x in terms])
+    return _de_reduce_flat(ctx, op, zbar, flat, L, length(terms))
+end
+
+function _de_reduce_flat(
+        ctx::_DECtx, op::Symbol, zbar::Float64, flat::_DEVal, L::Int, n::Int
+    )::_DEVal
     x2 = Reactant.Ops.reshape(_de_traced(flat, ctx.precision), L, n)
     init = Reactant.promote_to(TracedRNumber{ctx.precision}, ctx.precision(zbar))
     r = Reactant.Ops.reduce(x2, init, Int[2], _de_semiring_jl(ctx, op))

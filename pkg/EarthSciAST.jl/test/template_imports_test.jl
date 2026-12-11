@@ -211,11 +211,11 @@ include("testutils.jl")  # TESTUTILS_REPO_ROOT + _normj
         # Each renamed rule instance fired only on its own axis (`wrt` in the
         # match pattern followed the index-set rename).
         eqf = f.models["TwoGrids"].equations[1]
-        @test eqf.rhs.op == "faq"
-        @test eqf.rhs.ranges["i"] == [2, 15]      # N=16 instance
+        @test eqf.rhs.op == "makearray"
+        @test eqf.rhs.values[1].ranges["i"] == [2, 15]      # N=16 instance
         eqc = f.models["TwoGrids"].equations[2]
-        @test eqc.rhs.op == "faq"
-        @test eqc.rhs.ranges["i"] == [2, 7]       # N=8 instance
+        @test eqc.rhs.op == "makearray"
+        @test eqc.rhs.values[1].ranges["i"] == [2, 7]       # N=8 instance
     end
 
     @testset "import_where_rename_two_instances: §9.7.7 rename carries where.shape" begin

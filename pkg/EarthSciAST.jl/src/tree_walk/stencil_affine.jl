@@ -222,7 +222,7 @@ function _affine_form(e::ASTExpr, idx_names::AbstractVector{String}; single::Boo
             c0 += parts[j].c0; c .+= parts[j].c
         end
         _AffineForm(c0, c)
-    elseif n == 1                                   # `-` or `neg`
+    elseif op == "neg" || (op == "-" && n == 1)
         _AffineForm(-parts[1].c0, -parts[1].c)
     elseif op == "-"
         _AffineForm(parts[1].c0 - parts[2].c0, parts[1].c .- parts[2].c)
@@ -501,7 +501,7 @@ end
 # with stride 0 along a one-value range. Computed from the variable's layout
 # block when every LHS subscript is affine in one loop index and every corner
 # cell lies in the block (`_output_affine_from_block`); otherwise strides come
-# from unit steps off the range origin and the map is checked at every corner
+# from unit steps off the range origin and the map is checked at every cell
 # against `var_map`, a non-affine layout declining the whole equation.
 function _derive_output_affine(lhs_var, lhs_idx_args, idx_names, ranges, var_map)
     got = _output_affine_from_block(lhs_var, lhs_idx_args, idx_names, ranges, var_map)
@@ -521,10 +521,9 @@ function _derive_output_affine(lhs_var, lhs_idx_args, idx_names, ranges, var_map
         end
     end
     base = oln_rep - _box_oln(0, strides, rep, D)
-    for corner in Iterators.product(((first(ranges[d]), last(ranges[d])) for d in 1:D)...)
-        cl = collect(Int, corner)
-        want = _box_oln(base, strides, cl, D)
-        got = _oln_via_varmap(lhs_var, lhs_idx_args, _set_env!(env, idx_names, cl), var_map)
+    for cell in Iterators.product(ranges...)
+        want = _box_oln(base, strides, cell, D)
+        got = _oln_via_varmap(lhs_var, lhs_idx_args, _set_env!(env, idx_names, cell), var_map)
         want == got || _decline(:output_layout_not_affine, lhs_var)
     end
     return base, strides
@@ -581,10 +580,8 @@ function _recipe_const_lin(rec::_LaneRecipe, idx_env, const_arrays)
     return LinearIndices(size(arr))[inds...]
 end
 
-# Region signature (`bkey`) at cell `loop` + its cached branch template — the
-# part `_process_affine_box!` needs, without the scan-only gather key
-# (`_cell_ckey!`) and its state-recipe evals.
-function _cell_bkey!(eq::_AffineEq, loop)
+# Exact region signature at a cell, independent of any built branch template.
+function _cell_branch_key!(eq::_AffineEq, loop)
     ctx_proto = eq.ctx
     body = eq.body
     env = ctx_proto.idx_env
@@ -603,10 +600,15 @@ function _cell_bkey!(eq::_AffineEq, loop)
             ctx_proto.vsmemo, eq.bseen
         )
     end
-    bkey = String(take!(eq.bio))
+    return String(take!(eq.bio))
+end
+
+# The signature and the cached branch it selects.
+function _cell_bkey!(eq::_AffineEq, loop)
+    bkey = _cell_branch_key!(eq, loop)
     branch = get(eq.branch_cache, bkey, nothing)
     if branch === nothing
-        branch = _build_branch_template(body, ctx_proto, eq.var_map, eq.param_sym_set)
+        branch = _build_branch_template(eq.body, eq.ctx, eq.var_map, eq.param_sym_set)
         eq.branch_cache[bkey] = branch
     end
     return bkey, branch
@@ -794,17 +796,14 @@ end
 # be relied on to reach it. Harvest every region boundary from the body up front
 # (O(#regions), grid-independent) so it is probed explicitly.
 #
-# A box takes the template of its first cell (`_process_affine_box!`) and nothing
-# checks the region selections of the rest of it, so a boundary the harvest and
-# the edge scans both miss is a box spanning two regions that silently computes
-# the first one's value everywhere. The harvest therefore follows each
-# makearray subscript back to the loop indices, through every name that binds
-# one, and answers for every subscript it meets:
+# A box verifies the template of its first cell at every potential region
+# transition. The harvest follows each makearray subscript back to the loop
+# indices through every name that binds one, and answers for each subscript:
 #
-#   * a loop index plus a constant, `i + c` — directly, or through the output
+#   * an affine function of one loop index, `m*i + c` — directly, or through the output
 #     index of an `faq` gathered at one (`index(faq(index(makearray, i), i),
 #     _lp0)`, the lifted form of a whole-array equation): the region bounds,
-#     shifted by `c`, are the candidates;
+#     mapped back to the loop coordinates, are the candidates;
 #   * any other function of ONE loop index (a clamp, a `mod`, a contracted index
 #     added to it): every cell of that index is a candidate, which costs a key
 #     per cell along it and finds every change;
@@ -820,15 +819,15 @@ end
 # makearray's whole extent in every other axis, so any probe line inside that
 # extent crosses it: only a region bounded in two or more axes, and the extent's
 # own ends, add probe lines.
-function _region_cut_candidates(body, idx_names::Vector{String})
+function _region_cut_candidates(body, idx_names::Vector{String}, ranges)
     D = length(idx_names)
     cands = [Set{Int}() for _ in 1:D]
     probes = [Set{Int}() for _ in 1:D]
     full = falses(D)
-    # What a name is in terms of the loop indices: `(d, c)` for `loop[d] + c`, a
+    # What a name is in terms of the loop indices: `(d, m, c)` for `m*loop[d] + c`, a
     # `Vector{Int}` of the dims it depends on otherwise. A name absent from the
     # map depends on none (a constant, a contracted index, a variable).
-    alias0 = Dict{String, Any}(idx_names[d] => (d, 0) for d in 1:D)
+    alias0 = Dict{String, Any}(idx_names[d] => (d, 1, 0) for d in 1:D)
     # Deduped per (node, alias map CONTENT): a Set-collector over the
     # region bounds is path-multiplicity-insensitive, so entering each distinct
     # node once per distinct binding collects exactly the same candidate sets,
@@ -841,8 +840,6 @@ function _region_cut_candidates(body, idx_names::Vector{String})
     end
     seen = Set{Tuple{UInt, Int}}()
     iseen = Set{Tuple{UInt, Vector{Any}, Int}}()
-    lit(x) = x isa IntExpr || (x isa NumExpr && isinteger((x::NumExpr).value))
-    litval(x) = x isa IntExpr ? Int((x::IntExpr).value) : Int((x::NumExpr).value)
     function deps!(acc::Set{Int}, e, alias)
         if e isa VarExpr
             v = get(alias, (e::VarExpr).name, nothing)
@@ -853,41 +850,55 @@ function _region_cut_candidates(body, idx_names::Vector{String})
         end
         return acc
     end
-    # A subscript as `nothing` (no loop dependence), `(d, c)` or a dim vector.
+    # A subscript as `nothing` (no loop dependence), an affine form, or a dim vector.
     function sub(e, alias)
         e isa VarExpr && return get(alias, (e::VarExpr).name, nothing)
-        if e isa OpExpr && ((e::OpExpr).op == "+" || (e::OpExpr).op == "-")
-            o = e::OpExpr
-            if o.op == "+" || length(o.args) == 2
-                aff = nothing; c = 0; ok = true
-                for (k, a) in enumerate(o.args)
-                    sgn = (o.op == "-" && k == 2) ? -1 : 1
-                    if lit(a)
-                        c += sgn * litval(a)
-                        continue
+        if e isa OpExpr
+            names = collect(keys(alias))
+            form = _affine_form(e, names; single = true)
+            if form !== nothing
+                pos = findfirst(!iszero, form.c)
+                pos === nothing && return nothing
+                binding = alias[names[pos]]
+                if binding isa Tuple
+                    d, m, c = binding
+                    a = form.c[pos] * m
+                    b = form.c[pos] * c + form.c0
+                    # Wrapping can create further region changes. Keep the
+                    # conservative walk when the affine image crosses Int bounds.
+                    if !iszero(a) && all(
+                            i -> typemin(Int) <= widemul(a, i) + b <= typemax(Int),
+                            (first(ranges[d]), last(ranges[d]))
+                        )
+                        return (d, a, b)
                     end
-                    s = sub(a, alias)
-                    s === nothing && (ok = false; break)
-                    (s isa Tuple && aff === nothing && sgn == 1) || (ok = false; break)
-                    aff = s
                 end
-                ok && aff !== nothing && return (aff[1], aff[2] + c)
             end
         end
         d = deps!(Set{Int}(), e, alias)
         isempty(d) && return nothing
         return sort!(collect(d))
     end
+    function append_cuts!(dst, m, c, lo, hi)
+        lo, hi = m > 0 ? (lo, hi) : (hi, lo)
+        start = cld(widen(lo) - c, m)
+        stop = fld(widen(hi) - c, m)
+        start <= stop || return
+        for cut in (start, stop + 1)
+            typemin(Int) <= cut <= typemax(Int) && push!(dst, Int(cut))
+        end
+        return
+    end
     function mark!(s, lo_hi, probe::Bool)
         s === nothing && return
         return if s isa Tuple
-            d, c = s
+            d, m, c = s
             lo = _ma_region_bound(lo_hi[1]); hi = _ma_region_bound(lo_hi[2])
             if lo === nothing || hi === nothing
                 full[d] = true
-            else
-                push!(cands[d], lo - c); push!(cands[d], hi + 1 - c)
-                probe && (push!(probes[d], lo - c); push!(probes[d], hi + 1 - c))
+            elseif lo <= hi
+                append_cuts!(cands[d], m, c, lo, hi)
+                probe && append_cuts!(probes[d], m, c, lo, hi)
             end
         elseif length(s) == 1
             full[s[1]] = true
@@ -896,10 +907,10 @@ function _region_cut_candidates(body, idx_names::Vector{String})
         end
     end
     # A producer gathered at these array positions (one analysis per axis).
-    function indexed!(p, positions, alias)
+    function indexed!(p, positions, alias, position_alias = alias)
         p isa OpExpr || return
         pe = p::OpExpr
-        subs = Any[sub(k, alias) for k in positions]
+        subs = Any[sub(k, position_alias) for k in positions]
         ikey = (objectid(pe), subs, aid(alias))
         ikey in iseen && return
         push!(iseen, ikey)
@@ -935,15 +946,20 @@ function _region_cut_candidates(body, idx_names::Vector{String})
             for j in eachindex(subs)
                 sj = subs[j]
                 (ext[j] !== nothing && sj isa Tuple) || continue
-                d, c = sj
-                push!(probes[d], ext[j][1] - c); push!(probes[d], ext[j][2] + 1 - c)
+                d, m, c = sj
+                append_cuts!(probes[d], m, c, ext[j]...)
+            end
+            inner = copy(alias)
+            for (n, subscript) in zip(something(pe.output_idx, ()), subs)
+                n isa AbstractString || continue
+                subscript === nothing ? delete!(inner, String(n)) : (inner[String(n)] = subscript)
             end
             for (r, v) in enumerate(values)
                 if _is_array_producer(v)
                     ve = v::OpExpr
                     rank = _producer_rank(ve)
                     if r > length(regions) || length(regions[r]) != length(subs)
-                        walk(ve, alias)
+                        walk(ve, inner)
                         continue
                     end
                     region = regions[r]
@@ -952,12 +968,15 @@ function _region_cut_candidates(body, idx_names::Vector{String})
                         if _is_faq_op(ve.op) && any(j -> _ma_region_bound(first(region[j])) === nothing, axes)
                             _decline(:region_bound, "a FAQ region has a non-integer origin")
                         end
-                        indexed!(ve, _region_faq_positions(ve, positions, region, axes), alias)
+                        # Express the position in the caller's scope before
+                        # descending into the makearray's own loop bindings.
+                        region_positions = _region_faq_positions(ve, positions, region, axes)
+                        indexed!(ve, region_positions, inner, position_alias)
                     else
-                        walk(ve, alias)
+                        walk(ve, inner)
                     end
                 else
-                    walk(v, alias)
+                    walk(v, inner)
                 end
             end
         elseif _is_faq_op(pe.op)
@@ -969,14 +988,14 @@ function _region_cut_candidates(body, idx_names::Vector{String})
             pe.ranges === nothing || foreach(k -> delete!(inner, String(k)), keys(pe.ranges))
             coordinates = _faq_bound_subscripts(pe, positions)
             for (d, n) in enumerate(oi)
-                s = d <= length(coordinates) ? sub(coordinates[d], alias) : nothing
+                s = d <= length(coordinates) ? sub(coordinates[d], position_alias) : nothing
                 s === nothing ? delete!(inner, n) : (inner[n] = s)
             end
             pe.expr_body === nothing || walk(pe.expr_body, inner)
             pe.filter === nothing || walk(pe.filter, inner)
         elseif _is_scalar_op(pe.op)
             for a in pe.args
-                indexed!(a, positions, alias)
+                indexed!(a, positions, alias, position_alias)
             end
         else
             walk(pe, alias)
@@ -1016,8 +1035,8 @@ end
 # signature we are safely past every boundary layer. 8 covers the widest operator
 # on the grid (monotone PPM's 7-cell support → ≤3-cell boundary layers) with
 # margin. A wider lane transition that slipped past would give a box spanning a
-# cut, which per-box verification catches; a region boundary is not verified per
-# box and is found by the harvest instead (`_region_cut_candidates`).
+# cut, which per-box lane verification catches. Region boundaries are harvested
+# separately (`_region_cut_candidates`) and checked against each box's template.
 const _AFFINE_STABLE_GUARD = 8
 
 # Strong-key cut cap, per dim. The lane-affine key (see `_cell_ckey!`) gives a
@@ -1046,9 +1065,8 @@ const _AFFINE_MAX_DELTA_SEGS = 16
 # probed explicitly. A lane access neither scan nor candidate reaches is still
 # caught by per-box verification in `_derive_lane_repl` (→ an exact table): at
 # the corners for a structurally affine subscript, at every cell otherwise.
-# Region SELECTION is not verified per box — a box takes its first cell's
-# template (`_process_affine_box!`) — so the region cuts must be complete, which
-# is what the harvest and the region-start probe lines are for.
+# Each box verifies the region signature across the harvested boundaries before
+# it reuses the representative cell's template.
 #
 # `strong` selects the strong (lane-affine) key for the first scan of each
 # dim, falling back to the base key when that scan's segment count exceeds
@@ -1060,7 +1078,7 @@ function _affine_cut_points(eq::_AffineEq; strong::Bool = false)
     ranges = eq.ranges
     D = length(idx_names)
     cuts = Vector{Vector{Int}}(undef, D)
-    region_cands, full, region_probes = _region_cut_candidates(body, idx_names)
+    region_cands, full, region_probes = _region_cut_candidates(body, idx_names, ranges)
     # A region bounded in several dims is seen on a dim's probe lines only if
     # one of them crosses it, so the starts `_region_cut_candidates` names for
     # probing join each dim's probe values when the other dims are scanned. A
@@ -1082,7 +1100,7 @@ function _affine_cut_points(eq::_AffineEq; strong::Bool = false)
         end
         cuts[d] = sort!(collect(starts))
     end
-    return cuts
+    return cuts, [sort!(collect(cands)) for cands in region_cands]
 end
 
 # One dim's edge-inward signature scan (see `_affine_cut_points`). Returns the
@@ -2084,7 +2102,7 @@ end
 # a corner's output slot ignores them): the lanes are derived over the whole
 # box, and the kernel loops only the output dims, its spine the `_NK_AREDUCE`
 # fold of the lowered body over the contracted ones.
-function _process_affine_box!(kernels, eq::_AffineEq, box, cbox)
+function _process_affine_box!(kernels, eq::_AffineEq, box, cbox, region_cands)
     idx_names = eq.names
     var_map = eq.var_map
     const_arrays = eq.const_arrays
@@ -2098,6 +2116,22 @@ function _process_affine_box!(kernels, eq::_AffineEq, box, cbox)
     corners = _box_corners(box)
     bkey, branch = _cell_bkey!(eq, rep)
     tmpl, recipes = branch.tmpl, branch.recipes
+    if get(eq.bkey_sites, eq.body, false)
+        # Between successive candidate coordinates, every region test has
+        # the same verdict. Checking their Cartesian product covers each
+        # possible selection, even if no edge scan crossed that region.
+        probes = map(box, region_cands) do axis, candidates
+            lo, hi = first(axis), last(axis)
+            a = searchsortedlast(candidates, lo) + 1
+            b = searchsortedlast(candidates, hi)
+            unique!(vcat(lo, @view(candidates[a:b]), hi))
+        end
+        for cell in Iterators.product(probes...)
+            cell == Tuple(rep) && continue
+            _cell_branch_key!(eq, cell) == bkey ||
+                _decline(:region_template_varies_inside_box, lhs_var)
+        end
+    end
 
     # verify the output slot map on this box against var_map (catches a bad omap)
     denv = Dict{String, Int}()
@@ -2381,7 +2415,7 @@ function _try_affine_stencil(
         all_names, all_ranges, ranges, body, ctx_proto, var_map, const_arrays,
         param_sym_set, lhs_var, lhs_idx_args, base, all_strides, reduce, view
     )
-    cuts = _affine_cut_points(eq; strong = true)
+    cuts, region_cands = _affine_cut_points(eq; strong = true)
     for d in (D + 1):Dall
         length(cuts[d]) == 1 ||
             _decline(:contracted_axis_cut, all_names[d])
@@ -2403,7 +2437,7 @@ function _try_affine_stencil(
                 d <= D ? _clip_run(box[d], run[d]) : box[d]
                 for d in eachindex(box)
             ]
-        _process_affine_box!(kernels, eq, box, cbox)
+        _process_affine_box!(kernels, eq, box, cbox, region_cands)
         all(d -> !isempty(cbox[d]), 1:D) && push!(boxes, cbox[1:D])
     end
     # Only after every box is verified: mark covered (untouched on fallback).

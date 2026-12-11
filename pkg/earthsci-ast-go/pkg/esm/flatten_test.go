@@ -3,6 +3,7 @@ package esm
 import (
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -111,6 +112,35 @@ func TestFlatten_ReactionSystemHonorsSpeciesDefault(t *testing.T) {
 		if got != want {
 			t.Errorf("initial value for %s = %v, want %v", name, got, want)
 		}
+	}
+}
+
+func TestFlatten_RenderingOfNegatedTermsAndCallArguments(t *testing.T) {
+	neg := func(x string) ExprNode { return ExprNode{Op: "-", Args: []any{x}} }
+	sum := FlattenedEquation{RHS: ExprNode{Op: "+", Args: []any{"a", neg("b"), neg("c"), neg("d")}}}
+	if got := sum.RHSString(); got != "a + -b + -c + -d" {
+		t.Errorf("sum: got %q", got)
+	}
+	call := FlattenedEquation{RHS: ExprNode{Op: "max", Args: []any{
+		0, ExprNode{Op: "-", Args: []any{"x", "y"}},
+	}}}
+	if got := call.RHSString(); got != "max(0, x - y)" {
+		t.Errorf("call: got %q", got)
+	}
+}
+
+func TestFlatten_DescribesCouplingEvent(t *testing.T) {
+	file, err := LoadPath(filepath.Join(repoTestsDir(t), "end_to_end", "land_atmosphere_hydrology.esm"))
+	if err != nil {
+		t.Fatalf("LoadPath: %v", err)
+	}
+	flat, err := Flatten(file)
+	if err != nil {
+		t.Fatalf("Flatten: %v", err)
+	}
+	const want = "event(soil_moisture_saturation_runoff, continuous)"
+	if !slices.Contains(flat.Metadata.CouplingRules, want) {
+		t.Errorf("coupling rules %v do not include %q", flat.Metadata.CouplingRules, want)
 	}
 }
 

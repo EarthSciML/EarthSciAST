@@ -3017,11 +3017,18 @@ func validateReactionRateUnits(_ string, system *ReactionSystem, basePath string
 		if le, ok := scoped.lowered(basePath+"/reactions", nil, rx.Rate); ok {
 			rateUnit, err = unitTyper{defs: le.registry}.propagate(le.RHS, env)
 		}
-		if err != nil || rateUnit == nil {
+		if err != nil {
+			if findingCode(err) == UnitFindingDimensionalMismatch {
+				result.StructuralErrors = append(result.StructuralErrors, StructuralError{
+					Path:    rxPath,
+					Code:    ErrorUnitInconsistency,
+					Message: err.Error(),
+					Details: map[string]any{"reaction_id": rx.ID},
+				})
+			}
 			continue
 		}
-
-		if len(rx.Substrates) == 0 {
+		if rateUnit == nil || len(rx.Substrates) == 0 {
 			continue
 		}
 

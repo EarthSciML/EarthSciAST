@@ -4,11 +4,10 @@
 
 use super::super::taped;
 use super::par::force_split;
-use super::pool::DISPATCHES;
+use super::pool::{dispatches, with_test_pool};
 use crate::{Compiler, ProblemOptions, Rhs, esm_problem};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
 
 fn fixtures() -> Vec<PathBuf> {
     let root =
@@ -75,13 +74,16 @@ fn split_calls_are_bit_identical_to_serial() {
     for path in fixtures() {
         let serial = rhs(&path, Some(1));
         for ways in [2, 3, 4, 7] {
-            let before = DISPATCHES.load(Ordering::Relaxed);
-            let split = rhs(&path, Some(ways));
-            assert!(
-                DISPATCHES.load(Ordering::Relaxed) > before,
-                "{}: nothing split {ways} wide",
-                path.display()
-            );
+            let split = with_test_pool(|| {
+                let before = dispatches();
+                let split = rhs(&path, Some(ways));
+                assert!(
+                    dispatches() > before,
+                    "{}: nothing split {ways} wide",
+                    path.display()
+                );
+                split
+            });
             for (k, (a, b)) in serial.iter().zip(&split).enumerate() {
                 assert_eq!(
                     a.to_bits(),
@@ -112,34 +114,11 @@ fn the_regrid_apply_is_one_split_chain() {
     assert!(ch.fused.is_some(), "the target cells' fused group joins it");
     assert!(ch.start < ch.seg, "the pair gather and product join it");
 
-    let opts = ProblemOptions {
-        compiler: Some(Compiler::Native),
-        rhs: Rhs::Always,
-        ..Default::default()
-    };
-    let prob = esm_problem(path.as_path(), (0.0, 1.0), opts).expect("regrid builds");
-    let c = prob.debug_array_compiled().expect("a right-hand side");
-    let n = c.state_variable_names().len();
-    let state: Vec<f64> = (0..n).map(|k| 1.0 + 0.1 * (k as f64).sin()).collect();
-    let params = c.debug_resolve_params(&HashMap::new());
-    let mut scratch = c
-        .debug_new_scratch_taped()
-        .expect("the tape lowers every rule");
-    let mut stats = crate::simulate_array::RhsStats::default();
-    let mut dy = vec![0.0; n];
-    force_split(Some(4));
-    c.debug_eval_rhs_into(&state, 0.0, &params, &mut dy, &mut scratch, &mut stats);
-    // The counter is process-wide and other tests split too: the fewest
-    // dispatches any of a few steady calls saw is this call's own count.
-    let steady = (0..10)
-        .map(|_| {
-            let before = DISPATCHES.load(Ordering::Relaxed);
-            c.debug_eval_rhs_into(&state, 0.0, &params, &mut dy, &mut scratch, &mut stats);
-            DISPATCHES.load(Ordering::Relaxed) - before
-        })
-        .min();
-    force_split(None);
-    assert_eq!(steady, Some(1), "one dispatch per steady call");
+    assert_eq!(
+        steady_dispatches(&path, 4),
+        1,
+        "one dispatch per steady call"
+    );
 }
 
 /// The regrid's mask (`A_ij > atol`) and weights come from the CONST
@@ -259,9 +238,7 @@ fn the_ragged_chain_runs_its_tuples_through_block_buffers() {
     }
 }
 
-/// The fewest pool dispatches any of a few steady calls of `path` made with
-/// its calls forced `ways` wide (the counter is process-wide and other tests
-/// split too).
+/// Successful dispatches in one steady call, with its own worker pool.
 fn steady_dispatches(path: &Path, ways: usize) -> usize {
     let opts = ProblemOptions {
         compiler: Some(Compiler::Native),
@@ -278,32 +255,27 @@ fn steady_dispatches(path: &Path, ways: usize) -> usize {
         .expect("the tape lowers every rule");
     let mut stats = crate::simulate_array::RhsStats::default();
     let mut dy = vec![0.0; n];
-    force_split(Some(ways));
-    c.debug_eval_rhs_into(&state, 0.0, &params, &mut dy, &mut scratch, &mut stats);
-    let steady = (0..10)
-        .map(|_| {
-            let before = DISPATCHES.load(Ordering::Relaxed);
-            c.debug_eval_rhs_into(&state, 0.0, &params, &mut dy, &mut scratch, &mut stats);
-            DISPATCHES.load(Ordering::Relaxed) - before
-        })
-        .min()
-        .unwrap_or(usize::MAX);
-    force_split(None);
-    steady
+    with_test_pool(|| {
+        force_split(Some(ways));
+        c.debug_eval_rhs_into(&state, 0.0, &params, &mut dy, &mut scratch, &mut stats);
+        let before = dispatches();
+        c.debug_eval_rhs_into(&state, 0.0, &params, &mut dy, &mut scratch, &mut stats);
+        force_split(None);
+        dispatches() - before
+    })
 }
 
 /// A chemistry grid's call is twenty species' advection (a face group, the
 /// assembled box and the interior group each) and the mechanism: split one
-/// instruction at a time it entered the pool about forty times. Planned in
-/// phases of independent instructions, with the species' recycled storage
-/// given apart, it forks once per phase.
+/// instruction at a time it entered the pool about forty times. Its planned
+/// parallel phases can share a worker team for the duration of the call.
 #[test]
-fn a_chemistry_call_forks_once_per_phase() {
+fn a_chemistry_call_reuses_its_worker_team_between_phases() {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/conformance/scaling/fixtures/chemistry_grid/chemistry_grid_N1000.esm");
     let forks = steady_dispatches(&path, 4);
     assert!(
-        forks <= 6,
+        forks == 1,
         "a steady chemistry call made {forks} fork-joins"
     );
 }

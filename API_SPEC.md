@@ -78,6 +78,9 @@ recognised set is:
 > `cf` `ic` `rhs` `lhs` `cse` `faq` `api` `http` `https` `uuid` `csv` `ascii`
 > `html` `cli` `mtk` `ml` `db` `os` `ip` `tls`
 
+A plural initialism uppercases the stem and keeps the trailing `s` lowercase,
+as in `DeriveODEs` and `URLs`.
+
 Every other binding **may** uppercase an embedded initialism but is not required
 to: `AstExpr` and `ASTExpr` are both conforming Julia, `EsmFile` and `ESMFile`
 both conforming Python. Pick one per binding and stay consistent. TypeScript's
@@ -552,21 +555,17 @@ bindings export the family; all are total and return sorted names.
 | `discrete_parameters(model) -> [str]` | event/schedule-updated parameters |
 | `sampled_parameters(model) -> [str]` | distribution-drawn parameters |
 | `constant_parameters(model) -> [str]` | never updated |
-| `system_kind(model) -> SystemKind` | `ode` / `dae` / `sde` / `nonlinear` (`pde` was dropped at esm 2.4.0; a declared `pde` is ignored with the warning `deprecated_system_kind`) |
+| `system_kind(model) -> SystemKind` | Derived `ode` / `sde` / `nonlinear` |
+| `declared_system_kind(model) -> Optional[str]` | Explicit kind, if present. A declared `pde` counts as absent and gives a `deprecated_system_kind` warning on load. |
+| `effective_system_kind(model) -> str` | Declared kind when present, otherwise the derived kind |
 | `observed_definitions(model) -> {str: Expr}` | observed name → defining expression |
 
 Divergences:
 
-- **`system_kind` arity.** Settled in phase 6 (§8 item 11): Go took a second
-  `domain *Domain` argument that neither its `SystemKind` nor its
-  `EffectiveSystemKind` body read, and has dropped it. All five now take the
-  model and nothing else. Julia, TypeScript, Python and Go export the whole
-  family the item rules — `system_kind` (derived), `declared_system_kind` (the
-  explicit field, nullable) and `effective_system_kind` (`declared ?? derived`).
-  Rust exports `system_kind` and `declared_system_kind`, not
-  `effective_system_kind`.
-- **Return type.** TypeScript and Rust return a `SystemKind` enum; Julia,
-  Python and Go return a bare string.
+- **Return type.** Rust's `system_kind` returns a `SystemKind` enum.
+  Rust's `declared_system_kind` and `effective_system_kind` borrow the kind
+  spelling as a string slice. TypeScript uses the string literal union
+  `SystemKind`. Julia, Python and Go use strings.
 - **`observed_definitions`** has an extra `bare_only: bool = False` parameter in
   Python that exists nowhere else, and is not exported from Go at all (Go
   exports only the singular `ObservedDefinition(model, name)`).
@@ -2374,6 +2373,7 @@ reading that as a gap.
 | `deprecated_records_per_sample_sites` | function | `deprecated_records_per_sample_sites` | `deprecatedRecordsPerSampleSites` | `deprecated_records_per_sample_sites` | `deprecated_records_per_sample_sites` | `DeprecatedRecordsPerSampleSites` |
 | `derive_odes` | function | `derive_odes` | `deriveODEs` / `deriveOdes` | `derive_odes` | `derive_odes` | `DeriveODEs` |
 | `discrete_parameters` | function | `discrete_parameters` | `discreteParameters` | `discrete_parameters` | `discrete_parameters` | `DiscreteParameters` |
+| `effective_system_kind` | function | `effective_system_kind` | `effectiveSystemKind` | `effective_system_kind` | `effective_system_kind` | `EffectiveSystemKind` |
 | `enum_lowering_error` | error | `EnumLoweringError` | `EnumLoweringError` | `EnumLoweringError` | `EnumLoweringError` | `EnumLoweringError` |
 | `expression_names` | function | `expression_names` | `expressionNames` | `expression_names` | `expression_names` | `ExpressionNames` |
 | `flatten` | function | `flatten` | `flatten` | `flatten` | `flatten` | `Flatten` |
@@ -2465,7 +2465,6 @@ reading that as a gap.
 | `document_format` | type | – | `DocumentFormat` | `DocumentFormat` | `DocumentFormat` | `DocumentFormat` |
 | `domain` | type | `Domain` | – | `Domain` | `Domain` | `Domain` |
 | `edge_kind` | type | – | `EdgeKind` | `EdgeKind` | `EdgeKind` | `EdgeKind` |
-| `effective_system_kind` | function | `effective_system_kind` | `effectiveSystemKind` | `effective_system_kind` | – | `EffectiveSystemKind` |
 | `equation` | type | `Equation` | – | `Equation` | `Equation` | `Equation` |
 | `error_codes` | constant | `ERROR_CODES` | `ERROR_CODES` | `ERROR_CODES` | `ERROR_CODES` | – |
 | `esm_file` | type | `EsmFile` | – | `EsmFile` | `EsmFile` | `ESMFile` |
