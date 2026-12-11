@@ -498,6 +498,11 @@ def _check_aggregate_semantics(data: dict[str, Any], errors: list, *, template_s
     # peers), which is where the typo-catching value actually lives. A document
     # that DOES declare a registry is resolved against it, unchanged.
     check_index_sets = bool(index_sets)
+    has_ragged_sets = any(
+        isinstance(entry, dict) and entry.get("kind") == "ragged"
+        for entry in index_sets.values()
+    )
+    template_join_scopes: dict[int, bool] = {}
     seen: set[tuple[str, str]] = set()
 
     def emit(code: str, pointer: str, message: str, details: dict) -> None:
@@ -507,6 +512,18 @@ def _check_aggregate_semantics(data: dict[str, Any], errors: list, *, template_s
         errors.append((code, pointer, message, details))
 
     for mname, m, top in _models_and_subsystems(data):
+        if template_sites is not None and not has_ragged_sets:
+            # Without ragged sets, only a join inside a template needs a second
+            # aggregate walk. Check the top-level registry once per component.
+            scope = id(top)
+            if scope not in template_join_scopes:
+                template_join_scopes[scope] = any(
+                    agg.get("join")
+                    for template in _model_template_registry(data, top).values()
+                    for agg in _iter_aggregate_nodes(template.get("body"))
+                )
+            if not template_join_scopes[scope]:
+                continue
         # The unknowns the solver integrates or solves for -- DERIVED from the
         # equations (esm-spec §6.3.1). An observed unknown is eliminable, so it
         # is not a "state" for the purposes of the continuous-relational guard.
