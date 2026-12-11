@@ -402,9 +402,24 @@ end
 # pairs whose codes are equal, sorted by (code, left position, right
 # position) — the order `equijoin` sorts its output into.
 function _int_code_equijoin(pos_l, pos_r, codes_l::Vector{Int}, codes_r::Vector{Int})
-    ncodes = max(maximum(codes_l; init = 0), maximum(codes_r; init = 0))
-    left, loff = _join_positions_by_code(pos_l, codes_l, ncodes)
-    right, roff = _join_positions_by_code(pos_r, codes_r, ncodes)
+    (isempty(pos_l) || isempty(pos_r)) && return Tuple{Int, Int}[]
+    nl, nr = length(pos_l), length(pos_r)
+    ncodes = max(maximum(codes_l), maximum(codes_r))
+    if min(nl, nr) <= max(nl, nr) ÷ 8
+        # On skewed joins, large-side-only codes can dominate both the dense
+        # offset arrays and the grouped positions even when no rows match.
+        candidates = unique(nl < nr ? codes_l : codes_r)
+        if length(candidates) < ncodes
+            bucket_of = Dict{Int, Int}(code => i for (i, code) in enumerate(sort!(candidates)))
+            return _int_code_equijoin_bucketed(pos_l, pos_r, codes_l, codes_r, length(candidates), bucket_of)
+        end
+    end
+    return _int_code_equijoin_bucketed(pos_l, pos_r, codes_l, codes_r, ncodes, nothing)
+end
+
+function _int_code_equijoin_bucketed(pos_l, pos_r, codes_l, codes_r, ncodes, bucket_of)
+    left, loff = _join_positions_by_code(pos_l, codes_l, ncodes, bucket_of)
+    right, roff = _join_positions_by_code(pos_r, codes_r, ncodes, bucket_of)
     out = Tuple{Int, Int}[]
     for code in 1:ncodes
         li = loff[code] + 1
@@ -424,22 +439,33 @@ function _int_code_equijoin(pos_l, pos_r, codes_l::Vector{Int}, codes_r::Vector{
     return out
 end
 
-# The encoder assigns consecutive codes. A stable scatter into flat buckets
+# The encoder assigns consecutive codes. A sparse map renumbers only the
+# smaller side's codes, in the same order. A stable scatter into flat buckets
 # preserves ascending input positions, so the Cartesian product of matching
 # buckets goes straight into canonical order without sorting the matches.
-function _join_positions_by_code(positions, codes::Vector{Int}, ncodes::Int)
+@inline _join_bucket_code(::Nothing, code::Int) = code
+@inline _join_bucket_code(bucket_of::Dict{Int, Int}, code::Int) = get(bucket_of, code, 0)
+
+function _join_positions_by_code(positions, codes::Vector{Int}, ncodes::Int, bucket_of)
     offsets = zeros(Int, ncodes + 1)
     for code in codes
-        offsets[code + 1] += 1
+        bucket = _join_bucket_code(bucket_of, code)
+        if bucket_of === nothing || bucket != 0
+            offsets[bucket + 1] += 1
+        end
     end
     for code in 1:ncodes
         offsets[code + 1] += offsets[code]
     end
+    ordered = Vector{Int}(undef, offsets[end])
+    isempty(ordered) && return ordered, offsets
     next = copy(offsets)
-    ordered = Vector{Int}(undef, length(positions))
     for (pos, code) in zip(positions, codes)
-        next[code] += 1
-        ordered[next[code]] = pos
+        bucket = _join_bucket_code(bucket_of, code)
+        if bucket_of === nothing || bucket != 0
+            next[bucket] += 1
+            ordered[next[bucket]] = pos
+        end
     end
     if !issorted(positions)
         for code in 1:ncodes

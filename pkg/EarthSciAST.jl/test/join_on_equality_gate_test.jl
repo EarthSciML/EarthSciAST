@@ -283,6 +283,20 @@ end
     @test ESS._overlap_sorted_pairs(oi) == sort(prs)
 end
 
+@testset "skewed single-key joins retain canonical order without dense buckets" begin
+    large = collect(64:-1:1)
+    positions, codes = [5, 9, 2, 2], [3, 1, 3, 3]
+    @test ESS._int_code_equijoin(large, positions, large, codes) ==
+        [(1, 9), (3, 2), (3, 2), (3, 5)]
+    @test ESS._int_code_equijoin(positions, large, codes, large) ==
+        [(9, 1), (2, 3), (2, 3), (5, 3)]
+
+    large = collect(1:100_000)
+    positions, codes = [1], [100_001]
+    @test isempty(ESS._int_code_equijoin(large, positions, large, codes))
+    @test (@allocated ESS._int_code_equijoin(large, positions, large, codes)) < 100_000
+end
+
 # ===========================================================================
 # BEHAV-10-B-005 — driving is a pure optimisation of the enumeration EXTENT
 # ===========================================================================
