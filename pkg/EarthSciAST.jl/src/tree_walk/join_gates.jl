@@ -402,20 +402,51 @@ end
 # pairs whose codes are equal, sorted by (code, left position, right
 # position) — the order `equijoin` sorts its output into.
 function _int_code_equijoin(pos_l, pos_r, codes_l::Vector{Int}, codes_r::Vector{Int})
-    buckets = Dict{Int, Vector{Int}}()
-    for (i, p) in enumerate(pos_r)
-        push!(get!(() -> Int[], buckets, codes_r[i]), Int(p))
-    end
-    out = Tuple{Int, Int, Int}[]
-    for (i, p) in enumerate(pos_l)
-        b = get(buckets, codes_l[i], nothing)
-        b === nothing && continue
-        for q in b
-            push!(out, (codes_l[i], Int(p), q))
+    ncodes = max(maximum(codes_l; init = 0), maximum(codes_r; init = 0))
+    left, loff = _join_positions_by_code(pos_l, codes_l, ncodes)
+    right, roff = _join_positions_by_code(pos_r, codes_r, ncodes)
+    out = Tuple{Int, Int}[]
+    for code in 1:ncodes
+        li = loff[code] + 1
+        while li <= loff[code + 1]
+            next = li + 1
+            while next <= loff[code + 1] && left[next] == left[li]
+                next += 1
+            end
+            # Equal left positions repeat each match before advancing to the
+            # next right position, keeping the output lexicographically sorted.
+            for ri in (roff[code] + 1):roff[code + 1], _ in li:(next - 1)
+                push!(out, (left[li], right[ri]))
+            end
+            li = next
         end
     end
-    sort!(out)
-    return Tuple{Int, Int}[(t[2], t[3]) for t in out]
+    return out
+end
+
+# The encoder assigns consecutive codes. A stable scatter into flat buckets
+# preserves ascending input positions, so the Cartesian product of matching
+# buckets goes straight into canonical order without sorting the matches.
+function _join_positions_by_code(positions, codes::Vector{Int}, ncodes::Int)
+    offsets = zeros(Int, ncodes + 1)
+    for code in codes
+        offsets[code + 1] += 1
+    end
+    for code in 1:ncodes
+        offsets[code + 1] += offsets[code]
+    end
+    next = copy(offsets)
+    ordered = Vector{Int}(undef, length(positions))
+    for (pos, code) in zip(positions, codes)
+        next[code] += 1
+        ordered[next[code]] = pos
+    end
+    if !issorted(positions)
+        for code in 1:ncodes
+            sort!(view(ordered, (offsets[code] + 1):offsets[code + 1]))
+        end
+    end
+    return ordered, offsets
 end
 
 # Map an OVERLAP-gate env-factor list to the aggregate range symbol its axis

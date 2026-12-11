@@ -274,6 +274,9 @@ end
     # …and rebuilding is a pure function of the input (no cached state leaking).
     @test ESS._on_gate_match_pairs(group) == prs
 
+    @test ESS._int_code_equijoin([2, 2], [5, 3], [1, 1], [1, 1]) ==
+        [(2, 3), (2, 3), (2, 5), (2, 5)]
+
     # The DRIVE order is position-ascending and is DERIVED from the canonical
     # list (§5.5.8), so it too is a pure function of the input.
     oi = ESS._OverlapIndex(Set(prs))
