@@ -202,9 +202,9 @@ fn the_plan_grids_a_requested_observed_alongside_the_state() {
     let n_cells = flux.values_per_record();
     let mut data = vec![0.0f64; n_rec * n_cells];
     let mut flat = vec![0.0f64; sol.state.len()];
-    for r in 0..n_rec {
-        for (s, slot) in flat.iter_mut().enumerate() {
-            *slot = sol.state[s][r];
+    for (r, _) in sol.time.iter().enumerate() {
+        for (slot, history) in flat.iter_mut().zip(&sol.state) {
+            *slot = history[r];
         }
         flux.gridding
             .scatter_record(&flat, &mut data, r)

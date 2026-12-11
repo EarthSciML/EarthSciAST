@@ -182,11 +182,14 @@ cargo fmt
 Lint:
 
 ```bash
-# Every feature EXCEPT `xla`, which is what CI lints -- `--all-features`
-# would pull in `xla` and fail without a fetched `xla_extension` release.
+# The default lint workflow covers features that build without XLA.
 cargo clippy --all-targets --features \
   conformance-adapters,wasm,benchmarks,esio,integrator \
   -- -D warnings
+
+# Run the XLA workflow's lint after configuring the extension and libclang.
+cargo clippy --all-targets --features conformance-adapters,xla -- -D warnings
+cargo clippy -p earthsci-ast-cli --all-targets --features xla -- -D warnings
 ```
 
 ## Cargo features
