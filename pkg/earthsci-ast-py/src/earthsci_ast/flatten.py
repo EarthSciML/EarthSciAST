@@ -863,6 +863,7 @@ def _namespace_expr(
     subsystem_keys: set[str] | None = None,
     locals_: set[str] | None = None,
     bound: frozenset[str] = frozenset(),
+    renames: dict[str, str] | None = None,
 ) -> Expr:
     """Recursively prefix every variable reference in ``expr`` with ``prefix.``.
 
@@ -880,6 +881,9 @@ def _namespace_expr(
     "Shadowing"). A bare bound name is the loop index and is left alone; a
     dotted name is never a loop index, so its head is still checked against
     ``subsystem_keys``.
+
+    Event namespacing supplies ``renames`` for the free references, including
+    names displaced by coupling. Unmapped names are kept as written.
     """
     leave_alone = leave_alone or set()
     if expr is None or _is_number(expr):
@@ -887,6 +891,8 @@ def _namespace_expr(
     if isinstance(expr, str):
         if expr in leave_alone or expr in bound:
             return expr
+        if renames is not None:
+            return renames.get(expr, expr)
         if "." in expr:
             head = expr.split(".", 1)[0]
             if head not in leave_alone and subsystem_keys and head in subsystem_keys:
@@ -931,7 +937,9 @@ def _namespace_expr(
         # before this fix (esm-6ka).
         out = map_children(
             expr,
-            lambda c: _namespace_expr(c, prefix, leave_alone, subsystem_keys, locals_, child_bound),
+            lambda c: _namespace_expr(
+                c, prefix, leave_alone, subsystem_keys, locals_, child_bound, renames
+            ),
         )
         if locals_ and getattr(expr, "join", None):
             # THIS node's own loop symbols, not ``child_bound`` (which also holds
@@ -2833,11 +2841,7 @@ def _namespace_event_affects(affects: list, system_var_names: dict[str, str]) ->
     for affect in affects:
         if isinstance(affect, AffectEquation):
             ns_lhs = system_var_names.get(affect.lhs, affect.lhs)
-            ns_rhs = affect.rhs
-            if isinstance(ns_rhs, str):
-                ns_rhs = system_var_names.get(ns_rhs, ns_rhs)
-            elif isinstance(ns_rhs, ExprNode):
-                ns_rhs = substitute(ns_rhs, system_var_names)
+            ns_rhs = _namespace_expr(affect.rhs, "", renames=system_var_names)
             out.append(AffectEquation(lhs=ns_lhs, rhs=ns_rhs))
         else:
             out.append(affect)
@@ -3066,13 +3070,7 @@ def _assemble_system(
 
 
 def _namespace_events(esm_file: EsmFile, flat: FlattenedSystem) -> None:
-    """Collect the file's events into ``flat``, dot-namespacing variable
-    references where they unambiguously match a known state variable/parameter.
-
-    We just collect them — namespacing per-system is hard because the file's
-    events list isn't tagged with a source system. We rewrite affect-equation
-    LHS names where they unambiguously match a known state variable.
-    """
+    """Collect events from components and their resolved subsystems in order."""
     var_to_namespaced: dict[str, str] = {}
     for name in list(flat.state_variables) + list(flat.parameters):
         bare = name.rsplit(".", 1)[-1]
@@ -3098,12 +3096,43 @@ def _namespace_events(esm_file: EsmFile, flat: FlattenedSystem) -> None:
         var_to_namespaced.setdefault(gone, survivor)
         var_to_namespaced.setdefault(gone.rsplit(".", 1)[-1], survivor)
 
-    for event in esm_file.events:
+    names = [*flat.state_variables, *flat.parameters, *flat.observed_variables]
+    merged = flat.metadata.merged_variable_renames or {}
+    owned: set[int] = set()
+
+    def component_events(component, path):
+        if not isinstance(component, (Model, ReactionSystem)):
+            return
+        events = (*component.discrete_events, *component.continuous_events)
+        if events:
+            prefix = path + "."
+            local = dict(var_to_namespaced)
+            for gone, survivor in merged.items():
+                if gone.startswith(prefix):
+                    local[gone[len(prefix):]] = survivor
+            for name in names:
+                if name.startswith(prefix):
+                    local[name[len(prefix):]] = name
+            for event in events:
+                owned.add(id(event))
+                yield event, local
+        for key, child in component.subsystems.items():
+            yield from component_events(child, path + "." + key)
+
+    def events_with_scope():
+        for table in (esm_file.models, esm_file.reaction_systems):
+            for name, component in (table or {}).items():
+                yield from component_events(component, name)
+        for event in esm_file.events:
+            if id(event) not in owned:
+                yield event, var_to_namespaced
+
+    for event, scope in events_with_scope():
         if isinstance(event, ContinuousEvent):
-            new_conditions = [substitute(c, var_to_namespaced) for c in event.conditions]
-            new_affects = _namespace_event_affects(event.affects, var_to_namespaced)
+            new_conditions = [_namespace_expr(c, "", renames=scope) for c in event.conditions]
+            new_affects = _namespace_event_affects(event.affects, scope)
             new_affect_neg = (
-                _namespace_event_affects(event.affect_neg, var_to_namespaced)
+                _namespace_event_affects(event.affect_neg, scope)
                 if event.affect_neg is not None
                 else None
             )
@@ -3120,11 +3149,11 @@ def _namespace_events(esm_file: EsmFile, flat: FlattenedSystem) -> None:
                 )
             )
         elif isinstance(event, DiscreteEvent):
-            new_affects = _namespace_event_affects(event.affects, var_to_namespaced)
+            new_affects = _namespace_event_affects(event.affects, scope)
             flat.discrete_events.append(
                 DiscreteEvent(
                     name=event.name,
-                    trigger=_namespace_event_trigger(event.trigger, var_to_namespaced),
+                    trigger=_namespace_event_trigger(event.trigger, scope),
                     affects=new_affects,
                     priority=event.priority,
                 )
@@ -3139,10 +3168,8 @@ def _namespace_event_trigger(trigger: Any, system_var_names: dict[str, str]) -> 
     if getattr(trigger, "type", None) != "condition":
         return trigger
     value = getattr(trigger, "value", None)
-    if isinstance(value, str):
-        return replace(trigger, value=system_var_names.get(value, value))
-    if isinstance(value, ExprNode):
-        return replace(trigger, value=substitute(value, system_var_names))
+    if isinstance(value, (str, ExprNode)):
+        return replace(trigger, value=_namespace_expr(value, "", renames=system_var_names))
     return trigger
 
 

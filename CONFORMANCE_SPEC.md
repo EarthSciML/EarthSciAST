@@ -6014,10 +6014,9 @@ each path; an event of each kind on a REACTION SYSTEM; a continuous event on a
 coupled two-model array document, which takes Rust's flattened route; and an
 implicit equation spelled as a time derivative of
 an expression (`D(a + b) ~ 3`), which credits no state and so is implicit, not a
-derivative. The subsystem cases pin that the refusal does not depend on where
-the event is declared: a binding whose `flatten` does not lift a subsystem's
-events must look for them in the document, or it runs the model without the
-event. One CONTROL: the array discrete-event document with its event removed,
+derivative. The subsystem cases pin that the refusal applies at every nesting
+depth, as does event collection in flattening (esm-libraries-spec §4.7.5).
+One CONTROL: the array discrete-event document with its event removed,
 which MUST still run and pass. The control is the non-vacuity anchor: a binding
 that refused every array document would otherwise satisfy the refusal cases.
 
