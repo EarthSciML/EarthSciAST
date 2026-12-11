@@ -1948,8 +1948,8 @@ end
 # The output callback's snapshot for `sinks`: the caller's own when it passed
 # one, or when no sink names an observed field (`sink_observed_names`);
 # otherwise the state snapshot with each named field read at the record's
-# state and time, `observed_field(prob, name; u, t)` — the flat row-major
-# vector that returns — with the integrator's parameters, so a solve of a
+# state and time in flat row-major order, with the integrator's parameters,
+# so a solve of a
 # `remake`d problem (which shares this callback) records its own `p`.
 # `prob_ref` holds the problem once it is built.
 function _observed_snapshot(snapshot, sinks, prob_ref::Base.RefValue{Any})

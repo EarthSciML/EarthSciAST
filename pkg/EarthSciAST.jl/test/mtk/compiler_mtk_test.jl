@@ -759,6 +759,16 @@ end
         @test only(last(sink.rows)[2]) ≈ 0.5 atol = 1.0e-6
     end
 
+    @testset "compiled observed cell coordinates can start above one" begin
+        ext = Base.get_extension(EarthSciAST, :EarthSciASTMTKExt)
+        names = ["M.f[4,2]", "M.f[3,1]", "M.f[4,1]", "M.f[3,2]"]
+        backend = ext.MTKCompiler(nothing, nothing, Dict{String, Any}(), String[], names)
+        cells = ext._mtk_field_cells(backend, "M.f")
+        @test last.(cells) == ["M.f[3,1]", "M.f[3,2]", "M.f[4,1]", "M.f[4,2]"]
+        @test ext._mtk_observed_extents(cells, "M.f") == [2, 2]
+        @test_throws SimulateError ext._mtk_observed_extents(cells[1:3], "M.f")
+    end
+
     @testset "observed_field reads the compiled system's observed equations" begin
         prob = esm_problem(_mtkc_obs_doc(), (0.0, 1.0); compiler = :mtk)
         @test only(observed_field(prob, "M.twice_k")) ≈ 1.0 rtol = 1.0e-12
