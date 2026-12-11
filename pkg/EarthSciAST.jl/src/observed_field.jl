@@ -685,12 +685,13 @@ function _observed_field(
     v = get(model.variables, String(variable), nothing)
     v === nothing && return nothing
     if !(String(variable) in observed_unknowns(model))
-        # An enclosing model can define a mounted variable through its scoped
-        # name. The leaf's own equations do not classify it as observed, but
-        # the flattened build publishes its definition under the exact path.
+        # An enclosing equation can define a mounted variable. Its definition
+        # has the exact qualified name in the flattened model, even when the
+        # build publishes only a constant buffer.
         qualified = string(mname, ".", variable)
         (
-            haskey(insp.observed_defs, qualified) || haskey(insp.observed_exprs, qualified)
+            haskey(insp.observed_defs, qualified) || haskey(insp.observed_exprs, qualified) ||
+                (ctx isa _ObsProgramCtx && observed_definition(ctx.model, qualified) !== nothing)
         ) || return nothing
     end
     shape = _observed_shape(model, v, ctx, mname, variable)
