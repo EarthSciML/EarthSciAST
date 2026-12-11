@@ -726,7 +726,10 @@ function _observed_field(
     shape = _observed_shape(model, v, ctx, mname, variable)
     exts = _shape_extents(insp, file, shape)
     exts === nothing && return nothing
-    r = _ObservedRead(insp, file, model, mname, variable, shape, exts, ctx, u, t, var_map, p)
+    forcing_arrays = current_forcing && data_problem !== nothing ? data_problem.param_buffers : nothing
+    r = _ObservedRead(
+        insp, file, model, mname, variable, shape, exts, ctx, u, t, var_map, p, forcing_arrays
+    )
     return _with_build_calls(insp) do
         for route in _OBSERVED_ROUTES
             got = route(r)
@@ -788,6 +791,8 @@ mutable struct _ObservedRead
     const t_given::Bool
     const var_map::Union{Nothing, AbstractDict}
     const p::Any
+    # Live inputs whose owner has restored the forcing for the sampled time.
+    const forcing_arrays::Union{Nothing, AbstractDict}
     # Whether the plan runs the array cascade (else observed programs and
     # fills are walked per cell).
     const cascade::Bool
@@ -796,25 +801,28 @@ mutable struct _ObservedRead
     scope::Union{Nothing, Tuple{Dict{String, Any}, Dict{String, Float64}}}
 end
 
-function _ObservedRead(insp, file, model, mname, variable, shape, exts, ctx, u, t, var_map, p)
+function _ObservedRead(insp, file, model, mname, variable, shape, exts, ctx, u, t, var_map, p, forcing_arrays)
     mname, variable = String(mname), String(variable)
     return _ObservedRead(
         insp, file, model, mname, variable, mname * "." * variable,
         occursin('.', mname) ? nothing : variable, shape, exts, ctx, u,
-        t === nothing ? 0.0 : Float64(t), t !== nothing, var_map, p,
+        t === nothing ? 0.0 : Float64(t), t !== nothing, var_map, p, forcing_arrays,
         _array_cascade_on(), nothing
     )
 end
 
-# The state at `r.u` (read through `r.var_map`) and the given time as the
-# array and scalar scopes a cellwise evaluation binds; empty without either.
+# The restored forcing and state at `r.u` (read through `r.var_map`) form the
+# cellwise array scope. State arrays retain precedence over inputs.
 function _read_scope(r::_ObservedRead)
     if r.scope === nothing
         arrays, scalars = (r.u === nothing || r.var_map === nothing) ?
             (Dict{String, Any}(), Dict{String, Float64}()) : _state_scope(r.var_map, r.u)
         scalars = Dict{String, Float64}(String(k) => Float64(x) for (k, x) in scalars)
         r.t_given && (scalars["t"] = r.t)
-        r.scope = (Dict{String, Any}(String(k) => x for (k, x) in arrays), scalars)
+        bound_arrays = Dict{String, Any}()
+        r.forcing_arrays === nothing || merge!(bound_arrays, r.forcing_arrays)
+        merge!(bound_arrays, arrays)
+        r.scope = (bound_arrays, scalars)
     end
     return r.scope
 end
