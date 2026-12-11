@@ -160,7 +160,7 @@ function _index_target_kind(t::ASTExpr)::_IndexTarget
     _is_faq_op(o.op) && return _IT_FAQ
     o.op == "makearray" && return _IT_MAKEARRAY
     o.op in _SHAPE_REMAP_OPS && return _IT_SHAPE_OP
-    _is_inline_const_array(o) && return _IT_CONST_ARRAY
+    _constant_array_operand(o) !== nothing && return _IT_CONST_ARRAY
     o.op == "index" && return _IT_INDEX
     _is_scalar_op(o.op) && return _IT_ELEMENTWISE
     return _IT_OTHER
@@ -211,7 +211,7 @@ function _resolve_index_op(expr::OpExpr, rc::_ResolveCtx)
         r = _resolve_index_of_elementwise(target::OpExpr, subs, rc)
         r === nothing || return r
     elseif kind === _IT_CONST_ARRAY
-        return _resolve_index_of_inline_const(target::OpExpr, subs, rc)
+        return _resolve_index_of_inline_const(_constant_array_operand(target)::OpExpr, subs, rc)
     elseif kind === _IT_NAME
         n = (target::VarExpr).name
         src = _array_source(n, array_var_info, pgather, const_arrays)

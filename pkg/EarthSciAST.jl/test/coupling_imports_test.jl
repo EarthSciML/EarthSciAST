@@ -465,6 +465,11 @@ end
     @test occursin("'Ghost'", bad2.structural_errors[1].message)
 end
 
+@testset "root coupling library refuses component payload" begin
+    path = joinpath(TESTUTILS_REPO_ROOT, "tests", "coupling_libraries", "lib_declares_models.esm")
+    @test errcode(() -> EarthSciAST.load_path(path)) == "coupling_library_illegal_payload"
+end
+
 # The shared corpus pins the standalone verdict too, not just an in-memory
 # document.
 @testset "coupling-library corpus validates standalone (§10.9)" begin

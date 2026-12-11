@@ -210,6 +210,12 @@ describe('coupling-library conformance (esm-spec §10.9–§10.11)', () => {
     expect(errors[0].message).toContain('"Ghost"')
   })
 
+  it('loading a root library refuses component payload', () => {
+    expect(errCode(() => loadPath(cl('lib_declares_models.esm')))).toBe(
+      'coupling_library_illegal_payload',
+    )
+  })
+
   // --- Invalid imports (defect in the assembly bind; driven via flatten) --
 
   const importCases: Array<[string, string]> = [

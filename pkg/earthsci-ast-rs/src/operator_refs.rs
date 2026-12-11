@@ -747,6 +747,19 @@ impl OperatorRegistry {
         None
     }
 
+    /// The constant a direct literal or a reference to an array literal
+    /// denotes. Callers read the shared definition and leave the operand intact.
+    pub(crate) fn const_operand(&self, expr: &Expr) -> Option<Arc<ExpressionNode>> {
+        let Expr::Operator(node) = expr else {
+            return None;
+        };
+        match node.op.as_str() {
+            "const" => Some(Arc::clone(node)),
+            APPLY_OP => self.const_array_literal(node.name.as_deref()?),
+            _ => None,
+        }
+    }
+
     /// Every entry, in registry order.
     pub fn iter(&self) -> impl Iterator<Item = (&String, &Arc<Definition>)> {
         self.entries.iter()
@@ -848,42 +861,6 @@ pub fn has_reference(e: &Expr) -> bool {
         Expr::Operator(node) => node.op == APPLY_OP || node.any_child(&mut has_reference),
         _ => false,
     }
-}
-
-/// `e` with every reference to a definition whose value is an array literal
-/// replaced by that literal ([`OperatorRegistry::const_array_literal`]),
-/// bindings included; `None` when `e` holds no such reference. A build reads
-/// the literal as it reads one written inline, which is what the reference
-/// denotes (esm-spec §9.6.4 rule 2).
-pub(crate) fn inline_const_array_references(e: &Expr, registry: &OperatorRegistry) -> Option<Expr> {
-    let Expr::Operator(node) = e else {
-        return None;
-    };
-    if node.op == APPLY_OP
-        && let Some(lit) = node
-            .name
-            .as_deref()
-            .and_then(|n| registry.const_array_literal(n))
-    {
-        return Some(Expr::Operator(lit));
-    }
-    // The rewritten children, by address: `map_children` hands back the
-    // node's own children, though not in `for_each_child`'s order (a binding
-    // map is walked sorted by one, in map order by the other).
-    let mut changed: HashMap<usize, Expr> = HashMap::new();
-    node.for_each_child(&mut |c| {
-        if let Some(x) = inline_const_array_references(c, registry) {
-            changed.insert(std::ptr::from_ref(c) as usize, x);
-        }
-    });
-    if changed.is_empty() {
-        return None;
-    }
-    Some(Expr::Operator(Arc::new(node.map_children(&mut |c| {
-        changed
-            .remove(&(std::ptr::from_ref(c) as usize))
-            .unwrap_or_else(|| c.clone())
-    }))))
 }
 
 /// Call `f` on every reference in `e`, outermost first, including references

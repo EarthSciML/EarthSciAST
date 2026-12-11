@@ -92,6 +92,7 @@ pub(crate) mod data_output;
 /// esm-spec §8.2.1: load-time resolution of a data source's
 /// `source.url_template` against the referencing document's own directory.
 pub(crate) mod data_source_urls;
+mod assertion_tolerance;
 pub(crate) mod dependency;
 pub(crate) mod diagnostic;
 pub(crate) mod display;
@@ -118,6 +119,7 @@ pub(crate) mod flatten_refs;
 pub(crate) mod flatten_template_dt;
 pub(crate) mod graph;
 pub(crate) mod inline_test_checks;
+mod reference_aliases;
 pub mod intern;
 pub(crate) mod join;
 pub(crate) mod json_visit;
@@ -259,8 +261,8 @@ pub use document::{
 // Brownian / discrete / sampled / constant.
 pub use classification::{
     Classification, LhsForm, SystemKind, algebraic_unknowns, brownian_parameters,
-    constant_parameters, declared_system_kind, discrete_parameters, is_ode_state,
-    observed_definition_json, observed_definitions, observed_unknowns, ode_states,
+    constant_parameters, declared_system_kind, discrete_parameters, effective_system_kind,
+    is_ode_state, observed_definition_json, observed_definitions, observed_unknowns, ode_states,
     sampled_parameters, system_kind,
 };
 pub use coupling_imports::{

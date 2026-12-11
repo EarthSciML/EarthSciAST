@@ -86,6 +86,27 @@ include("testutils.jl")  # TESTUTILS_REPO_ROOT + _require_fixture
             @test errors[1].error_type == "equation_count_mismatch"
         end
 
+        @testset "Model balance accepts self-qualified left-hand sides" begin
+            variables = Dict("x" => ModelVariable(UnknownVariable, default = 1.0))
+            for scoped in ("Mini.x", "Mini.Inner.x")
+                lhs = OpExpr("D", ASTExpr[VarExpr(scoped)]; wrt = "t")
+                inner = Model(variables, [Equation(lhs, NumExpr(0.0))])
+                root = scoped == "Mini.x" ? inner :
+                    Model(Dict{String, ModelVariable}(), Equation[]; subsystems = Dict("Inner" => inner))
+                file = EsmFile("2.6.0", metadata; models = Dict("Mini" => root))
+
+                @test isempty(EarthSciAST.validate_structural(file))
+            end
+
+            other_lhs = OpExpr("D", ASTExpr[VarExpr("Other.x")]; wrt = "t")
+            lhs = OpExpr("D", ASTExpr[VarExpr("x")]; wrt = "t")
+            mini = Model(variables, [Equation(other_lhs, NumExpr(0.0))])
+            other = Model(variables, [Equation(lhs, NumExpr(0.0))])
+            file = EsmFile("2.6.0", metadata; models = Dict("Mini" => mini, "Other" => other))
+            errors = EarthSciAST.validate_structural(file)
+            @test any(e -> e.path == "/models/Mini" && e.error_type == "equation_count_mismatch", errors)
+        end
+
         @testset "Reaction system with undefined species" begin
             species = [EarthSciAST.Species("A"), EarthSciAST.Species("B")]
             reactions = [
@@ -710,6 +731,29 @@ include("testutils.jl")  # TESTUTILS_REPO_ROOT + _require_fixture
                     @test [(e.error_type, e.path) for e in result.structural_errors] == expected
                 end
             end
+        end
+        @testset "inline reference parameter suffixes" begin
+            fixture = joinpath(TESTUTILS_REPO_ROOT, "tests", "valid", "inline_test_reference_unique_parameter_suffix.esm")
+            source = read(fixture, String)
+            @test isempty(validate(load_string(source)).structural_errors)
+            raw = JSON3.read(source, Dict{String, Any})
+            raw["models"]["R"] = deepcopy(raw["models"]["P"]["subsystems"]["sub"])
+            raw["models"]["S"] = Dict(
+                "variables" => Dict("h" => Dict("type" => "parameter", "default" => 3, "units" => "1/s")),
+                "equations" => [],
+            )
+            raw["coupling"] = [Dict(
+                "type" => "variable_map", "from" => "S.h", "to" => "R.g", "transform" => "identity",
+            )]
+            errors = validate(load_string(JSON3.write(raw))).structural_errors
+            @test [(e.error_type, e.path) for e in errors] ==
+                [("undefined_variable", "/models/P/tests/0/assertions/0/reference")]
+
+            delete!(raw, "coupling")
+            g = raw["models"]["R"]["variables"]["g"]
+            g["shape"] = ["x"]
+            g["default"] = [1, 2, 3]
+            @test isempty(validate(load_string(JSON3.write(raw))).structural_errors)
         end
         # esm-spec §8 (esm 1.0.0): a data source is not a coupling endpoint or a
         # scoped-name root, so a `variable_map` whose `from` is owned by a
