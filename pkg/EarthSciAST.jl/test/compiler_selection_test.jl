@@ -290,6 +290,23 @@ end
             @test _csel_du(single) == [3.0]
             @test_throws TreeWalkError esm_problem(doc, (0.0, 1.0); model_name = "missing", compiler = c)
         end
+
+        # The mounted B shadows the top-level B when A reads B.x.
+        mktempdir() do dir
+            child = Dict(
+                "esm" => "2.0.0", "metadata" => Dict("name" => "Child"),
+                "models" => Dict("Child" => state(4.0))
+            )
+            write(joinpath(dir, "child.esm"), CSEL.JSON3.write(child))
+            a_model = state("B.x")
+            a_model["subsystems"] = Dict("B" => Dict("ref" => "child.esm"))
+            doc["models"] = Dict("A" => a_model, "B" => state(2.0))
+            for c in (:native, :interpreter)
+                a = esm_problem(doc, (0.0, 1.0); model_name = "A", compiler = c, base_path = dir)
+                @test Set(keys(a.var_map)) == Set(["A.x", "A.B.x"])
+                @test _csel_du(a)[a.var_map["A.B.x"]] == 4.0
+            end
+        end
     end
 
     # ── observed_field, native vs the interpreter oracle ────────────────────

@@ -160,10 +160,12 @@ function _select_problem_component(file::EsmFile, name::String)
     haskey(components, name) || throw(TreeWalkError("E_TREEWALK_NO_MODEL", name))
 
     root(n) = String(first(split(n, '.'; limit = 2)))
-    function expression_roots!(dst, expression, table = nothing)
+    members = _scoped_index(file).members
+    function expression_roots!(dst, expression, scope, table = nothing)
         expr = table === nothing ? expression : _tpl_augment(table, expression)
         for ref in _referenced_var_names(expr)
-            occursin('.', ref) && push!(dst, root(ref))
+            target = _resolve_scoped(members, scope, ref)
+            target === nothing || push!(dst, root(target))
         end
         return dst
     end
@@ -173,7 +175,7 @@ function _select_problem_component(file::EsmFile, name::String)
         end
         refs = Set{String}(root(n) for n in _coupling_referenced_systems(serialize_coupling_entry(entry)))
         foreach_expression(entry, "") do expr, _, _
-            expression_roots!(refs, expr)
+            expression_roots!(refs, expr, "")
         end
         return refs
     end
@@ -186,8 +188,10 @@ function _select_problem_component(file::EsmFile, name::String)
             component === nothing && continue
             kind = component isa Model ? "models" : "reaction_systems"
             table = _tpl_component_table(file, kind, n)
-            foreach_expression(component) do expr, _, site
-                site === :test_reference || expression_roots!(keep, expr, table)
+            _foreach_component(component, ""; scope = n) do owner, path, _, scope
+                foreach_expression(owner, path; subsystems = false) do expr, _, site
+                    site === :test_reference || expression_roots!(keep, expr, scope, table)
+                end
             end
             push!(visited, n)
         end
