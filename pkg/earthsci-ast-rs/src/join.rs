@@ -787,8 +787,8 @@ fn resolve_side(
     if let Some(shape) = var_shapes.get(key)
         && let [axis] = shape.as_slice()
     {
-        let sym = resolve_key(axis, declared, set_to_syms, pick, Via::ColumnAxis)?
-            .ok_or_else(|| {
+        let sym =
+            resolve_key(axis, declared, set_to_syms, pick, Via::ColumnAxis)?.ok_or_else(|| {
                 let mut sets: Vec<_> = set_to_syms.keys().copied().collect();
                 sets.sort_unstable();
                 CompileError::UnsupportedFeatureError {
@@ -1715,7 +1715,14 @@ mod tests {
         let declared = HashSet::from(["Rows", "r"]);
         let by_set = HashMap::from([("Other", vec!["Rows"]), ("Rows", vec!["r"])]);
         assert_eq!(
-            resolve_key("Rows", &declared, &by_set, Pick::Named("r"), Via::ColumnAxis).unwrap(),
+            resolve_key(
+                "Rows",
+                &declared,
+                &by_set,
+                Pick::Named("r"),
+                Via::ColumnAxis
+            )
+            .unwrap(),
             Some("r".into()),
         );
         assert_eq!(
