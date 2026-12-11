@@ -360,6 +360,8 @@ def validate(esm_file: EsmFile, *, base_path: str | None = None) -> ValidationRe
         # statically from this one document and mirrored into validate().
         _validate_coupling_units(esm_file, structural_errors)
 
+        _validate_variable_map_targets(esm_file, structural_errors)
+
         # 4c. The edges each `coupling_import` expands to (esm-spec §10.10.3) —
         # a mis-bound import is a bad edge, and the scoped-reference check MUST
         # see the expanded edges, not the opaque import entry.
@@ -1277,6 +1279,39 @@ def _validate_coupling_units(esm_file: EsmFile, structural_errors: list[Validati
             )
 
 
+def _validate_variable_map_targets(
+    esm_file: EsmFile, structural_errors: list[ValidationError]
+) -> None:
+    """Resolve inline variable_map targets against the loaded component tree."""
+    from .esm_types import VariableMapCoupling
+    from .structural_checks import declared_scoped_members
+
+    if esm_file.coupling_roles:
+        return
+    declared = declared_scoped_members(esm_file)
+    for i, coupling in enumerate(esm_file.coupling):
+        if not isinstance(coupling, VariableMapCoupling):
+            continue
+        target = coupling.to_var
+        if not target or target in declared:
+            continue
+        system, _, variable = target.rpartition(".")
+        structural_errors.append(
+            ValidationError(
+                path=f"/coupling/{i}/to",
+                message=f"variable_map target {target!r} does not name a declared variable",
+                code=ErrorCode.UNRESOLVED_SCOPED_REF.value,
+                details={
+                    "reference": target,
+                    "system": system,
+                    "variable": variable,
+                    "coupling_type": "variable_map",
+                    "endpoint": "to",
+                },
+            )
+        )
+
+
 def _validate_imported_coupling_edges(
     esm_file: EsmFile, structural_errors: list[ValidationError]
 ) -> None:
@@ -1295,12 +1330,8 @@ def _validate_imported_coupling_edges(
     missing library, an unbound role, ...) is left to flatten, which owns those
     §10.11 diagnostics.
 
-    BOTH endpoints are checked. The raw-dict walk is deliberately lenient about
-    ``to``; a library edge's ``to`` is not, because every other binding resolves
-    it at ``validate`` and this module's own flatten preflight
-    (:func:`earthsci_ast.flatten._check_variable_map_endpoints`) refuses a dead
-    one. Mirroring a flatten rule into the coded channel is what
-    :func:`_validate_coupling_units` already does.
+    Both endpoints are checked after expansion. Inline targets are checked by
+    :func:`_validate_variable_map_targets` against the same loaded document.
     """
     import copy
     import json as _json

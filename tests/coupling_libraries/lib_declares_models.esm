@@ -2,7 +2,7 @@
   "esm": "1.0.0",
   "metadata": {
     "name": "IllegalLibraryWithModels",
-    "description": "INVALID coupling library: declares `models`. A coupling library is nothing but roles + wiring (esm-spec 10.9 purity). Expected: coupling_library_illegal_payload."
+    "description": "INVALID coupling library: declares `models`. A coupling library is nothing but roles + wiring (esm-spec 10.9 purity). The missing model ref must not be followed. Expected: coupling_library_illegal_payload."
   },
   "coupling_roles": {
     "Fuel": { "description": "fuel-property source" },
@@ -12,7 +12,8 @@
     "StubModel": {
       "variables": { "x": { "type": "parameter", "units": "1", "default": 0.0 } },
       "equations": []
-    }
+    },
+    "UnresolvedModel": { "ref": "./missing_coupling_library_model.esm" }
   },
   "coupling": [
     { "type": "variable_map", "from": "Fuel.sigma", "to": "Spread.sigma", "transform": "param_to_var" }

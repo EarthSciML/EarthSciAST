@@ -42,6 +42,27 @@ fn a_unit_shift_scatter_lowers_without_a_tuple_list_or_a_box() {
     );
     assert_eq!(opcount(&prog, "SegReduce"), 0);
     assert_eq!(opcount(&prog, "Reduce"), 0);
+    assert_eq!(opcount(&prog, "Select"), 0);
+    assert!(
+        prog.fused
+            .iter()
+            .flat_map(|group| &group.micro)
+            .all(|op| !matches!(op, super::ir::MicroOp::Select { .. })),
+        "the aligned zero-ghost reads need no filter mask"
+    );
+}
+
+#[test]
+fn a_unit_shift_scatter_guards_reads_inside_a_wider_source() {
+    let mut doc = scatter_doc(
+        12,
+        json!({"op": "==", "args": ["j", {"op": "+", "args": ["i", 1]}]}),
+        json!({"op": "index", "args": ["u", "i"]}),
+    );
+    // The excluded second output cell would otherwise read u[1], which
+    // exists in the source even though i=1 is outside the contracted range.
+    doc["models"]["M"]["equations"][0]["rhs"]["ranges"]["i"] = json!([2, 11]);
+    ab_check(doc, -2.0, 2.0);
 }
 
 /// A pin that is not a unit shift takes the build-time scatter map: one

@@ -2081,7 +2081,13 @@ function _compile_faq_percell!(
     agg_gates = a.gates
     canonical = _has_equality_join(agg_gates)
     agg_filter = a.filter
+    # Inline before binding the enclosing loop indices. A producer inserted
+    # into the body can itself read one of those indices in a region value.
     resolved_obs = sc.resolved_obs
+    obs_memo = _SubMemo()
+    inline(e) = isempty(resolved_obs) ? e : _sub_preserving(e, resolved_obs, obs_memo)
+    rhs_body = inline(a.rhs_body)
+    filter_body = agg_filter === nothing ? nothing : inline(agg_filter)
     cs = sc.cs
     var_map = cs.var_map
     const_registry = cs.const_registry
@@ -2115,13 +2121,11 @@ function _compile_faq_percell!(
                 continue
             end
             # Substitute output loop vars into the RHS body.
-            sub_rhs_outer = _sub_preserving(a.rhs_body, idx_exprs)
+            sub_rhs_outer = _sub_preserving(rhs_body, idx_exprs)
 
             if isempty(contract_names)
                 # No contracted indices — standard unrolled-body path.
-                sub_rhs = isempty(resolved_obs) ? sub_rhs_outer :
-                    _sub_preserving(sub_rhs_outer, resolved_obs)
-                rhs_r = _resolve_in(cs, sub_rhs, cell_memo)
+                rhs_r = _resolve_in(cs, sub_rhs_outer, cell_memo)
                 push!(cell_entries, (idx, _compile_in(cs, rhs_r, cell_memo)))
             elseif contraction_loop
                 # Runtime contraction loop: compile the inner
@@ -2131,14 +2135,12 @@ function _compile_faq_percell!(
                 # bounds + no join/filter are guaranteed by the caller's gate; the
                 # loopability probe already passed, so a per-cell failure is a build
                 # invariant break (raised loudly, never silently miscompiled).
-                body2 = isempty(resolved_obs) ? sub_rhs_outer :
-                    _sub_preserving(sub_rhs_outer, resolved_obs)
                 pranges = [
                     _expand_int_range(contract_ranges[d])
                         for d in 1:length(contract_names)
                 ]
                 marker = _try_build_contraction_loop(
-                    body2, contract_names, pranges, rhs_oplus, rhs_zerobar,
+                    sub_rhs_outer, contract_names, pranges, rhs_oplus, rhs_zerobar,
                     _ResolveCtx(cs.array_var_info, var_map, const_registry, cs.pgather)
                 )
                 marker isa _Decline &&
@@ -2177,8 +2179,8 @@ function _compile_faq_percell!(
                 # carries this cell's (fixed) output-index substitution already,
                 # matching the hoisted `sub_rhs_outer`; the join binding seeds
                 # from this cell's `idx_env`.
-                filt_cell = agg_filter === nothing ? nothing :
-                    _sub_preserving(agg_filter, idx_exprs)
+                filt_cell = filter_body === nothing ? nothing :
+                    _sub_preserving(filter_body, idx_exprs)
                 cell_contract_iters = _window_iters(
                     cell_contract_iters, agg_filter,
                     contract_names, idx_names
@@ -2189,8 +2191,6 @@ function _compile_faq_percell!(
                     cell_contract_iters, agg_gates, filt_cell,
                     rhs_zerobar, idx_env
                 ) do term
-                    term = isempty(resolved_obs) ? term :
-                        _sub_preserving(term, resolved_obs)
                     rhs_r = _resolve_in(cs, term, cell_memo)
                     push!(k_nodes, _compile_in(cs, rhs_r, cell_memo))
                 end

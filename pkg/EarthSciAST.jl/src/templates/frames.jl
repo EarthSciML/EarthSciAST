@@ -219,7 +219,6 @@ function _tpl_elem_reads(tt::_TplTable, e::ASTExpr, memo::IdDict{OpExpr, ASTExpr
     r = get(memo, e, nothing)
     r === nothing || return r
     r = map_children(c -> _tpl_elem_reads(tt, c, memo), e)
-    r = _tpl_const_table_read(tt, r)
     if r.op == "index" && _tpl_structless(r) && length(r.args) >= 2 &&
             _tpl_is_call(r.args[1]) && !_tpl_is_elem(r.args[1]::OpExpr)
         info = _tpl_call_info(tt, (r.args[1]::OpExpr).name)
@@ -231,36 +230,26 @@ function _tpl_elem_reads(tt::_TplTable, e::ASTExpr, memo::IdDict{OpExpr, ASTExpr
     return r
 end
 
-# The literal `const` array a reference denotes when its template has no
-# parameters and its body is that literal (a lookup table, `duo_tile_map`);
-# `nothing` otherwise. One node per template, so every read of the table
-# shares it (one interned const array).
-function _tpl_const_table(tt::_TplTable, call)
-    (call isa OpExpr && _tpl_is_call(call) && !_tpl_is_elem(call)) || return nothing
-    memo = _tpl_memo(tt, nothing, :const_table, () -> Dict{String, Any}())
-    return get!(memo, call.name) do
-        def = try
-            _tpl_def(tt, call.name)
-        catch err
-            err isa ExpressionTemplateError || rethrow()
-            return nothing
-        end
-        (isempty(def.params) && def.closed !== nothing) || return nothing
-        b = def.closed.body
-        (b isa OpExpr && b.op == "const" && b.value isa AbstractVector && isempty(def.closed.free)) || return nothing
-        b
-    end
+# The shared literal a direct or referenced constant operand denotes.
+function _constant_operand(tt, operand)
+    operand isa OpExpr || return nothing
+    operand.op == "const" && return operand
+    tt === nothing && return nothing
+    (_tpl_is_call(operand) && !_tpl_is_elem(operand)) || return nothing
+    return _tpl_const_array_literal(tt, operand.name)
 end
 
-# `index(ref, s…)` of a reference that denotes a literal table
-# (`_tpl_const_table`) read as `index(<the literal>, s…)`: a constant, which
-# every phase reads as it reads an inline `const` array.
-function _tpl_const_table_read(tt::_TplTable, r::OpExpr)
-    (r.op == "index" && _tpl_structless(r) && length(r.args) >= 2) || return r
-    c = _tpl_const_table(tt, r.args[1])
-    c === nothing && return r
-    return reconstruct(r; args = ASTExpr[c, r.args[2:end]...])
+function _constant_operand(operand)
+    operand isa OpExpr || return nothing
+    operand.op == "const" && return operand
+    _tpl_is_call(operand) || return nothing
+    return _constant_operand(_build_templates(), operand)
 end
+
+_as_array_literal(literal) =
+    literal !== nothing && literal.value isa AbstractVector ? literal : nothing
+_constant_array_operand(tt, operand) = _as_array_literal(_constant_operand(tt, operand))
+_constant_array_operand(operand) = _as_array_literal(_constant_operand(operand))
 
 # `e` with every `broadcast` whose `fn` is admissible lowered to its operator
 # (tree_walk/build_equation_prep.jl `_lower_broadcast_node`).
@@ -510,8 +499,7 @@ function _tpl_structural_refs(tt::_TplTable, e::ASTExpr, memo::IdDict{OpExpr, AS
     r === nothing || return r
     r = map_children(c -> _tpl_structural_refs(tt, c, memo), e)
     if _tpl_is_call(r)
-        lit = _tpl_const_array_literal(tt, (r::OpExpr).name)
-        r = lit === nothing ? _tpl_structural_ref(tt, r::OpExpr) : lit
+        r = _tpl_structural_ref(tt, r::OpExpr)
     end
     memo[e] = r
     return r
@@ -1425,7 +1413,7 @@ function _tpl_call_walk!(tt::_TplTable, e::ASTExpr, cond::Bool, info::_TplCallIn
             # array argument (call.jl `_FwdArr`), or an inline `const` array,
             # which is part of the body (call.jl `_arr_arg_marker`).
             if s in inner.arrays
-                v isa OpExpr && v.op == "const" && v.value isa AbstractVector && continue
+                _constant_array_operand(tt, v) !== nothing && continue
                 (v isa VarExpr && _tpl_is_sentinel(v.name)) || return false
                 push!(info.arrays, v.name)
                 continue
@@ -1447,7 +1435,7 @@ function _tpl_call_walk!(tt::_TplTable, e::ASTExpr, cond::Bool, info::_TplCallIn
         base = e.args[1]
         if base isa VarExpr && _tpl_is_sentinel(base.name)
             push!(info.arrays, base.name)
-        elseif !(base isa OpExpr && base.op == "const" && base.value isa AbstractVector)
+        elseif _constant_array_operand(tt, base) === nothing
             return false
         end
         for j in 2:length(e.args)
@@ -1485,9 +1473,9 @@ end
 
 # A binding the build can pass as an array argument: a name (resolved to its
 # array when the call compiles) or an inline `const` array.
-_tpl_array_binding(v::ASTExpr) =
+_tpl_array_binding(tt::_TplTable, v::ASTExpr) =
     (v isa VarExpr && !occursin(_TPL_SENTINEL, v.name)) ||
-    (v isa OpExpr && v.op == "const" && v.value isa AbstractVector)
+    _constant_array_operand(tt, v) !== nothing
 
 # The form an array-valued `faq` must have for the build to read it as an array
 # over its output indices: no reduction (every range is an output index's),
@@ -1541,7 +1529,7 @@ end
 # own (`_tpl_buffered_array_expr`): not one it passes as it stands
 # (`_call_passable_array`) or reads lazily (`_tpl_array_expr`).
 _tpl_buffered_binding(b::ASTExpr, tt::_TplTable) =
-    b isa OpExpr && !_call_passable_array(b) && !_tpl_array_expr(b, tt) &&
+    b isa OpExpr && !_call_passable_array(tt, b) && !_tpl_array_expr(b, tt) &&
     _tpl_buffered_array_expr(b, tt)
 
 # The keys of the bindings of `call` that bind an array parameter (an explicit
@@ -1620,7 +1608,7 @@ function _tpl_compiles(tt::_TplTable, call::OpExpr)
         v === nothing && !(s in info.scalars || s in info.arrays || s in info.fixed) && continue
         v === nothing && return false
         if s in info.arrays
-            _tpl_array_binding(v) || _tpl_array_expr(v, tt) || _tpl_buffered_array_expr(v, tt) ||
+            _tpl_array_binding(tt, v) || _tpl_array_expr(v, tt) || _tpl_buffered_array_expr(v, tt) ||
                 return false
             continue
         end
@@ -1654,7 +1642,7 @@ function _tpl_compiles(tt::_TplTable, call::OpExpr)
     for s in info.arrays
         startswith(s, _TPL_FREE) || continue
         v = get(b, s, nothing)
-        v === nothing || _tpl_array_binding(v) || _tpl_array_expr(v, tt) ||
+        v === nothing || _tpl_array_binding(tt, v) || _tpl_array_expr(v, tt) ||
             _tpl_buffered_array_expr(v, tt) || return false
     end
     return true
@@ -1675,8 +1663,7 @@ function _tpl_inlinable(v::ASTExpr, tt::Union{Nothing, _TplTable} = nothing)
         return all(a -> _tpl_inlinable(a, tt), @view v.args[2:end])
     end
     # A read of an inline const table.
-    if v.op == "index" && _tpl_structless(v) && length(v.args) >= 2 && v.args[1] isa OpExpr &&
-            v.args[1].op == "const" && v.args[1].value isa AbstractVector
+    if v.op == "index" && _tpl_structless(v) && length(v.args) >= 2 && _constant_array_operand(tt, v.args[1]) !== nothing
         return all(a -> _tpl_inlinable(a, tt), @view v.args[2:end])
     end
     (v.op in _TPL_CALL_OPS && v.op != "const" && _tpl_structless(v)) || return false
@@ -1696,7 +1683,7 @@ function _tpl_inlinable_call(v::OpExpr, tt::_TplTable)
     for (k, x) in v.bindings
         s = _tpl_binding_sentinel(k)
         if s in info.arrays
-            _tpl_array_binding(x) || return false
+            _tpl_array_binding(tt, x) || return false
         elseif s in info.fixed
             continue
         elseif startswith(k, _TPL_OUT) || startswith(k, _TPL_LANE) || s in info.scalars

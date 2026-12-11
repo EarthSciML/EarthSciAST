@@ -70,8 +70,9 @@ function _eval_const_int(
             )
         )
         first = c[1]
-        if first isa OpExpr && first.op == "const" && first.value isa AbstractVector
-            arr, name = _intern_inline_const(first, const_arrays)
+        literal = _constant_array_operand(first)
+        if literal !== nothing
+            arr, name = _intern_inline_const(literal, const_arrays)
         else
             first isa VarExpr ||
                 throw(

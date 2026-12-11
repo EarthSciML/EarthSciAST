@@ -61,8 +61,8 @@ EarthSciAST._solve_problem(prob::EsmProblem, alg; kwargs...) =
 
 # Forwards every SymbolicIndexingInterface query to the `SymbolCache` through
 # `symbolic_container` and overrides only the lookups a name read goes through:
-# `is_variable`, `variable_index`, and `get_all_timeseries_indexes` (which a
-# read at a vector of times, such as a plot recipe's, classifies names with).
+# `is_variable`, `variable_index`, `observed` for expression reads, and
+# `get_all_timeseries_indexes` for classifying those reads by time series.
 # The exact name wins; a merged-away spelling is consulted only for a name the
 # cache does not carry. `variable_symbols` is NOT overridden, so the deleted
 # spelling is never listed as a variable of the system: resolving a read must
@@ -75,12 +75,37 @@ SII.symbolic_container(s::_MergedRenameIndex) = s.cache
 _resolve_merged(s::_MergedRenameIndex, sym) =
     (sym isa Symbol && !SII.is_variable(s.cache, sym)) ? get(s.renames, sym, sym) : sym
 _resolve_merged(s::_MergedRenameIndex, sym::AbstractArray) = map(x -> _resolve_merged(s, x), sym)
+_resolve_merged(s::_MergedRenameIndex, sym::Tuple) = map(x -> _resolve_merged(s, x), sym)
+
+_scoped_symbol(x) = nothing
+_scoped_symbol(x::Symbol) = x
+function _scoped_symbol(ex::Expr)
+    Meta.isexpr(ex, :., 2) || return nothing
+    prefix = _scoped_symbol(ex.args[1])
+    field = ex.args[2]
+    prefix === nothing && return nothing
+    field isa QuoteNode && field.value isa Symbol || return nothing
+    return Symbol(prefix, ".", field.value)
+end
+
+function _resolve_merged(s::_MergedRenameIndex, ex::Expr)
+    name = _scoped_symbol(ex)
+    if name !== nothing
+        target = _resolve_merged(s, name)
+        SII.is_variable(s.cache, target) && return target
+    end
+    return Expr(ex.head, map(x -> _resolve_merged(s, x), ex.args)...)
+end
+
 SII.is_variable(s::_MergedRenameIndex, sym) =
     SII.is_variable(s.cache, _resolve_merged(s, sym))
 SII.variable_index(s::_MergedRenameIndex, sym) =
     SII.variable_index(s.cache, _resolve_merged(s, sym))
 SII.get_all_timeseries_indexes(s::_MergedRenameIndex, sym) =
     SII.get_all_timeseries_indexes(s.cache, _resolve_merged(s, sym))
+
+SII.observed(s::_MergedRenameIndex, expr) =
+    SII.observed(s.cache, _resolve_merged(s, expr))
 
 function _symbol_cache(prob::EsmProblem)
     cached = prob.symcache[]

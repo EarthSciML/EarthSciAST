@@ -203,3 +203,63 @@ fn check_flag_passes_a_consistent_reaction_system() {
         "--check must report what it made of the reaction rates:\n{stdout}"
     );
 }
+
+#[test]
+fn validates_and_checks_units_for_files_and_recursive_directories() {
+    let temp = tempfile::tempdir().expect("create corpus");
+    let nested = temp.path().join("nested");
+    std::fs::create_dir(&nested).unwrap();
+    let good = nested.join("a_good.esm");
+    let bad = nested.join("z_bad.esm");
+    let valid = json!({
+        "esm": "2.0.0",
+        "metadata": { "name": "Good" },
+        "models": { "M": {
+            "variables": { "p": { "type": "parameter", "units": "1", "default": 1 } },
+            "equations": []
+        } }
+    });
+    std::fs::write(&good, valid.to_string()).unwrap();
+    std::fs::write(&bad, "malformed JSON").unwrap();
+    std::fs::write(nested.join("ignored.txt"), "malformed JSON").unwrap();
+
+    for flags in [&["validate"][..], &["units"][..], &["units", "--check"][..]] {
+        let out = Command::new(env!("CARGO_BIN_EXE_esm"))
+            .args(flags)
+            .arg(temp.path())
+            .arg(&good)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(!out.status.success(), "{flags:?} unexpectedly passed");
+        assert!(
+            stdout.contains(&format!("PASS  {}", good.display())),
+            "{stdout}"
+        );
+        assert!(
+            stdout.contains(&format!("FAIL  {}", bad.display())),
+            "{stdout}"
+        );
+        assert!(stdout.contains("TOTAL 1 passed, 1 failed"), "{stdout}");
+        assert!(!stdout.contains("ignored.txt"), "{stdout}");
+
+        let out = Command::new(env!("CARGO_BIN_EXE_esm"))
+            .current_dir(temp.path())
+            .args(flags)
+            .arg(".")
+            .arg(&good)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(!out.status.success(), "{flags:?} unexpectedly passed");
+        assert!(stdout.contains("TOTAL 1 passed, 1 failed"), "{stdout}");
+
+        let out = Command::new(env!("CARGO_BIN_EXE_esm"))
+            .args(flags)
+            .arg(&good)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{flags:?} failed: {:?}", out.stderr);
+        assert!(!String::from_utf8_lossy(&out.stdout).contains("TOTAL"));
+    }
+}
