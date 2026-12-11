@@ -1004,7 +1004,7 @@ function EarthSciAST._backend_observed_field(
     )
     want = get(prob.merged_renames, String(name), String(name))
     target = _mtk_resolve_field_name(b, prob, want, String(name))
-    cells = target isa AbstractVector ? target : [target]
+    cells = target isa AbstractVector ? last.(target) : [target]
     # The state set and the observed definitions are properties of the SYSTEM,
     # so they are built once for the whole read rather than once per cell — a
     # shaped field is thousands of cells on a real document.
@@ -1051,12 +1051,12 @@ function EarthSciAST._backend_observed_field(
     )
     values = Float64[Float64(v) for v in vals]
     shaped || return values
-    extents = target isa AbstractVector ? last(EarthSciAST._parse_cell_key(last(cells))) : Int[]
+    extents = target isa AbstractVector ? _mtk_observed_extents(target, name) : Int[]
     return EarthSciAST._shape_observed_values(values, extents)
 end
 
-# The name(s) to read: one for a scalar observed, the row-major cell list for a
-# shaped one. Raises the same `SimulateError` the native reader raises for a
+# The scalar name or the (coordinate, name) pairs of a shaped observed.
+# Raises the same `SimulateError` the native reader raises for a
 # name that is not a build-time-evaluable observed of this document.
 function _mtk_resolve_field_name(
         b::MTKCompiler, prob, want::String,
@@ -1134,8 +1134,30 @@ function _mtk_field_cells(b::MTKCompiler, stem::String)
         parsed[1] == stem || continue
         push!(hits, (parsed[2], nm))
     end
-    sort!(hits; by = first)          # row-major: last index varies fastest
-    return String[nm for (_, nm) in hits]
+    return sort!(hits; by = first)  # row-major: last index varies fastest
+end
+
+function _mtk_observed_extents(cells, name)
+    lo = copy(first(first(cells)))
+    hi = copy(lo)
+    for (indices, _) in cells
+        length(indices) == length(lo) || throw(
+            SimulateError(
+                "observed_field: '$name' has compiled cells of different ranks",
+                ERROR_CODES.ARRAY_SHAPE_MISMATCH
+            )
+        )
+        lo .= min.(lo, indices)
+        hi .= max.(hi, indices)
+    end
+    extents = hi .- lo .+ 1
+    prod(extents) == length(cells) || throw(
+        SimulateError(
+            "observed_field: '$name' does not cover a rectangular array",
+            ERROR_CODES.ARRAY_SHAPE_MISMATCH
+        )
+    )
+    return extents
 end
 
 # STATE DEPENDENCE, symbolically: the name of an unknown the observed equation
