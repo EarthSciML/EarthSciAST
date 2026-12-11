@@ -2347,6 +2347,11 @@ def _solve_engine(
 ) -> Solution:
     """Dispatch a resolved run onto its segmenting engine, under the problem's
     own compiler policy (installed by :func:`solve`)."""
+    output_times = (
+        _saveat_times(saveat, *prob.tspan)
+        if prob.engine in ("discrete_providers", "loaders")
+        else None
+    )
     if prob.engine == "discrete_providers":
         sol = _simulate_with_discrete_providers(
             prob.flat,
@@ -2361,8 +2366,9 @@ def _solve_engine(
             maxiters=maxiters,
             static_cache=prob.static_cache,
             seed=prob.segment_seed,
+            output_times=output_times,
         )
-        return _with_merged_renames(prob, _finish_segmented(sol, saveat, cb))
+        return _with_merged_renames(prob, _finish_segmented(sol, output_times, cb))
     if prob.engine == "loaders":
         sol = _simulate_with_loaders(
             prob.flat,
@@ -2377,8 +2383,9 @@ def _solve_engine(
             maxiters=maxiters,
             static_cache=prob.static_cache,
             seed=prob.segment_seed,
+            output_times=output_times,
         )
-        return _with_merged_renames(prob, _finish_segmented(sol, saveat, cb))
+        return _with_merged_renames(prob, _finish_segmented(sol, output_times, cb))
     if prob.engine == "array":
         return _with_merged_renames(
             prob,
@@ -2435,18 +2442,9 @@ def _with_merged_renames(prob: EsmProblem, sol: Solution) -> Solution:
     return sol
 
 
-def _finish_segmented(sol: Solution, saveat: Any, cb: Any) -> Solution:
-    """Apply the run-level ``saveat`` and callback to a cadence-segmented run.
-
-    The segmented pathways rebuild the right-hand side at every cadence
-    boundary and stitch the per-segment dense grids together, so there is no
-    single continuous interpolant to evaluate ``saveat`` against. The stitched
-    grid IS dense (the same point budget, spread across the segments), so the
-    requested times are read off it by linear interpolation — the same thing
-    every consumer of these trajectories already does.
-    """
-    if saveat is not None and sol.t.size:
-        want = _saveat_times(saveat, float(sol.t[0]), float(sol.t[-1]))
+def _finish_segmented(sol: Solution, want: np.ndarray | None, cb: Any) -> Solution:
+    """Select saved nodes from the stitched trajectory and run the callback."""
+    if want is not None and sol.t.size:
         y = np.empty((sol.y.shape[0], want.size), dtype=float)
         for i, row in enumerate(sol.y):
             y[i] = np.interp(want, sol.t, row)

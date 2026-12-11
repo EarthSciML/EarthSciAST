@@ -106,6 +106,67 @@ def test_parameter_overrides_reach_the_static_fields():
     assert observed_field(prob, "MogiModel.ur") == pytest.approx(2.0 * ur)
 
 
+@pytest.mark.parametrize("integrates", [False, True])
+def test_solve_exposes_each_cell_of_a_shaped_observed(integrates):
+    variables = {
+        "theta": {"type": "unknown", "shape": ["lev"]},
+        "baseline": {"type": "unknown", "shape": ["lev"]},
+        "scalar": {"type": "unknown"},
+    }
+    equations = [{"lhs": "baseline", "rhs": 3.0}, {"lhs": "scalar", "rhs": 4.0}]
+    if integrates:
+        variables["u"] = {"type": "unknown", "shape": ["lev"], "default": [1.0, 2.0, 3.0]}
+        equations.append({"lhs": {"op": "D", "args": ["u"], "wrt": "t"}, "rhs": 1.0})
+        equations.append({"lhs": "theta", "rhs": {"op": "*", "args": [2, "u"]}})
+    else:
+        equations.append({"lhs": "theta", "rhs": {"op": "+", "args": ["baseline", "t"]}})
+    document = {
+        "esm": "2.6.0",
+        "metadata": {"name": "observed_cell_trajectories"},
+        "index_sets": {"lev": {"kind": "interval", "size": 3}},
+        "models": {"M": {"variables": variables, "equations": equations}},
+    }
+    result = solve(esm_problem(document, (0.0, 1.0)), saveat=[0, 0.5, 1])
+
+    assert result.retcode is ReturnCode.Success, result.message
+    np.testing.assert_array_equal(result["M.scalar"], [4, 4, 4])
+    for i in range(1, 4):
+        np.testing.assert_array_equal(result[f"M.baseline[{i}]"], [3, 3, 3])
+        expected = 2 * (i + result.t) if integrates else 3 + result.t
+        np.testing.assert_allclose(result[f"M.theta[{i}]"], expected)
+
+
+@pytest.mark.parametrize("compiler", ["native", "interpreter"])
+def test_observed_faq_keeps_a_literal_singleton_axis(compiler):
+    document = {
+        "esm": "2.6.0",
+        "metadata": {"name": "SingletonObserved"},
+        "index_sets": {
+            "face": {"kind": "interval", "size": 1},
+            "column": {"kind": "interval", "size": 2},
+        },
+        "models": {"M": {
+            "variables": {
+                "u": {"type": "unknown", "shape": ["face", "column"], "default": [[1, 2]]},
+                "g": {"type": "unknown", "shape": ["face", "column"]},
+            },
+            "equations": [
+                {"lhs": {"op": "D", "args": ["u"], "wrt": "t"}, "rhs": 1},
+                {"lhs": "g", "rhs": {
+                    "op": "faq", "args": [], "output_idx": [1, "j"],
+                    "ranges": {"j": {"from": "column"}},
+                    "expr": {"op": "index", "args": ["u", 1, "j"]},
+                }},
+            ],
+        }},
+    }
+    result = solve(esm_problem(document, (0.0, 1.0), compiler=compiler), saveat=[0, 0.5, 1])
+
+    assert result.retcode is ReturnCode.Success, result.message
+    np.testing.assert_allclose(result["M.g[1,1]"], [1, 1.5, 2])
+    np.testing.assert_allclose(result["M.g[1,2]"], [2, 2.5, 3])
+
+
 @pytest.mark.parametrize("compiler,expected_engine", COMPILERS)
 def test_saveat_reads_the_same_under_both_compilers(compiler, expected_engine):
     """The stateless scalar and array engines use the same output grid."""

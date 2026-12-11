@@ -59,7 +59,7 @@ export interface CouplingImportOptions {
 /**
  * True when `raw` has the coupling-library-file FORM (top-level
  * `coupling_roles`, esm-spec §10.9). Presence of that key is the sole positive
- * identifier of the file kind; purity is checked separately at the import edge.
+ * identifier of the file kind; payload purity is checked separately.
  */
 export function isCouplingLibraryDoc(raw: unknown): boolean {
   return isObject(raw) && 'coupling_roles' in raw
@@ -382,6 +382,19 @@ function defaultLoadRef(ref: string, basePath: string): unknown {
 // Library validation + expansion
 // ---------------------------------------------------------------------------
 
+/** Enforce top-level payload purity both at load and at a coupling_import. */
+export function rejectImpureCouplingLibrary(doc: unknown, ref = '<root>'): void {
+  if (!isObject(doc) || !isCouplingLibraryDoc(doc)) return
+  for (const k of LIBRARY_FORBIDDEN_KEYS) {
+    if (k in doc) {
+      throw new EsmMachineryError(
+        ERROR_CODES.COUPLING_LIBRARY_ILLEGAL_PAYLOAD,
+        `coupling-library '${ref}' declares \`${k}\` — a coupling library is nothing but roles + wiring (esm-spec §10.9)`,
+      )
+    }
+  }
+}
+
 /**
  * Validate a resolved coupling-library document and expand one `coupling_import`
  * entry into its concrete edges, bound to `bind`. Raises the esm-spec §10.11
@@ -401,15 +414,7 @@ function expandOne(
   }
   const doc = lib as Record<string, unknown>
 
-  // Purity (esm-spec §10.9).
-  for (const k of LIBRARY_FORBIDDEN_KEYS) {
-    if (k in doc) {
-      throw new EsmMachineryError(
-        ERROR_CODES.COUPLING_LIBRARY_ILLEGAL_PAYLOAD,
-        `coupling-library '${ref}' declares \`${k}\` — a coupling library is nothing but roles + wiring (esm-spec §10.9)`,
-      )
-    }
-  }
+  rejectImpureCouplingLibrary(doc, ref)
 
   const roles = isObject(doc.coupling_roles) ? Object.keys(doc.coupling_roles) : []
   if (roles.length === 0) {

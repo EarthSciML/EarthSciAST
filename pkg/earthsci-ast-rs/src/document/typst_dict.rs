@@ -21,6 +21,7 @@
 //! consume a character, so the port recurses without it.
 
 use super::json::{JNum, Json, p_math};
+use super::limits::source_refused;
 use super::number;
 use super::strings::{parse_key, parse_quoted, print_key, quote, spaces};
 
@@ -127,13 +128,17 @@ enum Next {
 
 /// `TypstDict.pNext`.
 fn p_next(r: &[char]) -> Option<(Next, &[char])> {
-    match skip_ws(r) {
+    let r = skip_ws(r);
+    match r {
         [',', r1 @ ..] => match skip_ws(r1) {
             [')', r2 @ ..] => Some((Next::Close(true), r2)),
             r2 => Some((Next::More, r2)),
         },
         [')', r1 @ ..] => Some((Next::Close(false), r1)),
-        _ => None,
+        _ => {
+            source_refused(r, "expected `,` or `)` after a Typst value");
+            None
+        }
     }
 }
 
@@ -157,7 +162,7 @@ fn p_min(r: &[char]) -> Option<&[char]> {
 /// `TypstDict.pVal`: a value, at its first character.
 pub fn p_val(input: &[char]) -> Option<(Json, &[char])> {
     let _nest = super::limits::Nest::enter()?;
-    match input {
+    let value = match input {
         [] => None,
         ['(', r @ ..] => match p_min(skip_ws(r)) {
             Some(r1) => Some((Json::Num(JNum::Int(INT64_MIN)), r1)),
@@ -178,7 +183,14 @@ pub fn p_val(input: &[char]) -> Option<(Json, &[char])> {
             _ => None,
         },
         _ => number::parse(input).map(|(n, r)| (Json::Num(n), r)),
+    };
+    if value.is_none() {
+        source_refused(
+            input,
+            "expected a Typst value such as a number, string, array, or dictionary",
+        );
     }
+    value
 }
 
 /// `TypstDict.pParen`: after `(` and any whitespace.

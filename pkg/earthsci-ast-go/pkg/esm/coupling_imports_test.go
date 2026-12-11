@@ -614,6 +614,14 @@ func TestValidateCouplingLibraryRoleRefs(t *testing.T) {
 	}
 }
 
+func TestLoadCouplingLibraryRefusesComponentPayload(t *testing.T) {
+	path := filepath.Join("..", "..", "..", "..", "tests", "coupling_libraries", "lib_declares_models.esm")
+	_, err := LoadPath(path)
+	if code := couplingErrCode(t, err); code != CodeCouplingLibraryIllegalPayload {
+		t.Errorf("code = %q, want %q", code, CodeCouplingLibraryIllegalPayload)
+	}
+}
+
 // The shared corpus pins the standalone verdict too, not just an in-memory
 // document: tests/coupling_libraries/rothermel_fuel.esm must validate clean and
 // lib_unknown_role_edge.esm must name its undeclared role.
