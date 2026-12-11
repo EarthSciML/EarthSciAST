@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import logging as _logging
 import time as _time
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable
 
@@ -410,6 +410,7 @@ def _apply_initialization_system(
     param_values: dict[str, float],
     observed_scalars: dict[str, float],
     t0: float,
+    const_array_boundaries: Mapping[str, Sequence[str]] | None = None,
 ) -> dict[str, Any] | None:
     """Plan and apply the initialization system (esm-spec §11.4.3) on the
     initial state ``y0``, which already holds the defaults, the explicit
@@ -491,6 +492,7 @@ def _apply_initialization_system(
                 input_arrays=arrays,
                 t=t0,
                 observed_values=observed_scalars,
+                const_array_boundaries=const_array_boundaries,
             ),
             dtype=float,
         )
@@ -1376,6 +1378,7 @@ class _NumpyRhsBuild:
     # by a ``const`` array and the shaped parameters whose document-supplied
     # value is bound as an array. An ``index`` on one fails closed out of range.
     const_array_names: frozenset[str] = frozenset()
+    const_array_boundaries: Mapping[str, Sequence[str]] = field(default_factory=dict)
     # State-free observeds materialized ONCE at build (the const-geometry hoist):
     # ``static_observed`` scalars land in ``static_observed_values``, arrays in
     # ``static_derived_rings``; ``varying_observed`` is the (dependency-ordered)
@@ -1437,6 +1440,7 @@ def _resolve_field_ic(
     param_values: dict[str, float] | None = None,
     t0: float = 0.0,
     observed_values: dict[str, float] | None = None,
+    const_array_boundaries: Mapping[str, Sequence[str]] | None = None,
 ) -> np.ndarray:
     """Resolve a scoped-reference / array ``ic`` equation's whole initial field
     (esm-spec §11.4.1), shaped ``shape``. The right-hand side is evaluated ONCE,
@@ -1481,6 +1485,7 @@ def _resolve_field_ic(
                 input_arrays=loader_arrays,
                 t=t0,
                 observed_values=observed_values,
+                const_array_boundaries=const_array_boundaries,
             )
         except (NumpyInterpreterError, SimulationError, ValueError):
             # An expression the build-time interpreter cannot resolve (unresolved
@@ -1534,6 +1539,7 @@ def _eval_buildtime_field(
     input_arrays: dict[str, np.ndarray] | None = None,
     t: float = 0.0,
     observed_values: dict[str, float] | None = None,
+    const_array_boundaries: Mapping[str, Sequence[str]] | None = None,
 ) -> float | np.ndarray:
     """Evaluate a state-free build-time expression (grid geometry, §6.6.5
     analytic references) through the official NumPy interpreter. Array-
@@ -1566,6 +1572,8 @@ def _eval_buildtime_field(
         index_sets=dict(index_sets or {}),
         input_arrays=dict(input_arrays or {}),
         axis_valued_input_names=frozenset(input_arrays or {}),
+        const_array_names=frozenset(const_array_boundaries or {}),
+        const_array_boundaries=const_array_boundaries or {},
     )
     return _eval_expr(expr, ctx)
 
@@ -1774,6 +1782,7 @@ def _buildtime_observed_arrays(
     loader_arrays: dict[str, np.ndarray],
     index_sets: dict[str, Any] | None = None,
     t0: float = 0.0,
+    const_array_boundaries: Mapping[str, Sequence[str]] | None = None,
 ) -> tuple[dict[str, np.ndarray], dict[str, float]]:
     """Materialize the observeds an ``ic`` right-hand side reads, in the
     start-of-run scope (esm-spec §11.4.2; §6.6.5 "Build-time evaluation scope").
@@ -1827,6 +1836,7 @@ def _buildtime_observed_arrays(
                 input_arrays=scope,
                 t=t0,
                 observed_values=scalars,
+                const_array_boundaries=const_array_boundaries,
             )
         except (NumpyInterpreterError, SimulationError, ValueError, TypeError, KeyError):
             continue
@@ -1851,6 +1861,7 @@ def _fold_field_ics(
     param_values: dict[str, float] | None = None,
     t0: float = 0.0,
     observed_values: dict[str, float] | None = None,
+    const_array_boundaries: Mapping[str, Sequence[str]] | None = None,
 ) -> None:
     """Fold every scoped-reference / array ``ic`` equation into ``y0``
     (esm-spec §11.4.1), evaluating each right-hand side once as a whole field in
@@ -1891,6 +1902,7 @@ def _fold_field_ics(
                     input_arrays=loader_arrays,
                     t=t0,
                     observed_values=observed_values,
+                    const_array_boundaries=const_array_boundaries,
                 )
                 cells = target_cells(target, rhs, shapes, state_layout, index_sets)
                 _write_cells(y0, cells, box, f"ic({target})")
@@ -1904,6 +1916,7 @@ def _fold_field_ics(
             param_values=param_values,
             t0=t0,
             observed_values=observed_values,
+            const_array_boundaries=const_array_boundaries,
         )
         # The state vector is laid out row-major (`_linear_pos`: last index
         # fastest), which is NumPy's C order.
@@ -1918,6 +1931,7 @@ def resolve_scalar_ic(
     t0: float = 0.0,
     input_arrays: dict[str, np.ndarray] | None = None,
     observed_values: dict[str, float] | None = None,
+    const_array_boundaries: Mapping[str, Sequence[str]] | None = None,
 ) -> float:
     """Evaluate one 0-D ``ic`` equation's RHS to its scalar initial value.
 
@@ -1943,6 +1957,7 @@ def resolve_scalar_ic(
             input_arrays=input_arrays,
             t=t0,
             observed_values=observed_values,
+            const_array_boundaries=const_array_boundaries,
         )
     except (NumpyInterpreterError, SimulationError, ValueError) as err:
         raise SimulationError(
@@ -1966,6 +1981,7 @@ def _fold_scalar_ics(
     t0: float = 0.0,
     input_arrays: dict[str, np.ndarray] | None = None,
     observed_values: dict[str, float] | None = None,
+    const_array_boundaries: Mapping[str, Sequence[str]] | None = None,
 ) -> None:
     """Fold every 0-D ``ic`` equation into its ``y0`` slot (esm-spec §11.4),
     evaluated in the start-of-run scope (§11.4.2). A target that is not a state
@@ -1985,6 +2001,7 @@ def _fold_scalar_ics(
             t0=t0,
             input_arrays=input_arrays,
             observed_values=observed_values,
+            const_array_boundaries=const_array_boundaries,
         )
 
 
@@ -2179,6 +2196,27 @@ def _join_producer_nodes(equations: list[Any]) -> list[ExprNode]:
     ]
 
 
+def _const_input_boundaries(
+    policies: Mapping[str, Sequence[str]] | None, arrays: Mapping[str, Any]
+) -> dict[str, Sequence[str]]:
+    """Resolve unambiguous policy names and share them across array aliases."""
+    if not policies:
+        return {}
+    resolved: dict[str, Sequence[str]] = dict(policies)
+    by_array: dict[int, Sequence[str]] = {}
+    for key in sorted(policies, key=lambda name: (name not in arrays, name)):
+        matches = (
+            {id(arrays[key])} if key in arrays else
+            {id(value) for name, value in arrays.items() if name.endswith(f".{key}")}
+        )
+        if len(matches) == 1:
+            by_array.setdefault(matches.pop(), policies[key])
+    for name, value in arrays.items():
+        if (policy := by_array.get(id(value))) is not None:
+            resolved.setdefault(name, policy)
+    return resolved
+
+
 def _frontdoor_extents_and_members(
     flat: FlattenedSystem,
     ordered_observed: list[tuple[str, Expr]],
@@ -2188,6 +2226,7 @@ def _frontdoor_extents_and_members(
     total_size: int,
     factor_scope: dict[str, str],
     loader_arrays: dict[str, np.ndarray],
+    const_array_boundaries: Mapping[str, Sequence[str]] | None = None,
 ) -> tuple[dict[str, int], dict[str, list]]:
     """Run the value-invention front-door ONCE at setup and return the
     derived-index-set extents AND the derived-set MEMBERS (RFC §5.3 / §6.1;
@@ -2268,7 +2307,8 @@ def _frontdoor_extents_and_members(
 
     try:
         res = materialize_value_invention(
-            model_json, const_arrays, param_values, index_sets=flat.index_sets
+            model_json, const_arrays, param_values, index_sets=flat.index_sets,
+            const_array_boundaries=_const_input_boundaries(const_array_boundaries, const_arrays),
         )
         return dict(res.extents), dict(res.members)
     except ValueInventionError as exc:
@@ -2694,6 +2734,7 @@ def _partition_and_materialize_observeds(
     var_index_sets: dict[str, str] | None = None,
     element_types: dict[str, str] | None = None,
     const_array_names: frozenset[str] = frozenset(),
+    const_array_boundaries: Mapping[str, Sequence[str]] | None = None,
 ) -> tuple[list[tuple[str, Expr]], dict[str, float], dict[str, np.ndarray], dict[str, str]]:
     """Split the dependency-ordered observeds and materialize the static ones ONCE.
 
@@ -2762,6 +2803,7 @@ def _partition_and_materialize_observeds(
         if invariant_static:
             _inv_ctx = EvalContext(
                 const_array_names=const_array_names,
+                const_array_boundaries=const_array_boundaries or {},
                 state_layout=state_layout,
                 state_shapes=shapes,
                 param_values=param_values,
@@ -2802,6 +2844,7 @@ def _partition_and_materialize_observeds(
     if volatile_static:
         _vol_ctx = EvalContext(
             const_array_names=const_array_names,
+            const_array_boundaries=const_array_boundaries or {},
             state_layout=state_layout,
             state_shapes=shapes,
             param_values=param_values,
@@ -3022,6 +3065,7 @@ def _build_numpy_rhs(
     start_time: float | None = None,
     ic_loader_arrays: dict[str, np.ndarray] | None = None,
     refreshable_inputs: frozenset[str] = frozenset(),
+    const_array_boundaries: Mapping[str, Sequence[str]] | None = None,
 ) -> _NumpyRhsBuild:
     """Assemble the NumPy-interpreter RHS closure + state layout for a flattened
     array/PDE system. Shared by :func:`_simulate_with_numpy` (which integrates
@@ -3114,6 +3158,11 @@ def _build_numpy_rhs(
     # merge derived member-factor / gated-fetch arrays into this registry, and
     # `prepare` reads them back through the same object for its inspection fill.
     loader_arrays = {} if loader_arrays is None else loader_arrays
+    # Refresh mutates the provider registry between builds. Keep generated
+    # aliases in this segment's own scope so the next build sees fresh data
+    # and never mistakes an old alias for an independent fixed array.
+    if refreshable_inputs:
+        loader_arrays = dict(loader_arrays)
 
     # Layout: concatenate every state variable's flattened payload.
     state_layout: dict[str, slice] = {}
@@ -3372,6 +3421,7 @@ def _build_numpy_rhs(
             total_size,
             factor_scope,
             loader_arrays,
+            const_array_boundaries,
         )
         if static_cache is not None:
             static_cache["derived_extents"] = derived_extents
@@ -3470,6 +3520,12 @@ def _build_numpy_rhs(
     # over those, scalar or array, each evaluated once as a whole. An `ic` that
     # reads a state is refused there (`ic_reads_state`).
     ic_t0 = float(sample_time if start_time is None else start_time)
+    const_array_boundaries = _const_input_boundaries(const_array_boundaries, loader_arrays)
+    ic_boundaries = {
+        name: const_array_boundaries[name]
+        for name in const_param_names
+        if name in const_array_boundaries
+    }
     ic_data = dict(loader_arrays)
     if ic_loader_arrays:
         ic_data.update(ic_loader_arrays)
@@ -3481,6 +3537,7 @@ def _build_numpy_rhs(
         ic_data,
         index_sets=flat.index_sets,
         t0=ic_t0,
+        const_array_boundaries=ic_boundaries,
     )
     ic_scope_arrays = dict(ic_observed_arrays)
     ic_scope_arrays.update(ic_data)
@@ -3493,6 +3550,7 @@ def _build_numpy_rhs(
         index_sets=flat.index_sets,
         param_values=param_values,
         t0=ic_t0,
+        const_array_boundaries=ic_boundaries,
         observed_values=ic_observed_scalars,
     )
     # 0-D ``ic`` fold (esm-spec §11.4): a scalar state living in this array
@@ -3506,6 +3564,7 @@ def _build_numpy_rhs(
         index_sets=flat.index_sets,
         param_values=param_values,
         t0=ic_t0,
+        const_array_boundaries=ic_boundaries,
         input_arrays=ic_scope_arrays,
         observed_values=ic_observed_scalars,
     )
@@ -3534,6 +3593,7 @@ def _build_numpy_rhs(
         param_values=param_values,
         observed_scalars=ic_observed_scalars,
         t0=ic_t0,
+        const_array_boundaries=ic_boundaries,
     )
     # Only an ODE state needs a starting value; an unknown the build solves for
     # or eliminates takes it from its definition.
@@ -3570,6 +3630,7 @@ def _build_numpy_rhs(
             var_index_sets=var_index_sets,
             element_types=element_types,
             const_array_names=const_array_names,
+            const_array_boundaries=const_array_boundaries or {},
         )
     )
 
@@ -3595,6 +3656,7 @@ def _build_numpy_rhs(
     def rhs_function(t: float, y: np.ndarray) -> np.ndarray:
         ctx = EvalContext(
             const_array_names=const_array_names,
+            const_array_boundaries=const_array_boundaries or {},
             state_layout=state_layout,
             state_shapes=shapes,
             param_values=param_values,
@@ -3670,6 +3732,7 @@ def _build_numpy_rhs(
         input_arrays=loader_arrays,
         axis_valued_input_names=axis_valued_names,
         const_array_names=const_array_names,
+        const_array_boundaries=const_array_boundaries or {},
         varying_observed=varying_observed,
         static_observed_values=static_observed_values,
         static_derived_rings=static_derived_rings,
@@ -3775,6 +3838,7 @@ def observed_at_state(
     def _ctx() -> EvalContext:
         return EvalContext(
             const_array_names=build.const_array_names,
+            const_array_boundaries=build.const_array_boundaries,
             state_layout=build.state_layout,
             state_shapes=build.shapes,
             param_values=build.param_values,
@@ -3884,6 +3948,7 @@ def probe_output_time_observeds(
         return
     ctx = EvalContext(
         const_array_names=build.const_array_names,
+        const_array_boundaries=build.const_array_boundaries,
         state_layout=build.state_layout,
         state_shapes=build.shapes,
         param_values=build.param_values,
@@ -3961,10 +4026,12 @@ def _simulate_observeds_only(
     varying = _time_varying_observeds(ordered_observed, set(build.state_names))
     y_empty = np.zeros(0, dtype=float)
     const_array_names = build.const_array_names
+    const_array_boundaries = build.const_array_boundaries
 
     def _ctx(t: float) -> EvalContext:
         return EvalContext(
             const_array_names=const_array_names,
+            const_array_boundaries=const_array_boundaries or {},
             state_layout=build.state_layout,
             state_shapes=build.shapes,
             param_values=build.param_values,
@@ -4032,6 +4099,7 @@ def _simulate_with_numpy(
     maxiters: int | None = None,
     saveat: Any = None,
     callback: Any = None,
+    const_array_boundaries: Mapping[str, Sequence[str]] | None = None,
 ) -> Solution:
     """Integrate a flattened system containing array ops via the NumPy interpreter.
 
@@ -4063,6 +4131,7 @@ def _simulate_with_numpy(
                 parameters,
                 initial_conditions,
                 loader_arrays=loader_arrays,
+                const_array_boundaries=const_array_boundaries,
                 start_time=float(tspan[0]),
             )
             if inspect is not None:
@@ -4118,6 +4187,7 @@ def _simulate_with_numpy(
         if ordered_observed and y_out.size:
             try:
                 const_array_names = build.const_array_names
+                const_array_boundaries = build.const_array_boundaries
                 varying = _time_varying_observeds(ordered_observed, set(state_names))
                 if not varying:
                     # All observeds are constant along the trajectory: evaluate
@@ -4125,6 +4195,7 @@ def _simulate_with_numpy(
                     # the (dense) output nodes.
                     ctx = EvalContext(
                         const_array_names=const_array_names,
+                        const_array_boundaries=const_array_boundaries or {},
                         state_layout=state_layout,
                         state_shapes=shapes,
                         param_values=param_values,
@@ -4172,6 +4243,7 @@ def _simulate_with_numpy(
                     for j in range(t_out.size):
                         ctx = EvalContext(
                             const_array_names=const_array_names,
+                            const_array_boundaries=const_array_boundaries or {},
                             state_layout=state_layout,
                             state_shapes=shapes,
                             param_values=param_values,

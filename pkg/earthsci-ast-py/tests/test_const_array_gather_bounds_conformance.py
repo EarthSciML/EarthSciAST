@@ -110,6 +110,40 @@ def test_refreshed_problem_input_is_not_const() -> None:
     assert "E_TREEWALK_CONSTARRAY_OOB" not in result.message
 
 
+@pytest.mark.parametrize("compiler", ["native", "interpreter"])
+@pytest.mark.parametrize(("mode", "want"), [("periodic", 10.0), ("clamp", 40.0)])
+def test_fixed_problem_input_uses_its_declared_boundary(compiler, mode, want):
+    pytest.importorskip("scipy")
+    problem = esm_problem(
+        _supplied_column_problem(),
+        (0.0, 1.0),
+        compiler=compiler,
+        const_arrays={"M.p": np.array([10.0, 20.0, 30.0, 40.0])},
+        const_array_boundaries={"p": [mode]},
+    )
+    result = solve(problem, alg="RK45")
+    assert result.retcode is ReturnCode.Success, result.message
+    slot = next(i for i, name in enumerate(result.vars) if str(name).endswith("u[4]"))
+    assert result.y[slot, -1] == pytest.approx(want)
+
+
+def test_refreshed_input_alias_uses_the_current_segment():
+    from earthsci_ast.flatten import flatten
+    from earthsci_ast.simulation_array import _build_numpy_rhs
+
+    doc = json.loads((_ROOT / "fixtures" / "broadcast_parameter_1d_past_end.esm").read_text())
+    # Use an in-range gather so both scopes can build and exercise the aliases.
+    doc["models"]["M"]["equations"][0]["rhs"]["expr"]["args"][1] = "i"
+    flat = flatten(load_string(json.dumps(doc)))
+    loader_arrays = {"M.p": np.ones(4)}
+    first = _build_numpy_rhs(flat, {}, {}, loader_arrays, refreshable_inputs=frozenset({"M.p"}))
+    loader_arrays["M.p"] = np.full(4, 2.0)
+    second = _build_numpy_rhs(flat, {}, {}, loader_arrays, refreshable_inputs=frozenset({"M.p"}))
+    np.testing.assert_array_equal(first.input_arrays["p"], np.ones(4))
+    np.testing.assert_array_equal(second.input_arrays["p"], np.full(4, 2.0))
+    assert "p" not in second.const_array_names
+
+
 def _ctx(const_names: frozenset[str] = frozenset()) -> EvalContext:
     return EvalContext(
         state_layout={},

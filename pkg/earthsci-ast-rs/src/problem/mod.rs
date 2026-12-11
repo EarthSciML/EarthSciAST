@@ -641,6 +641,9 @@ pub struct ProblemOptions {
     /// Constant arrays injected into the build-time evaluation scope.
     #[cfg(not(target_arch = "wasm32"))]
     pub const_arrays: HashMap<String, ArrayD<f64>>,
+    /// Per-axis gather policy for fixed array inputs. Axes without a policy use
+    /// [`crate::BoundaryKind::Error`]. Refreshable inputs use ordinary gathers.
+    pub const_array_boundaries: HashMap<String, Vec<crate::BoundaryKind>>,
     /// Run the deterministic build pipeline (it is on automatically when
     /// `pushdown_rewrite` or `const_arrays` is set). Set, or with
     /// `pushdown_rewrite`, it consumes the CONST [`Self::providers`].
@@ -2011,7 +2014,7 @@ fn build_problem(
         )?;
         Rc::get_mut(c)
             .expect("the array compile is private until the Problem is built")
-            .register_fixed_arrays(fixed_arrays);
+            .register_fixed_arrays(fixed_arrays, &opts.const_array_boundaries);
     }
     // Keep only the ingested columns a caller asked to read back; the rest
     // (those the right-hand side took were moved, not copied) are dropped.

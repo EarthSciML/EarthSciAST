@@ -4923,6 +4923,7 @@ pub fn run_value_invention_with_params<S: std::hash::BuildHasher>(
         index_sets,
         caller_arrays,
         &params,
+        &HashMap::new(),
         crate::operator_refs::Instances::empty(),
     )
 }
@@ -4935,6 +4936,7 @@ pub(crate) fn run_value_invention_in_scope<S: std::hash::BuildHasher>(
     index_sets: &HashMap<String, IndexSet>,
     caller_arrays: Option<&HashMap<String, ArrayD<f64>, S>>,
     params: &HashMap<String, f64>,
+    boundaries: &HashMap<String, Vec<BoundaryKind>>,
     ops: &crate::operator_refs::Instances,
 ) -> Result<ValueInventionResult, CompileError> {
     let own = collect_const_factor_arrays(model);
@@ -4942,7 +4944,7 @@ pub(crate) fn run_value_invention_in_scope<S: std::hash::BuildHasher>(
         Some(caller) => Factors::overlaid(&own, caller),
         None => Factors::of(&own),
     };
-    invent_values(model, index_sets, &factors, params, &HashMap::new(), ops).map_err(|e| {
+    invent_values(model, index_sets, &factors, params, boundaries, ops).map_err(|e| {
         // A NaN key or join column already names its column (esm-spec §9.6.6).
         match e.code {
             Some(code) => CompileError::ValueInventionRefused {
@@ -5021,7 +5023,14 @@ fn materialize_derived_extents(
         None => {
             let factors = value_invention_factors(model, index_sets, caller_arrays);
             let params = collect_scalar_params(model, &HashMap::new());
-            match run_value_invention_in_scope(model, index_sets, Some(&factors), &params, ops) {
+            match run_value_invention_in_scope(
+                model,
+                index_sets,
+                Some(&factors),
+                &params,
+                &HashMap::new(),
+                ops,
+            ) {
                 Ok(result) => {
                     out.member_factors =
                         member_factor_columns(index_sets, &result.member_ids(), caller_arrays);
