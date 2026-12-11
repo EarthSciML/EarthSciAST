@@ -475,9 +475,9 @@ EA_LIS.provider_sample(::_InlineTestCadencedColumn, t::Real) =
                 ctx = EA_LIS._obs_ctx(prob), problem = prob, forcing_time
             )
         end
-        @test check(Assertion("v_total", 0.0, 15.0)) == 15.0
-        @test check(Assertion("m_val", 0.0, 1.0; coords = Dict("rows" => 1))) == 1.0
-        @test check(Assertion("v_total", 1.0, 23.0)) == 23.0
-        @test check(Assertion("v_total", 0.0, 15.0)) == 15.0
+        @test check(EA_LIS.Assertion("v_total", 0.0, 15.0)) == 15.0
+        @test check(EA_LIS.Assertion("m_val", 0.0, 1.0; coords = Dict("rows" => 1))) == 1.0
+        @test check(EA_LIS.Assertion("v_total", 1.0, 23.0)) == 23.0
+        @test check(EA_LIS.Assertion("v_total", 0.0, 15.0)) == 15.0
     end
 end
