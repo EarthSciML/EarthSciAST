@@ -3264,7 +3264,7 @@ impl Bail {
 /// One storage bucket of the slab: several slots may share it (recycling).
 #[derive(Clone, Debug)]
 pub(crate) struct StorageDesc {
-    /// Element count (1 for scalars).
+    /// Capacity in elements, large enough for every slot that uses it.
     pub elems: usize,
     /// Flat `f64` offset within the slab.
     pub offset: usize,
