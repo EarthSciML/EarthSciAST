@@ -2331,6 +2331,17 @@
     "is_valid": false,
     "notes": "Issue #396: two levels of template references still read only the position. The matching valid control gathers the member inside the innermost template."
   },
+  "ragged_values_factor_collision.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/models/RaggedFactorCollision/equations/3/rhs",
+        "code": "ragged_values_not_gathered"
+      }
+    ],
+    "is_valid": false,
+    "notes": "Issue #397. The subtree's mesh.parentMember is a separate factor and its suffix does not satisfy the local parentMember gather."
+  },
   "ragged_values_not_gathered.esm": {
     "schema_errors": [],
     "structural_errors": [

@@ -128,6 +128,21 @@ def test_ragged_range_with_the_values_gather_is_valid() -> None:
     assert result.is_valid
 
 
+def test_ragged_gather_follows_an_observed_alias_chain() -> None:
+    fixture = VALID_DIR / "faq" / "ragged_member_gather_alias.esm"
+
+    assert validate_text(fixture.read_text()).is_valid
+
+
+def test_ragged_gather_distinguishes_local_and_scoped_factors() -> None:
+    fixture = INVALID_DIR / "faq" / "ragged_values_factor_collision.esm"
+    result = validate_text(fixture.read_text())
+
+    assert [(e.code, e.path) for e in result.structural_errors] == [
+        ("ragged_values_not_gathered", "/models/RaggedFactorCollision/equations/3/rhs")
+    ]
+
+
 def test_faq_filter_reading_a_shaped_variable_bare_is_rejected() -> None:
     """Issue #441: a ``faq`` filter naming a shaped variable bare. With two
     output indices Rust's reference ignored it silently and this binding's

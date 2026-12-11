@@ -1185,7 +1185,14 @@ export function validateRaggedValuesGathered(
     string,
     { kind?: string; offsets?: string; values?: string }
   >
-  if (Object.keys(registry).length === 0) return errors
+  if (!Object.values(registry).some((entry) => entry.kind === 'ragged')) return errors
+  const owner = modelPath
+    .split('/')
+    .filter((_, i) => i >= 2 && i % 2 === 0)
+    .join('.')
+  const localName = (name: string) =>
+    name.startsWith(`${owner}.`) ? name.slice(owner.length + 1) : name
+  const aliases = observedDefinitions(model, { bareOnly: true })
   forEachExpressionScope(model, modelPath, (scope) => {
     for (const site of scope) {
       for (const agg of collectAggregates(site.expr)) {
@@ -1193,17 +1200,33 @@ export function validateRaggedValuesGathered(
         const body = [agg.expr, agg.filter].filter((part) => part !== undefined)
         if (body.some(containsTemplateReference)) continue
         const refs = new Set<string>()
-        for (const part of body) {
-          for (const ref of extractVariableReferences(part as Expression)) refs.add(ref)
-        }
+        const pending: string[] = []
         const ranges = agg.ranges as Record<string, unknown>
+        for (const part of body) {
+          for (const ref of extractVariableReferences(part as Expression)) {
+            if (!Object.hasOwn(ranges, ref)) pending.push(localName(ref))
+          }
+        }
+        while (pending.length > 0) {
+          const ref = pending.pop()!
+          if (refs.has(ref)) continue
+          refs.add(ref)
+          const original = aliases.get(ref)
+          if (typeof original === 'string') pending.push(localName(original))
+        }
         for (const sym of Object.keys(ranges).sort()) {
           const setName = rangeIndexSetName(ranges[sym])
           if (setName === undefined) continue
           const entry = registry[setName]
           if (!entry || entry.kind !== 'ragged' || typeof entry.values !== 'string') continue
           const values = entry.values
-          if ([...refs].some((ref) => ref === values || ref.endsWith(`.${values}`))) continue
+          const localValues = localName(values)
+          if (
+            refs.has(localValues) ||
+            (!Object.hasOwn(model.variables ?? {}, localValues) &&
+              [...refs].some((ref) => ref.endsWith(`.${localValues}`)))
+          )
+            continue
           const of = (ranges[sym] as { of?: unknown }).of
           const parent = Array.isArray(of) && of.length > 0 ? of.join(', ') : '<parent>'
           errors.push({

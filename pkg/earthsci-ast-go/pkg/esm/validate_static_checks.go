@@ -106,6 +106,23 @@ func (s *structuralScan) validateModelStaticAggregateChecks(modelName string, mo
 			varShapes[varName] = *v.Shape
 		}
 	}
+	aliases := make(map[string]string)
+	if s.file != nil {
+		for _, set := range s.file.IndexSets {
+			if set.Kind != "ragged" {
+				continue
+			}
+			states := odeStateSet(model)
+			for _, equation := range model.Equations {
+				name, bare := equation.LHS.(string)
+				rhs, direct := equation.RHS.(string)
+				if v, declared := model.Variables[name]; bare && direct && declared && v.Type == VarTypeUnknown && !states[name] {
+					aliases[name] = rhs
+				}
+			}
+			break
+		}
+	}
 	checkField := func(fieldPath string, expr Expression) {
 		walkOperatorNodes(expr, func(node ExprNode) {
 			if node.Op != opAggregate {
@@ -114,7 +131,7 @@ func (s *structuralScan) validateModelStaticAggregateChecks(modelName string, mo
 			s.checkAggregateJoinKeys(node, fieldPath, modelName, seen)
 			s.checkAggregateJoinSides(node, varShapes, fieldPath, modelName, seen)
 			s.checkAggregateUndefinedIndexSet(node, fieldPath, modelName, seen)
-			s.checkAggregateRaggedValuesGathered(node, fieldPath, modelName, seen)
+			s.checkAggregateRaggedValuesGathered(node, model, aliases, fieldPath, modelName, seen)
 			s.checkAggregateRelationalInContinuous(node, stateVars, fieldPath, modelName, seen)
 		})
 	}
@@ -407,16 +424,36 @@ func containsTemplateReference(expr Expression) bool {
 // for a body that still holds a template reference, which may do the gather out
 // of sight. A set the document does not declare is left to the build, as
 // checkAggregateUndefinedIndexSet does.
-func (s *structuralScan) checkAggregateRaggedValuesGathered(node ExprNode, fieldPath, modelName string, seen map[string]bool) {
+func (s *structuralScan) checkAggregateRaggedValuesGathered(
+	node ExprNode,
+	model *Model,
+	aliases map[string]string,
+	fieldPath, modelName string,
+	seen map[string]bool,
+) {
 	if s.file == nil || len(s.file.IndexSets) == 0 || len(node.Ranges) == 0 || isValueInventionFAQ(node) {
 		return
 	}
 	if containsTemplateReference(node.Expr) || containsTemplateReference(node.Filter) {
 		return
 	}
+	direct := make(map[string]bool)
+	collectStringLeaves(node.Expr, direct)
+	collectStringLeaves(node.Filter, direct)
 	refs := make(map[string]bool)
-	collectStringLeaves(node.Expr, refs)
-	collectStringLeaves(node.Filter, refs)
+	for ref := range direct {
+		if _, bound := node.Ranges[ref]; bound {
+			continue
+		}
+		for ref != "" {
+			ref = strings.TrimPrefix(ref, modelName+".")
+			if refs[ref] {
+				break
+			}
+			refs[ref] = true
+			ref = aliases[ref]
+		}
+	}
 	for _, rangeKey := range sortedKeys(node.Ranges) {
 		name := rangeFromName(node.Ranges[rangeKey])
 		if name == "" {
@@ -427,9 +464,11 @@ func (s *structuralScan) checkAggregateRaggedValuesGathered(node ExprNode, field
 			continue
 		}
 		values := *iset.Values
+		localValues := strings.TrimPrefix(values, modelName+".")
+		_, local := model.Variables[localValues]
 		gathered := false
 		for ref := range refs {
-			if ref == values || strings.HasSuffix(ref, "."+values) {
+			if ref == localValues || (!local && strings.HasSuffix(ref, "."+localValues)) {
 				gathered = true
 				break
 			}

@@ -397,7 +397,13 @@ def _contains_template_reference(expr: Any) -> bool:
 
 
 def _ragged_ranges_missing_values_gather(
-    agg: dict[str, Any], index_sets: dict[str, Any], *, instance: bool = False
+    agg: dict[str, Any],
+    index_sets: dict[str, Any],
+    variables: dict[str, Any],
+    aliases: dict[str, str],
+    scope: str,
+    *,
+    instance: bool = False,
 ) -> list[dict[str, Any]]:
     """Every range of ``agg`` over a declared ``kind: "ragged"`` index set whose
     ``values`` array the body (``expr`` / ``filter``) never reads.
@@ -415,6 +421,15 @@ def _ragged_ranges_missing_values_gather(
         return []
     visited = set() if instance else None
     refs = _bare_string_leaves(body[0], visited) | _bare_string_leaves(body[1], visited)
+    pending = [ref.removeprefix(scope + ".") for ref in refs if ref not in ranges]
+    refs = set()
+    while pending:
+        ref = pending.pop()
+        if ref in refs:
+            continue
+        refs.add(ref)
+        if ref in aliases:
+            pending.append(aliases[ref].removeprefix(scope + "."))
     found: list[dict[str, Any]] = []
     for sym in sorted(ranges):
         spec = ranges[sym]
@@ -425,7 +440,10 @@ def _ragged_ranges_missing_values_gather(
         values = entry.get("values")
         if not isinstance(values, str):
             continue
-        if any(ref == values or ref.endswith("." + values) for ref in refs):
+        local_values = values.removeprefix(scope + ".")
+        if local_values in refs or (
+            local_values not in variables and any(ref.endswith("." + local_values) for ref in refs)
+        ):
             continue
         of = spec.get("of")
         found.append(
@@ -498,10 +516,11 @@ def _check_aggregate_semantics(data: dict[str, Any], errors: list, *, template_s
     # peers), which is where the typo-catching value actually lives. A document
     # that DOES declare a registry is resolved against it, unchanged.
     check_index_sets = bool(index_sets)
-    if template_sites is not None and not any(
+    has_ragged_sets = any(
         isinstance(entry, dict) and entry.get("kind") == "ragged"
         for entry in index_sets.values()
-    ):
+    )
+    if template_sites is not None and not has_ragged_sets:
         return
     seen: set[tuple[str, str]] = set()
 
@@ -512,6 +531,13 @@ def _check_aggregate_semantics(data: dict[str, Any], errors: list, *, template_s
         errors.append((code, pointer, message, details))
 
     for mname, m, top in _models_and_subsystems(data):
+        variables = m.get("variables") or {}
+        aliases = {
+            name: rhs
+            for name, rhs in observed_definitions(m, bare_only=True).items()
+            if isinstance(rhs, str)
+        } if has_ragged_sets else {}
+        scope = mname.replace("/subsystems/", ".")
         # The unknowns the solver integrates or solves for -- DERIVED from the
         # equations (esm-spec §6.3.1). An observed unknown is eliminable, so it
         # is not a "state" for the purposes of the continuous-relational guard.
@@ -592,9 +618,14 @@ def _check_aggregate_semantics(data: dict[str, Any], errors: list, *, template_s
                 # the POSITION k in 1..offsets[parent], never a member (esm-spec
                 # §4.3.1), so a body that never reads the set's `values` array
                 # reads positions -- a plausible wrong number (issue #259).
-                for miss in _ragged_ranges_missing_values_gather(
-                    agg, index_sets, instance=template_sites is not None
-                ):
+                missing = (
+                    _ragged_ranges_missing_values_gather(
+                        agg, index_sets, variables, aliases, scope,
+                        instance=template_sites is not None,
+                    )
+                    if has_ragged_sets else []
+                )
+                for miss in missing:
                     parent = ", ".join(miss["of"]) or "<parent>"
                     emit(
                         RAGGED_VALUES_NOT_GATHERED,
