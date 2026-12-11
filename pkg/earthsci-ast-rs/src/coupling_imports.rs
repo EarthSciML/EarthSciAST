@@ -19,7 +19,7 @@
 //! stable §10.11 codes so they are machine-checkable across bindings.
 
 use crate::diagnostic::{DiagnosticError, codes, err};
-use crate::types::{CouplingEntry, EsmFile};
+use crate::types::{CouplingEntry, EsmFile, ExpressionNode};
 use serde_json::Value;
 use std::collections::HashSet;
 
@@ -127,20 +127,7 @@ fn rewrite_expr(expr: &mut Value, f: &dyn Fn(&str) -> String) {
             *s = f(s);
         }
         Value::Object(node) => {
-            if let Some(Value::Array(args)) = node.get_mut("args") {
-                for a in args.iter_mut() {
-                    rewrite_expr(a, f);
-                }
-            }
-            // `apply_expression_template` bindings VALUES are free-variable
-            // targets (esm-spec §10.10.2) — Expressions in their own right.
-            if node.get("op").and_then(|o| o.as_str()) == Some("apply_operator")
-                && let Some(Value::Object(b)) = node.get_mut("bindings")
-            {
-                for (_, bv) in b.iter_mut() {
-                    rewrite_expr(bv, f);
-                }
-            }
+            ExpressionNode::for_each_raw_child_mut(node, &mut |child| rewrite_expr(child, f));
         }
         _ => {}
     }
@@ -349,7 +336,9 @@ fn default_load_ref(ref_str: &str, base_path: &str) -> Result<Value, DiagnosticE
 // ---------------------------------------------------------------------------
 
 /// The role references and declarations of a standalone library (esm-spec §10.9).
-pub(crate) fn coupling_library_role_errors(file: &EsmFile) -> Vec<crate::validate::StructuralError> {
+pub(crate) fn coupling_library_role_errors(
+    file: &EsmFile,
+) -> Vec<crate::validate::StructuralError> {
     use crate::validate::{StructuralError, StructuralErrorCode};
 
     let Some(roles) = &file.coupling_roles else {

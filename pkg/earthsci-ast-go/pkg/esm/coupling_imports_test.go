@@ -635,12 +635,14 @@ func TestValidateCouplingLibraryRefusesUnusedRole(t *testing.T) {
 // lib_unknown_role_edge.esm must name its undeclared role.
 func TestValidateCouplingLibraryCorpusStandalone(t *testing.T) {
 	corpus := filepath.Join("..", "..", "..", "..", "tests", "coupling_libraries")
-	good, err := os.ReadFile(filepath.Join(corpus, "rothermel_fuel.esm"))
-	if err != nil {
-		t.Fatalf("read rothermel_fuel.esm: %v", err)
-	}
-	if r := ValidateText(string(good)); !r.IsValid || len(r.StructuralErrors) != 0 {
-		t.Fatalf("a well-formed corpus library must validate clean, got %+v", r.StructuralErrors)
+	for _, name := range []string{"rothermel_fuel.esm", "lib_role_in_faq_body.esm"} {
+		good, err := os.ReadFile(filepath.Join(corpus, name))
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		if r := ValidateText(string(good)); !r.IsValid || len(r.StructuralErrors) != 0 {
+			t.Fatalf("%s must validate standalone, got %+v", name, r.StructuralErrors)
+		}
 	}
 
 	bad, err := os.ReadFile(filepath.Join(corpus, "lib_unknown_role_edge.esm"))

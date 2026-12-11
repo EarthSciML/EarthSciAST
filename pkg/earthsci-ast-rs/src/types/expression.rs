@@ -846,6 +846,27 @@ macro_rules! expr_child_visit {
         }
     };
 
+    // The raw JSON walker preserves authored wire fields while visiting the
+    // same expression children before the node is deserialized.
+    (@json array, $node:ident, $f:ident, $field:ident) => {
+        if let Some(items) = $node.get_mut(stringify!($field)).and_then(serde_json::Value::as_array_mut) {
+            items.iter_mut().for_each(&mut *$f);
+        }
+    };
+    (@json opt_array, $node:ident, $f:ident, $field:ident) => {
+        expr_child_visit!(@json array, $node, $f, $field);
+    };
+    (@json scalar, $node:ident, $f:ident, $field:ident) => {
+        if let Some(child) = $node.get_mut(stringify!($field)) {
+            $f(child);
+        }
+    };
+    (@json map, $node:ident, $f:ident, $field:ident) => {
+        if let Some(children) = $node.get_mut(stringify!($field)).and_then(serde_json::Value::as_object_mut) {
+            children.values_mut().for_each(&mut *$f);
+        }
+    };
+
     // any_child: a short-circuiting bool per field (the OR result is
     // order-independent, so maps need not be sorted here).
     (@any array, $node:tt, $f:ident, $field:ident) => {
@@ -919,6 +940,14 @@ macro_rules! expr_children {
             /// field set in the same deterministic order.
             pub fn for_each_child_mut(&mut self, f: &mut impl FnMut(&mut Expr)) {
                 $( expr_child_visit!(@each_mut $shape, self, f, $field); )*
+            }
+
+            /// Visit the same expression children in the operator's raw wire object.
+            pub(crate) fn for_each_raw_child_mut(
+                node: &mut serde_json::Map<String, serde_json::Value>,
+                f: &mut impl FnMut(&mut serde_json::Value),
+            ) {
+                $( expr_child_visit!(@json $shape, node, f, $field); )*
             }
 
             /// Short-circuiting predicate over the same child set as

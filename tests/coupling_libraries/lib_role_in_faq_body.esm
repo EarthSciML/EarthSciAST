@@ -1,0 +1,26 @@
+{
+  "esm": "1.1.0",
+  "metadata": { "name": "CouplingRoleInFaqBody" },
+  "coupling_roles": { "Source": {}, "Target": {}, "Weights": {} },
+  "coupling": [
+    {
+      "type": "variable_map",
+      "from": "Source.x",
+      "to": "Target.y",
+      "transform": {
+        "op": "*",
+        "args": [
+          "Source.x",
+          {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "reduce": "+",
+            "ranges": { "i": [1, 1] },
+            "expr": "Weights.w"
+          }
+        ]
+      }
+    }
+  ]
+}
