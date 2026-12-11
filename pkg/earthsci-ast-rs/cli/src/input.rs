@@ -85,8 +85,9 @@ pub(crate) fn collect_esm_files(
 /// RECURSIVELY (matching the Julia runner's `discover_esm_files`, which has no
 /// non-recursive mode), any other path is taken as named — including one that
 /// does not exist, which then surfaces as a load ERROR naming it rather than
-/// vanishing from the run. Globally sorted and deduplicated, so overlapping
-/// arguments run each file exactly once.
+/// vanishing from the run. Equivalent current-directory spellings feed the
+/// same paths to the loader. Inputs are globally sorted and deduplicated, so
+/// overlapping arguments run each file exactly once.
 pub(crate) fn discover_inputs(
     paths: &[PathBuf],
 ) -> Result<Vec<PathBuf>, Box<dyn std::error::Error>> {
@@ -96,6 +97,14 @@ pub(crate) fn discover_inputs(
             collect_esm_files(path, true, &mut out)?;
         } else {
             out.push(path.clone());
+        }
+    }
+    // A walk from `.` adds a leading `./` that several named subtrees do not
+    // have. Strip only that component so the two invocations load the same
+    // paths without changing how symlinks and `..` resolve.
+    for path in &mut out {
+        if let Ok(relative) = path.strip_prefix(".") {
+            *path = relative.to_path_buf();
         }
     }
     out.sort();
