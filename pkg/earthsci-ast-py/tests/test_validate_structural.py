@@ -1415,6 +1415,7 @@ class TestInlineTestStaticChecks:
             "assertion_rank_mismatch_pointwise_on_shaped.esm",
             "assertion_rank_mismatch_reduce_on_scalar.esm",
             "reference_mentions_time.esm",
+            "reference_mentions_renamed_time.esm",
         ],
     )
     def test_fixture_reports_exactly_its_pin(self, fixture_name):

@@ -12,6 +12,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::structural::independent_variable;
 use crate::types::HasSubsystems;
 use crate::validate::{StructuralError, StructuralErrorCode};
 use crate::{EsmFile, Expr, Model, ModelTest};
@@ -273,6 +274,7 @@ fn check_tests(
     declared: &DeclaredNames,
     errors: &mut Vec<StructuralError>,
 ) {
+    let independent = independent_variable(file);
     for (ti, test) in tests.iter().enumerate() {
         let base = format!("{component_path}/tests/{ti}");
         if declared.complete {
@@ -318,7 +320,7 @@ fn check_tests(
             let pointer = format!("{base}/assertions/{ai}");
             if let Some(crate::types::AssertionReference::Expression(reference)) =
                 &assertion.reference
-                && mentions_free(reference, "t")
+                && mentions_free(reference, &independent)
             {
                 let shape = if let Some((head, local)) = bare.rsplit_once('.') {
                     declared_shape(file, &format!("{owner}.{head}"), local)
@@ -327,12 +329,13 @@ fn check_tests(
                 } else {
                     shapes.get(bare).map(|s| s.to_vec())
                 };
-                if shape.is_some_and(|axes| !axes.iter().any(|axis| axis == "t")) {
+                if shape.is_some_and(|axes| !axes.contains(&independent)) {
                     errors.push(StructuralError {
                         path: format!("{pointer}/reference"),
                         code: StructuralErrorCode::ReferenceMentionsTime,
-                        message: REFERENCE_MENTIONS_TIME.to_string(),
-                        details: serde_json::json!({ "variable": "t" }),
+                        message: REFERENCE_MENTIONS_TIME
+                            .replace("`t`", &format!("`{independent}`")),
+                        details: serde_json::json!({ "variable": independent }),
                     });
                 }
             }

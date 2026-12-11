@@ -2894,6 +2894,20 @@
     ],
     "is_valid": false
   },
+  "reference_mentions_renamed_time.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/models/M/tests/0/assertions/0/reference",
+        "code": "reference_mentions_time",
+        "message": "inline `reference` mentions `s`, which esm-spec \u00a76.6.5 does not admit: a reference's free variables are the field's dimension names, and its other names are the model's parameters. A reference is evaluated at build time, where the independent variable has no value, so `s` would silently read 0 rather than the asserted time.",
+        "details": {
+          "variable": "s"
+        }
+      }
+    ],
+    "is_valid": false
+  },
   "reference_mentions_time.esm": {
     "schema_errors": [],
     "structural_errors": [

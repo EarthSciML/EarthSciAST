@@ -200,7 +200,7 @@ def _implicit_document_symbols(data: dict[str, Any]) -> set[str]:
     symbols: set[str] = set()
     domain = data.get("domain")
     if isinstance(domain, dict):
-        symbols.add(str(domain.get("independent_variable") or "t"))
+        symbols.add(_independent_variable(data))
     else:
         symbols.add("t")
     index_sets = data.get("index_sets")
@@ -1951,6 +1951,7 @@ def _check_inline_tests(data: dict[str, Any], errors: list) -> None:
     from .parse import _parse_expression
 
     names, namespaces, complete = _declared_override_names(data)
+    independent = _independent_variable(data)
     for section in ("models", "reaction_systems"):
         for cname, component in (data.get(section) or {}).items():
             if not isinstance(component, dict) or "ref" in component:
@@ -2003,17 +2004,17 @@ def _check_inline_tests(data: dict[str, Any], errors: list) -> None:
                     is_file = isinstance(reference, dict) and reference.get("type") == "from_file"
                     if (
                         known in names
-                        and "t" not in (names[known] or [])
+                        and independent not in (names[known] or [])
                         and reference is not None
                         and not is_file
-                        and mentions_free(_parse_expression(reference), "t")
+                        and mentions_free(_parse_expression(reference), independent)
                     ):
                         errors.append(
                             (
                                 "reference_mentions_time",
                                 f"{pointer}/reference",
-                                REFERENCE_MENTIONS_TIME_MESSAGE,
-                                {"variable": "t"},
+                                REFERENCE_MENTIONS_TIME_MESSAGE.replace("`t`", f"`{independent}`"),
+                                {"variable": independent},
                             )
                         )
                     if "." in bare:
@@ -3070,6 +3071,11 @@ def _check_system_kind(data: dict[str, Any], errors: list[str]) -> None:
         )
 
 
+def _independent_variable(data: dict[str, Any]) -> str:
+    domain = data.get("domain")
+    return str(domain.get("independent_variable") or "t") if isinstance(domain, dict) else "t"
+
+
 def _reserved_declaration_names(data: dict[str, Any]) -> dict[str, str]:
     """The names no declaration map may spell, mapped to WHY (esm-spec §4.9.1.1).
 
@@ -3085,11 +3091,7 @@ def _reserved_declaration_names(data: dict[str, Any]) -> dict[str, str]:
     ``tests/valid/units_dimensional_analysis.esm`` declares ``x`` as an ordinary
     position variable.
     """
-    domain = data.get("domain")
-    independent = "t"
-    if isinstance(domain, dict):
-        independent = str(domain.get("independent_variable") or "t")
-    return {independent: "independent_variable", "_var": "operator_placeholder"}
+    return {_independent_variable(data): "independent_variable", "_var": "operator_placeholder"}
 
 
 def _check_reserved_declaration_names(data: dict[str, Any], errors: list[str]) -> None:

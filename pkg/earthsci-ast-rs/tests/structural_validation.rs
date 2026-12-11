@@ -626,6 +626,12 @@ fn test_inline_test_static_checks() {
             "reference_mentions_time",
             "/models/M/tests/0/assertions/0/reference",
         ),
+        (
+            "reference_mentions_renamed_time",
+            include_str!("../../../tests/invalid/reference_mentions_renamed_time.esm"),
+            "reference_mentions_time",
+            "/models/M/tests/0/assertions/0/reference",
+        ),
     ];
     for (name, fixture, code, path) in cases {
         let esm_file = load_string(fixture)

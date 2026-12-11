@@ -23,25 +23,25 @@ import (
 
 const referenceMentionsTimeMessage = "inline `reference` mentions `t`, which esm-spec §6.6.5 does not admit: a reference's free variables are the field's dimension names, and its other names are the model's parameters. A reference is evaluated at build time, where the independent variable has no value, so `t` would silently read 0 rather than the asserted time."
 
-func referenceMentionsTime(expr Expression) bool {
+func referenceMentionsTime(expr Expression, independent string) bool {
 	if name, ok := expr.(string); ok {
-		return name == "t"
+		return name == independent
 	}
 	node, ok := asExprNode(expr)
 	if !ok {
 		return false
 	}
-	if _, bound := node.Ranges["t"]; bound || node.Var != nil && *node.Var == "t" {
+	if _, bound := node.Ranges[independent]; bound || node.Var != nil && *node.Var == independent {
 		return false
 	}
 	for _, axis := range node.OutputIdx {
-		if axis == "t" {
+		if axis == independent {
 			return false
 		}
 	}
 	found := false
 	_, _ = mapExprChildren(node, func(child Expression) (Expression, error) {
-		found = found || referenceMentionsTime(child)
+		found = found || referenceMentionsTime(child, independent)
 		return child, nil
 	})
 	return found
@@ -276,17 +276,17 @@ func (s *structuralScan) checkInlineTests(tests []Test, componentPath, owner str
 		for ai, assertion := range test.Assertions {
 			bare, isElement := stripElementSuffix(assertion.Variable)
 			pointer := fmt.Sprintf("%s/assertions/%d", base, ai)
-			if referenceMentionsTime(assertion.Reference) {
+			if referenceMentionsTime(assertion.Reference, s.indep) {
 				axes, found := declaredShapeOf(s.file, owner+"."+bare)
 				if !found && strings.Contains(bare, ".") {
 					axes, found = declaredShapeOf(s.file, bare)
 				}
-				if found && !slices.Contains(axes, "t") {
+				if found && !slices.Contains(axes, s.indep) {
 					s.addErr(StructuralError{
 						Path:    pointer + "/reference",
 						Code:    ErrorReferenceMentionsTime,
-						Message: referenceMentionsTimeMessage,
-						Details: map[string]any{"variable": "t"},
+						Message: strings.ReplaceAll(referenceMentionsTimeMessage, "`t`", "`"+s.indep+"`"),
+						Details: map[string]any{"variable": s.indep},
 					})
 				}
 			}
