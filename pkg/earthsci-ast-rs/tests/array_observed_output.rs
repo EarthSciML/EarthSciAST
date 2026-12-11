@@ -45,6 +45,54 @@ const K: f64 = 0.001;
 /// `output_derivation` goldens already use (`Grid.c`, `Mix.col`).
 const NS: &str = "Grid";
 
+#[test]
+fn a_grid_input_feeds_each_cell_of_a_scalar_observed_chain() {
+    let document = serde_json::json!({
+        "esm": "2.2.0",
+        "metadata": {"name": "CoupledObservedChain"},
+        "index_sets": {
+            "i": {"kind": "interval", "size": 2},
+            "j": {"kind": "interval", "size": 2}
+        },
+        "models": {
+            "Source": {
+                "variables": {
+                    "grid": {"type": "parameter", "shape": ["i", "j"],
+                             "default": [[300, 301], [302, 303]]},
+                    "exported": {"type": "unknown", "shape": ["i", "j"]}
+                },
+                "equations": [{"lhs": "exported", "rhs": "grid"}]
+            },
+            "Chain": {
+                "variables": {
+                    "input": {"type": "parameter", "default": 0},
+                    "scaled": {"type": "unknown"},
+                    "output": {"type": "unknown"}
+                },
+                "equations": [
+                    {"lhs": "scaled", "rhs": {"op": "*", "args": [2, "input"]}},
+                    {"lhs": "output", "rhs": {"op": "+", "args": ["scaled", 1]}}
+                ]
+            }
+        },
+        "coupling": [{"type": "variable_map", "from": "Source.exported", "to": "Chain.input",
+                       "transform": "param_to_var"}]
+    });
+    for compiler in [
+        earthsci_ast::Compiler::Native,
+        earthsci_ast::Compiler::Interpreter,
+    ] {
+        let options = ProblemOptions {
+            compiler: Some(compiler),
+            ..Default::default()
+        };
+        let problem = esm_problem(&document, (0.0, 1.0), options).unwrap();
+        let output = earthsci_ast::observed_field(&problem, "Chain.output").unwrap();
+        assert_eq!(output.shape(), &[2, 2]);
+        assert_eq!(output.as_slice().unwrap(), &[601.0, 603.0, 605.0, 607.0]);
+    }
+}
+
 fn doc(path: &str) -> EsmFile {
     load_string(&std::fs::read_to_string(path).unwrap_or_else(|e| panic!("reading {path}: {e}")))
         .unwrap_or_else(|e| panic!("loading {path}: {e}"))
