@@ -968,7 +968,10 @@ end
         batch = run_inline_tests(tmp; options_for = options_for)
         load_rows = filter(r -> r.test_id == "<load>", batch)
         @test length(load_rows) == 1
-        @test endswith(load_rows[1].file, "bad.esm")
+        @test load_rows[1].file == joinpath(tmp, "bad.esm")
+        @test load_rows[1].container_kind === :file
+        @test load_rows[1].container_name == load_rows[1].file
+        @test load_rows[1].model == load_rows[1].file
         @test !load_rows[1].passed
         @test occursin("load failed", load_rows[1].message)
         @test count(r -> r.passed, batch) == 2

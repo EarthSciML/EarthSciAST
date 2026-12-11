@@ -1850,7 +1850,7 @@ def _load_failure_result(source: str, err: Exception) -> AssertionResult:
     lose it SILENTLY either — a document that vanishes from the result list
     is indistinguishable from one that passed. So the failure becomes a row,
     the same way every other failure in this runner becomes a row. The shape
-    mirrors the Julia binding's existing ``<parse>`` / ``<load>`` row.
+    matches the Julia and Rust bindings' ``<load>`` row.
 
     The path goes in ``file``, where every other row of the run now carries its
     document too. It ALSO stays in ``model``, where it has been since this row
