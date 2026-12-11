@@ -226,6 +226,15 @@ end
         different_sign = copy(K)
         different_sign[400] = 0.0
         @test ESM._cg_periodic_table(different_sign) === different_sign
+        block = ones(256)
+        block[end] = 2.0
+        long_period = repeat(block, 8)
+        @test ESM._cg_periodic_table(long_period) == block
+        below_threshold = long_period[1:(end - 1)]
+        @test ESM._cg_periodic_table(below_threshold) === below_threshold
+        almost_periodic = ones(2048)
+        almost_periodic[end - 1] = 2.0
+        @test ESM._cg_periodic_table(almost_periodic) === almost_periodic
         ics = Dict("u[$k]" => sin(0.5k) for k in 1:N)
         _cgk_differential(
             _cgk_const_coef_model(N), ics; const_arrays = Dict("K" => K), jacobian = false

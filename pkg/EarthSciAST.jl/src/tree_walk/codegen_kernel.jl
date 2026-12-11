@@ -669,15 +669,22 @@ _cg_uread(side::Symbol, i) =
 # Compare bits so a signed zero or a distinct NaN still prevents folding.
 function _cg_periodic_table(arr::Vector{Float64})
     n = length(arr)
+    n >= 512 || return arr
     bits = reinterpret(UInt64, arr)
-    for period in (1, 2, 4, 8, 16, 32, 64, 128, 256)
-        n >= max(512, 8 * period) || break
-        mask = period - 1
-        matches(i) = @inbounds bits[i] == bits[((i - 1) & mask) + 1]
-        matches(period + 1) && matches(n ÷ 2) && matches(n) || continue
-        all(matches, (period + 1):n) && return arr[1:period]
+    # Every eligible period divides the largest one. Verify that period once
+    # across the table, then find the smallest period within its first block.
+    largest = min(256, prevpow(2, n ÷ 8))
+    mask = largest - 1
+    matches(i) = @inbounds bits[i] == bits[((i - 1) & mask) + 1]
+    matches(largest + 1) && matches(n ÷ 2) && matches(n) || return arr
+    all(matches, (largest + 1):n) || return arr
+    period = largest
+    while period > 1
+        half = period ÷ 2
+        all(i -> bits[i] == bits[i + half], 1:half) || break
+        period = half
     end
-    return arr
+    return arr[1:period]
 end
 
 # ---- One access descriptor → one indexing expression (mirrors `_fetch`) -----
