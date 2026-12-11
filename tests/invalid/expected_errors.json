@@ -2221,6 +2221,17 @@
     "is_valid": false,
     "notes": "Parameter declares units='K' but supplies default_units='degC'. Python's validator flags any difference between the declared and default unit identities (including same-dimension mismatches like K vs degC and dimensionally incompatible pairs like K vs kg). Julia/Rust/TS/Go currently accept the default_units field in the schema but do not yet emit this check \u2014 follow-up beads required for full cross-language support."
   },
+  "units_reaction_rate_expression_mismatch.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/reaction_systems/M/reactions/0",
+        "code": "unit_inconsistency",
+        "message": "Reaction rate expression has dimensionally incompatible operands"
+      }
+    ],
+    "is_valid": false
+  },
   "units_reaction_rate_mismatch.esm": {
     "schema_errors": [],
     "structural_errors": [
