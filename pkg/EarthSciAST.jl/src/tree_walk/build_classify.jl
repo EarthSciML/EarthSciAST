@@ -621,7 +621,7 @@ function _collect_const_obs_arrays(
             defn !== nothing && _is_array_shape(v.shape) &&
                 _is_const_op(defn)
         ) || continue
-        const_obs_arrays[name] = _const_op_to_array((defn::OpExpr).value)
+        const_obs_arrays[name] = _constant_array_values(_constant_operand(defn)::OpExpr)
         push!(const_obs_vars, name)
     end
     if register_coord_buffers
@@ -679,7 +679,7 @@ function _register_bare_alias_arrays!(
             elseif haskey(const_arrays, tgt)
                 return Array{Float64}(const_arrays[tgt]), declared(tgt)
             elseif get(obs_defs, tgt, nothing) !== nothing && _is_const_op(obs_defs[tgt])
-                return _const_op_to_array((obs_defs[tgt]::OpExpr).value), declared(tgt)
+                return _constant_array_values(_constant_operand(obs_defs[tgt])::OpExpr), declared(tgt)
             end
             rhs = get(alias_defs, tgt, nothing)
             rhs === nothing && return nothing

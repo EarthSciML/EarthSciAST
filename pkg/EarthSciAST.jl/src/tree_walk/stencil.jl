@@ -395,6 +395,7 @@ end
 function _stencilize_index(e::OpExpr, ctx::_StencilCtx)
     isempty(e.args) && _decline(:malformed_index)
     first_arg = e.args[1]
+    literal = _constant_array_operand(first_arg)
     idx_args = e.args[2:end]
     if first_arg isa OpExpr && (_is_faq_op(first_arg.op) || first_arg.op == "makearray")
         return _stencilize_indexed(first_arg::OpExpr, idx_args, ctx)
@@ -406,7 +407,7 @@ function _stencilize_index(e::OpExpr, ctx::_StencilCtx)
     # subtree is build-time data becomes a value-table lane, and anything else
     # declines the equation to the tiers that gather at run time.
     if !all(a -> _lane_subscript_static(a, ctx.idxset, ctx.const_arrays), idx_args)
-        if first_arg isa OpExpr && (first_arg::OpExpr).op == "const" ||
+        if literal !== nothing ||
                 first_arg isa VarExpr && haskey(ctx.const_arrays, first_arg.name)
             lane = _try_exprtbl_lane(e, ctx)
             lane === nothing || return lane
@@ -455,9 +456,8 @@ function _stencilize_index(e::OpExpr, ctx::_StencilCtx)
     # per-cell resolve and the whole-array nest read one array under one name
     # and one boundary policy. A contraction's run-time fold reads it at the
     # contracted index this way.
-    if first_arg isa OpExpr && (first_arg::OpExpr).op == "const" &&
-            (first_arg::OpExpr).value isa AbstractVector
-        arr, cname = _intern_inline_const(first_arg::OpExpr, ctx.const_arrays)
+    if literal !== nothing
+        arr, cname = _intern_inline_const(literal, ctx.const_arrays)
         haskey(ctx.const_arrays, cname) ||
             _decline(:unknown_array, "an inline const array outside a const registry")
         length(idx_args) == ndims(arr) ||
@@ -537,7 +537,7 @@ function _lane_subscript_static(
         h = o.args[1]
         (
             h isa VarExpr && haskey(const_arrays, (h::VarExpr).name) ||
-                h isa OpExpr && (h::OpExpr).op == "const" && (h::OpExpr).value isa AbstractVector
+                _constant_array_operand(h) !== nothing
         ) ||
             return false
         for k in 2:length(o.args)

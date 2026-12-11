@@ -73,8 +73,9 @@ function _join_key_column_values(
     arr = get(const_arrays, col, nothing)
     if arr === nothing
         defn = get(obs_defs, col, nothing)
-        if defn isa OpExpr && (defn::OpExpr).op == "const"
-            arr = _const_op_to_array((defn::OpExpr).value)
+        literal = _constant_operand(defn)
+        if literal !== nothing
+            arr = _constant_array_values(literal)
         elseif defn isa OpExpr && (defn::OpExpr).op == "makearray" &&
                 all(
                 p -> _join_literal_cell(defn::OpExpr, p, const_arrays) !== nothing,
@@ -177,8 +178,9 @@ function _cc_values(
         var_shapes::AbstractDict, stack::Set{String}
     )
     # A document-literal array is its value.
-    if def isa OpExpr && (def::OpExpr).op == "const" && (def::OpExpr).value isa AbstractVector
-        a = _const_op_to_array((def::OpExpr).value)
+    literal = _constant_array_operand(def)
+    if literal !== nothing
+        a = _constant_array_values(literal)
         return size(a) == Tuple(ext) ? Array{Float64}(a) : nothing
     end
     e = def
@@ -286,7 +288,7 @@ end
 function _key_at_cell(e::ASTExpr, c::Vector{Int})
     e isa OpExpr || return e
     o = e::OpExpr
-    (_is_array_producer(o) || (o.op == "const" && o.value isa AbstractVector)) &&
+    (_is_array_producer(o) || _constant_array_operand(o) !== nothing) &&
         return OpExpr("index", ASTExpr[o, (IntExpr(Int64(x)) for x in c)...])
     _is_self_indexed_op(o.op) && return o
     return reconstruct(o; args = ASTExpr[_key_at_cell(a, c) for a in o.args])

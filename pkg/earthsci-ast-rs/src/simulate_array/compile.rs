@@ -1176,10 +1176,6 @@ fn resolve_for_compile(
     runtime_array_parameters: bool,
     operators: crate::operator_refs::OperatorRegistry,
 ) -> Result<ResolvedModel, CompileError> {
-    // A reference to an array literal is that literal (esm-spec §9.6.4 rule
-    // 2): read as one written inline from here on, so a variable it defines
-    // is a const-array factor, as the literal's would be.
-    inline_const_array_references_in_model(&mut model, &operators);
     // Lower every SHAPED parameter whose value the document supplies —
     // inline array data, or one scalar broadcast over the grid (esm-spec
     // §6.3 / §6.6.2) — into the `const`-observed channel this runtime
@@ -1231,7 +1227,7 @@ fn resolve_for_compile(
     // surviving read of one of its outputs, an output shaped on its set)
     // names that set (`derived_index_set_unmaterialized`, esm-spec §4.2)
     // rather than the operator or the axis it met.
-    strip_value_invention(&mut model, &index_sets)
+    strip_value_invention(&mut model, &index_sets, &operators)
         .or_else(|e| derived.refuse_on_failure(&index_sets).and(Err(e)))?;
     // The model's CONST-ARRAY registry (CONFORMANCE_SPEC §5.5.5): the
     // `const`-literal factor variables — Fornberg weights, mesh
@@ -1248,7 +1244,7 @@ fn resolve_for_compile(
     let const_scope = std::sync::Arc::new(ConstArrayScope::from_names(
         observed_bodies(&model)
             .into_iter()
-            .filter(|(_, body)| matches!(body, Expr::Operator(n) if n.op == "const"))
+            .filter(|(_, body)| operators.const_operand(body).is_some())
             .map(|(n, _)| n)
             .chain(broadcast_params),
     ));
@@ -1308,42 +1304,8 @@ fn resolve_for_compile(
     })
 }
 
-/// The operator instances of `registry` (esm-spec §9.6.4 rule 3), each body
-/// resolved, once per instance, by the passes the build runs over every
-/// expression of the model before it evaluates one: its `join` clauses
-/// ([`crate::join::resolve_expr_joins`], against `declared_shapes`), then its
-/// ranges ([`crate::faq::resolve_expr_ranges_with_extents`]).
-/// Every reference to an array literal in `model` replaced by the literal
-/// ([`crate::operator_refs::inline_const_array_references`]): its equations,
-/// its initialization equations and the expressions its variables carry.
-fn inline_const_array_references_in_model(
-    model: &mut Model,
-    registry: &crate::operator_refs::OperatorRegistry,
-) {
-    if !registry
-        .iter()
-        .any(|(n, _)| registry.const_array_literal(n).is_some())
-    {
-        return;
-    }
-    let inline = |e: &mut Expr| {
-        if let Some(x) = crate::operator_refs::inline_const_array_references(e, registry) {
-            *e = x;
-        }
-    };
-    for eq in &mut model.equations {
-        inline(&mut eq.lhs);
-        inline(&mut eq.rhs);
-    }
-    for eq in model.initialization_equations.iter_mut().flatten() {
-        inline(&mut eq.lhs);
-        inline(&mut eq.rhs);
-    }
-    for var in model.variables.values_mut() {
-        var.for_each_expression_mut(&mut |e| inline(e));
-    }
-}
-
+/// Resolve the join clauses and ranges in each operator instance by the
+/// same passes as the model equations (esm-spec §9.6.4 rule 3).
 pub(crate) fn build_instances(
     registry: crate::operator_refs::OperatorRegistry,
     index_sets: &HashMap<String, IndexSet>,
@@ -1353,16 +1315,7 @@ pub(crate) fn build_instances(
     let sets = index_sets.clone();
     let sets2 = index_sets.clone();
     let extents = extents.clone();
-    let reg = registry.clone();
     crate::operator_refs::Instances::new(registry)
-        // An instance body reads a reference to an array literal as the
-        // literal, as the model's expressions do.
-        .with_rewrite(move |e| {
-            if let Some(x) = crate::operator_refs::inline_const_array_references(e, &reg) {
-                *e = x;
-            }
-            Ok(())
-        })
         .with_rewrite(move |e| {
             crate::join::resolve_expr_joins(e, &sets, &declared_shapes)
                 .map_err(|err| err.to_string())
@@ -4518,6 +4471,7 @@ pub(super) fn strip_vi_joins(expr: &mut Expr, vi_cols: &HashSet<String>) {
 pub(super) fn strip_value_invention(
     model: &mut Model,
     index_sets: &HashMap<String, IndexSet>,
+    operators: &crate::operator_refs::OperatorRegistry,
 ) -> Result<(), CompileError> {
     let mut vi_vars: HashSet<String> = HashSet::new();
     // (a) A variable shaped over a `kind: "derived"` index set — a relational
@@ -4528,7 +4482,7 @@ pub(super) fn strip_value_invention(
     let const_defined: HashSet<String> = model
         .equations
         .iter()
-        .filter(|eq| matches!(&eq.rhs, Expr::Operator(n) if n.op == "const"))
+        .filter(|eq| operators.const_operand(&eq.rhs).is_some())
         .filter_map(|eq| equation_defined_var(&eq.lhs))
         .collect();
     for (name, var) in &model.variables {
@@ -4758,25 +4712,22 @@ fn observed_bodies(model: &Model) -> std::collections::BTreeMap<String, Expr> {
 /// params / `t` (a `const` literal needs none), into its dense `ArrayD`. This is
 /// the Rust analogue of the Julia reference's `const_arrays` registry and the
 /// Python interpreter's join-free const-observed pre-materialization.
-fn collect_const_factor_arrays(model: &Model) -> HashMap<String, ArrayD<f64>> {
-    let mut out: HashMap<String, ArrayD<f64>> = HashMap::new();
-    for (name, body) in observed_bodies(model) {
-        let expr = &body;
-        let Expr::Operator(node) = expr else { continue };
-        if node.op != "const" {
-            continue;
-        }
-        match eval_expression(expr, &HashMap::new(), &[], &[], 0.0) {
-            Ok(Value::Array(a)) => {
-                out.insert(name.clone(), *a);
-            }
-            Ok(Value::Scalar(s)) => {
-                out.insert(name.clone(), ArrayD::from_elem(IxDyn(&[]), s));
-            }
-            Err(_) => {}
-        }
-    }
-    out
+fn collect_const_factor_arrays(
+    model: &Model,
+    operators: &crate::operator_refs::OperatorRegistry,
+) -> HashMap<String, ArrayD<f64>> {
+    observed_bodies(model)
+        .into_iter()
+        .filter_map(|(name, body)| {
+            let node = operators.const_operand(&body)?;
+            let value = super::eval::eval_const(&node);
+            let array = match value {
+                Value::Array(a) => *a,
+                Value::Scalar(s) => ArrayD::from_elem(IxDyn(&[]), s),
+            };
+            Some((name, array))
+        })
+        .collect()
 }
 
 /// The value-invention engine's factor arrays for `model`: the `const`-literal
@@ -4799,9 +4750,10 @@ fn collect_const_factor_arrays(model: &Model) -> HashMap<String, ArrayD<f64>> {
 /// the Julia reference's `const_arrays=` kwarg.
 fn vi_factor_arrays<S: std::hash::BuildHasher>(
     model: &Model,
+    operators: &crate::operator_refs::OperatorRegistry,
     caller_arrays: Option<&HashMap<String, ArrayD<f64>, S>>,
 ) -> HashMap<String, ArrayD<f64>> {
-    let mut arrays = collect_const_factor_arrays(model);
+    let mut arrays = collect_const_factor_arrays(model, operators);
     if let Some(extra) = caller_arrays {
         for (name, arr) in extra {
             arrays.insert(name.clone(), arr.clone());
@@ -4931,7 +4883,7 @@ pub(crate) fn run_value_invention_in_scope<S: std::hash::BuildHasher>(
     params: &HashMap<String, f64>,
     ops: &crate::operator_refs::Instances,
 ) -> Result<ValueInventionResult, CompileError> {
-    let own = collect_const_factor_arrays(model);
+    let own = collect_const_factor_arrays(model, ops.registry());
     let factors = match caller_arrays {
         Some(caller) => Factors::overlaid(&own, caller),
         None => Factors::of(&own),
@@ -5013,7 +4965,7 @@ fn materialize_derived_extents(
             out.extents = invented.extents.clone();
         }
         None => {
-            let factors = value_invention_factors(model, index_sets, caller_arrays);
+            let factors = value_invention_factors(model, index_sets, caller_arrays, ops.registry());
             let params = collect_scalar_params(model, &HashMap::new());
             match run_value_invention_in_scope(model, index_sets, Some(&factors), &params, ops) {
                 Ok(result) => {
@@ -5112,6 +5064,7 @@ fn value_invention_factors(
     model: &Model,
     index_sets: &HashMap<String, IndexSet>,
     caller_arrays: Option<&HashMap<String, ArrayD<f64>>>,
+    operators: &crate::operator_refs::OperatorRegistry,
 ) -> HashMap<String, ArrayD<f64>> {
     fn index_targets(e: &Expr, out: &mut BTreeSet<String>) {
         let Expr::Operator(node) = e else {
@@ -5189,7 +5142,7 @@ fn value_invention_factors(
     let mut cx = Cx {
         defs: observed_bodies(model),
         index_sets,
-        scope: vi_factor_arrays(model, caller_arrays),
+        scope: vi_factor_arrays(model, operators, caller_arrays),
     };
     for t in &targets {
         derive(&mut cx, t, 0);
@@ -6638,6 +6591,78 @@ mod subsystem_ragged_and_inspection_tests {
     use super::*;
     use crate::simulate::{Alg, SolveOptions};
     use serde_json::json;
+
+    #[test]
+    fn compile_keeps_references_to_array_literals_in_model_and_instances() {
+        let file = crate::load_string(&json!({
+            "esm": "2.6.0",
+            "metadata": {"name": "TableReferences"},
+            "index_sets": {"k": {"kind": "interval", "size": 2}},
+            "models": {"M": {
+                "variables": {"a": {"type": "unknown", "shape": ["k"]}},
+                "operators": {
+                    "table": {"params": [], "body": {"op": "const", "args": [], "value": [1, 2]}},
+                    "alias": {"params": [], "body": {"op": "apply_operator", "args": [],
+                        "name": "table", "bindings": {}}}
+                },
+                "equations": [{"lhs": "a", "rhs": {"op": "apply_operator", "args": [],
+                    "name": "alias", "bindings": {}}}]
+            }}
+        }).to_string()).unwrap();
+        let flat = crate::flatten(&file).unwrap();
+        let model = model_from_flattened(&flat);
+        let resolved = resolve_for_compile(
+            model,
+            HashMap::new(),
+            &ShapeTable::default(),
+            &HashSet::new(),
+            BuildTimeData::default(),
+            false,
+            flat.operators(),
+        )
+        .unwrap();
+        let bodies = observed_bodies(&resolved.model);
+        let Expr::Operator(call) = &bodies["M.a"] else {
+            panic!("expected a reference");
+        };
+        assert_eq!(call.op, "apply_operator");
+        let instance = resolved.ops.instance_of_node(call).unwrap();
+        let Expr::Operator(nested) = &instance.body else {
+            panic!("expected a nested reference");
+        };
+        assert_eq!(nested.op, "apply_operator");
+        let registry = resolved.ops.registry();
+        let alias = registry
+            .const_array_literal(call.name.as_deref().unwrap())
+            .unwrap();
+        let table = registry
+            .const_array_literal(nested.name.as_deref().unwrap())
+            .unwrap();
+        assert!(Arc::ptr_eq(&alias, &table));
+
+        let elementwise = Expr::operator(ExpressionNode {
+            op: "+".into(),
+            args: vec![bodies["M.a"].clone(), Expr::Integer(3)],
+            ..Default::default()
+        });
+        let plan = super::super::index_cell::ElementwiseCell::plan(
+            &elementwise,
+            1,
+            &|_| None,
+            Some(registry),
+        )
+        .expect("a referenced literal has the same cell projection as an inline literal");
+        assert_eq!(plan.extents(), &[2]);
+        let Expr::Operator(sum) = plan.select(&[2]) else {
+            panic!("expected a projected sum");
+        };
+        let Expr::Operator(index) = &sum.args[0] else {
+            panic!("expected a gather of the reference");
+        };
+        assert_eq!(index.op, "index");
+        assert_eq!(index.args[0], bodies["M.a"]);
+        assert_eq!(index.args[1], Expr::Integer(2));
+    }
 
     /// Typed load for inline test documents. The esm-schema pins `subsystems`
     /// entries to `{ "ref": … }` on disk (the official loader inlines the
