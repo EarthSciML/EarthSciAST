@@ -71,6 +71,7 @@ from .numpy_interpreter import (
 )
 from .recurrence import RecurrenceError
 from .recurrence_group import stack_recurrence_groups, stacked_element_types
+from .reference_resolution import E_REF_UNDECLARED_INDEX_SET
 from .serialize import _serialize_expression
 from .simulation_common import (
     DENSE_OUTPUT_MIN_POINTS,
@@ -2119,6 +2120,19 @@ def _resolve_index_set_shape(
     return tuple(dims)
 
 
+def _refuse_unsized_scalar_broadcast(
+    name: str, declared: list[str] | None, index_sets: dict[str, Any]
+) -> None:
+    """A scalar specifies a field's value. Its axes must be sized separately."""
+    missing = [axis for axis in declared or () if axis not in index_sets]
+    if missing:
+        raise SimulationError(
+            f"{E_REF_UNDECLARED_INDEX_SET}: {name!r} declares shape "
+            f"{list(declared or ())} with undeclared index set(s) {missing}, and "
+            "a scalar value cannot supply their extents (esm-spec §6.3, §9.7.10)"
+        )
+
+
 # ``_vi_lhs_base`` — the base variable name written by an equation LHS — is the
 # SINGLE definition in :mod:`earthsci_ast.value_invention` (it handles the typed
 # ``ExprNode`` LHS this module passes AND the raw-JSON Mapping the front-door
@@ -3331,6 +3345,11 @@ def _build_numpy_rhs(
     ordered_observed = _order_observed_equations(
         observed_eqs, observed_names, _element_types(flat), flat=flat
     )
+    for name, rhs in ordered_observed:
+        var = flat.observed_variables.get(name)
+        value = rhs.value if isinstance(rhs, ExprNode) and rhs.op == "const" else rhs
+        if var is not None and isinstance(value, (int, float)) and not isinstance(value, bool):
+            _refuse_unsized_scalar_broadcast(name, var.shape, flat.index_sets)
 
     # Index-set NAME alignment (esm-spec §4.3; issue #100). Runs BEFORE the
     # algebraic elimination and the compile below so the substituted/compiled
@@ -3460,6 +3479,10 @@ def _build_numpy_rhs(
         # (`lower_inline_array_parameters` skips a `None` default) and Julia
         # (`scalar === nothing` skips) both leave such a name alone.
         supplied = isinstance(raw, (int, float)) and not isinstance(raw, bool)
+        if supplied and not want:
+            array_bound = pname in loader_arrays and np.ndim(loader_arrays[pname]) > 0
+            if not array_bound and pname not in (gated_providers or {}):
+                _refuse_unsized_scalar_broadcast(pname, decl, flat.index_sets)
         if want and supplied:
             # esm-spec §6.3 broadcast. A shape that does not resolve (an
             # unmaterialized derived set) has no extent to fill, so the name

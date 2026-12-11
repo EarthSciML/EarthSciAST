@@ -23,7 +23,7 @@ pytest.importorskip("sympy")
 
 from earthsci_ast import load_string
 from earthsci_ast.expression import SimulationError, UnsupportedConstructError
-from earthsci_ast.problem import esm_problem, solve
+from earthsci_ast.problem import esm_problem, observed_field, solve
 
 # ---------------------------------------------------------------------------
 # Documents
@@ -32,6 +32,46 @@ from earthsci_ast.problem import esm_problem, solve
 
 def _doc(models: dict) -> str:
     return json.dumps({"esm": "1.0.0", "metadata": {"name": "Refusals"}, "models": models})
+
+
+@pytest.mark.parametrize("role", ["parameter", "observed"])
+@pytest.mark.parametrize("compiler", ["native", "interpreter"])
+def test_scalar_cannot_size_an_undeclared_axis(role, compiler):
+    variable = {"shape": ["missing_cells"]}
+    if role == "parameter":
+        variable.update(type="parameter", default=2)
+        equations = []
+    else:
+        variable.update(type="unknown")
+        equations = [{"lhs": "value", "rhs": 2}]
+    document = _doc({"M": {"variables": {"value": variable}, "equations": equations}})
+
+    with pytest.raises(SimulationError, match=r"M\.value.*missing_cells"):
+        esm_problem(load_string(document), (0, 1), compiler=compiler)
+
+
+@pytest.mark.parametrize("source", ["inline", "caller"])
+def test_array_data_sizes_an_undeclared_axis(source):
+    values = [2, 3]
+    variable = {
+        "type": "parameter", "shape": ["cells"], "default": values if source == "inline" else 0
+    }
+    document = _doc(
+        {
+            "M": {
+                "variables": {
+                    "value": variable,
+                    "observed": {"type": "unknown", "shape": ["cells"]},
+                },
+                "equations": [{"lhs": "observed", "rhs": "value"}],
+            }
+        }
+    )
+    arrays = {"M.value": np.asarray(values)} if source == "caller" else None
+
+    problem = esm_problem(load_string(document), (0, 1), const_arrays=arrays)
+
+    np.testing.assert_array_equal(observed_field(problem, "M.observed"), values)
 
 
 #: An equilibrium pair whose second equation cannot be solved for the unknown it
