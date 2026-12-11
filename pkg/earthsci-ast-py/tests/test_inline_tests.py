@@ -7,13 +7,17 @@ of the Julia reference's ``inline_tests.jl``."""
 
 from __future__ import annotations
 
+import copy
 import json
 import math
 import os
 
+import numpy as np
 import pytest
 from conftest import FIXTURES_ROOT
 
+from earthsci_ast.data_sources.points import load_points
+from earthsci_ast.data_sources.provider import build_default_provider
 from earthsci_ast.esm_types import ExprNode, Tolerance
 from earthsci_ast.inline_tests import (
     DEFAULT_METHOD,
@@ -27,11 +31,116 @@ from earthsci_ast.inline_tests import (
     run_inline_tests,
     state_cells,
 )
-from earthsci_ast.parse import load_string
+from earthsci_ast.parse import load_path, load_string
+from earthsci_ast.problem import esm_problem, observed_field, solve
 from earthsci_ast.serialize import _serialize_esm_file
 from earthsci_ast.validation import validate
 
 N = 8
+
+
+_INGEST_FIXTURE = (
+    FIXTURES_ROOT / "conformance/native_model_shapes/ingest/assert_ingested_parameter.esm"
+)
+_INGESTED_NAME = "AssertIngestedParameter.m_val"
+
+
+def test_inline_assertions_read_a_points_csv_parameter(tmp_path):
+    table = tmp_path / "rows.csv"
+    table.write_text("val\n1\n2\n4\n8\n")
+    doc = json.loads(_INGEST_FIXTURE.read_text())
+    doc["data_sources"]["rows_table"] = {
+        "kind": "points",
+        "source": {"url_template": table.as_uri()},
+    }
+    del doc["metaparameters"]
+    doc["index_sets"]["rows"]["size"] = 4
+    file = load_string(json.dumps(doc))
+    source = file.data_sources["rows_table"]
+    providers = {_INGESTED_NAME: lambda _t: load_points(source).variables["val"]}
+
+    problem = esm_problem(file, (0.0, 1.0), providers=providers)
+    np.testing.assert_array_equal(observed_field(problem, _INGESTED_NAME), [1, 2, 4, 8])
+    factory_problem = esm_problem(file, (0.0, 1.0), provider_factory=build_default_provider)
+    trajectory = solve(factory_problem, saveat=[0.0, 1.0])
+    np.testing.assert_allclose(trajectory["AssertIngestedParameter.x"], [0, 15])
+    results = run_inline_tests(file, options_for=lambda _: InlineTestOptions(providers=providers))
+    assert [row.actual for row in results] == pytest.approx([15, 1, 8, 3.75, 15])
+    assert all(row.passed for row in results)
+
+
+@pytest.mark.parametrize("inject_templates", [False, True])
+def test_inline_tests_bind_loader_extents_before_loading(tmp_path, inject_templates):
+    doc = json.loads(_INGEST_FIXTURE.read_text())
+    del doc["metaparameters"]["n_rows"]["default"]
+    tests = doc["models"]["AssertIngestedParameter"]["tests"]
+    test = tests[0]
+    test["time_span"] = {"start": 2.0, "end": 3.0}
+    for assertion in test["assertions"]:
+        assertion["time"] += 2.0
+    if inject_templates:
+        (tmp_path / "profile.esm").write_text(json.dumps({
+            "esm": "2.4.0",
+            "metadata": {"name": "Profile"},
+            "operators": {"constant_profile": {"params": [], "body": 1.0}},
+        }))
+        test["operator_imports"] = [{"ref": "./profile.esm"}]
+
+    later = copy.deepcopy(test)
+    later["id"] = "later_sample"
+    later["time_span"] = {"start": 4.0, "end": 5.0}
+    later["assertions"][2]["coords"]["rows"] = 2
+    for assertion, expected in zip(later["assertions"], [9, 3, 6, 4.5, 9]):
+        assertion["time"] += 2.0
+        assertion["expected"] = expected
+    again = copy.deepcopy(test)
+    again["id"] = "first_sample_again"
+    tests.extend([later, again])
+
+    path = tmp_path / "ingest.esm"
+    path.write_text(json.dumps(doc))
+    calls = []
+
+    class Provider:
+        extent_metaparameter = "n_rows"
+
+        def __init__(self):
+            self.buffer = np.zeros(4)
+
+        def sample(self, t):
+            calls.append(t)
+            values = [1, 2, 4, 8] if t == 2.0 else [3, 6]
+            view = self.buffer[: len(values)]
+            view[:] = values
+            return view
+
+    results = run_inline_tests(
+        path,
+        options_for=lambda _: InlineTestOptions(providers={_INGESTED_NAME: Provider()}),
+    )
+    assert [row.actual for row in results] == pytest.approx(
+        [15, 1, 8, 3.75, 15, 9, 3, 6, 4.5, 9, 15, 1, 8, 3.75, 15]
+    )
+    assert all(row.passed for row in results)
+    assert calls == [2.0, 4.0, 2.0]
+
+
+def test_inline_assertions_read_a_parquet_parameter_with_discovered_extent(tmp_path):
+    pytest.importorskip("earthsciio")
+    pytest.importorskip("pyarrow")
+    from earthsci_ast.data_sources.esio_provider import providers_from_document
+
+    path = str(_INGEST_FIXTURE)
+    source = load_path(path).data_sources["rows_table"].source
+    providers = providers_from_document(
+        path, cache_root=str(tmp_path), url_overrides={"rows_table": source.url_template}
+    )
+    results = run_inline_tests(
+        path, options_for=lambda _: InlineTestOptions(providers=providers)
+    )
+
+    assert [row.actual for row in results] == pytest.approx([15, 1, 8, 3.75, 15])
+    assert all(row.passed for row in results)
 
 
 def _x_coord_aggregate() -> dict:

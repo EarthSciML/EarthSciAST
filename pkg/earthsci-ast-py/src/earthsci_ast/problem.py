@@ -2968,11 +2968,25 @@ def _field_components(arrays: dict, scalars: dict) -> set[str]:
     return {k.rsplit(".", 1)[0] if "." in k else "" for k in set(arrays) | set(scalars)}
 
 
+def _static_data_parameter_fields(prob: EsmProblem) -> dict[str, np.ndarray]:
+    build = prob.build or getattr(prob.segment_seed, "build", None)
+    if build is None:
+        return {}
+    providers = prob.providers or {}
+    return {
+        field.name: np.asarray(build.input_arrays[field.name], dtype=float)
+        for field in prob.flat.loader_fields
+        if field.cadence == "const"
+        and field.name in build.input_arrays
+        and not _provider_is_discrete(providers.get(field.name))
+    }
+
+
 def observed_field(prob: EsmProblem, name: str):
     """Evaluate/read the state-free observed ``name`` at BUILD time through the
     EsmProblem's own graph — the const-geometry hoist already materialized it; this
-    resolves the name against those products. Raises :class:`SimulationError`
-    when ``name`` is not a build-time-evaluable observed of the EsmProblem.
+    resolves the name against those products or a static data-fed parameter.
+    Raises :class:`SimulationError` when the name has no build-time field.
 
     Resolution is the cross-binding rule of API_SPEC §5.8, in precedence order:
 
@@ -2988,14 +3002,14 @@ def observed_field(prob: EsmProblem, name: str):
     through to read a field back.
     """
     v = str(name)
-    build = prob.build
+    build = prob.build or getattr(prob.segment_seed, "build", None)
     if build is None:
         raise SimulationError(
             f"observed_field: this EsmProblem took the {prob.engine!r} pathway, which "
             f"has no build-time observed graph to read '{name}' from. Only the "
             f"array/PDE pathway materializes state-free observeds at build."
         )
-    arrays = build.static_derived_rings
+    arrays = {**build.static_derived_rings, **_static_data_parameter_fields(prob)}
     scalars = build.static_observed_values
 
     def _lookup(key: str):
