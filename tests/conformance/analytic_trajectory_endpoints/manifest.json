@@ -1,0 +1,52 @@
+{
+  "category": "analytic_trajectory_endpoints",
+  "version": "1.0",
+  "runner": "inline_tests",
+  "description": "Stiff Robertson kinetics at its long-horizon endpoint t=4e10.",
+  "reference_binding": "julia",
+  "reference_compiler": "interpreter",
+  "bindings_required": [
+    "julia",
+    "python"
+  ],
+  "scope_excluded": {
+    "go": "This binding has no simulator or inline test runner.",
+    "typescript": "This binding has no simulator or inline test runner.",
+    "rust": "Diffsol BDF and SDIRK run out of nonlinear solver retries before t=4e10. Rust gates the literature samples through t=4e4 in analytic_trajectories."
+  },
+  "tolerances": {
+    "golden_rtol": 0,
+    "golden_atol": 0
+  },
+  "integrators": {
+    "julia": {
+      "reltol": 1e-10,
+      "abstol": 1e-14
+    },
+    "python": {
+      "method": null,
+      "rtol": 1e-10,
+      "atol": 1e-14
+    }
+  },
+  "fixtures": [
+    {
+      "id": "robertson_endpoint",
+      "path": "fixtures/robertson_endpoint.esm",
+      "model": "Robertson",
+      "golden": null,
+      "authored_oracle": "Conserved mass and near-equilibrium bounds for the Hairer and Wanner Robertson benchmark",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": []
+    }
+  ]
+}

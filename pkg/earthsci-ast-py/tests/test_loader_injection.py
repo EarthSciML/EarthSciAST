@@ -32,6 +32,7 @@ from typing import Dict, List
 import numpy as np
 import pytest
 
+from earthsci_ast.esm_types import ExprNode
 from earthsci_ast.flatten import LoaderField, flatten
 from earthsci_ast.parse import load_document, load_path
 from earthsci_ast.problem import ReturnCode, esm_problem, solve
@@ -192,6 +193,21 @@ def test_discrete_and_const_cadence_injection() -> None:
 
     assert _c_at(result, 1.0) == pytest.approx(c1, rel=1e-4)
     assert _c_at(result, 2.0) == pytest.approx(c2, rel=1e-4)
+
+
+def test_failed_cadence_segment_keeps_reached_save_times() -> None:
+    esm = load_path(_FIXTURE)
+    model = esm.models["Plume"]
+    # c'=0 before the loader refreshes at t=1, then c'=10*c^2, which blows
+    # up at t=1.1. The solve must keep samples from both accepted segments.
+    rate = ExprNode("-", [ExprNode("index", ["wind", 2]), 10.0])
+    model.equations[0].rhs = ExprNode("*", [rate, ExprNode("*", ["c", "c"])])
+    prob = esm_problem(esm, (0.0, 2.0), u0={"c": 1.0}, loader_provider=_make_provider({}))
+    result = solve(prob, alg="RK45", saveat=[0.5, 1.0, 1.05, 1.5])
+
+    assert result.retcode is ReturnCode.Failure, result.message
+    np.testing.assert_array_equal(result.t, [0.5, 1.0, 1.05])
+    np.testing.assert_allclose(result["Plume.c"], [1.0, 1.0, 2.0], rtol=1e-3)
 
 
 def test_const_source_read_once_discrete_per_segment() -> None:

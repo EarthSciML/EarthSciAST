@@ -475,11 +475,12 @@ def _serialize_time_span(ts: TimeSpan) -> dict[str, Any]:
 
 
 def _serialize_assertion(a: Assertion) -> dict[str, Any]:
-    result: dict[str, Any] = {
-        "variable": a.variable,
-        "time": a.time,
-        "expected": a.expected,
-    }
+    result: dict[str, Any] = (
+        {"variable": a.variable}
+        if a.expression is None
+        else {"expression": _serialize_expression(a.expression)}
+    )
+    result.update(time=a.time, expected=a.expected)
     if a.tolerance is not None:
         result["tolerance"] = _serialize_tolerance(a.tolerance)
     if a.coords is not None:

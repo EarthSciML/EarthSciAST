@@ -3851,11 +3851,13 @@ Silently ignoring an unrecognized key is specifically non-conforming. It produce
 
 #### 6.6.3 Assertion Semantics
 
-Each assertion is a per-(variable, time) check against a scalar expected value:
+Each assertion checks a variable or a scalar expression at one sampled time
+against a scalar expected value:
 
 | Field | Required | Description |
 |---|---|---|
-| `variable` | ✓ | Variable or species name. Local names (e.g., `"O3"`) or scoped references (e.g., `"inner.X"`) are both allowed. A scoped reference resolves by the rule the component's own equations use: a dotted name whose head is a subsystem key of the asserting component is relative to it (`inner.X` there is `<component>.inner.X`), and any other dotted name is document-absolute (§4.6). The assertion then reads the component that owns the name — its trajectory row, its field, and the declared shape a `coords` map is checked against — and never another component's, even when only that other component's same-named field was materialized. |
+| `variable` | One of `variable` or `expression` | Variable or species name. Local names (e.g., `"O3"`) or scoped references (e.g., `"inner.X"`) are both allowed. A scoped reference resolves by the rule the component's own equations use: a dotted name whose head is a subsystem key of the asserting component is relative to it (`inner.X` there is `<component>.inner.X`), and any other dotted name is document-absolute (§4.6). The assertion then reads the component that owns the name — its trajectory row, its field, and the declared shape a `coords` map is checked against — and never another component's, even when only that other component's same-named field was materialized. |
+| `expression` | One of `variable` or `expression` | Scalar expression over samples at the assertion time. Each name resolves as it would in a scalar `variable` assertion, with `t` bound to the sample time. `coords`, `reduce` and `reference` apply only to variable assertions. |
 | `time` | ✓ | Simulation time at which to evaluate the assertion; must lie in `[time_span.start, time_span.end]`. |
 | `expected` | ✓ | Expected scalar value (compared within `tolerance`). |
 | `tolerance` | | Per-assertion tolerance override. |
@@ -3863,6 +3865,13 @@ Each assertion is a per-(variable, time) check against a scalar expected value:
 | `reduce` | | PDE only: collapse the spatial field to a scalar before comparison. One of `integral`, `mean`, `max`, `min`, `L2_error`, `Linf_error`. Mutually exclusive with `coords`. |
 
 Assertions are stored **inline** only — there is no file-reference option. Tests should be small (a handful of assertion points), not full reference trajectories.
+
+An expression can sample a conservation invariant without adding an observed
+to the model. For example, use `{"op": "+", "args": ["A", "B"]}` with
+`expected: 1` for a unit total. For an inequality, use
+`{"op": "<", "args": ["A", 1e-6]}` with `expected: 1`, since a true
+comparison evaluates to one. State each sample time where the invariant or
+inequality is to be checked.
 
 **A bare target must be declared.** A validator MUST reject an assertion whose `variable` is a bare name that the asserting component does not declare, with `undefined_variable` at `…/tests/i/assertions/j/variable`. A trailing element suffix (`u[1]`) is removed first. A model declares its `variables`; a reaction system declares its `species` and `parameters`. A dotted `variable` is not checked at validation: it names a declaration in a subsystem or another component, and resolves at run time as a scoped reference (§4.6).
 

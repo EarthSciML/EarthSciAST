@@ -2445,6 +2445,10 @@ def _with_merged_renames(prob: EsmProblem, sol: Solution) -> Solution:
 def _finish_segmented(sol: Solution, want: np.ndarray | None, cb: Any) -> Solution:
     """Select saved nodes from the stitched trajectory and run the callback."""
     if want is not None and sol.t.size:
+        # A failed segment leaves its accepted prefix. Interpolation
+        # is only defined over that prefix.
+        if sol.retcode is not ReturnCode.Success:
+            want = want[(want >= sol.t[0]) & (want <= sol.t[-1])]
         y = np.empty((sol.y.shape[0], want.size), dtype=float)
         for i, row in enumerate(sol.y):
             y[i] = np.interp(want, sol.t, row)

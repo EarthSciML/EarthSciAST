@@ -2696,16 +2696,32 @@
     },
     "Assertion": {
       "type": "object",
-      "description": "A single scalar check against a model variable at a specific (variable, time) point. PDE-aware variants pin a spatial point via `coords`, or reduce the field to a scalar via `reduce` (domain-integral, mean, max, min, or error-norm). `coords` and `reduce` are mutually exclusive; if neither is given the assertion is pointwise and is valid only on a variable declared without a `shape` or on an element name such as `u[1]` (esm-spec §6.6.5). Error-norm reductions (L2_error, Linf_error) require `reference`.",
+      "description": "A single scalar check of a variable or expression at a specified time. PDE-aware variable checks pin a spatial point via coords or reduce a field to a scalar. Error-norm reductions require reference (esm-spec §6.6.5).",
       "required": [
-        "variable",
         "time"
+      ],
+      "oneOf": [
+        {"required": ["variable"], "not": {"required": ["expression"]}},
+        {
+          "required": ["expression"],
+          "not": {
+            "anyOf": [
+              {"required": ["coords"]},
+              {"required": ["reduce"]},
+              {"required": ["reference"]}
+            ]
+          }
+        }
       ],
       "additionalProperties": false,
       "properties": {
         "variable": {
           "type": "string",
           "description": "Name of the variable or species to check. Use the local name (e.g., \"O3\") or a scoped reference relative to this component (e.g., \"subsystem.X\")."
+        },
+        "expression": {
+          "$ref": "#/$defs/Expression",
+          "description": "Scalar expression evaluated from the solution's scalar samples at time."
         },
         "time": {
           "type": "number",

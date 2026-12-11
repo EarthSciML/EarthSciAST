@@ -410,6 +410,7 @@ def _run_cadence_segmented_solve(
     observed_chunks: list[dict[str, np.ndarray]] = []
     nfev = njev = nlu = 0
     last_message = ""
+    retcode = ReturnCode.Success
     # Persist the loader-INVARIANT build products (join-key bins + the const regrid
     # GEOMETRY A_ij/A_j/W_ij) across segment rebuilds: only the loader-VOLATILE
     # observeds (the regrid APPLY W·field) change per segment, so the expensive
@@ -466,36 +467,42 @@ def _run_cadence_segmented_solve(
         njev += int(sol.njev)
         nlu += int(sol.nlu)
         last_message = sol.message
-        if not sol.success:
-            return _failure_result(
-                f"Simulation failed in cadence segment [{t_current}, {seg_end}]: {sol.message}",
-                nfev=nfev,
-                njev=njev,
-                nlu=nlu,
-            )
         # Use the refreshed model's value at a shared seam. The state is
         # continuous, but observations of discrete inputs can jump there.
-        last_segment = seg_idx + 1 == len(seg_ends)
+        last_segment = not sol.success or seg_idx + 1 == len(seg_ends)
+        reached_end = seg_end if sol.success else float(sol.t[-1])
         if output_times is None:
-            seg_t, seg_y = _densify_solution(sol, (t_current, seg_end), min_points=per_seg_pts)
+            seg_t, seg_y = _densify_solution(
+                sol, (t_current, seg_end), min_points=per_seg_pts, densify_partial=True
+            )
             if not last_segment:
                 seg_t = seg_t[:-1]
                 seg_y = seg_y[:, :-1]
         else:
-            before_end = output_times <= seg_end if last_segment else output_times < seg_end
+            before_end = output_times <= reached_end if last_segment else output_times < reached_end
             times = [output_times[(output_times >= t_current) & before_end]]
             # Keep the run endpoints for existing out-of-span saveat requests.
             if seg_idx == 0:
                 times.append(np.asarray([t0]))
             if last_segment:
-                times.append(np.asarray([seg_end]))
+                times.append(np.asarray([reached_end]))
             seg_t = np.unique(np.concatenate(times))
-            seg_y = sol.sol(seg_t) if seg_t.size else sol.y[:, :0]
+            if sol.sol is None:
+                keep = np.isin(sol.t, seg_t)
+                seg_t, seg_y = sol.t[keep], sol.y[:, keep]
+            else:
+                seg_y = sol.sol(seg_t) if seg_t.size else sol.y[:, :0]
         if seg_t.size:
             t_chunks.append(seg_t)
             y_chunks.append(seg_y)
             observed_names, observed_rows = _observed_trajectory(flat, build, seg_t, seg_y)
             observed_chunks.append(dict(zip(observed_names, observed_rows)))
+        if not sol.success:
+            retcode = ReturnCode.Failure
+            last_message = (
+                f"Simulation failed in cadence segment [{t_current}, {seg_end}]: {sol.message}"
+            )
+            break
         t_current = seg_end
         y_current = sol.y[:, -1]
 
@@ -512,7 +519,7 @@ def _run_cadence_segmented_solve(
         t=np.concatenate(t_chunks),
         y=y_out,
         vars=[*elem_names, *names],
-        retcode=ReturnCode.Success,
+        retcode=retcode,
         message=last_message,
         nfev=nfev,
         njev=njev,

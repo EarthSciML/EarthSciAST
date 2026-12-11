@@ -1,0 +1,174 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "Robertson",
+    "description": "Robertson stiff kinetics. Six tabulated sample times from Hairer and Wanner, Solving Ordinary Differential Equations II, Table 1.4. Total mass stays one through the final time."
+  },
+  "solver": {
+    "stiffness": "high",
+    "reltol": 1e-09,
+    "abstol": 1e-14
+  },
+  "models": {
+    "Robertson": {
+      "variables": {
+        "A": {
+          "type": "unknown",
+          "units": "1",
+          "default": 1
+        },
+        "B": {
+          "type": "unknown",
+          "units": "1",
+          "default": 0
+        },
+        "C": {
+          "type": "unknown",
+          "units": "1",
+          "default": 0
+        },
+        "kf": {
+          "type": "parameter",
+          "units": "1/s",
+          "default": 0.04
+        },
+        "kr": {
+          "type": "parameter",
+          "units": "1/s",
+          "default": 10000.0
+        },
+        "kb": {
+          "type": "parameter",
+          "units": "1/s",
+          "default": 30000000.0
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "A"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "-",
+            "args": [
+              {
+                "op": "*",
+                "args": [
+                  "kr",
+                  "B",
+                  "C"
+                ]
+              },
+              {
+                "op": "*",
+                "args": [
+                  "kf",
+                  "A"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "B"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "-",
+            "args": [
+              {
+                "op": "-",
+                "args": [
+                  {
+                    "op": "*",
+                    "args": [
+                      "kf",
+                      "A"
+                    ]
+                  },
+                  {
+                    "op": "*",
+                    "args": [
+                      "kr",
+                      "B",
+                      "C"
+                    ]
+                  }
+                ]
+              },
+              {
+                "op": "*",
+                "args": [
+                  "kb",
+                  "B",
+                  "B"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "C"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              "kb",
+              "B",
+              "B"
+            ]
+          }
+        }
+      ],
+      "tests": [
+        {
+          "id": "hairer_wanner",
+          "time_span": {
+            "start": 0,
+            "end": 40000
+          },
+          "assertions": [
+            {"variable": "A", "time": 0.4, "expected": 0.98517, "tolerance": {"abs": 0, "rel": 0.0005}},
+            {"variable": "B", "time": 0.4, "expected": 3.3864e-05, "tolerance": {"abs": 0, "rel": 0.005}},
+            {"variable": "C", "time": 0.4, "expected": 0.014796, "tolerance": {"abs": 0, "rel": 0.0005}},
+            {"variable": "A", "time": 4.0, "expected": 0.90551, "tolerance": {"abs": 0, "rel": 0.0005}},
+            {"variable": "B", "time": 4.0, "expected": 2.2405e-05, "tolerance": {"abs": 0, "rel": 0.005}},
+            {"variable": "C", "time": 4.0, "expected": 0.094464, "tolerance": {"abs": 0, "rel": 0.0005}},
+            {"variable": "A", "time": 40.0, "expected": 0.71583, "tolerance": {"abs": 0, "rel": 0.0005}},
+            {"variable": "B", "time": 40.0, "expected": 9.1856e-06, "tolerance": {"abs": 0, "rel": 0.005}},
+            {"variable": "C", "time": 40.0, "expected": 0.28416, "tolerance": {"abs": 0, "rel": 0.0005}},
+            {"variable": "A", "time": 400.0, "expected": 0.45053, "tolerance": {"abs": 0, "rel": 0.0005}},
+            {"variable": "B", "time": 400.0, "expected": 3.2229e-06, "tolerance": {"abs": 0, "rel": 0.005}},
+            {"variable": "C", "time": 400.0, "expected": 0.54946, "tolerance": {"abs": 0, "rel": 0.0005}},
+            {"variable": "A", "time": 4000.0, "expected": 0.1832, "tolerance": {"abs": 0, "rel": 0.0005}},
+            {"variable": "B", "time": 4000.0, "expected": 8.9416e-07, "tolerance": {"abs": 0, "rel": 0.005}},
+            {"variable": "C", "time": 4000.0, "expected": 0.8168, "tolerance": {"abs": 0, "rel": 0.0005}},
+            {"variable": "A", "time": 40000.0, "expected": 0.038996, "tolerance": {"abs": 0, "rel": 0.0005}},
+            {"variable": "B", "time": 40000.0, "expected": 1.6225e-07, "tolerance": {"abs": 0, "rel": 0.005}},
+            {"variable": "C", "time": 40000.0, "expected": 0.961, "tolerance": {"abs": 0, "rel": 0.0005}},
+            {"expression": {"op": "+", "args": ["A", "B", "C"]}, "time": 0, "expected": 1, "tolerance": {"abs": 1e-06, "rel": 0}},
+            {"expression": {"op": "+", "args": ["A", "B", "C"]}, "time": 0.4, "expected": 1, "tolerance": {"abs": 1e-06, "rel": 0}},
+            {"expression": {"op": "+", "args": ["A", "B", "C"]}, "time": 4.0, "expected": 1, "tolerance": {"abs": 1e-06, "rel": 0}},
+            {"expression": {"op": "+", "args": ["A", "B", "C"]}, "time": 40.0, "expected": 1, "tolerance": {"abs": 1e-06, "rel": 0}},
+            {"expression": {"op": "+", "args": ["A", "B", "C"]}, "time": 400.0, "expected": 1, "tolerance": {"abs": 1e-06, "rel": 0}},
+            {"expression": {"op": "+", "args": ["A", "B", "C"]}, "time": 4000.0, "expected": 1, "tolerance": {"abs": 1e-06, "rel": 0}},
+            {"expression": {"op": "+", "args": ["A", "B", "C"]}, "time": 40000.0, "expected": 1, "tolerance": {"abs": 1e-06, "rel": 0}}
+          ]
+        }
+      ]
+    }
+  }
+}

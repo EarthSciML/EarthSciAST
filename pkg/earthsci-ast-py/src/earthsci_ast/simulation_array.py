@@ -146,6 +146,8 @@ def _densify_solution(
     tspan: tuple[float, float],
     min_points: int = DENSE_OUTPUT_MIN_POINTS,
     saveat: Any = None,
+    *,
+    densify_partial: bool = False,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Resample a ``solve_ivp`` result onto a dense uniform grid.
 
@@ -156,18 +158,29 @@ def _densify_solution(
     so we lean on ``dense_output=True`` and sample a uniform grid of at
     least ``min_points`` nodes (plus the solver's native step points so
     event-driven kinks are preserved).
+
+    A segmented caller can request the same dense grid on a failed segment
+    so interpolation of its stitched trajectory uses the accepted prefix.
     """
-    if not sol.success or getattr(sol, "sol", None) is None:
-        return sol.t, sol.y
     t0, t1 = float(tspan[0]), float(tspan[1])
     if saveat is not None:
         # ``saveat`` names the output times: the caller asked for these nodes,
         # so the dense-grid heuristic below is bypassed entirely rather than
         # unioned with them.
         arr = _saveat_times(saveat, t0, t1)
+        # The interpolant only covers accepted steps, including on failure or
+        # early termination. Keep the original grid within the solved span.
+        if getattr(sol, "sol", None) is None:
+            keep = np.isin(sol.t, arr)
+            return sol.t[keep], sol.y[:, keep]
+        arr = arr[arr <= sol.t[-1]]
         if arr.size == 0:
             return np.asarray([], dtype=float), np.empty((sol.y.shape[0], 0), dtype=float)
         return arr, sol.sol(arr)
+    if getattr(sol, "sol", None) is None or (not sol.success and not densify_partial):
+        return sol.t, sol.y
+    if not sol.success:
+        t1 = float(sol.t[-1])
     # Resample onto at least ``min_points`` nodes, but scale to 4× the solver's own
     # step count so a stiff / eventful run (many native steps) gets proportionally
     # denser output than the flat ``min_points`` floor would give — enough
@@ -3640,18 +3653,7 @@ def _build_numpy_rhs(
     # "derived"`` set whose ``from_faq`` names a ``distinct`` producer. Threaded
     # into every EvalContext below via ``derived_extents``.
 
-    # Per-call buffers hoisted out of rhs_function and reused across every
-    # solver step, eliminating the two guaranteed per-step allocations.
-    # solve_ivp's RK/BDF/LSODA integrators copy the returned dydt into their
-    # own workspace before the next call, so returning one shared `dy` each
-    # step is safe (calls are sequential, never concurrent). `dy.fill(0.0)`
-    # restores the exact zero-initialized start state a fresh
-    # `np.zeros(total_size)` would give — slots that no equation writes stay
-    # 0 — so results are byte-for-byte identical. `_finite_mask` lets the
-    # divergence guard reuse one bool array via `np.isfinite(dy, out=...)`
-    # instead of allocating a full-size transient mask every step; the
-    # predicate (all-finite) is unchanged.
-    dy = np.zeros(total_size, dtype=float)
+    # The finite-value mask is internal scratch and can be reused across calls.
     _finite_mask = np.empty(total_size, dtype=bool)
 
     def rhs_function(t: float, y: np.ndarray) -> np.ndarray:
@@ -3705,7 +3707,9 @@ def _build_numpy_rhs(
             _materialize_observeds(varying_observed, ctx, skip_unresolved=True)
         except NumpyInterpreterError as exc:
             raise SimulationError(str(exc)) from exc
-        dy.fill(0.0)
+        # SciPy retains previous derivative vectors for finite differences and
+        # step updates, so each evaluation must return its own array.
+        dy = np.zeros(total_size, dtype=float)
         for eq in working_equations:
             try:
                 with _compiler.rule_scope(rule_label(eq)):

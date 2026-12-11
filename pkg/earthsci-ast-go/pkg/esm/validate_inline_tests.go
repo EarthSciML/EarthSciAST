@@ -199,6 +199,9 @@ func (s *structuralScan) checkInlineTests(tests []Test, componentPath string,
 			}
 		}
 		for ai, assertion := range test.Assertions {
+			if assertion.Expression != nil {
+				continue
+			}
 			bare, isElement := stripElementSuffix(assertion.Variable)
 			if strings.Contains(bare, ".") {
 				continue
