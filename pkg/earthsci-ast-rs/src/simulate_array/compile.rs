@@ -1457,14 +1457,7 @@ fn classify_model(
     // (1) Collect state / parameter / observed variables.
     let (state_vars, param_vars, observed_vars, data_fed) =
         classify_variables(model, runtime_params)?;
-    refuse_unsized_scalar_broadcasts(
-        model,
-        &param_vars,
-        &observed_vars,
-        index_sets,
-        supplied,
-        ops,
-    )?;
+    refuse_unsized_scalar_broadcasts(model, &param_vars, &observed_vars, index_sets, supplied)?;
 
     // (2)+(2b) Infer state shapes from every equation usage, seeding
     // declared array shapes where the index-usage inference left an
@@ -2835,7 +2828,6 @@ fn refuse_unsized_scalar_broadcasts(
     observed: &[(&String, &ModelVariable)],
     index_sets: &HashMap<String, IndexSet>,
     supplied: BuildTimeData<'_>,
-    ops: &Instances,
 ) -> Result<(), CompileError> {
     let missing_axis = |var: &ModelVariable| {
         var.shape
@@ -2877,29 +2869,19 @@ fn refuse_unsized_scalar_broadcasts(
             }
         }
     }
-    if candidates.is_empty() {
-        return Ok(());
-    }
-    let inferred = infer_shapes(&candidates, &model.equations, ops)?;
-    for name in candidates {
+    if let Some(name) = candidates.into_iter().next() {
         let shape = model.variables[name]
             .shape
             .as_ref()
             .expect("candidate declares a shape");
-        if inferred
-            .get(name)
-            .is_some_and(|extents| extents.len() == shape.len())
-        {
-            continue;
-        }
         let missing: Vec<&String> = shape
             .iter()
             .filter(|axis| !index_sets.contains_key(*axis))
             .collect();
         return Err(CompileError::build_err(format!(
             "'{name}' declares shape {shape:?}, but index set(s) {missing:?} are not \
-             declared in the document `index_sets` registry and no array data or indexed \
-             use supplies its extent (esm-spec §6.3, §9.7.10)"
+             declared in the document `index_sets` registry and no bound array \
+             supplies their extents (esm-spec §6.3, §9.7.10)"
         )));
     }
     Ok(())

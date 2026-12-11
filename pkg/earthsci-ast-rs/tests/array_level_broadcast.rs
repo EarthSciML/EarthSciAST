@@ -128,6 +128,37 @@ fn scalar_broadcast_cannot_size_an_undeclared_axis() {
     assert!(ArrayCompiled::from_flattened(&flat).is_ok());
 }
 
+#[test]
+fn an_indexed_scalar_broadcast_requires_a_bound_array() {
+    use earthsci_ast::simulate_array::ArrayCompiled;
+    use serde_json::json;
+
+    let document = json!({
+        "esm": "2.0.0",
+        "metadata": {"name": "unsized_indexed_broadcast"},
+        "models": {"M": {
+            "variables": {
+                "p": {"type": "parameter", "shape": ["cells"], "default": 2},
+                "y": {"type": "unknown", "default": 0}
+            },
+            "equations": [{
+                "lhs": {"op": "D", "args": ["y"], "wrt": "t"},
+                "rhs": {"op": "index", "args": ["p", 2]}
+            }]
+        }}
+    });
+    let file = load_string(&document.to_string()).expect("loads");
+    let flat = earthsci_ast::flatten(&file).expect("flattens");
+    let message = ArrayCompiled::from_flattened(&flat)
+        .err()
+        .expect("indexing the parameter cannot put an array in a scalar slot")
+        .to_string();
+    assert!(
+        message.contains("M.p") && message.contains("cells"),
+        "{message}"
+    );
+}
+
 /// Case A — a rank-1 `[lat]` operand under a rank-3 `[lon,lat,lev]` result
 /// replicates along `lon` and `lev`.
 #[test]
