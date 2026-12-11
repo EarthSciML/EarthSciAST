@@ -6020,6 +6020,12 @@ which MUST still run and pass. The control is the non-vacuity anchor: a binding
 that refused every array document would otherwise satisfy the refusal cases.
 
 The manifest and fixtures live in `tests/conformance/unsupported_construct/`.
+Each refusal case declares `evaluators`, a map from binding name to the
+evaluator name expected in that binding's diagnostic. Python distinguishes
+its scalar and array interpreters. Julia's tree-walk evaluator and Rust's
+array runtime each serve both document shapes. Controls omit the map because
+they exercise successful execution.
+
 Adapters: `pkg/EarthSciAST.jl/test/unsupported_construct_conformance_test.jl`;
 `pkg/earthsci-ast-py/tests/test_unsupported_construct_conformance.py`;
 `pkg/earthsci-ast-rs/tests/unsupported_construct_conformance.rs`. Go and
