@@ -732,6 +732,36 @@ def test_default_method_is_the_librarys_own_default_alg():
     assert _method_for(None, opinionless) == DEFAULT_ALG
 
 
+def test_inline_default_solver_reaches_past_hard_clamp():
+    pytest.importorskip("scipy")
+    model = {
+        "variables": {"height": {"type": "unknown", "default": 0.0}},
+        "equations": [
+            {
+                "lhs": {"op": "D", "args": ["height"], "wrt": "t"},
+                "rhs": {
+                    "op": "ifelse",
+                    "args": [{"op": ">", "args": ["height", 0.95]}, 0.0, 10.0],
+                },
+            },
+        ],
+        "tests": [
+            {
+                "id": "stop_at_clamp",
+                "time_span": {"start": 0.0, "end": 1.0},
+                "assertions": [
+                    {"variable": "height", "time": 0.05, "expected": 0.5},
+                    {"variable": "height", "time": 1.0, "expected": 0.95},
+                ],
+            },
+        ],
+    }
+    doc = {"esm": "1.0.0", "metadata": {"name": "Clamped ascent"}, "models": {"M": model}}
+    rows = run_inline_tests(load_string(json.dumps(doc)))
+    assert len(rows) == 2
+    assert all(row.passed for row in rows), rows
+
+
 def _free_x_cos() -> dict:
     """cos(pi (x - 1/2)/N) with the dimension name ``x`` FREE (esm-spec §6.6.5)."""
     return {
