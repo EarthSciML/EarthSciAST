@@ -709,6 +709,37 @@ pub struct FlattenedSystem {
 }
 
 impl FlattenedSystem {
+    /// Statically resolvable named axes of flattened observed variables, in
+    /// declaration order. Observeds over anonymous or runtime-only axes are
+    /// omitted, as are scalars.
+    ///
+    /// Reads the post-coupling equations using the same named-axis inference
+    /// as the pointwise lift (esm-spec §10.5). A shapeless observed can
+    /// inherit the axes of a shaped input through an algebraic chain. Its
+    /// declaration still carries only the authored shape.
+    pub fn observed_named_axes(&self) -> IndexMap<String, Vec<String>> {
+        let definitions = bare_definitions(&self.equations);
+        let references =
+            crate::operator_refs::OperatorRegistry::from_json(self.template_registry.iter());
+        let lifted = HashMap::new();
+        let mut inference = LiftShapes::new(
+            &self.parameters,
+            &self.observed_variables,
+            &self.state_variables,
+            &definitions,
+            &lifted,
+            None,
+            &references,
+        );
+        self.observed_variables
+            .keys()
+            .filter_map(|name| {
+                let axes = inference.name_axes(name)?;
+                (!axes.is_empty()).then(|| (name.clone(), axes))
+            })
+            .collect()
+    }
+
     /// The flattened system's DERIVED kind (esm-spec §6.3.1) — `"sde"` /
     /// `"nonlinear"` / `"ode"`, tested in that order.
     ///
@@ -3122,7 +3153,7 @@ fn maybe_apply_pointwise_lift(
     let mut read_shapes = crate::structural::promoted_var_shapes(&shapes_model(parts));
     read_shapes.retain(|_, s| !s.is_empty());
     {
-        let defs = bare_definitions(&parts.equations);
+        let defs = bare_definitions(parts.equations.iter().map(|fe| &fe.eq));
         let mut inference = LiftShapes::new(
             &parts.parameters,
             &parts.observed_variables,
@@ -6532,11 +6563,13 @@ fn top_component(name: &str) -> &str {
 }
 
 /// Each bare-LHS (`x = …`) definition's right-hand side, first one winning.
-fn bare_definitions(equations: &[FlatEq]) -> HashMap<&str, &Expr> {
+fn bare_definitions<'a>(
+    equations: impl IntoIterator<Item = &'a Equation>,
+) -> HashMap<&'a str, &'a Expr> {
     let mut defs: HashMap<&str, &Expr> = HashMap::new();
-    for fe in equations {
-        if let Expr::Variable(name) = &fe.eq.lhs {
-            defs.entry(name.as_str()).or_insert(&fe.eq.rhs);
+    for eq in equations {
+        if let Expr::Variable(name) = &eq.lhs {
+            defs.entry(name.as_str()).or_insert(&eq.rhs);
         }
     }
     defs
@@ -6738,7 +6771,7 @@ fn plan_pointwise_lift(
         refs,
     } = lift;
     let is_scalar = |v: &ModelVariable| v.shape.as_ref().is_none_or(|s| s.is_empty());
-    let defs = bare_definitions(equations);
+    let defs = bare_definitions(equations.iter().map(|fe| &fe.eq));
     // The states the lift may touch: scalar, and not defined by a bare-LHS
     // equation.
     let states: Vec<String> = state_variables

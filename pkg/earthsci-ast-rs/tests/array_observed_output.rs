@@ -67,17 +67,27 @@ fn a_grid_input_feeds_each_cell_of_a_scalar_observed_chain() {
                 "variables": {
                     "input": {"type": "parameter", "default": 0},
                     "scaled": {"type": "unknown"},
-                    "output": {"type": "unknown"}
+                    "output": {"type": "unknown"},
+                    "scalar": {"type": "unknown"}
                 },
                 "equations": [
                     {"lhs": "scaled", "rhs": {"op": "*", "args": [2, "input"]}},
-                    {"lhs": "output", "rhs": {"op": "+", "args": ["scaled", 1]}}
+                    {"lhs": "output", "rhs": {"op": "+", "args": ["scaled", 1]}},
+                    {"lhs": "scalar", "rhs": 2}
                 ]
             }
         },
         "coupling": [{"type": "variable_map", "from": "Source.exported", "to": "Chain.input",
                        "transform": "param_to_var"}]
     });
+    let file = load_string(&document.to_string()).unwrap();
+    let flattened = earthsci_ast::flatten(&file).unwrap();
+    let axes = flattened.observed_named_axes();
+    assert_eq!(axes["Source.exported"], ["i", "j"]);
+    assert_eq!(axes["Chain.scaled"], ["i", "j"]);
+    assert_eq!(axes["Chain.output"], ["i", "j"]);
+    assert!(flattened.observed_variables["Chain.output"].shape.is_none());
+    assert!(!axes.contains_key("Chain.scalar"));
     for compiler in [
         earthsci_ast::Compiler::Native,
         earthsci_ast::Compiler::Interpreter,
