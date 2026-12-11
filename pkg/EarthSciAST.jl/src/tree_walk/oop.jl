@@ -379,9 +379,9 @@ const _OOP_ACC_FALLBACK =
 function _oop_acc_lanes(cs::_CellSet)
     if _is_outs(cs)
         # Indirect out slots: the cell ORDINAL rides m1 (the box-addressed
-        # per-cell tables index by it, s1=1/off=1), `out` is the slot list.
-        L = length(cs.outs)
-        return copy(cs.outs), [collect(1:L), fill(1, L), fill(1, L)]
+        # per-cell tables index by it, s1=1/off=1). The slot list is already
+        # in lane order and the coordinates (l, 1, 1) need no arrays.
+        return cs.outs, nothing
     end
     _is_cellless(cs) && return Int[], [Int[], Int[], Int[]]
     nd = length(cs.strides)
@@ -419,6 +419,7 @@ end
     end
     return x
 end
+@inline _oop_boxaddr(a::_AccDesc, ::Nothing, l::Int) = a.off + (l - 1) * a.s1
 
 # Can the whole spine (plus CSE recipes) evaluate as lane vectors? A `_NK_CACHED`
 # must resolve to THIS kernel's scratch tiers. A ghost-bearing STATE_TBL_BOX
@@ -442,7 +443,7 @@ end
 # enumeration (`out`/`mis`). Returns the four aligned per-descriptor vectors.
 function _build_oop_desc_vectors(
         acc::Vector{_AccDesc},
-        out::Vector{Int}, mis::Vector{Vector{Int}}
+        out::Vector{Int}, mis::Union{Nothing, Vector{Vector{Int}}}
     )
     L = length(out)
     nacc = length(acc)
@@ -476,7 +477,11 @@ function _build_oop_desc_vectors(
             # (host data), re-gather the aliased buffer per call.
             forc[i] = Int[@inbounds a.conn[_oop_boxaddr(a, mis, l)] for l in 1:L]
         elseif k === _AK_LOOP_IDX
-            consts[i] = Float64.(mis[a.dim])
+            consts[i] = if mis === nothing
+                a.dim == 1 ? collect(Float64, 1:L) : fill(1.0, L)
+            else
+                Float64.(mis[a.dim])
+            end
         elseif k === _AK_STATE_FIXED || k === _AK_ARR_FIXED
             # Read directly by the walker.
         else
