@@ -473,21 +473,29 @@ def _run_cadence_segmented_solve(
                 njev=njev,
                 nlu=nlu,
             )
-        seg_t, seg_y = _densify_solution(sol, (t_current, seg_end), min_points=per_seg_pts)
-        if output_times is not None:
-            requested = output_times[(output_times >= t_current) & (output_times <= seg_end)]
-            if requested.size:
-                seg_t = np.union1d(seg_t, requested)
-                seg_y = sol.sol(seg_t)
         # Use the refreshed model's value at a shared seam. The state is
         # continuous, but observations of discrete inputs can jump there.
-        if seg_idx + 1 < len(seg_ends):
-            seg_t = seg_t[:-1]
-            seg_y = seg_y[:, :-1]
-        t_chunks.append(seg_t)
-        y_chunks.append(seg_y)
-        observed_names, observed_rows = _observed_trajectory(flat, build, seg_t, seg_y)
-        observed_chunks.append(dict(zip(observed_names, observed_rows)))
+        last_segment = seg_idx + 1 == len(seg_ends)
+        if output_times is None:
+            seg_t, seg_y = _densify_solution(sol, (t_current, seg_end), min_points=per_seg_pts)
+            if not last_segment:
+                seg_t = seg_t[:-1]
+                seg_y = seg_y[:, :-1]
+        else:
+            before_end = output_times <= seg_end if last_segment else output_times < seg_end
+            times = [output_times[(output_times >= t_current) & before_end]]
+            # Keep the run endpoints for existing out-of-span saveat requests.
+            if seg_idx == 0:
+                times.append(np.asarray([t0]))
+            if last_segment:
+                times.append(np.asarray([seg_end]))
+            seg_t = np.unique(np.concatenate(times))
+            seg_y = sol.sol(seg_t) if seg_t.size else sol.y[:, :0]
+        if seg_t.size:
+            t_chunks.append(seg_t)
+            y_chunks.append(seg_y)
+            observed_names, observed_rows = _observed_trajectory(flat, build, seg_t, seg_y)
+            observed_chunks.append(dict(zip(observed_names, observed_rows)))
         t_current = seg_end
         y_current = sol.y[:, -1]
 
