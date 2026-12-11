@@ -251,6 +251,8 @@ fn manifest_names_resolve() {
         algebraic_unknowns,
         canonical_json,
         canonicalize,
+        declared_system_kind,
+        effective_system_kind,
         expression_names,
         flatten,
         // Expression operations.

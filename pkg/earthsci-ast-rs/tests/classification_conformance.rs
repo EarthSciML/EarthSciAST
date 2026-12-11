@@ -18,7 +18,9 @@
 
 use earthsci_ast::Classification;
 use earthsci_ast::HasSubsystems;
-use earthsci_ast::{EsmFile, Model, SystemKind, declared_system_kind, flatten};
+use earthsci_ast::{
+    EsmFile, Model, SystemKind, declared_system_kind, effective_system_kind, flatten,
+};
 use serde_json::Value;
 
 use crate::common;
@@ -238,4 +240,11 @@ fn system_kind_order_is_first_match_wins() {
     assert_eq!(kind("DeclaredPde"), SystemKind::Ode);
     assert_eq!(nodes["DeclaredPde"].system_kind.as_deref(), Some("pde"));
     assert_eq!(declared_system_kind(&nodes["DeclaredPde"]), None);
+    assert_eq!(effective_system_kind(&nodes["DeclaredPde"]), "ode");
+    assert_eq!(effective_system_kind(&nodes["SteadyState"]), "nonlinear");
+
+    let mut model = nodes["Transient"].clone();
+    model.system_kind = Some("nonlinear".to_string());
+    assert_eq!(Classification::of(&model).system_kind, SystemKind::Ode);
+    assert_eq!(effective_system_kind(&model), "nonlinear");
 }

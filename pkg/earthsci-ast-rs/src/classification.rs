@@ -874,6 +874,12 @@ pub fn declared_system_kind(model: &Model) -> Option<&str> {
         .filter(|k| *k != crate::parse::DEPRECATED_SYSTEM_KIND)
 }
 
+/// The explicitly declared system kind, or the derived kind when absent.
+/// Deprecated declarations are ignored, as in [`declared_system_kind`].
+pub fn effective_system_kind(model: &Model) -> &str {
+    declared_system_kind(model).unwrap_or_else(|| system_kind(model).as_str())
+}
+
 /// `Some((declared, derived))` when a model's declared `system_kind`
 /// contradicts the derived one (`system_kind_mismatch`, esm-spec §6.3.1);
 /// `None` when it agrees or declares none. A declared `"pde"` never
