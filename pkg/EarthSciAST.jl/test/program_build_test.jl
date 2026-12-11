@@ -60,6 +60,34 @@ end
 
 _pbt_bits(x) = reinterpret(UInt64, x)
 
+@testset "whole programs retain setup and initialization dependencies" begin
+    cases = [
+        ("valid", "faq", "join_on_data_columns.esm"),
+        ("valid", "faq", "join_on_self_join.esm"),
+        ("valid", "faq", "join_on_self_join_syms.esm"),
+        ("conformance", "native_model_shapes", "fixtures", "join_on_computed_key_dynamic.esm"),
+        ("conformance", "native_model_shapes", "fixtures", "join_on_parameter_key_dynamic.esm"),
+        ("conformance", "scaling", "fixtures", "join_keyed", "join_keyed_N100.esm"),
+        ("conformance", "scaling", "fixtures", "ragged_contraction", "ragged_contraction_N100.esm"),
+        ("conformance", "value_invention_geometry", "fixtures", "edge_enumeration_ode.esm"),
+        ("conformance", "pde_inline_array_overrides", "fixtures", "column_array_overrides.esm"),
+        ("conformance", "pde_inline_array_overrides", "fixtures", "slab_array_overrides_rank2.esm"),
+    ]
+    @testset "$(last(parts)) with $compiler" for parts in cases, compiler in (:native, :interpreter)
+        path = joinpath(TESTUTILS_REPO_ROOT, "tests", parts...)
+        prob = esm_problem(path, (0.0, 1.0); compiler)
+        prog = rhs_program(prob)
+        expected = similar(prob.u0)
+        got = similar(prob.u0)
+        prob.f!(expected, prob.u0, prob.p, 0.0)
+        rhs!(
+            got, prog, rhs_workspace(prog), prob.u0, Float64[], parameter_vector(prog),
+            0.0, default_forcing_set(prog)
+        )
+        @test isequal(got, expected)
+    end
+end
+
 @testset "program_build" begin
     nx, ny = 7, 5
     F = reshape(collect(range(0.5, 2.0; length = nx * ny)), nx, ny)

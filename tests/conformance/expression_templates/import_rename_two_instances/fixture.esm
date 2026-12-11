@@ -8,8 +8,8 @@
         { "ref": "./grid_uniform_1d.esm", "prefix": "coarse", "bindings": { "N": 8 } }
       ],
       "variables": {
-        "cf": { "type": "unknown", "units": "1", "shape": ["fine.x"], "description": "tracer on the fine instance" },
-        "cc": { "type": "unknown", "units": "1", "shape": ["coarse.x"], "description": "tracer on the coarse instance" }
+        "cf": { "type": "unknown", "units": "1", "shape": ["fine.x"], "default": 0.0, "description": "tracer on the fine instance" },
+        "cc": { "type": "unknown", "units": "1", "shape": ["coarse.x"], "default": 0.0, "description": "tracer on the coarse instance" }
       },
       "equations": [
         { "lhs": { "op": "D", "args": ["cf"], "wrt": "t" },

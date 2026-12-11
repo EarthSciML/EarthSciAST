@@ -36,6 +36,21 @@ fn simulation_dir() -> PathBuf {
     common::repo_fixture("simulation")
 }
 
+#[test]
+fn oscillator_inline_tests_use_document_integration_tolerances() {
+    let path = simulation_dir().join("julia_mtk_integration.esm");
+    let file = load_path(&path).unwrap();
+    let rows = earthsci_ast::run_inline_tests(
+        &file,
+        Some("SimpleOscillator"),
+        &SolveOptions::default(),
+    );
+    assert_eq!(rows.len(), 9);
+    for row in rows {
+        assert!(row.passed, "{row:?}");
+    }
+}
+
 /// Fixtures skipped from numerical execution in the Rust binding. Each entry
 /// carries the bead ID blocking execution. Empty value means "not yet
 /// diagnosed".
@@ -48,12 +63,6 @@ fn simulation_skip(name: &str) -> Option<&'static str> {
         "bouncing_ball.esm" => Some("gt-2ta2"),
         // Discrete events similarly rejected.
         "periodic_dosing.esm" => Some("gt-2ta2"),
-        // `ic(dose_counter)` / `ic(heating_active)` name PARAMETERS, and the
-        // Rust runtime refuses an `ic` whose target is not a state (esm-spec
-        // §4.2: `ic`'s operand is the ODE state) with
-        // `InvalidFieldInitialCondition`. Ruled: refused in every binding; the
-        // fixture moves those values into the parameters' defaults (#469).
-        "event_chain.esm" => Some("an `ic` on a parameter (refused; fixture fix tracked in #469)"),
         _ => None,
     }
 }

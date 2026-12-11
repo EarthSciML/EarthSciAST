@@ -119,3 +119,67 @@ fn a_scoped_field_is_never_read_from_another_component() {
     let results = run("shadowed_dynamic_field.esm");
     assert_actuals(&results, &[15.0, 15.0, 5.0]);
 }
+
+#[test]
+fn an_array_state_two_mounts_down_keeps_its_derivative() {
+    use earthsci_ast::{Compiler, ProblemOptions, Rhs, esm_problem};
+    use serde_json::json;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("root.esm");
+    let mid = dir.path().join("mid.esm");
+    let leaf = dir.path().join("leaf.esm");
+    let write = |path: &std::path::Path, document: serde_json::Value| {
+        std::fs::write(path, document.to_string()).unwrap();
+    };
+    write(&root, json!({
+        "esm": "2.6.0",
+        "metadata": {"name": "Root"},
+        "models": {"Host": {"variables": {}, "equations": [],
+            "subsystems": {"Mid": {"ref": "./mid.esm"}}}}
+    }));
+    write(&mid, json!({
+        "esm": "2.6.0",
+        "metadata": {"name": "Middle"},
+        "models": {"Middle": {"variables": {}, "equations": [],
+            "subsystems": {"Deep": {"ref": "./leaf.esm"}}}}
+    }));
+
+    let derivative = |arg| json!({"op": "D", "args": [arg], "wrt": "t"});
+    let faq = |expr| json!({"op": "faq", "args": [], "output_idx": ["i"],
+        "ranges": {"i": {"from": "level"}}, "expr": expr});
+    let index = json!({"op": "index", "args": ["u", "i"]});
+    for (lhs, rhs) in [
+        (derivative(json!("u")), json!("u")),
+        (faq(derivative(index.clone())), faq(index)),
+    ] {
+        write(&leaf, json!({
+            "esm": "2.6.0",
+            "metadata": {"name": "Leaf"},
+            "index_sets": {"level": {"kind": "interval", "size": 2}},
+            "models": {"Leaf": {
+                "variables": {"u": {"type": "unknown", "shape": ["level"], "units": "1", "default": 1.0}},
+                "equations": [{"lhs": lhs, "rhs": rhs}]
+            }}
+        }));
+
+        for compiler in [Compiler::Native, Compiler::Interpreter] {
+            let prob = esm_problem(
+                root.as_path(),
+                (0.0, 0.5),
+                ProblemOptions {
+                    compiler: Some(compiler),
+                    rhs: Rhs::Always,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                prob.state_variable_names(),
+                ["Host.Mid.Deep.u[1]", "Host.Mid.Deep.u[2]"],
+            );
+            let mut rhs = prob.debug_solve_rhs().expect("an array right-hand side");
+            assert_eq!(rhs.eval(&[2.0, 3.0], 0.0), &[2.0, 3.0], "{compiler}");
+        }
+    }
+}

@@ -1,0 +1,26 @@
+name: Specification Identifiers
+
+on:
+  pull_request:
+    paths:
+      - ESM_COMPLIANCE_VALIDATION_MATRIX.md
+      - CONFORMANCE_SPEC.md
+      - scripts/check-spec-identifiers.py
+      - .github/workflows/spec-identifiers.yml
+  push:
+    branches: [main]
+    paths:
+      - ESM_COMPLIANCE_VALIDATION_MATRIX.md
+      - CONFORMANCE_SPEC.md
+      - scripts/check-spec-identifiers.py
+      - .github/workflows/spec-identifiers.yml
+
+permissions:
+  contents: read
+
+jobs:
+  identifiers:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: python3 scripts/check-spec-identifiers.py

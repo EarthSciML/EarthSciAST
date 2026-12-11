@@ -112,6 +112,92 @@ function _de_btry_fold(ctx::_DECtx, b::_E._OopBatchNode, L::Int)::Union{Nothing,
 end
 
 # ---- the walk ----------------------------------------------------------------
+
+# Counted folds that can be represented as a rectangular term-by-lane box.
+# Gather subscripts still resolve with the regular host gather machinery.
+# Every other leaf reuses the existing batch walk; nested folds keep their
+# own frame and are emitted through the ordinary path.
+function _de_batch_rectangular(b::_E._OopBatchNode)::Bool
+    b.kind in (
+        _E._NK_LITERAL, _E._NK_STATE, _E._NK_PARAM, _E._NK_TIME, _E._NK_PARAM_GATHER,
+        _E._NK_LOOPVAR, _E._NK_CONST_GATHER, _E._NK_STATE_GATHER, _E._NK_OP,
+    ) || return false
+    return all(_de_batch_rectangular, b.children)
+end
+
+# Resolve one rectangular column through the same loop bindings as an
+# unroll. Lanes vary fastest, as for the existing seeded reduce.
+function _de_batch_term_entries(
+        f::F, ::Type{T}, ctx::_DECtx, loop::_E._OopBatchNode, L::Int, terms
+    ) where {F, T}
+    out = Vector{T}(undef, L * length(terms))
+    for (j, k) in enumerate(terms)
+        for r in loop.refs
+            _de_set_counter!(ctx, r, k)
+        end
+        for l in 1:L
+            out[(j - 1) * L + l] = f(l)
+        end
+    end
+    return out
+end
+
+function _de_batch_rectangular_body(
+        ctx::_DECtx, b::_E._OopBatchNode, loop::_E._OopBatchNode, L::Int, terms
+    )::_E._OopBatchNode
+    k = b.kind
+    if k === _E._NK_LITERAL && isempty(b.lanes_f)
+        return b
+    elseif _de_bstatic(ctx, b)
+        values = _de_batch_term_entries(Float64, ctx, loop, L, terms) do l
+            _de_bhostval(ctx, b, l)
+        end
+        return _E._mkbatch(kind = _E._NK_LITERAL, lanes_f = values)
+    elseif k === _E._NK_STATE_GATHER
+        slots = _de_batch_term_entries(Int, ctx, loop, L, terms) do l
+            nd = b.nodes[l]
+            _E._state_gather_slot(
+                nd.payload::_E._StateGather, length(nd.children),
+                d -> _de_index_int(ctx, nd.children[d])
+            )
+        end
+        return _E._mkbatch(kind = _E._NK_STATE, slots = slots)
+    elseif k === _E._NK_STATE || k === _E._NK_PARAM_GATHER
+        isempty(b.slots) && return b
+        return _E._mkbatch(kind = k, payload = b.payload, slots = repeat(b.slots, length(terms)))
+    elseif k === _E._NK_OP
+        children = _E._OopBatchNode[
+            _de_batch_rectangular_body(ctx, child, loop, L, terms) for child in b.children
+        ]
+        return _E._mkbatch(kind = k, op = b.op, payload = b.payload, children = children)
+    end
+    return b
+end
+
+# Use this only where the existing fold already permits StableHLO reduction.
+# Bound the temporary table by the read planner's default base budget so an
+# exceptionally large contraction does not allocate a dense host term box.
+# Short, binary32, and explicit balanced folds retain their existing order.
+function _de_batch_counted(
+        ctx::_DECtx, b::_E._OopBatchNode, L::Int, cache::Vector{_DEVal}
+    )::Union{Nothing, _DEVal}
+    (ctx.tree_fold || ctx.precision !== Float64 || ctx.opts.read === :runs) && return nothing
+    terms = b.lo:b.step:b.hi
+    n = length(terms)
+    n >= max(1, ctx.opts.reduce_min) || return nothing
+    n <= _de_gather_base_max(length(ctx.ue.m)) ÷ L || return nothing
+    body = only(b.children)
+    _de_batch_rectangular(body) || return nothing
+    previous = copy(ctx.counters)
+    rectangular = try
+        _de_batch_rectangular_body(ctx, body, b, L, terms)
+    finally
+        ctx.counters = previous
+    end
+    flat = _de_bcast(ctx, _de_batch(ctx, rectangular, L * n, cache), L * n)
+    _de_tally!(ctx, :counted_reduce_box)
+    return _de_reduce_flat(ctx, b.op, b.literal, flat, L, n)
+end
 #
 # Returns a length-`L` lane vector, or a length-1 value where the subtree is
 # lane-invariant — `_de_bin` / `_de_fold_terms` broadcast the two together, so
@@ -129,8 +215,14 @@ function _de_batch(
             _de_arrconst(ctx, b.lanes_f)
     elseif k === _E._NK_STATE
         # THE READ THIS FILE EXISTS FOR: L one-element slices become one gather.
-        return isempty(b.slots) ? _de_read(ctx, ctx.ue, b.idx, :state) :
-            _de_gather(ctx, ctx.ue, b.slots)
+        isempty(b.slots) && return _de_read(ctx, ctx.ue, b.idx, :state)
+        if any(iszero, b.slots)
+            # A rectangular counted fold can flatten a state gather's
+            # structural ghosts alongside its ordinary slot numbers.
+            srcs = _DESlot[s == 0 ? nothing : _de_src(ctx, ctx.ue, s) for s in b.slots]
+            return _de_emit_runs(ctx, srcs)
+        end
+        return _de_gather(ctx, ctx.ue, b.slots)
     elseif k === _E._NK_PARAM
         return _de_param(ctx, b.sym)
     elseif k === _E._NK_TIME
@@ -178,6 +270,8 @@ function _de_batch(
         end
         return _de_emit_runs(ctx, srcs)
     elseif k === _E._NK_CONTRACTION_LOOP
+        rectangular = _de_batch_counted(ctx, b, L, cache)
+        rectangular === nothing || return rectangular
         # The whole group's reduction in ONE loop of `length(lo:step:hi)`
         # whole-lane steps: write every lane's counter, evaluate the body once
         # over lanes, fold. Per lane this is the scalar loop's ascending-k fold

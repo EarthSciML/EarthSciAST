@@ -563,6 +563,18 @@ end
         end
     end
 
+    @testset "ragged value invention through nested operators" begin
+        path = joinpath(
+            _AGG_REPO_ROOT, "tests", "valid", "faq", "ragged_member_gather_template.esm"
+        )
+        doc = JSON3.read(read(path, String), Dict{String, Any})
+        doc["models"]["M"]["operators"]["at"]["body"] = Dict(
+            "op" => "distinct", "args" => ["position"]
+        )
+        result = EarthSciAST.validate(EarthSciAST.load_string(JSON3.write(doc)))
+        @test !any(e -> e.error_type == "ragged_values_not_gathered", result.structural_errors)
+    end
+
     @testset "ragged_values_not_gathered (shared pin)" begin
         name = "ragged_values_not_gathered.esm"
         pins = JSON3.read(
