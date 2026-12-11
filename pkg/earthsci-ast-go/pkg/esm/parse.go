@@ -254,6 +254,10 @@ func prepareRoot(jsonStr string) (string, map[string]any, error) {
 	if err := fileVersionGates(view); err != nil {
 		return "", nil, err
 	}
+	// Classify the authored root before LoadPath follows its component refs.
+	if err := rejectImpureCouplingLibrary(view, "<root>"); err != nil {
+		return "", nil, err
+	}
 	if err := validateMountLiftAxes(view); err != nil {
 		return "", nil, err
 	}
@@ -390,9 +394,6 @@ func loadPrepared(jsonStr string, view map[string]any, o loadOptions) (*ESMFile,
 	// the specific diagnostic instead of a generic schema error. The version
 	// gates already ran in prepareRoot.
 	if view != nil {
-		if err := rejectImpureCouplingLibrary(view, "<root>"); err != nil {
-			return nil, err
-		}
 		// Top-level `operators` beside a component payload is a
 		// template-library payload no component can see (esm-spec §9.7.1).
 		if err := rejectImpureTemplateLibrary(view); err != nil {
