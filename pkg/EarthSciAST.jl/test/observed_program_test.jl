@@ -186,7 +186,7 @@ _OP.sink_observed_names(s::_OPSink) = s.names
         end
         qn = observed_field(pn, "q"; u = u)
         @test _op_bits(qn, observed_field(pi_, "q"; u = u))
-        @test qn == [c * 1.5 * 3.0]
+        @test qn == c * 1.5 * 3.0
         # Without a state it is not a field of the build, and says so.
         err = try
             observed_field(pn, "w"); nothing
@@ -288,7 +288,7 @@ _OP.sink_observed_names(s::_OPSink) = s.names
         @test [r[1] for r in sink.records] == [0.5, 1.0]
         for (t, u, obs) in sink.records
             @test _op_bits(obs["M.w"], observed_field(pn, "M.w"; u = u, t = t))
-            @test _op_bits(obs["M.q"], observed_field(pn, "M.q"; u = u, t = t))
+            @test only(obs["M.q"]) === observed_field(pn, "M.q"; u = u, t = t)
         end
         @test sink.records[end][3]["M.q"][1] ≈ 4.5 * exp(-0.4) rtol = 1.0e-6
     end
@@ -311,15 +311,15 @@ _OP.sink_observed_names(s::_OPSink) = s.names
             c = u[p1.var_map["M.c"]]
             # Read the original first, so a context or memo shared with the
             # remade problem is already warm.
-            @test observed_field(p1, "q"; u = u, t = 0.2) == [c * 1.5 * 3.0]
+            @test observed_field(p1, "q"; u = u, t = 0.2) == c * 1.5 * 3.0
             p2 = remake(p1; p = Dict("s" => 3.0))
             for n in ("q", "w", "tot")
                 v2 = observed_field(p2, n; u = u, t = 0.2)
                 @test _op_bits(v2, observed_field(ref, n; u = u, t = 0.2))
             end
-            @test observed_field(p2, "q"; u = u, t = 0.2) == [c * 3.0 * 3.0]
+            @test observed_field(p2, "q"; u = u, t = 0.2) == c * 3.0 * 3.0
             # The problem it came from is unchanged.
-            @test observed_field(p1, "q"; u = u, t = 0.2) == [c * 1.5 * 3.0]
+            @test observed_field(p1, "q"; u = u, t = 0.2) == c * 1.5 * 3.0
             # A positional carrier, in the build's parameter order.
             pv = Float64[Float64(v) for v in values(p1.p)]
             pv[_OP.param_map(p1.p)["M.s"]] = 3.0
@@ -331,7 +331,7 @@ _OP.sink_observed_names(s::_OPSink) = s.names
             solve(p2, Tsit5(); reltol = 1.0e-9, abstol = 1.0e-12)
             @test [r[1] for r in sink.records] == [0.5, 1.0]
             for (t, us, obs) in sink.records
-                @test _op_bits(obs["M.q"], observed_field(ref, "M.q"; u = us, t = t))
+                @test only(obs["M.q"]) === observed_field(ref, "M.q"; u = us, t = t)
                 @test _op_bits(obs["M.w"], observed_field(ref, "M.w"; u = us, t = t))
             end
             @test sink.records[end][3]["M.q"][1] ≈ 9.0 * exp(-0.4) rtol = 1.0e-6

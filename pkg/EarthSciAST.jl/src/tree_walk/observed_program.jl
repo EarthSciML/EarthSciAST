@@ -189,17 +189,18 @@ function _build_observed_program_impl(ctx::_ObsProgramCtx, name::String)
     # each materialized as a level of its own — the same factoring the
     # right-hand side applies — so a producer is evaluated once, not once per
     # cell of each reader.
-    mat = _program_materialized_set(ctx, name, shaped)
-    mat_vars = collect(mat)
     parts = ctx.parts
     cls = ctx.cls
     # Every recurrence of the build stays out of the substitution map, the ones
     # this program does not read included: a self-reference has no inlined form
     # (the right-hand side's build already materialized each of them).
     shaped_vars = Set{String}(n for (n, vv) in model.variables if _is_array_shape(vv.shape))
+    recurrences = _recurrence_names(ctx.defs, shaped_vars)
+    mat = _program_materialized_set(ctx, name, shaped, recurrences)
+    mat_vars = collect(mat)
     split = _split_observed_and_derivatives(
         parts.equations, parts.observed_names, cls,
-        union(mat, _recurrence_names(ctx.defs, shaped_vars)), shaped_vars
+        union(mat, recurrences), shaped_vars
     )
     resolved_obs = split.resolved
     raw_obs = split.raw
@@ -308,7 +309,9 @@ end
 # promoted array observed (`array_inline_vars`), not a discrete cache (read
 # from its buffer) and not read in a structural position, where the build needs
 # its value as a constant.
-function _program_materialized_set(ctx::_ObsProgramCtx, name::String, shaped::Bool)
+function _program_materialized_set(
+        ctx::_ObsProgramCtx, name::String, shaped::Bool, recurrences::Set{String}
+    )
     model = ctx.model
     defs = ctx.defs
     out = Set{String}()
@@ -333,6 +336,14 @@ function _program_materialized_set(ctx::_ObsProgramCtx, name::String, shaped::Bo
                 length(rv.shape) != length(d)
         ) && continue
         push!(out, r)
+    end
+    if _array_obs_inline_forced()
+        # A reachable recurrence needs a sweep buffer even if its reader
+        # has a guard. Its ordinary producers can remain inlined under guards,
+        # matching the interpreter's right-hand side.
+        roots = intersect(recurrences, seen)
+        push!(roots, name)
+        intersect!(out, _recur_unconditional_reach(defs, roots))
     end
     producers = setdiff(out, (name,))
     if !isempty(producers)

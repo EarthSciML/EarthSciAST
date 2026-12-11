@@ -66,7 +66,7 @@ fn is_object(v: &Value) -> bool {
 
 /// True when `raw` has the coupling-library-file FORM (top-level
 /// `coupling_roles`, esm-spec §10.9). Presence of that key is the sole positive
-/// identifier of the file kind; purity is checked separately at the import edge.
+/// identifier of the file kind; payload purity is checked separately.
 pub fn is_coupling_library_doc(raw: &Value) -> bool {
     raw.as_object().is_some_and(is_coupling_library_obj)
 }
@@ -387,6 +387,28 @@ pub(crate) fn coupling_library_role_errors(
         .collect()
 }
 
+/// Enforce top-level payload purity both at load and at a coupling_import.
+pub(crate) fn reject_impure_coupling_library(
+    lib: &Value,
+    ref_str: &str,
+) -> Result<(), DiagnosticError> {
+    let Some(doc) = lib.as_object().filter(|doc| is_coupling_library_obj(doc)) else {
+        return Ok(());
+    };
+    for k in LIBRARY_FORBIDDEN_KEYS {
+        if doc.contains_key(k) {
+            return Err(err(
+                codes::COUPLING_LIBRARY_ILLEGAL_PAYLOAD,
+                format!(
+                    "coupling-library '{ref_str}' declares `{k}` — a coupling library is nothing \
+                     but roles + wiring (esm-spec §10.9)"
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Validate a resolved coupling-library document and expand one
 /// `coupling_import` entry into its concrete edges, bound to `bind`. Raises the
 /// esm-spec §10.11 diagnostics.
@@ -407,18 +429,7 @@ fn expand_one(
     }
     let doc = lib.as_object().unwrap();
 
-    // Purity (esm-spec §10.9).
-    for k in LIBRARY_FORBIDDEN_KEYS {
-        if doc.contains_key(k) {
-            return Err(err(
-                codes::COUPLING_LIBRARY_ILLEGAL_PAYLOAD,
-                format!(
-                    "coupling-library '{ref_str}' declares `{k}` — a coupling library is nothing \
-                     but roles + wiring (esm-spec §10.9)"
-                ),
-            ));
-        }
-    }
+    reject_impure_coupling_library(lib, ref_str)?;
 
     let roles: Vec<String> = doc
         .get("coupling_roles")

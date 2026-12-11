@@ -1298,17 +1298,18 @@ function _apply_coupling!(st::FlattenState)
     # merged-away name it read is in a reference's bindings, where the rewrites
     # below reach it like any other site.
     shapeless = _data_fed_without_shape(file)
+    replaced = Dict{String, Tuple{String, ASTExpr}}()
     for (k, entry) in enumerate(file.coupling)
         entry isa CouplingVariableMap || continue
         resolved = _retarget_pending_entry(entry, st.merged_renames)
-        _apply_variable_map!(
+        rewrite = _apply_variable_map!(
             st.equations, st.params, resolved;
-            observeds = st.observeds, index = k - 1, shapeless = shapeless
+            observeds = st.observeds, index = k - 1, shapeless = shapeless, replaced = replaced
         )
-        resolved.transform isa ASTExpr && continue
+        rewrite === nothing && continue
         # Every other site naming the replaced parameter follows the
         # replacement the equations took (esm-libraries-spec §4.7.5).
-        _map_flat_sites!(_variable_map_rewrite(resolved), st)
+        _map_flat_sites!(rewrite, st)
     end
     return st
 end

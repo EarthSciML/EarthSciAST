@@ -325,6 +325,7 @@ pub(crate) fn validate_scoped(esm_file: &EsmFile, scope: ValidationScope) -> Val
         );
         // esm-spec §9.6.1: a definition parameter its body never names.
         warnings.extend(unread_operator_params(esm_file));
+        crate::assertion_tolerance::absolute_tolerance_warnings(esm_file, &mut warnings);
     }
 
     // An inline test's assertion targets, override keys and assertion ranks

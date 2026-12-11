@@ -1,0 +1,12 @@
+{
+  "environment": {"ESM_CONFORMANCE_LIBRARY_PATH": "../../../valid"},
+  "validation_files": [
+    {
+      "id": "env_var_refs/operator_import.esm",
+      "category": "env_var_refs",
+      "path": "tests/conformance/env_var_refs/fixtures/operator_import.esm",
+      "basename": "operator_import.esm",
+      "expect": "valid"
+    }
+  ]
+}

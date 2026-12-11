@@ -98,6 +98,37 @@ function _lift_to_faq(
     return _cell_faq(body, loops, ranges)
 end
 
+# An inferred state has positional axes. Read its own coordinates, repeating
+# singleton and missing trailing axes over the declared shape of the alias.
+function _lift_positional_state_alias(
+        source::VarExpr, target::String, shape::Vector{String}, target_exts,
+        lo::Vector{Int}, source_exts::Vector{Int}; resolved::Bool = false
+    )
+    rank = length(source_exts)
+    compatible = rank <= length(shape) && (
+        target_exts === nothing ||
+            all(d -> source_exts[d] in (1, target_exts[d]), 1:rank)
+    )
+    compatible || throw(
+        TreeWalkError(
+            ERROR_CODES.ARRAY_SHAPE_MISMATCH,
+            "'$target' with shape $(something(target_exts, shape)) cannot alias " *
+                "'$(source.name)' with inferred shape $source_exts"
+        )
+    )
+    loops = _fresh_loops(source, length(shape))
+    ranges = resolved ?
+        Dict{String, Any}(loops[d] => Any[1, target_exts[d]] for d in eachindex(loops)) :
+        _cell_ranges(loops, shape)
+    subscripts = ASTExpr[]
+    for d in 1:rank
+        i = source_exts[d] == 1 ? IntExpr(lo[d]) :
+            _shift_index_position(VarExpr(loops[d]), lo[d] - 1)
+        push!(subscripts, i)
+    end
+    return _cell_faq(OpExpr("index", ASTExpr[source, subscripts...]), loops, ranges)
+end
+
 """
     algebraic_states_to_observeds(flat::FlattenedSystem) -> FlattenedSystem
 

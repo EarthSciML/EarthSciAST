@@ -201,13 +201,15 @@ function remove_equation(model::Model, lhs_pattern::ASTExpr)::Model
 end
 
 """
-    substitute_in_equations(model::Model, bindings::Dict{String, ASTExpr}) -> Model
+    substitute_in_equations(model::Model, bindings::AbstractDict{<:AbstractString, <:ASTExpr}) -> Model
 
 Apply substitutions across all equations in a model.
 
 Replaces variables according to the bindings dictionary.
 """
-function substitute_in_equations(model::Model, bindings::Dict{String, ASTExpr})::Model
+function substitute_in_equations(
+        model::Model, bindings::AbstractDict{<:AbstractString, <:ASTExpr}
+    )::Model
     new_equations = [
         Equation(
             substitute(eq.lhs, bindings),

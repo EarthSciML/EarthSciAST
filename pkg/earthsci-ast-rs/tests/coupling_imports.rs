@@ -252,6 +252,15 @@ fn root_library_refuses_unused_role() {
 }
 
 #[test]
+fn root_library_refuses_component_payload() {
+    let error = earthsci_ast::load_path(coupling_corpus("lib_declares_models.esm")).unwrap_err();
+    assert!(
+        error.to_string().contains("[coupling_library_illegal_payload]"),
+        "{error}"
+    );
+}
+
+#[test]
 fn role_unused_when_a_declared_role_is_referenced_by_no_edge() {
     let file = assembly(import_entry(json!({
         "Fuel": "FuelModelLookup", "Spread": "RothermelFireSpread", "Extra": "FuelModelLookup"

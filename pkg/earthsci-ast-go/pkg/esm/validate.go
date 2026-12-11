@@ -3,6 +3,7 @@ package esm
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"sort"
 	"strings"
@@ -677,15 +678,106 @@ func (s *structuralScan) validateGuesses(guesses map[string]any, allVars map[str
 // A `reference` may instead be a `from_file` shape — an object carrying no `op`,
 // on which the descent bottoms out — so only genuine expressions are checked.
 func (s *structuralScan) validateTestRefs(tests []Test, allVars map[string]bool, basePath, componentName string) {
+	var referenceScope map[string]bool
 	for i, test := range tests {
 		for j, assertion := range test.Assertions {
 			if assertion.Reference == nil {
 				continue
 			}
-			s.validateExpressionVariables(assertion.Reference, allVars,
+			if referenceScope == nil {
+				referenceScope = maps.Clone(allVars)
+				for _, suffix := range declaredParameterSuffixes(s.file) {
+					referenceScope[suffix] = true
+				}
+			}
+			s.validateExpressionVariables(assertion.Reference, referenceScope,
 				fmt.Sprintf("%s/tests/%d/assertions/%d/reference", basePath, i, j), componentName)
 		}
 	}
+}
+
+// declaredParameterSuffixes is the set of suffixes carried by exactly one
+// declared scalar parameter in the document, including parameters of inline mounts.
+func declaredParameterSuffixes(file *ESMFile) []string {
+	if file == nil {
+		return nil
+	}
+	replaced := map[string]bool{}
+	for _, entry := range file.Coupling {
+		if mapping, ok := entry.(VariableMapCoupling); ok {
+			switch strings.ToLower(mapping.TransformKind()) {
+			case "", "param_to_var", "conversion_factor":
+				replaced[mapping.To] = true
+			}
+		}
+	}
+	counts := map[string]int{}
+	add := func(name string) {
+		if replaced[name] {
+			return
+		}
+		for {
+			_, tail, ok := strings.Cut(name, ".")
+			if !ok {
+				break
+			}
+			counts[tail]++
+			name = tail
+		}
+	}
+	var walk func(string, map[string]any)
+	walk = func(prefix string, subsystems map[string]any) {
+		for name, raw := range subsystems {
+			component, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			path := prefix + "." + name
+			if variables, ok := component["variables"].(map[string]any); ok {
+				for variable, raw := range variables {
+					decl, _ := raw.(map[string]any)
+					shape, _ := decl["shape"].([]any)
+					if decl["type"] == "parameter" && len(shape) == 0 {
+						add(path + "." + variable)
+					}
+				}
+			}
+			if parameters, ok := component["parameters"].(map[string]any); ok {
+				for parameter, raw := range parameters {
+					decl, _ := raw.(map[string]any)
+					shape, _ := decl["shape"].([]any)
+					if len(shape) == 0 {
+						add(path + "." + parameter)
+					}
+				}
+			}
+			children, _ := component["subsystems"].(map[string]any)
+			walk(path, children)
+		}
+	}
+	for name, model := range file.Models {
+		for variable, decl := range model.Variables {
+			if decl.Type == "parameter" && len(decl.Dims()) == 0 {
+				add(name + "." + variable)
+			}
+		}
+		walk(name, model.Subsystems)
+	}
+	for name, system := range file.ReactionSystems {
+		for parameter, decl := range system.Parameters {
+			if len(decl.Dims()) == 0 {
+				add(name + "." + parameter)
+			}
+		}
+		walk(name, system.Subsystems)
+	}
+	suffixes := []string{}
+	for suffix, count := range counts {
+		if count == 1 {
+			suffixes = append(suffixes, suffix)
+		}
+	}
+	return suffixes
 }
 
 // documentWideScope returns every declared name in the document: the variables of
