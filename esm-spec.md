@@ -3408,7 +3408,8 @@ observed when some equation *defines* it and algebraic when it is only
 variable an `index` node indexes is the variable that LHS defines — so an
 arrayed definition is observed exactly as its scalar counterpart is. Only a
 genuine **expression LHS**, one that names no single variable (`H*H*SO4 ~ Ksp`),
-is an implicit constraint.
+is an implicit constraint. An indexed or differentiated broadcast has no
+base name for classification. The broadcast computes a value from its operand.
 
 Earlier drafts of this table wrote the observed criterion as "a bare-variable
 LHS", which was written for scalar equations and contradicts the semantic
