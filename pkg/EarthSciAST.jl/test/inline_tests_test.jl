@@ -1015,6 +1015,39 @@ _pit_free_x_cos() = Dict{String, Any}(
     ]
 )
 
+@testset "inline reference resolves flattened ragged factors" begin
+    doc = _pit_decay_doc(Any[Dict{String, Any}(
+        "variable" => "u", "time" => 0.0, "expected" => 0.0,
+        "tolerance" => Dict("abs" => 1.0e-12), "reduce" => "Linf_error",
+        "reference" => Dict(
+            "op" => "faq", "args" => Any[], "output_idx" => ["i"],
+            "ranges" => Dict(
+                "i" => Dict("from" => "x"),
+                "k" => Dict("from" => "row", "of" => ["i"])
+            ),
+            "semiring" => "sum_product",
+            "expr" => Dict("op" => "index", "args" => ["oracle", "i", "k"])
+        )
+    )])
+    doc["index_sets"]["one"] = Dict("kind" => "interval", "size" => 1)
+    doc["index_sets"]["row"] = Dict(
+        "kind" => "ragged", "of" => ["x"], "offsets" => "counts", "values" => "oracle"
+    )
+    model = doc["models"]["M"]
+    for (name, shape, values) in (
+            ("counts", ["x"], ones(Int, _PIT_N)),
+            ("oracle", ["x", "one"], [[cos(pi * (i - 0.5) / _PIT_N)] for i in 1:_PIT_N]),
+        )
+        model["variables"][name] = Dict("type" => "unknown", "units" => "1", "shape" => shape)
+        push!(
+            model["equations"],
+            Dict("lhs" => name, "rhs" => Dict("op" => "const", "args" => Any[], "value" => values))
+        )
+    end
+    result = only(_pit_run(_pit_load(doc)))
+    @test result.passed
+end
+
 @testset "§6.6.5 reference binds the field's dimension names" begin
     table = Float64[cos(pi * (i - 0.5) / _PIT_N) for i in 1:_PIT_N]
     file = _pit_load(

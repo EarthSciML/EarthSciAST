@@ -781,7 +781,16 @@ function _evaluate_assertion(
             # binds `const_arrays` by name, so an array named after a shape
             # index set is a name the reference could already read and the
             # wrap would silently rebind it to the cell index (issue #226).
-            arrays = _array_scope_names(insp.const_arrays, insp.setup_arrays)
+            const_arrays = insp.const_arrays
+            factor_scope = _has_index_set_ref(a.reference) ?
+                _ragged_factor_scope(eval_file.index_sets, const_arrays) : _EMPTY_FACTOR_SCOPE
+            if !isempty(factor_scope)
+                const_arrays = copy(const_arrays)
+                for (name, qualified) in factor_scope
+                    const_arrays[name] = const_arrays[qualified]
+                end
+            end
+            arrays = _array_scope_names(const_arrays, insp.setup_arrays)
             # THE SPLIT between the model and the test's oracle. Everything above
             # is a value OF THE MODEL and runs under the plan of the compiler that
             # built it. An analytic `reference` is not: it is the expected value
@@ -796,11 +805,13 @@ function _evaluate_assertion(
                 )
                 # References skip model lowering, which normally resolves `{from}` ranges.
                 if _has_index_set_ref(bound)
-                    bound = _resolve_isr(bound, eval_file.index_sets, insp.derived_extents)
+                    bound = _resolve_isr(
+                        bound, eval_file.index_sets, insp.derived_extents, factor_scope
+                    )
                 end
                 evaluate_cellwise(
                     bound, cell_tuples;
-                    const_arrays = insp.const_arrays, params = scope
+                    const_arrays, params = scope
                 )
             end
         elseif a.reference isa AbstractDict &&
