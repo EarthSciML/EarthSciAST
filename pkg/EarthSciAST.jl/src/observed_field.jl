@@ -722,7 +722,16 @@ function _observed_field(
         return data_problem === nothing ? nothing :
             _data_parameter_field(data_problem, mname, variable, v, current_forcing ? nothing : t; with_extents)
     end
-    String(variable) in observed_unknowns(model) || return nothing
+    if !(String(variable) in observed_unknowns(model))
+        # An enclosing equation can define a mounted variable. Its definition
+        # has the exact qualified name in the flattened model, even when the
+        # build publishes only a constant buffer.
+        qualified = string(mname, ".", variable)
+        (
+            haskey(insp.observed_defs, qualified) || haskey(insp.observed_exprs, qualified) ||
+                (ctx isa _ObsProgramCtx && observed_definition(ctx.model, qualified) !== nothing)
+        ) || return nothing
+    end
     shape = _observed_shape(model, v, ctx, mname, variable)
     exts = _shape_extents(insp, file, shape)
     exts === nothing && return nothing

@@ -80,4 +80,51 @@ end
         actual = _sav_actuals(_sav_run("shadowed_dynamic_field.esm"))
         @test all(isapprox.(actual, [15.0, 15.0, 5.0]; rtol = 1.0e-4))
     end
+
+    @testset "a parent equation can define a mounted observed" begin
+        file = load_string(
+            """
+            {
+              "esm": "1.0.0",
+              "metadata": {"name": "Parent-defined observed"},
+              "index_sets": {"x": {"kind": "interval", "size": 2}},
+              "models": {
+                "Host": {
+                  "variables": {"u": {"type": "unknown"}},
+                  "subsystems": {
+                    "Leaf": {
+                      "variables": {
+                        "u": {"type": "unknown"},
+                        "v": {"type": "unknown"},
+                        "field": {"type": "unknown", "shape": ["x"]}
+                      },
+                      "equations": [{"lhs": "v", "rhs": {"op": "*", "args": [2, "u"]}}]
+                    }
+                  },
+                  "equations": [
+                    {"lhs": "u", "rhs": 2},
+                    {"lhs": "Leaf.u", "rhs": "u"},
+                    {"lhs": "Leaf.field", "rhs": {"op": "const", "args": [], "value": [3, 7]}}
+                  ],
+                  "tests": [{
+                    "id": "sample_mounted_observed",
+                    "time_span": {"start": 0, "end": 1},
+                    "assertions": [
+                      {"variable": "Leaf.u", "time": 1, "expected": 2},
+                      {"variable": "Leaf.v", "time": 1, "expected": 4},
+                      {"variable": "Leaf.field", "coords": {"x": 1}, "time": 1, "expected": 3},
+                      {"variable": "Leaf.field", "reduce": "max", "time": 1, "expected": 7}
+                    ]
+                  }]
+                }
+              }
+            }
+            """
+        )
+        for compiler in (:native, :interpreter)
+            results = run_inline_tests(file; alg = OrdinaryDiffEqTsit5.Tsit5(), compiler)
+            @test length(results) == 4
+            @test _sav_actuals(results) == [2.0, 4.0, 3.0, 7.0]
+        end
+    end
 end
