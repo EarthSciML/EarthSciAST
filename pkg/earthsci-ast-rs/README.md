@@ -189,6 +189,7 @@ cargo clippy --all-targets --features \
 
 # Run the XLA workflow's lint after configuring the extension and libclang.
 cargo clippy --all-targets --features conformance-adapters,xla -- -D warnings
+cargo clippy -p earthsci-ast-cli --all-targets --features xla -- -D warnings
 ```
 
 ## Cargo features

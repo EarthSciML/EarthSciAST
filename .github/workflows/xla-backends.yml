@@ -225,9 +225,11 @@ jobs:
           test -d "$dir/lib" || { echo "missing $dir/lib"; exit 1; }
           echo "XLA_EXTENSION_DIR=$dir" >> "$GITHUB_ENV"
 
-      - name: Lint Rust with the xla feature
+      - name: Lint the Rust library and CLI with XLA
         working-directory: pkg/earthsci-ast-rs
-        run: cargo clippy --all-targets --features conformance-adapters,xla -- -D warnings
+        run: |
+          cargo clippy --all-targets --features conformance-adapters,xla -- -D warnings
+          cargo clippy -p earthsci-ast-cli --all-targets --features xla -- -D warnings
 
       - name: Build with the xla feature
         working-directory: pkg/earthsci-ast-rs
