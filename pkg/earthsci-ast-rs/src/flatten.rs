@@ -3664,16 +3664,38 @@ fn build_reaction_block(
     // the reaction system's scope (esm-spec §9.6.4 rule 7).
     let no_subsys = HashSet::new();
     let mut ns = Namespacer::new(system_name, &no_subsys, &locals).with_refs(refs);
-    let equations = lowered
+    let equations: Vec<Equation> = lowered
         .iter()
         .chain(rs.constraint_equations.iter().flatten())
+        .map(|eq| Equation {
+            lhs: ns.expr(&eq.lhs),
+            rhs: ns.rhs(&eq.lhs, &eq.rhs),
+            comment: eq.comment.clone(),
+        })
+        .collect();
+
+    let mut observed_vars = IndexMap::new();
+    if rs
+        .constraint_equations
+        .as_ref()
+        .is_some_and(|eqs| !eqs.is_empty())
+    {
+        let class = crate::classification::Classification::from_parts(&state_vars, &equations);
+        state_vars.retain(|name, var| {
+            if class.is_observed(name) {
+                observed_vars.insert(name.clone(), var.clone());
+                !class.is_inlined(name)
+            } else {
+                true
+            }
+        });
+    }
+
+    let equations = equations
+        .into_iter()
         .map(|eq| {
             FlatEq::authored(
-                Equation {
-                    lhs: ns.expr(&eq.lhs),
-                    rhs: ns.expr(&eq.rhs),
-                    comment: eq.comment.clone(),
-                },
+                eq,
                 TermOrigin::Component {
                     component: system_name.to_string(),
                 },
@@ -3706,7 +3728,7 @@ fn build_reaction_block(
         name: system_name.to_string(),
         state_vars,
         parameters,
-        observed_vars: IndexMap::new(),
+        observed_vars,
         equations,
         guesses: IndexMap::new(),
         continuous_events,

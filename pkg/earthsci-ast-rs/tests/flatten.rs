@@ -217,6 +217,41 @@ fn flatten_keeps_reaction_system_constraint_equations() {
     assert_eq!(constraint.rhs, var("chem.fixed_rate"));
 }
 
+#[test]
+fn flatten_classifies_species_defined_by_a_bare_constraint_as_observed() {
+    let mut rs = reaction_system(
+        vec![("A", Some(1.0)), ("B", Some(2.0))],
+        vec![],
+        vec![Reaction {
+            id: None,
+            name: Some("loss".to_string()),
+            substrates: Some(vec![stoich("A", 1.0)]),
+            products: None,
+            rate: Expr::Number(1.0),
+            reference: None,
+        }],
+    );
+    rs.constraint_equations = Some(vec![Equation {
+        lhs: var("B"),
+        rhs: var("A"),
+        comment: None,
+    }]);
+    let file = EsmFile {
+        reaction_systems: Some(IndexMap::from([("chem".to_string(), rs)])),
+        ..empty_file()
+    };
+
+    let flat = flatten(&file).unwrap();
+    assert!(flat.state_variables.contains_key("chem.A"));
+    assert!(!flat.state_variables.contains_key("chem.B"));
+    assert!(flat.observed_variables.contains_key("chem.B"));
+    assert!(
+        flat.equations
+            .iter()
+            .any(|eq| eq.lhs == var("chem.B") && eq.rhs == var("chem.A"))
+    );
+}
+
 // ============================================================================
 // (2) mixed equations + reactions (disjoint vars) → both contributions
 // ============================================================================
