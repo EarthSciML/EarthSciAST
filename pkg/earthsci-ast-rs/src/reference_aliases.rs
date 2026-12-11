@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::types::{TreeOrder, component_tree};
-use crate::{CouplingEntry, EsmFile, VariableType};
+use crate::{CouplingEntry, EsmFile, VariableMapTransform, VariableType};
 
 /// Every PROPER dotted suffix of a possibly dot-qualified name, longest first:
 /// `A.sub.g` yields `sub.g` then `g`, and a bare `g` yields nothing. These are
@@ -45,7 +45,9 @@ pub(crate) fn declared_parameter_suffixes(file: &EsmFile) -> HashSet<String> {
     for (name, model) in file.models.iter().flatten() {
         for member in component_tree(model, name, "", TreeOrder::Declared) {
             parameters.extend(member.component.variables.iter().filter_map(|(var, decl)| {
-                (decl.var_type == VariableType::Parameter).then(|| format!("{}.{var}", member.path))
+                (decl.var_type == VariableType::Parameter
+                    && decl.shape.as_ref().is_none_or(Vec::is_empty))
+                .then(|| format!("{}.{var}", member.path))
             }));
         }
     }
@@ -55,17 +57,29 @@ pub(crate) fn declared_parameter_suffixes(file: &EsmFile) -> HashSet<String> {
                 member
                     .component
                     .parameters
-                    .keys()
-                    .map(|var| format!("{}.{var}", member.path)),
+                    .iter()
+                    .filter(|(_, decl)| decl.shape.as_ref().is_none_or(Vec::is_empty))
+                    .map(|(var, _)| format!("{}.{var}", member.path)),
             );
         }
     }
+    // Match the target removals in flatten::apply_variable_map_removals.
+    // Other named maps substitute reads but leave the target in the scalar table.
     let replaced: HashSet<&str> = file
         .coupling
         .iter()
         .flatten()
         .filter_map(|entry| match entry {
-            CouplingEntry::VariableMap { to, .. } => Some(to.as_str()),
+            CouplingEntry::VariableMap {
+                to,
+                transform: VariableMapTransform::Expression(_),
+                ..
+            } => Some(to.as_str()),
+            CouplingEntry::VariableMap {
+                to,
+                transform: VariableMapTransform::Named(name),
+                ..
+            } if matches!(name.as_str(), "param_to_var" | "conversion_factor") => Some(to.as_str()),
             _ => None,
         })
         .collect();

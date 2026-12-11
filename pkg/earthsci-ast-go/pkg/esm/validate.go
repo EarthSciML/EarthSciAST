@@ -689,7 +689,7 @@ func (s *structuralScan) validateTestRefs(tests []Test, allVars map[string]bool,
 }
 
 // declaredParameterSuffixes is the set of suffixes carried by exactly one
-// declared parameter in the document, including parameters of inline mounts.
+// declared scalar parameter in the document, including parameters of inline mounts.
 func declaredParameterSuffixes(file *ESMFile) []string {
 	if file == nil {
 		return nil
@@ -697,7 +697,10 @@ func declaredParameterSuffixes(file *ESMFile) []string {
 	replaced := map[string]bool{}
 	for _, entry := range file.Coupling {
 		if mapping, ok := entry.(VariableMapCoupling); ok {
-			replaced[mapping.To] = true
+			switch strings.ToLower(mapping.TransformKind()) {
+			case "", "param_to_var", "conversion_factor":
+				replaced[mapping.To] = true
+			}
 		}
 	}
 	counts := map[string]int{}
@@ -725,14 +728,19 @@ func declaredParameterSuffixes(file *ESMFile) []string {
 			if variables, ok := component["variables"].(map[string]any); ok {
 				for variable, raw := range variables {
 					decl, _ := raw.(map[string]any)
-					if decl["type"] == "parameter" {
+					shape, _ := decl["shape"].([]any)
+					if decl["type"] == "parameter" && len(shape) == 0 {
 						add(path + "." + variable)
 					}
 				}
 			}
 			if parameters, ok := component["parameters"].(map[string]any); ok {
-				for parameter := range parameters {
-					add(path + "." + parameter)
+				for parameter, raw := range parameters {
+					decl, _ := raw.(map[string]any)
+					shape, _ := decl["shape"].([]any)
+					if len(shape) == 0 {
+						add(path + "." + parameter)
+					}
 				}
 			}
 			children, _ := component["subsystems"].(map[string]any)
@@ -741,15 +749,17 @@ func declaredParameterSuffixes(file *ESMFile) []string {
 	}
 	for name, model := range file.Models {
 		for variable, decl := range model.Variables {
-			if decl.Type == "parameter" {
+			if decl.Type == "parameter" && len(decl.Dims()) == 0 {
 				add(name + "." + variable)
 			}
 		}
 		walk(name, model.Subsystems)
 	}
 	for name, system := range file.ReactionSystems {
-		for parameter := range system.Parameters {
-			add(name + "." + parameter)
+		for parameter, decl := range system.Parameters {
+			if len(decl.Dims()) == 0 {
+				add(name + "." + parameter)
+			}
 		}
 		walk(name, system.Subsystems)
 	}

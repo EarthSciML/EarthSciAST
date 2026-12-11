@@ -111,10 +111,14 @@ function overrideKeyMatches(key: string, declared: DeclaredNames): boolean {
   return false
 }
 
-/** Suffixes carried by exactly one declared parameter (§6.6.5). */
+/** Suffixes carried by exactly one declared scalar parameter (§6.6.5). */
 export function declaredParameterSuffixes(esmFile: EsmFile): ReadonlySet<string> {
   const replaced = new Set(
-    (esmFile.coupling ?? []).flatMap((entry) => (entry.type === 'variable_map' ? [entry.to] : [])),
+    (esmFile.coupling ?? []).flatMap((entry) => {
+      if (entry.type !== 'variable_map') return []
+      const transform = typeof entry.transform === 'string' ? entry.transform.toLowerCase() : ''
+      return ['', 'param_to_var', 'conversion_factor'].includes(transform) ? [entry.to] : []
+    }),
   )
   const counts = new Map<string, number>()
   const add = (name: string): void => {
@@ -126,12 +130,14 @@ export function declaredParameterSuffixes(esmFile: EsmFile): ReadonlySet<string>
   }
   const walk = (prefix: string, value: unknown, section: Section): void => {
     if (!isObject(value) || 'ref' in value) return
-    if (section === 'models') {
-      for (const [name, variable] of entries(value.variables)) {
-        if (isObject(variable) && variable.type === 'parameter') add(`${prefix}.${name}`)
+    for (const [name, variable] of entries(section === 'models' ? value.variables : value.parameters)) {
+      if (
+        isObject(variable) &&
+        (section === 'reaction_systems' || variable.type === 'parameter') &&
+        !(Array.isArray(variable.shape) && variable.shape.length > 0)
+      ) {
+        add(`${prefix}.${name}`)
       }
-    } else {
-      for (const [name] of entries(value.parameters)) add(`${prefix}.${name}`)
     }
     for (const [name, child] of entries(value.subsystems)) walk(`${prefix}.${name}`, child, section)
   }

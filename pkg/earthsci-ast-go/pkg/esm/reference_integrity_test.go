@@ -331,15 +331,36 @@ func TestInlineReferenceAllowsOnlyUniqueParameterSuffixes(t *testing.T) {
 		t.Fatal(err)
 	}
 	models := doc["models"].(map[string]any)
-	models["R"] = models["P"].(map[string]any)["subsystems"].(map[string]any)["sub"]
-	ambiguous, err := json.Marshal(doc)
-	if err != nil {
-		t.Fatal(err)
+	models["R"] = map[string]any{
+		"variables": map[string]any{"g": map[string]any{"type": "parameter", "default": 3, "units": "1/s"}},
+		"equations": []any{},
 	}
-	result := ValidateText(string(ambiguous))
+	models["S"] = map[string]any{
+		"variables": map[string]any{"h": map[string]any{"type": "parameter", "default": 3, "units": "1/s"}},
+		"equations": []any{},
+	}
+	doc["coupling"] = []any{map[string]any{
+		"type": "variable_map", "from": "S.h", "to": "R.g", "transform": "identity",
+	}}
+	validateDoc := func() *ValidationResult {
+		t.Helper()
+		encoded, err := json.Marshal(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ValidateText(string(encoded))
+	}
+	result := validateDoc()
 	if len(result.StructuralErrors) != 1 || result.StructuralErrors[0].Path != "/models/P/tests/0/assertions/0/reference" ||
 		result.StructuralErrors[0].Code != ErrorUndefinedVariable {
 		t.Fatalf("ambiguous parameter suffix should report one finding: %+v", result)
+	}
+	delete(doc, "coupling")
+	g := models["R"].(map[string]any)["variables"].(map[string]any)["g"].(map[string]any)
+	g["shape"] = []string{"x"}
+	g["default"] = []int{1, 2, 3}
+	if result := validateDoc(); !result.IsValid {
+		t.Fatalf("shaped parameter shadows a scalar suffix: %+v", result)
 	}
 }
 

@@ -14,10 +14,22 @@ describe('Structural validation', () => {
     const source = readFixture('valid', 'inline_test_reference_unique_parameter_suffix.esm')
     expect(validateText(source).structural_errors).toEqual([])
     const ambiguous = JSON.parse(source)
-    ambiguous.models.R = ambiguous.models.P.subsystems.sub
+    ambiguous.models.R = structuredClone(ambiguous.models.P.subsystems.sub)
+    ambiguous.models.S = {
+      variables: { h: { type: 'parameter', default: 3, units: '1/s' } },
+      equations: [],
+    }
+    ambiguous.coupling = [
+      { type: 'variable_map', from: 'S.h', to: 'R.g', transform: 'identity' },
+    ]
     expect(validate(ambiguous).structural_errors.map(({ code, path }) => [code, path])).toEqual([
       ['undefined_variable', '/models/P/tests/0/assertions/0/reference'],
     ])
+
+    delete ambiguous.coupling
+    ambiguous.models.R.variables.g.shape = ['x']
+    ambiguous.models.R.variables.g.default = [1, 2, 3]
+    expect(validate(ambiguous).structural_errors).toEqual([])
   })
 
   it('should detect equation count mismatch', () => {
