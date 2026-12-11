@@ -25,7 +25,7 @@ import Blosc
 import JSON
 import ZipFile
 import Parquet2
-import OrdinaryDiffEqTsit5, SciMLBase
+import DiffEqCallbacks, OrdinaryDiffEqTsit5, SciMLBase
 
 include("testutils.jl")  # TESTUTILS_REPO_ROOT
 
