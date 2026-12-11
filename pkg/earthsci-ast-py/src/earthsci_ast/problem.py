@@ -2450,6 +2450,10 @@ def _finish_segmented(sol: Solution, saveat: Any, cb: Any) -> Solution:
             step = float(want[0])
             t0, t1 = float(sol.t[0]), float(sol.t[-1])
             want = t0 + step * np.arange(int(np.floor((t1 - t0) / step + 1e-9)) + 1, dtype=float)
+        # A failed segment leaves its accepted prefix. Only sample reached
+        # times, otherwise np.interp would repeat its final state past failure.
+        if sol.retcode is not ReturnCode.Success:
+            want = want[(want >= sol.t[0]) & (want <= sol.t[-1])]
         y = np.vstack([np.interp(want, sol.t, sol.y[i]) for i in range(sol.y.shape[0])])
         sol = Solution(
             t=want,
