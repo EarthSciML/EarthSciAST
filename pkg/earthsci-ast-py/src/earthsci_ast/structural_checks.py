@@ -223,7 +223,17 @@ def _implicit_document_symbols(data: dict[str, Any]) -> set[str]:
 # expr_walk.py's module docstring). A symbol introduced here is a bound
 # variable of the aggregate/makearray/integral, not a reference to a declared
 # model symbol, so reference checks must not flag it as undefined.
-def _bare_string_leaves(expr) -> set[str]:
+def _already_seen(expr: dict | list, seen: set[int] | None) -> bool:
+    if seen is None:
+        return False
+    key = id(expr)
+    if key in seen:
+        return True
+    seen.add(key)
+    return False
+
+
+def _bare_string_leaves(expr, seen: set[int] | None = None) -> set[str]:
     """Collect every bare-string leaf reachable from ``expr`` across the
     child-field set (used to pull loop symbols out of index-coordinate
     sub-expressions like ``i + 1``).
@@ -234,15 +244,15 @@ def _bare_string_leaves(expr) -> set[str]:
     out: set[str] = set()
     if isinstance(expr, str):
         out.add(expr)
-    elif isinstance(expr, dict):
+    elif isinstance(expr, dict) and not _already_seen(expr, seen):
         for field_name, child in iter_child_values(expr):
             if field_name == "regions":
                 continue
-            out |= _bare_string_leaves(child)
+            out |= _bare_string_leaves(child, seen)
     return out
 
 
-def _expression_bound_symbols(expr) -> set[str]:
+def _expression_bound_symbols(expr, seen: set[int] | None = None) -> set[str]:
     """Collect every index/integration symbol BOUND anywhere in ``expr``.
 
     Explicit binders live in ``ranges`` (dict keys), ``output_idx`` (string
@@ -255,7 +265,7 @@ def _expression_bound_symbols(expr) -> set[str]:
     flagging a contracted/loop index symbol as an undefined variable once the
     walker descends into aggregate/makearray bodies."""
     bound: set[str] = set()
-    if not isinstance(expr, dict):
+    if not isinstance(expr, dict) or _already_seen(expr, seen):
         return bound
     ranges = expr.get("ranges")
     if isinstance(ranges, dict):
@@ -271,18 +281,18 @@ def _expression_bound_symbols(expr) -> set[str]:
         # Coordinate positions (everything after the indexed field) are index
         # expressions over loop symbols, never top-level declared references.
         for coord in (expr.get("args", []) or [])[1:]:
-            bound |= _bare_string_leaves(coord)
+            bound |= _bare_string_leaves(coord, set() if seen is not None else None)
     # Recurse into every child (args, single-child slots, values, axes,
     # `apply_expression_template` bindings values — free-variable TARGETS whose
     # bound symbols must stay visible, §10.10.2 — and makearray region bounds)
     # via the shared child combinator: a binder introduced deeper in the tree is
     # bound here too.
     for _field_name, child in iter_child_values(expr):
-        bound |= _expression_bound_symbols(child)
+        bound |= _expression_bound_symbols(child, seen)
     return bound
 
 
-def _walk_expression_strings(expr) -> list[str]:
+def _walk_expression_strings(expr, seen: set[int] | None = None) -> list[str]:
     """Recursively collect string leaves from EVERY child-expression slot of an
     op-expression node, not just ``args``.
 
@@ -295,7 +305,7 @@ def _walk_expression_strings(expr) -> list[str]:
     symbols surfaced from aggregate bodies are filtered by the caller via
     :func:`_expression_bound_symbols`."""
     result: list[str] = []
-    if not (isinstance(expr, dict) and "op" in expr):
+    if not (isinstance(expr, dict) and "op" in expr) or _already_seen(expr, seen):
         return result
     if expr.get("op") == "enum":
         # `enum`'s two args are STRING LITERALS -- an enum name and a symbol
@@ -319,7 +329,7 @@ def _walk_expression_strings(expr) -> list[str]:
         if isinstance(child, str):
             result.append(child)
         elif isinstance(child, dict):
-            result.extend(_walk_expression_strings(child))
+            result.extend(_walk_expression_strings(child, seen))
     return result
 
 
@@ -347,17 +357,16 @@ def _models_and_subsystems(data: dict[str, Any]):
             yield from walk(mname, m, m)
 
 
-def _iter_aggregate_nodes(expr):
+def _iter_aggregate_nodes(expr, seen: set[int] | None = None):
     """Yield every ``op:"faq"`` node reachable from ``expr`` (depth-first,
     including aggregates nested inside another aggregate's child fields)."""
+    if not isinstance(expr, (dict, list)) or _already_seen(expr, seen):
+        return
     if isinstance(expr, dict):
         if expr.get("op") == "faq":
             yield expr
-        for value in expr.values():
-            yield from _iter_aggregate_nodes(value)
-    elif isinstance(expr, list):
-        for value in expr:
-            yield from _iter_aggregate_nodes(value)
+    for value in expr.values() if isinstance(expr, dict) else expr:
+        yield from _iter_aggregate_nodes(value, seen)
 
 
 #: Body ops that make a ``faq`` a value-invention node. Over such a node a ragged
@@ -386,7 +395,7 @@ def _contains_template_reference(expr: Any) -> bool:
 
 
 def _ragged_ranges_missing_values_gather(
-    agg: dict[str, Any], index_sets: dict[str, Any]
+    agg: dict[str, Any], index_sets: dict[str, Any], *, instance: bool = False
 ) -> list[dict[str, Any]]:
     """Every range of ``agg`` over a declared ``kind: "ragged"`` index set whose
     ``values`` array the body (``expr`` / ``filter``) never reads.
@@ -400,9 +409,10 @@ def _ragged_ranges_missing_values_gather(
     if not isinstance(ranges, dict) or _is_value_invention_faq(agg):
         return []
     body = [agg.get("expr"), agg.get("filter")]
-    if any(_contains_template_reference(part) for part in body):
+    if not instance and any(_contains_template_reference(part) for part in body):
         return []
-    refs = _bare_string_leaves(body[0]) | _bare_string_leaves(body[1])
+    visited = set() if instance else None
+    refs = _bare_string_leaves(body[0], visited) | _bare_string_leaves(body[1], visited)
     found: list[dict[str, Any]] = []
     for sym in sorted(ranges):
         spec = ranges[sym]
@@ -444,7 +454,7 @@ def _join_key_columns(agg: dict[str, Any]) -> set[str]:
     return cols
 
 
-def _check_aggregate_semantics(data: dict[str, Any], errors: list) -> None:
+def _check_aggregate_semantics(data: dict[str, Any], errors: list, *, template_sites=None) -> None:
     """Three statically-decidable ``faq`` defects that are SCHEMA-VALID (so
     they slip past JSON Schema), each reported at the CONTAINING expression field
     (equation side / observed expression — the Phase-2 pointer convention):
@@ -486,6 +496,11 @@ def _check_aggregate_semantics(data: dict[str, Any], errors: list) -> None:
     # peers), which is where the typo-catching value actually lives. A document
     # that DOES declare a registry is resolved against it, unchanged.
     check_index_sets = bool(index_sets)
+    if template_sites is not None and not any(
+        isinstance(entry, dict) and entry.get("kind") == "ragged"
+        for entry in index_sets.values()
+    ):
+        return
     seen: set[tuple[str, str]] = set()
 
     def emit(code: str, pointer: str, message: str, details: dict) -> None:
@@ -515,7 +530,7 @@ def _check_aggregate_semantics(data: dict[str, Any], errors: list) -> None:
         # RHS as authored. An observed or recurrence definition's own variable is
         # left to the recurrence / cycle checks (a bare self-read); a template
         # application is opaque, and the build front door checks its expansion.
-        for i, eq in enumerate(m.get("equations") or []):
+        for i, eq in enumerate((m.get("equations") or []) if template_sites is None else []):
             if not isinstance(eq, dict):
                 continue
             rhs = eq.get("rhs")
@@ -533,6 +548,10 @@ def _check_aggregate_semantics(data: dict[str, Any], errors: list) -> None:
                 )
         for site in _model_expression_sites(m, mname):
             location, expr = site[0], site[1]
+            if template_sites is not None:
+                if not _contains_template_reference(expr):
+                    continue
+                expr = template_sites(expr, top, location)
             pointer = _pointer(location)
             # --- undefined_index_set: a template call binding a `ranges` `from`
             # parameter (esm-spec §9.6.1) to a name that is not a declared set.
@@ -547,12 +566,14 @@ def _check_aggregate_semantics(data: dict[str, Any], errors: list) -> None:
                             f"'{name}' (bound to its parameter '{param}'; declared: {sorted(index_sets)})",
                             {"index_set": name, "declared": sorted(index_sets)},
                         )
-            for agg in _iter_aggregate_nodes(expr):
+            for agg in _iter_aggregate_nodes(expr, set() if template_sites is not None else None):
                 ranges = agg.get("ranges") or {}
 
                 # --- undefined_index_set: a {"from": NAME} not in the registry.
                 for spec in (
-                    ranges.values() if check_index_sets and isinstance(ranges, dict) else []
+                    ranges.values()
+                    if template_sites is None and check_index_sets and isinstance(ranges, dict)
+                    else []
                 ):
                     if isinstance(spec, dict):
                         name = spec.get("from")
@@ -569,7 +590,9 @@ def _check_aggregate_semantics(data: dict[str, Any], errors: list) -> None:
                 # the POSITION k in 1..offsets[parent], never a member (esm-spec
                 # §4.3.1), so a body that never reads the set's `values` array
                 # reads positions -- a plausible wrong number (issue #259).
-                for miss in _ragged_ranges_missing_values_gather(agg, index_sets):
+                for miss in _ragged_ranges_missing_values_gather(
+                    agg, index_sets, instance=template_sites is not None
+                ):
                     parent = ", ".join(miss["of"]) or "<parent>"
                     emit(
                         RAGGED_VALUES_NOT_GATHERED,
@@ -582,6 +605,9 @@ def _check_aggregate_semantics(data: dict[str, Any], errors: list) -> None:
                         f"{miss['range']})",
                         miss,
                     )
+
+                if template_sites is not None:
+                    continue
 
                 # --- join_key_invalid_type: a value-equality join key column
                 # drawn from a categorical set with a float/null member.
@@ -1747,7 +1773,7 @@ def _strip_literal_bindings(expr: Any, literal_map: dict[str, frozenset[str]]) -
 
 
 def _check_variable_references(
-    data: dict[str, Any], tables: dict[str, Any], errors: list[str]
+    data: dict[str, Any], tables: dict[str, Any], errors: list[str], *, template_sites=None
 ) -> None:
     """
     Check variable references in every EXPRESSION-BEARING field of a model.
@@ -1783,10 +1809,21 @@ def _check_variable_references(
         # document). See :func:`_literal_param_map`.
         literal_map = _literal_param_map(_model_template_registry(data, m))
         for location, expr, check_bare, phrase, extra in sites:
-            bound_symbols = _expression_bound_symbols(expr)
-            if literal_map:
+            if template_sites is not None:
+                if not _contains_template_reference(expr):
+                    continue
+                expr = template_sites(expr, m, location)
+            bound_symbols = _expression_bound_symbols(
+                expr, set() if template_sites is not None else None
+            )
+            if literal_map and template_sites is None:
                 expr = _strip_literal_bindings(expr, literal_map)
-            for ref in _walk_expression_strings(expr):
+            refs = (
+                [expr]
+                if template_sites is not None and isinstance(expr, str)
+                else _walk_expression_strings(expr, set() if template_sites is not None else None)
+            )
+            for ref in refs:
                 # `_var` is the reserved operator placeholder (spec §6.4): in an
                 # operator-style model it is substituted with each matching state
                 # variable of the target system at operator_compose time. It is
@@ -2375,8 +2412,8 @@ def _check_coupling_role_references(data: dict[str, Any], errors: list) -> None:
 def _check_coupling_references(
     data: dict[str, Any], tables: dict[str, Any], errors: list[str]
 ) -> None:
-    """Check that coupling 'from' references resolve to valid scoped refs.
-    'to' is intentionally lenient since variable_map can introduce new target vars."""
+    """Check coupling sources at load time. Validation checks variable-map
+    targets after subsystem references are loaded."""
     # In a coupling-library file (esm-spec §10.9) the from/to prefixes name
     # declared ROLES, not systems, and the library holds no models by
     # definition — resolving them against the symbol tables would reject every
@@ -3591,7 +3628,15 @@ def _check_registered_function_calls(data: dict[str, Any], errors: list[str]) ->
     walk(data, "")
 
 
-def _validate_structural(data: dict[str, Any], file_path=None) -> None:
+def _raise_structural_findings(findings: list, records: list) -> None:
+    if findings:
+        blob = "Structural validation failed:\n" + "\n".join(
+            f"  - {msg}" for _code, msg in findings
+        )
+        raise _structural_validation_error_cls()(blob, findings=findings, records=records)
+
+
+def _validate_structural(data: dict[str, Any], file_path=None, *, template_sites=None) -> None:
     """
     Perform post-schema structural validation.
 
@@ -3633,6 +3678,19 @@ def _validate_structural(data: dict[str, Any], file_path=None) -> None:
                 details = {}
             findings.append((item_code, msg))
             records.append({"code": item_code, "path": path, "message": msg, "details": details})
+
+    if template_sites is not None:
+        tables = _build_symbol_tables(data)
+        collect(
+            "undefined_variable",
+            lambda sub: _check_variable_references(data, tables, sub, template_sites=template_sites),
+        )
+        collect(
+            "aggregate_semantics",
+            lambda sub: _check_aggregate_semantics(data, sub, template_sites=template_sites),
+        )
+        _raise_structural_findings(findings, records)
+        return
 
     # Operator arity check (walk all expressions)
     def walk_for_arity(errors, obj, path):
@@ -3751,8 +3809,4 @@ def _validate_structural(data: dict[str, Any], file_path=None) -> None:
         lambda sub: _check_registered_function_calls(data, sub),
     )
 
-    if findings:
-        blob = "Structural validation failed:\n" + "\n".join(
-            f"  - {msg}" for _code, msg in findings
-        )
-        raise _structural_validation_error_cls()(blob, findings=findings, records=records)
+    _raise_structural_findings(findings, records)

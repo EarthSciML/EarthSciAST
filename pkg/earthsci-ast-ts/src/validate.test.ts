@@ -10,6 +10,28 @@ import type { ValidationResult } from './validate.js'
 import { readFixture, REPO_ROOT } from './test-helpers.js'
 
 describe('Structural validation', () => {
+  it('accepts only unique global parameter suffixes in assertion references', () => {
+    const source = readFixture('valid', 'inline_test_reference_unique_parameter_suffix.esm')
+    expect(validateText(source).structural_errors).toEqual([])
+    const ambiguous = JSON.parse(source)
+    ambiguous.models.R = structuredClone(ambiguous.models.P.subsystems.sub)
+    ambiguous.models.S = {
+      variables: { h: { type: 'parameter', default: 3, units: '1/s' } },
+      equations: [],
+    }
+    ambiguous.coupling = [
+      { type: 'variable_map', from: 'S.h', to: 'R.g', transform: 'identity' },
+    ]
+    expect(validate(ambiguous).structural_errors.map(({ code, path }) => [code, path])).toEqual([
+      ['undefined_variable', '/models/P/tests/0/assertions/0/reference'],
+    ])
+
+    delete ambiguous.coupling
+    ambiguous.models.R.variables.g.shape = ['x']
+    ambiguous.models.R.variables.g.default = [1, 2, 3]
+    expect(validate(ambiguous).structural_errors).toEqual([])
+  })
+
   it('should detect equation count mismatch', () => {
     const data = {
       esm: '1.0.0',
@@ -1512,6 +1534,16 @@ describe('(h) reference integrity covers the non-model expression sites', () => 
       },
     }
     expect(validateText(JSON.stringify(doc)).schema_errors.length).toBeGreaterThan(0)
+  })
+
+  it('reports a dimensional inconsistency inside a reaction rate', () => {
+    const result = validateText(
+      readFixture('invalid', 'units_reaction_rate_expression_mismatch.esm'),
+    )
+    expect(result.schema_errors).toEqual([])
+    expect(result.structural_errors.map(({ code, path }) => [code, path])).toEqual([
+      ['unit_inconsistency', '/reaction_systems/M/reactions/0'],
+    ])
   })
 
   it('checks a test assertion reference (site 8)', () => {

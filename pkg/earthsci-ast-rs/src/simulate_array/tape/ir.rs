@@ -932,7 +932,8 @@ impl Instr {
             Instr::Fault { .. } => {}
             Instr::FaultScan { spec } => {
                 for c in &mut t.fault_scans[*spec as usize].cands {
-                    for pc in &mut c.path {
+                    let outer = c.parents.iter_mut().flat_map(|p| &mut p.path);
+                    for pc in outer.chain(&mut c.path) {
                         op(&mut pc.op, f);
                     }
                     if let FaultWhat::ConstOob { dims, .. } = &mut c.what {
@@ -2139,6 +2140,8 @@ pub(crate) struct FaultScanSpec {
 pub(crate) struct FaultCand {
     /// The key ahead of the cell part: the enclosing evaluations' positions.
     pub prefix: FaultOrderKey,
+    /// Parent boxes the faulting expression is evaluated in as a whole.
+    pub parents: Vec<FaultParent>,
     /// The box the faulting read is evaluated over, in LOGICAL coordinates
     /// (the program's axis reversal does not apply): empty `shape` with
     /// `cells == false` is a single evaluation.
@@ -2154,6 +2157,17 @@ pub(crate) struct FaultCand {
     /// What leads the oracle to the read, outermost first.
     pub path: Vec<PathCond>,
     pub what: FaultWhat,
+}
+
+/// A parent whose per-cell conditions control the entire nested evaluation.
+#[derive(Clone, Debug)]
+pub(crate) struct FaultParent {
+    /// Offset of this box's coordinates in the fault's order key prefix.
+    pub prefix_at: usize,
+    pub shape: DimU,
+    pub visit: SmallVec<[u8; 4]>,
+    /// Conditions read at each cell of this parent box.
+    pub path: Vec<PathCond>,
 }
 
 /// One condition on a [`FaultCand`]'s path: `op` must be nonzero (`want`)
@@ -2235,7 +2249,12 @@ impl FaultCand {
             OobSub::Data { op, .. } => Some(op),
             _ => None,
         });
-        self.path.iter().map(|pc| &pc.op).chain(subs)
+        self.parents
+            .iter()
+            .flat_map(|p| &p.path)
+            .chain(&self.path)
+            .map(|pc| &pc.op)
+            .chain(subs)
     }
 
     /// The message the oracle latches at `cell` (0-based), or `None` where
@@ -2283,8 +2302,7 @@ impl FaultCand {
     }
 
     /// The key of the fault at `cell`.
-    fn key(&self, cell: Option<&[usize]>) -> FaultOrderKey {
-        let mut key = self.prefix.clone();
+    fn key(&self, mut key: FaultOrderKey, cell: Option<&[usize]>) -> FaultOrderKey {
         if let Some(cell) = cell {
             for &a in &self.visit {
                 key.push(self.lo[a as usize] + cell[a as usize] as i64);
@@ -2312,9 +2330,33 @@ impl FaultCand {
                 return None;
             }
         }
+        // A nested whole evaluation is the same at every reached cell of
+        // its parent. Place its faults at the first cell that admits it.
+        let mut prefix = self.prefix.clone();
+        for parent in &self.parents {
+            let mut cell: SmallVec<[usize; 4]> = SmallVec::from_elem(0, parent.shape.len());
+            if !walk_fault_box(
+                (&parent.shape, &parent.visit),
+                0,
+                false,
+                None,
+                &mut cell,
+                &mut |c| {
+                    parent
+                        .path
+                        .iter()
+                        .all(|pc| (cond(&pc.op, Some((&parent.shape, c))) != 0.0) == pc.want)
+                },
+            ) {
+                return None;
+            }
+            for (offset, &axis) in parent.visit.iter().enumerate() {
+                prefix[parent.prefix_at + offset] += cell[axis as usize] as i64;
+            }
+        }
         if !self.cells {
             let msg = self.message_at(&[], faults, cond)?;
-            return Some((self.key(None), msg));
+            return Some((self.key(prefix, None), msg));
         }
         if self.shape.contains(&0) {
             return None;
@@ -2326,55 +2368,63 @@ impl FaultCand {
         // faults on its own, every cell is a candidate; otherwise the last
         // level visits only its faulting positions.
         let mut found = None;
-        self.walk(0, false, &pos, &mut cell, &mut |c| {
-            if !self
-                .path
-                .iter()
-                .filter(|pc| pc.array)
-                .all(|pc| (cond(&pc.op, Some((&self.shape, c))) != 0.0) == pc.want)
-            {
-                return false;
-            }
-            match self.message_at(c, faults, cond) {
-                Some(m) => {
-                    found = Some((self.key(Some(c)), m));
-                    true
+        walk_fault_box(
+            (&self.shape, &self.visit),
+            0,
+            false,
+            pos.as_deref(),
+            &mut cell,
+            &mut |c| {
+                if !self
+                    .path
+                    .iter()
+                    .filter(|pc| pc.array)
+                    .all(|pc| (cond(&pc.op, Some((&self.shape, c))) != 0.0) == pc.want)
+                {
+                    return false;
                 }
-                None => false,
-            }
-        });
+                match self.message_at(c, faults, cond) {
+                    Some(m) => {
+                        found = Some((self.key(prefix.clone(), Some(c)), m));
+                        true
+                    }
+                    None => false,
+                }
+            },
+        );
         found
     }
+}
 
-    /// Visit the cells below `level` in visiting order until `f` accepts one.
-    fn walk(
-        &self,
-        level: usize,
-        hit: bool,
-        pos: &Option<Vec<Vec<bool>>>,
-        cell: &mut SmallVec<[usize; 4]>,
-        f: &mut impl FnMut(&[usize]) -> bool,
-    ) -> bool {
-        if level == self.visit.len() {
-            return f(cell);
-        }
-        let a = self.visit[level] as usize;
-        let last = level + 1 == self.visit.len();
-        for p in 0..self.shape[a] {
-            let here = match pos {
-                None => true,
-                Some(at) => hit || at[a][p],
-            };
-            if last && !here {
-                continue;
-            }
-            cell[a] = p;
-            if self.walk(level + 1, here, pos, cell, f) {
-                return true;
-            }
-        }
-        false
+/// Visit the cells below `level` in visiting order until `f` accepts one.
+fn walk_fault_box(
+    axes: (&[usize], &[u8]),
+    level: usize,
+    hit: bool,
+    pos: Option<&[Vec<bool>]>,
+    cell: &mut [usize],
+    f: &mut impl FnMut(&[usize]) -> bool,
+) -> bool {
+    let (shape, visit) = axes;
+    if level == visit.len() {
+        return f(cell);
     }
+    let a = visit[level] as usize;
+    let last = level + 1 == visit.len();
+    for p in 0..shape[a] {
+        let here = match pos {
+            None => true,
+            Some(at) => hit || at[a][p],
+        };
+        if last && !here {
+            continue;
+        }
+        cell[a] = p;
+        if walk_fault_box(axes, level + 1, here, pos, cell, f) {
+            return true;
+        }
+    }
+    false
 }
 
 /// The slab offset of the 0-based LOGICAL `cell` of an array slot over the
@@ -3214,7 +3264,7 @@ impl Bail {
 /// One storage bucket of the slab: several slots may share it (recycling).
 #[derive(Clone, Debug)]
 pub(crate) struct StorageDesc {
-    /// Element count (1 for scalars).
+    /// Capacity in elements, large enough for every slot that uses it.
     pub elems: usize,
     /// Flat `f64` offset within the slab.
     pub offset: usize,

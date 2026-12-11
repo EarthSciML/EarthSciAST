@@ -1,0 +1,13 @@
+{
+  "esm": "2.6.0",
+  "metadata": {"name": "UndefinedVariableInTemplate"},
+  "models": {
+    "M": {
+      "variables": {"x": {"type": "unknown", "units": "1"}},
+      "operators": {"f": {"params": [], "body": {"op": "+", "args": ["missing", 1]}}},
+      "equations": [
+        {"lhs": "x", "rhs": {"op": "apply_operator", "name": "f", "args": [], "bindings": {}}}
+      ]
+    }
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "esm": "2.6.0",
+  "metadata": {"name": "RateExpressionOperandUnits"},
+  "reaction_systems": {
+    "M": {
+      "species": {
+        "A": {"units": "1", "default": 1},
+        "B": {"units": "1", "default": 0}
+      },
+      "parameters": {
+        "k": {"units": "1/s", "default": 1},
+        "c": {"units": "1", "default": 1}
+      },
+      "reactions": [{
+        "id": "conversion",
+        "substrates": [{"species": "A", "stoichiometry": 1}],
+        "products": [{"species": "B", "stoichiometry": 1}],
+        "rate": {"op": "+", "args": ["k", "c"]}
+      }]
+    }
+  }
+}

@@ -610,7 +610,7 @@ impl<'m> TapeBuilder<'m> {
             return self
                 .lower_wholesale_rule(|builder| builder.lower_elementwise_cell(&cell, idx_args));
         }
-        let const_base = self.const_arrays.is_const_base(base);
+        let const_base = self.const_gather_base(base);
         let basev = self.lower_wholesale(base)?;
         let Some((shape, origin)) = self.lv_box(&basev) else {
             // `index(x)` with no subscript is the identity on a 0-D value.

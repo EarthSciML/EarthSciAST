@@ -15,11 +15,11 @@ pub(crate) struct Cli {
 
 #[derive(Subcommand)]
 pub(crate) enum Commands {
-    /// Validate an ESM file
+    /// Validate ESM documents
     Validate {
-        /// Path to the ESM file to validate
-        #[arg(value_name = "FILE")]
-        file: PathBuf,
+        /// ESM files, and/or directories searched recursively for `.esm` files
+        #[arg(value_name = "PATH", required = true)]
+        paths: Vec<PathBuf>,
         /// Show detailed validation output
         #[arg(long)]
         verbose: bool,
@@ -251,9 +251,9 @@ pub(crate) enum Commands {
     },
     /// Dimensional analysis report
     Units {
-        /// Path to the ESM file
-        #[arg(value_name = "FILE")]
-        file: PathBuf,
+        /// ESM files, and/or directories searched recursively for `.esm` files
+        #[arg(value_name = "PATH", required = true)]
+        paths: Vec<PathBuf>,
         /// Check dimensional consistency
         #[arg(long)]
         check: bool,

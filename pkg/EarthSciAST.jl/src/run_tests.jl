@@ -382,7 +382,7 @@ _try_require(pkg::Base.PkgId) = get(Base.loaded_modules, pkg, nothing)
 
 # FALLBACK per-file stiff-solver override set, for documents that do not
 # declare their own stiffness: .esm basenames listed here are integrated with
-# the stiff Rosenbrock23 solver instead of the default non-stiff Tsit5.
+# the stiff Rodas5P solver instead of the default non-stiff Tsit5.
 # Callers override it per run via `run_esm_tests(...; stiff_files=…)`.
 #
 # A document should not need to be on this list. `solver.stiffness` (esm-spec
@@ -393,16 +393,18 @@ _try_require(pkg::Base.PkgId) = get(Base.loaded_modules, pkg, nothing)
 # documents that predate the block or decline to use it.
 const STIFF_SOLVER_OVERRIDE_FILENAMES = Set(["pollu.esm"])
 
-# Pick a solver: prefer Tsit5 (non-stiff, fast); fall back to Rosenbrock23.
+# Prefer Tsit5 for non-stiff documents. Use fifth-order Rodas5P for stiff
+# integration: second-order Rosenbrock23 misses the declared accuracy of
+# tests/valid/solver_block.esm at its integration tolerances.
 #
 # `stiffness` is the document's own declaration (esm-spec §2.2, the `solver`
-# block) and is consulted FIRST: `"high"` selects the stiff Rosenbrock23. The
+# block) and is consulted FIRST: `"high"` selects the stiff Rodas5P. The
 # field is ADVISORY — this binding is free to ignore it, and does ignore
 # `"low"` / `"moderate"`, which say nothing Tsit5 does not already handle — but
 # acting on `"high"` is exactly what keeps a stiff document from being a hang.
 #
 # `stiff_files` is the FALLBACK: the set of .esm basenames forced onto
-# Rosenbrock23 when the document declares nothing.
+# Rodas5P when the document declares nothing.
 function _pick_solver(
         file::AbstractString = "";
         stiff_files = STIFF_SOLVER_OVERRIDE_FILENAMES,
@@ -410,11 +412,11 @@ function _pick_solver(
     )
     rb = _try_require(_ROSENBROCK_PKGID)
     if rb !== nothing && (stiffness == "high" || basename(file) in stiff_files)
-        return (rb.Rosenbrock23(), :rosenbrock23)
+        return (rb.Rodas5P(), :rodas5p)
     end
     tsit = _try_require(_TSIT5_PKGID)
     tsit !== nothing && return (tsit.Tsit5(), :tsit5)
-    rb !== nothing && return (rb.Rosenbrock23(), :rosenbrock23)
+    rb !== nothing && return (rb.Rodas5P(), :rodas5p)
     throw(
         ArgumentError(
             "running a document's tests requires an OrdinaryDiffEq solver to be " *
@@ -569,7 +571,7 @@ Prints a per-file summary table to `io` when `verbose=true`. When
 path contains one of the listed substrings.
 
 `stiff_files` is a set/vector of `.esm` basenames to integrate with the stiff
-Rosenbrock23 solver when the document declares no `solver.stiffness`; it
+Rodas5P solver when the document declares no `solver.stiffness`; it
 defaults to `STIFF_SOLVER_OVERRIDE_FILENAMES`.
 """
 function run_esm_tests(

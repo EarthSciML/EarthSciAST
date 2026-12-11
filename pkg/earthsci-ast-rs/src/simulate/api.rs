@@ -190,7 +190,10 @@ pub type ProgressFn = std::sync::Arc<dyn for<'p> Fn(&Progress<'p>) -> Flow + Sen
 /// `alg`, `abstol`, `reltol`, `saveat`, `maxiters`.
 #[derive(Clone)]
 pub struct SolveOptions {
-    /// Which solver algorithm to use. Defaults to [`Alg::Bdf`].
+    /// Which solver algorithm diffsol uses. Defaults to implicit [`Alg::Bdf`],
+    /// which already satisfies the document's `solver.stiffness = "high"`
+    /// hint (esm-spec §2.2). Stiffness is advisory, and this solver uses
+    /// the selected algorithm for every stiffness value.
     ///
     /// Named `alg` — not `solver` — because `API_SPEC.md` §4 makes the SciML
     /// spelling canonical in every binding.

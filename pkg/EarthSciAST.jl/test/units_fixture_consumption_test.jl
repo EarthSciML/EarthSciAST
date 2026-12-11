@@ -98,16 +98,14 @@ end
 
 @testset "Units fixtures inline tests execution" begin
     fixtures_root = joinpath(@__DIR__, "..", "..", "..", "tests", "valid")
-    # Only the fixtures that CARRY an inline `tests` block belong here;
-    # units_ifelse_undeterminable_branch.esm and
-    # units_comparisons_and_connectives.esm declare units alone and are wired
-    # into the cross-binding validate suite in units_test.jl instead.
     fixtures = [
         "units_conversions.esm",
         "units_dimensional_analysis.esm",
         "units_propagation.esm",
         "units_negated_literal_neutral.esm",
         "units_sum_undeterminable_operands.esm",
+        "units_ifelse_undeterminable_branch.esm",
+        "units_comparisons_and_connectives.esm",
     ]
 
     any_tests_across_fixtures = false

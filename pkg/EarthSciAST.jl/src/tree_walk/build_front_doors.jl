@@ -524,7 +524,7 @@ function _front_door(
             (_is_array_shape(model.variables[n].shape) && _is_const_op(defn)) || continue
             haskey(_ca, n) && continue
             _vi_ca === _ca && (_vi_ca = copy(_ca))
-            _vi_ca[n] = _const_op_to_array((defn::OpExpr).value)
+            _vi_ca[n] = _constant_array_values(_constant_operand(defn)::OpExpr)
         end
     end
     _vi = model === nothing ? nothing :

@@ -308,7 +308,8 @@ function _compile_recurrence_sweep(
         contract_names, contract_ranges, contract_const, dop.join_gates, dop.filter,
         oplus, zerobar,
         (; resolved_obs, cs);
-        prepare = t -> _mark_self_reads(t, name, _Lowered(_NK_RECUR_GATHER, rg))
+        prepare = t -> _mark_self_reads(t, name, _Lowered(_NK_RECUR_GATHER, rg)),
+        memo = _BuildMemo()
     )
     prog isa _Decline && throw(
         TreeWalkError(

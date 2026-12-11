@@ -467,6 +467,7 @@ impl<'a> ModelCtx<'a> {
     /// `tests[].assertions[].reference` (§6.6) — an analytic reference solution is
     /// an Expression over the model's symbols.
     fn check_test_reference_refs(&self, errors: &mut Vec<StructuralError>) {
+        let mut reference_names = None;
         for (t_idx, test) in self.model.tests.iter().flatten().enumerate() {
             for (a_idx, assertion) in test.assertions.iter().enumerate() {
                 if let Some(expression) = &assertion.expression {
@@ -487,14 +488,28 @@ impl<'a> ModelCtx<'a> {
                 else {
                     continue;
                 };
-                self.check_refs(
+                let local_scoped = reference_names.get_or_insert_with(|| {
+                    let mut names =
+                        crate::reference_aliases::declared_parameter_suffixes(self.esm_file);
+                    names.extend(self.local_scoped.iter().cloned());
+                    names
+                });
+                let mut binders = HashSet::new();
+                collect_bound_symbols(reference, &mut binders);
+                let is_declared = |name: &str| self.defined_vars.declares(name);
+                let declared = NameScope::Set(&is_declared);
+                references_in_scope(
                     reference,
+                    &NameScope::WithSet(&declared, &binders),
+                    self.system_refs,
+                    local_scoped,
                     &format!(
                         "{}/tests/{t_idx}/assertions/{a_idx}/reference",
                         self.model_path
                     ),
                     0,
                     errors,
+                    &mut self.ref_walk(),
                 );
             }
         }
@@ -2296,6 +2311,10 @@ fn validate_aggregate_constraints(
     // are compared once every member has one.
     let groups = recurrence_groups_in(&model.variables, &model.equations, operators);
     let mut frames: Vec<(usize, &str, RecurrenceFrame)> = Vec::new();
+    let ragged_sets = esm_file
+        .index_sets
+        .as_ref()
+        .filter(|sets| sets.values().any(|entry| entry.kind == "ragged"));
     // The aggregate findings of each definition instance the equations reach,
     // found once (esm-spec §9.6.9) and reported at every field reaching it.
     let mut instance_aggregate_errors: HashMap<
@@ -2303,6 +2322,12 @@ fn validate_aggregate_constraints(
         Vec<StructuralError>,
     > = HashMap::new();
     for (eq_idx, equation) in model.equations.iter().enumerate() {
+        if let Some(sets) = ragged_sets {
+            for (field, expr) in [("lhs", &equation.lhs), ("rhs", &equation.rhs)] {
+                let field_path = || format!("{model_path}/equations/{eq_idx}/{field}");
+                check_ragged_gathers(expr, &field_path, sets, operators, errors);
+            }
+        }
         // An equation the reference check saw no `faq` node in has none to check.
         if faq_equations.is_none_or(|faq| faq.get(eq_idx).copied().unwrap_or(true)) {
             // As authored: a template application, which load expanded and
@@ -3788,6 +3813,110 @@ fn check_aggregates_in_expr(
     });
 }
 
+/// Check each reachable FAQ in the frame that binds its definition parameters.
+fn check_ragged_gathers(
+    expr: &crate::Expr,
+    field_path: &dyn Fn() -> String,
+    sets: &indexmap::IndexMap<String, crate::types::IndexSet>,
+    operators: &crate::operator_refs::OperatorRegistry,
+    errors: &mut Vec<StructuralError>,
+) {
+    use crate::operator_refs::{Frame, OperatorRegistry};
+    use crate::types::{Expr, ExpressionNode};
+
+    fn denoted(expr: &Expr, frame: &Frame, operators: &OperatorRegistry) -> (Expr, Frame) {
+        let (value, frame) = match expr {
+            Expr::Variable(name) => frame.leaf(name),
+            _ => (expr.clone(), frame.clone()),
+        };
+        if let Expr::Operator(node) = &value
+            && let Some(target) = operators.denoted_root(node, &frame)
+        {
+            return target;
+        }
+        (value, frame)
+    }
+
+    fn reads_member(
+        expr: &Expr,
+        frame: &Frame,
+        operators: &OperatorRegistry,
+        values: &str,
+        scoped: &str,
+        seen: &mut HashSet<(*const ExpressionNode, usize)>,
+    ) -> bool {
+        let (value, frame) = denoted(expr, frame, operators);
+        match value {
+            Expr::Variable(name) => name == values || name.ends_with(scoped),
+            Expr::Operator(node) => {
+                seen.insert((std::sync::Arc::as_ptr(&node), frame.id()))
+                    && node.any_child(&mut |child| {
+                        reads_member(child, &frame, operators, values, scoped, seen)
+                    })
+            }
+            _ => false,
+        }
+    }
+
+    operators.walk_through(expr, &Frame::root(), &mut |node, frame| {
+        let Some(ranges) = &node.ranges else {
+            return true;
+        };
+        if node.op != "faq"
+            || node.distinct == Some(true)
+            || node.expr.as_deref().is_some_and(|body| {
+                matches!(denoted(body, frame, operators).0, Expr::Operator(root) if root.op == "distinct")
+            })
+        {
+            return true;
+        }
+        let mut ranges: Vec<_> = ranges.iter().collect();
+        ranges.sort_by_key(|(sym, _)| *sym);
+        for (sym, range) in ranges {
+            let crate::types::RangeSpec::IndexSetRef { from, of } = range else {
+                continue;
+            };
+            let (Expr::Variable(from), _) = frame.leaf(from) else {
+                continue;
+            };
+            let Some(iset) = sets.get(&from).filter(|entry| entry.kind == "ragged") else {
+                continue;
+            };
+            let Some(values) = iset.values.as_deref() else {
+                continue;
+            };
+            let scoped = format!(".{values}");
+            let mut seen = HashSet::new();
+            if [node.expr.as_deref(), node.filter.as_deref()]
+                .into_iter()
+                .flatten()
+                .any(|part| reads_member(part, frame, operators, values, &scoped, &mut seen))
+            {
+                continue;
+            }
+            let parent = of
+                .as_ref()
+                .filter(|p| !p.is_empty())
+                .map(|p| p.join(", "))
+                .unwrap_or_else(|| "<parent>".to_string());
+            let offsets = iset.offsets.as_deref().unwrap_or("offsets");
+            errors.push(StructuralError {
+                path: field_path(),
+                code: StructuralErrorCode::RaggedValuesNotGathered,
+                message: format!(
+                    "faq range '{sym}' iterates ragged index set '{from}', so it binds the POSITION k in 1..{offsets}[{parent}], not a member; the body never reads the set's `values` array '{values}'. Gather the member explicitly: index({values}, {parent}, {sym})"
+                ),
+                details: serde_json::json!({
+                    "range": sym,
+                    "index_set": from,
+                    "values": values,
+                }),
+            });
+        }
+        true
+    });
+}
+
 /// The two static `join` SIDE checks of CONFORMANCE_SPEC §5.5.8, decidable from
 /// this one document — the node's `ranges`, the declared variable shapes and the
 /// clause itself are all here, so no evaluation, no runtime data and no other
@@ -3902,32 +4031,6 @@ fn check_join_sides(
     }
 }
 
-/// Whether `node` is a value-invention `faq`: `distinct: true`, or a
-/// `distinct` body. Over such a node a ragged range binds the MEMBER
-/// `values[parent, k]` itself (esm-spec §4.3.1 "Ragged ranges"), so its
-/// `values` gather is implicit rather than authored.
-fn is_value_invention_faq(node: &crate::types::ExpressionNode) -> bool {
-    node.distinct == Some(true)
-        || matches!(
-            node.expr.as_deref(),
-            Some(crate::Expr::Operator(body)) if body.op == "distinct"
-        )
-}
-
-/// Whether `expr` holds a surviving `apply_expression_template` reference
-/// (esm-spec §9.6.4), whose body a static walk of this document cannot see.
-fn contains_template_reference(expr: &crate::Expr) -> bool {
-    let crate::Expr::Operator(node) = expr else {
-        return false;
-    };
-    if node.op == "apply_operator" {
-        return true;
-    }
-    let mut found = false;
-    node.for_each_child(&mut |child| found = found || contains_template_reference(child));
-    found
-}
-
 /// Collect every variable-reference name in `expr`, scoped (dotted) names
 /// included.
 fn collect_variable_refs(expr: &crate::Expr, out: &mut HashSet<String>) {
@@ -4036,66 +4139,6 @@ fn check_aggregate_node(
                     }),
                 });
                 break 'cols;
-            }
-        }
-    }
-
-    // (d) ragged_values_not_gathered (esm-spec §4.3.1 "Ragged ranges", issue
-    // #259): a range over a `kind: "ragged"` index set binds the POSITION k in
-    // 1..offsets[parent], never a member, so a body (`expr` / `filter`) that
-    // never reads the set's `values` array reads positions where the author
-    // meant members. Not decided for a value-invention node, which binds the
-    // member itself, nor for a body still holding a template reference, which
-    // may do the gather out of sight.
-    if let (Some(ranges), Some(sets)) = (&node.ranges, index_sets)
-        && !is_value_invention_faq(node)
-    {
-        let body: Vec<&crate::Expr> = [node.expr.as_deref(), node.filter.as_deref()]
-            .into_iter()
-            .flatten()
-            .collect();
-        if !body.iter().any(|part| contains_template_reference(part)) {
-            let mut refs = HashSet::new();
-            for part in &body {
-                collect_variable_refs(part, &mut refs);
-            }
-            let mut syms: Vec<&String> = ranges.keys().collect();
-            syms.sort();
-            for sym in syms {
-                let crate::types::RangeSpec::IndexSetRef { from, of } = &ranges[sym] else {
-                    continue;
-                };
-                let Some(iset) = sets.get(from) else {
-                    continue;
-                };
-                if iset.kind != "ragged" {
-                    continue;
-                }
-                let Some(values) = iset.values.as_deref() else {
-                    continue;
-                };
-                let scoped = format!(".{values}");
-                if refs.iter().any(|r| r == values || r.ends_with(&scoped)) {
-                    continue;
-                }
-                let parent = of
-                    .as_ref()
-                    .filter(|p| !p.is_empty())
-                    .map(|p| p.join(", "))
-                    .unwrap_or_else(|| "<parent>".to_string());
-                let offsets = iset.offsets.as_deref().unwrap_or("offsets");
-                errors.push(StructuralError {
-                    path: field_path.to_string(),
-                    code: StructuralErrorCode::RaggedValuesNotGathered,
-                    message: format!(
-                        "faq range '{sym}' iterates ragged index set '{from}', so it binds the POSITION k in 1..{offsets}[{parent}], not a member; the body never reads the set's `values` array '{values}'. Gather the member explicitly: index({values}, {parent}, {sym})"
-                    ),
-                    details: serde_json::json!({
-                        "range": sym,
-                        "index_set": from,
-                        "values": values,
-                    }),
-                });
             }
         }
     }
@@ -4599,6 +4642,7 @@ pub(crate) fn validate_reaction_system(
 
     // An inline test's assertion `reference` (§6.6) is the same site on a
     // reaction system as on a model.
+    let mut reference_names = None;
     for (t_idx, test) in rs.tests.iter().flatten().enumerate() {
         for (a_idx, assertion) in test.assertions.iter().enumerate() {
             if let Some(expression) = &assertion.expression {
@@ -4623,7 +4667,9 @@ pub(crate) fn validate_reaction_system(
                 reference,
                 &ref_scope,
                 system_refs,
-                &HashSet::new(),
+                reference_names.get_or_insert_with(|| {
+                    crate::reference_aliases::declared_parameter_suffixes(esm_file)
+                }),
                 &format!("{rs_path}/tests/{t_idx}/assertions/{a_idx}/reference"),
                 0,
                 errors,
@@ -4632,7 +4678,17 @@ pub(crate) fn validate_reaction_system(
     }
 
     // Stoichiometric rate-dimension check (spec §7.4).
-    validate_reaction_rate_units(esm_file, rs_name, rs, document_units, errors);
+    let operator_component = format!("reaction_systems.{rs_name}");
+    for node in component_tree(rs, rs_name, &rs_path, TreeOrder::Sorted) {
+        validate_reaction_rate_units(
+            esm_file,
+            &operator_component,
+            &node.pointer,
+            node.component,
+            document_units,
+            errors,
+        );
+    }
 }
 
 /// Enforce the mass-action dimensional constraint from spec §7.4: rate
@@ -4649,7 +4705,8 @@ pub(crate) fn validate_reaction_system(
 /// subsystems, then the document's top-level systems.
 fn validate_reaction_rate_units(
     esm_file: &EsmFile,
-    rs_name: &str,
+    operator_component: &str,
+    rs_path: &str,
     rs: &crate::ReactionSystem,
     document_units: &HashMap<String, Unit>,
     errors: &mut Vec<StructuralError>,
@@ -4689,7 +4746,7 @@ fn validate_reaction_rate_units(
     parse_failures.sort();
     for (kind, name, units) in parse_failures {
         errors.push(StructuralError {
-            path: format!("/reaction_systems/{rs_name}/{kind}/{name}"),
+            path: format!("{rs_path}/{kind}/{name}"),
             code: StructuralErrorCode::UnitParseError,
             message: format!("Unit string '{units}' is not a recognised unit"),
             details: serde_json::json!({
@@ -4700,12 +4757,12 @@ fn validate_reaction_rate_units(
     }
 
     let env = ComponentUnitEnv::new(env, rs, document_units).with_operators(
-        crate::units::OperatorUnits::of_component(esm_file, &format!("reaction_systems.{rs_name}")),
+        crate::units::OperatorUnits::of_component(esm_file, operator_component),
     );
     let time = Unit::base(crate::units::Dimension::Time, 1, 1.0);
 
     for (rxn_idx, reaction) in rs.reactions.iter().enumerate() {
-        let rxn_path = format!("/reaction_systems/{rs_name}/reactions/{rxn_idx}");
+        let rxn_path = format!("{rs_path}/reactions/{rxn_idx}");
         let reaction_label = reaction
             .id
             .as_deref()
@@ -4715,6 +4772,15 @@ fn validate_reaction_rate_units(
         // Rate dimension from expression propagation.
         let rate_unit = match Unit::propagate_in(&reaction.rate, &env) {
             Ok(u) => u,
+            Err(crate::units::UnitError::DimensionMismatch(message)) => {
+                errors.push(StructuralError {
+                    path: rxn_path,
+                    code: StructuralErrorCode::UnitInconsistency,
+                    message,
+                    details: serde_json::json!({ "reaction_id": reaction_label }),
+                });
+                continue;
+            }
             Err(_) => continue,
         };
 

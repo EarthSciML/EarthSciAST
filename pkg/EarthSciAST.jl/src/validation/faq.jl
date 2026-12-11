@@ -38,8 +38,8 @@ function validate_aggregate_semantics(file::EsmFile; views = nothing, tables = n
             file.component_templates === nothing && continue
             reg = get(file.component_templates, "models.$model_name", nothing)
             reg === nothing && continue
-            _check_template_index_sets!(
-                errors, model, _pointer("", "models", model_name), registry,
+            _check_template_aggregates!(
+                errors, file, model, _pointer("", "models", model_name), registry,
                 _tpl_component_table(file, "models", model_name, tables)
             )
         end
@@ -159,26 +159,40 @@ function _check_site_aggregates!(
     return errors
 end
 
-# The `undefined_index_set` check of `_check_undefined_index_set!` on every
-# `faq` a template body evaluates at an expression site of `model` and its
-# subsystem models (`foreach_expression`) that calls a template: each instance
-# body read once through its frame (templates/frames.jl `_tpl_foreach_node`),
-# where a structural parameter (a range's `from`) is the name the reference
-# binds. No reference is expanded.
-function _check_template_index_sets!(
-        errors::Vector{StructuralError}, model::Model,
+# Check instantiated ranges and ragged reads at sites that reach templates.
+# The prepared body uses the call's structural bindings for `ranges`, and the
+# frame resolves the bindings used in the body. Findings keep the site pointer.
+function _check_template_aggregates!(
+        errors::Vector{StructuralError}, file::EsmFile, model::Model,
         path::String, registry::Set{String}, tt
     )
     foreach_expression(model, path) do e, anchor, _
         _contains_template_reference(e) || return nothing
-        any(x -> x.path == anchor && x.error_type == ERROR_CODES.UNDEFINED_INDEX_SET, errors) &&
-            return nothing
+        reported_index_set = any(
+            x -> x.path == anchor && x.error_type == ERROR_CODES.UNDEFINED_INDEX_SET, errors
+        )
         try
-            _tpl_foreach_node(tt, e) do sub, fr
-                fr === nothing && return
-                sub isa OpExpr && sub.op == "faq" && _check_undefined_index_set!(errors, sub, anchor, registry)
-                return
+            seen = Set{Tuple{UInt, UInt}}()
+            function visit(sub, fr)
+                if sub isa OpExpr
+                    key = (objectid(sub), fr === nothing ? UInt(0) : objectid(fr))
+                    key in seen && return nothing
+                    push!(seen, key)
+                end
+                _tpl_step(visit, tt, sub, fr) && return nothing
+                sub isa OpExpr || return nothing
+                if sub.op == "faq" && fr !== nothing && !reported_index_set
+                    _check_undefined_index_set!(errors, sub, anchor, registry)
+                end
+                if sub.op == "faq" && (fr !== nothing || any(
+                        b -> b !== nothing && _contains_template_reference(b), (sub.expr_body, sub.filter)
+                    ))
+                    _check_ragged_values_gathered!(errors, file, sub, anchor; templates = tt, frame = fr)
+                end
+                foreach_child(c -> visit(c, fr), sub)
+                return nothing
             end
+            visit(e, nothing)
         catch err
             # An unresolvable call is reported by the template checks.
             err isa ExpressionTemplateError || rethrow()
@@ -390,9 +404,20 @@ end
 # such a node a ragged range binds the MEMBER `values[parent, k]` itself
 # (esm-spec §4.3.1 "Ragged ranges"), so its `values` gather is implicit rather
 # than authored.
-function _is_value_invention_faq(agg::OpExpr)
+function _is_value_invention_faq(agg::OpExpr, templates, frame)
     agg.distinct === true && return true
-    return agg.expr_body isa OpExpr && agg.expr_body.op == "distinct"
+    body = agg.expr_body
+    body === nothing && return false
+    body, frame = _tpl_leaf(body, frame)
+    while templates !== nothing && _tpl_is_call(body)
+        # An element call denotes a gather, so the whole-array body's root
+        # does not determine the operation this FAQ term performs.
+        isempty(_tpl_out_bindings(body)) || return false
+        instance = _tpl_frame_or_nothing(templates, body, frame)
+        instance === nothing && return false
+        body, frame = _tpl_leaf(instance.body, instance)
+    end
+    return body isa OpExpr && body.op == "distinct"
 end
 
 # Whether `expr` holds a surviving `apply_expression_template` reference
@@ -411,21 +436,36 @@ end
 # body (`expr` / `filter`) that never reads the set's `values` array reads
 # positions where the author meant members. One finding per such range.
 #
-# Not decided for a value-invention node, which binds the member itself, nor for
-# a body that still holds a template reference, which may do the gather out of
-# sight. A set the document does not declare (a §9.7.10 agnostic leaf) is left
+# A value-invention node binds the member itself. A reference's body is read
+# through its frame when the aggregate's template registry is available.
+# A set the document does not declare (a §9.7.10 agnostic leaf) is left
 # to the build, as `_check_undefined_index_set!` does.
 function _check_ragged_values_gathered!(
         errors::Vector{StructuralError}, file::EsmFile,
-        agg::OpExpr, anchor::String
+        agg::OpExpr, anchor::String; templates = nothing, frame = nothing
     )
     (agg.ranges === nothing || isempty(file.index_sets)) && return errors
-    _is_value_invention_faq(agg) && return errors
+    _is_value_invention_faq(agg, templates, frame) && return errors
     body = ASTExpr[b for b in (agg.expr_body, agg.filter) if b !== nothing]
-    any(_contains_template_reference, body) && return errors
+    templates === nothing && any(_contains_template_reference, body) && return errors
     refs = Set{String}()
+    seen = Set{Tuple{UInt, UInt}}()
+    function collect_refs(e, fr)
+        if e isa OpExpr
+            key = (objectid(e), fr === nothing ? UInt(0) : objectid(fr))
+            key in seen && return nothing
+            push!(seen, key)
+        end
+        _tpl_step(collect_refs, templates, e, fr) && return nothing
+        if e isa VarExpr
+            push!(refs, e.name)
+        elseif e isa OpExpr
+            foreach_child(c -> collect_refs(c, fr), e)
+        end
+        return nothing
+    end
     for b in body
-        _referenced_var_names(b, refs)
+        collect_refs(b, frame)
     end
     for sym in sort!(collect(keys(agg.ranges)))
         rv = agg.ranges[sym]
