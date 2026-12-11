@@ -3611,7 +3611,10 @@ def _load_data(
         resolve_template_machinery,
     )
 
+    from .coupling_imports import _reject_impure_coupling_library
+
     _reject_file_version_gates(data)
+    _reject_impure_coupling_library(data)
 
     # Top-level `expression_templates` beside a component payload is a
     # template-library payload no component can see (esm-spec §9.7.1).

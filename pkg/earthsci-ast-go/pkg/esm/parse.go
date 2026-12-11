@@ -256,6 +256,10 @@ func prepareRoot(jsonStr string) (string, map[string]any, error) {
 	if err := fileVersionGates(view); err != nil {
 		return "", nil, err
 	}
+	// Classify the authored root before LoadPath follows its component refs.
+	if err := rejectImpureCouplingLibrary(view, "<root>"); err != nil {
+		return "", nil, err
+	}
 	if err := validateMountLiftAxes(view); err != nil {
 		return "", nil, err
 	}
