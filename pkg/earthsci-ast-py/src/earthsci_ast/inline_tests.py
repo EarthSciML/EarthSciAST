@@ -80,7 +80,14 @@ from .expr_walk import iter_children
 from .flatten import flatten
 from .json_walk import decode_document
 from .parse import load_path, load_string, rewrite_old_spellings
-from .problem import DEFAULT_ALG, _static_data_parameter_fields, esm_problem, observed_field, solve
+from .problem import (
+    DEFAULT_ALG,
+    _discover_loader_extents,
+    _static_data_parameter_fields,
+    esm_problem,
+    observed_field,
+    solve,
+)
 from .simulation import BuildInspection, _eval_buildtime_field, observed_at_state
 from .simulation_common import ReturnCode, dotted_suffixes
 
@@ -1240,8 +1247,8 @@ def simulate_states(
     are identical with or without it).
 
     ``providers`` uses the same bindings as ``esm_problem``. When a provider
-    discovers a shape extent, ``source`` gives the original document path so
-    the build can bind its metaparameter before loading closes it.
+    discovers a shape extent, ``source`` allows the build to bind its
+    metaparameter on load. A typed ``file`` must already have its extents bound.
 
     ``cse`` is forwarded too. It is the right-hand-side build's
     common-subexpression elimination, and it is a knob rather than a constant
@@ -1252,8 +1259,6 @@ def simulate_states(
     uses_provider_extents = any(
         getattr(provider, "extent_metaparameter", None) for provider in (providers or {}).values()
     )
-    if uses_provider_extents and source is None:
-        raise RuntimeError("provide the document path for inline tests with provider-bound extents")
     prob = esm_problem(
         source if source is not None and uses_provider_extents else file,
         tspan,
@@ -1411,6 +1416,7 @@ def _ephemeral_injected_file(
     mname: str,
     imports: list[Any],
     base_dir: str,
+    metaparameters: dict[str, int] | None = None,
 ) -> EsmFile:
     """esm-spec §9.7.10 form C: build a throwaway :class:`EsmFile` in which
     component ``mname`` has the test's ``imports`` (raw §9.7.2 entries) appended
@@ -1453,7 +1459,7 @@ def _ephemeral_injected_file(
         break
     if not injected:
         raise ValueError(f"component '{mname}' not found for per-test injection (esm-spec §9.7.10)")
-    return load_string(json.dumps(raw), base_path=str(base_dir))
+    return load_string(json.dumps(raw), base_path=str(base_dir), metaparameters=metaparameters)
 
 
 def _result(
@@ -1660,6 +1666,7 @@ def _run_document_tests(
     source: str | None,
     opts: _ResolvedOptions,
     results: list[AssertionResult],
+    extents: _InlineExtents | None = None,
 ) -> None:
     """Run one document's inline tests, appending to ``results``.
 
@@ -1697,19 +1704,36 @@ def _run_document_tests(
             # against the file as loaded.
             run_file: EsmFile | None = file
             run_component = component
-            if t.expression_template_imports:
+            providers = opts.providers
+            if extents is not None or t.expression_template_imports:
                 try:
-                    run_file = _ephemeral_injected_file(
-                        file, source, mname, t.expression_template_imports, resolved_base
-                    )
-                    rm = (run_file.models or {}).get(mname) or (
-                        run_file.reaction_systems or {}
-                    ).get(mname)
-                    if rm is None:
-                        raise RuntimeError(f"component '{mname}' vanished from the ephemeral build")
-                    run_component = rm
+                    bindings = None
+                    if extents is not None:
+                        current = extents
+                        if t.time_span.start != extents.time:
+                            current = _discover_inline_extents(opts.providers, t.time_span.start)
+                        bindings = current.bindings
+                        providers = current.providers
+                    if t.expression_template_imports:
+                        run_file = _ephemeral_injected_file(
+                            file, source, mname, t.expression_template_imports, resolved_base,
+                            metaparameters=bindings,
+                        )
+                    elif extents is not None and bindings != extents.bindings and source is not None:
+                        run_file = load_path(source, metaparameters=bindings)
+                    if run_file is not file:
+                        rm = (run_file.models or {}).get(mname) or (
+                            run_file.reaction_systems or {}
+                        ).get(mname)
+                        if rm is None:
+                            raise RuntimeError(f"component '{mname}' vanished from the test build")
+                        run_component = rm
                 except Exception as err:  # noqa: BLE001 — recorded per assertion
-                    sim_err = f"per-test discretization injection failed: {err}"
+                    stage = (
+                        "per-test discretization injection"
+                        if t.expression_template_imports else "extent preparation"
+                    )
+                    sim_err = f"{stage} failed: {err}"
                     run_file = None
             # Build inspection sink: a §6.6.5 assertion may target a
             # state-free ARRAY OBSERVED (the observed-assertion form); its
@@ -1746,8 +1770,7 @@ def _run_document_tests(
                         cse=opts.cse,
                         inspect=insp,
                         compiler=opts.compiler,
-                        providers=opts.providers,
-                        source=source if not t.expression_template_imports else None,
+                        providers=providers,
                     )
                 except Exception as err:  # noqa: BLE001 — recorded per assertion
                     sim_err = f"solve failed: {err}"
@@ -1948,6 +1971,45 @@ def _fold_options(
     )
 
 
+@dataclass(frozen=True)
+class _InlineExtents:
+    time: float
+    bindings: dict[str, int]
+    providers: dict[str, Any]
+
+
+def _discover_inline_extents(providers: Mapping[str, Any], t0: float) -> _InlineExtents:
+    providers = dict(providers)
+    bindings, samples = _discover_loader_extents(providers, {}, None, t0)
+    for name, sample in samples.items():
+        # The build normally discovers this extent itself. Its document is
+        # already bound here, so hand it the sample taken for this test.
+        providers[name] = lambda _time, value=sample: value
+    return _InlineExtents(t0, bindings, providers)
+
+
+def _prepared_inline_extents(path: str, opts: _ResolvedOptions) -> _InlineExtents | None:
+    """Close provider-discovered extents before loading the test document."""
+    if not any(
+        getattr(provider, "extent_metaparameter", None) for provider in opts.providers.values()
+    ):
+        return None
+
+    with open(path, encoding="utf-8") as stream:
+        raw = decode_document(stream.read(), path)
+    starts = (
+        test["time_span"]["start"]
+        for section in ("models", "reaction_systems")
+        for name, component in (raw.get(section) or {}).items()
+        if isinstance(component, dict) and (opts.model_name is None or name == opts.model_name)
+        for test in (component.get("tests") or [])
+        if isinstance(test, dict)
+        and isinstance(test.get("time_span"), dict)
+        and "start" in test["time_span"]
+    )
+    return _discover_inline_extents(opts.providers, float(next(starts, 0.0)))
+
+
 def run_inline_tests(
     inputs: str | EsmFile | Iterable[str | EsmFile],
     *,
@@ -2060,7 +2122,8 @@ def run_inline_tests(
             _run_document_tests(document, None, opts, results)
             continue
         try:
-            file = load_path(document)
+            extents = _prepared_inline_extents(document, opts)
+            file = load_path(document, metaparameters=extents.bindings if extents else None)
         except Exception as err:  # noqa: BLE001 — one bad file must not end a batch
             refused = _validation_refusal_rows(document, err, opts.model_name)
             if refused:
@@ -2072,7 +2135,7 @@ def run_inline_tests(
             continue
         if not isinstance(file, EsmFile):
             raise TypeError(f"run_inline_tests expects a path or EsmFile, got {type(document)}")
-        _run_document_tests(file, document, opts, results)
+        _run_document_tests(file, document, opts, results, extents)
     return results
 
 

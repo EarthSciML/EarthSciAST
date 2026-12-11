@@ -7,6 +7,7 @@ of the Julia reference's ``inline_tests.jl``."""
 
 from __future__ import annotations
 
+import copy
 import json
 import math
 import os
@@ -65,6 +66,54 @@ def test_inline_assertions_read_a_points_csv_parameter(tmp_path):
     results = run_inline_tests(file, options_for=lambda _: InlineTestOptions(providers=providers))
     assert [row.actual for row in results] == pytest.approx([15, 1, 8, 3.75, 15])
     assert all(row.passed for row in results)
+
+
+@pytest.mark.parametrize("inject_templates", [False, True])
+def test_inline_tests_bind_loader_extents_before_loading(tmp_path, inject_templates):
+    doc = json.loads(_INGEST_FIXTURE.read_text())
+    del doc["metaparameters"]["n_rows"]["default"]
+    tests = doc["models"]["AssertIngestedParameter"]["tests"]
+    test = tests[0]
+    test["time_span"] = {"start": 2.0, "end": 3.0}
+    for assertion in test["assertions"]:
+        assertion["time"] += 2.0
+    if inject_templates:
+        (tmp_path / "profile.esm").write_text(json.dumps({
+            "esm": "2.4.0",
+            "metadata": {"name": "Profile"},
+            "operators": {"constant_profile": {"params": [], "body": 1.0}},
+        }))
+        test["operator_imports"] = [{"ref": "./profile.esm"}]
+
+    later = copy.deepcopy(test)
+    later["id"] = "later_sample"
+    later["time_span"] = {"start": 4.0, "end": 5.0}
+    later["assertions"][2]["coords"]["rows"] = 2
+    for assertion, expected in zip(later["assertions"], [9, 3, 6, 4.5, 9]):
+        assertion["time"] += 2.0
+        assertion["expected"] = expected
+    tests.append(later)
+
+    path = tmp_path / "ingest.esm"
+    path.write_text(json.dumps(doc))
+    calls = []
+
+    class Provider:
+        extent_metaparameter = "n_rows"
+
+        def sample(self, t):
+            calls.append(t)
+            return [1, 2, 4, 8] if t == 2.0 else [3, 6]
+
+    results = run_inline_tests(
+        path,
+        options_for=lambda _: InlineTestOptions(providers={_INGESTED_NAME: Provider()}),
+    )
+    assert [row.actual for row in results] == pytest.approx(
+        [15, 1, 8, 3.75, 15, 9, 3, 6, 4.5, 9]
+    )
+    assert all(row.passed for row in results)
+    assert calls == [2.0, 4.0]
 
 
 def test_inline_assertions_read_a_parquet_parameter_with_discovered_extent(tmp_path):
