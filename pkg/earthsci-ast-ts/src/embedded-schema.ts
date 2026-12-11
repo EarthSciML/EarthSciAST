@@ -2763,7 +2763,12 @@ export const schema: AnySchemaObject = {
         {
           "required": [
             "variable"
-          ]
+          ],
+          "not": {
+            "required": [
+              "expression"
+            ]
+          }
         },
         {
           "required": [

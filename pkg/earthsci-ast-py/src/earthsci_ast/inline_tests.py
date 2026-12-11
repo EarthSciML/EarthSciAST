@@ -1493,6 +1493,7 @@ def _evaluate_assertion(
     actual: float | None = None
     msg = ""
     try:
+        state = sim.states[times.index(float(a.time))]
         if a.expression is not None:
             values = {"t": float(a.time)}
             for name in sorted(free_variables(a.expression) - {"t"}):
@@ -1511,8 +1512,6 @@ def _evaluate_assertion(
         # bare-name fallbacks that serve an unscoped assertion would reach a
         # same-named row of another component.
         scoped = owner != str(mname)
-        ti = times.index(float(a.time))
-        state = sim.states[ti]
         if a.coords is not None and a.reduce is not None:
             raise RuntimeError("`coords` and `reduce` are mutually exclusive")
         if a.coords is None and a.reduce is None:

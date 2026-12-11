@@ -2701,7 +2701,7 @@
         "time"
       ],
       "oneOf": [
-        {"required": ["variable"]},
+        {"required": ["variable"], "not": {"required": ["expression"]}},
         {
           "required": ["expression"],
           "not": {
