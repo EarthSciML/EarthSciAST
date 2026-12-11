@@ -2039,17 +2039,8 @@ impl<'a> Emitter<'a> {
                         ops.push(*o);
                     }
                 };
-                for c in &scan.cands {
-                    for pc in &c.path {
-                        push(&pc.op);
-                    }
-                    if let FaultWhat::ConstOob { dims, .. } = &c.what {
-                        for d in dims {
-                            if let OobSub::Data { op, .. } = &d.sub {
-                                push(op);
-                            }
-                        }
-                    }
+                for operand in scan.cands.iter().flat_map(FaultCand::operands) {
+                    push(operand);
                 }
                 let vals = ops
                     .iter()

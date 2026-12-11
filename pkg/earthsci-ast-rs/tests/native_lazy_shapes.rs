@@ -225,6 +225,53 @@ fn a_guard_applies_to_const_gathers_inside_an_operator_call() {
     all_fault(&agree(&document.to_string()), 5);
 }
 
+#[test]
+fn a_guard_and_a_nested_reduction_filter_use_their_own_boxes() {
+    let term = op(
+        "ifelse",
+        vec![
+            op(">", vec![json!("i"), json!(1)]),
+            json!({"op": "apply_operator", "args": [], "name": "total", "bindings": {}}),
+            json!(0),
+        ],
+    );
+    let mut document: Value = serde_json::from_str(&doc(
+        json!({"y": unknown(&["nodes"])}),
+        json!([{"lhs": "y", "rhs": faq(&["i"], &["nodes"], term.clone())}]),
+        json!([at("y", "nodes", 1, 0.0), at("y", "nodes", 2, 100.0)]),
+    ))
+    .unwrap();
+    document["models"]["M"]["operators"] = json!({"total": {"params": [], "body": {
+        "op": "faq", "args": [], "output_idx": [], "ranges": {"j": [1, 6]},
+        "reduce": "+", "expr": ix(c4(), json!("j")),
+        "filter": op("<=", vec![json!("j"), json!(4)])
+    }}});
+    all_pass(&agree(&document.to_string()));
+
+    document["models"]["M"]["operators"]["total"]["body"]
+        .as_object_mut()
+        .unwrap()
+        .remove("filter");
+    let mut untaken = document.clone();
+    untaken["models"]["M"]["equations"][0]["rhs"]["expr"]["args"][0]["args"][1] = json!(5);
+    untaken["models"]["M"]["tests"][0]["assertions"] = json!([at("y", "nodes", 5, 0.0)]);
+    all_pass(&agree(&untaken.to_string()));
+    all_fault(&agree(&document.to_string()), 5);
+
+    // The nested fault first occurs at i=2. A separate fault reached at i=1
+    // takes precedence even though it is in a later operand.
+    let earlier = op(
+        "ifelse",
+        vec![
+            op("<=", vec![json!("i"), json!(1)]),
+            ix(c4(), json!(0)),
+            json!(0),
+        ],
+    );
+    document["models"]["M"]["equations"][0]["rhs"]["expr"] = op("+", vec![term, earlier]);
+    all_fault(&agree(&document.to_string()), 0);
+}
+
 /// `y[i] = ifelse(p[i] > a, c[i+1], 0) + ifelse(p[i] < b, c[i-1], 0)` with
 /// `p = [1, 2, 3, 4]`: the first arm faults at i = 4 (subscript 5) when
 /// `a < 4`, the second at i = 1 (subscript 0) when `b > 1`. The oracle meets
