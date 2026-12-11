@@ -92,7 +92,7 @@ from .problem import (
     solve,
 )
 from .simulation import BuildInspection, _eval_buildtime_field, observed_at_state
-from .simulation_common import ReturnCode, dotted_suffixes
+from .simulation_common import SCIPY_AVAILABLE, MaxItersExceeded, ReturnCode, dotted_suffixes
 
 # esm-spec §6.6.4: the default tolerance when neither the assertion, its test,
 # nor the model declares one (same constant as the Julia run_tests reference).
@@ -123,10 +123,8 @@ TEST_ABSTOL = 1e-14
 #: The integrator used when neither the caller nor the document says otherwise.
 #:
 #: It is the LIBRARY's own default (:data:`~earthsci_ast.problem.DEFAULT_ALG`),
-#: not a second opinion held by the runner. A caller who has expressed no
-#: preference and a document that declares no stiffness must get the same
-#: integrator from `solve()` and from an inline-test run, or the run is
-#: asserting something about this module rather than about the model.
+#: not a second opinion held by the runner. Both `solve()` and inline tests
+#: start with this method when no other preference is expressed.
 #:
 #: The two DID diverge: this was ``"RK45"`` while ``solve()`` defaulted to
 #: ``"LSODA"``, and the gap is not cosmetic on a stiff document. The
@@ -174,6 +172,31 @@ def _method_for(method: str | None, file: EsmFile) -> str:
     if getattr(solver, "stiffness", None) == "high":
         return STIFF_METHOD
     return DEFAULT_METHOD
+
+
+def _progress_checked_lsoda() -> type:
+    from scipy.integrate import LSODA
+
+    class ProgressCheckedLSODA(LSODA):
+        """Interrupt an LSODA run stalled in tiny steps at a discontinuity."""
+
+        def __init__(self, fun, t0, y0, t_bound, **options):
+            super().__init__(fun, t0, y0, t_bound, **options)
+            self._checkpoint = t0
+            self._steps = 0
+            self._minimum_progress = abs(t_bound - t0) * 1e-7
+
+        def step(self):
+            message = super().step()
+            self._steps += 1
+            if self._steps == 256 and self.status == "running":
+                if abs(self.t - self._checkpoint) < self._minimum_progress:
+                    raise MaxItersExceeded(f"Default LSODA stalled near t={self.t}")
+                self._checkpoint = self.t
+                self._steps = 0
+            return message
+
+    return ProgressCheckedLSODA
 
 
 def _integration_tolerances(
@@ -1253,13 +1276,25 @@ def simulate_states(
     # that could not honour a requested time rather than against the grid.
     # The span's two ends go in alongside them; the extra nodes are dropped
     # here, since the rows returned below are the caller's ``saveat``.
-    result = solve(
-        prob,
-        alg=_method_for(method, file),
-        reltol=eff_rtol,
-        abstol=eff_atol,
-        saveat=_requested_output_times(tspan, saveat),
+    alg = _method_for(method, file)
+    solve_options = dict(
+        reltol=eff_rtol, abstol=eff_atol, saveat=_requested_output_times(tspan, saveat)
     )
+    recover = (
+        SCIPY_AVAILABLE
+        and method is None
+        and alg == "LSODA"
+        and not providers
+        and prob.engine in ("scalar", "array")
+    )
+    result = solve(prob, alg=_progress_checked_lsoda() if recover else alg, **solve_options)
+    if recover and result.retcode is ReturnCode.MaxIters:
+        # Reuse the build and preserve the assertion's integration settings.
+        # Only retry self-contained runs so any provider is sampled at most once.
+        retry = solve(prob, alg=STIFF_METHOD, **solve_options)
+        if retry.retcode is not ReturnCode.Success:
+            retry.message = f"{result.message}. BDF retry: {retry.message}"
+        result = retry
     if result.retcode is not ReturnCode.Success:
         raise RuntimeError(f"solve returned {result.retcode.value}: {result.message}")
     var_map = {str(name): i for i, name in enumerate(result.vars)}
@@ -1720,7 +1755,7 @@ def _run_document_tests(
                     sim = simulate_states(
                         run_file,
                         (t.time_span.start, t.time_span.end),
-                        method=_method_for(opts.method, run_file),
+                        method=opts.method,
                         rtol=doc_rtol,
                         atol=doc_atol,
                         saveat=times,
