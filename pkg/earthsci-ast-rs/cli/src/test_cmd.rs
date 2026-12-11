@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use crate::args::SolverAlg;
 use crate::data_sources::cache_root;
 use crate::esm_impl::{fail, fail_silent};
-use crate::input::collect_esm_files;
+use crate::input::{discover_inputs, relative_to_cwd};
 
 // === Inline-test runner (esm-spec §6.6) ====================================
 
@@ -103,44 +103,6 @@ pub(crate) fn julia_float(v: f64) -> String {
     earthsci_ast::extension::canonicalize::format_julia_float(v)
 }
 
-/// Every `.esm` file named by `paths`: a path that is a directory is walked
-/// RECURSIVELY (matching the Julia runner's `discover_esm_files`, which has no
-/// non-recursive mode), any other path is taken as named — including one that
-/// does not exist, which then surfaces as a load ERROR naming it rather than
-/// vanishing from the run. Globally sorted and deduplicated, so overlapping
-/// arguments run each file exactly once.
-pub(crate) fn discover_test_inputs(
-    paths: &[PathBuf],
-) -> Result<Vec<PathBuf>, Box<dyn std::error::Error>> {
-    let mut out = Vec::new();
-    for path in paths {
-        if path.is_dir() {
-            collect_esm_files(path, true, &mut out)?;
-        } else {
-            out.push(path.clone());
-        }
-    }
-    out.sort();
-    out.dedup();
-    Ok(out)
-}
-
-/// `path` relative to the working directory when it lies under it, else `path`
-/// verbatim — the Julia summary's `rel`, which relativizes against its root
-/// and otherwise prints the path as given.
-pub(crate) fn relative_to_cwd(path: &std::path::Path) -> String {
-    std::env::current_dir()
-        .ok()
-        .and_then(|cwd| {
-            path.strip_prefix(&cwd)
-                .ok()
-                .map(std::path::Path::to_path_buf)
-        })
-        .unwrap_or_else(|| path.to_path_buf())
-        .display()
-        .to_string()
-}
-
 /// The top-level `models.<k>` and `reaction_systems.<k>` MOUNT EDGES a document
 /// declares in its SOURCE, as `"<k> ← <ref>"` lines in document order (models
 /// first).
@@ -204,7 +166,7 @@ pub(crate) fn run_test(
         None => None,
         Some(name) => Some(earthsci_ast::Compiler::parse_named(name).map_err(fail)?),
     };
-    let files = discover_test_inputs(&paths)?;
+    let files = discover_inputs(&paths)?;
     if files.is_empty() {
         // A mis-rooted invocation must not silently pass, but nor is finding
         // nothing a test failure: warn loudly and exit 0, as the Julia runner

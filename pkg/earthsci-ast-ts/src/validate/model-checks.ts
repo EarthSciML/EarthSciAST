@@ -4,6 +4,7 @@
  * (physical constants, conversion factors, default units).
  */
 
+import { declaredParameterSuffixes } from './inline-test-checks.js'
 import { isExprNode, forEachChild } from '../expression.js'
 import { isInitializationEquation } from '../initialization.js'
 import { isFloatLit, numericValue } from '../numeric-literal.js'
@@ -407,8 +408,12 @@ export function validateReferenceIntegrity(
 ): StructuralError[] {
   const errors: StructuralError[] = []
   const declaredVariables = declaredNamesFor(model, modelName, esmFile, isCoupled)
+  let referenceNames: ReadonlySet<string> | undefined
   const checkExpression = (expr: Expression, sitePath: string, boundSymbols: Set<string>): void => {
+    const isReference = /\/tests\/\d+\/assertions\/\d+\/reference$/.test(sitePath)
+    if (isReference) referenceNames ??= declaredParameterSuffixes(esmFile)
     for (const varRef of extractVariableReferences(expr)) {
+      if (isReference && referenceNames?.has(varRef)) continue
       if (varRef.includes('.')) {
         // Scoped reference
         // `model` is the ENCLOSING scope: a reference to this model's own mounted

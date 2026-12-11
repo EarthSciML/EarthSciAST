@@ -18,7 +18,9 @@
 
 use earthsci_ast::Classification;
 use earthsci_ast::HasSubsystems;
-use earthsci_ast::{EsmFile, Model, SystemKind, declared_system_kind, flatten};
+use earthsci_ast::{
+    EsmFile, Model, SystemKind, declared_system_kind, effective_system_kind, flatten,
+};
 use serde_json::Value;
 
 use crate::common;
@@ -238,4 +240,33 @@ fn system_kind_order_is_first_match_wins() {
     assert_eq!(kind("DeclaredPde"), SystemKind::Ode);
     assert_eq!(nodes["DeclaredPde"].system_kind.as_deref(), Some("pde"));
     assert_eq!(declared_system_kind(&nodes["DeclaredPde"]), None);
+    assert_eq!(effective_system_kind(&nodes["DeclaredPde"]), "ode");
+    assert_eq!(effective_system_kind(&nodes["SteadyState"]), "nonlinear");
+
+    let mut model = nodes["Transient"].clone();
+    model.system_kind = Some("nonlinear".to_string());
+    assert_eq!(Classification::of(&model).system_kind, SystemKind::Ode);
+    assert_eq!(effective_system_kind(&model), "nonlinear");
+}
+
+#[test]
+fn broadcast_operands_do_not_define_a_base_variable() {
+    let broadcast = serde_json::json!({
+        "op": "broadcast",
+        "args": ["u"],
+        "shape": [2],
+        "fn": "+",
+    });
+    for lhs in [
+        serde_json::json!({"op": "index", "args": [broadcast, 1]}),
+        serde_json::json!({"op": "D", "args": [broadcast], "wrt": "t"}),
+    ] {
+        let model = serde_json::from_value(serde_json::json!({
+            "variables": {"u": {"type": "unknown", "units": "1"}},
+            "equations": [{"lhs": lhs, "rhs": 0}],
+        }))
+        .unwrap();
+        let classification = Classification::of(&model);
+        assert_eq!(classification.algebraic_unknowns, ["u"]);
+    }
 }

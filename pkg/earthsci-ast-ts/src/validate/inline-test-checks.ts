@@ -153,6 +153,42 @@ function referenceMentionsTime(expr: unknown, independent: string): boolean {
   return found
 }
 
+/** Suffixes carried by exactly one declared scalar parameter (§6.6.5). */
+export function declaredParameterSuffixes(esmFile: EsmFile): ReadonlySet<string> {
+  const replaced = new Set(
+    (esmFile.coupling ?? []).flatMap((entry) => {
+      if (entry.type !== 'variable_map') return []
+      const transform = typeof entry.transform === 'string' ? entry.transform.toLowerCase() : ''
+      return ['', 'param_to_var', 'conversion_factor'].includes(transform) ? [entry.to] : []
+    }),
+  )
+  const counts = new Map<string, number>()
+  const add = (name: string): void => {
+    if (replaced.has(name)) return
+    for (let dot = name.indexOf('.'); dot >= 0; dot = name.indexOf('.', dot + 1)) {
+      const suffix = name.slice(dot + 1)
+      counts.set(suffix, (counts.get(suffix) ?? 0) + 1)
+    }
+  }
+  const walk = (prefix: string, value: unknown, section: Section): void => {
+    if (!isObject(value) || 'ref' in value) return
+    for (const [name, variable] of entries(section === 'models' ? value.variables : value.parameters)) {
+      if (
+        isObject(variable) &&
+        (section === 'reaction_systems' || variable.type === 'parameter') &&
+        !(Array.isArray(variable.shape) && variable.shape.length > 0)
+      ) {
+        add(`${prefix}.${name}`)
+      }
+    }
+    for (const [name, child] of entries(value.subsystems)) walk(`${prefix}.${name}`, child, section)
+  }
+  for (const section of SECTIONS) {
+    for (const [name, component] of entries(esmFile[section])) walk(name, component, section)
+  }
+  return new Set([...counts].filter(([, count]) => count === 1).map(([suffix]) => suffix))
+}
+
 export function validateInlineTests(esmFile: EsmFile): StructuralError[] {
   const errors: StructuralError[] = []
   const declaredNames = declaredOverrideNames(esmFile)

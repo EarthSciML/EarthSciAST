@@ -9,12 +9,15 @@
 //! Not ported: `Typ.segItems`, `Typ.eqnLabeled`, the `Seg.labeled` piece. No
 //! executable path uses them; only the Lean proofs do.
 
+use std::collections::HashSet;
+
 use super::items::{RItem, Spanned};
 use super::keys::Kvs;
 use super::reaction::{RSurf, after, id_char, id_ok, p_piece, p_side, side_ok, side_txt};
 use super::skeleton::{DKind, Decl, Kind, Role, Rxn, Tm};
 use super::text::{after_s, blank, has_sub, pre_s, split_line, string, take_while};
 use crate::document::json::Json;
+use crate::document::limits::{source_accepted, source_refused};
 use crate::document::math::expr::{jwf, name_ok};
 use crate::document::math::{Sym, parse_typst, print_typst};
 use crate::document::strings::{bare_key, is_ident, parse_quoted, quote, read_ident};
@@ -160,44 +163,61 @@ pub fn arg_t(a: &(String, Json), out: &mut Vec<char>) {
 }
 
 /// `Typ.pArg`: one named argument at its key.
-pub fn p_arg(s: &[char]) -> Option<((String, Json), &[char])> {
+fn p_arg<'a>(
+    s: &'a [char],
+    seen: &mut HashSet<&'a [char]>,
+) -> Option<((String, Json), &'a [char])> {
     let (id, rest) = read_ident(s);
     let k = string(id);
     if !is_ident(id) || typst_dict::reserved(&k) {
+        source_refused(s, "expected a named argument");
         return None;
     }
     match rest {
-        [':', ' ', u @ ..] => typst_dict::p_val(u).map(|(v, r)| ((k, v), r)),
-        _ => None,
-    }
-}
-
-/// `Typ.pArgsMore`: `, key: value` repeated, up to `)`.
-pub fn p_args_more(mut s: &[char]) -> Option<(Kvs, &[char])> {
-    let mut out = Vec::new();
-    loop {
-        match s {
-            [')', r @ ..] => return Some((out, r)),
-            [',', ' ', r @ ..] => {
-                let (a, r1) = p_arg(r)?;
-                out.push(a);
-                s = r1;
+        [':', ' ', u @ ..] => {
+            if !seen.insert(id) {
+                source_refused(s, "expected a unique named argument");
+                return None;
             }
-            _ => return None,
+            typst_dict::p_val(u).map(|(v, r)| ((k, v), r))
+        }
+        _ => {
+            source_refused(rest, "expected `: ` after the argument name");
+            None
         }
     }
 }
 
+/// `Typ.pArgsMore`: `, key: value` repeated, up to `)`.
+pub fn p_args_more(s: &[char]) -> Option<(Kvs, &[char])> {
+    p_args(s, false)
+}
+
 /// `Typ.pArgsFirst`: arguments directly after `(`.
 pub fn p_args_first(s: &[char]) -> Option<(Kvs, &[char])> {
-    match s {
-        [')', r @ ..] => Some((vec![], r)),
-        _ => {
-            let (a, r) = p_arg(s)?;
-            p_args_more(r).map(|(mut as_, r1)| {
-                as_.insert(0, a);
-                (as_, r1)
-            })
+    p_args(s, true)
+}
+
+fn p_args(mut s: &[char], first: bool) -> Option<(Kvs, &[char])> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    if first && !matches!(s, [')', ..]) {
+        let (arg, rest) = p_arg(s, &mut seen)?;
+        out.push(arg);
+        s = rest;
+    }
+    loop {
+        match s {
+            [')', r @ ..] => return Some((out, r)),
+            [',', ' ', r @ ..] => {
+                let (a, r1) = p_arg(r, &mut seen)?;
+                out.push(a);
+                s = r1;
+            }
+            _ => {
+                source_refused(s, "expected `, ` and another named argument, or `)`");
+                return None;
+            }
         }
     }
 }
@@ -257,7 +277,12 @@ pub fn decl_t(d: &Decl) -> Vec<char> {
 /// `Typ.lineEnd`: the rest of a construct's line must be blank.
 pub fn line_end(t: &[char]) -> Option<&[char]> {
     let (l, r) = split_line(t);
-    blank(l).then_some(r)
+    if blank(l) {
+        Some(r)
+    } else {
+        source_refused(t, "expected the end of the line after the construct");
+        None
+    }
 }
 
 // ## Reactions
@@ -683,21 +708,33 @@ pub fn desc_at(u: &[char]) -> Option<(RItem, &[char])> {
 
 /// `Typ.blockAtT`: a path block after `#esm-block(`.
 pub fn block_at_t(u: &[char]) -> Option<(RItem, &[char])> {
-    match parse_quoted(true, u) {
-        Some((k, [',', ' ', w @ ..])) => match typst_dict::p_val(w) {
-            Some((v, [')', r @ ..])) => line_end(r).map(|r1| (RItem::Block(k, v), r1)),
-            _ => None,
-        },
-        _ => None,
-    }
+    let Some((k, rest)) = parse_quoted(true, u) else {
+        source_refused(u, "expected a quoted block name");
+        return None;
+    };
+    let [',', ' ', value @ ..] = rest else {
+        source_refused(rest, "expected `, ` after the block name");
+        return None;
+    };
+    let (v, rest) = typst_dict::p_val(value)?;
+    let [')', rest @ ..] = rest else {
+        source_refused(rest, "expected `)` after the block value");
+        return None;
+    };
+    line_end(rest).map(|rest| (RItem::Block(k, v), rest))
 }
 
 /// `Typ.compAt`.
 pub fn comp_at(k: Kind, u: &[char]) -> Option<(RItem, &[char])> {
-    match parse_quoted(true, u) {
-        Some((n, [')', r @ ..])) => line_end(r).map(|r1| (RItem::Comp(k, n), r1)),
-        _ => None,
-    }
+    let Some((n, rest)) = parse_quoted(true, u) else {
+        source_refused(u, "expected a quoted component name");
+        return None;
+    };
+    let [')', rest @ ..] = rest else {
+        source_refused(rest, "expected `)` after the component name");
+        return None;
+    };
+    line_end(rest).map(|rest| (RItem::Comp(k, n), rest))
 }
 
 /// `Typ.dispItem`: a template when the display reads as one, else an
@@ -882,12 +919,28 @@ pub fn lex_spanned(mut bol: bool, mut s: &[char]) -> Option<Vec<Spanned>> {
     let mut out = Vec::new();
     while let [c, r @ ..] = s {
         if bol && block_open(s) {
-            let (it, rest) = block_at(s)?;
+            let Some((it, rest)) = block_at(s) else {
+                let expected = if pre_s(O_EQ, s) {
+                    "expected a display equation or operator definition delimited by `$ ` and ` $`"
+                } else {
+                    "expected a complete ESM Typst directive"
+                };
+                source_refused(s, expected);
+                return None;
+            };
+            source_accepted();
             out.push((it, at(s, rest)));
             s = rest;
             bol = true;
         } else if decl_open(s) {
-            let (it, rest) = decl_at(s)?;
+            let Some((it, rest)) = decl_at(s) else {
+                source_refused(
+                    s,
+                    "expected a declaration with a name in `$…$` and optional named arguments",
+                );
+                return None;
+            };
+            source_accepted();
             out.push((it, at(s, rest)));
             s = rest;
             bol = false;

@@ -4,6 +4,7 @@
  * mass-action dimensional constraint on reaction rates.
  */
 
+import { declaredParameterSuffixes } from './inline-test-checks.js'
 import { ERROR_CODES } from '../errors.js'
 import { icNodes } from '../initialization.js'
 import {
@@ -233,7 +234,22 @@ export function validateReactionRateUnits(
 
   for (let i = 0; i < reactionSystem.reactions.length; i++) {
     const reaction = reactionSystem.reactions[i]
-    if (!reaction || !reaction.substrates || reaction.substrates.length === 0) continue
+    if (!reaction) continue
+
+    const rateResult = checkDimensions(reaction.rate, bindings)
+    const mismatch = rateResult.diagnostics.find(
+      ({ code }) => code === ERROR_CODES.DIMENSIONAL_MISMATCH,
+    )
+    if (mismatch) {
+      errors.push({
+        path: `${systemPath}/reactions/${i}`,
+        code: ERROR_CODES.UNIT_INCONSISTENCY,
+        message: mismatch.message,
+        details: { reaction_id: reaction.id },
+      })
+      continue
+    }
+    if (!reaction.substrates || reaction.substrates.length === 0) continue
 
     const firstSubstrate = reaction.substrates[0]
     const firstSpecies = speciesMap[firstSubstrate.species]
@@ -255,7 +271,6 @@ export function validateReactionRateUnits(
     }
     if (!resolvable) continue
 
-    const rateResult = checkDimensions(reaction.rate, bindings)
     // An INDETERMINATE rate dimension (unknown variable, or an operator units.ts
     // does not model) cannot prove anything, so there is nothing to check. This
     // used to substring-match the "Unknown variable" warning PROSE; units.ts now
@@ -317,6 +332,7 @@ export function validateReactionReferenceIntegrity(
     ...Object.keys(reactionSystem.parameters || {}),
   ])
   const declaredIndexSets = new Set(Object.keys(esmFile.index_sets || {}))
+  let referenceNames: ReadonlySet<string> | undefined
 
   forEachExpressionScope(reactionSystem, systemPath, (scope) => {
     const bound = new Set<string>()
@@ -324,7 +340,10 @@ export function validateReactionReferenceIntegrity(
       for (const symbol of collectIndexSymbols(site.expr)) bound.add(symbol)
     }
     for (const site of scope) {
+      const isReference = /\/tests\/\d+\/assertions\/\d+\/reference$/.test(site.path)
+      if (isReference) referenceNames ??= declaredParameterSuffixes(esmFile)
       for (const varRef of extractVariableReferences(site.expr)) {
+        if (isReference && referenceNames?.has(varRef)) continue
         if (varRef.includes('.')) {
           if (!resolveScopedReference(varRef, esmFile, reactionSystem)) {
             errors.push({

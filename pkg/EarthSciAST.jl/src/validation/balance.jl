@@ -79,8 +79,8 @@ Recognised shapes, in the order they nest:
 constrains `u`'s value at t₀, it does not supply `u`'s dynamics — so it returns
 the empty set and cannot satisfy a state variable's balance obligation.
 
-Dotted (cross-system) names are excluded: they are the qualified-reference
-resolver's business, not this model's balance.
+Keep scoped names intact so the balance can distinguish the model's own
+qualified variables from variables declared by another component.
 """
 function _equation_lhs_names(lhs::ASTExpr)::Set{String}
     names = Set{String}()
@@ -90,7 +90,7 @@ end
 
 function _collect_lhs_names!(names::Set{String}, e::ASTExpr)
     if e isa VarExpr
-        occursin('.', e.name) || push!(names, e.name)
+        push!(names, e.name)
     elseif e isa OpExpr
         if e.op == "ic"
             # Initial condition: constrains a value, does not define dynamics.
@@ -113,7 +113,7 @@ function _collect_lhs_names!(names::Set{String}, e::ASTExpr)
 end
 
 """
-    validate_model_balance(model::Model, path::String) -> Vector{StructuralError}
+    validate_model_balance(model::Model, path::String, scope::String) -> Vector{StructuralError}
 
 Validate the equation/unknown balance of a model (esm-spec §4.9.4).
 
@@ -144,19 +144,19 @@ Two exemptions carry over, and both are one-directional:
   is the advected field the composition supplies.
 """
 function validate_model_balance(
-        model::Model, path::String; check_excess::Bool = true
+        model::Model, path::String, scope::String; check_excess::Bool = true
     )::Vector{StructuralError}
     # The operator exemption is inherited: a subsystem of an operator still
     # acts on the composed system's state.
     errors = StructuralError[]
-    _foreach_component(model, path) do m, p, _
-        append!(errors, _validate_model_balance_here(m, p; check_excess = check_excess))
+    _foreach_component(model, path; scope) do m, p, _, name
+        append!(errors, _validate_model_balance_here(m, p, name; check_excess = check_excess))
     end
     return errors
 end
 
 function _validate_model_balance_here(
-        model::Model, path::String;
+        model::Model, path::String, scope::String;
         check_excess::Bool = true
     )::Vector{StructuralError}
     errors = StructuralError[]
@@ -174,7 +174,7 @@ function _validate_model_balance_here(
         _is_initialization_equation(eq) && continue
         union!(equation_vars, _equation_lhs_names(eq.lhs))
     end
-    missing_for = String[u for u in unknown_list if !(u in equation_vars)]
+    missing_for = String[u for u in unknown_list if !(u in equation_vars || "$scope.$u" in equation_vars)]
 
     has_subsystems = !isempty(model.subsystems)
     shortfall = n_unknowns - n_eqs

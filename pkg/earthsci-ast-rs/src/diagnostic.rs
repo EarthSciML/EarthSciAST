@@ -280,6 +280,8 @@ diagnostic_code_registry! {
     /// A relative tolerance below 2⁻²² for a Float32 state (esm-spec §11.3.2),
     /// or for binary32 state storage chosen by an external consumer (§11.3.3 P7).
     TOLERANCE_BELOW_WORKING_PRECISION = "tolerance_below_working_precision";
+    /// An authored absolute bound accompanied by the default relative bound on a nonzero expectation.
+    TOLERANCE_ABS_NOT_BINDING = "tolerance_abs_not_binding";
     /// A timestamp handed to the §2.2.7 clock accessor `timestamp_to_seconds`
     /// that is not in the `solver.time_span` bound form
     /// (`YYYY-MM-DDThh:mm:ss[.f]Z`).

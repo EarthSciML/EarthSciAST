@@ -273,6 +273,42 @@ end
         @test pn.var_map == pi.var_map
     end
 
+    @testset "select a source model before flattening" begin
+        state(rhs) = Dict{String, Any}(
+            "variables" => Dict("x" => Dict("type" => "unknown", "default" => 1.0)),
+            "equations" => [Dict("lhs" => Dict("op" => "D", "args" => ["x"], "wrt" => "t"), "rhs" => rhs)]
+        )
+        models = Dict("A" => state("B.x"), "B" => state(2.0), "C" => state(3.0))
+        doc = Dict{String, Any}("esm" => "2.0.0", "metadata" => Dict("name" => "selection"), "models" => models)
+        for c in (:native, :interpreter)
+            a = esm_problem(doc, (0.0, 1.0); model_name = "A", compiler = c)
+            @test Set(keys(a.var_map)) == Set(["A.x", "B.x"])
+            @test _csel_du(a)[a.var_map["A.x"]] == 1.0
+            @test n_states(rhs_program(a)) == 2
+            single = esm_problem(doc, (0.0, 1.0); model_name = "C", compiler = c)
+            @test collect(keys(single.var_map)) == ["C.x"]
+            @test _csel_du(single) == [3.0]
+            @test_throws TreeWalkError esm_problem(doc, (0.0, 1.0); model_name = "missing", compiler = c)
+        end
+
+        # The mounted B shadows the top-level B when A reads B.x.
+        mktempdir() do dir
+            child = Dict(
+                "esm" => "2.0.0", "metadata" => Dict("name" => "Child"),
+                "models" => Dict("Child" => state(4.0))
+            )
+            write(joinpath(dir, "child.esm"), CSEL.JSON3.write(child))
+            a_model = state("B.x")
+            a_model["subsystems"] = Dict("B" => Dict("ref" => "child.esm"))
+            doc["models"] = Dict("A" => a_model, "B" => state(2.0))
+            for c in (:native, :interpreter)
+                a = esm_problem(doc, (0.0, 1.0); model_name = "A", compiler = c, base_path = dir)
+                @test Set(keys(a.var_map)) == Set(["A.x", "A.B.x"])
+                @test _csel_du(a)[a.var_map["A.B.x"]] == 4.0
+            end
+        end
+    end
+
     # ── observed_field, native vs the interpreter oracle ────────────────────
     # Reading an observed is one of the evaluations §2.5.10 puts under the
     # refusal rule, so `native` must compile it rather than walk it per cell —
