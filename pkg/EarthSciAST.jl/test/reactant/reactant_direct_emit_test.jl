@@ -512,14 +512,14 @@ end
 # take it first. The loop's floor is lowered to 8 terms here, and the loop
 # preempts the affine tier only when the output has fewer cells than the
 # contraction has terms, which `_de_halo`'s default `M` is sized for.
-_de_halo_build(doc, ics; form = :oop, batch = true) =
+_de_halo_build(doc, ics; form = :oop, batch = true, compiler = batch ? :native : :interpreter) =
     withenv(
     "ESS_CONTRACTION_LOOP_MIN" => "8",
     "ESS_ARRAY_CONTRACTION_MIN" => "1024"
 ) do
     EarthSciAST.Internal.build(
         doc; initial_conditions = ics, form = form,
-        compiler = batch ? :native : :interpreter
+        compiler
     )
 end
 
@@ -1201,6 +1201,57 @@ end
         end
         @test operation_counts[1] > 0
         @test operation_counts[1] == operation_counts[2]
+    end
+
+    @testset "individual scalar contractions emit one term body each" begin
+        operation_counts = Int[]
+        compiler = ESM_DE._plan_with(ESM_DE._plan(:native); oop_merge = false)
+        for n in (48, 96)
+            doc = _de_counted_box_doc(n)
+            ics = Dict{String, Any}(
+                ["M.q[$j]" => sin(j) for j in 1:n]...,
+                ["M.y[$i]" => 0.0 for i in 1:4]...
+            )
+            fo, u0, p, _, _ = _de_halo_build(doc, ics; compiler)
+            fi!, u0i, _, _, _ = _de_halo_build(doc, ics; form = :inplace, batch = false)
+            @test u0 == u0i
+            @test isempty(fo.rhs.rhs_batches.groups)
+            options = EXT_DE.DirectEmitOptions(; read = :always)
+            d, _ = _de_compare("scalar contraction, n = $n", fo, fi!, p, [(u0, 0.0)]; options)
+            @test get(d.stats, :counted_reduce_box, 0) == 4
+            @test get(d.stats, :reduce, 0) == 4
+            push!(operation_counts, get(d.stats, :arith, 0))
+        end
+        @test operation_counts[1] > 0
+        @test operation_counts[1] == operation_counts[2]
+    end
+
+    @testset "scalar contraction with a computed constant gather" begin
+        n = 8
+        subscript = _de_o("ifelse", _de_o(">", "x", "k"), 1, 2)
+        table = Dict("op" => "const", "args" => Any[], "value" => [2.0, 7.0])
+        rhs = Dict{String, Any}(
+            "op" => "faq", "args" => Any[], "output_idx" => Any[],
+            "ranges" => Dict("k" => [1, n]), "semiring" => "sum_product",
+            "expr" => _de_o("*", "k", _de_ix(table, subscript))
+        )
+        doc = _de_doc(
+            "ComputedGather", Dict("x" => _de_state(), "y" => _de_state()),
+            [Dict("lhs" => _de_Dt("x"), "rhs" => 0.0), Dict("lhs" => _de_Dt("y"), "rhs" => rhs)]
+        )
+        ics = Dict("M.x" => 4.5)
+        fo, u0, p, _, vmap = _de_halo_build(doc, ics)
+        fi!, _, _, _, _ = _de_halo_build(doc, ics; form = :inplace, batch = false)
+        @test any(entry -> last(entry).kind === ESM_DE._NK_CONTRACTION_LOOP, fo.rhs.rhs_list)
+        u1 = copy(u0)
+        u1[vmap["M.x"]] = -1.0
+        options = EXT_DE.DirectEmitOptions(; read = :always, reduce_min = n)
+        d, _ = _de_compare(
+            "scalar contraction with a computed gather", fo, fi!, p, [(u0, 0.0), (u1, 0.0)];
+            census = false, options
+        )
+        @test get(d.stats, :counted_reduce_box, 0) == 0
+        @test get(d.stats, :const_gather_computed, 0) > 0
     end
 
     @testset "`log10`" begin
