@@ -464,19 +464,12 @@ fn a_nested_reaction_rate_reports_its_dimensional_mismatch() {
     let source = include_str!("../../../tests/invalid/units_reaction_rate_expression_mismatch.esm");
     let mut doc: Value = serde_json::from_str(source).unwrap();
     let leaf = doc["reaction_systems"]["M"].take();
-    doc["reaction_systems"]["M"] = json!({
-        "species": {},
-        "parameters": {},
-        "reactions": [],
-        "subsystems": {
-            "Outer": {
-                "species": {},
-                "parameters": {},
-                "reactions": [],
-                "subsystems": {"Leaf": leaf}
-            }
-        }
-    });
+    let mut parent = leaf.clone();
+    parent["reactions"][0]["rate"] = json!("k");
+    let mut outer = parent.clone();
+    outer["subsystems"] = json!({"Leaf": leaf});
+    parent["subsystems"] = json!({"Outer": outer});
+    doc["reaction_systems"]["M"] = parent;
     let result = validate(&load_string(&doc.to_string()).unwrap());
     assert!(
         result.structural_errors.iter().any(|error| {
