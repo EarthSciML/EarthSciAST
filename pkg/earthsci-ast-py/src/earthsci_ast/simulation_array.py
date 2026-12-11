@@ -1379,6 +1379,9 @@ class BuildInspection:
     const_arrays: dict[str, Any] = field(default_factory=dict)
     observed_exprs: dict[str, Expr] = field(default_factory=dict)
     params: dict[str, float] = field(default_factory=dict)
+    # Array-only parameters contribute to alias ambiguity even without a
+    # scalar value in params.
+    _parameter_names: frozenset[str] | None = field(default=None, init=False, repr=False)
 
 
 @dataclass
@@ -2723,6 +2726,7 @@ def _fill_build_inspection(
     # Resolved scalar parameters (load-time constants) so the reference / ic
     # positions can bind them into a build-time cellwise evaluation, matching
     # the observed-assertion form (materialized below with these values).
+    sink._parameter_names = frozenset(flat.parameters)
     for k, v in build.param_values.items():
         sink.params[str(k)] = float(v)
     # The state-free array observeds were already materialized once by the build
@@ -3297,10 +3301,9 @@ def _build_numpy_rhs(
     # (EarthSciML/EarthSciAST#219). It stays in `param_values` too, so the
     # §6.6.5 build-time SCALAR scope keeps resolving it.
     #
-    # The BARE alias is registered only when it is unambiguous and free. Unlike
-    # the scalar `param_values` alias below, `input_arrays` is consulted BEFORE
-    # the state layout, so a bare alias that collided with another component's
-    # state or observed would SHADOW it — a wrong answer, not a missing one.
+    # Register bare aliases only when they are unambiguous and do not collide
+    # with an existing name. Both scalar and array aliases can escape the build
+    # into the scope of §6.6.5 references.
     _all_names = set(flat.state_variables) | set(flat.observed_variables) | set(flat.parameters)
     _bare_owners: dict[str, list[str]] = {}
     for _n in flat.parameters:
@@ -3329,6 +3332,7 @@ def _build_numpy_rhs(
     param_namespaces = flat_namespace_scope(flat)
     for pname, pvar in flat.parameters.items():
         bare = pname.rsplit(".", 1)[-1]
+        alias_bare = bare != pname and bare not in _all_names and len(_bare_owners[bare]) == 1
         raw = resolve_override_raw(
             pname, parameters, pvar.default, known=known_params, namespaces=param_namespaces
         )
@@ -3351,14 +3355,15 @@ def _build_numpy_rhs(
                 else "default",
             )
             _bind_param_array(pname, arr)
-            if bare != pname and bare not in _all_names and len(_bare_owners[bare]) == 1:
+            if alias_bare:
                 _bind_param_array(bare, arr)
             continue
         val = _resolve_override(
             pname, parameters, pvar.default, known=known_params, namespaces=param_namespaces
         )
         param_values[pname] = val
-        param_values[bare] = val  # also expose via bare name
+        if alias_bare:
+            param_values[bare] = val
         decl = getattr(pvar, "shape", None)
         want = (
             _resolve_index_set_shape(decl, flat.index_sets, derived_extents=None) if decl else None
@@ -3379,7 +3384,7 @@ def _build_numpy_rhs(
             # any real disagreement.
             arr = np.full(tuple(want), float(val), dtype=float)
             _bind_param_array(pname, arr)
-            if bare != pname and bare not in _all_names and len(_bare_owners[bare]) == 1:
+            if alias_bare:
                 _bind_param_array(bare, arr)
 
     # Keyed-factor scope (esm-spec §5.4 / RFC §5.2): a RAGGED index set's

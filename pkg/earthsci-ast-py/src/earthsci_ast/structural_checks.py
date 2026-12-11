@@ -1802,6 +1802,7 @@ def _check_variable_references(
     references (esm-spec §5).
     """
     global_symbols = tables["global_symbols"]
+    parameter_suffixes: set[str] | None = None
     for m, sites in _component_reference_sites(data):
         subsystems = m.get("subsystems") or {}
         # Literal-only template params (§9.3 `enum` args): a call-site STRING
@@ -1839,6 +1840,19 @@ def _check_variable_references(
                 # scope inside the construct that introduces it.
                 if ref in bound_symbols:
                     continue
+                if phrase == "assertion reference expression":
+                    # The build resolves owner-relative and globally unique
+                    # suffixes. Validate ambiguity after mounts are loaded.
+                    if parameter_suffixes is None:
+                        from .simulation_common import dotted_suffixes
+
+                        parameter_suffixes = {
+                            suffix
+                            for name in declared_scoped_members(data, parameters_only=True)
+                            for suffix in dotted_suffixes(name)
+                        }
+                    if ref in parameter_suffixes:
+                        continue
                 if "." in ref:
                     # A ref whose HEAD is a SUBSYSTEM of the current model is
                     # subsystem-LOCAL dot-notation, not a `System.var` reference.
@@ -2462,13 +2476,17 @@ def _wire_expression(expr: Any) -> Any:
     return _serialize_expression(expr)
 
 
-def _members(component: Any) -> list[tuple[str, Any]]:
+def _members(component: Any, *, parameters_only: bool = False) -> list[tuple[str, Any]]:
     """The ``(name, declaration)`` pairs a component declares: a model's
     ``variables``, a reaction system's ``species`` and ``parameters`` (a
     mapping, or a list of named entries), in either the dict or the dataclass
     spelling."""
-    pairs = list(_variables(component).items())
-    for attr in ("species", "parameters"):
+    pairs = [
+        (name, declaration)
+        for name, declaration in _variables(component).items()
+        if not parameters_only or _field(declaration, "type") == "parameter"
+    ]
+    for attr in (("parameters",) if parameters_only else ("species", "parameters")):
         members = _field(component, attr)
         if isinstance(members, Mapping):
             pairs.extend(members.items())
@@ -2484,17 +2502,18 @@ def _member_names(component: Any) -> list[str]:
     return [name for name, _ in _members(component)]
 
 
-def declared_scoped_members(document: Any) -> dict[str, Any]:
+def declared_scoped_members(document: Any, *, parameters_only: bool = False) -> dict[str, Any]:
     """Every member of every top-level model and reaction system and of their
     subsystems at every depth, by full scoped name, mapped to its declaration:
     what a dotted reference can resolve to (esm-spec §4.6). A ``{"ref"}`` mount
-    edge not yet resolved contributes nothing."""
+    edge not yet resolved contributes nothing. ``parameters_only`` restricts
+    the result to model and reaction system parameters."""
     out: dict[str, Any] = {}
 
     def walk(prefix: str, component: Any) -> None:
         if isinstance(component, Mapping) and "ref" in component:
             return
-        for name, decl in _members(component):
+        for name, decl in _members(component, parameters_only=parameters_only):
             out.setdefault(f"{prefix}.{name}", decl)
         subsystems = _field(component, "subsystems") or {}
         if isinstance(subsystems, Mapping):

@@ -591,7 +591,12 @@ def state_cells(
     return out
 
 
-def _param_scope_with_aliases(params: dict[str, float] | None, owner: str = "") -> dict[str, float]:
+def _param_scope_with_aliases(
+    params: dict[str, float] | None,
+    owner: str = "",
+    *,
+    parameter_names: Collection[str] | None = None,
+) -> dict[str, float]:
     """Build-time scalar-parameter scope for §6.6.5 cellwise references, as the
     component that OWNS the test writes names.
 
@@ -632,23 +637,26 @@ def _param_scope_with_aliases(params: dict[str, float] | None, owner: str = "") 
     ``_param_scope_with_aliases``."""
     if not params:
         return {}
-    out: dict[str, float] = {str(k): float(v) for k, v in params.items()}
+    # Count aliases against the full flattened parameter namespace. The
+    # scalar build table can already carry bare aliases and excludes arrays.
+    names = params.keys() if parameter_names is None else parameter_names
+    values = {str(k): float(v) for k, v in params.items() if k in names}
+    out = values.copy()
     # (2) The owner's own namespace, as its equations spell it.
     prefix = f"{owner}." if owner else None
     if prefix:
-        for k, v in params.items():
-            s = str(k)
-            if s.startswith(prefix):
-                out.setdefault(s[len(prefix) :], float(v))
+        for name, value in values.items():
+            if name.startswith(prefix):
+                out.setdefault(name[len(prefix) :], value)
     # (3) Globally unambiguous dotted suffixes.
     counts: dict[str, int] = {}
-    for k in params:
-        for suffix in dotted_suffixes(str(k)):
+    for name in names:
+        for suffix in dotted_suffixes(name):
             counts[suffix] = counts.get(suffix, 0) + 1
-    for k, v in params.items():
-        for suffix in dotted_suffixes(str(k)):
-            if counts[suffix] == 1 and suffix not in out:
-                out[suffix] = float(v)
+    for name, value in values.items():
+        for suffix in dotted_suffixes(name):
+            if counts[suffix] == 1:
+                out.setdefault(suffix, value)
     return out
 
 
@@ -1574,7 +1582,9 @@ def _evaluate_assertion(
                             dims = _variable_shape(eval_file, owner, local)
                         except RuntimeError:
                             dims = []
-                        scope = _param_scope_with_aliases(insp.params, owner)
+                        scope = _param_scope_with_aliases(
+                            insp.params, owner, parameter_names=insp._parameter_names
+                        )
                         # The ARRAY half of the §6.6.5 clash scope: the three
                         # bindings must reject the same documents, and Julia's
                         # cellwise evaluator reads build arrays by name, so an

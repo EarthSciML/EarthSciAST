@@ -29,6 +29,7 @@ from earthsci_ast.inline_tests import (
 )
 from earthsci_ast.parse import load_string
 from earthsci_ast.serialize import _serialize_esm_file
+from earthsci_ast.validation import validate
 
 N = 8
 
@@ -877,6 +878,67 @@ def test_reference_typo_near_a_mounted_parameter_is_still_unbound():
         assert len(results) == 1
         assert not results[0].passed, f"{typo!r} must not resolve"
         assert typo in (results[0].message or ""), results[0].message
+
+
+@pytest.mark.parametrize("ambiguous", [False, True])
+@pytest.mark.parametrize("reference", ["g", {"op": "+", "args": ["g", 0]}])
+def test_reference_parameter_suffix_must_resolve_uniquely(ambiguous, reference):
+    fixture = FIXTURES_ROOT / "valid" / "inline_test_reference_mount_name.esm"
+    doc = json.loads(fixture.read_text())
+    if not ambiguous:
+        del doc["models"]["R"]
+    test = doc["models"]["P"]["tests"][0]
+    test["assertions"] = [{**test["assertions"][0], "reference": reference}]
+    doc["models"]["P"]["tests"] = [test]
+    file = load_string(json.dumps(doc))
+
+    validation = validate(file)
+    [result] = run_inline_tests(file)
+    if ambiguous:
+        assert result.actual is None
+        assert "Unresolved symbol: 'g'" in result.message
+        assert [(e.code, e.path) for e in validation.structural_errors] == [
+            ("undefined_variable", "/models/P/tests/0/assertions/0/reference")
+        ]
+    else:
+        assert result.passed, result.message
+        assert validation.is_valid, validation.structural_errors
+
+
+@pytest.mark.parametrize("replace_parameter", [False, True])
+def test_reference_alias_uses_effective_parameter_names(replace_parameter):
+    fixture = FIXTURES_ROOT / "valid" / "inline_test_reference_mount_name.esm"
+    doc = json.loads(fixture.read_text())
+    del doc["models"]["R"]
+    test = doc["models"]["P"]["tests"][0]
+    test["assertions"] = [{**test["assertions"][0], "reference": "g"}]
+    doc["models"]["P"]["tests"] = [test]
+    duplicate = {"type": "parameter", "units": "1/s", "default": 3.0}
+    if replace_parameter:
+        doc["coupling"] = [
+            {
+                "type": "variable_map",
+                "from": "P.sub.g",
+                "to": "B.g",
+                "transform": "param_to_var",
+            }
+        ]
+    else:
+        duplicate.update(shape=["x"], default=[3.0] * 3)
+    doc["models"]["B"] = {"variables": {"g": duplicate}, "equations": []}
+    file = load_string(json.dumps(doc))
+
+    validation = validate(file)
+    [result] = run_inline_tests(file)
+    if replace_parameter:
+        assert validation.is_valid, validation.structural_errors
+        assert result.passed, result.message
+    else:
+        assert [(e.code, e.path) for e in validation.structural_errors] == [
+            ("undefined_variable", "/models/P/tests/0/assertions/0/reference")
+        ]
+        assert result.actual is None
+        assert "Unresolved symbol: 'g'" in result.message
 
 
 def test_param_scope_aliases_every_unambiguous_dotted_suffix():
