@@ -1210,12 +1210,18 @@ impl ConstArrayScope {
                 }
                 _ => continue,
             };
-            self.boundaries.entry(target).or_insert_with(|| policy.clone());
+            self.boundaries
+                .entry(target)
+                .or_insert_with(|| policy.clone());
         }
         if let Some(namespace) = namespace {
             for name in &self.names {
-                let Some(local) = name.strip_prefix(namespace).and_then(|s| s.strip_prefix('.'))
-                else { continue };
+                let Some(local) = name
+                    .strip_prefix(namespace)
+                    .and_then(|s| s.strip_prefix('.'))
+                else {
+                    continue;
+                };
                 if self.names.contains(local) {
                     if let Some(policy) = self.boundaries.get(name).cloned() {
                         self.boundaries.entry(local.to_owned()).or_insert(policy);

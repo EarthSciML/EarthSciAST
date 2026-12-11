@@ -165,8 +165,7 @@ fn fixed_problem_input_uses_its_declared_boundary() {
                     compiler: Some(compiler),
                     const_arrays: HashMap::from([(
                         "M.p".into(),
-                        ArrayD::from_shape_vec(IxDyn(&[4]), vec![10.0, 20.0, 30.0, 40.0])
-                            .unwrap(),
+                        ArrayD::from_shape_vec(IxDyn(&[4]), vec![10.0, 20.0, 30.0, 40.0]).unwrap(),
                     )]),
                     const_array_boundaries: HashMap::from([("p".into(), vec![policy])]),
                     ..Default::default()
@@ -174,7 +173,11 @@ fn fixed_problem_input_uses_its_declared_boundary() {
             )
             .unwrap();
             let sol = solve(&problem, &SolveOptions::default()).unwrap();
-            let slot = sol.state_variable_names.iter().position(|name| name.ends_with("u[4]")).unwrap();
+            let slot = sol
+                .state_variable_names
+                .iter()
+                .position(|name| name.ends_with("u[4]"))
+                .unwrap();
             let actual = *sol.state[slot].last().unwrap();
             assert!((actual - expected).abs() < 1e-6, "{actual} != {expected}");
         }

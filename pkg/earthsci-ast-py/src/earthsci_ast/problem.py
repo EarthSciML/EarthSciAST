@@ -385,7 +385,6 @@ class EsmProblem:
     #: Merged build-time array registry: caller arrays + eagerly-materialized
     #: const providers + engine-derived pushdown products.
     const_arrays: dict[str, np.ndarray] = field(default_factory=dict)
-    const_array_boundaries: Mapping[str, Sequence[str]] = field(default_factory=dict)
     #: The provider objects as passed, kept for the pathways that sample them
     #: per cadence segment rather than once at build.
     providers: dict[str, Any] | None = None
@@ -425,6 +424,8 @@ class EsmProblem:
     #: or ``None`` when the Problem was built without ``strip`` (API_SPEC §5.8,
     #: "Strip and expose").
     stripped: Any = None
+    #: Per-axis gather policies supplied for fixed arrays.
+    const_array_boundaries: Mapping[str, Sequence[str]] = field(default_factory=dict)
 
     def __repr__(self) -> str:  # pragma: no cover - display only
         return (
