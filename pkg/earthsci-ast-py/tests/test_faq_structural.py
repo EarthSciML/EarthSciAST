@@ -353,3 +353,108 @@ def test_flat_entry_filter_mask_must_cover_every_entry() -> None:
     one = ExprNode(op="const", args=[], value=[1.0])
     assert _fold_ragged_entries(body, ctx, row, bindings, 2, None, "+", 0.0, "t") is not None
     assert _fold_ragged_entries(body, ctx, row, bindings, 2, one, "+", 0.0, "t") is None
+
+
+@pytest.mark.parametrize(
+    "code", ["join_key_invalid_type", "join_side_ambiguous", "join_syms_unknown_symbol"]
+)
+def test_joins_inside_templates_use_the_call_site_diagnostic(code: str) -> None:
+    fixture = INVALID_DIR / "faq" / "build_time" / f"template_{code}.esm"
+    result = validate_text(fixture.read_text())
+
+    assert [(e.code, e.path) for e in result.structural_errors] == [
+        (code, "/models/M/equations/0/rhs")
+    ]
+
+
+def _template_join_document(code: str = "join_syms_unknown_symbol") -> dict:
+    fixture = INVALID_DIR / "faq" / "build_time" / f"template_{code}.esm"
+    return json.loads(fixture.read_text())
+
+
+def _assert_template_join_error(
+    document: dict, pointer: str, code: str = "join_syms_unknown_symbol", **options
+) -> None:
+    result = validate_text(json.dumps(document), **options)
+    assert result.schema_errors == []
+    assert [(e.code, e.path) for e in result.structural_errors] == [(code, pointer)]
+
+
+def test_template_join_in_a_reaction_rate_uses_the_reaction_registry() -> None:
+    doc = _template_join_document()
+    model = doc.pop("models")["M"]
+    doc["reaction_systems"] = {
+        "R": {
+            "species": {"A": {"default": 0.0}},
+            "parameters": {},
+            "reactions": [
+                {
+                    "id": "birth",
+                    "substrates": None,
+                    "products": [{"species": "A", "stoichiometry": 1}],
+                    "rate": model["equations"][0]["rhs"],
+                }
+            ],
+            "operators": model["operators"],
+        }
+    }
+    _assert_template_join_error(doc, "/reaction_systems/R/reactions/0/rate")
+
+
+def test_template_join_in_a_coupling_transform_uses_the_receiver_registry() -> None:
+    doc = _template_join_document()
+    receiver = doc["models"]["M"]
+    call = receiver["equations"][0]["rhs"]
+    receiver["variables"]["input"] = {"type": "parameter", "default": 0.0}
+    receiver["equations"][0]["rhs"] = "input"
+    doc["models"]["Src"] = {
+        "variables": {"value": {"type": "unknown"}},
+        "equations": [{"lhs": "value", "rhs": 1}],
+    }
+    doc["coupling"] = [
+        {
+            "type": "variable_map",
+            "from": "Src.value",
+            "to": "M.input",
+            "transform": {"op": "+", "args": ["Src.value", call]},
+        }
+    ]
+    _assert_template_join_error(doc, "/coupling/0/transform")
+
+
+@pytest.mark.parametrize("nested", [False, True])
+@pytest.mark.parametrize("code", ["join_syms_unknown_symbol", "join_key_invalid_type"])
+def test_template_join_in_a_mounted_model_uses_the_mounted_pointer(tmp_path, nested, code) -> None:
+    (tmp_path / "leaf.esm").write_text(json.dumps(_template_join_document(code)))
+    host = {"esm": "2.6.0", "metadata": {"name": "Host"}}
+    mount = {"ref": "leaf.esm"}
+    host["models"] = {
+        "Parent": {"variables": {}, "equations": [], "subsystems": {"Leaf": mount}}
+        if nested
+        else mount
+    }
+    pointer = "/models/Parent/subsystems/Leaf" if nested else "/models/Parent"
+    _assert_template_join_error(host, f"{pointer}/equations/0/rhs", code, base_path=str(tmp_path))
+
+
+def test_template_join_with_a_parameterized_faq_op_is_checked() -> None:
+    doc = _template_join_document()
+    model = doc["models"]["M"]
+    model["variables"]["faq"] = {"type": "parameter", "default": 0.0}
+    definition = model["operators"]["join_rows"]
+    definition["params"] = ["kind"]
+    definition["body"]["op"] = "kind"
+    model["operators"]["count_rows"]["body"]["bindings"] = {"kind": "faq"}
+    _assert_template_join_error(doc, "/models/M/equations/0/rhs")
+
+
+def test_template_join_with_an_expression_bound_to_syms_reports_the_call() -> None:
+    doc = _template_join_document()
+    model = doc["models"]["M"]
+    definition = model["operators"]["join_rows"]
+    definition["params"] = ["side"]
+    definition["body"]["join"][0]["syms"][1] = "side"
+    model["operators"]["count_rows"]["body"]["bindings"] = {
+        "side": {"op": "+", "args": [1, 1]}
+    }
+    _assert_template_join_error(doc, "/models/M/equations/0/rhs")

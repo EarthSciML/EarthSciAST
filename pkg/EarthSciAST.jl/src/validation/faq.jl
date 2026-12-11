@@ -61,7 +61,76 @@ function validate_aggregate_semantics(file::EsmFile; views = nothing, tables = n
             errors, file, entry, _pointer("", "coupling", i), no_names, registry, no_shapes
         )
     end
+    file.component_templates === nothing || _check_template_joins!(errors, file, tables)
     return errors
+end
+
+function _check_template_joins!(errors, file, tables)
+    for (section, components) in (("models", file.models), ("reaction_systems", file.reaction_systems))
+        components === nothing && continue
+        for name in sort!(collect(keys(components)))
+            tt = _tpl_component_table(file, section, name, tables)
+            tt === nothing && continue
+            _foreach_component(components[name], _pointer("", section, name)) do component, path, _
+                variables = component isa Model ? pairs(component.variables) :
+                    (p.name => p for p in component.parameters)
+                shapes = Dict{String, Vector{String}}(
+                    n => String[String(axis) for axis in v.shape]
+                        for (n, v) in variables if v.shape !== nothing
+                )
+                foreach_expression(component, path; subsystems = false) do expr, anchor, _
+                    _walk_template_joins!(errors, file, tt, expr, anchor, shapes)
+                end
+            end
+        end
+    end
+    scoped_shapes = nothing
+    for (i, entry) in enumerate(file.coupling)
+        entry isa CouplingVariableMap && entry.transform isa ASTExpr || continue
+        _contains_template_reference(entry.transform) || continue
+        owner = first(split(entry.to, '.'; limit = 2))
+        section = file.models !== nothing && haskey(file.models, owner) ? "models" : "reaction_systems"
+        tt = _tpl_component_table(file, section, owner, tables)
+        tt === nothing && continue
+        if scoped_shapes === nothing
+            scoped_shapes = Dict{String, Vector{String}}(
+                name => String[String(axis) for axis in member.decl.shape]
+                    for (name, member) in _scoped_index(file).members
+                    if member.kind !== :species && member.decl.shape !== nothing
+            )
+        end
+        _walk_template_joins!(
+            errors, file, tt, entry.transform, _pointer("", "coupling", i, "transform"), scoped_shapes
+        )
+    end
+    return errors
+end
+
+function _walk_template_joins!(errors, file, tt, expr, anchor, shapes)
+    _contains_template_reference(expr) || return nothing
+    seen = Set{Tuple{UInt, UInt}}()
+    function visit(node, frame)
+        if node isa OpExpr
+            key = (objectid(node), frame === nothing ? UInt(0) : objectid(frame))
+            key in seen && return nothing
+            push!(seen, key)
+        end
+        _tpl_step(visit, tt, node, frame) && return nothing
+        node isa OpExpr || return nothing
+        if node.op == "faq" && node.join !== nothing && frame !== nothing
+            _check_join_key_type!(errors, file, node, anchor)
+            _check_join_sides!(errors, node, anchor, shapes)
+        end
+        foreach_child(c -> visit(c, frame), node)
+        return nothing
+    end
+    try
+        visit(expr, nothing)
+    catch err
+        # Template validation reports a reference that cannot be resolved.
+        err isa ExpressionTemplateError || rethrow()
+    end
+    return nothing
 end
 
 # Per-model driver: compute the model's state-variable set (for the continuous

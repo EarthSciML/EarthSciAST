@@ -4569,5 +4569,35 @@
     "is_valid": false,
     "resolver_error_code": "special_function_version_too_old",
     "notes": "Rejected at load with `special_function_version_too_old` at `/models/M/equations/0/rhs/args/0/args/0` (esm-spec \u00a74.2 'Version gate'): `gamma`, `loggamma`, `erf` and `erfc` arrive at esm 2.6.0 and this document declares 2.5.0."
+  },
+  "template_join_key_invalid_type.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/models/M/equations/0/rhs",
+        "code": "join_key_invalid_type"
+      }
+    ],
+    "is_valid": false
+  },
+  "template_join_side_ambiguous.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/models/M/equations/0/rhs",
+        "code": "join_side_ambiguous"
+      }
+    ],
+    "is_valid": false
+  },
+  "template_join_syms_unknown_symbol.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/models/M/equations/0/rhs",
+        "code": "join_syms_unknown_symbol"
+      }
+    ],
+    "is_valid": false
   }
 }

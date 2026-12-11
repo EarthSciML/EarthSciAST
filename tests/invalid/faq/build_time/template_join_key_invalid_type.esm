@@ -1,0 +1,74 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "TemplateJoin"
+  },
+  "index_sets": {
+    "rows": {
+      "kind": "categorical",
+      "members": [
+        1.5,
+        2.5
+      ]
+    }
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "count": {
+          "type": "unknown"
+        }
+      },
+      "operators": {
+        "join_rows": {
+          "params": [],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "semiring": "sum_product",
+            "ranges": {
+              "i": {
+                "from": "rows"
+              },
+              "j": {
+                "from": "rows"
+              }
+            },
+            "join": [
+              {
+                "on": [
+                  [
+                    "i",
+                    "j"
+                  ]
+                ]
+              }
+            ],
+            "expr": 1
+          }
+        },
+        "count_rows": {
+          "params": [],
+          "body": {
+            "op": "apply_operator",
+            "name": "join_rows",
+            "args": [],
+            "bindings": {}
+          }
+        }
+      },
+      "equations": [
+        {
+          "lhs": "count",
+          "rhs": {
+            "op": "apply_operator",
+            "name": "count_rows",
+            "args": [],
+            "bindings": {}
+          }
+        }
+      ]
+    }
+  }
+}
