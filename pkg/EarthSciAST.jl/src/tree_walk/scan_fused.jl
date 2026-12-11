@@ -130,7 +130,7 @@ _scan_fusable(K::_AccKernel, S::_ScanFold) =
     S.len >= 1 && _cellset_is_shifted(K.cells, S.slots, 0)
 
 # Whether a cell set's slots, in its cell order, are `slots .- delta`.
-function _cellset_is_shifted(cs::_CellSet, slots::Vector{Int}, delta::Int)
+function _cellset_is_shifted(cs::_CellSet, slots::AbstractVector{Int}, delta::Int)
     _cellset_ncells(cs) == length(slots) || return false
     if _is_outs(cs)
         return all(k -> cs.outs[k] + delta == slots[k], eachindex(slots))
@@ -141,7 +141,7 @@ function _cellset_is_shifted(cs::_CellSet, slots::Vector{Int}, delta::Int)
 end
 function _box_is_shifted(
         base::Int, st::NTuple{N, Int}, rs::NTuple{N, UnitRange{Int}},
-        slots::Vector{Int}, delta::Int
+        slots::AbstractVector{Int}, delta::Int
     ) where {N}
     k = 0
     @inbounds for I in CartesianIndices(rs)
@@ -263,7 +263,7 @@ end
 # `_scan_consumer_node_ok` accepts.
 _scan_consumer(S::_ScanFold, Ks::AbstractVector{_AccKernel}, nst::Int) =
     _scan_consumer(S.slots, Ks, nst)
-function _scan_consumer(slots::Vector{Int}, Ks::AbstractVector{_AccKernel}, nst::Int)
+function _scan_consumer(slots::AbstractVector{Int}, Ks::AbstractVector{_AccKernel}, nst::Int)
     isempty(slots) && return nothing
     lo, hi = extrema(slots)
     K = _find_scan_reader(lo, hi, Ks)

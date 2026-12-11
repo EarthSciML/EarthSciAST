@@ -622,6 +622,24 @@ function _scan_fold_slots_lanes!(
     return slots
 end
 
+# Keep the column layout symbolic when the same block proof used by the
+# affine term build covers the entire fold, including any staggered endpoint.
+function _column_scan_slots(axis, idx_names, range_iters, lhs_body, var_map, vname, reverse)
+    length(idx_names) == 2 && range_iters isa Vector{UnitRange{Int}} || return nothing
+    lane_axis = 3 - axis
+    lanes, levels = length(range_iters[lane_axis]), length(range_iters[axis])
+    lanes >= 2 && levels >= 2 || return nothing
+    idx = lhs_body.args[1]::OpExpr
+    layout = _output_affine_from_block(vname, @view(idx.args[2:end]), idx_names, range_iters, var_map)
+    layout === nothing && return nothing
+    base, strides = layout
+    strides[lane_axis] == 1 && abs(strides[axis]) >= lanes || return nothing
+    level_start = reverse ? last(range_iters[axis]) : first(range_iters[axis])
+    slot = base + first(range_iters[lane_axis]) + level_start * strides[axis]
+    step = reverse ? -strides[axis] : strides[axis]
+    return _ColumnScanSlots(slot, step, lanes, levels)
+end
+
 # Resolve the output slots a prefix-scan equation owns, grouped into lanes
 # along the scanned axis (see `_ScanFold`). One lane per combination of the
 # NON-scanned output indices; within a lane the slots ascend.
@@ -636,10 +654,7 @@ function _build_scan_fold(
         oplus::String, zerobar::Float64; reverse::Bool = false
     )
     nd = length(idx_names)
-    # A reverse scan's lanes run from the top of the axis down.
-    scan_range = reverse ? collect(Int, Iterators.reverse(range_iters[axis])) :
-        range_iters[axis]
-    len = length(scan_range)
+    len = length(range_iters[axis])
     # Unreachable — `_try_affine_stencil` already refused an empty range before
     # the caller got here — but a `nothing` return would leave the term kernels
     # in place with no fold behind them, which is a WRONG ANSWER rather than a
@@ -650,6 +665,13 @@ function _build_scan_fold(
             "prefix scan over an empty range on index '$(idx_names[axis])'"
         )
     )
+    target = _lhs_affine_target(lhs_body, idx_names)
+    if target !== nothing
+        compact = _column_scan_slots(axis, idx_names, range_iters, lhs_body, var_map, target[1], reverse)
+        compact === nothing || return _ScanFold(compact, len, Symbol(oplus), zerobar, inclusive)
+    end
+    # A reverse scan's lanes run from the top of the axis down.
+    scan_range = reverse ? Iterators.reverse(range_iters[axis]) : range_iters[axis]
     # Pin the scanned axis to a single placeholder so the product enumerates
     # LANES; the scan coordinate is substituted in the inner loop.
     outer_iters = Vector{Vector{Int}}(undef, nd)
@@ -659,7 +681,6 @@ function _build_scan_fold(
     end
     slots = Int[]
     sizehint!(slots, len * prod(length(it) for it in outer_iters; init = 1))
-    target = _lhs_affine_target(lhs_body, idx_names)
     if target !== nothing
         vname, forms = target
         _scan_fold_slots!(

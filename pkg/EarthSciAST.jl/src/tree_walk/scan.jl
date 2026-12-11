@@ -71,6 +71,29 @@
 # the same-range cases are.
 # ========================================================================
 
+# A column-major state box in lane-major fold order. The first slot of any
+# lane is one past the first slot of the previous lane; the levels of that
+# lane are `stride` slots apart, negative in a reverse scan.
+struct _ColumnScanSlots <: AbstractVector{Int}
+    first::Int
+    stride::Int
+    lanes::Int
+    levels::Int
+end
+
+Base.size(s::_ColumnScanSlots) = (s.lanes * s.levels,)
+Base.IndexStyle(::Type{_ColumnScanSlots}) = IndexLinear()
+@inline function Base.getindex(s::_ColumnScanSlots, i::Int)
+    @boundscheck checkbounds(s, i)
+    lane, level = divrem(i - 1, s.levels)
+    return s.first + lane + level * s.stride
+end
+
+function Base.extrema(s::_ColumnScanSlots)
+    last_first = s.first + (s.levels - 1) * s.stride
+    return min(s.first, last_first), max(s.first, last_first) + s.lanes - 1
+end
+
 # One equation's prefix fold, resolved to output slots at build time.
 #
 # `slots` holds `nlanes × len` state indices in LANE-MAJOR order: lane `l`
@@ -97,7 +120,7 @@
 # memory; `_scan_lanes_strided!` walks it level by level instead when the
 # lanes are contiguous.
 struct _ScanFold
-    slots::Vector{Int}
+    slots::Union{Vector{Int}, _ColumnScanSlots}
     len::Int
     oplus::Symbol         # :+ :* :max :min
     zerobar::Float64
@@ -107,16 +130,18 @@ struct _ScanFold
     kstride::Int
 end
 function _ScanFold(
-        slots::Vector{Int}, len::Int, oplus::Symbol, zerobar::Float64,
+        slots::Union{Vector{Int}, _ColumnScanSlots}, len::Int, oplus::Symbol, zerobar::Float64,
         inclusive::Bool, terms::Vector{Any}
     )
     ls, ks = _scan_strides(slots, len)
     return _ScanFold(slots, len, oplus, zerobar, inclusive, terms, ls, ks)
 end
 _ScanFold(
-    slots::Vector{Int}, len::Int, oplus::Symbol, zerobar::Float64,
+    slots::Union{Vector{Int}, _ColumnScanSlots}, len::Int, oplus::Symbol, zerobar::Float64,
     inclusive::Bool
 ) = _ScanFold(slots, len, oplus, zerobar, inclusive, Any[])
+
+_scan_strides(slots::_ColumnScanSlots, ::Int) = (1, slots.stride)
 
 function _scan_strides(slots::Vector{Int}, len::Int)
     (len >= 2 && !isempty(slots)) || return (0, 0)

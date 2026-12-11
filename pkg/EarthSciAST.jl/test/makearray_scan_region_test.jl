@@ -357,6 +357,22 @@ end
         @test length(ESM_MSR._materialized_fill_equations("F", fdef(m, is), [13])) == 2
     end
 
+    @testset "column folds keep affine slots compact on a sliced state box" begin
+        layout = ESM_MSR.StateLayout(["scalar"], ["u" => ([1, 1], [7, 6])])
+        lhs = _Didx("u", _v("i"), _v("j"))
+        for rev in (false, true)
+            fold = ESM_MSR._build_scan_fold(
+                2, true, ["i", "j"], [2:4, 3:5], lhs, layout, "+", 0.0; reverse = rev
+            )
+            lev = rev ? (5:-1:3) : (3:5)
+            want = [ESM_MSR._vm_slot(layout, "u", [i, j]) for i in 2:4 for j in lev]
+            @test fold.slots isa ESM_MSR._ColumnScanSlots
+            @test collect(fold.slots) == want
+            @test extrema(fold.slots) == extrema(want)
+            @test (fold.lstride, fold.kstride) == (1, rev ? -7 : 7)
+        end
+    end
+
     @testset "a strided fold equals the lane-by-lane fold" begin
         # Lanes fastest, levels `nc` apart: the level-by-level walk must give
         # every slot the bits the lane walk gives it, for each ⊕ and window.
