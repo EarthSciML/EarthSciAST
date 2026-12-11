@@ -76,16 +76,24 @@ end
             "variables" => Dict(
                 "p" => Dict("type" => "parameter", "shape" => ["cells"], "default" => [3, 5, 7]),
                 "Q" => Dict("type" => "unknown", "shape" => ["cells"]),
-                "V" => Dict("type" => "unknown", "shape" => ["cells"])
+                "V" => Dict("type" => "unknown", "shape" => ["cells"]),
+                "y" => Dict("type" => "unknown", "default" => 0)
             ),
             "equations" => [
                 Dict("lhs" => "Q", "rhs" => faq(jop("+", "t", jidx("p", jop("+", "k", 1))))),
                 Dict("lhs" => "V", "rhs" => faq(jop("+", prior, addend))),
+                Dict(
+                    "lhs" => Dict("op" => "D", "args" => ["y"], "wrt" => "t"),
+                    "rhs" => jidx("V", 3)
+                ),
             ]
         ))
     )
     prob = esm_problem(doc, (0.0, 1.0); compiler = :interpreter)
     @test observed_field(prob, "V") == [5.0, 12.0, 12.0]
+    du = similar(prob.u0)
+    prob.f!(du, prob.u0, prob.p, 0.0)
+    @test du == [12.0]
 end
 
 # The fixtures whose conforming outcome is the fault (CONFORMANCE_SPEC §5.19.4):

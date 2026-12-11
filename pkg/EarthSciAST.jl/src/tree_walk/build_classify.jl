@@ -309,8 +309,9 @@ _array_obs_inline_forced() = _compiler_plan_now().name === :interpreter
 # Inspect the cell expression, preserving the lazy paths the per-cell
 # interpreter follows. Nested contractions and regions can skip terms.
 function _recur_unconditional_reads!(names, body::ASTExpr)
-    if body isa OpExpr && body.op == "faq"
-        body.filter === nothing && body.join === nothing || return nothing
+    if body isa OpExpr && _is_faq_op(body.op)
+        (body.filter === nothing && body.join === nothing && body.join_gates === nothing) ||
+            return nothing
         body = body.expr_body
     end
     seen = Base.IdSet{OpExpr}()
@@ -328,6 +329,20 @@ function _recur_unconditional_reads!(names, body::ASTExpr)
     end
     visit(body)
     return nothing
+end
+
+# The producer buffers the interpreter can fill for the given roots. A
+# dependency read solely under a guard stays an expression in its reader.
+function _recur_unconditional_reach(defs, roots)
+    live = Set{String}()
+    frontier = String[n for n in roots]
+    while !isempty(frontier)
+        n = pop!(frontier)
+        n in live && continue
+        push!(live, n)
+        haskey(defs, n) && _recur_unconditional_reads!(frontier, defs[n])
+    end
+    return live
 end
 
 # Candidate set: the promoted array observeds (post cadence cut) that are not
@@ -368,36 +383,22 @@ function _collect_materialized_array_obs(
     # An observed NOTHING reads costs nothing while it is inlined — its body is
     # spliced into no reader — but a buffer would be refilled on every RHS call
     # forever. So an unread diagnostic array observed keeps the inline path.
-    live = Set{String}()
-    let frontier = String[]
+    live = inline ? _recur_unconditional_reach(defs, roots) : Set{String}()
+    if !inline
+        frontier = String[n for n in roots]
         seed(e) = append!(frontier, collect(_referenced_var_names(e)))
-        # The interpreter keeps the dependencies of a forced recurrence in
-        # buffers, each filled through its own per-cell evaluator. Inlining
-        # the complete producer chain into a symbolic sweep can duplicate
-        # that chain for every nested gather or region.
-        if !inline
-            for eq in equations
-                eq.lhs isa VarExpr && continue  # an observed definition, not a root
-                seed(eq.lhs); seed(eq.rhs)
-            end
-            for eq in model.initialization_equations
-                seed(eq.lhs); seed(eq.rhs)
-            end
+        for eq in equations
+            eq.lhs isa VarExpr && continue  # an observed definition, not a root
+            seed(eq.lhs); seed(eq.rhs)
         end
-        # Names the build fills whatever reads them (`roots`: the
-        # recurrences, which are materialized read or not): what their
-        # definitions read is live too.
-        append!(frontier, (String(n) for n in roots))
+        for eq in model.initialization_equations
+            seed(eq.lhs); seed(eq.rhs)
+        end
         while !isempty(frontier)
             n = pop!(frontier)
             n in live && continue
             push!(live, n)
-            haskey(defs, n) || continue
-            if inline
-                _recur_unconditional_reads!(frontier, defs[n])
-            else
-                seed(defs[n])
-            end
+            haskey(defs, n) && seed(defs[n])
         end
     end
     out = Set{String}()
