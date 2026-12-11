@@ -429,8 +429,8 @@ def index_set_extent(entry: Any) -> int | None:
 
 def faq_output_box(node: Any, index_sets: Any) -> list[tuple[int, int]] | None:
     """The 1-based inclusive ``(lo, hi)`` of each output index of ``node``, a
-    ``faq`` with output indices, in ``output_idx`` order: a literal
-    ``[lo, hi]``, or ``[1, extent]`` of a declared index set. ``None`` when
+    ``faq`` with output indices, in ``output_idx`` order: a singleton ``1``,
+    a literal ``[lo, hi]``, or ``[1, extent]`` of a declared index set. ``None`` when
     ``node`` is not such a ``faq``; :class:`ValueError` when a range has no
     static extent."""
     if _op(node) != "faq":
@@ -441,6 +441,9 @@ def faq_output_box(node: Any, index_sets: Any) -> list[tuple[int, int]] | None:
     ranges = _slot(node, "ranges", "ranges") or {}
     box: list[tuple[int, int]] = []
     for name in out_idx:
+        if type(name) is int and name == 1:
+            box.append((1, 1))
+            continue
         spec = ranges.get(name) if isinstance(ranges, Mapping) else None
         if isinstance(spec, Mapping) and "from" in spec:
             entry = (index_sets or {}).get(spec["from"])

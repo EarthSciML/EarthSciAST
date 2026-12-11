@@ -500,9 +500,8 @@ fn lower_node_joins(
                 ),
             })?;
 
-            // A right key resolving to no loop symbol at all is the degenerate
-            // positional case: the factors already combine on the shared symbol,
-            // so the join is a structural no-op.
+            // An unresolved legacy positional key leaves the pair unchanged.
+            // A declared column with an unranged axis is rejected by resolve_side.
             let Some(r) = resolve_side(
                 right,
                 &declared,
@@ -798,9 +797,21 @@ fn resolve_side(
         });
     }
     if let Some(shape) = var_shapes.get(key)
-        && shape.len() == 1
-        && let Some(sym) = resolve_key(&shape[0], declared, set_to_syms, pick, Via::ColumnAxis)?
+        && let [axis] = shape.as_slice()
     {
+        let sym =
+            resolve_key(axis, declared, set_to_syms, pick, Via::ColumnAxis)?.ok_or_else(|| {
+                let mut sets: Vec<_> = set_to_syms.keys().copied().collect();
+                sets.sort_unstable();
+                CompileError::UnsupportedFeatureError {
+                    feature: "value-equality join over data-derived columns".to_string(),
+                    message: format!(
+                        "join key column '{key}' has axis '{axis}', which no range of this \
+                         aggregate draws from (ranged index sets: {sets:?}; \
+                         RFC semiring-faq-unified-ir §5.3)"
+                    ),
+                }
+            })?;
         return Ok(Some(ResolvedSide {
             sym,
             col: KeyColumn::Column(key.to_string()),
@@ -991,11 +1002,10 @@ pub(crate) fn overlap_symbols<'a>(
     Ok((resolve(src, "src_env", 0)?, resolve(tgt, "tgt_env", 1)?))
 }
 
-/// Resolve a join key to the loop symbol it denotes: the key itself if it is a
-/// declared range symbol, else a range symbol drawing `{from}` an index set of
-/// that name (RFC §5.3 — a clause may name the dimension instead of the loop
-/// symbol). `Ok(None)` if it resolves to no loop symbol at all (a positional /
-/// non-loop key, handled by the caller).
+/// Resolve a join key to the loop symbol it denotes. A binder can name a
+/// declared range symbol directly. A column axis must match an index set drawn
+/// by a range, even if a range symbol has the same spelling as the set.
+/// `Ok(None)` if it resolves to no loop symbol at all.
 ///
 /// **When the index set is drawn by SEVERAL of the node's ranges** — a relation
 /// joined to itself — the axis alone does not say which symbol, and `pick`
@@ -1015,7 +1025,7 @@ fn resolve_key(
     pick: Pick,
     via: Via,
 ) -> Result<Option<String>, CompileError> {
-    if declared.contains(key) {
+    if via == Via::Binder && declared.contains(key) {
         // A key naming a range symbol OUTRIGHT is already unambiguous; `syms`
         // may not contradict it.
         if let Pick::Named(want) = pick
@@ -1718,6 +1728,50 @@ mod tests {
             }
             other => panic!("expected UnsupportedFeatureError, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn rejects_right_join_column_over_an_unranged_set() {
+        let join = vec![JoinClause {
+            on: vec![["src".into(), "wrong_key".into()]],
+            ..Default::default()
+        }];
+        let mut expr = agg_with_join(join, vec!["src", "fuel"]);
+        let shapes = HashMap::from([("wrong_key".into(), vec!["another_relation".into()])]);
+        let error = lower_expr_joins(&mut expr, &HashMap::new(), &shapes).unwrap_err();
+        let message = error.to_string();
+        assert!(message.contains("'wrong_key'"), "{message}");
+        assert!(message.contains("'another_relation'"), "{message}");
+    }
+
+    #[test]
+    fn column_axis_uses_its_index_set_even_when_a_range_symbol_shadows_it() {
+        let declared = HashSet::from(["Rows", "r"]);
+        let by_set = HashMap::from([("Other", vec!["Rows"]), ("Rows", vec!["r"])]);
+        assert_eq!(
+            resolve_key(
+                "Rows",
+                &declared,
+                &by_set,
+                Pick::Named("r"),
+                Via::ColumnAxis
+            )
+            .unwrap(),
+            Some("r".into()),
+        );
+        assert_eq!(
+            resolve_key("Rows", &declared, &by_set, Pick::Right, Via::Binder).unwrap(),
+            Some("Rows".into()),
+        );
+
+        let join = vec![JoinClause {
+            on: vec![["src".into(), "wrong_key".into()]],
+            ..Default::default()
+        }];
+        let mut expr = agg_with_join(join, vec!["src", "Rows"]);
+        let shapes = HashMap::from([("wrong_key".into(), vec!["Rows".into()])]);
+        let error = lower_expr_joins(&mut expr, &HashMap::new(), &shapes).unwrap_err();
+        assert!(error.to_string().contains("has axis 'Rows'"), "{error}");
     }
 
     #[test]

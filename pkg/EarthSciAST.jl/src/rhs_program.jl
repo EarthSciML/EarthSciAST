@@ -1199,7 +1199,8 @@ function _whole_program_built(
         parent = nothing, products = nothing, param_classes = nothing, caller_u0 = nothing
     )
     live = union(W, R)
-    init = _select_init(_initialization_system(seed.prep.flat), live)
+    all_init = _initialization_system(seed.prep.flat)
+    init = flat === seed.prep.flat ? all_init : _select_init(all_init, live)
     file = _run_file(seed.prep; flat = _scalar_slots_to_arrays(flat), init = init)
     f!, internal, front, u0, p, pa, cap, memo = _program_build(
         seed, file; products = products, param_classes = param_classes, caller_u0 = caller_u0
@@ -1283,9 +1284,13 @@ end
 function _problem_program(
         seed::_ProgramSeed; products = nothing, param_classes = nothing, caller_u0 = nothing
     )
-    flat, W, R = _select_flat(seed.prep.flat, :all, :all)
+    # The whole program starts from the same rules as the problem. Join keys,
+    # ragged bounds and derived-set definitions also depend on observeds,
+    # including names the differential equations never mention directly.
+    flat = seed.prep.flat
+    writes = Set{String}(keys(flat.state_variables))
     return _whole_program_built(
-        seed, flat, W, R; products = products, param_classes = param_classes,
+        seed, flat, writes, Set{String}(); products = products, param_classes = param_classes,
         caller_u0 = caller_u0
     )
 end

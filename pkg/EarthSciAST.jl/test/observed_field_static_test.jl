@@ -50,11 +50,11 @@ end
             ur, uz = mogi_oracle()
             prob = EA.esm_problem(ONE_COMPONENT, (0.0, 1.0))
             @test isempty(prob.u0)          # nothing to integrate
-            @test EA.observed_field(prob, "MogiModel.ur")[1] ≈ ur
-            @test EA.observed_field(prob, "MogiModel.uz")[1] ≈ uz
+            @test EA.observed_field(prob, "MogiModel.ur") ≈ ur
+            @test EA.observed_field(prob, "MogiModel.uz") ≈ uz
             # One component, so the bare spelling names the same field.
-            @test EA.observed_field(prob, "ur")[1] ≈ ur
-            @test EA.observed_field(prob, "uz")[1] ≈ uz
+            @test EA.observed_field(prob, "ur") ≈ ur
+            @test EA.observed_field(prob, "uz") ≈ uz
             # Names the document does not declare stay refused.
             @test_throws EA.SimulateError EA.observed_field(prob, "nope")
             @test_throws EA.SimulateError EA.observed_field(prob, "Nope.ur")
@@ -68,16 +68,16 @@ end
                 ONE_COMPONENT, (0.0, 1.0);
                 p = Dict("MogiModel.dV" => 2.0e6)
             )
-            @test EA.observed_field(prob, "ur")[1] ≈ 2ur
+            @test EA.observed_field(prob, "ur") ≈ 2ur
         end
     end
 
     if _require_fixture(TWO_COMPONENT)
         @testset "two components: only the qualified spellings resolve" begin
             prob = EA.esm_problem(TWO_COMPONENT, (0.0, 1.0))
-            @test EA.observed_field(prob, "Sites.North.u")[1] ≈ 6.0
-            @test EA.observed_field(prob, "Sites.North.ur")[1] ≈ 3.0
-            @test EA.observed_field(prob, "Sites.South.u")[1] ≈ 35.0
+            @test EA.observed_field(prob, "Sites.North.u") ≈ 6.0
+            @test EA.observed_field(prob, "Sites.North.ur") ≈ 3.0
+            @test EA.observed_field(prob, "Sites.South.u") ≈ 35.0
 
             # Shared local name: refused, with both candidates named.
             e = try

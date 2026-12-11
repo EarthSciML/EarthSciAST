@@ -443,6 +443,44 @@ fn test_coupling_library_corpus_validates_standalone() {
     );
 }
 
+#[test]
+fn a_reaction_rate_with_incompatible_operands_fails_structural_validation() {
+    let source = include_str!("../../../tests/invalid/units_reaction_rate_expression_mismatch.esm");
+    let result = validate(&load_string(source).unwrap());
+    let [error] = result.structural_errors.as_slice() else {
+        panic!(
+            "expected one dimensional finding: {:?}",
+            result.structural_errors
+        );
+    };
+    assert_eq!(error.path, "/reaction_systems/M/reactions/0");
+    assert_eq!(error.code.as_str(), "unit_inconsistency");
+}
+
+#[test]
+fn a_nested_reaction_rate_reports_its_dimensional_mismatch() {
+    use serde_json::{Value, json};
+
+    let source = include_str!("../../../tests/invalid/units_reaction_rate_expression_mismatch.esm");
+    let mut doc: Value = serde_json::from_str(source).unwrap();
+    let leaf = doc["reaction_systems"]["M"].take();
+    let mut parent = leaf.clone();
+    parent["reactions"][0]["rate"] = json!("k");
+    let mut outer = parent.clone();
+    outer["subsystems"] = json!({"Leaf": leaf});
+    parent["subsystems"] = json!({"Outer": outer});
+    doc["reaction_systems"]["M"] = parent;
+    let result = validate(&load_string(&doc.to_string()).unwrap());
+    assert!(
+        result.structural_errors.iter().any(|error| {
+            error.path == "/reaction_systems/M/subsystems/Outer/subsystems/Leaf/reactions/0"
+                && error.code.as_str() == "unit_inconsistency"
+        }),
+        "{:?}",
+        result.structural_errors
+    );
+}
+
 /// Test event variable undeclared errors.
 ///
 /// This binding rejects undeclared event variables at LOAD time (after
@@ -610,6 +648,45 @@ fn test_inline_test_static_checks() {
             "{name} must report exactly its pinned finding"
         );
     }
+}
+
+#[test]
+fn inline_reference_accepts_only_unique_parameter_suffixes() {
+    let source =
+        include_str!("../../../tests/valid/inline_test_reference_unique_parameter_suffix.esm");
+    let file = load_string(source).unwrap();
+    let result = validate(&file);
+    assert!(result.is_valid, "{:?}", result.structural_errors);
+
+    let mut doc: serde_json::Value = serde_json::from_str(source).unwrap();
+    doc["models"]["R"] = doc["models"]["P"]["subsystems"]["sub"].clone();
+    let mut mapped = doc.clone();
+    mapped["models"]["S"] = serde_json::json!({
+        "variables": {"h": {"type": "parameter", "default": 3, "units": "1/s"}},
+        "equations": [],
+    });
+    mapped["coupling"] = serde_json::json!([{
+        "type": "variable_map", "from": "S.h", "to": "R.g", "transform": "identity"
+    }]);
+    for ambiguous in [&doc, &mapped] {
+        let file = load_string(&ambiguous.to_string()).unwrap();
+        let result = validate(&file);
+        let [finding] = result.structural_errors.as_slice() else {
+            panic!(
+                "expected only the ambiguous reference to fail: {:?}",
+                result.structural_errors
+            );
+        };
+        assert_eq!(finding.code.as_str(), "undefined_variable");
+        assert_eq!(finding.path, "/models/P/tests/0/assertions/0/reference");
+    }
+
+    let g = &mut doc["models"]["R"]["variables"]["g"];
+    g["shape"] = serde_json::json!(["x"]);
+    g["default"] = serde_json::json!([1, 2, 3]);
+    let file = load_string(&doc.to_string()).unwrap();
+    let result = validate(&file);
+    assert!(result.is_valid, "{:?}", result.structural_errors);
 }
 
 /// Every spelling the inline-test static checks must accept validates clean.
@@ -2189,4 +2266,38 @@ fn a_free_coordinate_in_an_explicit_initial_condition_is_not_undefined() {
             r.structural_errors
         );
     }
+}
+
+#[test]
+fn warns_when_default_relative_tolerance_can_loosen_an_authored_absolute_bound() {
+    let source = r#"{
+        "esm": "2.6.0",
+        "metadata": {"name": "ToleranceWarning"},
+        "models": {"M": {
+            "variables": {"y": {"type": "unknown"}},
+            "equations": [{"lhs": "y", "rhs": 1}],
+            "tolerance": {"abs": 0},
+            "tests": [
+                {"id": "inherits_abs", "time_span": {"start": 0, "end": 1},
+                 "assertions": [
+                    {"variable": "y", "time": 1, "expected": 1},
+                    {"variable": "y", "time": 1, "expected": 0},
+                    {"variable": "y", "time": 1, "expected": 1, "tolerance": {"rel": 0}}
+                 ]},
+                {"id": "inherits_rel", "time_span": {"start": 0, "end": 1},
+                 "tolerance": {"rel": 1e-5},
+                 "assertions": [{"variable": "y", "time": 1, "expected": 1}]}
+            ]
+        }}
+    }"#;
+    let result = validate(&load_string(source).unwrap());
+    assert!(result.is_valid, "{:?}", result.structural_errors);
+    let warnings = result
+        .warnings
+        .iter()
+        .filter(|w| w.code == "tolerance_abs_not_binding");
+    assert_eq!(
+        warnings.map(|w| w.path.as_str()).collect::<Vec<_>>(),
+        ["/models/M/tests/0/assertions/0/tolerance"]
+    );
 }

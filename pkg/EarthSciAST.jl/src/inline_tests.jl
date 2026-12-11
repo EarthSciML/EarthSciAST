@@ -782,6 +782,16 @@ function _evaluate_assertion(
             # index set is a name the reference could already read and the
             # wrap would silently rebind it to the cell index (issue #226).
             arrays = _array_scope_names(insp.const_arrays, insp.setup_arrays)
+            # The reference belongs to the component that declares the test,
+            # even if the asserted variable names a different component.
+            reference = a.reference
+            if eval_file.component_templates !== nothing
+                root = first(split(mname, '.'; limit = 2))
+                kind = _component_at(eval_file, root) isa ReactionSystem ?
+                    "reaction_systems" : "models"
+                reg = get(eval_file.component_templates, "$kind.$root", nothing)
+                reg === nothing || (reference = _expand_expr_refs(reference, reg, nothing, _ExpandCache()))
+            end
             # THE SPLIT between the model and the test's oracle. Everything above
             # is a value OF THE MODEL and runs under the plan of the compiler that
             # built it. An analytic `reference` is not: it is the expected value
@@ -790,12 +800,16 @@ function _evaluate_assertion(
             # oracle has no reason to be compiled, and a strict compiler refusing
             # the test's own answer key would be refusing nothing of the model's.
             ref = _with_compiler_plan(_plan(:interpreter)) do
+                bound = bind_dimension_names(
+                    reference, dims, scope, arrays;
+                    independent_variable = _indep_var(eval_file)
+                )
+                # An expanded template may introduce named ranges that never pass through model lowering.
+                if _has_index_set_ref(bound)
+                    bound = _resolve_isr(bound, eval_file.index_sets, insp.derived_extents)
+                end
                 evaluate_cellwise(
-                    bind_dimension_names(
-                        a.reference, dims, scope, arrays;
-                        independent_variable = _indep_var(eval_file)
-                    ),
-                    cell_tuples;
+                    bound, cell_tuples;
                     const_arrays = insp.const_arrays, params = scope
                 )
             end
@@ -1241,7 +1255,7 @@ end
 # SILENTLY either — a document that vanishes from the result list is
 # indistinguishable from one that passed.
 _load_failure_result(path::AbstractString, err) = AssertionResult(
-    String(path), :file, "<parse>", "<load>", 0, "", NaN, NaN, nothing,
+    String(path), :file, String(path), "<load>", 0, "", NaN, NaN, nothing,
     ERROR, "load failed: $(sprint(showerror, err))", 0.0, nothing, 0.0, 0.0,
     _result_code(err)
 )
@@ -1287,7 +1301,7 @@ accounting and JUnit output ([`write_junit_xml`](@ref)) are those of
 
 Keywords:
 * `alg` — the ODE algorithm for every document. Left `nothing`, each document
-  gets `Rosenbrock23` when it declares `solver.stiffness: "high"` (esm-spec §2.2),
+  gets `Rodas5P` when it declares `solver.stiffness: "high"` (esm-spec §2.2),
   else `Tsit5`; that needs OrdinaryDiffEqRosenbrock or OrdinaryDiffEqTsit5
   loaded, and a document with tests and no available solver raises an
   `ArgumentError`.
@@ -1302,9 +1316,10 @@ Keywords:
   `nothing`.
 
 A document that fails to load throws when `inputs` names a single document; in
-a batch (an iterable or a directory) it contributes one error row naming the
-path instead. `r.file` is the path each row's document was loaded from (`""`
-for an in-memory `EsmFile`).
+a batch (an iterable or a directory) it contributes one error row with
+`container_kind = :file`, `test_id = "<load>"`, and the path in both `file`
+and `container_name` (also exposed as `model`). For other rows, `file` is the
+path the document was loaded from (`""` for an in-memory `EsmFile`).
 """
 function run_inline_tests(
         inputs; model_name::Union{Nothing, AbstractString} = nothing,

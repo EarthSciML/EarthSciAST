@@ -22,89 +22,27 @@ from __future__ import annotations
 
 import json
 import math
-from typing import Any, Dict, Mapping, Tuple
+from typing import Any, Dict, Tuple
 
 import pytest
 from conftest import VALID_DIR
 
+from earthsci_ast import evaluate
 from earthsci_ast.classification import observed_definitions
+from earthsci_ast.expression import free_variables
+from earthsci_ast.parse import _parse_expression
 
 
 FIXTURES_DIR = VALID_DIR
-# Only the fixtures that CARRY an inline ``tests`` block belong here;
-# units_ifelse_undeterminable_branch.esm and
-# units_comparisons_and_connectives.esm declare units alone and are wired into
-# the cross-binding validate suite in test_unit_validation.py instead.
 FIXTURES = [
     "units_conversions.esm",
     "units_dimensional_analysis.esm",
     "units_propagation.esm",
     "units_negated_literal_neutral.esm",
     "units_sum_undeterminable_operands.esm",
+    "units_ifelse_undeterminable_branch.esm",
+    "units_comparisons_and_connectives.esm",
 ]
-
-
-def _evaluate(expr: Any, bindings: Mapping[str, float]) -> float:
-    """Evaluate a raw ESM expression (ints, floats, strings, or op dicts).
-
-    Raises ``KeyError`` if a variable reference is not in ``bindings`` —
-    the caller uses that signal to retry observed resolution once
-    dependencies have been computed.
-    """
-    if isinstance(expr, bool):  # bool is int subclass; rule it out defensively
-        raise TypeError(f"unexpected bool in expression: {expr!r}")
-    if isinstance(expr, (int, float)):
-        return float(expr)
-    if isinstance(expr, str):
-        if expr not in bindings:
-            raise KeyError(expr)
-        return float(bindings[expr])
-    if isinstance(expr, dict):
-        op = expr["op"]
-        args = [_evaluate(a, bindings) for a in expr["args"]]
-        if op == "+":
-            if len(args) == 1:
-                return args[0]
-            return sum(args)
-        if op == "-":
-            if len(args) == 1:
-                return -args[0]
-            if len(args) == 2:
-                return args[0] - args[1]
-            raise ValueError(f"'-' needs 1 or 2 args, got {len(args)}")
-        if op == "*":
-            result = 1.0
-            for v in args:
-                result *= v
-            return result
-        if op == "/":
-            if len(args) != 2:
-                raise ValueError(f"'/' needs 2 args, got {len(args)}")
-            return args[0] / args[1]
-        if op in ("^", "**"):
-            if len(args) != 2:
-                raise ValueError(f"'^' needs 2 args, got {len(args)}")
-            return args[0] ** args[1]
-        if op == "log":
-            return math.log(args[0])
-        if op == "exp":
-            return math.exp(args[0])
-        if op == "sqrt":
-            return math.sqrt(args[0])
-        if op == "sin":
-            return math.sin(args[0])
-        if op == "cos":
-            return math.cos(args[0])
-        if op == "tan":
-            return math.tan(args[0])
-        if op == "abs":
-            return abs(args[0])
-        if op == "min":
-            return min(args)
-        if op == "max":
-            return max(args)
-        raise ValueError(f"unsupported op: {op!r}")
-    raise TypeError(f"unsupported expression node: {type(expr).__name__}")
 
 
 def _resolve_tol(model_tol: Any, test_tol: Any, assertion_tol: Any) -> Tuple[float, float]:
@@ -126,17 +64,18 @@ def _resolve_observed(model: Dict[str, Any], bindings: Dict[str, float]) -> None
     derivation, rather than from a field on the variable. The fixed-point loop
     is unchanged: it resolves in dependency order without needing one.
     """
-    definitions = observed_definitions(model)
+    definitions = {
+        name: _parse_expression(expr)
+        for name, expr in observed_definitions(model).items()
+        if expr is not None
+    }
     for _ in range(len(definitions) + 1):
         progress = False
         for vname, expr in definitions.items():
-            if vname in bindings or expr is None:
+            if vname in bindings or free_variables(expr) - bindings.keys():
                 continue
-            try:
-                bindings[vname] = _evaluate(expr, bindings)
-                progress = True
-            except KeyError:
-                continue
+            bindings[vname] = evaluate(expr, bindings)
+            progress = True
         if not progress:
             return
 

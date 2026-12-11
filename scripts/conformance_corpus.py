@@ -22,6 +22,7 @@ Manifest shape::
 
     {
       "generated_at": "...",
+      "environment": {"ESM_CONFORMANCE_LIBRARY_PATH": "../../../valid"},
       "validation_files": [
         {"id": "valid/minimal_chemistry.esm", "category": "valid",
          "path": "tests/valid/minimal_chemistry.esm", "basename": "...",
@@ -45,11 +46,15 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import re
+import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+ENVIRONMENT_CORPUS = REPO_ROOT / "tests/conformance/env_var_refs/manifest.json"
 
 # Directories swept for the validation category, and the outcome each declares.
 # `lib/**` is the SHIPPED standard library: not a fixture, but CONFORMANCE_SPEC
@@ -118,17 +123,42 @@ def build_substitution_cases() -> list[dict[str, Any]]:
 
 
 def build_manifest() -> dict[str, Any]:
+    extra = json.loads(ENVIRONMENT_CORPUS.read_text(encoding="utf-8"))
     return {
         "generated_at": datetime.now(timezone.utc).isoformat(),
-        "validation_files": build_validation_files(),
+        "environment": extra["environment"],
+        "validation_files": build_validation_files() + extra["validation_files"],
         "substitution_cases": build_substitution_cases(),
     }
 
 
+def run_adapter(manifest_path: Path, command: list[str]) -> int:
+    """Apply the corpus environment only to the adapter process."""
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    environment = dict(os.environ)
+    for name, value in manifest.get("environment", {}).items():
+        if not re.fullmatch(r"ESM_CONFORMANCE_[A-Z0-9_]+", name):
+            raise ValueError(f"invalid corpus environment name: {name}")
+        if not isinstance(value, str):
+            raise ValueError(f"corpus environment variable {name} needs a string value")
+        environment[name] = value
+    return subprocess.run(command, env=environment, check=False).returncode
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
-    parser.add_argument("--output", required=True, help="Path to write the corpus manifest JSON")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--output", help="Path to write the corpus manifest JSON")
+    mode.add_argument("--run-adapter", type=Path, metavar="MANIFEST", help="Run with the corpus environment")
+    parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
+    if args.run_adapter:
+        command = args.command[1:] if args.command[:1] == ["--"] else args.command
+        if not command:
+            parser.error("--run-adapter requires a command")
+        return run_adapter(args.run_adapter, command)
+    if args.command:
+        parser.error("--output does not take a command")
 
     manifest = build_manifest()
 

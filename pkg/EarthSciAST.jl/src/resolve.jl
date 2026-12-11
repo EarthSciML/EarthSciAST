@@ -582,6 +582,7 @@ end
 # (§2.2.6 "Mounting", §2.2.7 "Mounting").
 const _AUTHORED_CHECKS = (
     ((d, role) -> _check_version_gates(d, role), (:root, :mounted_leaf, :template_library)),
+    ((d, _) -> _reject_impure_coupling_library(d), (:root,)),
     # Top-level `expression_templates` beside a component payload (§9.7.1).
     ((d, _) -> _reject_impure_template_library(d), (:root,)),
     # A `${` in `solver.external` (§2.2.6), a `time_span` that is no interval

@@ -36,6 +36,66 @@ const _RS_FIXTURES = vcat(
 
 _rs_bits(x) = reinterpret(UInt64, collect(Float64, x))
 
+@testset "recurrence reads makearray at a floor-division subscript" begin
+    make = Dict{String, Any}(
+        "op" => "makearray", "args" => [], "regions" => [[[1, 1]], [[2, 2]], [[3, 3]]],
+        "values" => [10.0, 20.0, 30.0]
+    )
+    step = jop("+", 1, jop("floor", jop("/", jop("-", "q", 1), 3)))
+    gather = jidx(make, step)
+    prior = jop("ifelse", jop("==", "q", 1), 0.0, jidx("V", jop("-", "q", 1)))
+    def = Dict{String, Any}(
+        "op" => "faq", "args" => [], "output_idx" => ["q"],
+        "ranges" => Dict("q" => Dict("from" => "steps")), "expr" => jop("+", prior, gather)
+    )
+    doc = Dict{String, Any}(
+        "esm" => "2.0.0", "metadata" => Dict("name" => "floor_division_sweep"),
+        "index_sets" => Dict("steps" => Dict("kind" => "interval", "size" => 7)),
+        "models" => Dict("M" => Dict(
+            "variables" => Dict("V" => Dict("type" => "unknown", "shape" => ["steps"])),
+            "equations" => [Dict("lhs" => "V", "rhs" => def)]
+        ))
+    )
+    for compiler in (:native, :interpreter)
+        prob = esm_problem(doc, (0.0, 1.0); compiler)
+        @test observed_field(prob, "V") == [10.0, 20.0, 30.0, 50.0, 70.0, 90.0, 120.0]
+    end
+end
+
+@testset "interpreter recurrence keeps guarded producer cells lazy" begin
+    faq(body) = Dict{String, Any}(
+        "op" => "faq", "args" => Any[], "output_idx" => ["k"],
+        "ranges" => Dict("k" => Dict("from" => "cells")), "expr" => body
+    )
+    prior = jop("ifelse", jop("==", "k", 1), 0, jidx("V", jop("-", "k", 1)))
+    addend = jop("ifelse", jop("<", "k", 3), jidx("Q", "k"), 0)
+    doc = Dict{String, Any}(
+        "esm" => "2.0.0", "metadata" => Dict("name" => "guarded_sweep_producer"),
+        "index_sets" => Dict("cells" => Dict("kind" => "interval", "size" => 3)),
+        "models" => Dict("M" => Dict(
+            "variables" => Dict(
+                "p" => Dict("type" => "parameter", "shape" => ["cells"], "default" => [3, 5, 7]),
+                "Q" => Dict("type" => "unknown", "shape" => ["cells"]),
+                "V" => Dict("type" => "unknown", "shape" => ["cells"]),
+                "y" => Dict("type" => "unknown", "default" => 0)
+            ),
+            "equations" => [
+                Dict("lhs" => "Q", "rhs" => faq(jop("+", "t", jidx("p", jop("+", "k", 1))))),
+                Dict("lhs" => "V", "rhs" => faq(jop("+", prior, addend))),
+                Dict(
+                    "lhs" => Dict("op" => "D", "args" => ["y"], "wrt" => "t"),
+                    "rhs" => jidx("V", 3)
+                ),
+            ]
+        ))
+    )
+    prob = esm_problem(doc, (0.0, 1.0); compiler = :interpreter)
+    @test observed_field(prob, "V") == [5.0, 12.0, 12.0]
+    du = similar(prob.u0)
+    prob.f!(du, prob.u0, prob.p, 0.0)
+    @test du == [12.0]
+end
+
 # The fixtures whose conforming outcome is the fault (CONFORMANCE_SPEC §5.19.4):
 # the recurrence manifest's `expected_fault` entries.
 const _RS_MANIFEST = JSON3.read(
@@ -212,7 +272,7 @@ end
                 k for (k, v) in model.variables
                     if v.shape !== nothing && !isempty(v.shape)
             ]
-            fields = Dict{Symbol, Vector{Vector{Float64}}}()
+            fields = Dict{Symbol, Vector{Array{Float64}}}()
             for c in (:native, :interpreter)
                 prob = esm_problem(path, (0.0, 1.0); compiler = c)
                 fields[c] = [observed_field(prob, k) for k in shaped]
@@ -253,7 +313,7 @@ end
             "ifelse", jop("==", "l", 1), jop("-", "seed"),
             jidx("matches", jop("-", "l", 1), "r")
         )
-        expected = _rs_bits(repeat([-0.0, 0.0, -0.0], 4))
+        expected = _rs_bits(repeat([-0.0 0.0 -0.0], 4, 1))
         for compiler in (:native, :interpreter)
             prob = esm_problem(doc, (0.0, 1.0); compiler)
             @test _rs_bits(observed_field(prob, "matches")) == expected
@@ -569,19 +629,19 @@ end
                 for t in tests for a in t["assertions"]
         ]
         dyn = _rs_with_state(raw, "V", 2)
-        _rs_cells(x) = permutedims(reshape(x, 6, 64))
         fields = Dict{Symbol, Vector{Float64}}()
         for c in (:native, :interpreter)
             # The build-time route: the state-free document.
-            # `observed_field` lists a rank-2 field's cells row-major.
-            V0 = _rs_cells(observed_field(esm_problem(path, (0.0, 1.0); compiler = c), "V"))
+            V0 = observed_field(esm_problem(path, (0.0, 1.0); compiler = c), "V")
+            @test size(V0) == (64, 6)
             # The per-call route: a right-hand side that reads the recurrence.
             prob = esm_problem(dyn, (0.0, 1.0); compiler = c)
             @test _rs_tier(prob, "RecurrenceSliceBatch.V") ===
                 (c === :native ? :recurrence_sweep : :interpreter)
             du = similar(prob.u0)
             prob.f!(du, prob.u0, prob.p, 0.0)
-            V1 = _rs_cells(observed_field(prob, "V"; u = prob.u0, t = 0.0))
+            V1 = observed_field(prob, "V"; u = prob.u0, t = 0.0)
+            @test size(V1) == (64, 6)
             for (j, k, v) in pinned
                 @test _rs_bits([V0[j, k]]) == _rs_bits([v])
                 @test _rs_bits([V1[j, k]]) == _rs_bits([v])

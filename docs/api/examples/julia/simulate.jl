@@ -18,7 +18,7 @@ N = sol[Symbol("Decay.N")]
 @assert isapprox(N[2], 50.0; rtol = 1.0e-5)  # half left after one half-life
 
 # Observed variables are read off the problem. half_life is a scalar field.
-half_life = only(observed_field(prob, "half_life"))
+half_life = observed_field(prob, "half_life")
 @assert half_life ≈ log(2) / λ
 # endregion
 
@@ -28,5 +28,5 @@ faster = esm_problem(
     joinpath(FIXTURES, "decay.esm"), (0.0, 10.0);
     p = Dict("lambda" => 0.2)
 )
-@assert only(observed_field(faster, "half_life")) ≈ log(2) / 0.2
+@assert observed_field(faster, "half_life") ≈ log(2) / 0.2
 # endregion

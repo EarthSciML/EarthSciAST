@@ -2,7 +2,7 @@
   "esm": "1.1.0",
   "metadata": {
     "name": "cross_model_from_faq",
-    "description": "esm-spec §9.7.5 fixture: `from_faq` resolves at DOCUMENT scope. `index_sets` is a document-scoped registry, so a `kind:\"derived\"` entry may name a producing node that lives in ANOTHER model — here `edges.from_faq` names `edge_enum`, defined at /models/EdgeProducer/equations/0/rhs, while the only consumer of `edges` is a range in /models/FluxConsumer. Every binding used to resolve `from_faq` against one model's nodes, which made this shape unresolvable (`unknown_faq_node`) even though the node plainly exists; tests/valid/wildfire_atmosphere_ocean.esm is the real-world instance. Node ids are unique across the whole document, not merely within a model.",
+    "description": "esm-spec §9.7.5 fixture: `from_faq` resolves at DOCUMENT scope. `index_sets` is a document-scoped registry, so a `kind:\"derived\"` entry may name a producing node that lives in ANOTHER model — here `edges.from_faq` names `edge_enum`, defined at /models/EdgeProducer/equations/0/rhs, while the only consumer of `edges` is a range in /models/FluxConsumer. Every binding used to resolve `from_faq` against one model's nodes, which made this shape unresolvable (`unknown_faq_node`) even though the node plainly exists; tests/valid/wildfire_atmosphere_ocean.esm is the real-world instance. Node ids are unique across the whole document. The producer enumerates one member per face, and the consumer integrates the sum of eight values of 2.",
     "authors": [
       "EarthSciAST/polecats/gastown.rictus"
     ],
@@ -29,18 +29,21 @@
   "models": {
     "EdgeProducer": {
       "variables": {
-        "u": {
-          "type": "unknown"
+        "edge_exists": {
+          "type": "unknown",
+          "shape": [
+            "edges"
+          ]
         }
       },
       "equations": [
         {
           "lhs": {
-            "op": "D",
+            "op": "index",
             "args": [
-              "u"
-            ],
-            "wrt": "t"
+              "edge_exists",
+              "edge"
+            ]
           },
           "rhs": {
             "op": "faq",
@@ -51,17 +54,16 @@
               "edge"
             ],
             "expr": {
-              "op": "index",
-              "args": [
-                "u",
-                "f"
-              ]
+              "op": "true",
+              "args": []
             },
             "ranges": {
               "f": {
                 "from": "faces"
               }
-            }
+            },
+            "distinct": true,
+            "key": "f"
           }
         }
       ]
@@ -69,10 +71,15 @@
     "FluxConsumer": {
       "variables": {
         "w": {
-          "type": "unknown"
+          "type": "parameter",
+          "shape": [
+            "faces"
+          ],
+          "default": 2.0
         },
         "flux": {
-          "type": "unknown"
+          "type": "unknown",
+          "default": 0.0
         }
       },
       "equations": [
@@ -102,16 +109,6 @@
               }
             }
           }
-        },
-        {
-          "lhs": {
-            "op": "D",
-            "args": [
-              "w"
-            ],
-            "wrt": "t"
-          },
-          "rhs": 0.0
         }
       ]
     }
