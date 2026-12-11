@@ -138,7 +138,9 @@ function _ic_plan(
     function defs()
         obs_defs === nothing || return obs_defs
         eqs = Equation[
-            eq for eq in _normalize_indexed_observed_lhs(model.equations, model; vi_vars = vi_vars)
+            eq for eq in _normalize_indexed_observed_lhs(
+                    model.equations, model; vi_vars = vi_vars, index_sets = index_sets
+                )
                 if eq.lhs isa VarExpr && (eq.lhs::VarExpr).name in observed
         ]
         eqs = _resolve_index_set_ranges(eqs, index_sets, derived_extents, factor_scope)

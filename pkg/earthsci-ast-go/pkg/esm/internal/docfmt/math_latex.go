@@ -252,7 +252,7 @@ func latexEndsAlpha(t Tok) bool {
 // token starting with c.
 func latexMerges(t Tok, c rune) bool {
 	return (latexEndsAlpha(t) && exprIsLetter(c)) ||
-		(t.K == TNum && (exprIsDig(c) || c == '.' || c == 'e')) ||
+		(t.K == TNum && (exprIsDig(c) || c == '.' || c == 'e' || c == 'E')) ||
 		(t.isKw(KwMinus) && exprIsDig(c))
 }
 

@@ -59,7 +59,9 @@ function _prepare_model_equations(
     # (esm-spec §6.3), so there is no variable-level `expression` left to
     # synthesize an equation from — the list is already complete.
     equations = model.equations
-    equations = _normalize_indexed_observed_lhs(equations, model; vi_vars = vi_vars)
+    equations = _normalize_indexed_observed_lhs(
+        equations, model; vi_vars = vi_vars, index_sets = index_sets
+    )
     equations, folded_array_obs, live_alias_fold = _fold_elementwise_array_observeds(
         equations, model; index_sets, live_array_names, initial_conditions, derived_extents, derived_set_extents
     )

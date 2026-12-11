@@ -462,6 +462,43 @@ def faq_output_box(node: Any, index_sets: Any) -> list[tuple[int, int]] | None:
     return box
 
 
+def indexed_observed_extent_mismatch(
+    name: str, shape: list[str] | None, frame: Any, index_sets: Any
+) -> str | None:
+    """Describe a mismatch when both the declared array and FAQ are dense and static."""
+    if not shape or not index_sets:
+        return None
+    ranges = _slot(frame, "ranges", "ranges") or {}
+    indices = _slot(frame, "output_idx", "output_idx") or []
+    if len(indices) != len(shape):
+        return None
+    axes = list(shape)
+    for index in indices:
+        spec = ranges.get(index)
+        if isinstance(spec, Mapping):
+            if "from" not in spec or spec.get("of"):
+                return None
+            axes.append(spec["from"])
+    if any(_field(index_sets.get(axis), "kind") not in ("interval", "categorical") for axis in axes):
+        return None
+    declared = [index_set_extent(index_sets[axis]) for axis in shape]
+    if None in declared:
+        return None
+    try:
+        box = faq_output_box(frame, index_sets)
+    except ValueError:
+        return None
+    if not box or any(lo != 1 for lo, _ in box):
+        return None
+    produced = [hi for _, hi in box]
+    if produced == declared:
+        return None
+    return (
+        f"array_shape_mismatch: '{name}' declares extents {declared}, but its defining faq "
+        f"ranges over extents {produced} (esm-spec §6.3.1)"
+    )
+
+
 def cells_set(value: Any, extents: tuple[int, ...], index_sets: Any) -> list[int]:
     """The cells (0-based row-major offsets into a variable of ``extents``) an
     initial condition whose value side is ``value`` sets: the box of a ``faq``

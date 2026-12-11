@@ -153,16 +153,16 @@ _lower_broadcast_model(model::Model)::Model = map_expressions(_lower_broadcast, 
 # later, so its definitions are left exactly as authored.
 function _normalize_indexed_observed_lhs(
         eqs::Vector{Equation}, model::Model;
-        vi_vars::Set{String} = Set{String}()
+        vi_vars::Set{String} = Set{String}(), index_sets = nothing
     )
     observed_here = Set{String}(observed_unknowns(model))
     isempty(observed_here) && return eqs
     out = nothing
     for (i, eq) in enumerate(eqs)
         rewritten = if eq.lhs isa OpExpr && (eq.lhs::OpExpr).op == "index"
-            _rewrite_bare_index_observed_lhs(eq, model, observed_here, vi_vars)
+            _rewrite_bare_index_observed_lhs(eq, model, observed_here, vi_vars, index_sets)
         else
-            _rewrite_indexed_observed_lhs(eq, model, observed_here)
+            _rewrite_indexed_observed_lhs(eq, model, observed_here, index_sets)
         end
         if rewritten === nothing
             out === nothing || push!(out, eq)
@@ -174,11 +174,43 @@ function _normalize_indexed_observed_lhs(
     return out === nothing ? eqs : out
 end
 
+# An indexed observed definition covers the entire declared array. Compare
+# statically sized dense ranges before rewriting can erase its original frame.
+function _check_indexed_observed_extents(name, shape, frame::OpExpr, index_sets)
+    (_is_array_shape(shape) && index_sets !== nothing && frame.ranges !== nothing) || return
+    declared = Int[]
+    produced = Int[]
+    for (axis, symbol) in zip(shape, frame.output_idx)
+        target = get(index_sets, axis, nothing)
+        (target !== nothing && target.kind in ("interval", "categorical")) || return
+        push!(declared, _index_set_axis_len(target))
+        range = get(frame.ranges, symbol, nothing)
+        if range isa IndexSetRef && isempty(range.of)
+            source = get(index_sets, range.from, nothing)
+            (source !== nothing && source.kind in ("interval", "categorical")) || return
+            push!(produced, _index_set_axis_len(source))
+        elseif range isa AbstractVector && length(range) == 2 &&
+                range[1] == 1 && range[2] isa Integer
+            push!(produced, range[2])
+        else
+            return
+        end
+    end
+    produced == declared && return
+    throw(
+        TreeWalkError(
+            ERROR_CODES.ARRAY_SHAPE_MISMATCH,
+            "'$name' declares extents $declared, but its defining faq ranges over " *
+                "extents $produced (esm-spec §6.3.1)"
+        )
+    )
+end
+
 # One equation of the above: the rewritten `V ~ …` equation, or `nothing` when
 # this LHS is not the indexed-observed spelling (leave it exactly as authored).
 function _rewrite_indexed_observed_lhs(
         eq::Equation, model::Model,
-        observed_here::Set{String}
+        observed_here::Set{String}, index_sets
     )
     lhs = eq.lhs
     lhs isa OpExpr || return nothing
@@ -225,6 +257,7 @@ function _rewrite_indexed_observed_lhs(
     ranges === nothing && return nothing
     length(ranges) == length(syms) || return nothing
     all(s -> haskey(ranges, s), syms) || return nothing
+    _check_indexed_observed_extents(name, var.shape, shell, index_sets)
 
     rhs = eq.rhs
     rhs_free = free_variables(rhs)
@@ -259,7 +292,7 @@ end
 # subscript matches its binder in either spelling.
 function _rewrite_bare_index_observed_lhs(
         eq::Equation, model::Model,
-        observed_here::Set{String}, vi_vars::Set{String}
+        observed_here::Set{String}, vi_vars::Set{String}, index_sets
     )
     gather = eq.lhs::OpExpr
     isempty(gather.args) && return nothing
@@ -317,6 +350,7 @@ function _rewrite_bare_index_observed_lhs(
                 "(esm-spec §6.3.1)"
         )
     )
+    var === nothing || _check_indexed_observed_extents(name, var.shape, rhs::OpExpr, index_sets)
     return Equation(VarExpr(name), rhs; _comment = eq._comment)
 end
 

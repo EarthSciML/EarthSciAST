@@ -9,6 +9,7 @@ import type { EsmFile, Model, ReactionSystem } from './types.js'
 import { SCHEMA_VERSION, loadPath, loadString } from './parse.js'
 import { toJson } from './serialize.js'
 import { validate } from './validate.js'
+import { flatten, isReferenceStub } from './index.js'
 import { fixturesDir } from './test-helpers.js'
 import * as fs from 'node:fs/promises'
 import * as os from 'node:os'
@@ -43,6 +44,62 @@ describe('resolveSubsystemRefs', () => {
 
   afterEach(async () => {
     await fs.rm(tmpDir, { recursive: true, force: true })
+  })
+
+  it('refuses to flatten a top-level mount until it has been resolved', async () => {
+    const leaf = {
+      esm: SCHEMA_VERSION,
+      metadata: { name: 'leaf' },
+      models: {
+        Leaf: {
+          variables: { rate: { type: 'parameter', units: '1', default: 2 } },
+          equations: [],
+        },
+      },
+    }
+    await fs.writeFile(path.join(tmpDir, 'leaf.esm'), JSON.stringify(leaf))
+    const mount = path.join(tmpDir, 'mount.esm')
+    await fs.writeFile(
+      mount,
+      JSON.stringify({
+        esm: SCHEMA_VERSION,
+        metadata: { name: 'mount' },
+        models: { M: { ref: './leaf.esm' } },
+      }),
+    )
+    const file = loadPath(mount)
+    const stub = file.models!.M
+    expect(isReferenceStub(stub)).toBe(true)
+    expect(() => flatten(file)).toThrow(
+      expect.objectContaining({
+        code: 'unresolved_subsystem_ref',
+        details: { component: 'M', ref: './leaf.esm' },
+      }),
+    )
+
+    await resolveSubsystemRefs(file, tmpDir)
+    const resolved = file.models!.M
+    if (isReferenceStub(resolved)) throw new Error('mount was not resolved')
+    expect(resolved.variables.rate.default).toBe(2)
+    expect(flatten(file).parameters).toHaveProperty(['M.rate'])
+  })
+
+  it('refuses a nested mount instead of flattening a partial model', () => {
+    const file = loadString(
+      JSON.stringify({
+        esm: SCHEMA_VERSION,
+        metadata: { name: 'mount' },
+        models: {
+          M: { variables: {}, equations: [], subsystems: { S: { ref: './leaf.esm' } } },
+        },
+      }),
+    )
+    expect(() => flatten(file)).toThrow(
+      expect.objectContaining({
+        code: 'unresolved_subsystem_ref',
+        details: { component: 'M.S', ref: './leaf.esm' },
+      }),
+    )
   })
 
   it('does nothing for files with no refs', async () => {

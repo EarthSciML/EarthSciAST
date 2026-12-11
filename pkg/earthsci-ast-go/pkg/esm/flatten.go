@@ -3,6 +3,7 @@ package esm
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"slices"
@@ -782,6 +783,30 @@ func namespaceExprBound(expr Expression, prefix string, leaveAlone, subsystemKey
 		return expr
 	}
 
+	childBound := expressionBoundNames(node, bound)
+
+	out, _ := mapExprRefChildren(node, func(child Expression) (Expression, error) {
+		return namespaceExprBound(child, prefix, leaveAlone, subsystemKeys, locals, childBound), nil
+	})
+	if len(out.Join) > 0 && len(locals) > 0 {
+		// THIS node's own loop symbols, not childBound (which also holds
+		// enclosing nodes'). A join column resolves against this node's
+		// `ranges`, so its own binders are the exact shadowing set.
+		binders := make(map[string]bool, len(out.OutputIdx)+len(out.Ranges))
+		for _, s := range out.OutputIdx {
+			if name, ok := s.(string); ok {
+				binders[name] = true
+			}
+		}
+		for name := range out.Ranges {
+			binders[name] = true
+		}
+		out.Join = namespaceJoinNames(out.Join, binders, prefix, locals)
+	}
+	return out
+}
+
+func expressionBoundNames(node ExprNode, bound map[string]bool) map[string]bool {
 	// A node's loop symbols — its `output_idx` entries, `ranges` keys and an
 	// `integral`'s `var`, whatever its `op` — are local to its children and
 	// must not be namespaced. They are binder NAMES, not child expressions, so
@@ -805,25 +830,7 @@ func namespaceExprBound(expr Expression, prefix string, leaveAlone, subsystemKey
 		}
 	}
 
-	out, _ := mapExprRefChildren(node, func(child Expression) (Expression, error) {
-		return namespaceExprBound(child, prefix, leaveAlone, subsystemKeys, locals, childBound), nil
-	})
-	if len(out.Join) > 0 && len(locals) > 0 {
-		// THIS node's own loop symbols, not childBound (which also holds
-		// enclosing nodes'). A join column resolves against this node's
-		// `ranges`, so its own binders are the exact shadowing set.
-		binders := make(map[string]bool, len(out.OutputIdx)+len(out.Ranges))
-		for _, s := range out.OutputIdx {
-			if name, ok := s.(string); ok {
-				binders[name] = true
-			}
-		}
-		for name := range out.Ranges {
-			binders[name] = true
-		}
-		out.Join = namespaceJoinNames(out.Join, binders, prefix, locals)
-	}
-	return out
+	return childBound
 }
 
 // namespaceVariableUpdate namespaces the expression-bearing slots of a
@@ -3273,12 +3280,8 @@ func assembleSystem(file *ESMFile, components map[string]*componentSystem, order
 	return flat, nil
 }
 
-// namespaceEvents collects the components' events into flat, dot-namespacing
-// variable references where they unambiguously match a known flattened variable.
-//
-// The events are walked component by component (models then reaction systems, in
-// document order), discrete events before continuous ones within a component —
-// the same flat aggregation the other bindings expose as `EsmFile.events`.
+// namespaceEvents collects the components' events in document order,
+// resolving references in the scope of the model or subsystem that owns them.
 func namespaceEvents(file *ESMFile, flat *FlattenedSystem) {
 	bare := map[string]Expression{}
 	for _, table := range [][]FlattenedVariable{flat.StateVariables, flat.Parameters} {
@@ -3326,17 +3329,34 @@ func namespaceEvents(file *ESMFile, flat *FlattenedSystem) {
 		}
 	}
 
-	appendEvents := func(discrete []DiscreteEvent, continuous []ContinuousEvent) {
+	appendEvents := func(owner string, discrete []DiscreteEvent, continuous []ContinuousEvent) {
+		if len(discrete) == 0 && len(continuous) == 0 {
+			return
+		}
+		scope := maps.Clone(bare)
+		prefix := owner + "."
+		for gone, survivor := range flat.Metadata.MergedVariableRenames {
+			if local, ok := strings.CutPrefix(gone, prefix); ok {
+				scope[local] = survivor
+			}
+		}
+		for _, table := range [][]FlattenedVariable{flat.StateVariables, flat.Parameters, flat.ObservedVariables} {
+			for _, variable := range table {
+				if local, ok := strings.CutPrefix(variable.Name, prefix); ok {
+					scope[local] = variable.Name
+				}
+			}
+		}
 		for _, de := range discrete {
 			out := de
-			out.Affects = namespaceAffects(de.Affects, bare)
+			out.Affects = namespaceAffects(de.Affects, scope)
 			// A `condition` trigger names variables the same way an affect RHS
 			// does, so it follows the same registry. (The corpus does not pin
 			// this — it records only an event's name, conditions and affects —
 			// but a trigger left un-namespaced references a variable the
 			// flattened system no longer declares.)
 			if de.Trigger.Type == "condition" && de.Trigger.Expression != nil {
-				out.Trigger.Expression = substituteExpr(de.Trigger.Expression, bare)
+				out.Trigger.Expression = namespaceEventExpr(de.Trigger.Expression, scope)
 			}
 			flat.DiscreteEvents = append(flat.DiscreteEvents, out)
 		}
@@ -3344,24 +3364,40 @@ func namespaceEvents(file *ESMFile, flat *FlattenedSystem) {
 			out := ce
 			conditions := make([]Expression, len(ce.Conditions))
 			for i, c := range ce.Conditions {
-				conditions[i] = substituteExpr(c, bare)
+				conditions[i] = namespaceEventExpr(c, scope)
 			}
 			out.Conditions = conditions
-			out.Affects = namespaceAffects(ce.Affects, bare)
+			out.Affects = namespaceAffects(ce.Affects, scope)
 			if ce.AffectNeg != nil {
-				out.AffectNeg = namespaceAffects(ce.AffectNeg, bare)
+				out.AffectNeg = namespaceAffects(ce.AffectNeg, scope)
 			}
 			flat.ContinuousEvents = append(flat.ContinuousEvents, out)
 		}
 	}
 
+	var modelEvents func(Model, string, string)
+	modelEvents = func(model Model, owner, pointer string) {
+		appendEvents(owner, model.DiscreteEvents, model.ContinuousEvents)
+		for _, key := range orderedKeys(model.Subsystems, file.declarationOrder(pointer+"/subsystems")) {
+			if child, ok := decodeSubsystemAs[Model](model.Subsystems[key]); ok {
+				modelEvents(child, owner+"."+key, pointer+"/subsystems/"+key)
+			}
+		}
+	}
+	var reactionEvents func(ReactionSystem, string, string)
+	reactionEvents = func(system ReactionSystem, owner, pointer string) {
+		appendEvents(owner, system.DiscreteEvents, system.ContinuousEvents)
+		for _, key := range orderedKeys(system.Subsystems, file.declarationOrder(pointer+"/subsystems")) {
+			if child, ok := decodeSubsystemAs[ReactionSystem](system.Subsystems[key]); ok {
+				reactionEvents(child, owner+"."+key, pointer+"/subsystems/"+key)
+			}
+		}
+	}
 	for _, name := range orderedKeys(file.Models, file.declarationOrder("/models")) {
-		m := file.Models[name]
-		appendEvents(m.DiscreteEvents, m.ContinuousEvents)
+		modelEvents(file.Models[name], name, "/models/"+name)
 	}
 	for _, name := range orderedKeys(file.ReactionSystems, file.declarationOrder("/reaction_systems")) {
-		rs := file.ReactionSystems[name]
-		appendEvents(rs.DiscreteEvents, rs.ContinuousEvents)
+		reactionEvents(file.ReactionSystems[name], name, "/reaction_systems/"+name)
 	}
 }
 
@@ -3377,7 +3413,16 @@ func namespaceAffects(affects []AffectEquation, bare map[string]Expression) []Af
 		if ns, ok := bare[lhs].(string); ok {
 			lhs = ns
 		}
-		out[i] = AffectEquation{LHS: lhs, RHS: substituteExpr(affect.RHS, bare)}
+		out[i] = AffectEquation{LHS: lhs, RHS: namespaceEventExpr(affect.RHS, bare)}
+	}
+	return out
+}
+
+// namespaceEventExpr applies the event's coupling-aware renames to free names.
+func namespaceEventExpr(expr Expression, renames map[string]Expression) Expression {
+	out, err := substituteRec(expr, renames, nil, "", map[string]bool{})
+	if err != nil {
+		return expr
 	}
 	return out
 }

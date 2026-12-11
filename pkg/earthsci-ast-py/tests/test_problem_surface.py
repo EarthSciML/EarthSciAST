@@ -136,10 +136,17 @@ def test_canonical_tolerance_defaults() -> None:
     assert "t_eval" not in sig.parameters
 
 
-def test_saveat_names_the_output_times() -> None:
+@pytest.mark.parametrize(
+    "saveat,want",
+    [
+        ([0.0, 1.0, 2.0, 4.0], [0.0, 1.0, 2.0, 4.0]),
+        ([1.0], [1.0]),
+        (1.5, [0.0, 1.5, 3.0, 4.0]),
+    ],
+)
+def test_saveat_names_the_output_times(saveat, want) -> None:
     prob = esm_problem(_decay_file(k=0.5), (0.0, 4.0), u0={"A": 2.0})
-    want = [0.0, 1.0, 2.0, 4.0]
-    sol = solve(prob, saveat=want, reltol=TEST_RELTOL, abstol=TEST_ABSTOL)
+    sol = solve(prob, saveat=saveat, reltol=TEST_RELTOL, abstol=TEST_ABSTOL)
     np.testing.assert_allclose(sol.t, want)
     np.testing.assert_allclose(sol["Decay.A"], [2.0 * math.exp(-0.5 * t) for t in want], rtol=1e-6)
 

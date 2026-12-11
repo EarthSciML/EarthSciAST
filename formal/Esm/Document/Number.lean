@@ -101,10 +101,11 @@ def parseNat (input : List Char) : Option (Nat × List Char) :=
   let p := readDigits input
   if p.1 = [] then none else some (digitsVal p.1, p.2)
 
-/-- An integer token: an optional `-`, then digits. -/
+/-- An integer token: an optional sign, then digits. -/
 def parseInt (input : List Char) : Option (Int × List Char) :=
   match input with
   | '-' :: r => (parseNat r).map fun p => (-(p.1 : Int), p.2)
+  | '+' :: r => (parseNat r).map fun p => ((p.1 : Int), p.2)
   | _ => (parseNat input).map fun p => ((p.1 : Int), p.2)
 
 theorem parseNat_print (n : Nat) (rest : List Char) (hr : NoDigit rest) :
@@ -128,13 +129,15 @@ theorem parseInt_print (z : Int) (rest : List Char) (hr : NoDigit rest) :
   split
   · simp only [List.cons_append, parseInt, parseNat_print _ _ hr, Option.map_some]
     congr 2; omega
-  · obtain ⟨c, t, ht, -, hc, -⟩ := printNat_head z.natAbs
+  · obtain ⟨c, t, ht, hd, hc, -⟩ := printNat_head z.natAbs
+    have hplus : c ≠ '+' := by rintro rfl; exact (by decide : Char.isDigit '+' ≠ true) hd
     have hp := parseNat_print z.natAbs rest hr
     rw [ht] at hp ⊢
     simp only [List.cons_append] at hp ⊢
     rw [parseInt]
     · simp only [hp, Option.map_some]; congr 2; omega
     · intro r h; cases h; exact hc rfl
+    · intro r h; cases h; exact hplus rfl
 
 /-! ## Decimals -/
 
@@ -165,34 +168,35 @@ def mkDec (neg : Bool) (ds : List Nat) (e10 : Int) : JNum :=
   let core := ((ds.dropWhile (· == 0)).reverse.dropWhile (· == 0)).reverse
   .dec neg core (e10 - lead)
 
-/-- After the fraction digits of a decimal: an optional `e` exponent. -/
+/-- After the mantissa: an optional `e` or `E` exponent. -/
 def finishDec (neg : Bool) (ds : List Nat) (e10 : Int) (r : List Char) :
     Option (JNum × List Char) :=
   match r with
-  | 'e' :: r4 => (parseInt r4).map fun x => (mkDec neg ds (e10 + x.1), x.2)
+  | 'e' :: r4 | 'E' :: r4 => (parseInt r4).map fun x => (mkDec neg ds (e10 + x.1), x.2)
   | _ => some (mkDec neg ds e10, r)
 
 theorem finishDec_noE (neg : Bool) (ds : List Nat) (e10 : Int) (r : List Char)
-    (h : ∀ c ∈ r.head?, c ≠ 'e') : finishDec neg ds e10 r = some (mkDec neg ds e10, r) := by
+    (h : ∀ c ∈ r.head?, c ≠ 'e' ∧ c ≠ 'E') :
+    finishDec neg ds e10 r = some (mkDec neg ds e10, r) := by
   cases r with
   | nil => rfl
   | cons c t =>
-    unfold finishDec; split
-    · rename_i h'; simp at h'; exact absurd h'.1 (h c rfl)
-    · rfl
+    obtain ⟨he, hE⟩ := h c rfl
+    simp [finishDec, he, hE]
 
-/-- After the integer digits `ip`: a `.` and fraction digits make a decimal, anything
-else ends an integer. -/
+/-- After the integer digits `ip`: a fraction or an exponent makes a decimal,
+anything else ends an integer. -/
 def afterInt (neg : Bool) (ip : List Nat) (r : List Char) : Option (JNum × List Char) :=
   match r with
   | '.' :: r2 =>
     let q := readDigits r2
     if q.1 = [] then none else finishDec neg (ip ++ q.1) (ip.length - 1) q.2
+  | 'e' :: _ | 'E' :: _ => finishDec neg ip (ip.length - 1) r
   | _ => some (.int (if neg then -(digitsVal ip : Int) else digitsVal ip), r)
 
-/-- A number token as written: `-`?, digits with no leading zero, then either nothing
-(an integer) or `.`, digits, and an optional `e` exponent (a decimal). Not yet in
-canonical form (see `parse`). -/
+/-- A number token as written: `-`?, digits with no leading zero, an optional
+fraction, and an optional exponent starting with `e` or `E` and allowing either
+sign. Not yet in canonical form (see `parse`). -/
 def parseRaw (input : List Char) : Option (JNum × List Char) :=
   let s : Bool × List Char := match input with
     | '-' :: r => (true, r)
@@ -240,20 +244,19 @@ theorem canonize_wf (n : JNum) (hn : n.WF) : canonize n = n := by
     | none => rfl
     | some z => simp [hz z h]
 
-theorem afterInt_noDot (neg : Bool) (ip : List Nat) (r : List Char)
-    (h : ∀ c ∈ r.head?, c ≠ '.') :
+theorem afterInt_stop (neg : Bool) (ip : List Nat) (r : List Char)
+    (h : ∀ c ∈ r.head?, c ≠ '.' ∧ c ≠ 'e' ∧ c ≠ 'E') :
     afterInt neg ip r = some (.int (if neg then -(digitsVal ip : Int) else digitsVal ip), r) := by
   cases r with
   | nil => rfl
   | cons c t =>
-    unfold afterInt; split
-    · rename_i h'; simp at h'; exact absurd h'.1 (h c rfl)
-    · rfl
+    obtain ⟨hd, he, hE⟩ := h c rfl
+    simp [afterInt, hd, he, hE]
 
-/-- What may follow a number token: anything that does not start with a digit, `.` or
-`e`. -/
+/-- What may follow a number token: anything that does not start with a digit,
+`.`, `e` or `E`. -/
 def NumStop (rest : List Char) : Prop :=
-  ∀ c ∈ rest.head?, c.isDigit = false ∧ c ≠ '.' ∧ c ≠ 'e'
+  ∀ c ∈ rest.head?, c.isDigit = false ∧ c ≠ '.' ∧ c ≠ 'e' ∧ c ≠ 'E'
 
 theorem NumStop.noDigit {rest : List Char} (h : NumStop rest) : NoDigit rest :=
   fun c hc => (h c hc).1
@@ -351,20 +354,20 @@ theorem parseRaw_print (n : JNum) (rest : List Char) (hn : n.WF) (hr : NumStop r
     parseRaw (print n ++ rest) = some (n, rest) := by
   cases n with
   | int z =>
-    -- An integer: digits not followed by `.`.
+    -- An integer: digits followed by neither a point nor an exponent.
     obtain ⟨h1, h2, h3⟩ := natDigits_spec z.natAbs
-    have hnd : ∀ c ∈ rest.head?, c ≠ '.' := fun c hc => (hr c hc).2.1
+    have hnd : ∀ c ∈ rest.head?, c ≠ '.' ∧ c ≠ 'e' ∧ c ≠ 'E' := fun c hc => (hr c hc).2
     have key := fun neg => parse_digits neg (natDigits z.natAbs) rest h1 h2
       (leadZero_natDigits _) hr.noDigit
     simp only [print, printInt, printNat]
     split
     · have k := key true
-      rw [afterInt_noDot _ _ _ hnd, h3] at k
+      rw [afterInt_stop _ _ _ hnd, h3] at k
       simp only [ite_true, List.cons_append, List.nil_append] at k
       simp only [List.cons_append]
       rw [k]; congr 3; omega
     · have k := key false
-      rw [afterInt_noDot _ _ _ hnd, h3] at k
+      rw [afterInt_stop _ _ _ hnd, h3] at k
       simp only [Bool.false_eq_true, ite_false, List.nil_append] at k
       rw [k]; congr 3; omega
   | dec neg ds e10 =>
