@@ -256,7 +256,7 @@ pub fn parse_math(
             at,
         });
     }
-    checked(e, found, format).map_err(|d| MathError {
+    checked(e, found, format, text).map_err(|d| MathError {
         code: d.code,
         message: d.message,
         at: None,
@@ -281,7 +281,7 @@ pub fn parse_markdown(text: &str) -> Result<serde_json::Value, DiagnosticError> 
 ///
 /// # Errors
 ///
-/// As [`parse_markdown`].
+/// As [`parse_markdown`], with the line and column of malformed Typst constructs.
 pub fn parse_typst(text: &str) -> Result<serde_json::Value, DiagnosticError> {
     read(text, DocumentFormat::Typst)
 }
@@ -335,7 +335,7 @@ pub fn parse_document_with_sources(
         Some((d, s)) => (Some(d), s),
         None => (None, Vec::new()),
     };
-    let doc = checked(doc, found, format)?;
+    let doc = checked(doc, found, format, text)?;
     let spans = spans
         .into_iter()
         .map(|(pointer, span)| ConstructSource { pointer, span })
@@ -348,7 +348,7 @@ fn read(text: &str, format: DocumentFormat) -> Result<serde_json::Value, Diagnos
         DocumentFormat::Markdown => source::parse_md(text),
         DocumentFormat::Typst => source::parse_typ(text),
     });
-    checked(doc, found, format)
+    checked(doc, found, format, text)
 }
 
 /// The document a read returned, as a `serde_json` value, or the refusal.
@@ -356,6 +356,7 @@ fn checked(
     doc: Option<json::Json>,
     found: limits::Findings,
     format: DocumentFormat,
+    text: &str,
 ) -> Result<serde_json::Value, DiagnosticError> {
     let too_deep = found.too_deep
         || doc
@@ -379,7 +380,7 @@ fn checked(
                 number::print(&n).into_iter().collect::<String>()
             ),
         }),
-        None => Err(refusal(found.removed_op, format)),
+        None => Err(refusal(found, format, text)),
     }
 }
 
@@ -387,8 +388,8 @@ fn checked(
 /// bad input alike; the code comes from the specification: a removed operator
 /// the math writes in the call form or the escape form is refused by name
 /// (CONFORMANCE §7.1), everything else is a parse error.
-fn refusal(removed_op: Option<&str>, format: DocumentFormat) -> DiagnosticError {
-    match removed_op {
+fn refusal(found: limits::Findings, format: DocumentFormat, text: &str) -> DiagnosticError {
+    match found.removed_op {
         Some(op) => DiagnosticError {
             code: codes::REMOVED_OP,
             message: format!("`{op}` was removed from the format (esm-spec §4.2)"),
@@ -397,7 +398,7 @@ fn refusal(removed_op: Option<&str>, format: DocumentFormat) -> DiagnosticError 
             code: codes::PARSE_ERROR,
             message: match format {
                 DocumentFormat::Markdown => "not an ESM Markdown document".to_string(),
-                DocumentFormat::Typst => "not an ESM Typst document".to_string(),
+                DocumentFormat::Typst => source::typst_doc::refusal(text, found.source_error),
             },
         },
     }
@@ -421,6 +422,103 @@ mod tests {
     fn code(r: Result<serde_json::Value, DiagnosticError>) -> (&'static str, String) {
         let e = r.expect_err("refused");
         (e.code, e.message)
+    }
+
+    #[test]
+    fn typst_source_refusals_locate_the_construct() {
+        let prologue = "#import \"@preview/esm:0.1.0\": *\n#show: esm-document.with(esm: \"2.0.0\", name: \"p\")\n";
+        let declaration = r#"#var($italic("x")$, description: "é\_b", shape: (), units: "1")"#;
+        let source = format!("{prologue}#model(\"M\")\n{declaration}\n$ italic(\"x\") = 1 $\n");
+        let source = format!("\u{feff}{}", source.replace('\n', "\r\n"));
+        let declaration_column = declaration.chars().position(|c| c == '\\').unwrap() + 1;
+        let error = parse_typst(&source).unwrap_err();
+        assert_eq!(error.code, codes::PARSE_ERROR);
+        assert!(
+            error.message.starts_with(&format!(
+                "line 4, column {declaration_column}: invalid string escape"
+            )),
+            "{error}"
+        );
+        let sourced_error =
+            parse_document_with_sources(&source, DocumentFormat::Typst).unwrap_err();
+        assert_eq!(sourced_error.message, error.message);
+        let cli_error =
+            crate::document_json_text(&source, std::path::Path::new("p.typ")).unwrap_err();
+        assert!(cli_error.to_string().contains(&error.message));
+        assert!(parse_typst(&source.replace(r"\_", "_")).is_ok());
+
+        for (body, location, why) in [
+            (
+                "#esm-block(\"index_sets\", (lev: (size: 3, kind: \"interval\")))\n",
+                "line 3, column 1",
+                "dictionary keys in code-point order",
+            ),
+            (
+                "#esm-block(\"index_sets\", (lev: (kind: \"interval\", size: N + 1)))\n",
+                "line 3, column 57",
+                "expected a Typst value",
+            ),
+            (
+                "#model(\"M\")\n#var($x$)\n$ x = $\n",
+                "line 5, column 1",
+                "valid ESM equation",
+            ),
+            (
+                "#model(\"M\")\n#var($x$)\n$ x = 1, i in C $\n",
+                "line 5, column 1",
+                "valid ESM equation",
+            ),
+            (
+                "#model(\"M\")\n#var($x$)\n$ x_i = lr([sum x_(i - 1)])_(i in C), j in C $\n",
+                "line 5, column 1",
+                "valid ESM equation",
+            ),
+            (
+                "#description[one]\n#description[two]\n",
+                "line 4, column 1",
+                "at most one description",
+            ),
+            (
+                "#model(\"M\")\n#var($x$)\n#model(\"M\")\n",
+                "line 5, column 1",
+                "unique component name",
+            ),
+        ] {
+            let error = parse_typst(&format!("{prologue}{body}")).unwrap_err();
+            assert_eq!(error.code, codes::PARSE_ERROR);
+            assert!(
+                error.message.starts_with(location) && error.message.contains(why),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn typst_reports_the_second_named_argument() {
+        let import = r#"#import "@preview/esm:0.1.0": *"#;
+        let header = r#"#show: esm-document.with(esm: "2.0.0", name: "p")"#;
+        let duplicate_header = r#"#show: esm-document.with(esm: "2.0.0", name: "p", name: "q")"#;
+        let declaration = r#"#var($x$, units: "1", units: "1")"#;
+        let cases = [
+            (
+                format!("{import}\n{duplicate_header}\n"),
+                2,
+                duplicate_header.rfind("name:").unwrap() + 1,
+            ),
+            (
+                format!("{import}\n{header}\n#model(\"M\")\n{declaration}\n$ x = 1 $\n"),
+                4,
+                declaration.rfind("units:").unwrap() + 1,
+            ),
+        ];
+        for (source, line, column) in cases {
+            let error = parse_typst(&source).unwrap_err();
+            assert_eq!(error.code, codes::PARSE_ERROR);
+            assert_eq!(
+                error.message,
+                format!("line {line}, column {column}: expected a unique named argument")
+            );
+        }
     }
 
     fn math_code(r: Result<serde_json::Value, MathError>) -> (&'static str, String) {
