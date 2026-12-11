@@ -115,14 +115,16 @@ end
 
 # Counted folds that can be represented as a rectangular term-by-lane box.
 # Gather subscripts still resolve with the regular host gather machinery.
+# A computed constant gather needs the scalar walk's subscript lowering.
 # Every other leaf reuses the existing batch walk; nested folds keep their
 # own frame and are emitted through the ordinary path.
-function _de_batch_rectangular(b::_E._OopBatchNode)::Bool
+function _de_batch_rectangular(ctx::_DECtx, b::_E._OopBatchNode)::Bool
+    b.kind === _E._NK_CONST_GATHER && return _de_bstatic(ctx, b)
     b.kind in (
         _E._NK_LITERAL, _E._NK_STATE, _E._NK_PARAM, _E._NK_TIME, _E._NK_PARAM_GATHER,
-        _E._NK_LOOPVAR, _E._NK_CONST_GATHER, _E._NK_STATE_GATHER, _E._NK_OP,
+        _E._NK_LOOPVAR, _E._NK_STATE_GATHER, _E._NK_OP,
     ) || return false
-    return all(_de_batch_rectangular, b.children)
+    return all(child -> _de_batch_rectangular(ctx, child), b.children)
 end
 
 # Resolve one rectangular column through the same loop bindings as an
@@ -190,7 +192,7 @@ function _de_batch_counted(
     n = length(terms)
     _de_counted_box_fits(ctx, L, n) || return nothing
     body = only(b.children)
-    _de_batch_rectangular(body) || return nothing
+    _de_batch_rectangular(ctx, body) || return nothing
     previous = copy(ctx.counters)
     rectangular = try
         _de_batch_rectangular_body(ctx, body, b, L, terms)
