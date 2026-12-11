@@ -457,6 +457,37 @@ fn a_reaction_rate_with_incompatible_operands_fails_structural_validation() {
     assert_eq!(error.code.as_str(), "unit_inconsistency");
 }
 
+#[test]
+fn a_nested_reaction_rate_reports_its_dimensional_mismatch() {
+    use serde_json::{Value, json};
+
+    let source = include_str!("../../../tests/invalid/units_reaction_rate_expression_mismatch.esm");
+    let mut doc: Value = serde_json::from_str(source).unwrap();
+    let leaf = doc["reaction_systems"]["M"].take();
+    doc["reaction_systems"]["M"] = json!({
+        "species": {},
+        "parameters": {},
+        "reactions": [],
+        "subsystems": {
+            "Outer": {
+                "species": {},
+                "parameters": {},
+                "reactions": [],
+                "subsystems": {"Leaf": leaf}
+            }
+        }
+    });
+    let result = validate(&load_string(&doc.to_string()).unwrap());
+    assert!(
+        result.structural_errors.iter().any(|error| {
+            error.path == "/reaction_systems/M/subsystems/Outer/subsystems/Leaf/reactions/0"
+                && error.code.as_str() == "unit_inconsistency"
+        }),
+        "{:?}",
+        result.structural_errors
+    );
+}
+
 /// Test event variable undeclared errors.
 ///
 /// This binding rejects undeclared event variables at LOAD time (after

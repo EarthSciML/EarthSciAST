@@ -4610,7 +4610,17 @@ pub(crate) fn validate_reaction_system(
     }
 
     // Stoichiometric rate-dimension check (spec §7.4).
-    validate_reaction_rate_units(esm_file, rs_name, rs, document_units, errors);
+    let operator_component = format!("reaction_systems.{rs_name}");
+    for node in component_tree(rs, rs_name, &rs_path, TreeOrder::Sorted) {
+        validate_reaction_rate_units(
+            esm_file,
+            &operator_component,
+            &node.pointer,
+            node.component,
+            document_units,
+            errors,
+        );
+    }
 }
 
 /// Enforce the mass-action dimensional constraint from spec §7.4: rate
@@ -4627,7 +4637,8 @@ pub(crate) fn validate_reaction_system(
 /// subsystems, then the document's top-level systems.
 fn validate_reaction_rate_units(
     esm_file: &EsmFile,
-    rs_name: &str,
+    operator_component: &str,
+    rs_path: &str,
     rs: &crate::ReactionSystem,
     document_units: &HashMap<String, Unit>,
     errors: &mut Vec<StructuralError>,
@@ -4667,7 +4678,7 @@ fn validate_reaction_rate_units(
     parse_failures.sort();
     for (kind, name, units) in parse_failures {
         errors.push(StructuralError {
-            path: format!("/reaction_systems/{rs_name}/{kind}/{name}"),
+            path: format!("{rs_path}/{kind}/{name}"),
             code: StructuralErrorCode::UnitParseError,
             message: format!("Unit string '{units}' is not a recognised unit"),
             details: serde_json::json!({
@@ -4678,12 +4689,12 @@ fn validate_reaction_rate_units(
     }
 
     let env = ComponentUnitEnv::new(env, rs, document_units).with_operators(
-        crate::units::OperatorUnits::of_component(esm_file, &format!("reaction_systems.{rs_name}")),
+        crate::units::OperatorUnits::of_component(esm_file, operator_component),
     );
     let time = Unit::base(crate::units::Dimension::Time, 1, 1.0);
 
     for (rxn_idx, reaction) in rs.reactions.iter().enumerate() {
-        let rxn_path = format!("/reaction_systems/{rs_name}/reactions/{rxn_idx}");
+        let rxn_path = format!("{rs_path}/reactions/{rxn_idx}");
         let reaction_label = reaction
             .id
             .as_deref()
