@@ -975,7 +975,7 @@ function describeCoupling(entry: CouplingEntry): string {
     case 'callback':
       return `callback(${String(e.callback_id)})`
     case 'event':
-      return `event(${String(e.name ?? 'unnamed')}, ${String(e.event_type)})`
+      return `event(${String(e.name || 'unnamed')}, ${String(e.event_type)})`
     default:
       // `operator_apply` is not in the 1.0.0 `CouplingEntry` union, but the
       // metadata slot for it is normative (step 4 records it as an opaque
