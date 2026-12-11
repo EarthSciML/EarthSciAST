@@ -1247,8 +1247,8 @@ def simulate_states(
     are identical with or without it).
 
     ``providers`` uses the same bindings as ``esm_problem``. When a provider
-    discovers a shape extent, ``source`` allows the build to bind its
-    metaparameter on load. A typed ``file`` must already have its extents bound.
+    discovers a shape extent, ``source`` gives the original document path so
+    the build can bind its metaparameter before loading closes it.
 
     ``cse`` is forwarded too. It is the right-hand-side build's
     common-subexpression elimination, and it is a knob rather than a constant
@@ -1259,6 +1259,8 @@ def simulate_states(
     uses_provider_extents = any(
         getattr(provider, "extent_metaparameter", None) for provider in (providers or {}).values()
     )
+    if uses_provider_extents and source is None:
+        raise RuntimeError("provide the document path for inline tests with provider-bound extents")
     prob = esm_problem(
         source if source is not None and uses_provider_extents else file,
         tspan,
