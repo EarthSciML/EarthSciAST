@@ -218,6 +218,20 @@ end
         _cgk_differential(_cgk_const_coef_model(N), ics; const_arrays = Dict("K" => K))
     end
 
+    @testset "compact periodic const coefficient" begin
+        N = 531
+        values = [1.0, 2.0, 1.0, -0.0]
+        K = [values[mod1(k, length(values))] for k in 1:N]
+        @test isequal(ESM._cg_periodic_table(K), values)
+        different_sign = copy(K)
+        different_sign[400] = 0.0
+        @test ESM._cg_periodic_table(different_sign) === different_sign
+        ics = Dict("u[$k]" => sin(0.5k) for k in 1:N)
+        _cgk_differential(
+            _cgk_const_coef_model(N), ics; const_arrays = Dict("K" => K), jacobian = false
+        )
+    end
+
     @testset "lazy guards over singular ops" begin
         # Half the cells sit OUT of log/sqrt domain — the lazy reference never
         # evaluates the singular op there, and neither may the emitted ternary.
