@@ -785,6 +785,18 @@ fn resolve_side(
         }));
     }
     if let Some(shape) = var_shapes.get(key)
+        && shape.len() != 1
+    {
+        return Err(CompileError::UnsupportedFeatureError {
+            feature: "value-equality join over data-derived columns".to_string(),
+            message: format!(
+                "join key column '{key}' has rank {}; `join.on` requires a 1-D data column \
+                 (RFC semiring-faq-unified-ir §5.3)",
+                shape.len()
+            ),
+        });
+    }
+    if let Some(shape) = var_shapes.get(key)
         && let [axis] = shape.as_slice()
     {
         let sym =
@@ -1675,6 +1687,28 @@ mod tests {
             node.filter.is_none(),
             "a degenerate positional join adds no filter"
         );
+    }
+
+    #[test]
+    fn rejects_nonvector_join_columns_on_either_side() {
+        for shape in [vec![], vec!["src".into(), "singleton".into()]] {
+            let rank = shape.len();
+            let shapes = HashMap::from([("row_key".into(), shape)]);
+            for pair in [["row_key", "src"], ["src", "row_key"]] {
+                let join = vec![JoinClause {
+                    on: vec![pair.map(String::from)],
+                    ..Default::default()
+                }];
+                let mut expr = agg_with_join(join, vec!["src", "fuel"]);
+                let error = lower_expr_joins(&mut expr, &HashMap::new(), &shapes).unwrap_err();
+                let message = error.to_string();
+                assert!(
+                    message.contains(&format!("'row_key' has rank {rank}")),
+                    "{message}"
+                );
+                assert!(message.contains("requires a 1-D data column"), "{message}");
+            }
+        }
     }
 
     #[test]
