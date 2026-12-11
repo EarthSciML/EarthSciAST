@@ -71,7 +71,7 @@ fn nested_template_binding_uses_named_faq_range() {
             assert_eq!(got.as_slice().unwrap(), expected, "{compiler:?}");
         }
     };
-    // An array scale triggers the lift; a scalar scale keeps the whole-array call.
+    // Both the referenced and inline FAQ supply named output axes to the lift.
     check(&doc, &[1.0, 6.0, 9.0, 4.0]);
     let mut inline = doc.clone();
     let model = &mut inline["models"]["M"];
@@ -79,6 +79,29 @@ fn nested_template_binding_uses_named_faq_range() {
     faq["ranges"]["g"]["from"] = json!("points");
     model["equations"][0]["rhs"]["bindings"]["values"] = faq;
     check(&inline, &[1.0, 6.0, 9.0, 4.0]);
+
+    let mut inferred = doc.clone();
+    inferred["index_sets"]["columns"] = json!({"kind": "interval", "size": 2});
+    let variables = &mut inferred["models"]["M"]["variables"];
+    variables["scale"]["shape"] = json!(["columns"]);
+    variables["scale"]["default"] = json!([2, 4]);
+    variables["out"].as_object_mut().unwrap().remove("shape");
+    for compiler in [Compiler::Native, Compiler::Interpreter] {
+        let options = ProblemOptions {
+            compiler: Some(compiler),
+            ..Default::default()
+        };
+        let problem = esm_problem(&inferred, (0.0, 0.0), options)
+            .unwrap_or_else(|err| panic!("{compiler:?}: {err}"));
+        let got = observed_field(&problem, "M.out").expect("observed field");
+        assert_eq!(got.shape(), &[2, 4], "{compiler:?}");
+        let expected = [[1.0, 3.0, 3.0, 1.0], [2.0, 6.0, 6.0, 2.0]];
+        for (column, values) in expected.iter().enumerate() {
+            for (point, &value) in values.iter().enumerate() {
+                assert_eq!(got[[column, point]], value, "{compiler:?}");
+            }
+        }
+    }
 
     doc["models"]["M"]["equations"][0]["rhs"]["bindings"]["scale"] = json!(2);
     check(&doc, &[1.0, 3.0, 3.0, 1.0]);
