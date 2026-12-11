@@ -286,7 +286,7 @@ end
 
     @testset "substitute_in_equations rewrites expression trees" begin
         m = _make_model()  # D(x) = 2*x
-        bindings = Dict{String, ESS.ASTExpr}("x" => NumExpr(42.0))
+        bindings = Dict("x" => NumExpr(42.0))
         m2 = substitute_in_equations(m, bindings)
 
         @test length(m2.equations) == 1

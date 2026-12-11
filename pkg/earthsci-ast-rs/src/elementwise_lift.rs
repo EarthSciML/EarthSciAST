@@ -42,7 +42,7 @@ use indexmap::IndexMap;
 use serde_json::Value;
 
 use crate::binders::Binders;
-use crate::operator_refs::APPLY_OP;
+use crate::operator_refs::{APPLY_OP, Frame, OperatorRegistry};
 use crate::types::{Expr, ExpressionNode, Model, RangeSpec};
 
 /// A parameter's role in its definition's body.
@@ -87,6 +87,7 @@ type ParamsBody = Rc<(Vec<String>, Expr)>;
 /// and the registry the cellwise variants it makes are added to.
 pub(crate) struct EwContext<'r> {
     registry: &'r mut IndexMap<String, Value>,
+    operators: Option<OperatorRegistry>,
     bodies: HashMap<String, Option<ParamsBody>>,
     roles: HashMap<String, Rc<EwRoles>>,
     names: HashMap<String, Rc<HashSet<String>>>,
@@ -128,11 +129,41 @@ impl<'r> EwContext<'r> {
     pub(crate) fn new(registry: &'r mut IndexMap<String, Value>) -> Self {
         EwContext {
             registry,
+            operators: None,
             bodies: HashMap::new(),
             roles: HashMap::new(),
             names: HashMap::new(),
             cellwise: HashMap::new(),
         }
+    }
+
+    /// The output axes of a named-range FAQ, directly or through a reference.
+    /// Resolve range parameters in the call's frame while keeping the call intact.
+    fn faq_axes(&mut self, node: &ExpressionNode) -> Option<Vec<String>> {
+        let (root, frame);
+        let node = if node.op == APPLY_OP {
+            let registry = self
+                .operators
+                .get_or_insert_with(|| OperatorRegistry::from_json(self.registry.iter()));
+            (root, frame) = registry.denoted_root(node, &Frame::root())?;
+            let Expr::Operator(root) = &root else {
+                return None;
+            };
+            root.as_ref()
+        } else {
+            frame = Frame::root();
+            node
+        };
+        if !crate::faq::is_faq_op(&node.op) || is_reduction(node) {
+            return None;
+        }
+        crate::structural::producer_index_sets(node)?
+            .into_iter()
+            .map(|axis| match frame.leaf(&axis).0 {
+                Expr::Variable(name) => Some(name),
+                _ => None,
+            })
+            .collect()
     }
 
     /// The parameters and typed body of `name`.
@@ -439,6 +470,7 @@ impl<'r> EwContext<'r> {
         }
         if !self.registry.contains_key(&vn) {
             self.registry.insert(vn.clone(), decl);
+            self.operators = None;
         }
         let res = (vn, Rc::new(m));
         self.cellwise.insert(key, res.clone());
@@ -582,10 +614,25 @@ enum Seen<'a> {
     /// read is inside a reference (a binding read in a value position of its
     /// definition's body, or a name the body reads free there). Whether it is
     /// an array argument is the caller's to decide.
-    Read { name: String, inside: bool },
+    Read { operand: ValueOperand, inside: bool },
     /// An anonymous array (a `const` array literal, a `reshape` result) in a
     /// value position inside a reference.
     Anonymous { node: &'a ExpressionNode },
+}
+
+enum ValueOperand {
+    Variable(String),
+    /// A FAQ in a value position supplies its output axes as a whole.
+    NamedAxes(Vec<String>),
+}
+
+impl ValueOperand {
+    fn axes<'a>(&'a self, shapes: &'a HashMap<String, Vec<String>>) -> Option<&'a [String]> {
+        match self {
+            Self::Variable(name) => shapes.get(name).map(Vec::as_slice),
+            Self::NamedAxes(axes) => Some(axes),
+        }
+    }
 }
 
 type WalkSeen = HashSet<(usize, bool, Vec<String>)>;
@@ -611,7 +658,7 @@ fn walk<'a>(
         Expr::Variable(n) => {
             if !bound.contains(n) {
                 f(Seen::Read {
-                    name: n.clone(),
+                    operand: ValueOperand::Variable(n.clone()),
                     inside,
                 });
             }
@@ -621,6 +668,13 @@ fn walk<'a>(
         _ => return,
     };
     if !seen.insert((node_key(node), inside, bound.iter().cloned().collect())) {
+        return;
+    }
+    if let Some(axes) = ctx.faq_axes(node) {
+        f(Seen::Read {
+            operand: ValueOperand::NamedAxes(axes),
+            inside,
+        });
         return;
     }
     if node.op == APPLY_OP {
@@ -639,7 +693,7 @@ fn walk<'a>(
         for n in &r.free_value {
             if !bound.contains(n) {
                 f(Seen::Read {
-                    name: n.clone(),
+                    operand: ValueOperand::Variable(n.clone()),
                     inside: true,
                 });
             }
@@ -675,8 +729,8 @@ fn walk<'a>(
     }
 }
 
-/// Every `(name, inside)` read [`walk`] reports for `expr`.
-fn reads_of(ctx: &mut EwContext<'_>, expr: &Expr) -> Vec<(String, bool)> {
+/// Shaped operand candidates in the order [`walk`] visits `expr`.
+fn reads_of(ctx: &mut EwContext<'_>, expr: &Expr) -> Vec<(ValueOperand, bool)> {
     let mut out = Vec::new();
     walk(
         ctx,
@@ -685,8 +739,8 @@ fn reads_of(ctx: &mut EwContext<'_>, expr: &Expr) -> Vec<(String, bool)> {
         false,
         &mut HashSet::new(),
         &mut |seen| {
-            if let Seen::Read { name, inside } = seen {
-                out.push((name, inside));
+            if let Seen::Read { operand, inside } = seen {
+                out.push((operand, inside));
             }
         },
     );
@@ -861,7 +915,7 @@ fn plan_elementwise_lift(model: &Model, ctx: &mut EwContext<'_>) -> Result<LiftP
             other => crate::flatten::extract_ic_target(other).map(|t| (t, true)),
         })
         .collect();
-    let reads: Vec<Vec<(String, bool)>> = model
+    let reads: Vec<Vec<(ValueOperand, bool)>> = model
         .equations
         .iter()
         .map(|eq| reads_of(ctx, &eq.rhs))
@@ -883,14 +937,16 @@ fn plan_elementwise_lift(model: &Model, ctx: &mut EwContext<'_>) -> Result<LiftP
         .map(|&k| {
             reads[k]
                 .iter()
-                .filter_map(|(n, _)| def_of.get(n.as_str()).copied())
+                .filter_map(|(operand, _)| match operand {
+                    ValueOperand::Variable(name) => def_of.get(name.as_str()).copied(),
+                    ValueOperand::NamedAxes(_) => None,
+                })
                 .collect()
         })
         .collect();
     for d in crate::structural::dependency_first_order(&deps) {
         let k = defs[d];
-        let names: Vec<&str> = reads[k].iter().map(|(n, _)| n.as_str()).collect();
-        if let Some(axes) = union_axes(&names, &shapes) {
+        if let Some(axes) = union_axes(reads[k].iter().filter_map(|(o, _)| o.axes(&shapes))) {
             let (name, _) = targets[k].as_ref().expect("a definition has a target");
             shapes.insert(name.clone(), axes);
         }
@@ -901,7 +957,7 @@ fn plan_elementwise_lift(model: &Model, ctx: &mut EwContext<'_>) -> Result<LiftP
         let Some((lhs, is_ic)) = target else { continue };
         if !reads[k]
             .iter()
-            .any(|(n, inside)| *inside && shapes.contains_key(n))
+            .any(|(operand, inside)| *inside && operand.axes(&shapes).is_some())
         {
             continue;
         }
@@ -913,8 +969,7 @@ fn plan_elementwise_lift(model: &Model, ctx: &mut EwContext<'_>) -> Result<LiftP
             // An initial condition takes its state's declared shape only.
             None if *is_ic => continue,
             None => {
-                let names: Vec<&str> = reads[k].iter().map(|(n, _)| n.as_str()).collect();
-                let axes = union_axes(&names, &shapes)
+                let axes = union_axes(reads[k].iter().filter_map(|(o, _)| o.axes(&shapes)))
                     .ok_or_else(|| format!("array_shape_mismatch: '{lhs}': no array operand"))?;
                 if shapes.get(lhs) != Some(&axes) {
                     return Err(format!(
@@ -966,12 +1021,12 @@ fn intern_tree(expr: &Expr) -> Expr {
     go(expr, &mut HashMap::new())
 }
 
-/// The index sets an elementwise application over the shaped `reads` runs
-/// over: the union of the reads' index sets, in order of first appearance
+/// The index sets an elementwise application over shaped operands runs
+/// over: the union of their index sets, in order of first appearance
 /// (§4.3.4). `None` when no read is shaped.
-fn union_axes(reads: &[&str], shapes: &HashMap<String, Vec<String>>) -> Option<Vec<String>> {
+fn union_axes<'a>(shapes: impl IntoIterator<Item = &'a [String]>) -> Option<Vec<String>> {
     let mut out: Option<Vec<String>> = None;
-    for s in reads.iter().filter_map(|n| shapes.get(*n)) {
+    for s in shapes {
         let acc = out.get_or_insert_with(Vec::new);
         for axis in s {
             if !acc.contains(axis) {
@@ -1039,7 +1094,7 @@ impl<'c, 'r, 'a> Lift<'c, 'r, 'a> {
         let node = match expr {
             Expr::Variable(n) if !bound.contains(n) => {
                 return match self.shapes.get(n) {
-                    Some(shape) if !shape.is_empty() => self.gather(n, shape),
+                    Some(shape) if !shape.is_empty() => self.gather(expr, shape),
                     _ => Ok(expr.clone()),
                 };
             }
@@ -1066,6 +1121,11 @@ impl<'c, 'r, 'a> Lift<'c, 'r, 'a> {
         bound: &BTreeSet<String>,
         inside: bool,
     ) -> Result<Expr, String> {
+        // The outer lift needs one cell of a FAQ in a value position. Its
+        // output index names are local, so align by the index sets they range over.
+        if let Some(axes) = self.ctx.faq_axes(node) {
+            return self.gather(expr, &axes);
+        }
         if node.op == APPLY_OP {
             return self.reference(expr, node, bound);
         }
@@ -1107,8 +1167,8 @@ impl<'c, 'r, 'a> Lift<'c, 'r, 'a> {
         let mut found = false;
         let shapes = self.shapes;
         walk(self.ctx, v, bound, true, &mut HashSet::new(), &mut |seen| {
-            if let Seen::Read { name, .. } = seen
-                && shapes.get(&name).is_some_and(|s| !s.is_empty())
+            if let Seen::Read { operand, .. } = seen
+                && operand.axes(shapes).is_some_and(|axes| !axes.is_empty())
             {
                 found = true;
             }
@@ -1179,13 +1239,13 @@ impl<'c, 'r, 'a> Lift<'c, 'r, 'a> {
         Ok(Expr::operator(out))
     }
 
-    /// `index(name, …)` with each of `name`'s index sets read at the loop over
+    /// `index(expr, …)` with each of `expr`'s index sets read at the loop over
     /// the same index set of the result, so a read over a subset of the
     /// result's index sets replicates along the rest (§4.3.4). A shape that
     /// repeats an index set, or the result's own shape, is read positionally.
-    fn gather(&self, name: &str, shape: &[String]) -> Result<Expr, String> {
+    fn gather(&self, expr: &Expr, shape: &[String]) -> Result<Expr, String> {
         let mut args = Vec::with_capacity(shape.len() + 1);
-        args.push(Expr::Variable(name.to_string()));
+        args.push(expr.clone());
         let repeats = (1..shape.len()).any(|d| shape[..d].contains(&shape[d]));
         if repeats || shape == self.axes {
             args.extend(self.loops.iter().map(|l| Expr::Variable(l.clone())));
@@ -1197,7 +1257,7 @@ impl<'c, 'r, 'a> Lift<'c, 'r, 'a> {
                     Some(p) if unique => args.push(Expr::Variable(self.loops[p].clone())),
                     _ => {
                         return Err(format!(
-                            "array_shape_mismatch: '{}': '{name}' (shape {shape:?}) is an array \
+                            "array_shape_mismatch: '{}': '{expr}' (shape {shape:?}) is an array \
                              argument of an elementwise application over {:?}, which is not \
                              shaped over its index set '{axis}' exactly once (esm-spec §9.6.11, \
                              §4.3.4)",
@@ -1516,8 +1576,13 @@ mod tests {
     fn only_a_reference_reads_inside_a_reduction() {
         let mut reg = count_registry();
         let mut ctx = EwContext::new(&mut reg);
-        let shaped = |v: Vec<(String, bool)>| -> Vec<(String, bool)> {
-            v.into_iter().filter(|(n, _)| n == "lev").collect()
+        let shaped = |v: Vec<(ValueOperand, bool)>| -> Vec<(String, bool)> {
+            v.into_iter()
+                .filter_map(|(operand, inside)| match operand {
+                    ValueOperand::Variable(name) if name == "lev" => Some((name, inside)),
+                    _ => None,
+                })
+                .collect()
         };
         // A reference reads `lev` where its body reads a scalar: the
         // application is elementwise.
@@ -1999,10 +2064,17 @@ mod tests {
         ]
         .into();
         let axes = |v: &[&str]| Some(v.iter().map(|a| a.to_string()).collect::<Vec<_>>());
-        assert_eq!(union_axes(&["a", "b"], &shapes), axes(&["x", "y"]));
-        assert_eq!(union_axes(&["b", "a"], &shapes), axes(&["y", "x"]));
-        assert_eq!(union_axes(&["s", "w"], &shapes), axes(&["z", "x", "y"]));
-        assert_eq!(union_axes(&["w", "s"], &shapes), axes(&["x", "y", "z"]));
-        assert_eq!(union_axes(&["k"], &shapes), None);
+        let union = |names: &[&str]| {
+            union_axes(
+                names
+                    .iter()
+                    .filter_map(|n| shapes.get(*n).map(Vec::as_slice)),
+            )
+        };
+        assert_eq!(union(&["a", "b"]), axes(&["x", "y"]));
+        assert_eq!(union(&["b", "a"]), axes(&["y", "x"]));
+        assert_eq!(union(&["s", "w"]), axes(&["z", "x", "y"]));
+        assert_eq!(union(&["w", "s"]), axes(&["x", "y", "z"]));
+        assert_eq!(union(&["k"]), None);
     }
 }

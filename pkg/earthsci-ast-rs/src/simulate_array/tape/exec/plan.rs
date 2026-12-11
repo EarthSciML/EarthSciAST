@@ -1,13 +1,13 @@
-//! One fork-join per phase of a threaded call (native targets only).
+//! Shared worker teams for the planned phases of a threaded call (native only).
 //!
 //! A steady threaded call that ran its instructions one by one entered the
 //! pool once for every instruction large enough to split, and ran every
 //! smaller instruction on the calling thread while the workers waited. A
 //! call plan groups the call's instructions into phases instead: the
 //! instructions of one phase depend on nothing another instruction of the
-//! same phase writes, so the phase runs as ONE fork-join, each thread taking
-//! its share of every instruction that splits and a whole instruction of
-//! those that do not. The fork-join's join is the barrier between phases.
+//! same phase writes. Each thread takes its share of every instruction
+//! that splits and a whole instruction of those that do not. A run of planned
+//! phases can keep one worker team with a barrier between phases.
 //!
 //! An instruction's phase is one more than the latest phase of an earlier
 //! instruction it conflicts with: one that writes storage it reads or
@@ -29,6 +29,8 @@
 use super::interp::{Cx, exec_calls, exec_share, exec_straight, shares};
 use super::resolve::Slab;
 use super::*;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Estimated element-operations a phase must have before it forks: below
 /// it, the phase's instructions run on the calling thread, which costs less
@@ -449,7 +451,6 @@ impl CallPlan {
 struct PhaseJob<'a> {
     cx: Cx<'a>,
     prog: &'a TapeProgram,
-    tasks: &'a [Task],
     main: *mut Scratch,
     peers: *mut Scratch,
     precision: crate::precision::Precision,
@@ -464,7 +465,7 @@ unsafe impl Sync for PhaseJob<'_> {}
 
 impl PhaseJob<'_> {
     /// Thread `w`'s part of the phase.
-    unsafe fn run(&self, w: usize) {
+    unsafe fn run(&self, tasks: &[Task], active: usize, w: usize) {
         let _p = crate::precision::enter(self.precision);
         let scratch = unsafe {
             if w == 0 {
@@ -473,9 +474,11 @@ impl PhaseJob<'_> {
                 &mut *self.peers.add(w - 1)
             }
         };
-        for t in self.tasks {
+        for t in tasks {
             let ins = &self.prog.instrs[t.pc as usize];
-            if t.ways > 0 {
+            if active == 1 {
+                unsafe { run_task(&self.cx, t, scratch, 1) };
+            } else if t.ways > 0 {
                 if w < t.ways as usize {
                     unsafe { exec_share(&self.cx, ins, scratch, w, t.ways as usize) };
                 }
@@ -484,6 +487,70 @@ impl PhaseJob<'_> {
             }
         }
     }
+}
+
+/// All writes from each phase are visible before any worker enters the next.
+/// Every share participates, including shares with no tasks in this phase.
+struct PhaseBarrier {
+    arrived: AtomicUsize,
+    phase: AtomicUsize,
+}
+
+impl PhaseBarrier {
+    fn wait(&self, phase: usize, threads: usize) {
+        if self.arrived.fetch_add(1, Ordering::AcqRel) == threads - 1 {
+            self.arrived.store(0, Ordering::Relaxed);
+            self.phase.store(phase + 1, Ordering::Release);
+            return;
+        }
+        let mut spins = 0;
+        while self.phase.load(Ordering::Acquire) == phase {
+            if spins < 256 {
+                std::hint::spin_loop();
+                spins += 1;
+            } else {
+                std::thread::yield_now();
+            }
+        }
+    }
+}
+
+/// If a phase unwinds, its share stays at the barrier until its peers can
+/// leave the dispatch, then propagates the panic to the pool.
+fn run_team(job: &PhaseJob<'_>, steps: &[Step], tasks: &[Task], threads: usize) -> bool {
+    let barrier = PhaseBarrier {
+        arrived: AtomicUsize::new(0),
+        phase: AtomicUsize::new(0),
+    };
+    let failed_phase = AtomicUsize::new(usize::MAX);
+    super::pool::try_run_team(threads, &|w| {
+        for (phase, step) in steps.iter().enumerate() {
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                let Step::Fork {
+                    tasks: range,
+                    threads: active,
+                } = step
+                else {
+                    unreachable!("team steps are selected from consecutive forks");
+                };
+                if w < *active {
+                    unsafe { job.run(&tasks[range.clone()], *active, w) };
+                }
+            }));
+            if result.is_err() {
+                failed_phase.store(phase, Ordering::Relaxed);
+            }
+            if phase + 1 < steps.len() {
+                barrier.wait(phase, threads);
+            }
+            if let Err(panic) = result {
+                resume_unwind(panic);
+            }
+            if failed_phase.load(Ordering::Relaxed) == phase {
+                break;
+            }
+        }
+    })
 }
 
 /// Run whole task `t` on this thread: a call or batch of calls through
@@ -501,8 +568,7 @@ unsafe fn run_task(cx: &Cx, t: &Task, scratch: &mut Scratch, call_split: usize) 
     }
 }
 
-/// Run `plan` for this call: its loop steps through the instruction loop on
-/// this thread, its phases as one fork-join each.
+/// Run the plan, retaining the worker team between planned parallel phases.
 pub(super) fn run_plan(plan: &CallPlan, env: &Env, exec: &mut TapeExec, dy: &mut [f64]) {
     let prog = env.prog;
     while exec.peers.len() + 1 < plan.ways {
@@ -513,10 +579,15 @@ pub(super) fn run_plan(plan: &CallPlan, env: &Env, exec: &mut TapeExec, dy: &mut
             funcs: Vec::new(),
         });
     }
-    for step in &plan.steps {
+    let mut steps = plan.steps.as_slice();
+    let mut fallback_phases = 0usize;
+    while let Some((step, rest)) = steps.split_first() {
+        let try_team = fallback_phases == 0;
+        fallback_phases = fallback_phases.saturating_sub(1);
         let (tasks, threads) = match step {
             Step::Loop(r) => {
                 super::interp::run_range(env, r.clone(), exec, dy);
+                steps = rest;
                 continue;
             }
             Step::Fork { tasks, threads } => (&plan.tasks[tasks.clone()], *threads),
@@ -546,16 +617,41 @@ pub(super) fn run_plan(plan: &CallPlan, env: &Env, exec: &mut TapeExec, dy: &mut
             for t in tasks {
                 unsafe { run_task(&cx, t, scratch, call) };
             }
+            steps = rest;
             continue;
         }
         let job = PhaseJob {
             cx,
             prog,
-            tasks,
             main: scratch,
             peers: peers.as_mut_ptr(),
             precision: crate::precision::active(),
         };
-        super::pool::run(threads, &|w| unsafe { job.run(w) });
+        if try_team {
+            let mut team_width = threads;
+            let mut phase_count = 1;
+            for (index, step) in rest.iter().enumerate() {
+                let Step::Fork { threads, .. } = step else {
+                    break;
+                };
+                // Terminal serial work stays with the caller. Serial phases
+                // between parallel phases share the same phase barriers.
+                if *threads > 1 {
+                    team_width = team_width.max(*threads);
+                    phase_count = index + 2;
+                }
+            }
+            if phase_count > 1 {
+                if run_team(&job, &steps[..phase_count], &plan.tasks, team_width) {
+                    steps = &steps[phase_count..];
+                    continue;
+                }
+                // Run the rest of this group as individual phases without
+                // rescanning its boundaries or retrying the unavailable team.
+                fallback_phases = phase_count - 1;
+            }
+        }
+        super::pool::run(threads, &|w| unsafe { job.run(tasks, threads, w) });
+        steps = rest;
     }
 }

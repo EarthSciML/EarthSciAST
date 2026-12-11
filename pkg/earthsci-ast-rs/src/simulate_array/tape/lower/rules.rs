@@ -19,6 +19,7 @@ impl<'m> TapeBuilder<'m> {
         self.fault.first = None;
         self.fault.seq = 0;
         self.fault.prefix.clear();
+        self.fault.levels.clear();
         self.fault.lazy_depth = 0;
         self.fault.reach.clear();
         self.fault.lazy.clear();
@@ -63,6 +64,7 @@ impl<'m> TapeBuilder<'m> {
                     .expect("a fault key ends with its sequence");
                 cands.push(FaultCand {
                     prefix: prefix.iter().copied().collect(),
+                    parents: Vec::new(),
                     cells: false,
                     shape: DimU::new(),
                     lo: DimI::new(),

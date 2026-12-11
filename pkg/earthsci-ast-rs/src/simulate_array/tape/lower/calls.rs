@@ -1,15 +1,16 @@
 //! Operator references compiled as calls (esm-spec §9.6.4 rule 2).
 //!
-//! A reference is never expanded. Each definition INSTANCE the program
-//! reaches is lowered once, by a builder of its own, into a function program
+//! Each definition INSTANCE the program reaches is normally lowered once,
+//! by a builder of its own, into a function program
 //! ([`TapeProgram::is_function`]) whose state variables are its array
 //! arguments and whose parameters are its scalar arguments; a reference
 //! lowers to an [`Instr::Call`] that passes the caller's sources by
 //! reference. Two references whose bindings have the same kind, box and
 //! literal values call the same function.
+//! A function that can fault in a per-cell conditional is lowered in the
+//! caller so its faults participate in the caller's guarded fault scan.
 //!
-//! What the function sees of each parameter is decided by the argument the
-//! reference binds to it, never by substituting the binding into the body:
+//! A call's bindings determine how its function reads each parameter:
 //!
 //! * a literal is a literal of the instance (the lowering folds it exactly as
 //!   it folds the literal the expansion would have put there);
@@ -47,7 +48,7 @@
 //! same values with the same kernels in the same order.
 
 use super::*;
-use crate::operator_refs::CallInstance;
+use crate::operator_refs::{CallInstance, Reference};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -127,6 +128,8 @@ pub(super) struct FuncResult {
 pub(super) struct FuncTable {
     by_key: FxHashMap<FuncKey, Option<(u32, FuncResult)>>,
     progs: Vec<TapeProgram>,
+    /// Whether each program can latch a fault, indexed by function id.
+    faults: Vec<bool>,
     /// The instances lowered, held so the address keying them is not reused.
     held: Vec<Arc<CallInstance>>,
     /// Build-time payloads passed as [`ArgKind::Known`], by address (held, so
@@ -263,7 +266,7 @@ pub(super) fn call_key_live(key: &CallKey, n_slots: SlotId) -> bool {
 impl FuncTable {
     /// Per function compiled so far: whether running it can latch a fault.
     pub(super) fn can_fault(&self) -> Vec<bool> {
-        funcs_can_fault(&self.progs)
+        self.faults.clone()
     }
 
     /// Whether every function compiled so far can be laid out axis-reversed,
@@ -363,10 +366,22 @@ impl<'m> TapeBuilder<'m> {
     }
 
     fn lower_call_in(&mut self, node: &Arc<ExpressionNode>, bx: Option<&LBox>) -> LResult<LV> {
+        if let Some(literal) = self.referenced_literal(node)
+            && let Some(array) = literal.value.as_ref().and_then(crate::ConstValue::array)
+        {
+            return self.const_literal_array(&literal, &array, bx);
+        }
         let empty_syms: [String; 0] = [];
         let plain = LBox::new(&empty_syms, DimI::new(), DimU::new());
         let wholesale = bx.is_none();
         let bx = bx.unwrap_or(&plain);
+        let guarded = self.fault.lazy_depth > 0
+            && self
+                .fault
+                .reach
+                .iter()
+                .any(|(cond, _)| self.lv_box(cond).is_some());
+        let guarded_txn = guarded.then(|| self.sub_txn());
         let name = node.name.as_deref().unwrap_or("");
         let Some(ops) = self.ops else {
             bail_tape!("operator reference `{name}`: this build has no operator registry");
@@ -437,18 +452,18 @@ impl<'m> TapeBuilder<'m> {
             // An inline `const` is build-time data the lowering reads (a
             // sorted axis, a lookup table): it is compiled into the instance,
             // as a literal is.
-            if let Expr::Operator(c) = b
-                && c.op == "const"
+            if let Expr::Operator(op) = b
+                && let Some(c) = self.const_operand(op)
             {
-                match eval_const(c) {
+                match eval_const(&c) {
                     // An empty array has no slot form: compiled into the
                     // instance, as a literal is.
                     Value::Array(a) if a.is_empty() => {
-                        let text = serde_json::to_string(b).unwrap_or_default();
+                        let text = serde_json::to_string(c.as_ref()).unwrap_or_default();
                         params.push((p.clone(), ArgKind::Inline(text)));
                     }
                     Value::Array(a) => {
-                        let lv = self.const_literal_array(c, &a, None)?;
+                        let lv = self.const_literal_array(&c, &a, None)?;
                         let LV::Arr(slot) = lv else {
                             bail_tape!("operator reference `{name}`: a constant array argument");
                         };
@@ -468,9 +483,9 @@ impl<'m> TapeBuilder<'m> {
                 }
                 continue;
             }
-            // The names the binding reads free: a loop symbol a node of the
-            // binding binds is its own.
-            let reads = crate::binders::free_names(b, crate::binders::Binders::SCOPE);
+            // Only capture runtime reads. A nested reference can bind a
+            // name to a structural parameter, such as a FAQ's index set.
+            let reads = crate::operator_refs::site_reads(b, ops.registry());
             // A column of a tuple list is a loop symbol of the call's box as
             // an axis is.
             let reads_box = reads.iter().any(|n| bx.syms.contains(n) || is_col(self, n));
@@ -496,11 +511,10 @@ impl<'m> TapeBuilder<'m> {
                         .filter(|n| !binders.contains(*n) && is_col(self, n))
                         .cloned(),
                 );
-                let mut caller_names: Vec<&String> = reads
+                let caller_names: Vec<&String> = reads
                     .iter()
                     .filter(|n| !binders.contains(*n) && !bx.syms.contains(n) && !is_col(self, n))
                     .collect();
-                caller_names.sort();
                 let mut rename: FxHashMap<String, String> = FxHashMap::default();
                 for n in caller_names {
                     // A constant array keeps its name (the function reads it
@@ -584,17 +598,15 @@ impl<'m> TapeBuilder<'m> {
         // (esm-spec §9.6.4 rule 3); a name of the caller that it spells and
         // the body also reads as a variable is an argument under that name.
         {
-            let mut free: Vec<String> =
-                crate::binders::free_names(&inst.body, crate::binders::Binders::SCOPE)
-                    .into_iter()
-                    .filter(|n| {
-                        n != "t"
-                            && !n.starts_with('\0')
-                            && !inst.definition.params.iter().any(|p| p == n)
-                            && !params.iter().any(|(q, _)| q == n)
-                    })
-                    .collect();
-            free.sort();
+            let free: Vec<String> = crate::operator_refs::site_reads(&inst.body, ops.registry())
+                .into_iter()
+                .filter(|n| {
+                    n != "t"
+                        && !n.starts_with('\0')
+                        && !inst.definition.params.iter().any(|p| p == n)
+                        && !params.iter().any(|(q, _)| q == n)
+                })
+                .collect();
             // The key columns and envelope factors of a `join` in the body
             // name build-time data as strings: each is passed as data.
             let mut join_names: Vec<String> = Vec::new();
@@ -681,6 +693,8 @@ impl<'m> TapeBuilder<'m> {
                             same
                         } else {
                             let id = tape_index(t.progs.len(), "functions")?;
+                            let can_fault = prog.can_fault_with(&t.faults);
+                            t.faults.push(can_fault);
                             t.progs.push(*prog);
                             t.by_program.insert(text, (id, res.clone()));
                             t.by_key.insert(key, Some((id, res.clone())));
@@ -706,6 +720,21 @@ impl<'m> TapeBuilder<'m> {
                 }
             }
         };
+        if let Some(txn) = guarded_txn
+            && funcs.borrow().faults[func as usize]
+        {
+            // The function's fault scan sees its whole box without the
+            // caller's condition. Lower its bound body in the caller so
+            // that only reached cells can fault, in the caller's order.
+            self.sub_rollback(txn);
+            let body = specialize_reference(&inst, r);
+            self.held_exprs.push(body.clone());
+            return if wholesale {
+                self.lower_wholesale(&body)
+            } else {
+                self.lower_expr(&body, bx)
+            };
+        }
         // The same function over the same arguments (by identity: the same
         // source slots and views, the same scalar operands) at the same
         // precision computes the same values: a call computed
@@ -776,16 +805,7 @@ impl<'m> TapeBuilder<'m> {
         let Some(r) = crate::operator_refs::reference_node(node) else {
             return Ok(None);
         };
-        let mut fixed: FxHashMap<String, Expr> = FxHashMap::default();
-        for p in &inst.definition.params {
-            if inst.instance_params.iter().any(|ip| ip == p) {
-                continue;
-            }
-            if let Some(b) = r.binding(p) {
-                fixed.insert(p.clone(), b.clone());
-            }
-        }
-        let body = specialize(&inst.body, &fixed);
+        let body = specialize_reference(&inst, r);
         self.known_over_list(&body, bx, true)
     }
 
@@ -1089,16 +1109,29 @@ impl<'m> TapeBuilder<'m> {
         f.take_tile_violation()?;
         f.end_rule();
         let state_count = var_shapes.len();
-        let result = match lv {
-            LV::Lit(x) => return Ok(Built::Value(Passthrough::Lit(x))),
-            LV::Time => return Ok(Built::Value(Passthrough::Time)),
-            LV::State(k) if (k as usize) < state_count => {
-                return Ok(Built::Value(Passthrough::Array(k as usize)));
-            }
-            LV::Param(k) => return Ok(Built::Value(Passthrough::Scalar(k as usize))),
+        let passthrough = match lv {
+            LV::Lit(x) => Some(Passthrough::Lit(x)),
+            LV::Time => Some(Passthrough::Time),
+            LV::State(k) if (k as usize) < state_count => Some(Passthrough::Array(k as usize)),
+            LV::Param(k) => Some(Passthrough::Scalar(k as usize)),
             LV::State(_) => bail_tape!("operator reference `{name}`: an unexpected state read"),
-            LV::Scalar(s) | LV::Arr(s) => s,
+            LV::Scalar(_) | LV::Arr(_) => None,
         };
+        if let Some(value) = passthrough {
+            // A folded result can still come from a faulting expression.
+            // Preserve the function so the execution can report that fault.
+            let funcs = f.funcs.borrow();
+            let can_fault = f.streams.iter().flatten().any(|chunk| {
+                chunk
+                    .instrs
+                    .iter()
+                    .any(|(instr, _)| instr.can_fault(&f.tables.calls, &funcs.faults))
+            });
+            if !can_fault {
+                return Ok(Built::Value(value));
+            }
+        }
+        let result = f.ensure_slot(&lv);
         let d = &f.tables.slots[result as usize];
         let res = FuncResult {
             shape: d.shape.clone(),
@@ -1128,6 +1161,18 @@ fn collect_join_names(e: &Expr, out: &mut Vec<String>) {
         }
         node.for_each_child(&mut |c| collect_join_names(c, out));
     }
+}
+
+/// The instance body with the reference's remaining bindings applied.
+fn specialize_reference(inst: &CallInstance, r: Reference<'_>) -> Expr {
+    let bindings = inst
+        .definition
+        .params
+        .iter()
+        .filter(|p| !inst.instance_params.contains(p))
+        .filter_map(|p| r.binding(p).map(|b| (p.clone(), b.clone())))
+        .collect();
+    specialize(&inst.body, &bindings)
 }
 
 /// `body` with each parameter of `fixed` that it reads replaced by what the

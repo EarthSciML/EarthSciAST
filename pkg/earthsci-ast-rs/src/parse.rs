@@ -252,6 +252,11 @@ const LOAD_PASSES: &[Pass] = &[
         run: pass_wire_ops,
     },
     Pass {
+        name: "impure coupling library",
+        roles: ROOT,
+        run: pass_impure_coupling_library,
+    },
+    Pass {
         name: "mount-declared metaparameters",
         roles: ROOT,
         run: pass_mount_declared,
@@ -557,6 +562,12 @@ fn pass_template_gates(doc: &mut Doc<'_>) -> Result<(), PassError> {
         &doc.facts.authored,
     )
     .map_err(PassError::Schema)
+}
+
+/// Check the authored library payload before inspecting or following its mounts.
+fn pass_impure_coupling_library(doc: &mut Doc<'_>) -> Result<(), PassError> {
+    crate::coupling_imports::reject_impure_coupling_library(&doc.value, "<root>")
+        .map_err(PassError::Schema)
 }
 
 /// Top-level `expression_templates` beside a component payload is a

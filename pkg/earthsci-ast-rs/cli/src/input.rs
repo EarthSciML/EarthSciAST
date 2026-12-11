@@ -1,6 +1,7 @@
 //! Reading the documents a command is handed: the text, the base directory a
 //! document resolves against, and the `.esm` files under a directory.
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
 
@@ -78,4 +79,53 @@ pub(crate) fn collect_esm_files(
         }
     }
     Ok(())
+}
+
+/// Every `.esm` file named by `paths`: a path that is a directory is walked
+/// RECURSIVELY (matching the Julia runner's `discover_esm_files`, which has no
+/// non-recursive mode), any other path is taken as named — including one that
+/// does not exist, which then surfaces as a load ERROR naming it rather than
+/// vanishing from the run. Globally sorted and deduplicated, so overlapping
+/// arguments run each file exactly once.
+pub(crate) fn discover_inputs(
+    paths: &[PathBuf],
+) -> Result<Vec<PathBuf>, Box<dyn std::error::Error>> {
+    let mut out = Vec::new();
+    for path in paths {
+        if path.is_dir() {
+            collect_esm_files(path, true, &mut out)?;
+        } else {
+            out.push(path.clone());
+        }
+    }
+    out.sort();
+    let mut seen = HashSet::new();
+    out.retain(|path| {
+        let target = fs::canonicalize(path).unwrap_or_else(|_| path.clone());
+        // A file symlink can have a different document base. Keep those
+        // inputs separate because their relative refs can resolve differently.
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| std::path::Path::new("."));
+        let base = fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
+        seen.insert((target, base))
+    });
+    Ok(out)
+}
+
+/// `path` relative to the working directory when it lies under it, else `path`
+/// verbatim — the Julia summary's `rel`, which relativizes against its root
+/// and otherwise prints the path as given.
+pub(crate) fn relative_to_cwd(path: &std::path::Path) -> String {
+    std::env::current_dir()
+        .ok()
+        .and_then(|cwd| {
+            path.strip_prefix(&cwd)
+                .ok()
+                .map(std::path::Path::to_path_buf)
+        })
+        .unwrap_or_else(|| path.to_path_buf())
+        .display()
+        .to_string()
 }
