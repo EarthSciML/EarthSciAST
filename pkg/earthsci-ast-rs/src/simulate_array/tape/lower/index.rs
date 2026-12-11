@@ -33,21 +33,26 @@ impl<'m> TapeBuilder<'m> {
         rank: usize,
         bx: Option<&LBox>,
     ) -> Option<ElementwiseCell<'e>> {
-        ElementwiseCell::plan(base, rank, &|name| {
-            if name == "t"
-                || self.param_ix.contains_key(name)
-                || bx.is_some_and(|bx| bx.syms.iter().chain(bx.cnames).any(|n| n == name))
-            {
-                return Some(DimU::new());
-            }
-            if let Some(&i) = self.state_ix.get(name) {
-                return Some(self.state_vars[i].shape.clone());
-            }
-            if let Some(ObsVal::Taped(v)) = self.obs_defined.get(name) {
-                return Some(self.lv_box(v).map_or_else(DimU::new, |(shape, _)| shape));
-            }
-            self.forcing_shapes.get(name).cloned()
-        })
+        ElementwiseCell::plan(
+            base,
+            rank,
+            &|name| {
+                if name == "t"
+                    || self.param_ix.contains_key(name)
+                    || bx.is_some_and(|bx| bx.syms.iter().chain(bx.cnames).any(|n| n == name))
+                {
+                    return Some(DimU::new());
+                }
+                if let Some(&i) = self.state_ix.get(name) {
+                    return Some(self.state_vars[i].shape.clone());
+                }
+                if let Some(ObsVal::Taped(v)) = self.obs_defined.get(name) {
+                    return Some(self.lv_box(v).map_or_else(DimU::new, |(shape, _)| shape));
+                }
+                self.forcing_shapes.get(name).cloned()
+            },
+            self.ops.map(|ops| ops.registry()),
+        )
     }
 
     /// The bounds of the `makearray` the operator reference `node` denotes:

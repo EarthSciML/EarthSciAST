@@ -2413,8 +2413,10 @@ pub(super) fn eval_index(node: &ExpressionNode, ctx: &mut EvalCtx) -> Value {
         );
     }
 
-    if let Some(cell) =
-        super::index_cell::ElementwiseCell::plan(&node.args[0], node.args.len() - 1, &|name| {
+    if let Some(cell) = super::index_cell::ElementwiseCell::plan(
+        &node.args[0],
+        node.args.len() - 1,
+        &|name| {
             if ctx.param_binding(name).is_some() || ctx.recur.is_some_and(|r| r.name == name) {
                 return None;
             }
@@ -2435,7 +2437,9 @@ pub(super) fn eval_index(node: &ExpressionNode, ctx: &mut EvalCtx) -> Value {
                 .borrow()
                 .get(name)
                 .map(|array| array.shape().iter().copied().collect())
-        })
+        },
+        Some(ctx.ops.registry()),
+    )
     {
         let (raw, scalar_indices) = eval_index_args(&node.args[1..], ctx);
         return if scalar_indices {

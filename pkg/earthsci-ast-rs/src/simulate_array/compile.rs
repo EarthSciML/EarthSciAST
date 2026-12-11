@@ -6635,6 +6635,29 @@ mod subsystem_ragged_and_inspection_tests {
         let alias = registry.const_array_literal(call.name.as_deref().unwrap()).unwrap();
         let table = registry.const_array_literal(nested.name.as_deref().unwrap()).unwrap();
         assert!(Arc::ptr_eq(&alias, &table));
+
+        let elementwise = Expr::operator(ExpressionNode {
+            op: "+".into(),
+            args: vec![bodies["M.a"].clone(), Expr::Integer(3)],
+            ..Default::default()
+        });
+        let plan = super::super::index_cell::ElementwiseCell::plan(
+            &elementwise,
+            1,
+            &|_| None,
+            Some(registry),
+        )
+        .expect("a referenced literal has the same cell projection as an inline literal");
+        assert_eq!(plan.extents(), &[2]);
+        let Expr::Operator(sum) = plan.select(&[2]) else {
+            panic!("expected a projected sum");
+        };
+        let Expr::Operator(index) = &sum.args[0] else {
+            panic!("expected a gather of the reference");
+        };
+        assert_eq!(index.op, "index");
+        assert_eq!(index.args[0], bodies["M.a"]);
+        assert_eq!(index.args[1], Expr::Integer(2));
     }
 
     /// Typed load for inline test documents. The esm-schema pins `subsystems`
