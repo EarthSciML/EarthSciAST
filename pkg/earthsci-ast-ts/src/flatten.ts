@@ -69,9 +69,9 @@ import { numericValue } from './numeric-literal.js'
 import { expandCouplingImports, type CouplingImportOptions } from './coupling-imports.js'
 import { mapChildren } from './expression.js'
 import { explicitInitialCondition, isInitializationEquation } from './initialization.js'
+import { forEachComponent } from './traverse.js'
 import {
   forEachParameterUpdate,
-  hasUnmountedRefs,
   paramToVarTargets,
   recordCount,
   recordShapeFindings,
@@ -3667,7 +3667,8 @@ export function applyPointwiseLift(flat: FlattenedSystem, coupling: CouplingEntr
  * consume it without re-reading the source document.
  *
  * @throws {FlattenError} when the file has no models and no reaction systems, or
- *   when a variable carries a type esm 1.0.0 removed.
+ *   when a variable carries a type esm 1.0.0 removed, or when a component has
+ *   an unresolved `{ref}` mount. Resolve mounts with `resolveSubsystemRefs` first.
  * @throws {ConflictingDerivativeError} when two source systems define
  *   non-additive equations for the same dependent variable.
  * @throws {CoupleMultiplicativeNoTendencyError} when a `couple` connector
@@ -3682,6 +3683,20 @@ export function flatten(file: EsmFile, options: FlattenOptions = {}): FlattenedS
   if (!hasModels && !hasReactions) {
     throw new FlattenError('Cannot flatten an EsmFile with no models or reaction systems')
   }
+
+  forEachComponent(
+    file,
+    ({ isReference, scopedName, component }) => {
+      if (isReference) {
+        throw new FlattenError(
+          `Component '${scopedName}' has unresolved ref '${component.ref}'; call resolveSubsystemRefs before flattening`,
+          ERROR_CODES.UNRESOLVED_SUBSYSTEM_REF,
+          { component: scopedName, ref: component.ref },
+        )
+      }
+    },
+    { recurse: true },
+  )
 
   // Expand `coupling_import` entries (esm-spec §10.10.3) into concrete edges
   // BEFORE any coupling processing. A file with no such entries yields its
@@ -3755,11 +3770,10 @@ export function flatten(file: EsmFile, options: FlattenOptions = {}): FlattenedS
  */
 function checkRecordShapes(file: EsmFile, couplingEntries: readonly unknown[]): void {
   const targets = paramToVarTargets(couplingEntries)
-  const unmountedRefs = hasUnmountedRefs(file)
   for (const site of forEachParameterUpdate(file, { reactionSystems: true })) {
     const [finding] = recordShapeFindings(file, site, targets, {
       targetsMayArriveLater: false,
-      unmountedRefs,
+      unmountedRefs: false,
     })
     if (finding === undefined) continue
     throw new FlattenError(`${site.path}: ${finding.message}`, finding.code, {
@@ -3781,11 +3795,10 @@ function setLoaderRecordCounts(
 ): void {
   if (loaderFields.length === 0) return
   const targets = paramToVarTargets(couplingEntries)
-  const unmountedRefs = hasUnmountedRefs(file)
   const counts = new Map<string, 1 | 2>()
   for (const site of forEachParameterUpdate(file, { reactionSystems: true })) {
     if (site.rule.kind !== 'data' || counts.has(site.scopedName)) continue
-    counts.set(site.scopedName, recordCount(file, site, targets, unmountedRefs))
+    counts.set(site.scopedName, recordCount(file, site, targets, false))
   }
   for (const field of loaderFields) field.recordsPerSample = counts.get(field.name) ?? 1
 }
