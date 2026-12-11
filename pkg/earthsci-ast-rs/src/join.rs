@@ -786,7 +786,7 @@ fn resolve_side(
         }));
     }
     if let Some(shape) = var_shapes.get(key)
-        && shape.len() > 1
+        && shape.len() != 1
     {
         return Err(CompileError::UnsupportedFeatureError {
             feature: "value-equality join over data-derived columns".to_string(),
@@ -1680,18 +1680,21 @@ mod tests {
     }
 
     #[test]
-    fn rejects_multidimensional_join_columns_on_either_side() {
-        let shapes = HashMap::from([("row_key".into(), vec!["src".into(), "singleton".into()])]);
-        for pair in [["row_key", "src"], ["src", "row_key"]] {
-            let join = vec![JoinClause {
-                on: vec![pair.map(String::from)],
-                ..Default::default()
-            }];
-            let mut expr = agg_with_join(join, vec!["src", "fuel"]);
-            let error = lower_expr_joins(&mut expr, &HashMap::new(), &shapes).unwrap_err();
-            let message = error.to_string();
-            assert!(message.contains("'row_key' has rank 2"), "{message}");
-            assert!(message.contains("requires a 1-D data column"), "{message}");
+    fn rejects_nonvector_join_columns_on_either_side() {
+        for shape in [vec![], vec!["src".into(), "singleton".into()]] {
+            let rank = shape.len();
+            let shapes = HashMap::from([("row_key".into(), shape)]);
+            for pair in [["row_key", "src"], ["src", "row_key"]] {
+                let join = vec![JoinClause {
+                    on: vec![pair.map(String::from)],
+                    ..Default::default()
+                }];
+                let mut expr = agg_with_join(join, vec!["src", "fuel"]);
+                let error = lower_expr_joins(&mut expr, &HashMap::new(), &shapes).unwrap_err();
+                let message = error.to_string();
+                assert!(message.contains(&format!("'row_key' has rank {rank}")), "{message}");
+                assert!(message.contains("requires a 1-D data column"), "{message}");
+            }
         }
     }
 
