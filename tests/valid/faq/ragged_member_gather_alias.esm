@@ -1,0 +1,46 @@
+{
+  "esm": "1.1.0",
+  "metadata": {
+    "name": "RaggedMemberAlias",
+    "description": "A member gather follows two direct observed aliases to the ragged values array."
+  },
+  "index_sets": {
+    "parent_rows": {"kind": "interval", "size": 3},
+    "max_members": {"kind": "interval", "size": 3},
+    "flat_member_rows": {"kind": "interval", "size": 6},
+    "members_of_parent": {
+      "kind": "ragged", "of": ["parent_rows"],
+      "offsets": "parentMemberCount", "values": "parentMember"
+    }
+  },
+  "models": {
+    "RaggedMemberAlias": {
+      "variables": {
+        "parentMemberCount": {"type": "unknown", "shape": ["parent_rows"], "units": "1"},
+        "parentMember": {"type": "unknown", "shape": ["parent_rows", "max_members"], "units": "1"},
+        "flatValue": {"type": "unknown", "shape": ["flat_member_rows"], "units": "1"},
+        "perParentTotal": {"type": "unknown", "shape": ["parent_rows"], "units": "1"},
+        "memberAlias": {"type": "unknown", "shape": ["parent_rows", "max_members"], "units": "1"},
+        "secondAlias": {"type": "unknown", "shape": ["parent_rows", "max_members"], "units": "1"}
+      },
+      "equations": [
+        {"lhs": "parentMemberCount", "rhs": {"op": "const", "args": [], "value": [1, 2, 3]}},
+        {"lhs": "parentMember", "rhs": {"op": "const", "args": [], "value": [[1, 0, 0], [2, 3, 0], [4, 5, 6]]}},
+        {"lhs": "memberAlias", "rhs": "parentMember"},
+        {"lhs": "secondAlias", "rhs": "memberAlias"},
+        {"lhs": "flatValue", "rhs": {"op": "const", "args": [], "value": [10, 20, 30, 40, 50, 60]}},
+        {
+          "lhs": {
+            "op": "faq", "args": [], "output_idx": ["i"], "ranges": {"i": {"from": "parent_rows"}},
+            "expr": {"op": "D", "args": [{"op": "index", "args": ["perParentTotal", "i"]}], "wrt": "t"}
+          },
+          "rhs": {
+            "op": "faq", "args": [], "semiring": "sum_product", "output_idx": ["i"],
+            "ranges": {"i": {"from": "parent_rows"}, "j": {"from": "members_of_parent", "of": ["i"]}},
+            "expr": {"op": "index", "args": ["flatValue", {"op": "index", "args": ["secondAlias", "i", "j"]}]}
+          }
+        }
+      ]
+    }
+  }
+}

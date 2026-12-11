@@ -2315,6 +2315,7 @@ fn validate_aggregate_constraints(
         .index_sets
         .as_ref()
         .filter(|sets| sets.values().any(|entry| entry.kind == "ragged"));
+    let ragged_scope = ragged_sets.map(|_| RaggedReadScope::new(model, model_path));
     // The aggregate findings of each definition instance the equations reach,
     // found once (esm-spec §9.6.9) and reported at every field reaching it.
     let mut instance_aggregate_errors: HashMap<
@@ -2322,10 +2323,10 @@ fn validate_aggregate_constraints(
         Vec<StructuralError>,
     > = HashMap::new();
     for (eq_idx, equation) in model.equations.iter().enumerate() {
-        if let Some(sets) = ragged_sets {
+        if let (Some(sets), Some(scope)) = (ragged_sets, &ragged_scope) {
             for (field, expr) in [("lhs", &equation.lhs), ("rhs", &equation.rhs)] {
                 let field_path = || format!("{model_path}/equations/{eq_idx}/{field}");
-                check_ragged_gathers(expr, &field_path, sets, operators, errors);
+                check_ragged_gathers(expr, &field_path, sets, operators, scope, errors);
             }
         }
         // An equation the reference check saw no `faq` node in has none to check.
@@ -3813,12 +3814,68 @@ fn check_aggregates_in_expr(
     });
 }
 
+/// Bind a member factor to its local declaration when there is one. A scoped
+/// suffix can name a remote factor, and a direct observed alias can read either.
+struct RaggedReadScope<'a> {
+    prefix: String,
+    model: &'a crate::Model,
+    aliases: HashMap<&'a str, &'a str>,
+}
+
+impl<'a> RaggedReadScope<'a> {
+    fn new(model: &'a crate::Model, path: &str) -> Self {
+        let owner = path
+            .split('/')
+            .skip(2)
+            .step_by(2)
+            .collect::<Vec<_>>()
+            .join(".");
+        let observed = crate::classification::inlined_unknowns(model);
+        let mut aliases = HashMap::new();
+        for equation in &model.equations {
+            if let (crate::Expr::Variable(name), crate::Expr::Variable(original)) =
+                (&equation.lhs, &equation.rhs)
+                && observed.binary_search(name).is_ok()
+            {
+                aliases.entry(name.as_str()).or_insert(original.as_str());
+            }
+        }
+        Self {
+            prefix: format!("{owner}."),
+            model,
+            aliases,
+        }
+    }
+
+    fn local_name<'b>(&self, name: &'b str) -> &'b str {
+        name.strip_prefix(&self.prefix)
+            .filter(|local| self.model.variables.contains_key(*local))
+            .unwrap_or(name)
+    }
+
+    fn matches(&self, reference: &str, values: &str, scoped: Option<&str>) -> bool {
+        let mut seen = HashSet::new();
+        let mut name = reference;
+        loop {
+            name = self.local_name(name);
+            if name == values || scoped.is_some_and(|suffix| name.ends_with(suffix)) {
+                return true;
+            }
+            let Some(next) = self.aliases.get(name).filter(|_| seen.insert(name)) else {
+                return false;
+            };
+            name = next;
+        }
+    }
+}
+
 /// Check each reachable FAQ in the frame that binds its definition parameters.
 fn check_ragged_gathers(
     expr: &crate::Expr,
     field_path: &dyn Fn() -> String,
     sets: &indexmap::IndexMap<String, crate::types::IndexSet>,
     operators: &crate::operator_refs::OperatorRegistry,
+    scope: &RaggedReadScope<'_>,
     errors: &mut Vec<StructuralError>,
 ) {
     use crate::operator_refs::{Frame, OperatorRegistry};
@@ -3837,22 +3894,30 @@ fn check_ragged_gathers(
         (value, frame)
     }
 
+    struct Read<'a> {
+        scope: &'a RaggedReadScope<'a>,
+        bound: &'a HashMap<String, crate::types::RangeSpec>,
+        values: &'a str,
+        scoped: Option<&'a str>,
+    }
+
     fn reads_member(
         expr: &Expr,
         frame: &Frame,
         operators: &OperatorRegistry,
-        values: &str,
-        scoped: &str,
+        read: &Read<'_>,
         seen: &mut HashSet<(*const ExpressionNode, usize)>,
     ) -> bool {
         let (value, frame) = denoted(expr, frame, operators);
         match value {
-            Expr::Variable(name) => name == values || name.ends_with(scoped),
+            Expr::Variable(name) => {
+                !read.bound.contains_key(&name)
+                    && read.scope.matches(&name, read.values, read.scoped)
+            }
             Expr::Operator(node) => {
                 seen.insert((std::sync::Arc::as_ptr(&node), frame.id()))
-                    && node.any_child(&mut |child| {
-                        reads_member(child, &frame, operators, values, scoped, seen)
-                    })
+                    && node
+                        .any_child(&mut |child| reads_member(child, &frame, operators, read, seen))
             }
             _ => false,
         }
@@ -3870,9 +3935,9 @@ fn check_ragged_gathers(
         {
             return true;
         }
-        let mut ranges: Vec<_> = ranges.iter().collect();
-        ranges.sort_by_key(|(sym, _)| *sym);
-        for (sym, range) in ranges {
+        let mut range_entries: Vec<_> = ranges.iter().collect();
+        range_entries.sort_by_key(|(sym, _)| *sym);
+        for (sym, range) in range_entries {
             let crate::types::RangeSpec::IndexSetRef { from, of } = range else {
                 continue;
             };
@@ -3885,12 +3950,20 @@ fn check_ragged_gathers(
             let Some(values) = iset.values.as_deref() else {
                 continue;
             };
-            let scoped = format!(".{values}");
+            let local_values = scope.local_name(values);
+            let scoped = (!values.contains('.') && !scope.model.variables.contains_key(local_values))
+                .then(|| format!(".{values}"));
+            let read = Read {
+                scope,
+                bound: ranges,
+                values: local_values,
+                scoped: scoped.as_deref(),
+            };
             let mut seen = HashSet::new();
             if [node.expr.as_deref(), node.filter.as_deref()]
                 .into_iter()
                 .flatten()
-                .any(|part| reads_member(part, frame, operators, values, &scoped, &mut seen))
+                .any(|part| reads_member(part, frame, operators, &read, &mut seen))
             {
                 continue;
             }

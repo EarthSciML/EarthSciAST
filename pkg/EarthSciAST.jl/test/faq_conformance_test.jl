@@ -421,7 +421,7 @@ end
         ).is_valid
     end
 
-    @testset "faq_bare_array_operand: derivative LHS, subsystems, templates" begin
+    @testset "FAQ references across derivatives, subsystems, and templates" begin
         pins = JSON3.read(
             read(joinpath(_AGG_REPO_ROOT, "tests", "invalid", "expected_errors.json"), String)
         )
@@ -429,11 +429,13 @@ end
         bare(r) = [e for e in r.structural_errors if e.error_type == "faq_bare_array_operand"]
         # Exactly the pinned finding each: a derivative LHS exempts nothing, the
         # check reaches inline subsystems, and a template application is opaque
-        # while a bare read beside it is not. The subsystem ragged pin rides along.
+        # while a bare read beside it still counts. The ragged pins check the
+        # subsystem walk and distinguish factors with the same scoped suffix.
         for name in (
                 "bare_array_operand_derivative.esm", "bare_array_operand_subsystem.esm",
                 "bare_array_operand_beside_template.esm",
                 "ragged_values_not_gathered_subsystem.esm",
+                "ragged_values_qualified_factor_collision.esm",
             )
             want = [
                 (String(e["code"]), String(e["path"]))

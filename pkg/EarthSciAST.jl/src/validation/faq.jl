@@ -209,6 +209,7 @@ function _check_site_aggregates!(
         state_vars::Set{String}, registry::Set{String},
         var_shapes::Dict{String, Vector{String}}
     )
+    ragged_scope = x isa Model ? _ragged_read_scope(file, x, path) : nothing
     lhs = Ref{Union{ASTExpr, Nothing}}(nothing)
     visit = function (e, anchor, kind)
         if haskey(_RHS_OF_LHS, kind)
@@ -217,7 +218,7 @@ function _check_site_aggregates!(
             excl = kind in _EQUATION_RHS_KINDS ? lhs[]::ASTExpr : nothing
             _check_faq_bare_array_operands!(errors, excl, e, anchor, var_shapes)
         end
-        _walk_aggregates!(errors, file, e, anchor, state_vars, registry, var_shapes)
+        _walk_aggregates!(errors, file, e, anchor, state_vars, registry, var_shapes, ragged_scope)
         return nothing
     end
     if x isa CouplingEntry
@@ -235,7 +236,15 @@ function _check_template_aggregates!(
         errors::Vector{StructuralError}, file::EsmFile, model::Model,
         path::String, registry::Set{String}, tt
     )
-    foreach_expression(model, path) do e, anchor, _
+    _foreach_component(model, path) do component, component_path, _
+        _check_template_aggregates_here!(errors, file, component, component_path, registry, tt)
+    end
+    return errors
+end
+
+function _check_template_aggregates_here!(errors, file, model, path, registry, tt)
+    ragged_scope = _ragged_read_scope(file, model, path)
+    foreach_expression(model, path; subsystems = false) do e, anchor, _
         _contains_template_reference(e) || return nothing
         reported_index_set = any(
             x -> x.path == anchor && x.error_type == ERROR_CODES.UNDEFINED_INDEX_SET, errors
@@ -256,7 +265,10 @@ function _check_template_aggregates!(
                 if sub.op == "faq" && (fr !== nothing || any(
                         b -> b !== nothing && _contains_template_reference(b), (sub.expr_body, sub.filter)
                     ))
-                    _check_ragged_values_gathered!(errors, file, sub, anchor; templates = tt, frame = fr)
+                    _check_ragged_values_gathered!(
+                        errors, file, sub, anchor;
+                        templates = tt, frame = fr, scope = ragged_scope
+                    )
                 end
                 foreach_child(c -> visit(c, fr), sub)
                 return nothing
@@ -279,20 +291,31 @@ function _walk_aggregates!(
         errors::Vector{StructuralError}, file::EsmFile,
         expr::ASTExpr, anchor::String, state_vars::Set{String},
         registry::Set{String},
-        var_shapes::Dict{String, Vector{String}}
+        var_shapes::Dict{String, Vector{String}}, ragged_scope
     )
     isa(expr, OpExpr) || return errors
     if expr.op == "faq"
         _check_undefined_index_set!(errors, expr, anchor, registry)
-        _check_ragged_values_gathered!(errors, file, expr, anchor)
+        _check_ragged_values_gathered!(errors, file, expr, anchor; scope = ragged_scope)
         _check_join_key_type!(errors, file, expr, anchor)
         _check_join_sides!(errors, expr, anchor, var_shapes)
         _check_relational_in_continuous!(errors, expr, anchor, state_vars)
     end
     for c in child_exprs(expr)
-        _walk_aggregates!(errors, file, c, anchor, state_vars, registry, var_shapes)
+        _walk_aggregates!(errors, file, c, anchor, state_vars, registry, var_shapes, ragged_scope)
     end
     return errors
+end
+
+function _ragged_read_scope(file::EsmFile, model::Model, path::String)
+    any(iset -> iset isa IndexSet && iset.kind == "ragged", values(file.index_sets)) || return nothing
+    prefix = join(split(path, '/'; keepempty = false)[2:2:end], '.') * "."
+    observed = Set(observed_unknowns(model))
+    aliases = Dict{String, String}(
+        eq.lhs.name => eq.rhs.name for eq in model.equations
+            if eq.lhs isa VarExpr && eq.rhs isa VarExpr && eq.lhs.name in observed
+    )
+    return (; prefix, aliases, variables = model.variables)
 end
 
 # F-6 check: every `{from: NAME}` range of an aggregate must name a declared
@@ -511,12 +534,17 @@ end
 # to the build, as `_check_undefined_index_set!` does.
 function _check_ragged_values_gathered!(
         errors::Vector{StructuralError}, file::EsmFile,
-        agg::OpExpr, anchor::String; templates = nothing, frame = nothing
+        agg::OpExpr, anchor::String; templates = nothing, frame = nothing, scope = nothing
     )
     (agg.ranges === nothing || isempty(file.index_sets)) && return errors
     _is_value_invention_faq(agg, templates, frame) && return errors
     body = ASTExpr[b for b in (agg.expr_body, agg.filter) if b !== nothing]
     templates === nothing && any(_contains_template_reference, body) && return errors
+    function local_name(name)
+        scope === nothing && return name
+        local_ref = chopprefix(name, scope.prefix)
+        return haskey(scope.variables, local_ref) ? local_ref : name
+    end
     refs = Set{String}()
     seen = Set{Tuple{UInt, UInt}}()
     function collect_refs(e, fr)
@@ -527,7 +555,15 @@ function _check_ragged_values_gathered!(
         end
         _tpl_step(collect_refs, templates, e, fr) && return nothing
         if e isa VarExpr
-            push!(refs, e.name)
+            haskey(agg.ranges, e.name) && return nothing
+            name = local_name(e.name)
+            while name ∉ refs
+                push!(refs, name)
+                scope === nothing && break
+                original = get(scope.aliases, name, nothing)
+                original === nothing && break
+                name = local_name(original)
+            end
         elseif e isa OpExpr
             foreach_child(c -> collect_refs(c, fr), e)
         end
@@ -542,7 +578,10 @@ function _check_ragged_values_gathered!(
         iset = get(file.index_sets, rv.from, nothing)
         (iset isa IndexSet && iset.kind == "ragged" && iset.values !== nothing) || continue
         values = iset.values::String
-        any(r -> r == values || endswith(r, "." * values), refs) && continue
+        local_values = local_name(values)
+        allow_suffix = !occursin('.', values) &&
+            (scope === nothing || !haskey(scope.variables, local_values))
+        (local_values in refs || (allow_suffix && any(r -> endswith(r, "." * values), refs))) && continue
         parent = isempty(rv.of) ? "<parent>" : join(rv.of, ", ")
         _report!(
             errors, ERROR_CODES.RAGGED_VALUES_NOT_GATHERED,

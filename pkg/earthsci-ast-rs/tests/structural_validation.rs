@@ -1734,6 +1734,15 @@ fn test_ragged_values_not_gathered() {
     );
 }
 
+#[test]
+fn test_ragged_qualified_factor_collision() {
+    assert_structural(
+        include_str!("../../../tests/invalid/faq/ragged_values_qualified_factor_collision.esm"),
+        StructuralErrorCode::RaggedValuesNotGathered,
+        "/models/RaggedQualifiedFactorCollision/equations/2/rhs",
+    );
+}
+
 /// Issue #441 (esm-spec §4.3.1 "Shaped variables inside a `faq` are read
 /// through `index`"): a `faq` filter that names a shaped variable bare. With
 /// two output indices the reference evaluator used to ignore it silently; it is
