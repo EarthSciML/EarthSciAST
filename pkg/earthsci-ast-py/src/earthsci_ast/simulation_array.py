@@ -2285,7 +2285,8 @@ def _frontdoor_extents_and_members(
             ):
                 raise ValueInventionError(
                     f"derived_index_set_unmaterialized: derived index set {set_name!r} "
-                    f"(from_faq {iset.get('from_faq')!r}) cannot be materialized: {exc}"
+                    f"(from_faq {iset.get('from_faq')!r}) cannot be materialized: {exc}",
+                    code=ErrorCode.DERIVED_INDEX_SET_UNMATERIALIZED.value,
                 ) from exc
         # Otherwise the failure is in a join column no derived set depends on.
         return {}, {}
