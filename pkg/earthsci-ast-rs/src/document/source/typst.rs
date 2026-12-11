@@ -9,6 +9,8 @@
 //! Not ported: `Typ.segItems`, `Typ.eqnLabeled`, the `Seg.labeled` piece. No
 //! executable path uses them; only the Lean proofs do.
 
+use std::collections::HashSet;
+
 use super::items::{RItem, Spanned};
 use super::keys::Kvs;
 use super::reaction::{RSurf, after, id_char, id_ok, p_piece, p_side, side_ok, side_txt};
@@ -161,7 +163,10 @@ pub fn arg_t(a: &(String, Json), out: &mut Vec<char>) {
 }
 
 /// `Typ.pArg`: one named argument at its key.
-pub fn p_arg(s: &[char]) -> Option<((String, Json), &[char])> {
+fn p_arg<'a>(
+    s: &'a [char],
+    seen: &mut HashSet<&'a [char]>,
+) -> Option<((String, Json), &'a [char])> {
     let (id, rest) = read_ident(s);
     let k = string(id);
     if !is_ident(id) || typst_dict::reserved(&k) {
@@ -169,7 +174,13 @@ pub fn p_arg(s: &[char]) -> Option<((String, Json), &[char])> {
         return None;
     }
     match rest {
-        [':', ' ', u @ ..] => typst_dict::p_val(u).map(|(v, r)| ((k, v), r)),
+        [':', ' ', u @ ..] => {
+            if !seen.insert(id) {
+                source_refused(s, "expected a unique named argument");
+                return None;
+            }
+            typst_dict::p_val(u).map(|(v, r)| ((k, v), r))
+        }
         _ => {
             source_refused(rest, "expected `: ` after the argument name");
             None
@@ -178,13 +189,28 @@ pub fn p_arg(s: &[char]) -> Option<((String, Json), &[char])> {
 }
 
 /// `Typ.pArgsMore`: `, key: value` repeated, up to `)`.
-pub fn p_args_more(mut s: &[char]) -> Option<(Kvs, &[char])> {
+pub fn p_args_more(s: &[char]) -> Option<(Kvs, &[char])> {
+    p_args(s, false)
+}
+
+/// `Typ.pArgsFirst`: arguments directly after `(`.
+pub fn p_args_first(s: &[char]) -> Option<(Kvs, &[char])> {
+    p_args(s, true)
+}
+
+fn p_args(mut s: &[char], first: bool) -> Option<(Kvs, &[char])> {
     let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    if first && !matches!(s, [')', ..]) {
+        let (arg, rest) = p_arg(s, &mut seen)?;
+        out.push(arg);
+        s = rest;
+    }
     loop {
         match s {
             [')', r @ ..] => return Some((out, r)),
             [',', ' ', r @ ..] => {
-                let (a, r1) = p_arg(r)?;
+                let (a, r1) = p_arg(r, &mut seen)?;
                 out.push(a);
                 s = r1;
             }
@@ -192,20 +218,6 @@ pub fn p_args_more(mut s: &[char]) -> Option<(Kvs, &[char])> {
                 source_refused(s, "expected `, ` and another named argument, or `)`");
                 return None;
             }
-        }
-    }
-}
-
-/// `Typ.pArgsFirst`: arguments directly after `(`.
-pub fn p_args_first(s: &[char]) -> Option<(Kvs, &[char])> {
-    match s {
-        [')', r @ ..] => Some((vec![], r)),
-        _ => {
-            let (a, r) = p_arg(s)?;
-            p_args_more(r).map(|(mut as_, r1)| {
-                as_.insert(0, a);
-                (as_, r1)
-            })
         }
     }
 }

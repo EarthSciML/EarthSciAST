@@ -493,6 +493,34 @@ mod tests {
         }
     }
 
+    #[test]
+    fn typst_reports_the_second_named_argument() {
+        let import = r#"#import "@preview/esm:0.1.0": *"#;
+        let header = r#"#show: esm-document.with(esm: "2.0.0", name: "p")"#;
+        let duplicate_header = r#"#show: esm-document.with(esm: "2.0.0", name: "p", name: "q")"#;
+        let declaration = r#"#var($x$, units: "1", units: "1")"#;
+        let cases = [
+            (
+                format!("{import}\n{duplicate_header}\n"),
+                2,
+                duplicate_header.rfind("name:").unwrap() + 1,
+            ),
+            (
+                format!("{import}\n{header}\n#model(\"M\")\n{declaration}\n$ x = 1 $\n"),
+                4,
+                declaration.rfind("units:").unwrap() + 1,
+            ),
+        ];
+        for (source, line, column) in cases {
+            let error = parse_typst(&source).unwrap_err();
+            assert_eq!(error.code, codes::PARSE_ERROR);
+            assert_eq!(
+                error.message,
+                format!("line {line}, column {column}: expected a unique named argument")
+            );
+        }
+    }
+
     fn math_code(r: Result<serde_json::Value, MathError>) -> (&'static str, String) {
         let e = r.expect_err("refused");
         (e.code, e.message)
