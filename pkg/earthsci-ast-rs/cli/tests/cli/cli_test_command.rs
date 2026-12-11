@@ -95,6 +95,58 @@ fn a_directory_is_walked_and_one_failure_fails_the_batch() {
 }
 
 #[test]
+fn walking_dot_or_its_subdirectories_runs_the_same_inputs() {
+    let root = tempfile::tempdir().unwrap();
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    for (name, document) in [("first", PASSING), ("second", FAILING)] {
+        let dir = root.path().join(name);
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::copy(fixtures.join(document), dir.join("decay.esm")).unwrap();
+    }
+    let run = |paths: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_esm"))
+            .current_dir(root.path())
+            .args(["test", "--verbose"])
+            .args(paths)
+            .output()
+            .unwrap()
+    };
+    let dot = run(&["."]);
+    let subdirectories = run(&["first", "second"]);
+    assert!(!dot.status.success());
+    assert_eq!(dot.status, subdirectories.status);
+    assert_eq!(
+        total_row(std::str::from_utf8(&dot.stdout).unwrap()),
+        (3, 1, 0)
+    );
+    assert_eq!(dot.stdout, subdirectories.stdout);
+    assert_eq!(dot.stderr, subdirectories.stderr);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_explicit_file_with_a_directory_suffix_is_a_load_error() {
+    let root = tempfile::tempdir().unwrap();
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    std::fs::copy(fixtures.join(PASSING), root.path().join("decay.esm")).unwrap();
+
+    for path in ["./decay.esm/", "./decay.esm/."] {
+        let output = Command::new(env!("CARGO_BIN_EXE_esm"))
+            .current_dir(root.path())
+            .args(["test", path])
+            .output()
+            .unwrap();
+        let stdout = std::str::from_utf8(&output.stdout).unwrap();
+        assert!(
+            !output.status.success(),
+            "expected a load error for {path}:\n{stdout}"
+        );
+        assert_eq!(total_row(stdout), (0, 0, 1), "in:\n{stdout}");
+        assert!(stdout.contains(path), "in:\n{stdout}");
+    }
+}
+
+#[test]
 fn an_unloadable_file_is_one_error_row_not_a_crash() {
     let (ok, stdout) = esm(&["test", "../tests/fixtures/inline_tests_invalid"]);
     assert!(!ok, "a parse failure must exit non-zero; got:\n{stdout}");
