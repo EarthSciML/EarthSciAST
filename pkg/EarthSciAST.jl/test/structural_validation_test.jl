@@ -702,6 +702,7 @@ include("testutils.jl")  # TESTUTILS_REPO_ROOT + _require_fixture
                 "assertion_rank_mismatch_pointwise_on_shaped.esm",
                 "assertion_rank_mismatch_reduce_on_scalar.esm",
                 "reference_mentions_time.esm",
+                "reference_mentions_renamed_time.esm",
             )
             @testset "Inline-test static check: $fixture" begin
                 fixture_path = joinpath(TESTUTILS_REPO_ROOT, "tests", "invalid", fixture)

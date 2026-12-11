@@ -18,6 +18,17 @@ describe('Structural validation', () => {
     ])
   })
 
+  it('refuses the declared time variable and admits a parameter named t', () => {
+    const result = validateText(readFixture('invalid', 'reference_mentions_renamed_time.esm'))
+    expect(result.schema_errors).toEqual([])
+    expect(result.structural_errors).toHaveLength(1)
+    expect(result.structural_errors[0]).toMatchObject({
+      code: 'reference_mentions_time',
+      path: '/models/M/tests/0/assertions/0/reference',
+      details: { variable: 's' },
+    })
+  })
+
   it('should detect equation count mismatch', () => {
     const data = {
       esm: '1.0.0',

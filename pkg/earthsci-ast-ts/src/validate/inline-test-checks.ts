@@ -16,6 +16,7 @@ import { forEachChild, isExprNode } from '../expression.js'
 import { ERROR_CODES } from '../errors.js'
 import { pointerToken } from '../json-pointer.js'
 import type { EsmFile } from '../types.js'
+import { independentVariableName } from './model-checks.js'
 import type { StructuralError } from './types.js'
 
 type JsonObject = Record<string, unknown>
@@ -115,15 +116,19 @@ function overrideKeyMatches(key: string, declared: DeclaredNames): boolean {
 const REFERENCE_MENTIONS_TIME =
   "inline `reference` mentions `t`, which esm-spec §6.6.5 does not admit: a reference's free variables are the field's dimension names, and its other names are the model's parameters. A reference is evaluated at build time, where the independent variable has no value, so `t` would silently read 0 rather than the asserted time."
 
-function referenceMentionsTime(expr: unknown): boolean {
-  if (typeof expr === 'string') return expr === 't'
+function referenceMentionsTime(expr: unknown, independent: string): boolean {
+  if (typeof expr === 'string') return expr === independent
   if (!isExprNode(expr)) return false
-  if (expr.output_idx?.includes('t') || Object.hasOwn(expr.ranges ?? {}, 't') || expr.var === 't') {
+  if (
+    expr.output_idx?.includes(independent) ||
+    Object.hasOwn(expr.ranges ?? {}, independent) ||
+    expr.var === independent
+  ) {
     return false
   }
   let found = false
   forEachChild(expr, (child) => {
-    found ||= referenceMentionsTime(child)
+    found ||= referenceMentionsTime(child, independent)
   })
   return found
 }
@@ -131,6 +136,7 @@ function referenceMentionsTime(expr: unknown): boolean {
 export function validateInlineTests(esmFile: EsmFile): StructuralError[] {
   const errors: StructuralError[] = []
   const declaredNames = declaredOverrideNames(esmFile)
+  const independent = independentVariableName(esmFile)
   const doc = esmFile as unknown as JsonObject
   for (const section of SECTIONS) {
     for (const [componentName, component] of entries(doc[section])) {
@@ -164,14 +170,14 @@ export function validateInlineTests(esmFile: EsmFile): StructuralError[] {
             declaredNames.names.get(`${componentName}.${bare}`) ?? declaredNames.names.get(bare)
           if (
             axes !== undefined &&
-            !axes.includes('t') &&
-            referenceMentionsTime(assertion.reference)
+            !axes.includes(independent) &&
+            referenceMentionsTime(assertion.reference, independent)
           ) {
             errors.push({
               path: `${pointer}/reference`,
               code: ERROR_CODES.REFERENCE_MENTIONS_TIME,
-              message: REFERENCE_MENTIONS_TIME,
-              details: { variable: 't' },
+              message: REFERENCE_MENTIONS_TIME.replaceAll('`t`', `\`${independent}\``),
+              details: { variable: independent },
             })
           }
           if (bare.includes('.')) return

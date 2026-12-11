@@ -1787,7 +1787,7 @@ fn implicitly_declared_symbols(esm_file: &EsmFile) -> HashSet<String> {
 }
 
 /// The document's independent variable — `domain.independent_variable`, or `t`.
-fn independent_variable(esm_file: &EsmFile) -> String {
+pub(crate) fn independent_variable(esm_file: &EsmFile) -> String {
     esm_file
         .domain
         .as_ref()
