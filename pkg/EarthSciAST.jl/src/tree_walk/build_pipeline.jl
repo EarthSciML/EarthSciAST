@@ -135,9 +135,8 @@ function _build_lower_and_classify(
     # A SUBSET of `array_inline_vars` (so every ownership/partition exclusion
     # keyed on that set keeps holding): the promoted array observeds that get a
     # dense buffer instead of being spliced into each reader. Phase 3 narrows it
-    # again to the ones whose extents actually resolve. Empty (byte-identical)
-    # under `compiler=:interpreter` and for any model with no promoted array
-    # observed.
+    # again to the ones whose extents actually resolve. The interpreter uses
+    # this for recurrence dependencies, whose fills are evaluated per cell.
     #
     # BOTH EMITTERS (`:inplace` and `:oop`) carry the same materialized-observed
     # fill levels: inlining is superlinear (a reader spliced with a reduction
