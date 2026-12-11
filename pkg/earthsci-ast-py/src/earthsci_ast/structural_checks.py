@@ -68,6 +68,7 @@ from .classification import (
 from .error_handling import (
     CIRCULAR_DEPENDENCY,
     COUPLING_EDGE_UNKNOWN_ROLE,
+    COUPLING_ROLE_UNUSED,
     FAQ_BARE_ARRAY_OPERAND,
     OBSERVED_CYCLE,
     RAGGED_VALUES_NOT_GATHERED,
@@ -2390,10 +2391,14 @@ def _check_coupling_role_references(data: dict[str, Any], errors: list) -> None:
     from .coupling_imports import _collect_role_segments
 
     roles = data.get("coupling_roles") or {}
+    used: set[str] = set()
+    initial_errors = len(errors)
     for i, c in enumerate(data.get("coupling", [])):
         if not isinstance(c, dict):
             continue
-        for role in sorted(seg for seg in _collect_role_segments(c) if seg not in roles):
+        segments = _collect_role_segments(c)
+        used.update(segments)
+        for role in sorted(segments.difference(roles)):
             errors.append(
                 (
                     COUPLING_EDGE_UNKNOWN_ROLE,
@@ -2402,6 +2407,17 @@ def _check_coupling_role_references(data: dict[str, Any], errors: list) -> None:
                     f"role (esm-spec §10.9: a coupling library's refs name a role in "
                     f"`coupling_roles`)",
                     {"role": role, "expected_in": "coupling_roles"},
+                )
+            )
+
+    if len(errors) == initial_errors:
+        for role in sorted(set(roles).difference(used)):
+            errors.append(
+                (
+                    COUPLING_ROLE_UNUSED,
+                    f"/coupling_roles/{_pointer_token(role)}",
+                    f"role '{role}' is declared but referenced by no edge (esm-spec §10.9)",
+                    {"role": role},
                 )
             )
 

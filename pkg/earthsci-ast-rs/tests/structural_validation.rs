@@ -428,7 +428,11 @@ fn test_coupling_library_corpus_validates_standalone() {
     let corpus = common::repo_fixture("coupling_libraries");
     // `full_surface_lib.esm` exercises every §10.10.2 occurrence site, so it is
     // what proves the shared walk raises no FALSE positive off `variable_map`.
-    for name in ["rothermel_fuel.esm", "full_surface_lib.esm"] {
+    for name in [
+        "rothermel_fuel.esm",
+        "full_surface_lib.esm",
+        "lib_role_in_faq_body.esm",
+    ] {
         let good = std::fs::read_to_string(corpus.join(name)).unwrap();
         load_string(&good).unwrap_or_else(|e| panic!("{name} must load standalone: {e}"));
     }

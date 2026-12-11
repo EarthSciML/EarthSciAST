@@ -379,9 +379,8 @@ func icOf(arg any) map[string]any {
 	return map[string]any{"op": "ic", "args": []any{arg}}
 }
 
-// migratedExprFields are the expression-valued fields of a raw node the
-// migration rewrites (the fields exprChildren walks).
-var migratedExprFields = map[string]bool{
+// rawExprFields are the expression-valued fields of an operator's raw wire node.
+var rawExprFields = map[string]bool{
 	"args": true, "values": true, "expr": true, "filter": true,
 	"lower": true, "upper": true, "key": true, "bindings": true,
 }
@@ -425,7 +424,7 @@ func rewriteUnknownsToIc(e any, isUnknown func(string) bool) any {
 					}
 					x = nb
 				}
-			case migratedExprFields[k]:
+			case rawExprFields[k]:
 				x = rewriteUnknownsToIc(x, isUnknown)
 			}
 			out[k] = x
