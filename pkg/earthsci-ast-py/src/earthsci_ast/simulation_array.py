@@ -13,6 +13,7 @@ and join-key buffers, the :class:`BuildInspection` observability sink,
 from __future__ import annotations
 
 import logging as _logging
+import math
 import time as _time
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
@@ -990,6 +991,8 @@ def _assert_no_unsolved_algebraic_constraint(
 def _assert_driver_equations_are_appliable(
     equations: list[FlattenedEquation],
     state_layout: dict[str, slice],
+    shapes: dict[str, tuple[int, ...]],
+    index_sets: dict[str, Any],
 ) -> None:
     """Refuse a driver equation the per-step RHS would not apply.
 
@@ -1012,6 +1015,9 @@ def _assert_driver_equations_are_appliable(
             )
         target = _differentiated_lhs_target(lhs)
         if target is not None and target in state_layout:
+            shape = shapes.get(target)
+            if shape and whole_definition_target(lhs) == target:
+                _check_whole_faq_shape(target, eq.rhs, shape, index_sets)
             continue
         raise UnsupportedConstructError(
             "algebraic equation",
@@ -1020,6 +1026,28 @@ def _assert_driver_equations_are_appliable(
             f"this build resolved to an observed,",
             "Python array interpreter",
         )
+
+
+def _check_whole_faq_shape(
+    target: str, rhs: Expr, shape: tuple[int, ...], index_sets: dict[str, Any]
+) -> None:
+    """Check the same shape and broadcast cases as the driver for a static FAQ box."""
+    try:
+        box = faq_output_box(rhs, index_sets)
+    except ValueError:
+        return  # The extents must be resolved at evaluation time.
+    if box is None:
+        return
+    rhs_shape = tuple(max(0, hi - lo + 1) for lo, hi in box)
+    rhs_size = math.prod(rhs_shape)
+    if rhs_size in (1, math.prod(shape)) or (
+        len(rhs_shape) == len(shape) and all(a in (1, b) for a, b in zip(rhs_shape, shape))
+    ):
+        return
+    raise SimulationError(
+        f"D({target}): RHS produces {rhs_size} elements for a state of shape {shape} "
+        f"({math.prod(shape)} cells)"
+    )
 
 
 def _expr_referenced_names(expr: Expr) -> set[str]:
@@ -3214,7 +3242,7 @@ def _build_numpy_rhs(
     # Every equation that survives to the per-step driver must actually reach a
     # slot of ``dy``; one that does not leaves its target frozen and the run
     # reports the initial value as the trajectory (esm-spec §9.6.6).
-    _assert_driver_equations_are_appliable(working_equations, state_layout)
+    _assert_driver_equations_are_appliable(working_equations, state_layout, shapes, flat.index_sets)
 
     # Parameter resolution: overrides win over defaults.
     #

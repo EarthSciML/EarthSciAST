@@ -152,8 +152,8 @@ describe('template-library imports + metaparameters (esm-spec §9.7)', () => {
     expect(f.index_sets['fine.x'].size).toBe(16)
     expect(f.index_sets['coarse.x'].size).toBe(8)
     // Fine equation's interior range folded to [2, 15], coarse to [2, 7].
-    expect(f.models.TwoGrids.equations[0].rhs.ranges.i).toEqual([2, 15])
-    expect(f.models.TwoGrids.equations[1].rhs.ranges.i).toEqual([2, 7])
+    expect(f.models.TwoGrids.equations[0].rhs.values[0].ranges.i).toEqual([2, 15])
+    expect(f.models.TwoGrids.equations[1].rhs.values[0].ranges.i).toEqual([2, 7])
   })
 
   it('import_where_rename_two_instances: rename carries where.shape (§9.7.7)', () => {
