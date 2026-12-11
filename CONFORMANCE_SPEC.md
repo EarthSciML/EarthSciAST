@@ -1782,14 +1782,16 @@ explicitly, `index(values, i, k)`. Every evaluating binding MUST bind positions,
 not members, in an ordinary `faq`, and every binding's `validate()` MUST reject a
 `faq` whose ragged range's `values` array its body (`expr` / `filter`) never
 reads, with `ragged_values_not_gathered` at the containing expression field —
-such a body reads positions where members were meant. Two cases are not decided:
-a body still holding an `apply_operator` reference, and a set the
-document does not declare. **The one exception is value invention:** a
+such a body reads positions where members were meant. The check follows
+`apply_operator` references (§9.6.9) and is deferred for a set the document
+does not declare. **The one exception is value invention:** a
 value-invention `faq` (`distinct: true`, a `key`, or a `distinct` body,
 §5.5) binds the member
 `values[i, k]` itself, so no gather is authored and the check does not apply.
 Positive control: `tests/valid/faq/ragged_member_gather.esm` (10, 50, 150);
 rejection: `tests/invalid/faq/ragged_values_not_gathered.esm`.
+The paired fixtures `ragged_member_gather_template.esm` and
+`ragged_values_not_gathered_template.esm` exercise reads through nested references.
 
 **A shaped variable inside a `faq` is read through `index` (normative; esm-spec
 §4.3.1 "Shaped variables inside a `faq` are read through `index`").** A `faq`'s

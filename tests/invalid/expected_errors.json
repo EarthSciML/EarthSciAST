@@ -414,6 +414,17 @@
     "is_valid": false,
     "notes": "Undefined variable hidden in the faq `key` child field \u2014 a non-`args` expression child field. The key is an `index` expression, so the single undefined reference is isolated."
   },
+  "undefined_variable_in_template.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/models/M/equations/0/rhs",
+        "code": "undefined_variable"
+      }
+    ],
+    "is_valid": false,
+    "notes": "Issue #396: a reachable template body reads an undeclared model variable. Report the reference defect on the authored expression field."
+  },
   "undefined_variable_in_integral_bound.esm": {
     "schema_errors": [],
     "structural_errors": [
@@ -2308,6 +2319,17 @@
     ],
     "is_valid": false,
     "notes": "A template parameter standing for a faq `ranges` `from` (esm-spec 9.6.1) is bound to `ghost_cells`, which names no declared index set; the expanded range is refused exactly as undeclared_from_name.esm is, with undefined_index_set at the call site. Schema-valid, so the schema-only bindings (TypeScript, Go) accept it, as they accept that fixture."
+  },
+  "ragged_values_not_gathered_template.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/models/M/equations/3/rhs",
+        "code": "ragged_values_not_gathered"
+      }
+    ],
+    "is_valid": false,
+    "notes": "Issue #396: two levels of template references still read only the position. The matching valid control gathers the member inside the innermost template."
   },
   "ragged_values_not_gathered.esm": {
     "schema_errors": [],
