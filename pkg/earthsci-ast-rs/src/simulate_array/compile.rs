@@ -6632,8 +6632,12 @@ mod subsystem_ragged_and_inspection_tests {
         };
         assert_eq!(nested.op, "apply_operator");
         let registry = resolved.ops.registry();
-        let alias = registry.const_array_literal(call.name.as_deref().unwrap()).unwrap();
-        let table = registry.const_array_literal(nested.name.as_deref().unwrap()).unwrap();
+        let alias = registry
+            .const_array_literal(call.name.as_deref().unwrap())
+            .unwrap();
+        let table = registry
+            .const_array_literal(nested.name.as_deref().unwrap())
+            .unwrap();
         assert!(Arc::ptr_eq(&alias, &table));
 
         let elementwise = Expr::operator(ExpressionNode {

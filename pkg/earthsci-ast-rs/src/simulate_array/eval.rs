@@ -2439,8 +2439,7 @@ pub(super) fn eval_index(node: &ExpressionNode, ctx: &mut EvalCtx) -> Value {
                 .map(|array| array.shape().iter().copied().collect())
         },
         Some(ctx.ops.registry()),
-    )
-    {
+    ) {
         let (raw, scalar_indices) = eval_index_args(&node.args[1..], ctx);
         return if scalar_indices {
             eval(&cell.select(&raw), ctx)
