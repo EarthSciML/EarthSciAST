@@ -274,10 +274,27 @@ end
     # …and rebuilding is a pure function of the input (no cached state leaking).
     @test ESS._on_gate_match_pairs(group) == prs
 
+    @test ESS._int_code_equijoin([2, 2], [5, 3], [1, 1], [1, 1]) ==
+        [(2, 3), (2, 3), (2, 5), (2, 5)]
+
     # The DRIVE order is position-ascending and is DERIVED from the canonical
     # list (§5.5.8), so it too is a pure function of the input.
     oi = ESS._OverlapIndex(Set(prs))
     @test ESS._overlap_sorted_pairs(oi) == sort(prs)
+end
+
+@testset "skewed single-key joins retain canonical order without dense buckets" begin
+    large = collect(64:-1:1)
+    positions, codes = [5, 9, 2, 2], [3, 1, 3, 3]
+    @test ESS._int_code_equijoin(large, positions, large, codes) ==
+        [(1, 9), (3, 2), (3, 2), (3, 5)]
+    @test ESS._int_code_equijoin(positions, large, codes, large) ==
+        [(9, 1), (2, 3), (2, 3), (5, 3)]
+
+    large = collect(1:100_000)
+    positions, codes = [1], [100_001]
+    @test isempty(ESS._int_code_equijoin(large, positions, large, codes))
+    @test (@allocated ESS._int_code_equijoin(large, positions, large, codes)) < 100_000
 end
 
 # ===========================================================================
