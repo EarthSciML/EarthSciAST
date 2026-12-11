@@ -1022,7 +1022,14 @@ impl ArrayCompiled {
             unvalued_shaped_params,
             forcing_defaults,
             data_fed,
-        } = classify_model(&model_owned, index_sets, &runtime_params, any_index, &ops)?;
+        } = classify_model(
+            &model_owned,
+            index_sets,
+            &runtime_params,
+            supplied,
+            any_index,
+            &ops,
+        )?;
 
         // (5c) The build-time array scope a field `ic` may read (esm-spec
         // §6.6.5) — captured before stage (6) moves the bodies out.
@@ -1356,6 +1363,7 @@ fn classify_model(
     model: &Model,
     index_sets: &HashMap<String, IndexSet>,
     runtime_params: &HashSet<String>,
+    supplied: BuildTimeData<'_>,
     any_index: bool,
     ops: &Instances,
 ) -> Result<Classified, CompileError> {
@@ -1402,6 +1410,7 @@ fn classify_model(
     // (1) Collect state / parameter / observed variables.
     let (state_vars, param_vars, observed_vars, data_fed) =
         classify_variables(model, runtime_params)?;
+    refuse_unsized_scalar_broadcasts(model, &param_vars, &observed_vars, index_sets, supplied)?;
 
     // (2)+(2b) Infer state shapes from every equation usage, seeding
     // declared array shapes where the index-usage inference left an
@@ -2761,6 +2770,74 @@ fn classify_variables<'m>(
         }
     }
     Ok((state_vars, param_vars, observed_vars, data_fed))
+}
+
+/// A scalar supplies a broadcast value but cannot size the grid it fills.
+/// Array-valued producers and parameters supplied through the forcing channel
+/// have their own sizing paths and are handled by those paths.
+fn refuse_unsized_scalar_broadcasts(
+    model: &Model,
+    params: &[&String],
+    observed: &[(&String, &ModelVariable)],
+    index_sets: &HashMap<String, IndexSet>,
+    supplied: BuildTimeData<'_>,
+) -> Result<(), CompileError> {
+    let missing_axis = |var: &ModelVariable| {
+        var.shape
+            .as_ref()
+            .is_some_and(|shape| shape.iter().any(|axis| !index_sets.contains_key(axis)))
+    };
+    let has_supplied_array = |name: &str| supplied.vi_arrays.is_some_and(|a| a.contains_key(name));
+    let mut candidates: Vec<&String> = params
+        .iter()
+        .copied()
+        .filter(|name| {
+            let var = &model.variables[*name];
+            missing_axis(var)
+                && !has_supplied_array(name)
+                && var.default.as_ref().is_none_or(|value| !value.is_array())
+        })
+        .collect();
+    let unsized_observed: HashSet<&str> = observed
+        .iter()
+        .filter(|(name, var)| {
+            var.var_type == VariableType::Unknown && missing_axis(var) && !has_supplied_array(name)
+        })
+        .map(|(name, _)| name.as_str())
+        .collect();
+    if !unsized_observed.is_empty() {
+        for eq in &model.equations {
+            let scalar_literal = match &eq.rhs {
+                Expr::Integer(_) | Expr::Number(_) => true,
+                Expr::Operator(node) if node.op == "const" => {
+                    node.value.as_ref().is_some_and(|value| value.is_number())
+                }
+                _ => false,
+            };
+            if let Expr::Variable(name) = &eq.lhs
+                && unsized_observed.contains(name.as_str())
+                && scalar_literal
+            {
+                candidates.push(name);
+            }
+        }
+    }
+    if let Some(name) = candidates.into_iter().next() {
+        let shape = model.variables[name]
+            .shape
+            .as_ref()
+            .expect("candidate declares a shape");
+        let missing: Vec<&String> = shape
+            .iter()
+            .filter(|axis| !index_sets.contains_key(*axis))
+            .collect();
+        return Err(CompileError::build_err(format!(
+            "'{name}' declares shape {shape:?}, but index set(s) {missing:?} are not \
+             declared in the document `index_sets` registry and no bound array \
+             supplies their extents (esm-spec §6.3, §9.7.10)"
+        )));
+    }
+    Ok(())
 }
 
 /// (2) Infer shapes for state variables from all equation usages, then (2b)
