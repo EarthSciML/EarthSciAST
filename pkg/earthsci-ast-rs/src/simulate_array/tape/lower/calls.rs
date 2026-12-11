@@ -786,7 +786,7 @@ impl<'m> TapeBuilder<'m> {
     }
 
     /// The build-time values over the tuple list `bx` of the reference
-    /// `node` read as a subscript ([`Self::tuple_known_values`]): its
+    /// `node` read as a subscript: its
     /// instance body at its bindings, folded with the kernels the list's
     /// positions are folded with. The positions are build-time data the
     /// gather table holds, so nothing of the body is lowered into the caller;
