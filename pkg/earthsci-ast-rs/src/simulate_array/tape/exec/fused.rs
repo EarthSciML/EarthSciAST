@@ -929,21 +929,37 @@ pub(super) fn pre_cols(rows: usize) -> usize {
 /// `pt` must address the source's `rows * n_inner` elements and the result's
 /// `n_inner`.
 unsafe fn pre_fold(pre: &PreReduce, pt: PreTile, a: usize, b: usize) {
-    let n = pre.n_inner;
-    unsafe {
-        for k in a..b {
-            *pt.out.add(k) = pre.init;
-        }
+    let len = b - a;
+    let out = unsafe { std::slice::from_raw_parts_mut(pt.out.add(a), len) };
+    if pre.rows == 0 {
+        out.fill(pre.init);
+        return;
     }
+    let row =
+        |r: usize| unsafe { std::slice::from_raw_parts(pt.src.add(r * pre.n_inner + a), len) };
     let op = &pre.op;
     macro_rules! fold_rows {
-        ($f:expr) => {
-            for r in 0..pre.rows {
-                unsafe {
-                    super::kernels::reduce_rows(pt.out.add(a), b - a, pt.src.add(r * n + a), 1, $f)
+        ($f:expr) => {{
+            let f = $f;
+            // Start with the first row and fold the remaining rows in pairs
+            // so a pair reads and writes the accumulator only once. Keep the
+            // identity operation and the original term order.
+            for (y, &x) in out.iter_mut().zip(row(0)) {
+                *y = f(pre.init, x);
+            }
+            let mut r = 1;
+            while r + 1 < pre.rows {
+                for ((y, &x), &z) in out.iter_mut().zip(row(r)).zip(row(r + 1)) {
+                    *y = f(f(*y, x), z);
+                }
+                r += 2;
+            }
+            if r < pre.rows {
+                for (y, &x) in out.iter_mut().zip(row(r)) {
+                    *y = f(*y, x);
                 }
             }
-        };
+        }};
     }
     dispatch_bin_kernel!(op, fold_rows);
 }
