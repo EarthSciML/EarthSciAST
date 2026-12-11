@@ -612,6 +612,45 @@ fn test_inline_test_static_checks() {
     }
 }
 
+#[test]
+fn inline_reference_accepts_only_unique_parameter_suffixes() {
+    let source =
+        include_str!("../../../tests/valid/inline_test_reference_unique_parameter_suffix.esm");
+    let file = load_string(source).unwrap();
+    let result = validate(&file);
+    assert!(result.is_valid, "{:?}", result.structural_errors);
+
+    let mut doc: serde_json::Value = serde_json::from_str(source).unwrap();
+    doc["models"]["R"] = doc["models"]["P"]["subsystems"]["sub"].clone();
+    let mut mapped = doc.clone();
+    mapped["models"]["S"] = serde_json::json!({
+        "variables": {"h": {"type": "parameter", "default": 3, "units": "1/s"}},
+        "equations": [],
+    });
+    mapped["coupling"] = serde_json::json!([{
+        "type": "variable_map", "from": "S.h", "to": "R.g", "transform": "identity"
+    }]);
+    for ambiguous in [&doc, &mapped] {
+        let file = load_string(&ambiguous.to_string()).unwrap();
+        let result = validate(&file);
+        let [finding] = result.structural_errors.as_slice() else {
+            panic!(
+                "expected only the ambiguous reference to fail: {:?}",
+                result.structural_errors
+            );
+        };
+        assert_eq!(finding.code.as_str(), "undefined_variable");
+        assert_eq!(finding.path, "/models/P/tests/0/assertions/0/reference");
+    }
+
+    let g = &mut doc["models"]["R"]["variables"]["g"];
+    g["shape"] = serde_json::json!(["x"]);
+    g["default"] = serde_json::json!([1, 2, 3]);
+    let file = load_string(&doc.to_string()).unwrap();
+    let result = validate(&file);
+    assert!(result.is_valid, "{:?}", result.structural_errors);
+}
+
 /// Every spelling the inline-test static checks must accept validates clean.
 #[test]
 fn test_inline_test_static_check_spellings_are_accepted() {

@@ -118,6 +118,7 @@ pub(crate) mod flatten_refs;
 pub(crate) mod flatten_template_dt;
 pub(crate) mod graph;
 pub(crate) mod inline_test_checks;
+mod reference_aliases;
 pub mod intern;
 pub(crate) mod join;
 pub(crate) mod json_visit;

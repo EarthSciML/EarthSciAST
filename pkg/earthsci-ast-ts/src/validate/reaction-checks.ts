@@ -4,6 +4,7 @@
  * mass-action dimensional constraint on reaction rates.
  */
 
+import { declaredParameterSuffixes } from './inline-test-checks.js'
 import { ERROR_CODES } from '../errors.js'
 import { icNodes } from '../initialization.js'
 import {
@@ -317,6 +318,7 @@ export function validateReactionReferenceIntegrity(
     ...Object.keys(reactionSystem.parameters || {}),
   ])
   const declaredIndexSets = new Set(Object.keys(esmFile.index_sets || {}))
+  let referenceNames: ReadonlySet<string> | undefined
 
   forEachExpressionScope(reactionSystem, systemPath, (scope) => {
     const bound = new Set<string>()
@@ -324,7 +326,10 @@ export function validateReactionReferenceIntegrity(
       for (const symbol of collectIndexSymbols(site.expr)) bound.add(symbol)
     }
     for (const site of scope) {
+      const isReference = /\/tests\/\d+\/assertions\/\d+\/reference$/.test(site.path)
+      if (isReference) referenceNames ??= declaredParameterSuffixes(esmFile)
       for (const varRef of extractVariableReferences(site.expr)) {
+        if (isReference && referenceNames?.has(varRef)) continue
         if (varRef.includes('.')) {
           if (!resolveScopedReference(varRef, esmFile, reactionSystem)) {
             errors.push({

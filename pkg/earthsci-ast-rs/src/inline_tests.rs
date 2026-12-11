@@ -777,7 +777,7 @@ fn time_index(times: &[f64], t: f64) -> Result<usize, String> {
 /// rather than re-derived so the two positions cannot drift apart again.
 /// Mirrors the Julia / Python `param_scope_with_aliases`.
 fn param_scope_with_aliases(params: &HashMap<String, f64>, owner: &str) -> HashMap<String, f64> {
-    use crate::simulate::override_keys::dotted_suffixes;
+    use crate::reference_aliases::unique_parameter_suffixes;
     let mut out: HashMap<String, f64> = params.clone();
     // (2) The owner's own namespace, as its equations spell it.
     let prefix = format!("{owner}.");
@@ -787,17 +787,9 @@ fn param_scope_with_aliases(params: &HashMap<String, f64>, owner: &str) -> HashM
         }
     }
     // (3) Globally unambiguous dotted suffixes.
-    let mut counts: HashMap<&str, usize> = HashMap::new();
-    for k in params.keys() {
-        for suffix in dotted_suffixes(k) {
-            *counts.entry(suffix).or_insert(0) += 1;
-        }
-    }
-    for (k, v) in params {
-        for suffix in dotted_suffixes(k) {
-            if counts.get(suffix) == Some(&1) && !out.contains_key(suffix) {
-                out.insert(suffix.to_string(), *v);
-            }
+    for (suffix, name) in unique_parameter_suffixes(params.keys().map(String::as_str)) {
+        if !out.contains_key(suffix) {
+            out.insert(suffix.to_owned(), params[name]);
         }
     }
     out
