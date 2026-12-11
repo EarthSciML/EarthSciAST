@@ -1692,7 +1692,10 @@ mod tests {
                 let mut expr = agg_with_join(join, vec!["src", "fuel"]);
                 let error = lower_expr_joins(&mut expr, &HashMap::new(), &shapes).unwrap_err();
                 let message = error.to_string();
-                assert!(message.contains(&format!("'row_key' has rank {rank}")), "{message}");
+                assert!(
+                    message.contains(&format!("'row_key' has rank {rank}")),
+                    "{message}"
+                );
                 assert!(message.contains("requires a 1-D data column"), "{message}");
             }
         }
