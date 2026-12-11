@@ -3404,6 +3404,9 @@ fn build_observed_rules(
         // `None` here means the RHS contains no self-read at all, so every
         // existing document takes exactly the paths below, unchanged.
         if let Some(r) = lower_recurrence(name, &eq.lhs, &eq.rhs)? {
+            if let Expr::Operator(lhs) = &eq.lhs {
+                check_observed_frame_extent(model, name, lhs, index_sets)?;
+            }
             observed_rules.push(AlgebraicRule::Recurrence {
                 var: name.clone(),
                 output_idx_names: r.idx_names,
