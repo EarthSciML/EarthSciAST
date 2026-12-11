@@ -1077,6 +1077,12 @@ func describeCoupling(entry CouplingEntry, file *ESMFile, index int) string {
 		return fmt.Sprintf("operator_apply(%s)", c.Operator)
 	case CallbackCoupling:
 		return fmt.Sprintf("callback(%s)", c.CallbackID)
+	case EventCoupling:
+		name := c.Name
+		if name == "" {
+			name = "unnamed"
+		}
+		return fmt.Sprintf("event(%s, %s)", name, c.EventType)
 	default:
 		return fmt.Sprintf("unknown(%T)", entry)
 	}
@@ -2486,36 +2492,49 @@ func checkVariableMapEndpoints(components map[string]*componentSystem,
 	return nil
 }
 
+type variableMapBinding struct {
+	source string
+	value  Expression
+}
+
 // applyVariableMap substitutes the target parameter with the source variable.
 //
-// For `param_to_var`, `conversion_factor`, and the empty/absent transform the
-// target parameter is PROMOTED — removed from the parameter list, since it
-// becomes a shared variable. For the remaining transforms (`identity`,
-// `additive`, `multiplicative`) the target stays a parameter; the substitution
-// still runs so the equation set references the canonical name.
-//
-// The promoted target's replacement is the source's own declaration, which
-// flattening leaves as declared (esm-libraries-spec §4.7.3). A data source is
-// not a coupling endpoint (esm-spec §8), so no parameter is ever built here for
-// a `from` that names one.
+// A named transform removes the target when the source has another name.
+// A data-fed source may inherit the target's shape for `param_to_var`,
+// `conversion_factor`, or the empty/absent transform (esm-libraries-spec §4.7.3).
+// The source keeps its other declaration fields.
 //
 // shapeless is dataFedWithoutShape of the document: the data-fed parameters
 // that take a shaped target's shape rather than keep their own.
-func applyVariableMap(components map[string]*componentSystem, order []string, entry VariableMapCoupling, index int, shapeless map[string]bool) error {
+func applyVariableMap(components map[string]*componentSystem, order []string, entry VariableMapCoupling, index int, shapeless map[string]bool, replaced map[string]variableMapBinding) error {
 	if entry.From == "" || entry.To == "" {
 		return nil
 	}
 	if entry.TransformIsExpression() {
 		return applyVariableMapExpression(components, order, entry, index)
 	}
-	var src Expression = entry.From
-	if entry.Factor != nil && *entry.Factor != 1.0 {
-		src = ExprNode{Op: "*", Args: []any{*entry.Factor, entry.From}}
+	scaled := entry.Factor != nil && *entry.Factor != 1.0
+	if entry.From == entry.To && !scaled {
+		return nil
+	}
+
+	// Resolve a source removed by an earlier mapping, preserving its scales.
+	source := entry.From
+	var src Expression = source
+	for binding, ok := replaced[source]; ok; binding, ok = replaced[source] {
+		src = substituteExpr(src, map[string]Expression{source: binding.value})
+		source = binding.source
+	}
+	if source == entry.To && entry.From != entry.To {
+		return fmt.Errorf("variable_map: cyclic chain through %q has no surviving source", source)
+	}
+	if scaled {
+		src = ExprNode{Op: "*", Args: []any{*entry.Factor, src}}
 	}
 	bindings := map[string]Expression{entry.To: src}
 	// The join sidecars take the same rewrite as a NAME pair, built once rather
 	// than per equation.
-	joinRenames := map[string]string{entry.To: entry.From}
+	joinRenames := map[string]string{entry.To: source}
 	rewrite := func(e Expression) Expression {
 		return renameJoinNames(substituteExpr(e, bindings), joinRenames)
 	}
@@ -2531,14 +2550,19 @@ func applyVariableMap(components map[string]*componentSystem, order []string, en
 	// equation's reference does (esm-libraries-spec §4.7.5).
 	rewriteBounds(components, func(e Expression) Expression { return substituteExpr(e, bindings) })
 
-	transform := strings.ToLower(entry.TransformKind())
-	if transform != "param_to_var" && transform != "conversion_factor" && transform != "" {
+	if entry.From == entry.To {
 		return nil
 	}
+	entry.From = source
+	transform := strings.ToLower(entry.TransformKind())
 	for _, sysName := range order {
 		comp := components[sysName]
 		toVar, ok := comp.parameters.remove(entry.To)
 		if !ok {
+			continue
+		}
+		replaced[entry.To] = variableMapBinding{source, src}
+		if transform != "param_to_var" && transform != "conversion_factor" && transform != "" {
 			continue
 		}
 		if err := carryDataFedSourceShape(components, order, entry, toVar, shapeless); err != nil {
@@ -3192,9 +3216,10 @@ func applyCouplings(file *ESMFile, components map[string]*componentSystem, order
 		}
 	}
 	shapeless := dataFedWithoutShape(file)
+	replaced := map[string]variableMapBinding{}
 	for _, vm := range varMaps {
 		resolved := retargetPendingVariableMap(vm.entry, mergedRenames)
-		if err := applyVariableMap(components, order, resolved, vm.index, shapeless); err != nil {
+		if err := applyVariableMap(components, order, resolved, vm.index, shapeless, replaced); err != nil {
 			return err
 		}
 	}

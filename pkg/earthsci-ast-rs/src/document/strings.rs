@@ -100,7 +100,12 @@ pub fn unquote_body(braces: bool, mut input: &[char]) -> Option<(Vec<char>, &[ch
     let mut out = Vec::new();
     loop {
         match input {
-            [] => return None,
+            [] => {
+                if braces {
+                    super::limits::source_refused(input, "expected a closing double quote");
+                }
+                return None;
+            }
             ['"', r @ ..] => return Some((out, r)),
             ['\\', '"', r @ ..] => {
                 out.push('"');
@@ -123,18 +128,37 @@ pub fn unquote_body(braces: bool, mut input: &[char]) -> Option<(Vec<char>, &[ch
                 input = r;
             }
             ['\\', 'u', '{', a, b, c, d, '}', r @ ..] if braces => {
-                out.push(char_of(hex4_val(*a, *b, *c, *d)?)?);
+                let Some(n) = hex4_val(*a, *b, *c, *d) else {
+                    super::limits::source_refused(
+                        input,
+                        "expected four hexadecimal digits in `\\u{…}`",
+                    );
+                    return None;
+                };
+                out.push(char_of(n)?);
                 input = r;
             }
             ['\\', 'u', '{', _, _, _, _, '}', ..] => return None,
             ['\\', 'u', a, b, c, d, r @ ..] => {
                 if braces {
+                    super::limits::source_refused(
+                        input,
+                        "expected a Unicode escape of the form `\\u{XXXX}`",
+                    );
                     return None;
                 }
                 out.push(char_of(hex4_val(*a, *b, *c, *d)?)?);
                 input = r;
             }
-            ['\\', ..] => return None,
+            ['\\', ..] => {
+                if braces {
+                    super::limits::source_refused(
+                        input,
+                        r#"invalid string escape; expected one of `\"`, `\\`, `\n`, `\t`, `\r`, or `\u{XXXX}`"#,
+                    );
+                }
+                return None;
+            }
             [c, r @ ..] => {
                 out.push(*c);
                 input = r;

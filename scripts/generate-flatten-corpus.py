@@ -129,6 +129,7 @@ CASES: list[tuple[str, str, str]] = [
     ("discrete_parameters", "advanced_coupling", "coupling/advanced_coupling.esm"),
     # --- multi-component coupled --------------------------------------------
     ("coupled", "full_coupled", "valid/full_coupled.esm"),
+    ("coupled", "variable_map_named_targets", "valid/variable_map_named_targets.esm"),
     (
         "coupled",
         "complete_coupling_types",

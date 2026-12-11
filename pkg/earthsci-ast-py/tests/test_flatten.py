@@ -3,8 +3,9 @@
 import json
 
 import pytest
-from conftest import canonical_expr
+from conftest import FIXTURES_ROOT, canonical_expr
 
+from earthsci_ast import load_path, print_math
 from earthsci_ast.flatten import (
     ConflictingDerivativeError,
     VariableMapUnresolvedEndpointError,
@@ -26,6 +27,8 @@ from earthsci_ast.esm_types import (
     VariableMapCoupling,
 )
 from earthsci_ast.serialize import _serialize_expression
+from earthsci_ast.parse import load_path
+from earthsci_ast.validation import validate
 
 
 def _text(expr) -> str:
@@ -87,6 +90,20 @@ def test_flatten_reaction_system_namespaces_species_and_params():
     assert "Chem.O3" in flat.state_variables
     assert "Chem.k1" in flat.parameters
     assert flat.metadata.source_systems == ["Chem"]
+
+
+def test_flatten_rendering_of_negated_terms_and_call_arguments():
+    negated = [{"op": "-", "args": [name]} for name in ("b", "c", "d")]
+    sum_expr = {"op": "+", "args": ["a", *negated]}
+    assert print_math(sum_expr, ["a", "b", "c", "d"], "typst") == "a + -b + -c + -d"
+    call = {"op": "max", "args": [0, {"op": "-", "args": ["x", "y"]}]}
+    assert print_math(call, ["x", "y"], "typst") == "max(0, x - y)"
+
+
+def test_flatten_describes_coupling_event():
+    file = load_path(FIXTURES_ROOT / "end_to_end" / "land_atmosphere_hydrology.esm")
+    rules = flatten(file).metadata.coupling_rules
+    assert "event(soil_moisture_saturation_runoff, continuous)" in rules
 
 
 def test_flatten_records_coupling_rules():
@@ -521,6 +538,18 @@ def test_flatten_variable_map_unresolved_to_endpoint_raises():
     assert "Wrap.gain" in str(exc.value)
 
 
+def test_validate_inline_variable_map_target_after_loading():
+    fixture = FIXTURES_ROOT / "coupling/coupling_resolution_edge_cases.esm"
+    file = load_path(fixture)
+    result = validate(file)
+
+    errors = [e for e in result.structural_errors if e.code == "unresolved_scoped_ref"]
+    assert [(e.path, e.details["reference"]) for e in errors] == [
+        ("/coupling/8/to", "EmptySystem.nonexistent_param")
+    ]
+    assert not validate(_subsystem_map_file("Wrap.inner.gain")).structural_errors
+
+
 def test_flatten_variable_map_unresolved_from_endpoint_raises():
     """A `from` that resolves to nothing is the NaN half.
 
@@ -619,6 +648,20 @@ def test_flatten_rhs_differing_in_meaning_still_conflicts(rhs_a, rhs_b):
     """A different `wrt` or different scheme parameters are different math."""
     with pytest.raises(ConflictingDerivativeError):
         flatten(_two_systems_one_tendency(rhs_a, rhs_b))
+
+
+def test_flatten_preserves_identical_definitions_authored_by_one_system():
+    model = Model(
+        name="M",
+        variables={name: ModelVariable(type="unknown") for name in ("u", "y")},
+        equations=[
+            Equation(lhs=ExprNode(op="D", args=["u"], wrt="t"), rhs=0),
+            Equation(lhs="y", rhs=ExprNode(op="*", args=[2, "u"])),
+            Equation(lhs="y", rhs=ExprNode(op="*", args=[2, "u"])),
+        ],
+    )
+    flat = flatten(_empty_file(models={"M": model}))
+    assert [eq.lhs for eq in flat.equations].count("M.y") == 2
 
 
 def test_flatten_same_system_multi_lhs_passes_through():

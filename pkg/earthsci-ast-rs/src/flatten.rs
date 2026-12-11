@@ -232,7 +232,7 @@ pub enum FlattenError {
     },
 
     /// A chain of parameter replacements has no surviving source.
-    #[error("variable_map: cyclic param_to_var chain through '{variable}' has no surviving source")]
+    #[error("variable_map: cyclic chain through '{variable}' has no surviving source")]
     VariableMapCycle { variable: String },
 
     /// A data-fed `variable_map` source's declared shape differs from the
@@ -1024,7 +1024,7 @@ fn flatten_impl(file: &EsmFile) -> Result<FlattenedSystem, FlattenError> {
     // which legitimately consumes one of the two spellings) cannot make a
     // well-formed endpoint look unresolvable.
     check_variable_map_endpoints(file, &per_system)?;
-    let parameter_sources = resolve_param_to_var_sources(file, &per_system)?;
+    let parameter_sources = resolve_named_parameter_sources(file, &per_system)?;
 
     // NOTE: flatten does NOT reject an undiscretized spatial operator. It used
     // to, and that was this binding's own stricter behaviour rather than the
@@ -2176,24 +2176,12 @@ pub fn first_unlowered_call(flat: &FlattenedSystem) -> Option<(String, String)> 
 /// diagnostic, not a variable that can be looked up: `D` of a compound has no
 /// name, so it renders as the expression.
 pub fn first_unresolved_rhs_time_derivative(flat: &FlattenedSystem) -> Option<String> {
-    first_unresolved_rhs_time_derivative_in(&flat.equations)
-}
-
-/// [`first_unresolved_rhs_time_derivative`] over a bare equation list.
-///
-/// The array runtime's SINGLE-MODEL entry point (`ArrayCompiled::from_file` →
-/// `from_model_owned_with_arrays`) deliberately never flattens — it exists so a
-/// large expanded discretization is not copied through a `FlattenedSystem` — so
-/// it needs both the resolution phase and this gate applied to the model's own
-/// equations. Same two functions, same order, so the two array routes cannot
-/// answer a document differently.
-pub(crate) fn first_unresolved_rhs_time_derivative_in(equations: &[Equation]) -> Option<String> {
-    for eq in equations {
-        if let Some(target) = first_rhs_time_derivative(&eq.rhs) {
-            return Some(target);
-        }
-    }
-    None
+    flat.equations
+        .iter()
+        .map(|eq| &eq.rhs)
+        .chain(flat.field_ics.iter().map(|(_, rhs)| rhs))
+        .chain(flat.initialization_equations.iter().map(|eq| &eq.rhs))
+        .find_map(first_rhs_time_derivative)
 }
 
 /// The operand of the first structural `D` anywhere inside `expr`, rendered.
@@ -2336,7 +2324,7 @@ struct CouplingOutcome {
 fn apply_coupling_entries(
     file: &EsmFile,
     per_system: &mut Vec<SystemBlock>,
-    parameter_sources: &IndexMap<String, String>,
+    parameter_sources: &IndexMap<String, ParameterSource>,
 ) -> Result<CouplingOutcome, FlattenError> {
     let mut outcome = CouplingOutcome::default();
     let Some(entries) = &file.coupling else {
@@ -2391,14 +2379,20 @@ fn apply_coupling_entries(
     Ok(outcome)
 }
 
-/// Resolve `param_to_var` chains before either rewriting equations or removing
-/// parameters. An intermediate parameter will be removed even when the edge
-/// that reads it occurs later. Keep the first `param_to_var` binding of a
-/// parameter, as the first substitution already replaces its uses.
-fn resolve_param_to_var_sources(
+#[derive(Clone)]
+struct ParameterSource {
+    name: String,
+    // From the innermost scale to the outermost, so the rewrite can preserve
+    // the rounding of each multiplication rather than multiply the factors.
+    scales: Vec<f64>,
+}
+
+/// Resolve named replacements before rewriting and removing parameters.
+/// The first edge replacing a parameter determines its binding.
+fn resolve_named_parameter_sources(
     file: &EsmFile,
     per_system: &[SystemBlock],
-) -> Result<IndexMap<String, String>, FlattenError> {
+) -> Result<IndexMap<String, ParameterSource>, FlattenError> {
     let Some(entries) = &file.coupling else {
         return Ok(IndexMap::new());
     };
@@ -2411,42 +2405,49 @@ fn resolve_param_to_var_sources(
         if let CouplingEntry::VariableMap {
             from,
             to,
-            transform: VariableMapTransform::Named(transform),
-            factor: None,
+            transform: VariableMapTransform::Named(_),
+            factor,
             ..
         } = entry
-            && transform == "param_to_var"
+            && from != to
             && parameters.contains(to.as_str())
         {
-            direct.entry(to.as_str()).or_insert(from.as_str());
+            direct
+                .entry(to.as_str())
+                .or_insert((from.as_str(), *factor));
         }
     }
 
-    let mut resolved = IndexMap::<String, String>::new();
+    let mut resolved = IndexMap::<String, ParameterSource>::new();
     for &target in direct.keys() {
         if resolved.contains_key(target) {
             continue;
         }
-        let mut path = indexmap::IndexSet::new();
+        let mut path = IndexMap::new();
         let mut current = target;
-        let source = loop {
+        let mut source = loop {
             if let Some(source) = resolved.get(current) {
                 break source.clone();
             }
-            let Some(&next) = direct.get(current) else {
-                break current.to_string();
+            let Some(&(next, factor)) = direct.get(current) else {
+                break ParameterSource {
+                    name: current.to_string(),
+                    scales: Vec::new(),
+                };
             };
-            if !path.insert(current) {
+            if path.insert(current, factor).is_some() {
                 return Err(FlattenError::VariableMapCycle {
                     variable: current.to_string(),
                 });
             }
             current = next;
         };
-        resolved.extend(
-            path.into_iter()
-                .map(|name| (name.to_string(), source.clone())),
-        );
+        for (name, factor) in path.into_iter().rev() {
+            if let Some(factor) = factor.filter(|factor| *factor != 1.0) {
+                source.scales.push(factor);
+            }
+            resolved.insert(name.to_string(), source.clone());
+        }
     }
     Ok(resolved)
 }
@@ -2845,9 +2846,9 @@ fn in_document_order(
 }
 
 /// Phase 5a of [`flatten`]: apply post-collection `variable_map` parameter
-/// removals. A promoting transform (`param_to_var`, `conversion_factor`)
-/// removes the target parameter; the source survives as declared, a data-fed
-/// source that declares no shape takes a shaped target's, and one whose shape
+/// removals. A named transform removes a target with a different source name. For
+/// `param_to_var` and `conversion_factor`, a data-fed source that declares no
+/// shape takes a shaped target's, and one whose shape
 /// differs from a shaped target's is refused
 /// ([`FlattenError::VariableMapShapeConflict`], esm-libraries-spec §4.7.3).
 /// An expression transform replaces the target with an observed.
@@ -2855,7 +2856,7 @@ fn apply_variable_map_removals(
     file: &EsmFile,
     parts: &mut AssembledParts,
     merged_renames: &IndexMap<String, String>,
-    parameter_sources: &IndexMap<String, String>,
+    parameter_sources: &IndexMap<String, ParameterSource>,
 ) -> Result<(), FlattenError> {
     // Shapeless data-fed sources that took a shape from an earlier edge.
     let mut took: HashSet<String> = HashSet::new();
@@ -2871,6 +2872,7 @@ fn apply_variable_map_removals(
                 continue;
             };
             match transform {
+                VariableMapTransform::Named(_) if from == to => {}
                 VariableMapTransform::Named(name)
                     if matches!(name.as_str(), "param_to_var" | "conversion_factor") =>
                 {
@@ -2881,7 +2883,9 @@ fn apply_variable_map_removals(
                     // a coupling endpoint (esm-spec §8). `source_fed_producers`
                     // reads a shaped data-fed source as a grid field for the lift.
                     if let Some(target) = parts.parameters.shift_remove(to) {
-                        let from = resolve_renamed(from, parameter_sources);
+                        let from = parameter_sources
+                            .get(from)
+                            .map_or(from.as_str(), |source| source.name.as_str());
                         carry_data_fed_source_shape(parts, &mut took, from, to, &target)?;
                     }
                 }
@@ -2939,7 +2943,9 @@ fn apply_variable_map_removals(
                         TermOrigin::Coupling { coupling: index },
                     ));
                 }
-                VariableMapTransform::Named(_) => {}
+                VariableMapTransform::Named(_) => {
+                    parts.parameters.shift_remove(to);
+                }
             }
         }
     }
@@ -3663,18 +3669,41 @@ fn build_reaction_block(
         .collect();
 
     let lowered = crate::reactions::lower_reactions_to_equations(&rs.reactions, &rs.species)?;
-    // A rate's references bind their definitions' added parameters in this
-    // system's scope, as a model's do (esm-spec §9.6.4 rule 7).
-    let mut rate_ns = Namespacer::new(system_name, &sub_keys, &locals).with_refs(refs);
-    let equations = lowered
+    // A rate or constraint binds referenced operators' added parameters in
+    // the reaction system's scope (esm-spec §9.6.4 rule 7).
+    let mut ns = Namespacer::new(system_name, &sub_keys, &locals).with_refs(refs);
+    let equations: Vec<Equation> = lowered
+        .iter()
+        .chain(rs.constraint_equations.iter().flatten())
+        .map(|eq| Equation {
+            lhs: ns.expr(&eq.lhs),
+            rhs: ns.rhs(&eq.lhs, &eq.rhs),
+            comment: eq.comment.clone(),
+        })
+        .collect();
+
+    let mut observed_vars = IndexMap::new();
+    if rs
+        .constraint_equations
+        .as_ref()
+        .is_some_and(|eqs| !eqs.is_empty())
+    {
+        let class = crate::classification::Classification::from_parts(&state_vars, &equations);
+        state_vars.retain(|name, var| {
+            if class.is_observed(name) {
+                observed_vars.insert(name.clone(), var.clone());
+                !class.is_inlined(name)
+            } else {
+                true
+            }
+        });
+    }
+
+    let equations = equations
         .into_iter()
         .map(|eq| {
             FlatEq::authored(
-                Equation {
-                    lhs: namespace_expr(&eq.lhs, system_name, &sub_keys, &locals),
-                    rhs: rate_ns.expr(&eq.rhs),
-                    comment: eq.comment,
-                },
+                eq,
                 TermOrigin::Component {
                     component: system_name.to_string(),
                 },
@@ -3707,7 +3736,7 @@ fn build_reaction_block(
         name: system_name.to_string(),
         state_vars,
         parameters,
-        observed_vars: IndexMap::new(),
+        observed_vars,
         equations,
         guesses: IndexMap::new(),
         continuous_events,
@@ -3753,6 +3782,7 @@ fn build_reaction_block(
 /// are therefore namespaced by [`namespace_join_names`], under the same
 /// declared-local gate Julia's `_namespace_join` uses, so a name that is a loop
 /// symbol or a document-scoped index set passes through untouched.
+#[cfg(test)]
 fn namespace_expr(
     expr: &Expr,
     system_name: &str,
@@ -3762,8 +3792,7 @@ fn namespace_expr(
     Namespacer::new(system_name, subsys, locals).expr(expr)
 }
 
-/// One component's namespacing ([`namespace_expr`]), remembered per shared
-/// subtree. A loaded document shares structurally identical subtrees
+/// One component's namespacing, remembered per shared subtree. A loaded document shares structurally identical subtrees
 /// ([`crate::intern`]); the namespacer answers each shared node once per
 /// enclosing loop-symbol scope and hands every other occurrence the same
 /// result, so the flattened system shares exactly what the document shared.
@@ -4313,7 +4342,7 @@ fn apply_coupling_entry(
     per_system: &mut Vec<SystemBlock>,
     coupling_rules_applied: &mut Vec<String>,
     outcome: &mut CouplingOutcome,
-    parameter_sources: &IndexMap<String, String>,
+    parameter_sources: &IndexMap<String, ParameterSource>,
 ) -> Result<(), FlattenError> {
     let merged_renames = &mut outcome.merged_variable_renames;
     match entry {
@@ -4378,20 +4407,35 @@ fn apply_coupling_entry(
                 // (issue #230). Only this arm substitutes, so only this arm
                 // resolves — the expression arm's `contains` check below reads
                 // the AUTHORED node, which still spells the authored `from`.
+                VariableMapTransform::Named(_)
+                    if from == to && factor.is_none_or(|factor| factor == 1.0) => {}
                 VariableMapTransform::Named(_) => {
                     let resolved_to = resolve_renamed(to, merged_renames).to_string();
-                    let from = resolve_renamed(from, parameter_sources);
-                    let resolved_from = resolve_renamed(from, merged_renames);
-                    apply_variable_map(resolved_from, &resolved_to, *factor, per_system);
-                    outcome
-                        .bound_inputs
-                        .insert(resolved_to.clone(), (resolved_from.to_string(), *factor));
-                    // A NAMED transform substitutes `to` away entirely; the
-                    // Expression arm below leaves it standing as the observed
-                    // the transform defines. Only the first DELETES a name, so
-                    // only the first joins the set the registry guard refuses
-                    // against (Julia's `map_rewritten_names`).
-                    outcome.coupling_rewritten_names.insert(resolved_to);
+                    let source = parameter_sources.get(from);
+                    let name = source.map_or(from.as_str(), |s| s.name.as_str());
+                    let resolved_from = resolve_renamed(name, merged_renames);
+                    let scales = source
+                        .into_iter()
+                        .flat_map(|s| s.scales.iter().copied())
+                        .chain(*factor);
+                    let replacement = scales.clone().filter(|factor| *factor != 1.0).fold(
+                        Expr::Variable(resolved_from.to_string()),
+                        |value, factor| {
+                            Expr::operator(ExpressionNode {
+                                op: "*".to_string(),
+                                args: vec![Expr::Number(factor), value],
+                                ..Default::default()
+                            })
+                        },
+                    );
+                    apply_variable_map(resolved_from, &resolved_to, replacement, per_system);
+                    if from != to {
+                        let scale = scales.reduce(|a, b| a * b);
+                        outcome
+                            .bound_inputs
+                            .insert(resolved_to.clone(), (resolved_from.to_string(), scale));
+                        outcome.coupling_rewritten_names.insert(resolved_to);
+                    }
                 }
                 // Expression transform (esm-spec §10.4): no substitution —
                 // references to `to` stay intact and resolve to the observed
@@ -5569,32 +5613,9 @@ fn parse_connector_side(
         })
 }
 
-/// Apply a NAMED-transform `variable_map` rule by substituting `from` for
-/// `to` in every equation's expression tree (and scaling by `factor` where
-/// applicable). Parameter removal for `param_to_var`/`conversion_factor`
-/// happens in the collection phase to keep this function purely
-/// expression-rewriting. Expression transforms (esm-spec §10.4) never reach
-/// here — they perform no substitution at all (the target becomes an
-/// observed in the collection phase).
-fn apply_variable_map(from: &str, to: &str, factor: Option<f64>, per_system: &mut [SystemBlock]) {
-    // `factor` is a scaling coefficient; the schema restricts it to the scaling
-    // transforms (additive / multiplicative / conversion_factor), so apply it
-    // uniformly whenever present. This matches Python and Julia — Rust previously
-    // scaled only for `conversion_factor`, silently dropping the factor for
-    // additive / multiplicative. A factor of 1.0 is a no-op and left unwrapped.
-    // (Parameter removal for param_to_var/conversion_factor is in the collection
-    // phase, so this function no longer needs `transform`.) The factor leads,
-    // `factor * from`, as in the oracle.
-    let replacement = match factor {
-        Some(f) if f != 1.0 => Expr::operator(ExpressionNode {
-            op: "*".to_string(),
-            args: vec![Expr::Number(f), Expr::Variable(from.to_string())],
-            wrt: None,
-            dim: None,
-            ..Default::default()
-        }),
-        _ => Expr::Variable(from.to_string()),
-    };
+/// Apply a named `variable_map` replacement throughout the component blocks.
+/// The source name is also needed for the join fields that carry plain strings.
+fn apply_variable_map(from: &str, to: &str, replacement: Expr, per_system: &mut [SystemBlock]) {
     // One single-target substitution map, reused across equations, observeds,
     // AND events through the canonical `crate::substitute` traversal (which
     // preserves every array-node metadata field via `map_children`). Hand-rolled

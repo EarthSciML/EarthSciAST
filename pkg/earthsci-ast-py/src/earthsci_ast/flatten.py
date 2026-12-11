@@ -44,6 +44,7 @@ from .esm_types import (
     Domain,
     Equation,
     EsmFile,
+    EventCoupling,
     Expr,
     ExprNode,
     Model,
@@ -1098,6 +1099,8 @@ def _describe_coupling(entry: CouplingEntry) -> str:
         return f"operator_apply({entry.operator})"
     if isinstance(entry, CallbackCoupling):
         return f"callback({entry.callback_id})"
+    if isinstance(entry, EventCoupling):
+        return f"event({entry.name or 'unnamed'}, {entry.event_type})"
     return f"unknown({type(entry).__name__})"
 
 
@@ -2564,34 +2567,41 @@ def _rename_join_names_in(expr: Expr, renames: dict[str, str]) -> Expr:
 def _apply_variable_map(
     components: OrderedDict[str, _ComponentSystem],
     entry: VariableMapCoupling,
-    index: int = 0,
-    shapeless: frozenset[str] = frozenset(),
+    index: int,
+    shapeless: frozenset[str],
+    replaced: dict[str, tuple[str, Expr]],
 ) -> None:
     """Substitute the target parameter with the source variable.
 
-    For ``param_to_var``, ``conversion_factor``, and the empty/absent transform,
-    the target parameter is *promoted* — removed from the parameter list (it
-    becomes a shared variable). For the remaining transforms (``identity``,
-    ``additive``, ``multiplicative``) the target is left in the parameter list;
-    we still substitute so the equation set references the canonical name.
-
-    The promoted target's replacement is the source's own declaration, which
-    flattening leaves as declared (esm-libraries-spec §4.7.3). A data source is
-    not a coupling endpoint (esm-spec §8), so no parameter is ever built here
-    for a ``from`` that names one.
+    A named transform removes the target when the source has another name.
+    A data-fed source may inherit the target's shape for ``param_to_var``,
+    ``conversion_factor``, or the empty/absent transform (esm-libraries-spec
+    §4.7.3). The source keeps its other declaration fields.
     """
     if not entry.from_var or not entry.to_var:
         return
     if isinstance(entry.transform, ExprNode):
         _apply_variable_map_expression(components, entry, index)
         return
-    factor = entry.factor or 1.0
-    src: Expr = entry.from_var
+    factor = entry.factor if entry.factor is not None else 1.0
+    if entry.from_var == entry.to_var and factor == 1.0:
+        return
+
+    # A later mapping can read a parameter removed by an earlier one. Follow
+    # that binding and preserve the nesting of its scale operations.
+    source = entry.from_var
+    src: Expr = source
+    while source in replaced:
+        next_source, replacement = replaced[source]
+        src = substitute(src, {source: replacement})
+        source = next_source
+    if source == entry.to_var and entry.from_var != entry.to_var:
+        raise FlattenError(f"variable_map: cyclic chain through {source!r} has no surviving source")
     if factor != 1.0:
-        src = ExprNode(op="*", args=[factor, entry.from_var])
+        src = ExprNode(op="*", args=[factor, src])
 
     bindings = {entry.to_var: src}
-    join_renames = {entry.to_var: entry.from_var}
+    join_renames = {entry.to_var: source}
 
     def rewrite(expr: Expr) -> Expr:
         return _rename_join_names(substitute(expr, bindings), join_renames)
@@ -2609,17 +2619,18 @@ def _apply_variable_map(
             for name, var in table.items():
                 table[name] = _map_bounds(var, lambda ref: substitute(ref, bindings))
 
-    # Guard the string comparison: an ExprNode transform never reaches here
-    # (handled by _apply_variable_map_expression above), but keep the promotion
-    # logic crash-safe against non-string transforms regardless.
+    if entry.from_var == entry.to_var:
+        return
     transform = entry.transform.lower() if isinstance(entry.transform, str) else ""
-    promoted = transform in ("param_to_var", "conversion_factor", "")
-    if promoted:
-        for comp in components.values():
-            to_var = comp.parameters.pop(entry.to_var, None)
-            if to_var is None:
-                continue
-            _carry_data_fed_source_shape(components, entry, to_var, shapeless)
+    for comp in components.values():
+        to_var = comp.parameters.pop(entry.to_var, None)
+        if to_var is None:
+            continue
+        replaced[entry.to_var] = (source, src)
+        if transform in ("param_to_var", "conversion_factor", ""):
+            _carry_data_fed_source_shape(
+                components, replace(entry, from_var=source), to_var, shapeless
+            )
 
 
 def _carry_data_fed_source_shape(
@@ -2965,9 +2976,10 @@ def _apply_couplings(
         _apply_couple(components, _retarget_pending_entry(cp, merged_renames), index)
 
     shapeless = _data_fed_without_shape(esm_file)
+    replaced: dict[str, tuple[str, Expr]] = {}
     for index, vm in var_map_entries:
         resolved = _retarget_pending_entry(vm, merged_renames)
-        _apply_variable_map(components, resolved, index, shapeless)
+        _apply_variable_map(components, resolved, index, shapeless, replaced)
 
 
 def _same_expression_key(expr: Expr) -> str:
@@ -3026,6 +3038,7 @@ def _assemble_system(
     flat.guesses.update(combined.guesses)
 
     seen_lhs: dict[str, FlattenedEquation] = {}
+    seen_sources: set[tuple[str, str]] = set()
     for eq in combined.equations:
         dep = _lhs_dependent_var(eq.lhs)
         # Equations that use array ops may legitimately define different
@@ -3034,28 +3047,22 @@ def _assemble_system(
         # in that case — the array simulation path resolves per-element.
         is_array_eq = _has_array_op(eq.lhs) or _has_array_op(eq.rhs)
         if dep is not None and not is_array_eq:
-            if dep in seen_lhs:
-                existing = seen_lhs[dep]
+            existing = seen_lhs.get(dep)
+            authored_by = (dep, eq.source_system)
+            same_source = authored_by in seen_sources
+            seen_sources.add(authored_by)
+            # Keep every equation authored by one system. The simulation tier
+            # classifies duplicate definitions and algebraic constraints.
+            if existing is not None and existing.source_system != eq.source_system:
+                # A coupling can identify one scalar equation across systems.
+                # Coalesce equivalent copies and report conflicting definitions.
                 if _same_expression_key(existing.rhs) != _same_expression_key(eq.rhs):
-                    # A single source system that authored two equations
-                    # with the same scalar LHS expressed an algebraic
-                    # constraint on purpose — e.g. an equilibrium model
-                    # where K = f(T) AND K = [H+][OH-]. The second equation
-                    # constrains a different unknown on its RHS. Pass it
-                    # through; structural simplification in the simulation
-                    # tier resolves which variable each equation defines.
-                    # Cross-system conflicts (typically introduced by
-                    # variable_map coupling that unifies two state vars
-                    # without operator_compose merging) remain errors.
-                    if existing.source_system != eq.source_system and not (
-                        _has_array_op(existing.lhs) or _has_array_op(existing.rhs)
-                    ):
-                        raise ConflictingDerivativeError(
-                            f"Two systems define non-additive equations for "
-                            f"variable {dep!r}: "
-                            f"{existing.source_system} vs {eq.source_system}"
-                        )
-                else:
+                    raise ConflictingDerivativeError(
+                        f"Two systems define non-additive equations for "
+                        f"variable {dep!r}: "
+                        f"{existing.source_system} vs {eq.source_system}"
+                    )
+                if not same_source:
                     continue
             seen_lhs[dep] = eq
         flat.equations.append(eq)

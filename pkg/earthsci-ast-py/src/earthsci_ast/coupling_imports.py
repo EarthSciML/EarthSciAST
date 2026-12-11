@@ -71,8 +71,7 @@ def _is_object(v: Any) -> bool:
 def is_coupling_library_doc(raw: Any) -> bool:
     """True when ``raw`` has the coupling-library-file FORM (top-level
     ``coupling_roles``, esm-spec §10.9). Presence of that key is the sole
-    positive identifier of the file kind; purity is checked separately at the
-    import edge."""
+    positive identifier of the file kind; payload purity is checked separately."""
     return _is_object(raw) and "coupling_roles" in raw
 
 
@@ -310,6 +309,19 @@ def _resolves_to_component(esm_file: Any, value: str) -> bool:
 # ---------------------------------------------------------------------------
 
 
+def _reject_impure_coupling_library(doc: Any, ref: str = "<root>") -> None:
+    """Refuse forbidden payload in a coupling library (esm-spec §10.9)."""
+    if not is_coupling_library_doc(doc):
+        return
+    for key in _LIBRARY_FORBIDDEN_KEYS:
+        if key in doc:
+            raise ExpressionTemplateError(
+                COUPLING_LIBRARY_ILLEGAL_PAYLOAD,
+                f"coupling-library '{ref}' declares `{key}` — a coupling library "
+                "is nothing but roles + wiring (esm-spec §10.9)",
+            )
+
+
 def _expand_one(lib: Any, ref: str, bind: dict[str, str], esm_file: Any) -> list[dict[str, Any]]:
     """Validate a resolved coupling-library document and expand one
     ``coupling_import`` entry into its concrete (raw) edges, bound to ``bind``.
@@ -322,14 +334,7 @@ def _expand_one(lib: Any, ref: str, bind: dict[str, str], esm_file: Any) -> list
         )
     doc = lib
 
-    # Purity (esm-spec §10.9).
-    for k in _LIBRARY_FORBIDDEN_KEYS:
-        if k in doc:
-            raise ExpressionTemplateError(
-                COUPLING_LIBRARY_ILLEGAL_PAYLOAD,
-                f"coupling-library '{ref}' declares `{k}` — a coupling library "
-                "is nothing but roles + wiring (esm-spec §10.9)",
-            )
+    _reject_impure_coupling_library(doc, ref)
 
     roles_map = doc.get("coupling_roles")
     roles = list(roles_map.keys()) if _is_object(roles_map) else []

@@ -13,9 +13,8 @@ built = OpExpr("+", [OpExpr("*", [VarExpr("k"), VarExpr("x")]), VarExpr("y")])
 
 @assert free_variables(expr) == Set(["k", "x", "y"])
 
-# `substitute` takes a Dict{String,ASTExpr}: give the value type explicitly.
 two_x = expression_from_json(parse_math("2 x", names, :typst))
-replaced = substitute(expr, Dict{String, ASTExpr}("y" => two_x))
+replaced = substitute(expr, Dict("y" => two_x))
 @assert string(replaced) == "k x + 2 x"
 @assert free_variables(replaced) == Set(["k", "x"])
 

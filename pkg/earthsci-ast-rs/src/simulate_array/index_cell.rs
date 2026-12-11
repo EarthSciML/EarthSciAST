@@ -3,6 +3,7 @@
 
 use super::DimU;
 use crate::op_registry::{elementwise_op, is_elementwise_node};
+use crate::operator_refs::{APPLY_OP, OperatorRegistry};
 use crate::{Expr, ExpressionNode};
 
 pub(super) struct ElementwiseCell<'a> {
@@ -18,21 +19,26 @@ impl<'a> ElementwiseCell<'a> {
         base: &'a Expr,
         rank: usize,
         variable_shape: &impl Fn(&str) -> Option<DimU>,
+        operators: Option<&OperatorRegistry>,
     ) -> Option<Self> {
         if rank == 0 || !matches!(base, Expr::Operator(node) if is_elementwise_node(node)) {
             return None;
         }
-        let plan = Self::operand(base, variable_shape)?;
+        let plan = Self::operand(base, variable_shape, operators)?;
         (plan.shape.len() == rank).then_some(plan)
     }
 
-    fn operand(expr: &'a Expr, variable_shape: &impl Fn(&str) -> Option<DimU>) -> Option<Self> {
+    fn operand(
+        expr: &'a Expr,
+        variable_shape: &impl Fn(&str) -> Option<DimU>,
+        operators: Option<&OperatorRegistry>,
+    ) -> Option<Self> {
         let mut operands = Vec::new();
         let shape = match expr {
             Expr::Operator(node) if is_elementwise_node(node) => {
                 let mut shape = DimU::new();
                 for arg in &node.args {
-                    let operand = Self::operand(arg, variable_shape)?;
+                    let operand = Self::operand(arg, variable_shape, operators)?;
                     for (axis, &len) in operand.shape.iter().enumerate() {
                         match shape.get_mut(axis) {
                             Some(current) if *current == 1 => *current = len,
@@ -55,7 +61,7 @@ impl<'a> ElementwiseCell<'a> {
                 shape
             }
             _ => {
-                let shape = leaf_shape(expr, variable_shape)?;
+                let shape = leaf_shape(expr, variable_shape, operators)?;
                 if matches!(expr, Expr::Variable(_)) && !shape.is_empty() {
                     return None;
                 }
@@ -122,7 +128,11 @@ impl<'a> ElementwiseCell<'a> {
 
 /// Metadata for the operators that consume an entire operand. Their scalar
 /// or array shape is enough; projection leaves their operand scopes intact.
-fn leaf_shape(expr: &Expr, variable_shape: &impl Fn(&str) -> Option<DimU>) -> Option<DimU> {
+fn leaf_shape(
+    expr: &Expr,
+    variable_shape: &impl Fn(&str) -> Option<DimU>,
+    operators: Option<&OperatorRegistry>,
+) -> Option<DimU> {
     let empty = DimU::new;
     match expr {
         Expr::Integer(_) | Expr::Number(_) => Some(empty()),
@@ -136,13 +146,18 @@ fn leaf_shape(expr: &Expr, variable_shape: &impl Fn(&str) -> Option<DimU>) -> Op
                     Some(value.array()?.shape().iter().copied().collect())
                 }
             }
+            APPLY_OP => {
+                let literal = operators?.const_operand(expr)?;
+                let array = literal.value.as_ref()?.array()?;
+                Some(array.shape().iter().copied().collect())
+            }
             "true" | "false" | "enum" => Some(empty()),
             "faq" if node.output_idx.as_ref().is_none_or(|out| out.is_empty()) => Some(empty()),
             "index" => {
                 let (base, subscripts) = node.args.split_first()?;
                 let shape = match base {
                     Expr::Variable(name) => variable_shape(name)?,
-                    _ => ElementwiseCell::operand(base, variable_shape)?.shape,
+                    _ => ElementwiseCell::operand(base, variable_shape, operators)?.shape,
                 };
                 // A full gather is a scalar barrier. A trailing slice may
                 // still carry named axes, so leave that case to its own path.
@@ -150,7 +165,7 @@ fn leaf_shape(expr: &Expr, variable_shape: &impl Fn(&str) -> Option<DimU>) -> Op
                     return None;
                 }
                 for idx in subscripts {
-                    if !ElementwiseCell::operand(idx, variable_shape)?
+                    if !ElementwiseCell::operand(idx, variable_shape, operators)?
                         .shape
                         .is_empty()
                     {

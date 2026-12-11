@@ -1105,6 +1105,14 @@ pub(crate) enum BinCode {
 }
 
 impl BinCode {
+    /// Comparisons return exactly `1.0` or positive `0.0`, even for NaN inputs.
+    pub(crate) fn is_comparison(self) -> bool {
+        matches!(
+            self,
+            Self::Eq | Self::Ne | Self::Lt | Self::Le | Self::Gt | Self::Ge
+        )
+    }
+
     /// Resolve an operator name.
     pub(crate) fn of(op: &str) -> BinCode {
         crate::op_registry::CoreOp::from_name(op).map_or(BinCode::Unknown, BinCode::from_core)
@@ -2334,22 +2342,20 @@ pub(super) fn eval_index(node: &ExpressionNode, ctx: &mut EvalCtx) -> Value {
         && rn.op == crate::operator_refs::APPLY_OP
     {
         let (raw, in_bounds) = eval_index_args(&node.args[1..], ctx);
+        if let Some(literal) = ctx.ops.registry().const_operand(&node.args[0])
+            && let Some(array) = literal.value.as_ref().and_then(crate::ConstValue::array)
+        {
+            let kind = GatherKind::ConstArray {
+                name: INLINE_CONST_NAME,
+                scope: ctx.const_arrays,
+            };
+            return index_into(&array, &raw, in_bounds, kind);
+        }
         if in_bounds && let Some(v) = eval_reference_cell(rn, &raw, ctx) {
             return v;
         }
-        // A reference to an array literal is the literal (esm-spec §9.6.4
-        // rule 2), gathered under the literal's policy.
-        let kind = match rn.name.as_deref() {
-            Some(n) if ctx.ops.registry().const_array_literal(n).is_some() => {
-                GatherKind::ConstArray {
-                    name: INLINE_CONST_NAME,
-                    scope: ctx.const_arrays,
-                }
-            }
-            _ => GatherKind::ZeroGhost,
-        };
         return match eval(&node.args[0], ctx) {
-            Value::Array(arr) => index_into(&arr, &raw, in_bounds, kind),
+            Value::Array(arr) => index_into(&arr, &raw, in_bounds, GatherKind::ZeroGhost),
             Value::Scalar(s) if node.args.len() == 1 => Value::Scalar(s),
             Value::Scalar(_) => {
                 latch_index_on_scalar(&node.args[0], node.args.len() - 1);
@@ -2415,8 +2421,10 @@ pub(super) fn eval_index(node: &ExpressionNode, ctx: &mut EvalCtx) -> Value {
         );
     }
 
-    if let Some(cell) =
-        super::index_cell::ElementwiseCell::plan(&node.args[0], node.args.len() - 1, &|name| {
+    if let Some(cell) = super::index_cell::ElementwiseCell::plan(
+        &node.args[0],
+        node.args.len() - 1,
+        &|name| {
             if ctx.param_binding(name).is_some() || ctx.recur.is_some_and(|r| r.name == name) {
                 return None;
             }
@@ -2437,8 +2445,9 @@ pub(super) fn eval_index(node: &ExpressionNode, ctx: &mut EvalCtx) -> Value {
                 .borrow()
                 .get(name)
                 .map(|array| array.shape().iter().copied().collect())
-        })
-    {
+        },
+        Some(ctx.ops.registry()),
+    ) {
         let (raw, scalar_indices) = eval_index_args(&node.args[1..], ctx);
         return if scalar_indices {
             eval(&cell.select(&raw), ctx)
@@ -4292,8 +4301,13 @@ pub(super) fn data_key_column(a: &ArrayD<f64>) -> Option<(Vec<i64>, Vec<crate::r
     if a.ndim() != 1 {
         return None;
     }
-    let mut keys = Vec::with_capacity(a.len());
-    for &v in a.iter() {
+    data_key_values(a.len(), a.iter().copied())
+}
+
+/// Share integer-key conversion with the tape's already-contiguous columns.
+pub(super) fn data_key_values(len: usize, values: impl Iterator<Item = f64>) -> Option<KeyPart> {
+    let mut keys = Vec::with_capacity(len);
+    for v in values {
         if !v.is_finite() || v.fract() != 0.0 {
             return None;
         }
@@ -4301,7 +4315,7 @@ pub(super) fn data_key_column(a: &ArrayD<f64>) -> Option<(Vec<i64>, Vec<crate::r
     }
     // A 1-D data column is addressed 1-based by `index(col, sym)`, and
     // its shape index set resolves the symbol's range to `[1, N]`.
-    Some(((1..=a.len() as i64).collect(), keys))
+    Some(((1..=len as i64).collect(), keys))
 }
 
 /// One side's per-position key: the single column's key for a simple `on`, or

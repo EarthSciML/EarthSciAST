@@ -615,6 +615,12 @@ def test_coupling_library_refs_resolve_against_roles_not_systems():
     assert "'Ghost'" in message
 
 
+def test_root_library_refuses_component_payload():
+    assert (
+        _err_code(lambda: load_path(os.path.join(_CORPUS, "lib_declares_models.esm")))
+        == "coupling_library_illegal_payload"
+    )
+
 def test_coupling_library_corpus_validates_standalone():
     """The shared corpus pins the standalone verdict, not just an in-memory doc.
 

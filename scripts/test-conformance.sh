@@ -205,6 +205,12 @@ build_corpus_manifest() {
     return 1
 }
 
+# Run each producer with the same manifest-provided environment. The
+# binding suites and the parent shell keep their own environment.
+run_corpus_adapter() {
+    python3 "$SCRIPT_DIR/conformance_corpus.py" --run-adapter "$CORPUS_MANIFEST" -- "$@"
+}
+
 # Every string-capable property in esm-schema.json must be classified for
 # esm-spec §9.7.6 metaparameter substitution, so a field the schema gains is a
 # red run rather than a field substitution silently rewrites. Each binding's
@@ -271,7 +277,7 @@ run_go_tests() {
     fi
 
     log "Generating Go conformance outputs..."
-    go run ./cmd/esm-conformance "$GO_OUTPUT" "$CORPUS_MANIFEST"
+    run_corpus_adapter go run ./cmd/esm-conformance "$GO_OUTPUT" "$CORPUS_MANIFEST"
 
     return $?
 }
@@ -293,7 +299,7 @@ run_julia_tests() {
 
     # Generate conformance test outputs
     log "Generating Julia conformance outputs..."
-    julia --project=. "$SCRIPT_DIR/run-julia-conformance.jl" "$JULIA_OUTPUT" "$CORPUS_MANIFEST"
+    run_corpus_adapter julia --project=. "$SCRIPT_DIR/run-julia-conformance.jl" "$JULIA_OUTPUT" "$CORPUS_MANIFEST"
 
     return $?
 }
@@ -325,7 +331,7 @@ run_typescript_tests() {
 
     # Generate conformance outputs
     log "Generating TypeScript conformance outputs..."
-    node "$SCRIPT_DIR/run-typescript-conformance.js" "$TYPESCRIPT_OUTPUT" "$CORPUS_MANIFEST"
+    run_corpus_adapter node "$SCRIPT_DIR/run-typescript-conformance.js" "$TYPESCRIPT_OUTPUT" "$CORPUS_MANIFEST"
 
     return $?
 }
@@ -347,7 +353,7 @@ run_python_tests() {
 
     # Generate conformance outputs
     log "Generating Python conformance outputs..."
-    python3 "$SCRIPT_DIR/run-python-conformance.py" "$PYTHON_OUTPUT" "$CORPUS_MANIFEST"
+    run_corpus_adapter python3 "$SCRIPT_DIR/run-python-conformance.py" "$PYTHON_OUTPUT" "$CORPUS_MANIFEST"
 
     return $?
 }
@@ -383,9 +389,9 @@ run_rust_tests() {
 
     log "Generating Rust conformance outputs..."
     if [ -n "${ESM_RUST_CONFORMANCE_BIN_DIR:-}" ]; then
-        "$ESM_RUST_CONFORMANCE_BIN_DIR/esm" conformance-test "$RUST_OUTPUT" "$CORPUS_MANIFEST"
+        run_corpus_adapter "$ESM_RUST_CONFORMANCE_BIN_DIR/esm" conformance-test "$RUST_OUTPUT" "$CORPUS_MANIFEST"
     else
-        cargo run -p earthsci-ast-cli --features earthsci-ast/conformance-adapters --bin esm -- conformance-test "$RUST_OUTPUT" "$CORPUS_MANIFEST"
+        run_corpus_adapter cargo run -p earthsci-ast-cli --features earthsci-ast/conformance-adapters --bin esm -- conformance-test "$RUST_OUTPUT" "$CORPUS_MANIFEST"
     fi
 }
 

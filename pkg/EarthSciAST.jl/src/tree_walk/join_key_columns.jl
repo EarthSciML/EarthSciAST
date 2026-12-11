@@ -73,8 +73,9 @@ function _join_key_column_values(
     arr = get(const_arrays, col, nothing)
     if arr === nothing
         defn = get(obs_defs, col, nothing)
-        if defn isa OpExpr && (defn::OpExpr).op == "const"
-            arr = _const_op_to_array((defn::OpExpr).value)
+        literal = _constant_operand(defn)
+        if literal !== nothing
+            arr = _constant_array_values(literal)
         elseif defn isa OpExpr && (defn::OpExpr).op == "makearray" &&
                 all(
                 p -> _join_literal_cell(defn::OpExpr, p, const_arrays) !== nothing,
@@ -177,8 +178,9 @@ function _cc_values(
         var_shapes::AbstractDict, stack::Set{String}
     )
     # A document-literal array is its value.
-    if def isa OpExpr && (def::OpExpr).op == "const" && (def::OpExpr).value isa AbstractVector
-        a = _const_op_to_array((def::OpExpr).value)
+    literal = _constant_array_operand(def)
+    if literal !== nothing
+        a = _constant_array_values(literal)
         return size(a) == Tuple(ext) ? Array{Float64}(a) : nothing
     end
     e = def
@@ -235,28 +237,28 @@ function _cc_values(
     # The compile-once evaluator first: a key column is a small table, and
     # its one compiled tree costs no code generation, where a fill emits and
     # compiles a function of its own.
-    cells = _row_major_cells(ext)
-    out = Array{Float64}(undef, ext...)
     ce = _cell_evaluator(e, _cell_oidx_syms(length(ext)), ca, used; index_outputs = true)
-    if ce !== nothing
-        for c in cells
-            out[c...] = ce(c)
-        end
+    out = if ce !== nothing
+        # Reuse the coordinate buffer when walking the compiled expression.
+        # No index vector or dynamic evaluator dispatch per row.
+        _fill_map_fast(ce, ext, length(ext))
     else
         fill = _setup_fill_array(
             e, ext; const_arrays = ca, params = used
         )
         if fill !== nothing
-            out = fill
+            fill
         else
             # A gated reduction, or a `makearray` read at the cell, with no
             # symbolic compile-once form: resolved at each cell, under license.
+            cells = _row_major_cells(ext)
             _percell_evaluation_license(
                 "join key column $name",
                 "the join gate's key column", length(cells)
             )
             psyms = Set{Symbol}(Symbol(k) for k in keys(used))
             pnt = NamedTuple{Tuple(Symbol(k) for k in keys(used))}(Tuple(values(used)))
+            arr = Array{Float64}(undef, ext...)
             for c in cells
                 v = try
                     r = _resolve_indices(
@@ -272,8 +274,9 @@ function _cc_values(
                     err isa EarthSciASTError || rethrow()
                     return nothing
                 end
-                out[c...] = v
+                arr[c...] = v
             end
+            arr
         end
     end
     foreach(_record_param_read, keys(used))
@@ -286,7 +289,7 @@ end
 function _key_at_cell(e::ASTExpr, c::Vector{Int})
     e isa OpExpr || return e
     o = e::OpExpr
-    (_is_array_producer(o) || (o.op == "const" && o.value isa AbstractVector)) &&
+    (_is_array_producer(o) || _constant_array_operand(o) !== nothing) &&
         return OpExpr("index", ASTExpr[o, (IntExpr(Int64(x)) for x in c)...])
     _is_self_indexed_op(o.op) && return o
     return reconstruct(o; args = ASTExpr[_key_at_cell(a, c) for a in o.args])

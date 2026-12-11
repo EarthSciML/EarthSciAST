@@ -1513,6 +1513,99 @@
       "lifted_shapes": {}
     },
     {
+      "id": "variable_map_named_targets",
+      "tier": "coupled",
+      "fixture": "valid/variable_map_named_targets.esm",
+      "system_kind": "nonlinear",
+      "independent_variables": [
+        "t"
+      ],
+      "state_variables": [],
+      "parameters": [
+        {
+          "name": "Source.x",
+          "role": "parameter",
+          "units": "1",
+          "default": 3,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Source"
+        },
+        {
+          "name": "Consumer.kept_input",
+          "role": "parameter",
+          "units": "1",
+          "default": 1,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Consumer"
+        }
+      ],
+      "observed_variables": [
+        {
+          "name": "Consumer.total",
+          "role": "observed",
+          "units": "1",
+          "default": null,
+          "shape": null,
+          "update_kinds": [],
+          "distribution_kind": null,
+          "lb": null,
+          "ub": null,
+          "source_system": "Consumer"
+        }
+      ],
+      "algebraic_variables": [],
+      "brownian_parameters": [],
+      "discrete_parameters": [],
+      "equation_count": 1,
+      "equations": [
+        {
+          "lhs": "Consumer.total",
+          "rhs": {"op": "+", "args": ["Source.x", {"op": "*", "args": [2.5, "Source.x"]}, {"op": "*", "args": [4.5, {"op": "*", "args": [2.5, "Source.x"]}]}, "Consumer.kept_input"]},
+          "source_system": "Consumer",
+          "contributions": [
+            {
+              "rhs": {"op": "+", "args": ["Source.x", {"op": "*", "args": [2.5, "Source.x"]}, {"op": "*", "args": [4.5, {"op": "*", "args": [2.5, "Source.x"]}]}, "Consumer.kept_input"]},
+              "origins": [
+                {
+                  "component": "Consumer"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "continuous_events": [],
+      "discrete_events": [],
+      "domain": null,
+      "metadata": {
+        "source_systems": [
+          "Source",
+          "Consumer"
+        ],
+        "coupling_rules": [
+          "variable_map(Source.x -> Consumer.identity_input, transform=identity)",
+          "variable_map(Consumer.identity_input -> Consumer.additive_input, transform=additive) [factor=2.5]",
+          "variable_map(Consumer.additive_input -> Consumer.multiplicative_input, transform=multiplicative) [factor=4.5]",
+          "variable_map(Consumer.kept_input -> Consumer.kept_input, transform=identity)"
+        ],
+        "operator_applies": [],
+        "callbacks": []
+      },
+      "index_sets": [],
+      "template_registry": [],
+      "field_ics": [],
+      "loader_fields": [],
+      "lifted_shapes": {}
+    },
+    {
       "id": "complete_coupling_types",
       "tier": "coupled",
       "fixture": "coupling/complete_coupling_types.esm",
@@ -10597,18 +10690,6 @@
         }
       ],
       "parameters": [
-        {
-          "name": "Chem.k",
-          "role": "parameter",
-          "units": "1/s",
-          "default": 0.1,
-          "shape": null,
-          "update_kinds": [],
-          "distribution_kind": null,
-          "lb": null,
-          "ub": null,
-          "source_system": "Chem"
-        },
         {
           "name": "Met.kref",
           "role": "parameter",

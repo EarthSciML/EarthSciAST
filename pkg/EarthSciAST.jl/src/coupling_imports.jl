@@ -32,7 +32,7 @@ const _ROLE_BEARING_TYPES = ("variable_map", "couple", "operator_compose", "even
 
 True when `raw` has the coupling-library-file FORM (top-level `coupling_roles`,
 esm-spec §10.9). Presence of that key is the sole positive identifier of the
-file kind; purity is checked separately at the import edge.
+file kind; payload purity is checked separately.
 """
 _is_coupling_library_doc(raw) = _is_object(raw) && _raw_haskey(raw, "coupling_roles")
 
@@ -297,6 +297,23 @@ end
 # Library validation + expansion
 # ---------------------------------------------------------------------------
 
+# Enforce top-level payload purity both at load and at a coupling_import.
+function _reject_impure_coupling_library(lib, ref::AbstractString = "<root>")
+    _is_coupling_library_doc(lib) || return
+    for k in _COUPLING_LIBRARY_FORBIDDEN_KEYS
+        if _raw_haskey(lib, k)
+            throw(
+                ExpressionTemplateError(
+                    ERROR_CODES.COUPLING_LIBRARY_ILLEGAL_PAYLOAD,
+                    "coupling-library '$(ref)' declares `$(k)` — a coupling library is " *
+                        "nothing but roles + wiring (esm-spec §10.9)"
+                )
+            )
+        end
+    end
+    return
+end
+
 """
     _validate_library(lib, ref) -> (roles, edges)
 
@@ -317,18 +334,7 @@ function _validate_library(lib, ref::AbstractString)
         )
     end
 
-    # Purity (esm-spec §10.9).
-    for k in _COUPLING_LIBRARY_FORBIDDEN_KEYS
-        if _raw_haskey(lib, k)
-            throw(
-                ExpressionTemplateError(
-                    ERROR_CODES.COUPLING_LIBRARY_ILLEGAL_PAYLOAD,
-                    "coupling-library '$(ref)' declares `$(k)` — a coupling library is " *
-                        "nothing but roles + wiring (esm-spec §10.9)"
-                )
-            )
-        end
-    end
+    _reject_impure_coupling_library(lib, ref)
 
     rolesobj = _raw_get(lib, "coupling_roles")
     roles = _is_object(rolesobj) ? String[string(k) for k in keys(rolesobj)] : String[]

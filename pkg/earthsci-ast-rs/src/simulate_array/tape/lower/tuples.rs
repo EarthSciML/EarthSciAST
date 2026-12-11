@@ -38,7 +38,9 @@
 
 use super::*;
 use crate::broad_phase::OverlapIndex;
-use crate::simulate_array::eval::{EqSides, folds_from_the_top, narrow_reach, reach_of};
+use crate::simulate_array::eval::{
+    EqSides, data_key_values, folds_from_the_top, narrow_reach, reach_of,
+};
 use crate::simulate_array::gate_walk::{GatePlan, TupleSink};
 use crate::types::JoinClause;
 
@@ -194,15 +196,12 @@ impl TupleList {
 
 /// The `(positions, keys)` of a 1-D data column keyed by each value's bits,
 /// `-0.0` folded onto `+0.0` so that every pair `==` admits shares a key.
-fn float_key_column(a: &ndarray::ArrayD<f64>) -> Option<(Vec<i64>, Vec<crate::relational::Key>)> {
-    if a.ndim() != 1 {
-        return None;
-    }
+fn float_key_column(a: &[f64]) -> (Vec<i64>, Vec<crate::relational::Key>) {
     let keys = a
         .iter()
         .map(|&v| crate::relational::Key::Int((if v == 0.0 { 0.0 } else { v }).to_bits() as i64))
         .collect();
-    Some(((1..=a.len() as i64).collect(), keys))
+    ((1..=a.len() as i64).collect(), keys)
 }
 
 /// A tuple-list contraction with its bounds and gates resolved: what
@@ -1410,33 +1409,24 @@ impl TapeBuilder<'_> {
                         const_key_column(positions, values)
                     }
                     crate::join::KeyColumn::Column(name) => {
-                        let a = self
-                            .known_named(name)
-                            .and_then(|(shape, vals)| {
-                                ndarray::ArrayD::from_shape_vec(
-                                    ndarray::IxDyn(&shape),
-                                    (*vals).clone(),
-                                )
-                                .ok()
-                            })
-                            .ok_or_else(|| {
-                                Bail::new(format!(
-                                    "aggregate: join key column `{name}` is not build-time \
+                        let (shape, values) = self.known_named(name).ok_or_else(|| {
+                            Bail::new(format!(
+                                "aggregate: join key column `{name}` is not build-time \
                                      data{}",
-                                    self.not_foldable_note(name)
-                                ))
-                            })?;
-                        let col = if exact_ints {
-                            data_key_column(&a)
+                                self.not_foldable_note(name)
+                            ))
+                        })?;
+                        if shape.len() != 1 {
+                            bail_tape!("aggregate: join key column `{name}` is not a 1-D column");
+                        }
+                        if exact_ints {
+                            let Some(col) = data_key_values(values.len(), values.iter().copied())
+                            else {
+                                return Ok(None);
+                            };
+                            col
                         } else {
-                            float_key_column(&a)
-                        };
-                        match col {
-                            Some(col) => col,
-                            None if exact_ints => return Ok(None),
-                            None => bail_tape!(
-                                "aggregate: join key column `{name}` is not a 1-D column"
-                            ),
+                            float_key_column(&values)
                         }
                     }
                 });
@@ -1476,6 +1466,14 @@ impl TapeBuilder<'_> {
         let mut reach: HashMap<String, usize> = HashMap::new();
         let mut candidates: Vec<EqCand<'_>> = Vec::new();
         let mut cheapest: Option<(usize, EqSides)> = None;
+        // A lone gate always drives. Skip building the separate counting
+        // hash table when its result cannot change the plan.
+        let compare_gates = join
+            .iter()
+            .filter(|clause| clause.overlap.is_some() || clause.on_gate.is_some())
+            .take(2)
+            .count()
+            > 1;
         for (clause_ix, clause) in join.iter().enumerate() {
             if let Some(ov) = &clause.overlap {
                 let error = |detail| Bail::coded(crate::join::JOIN_OVERLAP, detail);
@@ -1538,7 +1536,11 @@ impl TapeBuilder<'_> {
             // it (`resolve_gates`): only the cheapest candidate's keyed sides
             // are held while the others are counted.
             let sides = self.on_gate_sides(g)?;
-            let matches = crate::relational::equijoin_match_count(&sides.1, &sides.3);
+            let matches = if compare_gates {
+                crate::relational::equijoin_match_count(&sides.1, &sides.3)
+            } else {
+                0
+            };
             let (n_l, n_r) = (sides.0.len(), sides.2.len());
             if cheapest.as_ref().is_none_or(|&(i, _)| {
                 let c: &EqCand<'_> = &candidates[i];
@@ -1824,7 +1826,7 @@ impl TapeBuilder<'_> {
         // zero ghost.
         let const_name: Option<&str> = match base_e {
             Expr::Variable(name) if self.const_arrays.is_const(name) => Some(name.as_str()),
-            b if ConstArrayScope::is_inline_const(b) => Some(INLINE_CONST_NAME),
+            b if self.const_gather_base(b) => Some(INLINE_CONST_NAME),
             _ => None,
         };
         let base = self.lower_wholesale(base_e)?;
@@ -1861,40 +1863,41 @@ impl TapeBuilder<'_> {
         if n_src >= GATHER_GHOST as usize {
             bail_tape!("index: gather source too large for a position table");
         }
-        let mut strides: Vec<usize> = vec![1; src_shape.len()];
-        for d in (0..src_shape.len().saturating_sub(1)).rev() {
-            strides[d] = strides[d + 1] * src_shape[d + 1];
+        // Build row-major positions one subscript column at a time. The
+        // column is contiguous, and its extent and boundary policy are the
+        // same for every tuple.
+        if n_src == 0 && m > 0 && const_name.is_some() {
+            bail_tape!("index: const-array gather out of range (§5.5.5) in a tuple-list body");
         }
-        let mut pos: Vec<u32> = Vec::with_capacity(m);
-        for k in 0..m {
-            let mut flat = 0usize;
-            let mut ghost = false;
-            for (d, vals) in sub_vals.iter().enumerate() {
-                // `eval_index_args`: the subscript rounded (NaN reads as 0).
-                let raw = round_to_i64(vals[k]);
-                let n = src_shape[d] as i64;
-                let mut i1 = raw;
-                if raw < 1 || raw > n {
-                    match const_name {
-                        None => ghost = true,
-                        // `index_into`: an empty axis can never be wrapped
-                        // or clamped into, so it is the error whatever the
-                        // policy.
-                        Some(name) => match (n >= 1).then(|| self.const_arrays.boundary(name, d)) {
-                            Some(BoundaryKind::Periodic) => {
-                                i1 = crate::simulate_array::eval::periodic_offset(raw, n) as i64 + 1
-                            }
-                            Some(BoundaryKind::Clamp) => i1 = raw.clamp(1, n),
-                            Some(BoundaryKind::Error) | None => bail_tape!(
-                                "index: const-array gather out of range (§5.5.5) in a \
-                                 tuple-list body"
-                            ),
-                        },
-                    }
+        let mut pos = vec![if n_src == 0 { GATHER_GHOST } else { 0 }; m];
+        for (d, (&extent, vals)) in src_shape.iter().zip(&sub_vals).enumerate() {
+            let n = extent as i64;
+            let boundary = const_name.map(|name| self.const_arrays.boundary(name, d));
+            for (flat, &value) in pos.iter_mut().zip(vals.iter()) {
+                if *flat == GATHER_GHOST {
+                    continue;
                 }
-                flat += ((i1 - 1).max(0) as usize) * strides[d];
+                // `eval_index_args`: the subscript rounded (NaN reads as 0).
+                let raw = round_to_i64(value);
+                let i1 = if (1..=n).contains(&raw) {
+                    raw
+                } else {
+                    match boundary {
+                        None => {
+                            *flat = GATHER_GHOST;
+                            continue;
+                        }
+                        Some(BoundaryKind::Periodic) => {
+                            crate::simulate_array::eval::periodic_offset(raw, n) as i64 + 1
+                        }
+                        Some(BoundaryKind::Clamp) => raw.clamp(1, n),
+                        Some(BoundaryKind::Error) => bail_tape!(
+                            "index: const-array gather out of range (§5.5.5) in a tuple-list body"
+                        ),
+                    }
+                };
+                *flat = (*flat as usize * extent + (i1 - 1) as usize) as u32;
             }
-            pos.push(if ghost { GATHER_GHOST } else { flat as u32 });
         }
         // The gathered values, when the base's are known (a subscript of a
         // later gather reads them).
