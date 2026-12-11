@@ -1351,6 +1351,9 @@ class BuildInspection:
     const_arrays: dict[str, Any] = field(default_factory=dict)
     observed_exprs: dict[str, Expr] = field(default_factory=dict)
     params: dict[str, float] = field(default_factory=dict)
+    # Array-only parameters contribute to alias ambiguity even without a
+    # scalar value in params.
+    _parameter_names: frozenset[str] | None = field(default=None, init=False, repr=False)
 
 
 @dataclass
@@ -2665,6 +2668,7 @@ def _fill_build_inspection(
     # Resolved scalar parameters (load-time constants) so the reference / ic
     # positions can bind them into a build-time cellwise evaluation, matching
     # the observed-assertion form (materialized below with these values).
+    sink._parameter_names = frozenset(flat.parameters)
     for k, v in build.param_values.items():
         sink.params[str(k)] = float(v)
     # The state-free array observeds were already materialized once by the build

@@ -902,6 +902,42 @@ def test_reference_parameter_suffix_must_resolve_uniquely(ambiguous, reference):
         assert validation.is_valid, validation.structural_errors
 
 
+@pytest.mark.parametrize("replace_parameter", [False, True])
+def test_reference_alias_uses_effective_parameter_names(replace_parameter):
+    fixture = FIXTURES_ROOT / "valid" / "inline_test_reference_mount_name.esm"
+    doc = json.loads(fixture.read_text())
+    del doc["models"]["R"]
+    test = doc["models"]["P"]["tests"][0]
+    test["assertions"] = [{**test["assertions"][0], "reference": "g"}]
+    doc["models"]["P"]["tests"] = [test]
+    duplicate = {"type": "parameter", "units": "1/s", "default": 3.0}
+    if replace_parameter:
+        doc["coupling"] = [
+            {
+                "type": "variable_map",
+                "from": "P.sub.g",
+                "to": "B.g",
+                "transform": "param_to_var",
+            }
+        ]
+    else:
+        duplicate.update(shape=["x"], default=[3.0] * 3)
+    doc["models"]["B"] = {"variables": {"g": duplicate}, "equations": []}
+    file = load_string(json.dumps(doc))
+
+    validation = validate(file)
+    [result] = run_inline_tests(file)
+    if replace_parameter:
+        assert validation.is_valid, validation.structural_errors
+        assert result.passed, result.message
+    else:
+        assert [(e.code, e.path) for e in validation.structural_errors] == [
+            ("undefined_variable", "/models/P/tests/0/assertions/0/reference")
+        ]
+        assert result.actual is None
+        assert "Unresolved symbol: 'g'" in result.message
+
+
 def test_param_scope_aliases_every_unambiguous_dotted_suffix():
     """The scope rule itself: a flattened name is readable under the OWNING
     component's relative spelling of it, and under every dotted suffix that
