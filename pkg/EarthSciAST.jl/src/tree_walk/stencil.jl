@@ -1471,8 +1471,8 @@ end
 # gather resolves arithmetically; `nothing` when the map is not affine there,
 # and `_eval_recipe` keeps the exact string lookup. A layout's block is the map
 # by definition (`_affine_block`); a map with no block for the var (a plain
-# `Dict`, a range view, or a block that does not cover the box) is probed at
-# ~2^D + D cells and corner-verified.
+# `Dict`, a range view, or a block that does not cover the box) is verified
+# at every cell.
 function _derive_var_affine(
         var_name::String, lo::Vector{Int}, hi::Vector{Int},
         var_map::AbstractDict{String, Int}
@@ -1514,13 +1514,12 @@ function _probe_var_affine(
     @inbounds for d in 1:n
         base -= lo[d] * strides[d]
     end
-    for corner in Iterators.product(((lo[d], hi[d]) for d in 1:n)...)
-        cl = collect(Int, corner)
+    for cell in Iterators.product((lo[d]:hi[d] for d in 1:n)...)
         want = base
         @inbounds for d in 1:n
-            want += cl[d] * strides[d]
+            want += cell[d] * strides[d]
         end
-        got = get(var_map, _cell_key(var_name, cl), 0)
+        got = get(var_map, _cell_key(var_name, cell), 0)
         (got == 0 || got != want) && return nothing
     end
     return (base, strides)

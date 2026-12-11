@@ -9,6 +9,33 @@ using EarthSciAST
 include("testutils.jl")
 const ESM = EarthSciAST
 
+@testset "an affine map must agree with the interior of a plain layout" begin
+    layout = Dict("u[$i]" => i for i in 1:6)
+    @test ESM._derive_var_affine("u", [1], [6], layout) == (0, [1])
+    layout["u[3]"], layout["u[4]"] = layout["u[4]"], layout["u[3]"]
+    @test ESM._derive_var_affine("u", [1], [6], layout) === nothing
+    @test_throws ESM._Decline ESM._derive_output_affine(
+        "u", ESM.ASTExpr[ESM.VarExpr("i")], ["i"], [1:6], layout
+    )
+end
+
+@testset "separable strides locate region transitions without scanning each cell" begin
+    subscript_i = ESM.OpExpr(
+        "+", ESM.ASTExpr[ESM.OpExpr("*", ESM.ASTExpr[ESM.IntExpr(2), ESM.VarExpr("i")]), ESM.IntExpr(1)]
+    )
+    subscript_j = ESM.OpExpr(
+        "-", ESM.ASTExpr[ESM.IntExpr(10), ESM.OpExpr("*", ESM.ASTExpr[ESM.IntExpr(2), ESM.VarExpr("j")])]
+    )
+    producer = ESM.OpExpr(
+        "makearray", ESM.ASTExpr[];
+        regions = [[Any[3, 9], Any[2, 8]]], values = ESM.ASTExpr[ESM.IntExpr(1)]
+    )
+    gather = ESM.OpExpr("index", ESM.ASTExpr[producer, subscript_i, subscript_j])
+    candidates, full, _ = ESM._region_cut_candidates(gather, ["i", "j"], [1:100, 1:100])
+    @test candidates == [Set([1, 5]), Set([1, 5])]
+    @test full == [false, false]
+end
+
 # 2-D 5-point Laplacian stencil over the FULL i×j range → ghost neighbours on all
 # four edges. Exercises multi-dim boxes (interior + 4 edges + 4 corners) and the
 # row-major state layout the affine map must DERIVE (stride_i=N, stride_j=1).
