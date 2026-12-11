@@ -27,6 +27,8 @@ from earthsci_ast.esm_types import (
     VariableMapCoupling,
 )
 from earthsci_ast.serialize import _serialize_expression
+from earthsci_ast.parse import load_path
+from earthsci_ast.validation import validate
 
 
 def _text(expr) -> str:
@@ -534,6 +536,18 @@ def test_flatten_variable_map_unresolved_to_endpoint_raises():
         flatten(_subsystem_map_file("Wrap.gain"))
     assert "'to'" in str(exc.value)
     assert "Wrap.gain" in str(exc.value)
+
+
+def test_validate_inline_variable_map_target_after_loading():
+    fixture = FIXTURES_ROOT / "coupling/coupling_resolution_edge_cases.esm"
+    file = load_path(fixture)
+    result = validate(file)
+
+    errors = [e for e in result.structural_errors if e.code == "unresolved_scoped_ref"]
+    assert [(e.path, e.details["reference"]) for e in errors] == [
+        ("/coupling/8/to", "EmptySystem.nonexistent_param")
+    ]
+    assert not validate(_subsystem_map_file("Wrap.inner.gain")).structural_errors
 
 
 def test_flatten_variable_map_unresolved_from_endpoint_raises():
