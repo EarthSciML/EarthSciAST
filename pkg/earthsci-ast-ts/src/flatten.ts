@@ -2228,10 +2228,12 @@ function applyVariableMapExpression(
   })
 }
 
+type VariableMapBinding = { source: string; value: Expression }
+
 /**
  * Substitute the target parameter with the source variable.
  *
- * Every named transform removes the replaced target from the parameter list.
+ * A named transform removes the target when the source has another name.
  * A data-fed source may inherit the target's shape for `param_to_var`,
  * `conversion_factor`, or the empty/absent transform (esm-libraries-spec §4.7.3).
  * The source keeps its other declaration fields.
@@ -2241,6 +2243,7 @@ function applyVariableMap(
   entry: CouplingEntry,
   index: number,
   shapeless: ReadonlySet<string>,
+  replaced: Map<string, VariableMapBinding>,
 ): void {
   const e = entry as unknown as {
     from?: string
@@ -2257,10 +2260,22 @@ function applyVariableMap(
   }
 
   const factor = e.factor ?? 1
-  const src: Expression = factor !== 1 ? { op: '*', args: [factor, fromVar] } : fromVar
+  if (fromVar === toVar && factor === 1) return
+
+  // Resolve a source removed by an earlier mapping, preserving its scales.
+  let source = fromVar
+  let src: Expression = source
+  for (let binding = replaced.get(source); binding !== undefined; binding = replaced.get(source)) {
+    src = substitute(src, { [source]: binding.value }) as Expression
+    source = binding.source
+  }
+  if (source === toVar && fromVar !== toVar) {
+    throw new FlattenError(`variable_map: cyclic chain through '${source}' has no surviving source`)
+  }
+  if (factor !== 1) src = { op: '*', args: [factor, src] }
   const bindings = { [toVar]: src }
 
-  const joinRenames = { [toVar]: fromVar }
+  const joinRenames = { [toVar]: source }
   const rewrite = (expr: Expression): Expression =>
     renameJoinNames(substitute(expr, bindings) as Expression, joinRenames)
   // A substitution changes an INPUT of a term, not its author: it applies inside
@@ -2280,13 +2295,15 @@ function applyVariableMap(
     }
   }
 
+  if (fromVar === toVar) return
   const transform = typeof e.transform === 'string' ? e.transform.toLowerCase() : ''
   for (const comp of Object.values(components)) {
     const target = comp.parameters[toVar]
     if (target === undefined) continue
     delete comp.parameters[toVar]
+    replaced.set(toVar, { source, value: src })
     if (['param_to_var', 'conversion_factor', ''].includes(transform)) {
-      carryDataFedSourceShape(components, fromVar, toVar, target, shapeless)
+      carryDataFedSourceShape(components, source, toVar, target, shapeless)
     }
   }
 }
@@ -2493,9 +2510,10 @@ function applyCouplings(
   }
 
   const shapeless = dataFedWithoutShape(file)
+  const replaced = new Map<string, VariableMapBinding>()
   for (const [index, vm] of varMaps) {
     const resolved = retargetPendingEntry(vm, mergedRenames)
-    applyVariableMap(components, resolved, index, shapeless)
+    applyVariableMap(components, resolved, index, shapeless, replaced)
   }
 }
 

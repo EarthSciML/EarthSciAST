@@ -2556,12 +2556,13 @@ def _rename_join_names_in(expr: Expr, renames: dict[str, str]) -> Expr:
 def _apply_variable_map(
     components: OrderedDict[str, _ComponentSystem],
     entry: VariableMapCoupling,
-    index: int = 0,
-    shapeless: frozenset[str] = frozenset(),
+    index: int,
+    shapeless: frozenset[str],
+    replaced: dict[str, tuple[str, Expr]],
 ) -> None:
     """Substitute the target parameter with the source variable.
 
-    Every named transform removes the replaced target from the parameter list.
+    A named transform removes the target when the source has another name.
     A data-fed source may inherit the target's shape for ``param_to_var``,
     ``conversion_factor``, or the empty/absent transform (esm-libraries-spec
     §4.7.3). The source keeps its other declaration fields.
@@ -2571,13 +2572,25 @@ def _apply_variable_map(
     if isinstance(entry.transform, ExprNode):
         _apply_variable_map_expression(components, entry, index)
         return
-    factor = entry.factor or 1.0
-    src: Expr = entry.from_var
+    factor = entry.factor if entry.factor is not None else 1.0
+    if entry.from_var == entry.to_var and factor == 1.0:
+        return
+
+    # A later mapping can read a parameter removed by an earlier one. Follow
+    # that binding and preserve the nesting of its scale operations.
+    source = entry.from_var
+    src: Expr = source
+    while source in replaced:
+        next_source, replacement = replaced[source]
+        src = substitute(src, {source: replacement})
+        source = next_source
+    if source == entry.to_var and entry.from_var != entry.to_var:
+        raise FlattenError(f"variable_map: cyclic chain through {source!r} has no surviving source")
     if factor != 1.0:
-        src = ExprNode(op="*", args=[factor, entry.from_var])
+        src = ExprNode(op="*", args=[factor, src])
 
     bindings = {entry.to_var: src}
-    join_renames = {entry.to_var: entry.from_var}
+    join_renames = {entry.to_var: source}
 
     def rewrite(expr: Expr) -> Expr:
         return _rename_join_names(substitute(expr, bindings), join_renames)
@@ -2595,11 +2608,18 @@ def _apply_variable_map(
             for name, var in table.items():
                 table[name] = _map_bounds(var, lambda ref: substitute(ref, bindings))
 
+    if entry.from_var == entry.to_var:
+        return
     transform = entry.transform.lower() if isinstance(entry.transform, str) else ""
     for comp in components.values():
         to_var = comp.parameters.pop(entry.to_var, None)
-        if to_var is not None and transform in ("param_to_var", "conversion_factor", ""):
-            _carry_data_fed_source_shape(components, entry, to_var, shapeless)
+        if to_var is None:
+            continue
+        replaced[entry.to_var] = (source, src)
+        if transform in ("param_to_var", "conversion_factor", ""):
+            _carry_data_fed_source_shape(
+                components, replace(entry, from_var=source), to_var, shapeless
+            )
 
 
 def _carry_data_fed_source_shape(
@@ -2949,9 +2969,10 @@ def _apply_couplings(
         _apply_couple(components, _retarget_pending_entry(cp, merged_renames), index)
 
     shapeless = _data_fed_without_shape(esm_file)
+    replaced: dict[str, tuple[str, Expr]] = {}
     for index, vm in var_map_entries:
         resolved = _retarget_pending_entry(vm, merged_renames)
-        _apply_variable_map(components, resolved, index, shapeless)
+        _apply_variable_map(components, resolved, index, shapeless, replaced)
 
 
 def _same_expression_key(expr: Expr) -> str:

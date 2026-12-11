@@ -21,7 +21,8 @@
   },
   "coupling": [
     {"type": "variable_map", "from": "Source.x", "to": "Consumer.identity_input", "transform": "identity"},
-    {"type": "variable_map", "from": "Source.x", "to": "Consumer.additive_input", "transform": "additive", "factor": 2.5},
-    {"type": "variable_map", "from": "Source.x", "to": "Consumer.multiplicative_input", "transform": "multiplicative", "factor": 4.5}
+    {"type": "variable_map", "from": "Consumer.identity_input", "to": "Consumer.additive_input", "transform": "additive", "factor": 2.5},
+    {"type": "variable_map", "from": "Consumer.additive_input", "to": "Consumer.multiplicative_input", "transform": "multiplicative", "factor": 4.5},
+    {"type": "variable_map", "from": "Consumer.kept_input", "to": "Consumer.kept_input", "transform": "identity"}
   ]
 }

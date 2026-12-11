@@ -1568,11 +1568,11 @@
       "equations": [
         {
           "lhs": "Consumer.total",
-          "rhs": {"op": "+", "args": ["Source.x", {"op": "*", "args": [2.5, "Source.x"]}, {"op": "*", "args": [4.5, "Source.x"]}, "Consumer.kept_input"]},
+          "rhs": {"op": "+", "args": ["Source.x", {"op": "*", "args": [2.5, "Source.x"]}, {"op": "*", "args": [4.5, {"op": "*", "args": [2.5, "Source.x"]}]}, "Consumer.kept_input"]},
           "source_system": "Consumer",
           "contributions": [
             {
-              "rhs": {"op": "+", "args": ["Source.x", {"op": "*", "args": [2.5, "Source.x"]}, {"op": "*", "args": [4.5, "Source.x"]}, "Consumer.kept_input"]},
+              "rhs": {"op": "+", "args": ["Source.x", {"op": "*", "args": [2.5, "Source.x"]}, {"op": "*", "args": [4.5, {"op": "*", "args": [2.5, "Source.x"]}]}, "Consumer.kept_input"]},
               "origins": [
                 {
                   "component": "Consumer"
@@ -1592,8 +1592,9 @@
         ],
         "coupling_rules": [
           "variable_map(Source.x -> Consumer.identity_input, transform=identity)",
-          "variable_map(Source.x -> Consumer.additive_input, transform=additive) [factor=2.5]",
-          "variable_map(Source.x -> Consumer.multiplicative_input, transform=multiplicative) [factor=4.5]"
+          "variable_map(Consumer.identity_input -> Consumer.additive_input, transform=additive) [factor=2.5]",
+          "variable_map(Consumer.additive_input -> Consumer.multiplicative_input, transform=multiplicative) [factor=4.5]",
+          "variable_map(Consumer.kept_input -> Consumer.kept_input, transform=identity)"
         ],
         "operator_applies": [],
         "callbacks": []

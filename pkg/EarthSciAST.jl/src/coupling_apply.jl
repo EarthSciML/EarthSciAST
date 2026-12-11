@@ -1086,8 +1086,8 @@ end
 
 """
 Apply a `CouplingVariableMap` entry: substitute the `to` parameter/variable
-with the `from` variable in every flattened equation. Every named transform
-removes the replaced target from the parameters map.
+with the `from` variable in every flattened equation. A named transform
+removes the target from the parameters map when the source has another name.
 
 When `transform` is an `ASTExpr` (esm-spec §10.4 expression transform), the target
 parameter instead becomes an observed defined by the transform expression —
@@ -1104,15 +1104,38 @@ function _apply_variable_map!(
         entry::CouplingVariableMap;
         observeds::Union{OrderedDict{String, ModelVariable}, Nothing} = nothing,
         index::Int,
-        shapeless::AbstractSet{String} = Set{String}()
+        shapeless::AbstractSet{String} = Set{String}(),
+        replaced::Dict{String, Tuple{String, ASTExpr}}
     )
     if entry.transform isa ASTExpr
         _apply_expression_transform!(pool, params, observeds, entry, index)
-        return
+        return nothing
     end
-    _substitute_variable_map!(pool, entry)
-    _promote_variable_map_param!(params, entry, shapeless)
-    return
+    if entry.from == entry.to && (entry.factor === nothing || entry.factor == 1.0)
+        return nothing
+    end
+
+    # Resolve a source removed by an earlier mapping, preserving its scales.
+    source = entry.from
+    replacement::ASTExpr = VarExpr(source)
+    while haskey(replaced, source)
+        next_source, value = replaced[source]
+        replacement = substitute(replacement, Dict{String, ASTExpr}(source => value))
+        source = next_source
+    end
+    if source == entry.to && entry.from != entry.to
+        error("variable_map: cyclic chain through '$source' has no surviving source")
+    end
+    if entry.factor !== nothing && entry.factor != 1.0
+        replacement = OpExpr("*", ASTExpr[NumExpr(entry.factor), replacement])
+    end
+
+    rewrite = _substitute_variable_map!(pool, entry.to, source, replacement)
+    if entry.from != entry.to && haskey(params, entry.to)
+        replaced[entry.to] = (source, replacement)
+        _promote_variable_map_param!(params, entry, source, shapeless)
+    end
+    return rewrite
 end
 
 # Expression transform (esm-spec §10.4): the entry binds the target to a
@@ -1175,9 +1198,12 @@ end
 # flattened equation. Every named transform is a replacement (§4.7.3), so the
 # substitution applies inside each contribution and adds no origin: it changes
 # an input of a term, not who wrote it.
-function _substitute_variable_map!(pool::Vector{_FlatEq}, entry::CouplingVariableMap)
-    bindings = Dict{String, ASTExpr}(entry.to => _variable_map_replacement(entry))
-    rewrite = _variable_map_rewrite(entry)
+function _substitute_variable_map!(
+        pool::Vector{_FlatEq}, target::String, source::String, replacement::ASTExpr
+    )
+    bindings = Dict{String, ASTExpr}(target => replacement)
+    join_renames = Dict{String, String}(target => source)
+    rewrite = e -> _rename_join_names(substitute(e, bindings), join_renames)
     for (i, fe) in enumerate(pool)
         rewritten = _rewrite_flat_eq(rewrite, fe, false)
         pool[i] = _FlatEq(
@@ -1185,32 +1211,7 @@ function _substitute_variable_map!(pool::Vector{_FlatEq}, entry::CouplingVariabl
             rewritten.contribs, fe.owner
         )
     end
-    return
-end
-
-# The expression replacing a reference to a named-transform `variable_map`'s
-# `to`: its `from`, scaled by `factor` when one is given.
-function _variable_map_replacement(entry::CouplingVariableMap)::ASTExpr
-    # `factor` is a scaling coefficient (the schema allows it on additive,
-    # multiplicative and conversion_factor), applied whatever the transform. A
-    # factor of 1.0 is left unwrapped.
-    replacement::ASTExpr = VarExpr(entry.from)
-    if entry.factor !== nothing && entry.factor != 1.0
-        replacement = OpExpr(
-            "*",
-            ASTExpr[NumExpr(entry.factor::Float64), VarExpr(entry.from)]
-        )
-    end
-    return replacement
-end
-
-# The rewrite a named-transform `variable_map` applies to a right-hand side in
-# the flattened system — and to a variable's bound reference, which follows the
-# same replacement (esm-libraries-spec §4.7.5).
-function _variable_map_rewrite(entry::CouplingVariableMap)
-    bindings = Dict{String, ASTExpr}(entry.to => _variable_map_replacement(entry))
-    join_renames = Dict{String, String}(entry.to => entry.from)
-    return e -> _rename_join_names(substitute(e, bindings), join_renames)
+    return rewrite
 end
 
 # A relational `join` names its envelope factors / key columns as bare STRINGS,
@@ -1272,6 +1273,7 @@ end
 function _promote_variable_map_param!(
         params::OrderedDict{String, ModelVariable},
         entry::CouplingVariableMap,
+        source_name::String,
         shapeless::AbstractSet{String} = Set{String}()
     )
     target = pop!(params, entry.to, nothing)
@@ -1280,18 +1282,18 @@ function _promote_variable_map_param!(
         return
     target_shape = target.shape === nothing ? String[] : target.shape
     isempty(target_shape) && return
-    source = get(params, entry.from, nothing)
+    source = get(params, source_name, nothing)
     (source === nothing || !_is_data_fed(source)) && return
     source_shape = source.shape === nothing ? String[] : source.shape
-    took_shape = entry.from in shapeless
+    took_shape = source_name in shapeless
     if took_shape && isempty(source_shape)
-        params[entry.from] = _with_shape(source, copy(target_shape))
+        params[source_name] = _with_shape(source, copy(target_shape))
         return
     end
     source_shape == target_shape && return
     throw(
         VariableMapShapeConflictError(
-            entry.from, entry.to, copy(source_shape), copy(target_shape), took_shape
+            source_name, entry.to, copy(source_shape), copy(target_shape), took_shape
         )
     )
 end
