@@ -123,6 +123,29 @@ fn walking_dot_or_its_subdirectories_runs_the_same_inputs() {
     assert_eq!(dot.stderr, subdirectories.stderr);
 }
 
+#[cfg(unix)]
+#[test]
+fn an_explicit_file_with_a_directory_suffix_is_a_load_error() {
+    let root = tempfile::tempdir().unwrap();
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    std::fs::copy(fixtures.join(PASSING), root.path().join("decay.esm")).unwrap();
+
+    for path in ["./decay.esm/", "./decay.esm/."] {
+        let output = Command::new(env!("CARGO_BIN_EXE_esm"))
+            .current_dir(root.path())
+            .args(["test", path])
+            .output()
+            .unwrap();
+        let stdout = std::str::from_utf8(&output.stdout).unwrap();
+        assert!(
+            !output.status.success(),
+            "expected a load error for {path}:\n{stdout}"
+        );
+        assert_eq!(total_row(stdout), (0, 0, 1), "in:\n{stdout}");
+        assert!(stdout.contains(path), "in:\n{stdout}");
+    }
+}
+
 #[test]
 fn an_unloadable_file_is_one_error_row_not_a_crash() {
     let (ok, stdout) = esm(&["test", "../tests/fixtures/inline_tests_invalid"]);
