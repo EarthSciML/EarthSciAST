@@ -248,6 +248,20 @@ end
         @test nnodes(spine40) == nnodes(doubled(st(1), 40))
     end
 
+    @testset "indirect slots use lane ordinal coordinates" begin
+        slots = [4, 1, 3]
+        values = Float64[10, 20, 30, 40, 50, 60]
+        desc = ESM._AccDesc[
+            ESM._AccConstBox(values, 2, 3, 4, 2),
+            ESM._AccLoopIdx(1),
+            ESM._AccLoopIdx(2),
+        ]
+        kernel = ESM._AccKernel(ESM._outs_cells(slots), ESM._acc(1), desc)
+        plan = ESM._build_oop_acc_plan(kernel)
+        @test plan.out_slots === slots
+        @test plan.consts == [Float64[20, 40, 60], Float64[1, 2, 3], ones(3)]
+    end
+
     @testset "round 1's clone" begin
         # two one-lane kernels over the same DAG, reading different state slots
         kernel(slot) = ESM._AccKernel(
