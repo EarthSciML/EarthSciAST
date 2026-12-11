@@ -5,9 +5,11 @@
 //! `conformance`); `backend.rs` holds the time integrators `simulate` runs on.
 
 use clap::Parser;
+use std::path::PathBuf;
 
 use crate::args::{Cli, Commands};
 use crate::conformance::run_conformance_test;
+use crate::input::{discover_inputs, relative_to_cwd};
 use crate::inspect::{
     run_convert, run_diff, run_extract, run_graph, run_info, run_pretty, run_round_trip,
     run_stoich, run_units, run_validate, run_validate_fixtures,
@@ -57,6 +59,69 @@ pub(crate) fn fail_silent() -> Box<dyn std::error::Error> {
     Box::new(CliFailure { message: None })
 }
 
+fn report_failure(error: Box<dyn std::error::Error>) {
+    match error.downcast::<CliFailure>() {
+        Ok(failure) => {
+            if let Some(message) = failure.message {
+                eprintln!("{message}");
+            }
+        }
+        Err(other) => eprintln!("Error: {other:?}"),
+    }
+}
+
+/// Run a validate or units inspection over the same roots supported by `test`.
+fn run_inspections(
+    paths: Vec<PathBuf>,
+    inspect: impl Fn(PathBuf) -> Result<(), Box<dyn std::error::Error>>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if let [file] = paths.as_slice()
+        && !file.is_dir()
+    {
+        return inspect(file.clone());
+    }
+
+    let files = discover_inputs(&paths)?;
+    if files.is_empty() {
+        let named: Vec<_> = paths.iter().map(|p| p.display().to_string()).collect();
+        println!("⚠ No .esm files discovered under: {}", named.join(", "));
+        return Ok(());
+    }
+
+    let mut outcomes = Vec::with_capacity(files.len());
+    for file in files {
+        let label = relative_to_cwd(&file);
+        println!("\n=== {label} ===");
+        let passed = match inspect(file) {
+            Ok(()) => true,
+            Err(error) => {
+                report_failure(error);
+                false
+            }
+        };
+        outcomes.push((label, passed));
+    }
+
+    println!("\nFile summary");
+    let mut passed_count = 0;
+    let total = outcomes.len();
+    for (file, passed) in outcomes {
+        if passed {
+            passed_count += 1;
+            println!("PASS  {file}");
+        } else {
+            println!("FAIL  {file}");
+        }
+    }
+    let failed_count = total - passed_count;
+    println!("TOTAL {passed_count} passed, {failed_count} failed");
+    if failed_count == 0 {
+        Ok(())
+    } else {
+        Err(fail_silent())
+    }
+}
+
 /// The single exit point: every handler returns `Result`, and failure exits 1.
 /// A [`CliFailure`] prints its own message (if any) verbatim to stderr; any
 /// other error is rendered `Error: {:?}` — the same report `std`'s
@@ -66,7 +131,9 @@ pub fn main() -> std::process::ExitCode {
     let cli = Cli::parse();
 
     let result = match cli.command {
-        Commands::Validate { file, verbose } => run_validate(file, verbose),
+        Commands::Validate { paths, verbose } => {
+            run_inspections(paths, |file| run_validate(file, verbose))
+        }
         Commands::Pretty { file, format } => run_pretty(file, format),
         Commands::Extract {
             file,
@@ -131,7 +198,7 @@ pub fn main() -> std::process::ExitCode {
             plan_dir, model, cache_dir, url, state, output, format, compiler,
         ),
         Commands::Info { file } => run_info(file),
-        Commands::Units { file, check } => run_units(file, check),
+        Commands::Units { paths, check } => run_inspections(paths, |file| run_units(file, check)),
         Commands::ValidateFixtures {
             directory,
             recursive,
@@ -169,14 +236,7 @@ pub fn main() -> std::process::ExitCode {
     match result {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {
-            match e.downcast::<CliFailure>() {
-                Ok(failure) => {
-                    if let Some(message) = failure.message {
-                        eprintln!("{message}");
-                    }
-                }
-                Err(other) => eprintln!("Error: {other:?}"),
-            }
+            report_failure(e);
             std::process::ExitCode::FAILURE
         }
     }

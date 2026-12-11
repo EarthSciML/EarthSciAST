@@ -144,6 +144,17 @@
         "go": "Go binding has no faq numeric executor; round-trip only."
       },
       "notes": "A lifted whole-array equation whose makearray region value holds a contracting faq: the column relaxation c*(sum_kk u[i,kk]/4 - u[i,k]), the form a derived document writes for a column operator. Julia's native compiler once refused it by name (found by EarthSciIntegrator PR #34). Each column's mean is conserved and every element relaxes to it as exp(-c t)."
+    },
+    {
+      "id": "fixtures/faq/32_faq_singleton_output",
+      "path": "fixtures/faq/32_faq_singleton_output.esm",
+      "tags": ["faq", "singleton", "lifted", "regression"],
+      "executing_bindings": ["python", "rust", "julia"],
+      "skip_bindings": {
+        "typescript": "TypeScript binding has no faq numeric executor; round-trip only.",
+        "go": "Go binding has no faq numeric executor; round-trip only."
+      },
+      "notes": "A whole-array derivative uses an unnamed extent-one FAQ output axis. Both entries of the [1, 2] state grow at the same rate from distinct initial values."
     }
   ]
 }

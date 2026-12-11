@@ -58,8 +58,7 @@ type CouplingImportOptions struct {
 
 // isCouplingLibraryDoc reports whether `raw` has the coupling-library-file FORM
 // (top-level `coupling_roles`, esm-spec §10.9). Presence of that key is the
-// sole positive identifier of the file kind; purity is checked separately at
-// the import edge.
+// sole positive identifier of the file kind; payload purity is checked separately.
 func isCouplingLibraryDoc(raw map[string]any) bool {
 	if raw == nil {
 		return false
@@ -307,6 +306,20 @@ func parseCouplingRefView(where string, data []byte) (map[string]any, error) {
 // Library validation + expansion
 // ---------------------------------------------------------------------------
 
+// rejectImpureCouplingLibrary enforces top-level payload purity at load and import.
+func rejectImpureCouplingLibrary(lib map[string]any, ref string) error {
+	if !isCouplingLibraryDoc(lib) {
+		return nil
+	}
+	for _, k := range couplingLibraryForbiddenKeys {
+		if _, has := lib[k]; has {
+			return newETErr(CodeCouplingLibraryIllegalPayload,
+				fmt.Sprintf("coupling-library '%s' declares `%s` — a coupling library is nothing but roles + wiring (esm-spec §10.9)", ref, k))
+		}
+	}
+	return nil
+}
+
 // expandCouplingImportEntry validates a resolved coupling-library document and
 // expands one `coupling_import` entry into its concrete edges, bound to `bind`.
 // Raises the esm-spec §10.11 diagnostics.
@@ -316,12 +329,8 @@ func expandCouplingImportEntry(lib map[string]any, ref string, bind map[string]s
 			fmt.Sprintf("coupling_import ref '%s' lacks top-level `coupling_roles` — not a coupling-library file (esm-spec §10.9)", ref))
 	}
 
-	// Purity (esm-spec §10.9).
-	for _, k := range couplingLibraryForbiddenKeys {
-		if _, has := lib[k]; has {
-			return nil, newETErr(CodeCouplingLibraryIllegalPayload,
-				fmt.Sprintf("coupling-library '%s' declares `%s` — a coupling library is nothing but roles + wiring (esm-spec §10.9)", ref, k))
-		}
+	if err := rejectImpureCouplingLibrary(lib, ref); err != nil {
+		return nil, err
 	}
 
 	rolesMap, _ := lib["coupling_roles"].(map[string]any)

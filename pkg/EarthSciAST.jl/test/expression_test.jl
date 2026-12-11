@@ -8,7 +8,7 @@ using JSON3
         # Unit-level behaviors not expressible as fixture cases:
         # object-identity preservation, wrt/dim passthrough.
         num = NumExpr(3.14)
-        bindings = Dict{String, EarthSciAST.ASTExpr}("x" => NumExpr(2.0))
+        bindings = Dict("x" => NumExpr(2.0))
         @test substitute(num, bindings) === num
 
         var_x = VarExpr("x")

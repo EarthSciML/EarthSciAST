@@ -24,6 +24,7 @@ It serves two purposes:
 | `Esm/Determinism.lean` | Ordered distinct keys, dense ranks, exact equality matches and exact additive group-by (CONFORMANCE §5.5). The determinism harness compares model output on the existing producer fixtures and their input variants. |
 | `Esm/Reactions/Stoichiometry.lean` | Exact rational stoichiometry and kernel-checked conservation weights for the real mass-action ODE (§7.4) |
 | `Esm/Rewrite/FluxConservation.lean` | Exact finite-volume flux balance with nonzero cell measures and cancelling interior orientations |
+| `Esm/Simulation/PeriodicHeat.lean` | Exact real trajectory for the four-cell periodic heat stencil, checked for every initial field and diffusion coefficient |
 | `Esm/Document/Source/` | ESM documents as Markdown and Typst sources: the skeleton with its path-keyed fallback, the math entries (equations, initialization equations, constraints, reactions, templates and rules), the two containers, and their round-trip and prose-independence theorems (`parseMd_printMd`, `parseTyp_printTyp`) |
 | `Adapter/Main.lean` | The `esm-lean` executable used by the conformance runners (also `print-md`, `parse-md`, `print-typ`, `parse-typ`, `canon`, which generate the golden set in `tests/conformance/document_format/` through `scripts/gen-document-format-fixtures.py`; `formal-audit.py fixtures` checks it is current) |
 | `inventory/*.json` | Every normative (`MUST`) clause of the two spec files, classified |

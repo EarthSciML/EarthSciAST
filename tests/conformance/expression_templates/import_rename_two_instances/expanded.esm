@@ -26,68 +26,96 @@
             "wrt": "t"
           },
           "rhs": {
-            "args": [
-              "cf"
+            "args": [],
+            "op": "makearray",
+            "regions": [
+              [
+                [
+                  2,
+                  15
+                ]
+              ],
+              [
+                [
+                  1,
+                  1
+                ]
+              ],
+              [
+                [
+                  16,
+                  16
+                ]
+              ]
             ],
-            "expr": {
-              "args": [
-                {
+            "values": [
+              {
+                "args": [
+                  "cf"
+                ],
+                "expr": {
                   "args": [
                     {
                       "args": [
-                        "cf",
                         {
                           "args": [
-                            "i",
-                            1
+                            "cf",
+                            {
+                              "args": [
+                                "i",
+                                1
+                              ],
+                              "op": "+"
+                            }
                           ],
-                          "op": "+"
+                          "op": "index"
+                        },
+                        {
+                          "args": [
+                            "cf",
+                            {
+                              "args": [
+                                "i",
+                                1
+                              ],
+                              "op": "-"
+                            }
+                          ],
+                          "op": "index"
                         }
                       ],
-                      "op": "index"
+                      "op": "-"
                     },
                     {
                       "args": [
-                        "cf",
+                        2,
                         {
                           "args": [
-                            "i",
-                            1
+                            1,
+                            16
                           ],
-                          "op": "-"
+                          "op": "/"
                         }
                       ],
-                      "op": "index"
+                      "op": "*"
                     }
                   ],
-                  "op": "-"
+                  "op": "/"
                 },
-                {
-                  "args": [
+                "op": "faq",
+                "output_idx": [
+                  "i"
+                ],
+                "ranges": {
+                  "i": [
                     2,
-                    {
-                      "args": [
-                        1,
-                        16
-                      ],
-                      "op": "/"
-                    }
-                  ],
-                  "op": "*"
+                    15
+                  ]
                 }
-              ],
-              "op": "/"
-            },
-            "op": "faq",
-            "output_idx": [
-              "i"
-            ],
-            "ranges": {
-              "i": [
-                2,
-                15
-              ]
-            }
+              },
+              0,
+              0
+            ]
           }
         },
         {
@@ -99,73 +127,102 @@
             "wrt": "t"
           },
           "rhs": {
-            "args": [
-              "cc"
+            "args": [],
+            "op": "makearray",
+            "regions": [
+              [
+                [
+                  2,
+                  7
+                ]
+              ],
+              [
+                [
+                  1,
+                  1
+                ]
+              ],
+              [
+                [
+                  8,
+                  8
+                ]
+              ]
             ],
-            "expr": {
-              "args": [
-                {
+            "values": [
+              {
+                "args": [
+                  "cc"
+                ],
+                "expr": {
                   "args": [
                     {
                       "args": [
-                        "cc",
                         {
                           "args": [
-                            "i",
-                            1
+                            "cc",
+                            {
+                              "args": [
+                                "i",
+                                1
+                              ],
+                              "op": "+"
+                            }
                           ],
-                          "op": "+"
+                          "op": "index"
+                        },
+                        {
+                          "args": [
+                            "cc",
+                            {
+                              "args": [
+                                "i",
+                                1
+                              ],
+                              "op": "-"
+                            }
+                          ],
+                          "op": "index"
                         }
                       ],
-                      "op": "index"
+                      "op": "-"
                     },
                     {
                       "args": [
-                        "cc",
+                        2,
                         {
                           "args": [
-                            "i",
-                            1
+                            1,
+                            8
                           ],
-                          "op": "-"
+                          "op": "/"
                         }
                       ],
-                      "op": "index"
+                      "op": "*"
                     }
                   ],
-                  "op": "-"
+                  "op": "/"
                 },
-                {
-                  "args": [
+                "op": "faq",
+                "output_idx": [
+                  "i"
+                ],
+                "ranges": {
+                  "i": [
                     2,
-                    {
-                      "args": [
-                        1,
-                        8
-                      ],
-                      "op": "/"
-                    }
-                  ],
-                  "op": "*"
+                    7
+                  ]
                 }
-              ],
-              "op": "/"
-            },
-            "op": "faq",
-            "output_idx": [
-              "i"
-            ],
-            "ranges": {
-              "i": [
-                2,
-                7
-              ]
-            }
+              },
+              0,
+              0
+            ]
           }
         }
       ],
       "variables": {
         "cc": {
+          "default": 0.0,
           "description": "tracer on the coarse instance",
           "shape": [
             "coarse.x"
@@ -174,6 +231,7 @@
           "units": "1"
         },
         "cf": {
+          "default": 0.0,
           "description": "tracer on the fine instance",
           "shape": [
             "fine.x"

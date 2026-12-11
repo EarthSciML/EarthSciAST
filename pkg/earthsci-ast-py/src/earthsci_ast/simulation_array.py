@@ -13,6 +13,7 @@ and join-key buffers, the :class:`BuildInspection` observability sink,
 from __future__ import annotations
 
 import logging as _logging
+import math
 import time as _time
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
@@ -22,7 +23,7 @@ import numpy as np
 
 from . import compiler as _compiler
 from ._show import show_equation, show_expr
-from .classification import _derivative_targets, faq_output_box, ic_as_values, is_implicit_lhs
+from .classification import _derivative_targets, faq_output_box, ic_as_values, is_implicit_lhs, walk
 from .compiler import (
     CompilerPolicy,
     CompilerRefusedRuleError,
@@ -30,7 +31,7 @@ from .compiler import (
     resolve_compiler,
     use_policy,
 )
-from .error_handling import INDEXED_DEFINITION_UNSUPPORTED_FORM
+from .error_handling import INDEXED_DEFINITION_UNSUPPORTED_FORM, ErrorCode
 from .errors import IcReadsStateError, MissingDataError, MissingInitialValueError
 from .esm_types import EsmFile, Expr, ExprNode, is_aggregate_op
 from .expr_walk import iter_children, map_children
@@ -70,7 +71,6 @@ from .simulation_common import (
     Solution,
     _failure_result,
     _limit_iters,
-    _observed_rows,
     _resolve_override,
     _retcode_for_error,
     _retcode_from_scipy,
@@ -990,6 +990,8 @@ def _assert_no_unsolved_algebraic_constraint(
 def _assert_driver_equations_are_appliable(
     equations: list[FlattenedEquation],
     state_layout: dict[str, slice],
+    shapes: dict[str, tuple[int, ...]],
+    index_sets: dict[str, Any],
 ) -> None:
     """Refuse a driver equation the per-step RHS would not apply.
 
@@ -1012,6 +1014,9 @@ def _assert_driver_equations_are_appliable(
             )
         target = _differentiated_lhs_target(lhs)
         if target is not None and target in state_layout:
+            shape = shapes.get(target)
+            if shape and whole_definition_target(lhs) == target:
+                _check_whole_faq_shape(target, eq.rhs, shape, index_sets)
             continue
         raise UnsupportedConstructError(
             "algebraic equation",
@@ -1020,6 +1025,28 @@ def _assert_driver_equations_are_appliable(
             f"this build resolved to an observed,",
             "Python array interpreter",
         )
+
+
+def _check_whole_faq_shape(
+    target: str, rhs: Expr, shape: tuple[int, ...], index_sets: dict[str, Any]
+) -> None:
+    """Check the same shape and broadcast cases as the driver for a static FAQ box."""
+    try:
+        box = faq_output_box(rhs, index_sets)
+    except ValueError:
+        return  # The extents must be resolved at evaluation time.
+    if box is None:
+        return
+    rhs_shape = tuple(max(0, hi - lo + 1) for lo, hi in box)
+    rhs_size = math.prod(rhs_shape)
+    if rhs_size in (1, math.prod(shape)) or (
+        len(rhs_shape) == len(shape) and all(a in (1, b) for a, b in zip(rhs_shape, shape))
+    ):
+        return
+    raise SimulationError(
+        f"D({target}): RHS produces {rhs_size} elements for a state of shape {shape} "
+        f"({math.prod(shape)} cells)"
+    )
 
 
 def _expr_referenced_names(expr: Expr) -> set[str]:
@@ -1280,6 +1307,11 @@ def _materialize_observeds(
         val = _require_real(val, f"observed '{name}'")
         target_shape = ctx.state_shapes.get(name)
         if isinstance(val, np.ndarray) and val.ndim > 0:
+            if target_shape and isinstance(rhs, ExprNode) and rhs.op == "faq":
+                slots = rhs.output_idx or []
+                singletons = tuple(i for i, slot in enumerate(slots) if slot == 1)
+                if singletons and val.ndim + len(singletons) == len(slots) == len(target_shape):
+                    val = np.expand_dims(val, axis=singletons)
             if (
                 target_shape
                 and val.shape != target_shape
@@ -2022,7 +2054,8 @@ def _resolve_index_set_shape(
     """Resolve a declared ``shape`` (index-set names) to an integer tuple.
 
     Each axis names an index set: an ``interval`` contributes its ``size``, a
-    ``derived`` set its materialized ``from_faq`` extent (when known). Returns
+    ``categorical`` set its member count, and a ``derived`` set its
+    materialized ``from_faq`` extent (when known). Returns
     ``None`` if any axis cannot be resolved (an unmaterialized derived set, an
     unknown name) so the caller can fall back to usage-inferred shapes.
     """
@@ -2038,6 +2071,11 @@ def _resolve_index_set_shape(
             if not isinstance(size, int):
                 return None
             dims.append(int(size))
+        elif kind == "categorical":
+            members = entry.get("members")
+            if not isinstance(members, list):
+                return None
+            dims.append(len(members))
         elif kind == "derived":
             ext = derived_extents.get(entry.get("from_faq"))
             if ext is None:
@@ -2273,7 +2311,6 @@ def _frontdoor_extents_and_members(
         res = materialize_value_invention(
             model_json, const_arrays, param_values, index_sets=flat.index_sets
         )
-        return dict(res.extents), dict(res.members)
     except ValueInventionError as exc:
         if exc.code == KEY_OUT_OF_RANGE:
             raise  # already names the column (esm-spec §9.6.6)
@@ -2289,10 +2326,35 @@ def _frontdoor_extents_and_members(
             ):
                 raise ValueInventionError(
                     f"derived_index_set_unmaterialized: derived index set {set_name!r} "
-                    f"(from_faq {iset.get('from_faq')!r}) cannot be materialized: {exc}"
+                    f"(from_faq {iset.get('from_faq')!r}) cannot be materialized: {exc}",
+                    code=ErrorCode.DERIVED_INDEX_SET_UNMATERIALIZED.value,
                 ) from exc
         # Otherwise the failure is in a join column no derived set depends on.
         return {}, {}
+    missing = {
+        name: spec["from_faq"]
+        for name, spec in flat.index_sets.items()
+        if isinstance(spec, dict)
+        and spec.get("kind") == "derived"
+        and "from_faq" in spec
+        and spec["from_faq"] not in res.extents
+    }
+    if missing:
+        for eq in flat.equations:
+            for expr in (eq.lhs, eq.rhs):
+                for node in walk(expr):
+                    if not isinstance(node, ExprNode) or not is_aggregate_op(node.op):
+                        continue
+                    for spec in (node.ranges or {}).values():
+                        name = spec.get("from") if isinstance(spec, dict) else None
+                        if name in missing:
+                            raise ValueInventionError(
+                                f"derived_index_set_unmaterialized: derived index set {name!r} "
+                                f"(from_faq {missing[name]!r}) has no materialized producer; "
+                                "a value-invention FAQ needs distinct: true and an integer key",
+                                code=ErrorCode.DERIVED_INDEX_SET_UNMATERIALIZED.value,
+                            )
+    return dict(res.extents), dict(res.members)
 
 
 # --------------------------------------------------------------------------- #
@@ -3218,7 +3280,7 @@ def _build_numpy_rhs(
     # Every equation that survives to the per-step driver must actually reach a
     # slot of ``dy``; one that does not leaves its target frozen and the run
     # reports the initial value as the trajectory (esm-spec §9.6.6).
-    _assert_driver_equations_are_appliable(working_equations, state_layout)
+    _assert_driver_equations_are_appliable(working_equations, state_layout, shapes, flat.index_sets)
 
     # Parameter resolution: overrides win over defaults.
     #
@@ -3860,18 +3922,11 @@ def probe_output_time_observeds(
     so this cannot turn a document the run tolerates into a build failure — only
     a refusal the active compiler owes the caller travels out of it.
     """
-    ordered = build.ordered_observed
-    if not ordered:
-        return
-    varying = _time_varying_observeds(ordered, set(build.state_names))
-    # Which set the real pass would evaluate at a node: the whole graph when
-    # nothing varies, else the varying half on top of the build's statics.
-    target = ordered if not varying else build.varying_observed
     policy = _compiler.active_policy()
     already = set(policy.report.rules()) if policy is not None else set()
     pending = [
         (name, rhs)
-        for name, rhs in target
+        for name, rhs in build.varying_observed
         if f"observed {name}" not in already and _body_has_aggregate(rhs)
     ]
     if not pending:
@@ -3881,11 +3936,11 @@ def probe_output_time_observeds(
         state_layout=build.state_layout,
         state_shapes=build.shapes,
         param_values=build.param_values,
-        observed_values={} if not varying else dict(build.static_observed_values),
+        observed_values=dict(build.static_observed_values),
         y=np.asarray(build.y0, dtype=float),
         t=float(t),
         index_sets=flat.index_sets,
-        derived_rings={} if not varying else dict(build.static_derived_rings),
+        derived_rings=dict(build.static_derived_rings),
         # Bound exactly as `_simulate_with_numpy` binds it at an output node, so
         # the probe measures that pass rather than a differently-seeded twin.
         input_arrays=build.input_arrays,
@@ -3899,6 +3954,94 @@ def probe_output_time_observeds(
         _materialize_observeds(pending, ctx, skip_unresolved=True)
 
 
+def _observed_trajectory(
+    flat: FlattenedSystem,
+    build: _NumpyRhsBuild,
+    times: np.ndarray,
+    states: np.ndarray,
+) -> tuple[list[str], np.ndarray]:
+    """Sample scalar and declared-shaped observeds on the solution's time grid."""
+    ordered = build.ordered_observed
+    shaped = {
+        name
+        for name, declaration in {**flat.state_variables, **flat.observed_variables}.items()
+        if declaration.shape
+    }
+
+    def output(name: str, scalars: dict[str, float], arrays: dict[str, np.ndarray]):
+        if name in shaped and name in arrays:
+            array = np.asarray(arrays[name], dtype=float)
+            expected = build.shapes.get(name)
+            if expected and array.shape != expected:
+                raise SimulationError(
+                    f"observed '{name}' produces shape {array.shape}, expected {expected}"
+                )
+            return array
+        if name in scalars:
+            return np.asarray(scalars[name], dtype=float)
+        return None
+
+    # Const observeds were materialized at build. Reuse their results directly
+    # and seed each replay with them so varying rules see the same scope as RHS.
+    static_values = build.static_observed_values
+    static_arrays = build.static_derived_rings
+    series: dict[str, np.ndarray] = {}
+    series_shapes: dict[str, tuple[int, ...]] = {}
+    varying = build.varying_observed
+    if varying:
+        for j, t in enumerate(times):
+            ctx = EvalContext(
+                const_array_names=build.const_array_names,
+                state_layout=build.state_layout,
+                state_shapes=build.shapes,
+                param_values=build.param_values,
+                observed_values=dict(static_values),
+                y=states[:, j],
+                t=float(t),
+                index_sets=flat.index_sets,
+                input_arrays=build.input_arrays,
+                axis_valued_input_names=build.axis_valued_input_names,
+                derived_rings=dict(static_arrays),
+                derived_extents=build.derived_extents,
+                factor_scope=build.factor_scope,
+                var_index_sets=build.var_index_sets,
+                element_types=build.element_types,
+            )
+            _materialize_observeds(varying, ctx, skip_unresolved=True)
+            for name, _ in varying:
+                value = output(name, ctx.observed_values, ctx.derived_rings)
+                if value is None:
+                    # An unresolvable dead observed is omitted as on the RHS.
+                    series.pop(name, None)
+                elif j == 0:
+                    series_shapes[name] = value.shape
+                    series[name] = np.empty((value.size, times.size), dtype=float)
+                elif name in series and value.shape != series_shapes[name]:
+                    if name in shaped:
+                        raise SimulationError(
+                            f"observed '{name}' changes shape from {series_shapes[name]} to {value.shape}"
+                        )
+                    series.pop(name)
+                if name in series:
+                    series[name][:, j] = value.reshape(-1)
+
+    names: list[str] = []
+    blocks: list[np.ndarray] = []
+    for name, _ in ordered:
+        if name in series:
+            shape = series_shapes[name]
+            rows = series[name]
+        else:
+            value = output(name, static_values, static_arrays)
+            if value is None:
+                continue
+            shape = value.shape
+            rows = np.broadcast_to(value.reshape(-1, 1), (value.size, times.size))
+        names.extend(_element_names([name], {name: shape}))
+        blocks.append(rows)
+    return names, np.vstack(blocks) if blocks else np.empty((0, times.size), dtype=float)
+
+
 def _simulate_observeds_only(
     flat: FlattenedSystem,
     build: _NumpyRhsBuild,
@@ -3907,27 +4050,7 @@ def _simulate_observeds_only(
     saveat: Any = None,
     callback: Any = None,
 ) -> Solution:
-    """The observed-only result of an array document with no ODE state.
-
-    The array engine's counterpart of the scalar engine's observed-only path
-    (:func:`earthsci_ast.simulation_scalar.simulate`): sample the observed graph
-    over ``tspan`` and expose the SCALAR observeds as rows, exactly as the
-    stateful path does at its output nodes. The nodes are the ones ``saveat``
-    names, resolved by :func:`_saveat_times` — the same reading of ``saveat``
-    every other pathway uses, including the output-STEP form and the clip to
-    ``tspan`` — and the dense default grid when it names none inside the span. Array-valued observeds are not
-    scalar rows on either path — a §6.6.5 assertion reads those from the build
-    inspection's ``setup_arrays`` — so materializing them here is what makes
-    them available and there is nothing further to expose.
-
-    A CALCULATOR-shaped array document is the shape a recurrence definition
-    naturally has (esm-spec §4.3.1.1 — the whole content is one array-valued
-    algebraic unknown), and the array engine used to refuse it outright while
-    the scalar engine had answered such a document since before ``ReturnCode``
-    existed. A STATE-FREE observed is constant along the trajectory, so it is
-    evaluated ONCE and broadcast rather than re-evaluated per output node; with
-    no state vector to advance, ``t`` is the only thing that can vary at all.
-    """
+    """Sample a stateless document's observeds, with one row per field cell."""
     t0, t1 = float(tspan[0]), float(tspan[1])
     # ``saveat`` resolves through the SAME helper as every other pathway that
     # honours it (:func:`_saveat_times`, and through it the dense path here and
@@ -3951,59 +4074,14 @@ def _simulate_observeds_only(
         # falls back to for the same two cases.
         t_out = np.linspace(t0, t1, DENSE_OUTPUT_MIN_POINTS)
 
-    ordered_observed = build.ordered_observed
-    varying = _time_varying_observeds(ordered_observed, set(build.state_names))
-    y_empty = np.zeros(0, dtype=float)
-    const_array_names = build.const_array_names
-
-    def _ctx(t: float) -> EvalContext:
-        return EvalContext(
-            const_array_names=const_array_names,
-            state_layout=build.state_layout,
-            state_shapes=build.shapes,
-            param_values=build.param_values,
-            observed_values={},
-            y=y_empty,
-            t=t,
-            index_sets=flat.index_sets,
-            input_arrays=build.input_arrays,
-            axis_valued_input_names=build.axis_valued_input_names,
-            derived_extents=build.derived_extents,
-            factor_scope=build.factor_scope,
-            var_index_sets=build.var_index_sets,
-            element_types=build.element_types,
-        )
-
-    scalar_names: list[str] = []
-    if varying:
-        columns: list[list[float]] = []
-        for t in t_out:
-            ctx = _ctx(float(t))
-            _materialize_observeds(ordered_observed, ctx)
-            if not columns:
-                scalar_names = [n for n, _ in ordered_observed if n in ctx.observed_values]
-            columns.append([ctx.observed_values[n] for n in scalar_names])
-        y_out = (
-            np.asarray(columns, dtype=float).T
-            if scalar_names
-            else np.empty((0, t_out.size), dtype=float)
-        )
-    else:
-        ctx = _ctx(float(t_out[0]))
-        _materialize_observeds(ordered_observed, ctx)
-        scalar_names = [n for n, _ in ordered_observed if n in ctx.observed_values]
-        y_out = (
-            _observed_rows([ctx.observed_values[n] for n in scalar_names], t_out.size)
-            if scalar_names
-            else np.empty((0, t_out.size), dtype=float)
-        )
+    out_vars, y_out = _observed_trajectory(flat, build, t_out, np.empty((0, t_out.size)))
 
     if callback is not None:
         callback(t_out, y_out)
     return Solution(
         t=t_out,
         y=y_out,
-        vars=list(scalar_names),
+        vars=out_vars,
         retcode=ReturnCode.Success,
         message="The solver successfully reached the end of the integration interval.",
         nfev=0,
@@ -4084,9 +4162,6 @@ def _simulate_with_numpy(
             return _simulate_observeds_only(flat, build, tspan, saveat=saveat, callback=callback)
         shapes = build.shapes
         state_names = build.state_names
-        state_layout = build.state_layout
-        param_values = build.param_values
-        ordered_observed = build.ordered_observed
         y0 = build.y0
         rhs_function = build.rhs_function
 
@@ -4103,116 +4178,12 @@ def _simulate_with_numpy(
         elem_names = _element_names(state_names, shapes)
         t_out, y_out = _densify_solution(sol, tspan, saveat=saveat)
 
-        # Expose scalar observed trajectories alongside the states (parity with
-        # the scalar SymPy path) so callers / conformance fixtures can assert on
-        # algebraic quantities like `area`. Re-evaluate the observeds from the
-        # state trajectory at each output time; array-valued observeds (e.g. the
-        # clip ring) are not scalar rows and are skipped.
-        out_vars: list[str] = list(elem_names)
-        if ordered_observed and y_out.size:
-            try:
-                const_array_names = build.const_array_names
-                varying = _time_varying_observeds(ordered_observed, set(state_names))
-                if not varying:
-                    # All observeds are constant along the trajectory: evaluate
-                    # once and broadcast, instead of re-clipping at every one of
-                    # the (dense) output nodes.
-                    ctx = EvalContext(
-                        const_array_names=const_array_names,
-                        state_layout=state_layout,
-                        state_shapes=shapes,
-                        param_values=param_values,
-                        observed_values={},
-                        y=y_out[:, 0],
-                        t=float(t_out[0]),
-                        index_sets=flat.index_sets,
-                        # The loader/const ARRAY scope, bound here as it is in
-                        # the per-step right-hand side. Without it an observed
-                        # whose body gathers an injected array cannot resolve at
-                        # output time, and the tolerant `except` below then drops
-                        # every observed row for a reason that has nothing to do
-                        # with the observeds — silently, since the recovery is
-                        # cosmetic. It also made this pass reach the per-cell walk
-                        # on a document whose right-hand side does not, which a
-                        # strict `native` reads (correctly, given what it was
-                        # handed) as a refusal.
-                        input_arrays=build.input_arrays,
-                        axis_valued_input_names=build.axis_valued_input_names,
-                        derived_extents=build.derived_extents,
-                        factor_scope=build.factor_scope,
-                        var_index_sets=build.var_index_sets,
-                        element_types=build.element_types,
-                    )
-                    _materialize_observeds(ordered_observed, ctx)
-                    scalar_obs = [n for n, _ in ordered_observed if n in ctx.observed_values]
-                    if scalar_obs:
-                        obs_block = _observed_rows(
-                            [ctx.observed_values[n] for n in scalar_obs], t_out.size
-                        )
-                        y_out = np.vstack([y_out, obs_block])
-                        out_vars.extend(scalar_obs)
-                else:
-                    # Const-geometry hoist (parity with the RHS driver): the
-                    # static observeds were materialized once at build, so seed
-                    # each output node's context with them and re-evaluate only the
-                    # time-varying observeds — identical values to a full per-node
-                    # materialize, but the expensive const geometry is not re-run
-                    # at every (dense) output node.
-                    varying_observed = build.varying_observed
-                    obs_rows: dict[str, np.ndarray] = {
-                        name: np.empty(t_out.size, dtype=float) for name, _ in varying_observed
-                    }
-                    obs_is_scalar: dict[str, bool] = {name: True for name, _ in varying_observed}
-                    for j in range(t_out.size):
-                        ctx = EvalContext(
-                            const_array_names=const_array_names,
-                            state_layout=state_layout,
-                            state_shapes=shapes,
-                            param_values=param_values,
-                            observed_values=dict(build.static_observed_values),
-                            y=y_out[:, j],
-                            t=float(t_out[j]),
-                            index_sets=flat.index_sets,
-                            # See the note on the state-free branch above.
-                            input_arrays=build.input_arrays,
-                            axis_valued_input_names=build.axis_valued_input_names,
-                            derived_rings=dict(build.static_derived_rings),
-                            derived_extents=build.derived_extents,
-                            factor_scope=build.factor_scope,
-                            var_index_sets=build.var_index_sets,
-                            element_types=build.element_types,
-                        )
-                        # Per-observed skip policy (parity with the per-step RHS
-                        # driver): a single DEAD observed that cannot be evaluated
-                        # is dropped, not fatal — otherwise the outer
-                        # ``except NumpyInterpreterError`` would discard ALL
-                        # observed rows for one unresolvable observed.
-                        _materialize_observeds(varying_observed, ctx, skip_unresolved=True)
-                        for name, _ in varying_observed:
-                            if name in ctx.observed_values:
-                                obs_rows[name][j] = ctx.observed_values[name]
-                            else:
-                                obs_is_scalar[name] = False
-                    # Row order follows ordered_observed; a static scalar is a
-                    # constant column (broadcast), a varying scalar its per-node
-                    # trajectory. Array-valued observeds are not scalar rows.
-                    row_names: list[str] = []
-                    row_vals: list[Any] = []
-                    for name, _ in ordered_observed:
-                        if name in build.static_observed_values:
-                            row_names.append(name)
-                            row_vals.append(build.static_observed_values[name])
-                        elif obs_is_scalar.get(name):
-                            row_names.append(name)
-                            row_vals.append(obs_rows[name])
-                    if row_vals:
-                        y_out = np.vstack([y_out, _observed_rows(row_vals, t_out.size)])
-                        out_vars.extend(row_names)
-            except NumpyInterpreterError:
-                # Output-time observed recovery is cosmetic; never fail an
-                # otherwise-successful integration because a post-hoc observed
-                # sample could not be evaluated.
-                out_vars = list(elem_names)
+        out_vars = list(elem_names)
+        if build.ordered_observed and y_out.size:
+            observed_names, observed_rows = _observed_trajectory(flat, build, t_out, y_out)
+            if observed_names:
+                y_out = np.vstack([y_out, observed_rows])
+                out_vars.extend(observed_names)
 
         retcode, message = _retcode_from_scipy(sol)
         if callback is not None:

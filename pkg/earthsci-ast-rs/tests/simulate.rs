@@ -677,11 +677,8 @@ fn test_round_trip_stiff_vdp_fixture() {
     .and_then(|prob| earthsci_ast::solve(&prob, &opts))
     .expect("VdP simulate failed");
     assert!(sol.time.len() >= 2);
-    let n = sol.state.len();
-    for row in 0..n {
-        for &v in &sol.state[row] {
-            assert!(v.is_finite(), "non-finite VdP state value: {v}");
-        }
+    for &v in sol.state.iter().flatten() {
+        assert!(v.is_finite(), "non-finite VdP state value: {v}");
     }
 }
 

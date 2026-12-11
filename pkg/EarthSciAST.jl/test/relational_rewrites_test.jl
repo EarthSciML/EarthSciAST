@@ -24,6 +24,9 @@ const _RR_GOLDEN = Dict(
         for e in _RR_MANIFEST if haskey(e, :golden)
 )
 _rr_bits(v) = reinterpret(UInt64, Float64.(collect(v)))
+_rr_row_major(a::Number) = [a]
+_rr_row_major(a::AbstractVector) = a
+_rr_row_major(a::AbstractArray) = vec(permutedims(a, ndims(a):-1:1))
 
 _rr_path(e) = haskey(e, :out) ? joinpath(_RR_ROOT, String(e.out)) : joinpath(_RR_DIR, "$(e.id).esm")
 _rr_native(path) = JSON3.read(read(path, String), Dict{String, Any})
@@ -182,7 +185,7 @@ const _RR_CASES = [
                 faq = String(cmp.rank.faq)
                 rvar = String(cmp.rank.variable)
                 want = Float64.(collect(gold.rank.values))
-                @test _rr_bits(vec(observed_field(tp_prob, rvar))) == _rr_bits(want)
+                @test _rr_bits(_rr_row_major(observed_field(tp_prob, rvar))) == _rr_bits(want)
                 tp_members = value_invention().members[faq]
                 @test [_rr_rank_of(m, tp_members) for m in tp_members] == want
             end
@@ -190,11 +193,11 @@ const _RR_CASES = [
                 # A rank looked up against the derived set (rank_of_set over its
                 # members). The field is flat, rows outermost.
                 rl = cmp.rank_lookup
-                got = Float64.(vec(observed_field(tp_prob, String(rl.variable))))
+                got = Float64.(_rr_row_major(observed_field(tp_prob, String(rl.variable))))
                 @test _rr_bits(got) == _rr_bits(gold.rank_lookup.values)
             end
             for a in get(cmp, :assignments, [])
-                tp_buf = Float64.(vec(observed_field(tp_prob, String(a.template))))
+                tp_buf = Float64.(_rr_row_major(observed_field(tp_prob, String(a.template))))
                 @test _rr_bits(tp_buf) == _rr_bits(gold.assignments[Symbol(a.template)])
             end
             if get(cmp, :rhs, false)

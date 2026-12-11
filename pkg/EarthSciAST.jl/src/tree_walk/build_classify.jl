@@ -52,7 +52,8 @@
 # Returns `(equations, folded_array_obs)`.
 function _prepare_model_equations(
         model::Model; vi_vars::Set{String} = Set{String}(), index_sets = nothing,
-        live_array_names = ()
+        live_array_names = (), initial_conditions = Dict{String, Float64}(),
+        derived_extents = _EMPTY_DERIVED_EXTENTS, derived_set_extents = _EMPTY_DERIVED_EXTENTS
     )
     # esm 1.0.0: an observed unknown's defining right-hand side IS an equation
     # (esm-spec §6.3), so there is no variable-level `expression` left to
@@ -60,7 +61,7 @@ function _prepare_model_equations(
     equations = model.equations
     equations = _normalize_indexed_observed_lhs(equations, model; vi_vars = vi_vars)
     equations, folded_array_obs, live_alias_fold = _fold_elementwise_array_observeds(
-        equations, model; index_sets = index_sets, live_array_names = live_array_names
+        equations, model; index_sets, live_array_names, initial_conditions, derived_extents, derived_set_extents
     )
     let var_shapes = Dict{String, Vector{String}}()
         for (n, v) in model.variables
@@ -306,6 +307,45 @@ end
 # observed's own "no region covers ⇒ 0" default.
 _array_obs_inline_forced() = _compiler_plan_now().name === :interpreter
 
+# Inspect the cell expression, preserving the lazy paths the per-cell
+# interpreter follows. Nested contractions and regions can skip terms.
+function _recur_unconditional_reads!(names, body::ASTExpr)
+    if body isa OpExpr && _is_faq_op(body.op)
+        (body.filter === nothing && body.join === nothing && body.join_gates === nothing) ||
+            return nothing
+        body = body.expr_body
+    end
+    seen = Base.IdSet{OpExpr}()
+    function visit(e)
+        if e isa VarExpr
+            push!(names, e.name)
+        elseif e isa OpExpr && !(e in seen)
+            push!(seen, e)
+            _is_self_indexed_op(e.op) && e.op != "index" && return nothing
+            for (i, arg) in enumerate(e.args)
+                _cse_arg_conditional(e.op, i) || visit(arg)
+            end
+        end
+        return nothing
+    end
+    visit(body)
+    return nothing
+end
+
+# The producer buffers the interpreter can fill for the given roots. A
+# dependency read solely under a guard stays an expression in its reader.
+function _recur_unconditional_reach(defs, roots)
+    live = Set{String}()
+    frontier = String[n for n in roots]
+    while !isempty(frontier)
+        n = pop!(frontier)
+        n in live && continue
+        push!(live, n)
+        haskey(defs, n) && _recur_unconditional_reads!(frontier, defs[n])
+    end
+    return live
+end
+
 # Candidate set: the promoted array observeds (post cadence cut) that are not
 # read by a discrete-cadence fill. `discrete_defs_refs` is the set of names
 # reachable from the discrete fills through the observed definitions.
@@ -318,7 +358,8 @@ function _collect_materialized_array_obs(
         why::Union{Nothing, Dict{String, String}} = nothing,
         roots = ()
     )
-    (_array_obs_inline_forced() || isempty(array_inline_vars)) && return Set{String}()
+    inline = _array_obs_inline_forced()
+    (isempty(array_inline_vars) || (inline && isempty(roots))) && return Set{String}()
     defs = Dict{String, ASTExpr}()
     for eq in equations
         eq.lhs isa VarExpr && (defs[(eq.lhs::VarExpr).name] = eq.rhs)
@@ -343,20 +384,17 @@ function _collect_materialized_array_obs(
     # An observed NOTHING reads costs nothing while it is inlined — its body is
     # spliced into no reader — but a buffer would be refilled on every RHS call
     # forever. So an unread diagnostic array observed keeps the inline path.
-    live = Set{String}()
-    let frontier = String[]
+    live = inline ? _recur_unconditional_reach(defs, roots) : Set{String}()
+    if !inline
+        frontier = String[n for n in roots]
         seed(e) = append!(frontier, collect(_referenced_var_names(e)))
         for eq in equations
-            eq.lhs isa VarExpr && continue      # an observed definition, not a root
+            eq.lhs isa VarExpr && continue  # an observed definition, not a root
             seed(eq.lhs); seed(eq.rhs)
         end
         for eq in model.initialization_equations
             seed(eq.lhs); seed(eq.rhs)
         end
-        # Names the build fills whatever reads them (`roots`: the
-        # recurrences, which are materialized read or not): what their
-        # definitions read is live too.
-        append!(frontier, (String(n) for n in roots))
         while !isempty(frontier)
             n = pop!(frontier)
             n in live && continue
@@ -621,7 +659,7 @@ function _collect_const_obs_arrays(
             defn !== nothing && _is_array_shape(v.shape) &&
                 _is_const_op(defn)
         ) || continue
-        const_obs_arrays[name] = _const_op_to_array((defn::OpExpr).value)
+        const_obs_arrays[name] = _constant_array_values(_constant_operand(defn)::OpExpr)
         push!(const_obs_vars, name)
     end
     if register_coord_buffers
@@ -679,7 +717,7 @@ function _register_bare_alias_arrays!(
             elseif haskey(const_arrays, tgt)
                 return Array{Float64}(const_arrays[tgt]), declared(tgt)
             elseif get(obs_defs, tgt, nothing) !== nothing && _is_const_op(obs_defs[tgt])
-                return _const_op_to_array((obs_defs[tgt]::OpExpr).value), declared(tgt)
+                return _constant_array_values(_constant_operand(obs_defs[tgt])::OpExpr), declared(tgt)
             end
             rhs = get(alias_defs, tgt, nothing)
             rhs === nothing && return nothing

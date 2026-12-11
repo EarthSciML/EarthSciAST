@@ -155,18 +155,18 @@ _bc_oracle(name, body) = _bc_model(
         )
         doc = _bc_doc("M", vars, Any[])
         prob = E.esm_problem(doc, (0.0, 1.0); compiler = :native)
-        @test E.observed_field(prob, "M.matrix") == [1, 2, 3, 4, 5, 6]
-        @test E.observed_field(prob, "M.permuted") == [1, 4, 2, 5, 3, 6]
-        @test E.observed_field(prob, "M.alias") == [1, 4, 2, 5, 3, 6]
-        @test E.observed_field(prob, "M.restored") == [1, 2, 3, 4, 5, 6]
-        @test E.observed_field(prob, "M.gathered") == [2]
+        @test E.observed_field(prob, "M.matrix") == [1 2 3; 4 5 6]
+        @test E.observed_field(prob, "M.permuted") == [1 4; 2 5; 3 6]
+        @test E.observed_field(prob, "M.alias") == [1 4; 2 5; 3 6]
+        @test E.observed_field(prob, "M.restored") == [1 2 3; 4 5 6]
+        @test E.observed_field(prob, "M.gathered") == 2
 
         # Equal extents still need the name-based permutation.
         doc["index_sets"]["lon"]["size"] = 2
         matrix = only(eq for eq in doc["models"]["M"]["equations"] if eq["lhs"] == "matrix")
         matrix["rhs"]["value"] = [[1, 2], [3, 4]]
         square = E.esm_problem(doc, (0.0, 1.0); compiler = :native)
-        @test E.observed_field(square, "M.permuted") == [1, 3, 2, 4]
+        @test E.observed_field(square, "M.permuted") == [1 3; 2 4]
     end
 
     @testset "bare transpose of an inline constant array" begin
@@ -176,8 +176,8 @@ _bc_oracle(name, body) = _bc_model(
             "gathered" => _bc_obs(nothing, _bc_idx("transposed", 3, 2))
         )
         prob = E.esm_problem(_bc_doc("M", vars, Any[]), (0.0, 1.0); compiler = :native)
-        @test E.observed_field(prob, "M.transposed") == [1, 4, 2, 5, 3, 6]
-        @test E.observed_field(prob, "M.gathered") == [6]
+        @test E.observed_field(prob, "M.transposed") == [1 4; 2 5; 3 6]
+        @test E.observed_field(prob, "M.gathered") == 6
     end
 
     @testset "unary broadcast(fn=F,[x]) ≡ F(x)" begin

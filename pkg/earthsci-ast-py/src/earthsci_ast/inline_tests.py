@@ -1511,15 +1511,15 @@ def _evaluate_assertion(
         if a.coords is not None and a.reduce is not None:
             raise RuntimeError("`coords` and `reduce` are mutually exclusive")
         if a.coords is None and a.reduce is None:
+            element = _CELL_NAME_RE.fullmatch(local)
             slot = (
                 _scoped_scalar_slot(sim.var_map, owner, local, _sim_merged_renames(sim))
-                if scoped
+                if scoped or element is not None
                 else _scalar_slot(sim.var_map, local, owner, _sim_merged_renames(sim))
             )
             if slot is not None:
                 actual = float(state[slot])
             else:
-                element = _CELL_NAME_RE.fullmatch(local)
                 if element is None:
                     raise RuntimeError(f"scalar state '{a.variable}' not found")
                 name, subscripts = element.groups()
@@ -1541,11 +1541,7 @@ def _evaluate_assertion(
             if a.coords is not None:
                 shape = _variable_shape(eval_file, owner, local)
                 coords_target = _coords_cell(a.coords, shape, eval_file.index_sets)
-            cells = (
-                _scoped_state_cells(sim.var_map, owner, local)
-                if scoped
-                else state_cells(sim.var_map, local, owner)
-            )
+            cells = _scoped_state_cells(sim.var_map, owner, local)
             if cells:
                 cell_tuples = [c for c, _ in cells]
                 field = [float(state[slot]) for _, slot in cells]
@@ -1557,16 +1553,9 @@ def _evaluate_assertion(
                 #     STATE-FREE observed the const-geometry hoist
                 #     already materialized (the MPAS rule output
                 #     div_flux max/min);
-                #   * failing that, the observed's own expression
-                #     replayed at this trajectory sample, which is
-                #     the only source for a STATE-DEPENDENT one
-                #     (`dudt = D(D(u,lev),lev)`, `g = 2*u`): its
-                #     value moves with the state, so no build-time
-                #     product can carry it and the output-node
-                #     reconstruction skips it for not being a
-                #     scalar row. §6.6.5 admits ANY shaped variable
-                #     here, and §5.23 makes a reference denote its
-                #     expansion, so both are readable.
+                #   * failing that, replay the observed's expression at this
+                #     sample. This covers array-valued results whose extent is
+                #     inferred and which have no declared-shaped solution rows.
                 # Both sources resolve a bare name across the whole
                 # flattened build, so the ASSERTED component must be
                 # the one that declares the observed (§5.27.1);
@@ -1860,7 +1849,7 @@ def _load_failure_result(source: str, err: Exception) -> AssertionResult:
     lose it SILENTLY either — a document that vanishes from the result list
     is indistinguishable from one that passed. So the failure becomes a row,
     the same way every other failure in this runner becomes a row. The shape
-    mirrors the Julia binding's existing ``<parse>`` / ``<load>`` row.
+    matches the Julia and Rust bindings' ``<load>`` row.
 
     The path goes in ``file``, where every other row of the run now carries its
     document too. It ALSO stays in ``model``, where it has been since this row

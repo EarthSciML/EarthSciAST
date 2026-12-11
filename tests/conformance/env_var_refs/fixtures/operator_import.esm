@@ -1,0 +1,17 @@
+{
+  "esm": "2.6.0",
+  "metadata": {"name": "EnvironmentVariableOperatorImport"},
+  "models": {
+    "M": {
+      "operator_imports": [
+        {"ref": "./${ESM_CONFORMANCE_LIBRARY_PATH}/template_import_lib.esm"}
+      ],
+      "variables": {
+        "x": {"type": "unknown", "units": "1"}
+      },
+      "equations": [
+        {"lhs": "x", "rhs": 1}
+      ]
+    }
+  }
+}

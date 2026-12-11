@@ -207,6 +207,19 @@ function _rca_past_doc(body)
     )
 end
 
+@testset "array literals retain their references in prepared bodies" begin
+    operators = Dict{String, Any}(_rca_operators(2))
+    tt = E._TplTable(operators)
+    ref = E.expression_from_json(_rca_ref("tbl2"))
+    prepared = E._tpl_whole_views(tt, E._tpl_structural_refs(tt, ref))
+    @test E._tpl_is_call(prepared)
+    @test prepared.name == "tbl2"
+    alias_body = E._tpl_def(tt, "tbl2").closed.body
+    @test E._tpl_is_call(alias_body)
+    @test alias_body.name == "tbl"
+    @test E._constant_array_operand(tt, prepared) === E._constant_array_operand(tt, alias_body)
+end
+
 @testset "reference to a const array is the literal" begin
     @testset "every position, n = $n" for n in (2, 5)
         tbl = _rca_table(n)
