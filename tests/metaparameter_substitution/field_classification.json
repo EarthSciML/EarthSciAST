@@ -69,6 +69,7 @@
     "expression": [
       "AffectEquation.rhs",
       "Assertion.reference",
+      "Assertion.expression",
       "ConnectorEquation.expression",
       "ContinuousEvent.conditions",
       "CouplingEvent.conditions",

@@ -44,6 +44,7 @@ position an [`ASTExpr`](@ref) can take in a typed document:
 | `:event_trigger` | a discrete event's condition trigger `expression` |
 | `:affect`, `:affect_neg` | the right-hand side of an event's `affects[j]` / `affect_neg[j]` |
 | `:test_reference` | an inline test assertion's `reference` when it is an expression |
+| `:test_expression` | an inline test assertion's sampled scalar expression |
 | `:rate` | a reaction's `rate` |
 | `:constraint_lhs`, `:constraint_rhs` | a reaction system's `constraint_equations[i]` |
 | `:variable_map_transform` | a `variable_map` coupling entry's expression `transform` |
@@ -53,7 +54,7 @@ const EXPRESSION_SITE_KINDS = (
     :equation_lhs, :equation_rhs, :initialization_lhs, :initialization_rhs,
     :guess, :update_when, :update_expression, :update_unit_conversion,
     :lower_bound, :upper_bound, :event_condition, :event_trigger, :affect,
-    :affect_neg, :test_reference, :rate, :constraint_lhs, :constraint_rhs,
+    :affect_neg, :test_reference, :test_expression, :rate, :constraint_lhs, :constraint_rhs,
     :variable_map_transform, :connector_expression,
 )
 
@@ -80,6 +81,7 @@ const _EXPRESSION_SITE_FIELDS = Dict{Tuple{DataType, Symbol}, Tuple{Vararg{Symbo
     (CouplingVariableMap, :transform) => (:variable_map_transform,),
     # Declared `Any` / `Dict{String, Any}`; an expression when it is an `ASTExpr`.
     (Assertion, :reference) => (:test_reference,),
+    (Assertion, :expression) => (:test_expression,),
     (CouplingCouple, :connector) => (:connector_expression,),
 )
 
@@ -218,14 +220,16 @@ function _walk_tests!(g::G, tests::Vector{InlineTest}, path) where {G}
     for (i, t) in enumerate(tests)
         out = nothing
         for (j, a) in enumerate(t.assertions)
-            a.reference isa ASTExpr || continue
-            r = g(
+            r = a.reference isa ASTExpr ? g(
                 a.reference, _ptr(path, i, "assertions", j, "reference"),
                 :test_reference
+            ) : a.reference
+            expression = a.expression === nothing ? nothing : g(
+                a.expression, _ptr(path, i, "assertions", j, "expression"), :test_expression
             )
-            r === a.reference && continue
+            r === a.reference && expression === a.expression && continue
             out === nothing && (out = copy(t.assertions))
-            out[j] = _reconstruct_fields(a; reference = r)
+            out[j] = _reconstruct_fields(a; reference = r, expression = expression)
         end
         out === nothing || (tests[i] = _reconstruct_fields(t; assertions = out))
     end

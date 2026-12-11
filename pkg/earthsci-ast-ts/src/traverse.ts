@@ -327,14 +327,17 @@ export function forEachExpressionScope(
   ;((model as { tests?: unknown[] }).tests ?? []).forEach((test, i) => {
     const assertions = (test as { assertions?: unknown[] })?.assertions ?? []
     assertions.forEach((assertion, j) => {
-      const reference = (assertion as { reference?: unknown })?.reference
-      if (isExpressionLike(reference)) {
-        cb([
-          {
-            expr: reference as Expression,
-            path: `${componentPath}/tests/${i}/assertions/${j}/reference`,
-          },
-        ])
+      const fields = assertion as { reference?: unknown; expression?: unknown }
+      for (const key of ['reference', 'expression'] as const) {
+        const expr = fields?.[key]
+        if (isExpressionLike(expr)) {
+          cb([
+            {
+              expr: expr as Expression,
+              path: `${componentPath}/tests/${i}/assertions/${j}/${key}`,
+            },
+          ])
+        }
       }
     })
   })

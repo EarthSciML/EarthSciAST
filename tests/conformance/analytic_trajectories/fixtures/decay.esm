@@ -1,0 +1,136 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "Decay",
+    "description": "First-order transfer A to B, with A(t) = exp(-k*t), B(t) = 1-A(t) and A+B = 1 at every sample."
+  },
+  "models": {
+    "Decay": {
+      "variables": {
+        "A": {
+          "type": "unknown",
+          "units": "1",
+          "default": 1
+        },
+        "B": {
+          "type": "unknown",
+          "units": "1",
+          "default": 0
+        },
+        "k": {
+          "type": "parameter",
+          "units": "1/s",
+          "default": 0.1
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "A"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "-",
+            "args": [
+              {
+                "op": "*",
+                "args": [
+                  "k",
+                  "A"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "B"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              "k",
+              "A"
+            ]
+          }
+        }
+      ],
+      "tolerance": {
+        "rel": 2e-06,
+        "abs": 1e-09
+      },
+      "tests": [
+        {
+          "id": "k_0.1",
+          "time_span": {
+            "start": 0,
+            "end": 100
+          },
+          "assertions": [
+            {"variable": "A", "time": 0, "expected": 1.0},
+            {"variable": "B", "time": 0, "expected": 0.0},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 0, "expected": 1, "tolerance": {"rel": 0, "abs": 1e-09}},
+            {"variable": "A", "time": 1, "expected": 0.9048374180359595},
+            {"variable": "B", "time": 1, "expected": 0.09516258196404048},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 1, "expected": 1, "tolerance": {"rel": 0, "abs": 1e-09}},
+            {"variable": "A", "time": 2.5, "expected": 0.7788007830714049},
+            {"variable": "B", "time": 2.5, "expected": 0.22119921692859512},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 2.5, "expected": 1, "tolerance": {"rel": 0, "abs": 1e-09}},
+            {"variable": "A", "time": 5, "expected": 0.6065306597126334},
+            {"variable": "B", "time": 5, "expected": 0.3934693402873666},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 5, "expected": 1, "tolerance": {"rel": 0, "abs": 1e-09}},
+            {"variable": "A", "time": 7.5, "expected": 0.4723665527410147},
+            {"variable": "B", "time": 7.5, "expected": 0.5276334472589853},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 7.5, "expected": 1, "tolerance": {"rel": 0, "abs": 1e-09}},
+            {"variable": "A", "time": 10, "expected": 0.36787944117144233},
+            {"variable": "B", "time": 10, "expected": 0.6321205588285577},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 10, "expected": 1, "tolerance": {"rel": 0, "abs": 1e-09}},
+            {"variable": "A", "time": 100, "expected": 4.5399929762484854e-05},
+            {"variable": "B", "time": 100, "expected": 0.9999546000702375},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 100, "expected": 1, "tolerance": {"rel": 0, "abs": 1e-09}}
+          ],
+          "parameter_overrides": {
+            "k": 0.1
+          }
+        },
+        {
+          "id": "k_0.5",
+          "time_span": {
+            "start": 0,
+            "end": 5
+          },
+          "assertions": [
+            {"variable": "A", "time": 0, "expected": 1.0},
+            {"variable": "B", "time": 0, "expected": 0.0},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 0, "expected": 1, "tolerance": {"rel": 0, "abs": 1e-09}},
+            {"variable": "A", "time": 1, "expected": 0.6065306597126334},
+            {"variable": "B", "time": 1, "expected": 0.3934693402873666},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 1, "expected": 1, "tolerance": {"rel": 0, "abs": 1e-09}},
+            {"variable": "A", "time": 2, "expected": 0.36787944117144233},
+            {"variable": "B", "time": 2, "expected": 0.6321205588285577},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 2, "expected": 1, "tolerance": {"rel": 0, "abs": 1e-09}},
+            {"variable": "A", "time": 3, "expected": 0.22313016014842982},
+            {"variable": "B", "time": 3, "expected": 0.7768698398515702},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 3, "expected": 1, "tolerance": {"rel": 0, "abs": 1e-09}},
+            {"variable": "A", "time": 4, "expected": 0.1353352832366127},
+            {"variable": "B", "time": 4, "expected": 0.8646647167633873},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 4, "expected": 1, "tolerance": {"rel": 0, "abs": 1e-09}},
+            {"variable": "A", "time": 5, "expected": 0.0820849986238988},
+            {"variable": "B", "time": 5, "expected": 0.9179150013761012},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 5, "expected": 1, "tolerance": {"rel": 0, "abs": 1e-09}}
+          ],
+          "parameter_overrides": {
+            "k": 0.5
+          }
+        }
+      ]
+    }
+  }
+}

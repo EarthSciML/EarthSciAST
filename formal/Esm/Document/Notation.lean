@@ -541,6 +541,7 @@ def compExprPaths : List (List Seg) := [
   [key "parameters", any, key "update", elem, key "expression"],
   [key "parameters", any, key "update", elem, key "from", key "unit_conversion"],
   [key "parameters", any, key "update", elem, key "when"],
+  [key "tests", any, key "assertions", any, key "expression"],
   [key "tests", any, key "assertions", any, key "reference"],
   [key "variables", any, key "update", key "expression"],
   [key "variables", any, key "update", key "from", key "unit_conversion"],

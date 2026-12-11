@@ -649,16 +649,24 @@ function _evaluate_assertion(
         renames::AbstractDict = Dict{String, String}();
         ctx = nothing, backend_prob = nothing
     )::Float64
-    # A solve whose `saveat` lies entirely outside the span saves NOTHING, and
-    # `argmin` over the empty trajectory raised `ArgumentError: reducing over an
-    # empty collection is not allowed` — an internal Julia message where the
-    # other bindings report a §6.6.3 refusal. Same vocabulary as the Rust
-    # runner's `time_index`.
+    # Both target forms require a saved sample at the requested time.
     isempty(sim.t) &&
         throw(InlineTestError("no saved state at t=$(a.time) (empty trajectory)"))
     ti = argmin(abs.(sim.t .- a.time))
     abs(sim.t[ti] - a.time) <= _SAVED_TIME_RTOL * max(1.0, abs(a.time)) ||
         throw(InlineTestError("no saved state at t=$(a.time) (nearest $(sim.t[ti]))"))
+    if a.expression !== nothing
+        values = Dict{String, Float64}("t" => a.time)
+        for name in sort!(collect(free_variables(a.expression)))
+            name == "t" && continue
+            sample = Assertion(name, a.time, a.expected)
+            values[name] = _evaluate_assertion(
+                sample, sim, var_map, insp, eval_file, mname, resolved_base, renames;
+                ctx, backend_prob
+            )
+        end
+        return evaluate_expr(a.expression, values)
+    end
     state = sim.u[ti]
     # A scoped `variable` reads the component it names (schema
     # `Assertion.variable`); every lookup below runs against that owner.

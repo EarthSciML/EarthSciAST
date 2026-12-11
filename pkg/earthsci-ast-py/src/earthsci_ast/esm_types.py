@@ -760,6 +760,7 @@ class Assertion:
     coords: dict[str, float] | None = None
     reduce: str | None = None
     reference: Any | None = None
+    expression: Expr | None = None
 
 
 @dataclass

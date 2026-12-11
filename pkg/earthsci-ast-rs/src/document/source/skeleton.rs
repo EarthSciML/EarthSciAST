@@ -278,6 +278,7 @@ pub const COMP_EXPR_PATHS: &[&[PathSeg]] = &[
         Key("unit_conversion"),
     ],
     &[Key("parameters"), Any, Key("update"), Elem, Key("when")],
+    &[Key("tests"), Any, Key("assertions"), Any, Key("expression")],
     &[Key("tests"), Any, Key("assertions"), Any, Key("reference")],
     &[Key("variables"), Any, Key("update"), Key("expression")],
     &[

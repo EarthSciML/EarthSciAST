@@ -1278,13 +1278,15 @@ struct Assertion
     coords::Union{Dict{String, Float64}, Nothing}
     reduce::Union{String, Nothing}
     reference::Any
+    expression::Union{ASTExpr, Nothing}
 
     function Assertion(
             variable::AbstractString, time::Real, expected::Real;
             tolerance = nothing,
             coords = nothing,
             reduce = nothing,
-            reference = nothing
+            reference = nothing,
+            expression = nothing
         )
         if coords !== nothing && reduce !== nothing
             throw(ArgumentError("Assertion: `coords` and `reduce` are mutually exclusive"))
@@ -1302,7 +1304,7 @@ struct Assertion
         reduce_typed = _maybe(String, reduce)
         return new(
             String(variable), Float64(time), Float64(expected),
-            tolerance, coords_typed, reduce_typed, reference
+            tolerance, coords_typed, reduce_typed, reference, expression
         )
     end
 end

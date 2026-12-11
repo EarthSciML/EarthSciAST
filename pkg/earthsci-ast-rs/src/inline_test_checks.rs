@@ -185,6 +185,9 @@ fn check_tests(
             }
         }
         for (ai, assertion) in test.assertions.iter().enumerate() {
+            if assertion.expression.is_some() {
+                continue;
+            }
             let (bare, is_element) = strip_element_suffix(&assertion.variable);
             if bare.contains('.') {
                 continue;
