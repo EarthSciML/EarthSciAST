@@ -23,8 +23,10 @@
 //! What the plan cannot place, it runs as before, on the calling thread
 //! through the instruction loop, between phases: control flow (a branch, a
 //! recurrence sweep), a segmented-reduction chain (which already splits in
-//! one dispatch), a lane program, an instruction with its own precision, and
-//! any instruction that would split but cannot run share by share.
+//! one dispatch), a lane program, and any instruction that would split but
+//! cannot run share by share. Straight-line tasks carry their own working
+//! precision across the worker boundary. Explicitly typed function calls
+//! still run in the instruction loop.
 
 use super::interp::{Cx, exec_calls, exec_share, exec_straight, shares};
 use super::resolve::Slab;
@@ -59,6 +61,7 @@ const MAX_PLANNED: usize = 1 << 13;
 #[derive(Clone, Copy, Debug)]
 struct Task {
     pc: u32,
+    precision: Option<crate::precision::Precision>,
     /// The width it splits across (every thread below it runs one share),
     /// or 0 when one thread runs it whole.
     ways: u16,
@@ -160,7 +163,9 @@ fn place(
     if region > 0 {
         return Place::Loop(1 + region);
     }
-    if !ins.may_run_on_worker() || prog.precision.get(pc).is_some() {
+    if !ins.may_run_on_worker()
+        || (matches!(ins, Instr::Call { .. }) && prog.precision.get(pc).is_some())
+    {
         return Place::Loop(1);
     }
     // A copy's split is fixed here, on the calling thread: a worker must
@@ -421,6 +426,7 @@ impl CallPlan {
             seg.push((
                 Task {
                     pc: pc as u32,
+                    precision: prog.precision.get(pc).copied(),
                     ways: split,
                     thread: 0,
                     calls: calls as u16,
@@ -480,6 +486,7 @@ impl PhaseJob<'_> {
                 unsafe { run_task(&self.cx, t, scratch, 1) };
             } else if t.ways > 0 {
                 if w < t.ways as usize {
+                    let _precision = t.precision.map(crate::precision::enter);
                     unsafe { exec_share(&self.cx, ins, scratch, w, t.ways as usize) };
                 }
             } else if t.thread as usize == w {
@@ -559,6 +566,7 @@ fn run_team(job: &PhaseJob<'_>, steps: &[Step], tasks: &[Task], threads: usize) 
 /// # Safety
 /// As for [`exec_straight`].
 unsafe fn run_task(cx: &Cx, t: &Task, scratch: &mut Scratch, call_split: usize) {
+    let _precision = t.precision.map(crate::precision::enter);
     let pc = t.pc as usize;
     let ins = &cx.env.prog.instrs[pc];
     if matches!(ins, Instr::Call { .. }) {
