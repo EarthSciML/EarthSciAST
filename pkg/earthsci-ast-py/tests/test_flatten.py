@@ -650,6 +650,20 @@ def test_flatten_rhs_differing_in_meaning_still_conflicts(rhs_a, rhs_b):
         flatten(_two_systems_one_tendency(rhs_a, rhs_b))
 
 
+def test_flatten_preserves_identical_definitions_authored_by_one_system():
+    model = Model(
+        name="M",
+        variables={name: ModelVariable(type="unknown") for name in ("u", "y")},
+        equations=[
+            Equation(lhs=ExprNode(op="D", args=["u"], wrt="t"), rhs=0),
+            Equation(lhs="y", rhs=ExprNode(op="*", args=[2, "u"])),
+            Equation(lhs="y", rhs=ExprNode(op="*", args=[2, "u"])),
+        ],
+    )
+    flat = flatten(_empty_file(models={"M": model}))
+    assert [eq.lhs for eq in flat.equations].count("M.y") == 2
+
+
 def test_flatten_same_system_multi_lhs_passes_through():
     """A single source system with two algebraic equations sharing an LHS is a
     legitimate DAE (e.g. equilibrium model: K = f(T) AND K = product([H+], [OH-])).
