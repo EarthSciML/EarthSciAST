@@ -28,15 +28,18 @@ func Substitute(expr Expression, bindings map[string]Expression) (Expression, er
 // substituteRecursiveWithContext is the internal recursive substitution entry
 // with scoped-reference support (file != nil enables dotted-name resolution).
 func substituteRecursiveWithContext(expr Expression, bindings map[string]Expression, file *ESMFile, currentSystem string) (Expression, error) {
-	return substituteRec(expr, bindings, file, currentSystem)
+	return substituteRec(expr, bindings, file, currentSystem, nil)
 }
 
 // substituteRec recursively substitutes bindings into expr. The recursion is
 // over the AST STRUCTURE only — it descends into an operator node's children,
 // never into a replacement it just inserted (see Substitute).
-func substituteRec(expr Expression, bindings map[string]Expression, file *ESMFile, currentSystem string) (Expression, error) {
+func substituteRec(expr Expression, bindings map[string]Expression, file *ESMFile, currentSystem string, bound map[string]bool) (Expression, error) {
 	switch e := expr.(type) {
 	case string:
+		if bound[e] {
+			return e, nil
+		}
 		// Variable reference — resolve to a binding (direct name, else a
 		// scoped dotted name) and insert the replacement verbatim.
 		_, replacement, ok := lookupBinding(e, bindings, file, currentSystem)
@@ -46,13 +49,21 @@ func substituteRec(expr Expression, bindings map[string]Expression, file *ESMFil
 		return replacement, nil
 
 	case ExprNode:
-		return substituteNode(e, bindings, file, currentSystem)
+		return substituteNode(e, bindings, file, currentSystem, bound)
 
 	case *ExprNode:
 		if e == nil {
 			return nil, nil
 		}
-		return substituteNode(*e, bindings, file, currentSystem)
+		return substituteNode(*e, bindings, file, currentSystem, bound)
+	case map[string]any:
+		// Decoding an event can leave nested expressions as raw JSON maps.
+		if bound != nil {
+			if node, ok := asExprNode(e); ok {
+				return substituteNode(node, bindings, file, currentSystem, bound)
+			}
+		}
+		return e, nil
 
 	case float64, int, int32, int64, float32:
 		// Numeric literals - no substitution needed
@@ -66,7 +77,7 @@ func substituteRec(expr Expression, bindings map[string]Expression, file *ESMFil
 		// Try to handle the case where expr is wrapped in a pointer.
 		v := reflect.ValueOf(e)
 		if v.Kind() == reflect.Pointer && !v.IsNil() {
-			return substituteRec(v.Elem().Interface(), bindings, file, currentSystem)
+			return substituteRec(v.Elem().Interface(), bindings, file, currentSystem, bound)
 		}
 		// For unknown types, return as-is
 		return e, nil
@@ -100,17 +111,20 @@ func lookupBinding(name string, bindings map[string]Expression, file *ESMFile, c
 // (esm-spec §4.9.1) — because `dim` is an ordinary axis-naming scalar with no
 // privileged op semantics: `bc`, `integral` and any open-tier user op may
 // carry it.
-func substituteNode(node ExprNode, bindings map[string]Expression, file *ESMFile, currentSystem string) (Expression, error) {
+func substituteNode(node ExprNode, bindings map[string]Expression, file *ESMFile, currentSystem string, bound map[string]bool) (Expression, error) {
+	if bound != nil {
+		bound = expressionBoundNames(node, bound)
+	}
 	out, err := mapExprChildren(node, func(child Expression) (Expression, error) {
-		return substituteRec(child, bindings, file, currentSystem)
+		return substituteRec(child, bindings, file, currentSystem, bound)
 	})
 	if err != nil {
 		return out, err
 	}
-	if out.Op == OpDerivative {
+	if out.Op == OpDerivative && (out.Wrt == nil || !bound[*out.Wrt]) {
 		out.Wrt = substituteScalarField(out.Wrt, bindings, file, currentSystem)
 	}
-	if out.Dim != nil {
+	if out.Dim != nil && !bound[*out.Dim] {
 		out.Dim = substituteScalarField(out.Dim, bindings, file, currentSystem)
 	}
 	return out, nil

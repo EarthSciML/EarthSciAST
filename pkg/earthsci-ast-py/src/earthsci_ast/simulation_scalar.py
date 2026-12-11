@@ -439,11 +439,13 @@ def _simulate_scalar(
             # instead meant an inline test asserting an algebraic quantity at,
             # say, t=60 s of a 3600 s span was told "no saved state at t=60.0".
             t_out = _saveat_times(saveat, t0_, t1_)
-            if t_out is None or t_out.size == 0:
+            if t_out is None:
                 # 1001-node sampling grid for this stateless path (unrelated to
                 # the dense-output budget ``DENSE_OUTPUT_MIN_POINTS``).
                 t_out = np.linspace(t0_, t1_, 1001)
-            if observed_names and observed_vector_func is not None:
+            if not t_out.size:
+                y_out = np.empty((len(observed_names), 0), dtype=float)
+            elif observed_names and observed_vector_func is not None:
                 obs_vals = observed_vector_func(t_out, *param_values)
                 y_out = _observed_rows(obs_vals, t_out.size, observed_names)
             else:

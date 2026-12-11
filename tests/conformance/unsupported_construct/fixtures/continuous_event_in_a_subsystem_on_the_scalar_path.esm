@@ -2,7 +2,7 @@
  "esm": "1.1.0",
  "metadata": {
   "name": "ContinuousEventInASubsystemOnTheScalarPath",
-  "description": "The continuous threshold-reset model, event included, mounted as the inline subsystem `Inner` of a trivial parent. An event owned by a subsystem is the one that can vanish before any build-time check sees it: Python's and Rust's flatten do not lift a subsystem's events into the flattened system, so an evaluator that checks only the flattened event lists runs the model without it. Every evaluator MUST refuse it with `unsupported_construct` exactly as it refuses a top-level continuous event (issue #356).",
+  "description": "The continuous threshold-reset model, event included, mounted as the inline subsystem `Inner` of a trivial parent. An event owned by a subsystem is the one that can vanish before any build-time check sees it: Python's and Rust's flatten used to omit a subsystem's events into the flattened system, so an evaluator that checks only the flattened event lists runs the model without it. Every evaluator MUST refuse it with `unsupported_construct` exactly as it refuses a top-level continuous event (issue #356).",
   "authors": [
    "EarthSciML Authors and Contributors"
   ],

@@ -69,9 +69,9 @@ import { numericValue } from './numeric-literal.js'
 import { expandCouplingImports, type CouplingImportOptions } from './coupling-imports.js'
 import { mapChildren } from './expression.js'
 import { explicitInitialCondition, isInitializationEquation } from './initialization.js'
+import { forEachComponent } from './traverse.js'
 import {
   forEachParameterUpdate,
-  hasUnmountedRefs,
   paramToVarTargets,
   recordCount,
   recordShapeFindings,
@@ -662,11 +662,13 @@ function namespaceExpr(
   subsystemKeys?: ReadonlySet<string>,
   locals?: ReadonlySet<string>,
   bound: ReadonlySet<string> = NO_BOUND,
+  renames?: Record<string, string>,
 ): Expression {
   if (expr === null || expr === undefined || isNumberExpr(expr)) return expr
 
   if (typeof expr === 'string') {
     if (leaveAlone.has(expr) || bound.has(expr)) return expr
+    if (renames !== undefined) return renamed(renames, expr)
     if (expr.includes('.')) {
       const head = expr.slice(0, expr.indexOf('.'))
       if (!leaveAlone.has(head) && subsystemKeys?.has(head) === true) return `${prefix}.${expr}`
@@ -685,7 +687,7 @@ function namespaceExpr(
     if (typeof intVar === 'string') syms.push(intVar)
     const childBound = syms.length > 0 ? new Set([...bound, ...syms]) : bound
     let out = mapChildren(expr, (child) =>
-      namespaceExpr(child as Expression, prefix, leaveAlone, subsystemKeys, locals, childBound),
+      namespaceExpr(child as Expression, prefix, leaveAlone, subsystemKeys, locals, childBound, renames),
     )
     const join = (expr as { join?: unknown }).join
     if (locals !== undefined && Array.isArray(join) && join.length > 0) {
@@ -2655,11 +2657,12 @@ function namespaceEventAffects(
 ): AffectEquation[] {
   return (affects ?? []).map((affect) => {
     const lhs = varToNamespaced[affect.lhs] ?? affect.lhs
-    let rhs: Expression = affect.rhs
-    if (typeof rhs === 'string') rhs = varToNamespaced[rhs] ?? rhs
-    else if (isNode(rhs)) rhs = substitute(rhs, varToNamespaced) as Expression
-    return { lhs, rhs }
+    return { lhs, rhs: namespaceEventExpr(affect.rhs, varToNamespaced) }
   })
+}
+
+function namespaceEventExpr(expr: Expression, renames: Record<string, string>): Expression {
+  return namespaceExpr(expr, '', NO_BOUND, undefined, undefined, NO_BOUND, renames)
 }
 
 /**
@@ -2673,18 +2676,11 @@ function namespaceEventTrigger(
   varToNamespaced: Record<string, string>,
 ): DiscreteEventTrigger {
   if (trigger.type !== 'condition') return trigger
-  const expression = trigger.expression
-  if (typeof expression === 'string') {
-    return { ...trigger, expression: renamed(varToNamespaced, expression) }
-  }
-  return { ...trigger, expression: substitute(expression, varToNamespaced) as Expression }
+  return { ...trigger, expression: namespaceEventExpr(trigger.expression, varToNamespaced) }
 }
 
 /**
- * Collect the file's events, dot-namespacing references that unambiguously match
- * a known state variable or parameter. A component's events are not tagged with
- * their source system in the file's flat event view, so the rewrite is by bare
- * name — first match wins.
+ * Collect the file's events, resolving references in their declaring scopes.
  */
 function namespaceEvents(file: EsmFile, flat: FlattenedSystem): void {
   const varToNamespaced: Record<string, string> = {}
@@ -2717,35 +2713,50 @@ function namespaceEvents(file: EsmFile, flat: FlattenedSystem): void {
     bind(gone.slice(gone.lastIndexOf('.') + 1), survivor)
   }
 
-  const components: Array<Model | ReactionSystem> = []
-  for (const c of Object.values(file.models ?? {})) {
-    if (!isSubsystemRef(c)) components.push(c as Model)
-  }
-  for (const c of Object.values(file.reaction_systems ?? {})) {
-    if (!isSubsystemRef(c)) components.push(c as ReactionSystem)
-  }
-
-  for (const component of components) {
+  const allNames = [
+    ...Object.keys(flat.stateVariables),
+    ...Object.keys(flat.parameters),
+    ...Object.keys(flat.observedVariables),
+  ]
+  function collect(component: Model | ReactionSystem, owner: string): void {
+    const scope = { ...varToNamespaced }
+    const prefix = owner + '.'
+    if (component.discrete_events?.length || component.continuous_events?.length) {
+      for (const [gone, survivor] of Object.entries(flat.metadata.mergedVariableRenames)) {
+        if (gone.startsWith(prefix)) scope[gone.slice(prefix.length)] = survivor
+      }
+      for (const name of allNames) {
+        if (name.startsWith(prefix)) scope[name.slice(prefix.length)] = name
+      }
+    }
     for (const event of component.discrete_events ?? []) {
       flat.discreteEvents.push({
         ...event,
-        trigger: namespaceEventTrigger(event.trigger, varToNamespaced),
-        affects: namespaceEventAffects(event.affects, varToNamespaced),
+        trigger: namespaceEventTrigger(event.trigger, scope),
+        affects: namespaceEventAffects(event.affects, scope),
       })
     }
     for (const event of component.continuous_events ?? []) {
       const next: ContinuousEvent = {
         ...event,
-        conditions: event.conditions.map((c) => substitute(c, varToNamespaced) as Expression) as [
+        conditions: event.conditions.map((c) => namespaceEventExpr(c, scope)) as [
           Expression,
           ...Expression[],
         ],
-        affects: namespaceEventAffects(event.affects, varToNamespaced),
+        affects: namespaceEventAffects(event.affects, scope),
       }
       if (event.affect_neg !== undefined && event.affect_neg !== null) {
-        next.affect_neg = namespaceEventAffects(event.affect_neg, varToNamespaced)
+        next.affect_neg = namespaceEventAffects(event.affect_neg, scope)
       }
       flat.continuousEvents.push(next)
+    }
+    for (const [key, child] of Object.entries(component.subsystems ?? {})) {
+      if (!isSubsystemRef(child)) collect(child as Model | ReactionSystem, prefix + key)
+    }
+  }
+  for (const table of [file.models, file.reaction_systems]) {
+    for (const [name, component] of Object.entries(table ?? {})) {
+      if (!isSubsystemRef(component)) collect(component as Model | ReactionSystem, name)
     }
   }
 }
@@ -3667,7 +3678,8 @@ export function applyPointwiseLift(flat: FlattenedSystem, coupling: CouplingEntr
  * consume it without re-reading the source document.
  *
  * @throws {FlattenError} when the file has no models and no reaction systems, or
- *   when a variable carries a type esm 1.0.0 removed.
+ *   when a variable carries a type esm 1.0.0 removed, or when a component has
+ *   an unresolved `{ref}` mount. Resolve mounts with `resolveSubsystemRefs` first.
  * @throws {ConflictingDerivativeError} when two source systems define
  *   non-additive equations for the same dependent variable.
  * @throws {CoupleMultiplicativeNoTendencyError} when a `couple` connector
@@ -3682,6 +3694,20 @@ export function flatten(file: EsmFile, options: FlattenOptions = {}): FlattenedS
   if (!hasModels && !hasReactions) {
     throw new FlattenError('Cannot flatten an EsmFile with no models or reaction systems')
   }
+
+  forEachComponent(
+    file,
+    ({ isReference, scopedName, component }) => {
+      if (isReference) {
+        throw new FlattenError(
+          `Component '${scopedName}' has unresolved ref '${component.ref}'; call resolveSubsystemRefs before flattening`,
+          ERROR_CODES.UNRESOLVED_SUBSYSTEM_REF,
+          { component: scopedName, ref: component.ref },
+        )
+      }
+    },
+    { recurse: true },
+  )
 
   // Expand `coupling_import` entries (esm-spec §10.10.3) into concrete edges
   // BEFORE any coupling processing. A file with no such entries yields its
@@ -3755,11 +3781,10 @@ export function flatten(file: EsmFile, options: FlattenOptions = {}): FlattenedS
  */
 function checkRecordShapes(file: EsmFile, couplingEntries: readonly unknown[]): void {
   const targets = paramToVarTargets(couplingEntries)
-  const unmountedRefs = hasUnmountedRefs(file)
   for (const site of forEachParameterUpdate(file, { reactionSystems: true })) {
     const [finding] = recordShapeFindings(file, site, targets, {
       targetsMayArriveLater: false,
-      unmountedRefs,
+      unmountedRefs: false,
     })
     if (finding === undefined) continue
     throw new FlattenError(`${site.path}: ${finding.message}`, finding.code, {
@@ -3781,11 +3806,10 @@ function setLoaderRecordCounts(
 ): void {
   if (loaderFields.length === 0) return
   const targets = paramToVarTargets(couplingEntries)
-  const unmountedRefs = hasUnmountedRefs(file)
   const counts = new Map<string, 1 | 2>()
   for (const site of forEachParameterUpdate(file, { reactionSystems: true })) {
     if (site.rule.kind !== 'data' || counts.has(site.scopedName)) continue
-    counts.set(site.scopedName, recordCount(file, site, targets, unmountedRefs))
+    counts.set(site.scopedName, recordCount(file, site, targets, false))
   }
   for (const field of loaderFields) field.recordsPerSample = counts.get(field.name) ?? 1
 }

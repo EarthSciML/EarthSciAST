@@ -99,7 +99,9 @@ fn role(
     match bucket {
         "parameters" => "parameter".to_string(),
         _ if observed.contains_key(name) => "observed".to_string(),
-        _ if reaction_systems.contains(owner(name)) => "species".to_string(),
+        _ if reaction_systems.contains(name.split_once('.').map_or(name, |(top, _)| top)) => {
+            "species".to_string()
+        }
         _ => "state".to_string(),
     }
 }

@@ -280,6 +280,11 @@ multiplicity changes the aggregate's *value*, not just its performance:
   one obligation it places on the author: the surrounding semiring's `⊕` must be the
   intended way to combine duplicates (it is, for the supported associative-commutative
   ⊕s — §A.5).
+- **A variable named as a key column has one axis.** That axis selects the
+  range symbol at which the column is read. A declared multidimensional
+  variable is invalid in either position of an `on` pair, even when some of
+  its dimensions have size one. An equality that reads several range symbols
+  at once can be expressed as an explicit `filter`.
 - **Key columns must be exact-equality types.** Join keys are integer IDs or
   categorical-member ids (strings compared by Unicode code point, §A.5);
   **floating-point join keys are forbidden**, for the same reason floats are

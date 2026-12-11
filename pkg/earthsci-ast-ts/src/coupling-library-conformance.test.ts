@@ -49,6 +49,74 @@ function expandFixture(p: string): CouplingEntry[] {
   return out
 }
 
+type CorpusCase = { driver: string; site?: string; code?: string; unresolved_endpoint?: string }
+const manifest = JSON.parse(readText(cl('expected_errors.json'))) as {
+  pass: Record<string, CorpusCase>
+  fail: Record<string, CorpusCase>
+}
+
+describe('shared coupling-library manifest', () => {
+  it('covers every fixture exactly once', () => {
+    const names = [...Object.keys(manifest.pass), ...Object.keys(manifest.fail)]
+    expect(names.sort()).toEqual(fs.readdirSync(dir).filter((name) => name.endsWith('.esm')).sort())
+  })
+
+  it.each(Object.entries(manifest.pass))('%s succeeds', (name, { driver }) => {
+    const file = loadEsmPath(cl(name))
+    switch (driver) {
+      case 'load':
+        break
+      case 'validate':
+        expect(validate(file).structural_errors).toEqual([])
+        break
+      case 'flatten':
+        flatten(file)
+        break
+      case 'expand':
+        expandCouplingImports(file)
+        break
+      default:
+        throw new Error(`unknown pass driver ${driver}`)
+    }
+  })
+
+  it.each(Object.entries(manifest.fail))('%s returns its diagnostic', async (name, entry) => {
+    const p = cl(name)
+    switch (entry.driver) {
+      case 'validateSchema':
+        expect(validateSchema(readJson(p)).map((e) => e.keyword)).toContain(entry.code)
+        break
+      case 'load':
+        expect(errCode(() => loadEsmPath(p))).toBe(entry.code)
+        break
+      case 'resolveSubsystemRefs':
+        expect(await errCodeAsync(() => resolveSubsystemRefs(loadPath(p), dir))).toBe(entry.code)
+        break
+      case 'flatten':
+      case 'flatten+validate': {
+        const file = entry.site === 'library' ? replaceImportReference(name) : loadEsmPath(p)
+        expect(errCode(() => flatten(file))).toBe(entry.code)
+        if (entry.unresolved_endpoint) {
+          expect(() => flatten(file)).toThrow(entry.unresolved_endpoint)
+        }
+        if (entry.driver === 'flatten+validate') {
+          expect(validate(loadEsmPath(p)).structural_errors.map((e) => e.code)).toContain(entry.code)
+        }
+        break
+      }
+      default:
+        throw new Error(`unknown fail driver ${entry.driver}`)
+    }
+  })
+})
+
+function replaceImportReference(name: string): EsmFile {
+  const source = readJson(cl('assembly_import.esm'))
+  const coupling = source.coupling as Array<{ ref: string }>
+  coupling[0].ref = './' + name
+  return loadDocument(source, { basePath: dir })
+}
+
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
 describe('coupling-library conformance (esm-spec §10.9–§10.11)', () => {
@@ -204,10 +272,30 @@ describe('coupling-library conformance (esm-spec §10.9–§10.11)', () => {
     expect(validate(loadPath(cl('rothermel_fuel.esm'))).structural_errors).toEqual([])
   })
 
+  it('uses and rewrites a role that occurs only in a FAQ body', () => {
+    const fixture = 'lib_role_in_faq_body.esm'
+    expect(validate(loadPath(cl(fixture))).structural_errors).toEqual([])
+
+    const harness = libHarness(`./${fixture}`, {
+      Source: 'Fuel',
+      Target: 'Spread',
+      Weights: 'Fuel',
+    })
+    const expanded = expandCouplingImports(harness, { basePath: dir })
+    expect(expanded).toMatchObject([{ transform: { args: ['Fuel.x', { expr: 'Fuel.w' }] } }])
+  })
+
   it('validate() on the library reports the unknown role itself (§10.9)', () => {
     const errors = validate(loadPath(cl('lib_unknown_role_edge.esm'))).structural_errors
     expect(errors.map((e) => e.code)).toEqual(['coupling_edge_unknown_role'])
     expect(errors[0].message).toContain('"Ghost"')
+  })
+
+  it('validating a root library reports a declared role used by no edge', () => {
+    const { structural_errors } = validate(loadPath(cl('lib_unused_role.esm')))
+    expect(structural_errors.map(({ code, path }) => [code, path])).toEqual([
+      ['coupling_role_unused', '/coupling_roles/Extra'],
+    ])
   })
 
   it('loading a root library refuses component payload', () => {

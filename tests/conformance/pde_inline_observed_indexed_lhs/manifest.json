@@ -333,6 +333,26 @@
       "diagnostic": "unbound_index_symbol",
       "names_variable": "w_nested",
       "note": "A bare-index definition whose gather is NESTED (`index(index(w_nested, j), k) ~ faq{k}(2*k)`): its base name is `w_nested`, but it addresses a cell of a cell rather than the whole array. Before §5.36.2's head check, Rust and Python both RAN it while Julia refused it with an unrelated shape error. Since the esm-spec 6.3.1 ruling on free index symbols (2026-09-29) the document is invalid with unbound_index_symbol: `j` is bound by nothing (the right-hand faq binds only `k`)."
+    },
+    {
+      "id": "refuse_bare_extent_mismatch",
+      "path": "fixtures/refuse_bare_extent_mismatch.esm",
+      "model": "M",
+      "test_id": "refuse_bare_extent_mismatch",
+      "assertion_count": 2,
+      "diagnostic": "array_shape_mismatch",
+      "names_variable": "w_short",
+      "note": "A bare indexed definition ranges over two cells but declares four."
+    },
+    {
+      "id": "refuse_shelled_extent_mismatch",
+      "path": "fixtures/refuse_shelled_extent_mismatch.esm",
+      "model": "M",
+      "test_id": "refuse_shelled_extent_mismatch",
+      "assertion_count": 2,
+      "diagnostic": "array_shape_mismatch",
+      "names_variable": "w_short",
+      "note": "A shelled indexed definition ranges over two cells but declares four."
     }
   ]
 }

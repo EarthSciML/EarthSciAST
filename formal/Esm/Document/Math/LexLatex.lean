@@ -1282,7 +1282,8 @@ theorem lexOne_tok (t : Tok) (ht : tokOK t) (X : List Char) (hX : Sep t X) :
         · simp [merges, hd'] at h
       have h2 : d ≠ '.' := by rintro rfl; simp [merges] at h
       have h3 : d ≠ 'e' := by rintro rfl; simp [merges] at h
-      exact ⟨by rw [← isDig_eq]; exact h1, h2, h3⟩
+      have h4 : d ≠ 'E' := by rintro rfl; simp [merges] at h
+      exact ⟨by rw [← isDig_eq]; exact h1, h2, h3, h4⟩
     have hl := lexSigned_num n ht X (lexNum_num n ht X hns)
     simp only [tokChars] at hl ⊢
     rw [he] at hl ⊢

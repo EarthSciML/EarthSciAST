@@ -20,6 +20,7 @@
  */
 
 import { decInt, digitsVal, inInt64, jnumWfb, mkInt, type JNum } from './json.js'
+import { malformedExponent } from './limits.js'
 
 /** A text as its code points. */
 export type Chars = readonly string[]
@@ -68,11 +69,11 @@ export function parseNat(cs: Chars, i: number): Read<bigint> {
   return [digitsVal(ds), j]
 }
 
-/** `Number.parseInt`: an optional `-`, then digits. */
+/** `Number.parseInt`: an optional sign, then digits. */
 export function parseIntTok(cs: Chars, i: number): Read<bigint> {
-  if (cs[i] === '-') {
+  if (cs[i] === '+' || cs[i] === '-') {
     const r = parseNat(cs, i + 1)
-    return r && [-r[0], r[1]]
+    return r && [cs[i] === '-' ? -r[0] : r[0], r[1]]
   }
   return parseNat(cs, i)
 }
@@ -114,7 +115,7 @@ export function mkDec(neg: boolean, ds: readonly number[], e10: number): JNum | 
   return e === undefined ? undefined : { k: 'dec', neg, digits: ds.slice(lead, end), e10: e }
 }
 
-/** `Number.finishDec`: an optional `e` exponent after the fraction digits. */
+/** `Number.finishDec`: an optional exponent after the mantissa. */
 function finishDec(
   neg: boolean,
   ds: readonly number[],
@@ -122,9 +123,12 @@ function finishDec(
   cs: Chars,
   i: number,
 ): Read<JNum> {
-  if (cs[i] === 'e') {
+  if (cs[i] === 'e' || cs[i] === 'E') {
     const r = parseIntTok(cs, i + 1)
-    if (r === undefined) return undefined
+    if (r === undefined) {
+      malformedExponent(cs, i)
+      return undefined
+    }
     if (exponent(r[0]) === undefined) return undefined
     const e = exponent(BigInt(e10) + r[0])
     const d = e === undefined ? undefined : mkDec(neg, ds, e)
@@ -141,6 +145,7 @@ function afterInt(neg: boolean, ip: readonly number[], cs: Chars, i: number): Re
     if (q.length === 0) return undefined
     return finishDec(neg, [...ip, ...q], ip.length - 1, cs, j)
   }
+  if (cs[i] === 'e' || cs[i] === 'E') return finishDec(neg, ip, ip.length - 1, cs, i)
   const v = digitsVal(ip)
   return [mkInt(neg ? -v : v), i]
 }

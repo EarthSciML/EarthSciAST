@@ -242,7 +242,7 @@ def merges(t: Any, c: str) -> bool:
     starting with ``c``."""
     return (
         (ends_alpha(t) and is_letter(c))
-        or (type(t) is tuple and t[0] == "num" and (is_dig(c) or c == "." or c == "e"))
+        or (type(t) is tuple and t[0] == "num" and (is_dig(c) or c in ".eE"))
         or (t == K.MINUS and is_dig(c))
     )
 

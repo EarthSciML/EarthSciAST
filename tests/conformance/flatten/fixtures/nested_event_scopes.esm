@@ -1,0 +1,71 @@
+{
+  "esm": "2.6.0",
+  "metadata": {"name": "NestedEventScopes"},
+  "models": {
+    "Outer": {
+      "variables": {"x": {"type": "unknown", "units": "1", "default": 0}},
+      "equations": [{"lhs": {"op": "D", "args": ["x"], "wrt": "t"}, "rhs": 0}],
+      "continuous_events": [
+        {"name": "outer_reset", "conditions": ["x"], "affects": [{"lhs": "x", "rhs": 0}]}
+      ],
+      "subsystems": {
+        "Inner": {
+          "variables": {
+            "x": {"type": "unknown", "units": "1", "default": 1},
+            "i": {"type": "parameter", "units": "1", "default": 7}
+          },
+          "equations": [{"lhs": {"op": "D", "args": ["x"], "wrt": "t"}, "rhs": 0}],
+          "continuous_events": [
+            {
+              "name": "inner_reset",
+              "conditions": [
+                "x",
+                {"op": "+", "args": [
+                  {"op": "faq", "args": [], "output_idx": [], "ranges": {"i": [1, 2]}, "expr": "i"},
+                  "i"
+                ]}
+              ],
+              "affects": [{"lhs": "x", "rhs": 0}]
+            }
+          ],
+          "subsystems": {
+            "Leaf": {
+              "variables": {"x": {"type": "unknown", "units": "1", "default": 2}},
+              "equations": [{"lhs": {"op": "D", "args": ["x"], "wrt": "t"}, "rhs": 0}],
+              "discrete_events": [
+                {
+                  "name": "leaf_increment",
+                  "trigger": {"type": "periodic", "interval": 1},
+                  "affects": [
+                    {"lhs": "x", "rhs": {"op": "+", "args": [{"op": "Pre", "args": ["x"]}, 1]}}
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      }
+    }
+  },
+  "reaction_systems": {
+    "Chem": {
+      "species": {"x": {"units": "1", "default": 1}},
+      "parameters": {"k": {"units": "1/s", "default": 0}},
+      "reactions": [
+        {"id": "source", "substrates": null, "products": [{"species": "x", "stoichiometry": 1}], "rate": "k"}
+      ],
+      "subsystems": {
+        "Pool": {
+          "species": {"x": {"units": "1", "default": 2}},
+          "parameters": {"k": {"units": "1/s", "default": 0}},
+          "reactions": [
+            {"id": "source", "substrates": null, "products": [{"species": "x", "stoichiometry": 1}], "rate": "k"}
+          ],
+          "continuous_events": [
+            {"name": "pool_reset", "conditions": ["x"], "affects": [{"lhs": "x", "rhs": 0}]}
+          ]
+        }
+      }
+    }
+  }
+}

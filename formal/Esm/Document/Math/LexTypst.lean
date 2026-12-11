@@ -853,7 +853,8 @@ theorem lexOne_tok (prev : Option Char) (t : Tok) (ht : tokOK t) (hl : t ≠ .kw
         · simp [merges, isIdC, hd'] at h
       have h2 : d ≠ '.' := by rintro rfl; simp [merges] at h
       have h3 : d ≠ 'e' := by rintro rfl; simp (config := {decide := true}) [merges, isIdC] at h
-      exact ⟨by rw [← Latex.isDig_eq]; exact h1, h2, h3⟩
+      have h4 : d ≠ 'E' := by rintro rfl; simp (config := {decide := true}) [merges, isIdC] at h
+      exact ⟨by rw [← Latex.isDig_eq]; exact h1, h2, h3, h4⟩
     have hl := lexSigned_num n ht X (lexNum_num n ht X hns)
     simp only [tokChars] at hl ⊢
     rw [he] at hl ⊢
@@ -956,11 +957,12 @@ theorem lexOne_tok (prev : Option Char) (t : Tok) (ht : tokOK t) (hl : t ≠ .kw
     have hstop : Number.NumStop X := by
       intro d hd
       have h := hX.1 d hd
-      refine ⟨?_, ?_, ?_⟩
+      refine ⟨?_, ?_, ?_, ?_⟩
       · cases hd' : d.isDigit
         · rfl
         · rw [← Latex.isDig_eq] at hd'; simp [merges, isIdC, hd'] at h
       · exact hX.2.2.2 d hd
+      · rintro rfl; simp (config := {decide := true}) [merges, isIdC] at h
       · rintro rfl; simp (config := {decide := true}) [merges, isIdC] at h
     have := TypstDict.pVal_enc 0 j (3 * ((TypstDict.encode j ++ X).length + 1)) X (Json.WF.wfm hj) hstop (by
       have := TypstDict.size_le 0 j; simp [TypstDict.encode]; omega)
