@@ -280,6 +280,61 @@ fn a_chemistry_call_reuses_its_worker_team_between_phases() {
     );
 }
 
+#[test]
+fn a_mixed_precision_call_reuses_one_worker_team() {
+    let equation = |name| {
+        serde_json::json!({
+            "lhs": {"op": "D", "args": [name], "wrt": "t"},
+            "rhs": {"op": "-", "args": [
+                {"op": "+", "args": [name, 100_000_000.0]}, 100_000_000.0
+            ]}
+        })
+    };
+    let doc = serde_json::json!({
+        "esm": "2.0.0",
+        "metadata": {"name": "Mixed precision worker team"},
+        "index_sets": {"i": {"kind": "interval", "size": 512}},
+        "models": {"M": {
+            "variables": {
+                "a": {"type": "unknown", "shape": ["i"], "element_type": "Float32", "default": 1.0},
+                "b": {"type": "unknown", "shape": ["i"], "element_type": "Float64", "default": 1.0}
+            },
+            "equations": [equation("a"), equation("b")]
+        }}
+    });
+    let opts = ProblemOptions {
+        compiler: Some(Compiler::Native),
+        rhs: Rhs::Always,
+        ..Default::default()
+    };
+    let prob = esm_problem(&doc, (0.0, 1.0), opts).expect("mixed precision arrays build");
+    let c = prob.debug_array_compiled().expect("a right-hand side");
+    let state = vec![1.0; c.state_variable_names().len()];
+    let params = c.debug_resolve_params(&HashMap::new());
+    let eval = |ways| {
+        let mut scratch = c.debug_new_scratch_taped().expect("a tape");
+        let mut stats = crate::simulate_array::RhsStats::default();
+        let mut dy = vec![f64::NAN; state.len()];
+        force_split(Some(ways));
+        c.debug_eval_rhs_into(&state, 0.0, &params, &mut dy, &mut scratch, &mut stats);
+        let before = dispatches();
+        c.debug_eval_rhs_into(&state, 0.0, &params, &mut dy, &mut scratch, &mut stats);
+        force_split(None);
+        (dy, dispatches() - before)
+    };
+    let (serial, _) = eval(1);
+    assert_eq!(serial.iter().filter(|&&v| v == 0.0).count(), 512);
+    assert_eq!(serial.iter().filter(|&&v| v == 1.0).count(), 512);
+    let (parallel, forks) = with_test_pool(|| eval(4));
+    assert_eq!(forks, 1);
+    assert!(
+        serial
+            .iter()
+            .zip(&parallel)
+            .all(|(a, b)| a.to_bits() == b.to_bits())
+    );
+}
+
 /// `dy` of `path` through the production scratch, its calls forced `ways`
 /// wide, or `None` when the document does not build a native right-hand side
 /// (that is another tier's concern).
