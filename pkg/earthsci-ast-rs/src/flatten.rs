@@ -44,6 +44,7 @@
 //! can demand one with [`reject_unlowered_operators`].
 
 use crate::binders::Binders;
+use crate::operator_refs::InstanceLiterals;
 use crate::types::HasSubsystems;
 use crate::types::{
     AffectEquation, ContinuousEvent, CouplingEntry, DiscreteEvent, DiscreteEventTrigger, Domain,
@@ -709,6 +710,42 @@ pub struct FlattenedSystem {
 }
 
 impl FlattenedSystem {
+    /// Statically resolvable named axes of flattened observed variables, in
+    /// declaration order. Observeds over anonymous or runtime-only axes are
+    /// omitted, as are scalars.
+    ///
+    /// Reads the post-coupling equations using the same named-axis inference
+    /// as the pointwise lift (esm-spec §10.5). A shapeless observed can
+    /// inherit the axes of a shaped input through an algebraic chain. Its
+    /// declaration still carries only the authored shape.
+    pub fn observed_named_axes(&self) -> IndexMap<String, Vec<String>> {
+        let mut definitions = bare_definitions(&self.equations);
+        for equation in &self.equations {
+            if let Some((name, frame)) = indexed_observed_frame(equation) {
+                definitions.entry(name).or_insert(frame);
+            }
+        }
+        let references =
+            crate::operator_refs::OperatorRegistry::from_json(self.template_registry.iter());
+        let lifted = HashMap::new();
+        let mut inference = LiftShapes::new(
+            &self.parameters,
+            &self.observed_variables,
+            &self.state_variables,
+            &definitions,
+            &lifted,
+            None,
+            &references,
+        );
+        self.observed_variables
+            .keys()
+            .filter_map(|name| {
+                let axes = inference.name_axes(name)?;
+                (!axes.is_empty()).then(|| (name.clone(), axes))
+            })
+            .collect()
+    }
+
     /// The flattened system's DERIVED kind (esm-spec §6.3.1) — `"sde"` /
     /// `"nonlinear"` / `"ode"`, tested in that order.
     ///
@@ -3122,7 +3159,7 @@ fn maybe_apply_pointwise_lift(
     let mut read_shapes = crate::structural::promoted_var_shapes(&shapes_model(parts));
     read_shapes.retain(|_, s| !s.is_empty());
     {
-        let defs = bare_definitions(&parts.equations);
+        let defs = bare_definitions(parts.equations.iter().map(|fe| &fe.eq));
         let mut inference = LiftShapes::new(
             &parts.parameters,
             &parts.observed_variables,
@@ -6532,14 +6569,52 @@ fn top_component(name: &str) -> &str {
 }
 
 /// Each bare-LHS (`x = …`) definition's right-hand side, first one winning.
-fn bare_definitions(equations: &[FlatEq]) -> HashMap<&str, &Expr> {
+fn bare_definitions<'a>(
+    equations: impl IntoIterator<Item = &'a Equation>,
+) -> HashMap<&'a str, &'a Expr> {
     let mut defs: HashMap<&str, &Expr> = HashMap::new();
-    for fe in equations {
-        if let Expr::Variable(name) = &fe.eq.lhs {
-            defs.entry(name.as_str()).or_insert(&fe.eq.rhs);
+    for eq in equations {
+        if let Expr::Variable(name) = &eq.lhs {
+            defs.entry(name.as_str()).or_insert(&eq.rhs);
         }
     }
     defs
+}
+
+/// The frame that gives a whole-array indexed definition its axes (esm-spec
+/// §6.3.1). A bare index takes its frame from the right-hand `faq`. A
+/// `faq`-wrapped index takes it from the left.
+fn indexed_observed_frame(equation: &Equation) -> Option<(&str, &Expr)> {
+    let Expr::Operator(lhs) = &equation.lhs else {
+        return None;
+    };
+    let (index, frame) = match lhs.op.as_str() {
+        "index" => (lhs, &equation.rhs),
+        "faq" => {
+            let Expr::Operator(index) = lhs.expr.as_deref()? else {
+                return None;
+            };
+            (index, &equation.lhs)
+        }
+        _ => return None,
+    };
+    let Expr::Operator(faq) = frame else {
+        return None;
+    };
+    if index.op != "index" || faq.op != "faq" {
+        return None;
+    }
+    let (Expr::Variable(name), subscripts) = index.args.split_first()? else {
+        return None;
+    };
+    let output = faq.output_idx.as_ref()?;
+    let prefix = name.rfind('.').map_or("", |dot| &name[..=dot]);
+    (subscripts.len() == output.len()
+        && subscripts.iter().zip(output).all(|(subscript, axis)| {
+            matches!(subscript, Expr::Variable(symbol)
+                if symbol == axis || symbol.strip_prefix(prefix) == Some(axis.as_str()))
+        }))
+    .then_some((name.as_str(), frame))
 }
 
 /// The lift's shape inference (esm-libraries-spec §4.7.5, "Pointwise lift:
@@ -6563,15 +6638,19 @@ struct LiftShapes<'a, 'd> {
     memo: HashMap<String, Option<Vec<String>>>,
     /// The registry a reference resolves against.
     refs: &'d crate::operator_refs::OperatorRegistry,
-    /// While a definition body is walked: each of its parameters' axes (the
-    /// axes of what the reference binds to it), innermost body last.
-    params: Vec<HashMap<String, Option<Vec<String>>>>,
-    /// A definition's axes per binding axes, computed once.
+    /// Template bindings in scope, innermost body last.
+    params: Vec<LiftShapeBindings>,
+    /// Inferred result axes, keyed by template bindings.
     instances: HashMap<AxesKey, Option<Vec<String>>>,
 }
 
-/// A definition and the axes of what a reference binds to each parameter.
-type AxesKey = (String, Vec<(String, Option<Vec<String>>)>);
+struct LiftShapeBindings {
+    axes: HashMap<String, Option<Vec<String>>>,
+    literals: InstanceLiterals,
+}
+
+/// A definition, its literal bindings, and the axes each parameter spans.
+type AxesKey = (String, InstanceLiterals, Vec<(String, Option<Vec<String>>)>);
 
 impl<'a, 'd> LiftShapes<'a, 'd> {
     fn new(
@@ -6631,7 +6710,7 @@ impl<'a, 'd> LiftShapes<'a, 'd> {
         let node = match expr {
             Expr::Number(_) | Expr::Integer(_) => return Some(Vec::new()),
             Expr::Variable(name) => {
-                if let Some(a) = self.params.last().and_then(|env| env.get(name)) {
+                if let Some(a) = self.params.last().and_then(|env| env.axes.get(name)) {
                     return a.clone();
                 }
                 return self.name_axes(name);
@@ -6640,12 +6719,14 @@ impl<'a, 'd> LiftShapes<'a, 'd> {
         };
         match node.op.as_str() {
             // A reference has the axes its expansion has: its definition's
-            // body walked once per binding axes, each parameter standing for
-            // the axes of what the reference binds to it.
+            // body specializes literal fields such as `ranges.from`. Each
+            // operand parameter stands for the axes its binding spans.
             crate::operator_refs::APPLY_OP => {
                 let r = crate::operator_refs::reference_node(node)?;
                 let def = std::sync::Arc::clone(self.refs.resolve(&r)?);
-                let body = def.body.as_ref()?;
+                let no_literals = InstanceLiterals::new();
+                let outer = self.params.last().map_or(&no_literals, |env| &env.literals);
+                let literals = def.instance_literals(&r, outer, self.refs);
                 let mut env: Vec<(String, Option<Vec<String>>)> = Vec::new();
                 for p in &def.params {
                     if let Some(b) = r.binding(p) {
@@ -6657,12 +6738,16 @@ impl<'a, 'd> LiftShapes<'a, 'd> {
                         env.push((p.clone(), a));
                     }
                 }
-                let key = (def.name.clone(), env.clone());
+                let key = (def.name.clone(), literals.clone(), env.clone());
                 if let Some(a) = self.instances.get(&key) {
                     return a.clone();
                 }
-                self.params.push(env.into_iter().collect());
-                let out = self.expr_axes(body);
+                let body = def.instance_body(&literals)?;
+                self.params.push(LiftShapeBindings {
+                    axes: env.into_iter().collect(),
+                    literals,
+                });
+                let out = self.expr_axes(&body);
                 self.params.pop();
                 self.instances.insert(key, out.clone());
                 out
@@ -6675,16 +6760,7 @@ impl<'a, 'd> LiftShapes<'a, 'd> {
                 }
                 Some(Vec::new())
             }
-            "faq" => {
-                let outputs = node.output_idx.as_deref().unwrap_or_default();
-                outputs
-                    .iter()
-                    .map(|sym| match node.ranges.as_ref().and_then(|r| r.get(sym)) {
-                        Some(RangeSpec::IndexSetRef { from, .. }) => Some(from.clone()),
-                        _ => None,
-                    })
-                    .collect()
-            }
+            "faq" => crate::structural::producer_index_sets(node),
             "D" if is_structural_time_derivative(node) => self.expr_axes(&node.args[0]),
             // A number written as a node (a unit-bearing `const`, esm-spec
             // §4.8.5) and `true`/`false` are scalars. An array `const` is
@@ -6738,7 +6814,7 @@ fn plan_pointwise_lift(
         refs,
     } = lift;
     let is_scalar = |v: &ModelVariable| v.shape.as_ref().is_none_or(|s| s.is_empty());
-    let defs = bare_definitions(equations);
+    let defs = bare_definitions(equations.iter().map(|fe| &fe.eq));
     // The states the lift may touch: scalar, and not defined by a bare-LHS
     // equation.
     let states: Vec<String> = state_variables
@@ -7971,6 +8047,80 @@ mod tests {
             }
             other => panic!("expected operator node, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn observed_named_axes_specializes_template_ranges_per_reference() {
+        let apply = |axis: &str| {
+            serde_json::json!({"op": "apply_operator", "args": [], "name": "forward",
+                              "bindings": {"target": axis}})
+        };
+        let doc = serde_json::json!({
+            "esm": "2.4.0",
+            "metadata": {"name": "Template range axes"},
+            "index_sets": {
+                "rows": {"kind": "interval", "size": 2},
+                "columns": {"kind": "interval", "size": 3}
+            },
+            "models": {"M": {
+                "operators": {
+                    "positions": {"params": ["axis"], "body": {
+                        "op": "faq", "args": [], "output_idx": ["k"],
+                        "ranges": {"k": {"from": "axis"}}, "expr": "k"
+                    }},
+                    "forward": {"params": ["target"], "body": {
+                        "op": "apply_operator", "args": [], "name": "positions",
+                        "bindings": {"axis": "target"}
+                    }}
+                },
+                "variables": {
+                    "row_positions": {"type": "unknown"},
+                    "column_positions": {"type": "unknown"}
+                },
+                "equations": [
+                    {"lhs": "row_positions", "rhs": apply("rows")},
+                    {"lhs": "column_positions", "rhs": apply("columns")}
+                ]
+            }}
+        });
+        let file = crate::parse::load_string(&doc.to_string()).expect("loads");
+        let axes = flatten(&file).expect("flattens").observed_named_axes();
+        assert_eq!(axes["M.row_positions"], ["rows"]);
+        assert_eq!(axes["M.column_positions"], ["columns"]);
+    }
+
+    #[test]
+    fn observed_named_axes_reads_both_indexed_definition_frames() {
+        let index = |name: &str| serde_json::json!({"op": "index", "args": [name, "k"]});
+        let frame = |axis: &str, body: serde_json::Value| {
+            serde_json::json!({"op": "faq", "args": [], "output_idx": ["k"],
+                              "ranges": {"k": {"from": axis}}, "expr": body})
+        };
+        let doc = serde_json::json!({
+            "esm": "2.4.0",
+            "metadata": {"name": "Indexed observed axes"},
+            "index_sets": {
+                "rows": {"kind": "interval", "size": 2},
+                "columns": {"kind": "interval", "size": 3}
+            },
+            "models": {"M": {
+                "variables": {
+                    "bare": {"type": "unknown"},
+                    "wrapped": {"type": "unknown"},
+                    "combined": {"type": "unknown"}
+                },
+                "equations": [
+                    {"lhs": index("bare"), "rhs": frame("rows", serde_json::json!("k"))},
+                    {"lhs": frame("columns", index("wrapped")), "rhs": 2},
+                    {"lhs": "combined", "rhs": {"op": "+", "args": ["wrapped", "bare"]}}
+                ]
+            }}
+        });
+        let file = crate::parse::load_string(&doc.to_string()).expect("loads");
+        let axes = flatten(&file).expect("flattens").observed_named_axes();
+        assert_eq!(axes["M.bare"], ["rows"]);
+        assert_eq!(axes["M.wrapped"], ["columns"]);
+        assert_eq!(axes["M.combined"], ["columns", "rows"]);
     }
 
     /// esm-spec §4.3.4: an unshaped variable whose `ifelse` arms differ in

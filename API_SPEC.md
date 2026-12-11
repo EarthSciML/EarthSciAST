@@ -658,6 +658,12 @@ builds a `FlattenedSystem` with one keyword constructor,
 `FlattenedSystem(; fields...)`, and copies one with `FlattenedSystem(flat;
 fields...)`; its three subset maps are read off their parent maps.
 
+Rust's `FlattenedSystem::observed_named_axes()` returns the ordered index-set
+names of observeds whose array axes can be resolved from the flattened
+declarations and equations. A consumer can use it to allocate a field that
+inherits its grid through coupling. Scalars, anonymous axes, and shapes that
+require runtime data are omitted.
+
 ### 5.7 Load-time lowering
 
 | Canonical | Julia | TypeScript | Python | Rust | Go |
