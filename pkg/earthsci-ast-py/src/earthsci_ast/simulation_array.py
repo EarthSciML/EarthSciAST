@@ -23,7 +23,14 @@ import numpy as np
 
 from . import compiler as _compiler
 from ._show import show_equation, show_expr
-from .classification import _derivative_targets, faq_output_box, ic_as_values, is_implicit_lhs, walk
+from .classification import (
+    _derivative_targets,
+    faq_output_box,
+    ic_as_values,
+    indexed_observed_extent_mismatch,
+    is_implicit_lhs,
+    walk,
+)
 from .compiler import (
     CompilerPolicy,
     CompilerRefusedRuleError,
@@ -3064,6 +3071,9 @@ def _bare_index_definition_rhs(name: str, lhs: ExprNode, rhs: Expr, flat: Flatte
         )
         and (not declared or len(declared) == len(subs))
     ):
+        mismatch = indexed_observed_extent_mismatch(name, declared, rhs, flat.index_sets)
+        if mismatch is not None:
+            raise SimulationError(mismatch)
         return rhs
     raise SimulationError(
         f"{INDEXED_DEFINITION_UNSUPPORTED_FORM}: '{name}' is defined by a bare-index "
