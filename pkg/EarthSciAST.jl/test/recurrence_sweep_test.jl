@@ -62,6 +62,32 @@ _rs_bits(x) = reinterpret(UInt64, collect(Float64, x))
     end
 end
 
+@testset "interpreter recurrence keeps guarded producer cells lazy" begin
+    faq(body) = Dict{String, Any}(
+        "op" => "faq", "args" => Any[], "output_idx" => ["k"],
+        "ranges" => Dict("k" => Dict("from" => "cells")), "expr" => body
+    )
+    prior = jop("ifelse", jop("==", "k", 1), 0, jidx("V", jop("-", "k", 1)))
+    addend = jop("ifelse", jop("<", "k", 3), jidx("Q", "k"), 0)
+    doc = Dict{String, Any}(
+        "esm" => "2.0.0", "metadata" => Dict("name" => "guarded_sweep_producer"),
+        "index_sets" => Dict("cells" => Dict("kind" => "interval", "size" => 3)),
+        "models" => Dict("M" => Dict(
+            "variables" => Dict(
+                "p" => Dict("type" => "parameter", "shape" => ["cells"], "default" => [3, 5, 7]),
+                "Q" => Dict("type" => "unknown", "shape" => ["cells"]),
+                "V" => Dict("type" => "unknown", "shape" => ["cells"])
+            ),
+            "equations" => [
+                Dict("lhs" => "Q", "rhs" => faq(jop("+", "t", jidx("p", jop("+", "k", 1))))),
+                Dict("lhs" => "V", "rhs" => faq(jop("+", prior, addend))),
+            ]
+        ))
+    )
+    prob = esm_problem(doc, (0.0, 1.0); compiler = :interpreter)
+    @test observed_field(prob, "V") == [5.0, 12.0, 12.0]
+end
+
 # The fixtures whose conforming outcome is the fault (CONFORMANCE_SPEC §5.19.4):
 # the recurrence manifest's `expected_fault` entries.
 const _RS_MANIFEST = JSON3.read(

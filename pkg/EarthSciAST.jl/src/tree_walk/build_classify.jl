@@ -306,6 +306,30 @@ end
 # observed's own "no region covers ⇒ 0" default.
 _array_obs_inline_forced() = _compiler_plan_now().name === :interpreter
 
+# Inspect the cell expression, preserving the lazy paths the per-cell
+# interpreter follows. Nested contractions and regions can skip terms.
+function _recur_unconditional_reads!(names, body::ASTExpr)
+    if body isa OpExpr && body.op == "faq"
+        body.filter === nothing && body.join === nothing || return nothing
+        body = body.expr_body
+    end
+    seen = Base.IdSet{OpExpr}()
+    function visit(e)
+        if e isa VarExpr
+            push!(names, e.name)
+        elseif e isa OpExpr && !(e in seen)
+            push!(seen, e)
+            _is_self_indexed_op(e.op) && e.op != "index" && return nothing
+            for (i, arg) in enumerate(e.args)
+                _cse_arg_conditional(e.op, i) || visit(arg)
+            end
+        end
+        return nothing
+    end
+    visit(body)
+    return nothing
+end
+
 # Candidate set: the promoted array observeds (post cadence cut) that are not
 # read by a discrete-cadence fill. `discrete_defs_refs` is the set of names
 # reachable from the discrete fills through the observed definitions.
@@ -368,7 +392,12 @@ function _collect_materialized_array_obs(
             n = pop!(frontier)
             n in live && continue
             push!(live, n)
-            haskey(defs, n) && seed(defs[n])
+            haskey(defs, n) || continue
+            if inline
+                _recur_unconditional_reads!(frontier, defs[n])
+            else
+                seed(defs[n])
+            end
         end
     end
     out = Set{String}()
