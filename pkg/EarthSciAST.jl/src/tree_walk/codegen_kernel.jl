@@ -258,6 +258,7 @@ mutable struct _CGFunction
     # tables with equal entries, by object and by content.
     tblid::IdDict{Any, Int}
     tblcontent::Dict{Any, Int}
+    periodic_tables::IdDict{Vector{Float64}, Vector{Float64}}
     # Per emitted call function: the literal tables its body reads (a
     # `_ConstGatherArray`, its own or a nested call's), in the order of its
     # trailing parameters; a call site passes each (`_cg_emit_call`).
@@ -269,7 +270,8 @@ _CGFunction(budget::Int, shared_cache::Union{Nothing, _CSECache} = nothing; nst:
     _CGSlotSpace(nst), _CGNest(), _CGKernelTx(_CGMark(0, 0, 0, 0, 0), Dict{String, Symbol}()),
     IdDict{Any, Tuple{Symbol, Int, Expr}}(),
     IdDict{Any, Tuple{Vector{Tuple{Int, Int, Int}}, Vector{Int}}}(), Dict{Symbol, Int}(),
-    IdDict{Any, Int}(), Dict{Any, Int}(), IdDict{Any, Vector{Any}}()
+    IdDict{Any, Int}(), Dict{Any, Int}(),
+    IdDict{Vector{Float64}, Vector{Float64}}(), IdDict{Any, Vector{Any}}()
 )
 
 # The emitted size of `ex` as LLVM sees it: a call of an inlined helper counts
@@ -662,6 +664,29 @@ end
 _cg_uread(side::Symbol, i) =
     side === :s ? :(_cg_bufS(u)[$i]) : side === :o ? :(_cg_oview(u)[$i]) : :(u[$i])
 
+# A large frozen table can repeat a short block. Keep the block in the native
+# program and mask the linear index so the hot loop streams only state/output.
+# Compare bits so a signed zero or a distinct NaN still prevents folding.
+function _cg_periodic_table(arr::Vector{Float64})
+    n = length(arr)
+    n >= 512 || return arr
+    bits = reinterpret(UInt64, arr)
+    # Every eligible period divides the largest one. Verify that period once
+    # across the table, then find the smallest period within its first block.
+    largest = min(256, prevpow(2, n ÷ 8))
+    mask = largest - 1
+    matches(i) = @inbounds bits[i] == bits[((i - 1) & mask) + 1]
+    matches(largest + 1) && matches(n ÷ 2) && matches(n) || return arr
+    all(matches, (largest + 1):n) || return arr
+    period = largest
+    while period > 1
+        half = period ÷ 2
+        all(i -> bits[i] == bits[i + half], 1:half) || break
+        period = half
+    end
+    return arr[1:period]
+end
+
 # ---- One access descriptor → one indexing expression (mirrors `_fetch`) -----
 # `key` identifies the descriptor (its table and position) for `_cg_geo!`.
 function _cg_fetch(ctx::_CGFunction, kc::_CGKernCtx, a::_AccDesc, key = nothing)
@@ -674,16 +699,18 @@ function _cg_fetch(ctx::_CGFunction, kc::_CGKernCtx, a::_AccDesc, key = nothing)
     elseif k === _AK_CONST_BOX || k === _AK_FORCING_BOX
         # FORCING_BOX's arr is the aliased LIVE buffer — passing the reference
         # through `tabs` keeps every in-place refresh visible.
-        return :(
-            $(_cg_tab!(ctx, a.arr))[
-                $(
-                    _cg_boxaddr(
-                        ctx, kc, a.s1, a.s2, a.s3, a.off,
-                        a.sx, key
-                    )
-                ),
-            ]
-        )
+        arr = a.arr
+        addr = _cg_boxaddr(ctx, kc, a.s1, a.s2, a.s3, a.off, a.sx, key)
+        # Tiled builds share code and must use the same indexing form even
+        # when an individual tile's table happens to repeat.
+        if k === _AK_CONST_BOX && length(arr) >= 512 && !_range_shared_code(_range_spec_now())
+            compact = get!(() -> _cg_periodic_table(arr), ctx.periodic_tables, arr)
+            if compact !== arr
+                mask = length(compact) - 1
+                return :($(_cg_tabh!(ctx, compact))[(($addr - 1) & $mask) + 1])
+            end
+        end
+        return :($(_cg_tab!(ctx, arr))[$addr])
     elseif k === _AK_STATE_FIXED
         return _cg_uread(_cg_side(ctx, kc, a), _cg_geo!(ctx, a.idx, _cg_gkey(key, :idx)))
     elseif k === _AK_LOOP_IDX
