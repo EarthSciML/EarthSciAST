@@ -21,17 +21,26 @@
 //! gather runs changes.
 
 use super::ir::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// How much larger the broadcast box must be than its source to move.
 pub(super) const MIN_BROADCAST_RATIO: usize = 4;
+
+/// The cadence and output slot of a gather before it was sunk.
+#[derive(Clone, Copy)]
+pub(super) struct BroadcastOrigin {
+    pub(super) cadence: Cadence,
+    pub(super) out: SlotId,
+}
 
 /// Move every CONST or SEGMENT broadcast gather only the CONTINUOUS section
 /// reads, and only by readers whose fused group takes it in, to just before
 /// its first reader, one copy for the derivative path
 /// and one for the output-only work (module docs). Runs after
 /// [`super::prune::split_output_only`], whose split it keeps.
-pub(super) fn sink_const_broadcasts(prog: &mut TapeProgram) -> HashMap<SlotId, Cadence> {
+pub(super) fn sink_const_broadcasts(
+    prog: &mut TapeProgram,
+) -> HashMap<SlotId, BroadcastOrigin> {
     let mut origins = HashMap::new();
     let cont = prog.section_range(Cadence::Continuous);
     if cont.is_empty() || cont.start == 0 {
@@ -76,8 +85,11 @@ pub(super) fn sink_const_broadcasts(prog: &mut TapeProgram) -> HashMap<SlotId, C
         }
         let (head, tail): (Vec<usize>, Vec<usize>) =
             rs.iter().map(|&r| r as usize).partition(|&r| r < bound);
-        let cadence = prog.section_of(i);
-        origins.insert(out, cadence);
+        let origin = BroadcastOrigin {
+            cadence: prog.section_of(i),
+            out,
+        };
+        origins.insert(out, origin);
         moved[i] = true;
         match (head.first(), tail.first()) {
             (Some(&h), Some(&t)) => {
@@ -85,7 +97,7 @@ pub(super) fn sink_const_broadcasts(prog: &mut TapeProgram) -> HashMap<SlotId, C
                 let o2 = prog.tables.slots.len() as SlotId;
                 prog.tables.slots.push(prog.tables.slots[o].clone());
                 place[t].push((i, o2));
-                origins.insert(o2, cadence);
+                origins.insert(o2, origin);
                 renames.extend(tail.iter().map(|&r| (r, out, o2)));
             }
             (Some(&h), None) => place[h].push((i, out)),
@@ -135,30 +147,58 @@ pub(super) fn sink_const_broadcasts(prog: &mut TapeProgram) -> HashMap<SlotId, C
 /// definition ran there and no reader in that section could use the slot.
 pub(super) fn restore_unfused_broadcasts(
     prog: &mut TapeProgram,
-    origins: &HashMap<SlotId, Cadence>,
+    origins: &HashMap<SlotId, BroadcastOrigin>,
 ) {
     if origins.is_empty() {
         return;
     }
     let mut edits = Vec::new();
     let mut restored = [Vec::new(), Vec::new()];
+    let mut restored_slots = HashSet::new();
+    let mut aliases = HashMap::new();
     for i in prog.section_range(Cadence::Continuous) {
-        let Instr::Gather { out, .. } = prog.instrs[i] else {
+        let Instr::Gather { out, src, plan } = prog.instrs[i] else {
             continue;
         };
-        let Some(&cadence) = origins.get(&out) else {
+        let Some(origin) = origins.get(&out) else {
             continue;
         };
-        prog.tables.slots[out as usize].cadence = cadence;
-        restored[cadence as usize].push((
-            prog.instrs[i].clone(),
-            prog.provenance[i],
-            prog.precision.get(i).copied(),
-        ));
+        if out != origin.out {
+            aliases.insert(out, origin.out);
+        }
         edits.push((i..i + 1, Vec::new()));
+        if restored_slots.insert(origin.out) {
+            prog.tables.slots[origin.out as usize].cadence = origin.cadence;
+            restored[origin.cadence as usize].push((
+                Instr::Gather {
+                    out: origin.out,
+                    src,
+                    plan,
+                },
+                prog.provenance[i],
+                prog.precision.get(i).copied(),
+            ));
+        }
     }
     if edits.is_empty() {
         return;
+    }
+    // A clone surviving in either partition reads from the one setup buffer.
+    // The original slot had no exports (exported gathers are never sunk).
+    if !aliases.is_empty() {
+        let du = DefUse::of(prog);
+        let readers: HashSet<_> = aliases
+            .keys()
+            .flat_map(|&slot| du.readers[slot as usize].iter().copied())
+            .collect();
+        let (instrs, mut tables) = prog.instrs_and_tables_mut();
+        for i in readers {
+            instrs[i as usize].for_each_read_mut(&mut tables, |slot| {
+                if let Some(&out) = aliases.get(slot) {
+                    *slot = out;
+                }
+            });
+        }
     }
     prog.splice(edits);
     for (cadence, items) in [Cadence::Const, Cadence::Segment].into_iter().zip(restored) {
