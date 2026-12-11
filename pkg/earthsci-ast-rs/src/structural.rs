@@ -3930,9 +3930,9 @@ fn check_ragged_gathers(
         {
             return true;
         }
-        let mut ranges: Vec<_> = ranges.iter().collect();
-        ranges.sort_by_key(|(sym, _)| *sym);
-        for (sym, range) in ranges {
+        let mut range_entries: Vec<_> = ranges.iter().collect();
+        range_entries.sort_by_key(|(sym, _)| *sym);
+        for (sym, range) in range_entries {
             let crate::types::RangeSpec::IndexSetRef { from, of } = range else {
                 continue;
             };
