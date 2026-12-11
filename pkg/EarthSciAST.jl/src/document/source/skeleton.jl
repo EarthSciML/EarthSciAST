@@ -197,6 +197,7 @@ const COMP_EXPR_PATHS = Vector{Any}[
     Any["parameters", ANY, "update", ELEM, "expression"],
     Any["parameters", ANY, "update", ELEM, "from", "unit_conversion"],
     Any["parameters", ANY, "update", ELEM, "when"],
+    Any["tests", ANY, "assertions", ANY, "expression"],
     Any["tests", ANY, "assertions", ANY, "reference"],
     Any["variables", ANY, "update", "expression"],
     Any["variables", ANY, "update", "from", "unit_conversion"],

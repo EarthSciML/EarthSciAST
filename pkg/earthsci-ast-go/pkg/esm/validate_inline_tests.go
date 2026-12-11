@@ -274,6 +274,9 @@ func (s *structuralScan) checkInlineTests(tests []Test, componentPath, owner str
 			}
 		}
 		for ai, assertion := range test.Assertions {
+			if assertion.Expression != nil {
+				continue
+			}
 			bare, isElement := stripElementSuffix(assertion.Variable)
 			pointer := fmt.Sprintf("%s/assertions/%d", base, ai)
 			if referenceMentionsTime(assertion.Reference, s.indep) {

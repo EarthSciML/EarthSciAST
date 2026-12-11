@@ -362,7 +362,7 @@ end
 const _REFERENCE_CHECKED_SITES = (
     :equation_lhs, :equation_rhs, :initialization_lhs, :initialization_rhs,
     :constraint_lhs, :constraint_rhs, :guess, :update_when, :update_expression,
-    :event_condition, :event_trigger, :affect, :affect_neg, :test_reference,
+    :event_condition, :event_trigger, :affect, :affect_neg, :test_reference, :test_expression,
 )
 
 """

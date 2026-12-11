@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import datetime as _dt
 from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
 from typing import Any, Callable
 
 import numpy as np
@@ -301,6 +302,7 @@ class SegmentedSeed:
 
     loader_arrays: dict[str, np.ndarray]
     refresh_fn: Callable[[float], None]
+    refreshable_inputs: frozenset[str]
     seg_ends: list[float]
     build: _NumpyRhsBuild
     static_cache: dict[str, Any]
@@ -317,6 +319,8 @@ def _seed_first_segment(
     refresh_fn: Callable[[float], None],
     seg_ends: list[float],
     static_cache: dict[str, Any] | None,
+    refreshable_inputs: frozenset[str],
+    const_array_boundaries: Mapping[str, Sequence[str]] | None = None,
 ) -> SegmentedSeed:
     """Build the FIRST cadence segment, and keep it for the run.
 
@@ -351,11 +355,14 @@ def _seed_first_segment(
         # Segment 0's initial state is the run's: its `ic` right-hand sides read
         # `t` and the data refreshed above at t0 (esm-spec §11.4.2).
         start_time=t0,
+        refreshable_inputs=refreshable_inputs,
+        const_array_boundaries=const_array_boundaries,
     )
     exercise_every_evaluation(flat, build, t0)
     return SegmentedSeed(
         loader_arrays=loader_arrays,
         refresh_fn=refresh_fn,
+        refreshable_inputs=refreshable_inputs,
         seg_ends=list(seg_ends),
         build=build,
         static_cache=static_cache,
@@ -378,6 +385,8 @@ def _run_cadence_segmented_solve(
     maxiters: int | None = None,
     static_cache: dict[str, Any] | None = None,
     seed: SegmentedSeed | None = None,
+    refreshable_inputs: frozenset[str] = frozenset(),
+    const_array_boundaries: Mapping[str, Sequence[str]] | None = None,
     output_times: np.ndarray | None = None,
 ) -> Solution:
     """The ONE discrete-cadence segmented solve — both the ``providers=`` seam
@@ -410,6 +419,7 @@ def _run_cadence_segmented_solve(
     observed_chunks: list[dict[str, np.ndarray]] = []
     nfev = njev = nlu = 0
     last_message = ""
+    retcode = ReturnCode.Success
     # Persist the loader-INVARIANT build products (join-key bins + the const regrid
     # GEOMETRY A_ij/A_j/W_ij) across segment rebuilds: only the loader-VOLATILE
     # observeds (the regrid APPLY W·field) change per segment, so the expensive
@@ -447,12 +457,14 @@ def _run_cadence_segmented_solve(
                 # start: there the data was just refreshed at t0, and `t` is t0
                 # (esm-spec §11.4.2). A later segment continues from the state.
                 start_time=t_current,
+                refreshable_inputs=refreshable_inputs,
+                const_array_boundaries=const_array_boundaries,
             )
         if seg_idx == 0:
             y_current = build.y0
             elem_names = _element_names(build.state_names, build.shapes)
             if inspect is not None:
-                _fill_build_inspection(inspect, flat, build, t0, loader_arrays=loader_arrays)
+                _fill_build_inspection(inspect, flat, build, t0, loader_arrays=build.input_arrays)
         sol = solve_ivp(
             fun=_limit_iters(build.rhs_function, maxiters),
             t_span=(t_current, seg_end),
@@ -466,36 +478,42 @@ def _run_cadence_segmented_solve(
         njev += int(sol.njev)
         nlu += int(sol.nlu)
         last_message = sol.message
-        if not sol.success:
-            return _failure_result(
-                f"Simulation failed in cadence segment [{t_current}, {seg_end}]: {sol.message}",
-                nfev=nfev,
-                njev=njev,
-                nlu=nlu,
-            )
         # Use the refreshed model's value at a shared seam. The state is
         # continuous, but observations of discrete inputs can jump there.
-        last_segment = seg_idx + 1 == len(seg_ends)
+        last_segment = not sol.success or seg_idx + 1 == len(seg_ends)
+        reached_end = seg_end if sol.success else float(sol.t[-1])
         if output_times is None:
-            seg_t, seg_y = _densify_solution(sol, (t_current, seg_end), min_points=per_seg_pts)
+            seg_t, seg_y = _densify_solution(
+                sol, (t_current, seg_end), min_points=per_seg_pts, densify_partial=True
+            )
             if not last_segment:
                 seg_t = seg_t[:-1]
                 seg_y = seg_y[:, :-1]
         else:
-            before_end = output_times <= seg_end if last_segment else output_times < seg_end
+            before_end = output_times <= reached_end if last_segment else output_times < reached_end
             times = [output_times[(output_times >= t_current) & before_end]]
             # Keep the run endpoints for existing out-of-span saveat requests.
             if seg_idx == 0:
                 times.append(np.asarray([t0]))
             if last_segment:
-                times.append(np.asarray([seg_end]))
+                times.append(np.asarray([reached_end]))
             seg_t = np.unique(np.concatenate(times))
-            seg_y = sol.sol(seg_t) if seg_t.size else sol.y[:, :0]
+            if sol.sol is None:
+                keep = np.isin(sol.t, seg_t)
+                seg_t, seg_y = sol.t[keep], sol.y[:, keep]
+            else:
+                seg_y = sol.sol(seg_t) if seg_t.size else sol.y[:, :0]
         if seg_t.size:
             t_chunks.append(seg_t)
             y_chunks.append(seg_y)
             observed_names, observed_rows = _observed_trajectory(flat, build, seg_t, seg_y)
             observed_chunks.append(dict(zip(observed_names, observed_rows)))
+        if not sol.success:
+            retcode = ReturnCode.Failure
+            last_message = (
+                f"Simulation failed in cadence segment [{t_current}, {seg_end}]: {sol.message}"
+            )
+            break
         t_current = seg_end
         y_current = sol.y[:, -1]
 
@@ -512,7 +530,7 @@ def _run_cadence_segmented_solve(
         t=np.concatenate(t_chunks),
         y=y_out,
         vars=[*elem_names, *names],
-        retcode=ReturnCode.Success,
+        retcode=retcode,
         message=last_message,
         nfev=nfev,
         njev=njev,
@@ -533,6 +551,7 @@ def _simulate_with_loaders(
     maxiters: int | None = None,
     static_cache: dict[str, Any] | None = None,
     seed_only: bool = False,
+    const_array_boundaries: Mapping[str, Sequence[str]] | None = None,
     seed: SegmentedSeed | None = None,
     output_times: np.ndarray | None = None,
 ) -> Solution | None:
@@ -599,6 +618,8 @@ def _simulate_with_loaders(
                 maxiters=maxiters,
                 static_cache=seed.static_cache,
                 seed=seed,
+                refreshable_inputs=seed.refreshable_inputs,
+                const_array_boundaries=const_array_boundaries,
                 output_times=output_times,
             )
         except UnsupportedDimensionalityError:
@@ -613,6 +634,7 @@ def _simulate_with_loaders(
 
         const_fields = [f for f in flat.loader_fields if f.cadence == "const"]
         discrete_fields = [f for f in flat.loader_fields if f.cadence != "const"]
+        refreshable_inputs = frozenset(f.name for f in discrete_fields)
 
         # The shared registry the RHS reads each step. Mutated in place (never
         # rebound) so every per-step EvalContext sees the current segment's data.
@@ -721,6 +743,8 @@ def _simulate_with_loaders(
                 _refresh_discrete,
                 seg_ends,
                 static_cache,
+                refreshable_inputs,
+                const_array_boundaries,
             )
 
         # One segmented driver for both loader seams: `_seed()` above already
@@ -740,6 +764,8 @@ def _simulate_with_loaders(
             _refresh_discrete,
             maxiters=maxiters,
             static_cache=static_cache,
+            refreshable_inputs=refreshable_inputs,
+            const_array_boundaries=const_array_boundaries,
             output_times=output_times,
         )
 
@@ -882,6 +908,7 @@ def _simulate_with_discrete_providers(
     maxiters: int | None = None,
     static_cache: dict[str, Any] | None = None,
     seed_only: bool = False,
+    const_array_boundaries: Mapping[str, Sequence[str]] | None = None,
     seed: SegmentedSeed | None = None,
     output_times: np.ndarray | None = None,
 ) -> Solution | None:
@@ -928,6 +955,8 @@ def _simulate_with_discrete_providers(
                 maxiters=maxiters,
                 static_cache=seed.static_cache,
                 seed=seed,
+                refreshable_inputs=seed.refreshable_inputs,
+                const_array_boundaries=const_array_boundaries,
                 output_times=output_times,
             )
         except UnsupportedDimensionalityError:
@@ -941,6 +970,7 @@ def _simulate_with_discrete_providers(
         t0, t1 = float(tspan[0]), float(tspan[1])
 
         discrete_names = [n for n, p in providers.items() if _provider_is_discrete(p)]
+        refreshable_inputs = frozenset(discrete_names)
         const_names = [n for n in providers if n not in discrete_names]
 
         # Sim-clock ↔ datetime epoch. Prefer the run domain's reference_time
@@ -1008,6 +1038,8 @@ def _simulate_with_discrete_providers(
                 _refresh_discrete,
                 seg_ends,
                 static_cache,
+                refreshable_inputs,
+                const_array_boundaries,
             )
 
         return _run_cadence_segmented_solve(
@@ -1024,6 +1056,8 @@ def _simulate_with_discrete_providers(
             inspect,
             maxiters=maxiters,
             static_cache=static_cache,
+            refreshable_inputs=refreshable_inputs,
+            const_array_boundaries=const_array_boundaries,
             output_times=output_times,
         )
 

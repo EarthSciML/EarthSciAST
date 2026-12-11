@@ -1,0 +1,286 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "Autocatalysis",
+    "description": "A + B → 2B with B(0)=0.01. The invariant is A+B=1.01; the analytic decay is A(t)=1.01/(1+exp(k*1.01*t)/100)."
+  },
+  "models": {
+    "Autocatalysis": {
+      "variables": {
+        "A": {
+          "type": "unknown",
+          "units": "1",
+          "default": 1
+        },
+        "B": {
+          "type": "unknown",
+          "units": "1",
+          "default": 0.01
+        },
+        "k": {
+          "type": "parameter",
+          "units": "1/s",
+          "default": 1
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "A"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "-",
+            "args": [
+              {
+                "op": "*",
+                "args": [
+                  "k",
+                  "A",
+                  "B"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "B"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              "k",
+              "A",
+              "B"
+            ]
+          }
+        }
+      ],
+      "tolerance": {
+        "rel": 2e-06,
+        "abs": 1e-09
+      },
+      "tests": [
+        {
+          "id": "k_1",
+          "time_span": {
+            "start": 0,
+            "end": 10
+          },
+          "assertions": [
+            {"variable": "A", "time": 0.0, "expected": 1.0},
+            {"variable": "B", "time": 0.0, "expected": 0.010000000000000009},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 0.0, "expected": 1.01, "tolerance": {"rel": 0, "abs": 1e-08}},
+            {"variable": "A", "time": 0.5, "expected": 0.9935372319265888},
+            {"variable": "B", "time": 0.5, "expected": 0.016462768073411183},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 0.5, "expected": 1.01, "tolerance": {"rel": 0, "abs": 1e-08}},
+            {"variable": "A", "time": 1.0, "expected": 0.9830104549706048},
+            {"variable": "B", "time": 1.0, "expected": 0.026989545029395212},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 1.0, "expected": 1.01, "tolerance": {"rel": 0, "abs": 1e-08}},
+            {"variable": "A", "time": 1.5, "expected": 0.9660503034011133},
+            {"variable": "B", "time": 1.5, "expected": 0.0439496965988867},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 1.5, "expected": 1.01, "tolerance": {"rel": 0, "abs": 1e-08}},
+            {"variable": "A", "time": 2.0, "expected": 0.9392000485622658},
+            {"variable": "B", "time": 2.0, "expected": 0.07079995143773421},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 2.0, "expected": 1.01, "tolerance": {"rel": 0, "abs": 1e-08}},
+            {"variable": "A", "time": 2.5, "expected": 0.897850441703042},
+            {"variable": "B", "time": 2.5, "expected": 0.11214955829695805},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 2.5, "expected": 1.01, "tolerance": {"rel": 0, "abs": 1e-08}},
+            {"variable": "A", "time": 3.0, "expected": 0.8368046046556904},
+            {"variable": "B", "time": 3.0, "expected": 0.1731953953443096},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 3.0, "expected": 1.01, "tolerance": {"rel": 0, "abs": 1e-08}},
+            {"variable": "A", "time": 3.5, "expected": 0.7520755719407864},
+            {"variable": "B", "time": 3.5, "expected": 0.25792442805921356},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 3.5, "expected": 1.01, "tolerance": {"rel": 0, "abs": 1e-08}},
+            {"variable": "A", "time": 4.0, "expected": 0.6440244552873537},
+            {"variable": "B", "time": 4.0, "expected": 0.36597554471264626},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 4.0, "expected": 1.01, "tolerance": {"rel": 0, "abs": 1e-08}},
+            {"variable": "A", "time": 4.5, "expected": 0.5201883898363543},
+            {"variable": "B", "time": 4.5, "expected": 0.4898116101636457},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 4.5, "expected": 1.01, "tolerance": {"rel": 0, "abs": 1e-08}},
+            {"variable": "A", "time": 5.0, "expected": 0.3944966321709912},
+            {"variable": "B", "time": 5.0, "expected": 0.6155033678290088},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 5.0, "expected": 1.01, "tolerance": {"rel": 0, "abs": 1e-08}},
+            {"variable": "A", "time": 5.5, "expected": 0.28170823953243884},
+            {"variable": "B", "time": 5.5, "expected": 0.7282917604675612},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 5.5, "expected": 1.01, "tolerance": {"rel": 0, "abs": 1e-08}},
+            {"variable": "A", "time": 6.0, "expected": 0.19115195929688447},
+            {"variable": "B", "time": 6.0, "expected": 0.8188480407031156},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 6.0, "expected": 1.01, "tolerance": {"rel": 0, "abs": 1e-08}},
+            {"variable": "A", "time": 6.5, "expected": 0.12472032144047289},
+            {"variable": "B", "time": 6.5, "expected": 0.8852796785595272},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 6.5, "expected": 1.01, "tolerance": {"rel": 0, "abs": 1e-08}},
+            {"variable": "A", "time": 7.0, "expected": 0.07914442313067836},
+            {"variable": "B", "time": 7.0, "expected": 0.9308555768693216},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 7.0, "expected": 1.01, "tolerance": {"rel": 0, "abs": 1e-08}},
+            {"variable": "A", "time": 7.5, "expected": 0.04929569958490551},
+            {"variable": "B", "time": 7.5, "expected": 0.9607043004150945},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 7.5, "expected": 1.01, "tolerance": {"rel": 0, "abs": 1e-08}},
+            {"variable": "A", "time": 8.0, "expected": 0.03033731577838967},
+            {"variable": "B", "time": 8.0, "expected": 0.9796626842216103},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 8.0, "expected": 1.01, "tolerance": {"rel": 0, "abs": 1e-08}},
+            {"variable": "A", "time": 8.5, "expected": 0.0185294149447828},
+            {"variable": "B", "time": 8.5, "expected": 0.9914705850552172},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 8.5, "expected": 1.01, "tolerance": {"rel": 0, "abs": 1e-08}},
+            {"variable": "A", "time": 9.0, "expected": 0.011264544301371561},
+            {"variable": "B", "time": 9.0, "expected": 0.9987354556986284},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 9.0, "expected": 1.01, "tolerance": {"rel": 0, "abs": 1e-08}},
+            {"variable": "A", "time": 9.5, "expected": 0.006828411262124644},
+            {"variable": "B", "time": 9.5, "expected": 1.0031715887378754},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 9.5, "expected": 1.01, "tolerance": {"rel": 0, "abs": 1e-08}},
+            {"variable": "A", "time": 10.0, "expected": 0.004132060755953524},
+            {"variable": "B", "time": 10.0, "expected": 1.0058679392440464},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 10.0, "expected": 1.01, "tolerance": {"rel": 0, "abs": 1e-08}}
+          ],
+          "parameter_overrides": {
+            "k": 1
+          }
+        },
+        {
+          "id": "k_2",
+          "time_span": {
+            "start": 0,
+            "end": 10
+          },
+          "assertions": [
+            {"variable": "A", "time": 0.0, "expected": 1.0},
+            {"variable": "B", "time": 0.0, "expected": 0.010000000000000009},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 0.0, "expected": 1.01, "tolerance": {"rel": 0, "abs": 1e-08}},
+            {"variable": "A", "time": 0.25, "expected": 0.9935372319265888},
+            {"variable": "B", "time": 0.25, "expected": 0.016462768073411183},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 0.25, "expected": 1.01, "tolerance": {"rel": 0, "abs": 1e-08}},
+            {"variable": "A", "time": 0.5, "expected": 0.9830104549706048},
+            {"variable": "B", "time": 0.5, "expected": 0.026989545029395212},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 0.5, "expected": 1.01, "tolerance": {"rel": 0, "abs": 1e-08}},
+            {"variable": "A", "time": 0.75, "expected": 0.9660503034011133},
+            {"variable": "B", "time": 0.75, "expected": 0.0439496965988867},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 0.75, "expected": 1.01, "tolerance": {"rel": 0, "abs": 1e-08}},
+            {"variable": "A", "time": 1.0, "expected": 0.9392000485622658},
+            {"variable": "B", "time": 1.0, "expected": 0.07079995143773421},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 1.0, "expected": 1.01, "tolerance": {"rel": 0, "abs": 1e-08}},
+            {"variable": "A", "time": 1.25, "expected": 0.897850441703042},
+            {"variable": "B", "time": 1.25, "expected": 0.11214955829695805},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 1.25, "expected": 1.01, "tolerance": {"rel": 0, "abs": 1e-08}},
+            {"variable": "A", "time": 1.5, "expected": 0.8368046046556904},
+            {"variable": "B", "time": 1.5, "expected": 0.1731953953443096},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 1.5, "expected": 1.01, "tolerance": {"rel": 0, "abs": 1e-08}},
+            {"variable": "A", "time": 1.75, "expected": 0.7520755719407864},
+            {"variable": "B", "time": 1.75, "expected": 0.25792442805921356},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 1.75, "expected": 1.01, "tolerance": {"rel": 0, "abs": 1e-08}},
+            {"variable": "A", "time": 2.0, "expected": 0.6440244552873537},
+            {"variable": "B", "time": 2.0, "expected": 0.36597554471264626},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 2.0, "expected": 1.01, "tolerance": {"rel": 0, "abs": 1e-08}},
+            {"variable": "A", "time": 2.25, "expected": 0.5201883898363543},
+            {"variable": "B", "time": 2.25, "expected": 0.4898116101636457},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 2.25, "expected": 1.01, "tolerance": {"rel": 0, "abs": 1e-08}},
+            {"variable": "A", "time": 2.5, "expected": 0.3944966321709912},
+            {"variable": "B", "time": 2.5, "expected": 0.6155033678290088},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 2.5, "expected": 1.01, "tolerance": {"rel": 0, "abs": 1e-08}},
+            {"variable": "A", "time": 2.75, "expected": 0.28170823953243884},
+            {"variable": "B", "time": 2.75, "expected": 0.7282917604675612},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 2.75, "expected": 1.01, "tolerance": {"rel": 0, "abs": 1e-08}},
+            {"variable": "A", "time": 3.0, "expected": 0.19115195929688447},
+            {"variable": "B", "time": 3.0, "expected": 0.8188480407031156},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 3.0, "expected": 1.01, "tolerance": {"rel": 0, "abs": 1e-08}},
+            {"variable": "A", "time": 3.25, "expected": 0.12472032144047289},
+            {"variable": "B", "time": 3.25, "expected": 0.8852796785595272},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 3.25, "expected": 1.01, "tolerance": {"rel": 0, "abs": 1e-08}},
+            {"variable": "A", "time": 3.5, "expected": 0.07914442313067836},
+            {"variable": "B", "time": 3.5, "expected": 0.9308555768693216},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 3.5, "expected": 1.01, "tolerance": {"rel": 0, "abs": 1e-08}},
+            {"variable": "A", "time": 3.75, "expected": 0.04929569958490551},
+            {"variable": "B", "time": 3.75, "expected": 0.9607043004150945},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 3.75, "expected": 1.01, "tolerance": {"rel": 0, "abs": 1e-08}},
+            {"variable": "A", "time": 4.0, "expected": 0.03033731577838967},
+            {"variable": "B", "time": 4.0, "expected": 0.9796626842216103},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 4.0, "expected": 1.01, "tolerance": {"rel": 0, "abs": 1e-08}},
+            {"variable": "A", "time": 4.25, "expected": 0.0185294149447828},
+            {"variable": "B", "time": 4.25, "expected": 0.9914705850552172},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 4.25, "expected": 1.01, "tolerance": {"rel": 0, "abs": 1e-08}},
+            {"variable": "A", "time": 4.5, "expected": 0.011264544301371561},
+            {"variable": "B", "time": 4.5, "expected": 0.9987354556986284},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 4.5, "expected": 1.01, "tolerance": {"rel": 0, "abs": 1e-08}},
+            {"variable": "A", "time": 4.75, "expected": 0.006828411262124644},
+            {"variable": "B", "time": 4.75, "expected": 1.0031715887378754},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 4.75, "expected": 1.01, "tolerance": {"rel": 0, "abs": 1e-08}},
+            {"variable": "A", "time": 5.0, "expected": 0.004132060755953524},
+            {"variable": "B", "time": 5.0, "expected": 1.0058679392440464},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 5.0, "expected": 1.01, "tolerance": {"rel": 0, "abs": 1e-08}},
+            {"variable": "A", "time": 5.25, "expected": 0.0024977733870751055},
+            {"variable": "B", "time": 5.25, "expected": 1.007502226612925},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 5.25, "expected": 1.01, "tolerance": {"rel": 0, "abs": 1e-08}},
+            {"variable": "A", "time": 5.5, "expected": 0.001508899713463641},
+            {"variable": "B", "time": 5.5, "expected": 1.0084911002865364},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 5.5, "expected": 1.01, "tolerance": {"rel": 0, "abs": 1e-08}},
+            {"variable": "A", "time": 5.75, "expected": 0.0009111691179970596},
+            {"variable": "B", "time": 5.75, "expected": 1.009088830882003},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 5.75, "expected": 1.01, "tolerance": {"rel": 0, "abs": 1e-08}},
+            {"variable": "A", "time": 6.0, "expected": 0.0005500924090030576},
+            {"variable": "B", "time": 6.0, "expected": 1.0094499075909968},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 6.0, "expected": 1.01, "tolerance": {"rel": 0, "abs": 1e-08}},
+            {"variable": "A", "time": 6.25, "expected": 0.0003320555429232198},
+            {"variable": "B", "time": 6.25, "expected": 1.0096679444570769},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 6.25, "expected": 1.01, "tolerance": {"rel": 0, "abs": 1e-08}},
+            {"variable": "A", "time": 6.5, "expected": 0.0002004234976355247},
+            {"variable": "B", "time": 6.5, "expected": 1.0097995765023644},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 6.5, "expected": 1.01, "tolerance": {"rel": 0, "abs": 1e-08}},
+            {"variable": "A", "time": 6.75, "expected": 0.00012096621589141795},
+            {"variable": "B", "time": 6.75, "expected": 1.0098790337841086},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 6.75, "expected": 1.01, "tolerance": {"rel": 0, "abs": 1e-08}},
+            {"variable": "A", "time": 7.0, "expected": 7.300725266468006e-05},
+            {"variable": "B", "time": 7.0, "expected": 1.0099269927473353},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 7.0, "expected": 1.01, "tolerance": {"rel": 0, "abs": 1e-08}},
+            {"variable": "A", "time": 7.25, "expected": 4.4061546849759645e-05},
+            {"variable": "B", "time": 7.25, "expected": 1.0099559384531502},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 7.25, "expected": 1.01, "tolerance": {"rel": 0, "abs": 1e-08}},
+            {"variable": "A", "time": 7.5, "expected": 2.659184914992535e-05},
+            {"variable": "B", "time": 7.5, "expected": 1.00997340815085},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 7.5, "expected": 1.01, "tolerance": {"rel": 0, "abs": 1e-08}},
+            {"variable": "A", "time": 7.75, "expected": 1.6048496755216886e-05},
+            {"variable": "B", "time": 7.75, "expected": 1.0099839515032447},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 7.75, "expected": 1.01, "tolerance": {"rel": 0, "abs": 1e-08}},
+            {"variable": "A", "time": 8.0, "expected": 9.685418288468977e-06},
+            {"variable": "B", "time": 8.0, "expected": 1.0099903145817115},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 8.0, "expected": 1.01, "tolerance": {"rel": 0, "abs": 1e-08}},
+            {"variable": "A", "time": 8.25, "expected": 5.845226162108703e-06},
+            {"variable": "B", "time": 8.25, "expected": 1.0099941547738378},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 8.25, "expected": 1.01, "tolerance": {"rel": 0, "abs": 1e-08}},
+            {"variable": "A", "time": 8.5, "expected": 3.5276346731622693e-06},
+            {"variable": "B", "time": 8.5, "expected": 1.0099964723653267},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 8.5, "expected": 1.01, "tolerance": {"rel": 0, "abs": 1e-08}},
+            {"variable": "A", "time": 8.75, "expected": 2.1289501415765518e-06},
+            {"variable": "B", "time": 8.75, "expected": 1.0099978710498585},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 8.75, "expected": 1.01, "tolerance": {"rel": 0, "abs": 1e-08}},
+            {"variable": "A", "time": 9.0, "expected": 1.2848343540598578e-06},
+            {"variable": "B", "time": 9.0, "expected": 1.009998715165646},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 9.0, "expected": 1.01, "tolerance": {"rel": 0, "abs": 1e-08}},
+            {"variable": "A", "time": 9.25, "expected": 7.754050872786403e-07},
+            {"variable": "B", "time": 9.25, "expected": 1.0099992245949128},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 9.25, "expected": 1.01, "tolerance": {"rel": 0, "abs": 1e-08}},
+            {"variable": "A", "time": 9.5, "expected": 4.679614358345149e-07},
+            {"variable": "B", "time": 9.5, "expected": 1.0099995320385642},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 9.5, "expected": 1.01, "tolerance": {"rel": 0, "abs": 1e-08}},
+            {"variable": "A", "time": 9.75, "expected": 2.8241738749303274e-07},
+            {"variable": "B", "time": 9.75, "expected": 1.0099997175826125},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 9.75, "expected": 1.01, "tolerance": {"rel": 0, "abs": 1e-08}},
+            {"variable": "A", "time": 10.0, "expected": 1.704404868460207e-07},
+            {"variable": "B", "time": 10.0, "expected": 1.0099998295595132},
+            {"expression": {"op": "+", "args": ["A", "B"]}, "time": 10.0, "expected": 1.01, "tolerance": {"rel": 0, "abs": 1e-08}},
+            {"expression": {"op": "<", "args": ["A", 1e-06]}, "time": 10, "expected": 1, "tolerance": {"abs": 0, "rel": 0}}
+          ],
+          "parameter_overrides": {
+            "k": 2
+          }
+        }
+      ]
+    }
+  }
+}

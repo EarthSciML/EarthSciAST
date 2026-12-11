@@ -618,7 +618,7 @@ const RECORD_FIELD_TABLES = (
     ),
     (
         T = :Assertion, fn = :assertion, rows = (
-            (f = :variable, wire = "variable", kind = :string, mode = :req, emit = :always, pos = true),
+            (f = :variable, wire = "variable", kind = :string, mode = :default, default = "", emit = :nonempty, pos = true),
             (f = :time, wire = "time", kind = :float, mode = :req, emit = :always, pos = true),
             (f = :expected, wire = "expected", kind = :float, mode = :req, emit = :always, pos = true),
             (f = :tolerance, wire = "tolerance", kind = :record, of = :tolerance, mode = :opt, emit = :nonnothing),
@@ -631,6 +631,7 @@ const RECORD_FIELD_TABLES = (
                 f = :reference, wire = "reference", kind = :custom, parse_fn = :_coerce_assertion_reference,
                 mode = :opt, emit = :custom, emit_fn = :_emit_assertion_reference,
             ),
+            (f = :expression, wire = "expression", kind = :expr, mode = :opt, emit = :nonnothing),
         ),
     ),
     (

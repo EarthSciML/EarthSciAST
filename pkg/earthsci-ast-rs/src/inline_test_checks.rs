@@ -316,6 +316,9 @@ fn check_tests(
             }
         }
         for (ai, assertion) in test.assertions.iter().enumerate() {
+            if assertion.expression.is_some() {
+                continue;
+            }
             let (bare, is_element) = strip_element_suffix(&assertion.variable);
             let pointer = format!("{base}/assertions/{ai}");
             if let Some(crate::types::AssertionReference::Expression(reference)) =

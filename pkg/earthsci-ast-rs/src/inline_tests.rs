@@ -1392,6 +1392,29 @@ fn resolve_asserted_name<'v>(
     (owner, local)
 }
 
+fn assertion_label(assertion: &crate::types::ModelTestAssertion) -> &str {
+    if assertion.expression.is_some() {
+        "expression"
+    } else {
+        &assertion.variable
+    }
+}
+
+/// Names sampled by an assertion, excluding the expression's own time input.
+fn assertion_targets(assertion: &crate::types::ModelTestAssertion) -> Vec<String> {
+    match &assertion.expression {
+        Some(expr) => {
+            let mut names: Vec<_> = crate::free_variables(expr)
+                .into_iter()
+                .filter(|name| name != "t")
+                .collect();
+            names.sort();
+            names
+        }
+        None => vec![assertion.variable.clone()],
+    }
+}
+
 /// Evaluate one assertion against a solved trajectory; `Err` carries the
 /// reason text (recorded verbatim into the result's `message`). The document
 /// is `view.file`.
@@ -1404,8 +1427,21 @@ fn eval_assertion(
     base_dir: Option<&Path>,
     view: &BuildView<'_>,
 ) -> Result<f64, String> {
-    let file = view.file;
     let ti = time_index(&sol.time, assertion.time)?;
+    if let Some(expression) = &assertion.expression {
+        let mut values = HashMap::from([("t".to_owned(), assertion.time)]);
+        for name in assertion_targets(assertion) {
+            let sample = crate::types::ModelTestAssertion {
+                variable: name.clone(),
+                expression: None,
+                ..assertion.clone()
+            };
+            let value = eval_assertion(sol, &sample, model_name, index_sets, insp, base_dir, view)?;
+            values.insert(name, value);
+        }
+        return crate::evaluate(expression, &values).map_err(|errors| errors.join("; "));
+    }
+    let file = view.file;
     // The asserting component's registry: the references the assertion's
     // own expressions (an analytic `reference`) make resolve against it.
     let operators = component_registry(file, model_name);
@@ -1707,8 +1743,12 @@ fn assertion_observed_requests(
     let mut classes: HashMap<String, Option<crate::classification::Classification>> =
         HashMap::new();
     let mut out: Vec<String> = Vec::new();
-    for a in &t.assertions {
-        let (owner, asserted) = resolve_asserted_name(file, model_name, &a.variable);
+    for (a, target) in t
+        .assertions
+        .iter()
+        .flat_map(|a| assertion_targets(a).into_iter().map(move |name| (a, name)))
+    {
+        let (owner, asserted) = resolve_asserted_name(file, model_name, &target);
         // A `coords` / `reduce` assertion reads a FIELD, a pointwise one a
         // scalar, and a pointwise one on an element name one cell of a field.
         let wants_array = a.coords.is_some() || a.reduce.is_some();
@@ -1787,7 +1827,7 @@ fn push_test_error(
             model: model_name.to_string(),
             test_id: t.id.clone(),
             assertion_idx: i + 1,
-            variable: a.variable.clone(),
+            variable: assertion_label(a).to_owned(),
             time: a.time,
             reduce: a.reduce.clone(),
             expected: a.expected,
@@ -1895,22 +1935,24 @@ fn unevaluable_time_dependent_assertion(
         if (a.time - t0).abs() <= 1e-9 * f64::max(1.0, t0.abs()) {
             continue;
         }
-        let (owner, variable) = resolve_asserted_name(file, model_name, &a.variable);
-        let dependent = per_owner.entry(owner.clone()).or_insert_with(|| {
-            let operators = component_registry(file, &owner);
-            model_at(file, &owner)
-                .map(|m| time_dependent_observeds(m, &operators))
-                .unwrap_or_default()
-        });
-        if dependent.contains(variable) {
-            return Some(format!(
-                "'{}' is a function of `t`, and this document has nothing to integrate: \
-                 its fields were materialized once, at t = {t0}, so this test's assertion \
-                 on it at t = {} cannot be answered. Assert it at t = {t0}, or give the \
-                 model a differential equation so the observed is carried along a \
-                 trajectory (esm-spec §6.6.3; issue #406)",
-                a.variable, a.time
-            ));
+        for target in assertion_targets(a) {
+            let (owner, variable) = resolve_asserted_name(file, model_name, &target);
+            let dependent = per_owner.entry(owner.clone()).or_insert_with(|| {
+                let operators = component_registry(file, &owner);
+                model_at(file, &owner)
+                    .map(|m| time_dependent_observeds(m, &operators))
+                    .unwrap_or_default()
+            });
+            if dependent.contains(asserted_field_name(variable)) {
+                return Some(format!(
+                    "'{}' is a function of `t`, and this document has nothing to integrate: \
+                     its fields were materialized once, at t = {t0}, so this test's assertion \
+                     on it at t = {} cannot be answered. Assert it at t = {t0}, or give the \
+                     model a differential equation so the observed is carried along a \
+                     trajectory (esm-spec §6.6.3; issue #406)",
+                    target, a.time
+                ));
+            }
         }
     }
     None
@@ -1941,22 +1983,24 @@ fn time_pinned_assertion(
         if (a.time - t0).abs() <= 1e-9 * f64::max(1.0, t0.abs()) {
             return None;
         }
-        let (owner, variable) = resolve_asserted_name(file, model_name, &a.variable);
-        let stem = asserted_field_name(variable);
-        let is_pinned = owner_spellings(file, &owner)
-            .iter()
-            .any(|m| pinned.contains(&format!("{m}.{stem}")))
-            || (!owner.contains('.') && pinned.contains(stem));
-        is_pinned.then(|| {
-            format!(
-                "'{}' is a function of `t` through a time-varying data source, and this \
-                 document has nothing to integrate: its fields were materialized once, from \
-                 the record in effect at t = {t0}, so this test's assertion on it at t = {} \
-                 cannot be answered. Assert it at t = {t0}, or give the model a \
-                 differential equation so the data is refreshed along a trajectory \
-                 (esm-spec §6.6.3, §8.5.1)",
-                a.variable, a.time
-            )
+        assertion_targets(a).into_iter().find_map(|target| {
+            let (owner, variable) = resolve_asserted_name(file, model_name, &target);
+            let stem = asserted_field_name(variable);
+            let is_pinned = owner_spellings(file, &owner)
+                .iter()
+                .any(|m| pinned.contains(&format!("{m}.{stem}")))
+                || (!owner.contains('.') && pinned.contains(stem));
+            is_pinned.then(|| {
+                format!(
+                    "'{}' is a function of `t` through a time-varying data source, and this \
+                     document has nothing to integrate: its fields were materialized once, from \
+                     the record in effect at t = {t0}, so this test's assertion on it at t = {} \
+                     cannot be answered. Assert it at t = {t0}, or give the model a \
+                     differential equation so the data is refreshed along a trajectory \
+                     (esm-spec §6.6.3, §8.5.1)",
+                    target, a.time
+                )
+            })
         })
     })
 }
@@ -2711,12 +2755,13 @@ fn asserted_data_fields(
             || k.strip_suffix(a).is_some_and(|h| h.ends_with('.'))
             || a.strip_suffix(k).is_some_and(|h| h.ends_with('.'))
     };
+    let targets: Vec<_> = t.assertions.iter().flat_map(assertion_targets).collect();
     data_fields
         .iter()
         .filter(|(k, _)| {
-            t.assertions
+            targets
                 .iter()
-                .any(|a| names_it(k, asserted_field_name(&a.variable)))
+                .any(|name| names_it(k, asserted_field_name(name)))
         })
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect()
@@ -2798,11 +2843,9 @@ fn run_component_tests(
             let mut retain: Vec<String> = tests
                 .iter()
                 .filter(|u| BuildKey::of(u) == key)
-                .flat_map(|u| {
-                    u.assertions
-                        .iter()
-                        .map(|a| asserted_field_name(&a.variable).to_string())
-                })
+                .flat_map(|u| &u.assertions)
+                .flat_map(assertion_targets)
+                .map(|name| asserted_field_name(&name).to_owned())
                 .collect();
             retain.sort();
             retain.dedup();
@@ -2918,7 +2961,7 @@ fn run_component_tests(
                         Err(crate::simulate::SimulateError::NotDynamic { .. }) => {
                             match unevaluable_time_dependent_assertion(run_file, model_name, t) {
                                 Some(message) => Err(message),
-                                None => Ok(build_only_solution(saveat.clone())),
+                                None => Ok(build_only_solution(static_times.clone())),
                             }
                         }
                         // Nothing to integrate, and no compiled observed graph
@@ -2986,7 +3029,7 @@ fn run_component_tests(
                                 match unevaluable_time_dependent_assertion(run_file, model_name, t)
                                 {
                                     Some(message) => Err(message),
-                                    None => Ok(build_only_solution(saveat)),
+                                    None => Ok(build_only_solution(static_times)),
                                 }
                             }
                         }
@@ -3042,7 +3085,7 @@ fn run_component_tests(
                 model: model_name.to_string(),
                 test_id: t.id.clone(),
                 assertion_idx: i + 1,
-                variable: a.variable.clone(),
+                variable: assertion_label(a).to_owned(),
                 time: a.time,
                 reduce: a.reduce.clone(),
                 expected: a.expected,
@@ -5818,6 +5861,52 @@ mod tests {
         let summary = summarize(&results);
         assert_eq!(results.len(), 1, "{summary:?}");
         assert!(results[0].passed, "{summary:?}");
+    }
+
+    #[test]
+    fn an_expression_retains_a_data_fed_operand() {
+        let mut file = load_string(&data_fed_element_doc().to_string()).expect("doc loads");
+        let model = file.models.as_mut().unwrap().get_mut("M").unwrap();
+        let assertion = &mut model.tests.as_mut().unwrap()[0].assertions[0];
+        assertion.expression = Some(crate::Expr::Variable(std::mem::take(
+            &mut assertion.variable,
+        )));
+        let results = run_inline_tests_with_options(
+            &file,
+            &InlineTestOptions {
+                solve: tight_opts(),
+                providers: Some(data_fed_element_providers()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].actual, Some(5.0), "{:?}", results[0]);
+        assert!(results[0].passed);
+    }
+
+    #[test]
+    fn a_time_only_expression_requires_a_saved_sample() {
+        let doc = json!({
+            "esm": "2.0.0",
+            "metadata": {"name": "time_outside_span"},
+            "models": {"M": {
+                "variables": {"x": {"type": "unknown"}},
+                "equations": [{"lhs": "x", "rhs": 1}],
+                "tests": [{
+                    "id": "time", "time_span": {"start": 0, "end": 1},
+                    "assertions": [{"expression": "t", "time": 2, "expected": 2}]
+                }]
+            }}
+        });
+        let file = load_string(&doc.to_string()).expect("doc loads");
+        let results = run_inline_tests_with_options(&file, &InlineTestOptions::default());
+        assert_eq!(results.len(), 1);
+        assert!(
+            results[0].message.contains("no saved state at t=2"),
+            "{:?}",
+            results[0]
+        );
+        assert!(!results[0].passed);
     }
 
     /// The paths entry ingests a document's data through the providers its

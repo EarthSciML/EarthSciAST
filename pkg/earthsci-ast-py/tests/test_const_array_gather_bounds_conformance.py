@@ -12,6 +12,7 @@ index lies outside its own axis.
 from __future__ import annotations
 
 import json
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import numpy as np
@@ -21,11 +22,14 @@ from earthsci_ast.esm_types import ExprNode
 from earthsci_ast.inline_tests import run_inline_tests
 from earthsci_ast.numpy_codegen import _gather_hoisted, compile_box_body
 from earthsci_ast.numpy_interpreter import (
+    ConstArrayOutOfRangeError,
     EvalContext,
     NumpyInterpreterError,
     _compile_expr,
     eval_expr,
 )
+from earthsci_ast.parse import load_string
+from earthsci_ast.problem import ReturnCode, esm_problem, solve
 
 _ROOT = Path(__file__).resolve().parents[3] / "tests" / "conformance" / "const_array_gather_bounds"
 
@@ -57,6 +61,87 @@ def test_fixture(fixture: dict) -> None:
         assert not r.passed
         assert r.actual is None
         assert fixture["error_code"] in (r.message or ""), r.message
+
+
+class _FixedColumn:
+    def sample(self, t: float) -> np.ndarray:
+        return np.ones(4)
+
+
+class _RefreshedColumn(_FixedColumn):
+    time_origin = datetime(2020, 1, 1, tzinfo=timezone.utc)
+
+    def refresh_times(self) -> list[datetime]:
+        return [self.time_origin + timedelta(seconds=0.5)]
+
+    def refresh(self, when: datetime) -> np.ndarray:
+        return np.full(4, 2.0)
+
+
+def _supplied_column_problem():
+    fixture = _ROOT / "fixtures" / "broadcast_parameter_1d_past_end.esm"
+    doc = json.loads(fixture.read_text())
+    param = doc["models"]["M"]["variables"]["p"]
+    param.pop("default")
+    param["update"] = {"kind": "data", "source": "src", "from": {"file_variable": "p"}}
+    doc["data_sources"] = {
+        "src": {"kind": "static", "source": {"url_template": "unused.parquet"}}
+    }
+    return load_string(json.dumps(doc))
+
+
+@pytest.mark.parametrize("source", ["caller", "provider"])
+def test_fixed_problem_inputs_get_const_bounds(source: str) -> None:
+    file = _supplied_column_problem()
+    if source == "caller":
+        kwargs = {"const_arrays": {"M.p": np.ones(4)}}
+    else:
+        kwargs = {"providers": {"M.p": _FixedColumn()}}
+    with pytest.raises(ConstArrayOutOfRangeError, match=r"E_TREEWALK_CONSTARRAY_OOB.*M\.p"):
+        esm_problem(file, (0.0, 1.0), **kwargs)
+
+
+def test_refreshed_problem_input_is_not_const() -> None:
+    pytest.importorskip("scipy")
+    file = _supplied_column_problem()
+    problem = esm_problem(file, (0.0, 1.0), providers={"M.p": _RefreshedColumn()})
+    result = solve(problem, alg="RK45")
+    assert result.retcode is ReturnCode.Failure
+    assert "E_TREEWALK_CONSTARRAY_OOB" not in result.message
+
+
+@pytest.mark.parametrize("compiler", ["native", "interpreter"])
+@pytest.mark.parametrize(("mode", "want"), [("periodic", 10.0), ("clamp", 40.0)])
+def test_fixed_problem_input_uses_its_declared_boundary(compiler, mode, want):
+    pytest.importorskip("scipy")
+    problem = esm_problem(
+        _supplied_column_problem(),
+        (0.0, 1.0),
+        compiler=compiler,
+        const_arrays={"M.p": np.array([10.0, 20.0, 30.0, 40.0])},
+        const_array_boundaries={"p": [mode]},
+    )
+    result = solve(problem, alg="RK45")
+    assert result.retcode is ReturnCode.Success, result.message
+    slot = next(i for i, name in enumerate(result.vars) if str(name).endswith("u[4]"))
+    assert result.y[slot, -1] == pytest.approx(want)
+
+
+def test_refreshed_input_alias_uses_the_current_segment():
+    from earthsci_ast.flatten import flatten
+    from earthsci_ast.simulation_array import _build_numpy_rhs
+
+    doc = json.loads((_ROOT / "fixtures" / "broadcast_parameter_1d_past_end.esm").read_text())
+    # Use an in-range gather so both scopes can build and exercise the aliases.
+    doc["models"]["M"]["equations"][0]["rhs"]["expr"]["args"][1] = "i"
+    flat = flatten(load_string(json.dumps(doc)))
+    loader_arrays = {"M.p": np.ones(4)}
+    first = _build_numpy_rhs(flat, {}, {}, loader_arrays, refreshable_inputs=frozenset({"M.p"}))
+    loader_arrays["M.p"] = np.full(4, 2.0)
+    second = _build_numpy_rhs(flat, {}, {}, loader_arrays, refreshable_inputs=frozenset({"M.p"}))
+    np.testing.assert_array_equal(first.input_arrays["p"], np.ones(4))
+    np.testing.assert_array_equal(second.input_arrays["p"], np.full(4, 2.0))
+    assert "p" not in second.const_array_names
 
 
 def _ctx(const_names: frozenset[str] = frozenset()) -> EvalContext:

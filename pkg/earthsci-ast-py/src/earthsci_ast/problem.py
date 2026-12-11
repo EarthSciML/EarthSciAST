@@ -48,7 +48,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import os
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
@@ -425,6 +425,8 @@ class EsmProblem:
     #: or ``None`` when the Problem was built without ``strip`` (API_SPEC §5.8,
     #: "Strip and expose").
     stripped: Any = None
+    #: Per-axis gather policies supplied for fixed arrays.
+    const_array_boundaries: Mapping[str, Sequence[str]] = field(default_factory=dict)
 
     def __repr__(self) -> str:  # pragma: no cover - display only
         return (
@@ -461,6 +463,7 @@ def esm_problem(
     base_path: str | None = None,
     sample_time: float | None = None,
     const_arrays: dict[str, Any] | None = None,
+    const_array_boundaries: Mapping[str, Sequence[str]] | None = None,
     cse: bool = True,
     callback: Any = None,
     loader_provider: LoaderProvider | None = None,
@@ -520,6 +523,9 @@ def esm_problem(
         — the start of the run is the moment the build describes.
     const_arrays:
         Extra caller-supplied arrays merged into the build registry.
+    const_array_boundaries:
+        Axis policies for fixed arrays, keyed by their variable names. Each
+        axis accepts `"periodic"`, `"clamp"`, or `"error"` (the default).
     cse:
         Share common subexpressions when lambdifying the rhs / algebraic /
         observed functions. Applies to ``compiler="sympy"`` and to NO other
@@ -621,6 +627,7 @@ def esm_problem(
             base_path=base_path,
             sample_time=sample_time,
             const_arrays=const_arrays,
+            const_array_boundaries=const_array_boundaries,
             cse=cse,
             callback=callback,
             loader_provider=loader_provider,
@@ -647,6 +654,7 @@ def esm_problem(
             base_path=base_path,
             sample_time=sample_time,
             const_arrays=const_arrays,
+            const_array_boundaries=const_array_boundaries,
             cse=cse,
             callback=callback,
             loader_provider=loader_provider,
@@ -739,6 +747,7 @@ def _esm_problem_under(
     base_path: str | None = None,
     sample_time: float | None = None,
     const_arrays: dict[str, Any] | None = None,
+    const_array_boundaries: Mapping[str, Sequence[str]] | None = None,
     cse: bool = True,
     callback: Any = None,
     loader_provider: LoaderProvider | None = None,
@@ -752,6 +761,11 @@ def _esm_problem_under(
     whole function under a ``with``."""
     p = dict(p or {})
     u0 = dict(u0 or {})
+    if const_array_boundaries:
+        for name, axes in const_array_boundaries.items():
+            if isinstance(axes, str) or any(axis not in ("periodic", "clamp", "error") for axis in axes):
+                raise ValueError(f"invalid const-array boundary policies for {name!r}: {axes!r}")
+        const_array_boundaries = {name: tuple(axes) for name, axes in const_array_boundaries.items()}
     tspan = (float(tspan[0]), float(tspan[1]))
     t0 = float(sample_time) if sample_time is not None else float(tspan[0])
 
@@ -1044,6 +1058,7 @@ def _esm_problem_under(
             build_only=True,
             start_time=tspan[0],
             ic_loader_arrays=ic_arrays,
+            const_array_boundaries=const_array_boundaries,
         )
         if inspect is not None:
             _fill_build_inspection(inspect, flat, build, t0, loader_arrays=merged)
@@ -1062,6 +1077,7 @@ def _esm_problem_under(
             build_only=True,
             start_time=tspan[0],
             ic_loader_arrays=ic_arrays,
+            const_array_boundaries=const_array_boundaries,
         )
         if inspect is not None:
             _fill_build_inspection(inspect, flat, build, t0, loader_arrays=merged)
@@ -1128,6 +1144,7 @@ def _esm_problem_under(
             provider_factory=provider_factory,
             discrete_providers=discrete_providers,
             static_cache=static_cache,
+            const_array_boundaries=const_array_boundaries,
         )
         # The seed is where the in-tree default provider actually opens the
         # source. A seed that failed means no array was loaded for the feeds it
@@ -1147,6 +1164,7 @@ def _esm_problem_under(
         scalar_build=scalar_build,
         scalar_build_error=scalar_build_error,
         const_arrays=merged,
+        const_array_boundaries=dict(const_array_boundaries or {}),
         providers=dict(providers) if providers else None,
         gated_provider_keys=sorted(gated),
         doc=doc_for_record,
@@ -1178,6 +1196,7 @@ def _seed_segmented_engine(
     provider_factory: Any,
     discrete_providers: dict[str, Any],
     static_cache: dict[str, Any],
+    const_array_boundaries: Mapping[str, Sequence[str]] | None,
 ) -> tuple[Any, str | None]:
     """Build the first cadence segment at construction, for the compiler's sake.
 
@@ -1203,6 +1222,7 @@ def _seed_segmented_engine(
                 provider_factory=provider_factory,
                 static_cache=static_cache,
                 seed_only=True,
+                const_array_boundaries=const_array_boundaries,
             )
             return seed, None
         seed = _simulate_with_discrete_providers(
@@ -1216,6 +1236,7 @@ def _seed_segmented_engine(
             discrete_providers,
             static_cache=static_cache,
             seed_only=True,
+            const_array_boundaries=const_array_boundaries,
         )
         if isinstance(seed, Solution):
             # The discrete driver reports a failure as a failed Solution rather
@@ -2366,6 +2387,7 @@ def _solve_engine(
             maxiters=maxiters,
             static_cache=prob.static_cache,
             seed=prob.segment_seed,
+            const_array_boundaries=prob.const_array_boundaries,
             output_times=output_times,
         )
         return _with_merged_renames(prob, _finish_segmented(sol, output_times, cb))
@@ -2383,6 +2405,7 @@ def _solve_engine(
             maxiters=maxiters,
             static_cache=prob.static_cache,
             seed=prob.segment_seed,
+            const_array_boundaries=prob.const_array_boundaries,
             output_times=output_times,
         )
         return _with_merged_renames(prob, _finish_segmented(sol, output_times, cb))
@@ -2399,6 +2422,7 @@ def _solve_engine(
                 atol=abstol,
                 loader_arrays=prob.const_arrays,
                 prebuilt=prob.build,
+                const_array_boundaries=prob.const_array_boundaries,
                 maxiters=maxiters,
                 saveat=saveat,
                 callback=cb,
@@ -2445,6 +2469,10 @@ def _with_merged_renames(prob: EsmProblem, sol: Solution) -> Solution:
 def _finish_segmented(sol: Solution, want: np.ndarray | None, cb: Any) -> Solution:
     """Select saved nodes from the stitched trajectory and run the callback."""
     if want is not None and sol.t.size:
+        # A failed segment leaves its accepted prefix. Interpolation
+        # is only defined over that prefix.
+        if sol.retcode is not ReturnCode.Success:
+            want = want[(want >= sol.t[0]) & (want <= sol.t[-1])]
         y = np.empty((sol.y.shape[0], want.size), dtype=float)
         for i, row in enumerate(sol.y):
             y[i] = np.interp(want, sol.t, row)
@@ -2566,6 +2594,7 @@ def remake(
                 sample_time=prob.sample_time,
                 build_only=True,
                 start_time=new_tspan[0],
+                const_array_boundaries=prob.const_array_boundaries,
                 ic_loader_arrays=_ic_start_samples(
                     prob.flat,
                     prob.providers,
@@ -2605,6 +2634,7 @@ def remake(
         scalar_build=scalar_build,
         scalar_build_error=None if scalar_build is not None else prob.scalar_build_error,
         const_arrays=prob.const_arrays,
+        const_array_boundaries=prob.const_array_boundaries,
         providers=prob.providers,
         gated_provider_keys=list(prob.gated_provider_keys),
         doc=prob.doc,

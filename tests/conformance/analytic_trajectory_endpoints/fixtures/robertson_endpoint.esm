@@ -1,0 +1,153 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "Robertson",
+    "description": "Robertson stiff kinetics. Six tabulated sample times from Hairer and Wanner, Solving Ordinary Differential Equations II, Table 1.4. Total mass stays one through the final time."
+  },
+  "solver": {
+    "stiffness": "high",
+    "reltol": 1e-09,
+    "abstol": 1e-14
+  },
+  "models": {
+    "Robertson": {
+      "variables": {
+        "A": {
+          "type": "unknown",
+          "units": "1",
+          "default": 1
+        },
+        "B": {
+          "type": "unknown",
+          "units": "1",
+          "default": 0
+        },
+        "C": {
+          "type": "unknown",
+          "units": "1",
+          "default": 0
+        },
+        "kf": {
+          "type": "parameter",
+          "units": "1/s",
+          "default": 0.04
+        },
+        "kr": {
+          "type": "parameter",
+          "units": "1/s",
+          "default": 10000.0
+        },
+        "kb": {
+          "type": "parameter",
+          "units": "1/s",
+          "default": 30000000.0
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "A"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "-",
+            "args": [
+              {
+                "op": "*",
+                "args": [
+                  "kr",
+                  "B",
+                  "C"
+                ]
+              },
+              {
+                "op": "*",
+                "args": [
+                  "kf",
+                  "A"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "B"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "-",
+            "args": [
+              {
+                "op": "-",
+                "args": [
+                  {
+                    "op": "*",
+                    "args": [
+                      "kf",
+                      "A"
+                    ]
+                  },
+                  {
+                    "op": "*",
+                    "args": [
+                      "kr",
+                      "B",
+                      "C"
+                    ]
+                  }
+                ]
+              },
+              {
+                "op": "*",
+                "args": [
+                  "kb",
+                  "B",
+                  "B"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "C"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              "kb",
+              "B",
+              "B"
+            ]
+          }
+        }
+      ],
+      "tests": [
+        {
+          "id": "long_horizon",
+          "time_span": {
+            "start": 0,
+            "end": 40000000000.0
+          },
+          "assertions": [
+            {"expression": {"op": "+", "args": ["A", "B", "C"]}, "time": 40000000000.0, "expected": 1, "tolerance": {"abs": 1e-06, "rel": 0}},
+            {"expression": {"op": "<", "args": ["A", 1e-06]}, "time": 40000000000.0, "expected": 1, "tolerance": {"abs": 0, "rel": 0}},
+            {"expression": {"op": "<", "args": ["B", 1e-12]}, "time": 40000000000.0, "expected": 1, "tolerance": {"abs": 0, "rel": 0}},
+            {"variable": "C", "time": 40000000000.0, "expected": 1, "tolerance": {"abs": 0, "rel": 0.0001}}
+          ]
+        }
+      ]
+    }
+  }
+}

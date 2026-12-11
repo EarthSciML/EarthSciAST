@@ -2004,7 +2004,13 @@ Non-affine index expressions are legal; it is the author's responsibility to ens
 
 A stencil gather of a **const array** (a pre-computed factor: Fornberg weights, mesh connectivity, or a per-cell metric / geometry array) at an out-of-range index resolves per a declared **per-dimension boundary policy** — `periodic` (wrap, `mod1`), `clamp` (edge-extend), or the `error` default (raise `E_TREEWALK_CONSTARRAY_OOB`). This mirrors the grid periodicity honored by a state-variable gather and is normative across bindings; see `CONFORMANCE_SPEC.md` §5.5.5.
 
-The `index` base is a const array when it is **either** a `const` node written inline (`index({"op": "const", "value": [...]}, k)`) **or** a variable whose defining equation is a `const` node. The two spellings are the same data and gather identically: an inline literal has no declared boundary policy, so an out-of-range index on it raises `E_TREEWALK_CONSTARRAY_OOB` and never reads the zero ghost. Any other array-valued base — a state, an observed computed from other quantities, a `reshape` or `broadcast` result — is not a const array. Each index is checked against **its own** dimension, so `index(A, 4, 1)` on a 3×2 array is out of range even though a flattened offset for it would fall inside the array.
+The `index` base is a const array in the following cases.
+
+- A `const` node is written inline (`index({"op": "const", "value": [...]}, k)`) or defines the named base.
+- The base is a shaped parameter bound to its declared array value or a scalar value broadcast over its shape (§6.3).
+- The base is a fixed problem input. This includes arrays supplied through `const_arrays` and fields materialized from a loader or provider for the whole run. Aliases of a fixed input carry the same boundary policy.
+
+An inline literal has no declared boundary policy, so an out-of-range index raises `E_TREEWALK_CONSTARRAY_OOB`. States, computed array expressions, and fields refreshed during integration use the ordinary gather rules. Each index is checked against its own dimension, so `index(A, 4, 1)` on a 3×2 const array is out of range even when its flattened offset is inside the array.
 
 *Only a read that happens can fault (normative).* An out-of-range const-array read raises `E_TREEWALK_CONSTARRAY_OOB` only for a cell whose evaluation actually takes it. A read in the branch of an `ifelse` that the condition does not select for that cell, or in a `faq` term that the node's `filter` excludes, is never performed and never faults, under every compiler. The same read in a branch or term that IS taken raises the error exactly as an unguarded read does. The guard is how a document says "this neighbour does not exist here" (`ifelse(i > 1, c[i-1], 0)`), so a binding that evaluates both branches eagerly, or every term before filtering, rejects a correct document. See `CONFORMANCE_SPEC.md` §5.5.5.
 
@@ -3851,11 +3857,13 @@ Silently ignoring an unrecognized key is specifically non-conforming. It produce
 
 #### 6.6.3 Assertion Semantics
 
-Each assertion is a per-(variable, time) check against a scalar expected value:
+Each assertion checks a variable or a scalar expression at one sampled time
+against a scalar expected value:
 
 | Field | Required | Description |
 |---|---|---|
-| `variable` | ✓ | Variable or species name. Local names (e.g., `"O3"`) or scoped references (e.g., `"inner.X"`) are both allowed. A scoped reference resolves by the rule the component's own equations use: a dotted name whose head is a subsystem key of the asserting component is relative to it (`inner.X` there is `<component>.inner.X`), and any other dotted name is document-absolute (§4.6). The assertion then reads the component that owns the name — its trajectory row, its field, and the declared shape a `coords` map is checked against — and never another component's, even when only that other component's same-named field was materialized. |
+| `variable` | One of `variable` or `expression` | Variable or species name. Local names (e.g., `"O3"`) or scoped references (e.g., `"inner.X"`) are both allowed. A scoped reference resolves by the rule the component's own equations use: a dotted name whose head is a subsystem key of the asserting component is relative to it (`inner.X` there is `<component>.inner.X`), and any other dotted name is document-absolute (§4.6). The assertion then reads the component that owns the name — its trajectory row, its field, and the declared shape a `coords` map is checked against — and never another component's, even when only that other component's same-named field was materialized. |
+| `expression` | One of `variable` or `expression` | Scalar expression over samples at the assertion time. Each name resolves as it would in a scalar `variable` assertion, with `t` bound to the sample time. `coords`, `reduce` and `reference` apply only to variable assertions. |
 | `time` | ✓ | Simulation time at which to evaluate the assertion; must lie in `[time_span.start, time_span.end]`. |
 | `expected` | ✓ | Expected scalar value (compared within `tolerance`). |
 | `tolerance` | | Per-assertion tolerance override. |
@@ -3863,6 +3871,13 @@ Each assertion is a per-(variable, time) check against a scalar expected value:
 | `reduce` | | PDE only: collapse the spatial field to a scalar before comparison. One of `integral`, `mean`, `max`, `min`, `L2_error`, `Linf_error`. Mutually exclusive with `coords`. |
 
 Assertions are stored **inline** only — there is no file-reference option. Tests should be small (a handful of assertion points), not full reference trajectories.
+
+An expression can sample a conservation invariant without adding an observed
+to the model. For example, use `{"op": "+", "args": ["A", "B"]}` with
+`expected: 1` for a unit total. For an inequality, use
+`{"op": "<", "args": ["A", 1e-6]}` with `expected: 1`, since a true
+comparison evaluates to one. State each sample time where the invariant or
+inequality is to be checked.
 
 **A bare target must be declared.** A validator MUST reject an assertion whose `variable` is a bare name that the asserting component does not declare, with `undefined_variable` at `…/tests/i/assertions/j/variable`. A trailing element suffix (`u[1]`) is removed first. A model declares its `variables`; a reaction system declares its `species` and `parameters`. A dotted `variable` is not checked at validation: it names a declaration in a subsystem or another component, and resolves at run time as a scoped reference (§4.6).
 

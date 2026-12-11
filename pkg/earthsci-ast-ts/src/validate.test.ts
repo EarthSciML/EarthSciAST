@@ -1545,6 +1545,25 @@ describe('observed unknowns: declared units are compared against the computed di
  * loader's `unit_conversion`, and the two coupling expression slots.
  */
 describe('(h) reference integrity covers the non-model expression sites', () => {
+  it('rejects an assertion with two targets even when it has a reduction', () => {
+    const doc = {
+      esm: '2.0.0',
+      metadata: { name: 'mixed_assertion_targets' },
+      models: {
+        M: {
+          variables: { x: { type: 'unknown' } },
+          equations: [{ lhs: 'x', rhs: 1 }],
+          tests: [{
+            id: 'mixed',
+            time_span: { start: 0, end: 1 },
+            assertions: [{ variable: 'x', expression: 1, reduce: 'mean', time: 0, expected: 1 }],
+          }],
+        },
+      },
+    }
+    expect(validateText(JSON.stringify(doc)).schema_errors.length).toBeGreaterThan(0)
+  })
+
   it('reports a dimensional inconsistency inside a reaction rate', () => {
     const result = validateText(
       readFixture('invalid', 'units_reaction_rate_expression_mismatch.esm'),

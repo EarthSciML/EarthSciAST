@@ -329,8 +329,15 @@ impl SuppliedData {
         routed: &HashMap<String, String>,
         ingested: &mut HashMap<String, ArrayD<f64>>,
         retained: &std::collections::HashSet<String>,
-    ) -> Result<(), SimulateError> {
+    ) -> Result<Vec<String>, SimulateError> {
         let forcing = c.forcing_handle();
+        // `bind_providers` has populated only the materialized, fixed inputs.
+        let mut const_names: Vec<String> = forcing
+            .borrow()
+            .iter()
+            .filter(|(_, value)| value.ndim() > 0)
+            .map(|(name, _)| name.clone())
+            .collect();
         for name in c.forcing_names() {
             if forcing.borrow().contains_key(name) {
                 continue;
@@ -360,6 +367,9 @@ impl SuppliedData {
                 } else {
                     ingested.remove(&key).expect("checked above")
                 };
+                if arr.ndim() > 0 {
+                    const_names.push(name.clone());
+                }
                 forcing.borrow_mut().insert(name.clone(), arr);
                 continue;
             }
@@ -370,6 +380,9 @@ impl SuppliedData {
             }
             #[cfg(not(target_arch = "wasm32"))]
             if let Some(arr) = self.forcing_array(name) {
+                if arr.ndim() > 0 {
+                    const_names.push(name.clone());
+                }
                 forcing.borrow_mut().insert(name.clone(), arr);
                 continue;
             }
@@ -402,7 +415,7 @@ impl SuppliedData {
             }
             return Err(missing_data_error(&name, var));
         }
-        Ok(())
+        Ok(const_names)
     }
 
     /// The captured snapshot for forcing name `name`, a compiled name: the one

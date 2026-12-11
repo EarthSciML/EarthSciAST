@@ -2282,6 +2282,16 @@ impl<'o> BuildState<'o> {
     /// and keep the zero-ghost convention.
     fn seal_const_registry(&mut self) {
         self.const_scope = ConstArrayScope::from_names(self.arrays.keys().cloned());
+        self.bind_const_boundaries();
+    }
+
+    fn bind_const_boundaries(&mut self) {
+        let namespace = match &self.spelling {
+            Spelling::ModelLocal(name) => Some(name.as_str()),
+            Spelling::Qualified => None,
+        };
+        self.const_scope
+            .bind_boundaries(&self.opts.problem.const_array_boundaries, namespace);
     }
 
     /// THE FREE-VARIABLE GATE, on this route too (CONFORMANCE_SPEC §5.23).
@@ -2475,6 +2485,7 @@ impl<'o> BuildState<'o> {
             &self.index_sets,
             Some(&self.arrays),
             &params,
+            self.const_scope.boundaries(),
             &self.ops,
         )
         .map_err(|e| stage_err("value invention", e))?;
@@ -2634,7 +2645,9 @@ impl<'o> BuildState<'o> {
             ));
             self.arrays
                 .insert(target.clone(), round_external(&target, arr));
+            self.const_scope.add_fixed_name(target);
         }
+        self.bind_const_boundaries();
         self.report(
             PreparePhase::GatedFetch,
             total_requests,

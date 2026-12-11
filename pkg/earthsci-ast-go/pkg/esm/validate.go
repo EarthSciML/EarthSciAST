@@ -681,6 +681,10 @@ func (s *structuralScan) validateTestRefs(tests []Test, allVars map[string]bool,
 	var referenceScope map[string]bool
 	for i, test := range tests {
 		for j, assertion := range test.Assertions {
+			if assertion.Expression != nil {
+				s.validateExpressionVariables(assertion.Expression, allVars,
+					fmt.Sprintf("%s/tests/%d/assertions/%d/expression", basePath, i, j), componentName)
+			}
 			if assertion.Reference == nil {
 				continue
 			}

@@ -1,0 +1,26 @@
+name: API Surface Counts
+
+on:
+  pull_request:
+    paths:
+      - api-surface.json
+      - scripts/extract-api-surface.py
+      - scripts/gen-api-surface.py
+      - .github/workflows/api-surface-counts.yml
+  push:
+    branches: [main]
+    paths:
+      - api-surface.json
+      - scripts/extract-api-surface.py
+      - scripts/gen-api-surface.py
+      - .github/workflows/api-surface-counts.yml
+
+permissions:
+  contents: read
+
+jobs:
+  counts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: python3 scripts/extract-api-surface.py --check-counts

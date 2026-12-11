@@ -649,13 +649,14 @@ def _parse_assertion(data: dict[str, Any]) -> Assertion:
         else:
             reference = _parse_expression(ref)
     return Assertion(
-        variable=data["variable"],
+        variable=data.get("variable", ""),
         time=float(data["time"]),
         expected=float(data["expected"]),
         tolerance=tol,
         coords=coords,
         reduce=str(reduce_val) if reduce_val is not None else None,
         reference=reference,
+        expression=_parse_expression(data["expression"]) if "expression" in data else None,
     )
 
 

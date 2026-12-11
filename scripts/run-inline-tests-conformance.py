@@ -240,6 +240,14 @@ def _validate_golden_field(path: Path, fid: str, fx: dict) -> None:
     it."""
     g = fx.get("golden")
     fault = fx.get("expected_fault")
+    if "authored_oracle" in fx:
+        oracle = fx["authored_oracle"]
+        if not isinstance(oracle, str) or not oracle.strip() or g is not None or fault is not None:
+            raise ManifestError(
+                f"{path}: fixtures[{fid}].authored_oracle documents the source of "
+                "the expected values and requires a null golden and no expected fault"
+            )
+        return
     if fault is not None:
         # A fault fixture's conforming outcome is the fault itself, so there is
         # no reference number to mint, and nothing to excuse.
@@ -486,7 +494,7 @@ def authored_assertions(manifest_path: Path, fx: dict) -> list[dict]:
                 {
                     "test_id": str(test.get("id")),
                     "assertion_idx": i,
-                    "variable": str(a.get("variable")),
+                    "variable": str(a.get("variable", "expression")),
                     "expected": expected,
                     "rtol": rtol,
                     "atol": atol,
@@ -763,7 +771,7 @@ def compare_fixture(
         return {**record, "status": "fail", "problems": problems}
     record.update({"status": "ok", "outcome": "ran"})
     if golden is None:
-        record["no_golden"] = fx.get("golden_absent_reason")
+        record["no_golden"] = fx.get("authored_oracle") or fx.get("golden_absent_reason")
     if ex is not None:
         # An exclusion that no longer excludes anything is an IMPROVEMENT, and
         # reporting it as a failure would fail the binding that got better. It
@@ -1105,7 +1113,11 @@ def write_golden_mode(args: Any) -> int | None:
             # and the self-test checked that a named exclusion backs the claim
             # (or that the fixture requires a fault, which has no number).
             # Minting is a no-op here, not a failure.
-            why = fx.get("golden_absent_reason") or f"requires the fault {expected_fault_code(fx)}"
+            why = (
+                fx.get("authored_oracle")
+                or fx.get("golden_absent_reason")
+                or f"requires the fault {expected_fault_code(fx)}"
+            )
             print(f"skipped {fx['id']}: {why}")
             continue
         golden, why = mint_golden(fx, payload.get("fixtures", {}).get(fx["id"]))
@@ -1233,7 +1245,7 @@ def self_test(manifest_path: Path) -> int:
             # exist; the manifest validator already required a written reason
             # AND a named exclusion for the reference binding.
             try:
-                authored_assertions(manifest_path, fx)
+                authored = authored_assertions(manifest_path, fx)
             except ManifestError as e:
                 check(False, f"{fid}/document-assertions", str(e))
                 continue
@@ -1241,6 +1253,25 @@ def self_test(manifest_path: Path) -> int:
                 print(
                     f"self-test OK   [{fid}/expected-fault]: every required compiler must "
                     f"decline it with {expected_fault_code(fx)}"
+                )
+                continue
+            if "authored_oracle" in fx:
+                good = {
+                    "assertions": [
+                        {**a, "passed": True, "actual": a["expected"]} for a in authored
+                    ]
+                }
+                args = (None, authored, rtol, atol, "julia", "native")
+                check(
+                    compare_fixture(fx, good, *args)["status"] == "ok",
+                    f"{fid}/authored-oracle",
+                    "an exact answer did not pass the authored oracle",
+                )
+                good["assertions"][0]["actual"] = "NaN"
+                check(
+                    compare_fixture(fx, good, *args)["status"] == "fail",
+                    f"{fid}/authored-oracle-refuses-nan",
+                    "a non-finite answer passed the authored oracle",
                 )
                 continue
             print(

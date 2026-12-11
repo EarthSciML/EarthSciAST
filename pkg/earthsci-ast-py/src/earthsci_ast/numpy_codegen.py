@@ -42,6 +42,7 @@ diffed bitwise on any model by building the same document twice.
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from typing import Any, Callable
 
 import numpy as np
@@ -60,7 +61,7 @@ from .numpy_interpreter import (
     _apply_ifelse,
     _apply_minmax,
     _apply_not,
-    _check_const_gather_bounds,
+    _const_gather_subscripts,
     _compile_expr,
     _const_gather_name,
     _gather_index,
@@ -75,7 +76,10 @@ _MAX_LINES = 20000
 
 
 def _gather_hoisted(
-    arr_val: Any, zi: tuple[np.ndarray, ...], const_name: str | None = None
+    arr_val: Any,
+    zi: tuple[np.ndarray, ...],
+    const_name: str | None = None,
+    boundaries: Mapping[str, Sequence[str]] | None = None,
 ) -> np.ndarray:
     """The vectorized branch of :func:`_gather_index` with the 0-based intp
     index tuple ``zi`` precomputed at codegen time (every subscript was
@@ -86,7 +90,10 @@ def _gather_hoisted(
         # _gather_index's scalar branch with a non-empty subscript list.
         raise NumpyInterpreterError("index applied to scalar value")
     if const_name is not None:
-        _check_const_gather_bounds(arr_val, [z + 1 for z in zi], const_name)
+        idxs = [z + 1 for z in zi]
+        resolved = _const_gather_subscripts(arr_val, idxs, const_name, boundaries)
+        if resolved is not idxs:
+            zi = tuple(np.asarray(z, dtype=np.intp) - 1 for z in resolved)
     if len(zi) != arr_val.ndim:
         raise NumpyInterpreterError(
             f"index got {len(zi)} indices for array of shape {arr_val.shape}"
@@ -267,18 +274,21 @@ class _Emitter:
                         zi.append(z)
                     self.line(
                         f"{var} = _gather_hoisted({self.ref(arr)}, "
-                        f"{self.intern(tuple(zi))}, {cname})"
+                        f"{self.intern(tuple(zi))}, {cname}, ctx.const_array_boundaries)"
                     )
                 else:
                     # All-scalar constant subscripts: the scalar branch (with
                     # its partial-index semantics) is cheap; keep it verbatim.
                     self.line(
                         f"{var} = _gather_index({self.ref(arr)}, "
-                        f"{self.intern(list(vals))}, {cname})"
+                        f"{self.intern(list(vals))}, {cname}, ctx.const_array_boundaries)"
                     )
             else:
                 items = ", ".join(self.ref(p) for p in subs)
-                self.line(f"{var} = _gather_index({self.ref(arr)}, [{items}], {cname})")
+                self.line(
+                    f"{var} = _gather_index({self.ref(arr)}, [{items}], "
+                    f"{cname}, ctx.const_array_boundaries)"
+                )
             return ("dyn", var)
 
         if op in _SCALAR_FUNCS:

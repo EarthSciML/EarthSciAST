@@ -2323,21 +2323,24 @@ def _reaction_system_expression_sites(rs: dict[str, Any], rsname: str):
 
 
 def _test_reference_sites(component: dict[str, Any], location: str):
-    """An inline test's assertion ``reference`` expressions (§6.6), in the
+    """An inline test's assertion expressions (§6.6), in the
     :func:`_model_expression_sites` tuple shape. A test is the same site on a
     reaction system as on a model, so both component kinds share this."""
     for i, t in enumerate(component.get("tests", []) or []):
         if not isinstance(t, dict):
             continue
         for j, a in enumerate(t.get("assertions", []) or []):
-            if isinstance(a, dict) and a.get("reference") is not None:
-                yield (
-                    f"{location}/tests[{i}]/assertions[{j}]/reference",
-                    a["reference"],
-                    True,
-                    "assertion reference expression",
-                    {},
-                )
+            if not isinstance(a, dict):
+                continue
+            for key in ("reference", "expression"):
+                if a.get(key) is not None:
+                    yield (
+                        f"{location}/tests[{i}]/assertions[{j}]/{key}",
+                        a[key],
+                        True,
+                        "assertion reference expression" if key == "reference" else "assertion expression",
+                        {},
+                    )
 
 
 def _component_reference_sites(data: dict[str, Any]):
