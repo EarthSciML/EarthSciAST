@@ -12,9 +12,11 @@
  *   `assertion_rank_mismatch` (§6.6.5).
  */
 
+import { forEachChild, isExprNode } from '../expression.js'
 import { ERROR_CODES } from '../errors.js'
 import { pointerToken } from '../json-pointer.js'
 import type { EsmFile } from '../types.js'
+import { independentVariableName } from './model-checks.js'
 import type { StructuralError } from './types.js'
 
 type JsonObject = Record<string, unknown>
@@ -56,7 +58,7 @@ function targetDeclarations(component: JsonObject, section: Section): Map<string
 }
 
 interface DeclaredNames {
-  names: Set<string>
+  names: Map<string, string[]>
   namespaces: Set<string>
   complete: boolean
 }
@@ -68,15 +70,15 @@ interface DeclaredNames {
  * against, and whether every mount is resolved.
  */
 function declaredOverrideNames(esmFile: EsmFile): DeclaredNames {
-  const out: DeclaredNames = { names: new Set(), namespaces: new Set(), complete: true }
+  const out: DeclaredNames = { names: new Map(), namespaces: new Set(), complete: true }
   const walk = (prefix: string, component: unknown, section: Section): void => {
     if (!isObject(component) || 'ref' in component) {
       out.complete = false
       return
     }
     out.namespaces.add(prefix.slice(prefix.lastIndexOf('.') + 1))
-    for (const name of targetDeclarations(component, section).keys()) {
-      out.names.add(`${prefix}.${name}`)
+    for (const [name, shape] of targetDeclarations(component, section)) {
+      out.names.set(`${prefix}.${name}`, shape)
     }
     for (const [subName, sub] of entries(component.subsystems)) {
       walk(`${prefix}.${subName}`, sub, section)
@@ -107,8 +109,48 @@ function overrideKeyMatches(key: string, declared: DeclaredNames): boolean {
     }
   }
   const tail = `.${key}`
-  for (const name of declared.names) if (name.endsWith(tail)) return true
+  for (const name of declared.names.keys()) if (name.endsWith(tail)) return true
   return false
+}
+
+/** The unambiguous declaration for an override in its owner's scope. */
+function uniqueOverrideTarget(
+  owner: string,
+  key: string,
+  declared: DeclaredNames,
+): string | undefined {
+  for (const exact of [`${owner}.${key}`, key]) {
+    if (declared.names.has(exact)) return exact
+  }
+  const parts = key.split('.')
+  for (let i = 1; i < parts.length; i++) {
+    const suffix = parts.slice(i).join('.')
+    if (declared.names.has(suffix) && parts.slice(0, i).every((p) => declared.namespaces.has(p))) {
+      return suffix
+    }
+  }
+  const matches = [...declared.names.keys()].filter((name) => name.endsWith(`.${key}`))
+  return matches.length === 1 ? matches[0] : undefined
+}
+
+const REFERENCE_MENTIONS_TIME =
+  "inline `reference` mentions `t`, which esm-spec §6.6.5 does not admit: a reference's free variables are the field's dimension names, and its other names are the model's parameters. A reference is evaluated at build time, where the independent variable has no value, so `t` would silently read 0 rather than the asserted time."
+
+function referenceMentionsTime(expr: unknown, independent: string): boolean {
+  if (typeof expr === 'string') return expr === independent
+  if (!isExprNode(expr)) return false
+  if (
+    expr.output_idx?.includes(independent) ||
+    Object.hasOwn(expr.ranges ?? {}, independent) ||
+    expr.var === independent
+  ) {
+    return false
+  }
+  let found = false
+  forEachChild(expr, (child) => {
+    found ||= referenceMentionsTime(child, independent)
+  })
+  return found
 }
 
 /** Suffixes carried by exactly one declared scalar parameter (§6.6.5). */
@@ -150,6 +192,7 @@ export function declaredParameterSuffixes(esmFile: EsmFile): ReadonlySet<string>
 export function validateInlineTests(esmFile: EsmFile): StructuralError[] {
   const errors: StructuralError[] = []
   const declaredNames = declaredOverrideNames(esmFile)
+  const independent = independentVariableName(esmFile)
   const doc = esmFile as unknown as JsonObject
   for (const section of SECTIONS) {
     for (const [componentName, component] of entries(doc[section])) {
@@ -161,15 +204,34 @@ export function validateInlineTests(esmFile: EsmFile): StructuralError[] {
         const base = `/${section}/${componentName}/tests/${ti}`
         if (declaredNames.complete) {
           for (const field of ['initial_conditions', 'parameter_overrides']) {
-            for (const [key] of entries(test[field])) {
+            const overrides = test[field]
+            for (const [key, value] of entries(overrides)) {
               const [bareKey] = stripElementSuffix(key)
+              const path = `${base}/${field}/${pointerToken(key)}`
               if (!overrideKeyMatches(bareKey, declaredNames)) {
                 errors.push({
-                  path: `${base}/${field}/${pointerToken(key)}`,
+                  path,
                   code: ERROR_CODES.UNKNOWN_OVERRIDE_KEY,
                   message: `Override key "${key}" in ${field} matches no declared name`,
                   details: { key, field },
                 })
+              } else if (Array.isArray(value)) {
+                const target = uniqueOverrideTarget(componentName, bareKey, declaredNames)
+                if (
+                  target !== undefined &&
+                  key === bareKey &&
+                  target !== key &&
+                  isObject(overrides) &&
+                  Object.hasOwn(overrides, target)
+                ) continue
+                if (target !== undefined && declaredNames.names.get(target)?.length === 0) {
+                  errors.push({
+                    path,
+                    code: ERROR_CODES.ARRAY_OVERRIDE_WITHOUT_SHAPE,
+                    message: `Inline array override "${key}" in ${field} requires a non-empty shape`,
+                    details: { key, field },
+                  })
+                }
               }
             }
           }
@@ -178,8 +240,22 @@ export function validateInlineTests(esmFile: EsmFile): StructuralError[] {
         assertions.forEach((assertion: unknown, ai: number) => {
           if (!isObject(assertion) || typeof assertion.variable !== 'string') return
           const [bare, isElement] = stripElementSuffix(assertion.variable)
-          if (bare.includes('.')) return
           const pointer = `${base}/assertions/${ai}`
+          const axes =
+            declaredNames.names.get(`${componentName}.${bare}`) ?? declaredNames.names.get(bare)
+          if (
+            axes !== undefined &&
+            !axes.includes(independent) &&
+            referenceMentionsTime(assertion.reference, independent)
+          ) {
+            errors.push({
+              path: `${pointer}/reference`,
+              code: ERROR_CODES.REFERENCE_MENTIONS_TIME,
+              message: REFERENCE_MENTIONS_TIME.replaceAll('`t`', `\`${independent}\``),
+              details: { variable: independent },
+            })
+          }
+          if (bare.includes('.')) return
           const shape = declared.get(bare)
           if (shape === undefined) {
             errors.push({

@@ -1411,8 +1411,11 @@ class TestInlineTestStaticChecks:
             "unknown_override_key_parameter_overrides.esm",
             "unknown_override_key_initial_conditions.esm",
             "unknown_override_key_reaction_system.esm",
+            "array_override_without_shape.esm",
             "assertion_rank_mismatch_pointwise_on_shaped.esm",
             "assertion_rank_mismatch_reduce_on_scalar.esm",
+            "reference_mentions_time.esm",
+            "reference_mentions_renamed_time.esm",
         ],
     )
     def test_fixture_reports_exactly_its_pin(self, fixture_name):

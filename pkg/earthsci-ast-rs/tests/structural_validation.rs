@@ -595,6 +595,31 @@ fn test_undefined_variable_contexts() {
     }
 }
 
+#[test]
+fn rejects_inline_array_overrides_on_scalar_targets() {
+    let source = include_str!("../../../tests/invalid/array_override_without_shape.esm");
+    let file = load_string(source).unwrap();
+    let result = validate(&file);
+    let findings: Vec<_> = result
+        .structural_errors
+        .iter()
+        .map(|e| (e.code.as_str(), e.path.as_str()))
+        .collect();
+    assert_eq!(
+        findings,
+        [
+            (
+                "array_override_without_shape",
+                "/models/M/tests/0/initial_conditions/y"
+            ),
+            (
+                "array_override_without_shape",
+                "/models/M/tests/0/parameter_overrides/k"
+            ),
+        ]
+    );
+}
+
 /// esm-spec §6.6.2, §6.6.3, §6.6.5: an inline test's assertion target, override
 /// keys and assertion rank are checked at validation, each fixture reporting its
 /// pinned code at its pinned pointer (tests/invalid/expected_errors.json).
@@ -636,6 +661,18 @@ fn test_inline_test_static_checks() {
             include_str!("../../../tests/invalid/assertion_rank_mismatch_reduce_on_scalar.esm"),
             "assertion_rank_mismatch",
             "/models/TestModel/tests/0/assertions/0",
+        ),
+        (
+            "reference_mentions_time",
+            include_str!("../../../tests/invalid/reference_mentions_time.esm"),
+            "reference_mentions_time",
+            "/models/M/tests/0/assertions/0/reference",
+        ),
+        (
+            "reference_mentions_renamed_time",
+            include_str!("../../../tests/invalid/reference_mentions_renamed_time.esm"),
+            "reference_mentions_time",
+            "/models/M/tests/0/assertions/0/reference",
         ),
     ];
     for (name, fixture, code, path) in cases {

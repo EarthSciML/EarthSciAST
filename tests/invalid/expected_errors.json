@@ -2871,6 +2871,30 @@
     ],
     "is_valid": false
   },
+  "array_override_without_shape.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/models/M/tests/0/initial_conditions/y",
+        "code": "array_override_without_shape",
+        "message": "Inline array override \"y\" in initial_conditions requires a non-empty shape",
+        "details": {
+          "key": "y",
+          "field": "initial_conditions"
+        }
+      },
+      {
+        "path": "/models/M/tests/0/parameter_overrides/k",
+        "code": "array_override_without_shape",
+        "message": "Inline array override \"k\" in parameter_overrides requires a non-empty shape",
+        "details": {
+          "key": "k",
+          "field": "parameter_overrides"
+        }
+      }
+    ],
+    "is_valid": false
+  },
   "assertion_rank_mismatch_pointwise_on_shaped.esm": {
     "schema_errors": [],
     "structural_errors": [
@@ -2898,6 +2922,34 @@
         "details": {
           "variable": "y",
           "shape": []
+        }
+      }
+    ],
+    "is_valid": false
+  },
+  "reference_mentions_renamed_time.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/models/M/tests/0/assertions/0/reference",
+        "code": "reference_mentions_time",
+        "message": "inline `reference` mentions `s`, which esm-spec \u00a76.6.5 does not admit: a reference's free variables are the field's dimension names, and its other names are the model's parameters. A reference is evaluated at build time, where the independent variable has no value, so `s` would silently read 0 rather than the asserted time.",
+        "details": {
+          "variable": "s"
+        }
+      }
+    ],
+    "is_valid": false
+  },
+  "reference_mentions_time.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/models/M/tests/0/assertions/0/reference",
+        "code": "reference_mentions_time",
+        "message": "inline `reference` mentions `t`, which esm-spec \u00a76.6.5 does not admit: a reference's free variables are the field's dimension names, and its other names are the model's parameters. A reference is evaluated at build time, where the independent variable has no value, so `t` would silently read 0 rather than the asserted time.",
+        "details": {
+          "variable": "t"
         }
       }
     ],

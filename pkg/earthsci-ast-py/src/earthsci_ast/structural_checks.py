@@ -73,6 +73,7 @@ from .error_handling import (
     OBSERVED_CYCLE,
     RAGGED_VALUES_NOT_GATHERED,
     RECURRENCE_GROUP_AXIS_MISMATCH,
+    REFERENCE_MENTIONS_TIME_MESSAGE,
     ErrorCode,
 )
 from .index_alignment import (
@@ -200,7 +201,7 @@ def _implicit_document_symbols(data: dict[str, Any]) -> set[str]:
     symbols: set[str] = set()
     domain = data.get("domain")
     if isinstance(domain, dict):
-        symbols.add(str(domain.get("independent_variable") or "t"))
+        symbols.add(_independent_variable(data))
     else:
         symbols.add("t")
     index_sets = data.get("index_sets")
@@ -1930,12 +1931,12 @@ def _test_target_declarations(component: dict[str, Any], section: str) -> dict[s
     return out
 
 
-def _declared_override_names(data: dict[str, Any]) -> tuple[set, set, bool]:
-    """The document's declared names qualified as a flatten qualifies them
+def _declared_override_names(data: dict[str, Any]) -> tuple[dict, set, bool]:
+    """The document's declared names and shapes qualified as a flatten qualifies them
     (``<component>.<name>``, ``<component>.<subsystem>.<name>`` at any depth),
     the component and subsystem names rule 2 of esm-spec §6.6.2 validates a
     key's leading segments against, and whether every mount is resolved."""
-    names: set = set()
+    names: dict[str, Any] = {}
     namespaces: set = set()
     complete = True
 
@@ -1945,8 +1946,8 @@ def _declared_override_names(data: dict[str, Any]) -> tuple[set, set, bool]:
             complete = False
             return
         namespaces.add(prefix.rsplit(".", 1)[-1])
-        for name in _test_target_declarations(component, section):
-            names.add(f"{prefix}.{name}")
+        for name, shape in _test_target_declarations(component, section).items():
+            names[f"{prefix}.{name}"] = shape
         for sub_name, sub in (component.get("subsystems") or {}).items():
             walk(f"{prefix}.{sub_name}", sub, section)
 
@@ -1956,7 +1957,7 @@ def _declared_override_names(data: dict[str, Any]) -> tuple[set, set, bool]:
     return names, namespaces, complete
 
 
-def _override_key_matches(key: str, names: set, namespaces: set) -> bool:
+def _override_key_matches(key: str, names: dict, namespaces: set) -> bool:
     """Whether ``key`` reaches a declared name under esm-spec §6.6.2 rules 1-3:
     an exact hit; a dotted suffix of the key that is a name, every dropped
     leading segment naming a component or subsystem; or the key a dotted suffix
@@ -1971,6 +1972,21 @@ def _override_key_matches(key: str, names: set, namespaces: set) -> bool:
     return any(n.endswith(tail) for n in names)
 
 
+def _unique_override_target(
+    owner: str, key: str, names: dict[str, Any], namespaces: set[str]
+) -> str | None:
+    for exact in (f"{owner}.{key}", key):
+        if exact in names:
+            return exact
+    parts = key.split(".")
+    for i in range(1, len(parts)):
+        suffix = ".".join(parts[i:])
+        if suffix in names and all(part in namespaces for part in parts[:i]):
+            return suffix
+    candidates = [name for name in names if name.endswith(f".{key}")]
+    return candidates[0] if len(candidates) == 1 else None
+
+
 def _check_inline_tests(data: dict[str, Any], errors: list) -> None:
     """Static checks on every inline test (esm-spec §6.6):
 
@@ -1983,7 +1999,11 @@ def _check_inline_tests(data: dict[str, Any], errors: list) -> None:
     * an assertion whose form does not match the declared rank of its target is
       ``assertion_rank_mismatch`` (§6.6.5).
     """
+    from .expr_walk import mentions_free
+    from .parse import _parse_expression
+
     names, namespaces, complete = _declared_override_names(data)
+    independent = _independent_variable(data)
     for section in ("models", "reaction_systems"):
         for cname, component in (data.get(section) or {}).items():
             if not isinstance(component, dict) or "ref" in component:
@@ -1995,17 +2015,33 @@ def _check_inline_tests(data: dict[str, Any], errors: list) -> None:
                 base = f"/{section}/{cname}/tests/{ti}"
                 if complete:
                     for field in ("initial_conditions", "parameter_overrides"):
-                        for key in test.get(field) or {}:
+                        overrides = test.get(field) or {}
+                        for key, value in overrides.items():
                             bare_key, _ = _strip_element_suffix(key)
+                            path = f"{base}/{field}/{_pointer_token(key)}"
                             if not _override_key_matches(bare_key, names, namespaces):
                                 errors.append(
                                     (
                                         "unknown_override_key",
-                                        f"{base}/{field}/{_pointer_token(key)}",
+                                        path,
                                         f'Override key "{key}" in {field} matches no declared name',
                                         {"key": key, "field": field},
                                     )
                                 )
+                            elif isinstance(value, list):
+                                target = _unique_override_target(cname, bare_key, names, namespaces)
+                                if key == bare_key and target != key and target in overrides:
+                                    continue
+                                if target is not None and not names[target]:
+                                    errors.append(
+                                        (
+                                            "array_override_without_shape",
+                                            path,
+                                            f'Inline array override "{key}" in {field} requires '
+                                            "a non-empty shape",
+                                            {"key": key, "field": field},
+                                        )
+                                    )
                 for ai, assertion in enumerate(test.get("assertions") or []):
                     if not isinstance(assertion, dict):
                         continue
@@ -2013,9 +2049,28 @@ def _check_inline_tests(data: dict[str, Any], errors: list) -> None:
                     if not isinstance(target, str):
                         continue
                     bare, is_element = _strip_element_suffix(target)
+                    pointer = f"{base}/assertions/{ai}"
+                    scoped = f"{cname}.{bare}"
+                    known = scoped if scoped in names else bare
+                    reference = assertion.get("reference")
+                    is_file = isinstance(reference, dict) and reference.get("type") == "from_file"
+                    if (
+                        known in names
+                        and independent not in (names[known] or [])
+                        and reference is not None
+                        and not is_file
+                        and mentions_free(_parse_expression(reference), independent)
+                    ):
+                        errors.append(
+                            (
+                                "reference_mentions_time",
+                                f"{pointer}/reference",
+                                REFERENCE_MENTIONS_TIME_MESSAGE.replace("`t`", f"`{independent}`"),
+                                {"variable": independent},
+                            )
+                        )
                     if "." in bare:
                         continue
-                    pointer = f"{base}/assertions/{ai}"
                     if bare not in declared:
                         errors.append(
                             (
@@ -3091,6 +3146,11 @@ def _check_system_kind(data: dict[str, Any], errors: list[str]) -> None:
         )
 
 
+def _independent_variable(data: dict[str, Any]) -> str:
+    domain = data.get("domain")
+    return str(domain.get("independent_variable") or "t") if isinstance(domain, dict) else "t"
+
+
 def _reserved_declaration_names(data: dict[str, Any]) -> dict[str, str]:
     """The names no declaration map may spell, mapped to WHY (esm-spec §4.9.1.1).
 
@@ -3106,11 +3166,7 @@ def _reserved_declaration_names(data: dict[str, Any]) -> dict[str, str]:
     ``tests/valid/units_dimensional_analysis.esm`` declares ``x`` as an ordinary
     position variable.
     """
-    domain = data.get("domain")
-    independent = "t"
-    if isinstance(domain, dict):
-        independent = str(domain.get("independent_variable") or "t")
-    return {independent: "independent_variable", "_var": "operator_placeholder"}
+    return {_independent_variable(data): "independent_variable", "_var": "operator_placeholder"}
 
 
 def _check_reserved_declaration_names(data: dict[str, Any], errors: list[str]) -> None:

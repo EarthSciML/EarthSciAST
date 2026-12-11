@@ -134,7 +134,7 @@ const SPATIAL_COORDINATE_NAMES: readonly string[] = ['x', 'y', 'z']
  * `tests/valid/cadence/pure_pointwise.esm` writes the analytic forcing
  * `A*sin(omega*t)` in a file with no `domain` block at all.
  */
-function independentVariableName(esmFile: EsmFile): string {
+export function independentVariableName(esmFile: EsmFile): string {
   return esmFile.domain?.independent_variable || 't'
 }
 

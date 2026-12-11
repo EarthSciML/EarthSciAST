@@ -10,6 +10,34 @@ import type { ValidationResult } from './validate.js'
 import { readFixture, REPO_ROOT } from './test-helpers.js'
 
 describe('Structural validation', () => {
+  it('refuses array data on scalar overrides and accepts an array on a shaped target', () => {
+    const result = validateText(readFixture('invalid', 'array_override_without_shape.esm'))
+    expect(result.schema_errors).toEqual([])
+    expect(result.structural_errors.map(({ code, path }) => [code, path])).toEqual([
+      ['array_override_without_shape', '/models/M/tests/0/initial_conditions/y'],
+      ['array_override_without_shape', '/models/M/tests/0/parameter_overrides/k'],
+    ])
+  })
+
+  it('refuses a free time reference and admits dimension coordinates and FAQ loop variables', () => {
+    const result = validateText(readFixture('invalid', 'reference_mentions_time.esm'))
+    expect(result.schema_errors).toEqual([])
+    expect(result.structural_errors.map(({ code, path }) => [code, path])).toEqual([
+      ['reference_mentions_time', '/models/M/tests/0/assertions/0/reference'],
+    ])
+  })
+
+  it('refuses the declared time variable and admits a parameter named t', () => {
+    const result = validateText(readFixture('invalid', 'reference_mentions_renamed_time.esm'))
+    expect(result.schema_errors).toEqual([])
+    expect(result.structural_errors).toHaveLength(1)
+    expect(result.structural_errors[0]).toMatchObject({
+      code: 'reference_mentions_time',
+      path: '/models/M/tests/0/assertions/0/reference',
+      details: { variable: 's' },
+    })
+  })
+
   it('accepts only unique global parameter suffixes in assertion references', () => {
     const source = readFixture('valid', 'inline_test_reference_unique_parameter_suffix.esm')
     expect(validateText(source).structural_errors).toEqual([])
