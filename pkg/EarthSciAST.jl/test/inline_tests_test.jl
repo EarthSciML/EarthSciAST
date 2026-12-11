@@ -652,24 +652,35 @@ end
     @test results[1].actual < 1.0e-12
 end
 
-@testset "inline-test references resolve expression templates in their component" begin
+@testset "inline-test references resolve expression templates and their named ranges" begin
     doc = _pit_decay_doc(Any[
         Dict{String, Any}(
             "variable" => "u", "time" => 0.0, "expected" => 0.0,
             "tolerance" => Dict("abs" => 1.0e-12), "reduce" => "L2_error",
             "reference" => Dict{String, Any}(
-                "op" => "apply_expression_template", "args" => Any[], "name" => "profile",
+                "op" => "apply_expression_template", "args" => Any[], "name" => name,
                 "bindings" => Dict{String, Any}()
             )
-        ),
+        ) for name in ("profile", "contracted_profile")
     ])
+    phase = Dict("op" => "*", "args" => Any[
+        Float64(pi), Dict("op" => "/", "args" => Any[
+            Dict("op" => "-", "args" => Any["k", 0.5]), _PIT_N,
+        ]),
+    ])
+    contracted = Dict(
+        "op" => "faq", "args" => Any[], "output_idx" => ["i"],
+        "ranges" => Dict("i" => Dict("from" => "x"), "k" => Dict("from" => "x")),
+        "filter" => Dict("op" => "==", "args" => ["i", "k"]),
+        "expr" => Dict("op" => "cos", "args" => Any[phase])
+    )
     doc["models"]["M"]["expression_templates"] = Dict(
-        "profile" => Dict("params" => Any[], "body" => _pit_cos_pi_x())
+        "profile" => Dict("params" => Any[], "body" => _pit_cos_pi_x()),
+        "contracted_profile" => Dict("params" => Any[], "body" => contracted)
     )
     rows = _pit_run(_pit_load(doc))
-    @test length(rows) == 1
-    @test rows[1].passed
-    @test rows[1].actual < 1.0e-12
+    @test length(rows) == 2
+    @test all(row -> row.passed && row.actual < 1.0e-12, rows)
 end
 
 @testset "AssertionResult status enum + JUnit emission" begin

@@ -800,12 +800,16 @@ function _evaluate_assertion(
             # oracle has no reason to be compiled, and a strict compiler refusing
             # the test's own answer key would be refusing nothing of the model's.
             ref = _with_compiler_plan(_plan(:interpreter)) do
+                bound = bind_dimension_names(
+                    reference, dims, scope, arrays;
+                    independent_variable = _indep_var(eval_file)
+                )
+                # An expanded template may introduce named ranges that never pass through model lowering.
+                if _has_index_set_ref(bound)
+                    bound = _resolve_isr(bound, eval_file.index_sets, insp.derived_extents)
+                end
                 evaluate_cellwise(
-                    bind_dimension_names(
-                        reference, dims, scope, arrays;
-                        independent_variable = _indep_var(eval_file)
-                    ),
-                    cell_tuples;
+                    bound, cell_tuples;
                     const_arrays = insp.const_arrays, params = scope
                 )
             end
