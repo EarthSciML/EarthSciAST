@@ -46,7 +46,6 @@ from typing import Any, Callable
 
 import numpy as np
 
-from .compiler import CompilerRefusedRuleError
 from .esm_types import ExprNode
 from .numpy_interpreter import (
     _CMP_UFUNCS,
@@ -216,10 +215,14 @@ class _Emitter:
             # its error; reproduce that per call.
             return ("dyn", self.delegate(expr))
         if self.is_static(expr):
-            # Fold by running the identical compiled closure once. A raise here
-            # propagates to compile_box_body's decline, and the closure-tier
-            # fallback then raises the identical error per call.
-            return ("const", _compile_expr(expr)(self.fold_ctx))
+            # Fold with the same evaluator used by the closure tier. A bad
+            # index, value or domain can still be legal in an untaken branch;
+            # leave those checks to evaluation at the original call site.
+            evaluate = _compile_expr(expr)
+            try:
+                return ("const", evaluate(self.fold_ctx))
+            except (NumpyInterpreterError, ArithmeticError, IndexError, ValueError) as error:
+                raise _Decline from error
         op = expr.op
         if op not in _COMPILED_OPS:
             return ("dyn", self.delegate(expr))
@@ -414,14 +417,5 @@ def compile_box_body(
         code = compile(src, "<ess-numpy-codegen>", "exec")
         exec(code, em.ns)
         return em.ns["_boxfn"]
-    except CompilerRefusedRuleError:
-        # A compiler refusal is the one thing this catch-all must not swallow.
-        # The closure tier would raise it again on the first call, so declining
-        # here changes no answer — but it would hide WHICH tier the refusal came
-        # from behind a generic decline, and a refusal exists to be read.
-        raise
-    except Exception:
-        # Decline on ANY codegen-time failure (a folding subtree that raises,
-        # recursion depth, the line cap): the closure-tier fallback reproduces
-        # the interpreter's behaviour — including any error — per call.
+    except _Decline:
         return None

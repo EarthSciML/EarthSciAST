@@ -171,6 +171,8 @@ jobs:
 
       - name: Setup Rust (stable)
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
 
       # Registry + git checkouts only, matching `rust-tests` in
       # conformance-testing.yml: that job's comment records that caching
@@ -222,6 +224,12 @@ jobs:
           dir="$HOME/xla-ext/xla_extension-${XLA_EXTENSION_VERSION}-cpu/xla_extension"
           test -d "$dir/lib" || { echo "missing $dir/lib"; exit 1; }
           echo "XLA_EXTENSION_DIR=$dir" >> "$GITHUB_ENV"
+
+      - name: Lint the Rust library and CLI with XLA
+        working-directory: pkg/earthsci-ast-rs
+        run: |
+          cargo clippy --all-targets --features conformance-adapters,xla -- -D warnings
+          cargo clippy -p earthsci-ast-cli --all-targets --features xla -- -D warnings
 
       - name: Build with the xla feature
         working-directory: pkg/earthsci-ast-rs

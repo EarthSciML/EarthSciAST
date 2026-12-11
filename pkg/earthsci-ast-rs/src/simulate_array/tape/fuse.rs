@@ -1655,9 +1655,14 @@ fn mop_label(op: &MicroOp) -> String {
 /// (the very next op) into [`MicroOp::Bin2`]: the intermediate then lives in
 /// a CPU register instead of a chunk buffer — one store + one load + one
 /// dispatch fewer per element, with the identical two kernels applied in the
-/// identical order (bit-identity is untouched). Restricted to the
-/// `+ - * /` kernels the executor monomorphizes.
-fn merge_superops(micro: &mut Vec<MicroOp>, outputs: &mut [(GroupIx, SlotId)], cfg: SuperopCfg) {
+/// identical order (bit-identity is untouched). Also reuse the comparison
+/// result for a select that returns its unchanged numeric truth value.
+fn merge_superops(
+    micro: &mut Vec<MicroOp>,
+    outputs: &mut [(GroupIx, SlotId)],
+    scalars: &[Operand],
+    cfg: SuperopCfg,
+) {
     let n_ssa = micro.len();
     // Use counts per SSA register (live-outs count as a use).
     let mut uses = vec![0u32; n_ssa];
@@ -1714,6 +1719,23 @@ fn merge_superops(micro: &mut Vec<MicroOp>, outputs: &mut [(GroupIx, SlotId)], c
     };
     let mut i = 0usize;
     while i < micro.len() {
+        // Comparisons already compute exactly 1.0 or positive 0.0. Do not
+        // erase a select writing negative zero, or two distinct live-outs.
+        if let MicroOp::Select {
+            cond: MRef::Reg(cond),
+            a: MRef::Scal(a),
+            b: MRef::Scal(b),
+            ..
+        } = micro[i]
+            && uses[cond as usize] == 1
+            && matches!(micro[cond as usize], MicroOp::Bin { op, .. } if op.is_comparison())
+            && matches!(scalars[a as usize], Operand::Lit(v) if v.to_bits() == 1.0f64.to_bits())
+            && matches!(scalars[b as usize], Operand::Lit(v) if v.to_bits() == 0)
+        {
+            new_of[i] = new_of[cond as usize];
+            i += 1;
+            continue;
+        }
         // Try to merge micro[i] (producer) into micro[i+1] (consumer).
         if i + 1 < micro.len() {
             if let (
@@ -2412,7 +2434,7 @@ fn flush_one(g: GBuilder, fx: &mut FuseCtx) {
         }
     }
 
-    merge_superops(&mut micro, &mut outputs, fx.cfg);
+    merge_superops(&mut micro, &mut outputs, &scalars, fx.cfg);
     let scan_fuse = scan_fusions(&mut micro, &mut outputs);
     // A chunk-read gather with short rows in a group with little else to do
     // costs more per row than reading its box once: read it whole.

@@ -642,14 +642,14 @@ pub(crate) fn lhs_form_ref(lhs: &Expr) -> LhsFormRef<'_> {
     }
 }
 
-/// The base variable of an LHS operand, peeling the wrappers that do not
-/// change WHICH quantity is being written: `index`, `faq`
-/// shells, and `broadcast`.
+/// The base variable of an LHS operand. Indexing selects a location in the
+/// variable being defined, and a `faq` shell binds the indices. A broadcast
+/// computes a new value and does not name a writable variable.
 fn base_variable(expr: &Expr) -> Option<&str> {
     match expr {
         Expr::Variable(name) => Some(name),
         Expr::Operator(node) => match node.op.as_str() {
-            "index" | "broadcast" => node.args.first().and_then(base_variable),
+            "index" => node.args.first().and_then(base_variable),
             "faq" => node
                 .expr
                 .as_deref()
@@ -872,6 +872,12 @@ pub fn declared_system_kind(model: &Model) -> Option<&str> {
         .system_kind
         .as_deref()
         .filter(|k| *k != crate::parse::DEPRECATED_SYSTEM_KIND)
+}
+
+/// The explicitly declared system kind, or the derived kind when absent.
+/// Deprecated declarations are ignored, as in [`declared_system_kind`].
+pub fn effective_system_kind(model: &Model) -> &str {
+    declared_system_kind(model).unwrap_or_else(|| system_kind(model).as_str())
 }
 
 /// `Some((declared, derived))` when a model's declared `system_kind`

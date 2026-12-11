@@ -21,6 +21,92 @@ fn obs_def<'a>(model: &'a serde_json::Value, name: &str) -> &'a serde_json::Valu
 
 use crate::common;
 
+/// A nested call's FAQ range parameter names an index set in the caller.
+#[test]
+#[cfg(all(not(target_arch = "wasm32"), feature = "solve"))]
+fn nested_template_binding_uses_named_faq_range() {
+    use earthsci_ast::{Compiler, ProblemOptions, esm_problem, observed_field};
+    use serde_json::json;
+
+    let mut doc = json!({
+        "esm": "2.6.0",
+        "metadata": {"name": "band_gather"},
+        "index_sets": {
+            "points": {"kind": "interval", "size": 4},
+            "bands": {"kind": "interval", "size": 2}
+        },
+        "models": {"M": {
+            "operators": {
+                "band_gather": {"params": ["x", "band_of", "point_set"], "body": {
+                    "op": "faq", "args": [], "output_idx": ["g"],
+                    "ranges": {"g": {"from": "point_set"}},
+                    "expr": {"op": "index", "args": ["x", {"op": "index", "args": ["band_of", "g"]}]}
+                }},
+                "scaled": {"params": ["scale", "values"], "body": {"op": "*", "args": ["scale", "values"]}}
+            },
+            "variables": {
+                "band_of": {"type": "parameter", "units": "1", "shape": ["points"], "default": [1, 2, 2, 1]},
+                "x": {"type": "parameter", "units": "1", "shape": ["bands"], "default": [0.5, 1.5]},
+                "scale": {"type": "parameter", "units": "1", "shape": ["points"], "default": [2, 4, 6, 8]},
+                "out": {"type": "unknown", "units": "1", "shape": ["points"]}
+            },
+            "equations": [{"lhs": "out", "rhs": {
+                "op": "apply_operator", "args": [], "name": "scaled",
+                "bindings": {"scale": "scale", "values": {
+                    "op": "apply_operator", "args": [], "name": "band_gather",
+                    "bindings": {"x": "x", "band_of": "band_of", "point_set": "points"}
+                }}
+            }}]
+        }}
+    });
+    let check = |doc: &Value, expected: &[f64]| {
+        for compiler in [Compiler::Native, Compiler::Interpreter] {
+            let options = ProblemOptions {
+                compiler: Some(compiler),
+                ..Default::default()
+            };
+            let problem = esm_problem(doc, (0.0, 0.0), options)
+                .unwrap_or_else(|err| panic!("{compiler:?}: {err}"));
+            let got = observed_field(&problem, "M.out").expect("observed field");
+            assert_eq!(got.as_slice().unwrap(), expected, "{compiler:?}");
+        }
+    };
+    // Both the referenced and inline FAQ supply named output axes to the lift.
+    check(&doc, &[1.0, 6.0, 9.0, 4.0]);
+    let mut inline = doc.clone();
+    let model = &mut inline["models"]["M"];
+    let mut faq = model["operators"]["band_gather"]["body"].clone();
+    faq["ranges"]["g"]["from"] = json!("points");
+    model["equations"][0]["rhs"]["bindings"]["values"] = faq;
+    check(&inline, &[1.0, 6.0, 9.0, 4.0]);
+
+    let mut inferred = doc.clone();
+    inferred["index_sets"]["columns"] = json!({"kind": "interval", "size": 2});
+    let variables = &mut inferred["models"]["M"]["variables"];
+    variables["scale"]["shape"] = json!(["columns"]);
+    variables["scale"]["default"] = json!([2, 4]);
+    variables["out"].as_object_mut().unwrap().remove("shape");
+    for compiler in [Compiler::Native, Compiler::Interpreter] {
+        let options = ProblemOptions {
+            compiler: Some(compiler),
+            ..Default::default()
+        };
+        let problem = esm_problem(&inferred, (0.0, 0.0), options)
+            .unwrap_or_else(|err| panic!("{compiler:?}: {err}"));
+        let got = observed_field(&problem, "M.out").expect("observed field");
+        assert_eq!(got.shape(), &[2, 4], "{compiler:?}");
+        let expected = [[1.0, 3.0, 3.0, 1.0], [2.0, 6.0, 6.0, 2.0]];
+        for (column, values) in expected.iter().enumerate() {
+            for (point, &value) in values.iter().enumerate() {
+                assert_eq!(got[[column, point]], value, "{compiler:?}");
+            }
+        }
+    }
+
+    doc["models"]["M"]["equations"][0]["rhs"]["bindings"]["scale"] = json!(2);
+    check(&doc, &[1.0, 3.0, 3.0, 1.0]);
+}
+
 fn conf(dir: &str) -> PathBuf {
     common::repo_fixture("conformance/expression_templates").join(dir)
 }

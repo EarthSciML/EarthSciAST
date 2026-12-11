@@ -213,6 +213,8 @@ def _pascal(tokens: list[str], go: bool) -> str:
     for t in tokens:
         if go and t in INITIALISMS:
             out.append(t.upper())
+        elif go and t.endswith("s") and t[:-1] in INITIALISMS:
+            out.append(t[:-1].upper() + "s")
         else:
             out.append(t[:1].upper() + t[1:])
     return "".join(out)
@@ -369,23 +371,6 @@ PLANNED = [
         "resolution": "Canonical is `reference_resolution_error`; Rust renames, "
         "keeping `ReferenceError` as a type alias for one minor.",
         "affects": ["rust"],
-    },
-    {
-        "canonical": "system_kind",
-        "issue": "Julia / Python / Rust / Go export a FUNCTION `system_kind`; "
-        "TypeScript exports both the function `systemKind` and the type "
-        "`SystemKind`, and Go additionally has `EffectiveSystemKind` with "
-        "no counterpart elsewhere.",
-        "resolution": "RULED (phase 6, API_SPEC.md §8 item 11): the family is three "
-        "distinct questions plus one composition. `system_kind(model)` "
-        "derives, `declared_system_kind(model)` reads the field, and "
-        "`effective_system_kind(model)` is `declared ?? derived` — the "
-        "question a caller choosing a solver actually asks. "
-        "`declared_system_kind_mismatch` is deleted. TypeScript has all "
-        "three as of phase 6; Julia, Python and Go still owe "
-        "`effective_system_kind`. The function/type pair stays (they are "
-        "distinct symbols under the (name, kind) identity rule).",
-        "affects": ["julia", "typescript", "python", "go"],
     },
     {
         "canonical": "compiler",

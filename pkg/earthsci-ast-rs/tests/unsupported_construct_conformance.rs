@@ -17,22 +17,6 @@ use earthsci_ast::{InlineTestOptions, run_inline_tests_with_options};
 
 use crate::common;
 
-/// Which of this binding's evaluators a refusal NAMES.
-///
-/// Always the array one now. `native` and `interpreter` are both the array
-/// runtime, for every document whatever its shape (API_SPEC §5.8), so the
-/// scalar ODE interpreter is no longer reachable from `esm_problem` and cannot
-/// be the one that refuses. The manifest's `evaluator_path` still records
-/// which path each case USED to take — it is read here only to check the
-/// manifest itself is well formed, which is what keeps a typo in it from
-/// passing silently.
-fn evaluator_for(path: &str) -> &'static str {
-    match path {
-        "array" | "scalar" => "Rust array evaluator",
-        other => panic!("unknown evaluator_path {other:?}"),
-    }
-}
-
 #[test]
 fn every_case_is_refused_or_runs_as_the_manifest_says() {
     let m = common::tier_manifest("unsupported_construct");
@@ -68,8 +52,10 @@ fn every_case_is_refused_or_runs_as_the_manifest_says() {
         match case["expect"].as_str() {
             Some("refuse") => {
                 let construct = case["construct"].as_str().expect("`construct`");
-                let evaluator =
-                    evaluator_for(case["evaluator_path"].as_str().expect("`evaluator_path`"));
+                let evaluator = case["evaluators"]["rust"]
+                    .as_str()
+                    .expect("`evaluators.rust` is a string");
+                assert!(!evaluator.is_empty(), "{id}: empty evaluator name");
                 for r in &results {
                     assert!(!r.passed, "{id}: an assertion passed: {}", r.message);
                     assert!(

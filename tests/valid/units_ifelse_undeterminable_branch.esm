@@ -22,7 +22,7 @@
         "x": {
           "type": "parameter",
           "units": "m",
-          "default": 2.0,
+          "default": 4.0,
           "description": "A length"
         },
         "y": {
@@ -138,6 +138,69 @@
               2
             ]
           }
+        }
+      ],
+      "tests": [
+        {
+          "id": "select_then_branches",
+          "time_span": {
+            "start": 0.0,
+            "end": 0.0
+          },
+          "assertions": [
+            {
+              "variable": "known_then_undeterminable",
+              "time": 0.0,
+              "expected": 4.0
+            },
+            {
+              "variable": "undeterminable_then_known",
+              "time": 0.0,
+              "expected": 1.5
+            },
+            {
+              "variable": "literal_then_known",
+              "time": 0.0,
+              "expected": 2.0
+            },
+            {
+              "variable": "literal_branches",
+              "time": 0.0,
+              "expected": 1.0
+            }
+          ]
+        },
+        {
+          "id": "select_else_branches",
+          "time_span": {
+            "start": 0.0,
+            "end": 0.0
+          },
+          "parameter_overrides": {
+            "c": 0.0
+          },
+          "assertions": [
+            {
+              "variable": "known_then_undeterminable",
+              "time": 0.0,
+              "expected": 1.5
+            },
+            {
+              "variable": "undeterminable_then_known",
+              "time": 0.0,
+              "expected": 4.0
+            },
+            {
+              "variable": "literal_then_known",
+              "time": 0.0,
+              "expected": 4.0
+            },
+            {
+              "variable": "literal_branches",
+              "time": 0.0,
+              "expected": 2.0
+            }
+          ]
         }
       ]
     }

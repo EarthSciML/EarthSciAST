@@ -1,0 +1,28 @@
+{
+  "esm": "2.6.0",
+  "metadata": {"name": "Named variable maps replace their targets"},
+  "models": {
+    "Source": {
+      "variables": {"x": {"type": "parameter", "units": "1", "default": 3}},
+      "equations": []
+    },
+    "Consumer": {
+      "variables": {
+        "identity_input": {"type": "parameter", "units": "1", "default": 1},
+        "additive_input": {"type": "parameter", "units": "1", "default": 1},
+        "multiplicative_input": {"type": "parameter", "units": "1", "default": 1},
+        "kept_input": {"type": "parameter", "units": "1", "default": 1},
+        "total": {"type": "unknown", "units": "1"}
+      },
+      "equations": [
+        {"lhs": "total", "rhs": {"op": "+", "args": ["identity_input", "additive_input", "multiplicative_input", "kept_input"]}}
+      ]
+    }
+  },
+  "coupling": [
+    {"type": "variable_map", "from": "Source.x", "to": "Consumer.identity_input", "transform": "identity"},
+    {"type": "variable_map", "from": "Consumer.identity_input", "to": "Consumer.additive_input", "transform": "additive", "factor": 2.5},
+    {"type": "variable_map", "from": "Consumer.additive_input", "to": "Consumer.multiplicative_input", "transform": "multiplicative", "factor": 4.5},
+    {"type": "variable_map", "from": "Consumer.kept_input", "to": "Consumer.kept_input", "transform": "identity"}
+  ]
+}

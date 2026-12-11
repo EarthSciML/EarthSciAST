@@ -24,8 +24,9 @@
 //!
 //! The readers stay ports of the Lean functions, which return `None` for every
 //! refusal; [`reading`] collects what a read ran into, so the refusal can say
-//! which bound it hit, which removed operator its math names, or where an
-//! exponent is missing its digits. Math reads also record token progress.
+//! which bound it hit, which removed operator its math names, where an exponent
+//! is missing its digits, or where the Typst lexer refused syntax. Math reads
+//! also record token progress.
 
 use std::cell::Cell;
 
@@ -50,6 +51,7 @@ struct State {
     reach: Option<usize>,
     source: Option<(usize, usize)>,
     exponent_error: Option<ExponentError>,
+    source_error: Option<SourceError>,
 }
 
 thread_local! {
@@ -62,6 +64,7 @@ thread_local! {
             reach: None,
             source: None,
             exponent_error: None,
+            source_error: None,
         })
     };
 }
@@ -80,6 +83,8 @@ pub struct Findings {
     /// list's length when it got to the end). A refused math text went wrong
     /// at or about that token.
     pub reach: Option<usize>,
+    /// Where the Typst lexer refused its source and what it expected.
+    pub source_error: Option<SourceError>,
     /// The first malformed exponent the reader encountered.
     pub exponent_error: Option<ExponentError>,
 }
@@ -102,8 +107,46 @@ pub fn reading<T>(f: impl FnOnce() -> T) -> (T, Findings) {
             removed_op: st.removed_op,
             reach: st.reach,
             exponent_error: st.exponent_error,
+            source_error: st.source_error,
         },
     )
+}
+
+/// A character offset in the decoded source, and the reader's expectation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SourceError {
+    pub at: usize,
+    pub expected: &'static str,
+}
+
+/// Measure unconsumed slices against the decoded Typst source.
+pub fn with_tracked_source<T>(chars: &[char], read: impl FnOnce() -> T) -> T {
+    let previous = STATE.get().source;
+    track_source(chars);
+    let out = read();
+    update(|st| st.source = previous);
+    out
+}
+
+/// Discard speculative errors inside a construct the lexer accepted.
+pub fn source_accepted() {
+    update(|st| st.source_error = None);
+}
+
+/// Keep the most specific refusal in this construct, at the furthest suffix.
+pub fn source_refused(rest: &[char], expected: &'static str) {
+    let addr = rest.as_ptr() as usize;
+    update(|st| {
+        if let Some((base, len)) = st.source
+            && let Some(bytes) = addr.checked_sub(base)
+            && bytes <= len * size_of::<char>()
+        {
+            let at = bytes / size_of::<char>();
+            if st.source_error.is_none_or(|e| at > e.at) {
+                st.source_error = Some(SourceError { at, expected });
+            }
+        }
+    });
 }
 
 fn update(f: impl FnOnce(&mut State)) {
