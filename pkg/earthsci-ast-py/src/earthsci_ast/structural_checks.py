@@ -68,6 +68,7 @@ from .classification import (
 from .error_handling import (
     CIRCULAR_DEPENDENCY,
     COUPLING_EDGE_UNKNOWN_ROLE,
+    COUPLING_ROLE_UNUSED,
     FAQ_BARE_ARRAY_OPERAND,
     OBSERVED_CYCLE,
     RAGGED_VALUES_NOT_GATHERED,
@@ -1801,6 +1802,7 @@ def _check_variable_references(
     references (esm-spec §5).
     """
     global_symbols = tables["global_symbols"]
+    parameter_suffixes: set[str] | None = None
     for m, sites in _component_reference_sites(data):
         subsystems = m.get("subsystems") or {}
         # Literal-only template params (§9.3 `enum` args): a call-site STRING
@@ -1838,6 +1840,19 @@ def _check_variable_references(
                 # scope inside the construct that introduces it.
                 if ref in bound_symbols:
                     continue
+                if phrase == "assertion reference expression":
+                    # The build resolves owner-relative and globally unique
+                    # suffixes. Validate ambiguity after mounts are loaded.
+                    if parameter_suffixes is None:
+                        from .simulation_common import dotted_suffixes
+
+                        parameter_suffixes = {
+                            suffix
+                            for name in declared_scoped_members(data, parameters_only=True)
+                            for suffix in dotted_suffixes(name)
+                        }
+                    if ref in parameter_suffixes:
+                        continue
                 if "." in ref:
                     # A ref whose HEAD is a SUBSYSTEM of the current model is
                     # subsystem-LOCAL dot-notation, not a `System.var` reference.
@@ -2390,10 +2405,14 @@ def _check_coupling_role_references(data: dict[str, Any], errors: list) -> None:
     from .coupling_imports import _collect_role_segments
 
     roles = data.get("coupling_roles") or {}
+    used: set[str] = set()
+    initial_errors = len(errors)
     for i, c in enumerate(data.get("coupling", [])):
         if not isinstance(c, dict):
             continue
-        for role in sorted(seg for seg in _collect_role_segments(c) if seg not in roles):
+        segments = _collect_role_segments(c)
+        used.update(segments)
+        for role in sorted(segments.difference(roles)):
             errors.append(
                 (
                     COUPLING_EDGE_UNKNOWN_ROLE,
@@ -2402,6 +2421,17 @@ def _check_coupling_role_references(data: dict[str, Any], errors: list) -> None:
                     f"role (esm-spec §10.9: a coupling library's refs name a role in "
                     f"`coupling_roles`)",
                     {"role": role, "expected_in": "coupling_roles"},
+                )
+            )
+
+    if len(errors) == initial_errors:
+        for role in sorted(set(roles).difference(used)):
+            errors.append(
+                (
+                    COUPLING_ROLE_UNUSED,
+                    f"/coupling_roles/{_pointer_token(role)}",
+                    f"role '{role}' is declared but referenced by no edge (esm-spec §10.9)",
+                    {"role": role},
                 )
             )
 
@@ -2446,13 +2476,17 @@ def _wire_expression(expr: Any) -> Any:
     return _serialize_expression(expr)
 
 
-def _members(component: Any) -> list[tuple[str, Any]]:
+def _members(component: Any, *, parameters_only: bool = False) -> list[tuple[str, Any]]:
     """The ``(name, declaration)`` pairs a component declares: a model's
     ``variables``, a reaction system's ``species`` and ``parameters`` (a
     mapping, or a list of named entries), in either the dict or the dataclass
     spelling."""
-    pairs = list(_variables(component).items())
-    for attr in ("species", "parameters"):
+    pairs = [
+        (name, declaration)
+        for name, declaration in _variables(component).items()
+        if not parameters_only or _field(declaration, "type") == "parameter"
+    ]
+    for attr in (("parameters",) if parameters_only else ("species", "parameters")):
         members = _field(component, attr)
         if isinstance(members, Mapping):
             pairs.extend(members.items())
@@ -2468,17 +2502,18 @@ def _member_names(component: Any) -> list[str]:
     return [name for name, _ in _members(component)]
 
 
-def declared_scoped_members(document: Any) -> dict[str, Any]:
+def declared_scoped_members(document: Any, *, parameters_only: bool = False) -> dict[str, Any]:
     """Every member of every top-level model and reaction system and of their
     subsystems at every depth, by full scoped name, mapped to its declaration:
     what a dotted reference can resolve to (esm-spec §4.6). A ``{"ref"}`` mount
-    edge not yet resolved contributes nothing."""
+    edge not yet resolved contributes nothing. ``parameters_only`` restricts
+    the result to model and reaction system parameters."""
     out: dict[str, Any] = {}
 
     def walk(prefix: str, component: Any) -> None:
         if isinstance(component, Mapping) and "ref" in component:
             return
-        for name, decl in _members(component):
+        for name, decl in _members(component, parameters_only=parameters_only):
             out.setdefault(f"{prefix}.{name}", decl)
         subsystems = _field(component, "subsystems") or {}
         if isinstance(subsystems, Mapping):

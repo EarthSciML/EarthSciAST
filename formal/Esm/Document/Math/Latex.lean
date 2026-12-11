@@ -167,7 +167,7 @@ def endsAlpha : Tok → Bool
 /-- A space is needed between `t` and a following token starting with `c`. -/
 def merges (t : Tok) (c : Char) : Bool :=
   (endsAlpha t && isLetter c) ||
-  (t matches .num _) && (isDig c || c == '.' || c == 'e') ||
+  (t matches .num _) && (isDig c || c == '.' || c == 'e' || c == 'E') ||
   (t matches .kw .minus) && isDig c
 
 def needSpace (t1 t2 : Tok) : Bool :=

@@ -313,6 +313,7 @@ export {
   CircularReferenceError,
   RefLoadError,
 } from './ref-loading.js'
+export { isReferenceStub } from './traverse.js'
 
 // Build-time reference resolution: the intra-document node-id / index-set
 // dependency DAG (RFC semiring-faq-unified-ir §6.1). Distinct from

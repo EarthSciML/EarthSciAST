@@ -372,6 +372,28 @@ fn checked(
             ),
         });
     }
+    if let (None, None, Some(error)) = (&doc, found.removed_op, found.exponent_error) {
+        let position = error.source_offset.map(|offset| {
+            let chars: Vec<_> = text.chars().collect();
+            source::lines::decode_text(&chars)[..offset]
+                .iter()
+                .fold((1, 1), |(line, column), c| {
+                    if *c == '\n' {
+                        (line + 1, 1)
+                    } else {
+                        (line, column + 1)
+                    }
+                })
+        });
+        let message = "expected digits in a numeric exponent";
+        return Err(DiagnosticError {
+            code: codes::PARSE_ERROR,
+            message: position.map_or_else(
+                || message.to_string(),
+                |(line, column)| format!("line {line}, column {column}: {message}"),
+            ),
+        });
+    }
     match doc {
         Some(d) => json::to_serde(&d).map_err(|n| DiagnosticError {
             code: codes::PARSE_ERROR,
@@ -409,6 +431,38 @@ mod tests {
     use super::*;
 
     const MD_HEAD: &str = "---\nesm: \"2.3.0\"\nname: \"fixture\"\n---\n\n::model[M]\n\n:param[$k$]{}\n\n:var[$y$]{}\n\n";
+
+    #[test]
+    fn malformed_exponent_names_its_source_position() {
+        let cases = [
+            (
+                DocumentFormat::Typst,
+                "#import \"@preview/esm:0.1.0\": *\n#show: esm-document.with(esm: \"2.4.0\", name: \"fixture\")\n#model(\"M\")\n",
+                "#param($k$, default: 8",
+                "e+)",
+                4,
+            ),
+            (
+                DocumentFormat::Markdown,
+                "---\nesm: \"2.4.0\"\nname: \"fixture\"\n---\n::model[M]\n",
+                ":param[$k$]{default=8",
+                "E-}",
+                6,
+            ),
+        ];
+        for (format, head, prefix, tail, line) in cases {
+            let text = format!("{head}{prefix}{tail}\n");
+            let error = parse_document(&text, format).unwrap_err();
+            assert_eq!(error.code, codes::PARSE_ERROR);
+            assert_eq!(
+                error.message,
+                format!(
+                    "line {line}, column {}: expected digits in a numeric exponent",
+                    prefix.len() + 1
+                )
+            );
+        }
+    }
     const TYP_HEAD: &str = "#import \"@preview/esm:0.1.0\": *\n#show: esm-document.with(esm: \"2.3.0\", name: \"fixture\")\n\n#model(\"M\")\n\n#param($k$)\n\n#var($y$)\n\n";
 
     fn md(body: &str) -> String {

@@ -23,7 +23,14 @@ import numpy as np
 
 from . import compiler as _compiler
 from ._show import show_equation, show_expr
-from .classification import _derivative_targets, faq_output_box, ic_as_values, is_implicit_lhs, walk
+from .classification import (
+    _derivative_targets,
+    faq_output_box,
+    ic_as_values,
+    indexed_observed_extent_mismatch,
+    is_implicit_lhs,
+    walk,
+)
 from .compiler import (
     CompilerPolicy,
     CompilerRefusedRuleError,
@@ -114,27 +121,23 @@ def _saveat_times(saveat: Any, t0: float, t1: float) -> np.ndarray | None:
     """The output grid ``saveat`` names (API_SPEC §4), or ``None`` when the
     caller named none.
 
-    ``saveat`` is either the times themselves or a scalar output STEP measured
-    from ``t0``; either way the result is clipped to ``[t0, t1]``, sorted and
-    de-duplicated. One definition, because every pathway that can honour
-    ``saveat`` has to honour the SAME thing, and the two STATELESS paths did
-    not. The scalar engine's
-    (:func:`~earthsci_ast.simulation_scalar._simulate_scalar`) ignored
-    ``saveat`` outright, so an inline test asserting an algebraic quantity at a
-    time off its 1001-node sampling grid was reported as "no saved state at
-    t=...". The array engine's (:func:`_simulate_observeds_only`) read the
-    request literally instead — a one-element sequence as a time rather than a
-    step, and times outside the span returned as asked — so one ``saveat`` had
-    two answers depending on which engine a document routed to. Both now come
-    through here.
+    A sequence supplies explicit times, clipped to ``[t0, t1]``, sorted and
+    de-duplicated. A scalar supplies a positive output step measured from
+    ``t0`` and includes both endpoints, even when the step does not divide the
+    span evenly.
     """
     if saveat is None:
         return None
-    arr = np.atleast_1d(np.asarray(saveat, dtype=float))
-    if arr.size == 1 and float(arr[0]) > 0.0:
-        step = float(arr[0])
-        n_steps = int(np.floor((t1 - t0) / step + 1e-9))
-        arr = t0 + step * np.arange(n_steps + 1, dtype=float)
+    arr = np.asarray(saveat, dtype=float)
+    if arr.ndim == 0:
+        step = float(arr)
+        if not np.isfinite(step) or step <= 0.0:
+            raise ValueError("saveat step must be finite and positive")
+        # Only generate step indices strictly below the end of the span. The
+        # explicit endpoint supplies the final sample on an even step grid.
+        end_step = int(np.ceil((t1 - t0) / step))
+        interior = t0 + step * np.arange(1, end_step, dtype=float)
+        arr = np.concatenate(([t0], interior, [t1]))
     return np.unique(arr[(arr >= t0) & (arr <= t1)])
 
 
@@ -1385,6 +1388,9 @@ class BuildInspection:
     const_arrays: dict[str, Any] = field(default_factory=dict)
     observed_exprs: dict[str, Expr] = field(default_factory=dict)
     params: dict[str, float] = field(default_factory=dict)
+    # Array-only parameters contribute to alias ambiguity even without a
+    # scalar value in params.
+    _parameter_names: frozenset[str] | None = field(default=None, init=False, repr=False)
 
 
 @dataclass
@@ -2767,6 +2773,7 @@ def _fill_build_inspection(
     # Resolved scalar parameters (load-time constants) so the reference / ic
     # positions can bind them into a build-time cellwise evaluation, matching
     # the observed-assertion form (materialized below with these values).
+    sink._parameter_names = frozenset(flat.parameters)
     for k, v in build.param_values.items():
         sink.params[str(k)] = float(v)
     # The state-free array observeds were already materialized once by the build
@@ -3107,6 +3114,9 @@ def _bare_index_definition_rhs(name: str, lhs: ExprNode, rhs: Expr, flat: Flatte
         )
         and (not declared or len(declared) == len(subs))
     ):
+        mismatch = indexed_observed_extent_mismatch(name, declared, rhs, flat.index_sets)
+        if mismatch is not None:
+            raise SimulationError(mismatch)
         return rhs
     raise SimulationError(
         f"{INDEXED_DEFINITION_UNSUPPORTED_FORM}: '{name}' is defined by a bare-index "
@@ -3356,10 +3366,9 @@ def _build_numpy_rhs(
     # (EarthSciML/EarthSciAST#219). It stays in `param_values` too, so the
     # §6.6.5 build-time SCALAR scope keeps resolving it.
     #
-    # The BARE alias is registered only when it is unambiguous and free. Unlike
-    # the scalar `param_values` alias below, `input_arrays` is consulted BEFORE
-    # the state layout, so a bare alias that collided with another component's
-    # state or observed would SHADOW it — a wrong answer, not a missing one.
+    # Register bare aliases only when they are unambiguous and do not collide
+    # with an existing name. Both scalar and array aliases can escape the build
+    # into the scope of §6.6.5 references.
     _all_names = set(flat.state_variables) | set(flat.observed_variables) | set(flat.parameters)
     _bare_owners: dict[str, list[str]] = {}
     for _n in flat.parameters:
@@ -3372,16 +3381,16 @@ def _build_numpy_rhs(
         name for name, arr in loader_arrays.items() if arr.ndim and name not in refreshable_inputs
     }
 
-    def _bind_param_array(name: str, arr: np.ndarray, bare: str) -> None:
+    def _bind_param_array(name: str, arr: np.ndarray, alias: str | None) -> None:
         if name not in loader_arrays and name not in refreshable_inputs:
             const_param_names.add(name)
         bound = loader_arrays.setdefault(name, arr)
         param_array_names.add(name)
-        if bare != name and bare not in _all_names and len(_bare_owners[bare]) == 1:
-            if bare not in loader_arrays and name in const_param_names:
-                const_param_names.add(bare)
-            loader_arrays.setdefault(bare, bound)
-            param_array_names.add(bare)
+        if alias is not None:
+            if alias not in loader_arrays and name in const_param_names:
+                const_param_names.add(alias)
+            loader_arrays.setdefault(alias, bound)
+            param_array_names.add(alias)
 
     # The whole flattened parameter set: §6.6.2 rule 2 resolves a key FORWARD to
     # the single name it designates, so a key that exactly names one parameter is
@@ -3393,6 +3402,9 @@ def _build_numpy_rhs(
     param_namespaces = flat_namespace_scope(flat)
     for pname, pvar in flat.parameters.items():
         bare = pname.rsplit(".", 1)[-1]
+        alias = (
+            bare if bare != pname and bare not in _all_names and len(_bare_owners[bare]) == 1 else None
+        )
         raw = resolve_override_raw(
             pname, parameters, pvar.default, known=known_params, namespaces=param_namespaces
         )
@@ -3414,13 +3426,14 @@ def _build_numpy_rhs(
                 if (pname in parameters or any(s in parameters for s in dotted_suffixes(pname)))
                 else "default",
             )
-            _bind_param_array(pname, arr, bare)
+            _bind_param_array(pname, arr, alias)
             continue
         val = _resolve_override(
             pname, parameters, pvar.default, known=known_params, namespaces=param_namespaces
         )
         param_values[pname] = val
-        param_values[bare] = val  # also expose via bare name
+        if alias is not None:
+            param_values[alias] = val
         decl = getattr(pvar, "shape", None)
         want = (
             _resolve_index_set_shape(decl, flat.index_sets, derived_extents=None) if decl else None
@@ -3440,7 +3453,7 @@ def _build_numpy_rhs(
             # keeps its scalar binding and the build's own extent checks report
             # any real disagreement.
             arr = np.full(tuple(want), float(val), dtype=float)
-            _bind_param_array(pname, arr, bare)
+            _bind_param_array(pname, arr, alias)
 
     # Keyed-factor scope (esm-spec §5.4 / RFC §5.2): a RAGGED index set's
     # `offsets`/`values` keyed factors bind by BARE name in the model scope, but
@@ -4125,28 +4138,20 @@ def _simulate_observeds_only(
     """Sample a stateless document's observeds, with one row per field cell."""
     t0, t1 = float(tspan[0]), float(tspan[1])
     # ``saveat`` resolves through the SAME helper as every other pathway that
-    # honours it (:func:`_saveat_times`, and through it the dense path here and
-    # the scalar engine's own stateless path). This branch used to read the
-    # request literally — a one-element sequence as one TIME rather than as the
-    # output STEP API_SPEC §4 defines it, and times outside ``tspan`` returned
-    # as asked — so the answer to one ``saveat`` depended on which engine the
-    # document happened to route to, which is the one thing a document must not
-    # be able to notice. Clipping to the span is the visible part of the
-    # change: an algebraic body can be evaluated at any time at all, but the
-    # run was asked for ``tspan`` and the trajectory it returns is over
-    # ``tspan``.
+    # honours it: an algebraic body can be evaluated at any time, but its
+    # trajectory is restricted to the requested span.
     requested = _saveat_times(saveat, t0, t1)
-    if requested is not None and requested.size:
+    if requested is not None:
         t_out = requested
     elif t0 == t1:
         t_out = np.asarray([t0], dtype=float)
     else:
-        # Nothing asked for, or nothing asked for that lies in the span: the
-        # dense default grid, which is what the scalar engine's stateless path
-        # falls back to for the same two cases.
         t_out = np.linspace(t0, t1, DENSE_OUTPUT_MIN_POINTS)
 
-    out_vars, y_out = _observed_trajectory(flat, build, t_out, np.empty((0, t_out.size)))
+    if t_out.size:
+        out_vars, y_out = _observed_trajectory(flat, build, t_out, np.empty((0, t_out.size)))
+    else:
+        out_vars, y_out = [], np.empty((0, 0), dtype=float)
 
     if callback is not None:
         callback(t_out, y_out)

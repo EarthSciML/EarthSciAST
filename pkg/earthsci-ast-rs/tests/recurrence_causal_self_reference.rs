@@ -45,6 +45,37 @@ fn interpreter_options(base_dir: Option<&std::path::Path>) -> InlineTestOptions 
     }
 }
 
+#[test]
+fn shelled_recurrence_refuses_a_frame_shorter_than_its_declaration() {
+    let source = include_str!(
+        "../../../tests/conformance/pde_inline_observed_indexed_lhs/fixtures/refuse_shelled_extent_mismatch.esm"
+    );
+    let mut doc: Value = serde_json::from_str(source).unwrap();
+    doc["models"]["M"]["equations"][0]["rhs"] = json!({
+        "op": "ifelse",
+        "args": [
+            {"op": "==", "args": ["k", 1]},
+            5,
+            {"op": "index", "args": ["w_short", {"op": "-", "args": ["k", 1]}]}
+        ]
+    });
+    let file = load_string(&doc.to_string()).unwrap();
+    let compiled = earthsci_ast::esm_problem(
+        &file,
+        (0.0, 1.0),
+        earthsci_ast::ProblemOptions {
+            compiler: Some(Compiler::Interpreter),
+            rhs: earthsci_ast::Rhs::Always,
+            ..Default::default()
+        },
+    );
+    let error = compiled.err().expect("the sweep must refuse a short frame");
+    assert!(
+        error.to_string().contains("array_shape_mismatch"),
+        "{error}"
+    );
+}
+
 fn fixture(name: &str) -> std::path::PathBuf {
     common::repo_fixture("fixtures/recurrence").join(name)
 }

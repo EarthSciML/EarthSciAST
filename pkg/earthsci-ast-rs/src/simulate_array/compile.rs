@@ -3429,6 +3429,9 @@ fn build_observed_rules(
         {
             let declared = declared.get_or_init(|| model.variables.keys().cloned().collect());
             check_bare_index_definition(name, lhs, &eq.rhs, array_axes, declared)?;
+            if let Expr::Operator(rhs) = &eq.rhs {
+                check_observed_frame_extent(model, name, rhs, index_sets)?;
+            }
         }
         // A CAUSAL SELF-REFERENCE (esm-spec §4.3.1.1) is recognized before
         // either ordinary lowering, because both of them would compile the
@@ -3437,6 +3440,9 @@ fn build_observed_rules(
         // `None` here means the RHS contains no self-read at all, so every
         // existing document takes exactly the paths below, unchanged.
         if let Some(r) = lower_recurrence(name, &eq.lhs, &eq.rhs)? {
+            if let Expr::Operator(lhs) = &eq.lhs {
+                check_observed_frame_extent(model, name, lhs, index_sets)?;
+            }
             observed_rules.push(AlgebraicRule::Recurrence {
                 var: name.clone(),
                 output_idx_names: r.idx_names,
@@ -3449,6 +3455,9 @@ fn build_observed_rules(
             continue;
         }
         if let Some(a) = extract_algebraic_faq(&eq.lhs, &eq.rhs) {
+            if let Expr::Operator(lhs) = &eq.lhs {
+                check_observed_frame_extent(model, name, lhs, index_sets)?;
+            }
             observed_rules.push(AlgebraicRule::ArrayLoop {
                 var: a.var,
                 output_idx_names: a.idx_names,
@@ -3513,6 +3522,45 @@ fn build_observed_rules(
         }
     }
     dependency_order_observed(observed_rules)
+}
+
+fn check_observed_frame_extent(
+    model: &Model,
+    name: &str,
+    frame: &ExpressionNode,
+    index_sets: &HashMap<String, IndexSet>,
+) -> Result<(), CompileError> {
+    let Some(shape) = model.variables.get(name).and_then(|v| v.shape.as_deref()) else {
+        return Ok(());
+    };
+    let Some(declared) = resolve_declared_shape(shape, index_sets) else {
+        return Ok(());
+    };
+    let (Some(indices), Some(ranges)) = (&frame.output_idx, &frame.ranges) else {
+        return Ok(());
+    };
+    if indices.is_empty() || indices.len() != declared.len() {
+        return Ok(());
+    }
+    // Static named ranges have already been resolved into one-based intervals.
+    let produced: Option<Vec<usize>> = indices
+        .iter()
+        .map(|index| match ranges.get(index)? {
+            crate::types::RangeSpec::Interval([1, end]) => usize::try_from(*end).ok(),
+            _ => None,
+        })
+        .collect();
+    if let Some(produced) = produced
+        && produced != declared
+    {
+        return Err(CompileError::coded_build_err(
+            crate::diagnostic::codes::ARRAY_SHAPE_MISMATCH,
+            format!(
+                "array_shape_mismatch: '{name}' declares extents {declared:?}, but its defining faq ranges over extents {produced:?} (esm-spec §6.3.1)"
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// Refuse a bare-index observed definition that is not the runnable form.

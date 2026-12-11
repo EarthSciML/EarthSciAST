@@ -7,13 +7,17 @@ of the Julia reference's ``inline_tests.jl``."""
 
 from __future__ import annotations
 
+import copy
 import json
 import math
 import os
 
+import numpy as np
 import pytest
 from conftest import FIXTURES_ROOT
 
+from earthsci_ast.data_sources.points import load_points
+from earthsci_ast.data_sources.provider import build_default_provider
 from earthsci_ast.esm_types import ExprNode, Tolerance
 from earthsci_ast.inline_tests import (
     DEFAULT_METHOD,
@@ -27,10 +31,116 @@ from earthsci_ast.inline_tests import (
     run_inline_tests,
     state_cells,
 )
-from earthsci_ast.parse import load_string
+from earthsci_ast.parse import load_path, load_string
+from earthsci_ast.problem import esm_problem, observed_field, solve
 from earthsci_ast.serialize import _serialize_esm_file
+from earthsci_ast.validation import validate
 
 N = 8
+
+
+_INGEST_FIXTURE = (
+    FIXTURES_ROOT / "conformance/native_model_shapes/ingest/assert_ingested_parameter.esm"
+)
+_INGESTED_NAME = "AssertIngestedParameter.m_val"
+
+
+def test_inline_assertions_read_a_points_csv_parameter(tmp_path):
+    table = tmp_path / "rows.csv"
+    table.write_text("val\n1\n2\n4\n8\n")
+    doc = json.loads(_INGEST_FIXTURE.read_text())
+    doc["data_sources"]["rows_table"] = {
+        "kind": "points",
+        "source": {"url_template": table.as_uri()},
+    }
+    del doc["metaparameters"]
+    doc["index_sets"]["rows"]["size"] = 4
+    file = load_string(json.dumps(doc))
+    source = file.data_sources["rows_table"]
+    providers = {_INGESTED_NAME: lambda _t: load_points(source).variables["val"]}
+
+    problem = esm_problem(file, (0.0, 1.0), providers=providers)
+    np.testing.assert_array_equal(observed_field(problem, _INGESTED_NAME), [1, 2, 4, 8])
+    factory_problem = esm_problem(file, (0.0, 1.0), provider_factory=build_default_provider)
+    trajectory = solve(factory_problem, saveat=[0.0, 1.0])
+    np.testing.assert_allclose(trajectory["AssertIngestedParameter.x"], [0, 15])
+    results = run_inline_tests(file, options_for=lambda _: InlineTestOptions(providers=providers))
+    assert [row.actual for row in results] == pytest.approx([15, 1, 8, 3.75, 15])
+    assert all(row.passed for row in results)
+
+
+@pytest.mark.parametrize("inject_templates", [False, True])
+def test_inline_tests_bind_loader_extents_before_loading(tmp_path, inject_templates):
+    doc = json.loads(_INGEST_FIXTURE.read_text())
+    del doc["metaparameters"]["n_rows"]["default"]
+    tests = doc["models"]["AssertIngestedParameter"]["tests"]
+    test = tests[0]
+    test["time_span"] = {"start": 2.0, "end": 3.0}
+    for assertion in test["assertions"]:
+        assertion["time"] += 2.0
+    if inject_templates:
+        (tmp_path / "profile.esm").write_text(json.dumps({
+            "esm": "2.4.0",
+            "metadata": {"name": "Profile"},
+            "operators": {"constant_profile": {"params": [], "body": 1.0}},
+        }))
+        test["operator_imports"] = [{"ref": "./profile.esm"}]
+
+    later = copy.deepcopy(test)
+    later["id"] = "later_sample"
+    later["time_span"] = {"start": 4.0, "end": 5.0}
+    later["assertions"][2]["coords"]["rows"] = 2
+    for assertion, expected in zip(later["assertions"], [9, 3, 6, 4.5, 9]):
+        assertion["time"] += 2.0
+        assertion["expected"] = expected
+    again = copy.deepcopy(test)
+    again["id"] = "first_sample_again"
+    tests.extend([later, again])
+
+    path = tmp_path / "ingest.esm"
+    path.write_text(json.dumps(doc))
+    calls = []
+
+    class Provider:
+        extent_metaparameter = "n_rows"
+
+        def __init__(self):
+            self.buffer = np.zeros(4)
+
+        def sample(self, t):
+            calls.append(t)
+            values = [1, 2, 4, 8] if t == 2.0 else [3, 6]
+            view = self.buffer[: len(values)]
+            view[:] = values
+            return view
+
+    results = run_inline_tests(
+        path,
+        options_for=lambda _: InlineTestOptions(providers={_INGESTED_NAME: Provider()}),
+    )
+    assert [row.actual for row in results] == pytest.approx(
+        [15, 1, 8, 3.75, 15, 9, 3, 6, 4.5, 9, 15, 1, 8, 3.75, 15]
+    )
+    assert all(row.passed for row in results)
+    assert calls == [2.0, 4.0, 2.0]
+
+
+def test_inline_assertions_read_a_parquet_parameter_with_discovered_extent(tmp_path):
+    pytest.importorskip("earthsciio")
+    pytest.importorskip("pyarrow")
+    from earthsci_ast.data_sources.esio_provider import providers_from_document
+
+    path = str(_INGEST_FIXTURE)
+    source = load_path(path).data_sources["rows_table"].source
+    providers = providers_from_document(
+        path, cache_root=str(tmp_path), url_overrides={"rows_table": source.url_template}
+    )
+    results = run_inline_tests(
+        path, options_for=lambda _: InlineTestOptions(providers=providers)
+    )
+
+    assert [row.actual for row in results] == pytest.approx([15, 1, 8, 3.75, 15])
+    assert all(row.passed for row in results)
 
 
 def _x_coord_aggregate() -> dict:
@@ -550,19 +660,7 @@ def test_a_stateless_document_answers_at_the_asserted_time():
 
 
 def test_one_assertion_on_a_span_that_does_not_start_at_zero():
-    """A test whose assertions sit at ONE instant still gets that instant.
-
-    ``saveat`` is overloaded (API_SPEC §4): a sequence of one positive number
-    is an output STEP from ``tspan[0]``, not a time. ``simulate_states`` builds
-    its ``saveat`` from ``sorted({a.time for ...})``, so a single-assertion
-    test — the common shape — reduces to exactly that, and the step grid
-    contains the requested time only by luck (it does whenever the span starts
-    at 0, which every other test here does). On a 100..200 span, ``[150.0]``
-    became the grid ``[100.0]``.
-
-    Sabotage check: drop ``float(tspan[0])`` from the ``requested`` set in
-    ``simulate_states`` and this errors with ``no saved state at t=150.0``.
-    """
+    """A test whose assertions sit at one instant still gets that instant."""
     doc = _scalar_decay_doc([150.0])
     span = doc["models"]["M"]["tests"][0]["time_span"]
     span["start"], span["end"] = 100.0, 200.0
@@ -578,27 +676,13 @@ def test_one_assertion_on_a_span_that_does_not_start_at_zero():
 
 
 def test_requested_output_times_are_never_read_as_an_output_step():
-    """The times handed to ``solve`` are TIMES, never an output step.
-
-    ``saveat`` is overloaded (API_SPEC §4) and a one-element sequence of a
-    positive number is a STEP measured from ``tspan[0]``. Both span ends are in
-    the requested set, so the sequence is at least two values wide whenever the
-    span has any width and that reading is unreachable. Without them a single
-    assertion at ``t = 1e-3`` of a 86400 s span would ask for a 1 ms output
-    step — 86 million nodes for one number — and a single assertion at
-    ``t = 150`` of a 100..200 span would ask for a 100 s step, whose grid does
-    not contain 150 at all.
-
-    Sabotage check: drop the span ends from ``_requested_output_times`` and
-    both cases here collapse to one element.
-    """
+    """Save the assertion times and both span endpoints."""
     assert _requested_output_times((100.0, 200.0), [150.0]) == [100.0, 150.0, 200.0]
     assert _requested_output_times((1e-3, 86400.0), [1e-3]) == [1e-3, 86400.0]
     # An assertion ON a span end is not a second node, and the times come back
     # sorted however they went in.
     assert _requested_output_times((0.0, 10.0), [10.0, 0.0, 2.0]) == [0.0, 2.0, 10.0]
-    # A zero-width span is the one case that stays a single value — harmless,
-    # because the step reading of ``[t0]`` is the grid ``[t0]``.
+    # The endpoints of a zero-width span collapse to a single time.
     assert _requested_output_times((5.0, 5.0), [5.0]) == [5.0]
 
 
@@ -903,6 +987,67 @@ def test_reference_typo_near_a_mounted_parameter_is_still_unbound():
         assert len(results) == 1
         assert not results[0].passed, f"{typo!r} must not resolve"
         assert typo in (results[0].message or ""), results[0].message
+
+
+@pytest.mark.parametrize("ambiguous", [False, True])
+@pytest.mark.parametrize("reference", ["g", {"op": "+", "args": ["g", 0]}])
+def test_reference_parameter_suffix_must_resolve_uniquely(ambiguous, reference):
+    fixture = FIXTURES_ROOT / "valid" / "inline_test_reference_mount_name.esm"
+    doc = json.loads(fixture.read_text())
+    if not ambiguous:
+        del doc["models"]["R"]
+    test = doc["models"]["P"]["tests"][0]
+    test["assertions"] = [{**test["assertions"][0], "reference": reference}]
+    doc["models"]["P"]["tests"] = [test]
+    file = load_string(json.dumps(doc))
+
+    validation = validate(file)
+    [result] = run_inline_tests(file)
+    if ambiguous:
+        assert result.actual is None
+        assert "Unresolved symbol: 'g'" in result.message
+        assert [(e.code, e.path) for e in validation.structural_errors] == [
+            ("undefined_variable", "/models/P/tests/0/assertions/0/reference")
+        ]
+    else:
+        assert result.passed, result.message
+        assert validation.is_valid, validation.structural_errors
+
+
+@pytest.mark.parametrize("replace_parameter", [False, True])
+def test_reference_alias_uses_effective_parameter_names(replace_parameter):
+    fixture = FIXTURES_ROOT / "valid" / "inline_test_reference_mount_name.esm"
+    doc = json.loads(fixture.read_text())
+    del doc["models"]["R"]
+    test = doc["models"]["P"]["tests"][0]
+    test["assertions"] = [{**test["assertions"][0], "reference": "g"}]
+    doc["models"]["P"]["tests"] = [test]
+    duplicate = {"type": "parameter", "units": "1/s", "default": 3.0}
+    if replace_parameter:
+        doc["coupling"] = [
+            {
+                "type": "variable_map",
+                "from": "P.sub.g",
+                "to": "B.g",
+                "transform": "param_to_var",
+            }
+        ]
+    else:
+        duplicate.update(shape=["x"], default=[3.0] * 3)
+    doc["models"]["B"] = {"variables": {"g": duplicate}, "equations": []}
+    file = load_string(json.dumps(doc))
+
+    validation = validate(file)
+    [result] = run_inline_tests(file)
+    if replace_parameter:
+        assert validation.is_valid, validation.structural_errors
+        assert result.passed, result.message
+    else:
+        assert [(e.code, e.path) for e in validation.structural_errors] == [
+            ("undefined_variable", "/models/P/tests/0/assertions/0/reference")
+        ]
+        assert result.actual is None
+        assert "Unresolved symbol: 'g'" in result.message
 
 
 def test_param_scope_aliases_every_unambiguous_dotted_suffix():

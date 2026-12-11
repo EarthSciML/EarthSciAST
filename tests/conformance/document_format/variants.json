@@ -4,6 +4,24 @@
   "area": "Accepted hand-written spellings, each with its canonical counterpart",
   "cases": [
     {
+      "id": "decimal_exponents_markdown",
+      "kind": "variant",
+      "description": "Scientific notation accepts an integer mantissa, uppercase E, and an explicit plus sign.",
+      "surface": "markdown",
+      "input": "---\nesm: \"2.4.0\"\nname: \"fixture\"\n---\n\n::model[M]\n\n:param[$a$]{default=8e-11}\n\n:param[$b$]{default=1.6E-11}\n\n:param[$c$]{default=1.6e+1}\n\n```esm:equations\n[]\n```\n",
+      "esm": {"esm": "2.4.0", "metadata": {"name": "fixture"}, "models": {"M": {"equations": [], "variables": {"a": {"default": 8.0e-11, "type": "parameter"}, "b": {"default": 1.6e-11, "type": "parameter"}, "c": {"default": 16, "type": "parameter"}}}}},
+      "canonical": "---\nesm: \"2.4.0\"\nname: \"fixture\"\n---\n\n::model[M]\n\n:param[$a$]{default=8.0e-11}\n\n:param[$b$]{default=1.6e-11}\n\n:param[$c$]{default=16}\n\n```esm:equations\n[]\n```\n"
+    },
+    {
+      "id": "decimal_exponents_typst",
+      "kind": "variant",
+      "description": "Scientific notation accepts an integer mantissa, uppercase E, and an explicit plus sign.",
+      "surface": "typst",
+      "input": "#import \"@preview/esm:0.1.0\": *\n#show: esm-document.with(esm: \"2.4.0\", name: \"fixture\")\n\n#model(\"M\")\n\n#param($a$, default: 8e-11)\n\n#param($b$, default: 1.6E-11)\n\n#param($c$, default: 1.6e+1)\n\n#esm-block(\"equations\", ())\n",
+      "esm": {"esm": "2.4.0", "metadata": {"name": "fixture"}, "models": {"M": {"equations": [], "variables": {"a": {"default": 8.0e-11, "type": "parameter"}, "b": {"default": 1.6e-11, "type": "parameter"}, "c": {"default": 16, "type": "parameter"}}}}},
+      "canonical": "#import \"@preview/esm:0.1.0\": *\n#show: esm-document.with(esm: \"2.4.0\", name: \"fixture\")\n\n#model(\"M\")\n\n#param($a$, default: 8.0e-11)\n\n#param($b$, default: 1.6e-11)\n\n#param($c$, default: 16)\n\n#esm-block(\"equations\", ())\n"
+    },
+    {
       "id": "partial_t",
       "kind": "variant",
       "description": "\\partial over \\partial t reads as the time derivative.",
