@@ -1,38 +1,46 @@
 {
-  "_description": "RFC §11 conformance corpus for the coupling-library / coupling_import feature (docs/content/rfcs/coupling-libraries-role-binding.md). Follows the tests/invalid/expected_errors.json convention: a map from fixture filename to its expected outcome. `pass` fixtures load/flatten/expand cleanly; `fail` fixtures raise the named esm-spec §10.11 diagnostic `code` via the listed `driver`. Kept in a dedicated directory so the other bindings' auto-globbed valid/ and invalid/ suites are undisturbed.",
+  "_description": "Shared RFC §11 conformance corpus for the coupling-library / coupling_import feature (docs/content/rfcs/coupling-libraries-role-binding.md). Follows the tests/invalid/expected_errors.json convention: a map from fixture filename to its expected outcome. `pass` fixtures succeed through their listed `driver`; `fail` fixtures raise the named esm-spec §10.11 diagnostic `code` via the listed `driver`. When `unresolved_endpoint` is supplied, flatten reports that endpoint and validation reports `code`. Kept in a dedicated directory so the other bindings' auto-globbed valid/ and invalid/ suites are undisturbed.",
 
   "pass": {
     "rothermel_fuel.esm": {
       "kind": "coupling_library",
+      "driver": "validate",
       "note": "Well-formed coupling library (RFC §6): schema-valid, load()s clean, and save()->load() round-trips (esm-spec §10.9). Also the regression guard for the §9 root-`anyOf` `coupling_roles` branch — a bare roles+coupling document passes root-schema validation."
     },
     "assembly_import.esm": {
       "kind": "assembly",
+      "driver": "flatten",
       "note": "Imports rothermel_fuel.esm; flatten() deep-equals flatten(assembly_inline.esm) (equivalence — pure sugar over the coupling layer, esm-spec §10.10.3)."
     },
     "assembly_inline.esm": {
       "kind": "assembly",
+      "driver": "flatten",
       "note": "The substituted form of assembly_import.esm (five inline variable_map edges). The equivalence partner."
     },
     "assembly_multi.esm": {
       "kind": "assembly",
+      "driver": "flatten",
       "note": "Two coupling_import edges of one library with distinct binds -> two independent, non-interfering edge sets (multiple instantiation, RFC §6/§11)."
     },
     "full_surface_lib.esm": {
       "kind": "coupling_library",
+      "driver": "load",
       "note": "Exercises every §10.10.2 occurrence site (variable_map apply_expression_template bindings values, couple systems+connector, operator_compose translate keys+values, event conditions/affects)."
     },
     "assembly_full_surface.esm": {
       "kind": "assembly",
+      "driver": "expand",
       "note": "Imports full_surface_lib.esm; expandCouplingImports rewrites every role occurrence (no residual role names in the expanded edges)."
     },
     "lib_role_in_faq_body.esm": {
       "kind": "coupling_library",
+      "driver": "validate",
       "note": "The Weights role is used only inside the FAQ body of a variable-map transform."
     },
     "plain_model.esm": {
       "kind": "model",
-      "note": "An ordinary model document (no coupling_roles). Not itself under test; the non-library import target for import_not_library.esm."
+      "driver": "validate",
+      "note": "An ordinary model document (no coupling_roles). The non-library import target for import_not_library.esm."
     }
   },
 
@@ -53,6 +61,7 @@
       "code": "unresolved_scoped_ref",
       "driver": "flatten+validate",
       "site": "flatten",
+      "unresolved_endpoint": "RothermelNoW0.w0",
       "note": "Binding is structurally complete, so expandCouplingImports SUCCEEDS; the mis-bind (Spread -> RothermelNoW0, which lacks `w0`) surfaces on the expanded edge as the existing unresolved_scoped_ref (esm-spec §4.1/§7) — 'a bad binding is just a bad edge, caught where all bad edges are.' This entry used to carry a KNOWN GAP: no binding's `flatten()` re-ran scoped-ref resolution on expanded edges (the check lived in validate(), which iterates the UN-expanded coupling), so flatten SUCCEEDED and the test had to drive the diagnostic through validate() on the expanded coupling. The `variable_map` endpoint preflight (issue #198 item 1) closes it — an endpoint resolving to nothing is refused at flatten in every binding, which is the `site` this entry always named. Validation now also reports it on the SOURCE document in all five bindings: validate() expands each coupling_import against the base the loader recorded and runs the same scoped-reference checks over the expanded edges, re-pointing the finding at the import entry with `coupling_import`, `role` and `bound_component` in its details (esm-spec §10.10.3)."
     },
 

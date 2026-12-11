@@ -656,3 +656,104 @@ fn an_in_memory_document_keeps_the_callers_base() {
         flatten(&file).expect("the explicit load base resolves the import");
     }
 }
+
+#[test]
+fn shared_coupling_library_manifest() {
+    use earthsci_ast::{
+        FlattenError, load_document_with_options, load_path, validate, validate_text,
+    };
+    use std::fs;
+
+    let corpus = common::repo_fixture("coupling_libraries");
+    let read = |name: &str| fs::read_to_string(corpus.join(name)).unwrap();
+    let parse = |name| serde_json::from_str::<Value>(&read(name)).unwrap();
+    let manifest = parse("expected_errors.json");
+    let pass = manifest["pass"].as_object().unwrap();
+    let fail = manifest["fail"].as_object().unwrap();
+    let mut pinned = pass.keys().chain(fail.keys()).cloned().collect::<Vec<_>>();
+    pinned.sort();
+    let mut files = fs::read_dir(&corpus)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.ends_with(".esm"))
+        .collect::<Vec<_>>();
+    files.sort();
+    assert_eq!(pinned, files);
+
+    for (name, case) in pass {
+        let file = load_path(corpus.join(name)).unwrap_or_else(|err| panic!("{name}: {err}"));
+        match case["driver"].as_str().unwrap() {
+            "load" => {}
+            "validate" => {
+                let result = validate(&file);
+                assert!(result.is_valid, "{name}: {:?}", result.structural_errors);
+            }
+            "flatten" => {
+                flatten(&file).unwrap_or_else(|err| panic!("{name}: {err}"));
+            }
+            "expand" => {
+                expand_coupling_imports(&file, &CouplingImportOptions::default())
+                    .unwrap_or_else(|err| panic!("{name}: {err}"));
+            }
+            driver => panic!("{name}: unknown pass driver {driver}"),
+        }
+    }
+
+    for (name, case) in fail {
+        let driver = case["driver"].as_str().unwrap();
+        let code = case["code"].as_str().unwrap();
+        let path = corpus.join(name);
+        match driver {
+            "validateSchema" => {
+                let result = validate_text(&read(name), Some(&corpus));
+                assert!(
+                    result.schema_errors.iter().any(|e| e.keyword == code),
+                    "{name}: missing {code} in {:?}",
+                    result.schema_errors
+                );
+            }
+            "load" | "resolveSubsystemRefs" => {
+                let err = load_path(&path).expect_err(name);
+                assert_eq!(err.code(), Some(code), "{name}: {err}");
+            }
+            "flatten" | "flatten+validate" => {
+                let file = if case["site"] == "library" {
+                    let mut harness = parse("assembly_import.esm");
+                    harness["coupling"][0]["ref"] = json!(format!("./{name}"));
+                    load_document_with_options(
+                        &harness,
+                        &LoadOptions {
+                            base_path: Some(corpus.clone()),
+                            ..Default::default()
+                        },
+                    )
+                } else {
+                    load_path(&path)
+                }
+                .unwrap_or_else(|err| panic!("{name}: {err}"));
+                let err = flatten(&file).expect_err(name);
+                if let Some(expected) = case["unresolved_endpoint"].as_str() {
+                    assert!(
+                        matches!(&err, FlattenError::VariableMapUnresolvedEndpoint { endpoint, .. }
+                            if endpoint == expected),
+                        "{name}: want unresolved {expected}, got {err}"
+                    );
+                } else {
+                    assert_eq!(err.code(), Some(code), "{name}: {err}");
+                }
+                if driver == "flatten+validate" {
+                    let result = validate_text(&read(name), Some(&corpus));
+                    assert!(
+                        result
+                            .structural_errors
+                            .iter()
+                            .any(|e| e.code.to_string() == code),
+                        "{name}: missing {code} in {:?}",
+                        result.structural_errors
+                    );
+                }
+            }
+            _ => panic!("{name}: unknown fail driver {driver}"),
+        }
+    }
+}
