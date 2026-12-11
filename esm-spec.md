@@ -3905,6 +3905,8 @@ All four levels take part in the **same per-field merge**, and an absent field f
 
 **Level 4 is a merge level, not a fallback.** It is not consulted only when levels 1-3 are silent: it supplies whichever bound is *still* undeclared after them. An assertion that declares only `{abs: 1e-4}`, with no `rel` at any enclosing level, therefore resolves to `(rel = 1e-6, abs = 1e-4)` — the default's relative bound applies alongside the declared absolute one, and passing either bound is sufficient (§6.6.3). Because the default is a level rather than a fallback, **`rel: 0` is the only way a document can ask for an absolute-only comparison**, and correspondingly `abs` has no such spelling to need: the default declares no `abs` bound, so an unspecified `abs` resolves to `0` at level 4 regardless.
 
+A validator MAY warn with `tolerance_abs_not_binding` when an assertion has a nonzero expectation, declares an absolute bound at any of levels 1–3, and inherits its relative bound from level 4. Write `rel: 0` to apply the absolute bound alone.
+
 **What "absent" means.** A field is absent when its key is missing from the object, and only an absent field falls through. `abs` and `rel` are declared `number` in the schema, so a JSON `null` is not conforming input; a runtime that accepts one MUST treat it as absent. An explicit **`0` is a declaration, not an absence** — it says *"no bound of this kind"* — and it stops the fallthrough, the implementation default included:
 
 | `tolerance` block | Resolved | Why |
