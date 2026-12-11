@@ -580,7 +580,10 @@ pub(super) fn run_plan(plan: &CallPlan, env: &Env, exec: &mut TapeExec, dy: &mut
         });
     }
     let mut steps = plan.steps.as_slice();
+    let mut fallback_phases = 0usize;
     while let Some((step, rest)) = steps.split_first() {
+        let try_team = fallback_phases == 0;
+        fallback_phases = fallback_phases.saturating_sub(1);
         let (tasks, threads) = match step {
             Step::Loop(r) => {
                 super::interp::run_range(env, r.clone(), exec, dy);
@@ -624,22 +627,29 @@ pub(super) fn run_plan(plan: &CallPlan, env: &Env, exec: &mut TapeExec, dy: &mut
             peers: peers.as_mut_ptr(),
             precision: crate::precision::active(),
         };
-        let mut team_width = threads;
-        let mut phase_count = 1;
-        for (index, step) in rest.iter().enumerate() {
-            let Step::Fork { threads, .. } = step else {
-                break;
-            };
-            // Leave terminal serial work to the caller. Serial phases between
-            // parallel phases run on worker 0, with the same phase barriers.
-            if *threads > 1 {
-                team_width = team_width.max(*threads);
-                phase_count = index + 2;
+        if try_team {
+            let mut team_width = threads;
+            let mut phase_count = 1;
+            for (index, step) in rest.iter().enumerate() {
+                let Step::Fork { threads, .. } = step else {
+                    break;
+                };
+                // Terminal serial work stays with the caller. Serial phases
+                // between parallel phases share the same phase barriers.
+                if *threads > 1 {
+                    team_width = team_width.max(*threads);
+                    phase_count = index + 2;
+                }
             }
-        }
-        if phase_count > 1 && run_team(&job, &steps[..phase_count], &plan.tasks, team_width) {
-            steps = &steps[phase_count..];
-            continue;
+            if phase_count > 1 {
+                if run_team(&job, &steps[..phase_count], &plan.tasks, team_width) {
+                    steps = &steps[phase_count..];
+                    continue;
+                }
+                // Run the rest of this group as individual phases without
+                // rescanning its boundaries or retrying the unavailable team.
+                fallback_phases = phase_count - 1;
+            }
         }
         super::pool::run(threads, &|w| unsafe { job.run(tasks, threads, w) });
         steps = rest;
