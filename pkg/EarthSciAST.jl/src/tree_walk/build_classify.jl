@@ -52,7 +52,8 @@
 # Returns `(equations, folded_array_obs)`.
 function _prepare_model_equations(
         model::Model; vi_vars::Set{String} = Set{String}(), index_sets = nothing,
-        live_array_names = ()
+        live_array_names = (), initial_conditions = Dict{String, Float64}(),
+        derived_extents = _EMPTY_DERIVED_EXTENTS, derived_set_extents = _EMPTY_DERIVED_EXTENTS
     )
     # esm 1.0.0: an observed unknown's defining right-hand side IS an equation
     # (esm-spec §6.3), so there is no variable-level `expression` left to
@@ -60,7 +61,7 @@ function _prepare_model_equations(
     equations = model.equations
     equations = _normalize_indexed_observed_lhs(equations, model; vi_vars = vi_vars)
     equations, folded_array_obs, live_alias_fold = _fold_elementwise_array_observeds(
-        equations, model; index_sets = index_sets, live_array_names = live_array_names
+        equations, model; index_sets, live_array_names, initial_conditions, derived_extents, derived_set_extents
     )
     let var_shapes = Dict{String, Vector{String}}()
         for (n, v) in model.variables

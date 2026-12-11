@@ -23,14 +23,16 @@
 function _build_lower_and_classify(
         model::Model;
         const_arrays::AbstractDict, param_arrays::AbstractDict,
-        vi_vars::Set{String}, materialize_out::Union{Nothing, DiscreteMaterializer}, index_sets = nothing
+        vi_vars::Set{String}, materialize_out::Union{Nothing, DiscreteMaterializer}, index_sets = nothing,
+        initial_conditions = Dict{String, Float64}(), derived_extents = _EMPTY_DERIVED_EXTENTS,
+        derived_set_extents = _EMPTY_DERIVED_EXTENTS
     )
     # ---- Observed synthesis + equation pre-lowering ----
     # (see `_prepare_model_equations`: expression-defined observed synthesis,
     # WS4 elementwise array-observed fold, whole-array derivative lift)
     equations, folded_array_obs = _prepare_model_equations(
         model; vi_vars = vi_vars, index_sets = index_sets,
-        live_array_names = keys(param_arrays)
+        live_array_names = keys(param_arrays), initial_conditions, derived_extents, derived_set_extents
     )
     # Every reachability question phase 1 asks about the observed definitions.
     graph = _DefGraph(equations)
@@ -1495,7 +1497,8 @@ function _build_evaluator_impl_inner(
     cls = _build_lower_and_classify(
         model;
         const_arrays = const_arrays, param_arrays = param_arrays, vi_vars = _vi_vars,
-        materialize_out = materialize_out, index_sets = index_sets
+        materialize_out = materialize_out, index_sets = index_sets,
+        initial_conditions, derived_extents = _vi_extents, derived_set_extents = vi_set_extents
     )
 
     # The build-time parameter-read sink: continued from the front door (which

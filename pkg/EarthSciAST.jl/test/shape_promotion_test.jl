@@ -380,4 +380,26 @@ end
         prob = E.esm_problem(doc, (0.0, 1.0); compiler)
         @test E.observed_field(prob, "view"; u = [3.0, 7.0, 11.0]) == [3.0, 7.0, 11.0]
     end
+
+    # A positional singleton expands on its own axis and over missing trailing axes.
+    doc["index_sets"]["levels"] = Dict("kind" => "interval", "size" => 2)
+    lhs["ranges"]["i"] = [1, 1]
+    model = doc["models"]["M"]
+    model["variables"]["view"]["shape"] = ["cells", "levels"]
+    model["variables"]["out"] = Dict("type" => "unknown", "default" => 0.0)
+    push!(
+        model["equations"], Dict(
+            "lhs" => Dict("op" => "D", "args" => ["out"], "wrt" => "t"),
+            "rhs" => Dict("op" => "index", "args" => ["view", 3, 2])
+        )
+    )
+    for compiler in (:native, :interpreter)
+        prob = E.esm_problem(doc, (0.0, 1.0); compiler)
+        u = copy(prob.u0)
+        u[prob.var_map["M.state[1]"]] = 3.0
+        du = similar(u)
+        prob.f!(du, u, prob.p, 0.0)
+        @test du[prob.var_map["M.out"]] == 3.0
+        @test E.observed_field(prob, "view"; u) == fill(3.0, 6)
+    end
 end

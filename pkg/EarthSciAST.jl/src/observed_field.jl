@@ -562,10 +562,17 @@ function _authored_observed_body(
     # producer while it is still a name, so it is gathered by the index sets
     # that name has; the producers resolved above take its place after.
     if !isempty(exts)
-        body = _lift_to_faq(
-            body, get(var_shapes, String(variable), String[]),
-            arrayvars, var_shapes; bounds = exts
-        )
+        body_shape = get(var_shapes, String(variable), String[])
+        source = body isa VarExpr && !haskey(var_shapes, body.name) ?
+            get(state_arrays, mname * "." * body.name, get(state_arrays, body.name, nothing)) : nothing
+        body = if source isa AbstractArray && length(body_shape) == length(exts)
+            _lift_positional_state_alias(
+                body, String(variable), body_shape, exts,
+                ones(Int, ndims(source)), collect(Int, size(source)); resolved = true
+            )
+        else
+            _lift_to_faq(body, body_shape, arrayvars, var_shapes; bounds = exts)
+        end
     end
     isempty(subs) || (body = substitute(body, subs))
 

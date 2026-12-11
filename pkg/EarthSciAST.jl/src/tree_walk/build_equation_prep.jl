@@ -783,7 +783,9 @@ end
 # whole-array derivative lift. Byte-identical (empty fold, same equations vector)
 # for any model with no elementwise array observed.
 function _fold_elementwise_array_observeds(
-        equations::Vector{Equation}, model::Model; index_sets = nothing, live_array_names = ()
+        equations::Vector{Equation}, model::Model; index_sets = nothing, live_array_names = (),
+        initial_conditions = Dict{String, Float64}(), derived_extents = _EMPTY_DERIVED_EXTENTS,
+        derived_set_extents = _EMPTY_DERIVED_EXTENTS
     )
     observed_here = Set{String}(observed_unknowns(model))
     function is_array_obs(name)
@@ -794,14 +796,37 @@ function _fold_elementwise_array_observeds(
     # A derivative can establish a state's array through indexed writes,
     # even when the variable has no named axes. A shaped alias reads that
     # state at its corresponding positions instead of broadcasting a scalar.
-    indexed_states = _detect_array_vars(equations, Set(solver_unknowns(model)), Dict{String, Float64}())
-    if !isempty(indexed_states)
+    inferred_states = Set(
+        n for n in _detect_array_vars(equations, Set(solver_unknowns(model)), initial_conditions)
+            if model.variables[n].shape === nothing
+    )
+    sources = Set{String}()
+    for eq in equations
+        lhs, rhs = eq.lhs, eq.rhs
+        lhs isa VarExpr && rhs isa VarExpr && is_array_obs(lhs.name) &&
+            rhs.name in inferred_states && push!(sources, rhs.name)
+    end
+    if !isempty(sources)
+        sets = something(index_sets, OrderedDict{String, IndexSet}())
+        factor_scope = _ragged_factor_scope(sets, model.variables)
+        source_equations = Equation[]
+        for eq in equations
+            role, name = _lhs_role(eq.lhs)
+            role === :derivative && name in sources || continue
+            lhs = _resolve_isr(eq.lhs, sets, derived_extents, factor_scope)
+            push!(source_equations, Equation(lhs, eq.rhs; _comment = eq._comment))
+        end
+        cells = _discover_array_cells(source_equations, initial_conditions, sources)
         equations = map(equations) do eq
             lhs, rhs = eq.lhs, eq.rhs
             lhs isa VarExpr && rhs isa VarExpr && is_array_obs(lhs.name) &&
-                rhs.name in indexed_states && model.variables[rhs.name].shape === nothing || return eq
+                rhs.name in sources || return eq
+            source_cells = get(cells, rhs.name, nothing)
+            (source_cells === nothing || isempty(source_cells)) && return eq
             shape = model.variables[lhs.name].shape
-            body = _lift_to_faq(rhs, shape, Set([rhs.name]))
+            target_exts = _declared_shape_extents(shape, sets, derived_set_extents)
+            lo, hi = _cellset_bbox(source_cells)
+            body = _lift_positional_state_alias(rhs, lhs.name, shape, target_exts, lo, hi .- lo .+ 1)
             return Equation(lhs, body; _comment = eq._comment)
         end
     end
