@@ -935,10 +935,11 @@ unsafe fn pre_fold(pre: &PreReduce, pt: PreTile, a: usize, b: usize) {
         out.fill(pre.init);
         return;
     }
-    let row = |r| unsafe { std::slice::from_raw_parts(pt.src.add(r * pre.n_inner + a), len) };
+    let row =
+        |r: usize| unsafe { std::slice::from_raw_parts(pt.src.add(r * pre.n_inner + a), len) };
     let op = &pre.op;
     macro_rules! fold_rows {
-        ($f:expr) => {
+        ($f:expr) => {{
             let f = $f;
             // Start with the first row and fold the remaining rows in pairs
             // so a pair reads and writes the accumulator only once. Keep the
@@ -958,7 +959,7 @@ unsafe fn pre_fold(pre: &PreReduce, pt: PreTile, a: usize, b: usize) {
                     *y = f(*y, x);
                 }
             }
-        };
+        }};
     }
     dispatch_bin_kernel!(op, fold_rows);
 }
