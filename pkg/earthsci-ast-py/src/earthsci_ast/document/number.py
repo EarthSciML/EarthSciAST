@@ -43,10 +43,12 @@ def parse_nat(s: str, i: int) -> tuple[int, int] | None:
 
 
 def parse_int(s: str, i: int) -> tuple[int, int] | None:
-    """``Number.parseInt``: an optional ``-``, then digits."""
-    if i < len(s) and s[i] == "-":
+    """``Number.parseInt``: an optional sign, then digits."""
+    if i < len(s) and s[i] in "+-":
         r = parse_nat(s, i + 1)
-        return None if r is None else (-r[0], r[1])
+        if r is None:
+            return None
+        return (-r[0] if s[i] == "-" else r[0]), r[1]
     return parse_nat(s, i)
 
 
@@ -80,8 +82,8 @@ def mk_dec(neg: bool, ds: str, e10: int) -> Dec:
 
 
 def finish_dec(neg: bool, ds: str, e10: int, s: str, i: int) -> tuple[Any, int] | None:
-    """``Number.finishDec``: an optional ``e`` exponent after the fraction digits."""
-    if i < len(s) and s[i] == "e":
+    """``Number.finishDec``: an optional exponent after the mantissa."""
+    if i < len(s) and s[i] in "eE":
         r = parse_int(s, i + 1)
         if r is None:
             return None
@@ -96,6 +98,8 @@ def after_int(neg: bool, ip: str, s: str, i: int) -> tuple[Any, int] | None:
         if j == i + 1:
             return None
         return finish_dec(neg, ip + s[i + 1 : j], len(ip) - 1, s, j)
+    if i < len(s) and s[i] in "eE":
+        return finish_dec(neg, ip, len(ip) - 1, s, i)
     v = _int_of(ip)
     if v is None:
         return None

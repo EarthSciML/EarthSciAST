@@ -27,6 +27,7 @@
  * `tests/conformance/document_format/` (CONFORMANCE_SPEC §5.58).
  */
 
+import { decodeText } from './source/text.js'
 import { canonicalizeDocument } from '../canonicalize.js'
 import { ERROR_CODES, EsmDiagnosticError } from '../errors.js'
 import {
@@ -218,7 +219,7 @@ export function parseMath(
       ])
     }
   }
-  return checked(read, found, format, options)
+  return checked(read, found, format, text, options)
 }
 
 /**
@@ -258,7 +259,7 @@ function read(
   options: ParseDocumentOptions | undefined,
 ): Record<string, unknown> {
   const [doc, found] = reading(() => (format === 'markdown' ? parseMd(text) : parseTyp(text)))
-  return checked(doc, found, format, options) as Record<string, unknown>
+  return checked(doc, found, format, text, options) as Record<string, unknown>
 }
 
 /**
@@ -269,6 +270,7 @@ function checked(
   doc: Json | undefined,
   found: Findings,
   format: DocumentFormat,
+  text: string,
   options: ParseDocumentOptions | undefined,
 ): unknown {
   if (found.tooDeep || (doc !== undefined && jsonDepth(doc) > MAX_JSON_DEPTH)) {
@@ -277,7 +279,20 @@ function checked(
       `the document nests too deeply for the reader (at most ${MAX_NESTING} constructs open at once, and ${MAX_JSON_DEPTH} levels of arrays and objects)`,
     )
   }
-  if (doc === undefined) throw refusal(found.removedOp, format)
+  if (doc === undefined) {
+    if (found.removedOp === undefined && found.exponentError !== undefined) {
+      const { offset } = found.exponentError
+      const message = 'expected digits in a numeric exponent'
+      if (offset === undefined) throw new EsmDiagnosticError(ERROR_CODES.PARSE_ERROR, message)
+      const lines = Array.from(decodeText(text)).slice(0, offset).join('').split('\n')
+      const column = Array.from(lines.at(-1)!).length + 1
+      throw new EsmDiagnosticError(
+        ERROR_CODES.PARSE_ERROR,
+        `line ${lines.length}, column ${column}: ${message}`,
+      )
+    }
+    throw refusal(found.removedOp, format)
+  }
   const big = beyondBinary64(doc)
   if (big !== undefined) {
     throw new EsmDiagnosticError(

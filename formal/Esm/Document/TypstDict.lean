@@ -342,7 +342,7 @@ theorem pMin_num (n : JNum) (hn : n.WF) (t : List Char) :
     cases r1 with
     | nil => rfl
     | cons c r =>
-      by_cases hc : c.isDigit = false ∧ c ≠ '.' ∧ c ≠ 'e'
+      by_cases hc : c.isDigit = false ∧ c ≠ '.' ∧ c ≠ 'e' ∧ c ≠ 'E'
       · have hstop : Number.NumStop (c :: r) := fun x hx => by cases hx; exact hc
         have h0 : JNum.WF (.int (-9223372036854775807)) := (JNum.wfb_iff _).mp (by decide)
         have e1 := Number.parse_print _ _ h0 hstop

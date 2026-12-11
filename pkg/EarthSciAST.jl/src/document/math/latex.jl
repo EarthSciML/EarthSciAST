@@ -202,7 +202,7 @@ end
 """`Latex.merges`: a space is needed between `t` and a following token starting
 with `c`."""
 merges(t::Tok, c::Char) =
-    (ends_alpha(t) && is_letter(c)) || (t isa TNum && (is_dig(c) || c == '.' || c == 'e')) ||
+    (ends_alpha(t) && is_letter(c)) || (t isa TNum && (is_dig(c) || c == '.' || c == 'e' || c == 'E')) ||
     (iskw(t, KMinus) && is_dig(c))
 
 """`Latex.needSpace`."""

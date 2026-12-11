@@ -8,6 +8,7 @@
  * constructs separated by blank lines).
  */
 
+import { trackSource } from '../limits.js'
 import { jobj, type Json } from '../json.js'
 import {
   latexLex,
@@ -206,6 +207,8 @@ function parseItemsMd(front: Kvs, its: readonly RItem[]): Json | undefined {
 
 /** `Md.parseMd`: read a Markdown document, after `decodeText`. */
 export function parseMd(s: string): Json | undefined {
-  const r = lexDoc(chars(decodeText(s)))
+  const decoded = chars(decodeText(s))
+  trackSource(decoded)
+  const r = lexDoc(decoded)
   return r && parseItemsMd(r[0], r[1])
 }
