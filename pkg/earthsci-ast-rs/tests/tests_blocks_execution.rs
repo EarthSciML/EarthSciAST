@@ -63,12 +63,6 @@ fn simulation_skip(name: &str) -> Option<&'static str> {
         "bouncing_ball.esm" => Some("gt-2ta2"),
         // Discrete events similarly rejected.
         "periodic_dosing.esm" => Some("gt-2ta2"),
-        // `ic(dose_counter)` / `ic(heating_active)` name PARAMETERS, and the
-        // Rust runtime refuses an `ic` whose target is not a state (esm-spec
-        // §4.2: `ic`'s operand is the ODE state) with
-        // `InvalidFieldInitialCondition`. Ruled: refused in every binding; the
-        // fixture moves those values into the parameters' defaults (#469).
-        "event_chain.esm" => Some("an `ic` on a parameter (refused; fixture fix tracked in #469)"),
         _ => None,
     }
 }
