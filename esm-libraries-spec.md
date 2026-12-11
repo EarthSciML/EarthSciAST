@@ -1633,7 +1633,7 @@ TypeScript `camelCase`, others verbatim).
 | `discrete_parameters` | ordered map name → variable | Any other `update`. A **subset** of `parameters`. |
 | `equations` | list | The governing equations — dynamics and constraints — coupling applied, dot-namespaced. Entries classified out into `field_ics` are REMOVED from this list (see below). |
 | `equation_contributions` | list, parallel to `equations`, of non-empty ordered lists of contributions | Per-term provenance: entry *i* lists the summands whose left-fold sum is `equations[i]`'s right-hand side, each with the component or coupling entry that authored it. Specified under "Per-term provenance" below. A binding whose flattened equation is a record MAY carry the list on that record (`contributions`) instead of beside it. |
-| `continuous_events` / `discrete_events` | list | Events, dot-namespaced. |
+| `continuous_events` / `discrete_events` | list | Events from top-level components and all resolved subsystems. References use the declaring component's scope. Each component contributes its events in declaration order before its subsystems, visited depth first in their declaration order. |
 | `domain` | domain or null | The file's `domain` section, unchanged. |
 | `metadata` | record | Which components were flattened, which coupling rules applied, and `merged_variable_renames` — every state spelling an `operator_compose` renaming match DELETED, mapped onto the survivor it was folded into (step 3, CONFORMANCE_SPEC §5.35). Empty for a document with no renaming merge. |
 | `index_sets` | ordered map | Document-scoped index-set registry; required to interpret arrayed equations. |

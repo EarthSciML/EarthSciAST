@@ -367,6 +367,8 @@ def validate(esm_file: EsmFile, *, base_path: str | None = None) -> ValidationRe
         # see the expanded edges, not the opaque import entry.
         _validate_imported_coupling_edges(esm_file, structural_errors)
 
+        _validate_ambiguous_assertion_parameters(esm_file, structural_errors)
+
         # 5. The unit check (esm-spec §4.8): every finding is a unit_warning,
         # and each one that states a defect in the file is also a hard
         # unit_inconsistency / unit_parse_error structural error.
@@ -1277,6 +1279,71 @@ def _validate_coupling_units(esm_file: EsmFile, structural_errors: list[Validati
                     },
                 )
             )
+
+
+def _validate_ambiguous_assertion_parameters(
+    esm_file: EsmFile, structural_errors: list[ValidationError]
+) -> None:
+    """Refuse ambiguous §6.6.5 parameter suffixes after subsystem resolution."""
+    from collections import Counter
+
+    from .flatten import FlattenError, flatten
+    from .inline_tests import _param_scope_with_aliases, _resolve_asserted_name
+    from .simulation_common import dotted_suffixes
+    from .structural_checks import (
+        _expression_bound_symbols,
+        _pointer_token,
+        _walk_expression_strings,
+        _wire_expression,
+        declared_scoped_members,
+    )
+    from .template_imports import ExpressionTemplateError
+
+    def ambiguous_suffixes(names):
+        counts = Counter(suffix for name in names for suffix in dotted_suffixes(name))
+        return {suffix for suffix, count in counts.items() if count > 1}
+
+    params = dict.fromkeys(declared_scoped_members(esm_file, parameters_only=True), 0.0)
+    ambiguous = ambiguous_suffixes(params)
+    if not ambiguous:
+        return
+
+    declared = declared_scoped_members(esm_file)
+    needs_effective_scope = bool(esm_file.coupling)
+    for section in ("models", "reaction_systems"):
+        for component_name, component in getattr(esm_file, section).items():
+            for i, test in enumerate(getattr(component, "tests", None) or []):
+                for j, assertion in enumerate(test.assertions):
+                    expr = _wire_expression(assertion.reference)
+                    refs = {expr} if isinstance(expr, str) else set(_walk_expression_strings(expr))
+                    candidates = (refs & ambiguous) - _expression_bound_symbols(expr)
+                    if not candidates:
+                        continue
+                    if needs_effective_scope:
+                        # A named coupling can remove a declaration and make
+                        # an authored collision unambiguous at build time.
+                        # Flatten only when an assertion actually reads one.
+                        needs_effective_scope = False
+                        try:
+                            params = dict.fromkeys(flatten(esm_file).parameters, 0.0)
+                        except (FlattenError, ExpressionTemplateError):
+                            return
+                        ambiguous = ambiguous_suffixes(params)
+                        if not ambiguous:
+                            return
+                        candidates &= ambiguous
+                    owner, local = _resolve_asserted_name(esm_file, component_name, assertion.variable)
+                    scope = _param_scope_with_aliases(params, owner)
+                    shape = getattr(declared.get(f"{owner}.{local}"), "shape", None) or []
+                    for ref in sorted(candidates - scope.keys() - set(shape)):
+                        structural_errors.append(
+                            ValidationError(
+                                path=f"/{section}/{_pointer_token(component_name)}/tests/{i}/assertions/{j}/reference",
+                                message=f"Parameter suffix {ref!r} in assertion reference is ambiguous",
+                                code=ErrorCode.UNDEFINED_VARIABLE.value,
+                                details={"variable": ref},
+                            )
+                        )
 
 
 def _validate_variable_map_targets(

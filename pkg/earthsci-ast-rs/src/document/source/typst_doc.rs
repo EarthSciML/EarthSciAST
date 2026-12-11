@@ -208,7 +208,7 @@ pub fn lex_doc(s: &[char]) -> Option<(Kvs, Vec<RItem>)> {
 
 /// [`lex_doc`], with where in `s` each construct is written (not in Lean).
 pub fn lex_doc_spanned(s: &[char]) -> Option<(Kvs, Vec<Spanned>)> {
-    limits::track_source(s, || {
+    limits::with_tracked_source(s, || {
         let expected = HEADER.chars().count();
         let prefix = HEADER.chars().zip(s).take_while(|(a, b)| a == *b).count();
         if prefix != expected {
@@ -235,7 +235,9 @@ pub fn lex_doc_spanned(s: &[char]) -> Option<(Kvs, Vec<Spanned>)> {
 /// `Typ.parseTyp`: read a Typst document, after `decodeText`.
 pub fn parse_typ(s: &str) -> Option<Json> {
     let cs: Vec<char> = s.chars().collect();
-    let (front, its) = lex_doc(&decode_text(&cs))?;
+    let decoded = decode_text(&cs);
+    crate::document::limits::track_source(&decoded);
+    let (front, its) = lex_doc(&decoded)?;
     parse_items_t(front, its)
 }
 

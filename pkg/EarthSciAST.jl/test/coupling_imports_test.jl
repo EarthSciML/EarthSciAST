@@ -476,7 +476,7 @@ end
     corpus = joinpath(TESTUTILS_REPO_ROOT, "tests", "coupling_libraries")
     # `full_surface_lib.esm` exercises every §10.10.2 occurrence site, so it is
     # what proves the shared walk raises no FALSE positive off `variable_map`.
-    for name in ("rothermel_fuel.esm", "full_surface_lib.esm")
+    for name in ("rothermel_fuel.esm", "full_surface_lib.esm", "lib_role_in_faq_body.esm")
         good = EarthSciAST.validate(load_string(read(joinpath(corpus, name), String)))
         @test isempty(good.structural_errors)
     end
@@ -485,6 +485,15 @@ end
     @test length(bad.structural_errors) == 1
     @test bad.structural_errors[1].error_type == EarthSciAST.ERROR_CODES.COUPLING_EDGE_UNKNOWN_ROLE
     @test occursin("'Ghost'", bad.structural_errors[1].message)
+end
+
+@testset "root coupling library refuses unused roles" begin
+    path = joinpath(TESTUTILS_REPO_ROOT, "tests", "coupling_libraries", "lib_unused_role.esm")
+    result = EarthSciAST.validate(EarthSciAST.load_path(path))
+    @test length(result.structural_errors) == 1
+    finding = only(result.structural_errors)
+    @test finding.error_type == EarthSciAST.ERROR_CODES.COUPLING_ROLE_UNUSED
+    @test finding.path == "/coupling_roles/Extra"
 end
 
 # esm-spec §10.10: a `coupling_import` ref "resolves by the §4.7 reference
@@ -599,4 +608,69 @@ end
     @test _uses_var(only(ev.affects).rhs, "FuelModelLookup.sigma")
     rule = only(flat.parameters["RothermelFireSpread.k"].update)
     @test _uses_var(rule.expression, "FuelModelLookup.sigma")
+end
+
+@testset "shared coupling-library manifest" begin
+    corpus = joinpath(TESTUTILS_REPO_ROOT, "tests", "coupling_libraries")
+    manifest = JSON3.read(read(joinpath(corpus, "expected_errors.json"), String), Dict{String, Any})
+    files = filter(name -> endswith(name, ".esm"), readdir(corpus))
+    @test sort(vcat(collect(keys(manifest["pass"])), collect(keys(manifest["fail"])))) == files
+
+    for (name, case) in manifest["pass"]
+        @testset "$name succeeds" begin
+            file = load_path(joinpath(corpus, name))
+            driver = case["driver"]
+            if driver == "load"
+                @test file isa EsmFile
+            elseif driver == "validate"
+                @test EarthSciAST.validate(file).is_valid
+            elseif driver == "flatten"
+                @test flatten(file) isa EarthSciAST.FlattenedSystem
+            elseif driver == "expand"
+                @test !isempty(expand_coupling_imports(file))
+            else
+                error("unknown pass driver $driver")
+            end
+        end
+    end
+
+    for (name, case) in manifest["fail"]
+        @testset "$name returns its diagnostic" begin
+            path = joinpath(corpus, name)
+            driver, code = case["driver"], case["code"]
+            if driver == "validateSchema"
+                raw = JSON3.read(read(path, String), Dict{String, Any})
+                @test code in (e.keyword for e in EarthSciAST.validate_schema(raw))
+            elseif driver in ("load", "resolveSubsystemRefs")
+                @test errcode(() -> load_path(path)) == code
+            elseif driver in ("flatten", "flatten+validate")
+                file = if case["site"] == "library"
+                    harness = JSON3.read(read(joinpath(corpus, "assembly_import.esm"), String), Dict{String, Any})
+                    harness["coupling"][1]["ref"] = "./" * name
+                    load_document(harness; base_path = corpus)
+                else
+                    load_path(path)
+                end
+                if haskey(case, "unresolved_endpoint")
+                    e = try
+                        flatten(file)
+                        nothing
+                    catch err
+                        err
+                    end
+                    @test e isa EarthSciAST.VariableMapUnresolvedEndpointError
+                    @test e isa EarthSciAST.VariableMapUnresolvedEndpointError &&
+                        e.endpoint == case["unresolved_endpoint"]
+                else
+                    @test errcode(() -> flatten(file)) == code
+                end
+                if driver == "flatten+validate"
+                    result = EarthSciAST.validate_text(read(path, String); base_path = corpus)
+                    @test code in (e.error_type for e in result.structural_errors)
+                end
+            else
+                error("unknown fail driver $driver")
+            end
+        end
+    end
 end

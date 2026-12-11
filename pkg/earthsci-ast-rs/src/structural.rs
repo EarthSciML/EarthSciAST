@@ -6177,7 +6177,7 @@ pub(crate) fn check_circular_dependencies_in_models(
 /// checks' other findings (affect right-hand sides, `affect_neg`, a parameter
 /// as target, reaction-system events) are `validate`'s alone.
 pub(crate) fn load_reference_errors(esm_file: &EsmFile) -> Vec<StructuralError> {
-    let mut errors = Vec::new();
+    let mut errors = crate::coupling_imports::coupling_library_role_errors(esm_file);
     if esm_file.coupling_roles.is_none()
         && let Some(coupling) = esm_file.coupling.as_deref()
         && coupling

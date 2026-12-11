@@ -140,16 +140,9 @@ func Validate(file *ESMFile) *ValidationResult {
 	// judged in an operator-library file too, so before the library return.
 	result.Warnings = append(result.Warnings, operatorParamUnread(file)...)
 
-	// A COUPLING library keeps ONE check. esm-spec §10.9 does not simply suspend
-	// reference resolution for it: it REPLACES it, requiring the top-level
-	// segment at every §10.10.2 occurrence site to name a declared role
-	// (`coupling_edge_unknown_role`). Skipping that outright accepted a typo'd
-	// role here that the other four bindings reject, and that the import-time
-	// check in coupling_imports.go rejects the moment an assembly binds the very
-	// same library. Gated on `coupling_roles` alone, which §10.9 makes the sole
-	// positive identifier of the file kind, so the five bindings run the check
-	// on the same condition.
-	if len(file.CouplingRoles) != 0 {
+	// A coupling library names declared roles at every §10.10.2 occurrence
+	// site and must use every declared role (esm-spec §10.9).
+	if file.CouplingRoles != nil {
 		result.StructuralErrors = validateCouplingRoleRefs(file)
 		result.IsValid = countStructuralErrorLevel(result.StructuralErrors) == 0
 		return result
@@ -264,6 +257,7 @@ func validateCouplingRoleRefs(file *ESMFile) []StructuralError {
 	if len(file.CouplingRoles) == 0 {
 		return errors
 	}
+	used := make(map[string]bool, len(file.CouplingRoles))
 	for i, entry := range file.Coupling {
 		raw, err := json.Marshal(entry)
 		if err != nil {
@@ -275,6 +269,7 @@ func validateCouplingRoleRefs(file *ESMFile) []StructuralError {
 		}
 		unknown := []string{}
 		for seg := range collectRoleSegments(edge) {
+			used[seg] = true
 			if _, ok := file.CouplingRoles[seg]; !ok {
 				unknown = append(unknown, seg)
 			}
@@ -289,6 +284,19 @@ func validateCouplingRoleRefs(file *ESMFile) []StructuralError {
 						"(esm-spec §10.9: a coupling library's refs name a role in `coupling_roles`)",
 					role),
 				Details: map[string]any{"role": role, "expected_in": "coupling_roles"},
+			})
+		}
+	}
+	if len(errors) > 0 {
+		return errors
+	}
+	for _, role := range sortedKeys(file.CouplingRoles) {
+		if !used[role] {
+			errors = append(errors, StructuralError{
+				Path:    "/coupling_roles/" + jsonPointerToken(role),
+				Code:    CodeCouplingRoleUnused,
+				Message: fmt.Sprintf("role '%s' is declared but referenced by no edge (esm-spec §10.9)", role),
+				Details: map[string]any{"role": role},
 			})
 		}
 	}

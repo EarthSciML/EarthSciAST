@@ -50,11 +50,11 @@ func numReadDigits(input []rune) ([]byte, []rune) {
 	return ds, input[n:]
 }
 
-// numParseInt is `Number.parseInt`: an optional `-`, then digits.
+// numParseInt is `Number.parseInt`: an optional sign, then digits.
 func numParseInt(input []rune) (int64, []rune, bool) {
 	neg := len(input) > 0 && input[0] == '-'
 	s := input
-	if neg {
+	if len(input) > 0 && (neg || input[0] == '+') {
 		s = input[1:]
 	}
 	ds, r := numReadDigits(s)
@@ -154,10 +154,10 @@ func numMkDec(neg bool, ds []byte, e10 int64) (JNum, bool) {
 	return JNum{Dec: true, Neg: neg, Digits: core, E10: e10 - int64(lead)}, true
 }
 
-// numFinishDec is `Number.finishDec`: an optional `e` exponent after the
-// fraction digits.
+// numFinishDec is `Number.finishDec`: an optional exponent after the
+// mantissa.
 func numFinishDec(neg bool, ds []byte, e10 int64, r []rune) (JNum, []rune, bool) {
-	if len(r) > 0 && r[0] == 'e' {
+	if len(r) > 0 && (r[0] == 'e' || r[0] == 'E') {
 		x, rest, ok := numParseInt(r[1:])
 		if !ok {
 			return JNum{}, nil, false
@@ -182,6 +182,9 @@ func numAfterInt(neg bool, ip []byte, r []rune) (JNum, []rune, bool) {
 		}
 		ds := append(append([]byte(nil), ip...), q...)
 		return numFinishDec(neg, ds, int64(len(ip))-1, rest)
+	}
+	if len(r) > 0 && (r[0] == 'e' || r[0] == 'E') {
+		return numFinishDec(neg, ip, int64(len(ip))-1, r)
 	}
 	u, ok := jsonDigitsVal(ip)
 	if !ok {

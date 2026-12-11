@@ -313,7 +313,7 @@ export function endsAlpha(t: Tok): boolean {
 export function merges(t: Tok, c: string): boolean {
   return (
     (endsAlpha(t) && isLetter(c)) ||
-    (t.t === 'num' && (isDig(c) || c === '.' || c === 'e')) ||
+    (t.t === 'num' && (isDig(c) || c === '.' || c === 'e' || c === 'E')) ||
     (t.t === 'kw' && t.k === 'Minus' && isDig(c))
   )
 }

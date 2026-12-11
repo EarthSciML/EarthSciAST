@@ -1277,6 +1277,32 @@ def variants(g):
 
     md, typ = "markdown", "typst"
 
+    exponent_defaults = document(
+        models={
+            "M": {
+                "variables": params(
+                    a={"type": "parameter", "default": Num("8.0e-11")},
+                    b={"type": "parameter", "default": Num("1.6e-11")},
+                    c={"type": "parameter", "default": 16},
+                ),
+                "equations": [],
+            }
+        }
+    )
+    for surface, separator in [(md, "="), (typ, ": ")]:
+        V(
+            f"decimal_exponents_{surface}",
+            "Scientific notation accepts an integer mantissa, uppercase E, "
+            "and an explicit plus sign.",
+            exponent_defaults,
+            surface,
+            [
+                (f"default{separator}8.0e-11", f"default{separator}8e-11"),
+                (f"default{separator}1.6e-11", f"default{separator}1.6E-11"),
+                (f"default{separator}16", f"default{separator}1.6e+1"),
+            ],
+        )
+
     dN = expr_doc(op("-", op("*", "k", "N")), ("k", "N"), lhs=op("D", "N", wrt="t"))
     V(
         "partial_t",

@@ -55,12 +55,13 @@ function parse_nat(input::Chars)
     return v, r
 end
 
-"""`Number.parseInt`: an optional `-`, then digits."""
+"""`Number.parseInt`: an optional sign, then digits."""
 function parse_int(input::Chars)
-    if at(input) == '-'
+    sign = at(input)
+    if sign == '+' || sign == '-'
         x = parse_nat(drop(input))
         x === nothing && return nothing
-        return -x[1], x[2]
+        return (sign == '-' ? -x[1] : x[1]), x[2]
     end
     return parse_nat(input)
 end
@@ -125,9 +126,9 @@ function mk_dec(neg::Bool, ds, e10::Integer)
     return JDec(neg, core, e)
 end
 
-"""`Number.finishDec`: an optional `e` exponent after the fraction digits."""
+"""`Number.finishDec`: an optional exponent after the mantissa."""
 function finish_dec(neg::Bool, ds, e10::Integer, r::Chars)
-    if at(r) == 'e'
+    if at(r) == 'e' || at(r) == 'E'
         x = parse_int(drop(r))
         x === nothing && return nothing
         ex, rest = x
@@ -150,6 +151,9 @@ function after_int(neg::Bool, ip, r::Chars)
         isempty(q) && return nothing
         ds = vcat(collect(UInt8, ip), q)
         return finish_dec(neg, ds, length(ip) - 1, rest)
+    end
+    if at(r) == 'e' || at(r) == 'E'
+        return finish_dec(neg, ip, length(ip) - 1, r)
     end
     v = digits_val(ip)
     v === nothing && return nothing

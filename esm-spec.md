@@ -198,6 +198,11 @@ on earthsci.dev. The Lean modules are the authority for the source formats:
 What a document means is still the `.esm` JSON form this document specifies; a
 source document is a lossless spelling of it.
 
+A source reader accepts `e` or `E` in a number token after either an integer or
+a fractional mantissa. An exponent accepts an optional `+` or `-` and requires
+digits. For example, `8e-11`, `1.6E-11`, and `1.6e+1` are accepted input spellings.
+The canonical printer still uses the formats' existing number notation.
+
 **Operators in the source formats (esm 2.4.0, normative).** Each surface writes an operator in its own native form, and reading
 either surface back gives the same node:
 

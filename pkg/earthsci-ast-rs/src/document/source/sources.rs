@@ -107,6 +107,7 @@ pub fn read_sourced(
         decode_text(&text.chars().collect::<Vec<_>>()),
         "the offsets follow decodeText"
     );
+    crate::document::limits::track_source(&chars);
     let (front, spanned) = lex_doc(&chars)?;
     let raw = unitems(front, spanned.iter().map(|(it, _)| it.clone()).collect())?;
     let raw = cook_doc_blocks(ck_r, raw)?;

@@ -335,8 +335,9 @@ pub(super) fn finish_program(
         }
         super::super::narrow::narrow_const_broadcasts(prog);
         super::super::prune::split_output_only(prog);
-        super::super::sink::sink_const_broadcasts(prog);
+        let sunk = super::super::sink::sink_const_broadcasts(prog);
         super::super::fuse::fuse_program(prog, cfg);
+        super::super::sink::restore_unfused_broadcasts(prog, &sunk);
         super::super::prune::split_output_only(prog);
     } else {
         prog.n_rhs = prog.section_range(Cadence::Continuous).len() as u32;

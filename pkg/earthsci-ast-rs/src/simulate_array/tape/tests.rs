@@ -1497,6 +1497,99 @@ fn ab_const_broadcast_sinks_only_into_a_fusing_reader() {
 }
 
 #[test]
+fn broadcast_with_readers_in_separate_groups_keeps_setup_cadence() {
+    let mut doc = broadcast_const_doc("product");
+    let read_w = json!({"op": "index", "args": ["w", "k"]});
+    let read_u = json!({"op": "index", "args": ["u", "i", "k"]});
+    let rhs = &mut doc["models"]["M"]["equations"][1]["rhs"]["expr"];
+    *rhs = json!({"op": "+", "args": [
+        rhs.clone(),
+        {"op": "*", "args": [
+            {"op": "ifelse", "args": [
+                {"op": ">", "args": ["t", 0]},
+                read_u.clone(),
+                {"op": "-", "args": [read_u]}
+            ]},
+            read_w
+        ]}
+    ]});
+    let prog = ab_check(doc, -2.0, 2.0);
+    let broadcasts = |cadence| {
+        prog.instrs[prog.section_range(cadence)]
+            .iter()
+            .filter(|i| {
+                matches!(i, Instr::Gather { plan, .. }
+                if prog.tables.plans[*plan as usize].mapped.iter().any(|&m| !m))
+            })
+            .count()
+    };
+    assert_eq!(broadcasts(Cadence::Const), 1);
+    assert_eq!(broadcasts(Cadence::Continuous), 0);
+}
+
+#[test]
+fn restoring_broadcast_twins_shares_one_setup_buffer() {
+    let mut prog = ab_check(broadcast_const_doc("dy"), -2.0, 2.0);
+    let pc = prog
+        .section_range(Cadence::Const)
+        .find(|&i| matches!(prog.instrs[i], Instr::Gather { .. }))
+        .expect("the build materializes a const broadcast");
+    let gather = prog.instrs.remove(pc);
+    let Instr::Gather { src, plan, out } = gather else {
+        unreachable!()
+    };
+    let provenance = prog.provenance.remove(pc);
+    prog.n_const -= 1;
+    let start = prog.section_range(Cadence::Continuous).start;
+    prog.instrs.insert(start, gather);
+    prog.provenance.insert(start, provenance);
+    prog.n_rhs += 1;
+    prog.tables.slots[out as usize].cadence = Cadence::Continuous;
+
+    // Stand in for a second materialization surviving fusion in the output
+    // partition, with one reader that must switch back to the original slot.
+    let twin = prog.tables.slots.len() as SlotId;
+    let desc = prog.tables.slots[out as usize].clone();
+    prog.tables.slots.push(desc.clone());
+    let observed = prog.tables.slots.len() as SlotId;
+    prog.tables.slots.push(desc);
+    prog.instrs.extend([
+        Instr::Gather {
+            src,
+            plan,
+            out: twin,
+        },
+        Instr::Copy {
+            a: Operand::Slot(twin),
+            out: observed,
+        },
+    ]);
+    prog.provenance.extend([provenance; 2]);
+    let origin = super::sink::BroadcastOrigin {
+        cadence: Cadence::Const,
+        out,
+    };
+    super::sink::restore_unfused_broadcasts(
+        &mut prog,
+        &[(out, origin), (twin, origin)].into_iter().collect(),
+    );
+
+    let setups = &prog.instrs[prog.section_range(Cadence::Const)];
+    assert_eq!(
+        setups
+            .iter()
+            .filter(|i| matches!(i, Instr::Gather { .. }))
+            .count(),
+        1
+    );
+    assert!(
+        matches!(prog.instrs.last(), Some(Instr::Copy { a: Operand::Slot(s), .. }) if *s == out)
+    );
+    assert_eq!(prog.tables.slots[out as usize].cadence, Cadence::Const);
+    assert_eq!(DefUse::of(&prog).n_defs[twin as usize], 0);
+}
+
+#[test]
 fn two_rules_share_one_literal_operator_buffer_across_boxes() {
     let table = vec![5.0, 8.0, 13.0];
     let tendency = |state: &str, i: &str| {

@@ -39,6 +39,30 @@ import { EsmDiagnosticError } from './errors.js'
 import { intLit } from './numeric-literal.js'
 import { fixturesDir, numberKinds, readFixture } from './test-helpers.js'
 
+it('names the position of a malformed numeric exponent in a declaration', () => {
+  const cases = [
+    {
+      format: 'typst',
+      head: '#import "@preview/esm:0.1.0": *\n#show: esm-document.with(esm: "2.4.0", name: "fixture")\n#model("M")\n',
+      prefix: '#param($k$, default: 8',
+      tail: 'e+)',
+      line: 4,
+    },
+    {
+      format: 'markdown',
+      head: '---\nesm: "2.4.0"\nname: "fixture"\n---\n::model[M]\n',
+      prefix: ':param[$k$]{default=8',
+      tail: 'E-}',
+      line: 6,
+    },
+  ] as const
+  for (const { format, head, prefix, tail, line } of cases) {
+    expect(() => parseDocument(`${head}${prefix}${tail}\n`, format)).toThrow(
+      `line ${line}, column ${prefix.length + 1}: expected digits in a numeric exponent`,
+    )
+  }
+})
+
 const FILES = [
   'operators.json',
   'names.json',

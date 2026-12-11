@@ -228,6 +228,14 @@ def test_const_source_read_once_discrete_per_segment() -> None:
     assert len(calls["U"]) < result.nfev
 
 
+@pytest.mark.parametrize("saveat,want", [([0.75], [0.75]), (0.75, [0.0, 0.75, 1.5, 2.0])])
+def test_discrete_loading_respects_saveat(saveat, want) -> None:
+    prob = esm_problem(load_path(_FIXTURE), (0.0, 2.0), loader_provider=_make_provider({}))
+    result = solve(prob, saveat=saveat)
+    assert result.retcode is ReturnCode.Success, result.message
+    np.testing.assert_array_equal(result.t, want)
+
+
 def test_injected_values_not_constant_defaults() -> None:
     # The consumer's `wind`/`rough` params default to 0.0. If injection failed
     # and the RHS saw the defaults, the forcing would be 0 and c would stay 0.

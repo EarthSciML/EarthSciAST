@@ -127,7 +127,7 @@ theorem sciNum_mkDec (neg : Bool) (ds : List Nat) (E z : Int) :
 exponent. -/
 theorem lexNum_sci (sciExp : List Char → Option (Int × List Char)) (n : JNum) (hn : n.WF)
     (m : List Char) (e : Int) (hsp : sciSplit n = some (m, e)) (T X : List Char)
-    (hT : sciExp T = some (e, X)) (hTh : ∀ c ∈ T.head?, c.isDigit = false ∧ c ≠ 'e') :
+    (hT : sciExp T = some (e, X)) (hTh : ∀ c ∈ T.head?, c.isDigit = false ∧ c ≠ 'e' ∧ c ≠ 'E') :
     lexNum sciExp (m ++ T) = some (.num n, X) := by
   unfold sciSplit at hsp
   split at hsp
