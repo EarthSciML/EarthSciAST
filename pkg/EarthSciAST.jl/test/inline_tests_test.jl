@@ -17,7 +17,7 @@ using Test
 using EarthSciAST
 import JSON3
 import OrdinaryDiffEqTsit5
-# `_pick_solver` finds Rosenbrock23 through `Base.loaded_modules`; the stiff
+# `_pick_solver` finds Rodas5P through `Base.loaded_modules`; the stiff
 # pick below needs it loaded even when this file runs on its own.
 import OrdinaryDiffEqRosenbrock
 const _PIT_ESS = EarthSciAST
@@ -1198,7 +1198,7 @@ end
 
     # The picks themselves: a document declaring `high` gets the stiff solver,
     # one declaring nothing gets the non-stiff default.
-    @test EarthSciAST._pick_solver(""; stiffness = "high")[2] === :rosenbrock23
+    @test EarthSciAST._pick_solver(""; stiffness = "high")[2] === :rodas5p
     @test EarthSciAST._pick_solver("")[2] === :tsit5
 end
 
