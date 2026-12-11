@@ -75,7 +75,7 @@
                   "lhs": {
                     "op": "D",
                     "args": [
-                      "O3"
+                      "AtmosphereModel.Chemistry.O3"
                     ],
                     "wrt": "t"
                   },
@@ -84,7 +84,7 @@
                     "args": [
                       -1,
                       "k1",
-                      "O3"
+                      "AtmosphereModel.Chemistry.O3"
                     ]
                   }
                 }
@@ -104,7 +104,7 @@
                   "lhs": {
                     "op": "D",
                     "args": [
-                      "NO"
+                      "AtmosphereModel.Chemistry.NO"
                     ],
                     "wrt": "t"
                   },
@@ -113,7 +113,7 @@
                     "args": [
                       -1,
                       "k_slow",
-                      "NO"
+                      "AtmosphereModel.Chemistry.NO"
                     ]
                   }
                 }
@@ -140,6 +140,12 @@
           "subsystems": {
             "Advection": {
               "variables": {
+                "u": {
+                  "type": "unknown",
+                  "units": "m/s",
+                  "default": 0.0,
+                  "description": "Advected velocity component"
+                },
                 "u_wind": {
                   "type": "parameter",
                   "units": "m/s",
