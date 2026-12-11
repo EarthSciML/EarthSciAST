@@ -696,7 +696,8 @@ function _observed_field(
         u::Union{Nothing, AbstractVector} = nothing,
         t::Union{Nothing, Real} = nothing,
         var_map::Union{Nothing, AbstractDict} = nothing,
-        p = nothing, with_extents::Bool = false, data_problem = nothing
+        p = nothing, with_extents::Bool = false, data_problem = nothing,
+        current_forcing::Bool = false
     )
     # `models === nothing` for a document of reaction systems only, whose
     # components declare species rather than variables: no observed here.
@@ -706,7 +707,7 @@ function _observed_field(
     v === nothing && return nothing
     if _is_data_parameter(v)
         return data_problem === nothing ? nothing :
-            _data_parameter_field(data_problem, mname, variable, v, t; with_extents)
+            _data_parameter_field(data_problem, mname, variable, v, current_forcing ? nothing : t; with_extents)
     end
     String(variable) in observed_unknowns(model) || return nothing
     shape = _observed_shape(model, v, ctx, mname, variable)
