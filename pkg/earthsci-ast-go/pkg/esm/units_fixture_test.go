@@ -25,7 +25,6 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"slices"
 	"testing"
 )
 
@@ -65,96 +64,6 @@ func resolveUnitsFixtureTol(modelTol, testTol, assertionTol any) (float64, float
 	return 1e-6, 0.0
 }
 
-// evalFixtureExpr evaluates a raw JSON expression (numbers, variable
-// strings, operator nodes as map[string]interface{}). Returns ok=false if
-// any variable reference is unbound so the caller can defer observed
-// resolution.
-func evalFixtureExpr(expr any, bindings map[string]float64) (float64, bool) {
-	switch e := expr.(type) {
-	case nil:
-		return 0, false
-	case float64:
-		return e, true
-	case int:
-		return float64(e), true
-	case string:
-		v, ok := bindings[e]
-		return v, ok
-	case map[string]any:
-		opRaw, ok := e["op"].(string)
-		if !ok {
-			return 0, false
-		}
-		argsRaw, ok := e["args"].([]any)
-		if !ok {
-			return 0, false
-		}
-		args := make([]float64, len(argsRaw))
-		for i, a := range argsRaw {
-			v, ok := evalFixtureExpr(a, bindings)
-			if !ok {
-				return 0, false
-			}
-			args[i] = v
-		}
-		switch opRaw {
-		case "+":
-			sum := 0.0
-			for _, v := range args {
-				sum += v
-			}
-			return sum, true
-		case "-":
-			switch len(args) {
-			case 1:
-				return -args[0], true
-			case 2:
-				return args[0] - args[1], true
-			default:
-				panic(fmt.Sprintf("'-' needs 1 or 2 args, got %d", len(args)))
-			}
-		case "*":
-			prod := 1.0
-			for _, v := range args {
-				prod *= v
-			}
-			return prod, true
-		case "/":
-			if len(args) != 2 {
-				panic(fmt.Sprintf("'/' needs 2 args, got %d", len(args)))
-			}
-			return args[0] / args[1], true
-		case "^", "**":
-			if len(args) != 2 {
-				panic(fmt.Sprintf("'^' needs 2 args, got %d", len(args)))
-			}
-			return math.Pow(args[0], args[1]), true
-		case "log":
-			return math.Log(args[0]), true
-		case "exp":
-			return math.Exp(args[0]), true
-		case "sqrt":
-			return math.Sqrt(args[0]), true
-		case "sin":
-			return math.Sin(args[0]), true
-		case "cos":
-			return math.Cos(args[0]), true
-		case "tan":
-			return math.Tan(args[0]), true
-		case "abs":
-			return math.Abs(args[0]), true
-		case "min":
-			return slices.Min(args), true
-		case "max":
-			return slices.Max(args), true
-		default:
-			panic(fmt.Sprintf("unsupported op: %q", opRaw))
-		}
-	default:
-		return 0, false
-	}
-}
-
 // resolveUnitsFixtureObserved evaluates each OBSERVED unknown from its DEFINING
 // EQUATION, iterating to a fixed point so a chain of observeds resolves in any
 // declaration order.
@@ -189,8 +98,8 @@ func resolveUnitsFixtureObserved(variables map[string]any, equations []any, bind
 			if _, already := bindings[vname]; already {
 				continue
 			}
-			val, ok := evalFixtureExpr(expr, bindings)
-			if !ok {
+			val, err := Evaluate(expr, bindings)
+			if err != nil {
 				continue
 			}
 			bindings[vname] = val
@@ -265,16 +174,14 @@ func TestUnitsFixturesInlineTestsExecution(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolve repo root: %v", err)
 	}
-	// Only the fixtures that CARRY an inline `tests` block belong here;
-	// units_ifelse_undeterminable_branch.esm and
-	// units_comparisons_and_connectives.esm declare units alone and are wired
-	// into TestUnitsFixturesCrossBinding instead.
 	fixtures := []string{
 		"units_conversions.esm",
 		"units_dimensional_analysis.esm",
 		"units_propagation.esm",
 		"units_negated_literal_neutral.esm",
 		"units_sum_undeterminable_operands.esm",
+		"units_ifelse_undeterminable_branch.esm",
+		"units_comparisons_and_connectives.esm",
 	}
 	totalTests := 0
 	for _, name := range fixtures {
