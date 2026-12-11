@@ -34,16 +34,24 @@ def _doc(models: dict) -> str:
     return json.dumps({"esm": "1.0.0", "metadata": {"name": "Refusals"}, "models": models})
 
 
-@pytest.mark.parametrize("role", ["parameter", "observed"])
+@pytest.mark.parametrize(
+    ("role", "literal"),
+    [
+        ("parameter", 2),
+        ("observed", 2),
+        ("observed", {"op": "true", "args": []}),
+        ("observed", {"op": "false", "args": []}),
+    ],
+)
 @pytest.mark.parametrize("compiler", ["native", "interpreter"])
-def test_scalar_cannot_size_an_undeclared_axis(role, compiler):
+def test_scalar_cannot_size_an_undeclared_axis(role, literal, compiler):
     variable = {"shape": ["missing_cells"]}
     if role == "parameter":
-        variable.update(type="parameter", default=2)
+        variable.update(type="parameter", default=literal)
         equations = []
     else:
         variable.update(type="unknown")
-        equations = [{"lhs": "value", "rhs": 2}]
+        equations = [{"lhs": "value", "rhs": literal}]
     document = _doc({"M": {"variables": {"value": variable}, "equations": equations}})
 
     with pytest.raises(SimulationError, match=r"M\.value.*missing_cells"):

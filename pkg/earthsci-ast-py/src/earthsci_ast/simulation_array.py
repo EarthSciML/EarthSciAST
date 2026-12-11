@@ -3348,7 +3348,8 @@ def _build_numpy_rhs(
     for name, rhs in ordered_observed:
         var = flat.observed_variables.get(name)
         value = rhs.value if isinstance(rhs, ExprNode) and rhs.op == "const" else rhs
-        if var is not None and isinstance(value, (int, float)) and not isinstance(value, bool):
+        boolean_literal = isinstance(rhs, ExprNode) and rhs.op in ("true", "false")
+        if var is not None and (isinstance(value, (int, float)) or boolean_literal):
             _refuse_unsized_scalar_broadcast(name, var.shape, flat.index_sets)
 
     # Index-set NAME alignment (esm-spec §4.3; issue #100). Runs BEFORE the
@@ -3402,6 +3403,12 @@ def _build_numpy_rhs(
     # with an existing name. Both scalar and array aliases can escape the build
     # into the scope of §6.6.5 references.
     _all_names = set(flat.state_variables) | set(flat.observed_variables) | set(flat.parameters)
+    gated_claims = _gated_alias_claims(gated_providers or {}, _all_names)
+    # Match the names the deferred fetch will actually publish. A shared
+    # alias is usable only if a provider owns that exact key.
+    gated_array_names = {
+        name for name, providers in gated_claims.items() if len(providers) == 1 or name in providers
+    }
     _bare_owners: dict[str, list[str]] = {}
     for _n in flat.parameters:
         _bare_owners.setdefault(_n.rsplit(".", 1)[-1], []).append(_n)
@@ -3481,7 +3488,7 @@ def _build_numpy_rhs(
         supplied = isinstance(raw, (int, float)) and not isinstance(raw, bool)
         if supplied and not want:
             array_bound = pname in loader_arrays and np.ndim(loader_arrays[pname]) > 0
-            if not array_bound and pname not in (gated_providers or {}):
+            if not array_bound and pname not in gated_array_names:
                 _refuse_unsized_scalar_broadcast(pname, decl, flat.index_sets)
         if want and supplied:
             # esm-spec §6.3 broadcast. A shape that does not resolve (an

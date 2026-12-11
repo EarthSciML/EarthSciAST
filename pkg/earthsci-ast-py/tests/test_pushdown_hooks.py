@@ -20,6 +20,7 @@ import numpy as np
 import pytest
 
 from earthsci_ast.parse import _parse_expression
+from earthsci_ast.problem import esm_problem, observed_field
 from earthsci_ast.pushdown_rewrite import (
     _inject_pushdown_aliases,
     _pushdown_provider_gates,
@@ -128,6 +129,53 @@ def test_gated_fetch_pushdown_path():
     assert prov.calls == [[[0], [1, 3, 5], "all"]]  # 0-based; never wholesale
     assert sorted(out) == ["M.SR", "SR"]
     np.testing.assert_array_equal(out["SR"], _full()[0][[1, 3, 5], :])
+
+
+def test_deferred_provider_alias_sizes_scalar_defaulted_parameter():
+    shape = ["supp", "external_columns"]
+    document = {
+        "esm": "2.0.0",
+        "metadata": {"name": "Provider-sized columns"},
+        "index_sets": {
+            "rows": {"kind": "interval", "size": 3},
+            "supp": {"kind": "derived", "from_faq": "rows_used"},
+        },
+        "models": {
+            "M": {
+                "variables": {
+                    "SR": {"type": "parameter", "shape": shape, "default": 0},
+                    "selected": {"type": "unknown", "shape": ["supp"]},
+                    "observed": {"type": "unknown", "shape": shape},
+                },
+                "equations": [
+                    {
+                        "lhs": {"op": "index", "args": ["selected", "k"]},
+                        "rhs": {
+                            "op": "faq",
+                            "id": "rows_used",
+                            "args": [],
+                            "output_idx": ["k"],
+                            "ranges": {"r": {"from": "rows"}},
+                            "semiring": "bool_and_or",
+                            "distinct": True,
+                            "filter": {"op": "!=", "args": ["r", 2]},
+                            "key": "r",
+                            "expr": {"op": "true", "args": []},
+                        },
+                    },
+                    {"lhs": "observed", "rhs": "SR"},
+                ],
+            }
+        },
+    }
+    full = np.arange(6, dtype=float).reshape(3, 2)
+    provider = _GatedMock(full)
+    provider.gate_spec = {"axes": [{"gated_by": "supp"}, "all"], "applies_to": ["SR"]}
+
+    problem = esm_problem(document, (0, 1), providers={"SR": provider})
+
+    assert provider.calls == [[[0, 2], "all"]]
+    np.testing.assert_array_equal(observed_field(problem, "M.observed"), full[[0, 2], :])
 
 
 def test_gated_fetch_fallback_slices_wholesale():
