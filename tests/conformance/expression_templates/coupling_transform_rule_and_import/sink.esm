@@ -1,0 +1,71 @@
+{
+  "esm": "1.1.0",
+  "metadata": {
+    "name": "MountedReceiver",
+    "description": "The receiving component declares its transform rules in the file where it owns them."
+  },
+  "models": {
+    "Receiver": {
+      "expression_template_imports": [
+        {
+          "ref": "./lib_scale.esm"
+        }
+      ],
+      "expression_templates": {
+        "half_rule": {
+          "params": [
+            "a"
+          ],
+          "match": {
+            "op": "/",
+            "args": [
+              "a",
+              2
+            ]
+          },
+          "body": {
+            "op": "*",
+            "args": [
+              0.5,
+              "a"
+            ]
+          }
+        }
+      },
+      "variables": {
+        "u": {
+          "type": "unknown",
+          "units": "1",
+          "default": 0.0
+        },
+        "gain": {
+          "type": "parameter",
+          "units": "1",
+          "default": 3.0
+        },
+        "offset": {
+          "type": "parameter",
+          "units": "1",
+          "default": 1.5
+        },
+        "F_in": {
+          "type": "parameter",
+          "units": "1",
+          "description": "Receiving target: bound to 3*Src.F + 0.5*Sink.offset = 12.75 by the coupling transform."
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "u"
+            ],
+            "wrt": "t"
+          },
+          "rhs": "F_in"
+        }
+      ]
+    }
+  }
+}

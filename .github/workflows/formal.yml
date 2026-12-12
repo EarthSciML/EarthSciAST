@@ -61,6 +61,8 @@ on:
       - 'docs/content/rfcs/discretization.md'
       - 'scripts/run-canonical-lean.py'
       - 'scripts/run-lean-rewrite-conformance.py'
+      - 'scripts/run-lean-flatten-conformance.py'
+      - 'tests/conformance/flatten/cases.json'
       - 'tests/conformance/expression_templates/**'
       - 'tests/conformance/reactions/**'
       - 'tests/conformance/toplevel_reaction_system_ref/**'
@@ -115,6 +117,8 @@ on:
       - 'docs/content/rfcs/discretization.md'
       - 'scripts/run-canonical-lean.py'
       - 'scripts/run-lean-rewrite-conformance.py'
+      - 'scripts/run-lean-flatten-conformance.py'
+      - 'tests/conformance/flatten/cases.json'
       - 'tests/conformance/expression_templates/**'
       - 'tests/conformance/reactions/**'
       - 'tests/conformance/toplevel_reaction_system_ref/**'
@@ -277,6 +281,9 @@ jobs:
 
     - name: Check rewrite and operator import conformance
       run: python3 scripts/run-lean-rewrite-conformance.py
+
+    - name: Check scalar flattening conformance
+      run: python3 scripts/run-lean-flatten-conformance.py
 
     - uses: julia-actions/setup-julia@v3
       id: setup-julia

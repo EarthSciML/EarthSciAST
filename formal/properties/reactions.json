@@ -33,6 +33,14 @@
       "theorem": "Esm.Reactions.checkSparseBasis_sound"
     },
     {
+      "id": "P-reaction-complete-conservation-basis",
+      "defined_by": "formal/Esm/Reactions/Conservation.lean",
+      "statement": "A checked conservation certificate gives linearly independent weights and spans every rational weight vector in the exact left kernel. The free-coordinate identity distinguishes coefficients and the checked pivot minor forces every remaining coordinate.",
+      "lean_statement": "∀ {species reactions freeCount rank : Nat} (matrix : Matrix (Fin species) (Fin reactions) ℚ) (free : Fin freeCount → Fin species) (pivot : Fin rank → Fin species) (reaction : Fin rank → Fin reactions) (basis : Fin freeCount → Array ℚ) (inverse : Fin rank → Array ℚ), Esm.Reactions.checkSparseBasis species (Array.ofFn (Esm.Reactions.sparseColumn matrix)) (Array.ofFn basis) = true → (∀ b : Fin freeCount, Esm.Reactions.checkWeightedDots (Esm.Reactions.prepareUnitRow b.val (Esm.Reactions.freeCoordinateColumns free) (basis b)) = true) → (∀ p : Fin rank, Esm.Reactions.checkWeightedDots (Esm.Reactions.prepareUnitRow p.val (Esm.Reactions.pivotMinorColumns matrix pivot reaction) (inverse p)) = true) → Esm.Reactions.checkSpeciesCoverage species (Array.ofFn free) (Array.ofFn pivot) = true → ((∀ (a b : Fin freeCount → ℚ), (∀ i : Fin species, Finset.sum Finset.univ (fun j => a j * (basis j)[i.val]!) = Finset.sum Finset.univ (fun j => b j * (basis j)[i.val]!)) → a = b) ∧ (∀ weights : Fin species → ℚ, Esm.Reactions.checkConservation matrix weights = true → ∃ coeff : Fin freeCount → ℚ, ∀ i : Fin species, weights i = Finset.sum Finset.univ (fun j => coeff j * (basis j)[i.val]!)))",
+      "status": "proven",
+      "theorem": "Esm.Reactions.checkCompleteBasis_sound"
+    },
+    {
       "id": "P-reaction-boundary-tendency-nonnegative",
       "defined_by": "formal/Esm/Reactions/Stoichiometry.lean",
       "statement": "A zero-valued species has a nonnegative mass-action tendency in a nonnegative state with nonnegative effective rates, including fractional stoichiometry.",

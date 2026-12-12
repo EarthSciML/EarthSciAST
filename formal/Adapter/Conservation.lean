@@ -85,8 +85,20 @@ private def selectSystem (document : Json) (name : Option String) :
 
 /-- Submit a concrete equality to the kernel. The proof is reflexivity, which
 has the required type only if the exact checker reduces to true. -/
-private def checkInKernel (species : Nat) (columns : Array (List (Fin species × ℚ)))
-    (basis : Array (Array ℚ)) : IO Unit := do
+private def requireKernelCheck (environment : Lean.Environment) (check : Lean.Expr) : IO Unit := do
+  let boolean := Lean.mkConst ``Bool
+  let truth := Lean.mkConst ``Bool.true
+  let declaration := Lean.Declaration.thmDecl {
+    name := `conservationCertificate
+    levelParams := []
+    type := Lean.mkApp3 (Lean.mkConst ``Eq [1]) boolean check truth
+    value := Lean.mkApp2 (Lean.mkConst ``Eq.refl [1]) boolean truth
+  }
+  match environment.addDeclCore 0 10000 declaration none with
+  | .ok _ => pure ()
+  | .error _ => throw (IO.userError "Lean kernel rejected the generated conservation certificate")
+
+private def certificateEnvironment : IO Lean.Environment := do
   let bin ← IO.appDir
   let build := bin.parent.getD bin
   let sysroot ← match ← IO.getEnv "LEAN_SYSROOT" with
@@ -96,36 +108,48 @@ private def checkInKernel (species : Nat) (columns : Array (List (Fin species ×
       let root ← IO.Process.run { cmd := "lean", args := #["--print-prefix"], cwd := project }
       pure root.trimAscii.copy
   Lean.initSearchPath sysroot [build / "lib/lean"]
-  let environment ← Lean.importModules #[{ module := `Esm.Reactions.CertificateChecker }] {}
-  let boolean := Lean.mkConst ``Bool
-  let truth := Lean.mkConst ``Bool.true
-  let proof := Lean.mkApp2 (Lean.mkConst ``Eq.refl [1]) boolean truth
-  -- Each kernel declaration checks one vector over one block of columns.
-  -- Reuse the imported environment and let each declaration's reduction
-  -- state go before the next block, independently of mechanism size.
-  let blockSize := 32
-  let blocks := max 1 ((columns.size + blockSize - 1) / blockSize)
-  for weights in basis do
-    let vector := Lean.toExpr #[weights]
-    for block in [0:blocks] do
-      let start := block * blockSize
-      let entries := columns.extract start (start + blockSize)
-      let check := Lean.mkAppN (Lean.mkConst ``checkSparseBasis)
-        #[Lean.toExpr species, Lean.toExpr entries, vector]
-      let statement := Lean.mkApp3 (Lean.mkConst ``Eq [1]) boolean check truth
-      let declaration := Lean.Declaration.thmDecl {
-        name := `conservationCertificate
-        levelParams := []
-        type := statement
-        value := proof
-      }
-      match environment.addDeclCore 0 10000 declaration none with
-      | .ok _ => pure ()
-      | .error _ => throw (IO.userError "Lean kernel rejected the generated conservation certificate")
+  Lean.importModules #[{ module := `Esm.Reactions.CertificateChecker }] {}
+
+private def certificateBlockSize : Nat := 32
+
+private def checkColumnBlocks (environment : Lean.Environment)
+    (checks : Array (ℚ × List (ℚ × ℚ))) : IO Unit := do
+  -- Reuse the imported environment and discard each block's reduction
+  -- state before the next one, independently of mechanism size.
+  let checks := nontrivialDotChecks checks
+  let blockSize := certificateBlockSize
+  let blocks := (checks.size + blockSize - 1) / blockSize
+  for block in [0:blocks] do
+    let start := block * blockSize
+    let entries := checks.extract start (start + blockSize)
+    requireKernelCheck environment (Lean.mkApp (Lean.mkConst ``checkWeightedDots) (Lean.toExpr entries))
+
+private def checkUnitRows {width : Nat} (environment : Lean.Environment)
+    (columns : Array (Nat × List (Fin width × ℚ))) (rows : Array (Array ℚ)) : IO Unit := do
+  for row in [0:rows.size] do
+    checkColumnBlocks environment (prepareUnitRow row columns rows[row]!)
+
+private def checkInKernel {species reactions : Nat}
+    (matrix : Matrix (Fin species) (Fin reactions) ℚ) (candidate : BasisCertificate species reactions) :
+    IO Unit := do
+  unless candidate.basis.size == candidate.free.size && candidate.inverse.size == candidate.pivot.size do
+    throw (IO.userError "conservation certificate dimensions do not match its coordinates")
+  let environment ← certificateEnvironment
+  let ordered := orderedSpeciesCoordinates candidate.free candidate.pivot
+  let cover := Lean.mkApp2 (Lean.mkConst ``checkOrderedSpecies) (Lean.toExpr species) (Lean.toExpr ordered)
+  requireKernelCheck environment cover
+  checkUnitRows environment (freeCoordinateColumns (fun i => candidate.free[i])) candidate.basis
+  checkUnitRows environment (pivotMinorColumns matrix (fun i => candidate.pivot[i]) candidate.reaction)
+    candidate.inverse
+  let columns := Array.ofFn (sparseColumn matrix)
+  for weights in candidate.basis do
+    unless weights.size == species do
+      throw (IO.userError "conservation vector dimension does not match declared species")
+    checkColumnBlocks environment (prepareConservationRow columns weights)
 
 private def certify (file : System.FilePath) (component : Option String) : IO Unit := do
   let authored ← IO.ofExcept (OrderedJson.parse (← IO.FS.readFile file))
-  let resolved ← SubsystemMounts.resolve file authored (fun document _ => .ok document)
+  let resolved ← SubsystemMounts.resolve file authored
   let document ← match resolved with
     | .ok document => pure document
     | .error error => throw (IO.userError s!"{error.code}: {error.detail}")
@@ -133,13 +157,13 @@ private def certify (file : System.FilePath) (component : Option String) : IO Un
   let system ← IO.ofExcept (readSystem value)
   let matrix := tendencyMatrix (fun (j : Fin system.reactions.size) => system.reactions[j])
     system.reservoir
-  let basis := leftKernelBasis matrix
-  let columns := Array.ofFn (sparseColumn matrix)
-  checkInKernel system.species.size columns basis
+  let some candidate := generateBasisCertificate matrix
+    | throw (IO.userError "could not generate a conservation certificate")
+  checkInKernel matrix candidate
   IO.println (Lean.Json.mkObj [
     ("component", .str name),
     ("species", .arr (system.species.map Lean.Json.str)),
-    ("basis", .arr (basis.map fun row => .arr (row.map fun weight => .str (toString weight))))
+    ("basis", .arr (candidate.basis.map fun row => .arr (row.map fun weight => .str (toString weight))))
   ]).compress
 
 def main (args : List String) : IO UInt32 := do

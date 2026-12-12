@@ -1,0 +1,32 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "MountedTransformAxisCapture",
+    "description": "The caller's shared axis must not become the receiver's renamed axis."
+  },
+  "index_sets": {"shared": {"kind": "interval", "size": 3}},
+  "models": {
+    "Src": {
+      "variables": {"F": {"type": "parameter", "default": 4}},
+      "equations": []
+    },
+    "Sink": {
+      "ref": "./axis_receiver.esm",
+      "index_set_rename": {"shared": "mounted_axis"}
+    }
+  },
+  "coupling": [
+    {
+      "type": "variable_map",
+      "from": "Src.F",
+      "to": "Sink.F_in",
+      "transform": {
+        "op": "faq",
+        "args": [],
+        "expr": "Src.F",
+        "ranges": {"i": {"from": "shared"}},
+        "output_idx": []
+      }
+    }
+  ]
+}

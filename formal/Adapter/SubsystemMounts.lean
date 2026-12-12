@@ -15,7 +15,8 @@ open System (FilePath)
 
 abbrev ScopePath := List String
 abbrev Additions := List (ScopePath × List Json)
-abbrev LowerMounted := (resolved authored : Json) → Except Failure Json
+abbrev LowerMounted := (resolved authored : Json) → List CouplingRewrite.Transform →
+  Except Failure (Json × List (Nat × Json))
 
 private structure LoaderState where
   visited : List ScopePath := []
@@ -47,10 +48,12 @@ private structure Target where
   laterImports : List Json
   inheritedRules : Entries
   inheritedAxes : Entries
+  transforms : List CouplingRewrite.Transform
 
 private structure FileScope where
   document : Json
   ownAxes : List String
+  transforms : List (Nat × Json)
 
 private structure ComponentScope where
   path : Option ScopePath
@@ -227,6 +230,13 @@ private def renameAxes (renames : Renames) (axes : Entries) : Entries :=
 private def appendVisible (own inherited : Entries) : Entries :=
   own ++ inherited.filter (fun (key, _) => (own.lookup key).isNone)
 
+private def childTransforms (transforms : List CouplingRewrite.Transform) (name : String) :
+    List CouplingRewrite.Transform :=
+  transforms.filterMap fun transform =>
+    match transform.target with
+    | child :: rest => if child == name then some {transform with target := rest} else none
+    | [] => none
+
 private partial def renameComponent (renames : Renames) : Json → Json
   | .arr values => .arr (values.map (renameComponent renames))
   | node@(.obj fields) =>
@@ -280,7 +290,7 @@ private partial def carryPrecision (kind : Kind) (name : String) (precision comp
   return updateEntries (updateEntries component "variables" declarations) "subsystems" children
 
 private structure Context where
-  lowerMounted : LowerMounted
+  lowerMounted : Option LowerMounted
   additions : Additions
 
 private structure Environment where
@@ -321,26 +331,48 @@ private partial def loadScope (context : Context) (source : Source) (stack : Lis
   let inheritedAxes := target.map (·.inheritedAxes) |>.getD []
   let env : Environment :=
     ⟨source, source.identity :: stack, values, precision, (get closed "enums").getD .null, inheritedAxes⟩
+  -- File-local coupling indices precede the caller's indices in this scope.
+  -- The offset is undone when the caller's lowered roots leave the mount.
+  let localCount := match get closed "coupling" with
+    | some (.arr entries) => entries.length
+    | _ => 0
+  let ownTransforms ←
+    if context.lowerMounted.isSome then liftResult (CouplingRewrite.readTransforms closed) else pure []
+  let foreignTransforms := target.map (·.transforms) |>.getD []
+  let transforms := ownTransforms ++ foreignTransforms.map (fun t => {t with index := localCount + t.index})
   let mut axes := entries closed "index_sets"
   let mut resolved := closed
+  let mut updates := []
   for kind in [Kind.model, .reaction] do
     let key := sectionName kind
     let mut components := []
     for (name, node) in entries closed key do
       let scope := scopeFor context.additions target kind name
-      let (component, nextAxes) ← loadNode context env scope name node (some kind) axes
+      let (component, nextAxes, mounted) ←
+        loadNode context env scope name node (some kind) axes (childTransforms transforms name)
       components := components ++ [(name, component)]
       axes := nextAxes
+      updates := updates ++ mounted
     resolved := updateEntries resolved key components
   let folded ← liftMeta (Metaparameters.foldIndexSets axes values (strict := target.isNone))
   let hasAxes := (get resolved "index_sets").isSome || !folded.isEmpty
   let withAxes := updateEntries resolved "index_sets" (appendVisible folded inheritedAxes)
-  let lowered ← if target.isSome then liftResult (context.lowerMounted withAxes authored) else pure withAxes
+  let (lowered, projected) ← match target, context.lowerMounted with
+    | some _, some lowerMounted =>
+      -- Missing caller targets are diagnosed in the caller's vocabulary.
+      let present := transforms.filter fun t => t.index < localCount ||
+        (CouplingRewrite.findComponent withAxes t.target).isSome
+      let roots := present.map fun t => {t with body := (updates.lookup t.index).getD t.body}
+      liftResult (lowerMounted withAxes authored roots)
+    | _, _ => pure (CouplingRewrite.replaceBodies withAxes updates, [])
   let result := if hasAxes then set lowered "index_sets" (.obj folded) else remove lowered "index_sets"
-  return ⟨result, ownAxes⟩
+  let forwarded := projected.filterMap fun (index, body) =>
+    if localCount ≤ index then some (index - localCount, body) else none
+  return ⟨result, ownAxes, forwarded⟩
 
 private partial def loadNode (context : Context) (env : Environment) (scope : ComponentScope)
-    (name : String) (node : Json) (expected : Option Kind) (axes : Entries) : Loader (Json × Entries) := do
+    (name : String) (node : Json) (expected : Option Kind) (axes : Entries)
+    (transforms : List CouplingRewrite.Transform) : Loader (Json × Entries × List (Nat × Json)) := do
   if let some path := scope.path then
     modify fun state => { state with visited := path :: state.visited }
   if let some ref := get node "ref" then
@@ -362,8 +394,16 @@ private partial def loadNode (context : Context) (env : Environment) (scope : Co
       else scope.inheritedRules.map fun (name, rule) => (name, renameDefinitionAxes incomingNames name rule)
     let inheritedAxes := if inheritedRules.isEmpty then []
       else renameAxes incomingNames (appendVisible axes env.inheritedAxes)
+    -- Rebase the registry owner, preserving the caller's scoped variable references.
+    let transforms ← liftResult <| transforms.mapM fun t => do
+      let target := targetName :: t.target
+      if renames.isEmpty then return {t with target}
+      let body := renameExpressionAxes incomingNames t.body
+      unless sameValue (renameExpressionAxes renames body) t.body do
+        throw ⟨"unsupported_construct", s!"coupling transform axis conflicts with a renamed axis at mount {name}"⟩
+      return {t with target, body}
     let target : Target := ⟨kind, targetName, scope.path, explicit, scope.ownInjection,
-      inheritedRules, inheritedAxes⟩
+      inheritedRules, inheritedAxes, transforms⟩
     let mounted ← loadScope context source env.stack authored (some target) values env.precision
     let some component := (entries mounted.document (sectionName kind)).lookup targetName
       | throw (readError s!"{source.path}: lowering lost {targetName}")
@@ -379,27 +419,33 @@ private partial def loadNode (context : Context) (env : Environment) (scope : Co
         else liftResult (carryPrecision kind name precision component)
       | none => pure component
     let component := if expected.isSome then remove component "tests" else component
-    return (component, axes)
+    let transforms := if renames.isEmpty then mounted.transforms
+      else mounted.transforms.map fun (index, body) => (index, renameExpressionAxes renames body)
+    return (component, axes, transforms)
   let own := entries node "operators"
   let transferable := inheritedMatches own scope.inheritedRules
   let transferable ← liftResult (LibraryEnums.lowerOwnBodies env.source.path.toString env.enums transferable)
   let scope := {scope with inheritedRules := transferable}
   let mut children := []
   let mut axes := axes
+  let mut updates := []
   for (childName, child) in entries node "subsystems" do
     let childScope := childWithAdditions context.additions scope childName
-    let (child, nextAxes) ← loadNode context env childScope childName child none axes
+    let (child, nextAxes, mounted) ←
+      loadNode context env childScope childName child none axes (childTransforms transforms childName)
     children := children ++ [(childName, child)]
     axes := nextAxes
+    updates := updates ++ mounted
   let visible := own ++ transferable.filter (fun (name, _) => (own.lookup name).isNone)
   let node := updateEntries node "operators" visible
-  return (updateEntries node "subsystems" children, axes)
+  return (updateEntries node "subsystems" children, axes, updates)
 
 end
 
-/-- Load local mount edges and their operator imports. The hook lowers an
-external file in its lexical vocabulary before splicing a selected component. -/
-def resolve (source : FilePath) (document : Json) (lowerMounted : LowerMounted)
+/-- Load local mount edges and their operator imports. The optional hook lowers
+each external file and the coupling roots it receives in its lexical
+vocabulary before splicing a selected component. -/
+def resolve (source : FilePath) (document : Json) (lowerMounted : Option LowerMounted := none)
     (additions : Additions := []) : IO (Except Failure Json) := do
   let path ← try IO.FS.realPath source
     catch error => return .error (readError s!"{source}: {error}")

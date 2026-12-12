@@ -1,0 +1,14 @@
+{
+  "esm": "2.4.0",
+  "metadata": {"name": "ReceiverWithLocalAxis"},
+  "index_sets": {"shared": {"kind": "interval", "size": 2}},
+  "models": {
+    "Receiver": {
+      "variables": {
+        "F_in": {"type": "parameter", "default": 0},
+        "u": {"type": "unknown", "default": 0}
+      },
+      "equations": [{"lhs": {"op": "D", "args": ["u"], "wrt": "t"}, "rhs": "F_in"}]
+    }
+  }
+}

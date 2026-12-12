@@ -81,6 +81,7 @@ DOCUMENTS = (
     ("mount_host_rule", "expanded"),
 )
 DOCUMENT_ERRORS = (
+    ("coupling_transform_rule_and_import/axis_capture.esm", "unsupported_construct"),
     ("inject_coupling_entry/neg_target_unknown.esm", "operator_inject_target_unknown"),
     ("inject_coupling_entry/neg_target_is_loader.esm", "operator_inject_target_not_component"),
     ("inject_coupling_entry/neg_nested_mount_target.esm", "operator_inject_target_not_component"),
@@ -227,6 +228,24 @@ def check_nested_mount(adapter, fixture, model, path):
     expected = [{"lhs": "y", "rhs": {"op": "*", "args": [2, "x_in"]}}]
     if target["equations"] != expected:
         raise AssertionError(f"expected {expected!r}, got {target['equations']!r}")
+
+
+def check_mounted_transform(adapter):
+    directory = CORPUS / "coupling_transform_rule_and_import"
+    for mode in ("--emitted", "--expanded"):
+        command = ("rewrite-templates", mode, "--document")
+        mounted = run(adapter, *command, directory / "mounted.esm")
+        inline = run(adapter, *command, directory / "fixture.esm")
+        if mounted.returncode or inline.returncode:
+            raise AssertionError((mounted.stderr or inline.stderr).decode().strip())
+        if mounted.stdout != inline.stdout:
+            raise AssertionError(f"{mode}: mounted document differs from the inline document")
+        with tempfile.TemporaryDirectory() as scratch:
+            resolved = Path(scratch) / "resolved.esm"
+            resolved.write_bytes(mounted.stdout)
+            reloaded = run(adapter, *command, resolved)
+        if reloaded.returncode or reloaded.stdout != mounted.stdout:
+            raise AssertionError(f"{mode}: reload changed mounted rewrite bytes")
 
 
 def check_reaction_mounts(adapter):
@@ -440,6 +459,7 @@ def main():
         except (AssertionError, ValueError) as error:
             failed.append(f"{fixture.relative_to(ROOT)}: {error}")
     checks = {
+        "coupling transform using mounted receiver operators": check_mounted_transform,
         "top-level reaction mounts": check_reaction_mounts,
         "shared body DAG": check_shared_bodies,
         "unused definition's imported dependency": check_imported_dependency_of_unused_definition,
