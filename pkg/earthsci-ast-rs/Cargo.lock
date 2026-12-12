@@ -954,6 +954,34 @@ checksum = "e1d926b4d407d372f141f93bb444696142c29d32962ccbd3531117cf3aa0bfa9"
 [[package]]
 name = "earthsci-ast"
 version = "0.19.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dee31b86235e1b977feaaf6aa4387f6aa7c451136bdee65d369a37b7a00aa244"
+dependencies = [
+ "diffsol",
+ "earthsciio",
+ "faer",
+ "getrandom 0.3.4",
+ "indexmap",
+ "jsonschema 0.63.2",
+ "libm",
+ "ndarray",
+ "num-bigint 0.4.8",
+ "num-rational",
+ "num-traits",
+ "rayon",
+ "rstar",
+ "rustc-hash",
+ "ryu",
+ "serde",
+ "serde_json",
+ "smallvec",
+ "thiserror 2.0.21",
+ "time",
+]
+
+[[package]]
+name = "earthsci-ast"
+version = "0.20.0"
 dependencies = [
  "criterion",
  "diffsol",
@@ -989,10 +1017,10 @@ dependencies = [
 
 [[package]]
 name = "earthsci-ast-cli"
-version = "0.19.0"
+version = "0.20.0"
 dependencies = [
  "clap",
- "earthsci-ast",
+ "earthsci-ast 0.20.0",
  "earthsci-integrator",
  "earthsci-integrator-planner",
  "indexmap",
@@ -1009,7 +1037,7 @@ version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "21720b05bda875a36a5fc5f075d3722898c7477ccd820787cb8042f8689295de"
 dependencies = [
- "earthsci-ast",
+ "earthsci-ast 0.19.0",
  "indexmap",
  "ryu",
  "serde_json",
@@ -1021,7 +1049,7 @@ version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ea63dd77cb1599b3767e0d303e5d63e01c4b23c056baa089d76fcdb042c4ac46"
 dependencies = [
- "earthsci-ast",
+ "earthsci-ast 0.19.0",
  "earthsci-astdiff",
  "earthsci-integrator-planner",
  "earthsci-integrator-solvers",
@@ -1041,7 +1069,7 @@ version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b0a0861cde6ff7271b43cee150c8add1d3260a12342be174a2aee31219f970c1"
 dependencies = [
- "earthsci-ast",
+ "earthsci-ast 0.19.0",
  "earthsci-astdiff",
  "earthsci-integrator-solvers",
  "indexmap",
