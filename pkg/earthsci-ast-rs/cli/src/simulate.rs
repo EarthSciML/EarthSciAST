@@ -565,9 +565,9 @@ pub(crate) fn gridded_results(
             .map(|v| vec![0.0f64; n_records * v.values_per_record()])
             .collect();
         let mut flat = vec![0.0f64; n_slots];
-        for r in 0..n_records {
-            for (i, slot) in flat.iter_mut().enumerate() {
-                *slot = sol.state[i][r];
+        for (r, _) in sol.time.iter().enumerate() {
+            for (slot, samples) in flat.iter_mut().zip(&sol.state) {
+                *slot = samples[r];
             }
             for (v, buf) in grid.vars.iter().zip(data.iter_mut()) {
                 v.gridding
