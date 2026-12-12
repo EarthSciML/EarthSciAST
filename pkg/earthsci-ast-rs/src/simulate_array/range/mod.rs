@@ -1163,6 +1163,46 @@ impl RhsProgram {
         None
     }
 
+    /// The program as an XLA emission fragment ([`crate::XlaFragment`]),
+    /// for a caller that emits it into a larger XLA computation of its own
+    /// (a whole integrator step) rather than running it through
+    /// [`Self::eval_into`]. A program built with the `xla` compiler only
+    /// ([`rhs_program_compiled`], and its [`Self::select`]ions); any other is
+    /// `compiler_unavailable`.
+    ///
+    /// The fragment speaks this program's layout, as [`Self::eval_into`]
+    /// does: bind its reads with [`crate::StateBinding::program`] over
+    /// [`Self::layout`] (`u` and `aux` in two slots of the caller's), and
+    /// each [`crate::DuBlock`]'s offset is in this program's `du`, the `u`
+    /// of [`Self::state_layout`] — not the compiled model's state vector,
+    /// which a [`Self::select`]ion lays out differently. A block of an `aux`
+    /// variable is left out, as `eval_into` writes none.
+    ///
+    /// Built on the first call and kept: a program that is only evaluated
+    /// never holds it.
+    #[cfg(feature = "xla")]
+    pub fn xla_fragment(
+        &self,
+    ) -> Result<&crate::simulate_array::tape::xla_emit::XlaFragment, SimulateError> {
+        let inner = &*self.inner;
+        let Some(x) = &inner.xla else {
+            return Err(SimulateError::CompilerUnavailable {
+                compiler: inner.compiler.as_str(),
+                details: "`xla_fragment` serves a program built with the `xla` compiler \
+                          (`rhs_program_compiled`)"
+                    .to_string(),
+            });
+        };
+        let du_at = |name: &str| {
+            inner
+                .blocks
+                .var(name)
+                .filter(|v| v.input == TileInput::U)
+                .map(|v| v.base)
+        };
+        x.fragment(&inner.model, du_at, inner.blocks.u_len)
+    }
+
     /// The document's arithmetic precision (Float64 when unspecified).
     pub fn precision(&self) -> Precision {
         self.inner.model.precision.document

@@ -2373,3 +2373,154 @@ fn cell_lanes_drop_a_bare_index_observed_of_a_carried_state() {
     assert_eq!(names, ["M.a"], "the layout holds `a` only");
     assert_lanes_match(&prog, &lanes, &[4], 0.75);
 }
+
+/// A selected `xla` program's emission fragment speaks the program's own
+/// layout: read through [`earthsci_ast::StateBinding::program`] and written
+/// at each block's offset, it gives what `eval_into` gives. The selection
+/// keeps `B.acc` in `u` and moves `A.w` to `aux`, so the program's `u` is not
+/// the compiled model's state vector (where `A.w` comes first): an offset in
+/// the model's layout would land `acc`'s block one place off, past `du`'s end.
+#[cfg(feature = "xla")]
+#[test]
+fn a_selected_xla_programs_fragment_writes_the_programs_own_du() {
+    use earthsci_ast::{FragmentArgs, StateBinding, rhs_program_compiled};
+    if std::env::var_os("XLA_EXTENSION_DIR").is_none() {
+        eprintln!("SKIP: XLA_EXTENSION_DIR is unset");
+        return;
+    }
+    let n = 3;
+    let doc = json!({
+        "esm": "2.0.0",
+        "metadata": {"name": "fragment_select", "authors": ["test"]},
+        "index_sets": {"cell": {"kind": "interval", "size": n}},
+        "models": {
+            "A": {
+                "variables": {"w": {"type": "unknown", "units": "1", "default": 0.0}},
+                "equations": [{"lhs": d_of(json!("w")), "rhs": 1.0}]
+            },
+            "B": {
+                "variables": {
+                    "F": {"type": "parameter", "units": "1", "shape": ["cell"],
+                          "default": [1.0, 2.0, 3.0]},
+                    "acc": {"type": "unknown", "units": "1", "shape": ["cell"], "default": 0.0}
+                },
+                "equations": [faq_eq(
+                    d_of(ix("acc", vec![json!("i")])),
+                    json!({"op": "+", "args": [
+                        {"op": "*", "args": ["A.w", ix("acc", vec![json!("i")])]},
+                        ix("F", vec![json!("i")])]}),
+                    json!({"i": {"from": "cell"}}),
+                    &["i"],
+                )]
+            }
+        }
+    });
+    let prob = esm_problem(
+        &doc,
+        (0.0, 1.0),
+        ProblemOptions {
+            compiler: Some(Compiler::Native),
+            ..Default::default()
+        },
+    )
+    .expect("builds");
+    let whole = rhs_program_compiled(&prob, Compiler::Xla).expect("xla program");
+    let op = whole
+        .select(&RhsSelection {
+            writes: Some(vec!["B.acc".to_string()]),
+            terms: Some(vec![TermOrigin::Component {
+                component: "B".to_string(),
+            }]),
+        })
+        .expect("the selection builds");
+    let layout = op.layout().clone();
+    assert_eq!(
+        (layout.u_len, layout.aux_len),
+        (n, 1),
+        "`u` is acc, `aux` is w"
+    );
+    let frag = op.xla_fragment().expect("an xla program has a fragment");
+    assert_eq!(frag.du_len(), op.n_states());
+
+    let u = varied(layout.u_len);
+    let aux = [0.75];
+    let p = op.parameter_vector(&Default::default()).expect("defaults");
+    let mut p_padded = p.clone();
+    p_padded.resize(frag.params_len(), 0.0);
+    let want = whole_du(&op, &u, &aux);
+
+    let b = xla::XlaBuilder::new("selected_fragment");
+    let slots = [
+        b.parameter(0, xla::ElementType::F64, &[layout.u_len as i64], "u")
+            .expect("u"),
+        b.parameter(1, xla::ElementType::F64, &[layout.aux_len as i64], "aux")
+            .expect("aux"),
+    ];
+    let pp = b
+        .parameter(2, xla::ElementType::F64, &[p_padded.len() as i64], "p")
+        .expect("p");
+    let t = b.parameter(3, xla::ElementType::F64, &[], "t").expect("t");
+    let out = frag
+        .emit(
+            &b,
+            &StateBinding::program(&layout, 0, 1),
+            FragmentArgs {
+                slots: &slots,
+                p: pp,
+                t,
+                forcing: None,
+            },
+        )
+        .expect("emit");
+    assert!(out.checks.is_empty());
+    let mut pieces: Vec<xla::XlaOp> = out.blocks.iter().map(|blk| blk.value.clone()).collect();
+    let head = pieces.remove(0);
+    let comp = head
+        .concat_in_dim(&pieces, 0)
+        .expect("concat")
+        .build()
+        .expect("build");
+    let client = earthsci_ast::xla_runtime::client().expect("client");
+    let exe = client.compile(&comp).expect("compile");
+    let res = exe
+        .execute::<xla::Literal>(&[
+            xla::Literal::vec1(&u),
+            xla::Literal::vec1(&aux),
+            xla::Literal::vec1(&p_padded),
+            xla::Literal::scalar(0.0f64),
+        ])
+        .expect("execute");
+    let flat: Vec<f64> = res[0][0]
+        .to_literal_sync()
+        .expect("literal")
+        .to_vec::<f64>()
+        .expect("values");
+
+    let mut got = vec![0.0f64; layout.u_len];
+    let mut at = 0;
+    for blk in &out.blocks {
+        assert!(
+            blk.offset + blk.len <= got.len(),
+            "{} at {}+{} runs past the program's du of {}",
+            blk.name,
+            blk.offset,
+            blk.len,
+            got.len()
+        );
+        got[blk.offset..blk.offset + blk.len].copy_from_slice(&flat[at..at + blk.len]);
+        at += blk.len;
+    }
+    for (k, (g, w)) in got.iter().zip(&want).enumerate() {
+        assert!(
+            (g - w).abs() <= 1e-14 * w.abs().max(1.0),
+            "du[{k}]: fragment {g} vs eval_into {w}"
+        );
+    }
+
+    // Any other compiler has no fragment.
+    let native = rhs_program(&prob).expect("native program");
+    assert!(matches!(
+        native.xla_fragment(),
+        Err(SimulateError::CompilerUnavailable { .. })
+    ));
+}
