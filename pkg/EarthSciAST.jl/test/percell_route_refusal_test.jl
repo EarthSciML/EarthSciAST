@@ -807,37 +807,17 @@ end
     end
 
     @testset "the per-cell signal counts this task's evaluations only" begin
-        # A makearray read at `floor(i / 1)`: the compile-once form takes no
-        # region choice at a subscript outside exact integer arithmetic, so
-        # this evaluates per cell.
-        h = _PR.expression_from_json(
-            Dict{String, Any}(
-                "op" => "faq", "args" => Any[], "output_idx" => Any["i"],
-                "ranges" => Dict("i" => Any[1, 3]),
-                "expr" => Dict(
-                    "op" => "index", "args" => Any[
-                        Dict(
-                            "op" => "makearray", "args" => Any[],
-                            "regions" => Any[Any[Any[1, 1]], Any[Any[2, 3]]],
-                            "values" => Any[5.0, 7.0]
-                        ),
-                        Dict(
-                            "op" => "floor", "args" => Any[
-                                Dict("op" => "/", "args" => Any["i", 1]),
-                            ]
-                        ),
-                    ]
-                )
-            )
-        )
-        cells = [[1], [2], [3]]
+        # The compile-once evaluator requires one cell rank. A scalar is
+        # defined at cells of any rank, so these cells use the per-cell path.
+        h = _PR.NumExpr(5.0)
+        cells = [Int[], [1], [2, 3]]
         v, n = _PR._counting_percell() do
             fetch(Threads.@spawn _PR.evaluate_cellwise(h, cells))
         end
-        @test v == [5.0, 7.0, 7.0]
+        @test v == [5.0, 5.0, 5.0]
         @test n == 0
         v, n = _PR._counting_percell(() -> _PR.evaluate_cellwise(h, cells))
-        @test v == [5.0, 7.0, 7.0]
+        @test v == [5.0, 5.0, 5.0]
         @test n == 1
     end
 

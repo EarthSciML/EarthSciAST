@@ -189,9 +189,9 @@ Base.haskey(m::_RangeVMap, key) = get(m.L, key, 0) != 0
 Base.length(m::_RangeVMap) = length(m.L)
 Base.iterate(m::_RangeVMap, st...) = iterate(m.L, st...)
 @inline _vm_slot(m::_RangeVMap, name::AbstractString, idx) = _vm_slot(m.L, name, idx)
+# A virtual block has the tile's affine strides. Fixed reads still go through
+# `get`, which records the variable for relocation even when blocks overlap.
 _vm_block(m::_RangeVMap, name::AbstractString) = _vm_block(m.L, name)
-# A stencil lane asks for its cells by name, so each slot it reads is recorded.
-_affine_block(::_RangeVMap, ::AbstractString) = nothing
 
 struct _RangeAffineView
     vm::_RangeVMap

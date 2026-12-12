@@ -532,7 +532,7 @@ end
 # `_derive_output_affine`'s map from the block, or `nothing` when the block or
 # the subscript forms do not give it.
 function _output_affine_from_block(lhs_var, lhs_idx_args, idx_names, ranges, var_map)
-    blk = _affine_block(var_map, lhs_var)
+    blk = _vm_block(var_map, lhs_var)
     (blk !== nothing && length(blk.lo) == length(lhs_idx_args)) || return nothing
     D = length(idx_names)
     forms = Tuple{Int, Int, Int}[]

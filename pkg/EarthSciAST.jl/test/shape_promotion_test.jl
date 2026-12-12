@@ -402,6 +402,6 @@ end
         du = similar(u)
         prob.f!(du, u, prob.p, 0.0)
         @test du[prob.var_map["M.out"]] == 3.0
-        @test E.observed_field(prob, "view"; u) == fill(3.0, 6)
+        @test E.observed_field(prob, "view"; u) == fill(3.0, 3, 2)
     end
 end

@@ -52,7 +52,10 @@ function _all_sites_file()
         tests = InlineTest[
             InlineTest(
                 "t1", TimeSpan(0.0, 1.0),
-                Assertion[Assertion("x", 1.0, 0.0; reduce = "L2_error", reference = _site("ref"))]
+                Assertion[
+                    Assertion("x", 1.0, 0.0; reduce = "L2_error", reference = _site("ref")),
+                    Assertion("", 1.0, 0.0; expression = _site("sample")),
+                ]
             ),
         ],
         initialization_equations = Equation[Equation(VarExpr("x"), _site("init"))],
@@ -122,6 +125,7 @@ const _ALL_SITES = [
     ("trig", "/models/M/discrete_events/0/trigger/expression", :event_trigger),
     ("daff", "/models/M/discrete_events/0/affects/0/rhs", :affect),
     ("ref", "/models/M/tests/0/assertions/0/reference", :test_reference),
+    ("sample", "/models/M/tests/0/assertions/1/expression", :test_expression),
     ("sub_rhs", "/models/M/subsystems/S/equations/0/rhs", :equation_rhs),
     ("rate", "/reaction_systems/R/reactions/0/rate", :rate),
     ("kwhen", "/reaction_systems/R/parameters/k/update/when", :update_when),

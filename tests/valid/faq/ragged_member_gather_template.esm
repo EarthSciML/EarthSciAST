@@ -16,6 +16,7 @@
       },
       "operators": {
         "at": {
+          "defines": "at",
           "params": ["position"],
           "body": {
             "op": "index",
@@ -23,6 +24,7 @@
           }
         },
         "read_member": {
+          "defines": "read_member",
           "params": ["position"],
           "body": {"op": "apply_operator", "name": "at", "args": [], "bindings": {"position": "position"}}
         }
