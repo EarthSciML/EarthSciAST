@@ -368,13 +368,15 @@ end
     doc = Dict{String, Any}(
         "esm" => "2.0.0", "metadata" => Dict("name" => "inferred_alias"),
         "index_sets" => Dict("cells" => Dict("kind" => "interval", "size" => 3)),
-        "models" => Dict("M" => Dict(
-            "variables" => Dict(
-                "state" => variable,
-                "view" => Dict("type" => "unknown", "shape" => ["cells"])
-            ),
-            "equations" => [Dict("lhs" => lhs, "rhs" => rhs), Dict("lhs" => "view", "rhs" => "state")]
-        ))
+        "models" => Dict(
+            "M" => Dict(
+                "variables" => Dict(
+                    "state" => variable,
+                    "view" => Dict("type" => "unknown", "shape" => ["cells"])
+                ),
+                "equations" => [Dict("lhs" => lhs, "rhs" => rhs), Dict("lhs" => "view", "rhs" => "state")]
+            )
+        )
     )
     for compiler in (:native, :interpreter)
         prob = E.esm_problem(doc, (0.0, 1.0); compiler)

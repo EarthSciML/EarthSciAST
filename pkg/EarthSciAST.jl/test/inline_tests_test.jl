@@ -653,21 +653,27 @@ end
 end
 
 @testset "inline-test references resolve expression templates and their named ranges" begin
-    doc = _pit_decay_doc(Any[
-        Dict{String, Any}(
-            "variable" => "u", "time" => 0.0, "expected" => 0.0,
-            "tolerance" => Dict("abs" => 1.0e-12), "reduce" => "L2_error",
-            "reference" => Dict{String, Any}(
-                "op" => "apply_expression_template", "args" => Any[], "name" => name,
-                "bindings" => Dict{String, Any}()
-            )
-        ) for name in ("profile", "contracted_profile")
-    ])
-    phase = Dict("op" => "*", "args" => Any[
-        Float64(pi), Dict("op" => "/", "args" => Any[
-            Dict("op" => "-", "args" => Any["k", 0.5]), _PIT_N,
-        ]),
-    ])
+    doc = _pit_decay_doc(
+        Any[
+            Dict{String, Any}(
+                "variable" => "u", "time" => 0.0, "expected" => 0.0,
+                "tolerance" => Dict("abs" => 1.0e-12), "reduce" => "L2_error",
+                "reference" => Dict{String, Any}(
+                    "op" => "apply_expression_template", "args" => Any[], "name" => name,
+                    "bindings" => Dict{String, Any}()
+                )
+            ) for name in ("profile", "contracted_profile")
+        ]
+    )
+    phase = Dict(
+        "op" => "*", "args" => Any[
+            Float64(pi), Dict(
+                "op" => "/", "args" => Any[
+                    Dict("op" => "-", "args" => Any["k", 0.5]), _PIT_N,
+                ]
+            ),
+        ]
+    )
     contracted = Dict(
         "op" => "faq", "args" => Any[], "output_idx" => ["i"],
         "ranges" => Dict("i" => Dict("from" => "x"), "k" => Dict("from" => "x")),
@@ -1050,19 +1056,23 @@ _pit_free_x_cos() = Dict{String, Any}(
 )
 
 @testset "inline reference resolves flattened ragged factors" begin
-    doc = _pit_decay_doc(Any[Dict{String, Any}(
-        "variable" => "u", "time" => 0.0, "expected" => 0.0,
-        "tolerance" => Dict("abs" => 1.0e-12), "reduce" => "Linf_error",
-        "reference" => Dict(
-            "op" => "faq", "args" => Any[], "output_idx" => ["i"],
-            "ranges" => Dict(
-                "i" => Dict("from" => "x"),
-                "k" => Dict("from" => "row", "of" => ["i"])
+    doc = _pit_decay_doc(
+        Any[
+            Dict{String, Any}(
+                "variable" => "u", "time" => 0.0, "expected" => 0.0,
+                "tolerance" => Dict("abs" => 1.0e-12), "reduce" => "Linf_error",
+                "reference" => Dict(
+                    "op" => "faq", "args" => Any[], "output_idx" => ["i"],
+                    "ranges" => Dict(
+                        "i" => Dict("from" => "x"),
+                        "k" => Dict("from" => "row", "of" => ["i"])
+                    ),
+                    "semiring" => "sum_product",
+                    "expr" => Dict("op" => "index", "args" => ["oracle", "i", "k"])
+                )
             ),
-            "semiring" => "sum_product",
-            "expr" => Dict("op" => "index", "args" => ["oracle", "i", "k"])
-        )
-    )])
+        ]
+    )
     doc["index_sets"]["one"] = Dict("kind" => "interval", "size" => 1)
     doc["index_sets"]["row"] = Dict(
         "kind" => "ragged", "of" => ["x"], "offsets" => "counts", "values" => "oracle"

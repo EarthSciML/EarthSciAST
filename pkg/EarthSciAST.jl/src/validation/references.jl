@@ -92,8 +92,10 @@ function _declared_parameter_suffixes(file::EsmFile)
     )
     params = String[
         name for (name, member) in _scoped_index(file).members
-            if !(name in replaced) && (member.kind === :parameter ||
-                (member.decl isa ModelVariable && member.decl.type === ParameterVariable)) &&
+            if !(name in replaced) && (
+                member.kind === :parameter ||
+                (member.decl isa ModelVariable && member.decl.type === ParameterVariable)
+            ) &&
             !_is_array_shape(member.decl.shape)
     ]
     return Set{String}(suffix for (suffix, names) in NameTable(params).by_suffix if length(names) == 1)

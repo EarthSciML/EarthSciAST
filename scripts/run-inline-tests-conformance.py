@@ -1257,9 +1257,7 @@ def self_test(manifest_path: Path) -> int:
                 continue
             if "authored_oracle" in fx:
                 good = {
-                    "assertions": [
-                        {**a, "passed": True, "actual": a["expected"]} for a in authored
-                    ]
+                    "assertions": [{**a, "passed": True, "actual": a["expected"]} for a in authored]
                 }
                 args = (None, authored, rtol, atol, "julia", "native")
                 check(

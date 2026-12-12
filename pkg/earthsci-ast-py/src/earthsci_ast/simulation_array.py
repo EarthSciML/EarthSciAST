@@ -2277,8 +2277,9 @@ def _const_input_boundaries(
     by_array: dict[int, Sequence[str]] = {}
     for key in sorted(policies, key=lambda name: (name not in arrays, name)):
         matches = (
-            {id(arrays[key])} if key in arrays else
-            {id(value) for name, value in arrays.items() if name.endswith(f".{key}")}
+            {id(arrays[key])}
+            if key in arrays
+            else {id(value) for name, value in arrays.items() if name.endswith(f".{key}")}
         )
         if len(matches) == 1:
             by_array.setdefault(matches.pop(), policies[key])
@@ -2378,7 +2379,10 @@ def _frontdoor_extents_and_members(
 
     try:
         res = materialize_value_invention(
-            model_json, const_arrays, param_values, index_sets=flat.index_sets,
+            model_json,
+            const_arrays,
+            param_values,
+            index_sets=flat.index_sets,
             const_array_boundaries=_const_input_boundaries(const_array_boundaries, const_arrays),
         )
     except ValueInventionError as exc:
@@ -3442,7 +3446,9 @@ def _build_numpy_rhs(
     for pname, pvar in flat.parameters.items():
         bare = pname.rsplit(".", 1)[-1]
         alias = (
-            bare if bare != pname and bare not in _all_names and len(_bare_owners[bare]) == 1 else None
+            bare
+            if bare != pname and bare not in _all_names and len(_bare_owners[bare]) == 1
+            else None
         )
         raw = resolve_override_raw(
             pname, parameters, pvar.default, known=known_params, namespaces=param_namespaces

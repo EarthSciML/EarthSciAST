@@ -519,12 +519,12 @@ def _run_cadence_segmented_solve(
 
     # An observed may be unevaluable in one segment. Keep only rows available
     # over the whole trajectory, as in the nonsegmented output sampler.
-    names = [
-        name for name in observed_chunks[0] if all(name in chunk for chunk in observed_chunks)
-    ]
+    names = [name for name in observed_chunks[0] if all(name in chunk for chunk in observed_chunks)]
     y_out = np.concatenate(y_chunks, axis=1)
     if names:
-        observed_rows = [np.concatenate([chunk[name] for chunk in observed_chunks]) for name in names]
+        observed_rows = [
+            np.concatenate([chunk[name] for chunk in observed_chunks]) for name in names
+        ]
         y_out = np.vstack([y_out, *observed_rows])
     return Solution(
         t=np.concatenate(t_chunks),

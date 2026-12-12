@@ -1164,7 +1164,7 @@ fn collect_join_names(e: &Expr, out: &mut Vec<String>) {
 }
 
 /// The instance body with the reference's remaining bindings applied.
-fn specialize_reference(inst: &CallInstance, r: Reference<'_>) -> Expr {
+pub(super) fn specialize_reference(inst: &CallInstance, r: Reference<'_>) -> Expr {
     let bindings = inst
         .definition
         .params

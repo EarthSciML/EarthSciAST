@@ -398,10 +398,13 @@ fn a_cyclic_tendency_terminates_and_is_refused() {
 fn unresolved_derivative_in_an_initial_condition_reaches_the_build_gate() {
     let mut doc = own_state_doc();
     doc["esm"] = json!("2.6.0");
-    doc["models"]["M"]["equations"].as_array_mut().unwrap().push(json!({
-        "lhs": {"op": "ic", "args": ["x"]},
-        "rhs": {"op": "D", "args": [{"op": "abs", "args": ["x"]}]}
-    }));
+    doc["models"]["M"]["equations"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "lhs": {"op": "ic", "args": ["x"]},
+            "rhs": {"op": "D", "args": [{"op": "abs", "args": ["x"]}]}
+        }));
     let file = load_string(&doc.to_string()).expect("document loads");
     let flat = flatten(&file).expect("flattens");
     assert_eq!(flat.field_ics.len(), 1);

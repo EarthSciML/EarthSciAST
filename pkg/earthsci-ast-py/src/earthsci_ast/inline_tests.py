@@ -426,6 +426,7 @@ def _array_scope_names(*registries: Mapping[str, Any] | Iterable[str] | None) ->
 #: The independent (time) variable, as an expression spells it.
 TIME_VARIABLE = "t"
 
+
 def bind_dimension_names(
     expr: Expr,
     dims: Sequence[str],
@@ -845,7 +846,8 @@ def _observed_sample(
     build = getattr(prob, "build", None)
     if build is None:
         return None
-    spellings = [f"{model}.{variable}"]
+    qualified = f"{model}.{variable}"
+    spellings = [qualified]
     # A bare spelling names the ASSERTING component's own observed; under a
     # scoped name it would answer with another component's (see
     # :func:`_inspection_field`).
@@ -859,6 +861,11 @@ def _observed_sample(
         if arr.ndim == 0:
             return None
         return arr
+    # The build can skip an unused observed that failed to materialize. An
+    # assertion that explicitly reads it should report that field's fault.
+    reason = build.static_skip_reasons.get(qualified)
+    if reason is not None:
+        raise SimulationError(reason)
     return None
 
 
@@ -1534,7 +1541,9 @@ def _evaluate_assertion(
         # bare-name fallbacks that serve an unscoped assertion would reach a
         # same-named row of another component.
         scoped = owner != str(mname)
-        index_sets = sim.problem.flat.index_sets if sim.problem is not None else eval_file.index_sets
+        index_sets = (
+            sim.problem.flat.index_sets if sim.problem is not None else eval_file.index_sets
+        )
         if a.coords is not None and a.reduce is not None:
             raise RuntimeError("`coords` and `reduce` are mutually exclusive")
         if a.coords is None and a.reduce is None:
@@ -1548,13 +1557,20 @@ def _evaluate_assertion(
                 actual = float(state[slot])
             else:
                 if element is None:
+                    qualified = f"{owner}.{local}"
                     try:
                         data = (
-                            observed_field(sim.problem, f"{owner}.{local}")
+                            observed_field(sim.problem, qualified)
                             if sim.problem is not None
                             else None
                         )
                     except SimulationError:
+                        build = sim.problem.build or getattr(
+                            sim.problem.segment_seed, "build", None
+                        )
+                        reason = getattr(build, "static_skip_reasons", {}).get(qualified)
+                        if reason is not None:
+                            raise SimulationError(reason) from None
                         data = None
                     if data is None or np.ndim(data):
                         raise RuntimeError(f"scalar state '{a.variable}' not found")
@@ -1718,10 +1734,16 @@ def _run_document_tests(
                         providers = current.providers
                     if t.expression_template_imports:
                         run_file = _ephemeral_injected_file(
-                            file, source, mname, t.expression_template_imports, resolved_base,
+                            file,
+                            source,
+                            mname,
+                            t.expression_template_imports,
+                            resolved_base,
                             metaparameters=bindings,
                         )
-                    elif extents is not None and bindings != extents.bindings and source is not None:
+                    elif (
+                        extents is not None and bindings != extents.bindings and source is not None
+                    ):
                         run_file = load_path(source, metaparameters=bindings)
                     if run_file is not file:
                         rm = (run_file.models or {}).get(mname) or (
@@ -1733,7 +1755,8 @@ def _run_document_tests(
                 except Exception as err:  # noqa: BLE001 — recorded per assertion
                     stage = (
                         "per-test discretization injection"
-                        if t.expression_template_imports else "extent preparation"
+                        if t.expression_template_imports
+                        else "extent preparation"
                     )
                     sim_err = f"{stage} failed: {err}"
                     run_file = None

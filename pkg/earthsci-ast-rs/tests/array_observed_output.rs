@@ -195,7 +195,10 @@ fn an_ambiguous_request_does_not_materialize_either_array_observed() {
 
     let ambiguous = run("flux");
     assert!(
-        ambiguous.state_variable_names.iter().all(|name| !name.contains(".flux[")),
+        ambiguous
+            .state_variable_names
+            .iter()
+            .all(|name| !name.contains(".flux[")),
         "ambiguous request left observed rows: {:?}",
         ambiguous.state_variable_names,
     );

@@ -79,11 +79,15 @@ def test_inline_tests_bind_loader_extents_before_loading(tmp_path, inject_templa
     for assertion in test["assertions"]:
         assertion["time"] += 2.0
     if inject_templates:
-        (tmp_path / "profile.esm").write_text(json.dumps({
-            "esm": "2.4.0",
-            "metadata": {"name": "Profile"},
-            "operators": {"constant_profile": {"params": [], "body": 1.0}},
-        }))
+        (tmp_path / "profile.esm").write_text(
+            json.dumps(
+                {
+                    "esm": "2.4.0",
+                    "metadata": {"name": "Profile"},
+                    "operators": {"constant_profile": {"params": [], "body": 1.0}},
+                }
+            )
+        )
         test["operator_imports"] = [{"ref": "./profile.esm"}]
 
     later = copy.deepcopy(test)
@@ -135,9 +139,7 @@ def test_inline_assertions_read_a_parquet_parameter_with_discovered_extent(tmp_p
     providers = providers_from_document(
         path, cache_root=str(tmp_path), url_overrides={"rows_table": source.url_template}
     )
-    results = run_inline_tests(
-        path, options_for=lambda _: InlineTestOptions(providers=providers)
-    )
+    results = run_inline_tests(path, options_for=lambda _: InlineTestOptions(providers=providers))
 
     assert [row.actual for row in results] == pytest.approx([15, 1, 8, 3.75, 15])
     assert all(row.passed for row in results)

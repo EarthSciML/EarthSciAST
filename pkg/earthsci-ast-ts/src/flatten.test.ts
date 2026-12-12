@@ -149,9 +149,8 @@ describe('flatten', () => {
 
     const flat = flatten(file)
     expect(flat.metadata.couplingRules).toEqual(['variable_map(A.x -> B.y, transform=identity)'])
-    // `identity` does NOT promote, so `B.y` stays a parameter — but the
-    // substitution still runs, so the equation set names the canonical source.
-    expect(Object.keys(flat.parameters)).toContain('B.y')
+    // The map replaces the target parameter and rewrites its reads to the source.
+    expect(flat.parameters).not.toHaveProperty(['B.y'])
     expectExpr(flat.equations[1]!.rhs, 'A.x')
   })
 

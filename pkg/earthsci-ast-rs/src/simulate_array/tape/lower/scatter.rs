@@ -741,9 +741,10 @@ impl TapeBuilder<'_> {
         };
         if matches!(op.op.as_str(), "+" | "-" | "*") {
             return !op.args.is_empty()
-                && op.args.iter().all(|arg| {
-                    self.shift_scatter_zero_ghosts(arg, index, output_indices, lo, hi)
-                });
+                && op
+                    .args
+                    .iter()
+                    .all(|arg| self.shift_scatter_zero_ghosts(arg, index, output_indices, lo, hi));
         }
         let [Expr::Variable(name), Expr::Variable(subscript)] = op.args.as_slice() else {
             return false;

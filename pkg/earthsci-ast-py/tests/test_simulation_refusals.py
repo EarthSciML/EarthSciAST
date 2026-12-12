@@ -62,7 +62,9 @@ def test_scalar_cannot_size_an_undeclared_axis(role, literal, compiler):
 def test_array_data_sizes_an_undeclared_axis(source):
     values = [2, 3]
     variable = {
-        "type": "parameter", "shape": ["cells"], "default": values if source == "inline" else 0
+        "type": "parameter",
+        "shape": ["cells"],
+        "default": values if source == "inline" else 0,
     }
     document = _doc(
         {

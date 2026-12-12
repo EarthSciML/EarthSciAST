@@ -221,12 +221,12 @@ function _walk_tests!(g::G, tests::Vector{InlineTest}, path) where {G}
         out = nothing
         for (j, a) in enumerate(t.assertions)
             r = a.reference isa ASTExpr ? g(
-                a.reference, _ptr(path, i, "assertions", j, "reference"),
-                :test_reference
-            ) : a.reference
+                    a.reference, _ptr(path, i, "assertions", j, "reference"),
+                    :test_reference
+                ) : a.reference
             expression = a.expression === nothing ? nothing : g(
-                a.expression, _ptr(path, i, "assertions", j, "expression"), :test_expression
-            )
+                    a.expression, _ptr(path, i, "assertions", j, "expression"), :test_expression
+                )
             r === a.reference && expression === a.expression && continue
             out === nothing && (out = copy(t.assertions))
             out[j] = _reconstruct_fields(a; reference = r, expression = expression)

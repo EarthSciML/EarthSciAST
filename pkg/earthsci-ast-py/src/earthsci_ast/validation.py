@@ -1332,7 +1332,9 @@ def _validate_ambiguous_assertion_parameters(
                         if not ambiguous:
                             return
                         candidates &= ambiguous
-                    owner, local = _resolve_asserted_name(esm_file, component_name, assertion.variable)
+                    owner, local = _resolve_asserted_name(
+                        esm_file, component_name, assertion.variable
+                    )
                     scope = _param_scope_with_aliases(params, owner)
                     shape = getattr(declared.get(f"{owner}.{local}"), "shape", None) or []
                     for ref in sorted(candidates - scope.keys() - set(shape)):

@@ -58,7 +58,12 @@ const manifest = JSON.parse(readText(cl('expected_errors.json'))) as {
 describe('shared coupling-library manifest', () => {
   it('covers every fixture exactly once', () => {
     const names = [...Object.keys(manifest.pass), ...Object.keys(manifest.fail)]
-    expect(names.sort()).toEqual(fs.readdirSync(dir).filter((name) => name.endsWith('.esm')).sort())
+    expect(names.sort()).toEqual(
+      fs
+        .readdirSync(dir)
+        .filter((name) => name.endsWith('.esm'))
+        .sort(),
+    )
   })
 
   it.each(Object.entries(manifest.pass))('%s succeeds', (name, { driver }) => {
@@ -100,7 +105,9 @@ describe('shared coupling-library manifest', () => {
           expect(() => flatten(file)).toThrow(entry.unresolved_endpoint)
         }
         if (entry.driver === 'flatten+validate') {
-          expect(validate(loadEsmPath(p)).structural_errors.map((e) => e.code)).toContain(entry.code)
+          expect(validate(loadEsmPath(p)).structural_errors.map((e) => e.code)).toContain(
+            entry.code,
+          )
         }
         break
       }

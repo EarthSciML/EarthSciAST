@@ -44,11 +44,17 @@ pub(crate) fn declared_parameter_suffixes(file: &EsmFile) -> HashSet<String> {
     let mut parameters = Vec::new();
     for (name, model) in file.models.iter().flatten() {
         for member in component_tree(model, name, "", TreeOrder::Declared) {
-            parameters.extend(member.component.variables.iter().filter_map(|(var, decl)| {
-                (decl.var_type == VariableType::Parameter
-                    && decl.shape.as_ref().is_none_or(Vec::is_empty))
-                .then(|| format!("{}.{var}", member.path))
-            }));
+            parameters.extend(
+                member
+                    .component
+                    .variables
+                    .iter()
+                    .filter(|(_, decl)| {
+                        decl.var_type == VariableType::Parameter
+                            && decl.shape.as_ref().is_none_or(Vec::is_empty)
+                    })
+                    .map(|(var, _)| format!("{}.{var}", member.path)),
+            );
         }
     }
     for (name, system) in file.reaction_systems.iter().flatten() {

@@ -532,9 +532,11 @@ function _de_counted_box_doc(n)
     src = Dict("j" => [1, n])
     # Include a ghost read at (i, k) = (1, 1) and at the high end
     # of the other lanes. Every output sees different weights.
-    weight = Dict("op" => "const", "args" => Any[], "value" => [
-        [Float64(mod(i + 2k, 7) + 1) for k in 1:n] for i in 1:4
-    ])
+    weight = Dict(
+        "op" => "const", "args" => Any[], "value" => [
+            [Float64(mod(i + 2k, 7) + 1) for k in 1:n] for i in 1:4
+        ]
+    )
     donor = _de_o("-", _de_o("+", "k", "i"), 2)
     terms = faq(
         ["i"], merge(out, Dict("k" => [1, n])),
@@ -548,18 +550,24 @@ function _de_counted_box_doc(n)
     terms["semiring"] = "sum_product"
     return Dict{String, Any}(
         "esm" => "2.0.0", "metadata" => Dict("name" => "CountedBox"),
-        "models" => Dict("M" => Dict(
-            "variables" => Dict(
-                "q" => _de_state(shape = Any["j"]),
-                "y" => _de_state(shape = Any["i"])
-            ),
-            "equations" => [
-                Dict("lhs" => faq(["j"], src, _de_Dt(_de_ix("q", "j"))),
-                    "rhs" => faq(["j"], src, 0.0)),
-                Dict("lhs" => faq(["i"], out, _de_Dt(_de_ix("y", "i"))),
-                    "rhs" => terms),
-            ]
-        ))
+        "models" => Dict(
+            "M" => Dict(
+                "variables" => Dict(
+                    "q" => _de_state(shape = Any["j"]),
+                    "y" => _de_state(shape = Any["i"])
+                ),
+                "equations" => [
+                    Dict(
+                        "lhs" => faq(["j"], src, _de_Dt(_de_ix("q", "j"))),
+                        "rhs" => faq(["j"], src, 0.0)
+                    ),
+                    Dict(
+                        "lhs" => faq(["i"], out, _de_Dt(_de_ix("y", "i"))),
+                        "rhs" => terms
+                    ),
+                ]
+            )
+        )
     )
 end
 

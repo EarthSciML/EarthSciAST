@@ -172,7 +172,9 @@ export function declaredParameterSuffixes(esmFile: EsmFile): ReadonlySet<string>
   }
   const walk = (prefix: string, value: unknown, section: Section): void => {
     if (!isObject(value) || 'ref' in value) return
-    for (const [name, variable] of entries(section === 'models' ? value.variables : value.parameters)) {
+    for (const [name, variable] of entries(
+      section === 'models' ? value.variables : value.parameters,
+    )) {
       if (
         isObject(variable) &&
         (section === 'reaction_systems' || variable.type === 'parameter') &&
@@ -223,7 +225,8 @@ export function validateInlineTests(esmFile: EsmFile): StructuralError[] {
                   target !== key &&
                   isObject(overrides) &&
                   Object.hasOwn(overrides, target)
-                ) continue
+                )
+                  continue
                 if (target !== undefined && declaredNames.names.get(target)?.length === 0) {
                   errors.push({
                     path,

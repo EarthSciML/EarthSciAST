@@ -145,20 +145,27 @@ def test_observed_faq_keeps_a_literal_singleton_axis(compiler):
             "face": {"kind": "interval", "size": 1},
             "column": {"kind": "interval", "size": 2},
         },
-        "models": {"M": {
-            "variables": {
-                "u": {"type": "unknown", "shape": ["face", "column"], "default": [[1, 2]]},
-                "g": {"type": "unknown", "shape": ["face", "column"]},
-            },
-            "equations": [
-                {"lhs": {"op": "D", "args": ["u"], "wrt": "t"}, "rhs": 1},
-                {"lhs": "g", "rhs": {
-                    "op": "faq", "args": [], "output_idx": [1, "j"],
-                    "ranges": {"j": {"from": "column"}},
-                    "expr": {"op": "index", "args": ["u", 1, "j"]},
-                }},
-            ],
-        }},
+        "models": {
+            "M": {
+                "variables": {
+                    "u": {"type": "unknown", "shape": ["face", "column"], "default": [[1, 2]]},
+                    "g": {"type": "unknown", "shape": ["face", "column"]},
+                },
+                "equations": [
+                    {"lhs": {"op": "D", "args": ["u"], "wrt": "t"}, "rhs": 1},
+                    {
+                        "lhs": "g",
+                        "rhs": {
+                            "op": "faq",
+                            "args": [],
+                            "output_idx": [1, "j"],
+                            "ranges": {"j": {"from": "column"}},
+                            "expr": {"op": "index", "args": ["u", 1, "j"]},
+                        },
+                    },
+                ],
+            }
+        },
     }
     result = solve(esm_problem(document, (0.0, 1.0), compiler=compiler), saveat=[0, 0.5, 1])
 

@@ -890,6 +890,7 @@ mod error_code_tests {
             "ambiguous_subsystem_ref",
             "analysis",
             "array_default_without_shape",
+            "array_override_without_shape",
             "array_shape_mismatch",
             "assertion_rank_mismatch",
             "callback_unregistered",

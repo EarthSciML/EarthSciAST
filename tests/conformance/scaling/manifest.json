@@ -232,7 +232,15 @@
       "pr_sizes": [
         100,
         1000
-      ]
+      ],
+      "gate_overrides": {
+        "code_size_flat": {
+          "slack": {
+            "julia": 26
+          },
+          "why": "Julia uses masked addressing for the two frozen periodic gathers only when their tables are large enough to compact. Each masked read adds 13 expression nodes regardless of the number of cells."
+        }
+      }
     },
     "column_search": {
       "description": "A per-column level search used as a subscript (the YSU kpbl shape): cnt[c] counts the levels of column c whose state exceeds 1, and D(u[c,l]) = -0.1 u[c,l] + 0.01 u[c, max(1, cnt[c])], so the subscript is computed from the state on every call.",

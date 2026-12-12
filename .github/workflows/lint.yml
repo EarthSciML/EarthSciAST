@@ -35,8 +35,10 @@ jobs:
       # lives here rather than in rust-tests, off that job's critical path.
       # The Typst plugin only builds for wasm32
       # (its .cargo/config.toml sets the target).
+      # Use separate feature flags because the shared workflow uses args in
+      # the cache key, and GitHub cache keys cannot contain commas.
       rust-clippy: >-
-        [{"dir": "pkg/earthsci-ast-rs", "args": "--features conformance-adapters,wasm,benchmarks,esio,integrator"},
+        [{"dir": "pkg/earthsci-ast-rs", "args": "--features conformance-adapters --features wasm --features benchmarks --features esio --features integrator"},
          {"dir": "pkg/earthsci-ast-rs", "targets": "--bins", "args": "--no-default-features --features integrator"},
          {"dir": "pkg/earthsci-ast-rs", "target": "aarch64-unknown-linux-gnu", "targets": "--lib"},
          {"dir": "pkg/earthsci-narrative"},

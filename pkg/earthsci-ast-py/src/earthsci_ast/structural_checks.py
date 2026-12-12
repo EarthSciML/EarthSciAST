@@ -644,8 +644,7 @@ def _check_aggregate_semantics(data: dict[str, Any], errors: list, *, template_s
     # that DOES declare a registry is resolved against it, unchanged.
     check_index_sets = bool(index_sets)
     has_ragged_sets = any(
-        isinstance(entry, dict) and entry.get("kind") == "ragged"
-        for entry in index_sets.values()
+        isinstance(entry, dict) and entry.get("kind") == "ragged" for entry in index_sets.values()
     )
     if template_sites is not None and not has_ragged_sets:
         return
@@ -659,11 +658,15 @@ def _check_aggregate_semantics(data: dict[str, Any], errors: list, *, template_s
 
     for mname, m, top in _models_and_subsystems(data):
         variables = m.get("variables") or {}
-        aliases = {
-            name: rhs
-            for name, rhs in observed_definitions(m, bare_only=True).items()
-            if isinstance(rhs, str)
-        } if has_ragged_sets else {}
+        aliases = (
+            {
+                name: rhs
+                for name, rhs in observed_definitions(m, bare_only=True).items()
+                if isinstance(rhs, str)
+            }
+            if has_ragged_sets
+            else {}
+        )
         scope = mname.replace("/subsystems/", ".")
         # The unknowns the solver integrates or solves for -- DERIVED from the
         # equations (esm-spec §6.3.1). An observed unknown is eliminable, so it
@@ -747,10 +750,15 @@ def _check_aggregate_semantics(data: dict[str, Any], errors: list, *, template_s
                 # reads positions -- a plausible wrong number (issue #259).
                 missing = (
                     _ragged_ranges_missing_values_gather(
-                        agg, index_sets, variables, aliases, scope,
+                        agg,
+                        index_sets,
+                        variables,
+                        aliases,
+                        scope,
                         instance=template_sites is not None,
                     )
-                    if has_ragged_sets else []
+                    if has_ragged_sets
+                    else []
                 )
                 for miss in missing:
                     parent = ", ".join(miss["of"]) or "<parent>"
@@ -2457,7 +2465,9 @@ def _test_reference_sites(component: dict[str, Any], location: str):
                         f"{location}/tests[{i}]/assertions[{j}]/{key}",
                         a[key],
                         True,
-                        "assertion reference expression" if key == "reference" else "assertion expression",
+                        "assertion reference expression"
+                        if key == "reference"
+                        else "assertion expression",
                         {},
                     )
 
@@ -2663,7 +2673,7 @@ def _members(component: Any, *, parameters_only: bool = False) -> list[tuple[str
         for name, declaration in _variables(component).items()
         if not parameters_only or _field(declaration, "type") == "parameter"
     ]
-    for attr in (("parameters",) if parameters_only else ("species", "parameters")):
+    for attr in ("parameters",) if parameters_only else ("species", "parameters"):
         members = _field(component, attr)
         if isinstance(members, Mapping):
             pairs.extend(members.items())
@@ -3893,7 +3903,9 @@ def _validate_structural(data: dict[str, Any], file_path=None, *, template_sites
         tables = _build_symbol_tables(data)
         collect(
             "undefined_variable",
-            lambda sub: _check_variable_references(data, tables, sub, template_sites=template_sites),
+            lambda sub: _check_variable_references(
+                data, tables, sub, template_sites=template_sites
+            ),
         )
         collect(
             "aggregate_semantics",

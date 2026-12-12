@@ -1391,7 +1391,9 @@ def _build_compiled_node(expr: ExprNode) -> Callable[[EvalContext], Any]:
                 cell = select(ctx)
                 if cell is not None and len(cell.shape) == len(idxs):
                     return float(cell.read(_selected_coordinate(idxs, cell.shape)))
-            return _gather_index(arr_c(ctx), idxs, _const_gather_name(base, ctx), ctx.const_array_boundaries)
+            return _gather_index(
+                arr_c(ctx), idxs, _const_gather_name(base, ctx), ctx.const_array_boundaries
+            )
 
         return f_index
 

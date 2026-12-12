@@ -1606,22 +1606,30 @@ fn two_rules_share_one_literal_operator_buffer_across_boxes() {
                 ]}}
         })
     };
-    let prog = ab_check(json!({
-        "esm": "2.6.0",
-        "metadata": {"name": "SharedOperatorLiteral"},
-        "index_sets": {"x": {"kind": "interval", "size": 3}},
-        "models": {"M": {
-            "variables": {
-                "u": {"type": "unknown", "shape": ["x"], "default": 1.0},
-                "v": {"type": "unknown", "shape": ["x"], "default": 1.0}
-            },
-            "operators": {"table": {"params": [], "body":
-                {"op": "const", "args": [], "value": table}}},
-            "equations": [tendency("u", "i"), tendency("v", "j")]
-        }}
-    }), -2.0, 2.0);
+    let prog = ab_check(
+        json!({
+            "esm": "2.6.0",
+            "metadata": {"name": "SharedOperatorLiteral"},
+            "index_sets": {"x": {"kind": "interval", "size": 3}},
+            "models": {"M": {
+                "variables": {
+                    "u": {"type": "unknown", "shape": ["x"], "default": 1.0},
+                    "v": {"type": "unknown", "shape": ["x"], "default": 1.0}
+                },
+                "operators": {"table": {"params": [], "body":
+                    {"op": "const", "args": [], "value": table}}},
+                "equations": [tendency("u", "i"), tendency("v", "j")]
+            }}
+        }),
+        -2.0,
+        2.0,
+    );
     assert_eq!(
-        prog.tables.const_data.iter().filter(|d| d.values.as_slice() == table).count(),
+        prog.tables
+            .const_data
+            .iter()
+            .filter(|d| d.values.as_slice() == table)
+            .count(),
         1
     );
 }

@@ -2297,7 +2297,9 @@ impl<'m> TapeBuilder<'m> {
         if node.op != crate::operator_refs::APPLY_OP {
             return None;
         }
-        self.ops?.registry().const_array_literal(node.name.as_deref()?)
+        self.ops?
+            .registry()
+            .const_array_literal(node.name.as_deref()?)
     }
 
     fn const_operand(&self, node: &Arc<ExpressionNode>) -> Option<Arc<ExpressionNode>> {
@@ -3105,9 +3107,18 @@ impl<'m> TapeBuilder<'m> {
     fn note_int_range(&mut self, v: &LV, e: &Expr, bx: &LBox) {
         if let LV::Arr(s) | LV::Scalar(s) = v
             && !self.ranges.contains_key(s)
-            && let Some(r) = int_range(e, bx, &[])
         {
-            self.ranges.insert(*s, r);
+            let range = int_range(e, bx, &[]).or_else(|| {
+                let Expr::Operator(node) = e else {
+                    return None;
+                };
+                let reference = crate::operator_refs::reference_node(node)?;
+                let instance = self.ops?.instance_of_node(node).ok()?;
+                int_range(&calls::specialize_reference(&instance, reference), bx, &[])
+            });
+            if let Some(range) = range {
+                self.ranges.insert(*s, range);
+            }
         }
     }
 
@@ -3699,15 +3710,12 @@ impl<'m> TapeBuilder<'m> {
             Expr::Variable(v) => !self.const_arrays.is_const(v),
             Expr::Operator(n) => {
                 if self.referenced_literal(n).is_some()
-                    || n.op == "const" && !n.value.as_ref().is_some_and(crate::ConstValue::is_number)
+                    || n.op == "const"
+                        && !n.value.as_ref().is_some_and(crate::ConstValue::is_number)
                 {
                     return false;
                 }
-                if n.op == "index"
-                    && n.args
-                        .first()
-                        .is_some_and(|b| self.const_gather_base(b))
-                {
+                if n.op == "index" && n.args.first().is_some_and(|b| self.const_gather_base(b)) {
                     return false;
                 }
                 n.args.iter().all(|a| self.const_free(a))

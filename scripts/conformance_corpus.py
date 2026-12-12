@@ -149,7 +149,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--output", help="Path to write the corpus manifest JSON")
-    mode.add_argument("--run-adapter", type=Path, metavar="MANIFEST", help="Run with the corpus environment")
+    mode.add_argument(
+        "--run-adapter", type=Path, metavar="MANIFEST", help="Run with the corpus environment"
+    )
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     if args.run_adapter:
