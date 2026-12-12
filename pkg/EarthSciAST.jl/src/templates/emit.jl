@@ -315,7 +315,7 @@ _emit_norm(x) =
     OrderedDict{String, Any}(string(k) => _emit_norm(v) for (k, v) in pairs(x)) :
     (x isa AbstractVector || _is_array(x)) ? Any[_emit_norm(v) for v in x] : x
 
-function _emit_write(io::IO, x, indent::Int; preserve::Bool = false)
+function _emit_write(io::IO, x, indent::Int; preserve::Bool = false, inline_default::Bool = false)
     pad = "  "^indent
     pad1 = "  "^(indent + 1)
     return if x isa AbstractDict
@@ -326,7 +326,8 @@ function _emit_write(io::IO, x, indent::Int; preserve::Bool = false)
             print(io, pad1, JSON3.write(string(k)), ": ")
             _emit_write(
                 io, x[k], indent + 1;
-                preserve = (string(k) == "operators")
+                preserve = (string(k) == "operators"),
+                inline_default = k == "default" && get(x, "type", nothing) in ("unknown", "parameter")
             )
             i < length(ks) && print(io, ",")
             print(io, "\n")
@@ -337,11 +338,15 @@ function _emit_write(io::IO, x, indent::Int; preserve::Bool = false)
         print(io, "[\n")
         for (i, v) in enumerate(x)
             print(io, pad1)
-            _emit_write(io, v, indent + 1)
+            _emit_write(io, v, indent + 1; inline_default)
             i < length(x) && print(io, ",")
             print(io, "\n")
         end
         print(io, pad, "]")
+    elseif inline_default && x isa AbstractFloat && !isequal(x, -0.0)
+        # Match the wire spelling of an integral number whether the source
+        # was read as JSON or passed through a typed Float64 field.
+        print(io, JSON3.write(something(_as_int64(x), x)))
     else
         print(io, JSON3.write(x))
     end

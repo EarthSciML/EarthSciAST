@@ -69,7 +69,9 @@ fn shelled_recurrence_refuses_a_frame_shorter_than_its_declaration() {
             ..Default::default()
         },
     );
-    let error = compiled.err().expect("the sweep must refuse a short frame");
+    let Err(error) = compiled else {
+        panic!("the sweep must refuse a short frame");
+    };
     assert!(
         error.to_string().contains("array_shape_mismatch"),
         "{error}"

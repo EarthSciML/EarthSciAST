@@ -27,7 +27,6 @@ from earthsci_ast.esm_types import (
     VariableMapCoupling,
 )
 from earthsci_ast.serialize import _serialize_expression
-from earthsci_ast.parse import load_path
 from earthsci_ast.validation import validate
 
 

@@ -685,11 +685,13 @@ def test_root_library_refuses_unused_role():
         ("coupling_role_unused", "/coupling_roles/Extra")
     ]
 
+
 def test_root_library_refuses_component_payload():
     assert (
         _err_code(lambda: load_path(os.path.join(_CORPUS, "lib_declares_models.esm")))
         == "coupling_library_illegal_payload"
     )
+
 
 def test_coupling_library_corpus_validates_standalone():
     """The shared corpus pins the standalone verdict, not just an in-memory doc.

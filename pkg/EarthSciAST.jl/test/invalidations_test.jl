@@ -12,13 +12,15 @@
 # compiled ladder arm calls a function that importing ForwardDiff later
 # extends with Dual methods. Measured on 1.13.3 at default flags: 2239
 # instances before the four ops, 2458 with them. 2950 keeps the ~20% headroom
-# the limit is defined to carry.
+# the limit is defined to carry. The expanded compiler and validation workload
+# later measured 3645 invalidations on Julia 1.13.5 in CI (commit f4c6e7d42).
+# The 4400 limit keeps the same headroom over that measurement.
 using Test
 using EarthSciAST
 using OrdinaryDiffEqTsit5: Tsit5
 using SciMLBase
 
-const _INVALIDATION_LIMITS = Dict(v"1.12" => 2500, v"1.13" => 2950)
+const _INVALIDATION_LIMITS = Dict(v"1.12" => 2500, v"1.13" => 4400)
 
 @testset "solver stack invalidations" begin
     limit = get(_INVALIDATION_LIMITS, VersionNumber(VERSION.major, VERSION.minor), nothing)

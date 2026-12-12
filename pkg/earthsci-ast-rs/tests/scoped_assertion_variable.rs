@@ -132,36 +132,47 @@ fn an_array_state_two_mounts_down_keeps_its_derivative() {
     let write = |path: &std::path::Path, document: serde_json::Value| {
         std::fs::write(path, document.to_string()).unwrap();
     };
-    write(&root, json!({
-        "esm": "2.6.0",
-        "metadata": {"name": "Root"},
-        "models": {"Host": {"variables": {}, "equations": [],
-            "subsystems": {"Mid": {"ref": "./mid.esm"}}}}
-    }));
-    write(&mid, json!({
-        "esm": "2.6.0",
-        "metadata": {"name": "Middle"},
-        "models": {"Middle": {"variables": {}, "equations": [],
-            "subsystems": {"Deep": {"ref": "./leaf.esm"}}}}
-    }));
+    write(
+        &root,
+        json!({
+            "esm": "2.6.0",
+            "metadata": {"name": "Root"},
+            "models": {"Host": {"variables": {}, "equations": [],
+                "subsystems": {"Mid": {"ref": "./mid.esm"}}}}
+        }),
+    );
+    write(
+        &mid,
+        json!({
+            "esm": "2.6.0",
+            "metadata": {"name": "Middle"},
+            "models": {"Middle": {"variables": {}, "equations": [],
+                "subsystems": {"Deep": {"ref": "./leaf.esm"}}}}
+        }),
+    );
 
     let derivative = |arg| json!({"op": "D", "args": [arg], "wrt": "t"});
-    let faq = |expr| json!({"op": "faq", "args": [], "output_idx": ["i"],
-        "ranges": {"i": {"from": "level"}}, "expr": expr});
+    let faq = |expr| {
+        json!({"op": "faq", "args": [], "output_idx": ["i"],
+        "ranges": {"i": {"from": "level"}}, "expr": expr})
+    };
     let index = json!({"op": "index", "args": ["u", "i"]});
     for (lhs, rhs) in [
         (derivative(json!("u")), json!("u")),
         (faq(derivative(index.clone())), faq(index)),
     ] {
-        write(&leaf, json!({
-            "esm": "2.6.0",
-            "metadata": {"name": "Leaf"},
-            "index_sets": {"level": {"kind": "interval", "size": 2}},
-            "models": {"Leaf": {
-                "variables": {"u": {"type": "unknown", "shape": ["level"], "units": "1", "default": 1.0}},
-                "equations": [{"lhs": lhs, "rhs": rhs}]
-            }}
-        }));
+        write(
+            &leaf,
+            json!({
+                "esm": "2.6.0",
+                "metadata": {"name": "Leaf"},
+                "index_sets": {"level": {"kind": "interval", "size": 2}},
+                "models": {"Leaf": {
+                    "variables": {"u": {"type": "unknown", "shape": ["level"], "units": "1", "default": 1.0}},
+                    "equations": [{"lhs": lhs, "rhs": rhs}]
+                }}
+            }),
+        );
 
         for compiler in [Compiler::Native, Compiler::Interpreter] {
             let prob = esm_problem(

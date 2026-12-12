@@ -729,6 +729,12 @@ const SUB_BOX_OP: u32 = 1 << 31;
 /// ([`TapeBuilder::lower_on_sub_box`]).
 const SUB_BOX_MIN_OPS: usize = 4;
 
+fn loop_value_bounds(lo: i64, len: usize) -> Option<(f64, f64)> {
+    let hi = lo.checked_add(i64::try_from(len.checked_sub(1)?).ok()?)?;
+    // The endpoints must be exact in both working precisions.
+    (lo.unsigned_abs().max(hi.unsigned_abs()) < (1 << 24)).then_some((lo as f64, hi as f64))
+}
+
 /// The integer bounds of `e` over every cell of `bx`, when its structure
 /// proves them: integer literals, the box's loop symbols (a symbol's bounds
 /// narrowed by `refine`, innermost last), `+`, `-`, `min`, `max`, and an
@@ -756,10 +762,7 @@ fn int_range(e: &Expr, bx: &LBox, refine: &[(&str, (f64, f64))]) -> Option<(f64,
                 return None;
             }
             if let Some(a) = bx.syms.iter().position(|s| s == name) {
-                let n = bx.shape[a];
-                return (n > 0)
-                    .then(|| exact((bx.lo[a] as f64, (bx.lo[a] + n as i64 - 1) as f64)))
-                    .flatten();
+                return loop_value_bounds(bx.lo[a], bx.shape[a]);
             }
             bx.cbind(name).and_then(|v| exact((v as f64, v as f64)))
         }
@@ -1070,6 +1073,8 @@ pub(crate) struct TapeBuilder<'m> {
     /// only to prove a const-array gather's subscripts in range
     /// ([`Self::emit_data_gather`]), never to change a value.
     ranges: FxHashMap<SlotId, (f64, f64)>,
+    /// Bounds inherited by a function's array arguments from its caller.
+    argument_ranges: FxHashMap<u32, (f64, f64)>,
     /// Slots an instruction has defined: a second definition (a branch
     /// join's phi) drops the slot from `ranges` for good.
     range_defs: HashSet<SlotId>,
@@ -1467,6 +1472,7 @@ impl<'m> TapeBuilder<'m> {
             known: FxHashMap::default(),
             count_fold: true,
             ranges: FxHashMap::default(),
+            argument_ranges: FxHashMap::default(),
             range_defs: HashSet::new(),
             next_tuple: 1,
             next_tuple_parent: None,
@@ -1631,6 +1637,9 @@ impl<'m> TapeBuilder<'m> {
         let exact = |v: f64| v.fract() == 0.0 && v.abs() < 16_777_216.0;
         let r = match instr {
             Instr::Count { n, .. } => Some((0.0, *n as f64)),
+            Instr::Ramp { axis, lo, .. } => {
+                loop_value_bounds(*lo, self.tables.slots[out as usize].shape[*axis as usize])
+            }
             Instr::Copy { a, .. } | Instr::Fill { v: a, .. } => self.operand_range(a),
             Instr::Bin { op, a, b, .. } => match (self.operand_range(a), self.operand_range(b)) {
                 (Some(x), Some(y)) => match op {
@@ -1648,11 +1657,7 @@ impl<'m> TapeBuilder<'m> {
             },
             // A gather that covers its whole box reads only source elements
             // (no zero ghost).
-            Instr::Gather {
-                src: SrcRef::Slot(s),
-                plan,
-                ..
-            } => {
+            Instr::Gather { src, plan, .. } => {
                 let p = &self.tables.plans[*plan as usize];
                 let covered = p
                     .segs
@@ -1660,7 +1665,7 @@ impl<'m> TapeBuilder<'m> {
                     .zip(&p.shape)
                     .all(|(segs, &n)| segs.iter().map(|&(_, len, _)| len).sum::<usize>() == n);
                 if covered {
-                    self.ranges.get(s).copied()
+                    self.operand_range(&(*src).into())
                 } else {
                     None
                 }
@@ -1678,6 +1683,7 @@ impl<'m> TapeBuilder<'m> {
         match o {
             Operand::Lit(v) if v.is_finite() => Some((*v, *v)),
             Operand::Slot(s) => self.ranges.get(s).copied(),
+            Operand::State(s) => self.argument_ranges.get(s).copied(),
             _ => None,
         }
     }
@@ -2297,7 +2303,9 @@ impl<'m> TapeBuilder<'m> {
         if node.op != crate::operator_refs::APPLY_OP {
             return None;
         }
-        self.ops?.registry().const_array_literal(node.name.as_deref()?)
+        self.ops?
+            .registry()
+            .const_array_literal(node.name.as_deref()?)
     }
 
     fn const_operand(&self, node: &Arc<ExpressionNode>) -> Option<Arc<ExpressionNode>> {
@@ -3105,9 +3113,18 @@ impl<'m> TapeBuilder<'m> {
     fn note_int_range(&mut self, v: &LV, e: &Expr, bx: &LBox) {
         if let LV::Arr(s) | LV::Scalar(s) = v
             && !self.ranges.contains_key(s)
-            && let Some(r) = int_range(e, bx, &[])
         {
-            self.ranges.insert(*s, r);
+            let range = int_range(e, bx, &[]).or_else(|| {
+                let Expr::Operator(node) = e else {
+                    return None;
+                };
+                let reference = crate::operator_refs::reference_node(node)?;
+                let instance = self.ops?.instance_of_node(node).ok()?;
+                int_range(&calls::specialize_reference(&instance, reference), bx, &[])
+            });
+            if let Some(range) = range {
+                self.ranges.insert(*s, range);
+            }
         }
     }
 
@@ -3699,15 +3716,12 @@ impl<'m> TapeBuilder<'m> {
             Expr::Variable(v) => !self.const_arrays.is_const(v),
             Expr::Operator(n) => {
                 if self.referenced_literal(n).is_some()
-                    || n.op == "const" && !n.value.as_ref().is_some_and(crate::ConstValue::is_number)
+                    || n.op == "const"
+                        && !n.value.as_ref().is_some_and(crate::ConstValue::is_number)
                 {
                     return false;
                 }
-                if n.op == "index"
-                    && n.args
-                        .first()
-                        .is_some_and(|b| self.const_gather_base(b))
-                {
+                if n.op == "index" && n.args.first().is_some_and(|b| self.const_gather_base(b)) {
                     return false;
                 }
                 n.args.iter().all(|a| self.const_free(a))

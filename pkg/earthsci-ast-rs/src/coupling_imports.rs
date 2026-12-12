@@ -335,6 +335,20 @@ fn default_load_ref(ref_str: &str, base_path: &str) -> Result<Value, DiagnosticE
 // Library validation + expansion
 // ---------------------------------------------------------------------------
 
+pub(crate) fn unknown_coupling_role(index: usize, role: &str) -> crate::validate::StructuralError {
+    use crate::validate::{StructuralError, StructuralErrorCode};
+
+    StructuralError {
+        path: format!("/coupling/{index}"),
+        code: StructuralErrorCode::CouplingEdgeUnknownRole,
+        message: format!(
+            "edge references '{role}', which is not a declared role \
+             (esm-spec §10.9: a coupling library's refs name a role in `coupling_roles`)"
+        ),
+        details: serde_json::json!({ "role": role, "expected_in": "coupling_roles" }),
+    }
+}
+
 /// The role references and declarations of a standalone library (esm-spec §10.9).
 pub(crate) fn coupling_library_role_errors(
     file: &EsmFile,
@@ -354,14 +368,7 @@ pub(crate) fn coupling_library_role_errors(
         segments.sort_unstable();
         for role in segments {
             if !roles.contains_key(&role) {
-                errors.push(StructuralError {
-                    path: format!("/coupling/{i}"),
-                    code: StructuralErrorCode::CouplingEdgeUnknownRole,
-                    message: format!(
-                        "edge references '{role}', which is not a declared role (esm-spec §10.9)"
-                    ),
-                    details: serde_json::json!({ "role": role, "expected_in": "coupling_roles" }),
-                });
+                errors.push(unknown_coupling_role(i, &role));
             }
             used.insert(role);
         }

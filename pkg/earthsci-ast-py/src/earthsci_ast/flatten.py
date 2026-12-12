@@ -3120,10 +3120,10 @@ def _namespace_events(esm_file: EsmFile, flat: FlattenedSystem) -> None:
             local = dict(var_to_namespaced)
             for gone, survivor in merged.items():
                 if gone.startswith(prefix):
-                    local[gone[len(prefix):]] = survivor
+                    local[gone[len(prefix) :]] = survivor
             for name in names:
                 if name.startswith(prefix):
-                    local[name[len(prefix):]] = name
+                    local[name[len(prefix) :]] = name
             for event in events:
                 owned.add(id(event))
                 yield event, local

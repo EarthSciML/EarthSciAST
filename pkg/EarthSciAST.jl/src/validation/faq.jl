@@ -262,9 +262,11 @@ function _check_template_aggregates_here!(errors, file, model, path, registry, t
                 if sub.op == "faq" && fr !== nothing && !reported_index_set
                     _check_undefined_index_set!(errors, sub, anchor, registry)
                 end
-                if sub.op == "faq" && (fr !== nothing || any(
-                        b -> b !== nothing && _contains_template_reference(b), (sub.expr_body, sub.filter)
-                    ))
+                if sub.op == "faq" && (
+                        fr !== nothing || any(
+                            b -> b !== nothing && _contains_template_reference(b), (sub.expr_body, sub.filter)
+                        )
+                    )
                     _check_ragged_values_gathered!(
                         errors, file, sub, anchor;
                         templates = tt, frame = fr, scope = ragged_scope

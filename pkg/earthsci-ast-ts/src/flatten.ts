@@ -687,7 +687,15 @@ function namespaceExpr(
     if (typeof intVar === 'string') syms.push(intVar)
     const childBound = syms.length > 0 ? new Set([...bound, ...syms]) : bound
     let out = mapChildren(expr, (child) =>
-      namespaceExpr(child as Expression, prefix, leaveAlone, subsystemKeys, locals, childBound, renames),
+      namespaceExpr(
+        child as Expression,
+        prefix,
+        leaveAlone,
+        subsystemKeys,
+        locals,
+        childBound,
+        renames,
+      ),
     )
     const join = (expr as { join?: unknown }).join
     if (locals !== undefined && Array.isArray(join) && join.length > 0) {

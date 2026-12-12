@@ -2781,6 +2781,7 @@ fn classify_variables<'m>(
 /// A scalar supplies a broadcast value but cannot size the grid it fills.
 /// Array-valued producers and parameters supplied through the forcing channel
 /// have their own sizing paths and are handled by those paths.
+/// Parameters without a default are handled by the missing-data checks.
 fn refuse_unsized_scalar_broadcasts(
     model: &Model,
     params: &[&String],
@@ -2801,7 +2802,7 @@ fn refuse_unsized_scalar_broadcasts(
             let var = &model.variables[*name];
             missing_axis(var)
                 && !has_supplied_array(name)
-                && var.default.as_ref().is_none_or(|value| !value.is_array())
+                && var.default.as_ref().is_some_and(|value| !value.is_array())
         })
         .collect();
     let unsized_observed: HashSet<&str> = observed
@@ -3410,11 +3411,19 @@ fn build_observed_rules(
     // see [`AlgebraicRule::Scalar`]'s `data_shaped`.
     let data_shaped_of = |name: &str| shapes.data_shaped(name).map(std::sync::Arc::from);
     let mut def_eq: HashMap<&str, &crate::types::Equation> = HashMap::new();
+    let mut split_definitions = HashSet::new();
     for eq in &model.equations {
         if let crate::classification::LhsFormRef::Bare(name) =
             crate::classification::lhs_form_ref(&eq.lhs)
         {
-            def_eq.entry(name).or_insert(eq);
+            match def_eq.entry(name) {
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    entry.insert(eq);
+                }
+                std::collections::hash_map::Entry::Occupied(_) => {
+                    split_definitions.insert(name);
+                }
+            }
         }
     }
     for name in observed_names {
@@ -3455,7 +3464,10 @@ fn build_observed_rules(
             continue;
         }
         if let Some(a) = extract_algebraic_faq(&eq.lhs, &eq.rhs) {
-            if let Expr::Operator(lhs) = &eq.lhs {
+            // Each shell in a split definition can write part of the array.
+            if !split_definitions.contains(name.as_str())
+                && let Expr::Operator(lhs) = &eq.lhs
+            {
                 check_observed_frame_extent(model, name, lhs, index_sets)?;
             }
             observed_rules.push(AlgebraicRule::ArrayLoop {

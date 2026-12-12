@@ -484,7 +484,5 @@ def test_template_join_with_an_expression_bound_to_syms_reports_the_call() -> No
     definition = model["operators"]["join_rows"]
     definition["params"] = ["side"]
     definition["body"]["join"][0]["syms"][1] = "side"
-    model["operators"]["count_rows"]["body"]["bindings"] = {
-        "side": {"op": "+", "args": [1, 1]}
-    }
+    model["operators"]["count_rows"]["body"]["bindings"] = {"side": {"op": "+", "args": [1, 1]}}
     _assert_template_join_error(doc, "/models/M/equations/0/rhs")

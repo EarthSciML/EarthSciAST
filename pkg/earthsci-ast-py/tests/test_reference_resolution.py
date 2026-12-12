@@ -372,7 +372,9 @@ def test_build_rejects_an_unmaterialized_from_faq_producer():
     rhs = doc["models"]["EdgeProducer"]["equations"][0]["rhs"]
     del rhs["distinct"]
     del rhs["key"]
-    with pytest.raises(ValueInventionError, match="derived_index_set_unmaterialized:.*edges.*edge_enum") as exc:
+    with pytest.raises(
+        ValueInventionError, match="derived_index_set_unmaterialized:.*edges.*edge_enum"
+    ) as exc:
         esm_problem(load_string(json.dumps(doc)), (0.0, 1.0))
     assert exc.value.code == "derived_index_set_unmaterialized"
 
@@ -382,7 +384,9 @@ def test_build_reports_the_code_when_a_distinct_producer_cannot_read_its_key():
     producer = doc["models"]["EdgeProducer"]
     producer["variables"]["keys"] = {"type": "parameter", "shape": ["faces"]}
     producer["equations"][0]["rhs"]["key"] = {"op": "index", "args": ["keys", "f"]}
-    with pytest.raises(ValueInventionError, match="derived_index_set_unmaterialized:.*edges.*edge_enum") as exc:
+    with pytest.raises(
+        ValueInventionError, match="derived_index_set_unmaterialized:.*edges.*edge_enum"
+    ) as exc:
         esm_problem(load_string(json.dumps(doc)), (0.0, 1.0))
     assert exc.value.code == "derived_index_set_unmaterialized"
 

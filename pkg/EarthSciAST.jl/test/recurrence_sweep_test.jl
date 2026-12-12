@@ -51,10 +51,12 @@ _rs_bits(x) = reinterpret(UInt64, collect(Float64, x))
     doc = Dict{String, Any}(
         "esm" => "2.0.0", "metadata" => Dict("name" => "floor_division_sweep"),
         "index_sets" => Dict("steps" => Dict("kind" => "interval", "size" => 7)),
-        "models" => Dict("M" => Dict(
-            "variables" => Dict("V" => Dict("type" => "unknown", "shape" => ["steps"])),
-            "equations" => [Dict("lhs" => "V", "rhs" => def)]
-        ))
+        "models" => Dict(
+            "M" => Dict(
+                "variables" => Dict("V" => Dict("type" => "unknown", "shape" => ["steps"])),
+                "equations" => [Dict("lhs" => "V", "rhs" => def)]
+            )
+        )
     )
     for compiler in (:native, :interpreter)
         prob = esm_problem(doc, (0.0, 1.0); compiler)
@@ -72,22 +74,24 @@ end
     doc = Dict{String, Any}(
         "esm" => "2.0.0", "metadata" => Dict("name" => "guarded_sweep_producer"),
         "index_sets" => Dict("cells" => Dict("kind" => "interval", "size" => 3)),
-        "models" => Dict("M" => Dict(
-            "variables" => Dict(
-                "p" => Dict("type" => "parameter", "shape" => ["cells"], "default" => [3, 5, 7]),
-                "Q" => Dict("type" => "unknown", "shape" => ["cells"]),
-                "V" => Dict("type" => "unknown", "shape" => ["cells"]),
-                "y" => Dict("type" => "unknown", "default" => 0)
-            ),
-            "equations" => [
-                Dict("lhs" => "Q", "rhs" => faq(jop("+", "t", jidx("p", jop("+", "k", 1))))),
-                Dict("lhs" => "V", "rhs" => faq(jop("+", prior, addend))),
-                Dict(
-                    "lhs" => Dict("op" => "D", "args" => ["y"], "wrt" => "t"),
-                    "rhs" => jidx("V", 3)
+        "models" => Dict(
+            "M" => Dict(
+                "variables" => Dict(
+                    "p" => Dict("type" => "parameter", "shape" => ["cells"], "default" => [3, 5, 7]),
+                    "Q" => Dict("type" => "unknown", "shape" => ["cells"]),
+                    "V" => Dict("type" => "unknown", "shape" => ["cells"]),
+                    "y" => Dict("type" => "unknown", "default" => 0)
                 ),
-            ]
-        ))
+                "equations" => [
+                    Dict("lhs" => "Q", "rhs" => faq(jop("+", "t", jidx("p", jop("+", "k", 1))))),
+                    Dict("lhs" => "V", "rhs" => faq(jop("+", prior, addend))),
+                    Dict(
+                        "lhs" => Dict("op" => "D", "args" => ["y"], "wrt" => "t"),
+                        "rhs" => jidx("V", 3)
+                    ),
+                ]
+            )
+        )
     )
     prob = esm_problem(doc, (0.0, 1.0); compiler = :interpreter)
     @test observed_field(prob, "V") == [5.0, 12.0, 12.0]

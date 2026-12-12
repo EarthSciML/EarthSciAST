@@ -222,7 +222,7 @@
       ],
       "variables": {
         "cc": {
-          "default": 0.0,
+          "default": 0,
           "description": "tracer on the coarse instance",
           "shape": [
             "coarse.x"
@@ -231,7 +231,7 @@
           "units": "1"
         },
         "cf": {
-          "default": 0.0,
+          "default": 0,
           "description": "tracer on the fine instance",
           "shape": [
             "fine.x"

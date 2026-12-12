@@ -60,8 +60,8 @@ enum ArgKind {
     /// The time `t`.
     Time,
     /// An array argument over a box (shape, origin): the function's state
-    /// variable of the next array position.
-    Array(DimU, DimI),
+    /// variable of the next array position, with any proven value bounds.
+    Array(DimU, DimI, Option<(u64, u64)>),
     /// A scalar argument: the function's parameter of the next scalar
     /// position.
     Scalar,
@@ -832,6 +832,9 @@ impl<'m> TapeBuilder<'m> {
         arr_lvs: &mut Vec<LV>,
         sc_lvs: &mut Vec<LV>,
     ) -> ArgKind {
+        let bounds = self
+            .operand_range(&self.op_of(&lv))
+            .map(|(lo, hi)| (lo.to_bits(), hi.to_bits()));
         match lv {
             LV::Lit(x) => ArgKind::Lit(x.to_bits()),
             LV::Time => ArgKind::Time,
@@ -879,14 +882,14 @@ impl<'m> TapeBuilder<'m> {
                 // array: the instance is not specialized on its values.
                 arrays.push(SrcRef::Slot(s));
                 arr_lvs.push(lv);
-                ArgKind::Array(shape, origin)
+                ArgKind::Array(shape, origin, bounds)
             }
             LV::State(ix) => match self.lv_box(&lv) {
                 Some((_, origin)) if origin.iter().any(|&o| o != 1) => ArgKind::Unsupported,
                 Some((shape, origin)) => {
                     arrays.push(SrcRef::State(ix));
                     arr_lvs.push(lv);
-                    ArgKind::Array(shape, origin)
+                    ArgKind::Array(shape, origin, bounds)
                 }
                 None => {
                     scalars.push(Operand::State(ix));
@@ -911,6 +914,7 @@ impl<'m> TapeBuilder<'m> {
         let mut known: Vec<(String, DimU, DimI, Arc<Vec<f64>>)> = Vec::new();
         let mut const_aliases: Vec<String> = Vec::new();
         let mut sorted_names: Vec<String> = Vec::new();
+        let mut argument_ranges = FxHashMap::default();
         // Each state variable's tile domain and the caller's name for it, in
         // `var_shapes` order (empty for an argument that is not a tile
         // source).
@@ -937,8 +941,8 @@ impl<'m> TapeBuilder<'m> {
                 ArgKind::Time => {
                     fixed.insert(p.clone(), Expr::Variable("t".to_string()));
                 }
-                ArgKind::Array(shape, origin) => {
-                    var_shapes.insert(
+                ArgKind::Array(shape, origin, bounds) => {
+                    let (ix, _) = var_shapes.insert_full(
                         p.clone(),
                         VarShape {
                             shape: shape.to_vec(),
@@ -946,6 +950,12 @@ impl<'m> TapeBuilder<'m> {
                             flat_offset: 0,
                         },
                     );
+                    if let Some((lo, hi)) = bounds {
+                        argument_ranges.insert(
+                            tape_index(ix, "operator array arguments")?,
+                            (f64::from_bits(*lo), f64::from_bits(*hi)),
+                        );
+                    }
                 }
                 ArgKind::Tile(shape, origin, axes, caller) => {
                     var_shapes.insert(
@@ -1034,6 +1044,7 @@ impl<'m> TapeBuilder<'m> {
             &no_forcing,
         );
         f.tile = tile.as_ref();
+        f.argument_ranges = argument_ranges;
         f.faq_subscripts_are_global = self.faq_subscripts_are_global;
         f.ops = self.ops;
         for n in &sorted_names {
@@ -1164,7 +1175,7 @@ fn collect_join_names(e: &Expr, out: &mut Vec<String>) {
 }
 
 /// The instance body with the reference's remaining bindings applied.
-fn specialize_reference(inst: &CallInstance, r: Reference<'_>) -> Expr {
+pub(super) fn specialize_reference(inst: &CallInstance, r: Reference<'_>) -> Expr {
     let bindings = inst
         .definition
         .params

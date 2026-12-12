@@ -745,9 +745,11 @@ include("testutils.jl")  # TESTUTILS_REPO_ROOT + _require_fixture
                 "variables" => Dict("h" => Dict("type" => "parameter", "default" => 3, "units" => "1/s")),
                 "equations" => [],
             )
-            raw["coupling"] = [Dict(
-                "type" => "variable_map", "from" => "S.h", "to" => "R.g", "transform" => "identity",
-            )]
+            raw["coupling"] = [
+                Dict(
+                    "type" => "variable_map", "from" => "S.h", "to" => "R.g", "transform" => "identity",
+                ),
+            ]
             errors = validate(load_string(JSON3.write(raw))).structural_errors
             @test [(e.error_type, e.path) for e in errors] ==
                 [("undefined_variable", "/models/P/tests/0/assertions/0/reference")]

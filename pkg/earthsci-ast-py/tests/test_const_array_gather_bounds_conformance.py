@@ -84,9 +84,7 @@ def _supplied_column_problem():
     param = doc["models"]["M"]["variables"]["p"]
     param.pop("default")
     param["update"] = {"kind": "data", "source": "src", "from": {"file_variable": "p"}}
-    doc["data_sources"] = {
-        "src": {"kind": "static", "source": {"url_template": "unused.parquet"}}
-    }
+    doc["data_sources"] = {"src": {"kind": "static", "source": {"url_template": "unused.parquet"}}}
     return load_string(json.dumps(doc))
 
 

@@ -359,11 +359,11 @@ end
     # The reported chain here is ENTIRELY setup-materialized — the geometry
     # weight makes `E_PM25` a setup array, and `conc_PM25` folds against it —
     # so these reads exercise `observed_field`'s materialized-array fallback and
-    # nothing else. Both spellings must agree with the array the build used, and
-    # a name that is not an observed must still be refused rather than answered
-    # out of the const-array registry (`SR_PM25` is a PARAMETER).
+    # nothing else. The data-fed parameter is readable through the provider
+    # route and must return the same selected rows as the gated build.
     @test EA.observed_field(prep, "E_PM25") ≈ insp.setup_arrays["Binned.E_PM25"]
     @test EA.observed_field(prep, "conc_PM25") ≈ insp.setup_arrays["Binned.conc_PM25"]
-    @test_throws EA.SimulateError EA.observed_field(prep, "SR_PM25")
+    @test EA.observed_field(prep, "SR_PM25") == SR[mf, :]
+    @test_throws EA.SimulateError EA.observed_field(prep, "cell_ring")
     @test_throws EA.SimulateError EA.observed_field(prep, "no_such_thing")
 end

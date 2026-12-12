@@ -155,6 +155,8 @@ var transformingFixtures = map[string]string{
 	"advection_reaction_loaded_ic_bc.esm":       "eager expression-template expansion",
 	"derivative_trailing_boundary_operands.esm": "eager expression-template expansion",
 	"expression_templates_arrhenius.esm":        "eager expression-template expansion",
+	"ragged_member_gather_template.esm":         "eager expression-template expansion",
+	"template_join_symbols.esm":                 "eager expression-template expansion",
 	"units_const_declared.esm":                  "eager expression-template expansion",
 	"template_import_minimal.esm":               "template-library import + eager expansion",
 	"template_import_faq_axis.esm":              "template-library import consumed + the imported axis merged and folded",

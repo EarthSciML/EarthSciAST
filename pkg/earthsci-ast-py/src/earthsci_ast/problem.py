@@ -763,9 +763,13 @@ def _esm_problem_under(
     u0 = dict(u0 or {})
     if const_array_boundaries:
         for name, axes in const_array_boundaries.items():
-            if isinstance(axes, str) or any(axis not in ("periodic", "clamp", "error") for axis in axes):
+            if isinstance(axes, str) or any(
+                axis not in ("periodic", "clamp", "error") for axis in axes
+            ):
                 raise ValueError(f"invalid const-array boundary policies for {name!r}: {axes!r}")
-        const_array_boundaries = {name: tuple(axes) for name, axes in const_array_boundaries.items()}
+        const_array_boundaries = {
+            name: tuple(axes) for name, axes in const_array_boundaries.items()
+        }
     tspan = (float(tspan[0]), float(tspan[1]))
     t0 = float(sample_time) if sample_time is not None else float(tspan[0])
 

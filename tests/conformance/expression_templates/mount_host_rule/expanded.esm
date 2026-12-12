@@ -58,7 +58,7 @@
           ],
           "variables": {
             "g": {
-              "default": 3.0,
+              "default": 3,
               "type": "unknown",
               "units": "1"
             }
@@ -188,7 +188,7 @@
           },
           "variables": {
             "c": {
-              "default": 1.0,
+              "default": 1,
               "type": "unknown",
               "units": "1"
             },
@@ -198,7 +198,7 @@
               "units": "1"
             },
             "e": {
-              "default": 2.0,
+              "default": 2,
               "type": "unknown",
               "units": "1"
             },

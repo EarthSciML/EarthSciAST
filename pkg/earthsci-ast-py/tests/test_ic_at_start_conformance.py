@@ -103,17 +103,19 @@ def test_observed_trajectories_use_the_provider_slice_for_each_segment():
         "esm": "2.6.0",
         "metadata": {"name": "DiscreteObserved"},
         "index_sets": {"x": {"kind": "interval", "size": 2}},
-        "models": {"M": {
-            "variables": {
-                "u": {"type": "unknown", "shape": ["x"], "default": 0},
-                "forcing": {"type": "parameter", "shape": ["x"]},
-                "observed": {"type": "unknown", "shape": ["x"]},
-            },
-            "equations": [
-                {"lhs": {"op": "D", "args": ["u"], "wrt": "t"}, "rhs": "forcing"},
-                {"lhs": "observed", "rhs": "forcing"},
-            ],
-        }},
+        "models": {
+            "M": {
+                "variables": {
+                    "u": {"type": "unknown", "shape": ["x"], "default": 0},
+                    "forcing": {"type": "parameter", "shape": ["x"]},
+                    "observed": {"type": "unknown", "shape": ["x"]},
+                },
+                "equations": [
+                    {"lhs": {"op": "D", "args": ["u"], "wrt": "t"}, "rhs": "forcing"},
+                    {"lhs": "observed", "rhs": "forcing"},
+                ],
+            }
+        },
     }
     provider = _LinearDiscreteProvider(np.array([2.0, 3.0]), 10.0, [0.0, 0.5])
     prob = esm_problem(document, (0.0, 1.0), providers={"M.forcing": provider})

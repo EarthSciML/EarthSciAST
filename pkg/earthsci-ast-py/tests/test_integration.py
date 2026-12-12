@@ -180,6 +180,7 @@ class TestFullWorkflowIntegration:
                 "chemistry": {
                     "variables": {
                         "conc": {"type": "unknown", "units": "mol/L"},
+                        "T": {"type": "parameter", "units": "K"},
                         "rate_const": {
                             "type": "parameter",
                             "units": "mol/L/K",

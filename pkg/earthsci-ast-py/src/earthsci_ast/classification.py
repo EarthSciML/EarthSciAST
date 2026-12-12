@@ -479,7 +479,9 @@ def indexed_observed_extent_mismatch(
             if "from" not in spec or spec.get("of"):
                 return None
             axes.append(spec["from"])
-    if any(_field(index_sets.get(axis), "kind") not in ("interval", "categorical") for axis in axes):
+    if any(
+        _field(index_sets.get(axis), "kind") not in ("interval", "categorical") for axis in axes
+    ):
         return None
     declared = [index_set_extent(index_sets[axis]) for axis in shape]
     if None in declared:

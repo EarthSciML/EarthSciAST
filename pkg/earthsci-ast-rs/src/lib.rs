@@ -54,6 +54,7 @@
 // hidden from the published rustdoc API surface.
 #[doc(hidden)]
 pub mod adapter_support;
+mod assertion_tolerance;
 pub(crate) mod binders;
 /// Planar spatial-index broad phase (rstar R*-tree + brute-force oracle) for the
 /// projection-pushdown overlap join-gate.
@@ -92,7 +93,6 @@ pub(crate) mod data_output;
 /// esm-spec §8.2.1: load-time resolution of a data source's
 /// `source.url_template` against the referencing document's own directory.
 pub(crate) mod data_source_urls;
-mod assertion_tolerance;
 pub(crate) mod dependency;
 pub(crate) mod diagnostic;
 pub(crate) mod display;
@@ -119,7 +119,6 @@ pub(crate) mod flatten_refs;
 pub(crate) mod flatten_template_dt;
 pub(crate) mod graph;
 pub(crate) mod inline_test_checks;
-mod reference_aliases;
 pub mod intern;
 pub(crate) mod join;
 pub(crate) mod json_visit;
@@ -135,6 +134,7 @@ pub(crate) mod parse;
 /// per-operation binary32 rounding) is observable, and a host embedding the
 /// evaluator needs to be able to name it.
 pub mod precision;
+mod reference_aliases;
 pub use precision::StateScalar;
 pub mod precision_infer;
 pub use precision::{

@@ -1470,16 +1470,14 @@ end
 # `slot = base + Σ_d inds_d·strides_d`, stride 0 along a one-cell axis), so a
 # gather resolves arithmetically; `nothing` when the map is not affine there,
 # and `_eval_recipe` keeps the exact string lookup. A layout's block is the map
-# by definition (`_affine_block`); a map with no block for the var (a plain
-# `Dict`, a range view, or a block that does not cover the box) is verified
-# at every cell.
+# by definition; a map with no block covering the box is verified at every cell.
 function _derive_var_affine(
         var_name::String, lo::Vector{Int}, hi::Vector{Int},
         var_map::AbstractDict{String, Int}
     )
     n = length(lo)
     (n == 0 || length(hi) != n) && return nothing
-    blk = _affine_block(var_map, var_name)
+    blk = _vm_block(var_map, var_name)
     if blk !== nothing && length(blk.lo) == n &&
             all(d -> blk.lo[d] <= lo[d] && hi[d] <= blk.hi[d], 1:n)
         strides = Int[hi[d] > lo[d] ? blk.strides[d] : 0 for d in 1:n]

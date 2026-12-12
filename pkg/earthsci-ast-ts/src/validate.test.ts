@@ -47,9 +47,7 @@ describe('Structural validation', () => {
       variables: { h: { type: 'parameter', default: 3, units: '1/s' } },
       equations: [],
     }
-    ambiguous.coupling = [
-      { type: 'variable_map', from: 'S.h', to: 'R.g', transform: 'identity' },
-    ]
+    ambiguous.coupling = [{ type: 'variable_map', from: 'S.h', to: 'R.g', transform: 'identity' }]
     expect(validate(ambiguous).structural_errors.map(({ code, path }) => [code, path])).toEqual([
       ['undefined_variable', '/models/P/tests/0/assertions/0/reference'],
     ])
@@ -1553,11 +1551,13 @@ describe('(h) reference integrity covers the non-model expression sites', () => 
         M: {
           variables: { x: { type: 'unknown' } },
           equations: [{ lhs: 'x', rhs: 1 }],
-          tests: [{
-            id: 'mixed',
-            time_span: { start: 0, end: 1 },
-            assertions: [{ variable: 'x', expression: 1, reduce: 'mean', time: 0, expected: 1 }],
-          }],
+          tests: [
+            {
+              id: 'mixed',
+              time_span: { start: 0, end: 1 },
+              assertions: [{ variable: 'x', expression: 1, reduce: 'mean', time: 0, expected: 1 }],
+            },
+          ],
         },
       },
     }

@@ -40,11 +40,8 @@ fn simulation_dir() -> PathBuf {
 fn oscillator_inline_tests_use_document_integration_tolerances() {
     let path = simulation_dir().join("julia_mtk_integration.esm");
     let file = load_path(&path).unwrap();
-    let rows = earthsci_ast::run_inline_tests(
-        &file,
-        Some("SimpleOscillator"),
-        &SolveOptions::default(),
-    );
+    let rows =
+        earthsci_ast::run_inline_tests(&file, Some("SimpleOscillator"), &SolveOptions::default());
     assert_eq!(rows.len(), 9);
     for row in rows {
         assert!(row.passed, "{row:?}");
