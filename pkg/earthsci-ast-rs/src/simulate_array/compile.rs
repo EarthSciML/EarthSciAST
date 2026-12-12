@@ -2781,6 +2781,7 @@ fn classify_variables<'m>(
 /// A scalar supplies a broadcast value but cannot size the grid it fills.
 /// Array-valued producers and parameters supplied through the forcing channel
 /// have their own sizing paths and are handled by those paths.
+/// Parameters without a default are handled by the missing-data checks.
 fn refuse_unsized_scalar_broadcasts(
     model: &Model,
     params: &[&String],
@@ -2801,7 +2802,7 @@ fn refuse_unsized_scalar_broadcasts(
             let var = &model.variables[*name];
             missing_axis(var)
                 && !has_supplied_array(name)
-                && var.default.as_ref().is_none_or(|value| !value.is_array())
+                && var.default.as_ref().is_some_and(|value| !value.is_array())
         })
         .collect();
     let unsized_observed: HashSet<&str> = observed

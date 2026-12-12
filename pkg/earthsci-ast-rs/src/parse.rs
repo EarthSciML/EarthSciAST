@@ -1440,27 +1440,32 @@ fn unpark_const_data(doc: &mut Value, parked: Vec<ParkedConst>) -> Result<(), Es
     Ok(())
 }
 
-/// Run the post-schema checks of the untyped document, collecting errors and
-/// returning `EsmError::StructuralValidation` if any check fires.
+/// Run the post-schema checks of the untyped document, carrying structured
+/// findings when a check provides them.
 fn validate_structural_json(json_value: &Value) -> Result<(), EsmError> {
     let mut errors: Vec<String> = Vec::new();
+    let mut findings = Vec::new();
 
     if let Some(obj) = json_value.as_object() {
         check_version_compatibility(obj, &mut errors);
         check_metadata_formats(obj, &mut errors);
         check_data_loader_temporal_durations(obj, &mut errors);
-        check_coupling_role_references(obj, &mut errors);
+        check_coupling_role_references(obj, &mut errors, &mut findings);
         check_reaction_stoichiometries(obj, &mut errors);
     }
 
     if errors.is_empty() {
-        Ok(())
-    } else {
-        Err(EsmError::StructuralValidation(format!(
-            "Structural validation failed: {}",
-            errors.join("; ")
-        )))
+        return Ok(());
     }
+    let message = format!("Structural validation failed: {}", errors.join("; "));
+    Err(match findings.first() {
+        Some(first) => EsmError::StructuralDiagnostic {
+            code: first.code.as_str(),
+            message,
+            findings,
+        },
+        None => EsmError::StructuralValidation(message),
+    })
 }
 
 /// Reject files whose major version this library cannot read.
@@ -1641,7 +1646,11 @@ fn check_data_loader_temporal_durations(
 /// coupling library (`coupling_roles` is the sole positive identifier) has its
 /// coupling references judged after typing
 /// ([`crate::structural::load_reference_errors`]).
-fn check_coupling_role_references(obj: &serde_json::Map<String, Value>, errors: &mut Vec<String>) {
+fn check_coupling_role_references(
+    obj: &serde_json::Map<String, Value>,
+    errors: &mut Vec<String>,
+    findings: &mut Vec<crate::validate::StructuralError>,
+) {
     if !crate::coupling_imports::is_coupling_library_obj(obj) {
         return;
     }
@@ -1663,10 +1672,9 @@ fn check_coupling_role_references(obj: &serde_json::Map<String, Value>, errors: 
             .collect();
         unknown.sort();
         for seg in unknown {
-            errors.push(format!(
-                "coupling[{i}]: edge references '{seg}', which is not a declared role \
-                 (esm-spec §10.9: a coupling library's refs name a role in `coupling_roles`)"
-            ));
+            let finding = crate::coupling_imports::unknown_coupling_role(i, &seg);
+            errors.push(format!("coupling[{i}]: {}", finding.message));
+            findings.push(finding);
         }
     }
 }

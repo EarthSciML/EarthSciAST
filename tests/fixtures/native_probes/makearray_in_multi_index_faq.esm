@@ -2,7 +2,7 @@
   "esm": "2.0.0",
   "metadata": {
     "name": "native_probe_makearray_in_multi_index_faq",
-    "description": "A rank-1 makearray, read through `index` inside an faq over TWO output indices, whose region values read the other index: m[k,i] = [a[k], 2*u[k,2], c][i] (regions [1,1], [2,3], then [3,3] overwriting). The makearray is a per-cell array, so it has no whole-array lowering in the (k, i) box; native assembles it over the output box instead (EarthSciAST #709). Also read at a shifted subscript (n[k,i] = makearray[i+1] for i in [1,2]) and at a constant one (p[k,i] = makearray[2]). Further reads: q, with an empty region and a region no subscript reaches; r, a rank-2 makearray read inside a rank-1 faq; s and w, a same-rank makearray at permuted (s[k,i] = m2[i,k]) and shifted (w[k,i] = m2[k,i+1]) subscripts; x, makearrays under elementwise operations (2*m+1 and an ifelse choosing between two); y, all-literal values; z, a bounding box starting past 1, which the read indexes 1-based.",
+    "description": "A rank-1 makearray, read through `index` inside an faq over TWO output indices, whose region values read the other index: m[k,i] = [a[k], 2*u[k,2], c][i] (regions [1,1], [2,3], then [3,3] overwriting). The makearray is a per-cell array, so it has no whole-array lowering in the (k, i) box; native assembles it over the output box instead (EarthSciAST #709). Also read at a shifted subscript (n[k,i] = makearray[i+1] for i in [1,2]) and at a constant one (p[k,i] = makearray[2]). Further reads: q, with an empty region and a region no subscript reaches; r, a rank-2 makearray read inside a rank-1 faq; s and w, a same-rank makearray at permuted (s[k,i] = m2[i,k]) and shifted (w[k,i] = m2[k,i+1]) subscripts; x, makearrays under elementwise operations (2*m+1 and an ifelse choosing between two); y, all-literal values; z, a bounding box starting past 1, which the read indexes 1-based. The shifted and offset reads n, w and z explicitly supply a zero for the last output column.",
     "authors": [
       "EarthSciML"
     ],
@@ -203,10 +203,9 @@
               "k": {
                 "from": "lev"
               },
-              "i": [
-                1,
-                2
-              ]
+              "i": {
+                "from": "ion"
+              }
             },
             "expr": {
               "op": "index",
@@ -228,10 +227,9 @@
               "k": {
                 "from": "lev"
               },
-              "i": [
-                1,
-                2
-              ]
+              "i": {
+                "from": "ion"
+              }
             },
             "expr": {
               "op": "index",
@@ -257,6 +255,12 @@
                         3,
                         3
                       ]
+                    ],
+                    [
+                      [
+                        4,
+                        4
+                      ]
                     ]
                   ],
                   "values": [
@@ -281,7 +285,8 @@
                         }
                       ]
                     },
-                    "c"
+                    "c",
+                    0
                   ]
                 },
                 {
@@ -627,10 +632,9 @@
               "k": {
                 "from": "lev"
               },
-              "i": [
-                1,
-                2
-              ]
+              "i": {
+                "from": "ion"
+              }
             },
             "expr": {
               "op": "index",
@@ -652,10 +656,9 @@
               "k": {
                 "from": "lev"
               },
-              "i": [
-                1,
-                2
-              ]
+              "i": {
+                "from": "ion"
+              }
             },
             "expr": {
               "op": "index",
@@ -683,6 +686,16 @@
                         2,
                         3
                       ]
+                    ],
+                    [
+                      [
+                        1,
+                        3
+                      ],
+                      [
+                        4,
+                        4
+                      ]
                     ]
                   ],
                   "values": [
@@ -707,7 +720,8 @@
                           ]
                         }
                       ]
-                    }
+                    },
+                    0
                   ]
                 },
                 "k",
@@ -972,10 +986,9 @@
               "k": {
                 "from": "lev"
               },
-              "i": [
-                1,
-                2
-              ]
+              "i": {
+                "from": "ion"
+              }
             },
             "expr": {
               "op": "index",
@@ -997,10 +1010,9 @@
               "k": {
                 "from": "lev"
               },
-              "i": [
-                1,
-                2
-              ]
+              "i": {
+                "from": "ion"
+              }
             },
             "expr": {
               "op": "index",
@@ -1020,6 +1032,12 @@
                         3,
                         3
                       ]
+                    ],
+                    [
+                      [
+                        4,
+                        4
+                      ]
                     ]
                   ],
                   "values": [
@@ -1037,7 +1055,8 @@
                         "k",
                         1
                       ]
-                    }
+                    },
+                    0
                   ]
                 },
                 "i"
