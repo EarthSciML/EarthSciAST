@@ -302,7 +302,7 @@ this repository does **not** vendor. Fetch it once, outside the checkout:
 
 ```bash
 scripts/fetch-xla-extension.sh --variant cpu        # or --variant cuda12
-export XLA_EXTENSION_DIR=$HOME/.cache/earthsci/xla/xla_extension-0.10.0-cpu/xla_extension
+export XLA_EXTENSION_DIR=$HOME/.cache/earthsci/xla/xla_extension-0.11.0-cpu/xla_extension
 ```
 
 The script verifies a pinned SHA-256 before unpacking and prints the exact
@@ -363,7 +363,7 @@ places:
 
    ```bash
    scripts/fetch-xla-extension.sh --variant cuda12 --dest "$HOME/xla"
-   export XLA_EXTENSION_DIR=$HOME/xla/xla_extension-0.10.0-cuda12/xla_extension
+   export XLA_EXTENSION_DIR=$HOME/xla/xla_extension-0.11.0-cuda12/xla_extension
    cargo build --features conformance-adapters,xla   # rpath baked here
 
    eval "$(scripts/setup-xla-gpu-libs.sh --prefix "$HOME/xla-gpu-libs" --quiet)"

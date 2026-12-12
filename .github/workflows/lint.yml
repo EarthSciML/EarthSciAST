@@ -25,8 +25,9 @@ jobs:
       rust-dirs: '["pkg/earthsci-ast-rs", "pkg/earthsci-narrative", "pkg/earthsci-typst-plugin"]'
       # Every earthsci-ast-rs workspace feature (the library's and the `esm`
       # tool's, cli/) except `xla`, whose build script needs a
-      # separately fetched xla_extension (tested in xla-backends.yml); plus the
-      # aarch64 SIMD paths, which the host build does not compile. Those live in
+      # separately fetched xla_extension (tested and linted in
+      # xla-backends.yml); plus the aarch64 SIMD paths, which the host build
+      # does not compile. Those live in
       # the library, so that run lints `--lib` only: its tests and benches pull
       # in dev-dependencies with C build scripts (criterion's `alloca`), and the
       # runner has no aarch64 C compiler. The `esm` tool is also linted with

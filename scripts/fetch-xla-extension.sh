@@ -22,15 +22,14 @@
 # subdirectories are what the `xla` crate's build script consumes).
 set -euo pipefail
 
-VERSION="0.10.0"
+VERSION="0.11.0"
 PLATFORM="x86_64-linux-gnu"
 BASE_URL="https://github.com/elixir-nx/xla/releases/download/v${VERSION}"
 
-# SHA-256 of the two pinned archives. Recorded from the files downloaded on
-# 2026-09-12 (`sha256sum xla_extension-0.10.0-x86_64-linux-gnu-*.tar.gz`).
+# SHA-256 digests of both pinned archives from the GitHub release assets.
 # Bump VERSION and BOTH checksums together, never one alone.
-SHA256_cpu="d5a1f138af13795c48c245561dcb76e1007afe5237baad5c828a704de619fc1d"
-SHA256_cuda12="f3941f1317e38a8b1c8bf36f603b17e060a7bc4c0f22bce8f548c93fd17ae3bc"
+SHA256_cpu="f58a65af94e7058a82af7783b657dd4c0b29dc710cb5b8e8e6a0c1dc8f5d3f39"
+SHA256_cuda12="6392d6f69098b27f5d150902503358be670ff76f07f0811447b02878439a072a"
 
 variant="cpu"
 dest="${HOME}/.cache/earthsci/xla"

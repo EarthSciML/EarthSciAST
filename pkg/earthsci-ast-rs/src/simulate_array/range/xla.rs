@@ -9,10 +9,11 @@
 //! * `u` is the compiled model's flat state vector (column-major per block)
 //!   and `du` is written in the same layout;
 //! * `p` is the program's positional parameter vector;
-//! * `f` packs every forcing the program loads, row-major, from the call's
-//!   [`ForcingSet`](crate::ForcingSet), the way the tape loads a slot
-//!   (`load_forcing_slot`). It is packed and uploaded again only when the
-//!   set's epoch moves.
+//! * `f` packs every forcing the program loads, in the program's layout
+//!   (column-major when the program is stored axis-reversed, else row-major),
+//!   from the call's [`ForcingSet`](crate::ForcingSet), the way the tape
+//!   loads a slot (`load_forcing_slot`). It is packed and uploaded again only
+//!   when the set's epoch moves.
 //!
 //! **Faults.** A compiled program has no channel to raise the tape's
 //! fail-closed faults through, so the program returns, after `du`, the values
@@ -35,10 +36,12 @@ use super::super::ArrayCompiled;
 use super::super::eval::latch_ordered_fault;
 use super::super::tape::xla_emit::{self, RuntimeCheck};
 use super::super::tape::{ForcingRef, forcing_len, load_forcing_slot};
+use super::model::ProgramModel;
 use crate::compile_error::CompileError;
 use crate::problem::Compiler;
 use crate::simulate::SimulateError;
 use std::collections::HashSet;
+use std::sync::OnceLock;
 use xla::PjRtBuffer;
 
 /// A program the emitter produced, before its forcing loads are resolved to
@@ -54,20 +57,72 @@ pub(super) struct XlaRhs {
     n_states: usize,
     params_len: usize,
     /// Per forcing the program loads: its reference, its offset in `f` and
-    /// the forcing slot it reads. `None` for a program without `f`.
-    forcing: Option<(Vec<(ForcingRef, usize, usize)>, usize)>,
+    /// the forcing slot it reads; then `f`'s length, and whether each forcing
+    /// goes in column-major (the program is stored axis-reversed, so the
+    /// slot's own column-major buffer is copied as it is). `None` for a
+    /// program without `f`.
+    forcing: Option<(Vec<(ForcingRef, usize, usize)>, usize, bool)>,
     checks: Vec<RuntimeCheck>,
     out_len: usize,
     /// The state blocks the program reads and writes ([`xla_emit::SubsetIo`]).
     io: xla_emit::SubsetIo,
     /// Length of the `du` part of the output (the written blocks).
     du_len: usize,
+    /// Tape instructions the executable lowered: what a fragment built
+    /// again ([`Self::fragment`]) is checked against.
+    n_instrs: usize,
+    /// The document as an emission fragment, built the first time a caller
+    /// asks ([`Self::fragment`]): it holds a second copy of the tape and its
+    /// constant tables, which a program that is only evaluated never needs.
+    fragment: OnceLock<Result<xla_emit::XlaFragment, xla_emit::XlaEmitError>>,
 }
 
 impl XlaRhs {
     /// The `(offset, length)` blocks of the state the program reads.
     pub(super) fn inputs(&self) -> &[(usize, usize)] {
         &self.io.inputs
+    }
+
+    /// The document as an emission fragment over `model` — the compiled
+    /// model this program was lowered from — writing `du` block `name` at
+    /// `du_at(name)` of a `du` of `du_len` values. Built on the first call,
+    /// from the same tape build the executable was: a fragment that lowers a
+    /// different number of instructions, or takes a different `p`, is
+    /// refused rather than returned.
+    pub(super) fn fragment(
+        &self,
+        model: &ProgramModel,
+        du_at: impl Fn(&str) -> Option<usize>,
+        du_len: usize,
+    ) -> Result<&xla_emit::XlaFragment, SimulateError> {
+        let built = self.fragment.get_or_init(|| {
+            let _precision = model.precision.enter();
+            let shell = model.shell(
+                model.var_shapes.clone(),
+                model.rhs_rules.clone(),
+                model.observed_rules.clone(),
+                HashSet::new(),
+            );
+            let discrete: HashSet<String> = model.forcing_decls.keys().cloned().collect();
+            let fragment = xla_emit::XlaFragment::build(&shell, &discrete, true)?;
+            if fragment.n_instrs() != self.n_instrs || fragment.params_len() != self.params_len {
+                return Err(xla_emit::XlaEmitError::new(
+                    "<program>",
+                    format!(
+                        "the fragment built again lowers {} instructions over {} parameters, \
+                         the program {} over {}",
+                        fragment.n_instrs(),
+                        fragment.params_len(),
+                        self.n_instrs,
+                        self.params_len
+                    ),
+                ));
+            }
+            Ok(fragment.with_du_layout(du_at, du_len))
+        });
+        built
+            .as_ref()
+            .map_err(|e| refused(e.rule.clone(), e.reason.clone()))
     }
 }
 
@@ -153,7 +208,7 @@ impl XlaRhs {
                         }
                         layout.push((fr.clone(), *off, k));
                     }
-                    Some((layout, feed.len()))
+                    Some((layout, feed.len(), feed.col_major()))
                 }
             };
         let client = crate::xla_runtime::client().map_err(unavailable)?;
@@ -177,6 +232,8 @@ impl XlaRhs {
             out_len,
             io,
             du_len,
+            n_instrs: emitted.rhs.n_instrs(),
+            fragment: OnceLock::new(),
         })
     }
 
@@ -226,7 +283,7 @@ impl XlaRhs {
             .iter()
             .map(|&(off, n)| upload("u", &state[off..off + n], &[n]))
             .collect::<Result<Vec<_>, _>>()?;
-        if let Some((layout, len)) = &self.forcing {
+        if let Some((layout, len, col_major)) = &self.forcing {
             let epoch = set.epoch();
             if ws.f_dev.as_ref().is_none_or(|(_, e)| *e != epoch) {
                 let bufs = set.bufs();
@@ -234,7 +291,7 @@ impl XlaRhs {
                 ws.f.resize(*len, 0.0);
                 for (fr, off, k) in layout {
                     let n = forcing_len(fr);
-                    load_forcing_slot(fr, &bufs[*k], false, &mut ws.f[*off..*off + n]);
+                    load_forcing_slot(fr, &bufs[*k], *col_major, &mut ws.f[*off..*off + n]);
                 }
                 ws.f_dev = Some((upload("f", &ws.f, &[*len])?, epoch));
             }

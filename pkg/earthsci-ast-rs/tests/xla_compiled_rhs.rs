@@ -722,6 +722,133 @@ fn scan_lowering_is_flat_in_the_scanned_length() {
     }
 }
 
+/// A prefix scan whose output axis runs over a different interval from the
+/// contracted one (a cumulative integral onto the `N + 1` interfaces, and
+/// windows that start below or end inside the `N` terms) lowers as one
+/// running fold plus a gather of its entries, never the filtered triangular
+/// box. The native tape agrees with the interpreter bit for bit, and the
+/// program with the native tape within the `reduction` tolerance class: XLA
+/// does not pin how each term's product and the running sum round (with the
+/// program stored column-major they come out a few ulps apart). The four
+/// windows cover both directions, both inclusivities, both operand orders
+/// (`m < k` and `k >= m`), and output rows whose window is empty, which read
+/// the gather's `+0.0`.
+#[test]
+fn offset_prefix_scans_lower_and_match_native() {
+    if !runtime_available() {
+        return;
+    }
+    let n = 7;
+    // (variable, window, output interval of `k`)
+    let scans = [
+        ("ff", ["m", "<", "k"], (1, n + 1)),
+        ("fm", ["k", ">=", "m"], (-1, n + 2)),
+        ("rr", ["m", ">=", "k"], (-1, n + 2)),
+        ("rm", ["k", "<", "m"], (2, n - 2)),
+    ];
+    let mut sets = format!(
+        r#""col": {{"kind": "interval", "size": 3}}, "lev": {{"kind": "interval", "size": {n}}}"#
+    );
+    let mut vars = String::from(
+        r#""u": {"type": "unknown", "units": "1", "shape": ["col", "lev"], "default": 1.0}"#,
+    );
+    let mut eqs = String::new();
+    for (name, [a, cmp, b], (lo, hi)) in scans {
+        let size = hi - lo + 1;
+        sets += &format!(r#", "{name}_k": {{"kind": "interval", "size": {size}}}"#);
+        vars += &format!(
+            r#", "{name}": {{"type": "unknown", "units": "1", "shape": ["col", "{name}_k"]}}"#
+        );
+        eqs += &format!(
+            r#"{{"lhs": "{name}", "rhs": {{"op": "faq", "args": [], "output_idx": ["i", "k"],
+                "ranges": {{"i": [1, 3], "k": [{lo}, {hi}], "m": [1, {n}]}},
+                "filter": {{"op": "{cmp}", "args": ["{a}", "{b}"]}},
+                "expr": {{"op": "*", "args": [
+                    {{"op": "+", "args": [0.3, {{"op": "*", "args": [0.01, "m"]}}]}},
+                    {{"op": "index", "args": ["u", "i", "m"]}}]}}}}}},
+"#
+        );
+    }
+    // Every output row of each scan reaches the tendency, the empty ones
+    // included: `fm`'s first two rows, `rr`'s last two, `ff`'s first.
+    let read = |v: &str, at: String| format!(r#"{{"op": "index", "args": ["{v}", "i", {at}]}}"#);
+    let terms = [
+        read("ff", r#""m""#.into()),
+        read("ff", r#"{"op": "+", "args": ["m", 1]}"#.into()),
+        read("fm", r#""m""#.into()),
+        read("fm", r#"{"op": "+", "args": ["m", 2]}"#.into()),
+        read("rr", r#""m""#.into()),
+        read("rr", r#"{"op": "+", "args": ["m", 4]}"#.into()),
+        read(
+            "rm",
+            format!(r#"{{"op": "min", "args": [{}, "m"]}}"#, n - 3),
+        ),
+    ]
+    .join(", ");
+    let doc = format!(
+        r#"{{
+  "esm": "2.0.0",
+  "metadata": {{"name": "XlaOffsetScanProbe"}},
+  "index_sets": {{{sets}}},
+  "models": {{"M": {{
+    "variables": {{{vars}}},
+    "equations": [
+      {eqs}
+      {{"lhs": {{"op": "faq", "args": [], "output_idx": ["i", "m"],
+               "expr": {{"op": "D", "args": [{{"op": "index", "args": ["u", "i", "m"]}}], "wrt": "t"}},
+               "ranges": {{"i": [1, 3], "m": [1, {n}]}}}},
+       "rhs": {{"op": "faq", "args": [], "output_idx": ["i", "m"],
+          "ranges": {{"i": [1, 3], "m": [1, {n}]}},
+          "expr": {{"op": "*", "args": [-0.1, {{"op": "+", "args": [{terms}]}}]}}}}}}
+    ]
+  }}}}
+}}"#
+    );
+    let file = load_string(&doc).expect("the probe document loads");
+    let compiled = Rc::new(ArrayCompiled::from_file(&file).expect("it compiles"));
+    let program = match CompiledRhs::compile(&compiled) {
+        Ok(p) => p,
+        Err(CompileRhsError::Refused(e)) => {
+            panic!("the emitter refused rule {}: {}", e.rule, e.reason)
+        }
+        Err(CompileRhsError::Runtime(m)) => panic!("xla runtime: {m}"),
+    };
+    assert_eq!(
+        program.opcode_count("Scan"),
+        scans.len(),
+        "one running fold per scan"
+    );
+    assert_eq!(
+        program.opcode_count("Reduce"),
+        0,
+        "no filtered triangular box"
+    );
+    let params: HashMap<String, f64> = HashMap::new();
+    let mut native = SolveRhs::new(Rc::clone(&compiled), &params).expect("the native tape builds");
+    let pv = native.params().to_vec();
+    let m = compiled.state_variable_names().len();
+    for seed in 0..3 {
+        let u: Vec<f64> = (0..m)
+            .map(|k| ((k * 13 + seed * 5) % 17) as f64 * 0.29 - 2.1)
+            .collect();
+        let want = native.eval(&u, 0.0);
+        let oracle = oracle(&compiled, &params).eval(&u, 0.0);
+        let got = program.eval(&u, &pv, 0.0).expect("compiled eval");
+        let scale = want.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+        for (i, ((g, w), o)) in got.iter().zip(&want).zip(&oracle).enumerate() {
+            assert_eq!(
+                w.to_bits(),
+                o.to_bits(),
+                "seed {seed} tendency {i}: native {w:e}, interpreter {o:e}"
+            );
+            assert!(
+                (g - w).abs() <= 1e-14 * scale + 1e-11 * w.abs(),
+                "seed {seed} tendency {i}: compiled {g:e}, native {w:e}"
+            );
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Forcing reads (`Instr::LoadForcing`)
 // ---------------------------------------------------------------------------
@@ -835,6 +962,183 @@ fn forcing_reads_lower_and_follow_the_buffer() {
     let fault = earthsci_ast::simulate_array::take_const_array_oob().expect("the program faults");
     assert_eq!(fault, want);
     assert!(got.iter().any(|v| v.is_nan()));
+}
+
+/// `D(c[i,j]) = bc[i,j]*k - r*c[i,j] + c[i-1,j] + 2*c[i,j-1]` over the first
+/// three columns and one scalar rule per cell of the last, with `bc` a 2-D
+/// forcing and `k` a 0-d one.
+fn forced_2d_doc() -> String {
+    let fed = |var: &str| serde_json::json!({"kind": "data", "source": "met", "from": {"file_variable": var}});
+    let ix = |v: &str, a: serde_json::Value, b: serde_json::Value| serde_json::json!({"op": "index", "args": [v, a, b]});
+    let mut eqs = vec![serde_json::json!(
+        {"lhs": {"op": "faq", "args": [], "output_idx": ["i", "j"],
+            "expr": {"op": "D", "args": [ix("c", "i".into(), "j".into())], "wrt": "t"},
+            "ranges": {"i": [1, 3], "j": [1, 3]}},
+         "rhs": {"op": "faq", "args": [], "output_idx": ["i", "j"],
+            "ranges": {"i": [1, 3], "j": [1, 3]},
+            "expr": {"op": "+", "args": [
+                {"op": "-", "args": [
+                    {"op": "*", "args": [ix("bc", "i".into(), "j".into()), "k"]},
+                    {"op": "*", "args": ["r", ix("c", "i".into(), "j".into())]}]},
+                {"op": "+", "args": [
+                    ix("c", serde_json::json!({"op": "-", "args": ["i", 1]}), "j".into()),
+                    {"op": "*", "args": [2.0, ix("c", "i".into(), serde_json::json!({"op": "-", "args": ["j", 1]}))]}]}]}}})];
+    for i in 1..=3 {
+        eqs.push(serde_json::json!(
+            {"lhs": {"op": "D", "args": [ix("c", i.into(), 4.into())], "wrt": "t"},
+             "rhs": {"op": "-", "args": [
+                {"op": "*", "args": [f64::from(i), ix("bc", i.into(), 4.into())]},
+                ix("c", i.into(), 3.into())]}}));
+    }
+    serde_json::json!({
+        "esm": "2.0.0",
+        "metadata": {"name": "Forced2d"},
+        "index_sets": {"xs": {"kind": "interval", "size": 3}, "ys": {"kind": "interval", "size": 4}},
+        "data_sources": {"met": {"kind": "grid", "source": {"url_template": "file:///met.nc"}}},
+        "models": {"M": {
+            "variables": {
+                "c": {"type": "unknown", "units": "1", "shape": ["xs", "ys"], "default": 0.5},
+                "bc": {"type": "parameter", "units": "1", "shape": ["xs", "ys"], "update": fed("bc")},
+                "k": {"type": "parameter", "units": "1", "shape": [], "update": fed("k")},
+                "r": {"type": "parameter", "units": "1", "default": 0.3}
+            },
+            "equations": eqs
+        }}
+    })
+    .to_string()
+}
+
+/// A multi-axis state and forcing lower in the state vector's own
+/// column-major order: the program is stored axis-reversed (the tape's
+/// state-layout alignment), so no state view, `du` block or forcing load
+/// transposes, and a scalar rule's flat slot lands in the right cell. The
+/// numbers are the interpreter's, element for element, with distinct values
+/// in every cell so a transposed block would show.
+#[test]
+fn a_multi_axis_state_and_forcing_lower_without_a_transpose() {
+    if !runtime_available() {
+        return;
+    }
+    use earthsci_ast::simulate_array::tape::xla_emit::emit_rhs;
+    let file = load_string(&forced_2d_doc()).expect("loads");
+    let compiled = Rc::new(ArrayCompiled::from_file(&file).expect("compiles"));
+    let feed = |scale: f64| {
+        let buf = compiled.forcing_handle();
+        let mut buf = buf.borrow_mut();
+        buf.insert(
+            "M.bc".into(),
+            ndarray::ArrayD::from_shape_vec(
+                ndarray::IxDyn(&[3, 4]),
+                (0..12).map(|i| scale * (0.1 + i as f64 * 0.37)).collect(),
+            )
+            .expect("2-D"),
+        );
+        buf.insert(
+            "M.k".into(),
+            ndarray::ArrayD::from_elem(ndarray::IxDyn(&[]), 0.7),
+        );
+    };
+    feed(1.0);
+    let hlo = emit_rhs(&compiled)
+        .expect("lowers")
+        .hlo_text()
+        .expect("HLO text");
+    assert!(
+        !hlo.contains("transpose"),
+        "the program relabels a block it should read in place:\n{hlo}"
+    );
+    let program = match CompiledRhs::compile(&compiled) {
+        Ok(p) => p,
+        Err(CompileRhsError::Refused(e)) => panic!("refused rule {}: {}", e.rule, e.reason),
+        Err(CompileRhsError::Runtime(m)) => panic!("xla runtime: {m}"),
+    };
+    let params: HashMap<String, f64> = HashMap::new();
+    let pv = oracle(&compiled, &params).params().to_vec();
+    let u: Vec<f64> = (0..12).map(|i| 0.2 + i as f64 * 0.11).collect();
+    for scale in [1.0, 3.0] {
+        feed(scale);
+        let want = oracle(&compiled, &params).eval(&u, 0.0);
+        let got = program.eval(&u, &pv, 0.0).expect("compiled eval");
+        assert_eq!(got.len(), 12);
+        for (i, (g, w)) in got.iter().zip(&want).enumerate() {
+            assert!(
+                (g - w).abs() <= 4e-16 * w.abs().max(1.0),
+                "scale {scale}: du[{i}] compiled {g:e} vs interpreter {w:e}"
+            );
+        }
+    }
+}
+
+/// A contraction whose summed index is logically LAST (`Σ_m u[i,m]·cos(j·m)`,
+/// box `[i, j, m]`) folds over the first, major axis of the axis-reversed
+/// program (`[m, j, i]`). The emitter folds that axis as short chunks, one
+/// `reduce` each (`MAJOR_REDUCE_CHUNK` = 6 terms, so 20 terms take 4), and
+/// the numbers are the interpreter's.
+#[test]
+fn a_contraction_over_a_major_axis_reduces_in_short_chunks() {
+    if !runtime_available() {
+        return;
+    }
+    use earthsci_ast::simulate_array::tape::xla_emit::emit_rhs;
+    let ix = |v: &str, a: &str, b: &str| serde_json::json!({"op": "index", "args": [v, a, b]});
+    let doc = serde_json::json!({
+        "esm": "2.0.0",
+        "metadata": {"name": "MajorFold"},
+        "index_sets": {"xs": {"kind": "interval", "size": 5}, "ys": {"kind": "interval", "size": 20}},
+        "models": {"M": {
+            "variables": {
+                "u": {"type": "unknown", "units": "1", "shape": ["xs", "ys"], "default": 0.5}
+            },
+            "equations": [
+                {"lhs": {"op": "faq", "args": [], "output_idx": ["i", "j"],
+                    "expr": {"op": "D", "args": [ix("u", "i", "j")], "wrt": "t"},
+                    "ranges": {"i": {"from": "xs"}, "j": {"from": "ys"}}},
+                 "rhs": {"op": "faq", "args": [], "output_idx": ["i", "j"],
+                    "ranges": {"i": {"from": "xs"}, "j": {"from": "ys"}, "m": {"from": "ys"}},
+                    "expr": {"op": "*", "args": [
+                        ix("u", "i", "m"),
+                        {"op": "cos", "args": [{"op": "*", "args": ["j", "m"]}]}]}}}
+            ]
+        }}
+    })
+    .to_string();
+    let file = load_string(&doc).expect("loads");
+    let compiled = Rc::new(ArrayCompiled::from_file(&file).expect("compiles"));
+    let hlo = emit_rhs(&compiled)
+        .expect("lowers")
+        .hlo_text()
+        .expect("HLO text");
+    assert!(
+        !hlo.contains("transpose"),
+        "the program is not stored axis-reversed:\n{hlo}"
+    );
+    assert_eq!(
+        hlo.matches(" reduce(").count(),
+        4,
+        "the 20-term major-axis contraction should fold as four chunks:\n{hlo}"
+    );
+    let program = match CompiledRhs::compile(&compiled) {
+        Ok(p) => p,
+        Err(CompileRhsError::Refused(e)) => panic!("refused rule {}: {}", e.rule, e.reason),
+        Err(CompileRhsError::Runtime(m)) => panic!("xla runtime: {m}"),
+    };
+    assert_eq!(program.opcode_count("Reduce"), 1);
+    let params: HashMap<String, f64> = HashMap::new();
+    let pv = oracle(&compiled, &params).params().to_vec();
+    for seed in 0..3 {
+        let u: Vec<f64> = (0..100)
+            .map(|k| ((k * 7 + seed * 5) % 13) as f64 * 0.31 - 1.7)
+            .collect();
+        let want = oracle(&compiled, &params).eval(&u, 0.0);
+        let got = program.eval(&u, &pv, 0.0).expect("compiled eval");
+        let scale = want.iter().fold(0.0f64, |a, v| a.max(v.abs()));
+        for (i, (g, w)) in got.iter().zip(want.iter()).enumerate() {
+            assert!(
+                within("reduction", *g, *w, scale),
+                "seed {seed} du[{i}]: compiled {g:e} vs interpreter {w:e}"
+            );
+        }
+    }
 }
 
 /// The array forms phase 3 put on the tape — a column-major `reshape` (an
