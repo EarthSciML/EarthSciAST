@@ -1208,6 +1208,9 @@ impl TapeBuilder<'_> {
         for d in 0..nd {
             let vals = Arc::new(std::mem::take(&mut cols[d]));
             let slot = self.emit_const_data(&[m], &[1], vals, true)?;
+            if let Some(bounds) = loop_value_bounds(bx.lo[d], bx.shape[d]) {
+                self.ranges.insert(slot, bounds);
+            }
             if matches!(self.known.get(&slot), Some(Known::Data(_))) {
                 self.known.remove(&slot);
             }
