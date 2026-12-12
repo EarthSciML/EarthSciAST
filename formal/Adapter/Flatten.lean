@@ -1,4 +1,5 @@
 import Adapter.FlattenReactions
+import Adapter.FlattenTendencies
 import Adapter.Rewrite
 
 /-! The scalar `FlattenedSystem` projection of esm-libraries-spec §4.7.5.
@@ -42,6 +43,7 @@ private structure Component where
   path : String
   decls : Entries
   equations : List Json
+  reactionParticipants : Option (List String)
 
 private partial def readComponent (path : String) (reaction : Bool) (node : Json) :
     Except Failure (List Component) := do
@@ -49,7 +51,10 @@ private partial def readComponent (path : String) (reaction : Bool) (node : Json
       (hasContent node) then
     throw (unsupported s!"{path} carries events or initialization constraints")
   if (get node "ref").isSome then throw ⟨"unresolved_subsystem_ref", path⟩
-  let model ← if reaction then (Reactions.lower node).mapError invalid else pure node
+  let (model, participants) ← if reaction then do
+      let (model, participants) ← (Reactions.lower node).mapError invalid
+      pure (model, some (participants.map (scopedName path)))
+    else pure (node, none)
   let decls ← readEntries model "variables"
   for (name, declaration) in decls do
     match get declaration "type" with
@@ -64,7 +69,7 @@ private partial def readComponent (path : String) (reaction : Bool) (node : Json
   let equations ← readList model "equations"
   let children ← (← readEntries node "subsystems").mapM fun (name, child) =>
     readComponent (scopedName path name) ((get child "species").isSome) child
-  return ⟨path, decls, equations⟩ :: children.flatten
+  return ⟨path, decls, equations, participants⟩ :: children.flatten
 
 private structure Variable where
   name : String
@@ -100,9 +105,21 @@ private def arguments (node : Json) : Option (List Json) :=
 private def op (name : String) (args : List Json) : Json :=
   .obj [("op", .str name), ("args", .arr args)]
 
+private inductive ExprContext where
+  | value | equation | update
+  deriving BEq
+
+/-- A named coupling can replace a read with a scaled variable. Its constant
+factor remains outside the pre-update read. -/
+private partial def preValue (node : Json) : Json → Json
+  | name@(.str _) => set node "args" (.arr [name])
+  | value => match arguments value with
+    | some args => set value "args" (.arr (args.map (preValue node)))
+    | none => value
+
 /-- Map references in scalar value positions. The scalar metadata fields and
 unit-bearing literal payloads are outside this walk. -/
-private partial def mapExpr (f : NameMap) : Json → Except Failure Json
+private partial def mapExpr (f : NameMap) (context : ExprContext) : Json → Except Failure Json
   | .str name => f name
   | value@(.num _) | value@(.bool _) => pure value
   | value@(.obj _) => do
@@ -114,12 +131,20 @@ private partial def mapExpr (f : NameMap) : Json → Except Failure Json
         throw (unsupported "non-scalar const expression")
       return value
     if !(Esm.Document.Notation.coreOpNames.contains name) then throw ⟨"unlowered_operator", name⟩
-    if ["D", "ic", "Pre", "enum", "faq", "makearray", "index", "broadcast", "reshape",
+    if ["ic", "enum", "faq", "makearray", "index", "broadcast", "reshape",
         "transpose", "concat", "apply_operator"].contains name ||
         ["dim", "shape", "expr", "filter", "key", "lower", "upper", "values", "bindings"].any
           (hasContent value) then
       throw (unsupported s!"{name} in a scalar value position")
-    return set value "args" (.arr (← args.mapM (mapExpr f)))
+    if name == "Pre" then
+      unless context == .update do throw (unsupported "Pre outside a parameter update")
+      let [.str operand] := args | throw (invalid "Pre requires a scalar variable")
+      return preValue value (← f operand)
+    if name == "D" then
+      unless context == .equation && Tendencies.isTimeDerivative value do
+        throw ⟨"unlowered_operator", "D outside a scalar equation right hand side"⟩
+      unless args.length == 1 do throw ⟨"operator_arity", "D requires one operand"⟩
+    return set value "args" (.arr (← args.mapM (mapExpr f context)))
   | _ => throw (unsupported "non-scalar expression")
 
 private def scalarTarget (node : Json) (head : String) : Option String :=
@@ -127,15 +152,15 @@ private def scalarTarget (node : Json) (head : String) : Option String :=
   | some name, some [.str var] => if name == head then some var else none
   | _, _ => none
 
-private def mapEquationSide (f : NameMap) (allowDerivative : Bool) (expr : Json) : Except Failure Json := do
-  if opName expr == some "ic" || (allowDerivative && opName expr == some "D") then
+private def mapEquationSide (f : NameMap) (isLhs : Bool) (expr : Json) : Except Failure Json := do
+  if opName expr == some "ic" || (isLhs && opName expr == some "D") then
     let head := (opName expr).getD ""
     let some name := scalarTarget expr head | throw (unsupported s!"{head} requires a scalar variable")
     let .str renamed ← f name | throw (invalid s!"{head} target {name} is not a variable")
     if head == "D" && ((get expr "wrt" >>= string?).getD "t") != "t" then
       throw (unsupported "spatial derivative on the left hand side")
     return set expr "args" (.arr [.str renamed])
-  mapExpr f expr
+  mapExpr f (if isLhs then .value else .equation) expr
 
 private structure Equation where
   owner : String
@@ -152,21 +177,22 @@ private def Equation.encode (equation : Equation) : Json :=
   .obj [("lhs", equation.lhs), ("rhs", equation.rhs), ("source_system", .str equation.owner),
     ("contributions", .arr [.obj [("expr", equation.rhs), ("origins", .arr [equation.origin])]])]
 
-private partial def references (name : String) : Json → Bool
-  | .str value => name == value
-  | .obj fields => match fields.lookup "args" with
-    | some (.arr values) => values.any (references name)
-    | _ => false
-  | _ => false
+private partial def referenceNames (expr : Json) : List String :=
+  match expr with
+  | .str name => [name]
+  | _ => ((arguments expr).getD []).flatMap referenceNames
 
-private def rewriteExprField (f : NameMap) (node : Json) (key : String) : Except Failure Json :=
-  withField (mapExpr f) node key
+private def references (name : String) (expr : Json) : Bool := (referenceNames expr).contains name
+
+private def rewriteExprField (f : NameMap) (node : Json) (key : String)
+    (context : ExprContext := .value) : Except Failure Json :=
+  withField (mapExpr f context) node key
 
 private def rewriteUpdate (f : NameMap) (rule : Json) : Except Failure Json := do
   let .obj _ := rule | throw (invalid "update rule must be an object")
   if hasContent rule "handler" then throw (unsupported "registered parameter update handler")
-  let rule ← rewriteExprField f rule "when"
-  let rule ← rewriteExprField f rule "expression"
+  let rule ← rewriteExprField f rule "when" .update
+  let rule ← rewriteExprField f rule "expression" .update
   withField (fun binding => rewriteExprField f binding "unit_conversion") rule "from"
 
 private def Variable.mapNames (f : NameMap) (var : Variable) : Except Failure Variable := do
@@ -247,10 +273,9 @@ private def applyVariableMap (names owners : List String) (index : Nat) (flat : 
   -- still denotes an expression transform and authors an observed equation.
   if let some (.obj _) := get authored "transform" then
     if factor.isSome then throw (invalid "an expression transform cannot carry a factor")
-    let body ← mapExpr (qualify names "" "") transform
+    let body ← mapExpr (qualify names "" "") .equation transform
     unless references source body do throw (invalid s!"variable_map transform does not reference {source}")
-    let body ← mapExpr (replaceName flat.replacements) body
-    if references target body then throw ⟨"observed_cycle", target⟩
+    let body ← mapExpr (replaceName flat.replacements) .equation body
     let declaration := ["update", "distribution", "default"].foldl remove targetVariable.declaration
     let declaration := set declaration "type" (.str "unknown")
     let decls := flat.decls.map fun var => if var.name == target then { var with declaration } else var
@@ -278,7 +303,8 @@ private def applyVariableMap (names owners : List String) (index : Nat) (flat : 
   let equations ← flat.equations.mapM (Equation.mapNames f)
   let decls ← (flat.decls.filter (fun var => source == target || var.name != target)).mapM
     (Variable.mapNames f)
-  let replacements ← flat.replacements.mapM fun (name, value) => do return (name, ← mapExpr f value)
+  let replacements ← flat.replacements.mapM fun (name, value) => do
+    return (name, ← mapExpr f .value value)
   let replacements := if source == target then replacements else replacements ++ [(target, replacement)]
   return { flat with decls, equations, replacements }
 
@@ -286,6 +312,41 @@ private def definitionTarget (equation : Equation) : Option String :=
   match equation.lhs with
   | .str name => some name
   | lhs => scalarTarget lhs "D"
+
+private def sortedNames (names : List String) : List String :=
+  names.eraseDups.mergeSort (fun a b => decide (a ≤ b))
+
+private def checkReactionConflicts (components : List Component) (equations : List (List Equation)) :
+    Except Failure Unit := do
+  let participants := components.flatMap (fun component => component.reactionParticipants.getD [])
+  let conflicts := (components.zip equations).flatMap fun (component, equations) =>
+    if component.reactionParticipants.isSome then []
+    else (equations.filterMap fun equation => scalarTarget equation.lhs "D").filter participants.contains
+  unless conflicts.isEmpty do
+    throw ⟨"conflicting_derivative", ", ".intercalate (sortedNames conflicts)⟩
+
+private partial def visitObserved (graph : Std.HashMap String (List String))
+    (owners : Std.HashMap String String) (ancestors : List String) (name : String) :
+    StateT (Std.HashSet String) (Except Failure) Unit := do
+  if ancestors.contains name then
+    let cycle := name :: (ancestors.takeWhile (· != name)).reverse ++ [name]
+    let crossScope := cycle.any (fun other => owners[other]? != owners[name]?)
+    throw ⟨if crossScope then "circular_dependency" else "observed_cycle", " → ".intercalate cycle⟩
+  if (← getThe (Std.HashSet String)).contains name then return
+  for next in graph[name]?.getD [] do
+    visitObserved graph owners (name :: ancestors) next
+  modify fun done => done.insert name
+
+private def checkObservedCycles (observed : List Variable) (equations : List Equation) :
+    Except Failure Unit := do
+  let owners : Std.HashMap String String := observed.foldl (fun map var => map.insert var.name var.owner) {}
+  let mut graph : Std.HashMap String (List String) := {}
+  for equation in equations do
+    if let .str name := equation.lhs then
+      let deps := (referenceNames equation.rhs).filter owners.contains
+      graph := graph.insert name (sortedNames (graph[name]?.getD [] ++ deps))
+  let roots := sortedNames (Variable.keys observed)
+  let _ ← (roots.forM (visitObserved graph owners [])).run {}
 
 private def encode (document : Json) (roots : List String) (flat : Flat) : Except Failure Json := do
   let mut equations := []
@@ -305,6 +366,11 @@ private def encode (document : Json) (roots : List String) (flat : Flat) : Excep
   let dynamicNames := equations.filterMap fun equation => scalarTarget equation.lhs "D"
   let observed := unknowns.filter (fun var => observedNames.contains var.name)
   let states := unknowns.filter (fun var => !observedNames.contains var.name)
+  let (_, duplicateTendencies) := dynamicNames.foldl (init := (({} : Std.HashSet String), []))
+    fun (seen, duplicates) name =>
+      if seen.contains name then (seen, name :: duplicates) else (seen.insert name, duplicates)
+  unless duplicateTendencies.isEmpty do
+    throw ⟨"conflicting_derivative", ", ".intercalate (sortedNames duplicateTendencies)⟩
   if observedNames.any dynamicNames.contains then
     throw (invalid "a variable is both observed and differentiated")
   if (initial.map Prod.fst).eraseDups.length != initial.length then
@@ -312,6 +378,17 @@ private def encode (document : Json) (roots : List String) (flat : Flat) : Excep
   for (name, _) in initial do
     unless (Variable.keys states).contains name do
       throw (unsupported s!"initial condition on {name} is not explicit")
+  let tendencies : Tendencies.System := {
+    tendencies := equations.filterMap fun equation =>
+      (scalarTarget equation.lhs "D").map (·, equation.rhs)
+    definitions := equations.filterMap fun equation => (string? equation.lhs).map (·, equation.rhs)
+    parameters := (Variable.keys parameters).foldl Std.HashSet.insert {}
+  }
+  equations ← equations.mapM fun equation => do
+    return { equation with rhs := ← Tendencies.resolve tendencies equation.rhs }
+  initial ← initial.mapM fun (name, rhs) => do
+    return (name, ← Tendencies.resolve tendencies rhs)
+  checkObservedCycles observed equations
   let algebraic := states.filter (fun var => !dynamicNames.contains var.name)
   let brownian := parameters.filter (fun var => (updateRules var.declaration).any
     (fun rule => updateKind rule == some "wiener"))
@@ -350,7 +427,9 @@ def flatten (document authored : Json) : Except Failure Json := do
   if names.eraseDups.length != names.length then throw (invalid "duplicate qualified variable name")
   let time := (Doc.docIndependentVariable document).getD "t"
   let decls ← decls.mapM fun var => Variable.mapNames (qualify names time var.owner) var
-  let equations := (← components.mapM (readEquations names time)).flatten
+  let componentEquations ← components.mapM (readEquations names time)
+  checkReactionConflicts components componentEquations
+  let equations := componentEquations.flatten
   let parameterNames := Variable.keys (decls.filter Variable.isParameter)
   for equation in equations do
     if (definitionTarget equation).any parameterNames.contains then

@@ -324,9 +324,12 @@ into `outer(p)` can capture that name when `outer` is later instantiated.
 scalar models, reaction systems, and `variable_map` couplings. The JSON output
 carries declaration-ordered maps, qualified references, per-equation provenance,
 and parameter updates with their loader fields. Local mounts use the same loader
-as the whole-document rewrite. Data updates resolve their sources in the
-assembling document's registry. Reaction equations follow the tree and
-binary64 coefficient rules in esm-libraries-spec §4.6.2.
+as the whole-document rewrite. Data updates resolve against the merged source
+registry, with the assembling document's declarations taking precedence.
+Reaction equations follow the tree and binary64 coefficient rules in
+esm-libraries-spec §4.6.2. Scalar right-hand-side time derivatives resolve
+against the assembled equations after coupling. Scheduled update expressions
+retain `Pre` reads of qualified variables.
 
 Run `python3 scripts/run-lean-flatten-conformance.py` after `lake build` to check
 the scalar pilot against the shared fixtures. The pilot covers a mounted

@@ -14,13 +14,28 @@ TESTS = ROOT / "tests"
 DEFAULT_ADAPTER = ROOT / "formal/.lake/build/bin/esm-lean"
 
 
+def run(adapter, *args):
+    return subprocess.run([adapter, *args], capture_output=True, check=False, timeout=60)
+
+
 def flatten(adapter, fixture):
-    result = subprocess.run(
-        [adapter, "flatten", TESTS / fixture], capture_output=True, check=False, timeout=60
-    )
+    result = run(adapter, "flatten", TESTS / fixture)
     if result.returncode:
         raise AssertionError(f"{fixture}: {result.stderr.decode().strip()}")
     return json.loads(result.stdout)
+
+
+def write_document(path, document):
+    path.write_text(json.dumps(document), encoding="utf-8")
+    return path
+
+
+def expect_failure(adapter, fixture, code, *names):
+    result = run(adapter, "flatten", fixture)
+    assert result.returncode == 1, (code, result.stdout, result.stderr)
+    error = json.loads(result.stderr)
+    assert error["code"] == code, error
+    assert all(name in error["detail"] for name in names), error
 
 
 def check_reaction_mount(adapter):
@@ -35,6 +50,132 @@ def check_reaction_mount(adapter):
         "Chem.A",
         "Chem.B",
     ]
+
+
+def check_mounted_data_sources(adapter):
+    fixture = TESTS / "conformance/toplevel_reaction_system_ref/basic_inline.esm"
+    inline = json.loads(fixture.read_bytes())
+    leaf = {"esm": inline["esm"], "metadata": inline["metadata"]}
+    leaf["reaction_systems"] = {"Chem": inline["reaction_systems"].pop("Chem")}
+    leaf["reaction_systems"]["Chem"]["parameters"]["k"].update(
+        shape=[], update={"kind": "data", "source": "rates", "from": {"file_variable": "k"}}
+    )
+    source = {"kind": "static", "source": {"url_template": "./data/../rates.nc"}}
+    leaf["data_sources"] = {"rates": source}
+    inline["reaction_systems"]["Chem"] = {"ref": "./leaf/chem.esm"}
+    inline["models"]["Host"]["subsystems"] = {"Chem": {"ref": "./leaf/chem.esm"}}
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        (root / "leaf").mkdir()
+        leaf_path = write_document(root / "leaf/chem.esm", leaf)
+        host_path = write_document(root / "host.esm", inline)
+        flat = flatten(adapter, host_path)
+        assert [(field["name"], field["cadence"]) for field in flat["loader_fields"]] == [
+            ("Host.Chem.k", "const"), ("Chem.k", "const")
+        ]
+        result = run(adapter, "rewrite-templates", "--emitted", "--document", host_path)
+        assert result.returncode == 0, result.stderr
+        location = json.loads(result.stdout)["data_sources"]["rates"]["source"]["url_template"]
+        assert location == leaf_path.with_name("rates.nc").resolve().as_uri(), location
+
+        source["source"]["url_template"] = "./other.nc"
+        write_document(root / "leaf/other.esm", leaf)
+        inline["reaction_systems"]["Chem"]["ref"] = "./leaf/other.esm"
+        write_document(host_path, inline)
+        expect_failure(adapter, host_path, "data_source_merge_conflict", "rates", "Host.Chem", "Chem")
+        inline["data_sources"] = {"rates": {
+            "kind": "grid", "source": {"url_template": "./override.nc"},
+            "temporal": {"frequency": "PT1H"},
+        }}
+        flat = flatten(adapter, write_document(host_path, inline))
+        assert [field["cadence"] for field in flat["loader_fields"]] == ["discrete", "discrete"]
+
+
+def check_conflicting_derivatives(adapter):
+    fixture = TESTS / "conformance/toplevel_reaction_system_ref/basic_inline.esm"
+    document = json.loads(fixture.read_bytes())
+    equations = document["models"]["Host"]["equations"]
+    lhs = {"op": "D", "args": ["Chem.A"], "wrt": "t"}
+    equations.append({"lhs": lhs, "rhs": 0})
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "conflict.esm"
+        expect_failure(adapter, write_document(path, document), "conflicting_derivative", "Chem.A")
+        reaction = document["reaction_systems"]["Chem"]["reactions"][0]
+        reaction["products"].extend(reaction["substrates"])
+        expect_failure(adapter, write_document(path, document), "conflicting_derivative", "Chem.A")
+        lhs["args"] = ["y"]
+        expect_failure(adapter, write_document(path, document), "conflicting_derivative", "Host.y")
+
+
+def check_observed_cycles(adapter):
+    model = {
+        "variables": {"x": {"type": "unknown"}, "p": {"type": "parameter", "default": 0}},
+        "equations": [{"lhs": "x", "rhs": "p"}],
+    }
+    edge = {
+        "type": "variable_map", "from": "M.x", "to": "M.p",
+        "transform": {"op": "+", "args": ["M.x", 1]},
+    }
+    document = {"esm": "2.4.0", "metadata": {"name": "ObservedCycle"},
+                "models": {"M": model}, "coupling": [edge]}
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "cycle.esm"
+        expect_failure(adapter, write_document(path, document), "observed_cycle", "M.p → M.x → M.p")
+        model["variables"].pop("p")
+        document["models"]["Other"] = {"variables": {"p": {"type": "parameter", "default": 0}}}
+        edge["to"] = "Other.p"
+        model["equations"][0]["rhs"] = "Other.p"
+        expect_failure(adapter, write_document(path, document), "circular_dependency", "M.x → Other.p → M.x")
+
+
+def check_pre_update(adapter):
+    fixture = TESTS / "conformance/classification/fixtures/parameter_cadences.esm"
+    document = json.loads(fixture.read_bytes())
+    variables = document["models"]["M"]["variables"]
+    for name in ("p_data", "p_remesh", "p_handler"):
+        variables.pop(name)
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / fixture.name
+        flat = flatten(adapter, write_document(path, document))
+        for name in ("p_sched", "p_preset"):
+            expression = flat["discrete_parameters"][f"M.{name}"]["update"]["expression"]
+            assert expression["args"][0] == {"op": "Pre", "args": [f"M.{name}"]}
+        variables["p_sched"]["update"]["expression"] = {"op": "Pre", "args": ["p_const"]}
+        document["coupling"] = [{
+            "type": "variable_map", "from": "M.p_sampled", "to": "M.p_const",
+            "transform": "conversion_factor", "factor": 2,
+        }]
+        flat = flatten(adapter, write_document(path, document))
+        expression = flat["discrete_parameters"]["M.p_sched"]["update"]["expression"]
+        assert expression == {"op": "*", "args": [2, {"op": "Pre", "args": ["M.p_sampled"]}]}
+
+
+def check_coupled_tendency(adapter):
+    def derivative(name):
+        return {"op": "D", "args": [name], "wrt": "t"}
+
+    model = {
+        "variables": {
+            "x": {"type": "unknown", "default": 0}, "y": {"type": "unknown"},
+            "z": {"type": "unknown"}, "k": {"type": "parameter", "default": 1},
+        },
+        "equations": [
+            {"lhs": derivative("x"), "rhs": 2},
+            {"lhs": "y", "rhs": {"op": "*", "args": ["k", "x"]}},
+            {"lhs": "z", "rhs": derivative("y")},
+        ],
+    }
+    document = {"esm": "2.4.0", "metadata": {"name": "Tendency"}, "models": {"M": model},
+                "coupling": [{"type": "variable_map", "from": "M.x", "to": "M.k",
+                              "transform": "param_to_var"}]}
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "tendency.esm"
+        flat = flatten(adapter, write_document(path, document))
+        term = {"op": "*", "args": [2, "M.x"]}
+        rhs = {"op": "+", "args": [term, term]}
+        assert flat["equations"][2]["contributions"] == [{"expr": rhs, "origins": [{"component": "M"}]}]
+        model["equations"][0]["rhs"] = derivative("x")
+        expect_failure(adapter, write_document(path, document), "unlowered_operator", "cyclic", "M.x")
 
 
 def check_reaction_parameter_updates(adapter):
@@ -69,6 +210,9 @@ def check_shared_case(adapter, case_id):
     flat = flatten(adapter, expected["fixture"])
     assert flat["system_kind"] == expected["system_kind"]
     assert flat["independent_variables"] == expected["independent_variables"]
+    assert flat["field_ics"] == [
+        {"target": entry["state"], "rhs": entry["expr"]} for entry in expected["field_ics"]
+    ]
     for key in ("state_variables", "parameters", "observed_variables"):
         assert list(flat[key]) == [item["name"] for item in expected[key]], key
     assert len(flat["equations"]) == expected["equation_count"]
@@ -134,6 +278,11 @@ def main():
     parser.add_argument("--adapter", type=Path, default=DEFAULT_ADAPTER)
     args = parser.parse_args()
     check_reaction_mount(args.adapter)
+    check_mounted_data_sources(args.adapter)
+    check_conflicting_derivatives(args.adapter)
+    check_observed_cycles(args.adapter)
+    check_pre_update(args.adapter)
+    check_coupled_tendency(args.adapter)
     check_reaction_parameter_updates(args.adapter)
     check_reaction_forms(args.adapter)
     check_expanded_transform_provenance(args.adapter)
@@ -144,6 +293,8 @@ def main():
         "variable_map_named_targets",
         "variable_map_subsystem_endpoints",
         "variable_bounds_coupled",
+        "tendency_resolution",
+        "ic_tendency",
     ):
         check_shared_case(args.adapter, case)
     print("Lean scalar flattening conformance passed")

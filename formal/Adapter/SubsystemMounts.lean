@@ -269,6 +269,61 @@ private def mergeAxes (earlier later : Entries) : Except Failure Entries :=
         throw ⟨"subsystem_index_set_conflict", name⟩
       return merged
 
+private def locationHasScheme (location : String) : Bool :=
+  match location.splitOn "://" with
+  | scheme :: _ :: _ => match scheme.toList with
+    | first :: rest => first.isAlpha && rest.all (fun c => c.isAlphanum || ['+', '-', '.'].contains c)
+    | [] => false
+  | _ => false
+
+private def anchorLocation (directory : FilePath) (location : Json) : Except Failure Json := do
+  let .str written := location | return location
+  if (written.splitOn "${").length > 1 then throw ⟨"data_source_url_unresolved", written⟩
+  if written.startsWith "{" || locationHasScheme written then return location
+  let path := FilePath.mk written
+  let absolute := if path.isAbsolute then path else directory / path
+  let path := absolute.normalize.toString
+  let path := if System.Platform.isWindows then path.replace "\\" "/" else path
+  let segments := (path.splitOn "/").foldl (init := []) fun parts segment =>
+    match segment with
+    | "" | "." => parts
+    | ".." => parts.drop 1
+    | part => part :: parts
+  let path := "/".intercalate segments.reverse
+  if path.contains '?' || path.contains '#' then throw ⟨"data_source_url_unresolved", written⟩
+  return .str ("file:///" ++ path)
+
+private def anchorSource (directory : FilePath) (entry : Json) : Except Failure Json := do
+  let some source := get entry "source" | return entry
+  let mut source := source
+  if let some template := get source "url_template" then
+    source := set source "url_template" (← anchorLocation directory template)
+  if let some (.arr mirrors) := get source "mirrors" then
+    source := set source "mirrors" (.arr (← mirrors.mapM (anchorLocation directory)))
+  return set entry "source" source
+
+private structure DataSources where
+  authored : Entries
+  mounted : List (String × (Json × String)) := []
+
+private def DataSources.merge (sources : DataSources) (edge : String) (entries : Entries) :
+    Except Failure DataSources := do
+  let mounted ← entries.foldlM (init := sources.mounted) fun mounted (name, entry) => do
+    if (sources.authored.lookup name).isSome then return mounted
+    if let some (earlier, firstEdge) := mounted.lookup name then
+      unless sameValue earlier entry do
+        throw ⟨"data_source_merge_conflict", s!"{name}: {firstEdge} and {edge}"⟩
+      return mounted
+    return mounted ++ [(name, (entry, edge))]
+  return { sources with mounted }
+
+private def DataSources.entries (sources : DataSources) : Entries :=
+  sources.authored ++ sources.mounted.map (fun (name, entry, _) => (name, entry))
+
+private structure Registries where
+  axes : Entries
+  sources : DataSources
+
 private def declaredPrecision (document : Json) : Option Json :=
   get document "domain" >>= (get · "element_type")
 
@@ -340,7 +395,11 @@ private partial def loadScope (context : Context) (source : Source) (stack : Lis
     if context.lowerMounted.isSome then liftResult (CouplingRewrite.readTransforms closed) else pure []
   let foreignTransforms := target.map (·.transforms) |>.getD []
   let transforms := ownTransforms ++ foreignTransforms.map (fun t => {t with index := localCount + t.index})
-  let mut axes := entries closed "index_sets"
+  let ownSources ← liftResult <| (entries closed "data_sources").mapM fun (name, entry) => do
+    let anchored ← (anchorSource (source.path.parent.getD ".") entry).mapError fun error =>
+      {error with detail := s!"{name}: {error.detail}"}
+    return (name, anchored)
+  let mut registries : Registries := ⟨entries closed "index_sets", ⟨ownSources, []⟩⟩
   let mut resolved := closed
   let mut updates := []
   for kind in [Kind.model, .reaction] do
@@ -348,14 +407,15 @@ private partial def loadScope (context : Context) (source : Source) (stack : Lis
     let mut components := []
     for (name, node) in entries closed key do
       let scope := scopeFor context.additions target kind name
-      let (component, nextAxes, mounted) ←
-        loadNode context env scope name node (some kind) axes (childTransforms transforms name)
+      let (component, nextRegistries, mounted) ←
+        loadNode context env scope name node (some kind) registries (childTransforms transforms name)
       components := components ++ [(name, component)]
-      axes := nextAxes
+      registries := nextRegistries
       updates := updates ++ mounted
     resolved := updateEntries resolved key components
-  let folded ← liftMeta (Metaparameters.foldIndexSets axes values (strict := target.isNone))
+  let folded ← liftMeta (Metaparameters.foldIndexSets registries.axes values (strict := target.isNone))
   let hasAxes := (get resolved "index_sets").isSome || !folded.isEmpty
+  resolved := updateEntries resolved "data_sources" registries.sources.entries
   let withAxes := updateEntries resolved "index_sets" (appendVisible folded inheritedAxes)
   let (lowered, projected) ← match target, context.lowerMounted with
     | some _, some lowerMounted =>
@@ -371,8 +431,8 @@ private partial def loadScope (context : Context) (source : Source) (stack : Lis
   return ⟨result, ownAxes, forwarded⟩
 
 private partial def loadNode (context : Context) (env : Environment) (scope : ComponentScope)
-    (name : String) (node : Json) (expected : Option Kind) (axes : Entries)
-    (transforms : List CouplingRewrite.Transform) : Loader (Json × Entries × List (Nat × Json)) := do
+    (name : String) (node : Json) (expected : Option Kind) (registries : Registries)
+    (transforms : List CouplingRewrite.Transform) : Loader (Json × Registries × List (Nat × Json)) := do
   if let some path := scope.path then
     modify fun state => { state with visited := path :: state.visited }
   if let some ref := get node "ref" then
@@ -393,7 +453,7 @@ private partial def loadNode (context : Context) (env : Environment) (scope : Co
     let inheritedRules := if incomingNames.isEmpty then scope.inheritedRules
       else scope.inheritedRules.map fun (name, rule) => (name, renameDefinitionAxes incomingNames name rule)
     let inheritedAxes := if inheritedRules.isEmpty then []
-      else renameAxes incomingNames (appendVisible axes env.inheritedAxes)
+      else renameAxes incomingNames (appendVisible registries.axes env.inheritedAxes)
     -- Rebase the registry owner, preserving the caller's scoped variable references.
     let transforms ← liftResult <| transforms.mapM fun t => do
       let target := targetName :: t.target
@@ -411,7 +471,9 @@ private partial def loadNode (context : Context) (env : Environment) (scope : Co
     liftResult (checkRenames renames mounted.ownAxes incoming)
     let incoming := renameAxes renames incoming
     let incoming ← liftMeta (Metaparameters.foldIndexSets incoming env.values)
-    let axes ← liftResult (mergeAxes axes incoming)
+    let axes ← liftResult (mergeAxes registries.axes incoming)
+    let edge := s!"{env.source.path}:{".".intercalate (scope.path.getD [name])}"
+    let sources ← liftResult (registries.sources.merge edge (entries mounted.document "data_sources"))
     let component := if renames.isEmpty then component else renameComponent renames component
     let component ← match declaredPrecision authored with
       | some precision =>
@@ -421,24 +483,24 @@ private partial def loadNode (context : Context) (env : Environment) (scope : Co
     let component := if expected.isSome then remove component "tests" else component
     let transforms := if renames.isEmpty then mounted.transforms
       else mounted.transforms.map fun (index, body) => (index, renameExpressionAxes renames body)
-    return (component, axes, transforms)
+    return (component, ⟨axes, sources⟩, transforms)
   let own := entries node "operators"
   let transferable := inheritedMatches own scope.inheritedRules
   let transferable ← liftResult (LibraryEnums.lowerOwnBodies env.source.path.toString env.enums transferable)
   let scope := {scope with inheritedRules := transferable}
   let mut children := []
-  let mut axes := axes
+  let mut registries := registries
   let mut updates := []
   for (childName, child) in entries node "subsystems" do
     let childScope := childWithAdditions context.additions scope childName
-    let (child, nextAxes, mounted) ←
-      loadNode context env childScope childName child none axes (childTransforms transforms childName)
+    let (child, nextRegistries, mounted) ←
+      loadNode context env childScope childName child none registries (childTransforms transforms childName)
     children := children ++ [(childName, child)]
-    axes := nextAxes
+    registries := nextRegistries
     updates := updates ++ mounted
   let visible := own ++ transferable.filter (fun (name, _) => (own.lookup name).isNone)
   let node := updateEntries node "operators" visible
-  return (updateEntries node "subsystems" children, axes, updates)
+  return (updateEntries node "subsystems" children, registries, updates)
 
 end
 

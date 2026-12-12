@@ -117,7 +117,7 @@ private def parameterVariable (entry : String × Json) : Except String (String �
 local equation ASTs. Defaults and update bindings remain on their declarations.
 Each non-reservoir with nonzero stoichiometry receives one equation in species
 order. Additional constraint equations follow in their original order. -/
-def lower (component : Json) : Except String Json := do
+def lower (component : Json) : Except String (Json × List String) := do
   let some (.obj species) := get component "species" | throw "reaction system must declare species"
   let some (.obj parameters) := get component "parameters"
     | throw "reaction system must declare parameters"
@@ -138,6 +138,9 @@ def lower (component : Json) : Except String Json := do
     | _ => throw "constraint_equations must be an array"
   let declarations : Entries := declaredSpecies.map (fun (name, _, declaration) => (name, declaration)) ++
     declaredParameters
-  return .obj [("variables", .obj declarations), ("equations", .arr (derived ++ constraints))]
+  let participants := reactions.flatMap fun reaction =>
+    (reaction.substrates ++ reaction.products).map Prod.fst
+  return (.obj [("variables", .obj declarations), ("equations", .arr (derived ++ constraints))],
+    participants.eraseDups)
 
 end Adapter.Flatten.Reactions
