@@ -485,6 +485,8 @@ def run_suite(
         return 2
 
     def compare_fixture(binding: str, fx: dict, produced: dict) -> dict:
+        if produced.get("error"):
+            return {"status": "error", "problems": [str(produced["error"])]}
         v_golden = compare_against(fx, produced, goldens[fx["id"]], tol, kind="golden")
         v_analytic = compare_against(
             fx, produced, _analytic_reference(fx, manifest_path), tol, kind="analytic"
