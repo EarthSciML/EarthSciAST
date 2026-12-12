@@ -953,34 +953,6 @@ checksum = "e1d926b4d407d372f141f93bb444696142c29d32962ccbd3531117cf3aa0bfa9"
 
 [[package]]
 name = "earthsci-ast"
-version = "0.19.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dee31b86235e1b977feaaf6aa4387f6aa7c451136bdee65d369a37b7a00aa244"
-dependencies = [
- "diffsol",
- "earthsciio",
- "faer",
- "getrandom 0.3.4",
- "indexmap",
- "jsonschema 0.63.2",
- "libm",
- "ndarray",
- "num-bigint 0.4.8",
- "num-rational",
- "num-traits",
- "rayon",
- "rstar",
- "rustc-hash",
- "ryu",
- "serde",
- "serde_json",
- "smallvec",
- "thiserror 2.0.21",
- "time",
-]
-
-[[package]]
-name = "earthsci-ast"
 version = "0.20.1"
 dependencies = [
  "criterion",
@@ -990,7 +962,7 @@ dependencies = [
  "getrandom 0.3.4",
  "indexmap",
  "js-sys",
- "jsonschema 0.64.1",
+ "jsonschema",
  "libm",
  "ndarray",
  "num-bigint 0.4.8",
@@ -1020,7 +992,7 @@ name = "earthsci-ast-cli"
 version = "0.20.1"
 dependencies = [
  "clap",
- "earthsci-ast 0.20.1",
+ "earthsci-ast",
  "earthsci-integrator",
  "earthsci-integrator-planner",
  "indexmap",
@@ -1033,11 +1005,11 @@ dependencies = [
 
 [[package]]
 name = "earthsci-astdiff"
-version = "0.9.1"
+version = "0.9.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "21720b05bda875a36a5fc5f075d3722898c7477ccd820787cb8042f8689295de"
+checksum = "0a2682e6e76379f30b42c84c1957d4cfd07246eb283f1b6e4d23e881b16ad19a"
 dependencies = [
- "earthsci-ast 0.19.0",
+ "earthsci-ast",
  "indexmap",
  "ryu",
  "serde_json",
@@ -1045,11 +1017,11 @@ dependencies = [
 
 [[package]]
 name = "earthsci-integrator"
-version = "0.6.0"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ea63dd77cb1599b3767e0d303e5d63e01c4b23c056baa089d76fcdb042c4ac46"
+checksum = "38a07ba5fd11d1f5bd123d72e54d693b92938dbf36d170ff22f2b14c4f69375c"
 dependencies = [
- "earthsci-ast 0.19.0",
+ "earthsci-ast",
  "earthsci-astdiff",
  "earthsci-integrator-planner",
  "earthsci-integrator-solvers",
@@ -1058,6 +1030,7 @@ dependencies = [
  "rmp-serde",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "time",
  "zarrs",
@@ -1065,15 +1038,15 @@ dependencies = [
 
 [[package]]
 name = "earthsci-integrator-planner"
-version = "0.6.0"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b0a0861cde6ff7271b43cee150c8add1d3260a12342be174a2aee31219f970c1"
+checksum = "4eafe159f8e87a6df7f65def344dad416e0da6dc31c10d566519c73f9dd3baca"
 dependencies = [
- "earthsci-ast 0.19.0",
+ "earthsci-ast",
  "earthsci-astdiff",
  "earthsci-integrator-solvers",
  "indexmap",
- "jsonschema 0.63.2",
+ "jsonschema",
  "ndarray",
  "serde",
  "serde_json",
@@ -1083,9 +1056,9 @@ dependencies = [
 
 [[package]]
 name = "earthsci-integrator-solvers"
-version = "0.6.0"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7125e05a409b7d9ac5e1dfcb3571dd524082e83dfd06b29d47b4ae76c31cbdd8"
+checksum = "0be46e05f9ade9303c72bfd8565a1064cb6d89e587b7faedf3fdecf6dfe26d60"
 dependencies = [
  "serde",
  "serde_json",
@@ -1370,16 +1343,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cb4cb245038516f5f85277875cdaa4f7d2c9a0fa0468de06ed190163b1581fcf"
 dependencies = [
  "percent-encoding",
-]
-
-[[package]]
-name = "fraction"
-version = "0.17.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e246562084dde8ebbcc943b261c406ce4f68e5032ec28029a251a47d6a295500"
-dependencies = [
- "num",
- "num-bigint 0.4.8",
 ]
 
 [[package]]
@@ -2204,34 +2167,6 @@ dependencies = [
 
 [[package]]
 name = "jsonschema"
-version = "0.63.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b0802aebc749a4ef12e76aee083622b100249be0dc6d2103d84bbb2f7936a1ae"
-dependencies = [
- "ahash",
- "bytecount",
- "data-encoding",
- "email_address",
- "fancy-regex",
- "fraction",
- "getrandom 0.3.4",
- "itoa",
- "jsonschema-regex 0.63.2",
- "jsonschema-value 0.63.2",
- "num-cmp",
- "num-traits",
- "percent-encoding",
- "referencing 0.63.2",
- "regex",
- "serde",
- "serde_json",
- "strum",
- "unicode-general-category",
- "uuid-simd",
-]
-
-[[package]]
-name = "jsonschema"
 version = "0.64.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c6721332ada72b7f5856796590e1b2f99983663135c59dd8e151989f4d7ecdb3"
@@ -2243,14 +2178,14 @@ dependencies = [
  "fancy-regex",
  "getrandom 0.3.4",
  "itoa",
- "jsonschema-regex 0.64.1",
- "jsonschema-value 0.64.1",
+ "jsonschema-regex",
+ "jsonschema-value",
  "num-bigint 0.4.8",
  "num-cmp",
  "num-integer",
  "num-traits",
  "percent-encoding",
- "referencing 0.64.1",
+ "referencing",
  "regex",
  "serde",
  "serde_json",
@@ -2261,37 +2196,11 @@ dependencies = [
 
 [[package]]
 name = "jsonschema-regex"
-version = "0.63.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ba1527289dfcb1400df61b5c591218e8e30031376671f611faecb5b9a1ff4987"
-dependencies = [
- "regex-syntax",
-]
-
-[[package]]
-name = "jsonschema-regex"
 version = "0.64.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8d513bd86526493cd60c1ff718e3d648289fb4f95e47f897bbecb1cae42d4ff2"
 dependencies = [
  "regex-syntax",
-]
-
-[[package]]
-name = "jsonschema-value"
-version = "0.63.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a95285ab129d630f01cf2f1345c28662116340fac1a35eb0795e5dbbf0ef990d"
-dependencies = [
- "ahash",
- "bytecount",
- "fraction",
- "getrandom 0.3.4",
- "memchr",
- "num-cmp",
- "num-traits",
- "serde_json",
- "zmij",
 ]
 
 [[package]]
@@ -3525,23 +3434,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
-]
-
-[[package]]
-name = "referencing"
-version = "0.63.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "858eb92e3a3c1d120695a04d5c6e8861915ee4394b8f77c90adbf686d6ddbf6e"
-dependencies = [
- "ahash",
- "fluent-uri",
- "getrandom 0.3.4",
- "hashbrown 0.17.1",
- "itoa",
- "micromap",
- "parking_lot",
- "percent-encoding",
- "serde_json",
 ]
 
 [[package]]
