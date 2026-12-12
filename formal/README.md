@@ -298,12 +298,15 @@ also compares registry order and reloads the projected result byte for byte.
 Use `esm-lean rewrite-templates --emitted --document <document.esm>` to lower
 equation and reaction roots across a document, including local subsystem
 mounts and coupling-scoped operators. The output keeps the document envelope,
-lowers expression-valued `variable_map` transforms for inline receivers, and
-materializes surviving operator references in their owning component.
+lowers expression-valued `variable_map` transforms in the receiving component's
+scope, and materializes surviving operator references there. A local file mount
+lowers transforms addressed to its receiver before it prunes the registry.
+A transform whose axis name would be captured by the mount's axis rename is
+rejected with `unsupported_construct`.
 `--expanded --document` expands the references for inspection. The shared
 whole-document cases check the coupling transforms, local mount resolution,
-and byte-for-byte reloads. Transforms using operators owned by a file-mounted
-receiver, URL resolution, and generated time-derivative entries remain open.
+and byte-for-byte reloads. URL resolution and generated time-derivative entries
+remain open.
 
 `Esm/Expr/ExpansionProofs.lean` proves that successful runs of the typed
 `expandRefs` traversal are invariant under extra fuel and equivalent name
@@ -314,6 +317,26 @@ JSON rewrite adapter checks its separate 64-pass rewrite budget against the
 shared fixtures. General confluence needs a scope-aware rule for declaration
 preprocessing. For example, eagerly inlining `inner()` with free name `p`
 into `outer(p)` can capture that name when `outer` is later instantiated.
+
+## Scalar flattening conformance
+
+`esm-lean flatten <document.esm>` expands operator references and flattens
+scalar models, reaction systems, and `variable_map` couplings. The JSON output
+carries declaration-ordered maps, qualified references, per-equation provenance,
+and parameter updates with their loader fields. Local mounts use the same loader
+as the whole-document rewrite. Data updates resolve against the merged source
+registry, with the assembling document's declarations taking precedence.
+Reaction equations follow the tree and binary64 coefficient rules in
+esm-libraries-spec §4.6.2. Scalar right-hand-side time derivatives resolve
+against the assembled equations after coupling. Scheduled update expressions
+retain `Pre` reads of qualified variables.
+
+Run `python3 scripts/run-lean-flatten-conformance.py` after `lake build` to check
+the scalar pilot against the shared fixtures. The pilot covers a mounted
+reaction system and its inline twin, the reaction lowering form corpus, and
+the data-fed parameter declarations in `reaction_system_only.esm`. Pointwise
+lifting, operator composition, events, and general initialization constraints
+remain open.
 
 ## Flux and reaction conservation
 
@@ -336,10 +359,10 @@ are resolved before the reaction system is selected. The result names the
 reaction system and lists its species in declaration order. Each row of
 `basis` gives the weights of one conserved linear combination in that order,
 encoded as exact rational strings. The calculator interprets the canonical
-decimal stoichiometric coefficients as exact rationals. For each reported
-row, the kernel checks that the weighted sum of the component's reaction
-tendencies is zero.
-The certificate covers each vector's conservation. Completeness of the
-generated basis and effects from couplings, constraints, and events are
-separate questions. Omit the component name when the resolved document
-contains a single reaction system.
+decimal stoichiometric coefficients as exact rationals. The kernel checks
+zero weighted reaction tendency, the identity on the free species, and a
+left inverse of the selected pivot minor. These checks certify that the
+reported rows form a basis for the left kernel of the component's rational
+stoichiometric tendency matrix. The calculation concerns the reaction
+tendencies before any couplings, constraints, or events. Omit the component
+name when the resolved document contains a single reaction system.

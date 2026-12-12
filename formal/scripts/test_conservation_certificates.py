@@ -98,6 +98,31 @@ def main():
             [["1/3", "1"]],
         )
 
+        # The first pivot comes from the last reaction, and the rank spans
+        # more than one block of the inverse-minor certificate.
+        names = [f"S{i}" for i in range(34)]
+        chain_reactions = [
+            {
+                "id": f"step_{i}",
+                "substrates": [{"species": names[i], "stoichiometry": 1}],
+                "products": [{"species": names[i + 1], "stoichiometry": 1}],
+                "rate": 1,
+            }
+            for i in [*range(1, len(names) - 1), 0]
+        ]
+        verify(
+            wrap(
+                {
+                    "species": {name: {} for name in names},
+                    "parameters": {},
+                    "reactions": chain_reactions,
+                }
+            ),
+            "System",
+            names,
+            [["1"] * len(names)],
+        )
+
         ambiguous = copy.deepcopy(changed)
         ambiguous["reaction_systems"].update(chain["document"]["reaction_systems"])
         document_file.write_text(json.dumps(ambiguous), encoding="utf-8")

@@ -92,16 +92,31 @@ structure Transform where
 
 /-- Inline expression transforms enter the receiver's rewrite scope. Named
 transforms and coupling-library imports keep their authored form. -/
-def transforms (document : Json) : Except Failure (List Transform) := do
+def readTransforms (document : Json) : Except Failure (List Transform) := do
   let mut transforms := []
   for (entry, index) in (← couplingEntries document).zipIdx do
     if (get entry "type" >>= string?) == some "variable_map" then
       if let some body@(.obj _) := get entry "transform" then
         let some target := get entry "to" >>= string? >>= owner
           | throw ⟨"invalid_document", s!"coupling[{index}]: missing scoped transform target"⟩
-        unless (findComponent document target).isSome do
-          throw ⟨"invalid_document", s!"coupling[{index}]: unknown transform target {".".intercalate target}"⟩
         transforms := transforms ++ [⟨index, target, body⟩]
   return transforms
+
+/-- Target paths can be checked once the mount resolver has exposed the
+components in the referenced files. -/
+def checkTargets (document : Json) (transforms : List Transform) : Except Failure Unit := do
+  for transform in transforms do
+    unless (findComponent document transform.target).isSome do
+      let target := ".".intercalate transform.target
+      throw ⟨"invalid_document", s!"coupling[{transform.index}]: unknown transform target {target}"⟩
+
+def replaceBodies (document : Json) (rewritten : List (Nat × Json)) : Json :=
+  match get document "coupling" with
+  | some (.arr couplings) =>
+    set document "coupling" (.arr (couplings.zipIdx.map fun (entry, index) =>
+      match rewritten.lookup index with
+      | some transform => set entry "transform" transform
+      | none => entry))
+  | _ => document
 
 end Adapter.CouplingRewrite
