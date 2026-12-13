@@ -5538,14 +5538,23 @@ pub(super) fn rhs_has_array_producer(expr: &Expr, ops: &Instances) -> bool {
     }
 }
 
-/// Whether `node` is an operator reference whose instance body is an array
-/// producer ([`is_array_producer`]): it denotes that producer (esm-spec
+/// Whether `node` is an operator reference whose value is an array producer:
+/// its instance body holds one in elementwise position
+/// ([`rhs_has_array_producer`]) — the producer itself, a further reference to
+/// one (a rule whose body is a reference to a shared `makearray` frame, as
+/// `varcoeff_face_laplacian_lev_flux_bc` is), or an elementwise combination of
+/// those (`sqrt(frame_x^2 + frame_y^2)`). It denotes that array (esm-spec
 /// §9.6.4 rule 2), so it is gathered per cell as one, and the evaluator reads
-/// the cell through the body ([`super::eval::eval_call`]).
+/// the cell through the body ([`super::eval::eval_call`]). Missing a link
+/// sends the right-hand side down the per-cell rewrite
+/// ([`index_array_leaves`]), which gathers the reference's bindings at the
+/// cell although its body reads them whole, at its own subscripts.
 pub(super) fn reference_is_array_producer(node: &ExpressionNode, ops: &Instances) -> bool {
+    // A definition does not reach itself (esm-spec §9.7.3), so the descent
+    // through the instance bodies ends.
     crate::operator_refs::reference_node(node)
         .and_then(|r| ops.instance(&r).ok())
-        .is_some_and(|i| matches!(&i.body, Expr::Operator(b) if is_array_producer(b)))
+        .is_some_and(|i| rhs_has_array_producer(&i.body, ops))
 }
 
 /// Inline a `makearray`'s ARRAY-VALUED aggregate region values into the

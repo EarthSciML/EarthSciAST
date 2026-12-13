@@ -584,6 +584,19 @@ impl<'m> TapeBuilder<'m> {
                     e.reason
                 ))
             })?;
+            // A binding whose value is an array producer — an inline `faq`
+            // or a reference whose value is one — that is the same array at
+            // every cell of the call's box is one value, and an array value
+            // carries no origin (esm-spec §4.3.2; `index` reads a
+            // materialized `faq` by position). Its lowering sits at the
+            // producer's own coordinates (an interior stencil's `[4, NX-3]`
+            // passed to a frame that places it in its interior region): it is
+            // passed from 1, as the function's array argument is.
+            let lv = if self.binding_is_array_value(b, bx) {
+                self.reorigin_to_one(lv)
+            } else {
+                lv
+            };
             cadence = cadence.max(self.lv_cadence(&lv));
             let kind = self.arg_kind(lv, &mut arrays, &mut scalars, &mut arr_lvs, &mut sc_lvs);
             if kind == ArgKind::Unsupported {
@@ -607,10 +620,12 @@ impl<'m> TapeBuilder<'m> {
                         && !params.iter().any(|(q, _)| q == n)
                 })
                 .collect();
-            // The key columns and envelope factors of a `join` in the body
+            // The key columns and envelope factors of a `join` in the body,
+            // and the offsets factor of each ragged range it contracts over,
             // name build-time data as strings: each is passed as data.
             let mut join_names: Vec<String> = Vec::new();
             collect_join_names(&inst.body, &mut join_names);
+            collect_ragged_offsets(&inst.body, &mut join_names);
             join_names.sort();
             join_names.dedup();
             for n in join_names {
@@ -820,6 +835,26 @@ impl<'m> TapeBuilder<'m> {
         self.funcs.borrow_mut().known_vals.insert(id, vals);
         let origin: DimI = shape.iter().map(|_| 1).collect();
         Some(ArgKind::Known(shape, origin, id))
+    }
+
+    /// Whether the binding `b`, passed in `bx`, is an array value the same
+    /// at every cell of the box: an inline `faq` with output indices, or an
+    /// operator reference whose value is an array producer
+    /// (`compile::reference_is_array_producer`), reading none of the box's
+    /// symbols.
+    fn binding_is_array_value(&self, b: &Expr, bx: &LBox) -> bool {
+        let Expr::Operator(node) = b else {
+            return false;
+        };
+        let producer = if node.op == crate::operator_refs::APPLY_OP {
+            self.ops.is_some_and(|ops| {
+                crate::simulate_array::compile::reference_is_array_producer(node, ops)
+            })
+        } else {
+            crate::faq::is_faq_op(&node.op)
+                && node.output_idx.as_ref().is_some_and(|v| !v.is_empty())
+        };
+        producer && self.same_array_at_every_cell(b, bx)
     }
 
     /// What the function sees of an argument the caller lowered to `lv`,
@@ -1171,6 +1206,21 @@ fn collect_join_names(e: &Expr, out: &mut Vec<String>) {
             }
         }
         node.for_each_child(&mut |c| collect_join_names(c, out));
+    }
+}
+
+/// The offsets factor of every resolved ragged range in `e`
+/// (`RangeSpec::RaggedDyn`): a contraction over a ragged index set reads its
+/// per-parent lengths from that factor as build-time data
+/// (`TapeBuilder::tuple_dim_bounds`), by a name no expression spells.
+fn collect_ragged_offsets(e: &Expr, out: &mut Vec<String>) {
+    if let Expr::Operator(node) = e {
+        for spec in node.ranges.iter().flat_map(|r| r.values()) {
+            if let Some((offsets, _)) = spec.ragged() {
+                out.push(offsets.to_string());
+            }
+        }
+        node.for_each_child(&mut |c| collect_ragged_offsets(c, out));
     }
 }
 
