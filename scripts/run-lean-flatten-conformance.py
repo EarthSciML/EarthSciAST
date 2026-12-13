@@ -71,7 +71,8 @@ def check_mounted_data_sources(adapter):
         host_path = write_document(root / "host.esm", inline)
         flat = flatten(adapter, host_path)
         assert [(field["name"], field["cadence"]) for field in flat["loader_fields"]] == [
-            ("Host.Chem.k", "const"), ("Chem.k", "const")
+            ("Host.Chem.k", "const"),
+            ("Chem.k", "const"),
         ]
         result = run(adapter, "rewrite-templates", "--emitted", "--document", host_path)
         assert result.returncode == 0, result.stderr
@@ -82,11 +83,16 @@ def check_mounted_data_sources(adapter):
         write_document(root / "leaf/other.esm", leaf)
         inline["reaction_systems"]["Chem"]["ref"] = "./leaf/other.esm"
         write_document(host_path, inline)
-        expect_failure(adapter, host_path, "data_source_merge_conflict", "rates", "Host.Chem", "Chem")
-        inline["data_sources"] = {"rates": {
-            "kind": "grid", "source": {"url_template": "./override.nc"},
-            "temporal": {"frequency": "PT1H"},
-        }}
+        expect_failure(
+            adapter, host_path, "data_source_merge_conflict", "rates", "Host.Chem", "Chem"
+        )
+        inline["data_sources"] = {
+            "rates": {
+                "kind": "grid",
+                "source": {"url_template": "./override.nc"},
+                "temporal": {"frequency": "PT1H"},
+            }
+        }
         flat = flatten(adapter, write_document(host_path, inline))
         assert [field["cadence"] for field in flat["loader_fields"]] == ["discrete", "discrete"]
 
@@ -113,11 +119,17 @@ def check_observed_cycles(adapter):
         "equations": [{"lhs": "x", "rhs": "p"}],
     }
     edge = {
-        "type": "variable_map", "from": "M.x", "to": "M.p",
+        "type": "variable_map",
+        "from": "M.x",
+        "to": "M.p",
         "transform": {"op": "+", "args": ["M.x", 1]},
     }
-    document = {"esm": "2.4.0", "metadata": {"name": "ObservedCycle"},
-                "models": {"M": model}, "coupling": [edge]}
+    document = {
+        "esm": "2.4.0",
+        "metadata": {"name": "ObservedCycle"},
+        "models": {"M": model},
+        "coupling": [edge],
+    }
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / "cycle.esm"
         expect_failure(adapter, write_document(path, document), "observed_cycle", "M.p → M.x → M.p")
@@ -125,7 +137,9 @@ def check_observed_cycles(adapter):
         document["models"]["Other"] = {"variables": {"p": {"type": "parameter", "default": 0}}}
         edge["to"] = "Other.p"
         model["equations"][0]["rhs"] = "Other.p"
-        expect_failure(adapter, write_document(path, document), "circular_dependency", "M.x → Other.p → M.x")
+        expect_failure(
+            adapter, write_document(path, document), "circular_dependency", "M.x → Other.p → M.x"
+        )
 
 
 def check_pre_update(adapter):
@@ -141,10 +155,15 @@ def check_pre_update(adapter):
             expression = flat["discrete_parameters"][f"M.{name}"]["update"]["expression"]
             assert expression["args"][0] == {"op": "Pre", "args": [f"M.{name}"]}
         variables["p_sched"]["update"]["expression"] = {"op": "Pre", "args": ["p_const"]}
-        document["coupling"] = [{
-            "type": "variable_map", "from": "M.p_sampled", "to": "M.p_const",
-            "transform": "conversion_factor", "factor": 2,
-        }]
+        document["coupling"] = [
+            {
+                "type": "variable_map",
+                "from": "M.p_sampled",
+                "to": "M.p_const",
+                "transform": "conversion_factor",
+                "factor": 2,
+            }
+        ]
         flat = flatten(adapter, write_document(path, document))
         expression = flat["discrete_parameters"]["M.p_sched"]["update"]["expression"]
         assert expression == {"op": "*", "args": [2, {"op": "Pre", "args": ["M.p_sampled"]}]}
@@ -156,8 +175,10 @@ def check_coupled_tendency(adapter):
 
     model = {
         "variables": {
-            "x": {"type": "unknown", "default": 0}, "y": {"type": "unknown"},
-            "z": {"type": "unknown"}, "k": {"type": "parameter", "default": 1},
+            "x": {"type": "unknown", "default": 0},
+            "y": {"type": "unknown"},
+            "z": {"type": "unknown"},
+            "k": {"type": "parameter", "default": 1},
         },
         "equations": [
             {"lhs": derivative("x"), "rhs": 2},
@@ -165,17 +186,26 @@ def check_coupled_tendency(adapter):
             {"lhs": "z", "rhs": derivative("y")},
         ],
     }
-    document = {"esm": "2.4.0", "metadata": {"name": "Tendency"}, "models": {"M": model},
-                "coupling": [{"type": "variable_map", "from": "M.x", "to": "M.k",
-                              "transform": "param_to_var"}]}
+    document = {
+        "esm": "2.4.0",
+        "metadata": {"name": "Tendency"},
+        "models": {"M": model},
+        "coupling": [
+            {"type": "variable_map", "from": "M.x", "to": "M.k", "transform": "param_to_var"}
+        ],
+    }
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / "tendency.esm"
         flat = flatten(adapter, write_document(path, document))
         term = {"op": "*", "args": [2, "M.x"]}
         rhs = {"op": "+", "args": [term, term]}
-        assert flat["equations"][2]["contributions"] == [{"expr": rhs, "origins": [{"component": "M"}]}]
+        assert flat["equations"][2]["contributions"] == [
+            {"expr": rhs, "origins": [{"component": "M"}]}
+        ]
         model["equations"][0]["rhs"] = derivative("x")
-        expect_failure(adapter, write_document(path, document), "unlowered_operator", "cyclic", "M.x")
+        expect_failure(
+            adapter, write_document(path, document), "unlowered_operator", "cyclic", "M.x"
+        )
 
 
 def check_reaction_parameter_updates(adapter):

@@ -836,6 +836,131 @@ fn a_call_reading_an_array_at_a_cell_subscript_matches_the_oracle() {
     compare_tape_at(&compile(doc), &HashMap::new(), &[1.0; 5], 0.0);
 }
 
+fn referenced_sweep(outer: &str, previous: Value) -> Value {
+    let sweep_body = faq(
+        &["k"],
+        json!({"k": {"from": "steps"}}),
+        op(
+            "ifelse",
+            vec![
+                op("<=", vec![json!("k"), json!(1)]),
+                ix("uu", vec![json!(1)]),
+                apply(
+                    "relax",
+                    json!({"tp": ix("prev", vec![previous]),
+                                  "up": ix("uu", vec![json!("k")])}),
+                ),
+            ],
+        ),
+    );
+    let steps = json!({"k": [1, 5]});
+    let model = json!({
+        "variables": {
+            "u": {"type": "unknown", "shape": ["steps"], "default": 1.0},
+            "s": {"type": "unknown", "shape": ["steps"]}
+        },
+        "operators": {
+            "relax": {"params": ["tp", "up"],
+                "body": op("+", vec![op("*", vec![json!(0.5), json!("tp")]), json!("up")])},
+            "sweep": {"params": ["uu", "prev"], "body": sweep_body},
+            "forward_sweep": {"params": ["uu", "prev"],
+                "body": apply("sweep", json!({"uu": "uu", "prev": "prev"}))}
+        },
+        "equations": [
+            {"lhs": "s", "rhs": apply(outer, json!({"uu": "u", "prev": "s"}))},
+            {"lhs": d_lhs("u", &["k"], steps.clone()),
+             "rhs": faq(&["k"], steps, op("-", vec![ix("s", vec![json!("k")]), ix("u", vec![json!("k")])]))}
+        ]
+    });
+    document(
+        "reference_carrying_the_sweep",
+        json!({"steps": {"kind": "interval", "size": 5}}),
+        model,
+    )
+}
+
+/// A reference can carry the frame directly or forward to the definition
+/// that declares it. Only the cell's step remains a call in the tape.
+#[test]
+fn a_reference_carrying_the_sweep_lowers_to_a_sweep() {
+    for outer in ["sweep", "forward_sweep"] {
+        let doc = referenced_sweep(outer, op("-", vec![json!("k"), json!(1)]));
+        let (prog, _) = oracle_ab(doc.clone());
+        assert_eq!(count_where(&prog, |x| matches!(x, Instr::Sweep { .. })), 1);
+        assert!(count_where(&prog, |x| matches!(x, Instr::Call { .. })) > 0);
+        compare_tape_at(&compile(doc), &HashMap::new(), &[1.0; 5], 0.0);
+    }
+}
+
+#[test]
+fn referenced_sweep_validation_checks_the_causal_read() {
+    let doc = referenced_sweep("forward_sweep", json!("k"));
+    let validation = crate::validate(&super::test_support::typed(doc));
+    assert!(
+        validation.structural_errors.iter().any(|error| {
+            error.code.as_str() == crate::diagnostic::codes::RECURRENCE_NOT_WELLFOUNDED
+        }),
+        "{:?}",
+        validation.structural_errors
+    );
+}
+
+#[test]
+fn referenced_sweep_must_match_the_declared_extent() {
+    let mut doc = referenced_sweep("forward_sweep", op("-", vec![json!("k"), json!(1)]));
+    doc["models"]["M"]["operators"]["sweep"]["body"]["ranges"]["k"] = json!([1, 4]);
+    let error = super::super::ArrayCompiled::from_file(&super::test_support::typed(doc))
+        .err()
+        .expect("the sweep only defines four of the five declared cells");
+    assert_eq!(
+        error.code(),
+        Some(crate::diagnostic::codes::ARRAY_SHAPE_MISMATCH)
+    );
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn build_time_referenced_sweeps_use_the_same_checks() {
+    use crate::problem::{Compiler, ProblemOptions, esm_problem, observed_field};
+
+    let mut doc = referenced_sweep("forward_sweep", op("-", vec![json!("k"), json!(1)]));
+    let model = &mut doc["models"]["M"];
+    model["variables"]["u"]["type"] = json!("parameter");
+    model["equations"].as_array_mut().unwrap().truncate(1);
+    let mut bad_extent = doc.clone();
+    bad_extent["models"]["M"]["operators"]["sweep"]["body"]["ranges"]["k"] = json!([1, 4]);
+    let mut unlowered = doc.clone();
+    unlowered["models"]["M"]["operators"]["relax"]["body"]["op"] = json!("pending_step");
+
+    for compiler in [Compiler::Native, Compiler::Interpreter] {
+        let build = |doc: &Value| {
+            esm_problem(
+                doc,
+                (0.0, 1.0),
+                ProblemOptions {
+                    compiler: Some(compiler),
+                    build_pipeline: true,
+                    ..Default::default()
+                },
+            )
+        };
+        let problem = build(&doc).expect("the build-time sweep succeeds");
+        let field = observed_field(&problem, "s").expect("the sweep publishes s");
+        assert_eq!(field.as_slice().unwrap(), &[1.0, 1.5, 1.75, 1.875, 1.9375]);
+
+        let error = build(&bad_extent).expect_err("the frame mismatches the declared shape");
+        assert_eq!(
+            error.code(),
+            Some(crate::diagnostic::codes::ARRAY_SHAPE_MISMATCH)
+        );
+        let error = build(&unlowered).expect_err("the rewrite target reaches the sweep");
+        assert_eq!(
+            error.code(),
+            Some(crate::diagnostic::codes::UNLOWERED_OPERATOR)
+        );
+    }
+}
+
 /// A gather at a run-time scalar subscript (`u[kz] * 2`) is passed as a
 /// scalar argument of the inner function. The callee's fault scan must
 /// check that argument on each call in the sweep. This is the shape of

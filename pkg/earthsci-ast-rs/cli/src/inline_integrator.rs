@@ -13,15 +13,14 @@
 //! test asserts on the model rather than on an operator splitting.
 //!
 //! **Overrides.** A test's `parameter_overrides` and `initial_conditions`
-//! are not written into the document. They reach the loaded plan as
-//! EarthSciIntegrator runs a plan with other defaults (its D218): the
+//! normally reach the loaded plan through EarthSciIntegrator's support for
+//! running a plan with other defaults (D218): the
 //! initial state is the integrator's own with the overrides as the
 //! variables' defaults (`ic` equations evaluated with them), scalar
 //! parameters go in the parameter vector the run is given, and array
 //! parameters in the documents' run-time slots. So one plan serves every
-//! test of a document over the same interval. A parameter the integrator's
-//! documents baked into their build (a join key, say) is refused by the
-//! integrator rather than silently ignored.
+//! test of a document over the same interval. The CLI refuses changes to a
+//! parameter the AST build baked in, such as one a join key reads.
 //!
 //! **Variables the document leaves without a value.** The planner builds
 //! the model from the document, so it cannot plan one whose shaped parameter
@@ -35,20 +34,19 @@
 //! give them the same values. The Julia extension writes the same values
 //! into its copy, so the two runs start from the same document.
 //!
-//! **Observeds** are evaluated from the integrator's states by the planner's
-//! observed program, or, where that cannot be used (a model that reads data,
-//! an array parameter override, an observed the program does not give), by
-//! `earthsci-ast`'s own read-out over the test's Problem
+//! **Observeds** are evaluated from the integrator's states by the shared
+//! `earthsci-ast` readout over the test's Problem
 //! ([`earthsci_ast::solution_from_states`]).
 
-use crate::backend::integrator::{Scratch, absolute, columns, plan, same_index_sets, trajectory};
+use crate::backend::integrator::{
+    Scratch, absolute, check_model, columns, plan, same_index_sets, trajectory,
+};
 use earthsci_ast::{ExternalSolveRequest, InlineValue, ModelTest, Solution};
-use earthsci_integrator::config::RunConfig;
+use earthsci_integrator::config::{RunConfig, parse_duration};
 use earthsci_integrator::forcing::DataOptions;
 use earthsci_integrator::planned::{LoadedPlan, load_plan_with, load_plan_with_array_inputs};
 use earthsci_integrator::schedule::RunSpec;
 use earthsci_integrator_planner::model::ModelInfo;
-use earthsci_integrator_planner::numeric::{Dofs, Program};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -102,8 +100,6 @@ struct TestPlan {
     /// The loaded plan: taken while a run holds its problem, and `None`
     /// after a run that could not give it back (then it is loaded again).
     loaded: Option<LoadedPlan<f64>>,
-    /// The planner's observed program, built at first use.
-    observed: Option<Result<Program, String>>,
     /// The derived document and the copy of its run configuration, removed
     /// with the plan.
     _copies: Vec<ScratchFile>,
@@ -171,7 +167,7 @@ impl InlineTests {
                         rc.display()
                     ));
                 }
-                Some(absolute(&rc)?)
+                Some(check_model(&absolute(&rc)?, &self.source)?)
             }
             None => None,
         };
@@ -295,7 +291,6 @@ impl InlineTests {
             model_path,
             model: planned.model,
             loaded: None,
-            observed: None,
             _copies: copies,
         };
         entry.loaded = Some(entry.load(req, false)?);
@@ -410,7 +405,17 @@ impl TestPlan {
             }
             lp
         };
-        let (lp, run) = run_loaded(lp, req, &overrides, tspan, zero_span);
+        let needs_parameter_samples = !zero_span
+            && lp.problem.maps.iter().any(|m| !m.param_writes().is_empty())
+            && needs_parameter_samples(test, req.model_name, &self.model, &lp, tspan.0);
+        let (lp, run) = run_loaded(
+            lp,
+            req,
+            &overrides,
+            tspan,
+            zero_span,
+            needs_parameter_samples,
+        );
         let labeled = lp
             .as_ref()
             .map(|lp| columns(req.prob, &self.model, &lp.state_dofs, lp.problem.n));
@@ -419,145 +424,45 @@ impl TestPlan {
         }
         let (outputs, counts) = run?;
         let (names, dofs) = labeled.expect("a run that succeeds gives its plan back")?;
-        let mut sol = trajectory(&outputs, counts, names, &dofs);
-        self.add_observed(req, &overrides, &outputs, &mut sol)?;
-        Ok(sol)
+        let sol = trajectory(&outputs, counts, names, &dofs);
+        let mut read = earthsci_ast::solution_from_states(req.prob, req.opts, sol.time, sol.state)
+            .map_err(|e| format!("reading the observeds from the integrator's states: {e}"))?;
+        read.metadata.alg = sol.metadata.alg;
+        read.metadata.n_rhs_calls = sol.metadata.n_rhs_calls;
+        read.metadata.n_accepted_steps = sol.metadata.n_accepted_steps;
+        read.metadata.n_rejected_steps = sol.metadata.n_rejected_steps;
+        Ok(read)
     }
+}
 
-    /// Appends the observed rows `solve` would: by the planner's observed
-    /// program where it serves, else by `earthsci-ast`'s read-out.
-    fn add_observed(
-        &mut self,
-        req: &ExternalSolveRequest<'_>,
-        overrides: &Overrides,
-        outputs: &[(f64, Vec<f64>)],
-        sol: &mut Solution,
-    ) -> Result<(), String> {
-        let planner = if !self.model.used.is_empty() {
-            Err("the model reads data, which the planner's observed program reads at its defaults")
-        } else if !overrides.arrays.is_empty() {
-            Err("the test overrides an array parameter")
-        } else {
-            Ok(())
-        };
-        let rows = planner
-            .map_err(str::to_string)
-            .and_then(|()| self.planner_observed(req, overrides, outputs));
-        match rows {
-            Ok(rows) => {
-                for (n, r) in rows {
-                    sol.state_variable_names.push(n);
-                    sol.state.push(r);
-                }
-            }
-            Err(_) => {
-                let read = earthsci_ast::solution_from_states(
-                    req.prob,
-                    req.opts,
-                    sol.time.clone(),
-                    std::mem::take(&mut sol.state),
-                )
-                .map_err(|e| format!("reading the observeds from the integrator's states: {e}"))?;
-                sol.state = read.state;
-                sol.state_variable_names = read.state_variable_names;
-            }
-        }
-        Ok(())
-    }
-
-    /// Every scalar observed, and each array observed the assertions read,
-    /// one row per cell (`name[i,j]`, 1-based, first index fastest), at each
-    /// output, by the planner's observed program.
-    fn planner_observed(
-        &mut self,
-        req: &ExternalSolveRequest<'_>,
-        overrides: &Overrides,
-        outputs: &[(f64, Vec<f64>)],
-    ) -> Result<Vec<(String, Vec<f64>)>, String> {
-        let model = &self.model;
-        let base = self.model_path.parent().map(Path::to_path_buf);
-        let tspan = (
-            outputs.first().map_or(0.0, |o| o.0),
-            outputs.last().map_or(0.0, |o| o.0),
-        );
-        let prog = self
-            .observed
-            .get_or_insert_with(|| {
-                let doc: serde_json::Value =
-                    serde_json::from_slice(&model.bytes).map_err(|e| e.to_string())?;
-                let span = if tspan.1 > tspan.0 {
-                    tspan
-                } else {
-                    (tspan.0, tspan.0 + 1.0)
-                };
-                Program::with_observed_at(&doc, base.as_deref(), span, &Dofs::new(model))
-            })
-            .as_ref()
-            .map_err(Clone::clone)?;
-        let mut p = prog.default_parameters().to_vec();
-        for (slot, v) in prog.program().parameters().iter().zip(p.iter_mut()) {
-            if let Some(x) = overrides.scalars.get(&slot.name) {
-                *v = *x;
-            }
-        }
-        let wanted = |name: &str| {
-            req.opts
-                .output_observed
-                .iter()
-                .any(|w| w == name || name.rsplit_once('.').is_some_and(|(_, bare)| bare == w))
-        };
-        let mut rows: Vec<(String, Vec<f64>)> = Vec::new();
-        let mut index: HashMap<String, usize> = HashMap::new();
-        for (t, u) in outputs {
-            for (name, vals) in prog.observed(u, &p, *t, None)? {
-                let shape: Vec<usize> = model
-                    .flat
-                    .observed_variables
-                    .get(&name)
-                    .and_then(|v| v.shape.clone())
-                    .unwrap_or_default()
-                    .iter()
-                    .map(|s| model.index_sets.get(s).copied().unwrap_or(0).max(0) as usize)
-                    .collect();
-                // A scalar is one row by its name; an array of one cell is
-                // still an array (`name[1]`).
-                let cells: Vec<String> = if vals.len() == 1 && shape.is_empty() {
-                    vec![name.clone()]
-                } else if wanted(&name) && shape.iter().product::<usize>() == vals.len() {
-                    (0..vals.len())
-                        .map(|k| format!("{name}[{}]", cell(k, &shape)))
-                        .collect()
-                } else {
-                    continue;
-                };
-                for (c, v) in cells.into_iter().zip(vals) {
-                    let r = *index.entry(c.clone()).or_insert_with(|| {
-                        rows.push((c, Vec::new()));
-                        rows.len() - 1
-                    });
-                    rows[r].1.push(v);
-                }
-            }
-        }
-        // Every array observed the assertions read must be among them.
-        let missing: Vec<&String> = req
-            .opts
-            .output_observed
-            .iter()
-            .filter(|w| {
-                !rows.iter().any(|(n, _)| {
-                    let stem = n.split('[').next().unwrap_or(n);
-                    stem == w.as_str() || stem.ends_with(&format!(".{w}"))
-                })
-            })
-            .collect();
-        if !missing.is_empty() {
-            return Err(format!(
-                "the planner's observed program gives no {missing:?}"
-            ));
-        }
-        Ok(rows)
-    }
+/// A parameter map can change anything derived from parameters after t0.
+/// Direct state and state-element assertions only read the state samples.
+fn needs_parameter_samples(
+    test: &ModelTest,
+    component: &str,
+    model: &ModelInfo,
+    lp: &LoadedPlan<f64>,
+    t0: f64,
+) -> bool {
+    let flat = &model.flat;
+    let names: Vec<&str> = flat
+        .state_variables
+        .keys()
+        .chain(flat.observed_variables.keys())
+        .chain(flat.parameters.keys())
+        .map(String::as_str)
+        .collect();
+    test.assertions.iter().filter(|a| a.time > t0).any(|a| {
+        a.expression.is_some()
+            || a.reference.is_some()
+            || a.coords.is_some()
+            || a.reduce.is_some()
+            || split_index(&a.variable)
+                .ok()
+                .and_then(|(name, _)| resolve_override_name(name, component, &names, flat).ok())
+                .flatten()
+                .is_none_or(|name| !lp.state_dofs.contains_key(&name))
+    })
 }
 
 /// The states at each output time of a run, and its right-hand-side calls
@@ -573,7 +478,53 @@ fn run_loaded(
     overrides: &Overrides,
     tspan: (f64, f64),
     zero_span: bool,
+    needs_parameter_samples: bool,
 ) -> (Option<LoadedPlan<f64>>, Result<Run, String>) {
+    // An in-memory forward trajectory contains states only. After a map
+    // changes a parameter, EarthSciAST cannot read observeds with the
+    // parameter values the integrator actually used at each sample.
+    if needs_parameter_samples {
+        for map in &lp.problem.maps {
+            if let Some(slot) = map.param_writes().first() {
+                let name = map.name();
+                let parameter = &lp.problem.param_names[*slot];
+                let error = format!(
+                    "the integrator backend cannot read this assertion after map {name} \
+                     updates parameter {parameter}; the test trajectory lacks parameter samples"
+                );
+                return (Some(lp), Err(error));
+            }
+        }
+    }
+    let mut p = lp.problem.p.clone();
+    for (name, &value) in &overrides.scalars {
+        let slot = lp.problem.param_names.iter().position(|n| n == name);
+        if slot.is_some_and(|i| p[i].to_bits() == value.to_bits()) {
+            continue;
+        }
+        // EarthSciIntegrator 0.7 doesn't guard against a parameter baked
+        // into an operator's equations. The originating AST build records
+        // that binding class, which remake will refuse to substitute.
+        let replacement = earthsci_ast::Remake {
+            p: HashMap::from([(name.clone(), value)]),
+            ..Default::default()
+        };
+        if let Err(earthsci_ast::SimulateError::UnsubstitutableBinding { class, .. }) =
+            earthsci_ast::remake(req.prob, &replacement)
+            && class.starts_with("baked")
+        {
+            let error = format!("cannot override integrator parameter {name}: {class}");
+            return (Some(lp), Err(error));
+        }
+        if let Some(slot) = slot {
+            p[slot] = value;
+        } else {
+            let error =
+                format!("overridden parameter {name} has no runtime slot in the integrator's plan");
+            return (Some(lp), Err(error));
+        }
+    }
+
     // The initial state the plan with the test's values as defaults starts
     // from, its `ic` equations evaluated with them (D218).
     let u0 = if overrides.defaults.is_empty() {
@@ -612,12 +563,6 @@ fn run_loaded(
         Ok(u0) => u0,
         Err(e) => return (Some(lp), Err(e)),
     };
-    let mut p = lp.problem.p.clone();
-    for (i, name) in lp.problem.param_names.iter().enumerate() {
-        if let Some(x) = overrides.scalars.get(name) {
-            p[i] = *x;
-        }
-    }
     if zero_span {
         return (Some(lp), Ok((vec![(tspan.0, u0)], (0, 0, 0))));
     }
@@ -629,7 +574,7 @@ fn run_loaded(
         .copied()
         .filter(|&t| t > tspan.0)
         .collect();
-    let rc = match landed(&lp.run_config, tspan, &times) {
+    let rc = match landed(&lp.run_config, tspan, &times, lp.timeline.refresh_times()) {
         Ok(rc) => rc,
         Err(e) => return (Some(lp), Err(e)),
     };
@@ -653,7 +598,7 @@ fn run_loaded(
         Err(e) => return (None, Err(e.to_string())),
     };
     spec.history = false;
-    let fwd = if overrides.defaults.is_empty() {
+    let fwd = if overrides.defaults.is_empty() && overrides.states.is_empty() {
         spec.forward(&u0, &p)
     } else {
         spec.forward_with_initial_defaults(&u0, &p)
@@ -694,20 +639,30 @@ fn unset_states(lp: &LoadedPlan<f64>, u0: &[f64]) -> Result<(), String> {
 /// The run configuration `rc` with a fixed macro step short enough to land on
 /// every time of `times` (EarthSciIntegrator spec/run-config.md §5, §8
 /// rule 9), unless its root lands on them itself (a single `leaf` or
-/// `coupled` node). The longest such step no longer than the configured one.
-fn landed(rc: &RunConfig, tspan: (f64, f64), times: &[f64]) -> Result<RunConfig, String> {
+/// `coupled` node). Preserve the original macro-step boundaries, including
+/// any forcing stops that already landed there.
+fn landed(
+    rc: &RunConfig,
+    tspan: (f64, f64),
+    times: &[f64],
+    refresh_times: &[f64],
+) -> Result<RunConfig, String> {
     let mut rc = rc.clone();
+    // Inline tests use their own output times and always start from their own
+    // initial conditions. A simulation's sinks and restart files are separate.
+    rc.output = None;
+    rc.restart = None;
+    rc.adjoint = None;
+    if let Some(hit) = rc.step.as_mut().and_then(|step| step.hit.as_mut()) {
+        hit.retain(|source| !matches!(source.as_str(), "output" | "restart"));
+    }
     let root = &rc.schedule;
     let lands_itself = (root.get("leaf").is_some() || root.get("coupled").is_some())
         && !matches!(root["dt"].as_str(), Some("step" | "accumulated"));
-    let Some(dt) = rc
-        .step
-        .as_ref()
-        .and_then(|s| s.dt.as_ref())
-        .and_then(serde_json::Value::as_f64)
-    else {
+    let Some(dt) = rc.step.as_ref().and_then(|s| s.dt.as_ref()) else {
         return Ok(rc);
     };
+    let dt = parse_duration(dt).map_err(|e| e.to_string())?;
     if lands_itself || dt.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
         return Ok(rc);
     }
@@ -716,14 +671,36 @@ fn landed(rc: &RunConfig, tspan: (f64, f64), times: &[f64]) -> Result<RunConfig,
         let b = tspan.0 + k * d;
         (t - b).abs() <= 100.0 * f64::EPSILON * t.abs().max(b.abs()).max(f64::MIN_POSITIVE)
     };
-    let inner: Vec<f64> = times.iter().copied().filter(|&t| t < tspan.1).collect();
+    let mut inner: Vec<f64> = times
+        .iter()
+        .chain(refresh_times)
+        .copied()
+        .filter(|&t| t > tspan.0 && t < tspan.1)
+        .collect();
+    if let Some(cadence) = rc
+        .step
+        .as_ref()
+        .and_then(|step| step.hit_multiples.as_ref())
+    {
+        let cadence = parse_duration(cadence).map_err(|e| e.to_string())?;
+        // The cadence is measured from model time zero, not the test's start.
+        // Its first two interior stops constrain both its phase and spacing.
+        let first = (tspan.0 / cadence).floor() + 1.0;
+        inner.extend(
+            [first * cadence, (first + 1.0) * cadence]
+                .into_iter()
+                .filter(|&t| t > tspan.0 && t < tspan.1),
+        );
+    }
+    inner.sort_by(f64::total_cmp);
+    inner.dedup();
     if inner.iter().all(|&t| on(dt, t)) {
         return Ok(rc);
     }
-    // The largest step dividing every offset from t0, as the binary64
-    // Euclidean algorithm finds it.
+    // The largest divisor of the configured step and every assertion offset
+    // from t0, as the binary64 Euclidean algorithm finds it.
     let tol = 1e-9 * (tspan.1 - tspan.0).abs();
-    let mut g = 0.0_f64;
+    let mut g = dt;
     for &t in &inner {
         let (mut a, mut b) = (g.max(t - tspan.0), g.min(t - tspan.0));
         while b > tol {
@@ -731,16 +708,15 @@ fn landed(rc: &RunConfig, tspan: (f64, f64), times: &[f64]) -> Result<RunConfig,
         }
         g = a;
     }
-    let d = g / (g / dt).ceil();
-    if d.partial_cmp(&tol) != Some(std::cmp::Ordering::Greater) || !inner.iter().all(|&t| on(d, t))
+    if g.partial_cmp(&tol) != Some(std::cmp::Ordering::Greater) || !inner.iter().all(|&t| on(g, t))
     {
         return Err(format!(
-            "the run configuration's macro step of {dt} s lands on no step that reaches every \
-             assertion time"
+            "cannot shorten the run configuration's macro step of {dt} s to reach every \
+             assertion and required stop while preserving its boundaries"
         ));
     }
     if let Some(step) = rc.step.as_mut() {
-        step.dt = Some(d.into());
+        step.dt = Some(g.into());
     }
     Ok(rc)
 }
@@ -752,7 +728,7 @@ struct Overrides {
     /// is written: the initial state is built with them.
     defaults: serde_json::Map<String, serde_json::Value>,
     /// The scalar parameters, by flattened name.
-    scalars: HashMap<String, f64>,
+    scalars: BTreeMap<String, f64>,
     /// The array parameters, column-major, by flattened name.
     arrays: BTreeMap<String, Vec<f64>>,
     /// The initial conditions, by flattened state name: every cell,
@@ -775,11 +751,6 @@ impl Overrides {
     ) -> Result<Overrides, String> {
         let flat = &model.flat;
         let mut out = Overrides::default();
-        let resolve = |key: &str, known: &dyn Fn(&str) -> bool| -> Option<String> {
-            [format!("{component}.{key}"), key.to_string()]
-                .into_iter()
-                .find(|n| known(n))
-        };
         let extents = |shape: &Option<Vec<String>>| -> Vec<usize> {
             shape
                 .iter()
@@ -787,12 +758,18 @@ impl Overrides {
                 .map(|s| model.index_sets.get(s).copied().unwrap_or(0).max(0) as usize)
                 .collect()
         };
+        let state_keys: Vec<&str> = flat.state_variables.keys().map(String::as_str).collect();
+        let mut states = BTreeMap::new();
         for (key, value) in test.initial_conditions.iter().flatten() {
             let (base, index) = split_index(key)?;
             let name =
-                resolve(base, &|n| flat.state_variables.contains_key(n)).ok_or_else(|| {
+                resolve_override_name(base, component, &state_keys, flat)?.ok_or_else(|| {
                     format!("the initial condition {key} names no state of the integrator's plan")
                 })?;
+            record_override(&mut states, (name, index), key, value);
+        }
+        for ((name, index), claims) in states {
+            let (key, value) = select_override(&name, claims)?;
             let ext = extents(&flat.state_variables[&name].shape);
             match index {
                 None => {
@@ -810,24 +787,28 @@ impl Overrides {
                 }
             }
         }
+        let parameter_keys: Vec<&str> = flat.parameters.keys().map(String::as_str).collect();
+        let mut parameters = BTreeMap::new();
         for (key, value) in test.parameter_overrides.iter().flatten() {
-            let in_model = written.iter().any(|w| &w.key == key);
-            let name = match resolve(key, &|n| flat.parameters.contains_key(n)) {
-                Some(name) => name,
-                None if in_model => continue,
+            match resolve_override_name(key, component, &parameter_keys, flat)? {
+                Some(name) => record_override(&mut parameters, (name, None), key, value),
+                None if written.iter().any(|w| &w.key == key) => {}
                 None => {
                     return Err(format!(
                         "the parameter override {key} names no parameter of the integrator's plan"
                     ));
                 }
-            };
-            if model.used.contains(&name) {
+            }
+        }
+        for ((name, _), claims) in parameters {
+            let (key, value) = select_override(&name, claims)?;
+            if model.data_fed.contains_key(&name) {
                 return Err(format!(
                     "the test sets {key}, which the integrator's plan reads from the model's \
                      data; the integrator backend cannot replace a data-fed parameter"
                 ));
             }
-            if in_model {
+            if written.iter().any(|w| w.key == key) {
                 continue;
             }
             let shape = flat.parameters[&name].shape.clone().unwrap_or_default();
@@ -848,8 +829,97 @@ impl Overrides {
             }
             out.defaults.insert(name, inline_json(value));
         }
+        // Whole-state overrides provide the profile. An explicit element
+        // always wins over the whole profile, regardless of hash-map order.
+        out.states.sort_by_key(|(_, offset, _)| offset.is_some());
         Ok(out)
     }
+}
+
+/// Qualify a component-local key, following the flattening rename when
+/// composition removed its original spelling. Remaining aliases follow the
+/// exact / validated prefix / unique suffix rules in esm-spec §6.6.2.
+fn resolve_override_name(
+    key: &str,
+    component: &str,
+    names: &[&str],
+    flat: &earthsci_ast::FlattenedSystem,
+) -> Result<Option<String>, String> {
+    let scoped = format!("{component}.{key}");
+    for spelling in [&scoped, key] {
+        let name = flat
+            .metadata
+            .merged_variable_renames
+            .get(spelling)
+            .map_or(spelling, String::as_str);
+        if names.contains(&name) {
+            return Ok(Some(name.to_owned()));
+        }
+    }
+
+    let mut suffix = key;
+    while let Some((head, tail)) = suffix.split_once('.') {
+        let namespace = flat.metadata.source_systems.iter().any(|n| n == head)
+            || names.iter().any(|n| {
+                n.rsplit_once('.')
+                    .is_some_and(|(scope, _)| scope.split('.').any(|part| part == head))
+            });
+        if !namespace {
+            break;
+        }
+        if names.contains(&tail) {
+            return Ok(Some(tail.to_owned()));
+        }
+        suffix = tail;
+    }
+
+    let mut matches: Vec<&str> = names
+        .iter()
+        .copied()
+        .filter(|n| n.strip_suffix(key).is_some_and(|head| head.ends_with('.')))
+        .collect();
+    match matches.len() {
+        0 => Ok(None),
+        1 => Ok(Some(matches[0].to_owned())),
+        _ => {
+            matches.sort_unstable();
+            Err(format!(
+                "ambiguous override {key} matches {}",
+                matches.join(", ")
+            ))
+        }
+    }
+}
+
+type OverrideSlot = (String, Option<Vec<usize>>);
+type OverrideClaims<'a> = BTreeMap<&'a str, &'a InlineValue>;
+
+fn record_override<'a>(
+    entries: &mut BTreeMap<OverrideSlot, OverrideClaims<'a>>,
+    slot: OverrideSlot,
+    key: &'a str,
+    value: &'a InlineValue,
+) {
+    entries.entry(slot).or_default().insert(key, value);
+}
+
+/// An exact spelling wins over aliases for the same slot. A profile and a
+/// specific cell are different slots.
+fn select_override<'a>(
+    name: &str,
+    claims: OverrideClaims<'a>,
+) -> Result<(&'a str, &'a InlineValue), String> {
+    let exact: Vec<_> = claims
+        .iter()
+        .filter(|(key, _)| key.split('[').next() == Some(name))
+        .collect();
+    match exact.as_slice() {
+        [entry] => return Ok((*entry.0, *entry.1)),
+        [] if claims.len() == 1 => return Ok(claims.into_iter().next().expect("one override")),
+        _ => {}
+    }
+    let keys = claims.keys().copied().collect::<Vec<_>>().join(", ");
+    Err(format!("override keys {keys} all name {name}"))
 }
 
 /// `u[2,3]` as `("u", Some([2, 3]))`, `u` as `("u", None)`: a test's key
@@ -914,16 +984,6 @@ fn column_major(v: &InlineValue, extents: &[usize]) -> Result<Vec<f64>, String> 
         );
     }
     Ok(out)
-}
-
-/// The 1-based subscripts of element `k` of `shape`, the first index fastest.
-fn cell(mut k: usize, shape: &[usize]) -> String {
-    let mut idx = Vec::with_capacity(shape.len());
-    for &e in shape {
-        idx.push((k % e + 1).to_string());
-        k /= e;
-    }
-    idx.join(",")
 }
 
 /// The values of `test` (in component `component`) the planner needs
@@ -1138,27 +1198,35 @@ mod tests {
         };
         let split = rc(serde_json::json!({"sequence": [{"leaf": "a"}, {"leaf": "b"}]}));
         // The end alone needs no landing: the last macro step ends there.
-        assert_eq!(dt(&landed(&split, (0.0, 30.0), &[30.0]).unwrap()), 3600.0);
         assert_eq!(
-            dt(&landed(&split, (0.0, 7200.0), &[1800.0, 7200.0]).unwrap()),
+            dt(&landed(&split, (0.0, 30.0), &[30.0], &[]).unwrap()),
+            3600.0
+        );
+        assert_eq!(
+            dt(&landed(&split, (0.0, 7200.0), &[1800.0, 7200.0], &[]).unwrap()),
             1800.0
         );
         assert_eq!(
-            dt(&landed(&split, (0.0, 7200.0), &[1200.0, 3000.0, 7200.0]).unwrap()),
+            dt(&landed(&split, (0.0, 7200.0), &[1200.0, 3000.0, 7200.0], &[]).unwrap()),
+            600.0
+        );
+        // A forced split run still has to reach its original forcing stops.
+        assert_eq!(
+            dt(&landed(&split, (0.0, 7200.0), &[2400.0], &[3600.0]).unwrap()),
+            1200.0
+        );
+        // An absolute cadence can have a different phase after replacing t0.
+        let mut phased = split.clone();
+        phased.step.as_mut().unwrap().hit_multiples = Some(1800.into());
+        assert_eq!(
+            dt(&landed(&phased, (600.0, 7200.0), &[3000.0], &[]).unwrap()),
             600.0
         );
         // A root leaf lands on the times inside its macro step.
         let leaf = rc(serde_json::json!({"leaf": "a"}));
         assert_eq!(
-            dt(&landed(&leaf, (0.0, 7200.0), &[1234.5, 7200.0]).unwrap()),
+            dt(&landed(&leaf, (0.0, 7200.0), &[1234.5, 7200.0], &[]).unwrap()),
             3600.0
         );
-    }
-
-    #[test]
-    fn cells_are_one_based_first_index_fastest() {
-        assert_eq!(cell(0, &[2, 3]), "1,1");
-        assert_eq!(cell(1, &[2, 3]), "2,1");
-        assert_eq!(cell(5, &[2, 3]), "2,3");
     }
 }

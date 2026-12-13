@@ -315,7 +315,7 @@ pub(crate) mod integrator {
     /// The run configuration `rc`, after checking it names the document the
     /// command was given: the planner reads the run configuration's `model`,
     /// so a different one would silently integrate another document.
-    fn check_model(rc: &Path, model: &Path) -> Result<PathBuf, String> {
+    pub(crate) fn check_model(rc: &Path, model: &Path) -> Result<PathBuf, String> {
         let text = std::fs::read_to_string(rc).map_err(|e| format!("{}: {e}", rc.display()))?;
         let doc: serde_json::Value =
             serde_json::from_str(&text).map_err(|e| format!("{}: {e}", rc.display()))?;

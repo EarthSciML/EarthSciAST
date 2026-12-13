@@ -271,3 +271,151 @@ fn values_only_the_test_gives_are_written_into_a_copy_to_plan() {
     let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
     assert_eq!(left.len(), 2, "{left:?}");
 }
+
+#[test]
+fn a_parameter_map_allows_state_values_but_refuses_observeds() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = json!({
+        "esm": earthsci_ast::SCHEMA_VERSION,
+        "metadata": {"name": "integrator_parameter_map"},
+        "solver": {"external": "map.run.json"},
+        "models": {"Box": {
+            "variables": {
+                "x": {"type": "unknown", "units": "1", "default": 1.0},
+                "k": {"type": "parameter", "units": "1/s", "default": 1.0},
+                "rate": {"type": "unknown", "units": "1/s"}
+            },
+            "equations": [
+                {"lhs": {"op": "D", "args": ["x"], "wrt": "t"},
+                 "rhs": {"op": "-", "args": ["rate"]}},
+                {"lhs": "rate", "rhs": {"op": "*", "args": ["k", "x"]}}
+            ],
+            "tests": [{
+                "id": "mapped_rate",
+                "time_span": {"start": 0.0, "end": 0.5},
+                "assertions": [
+                    {"variable": "rate", "time": 0.25, "expected": 0.75}
+                ]
+            }, {
+                "id": "direct_state",
+                "time_span": {"start": 0.0, "end": 0.5},
+                "assertions": [
+                    {"variable": "x", "time": 0.25, "expected": 0.75}
+                ]
+            }]
+        }}
+    });
+    let rc = json!({
+        "esm_integrator": "0.1.0",
+        "model": "map.esm",
+        "operators": {
+            "decay": {"select": {"components": "Box"}},
+            "lag": {"map": {"Box.k": "Box.rate"}}
+        },
+        "step": {"dt": 0.25},
+        "schedule": {"sequence": [
+            {"leaf": "decay", "alg": "ForwardEuler", "dt": "step"},
+            {"map": "lag"}
+        ]}
+    });
+    let path = write(dir.path(), "map.esm", &model);
+    write(dir.path(), "map.run.json", &rc);
+
+    // After the first step x = 0.75 and the map sets k = 0.75, so
+    // rate = 0.5625. An observed readout with stale k would falsely pass.
+    let (ok, text) = esm_test(&[path.to_str().unwrap(), "--backend", "integrator"]);
+    assert!(!ok, "{text}");
+    assert_eq!(total(&text), (1, 0, 1), "{text}");
+    assert!(
+        text.contains("updates parameter") && text.contains("Box.k"),
+        "{text}"
+    );
+}
+
+#[test]
+fn an_external_run_configuration_must_name_the_document_under_test() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut doc = decay();
+    doc["solver"] = json!({"external": "wrong.run.json"});
+    let path = write(dir.path(), "decay.esm", &doc);
+    let mut other = decay();
+    other["models"]["D"]["equations"][0]["rhs"] = json!(0);
+    write(dir.path(), "other.esm", &other);
+    let rc = json!({
+        "esm_integrator": "0.1.0",
+        "model": "other.esm",
+        "step": {"dt": 0.5},
+        "schedule": "auto"
+    });
+    write(dir.path(), "wrong.run.json", &rc);
+
+    let (ok, text) = esm_test(&[path.to_str().unwrap(), "--backend", "integrator"]);
+    assert!(!ok, "{text}");
+    assert_eq!(total(&text), (0, 0, 18), "{text}");
+    assert!(
+        text.contains("integrates") && text.contains("other.esm"),
+        "{text}"
+    );
+}
+
+#[test]
+fn an_external_output_and_restart_do_not_change_the_test_samples() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut doc = decay();
+    doc["solver"] = json!({"external": "decay.run.json"});
+    doc["models"]["D"]["tests"]
+        .as_array_mut()
+        .unwrap()
+        .truncate(2);
+    let path = write(dir.path(), "decay.esm", &doc);
+    let rc = json!({
+        "esm_integrator": "0.1.0",
+        "model": "decay.esm",
+        "step": {"dt": 0.5, "hit": ["output", "restart"]},
+        "operators": {"all": {"select": {"locality": ["pointwise"]}}},
+        "schedule": {"leaf": "all", "alg": "auto",
+                     "control": {"reltol": 1e-10, "abstol": 1e-12}},
+        "output": {"stream_only": true, "sinks": [
+            {"path": "out.zarr", "variables": ["D.x"], "saveat": 0.5}
+        ]},
+        "restart": {"path": "checkpoints", "every": 0.5}
+    });
+    write(dir.path(), "decay.run.json", &rc);
+
+    let (ok, text) = esm_test(&[path.to_str().unwrap(), "--backend", "integrator"]);
+    assert!(ok, "{text}");
+    assert_eq!(total(&text), (12, 0, 0), "{text}");
+    assert!(!dir.path().join("out.zarr").exists());
+    assert!(!dir.path().join("checkpoints").exists());
+}
+
+#[test]
+fn an_initial_cell_override_wins_over_the_array_profile() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut doc = unset_rates();
+    let tests = doc["models"]["R"]["tests"].as_array_mut().unwrap();
+    tests.truncate(1);
+    let test = &mut tests[0];
+    test["initial_conditions"]["c[2]"] = json!(12);
+    test["assertions"] = json!([
+        {"variable": "c[1]", "time": 0.0, "expected": 0.5},
+        {"variable": "c[2]", "time": 0.0, "expected": 12.0},
+        {"variable": "c[2]", "time": 0.5, "expected": 13.0}
+    ]);
+    let path = write(dir.path(), "rates.esm", &doc);
+
+    let (ok, text) = esm_test(&[path.to_str().unwrap(), "--backend", "integrator"]);
+    assert!(ok, "{text}");
+    assert_eq!(total(&text), (3, 0, 0), "{text}");
+}
+
+#[test]
+fn a_local_initial_condition_and_assertion_follow_the_merge_rename() {
+    let fixture = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../tests/conformance/merged_rename_reach/fixtures/inline_test_names_the_merged_away_state.esm"
+    );
+    let (ok, text) = esm_test(&[fixture, "--backend", "integrator"]);
+    assert!(ok, "{text}");
+    assert_eq!(total(&text), (1, 0, 0), "{text}");
+}

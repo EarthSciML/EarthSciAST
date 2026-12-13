@@ -1,0 +1,20 @@
+{
+  "esm_integrator": "0.1.0",
+  "description": "Runs ic_param_override_rank3.esm with lon and lat as horizontal axes and lev as the vertical axis. Apply the inline test parameter override before building the model to check its assertions.",
+  "model": "ic_param_override_rank3.esm",
+  "axes": {
+    "horizontal": [
+      "lon",
+      "lat"
+    ],
+    "vertical": "lev"
+  },
+  "time": {
+    "start": 0,
+    "duration": "1 s"
+  },
+  "step": {
+    "dt": 1
+  },
+  "schedule": "auto"
+}

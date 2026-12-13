@@ -196,6 +196,38 @@ fn the_callback_result_is_what_the_assertions_judge() {
 }
 
 #[test]
+fn assertions_outside_the_span_are_refused_even_with_matching_samples() {
+    let mut doc = decay_doc();
+    doc["models"]["M"]["tests"] = json!([{
+        "id": "time",
+        "time_span": {"start": 0.0, "end": 1.0},
+        "assertions": [
+            {"expression": "t", "time": -1.0, "expected": -1.0},
+            {"expression": "t", "time": 0.5, "expected": 0.5},
+            {"expression": "t", "time": 2.0, "expected": 2.0}
+        ]
+    }]);
+    let file = load_string(&doc.to_string()).expect("doc loads");
+    let extra_samples: Arc<ExternalSolve> = Arc::new(|req: &ExternalSolveRequest<'_>| {
+        assert_eq!(req.opts.saveat.as_deref(), Some(&[0.5][..]));
+        solution_from_states(req.prob, req.opts, vec![-1.0, 0.5, 2.0], vec![vec![1.0; 3]])
+            .map_err(|e| e.to_string())
+    });
+
+    for external in [None, Some(extra_samples)] {
+        let results = run(&file, external);
+        assert_eq!(results.len(), 3);
+        for r in [&results[0], &results[2]] {
+            assert!(!r.passed);
+            assert_eq!(r.actual, None);
+            assert!(r.message.contains("outside the declared span"), "{r:?}");
+        }
+        assert!(results[1].passed, "{:?}", results[1]);
+        assert_eq!(results[1].actual, Some(0.5));
+    }
+}
+
+#[test]
 fn a_callback_error_fails_every_assertion_of_its_test() {
     let file = load_string(&decay_doc().to_string()).expect("doc loads");
     let failing: Arc<ExternalSolve> = Arc::new(|req: &ExternalSolveRequest<'_>| {
@@ -331,6 +363,35 @@ fn solution_from_states_appends_the_rows_solve_does() {
     for (name, field) in &solved_insp.setup_arrays {
         assert_eq!(&rebuilt_insp.setup_arrays[name], field, "{name}");
     }
+}
+
+#[test]
+fn solution_from_states_accepts_a_rounded_float32_output_time() {
+    let mut doc = decay_doc();
+    doc["domain"] = json!({"element_type": "Float32"});
+    let file = load_string(&doc.to_string()).expect("doc loads");
+    let start = 0.4999999999;
+    let prob = problem(&file, (start, 1.0));
+    let opts = SolveOptions {
+        saveat: Some(vec![start, 1.0]),
+        ..Default::default()
+    };
+    let solved = solve(&prob, &opts).expect("solve");
+    assert!(solved.retcode.is_success());
+    // The initial sample is reported on the Float32 clock.
+    assert_eq!(solved.time, vec![0.5, 1.0]);
+
+    let n = prob.state_variable_names().len();
+    let rebuilt = solution_from_states(
+        &prob,
+        &opts,
+        solved.time.clone(),
+        solved.state[..n].to_vec(),
+    )
+    .expect("solution_from_states");
+    assert_eq!(rebuilt.time, solved.time);
+    assert_eq!(rebuilt.state, solved.state);
+    assert_eq!(rebuilt.state_variable_names, solved.state_variable_names);
 }
 
 #[test]

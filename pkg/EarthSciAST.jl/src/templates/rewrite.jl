@@ -1437,8 +1437,55 @@ Throws [`ExpressionTemplateError`](@ref) on any of:
   esm-spec §9.7.3)
 - the `match`-rule fixpoint fails to converge within `MAX_REWRITE_PASSES`
 - declaration is malformed (params missing, body missing, etc.)
+
+The returned tree carries no private load-provenance key: the fixed unit
+expression a materialized `partial` / `integral` rule keeps for the unit
+checker (`__esm_fixed_units`, `_match_stripped`) is removed, as every writer
+removes it (the schema's `ExpressionTemplate` admits no additional property).
+The load path, which reads it, calls `_lower_expression_templates_kept`.
 """
 function lower_expression_templates(raw_data)
+    loaded = _lower_expression_templates_kept(raw_data)
+    # The no-machinery fast path returns its input by identity, and wrote no key.
+    loaded === raw_data && return loaded
+    return _strip_fixed_units(loaded)
+end
+
+# Walk only the document and component registries. A declaration name or a
+# key in free-form metadata can use the same spelling as the private field.
+function _strip_fixed_units(node)
+    return _map_lowered_fields(node) do key, value
+        if key == "operators"
+            return _without_private_keys(value)
+        elseif key in ("models", "reaction_systems", "subsystems")
+            return _map_lowered_fields(value) do _, component
+                _strip_fixed_units(component)
+            end
+        end
+        return value
+    end
+end
+
+# Keep an untouched object shared and copy only when a field changes.
+function _map_lowered_fields(f, node)
+    _is_object(node) || return node
+    out = node
+    for (k, v) in pairs(node)
+        key = string(k)
+        updated = f(key, v)
+        updated === v && continue
+        if out === node
+            out = OrderedDict{String, Any}(string(name) => value for (name, value) in pairs(node))
+        end
+        out[key] = updated
+    end
+    return out
+end
+
+# [`lower_expression_templates`](@ref) keeping each materialized rule's private
+# fixed unit expression (`_FIXED_UNITS_KEY`) on the returned tree: the load and
+# mount paths, whose unit checker and mounting document read it.
+function _lower_expression_templates_kept(raw_data)
     # Old spellings (esm-spec §9.6.12) when the caller skipped the wire boundary.
     raw_data = _wire_old_spellings(raw_data)
     reject_expression_templates_pre_v04(raw_data)

@@ -2009,36 +2009,11 @@ fn time_pinned_assertion(
 /// asserted times that lie inside the declared span, plus the span's own
 /// endpoints.
 ///
-/// esm-spec §6.6.3 constrains an assertion's `time` to
-/// `[time_span.start, time_span.end]`. An INTEGRATED document enforces that
-/// incidentally — the trajectory stops at the span's end, so an assertion past
-/// it reports `no saved state at t=… (nearest …)` — and Python's runner, which
-/// samples a dense grid over the span, reports the same for a static document.
-/// A static evaluation has no such boundary of its own: evaluating the observed
-/// graph at whatever number the assertion names would answer `t = 100` on a
-/// span of `[0, 1]` and report a PASS, which is the plausible-wrong-number
-/// outcome issue #406 is about reached one road further on, and it would put
-/// this binding on a different verdict from Python for one document.
-///
-/// The span's endpoints are kept whatever the assertions say, for two reasons:
-/// the refusal then names the span (`nearest 1`) instead of an empty
-/// trajectory, and a test whose assertions are ALL out of span — or which has
-/// no assertions at all — still produces a well-formed evaluation rather than
-/// falling through to the integrator this function exists to keep a state-free
-/// document away from.
+/// Including the endpoints gives even a test without in-span assertions a
+/// well-formed static trajectory.
 fn static_evaluation_times(saveat: &[f64], start: f64, end: f64) -> Vec<f64> {
-    let (lo, hi) = if start <= end {
-        (start, end)
-    } else {
-        (end, start)
-    };
-    let mut out: Vec<f64> = saveat
-        .iter()
-        .copied()
-        .filter(|t| *t >= lo && *t <= hi)
-        .collect();
-    out.push(lo);
-    out.push(hi);
+    let mut out = saveat.to_vec();
+    out.extend([start, end]);
     out.sort_by(f64::total_cmp);
     out.dedup();
     out
@@ -2860,7 +2835,16 @@ fn run_component_tests(
             continue;
         }
 
-        let mut times: Vec<f64> = t.assertions.iter().map(|a| a.time).collect();
+        // §6.6.3 limits assertions to the test span, independently of which
+        // backend supplies the trajectory.
+        let (start, end) = (t.time_span.start, t.time_span.end);
+        let span = start.min(end)..=start.max(end);
+        let mut times: Vec<f64> = t
+            .assertions
+            .iter()
+            .map(|a| a.time)
+            .filter(|time| span.contains(time))
+            .collect();
         times.sort_by(f64::total_cmp);
         times.dedup();
         let mut run_opts = opts.clone();
@@ -2936,12 +2920,7 @@ fn run_component_tests(
                 // `unsupported_construct` vocabulary §9.6.6 asks for) and a
                 // forced right-hand side over an empty state vector reaches the
                 // integrator rather than reporting `NotDynamic`.
-                // Restricted to the declared span (esm-spec §6.6.3): a static
-                // evaluation would otherwise answer an assertion at a time the
-                // document never covers, which no integrating path admits and
-                // Python's runner refuses.
-                let static_times =
-                    static_evaluation_times(&saveat, t.time_span.start, t.time_span.end);
+                let static_times = static_evaluation_times(&saveat, start, end);
                 // A value a time-varying source's record at `tspan.0` decided
                 // is the answer there only, whichever arm below would read it.
                 let pinned = time_pinned_assertion(run_file, model_name, t, prob.time_pinned());
@@ -3077,6 +3056,12 @@ fn run_component_tests(
                 resolve_tolerance(tolerance, t.tolerance.as_ref(), a.tolerance.as_ref());
             let outcome = match &sim {
                 Err(msg) => Err(msg.clone()),
+                Ok(_) if !span.contains(&a.time) => Err(format!(
+                    "assertion evaluation failed: no saved state at t={} (outside the declared span [{}, {}])",
+                    a.time,
+                    span.start(),
+                    span.end()
+                )),
                 Ok(sol) => {
                     eval_assertion(sol, a, model_name, run_index_sets, &insp, base_dir, &view)
                         .map_err(|msg| format!("assertion evaluation failed: {msg}"))
@@ -3345,7 +3330,7 @@ pub struct ExternalSolveRequest<'a> {
     /// test's `time_span`.
     pub prob: &'a EsmProblem,
     /// The solve options: the caller's [`InlineTestOptions::solve`] with
-    /// `saveat` set to exactly the test's assertion times (sorted, without
+    /// `saveat` set to the test's in-span assertion times (sorted, without
     /// duplicates), and `output_observed` extended with the array observeds
     /// the assertions read.
     pub opts: &'a SolveOptions,

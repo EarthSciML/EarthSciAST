@@ -623,6 +623,32 @@ def test_a_fired_partial_rule_is_held_to_partials_fixed_unit():
     assert "__esm_" not in emitted
 
 
+def test_public_lowering_strips_fixed_unit_provenance_from_operator_declarations():
+    path = _p("partial_wrt_param_instance", "fixture.esm")
+    with open(path, encoding="utf-8") as f:
+        raw = json.load(f)
+    key = "__esm_fixed_units"
+    raw["metadata"]["x_esd"] = {key: "authored metadata"}
+    model = raw["models"]["m"]
+    model["operators"][key] = {"params": [], "body": "k"}
+    model["equations"][0]["rhs"]["args"][1] = {
+        "op": "apply_operator",
+        "name": key,
+        "args": [],
+        "bindings": {},
+    }
+    resolved = resolve_template_machinery(raw, os.path.dirname(path))
+
+    out = lower_expression_templates(raw if resolved is None else resolved)
+    lowered = out["models"]["m"]
+    operators = lowered["operators"]
+    assert operators["central_x"]["reference_only"] is True
+    assert all(key not in decl for decl in operators.values())
+    assert operators[key]["body"] == "k"
+    assert lowered["equations"][0]["rhs"]["args"][1]["name"] == key
+    assert out["metadata"]["x_esd"][key] == "authored metadata"
+
+
 def test_a_library_with_an_empty_operators_block_is_valid_and_round_trips():
     """An operator-library file's ``operators`` MAY be empty (esm 2.4.0):
     lib/vector_calculus.esm only documents operator names. It is a library,

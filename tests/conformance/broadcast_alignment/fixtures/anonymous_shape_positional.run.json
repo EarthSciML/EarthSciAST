@@ -1,0 +1,20 @@
+{
+  "esm_integrator": "0.1.0",
+  "description": "Runs anonymous_shape_positional.esm with lon and lat as horizontal axes and lev as the vertical axis.",
+  "model": "anonymous_shape_positional.esm",
+  "axes": {
+    "horizontal": [
+      "lon",
+      "lat"
+    ],
+    "vertical": "lev"
+  },
+  "time": {
+    "start": 0,
+    "duration": "1 s"
+  },
+  "step": {
+    "dt": 1
+  },
+  "schedule": "auto"
+}

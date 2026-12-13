@@ -99,29 +99,32 @@ integrator; a document with nothing to integrate is evaluated by
   are kept, even when they are looser than the test tolerances. When a fixed
   `step.dt` does not land on an assertion time inside the span, and the
   schedule's root does not land on it itself, the macro step is shortened to
-  the longest step that does. A document with no run configuration is planned
+  a common divisor of the original step and the required time offsets.
+  Inline tests sample in memory and start from each test's initial conditions,
+  leaving the run configuration's output and restart destinations alone.
+  A document with no run configuration is planned
   with one adaptive leaf over every term (a `coupled` node when it has
   algebraic equations) at the test tolerances (`--reltol`, `--abstol`, the
   document's `solver` block, else `1e-10` and `1e-14`), so nothing is split.
-- **Overrides.** A test's `initial_conditions` and `parameter_overrides` are
-  not written into the document. Its initial state is the integrator's own,
-  built with the test's values as the variables' defaults (`ic` equations
-  evaluated with them), its scalar parameters go in the parameter vector the
-  run is given, and array parameters in the documents' run-time slots. One
-  plan serves every test of a document over the same interval. A state with no
-  `default` takes its value from the test. A parameter the integrator's
-  documents bake into their build, such as one a join key reads, cannot be
-  set this way and the test is refused; so is an override of a data-fed
-  parameter.
-- **Observeds** are read from the integrator's states by the planner's
-  observed program, or by `earthsci-ast` when that program cannot serve (a
-  model that reads data, an array parameter override).
+- **Overrides.** Tests over the same interval normally share a plan. The
+  integrator builds the initial state with the test's values as defaults
+  when evaluating `ic` equations, then applies explicit initial conditions.
+  Scalar parameters use the run's parameter vector, and array parameters use
+  the documents' runtime slots. If a whole state or shaped parameter has no
+  declared default, the test's value can supply it in a temporary document
+  copy. The CLI refuses overrides of data-fed parameters and changes to
+  parameters the AST build has baked in, such as one a join key reads.
+- **Observeds** are read from the integrator's states by the shared
+  `earthsci-ast` readout. When a schedule's map updates a parameter, tests can
+  still check direct state values. Other assertions after the initial time
+  are refused because the integrator's trajectory carries states only.
 - `--solver` picks diffsol's method and is refused with the integrator.
 
 A test that injects a discretization (`operator_imports`) is planned from a
 copy of the document the runner derived for it, written beside the source
-file while the test runs. Such a test is refused when the document names its
-own run configuration, which names the source file back.
+file while the test runs. When the document names a run configuration, the
+test uses a temporary copy of that configuration pointing to the derived
+document.
 
 ### Planning and running separately: `esm plan` and `esm run`
 
