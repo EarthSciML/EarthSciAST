@@ -274,11 +274,17 @@ impl<'m> TapeBuilder<'m> {
             Expr::Operator(r) if self.reference_to_whole_makearray(r, bx) => {
                 self.lower_call_wholesale(r)?
             }
-            // Index reads materialized FAQ arrays by position, regardless of
-            // where their loop coordinates start (the interpreter's eval_faq).
+            // Index reads materialized producer arrays by position, including
+            // a FAQ reached through one or more operator references.
             // Clipped tile ranges keep their global coordinates and subscripts.
-            Expr::Operator(faq)
-                if !self.faq_subscripts_are_global && crate::faq::is_faq_op(&faq.op) =>
+            Expr::Operator(producer)
+                if !self.faq_subscripts_are_global
+                    && (crate::faq::is_faq_op(&producer.op)
+                        || self.ops.is_some_and(|ops| {
+                            crate::simulate_array::compile::reference_is_array_producer(
+                                producer, ops,
+                            )
+                        })) =>
             {
                 let value = self.lower_expr(&node.args[0], bx)?;
                 self.reorigin_to_one(value)

@@ -223,6 +223,8 @@ mod native_interpreter_stencil_agreement;
 mod native_lazy_shapes;
 #[path = "native_model_shapes_conformance.rs"]
 mod native_model_shapes_conformance;
+#[path = "native_reference_rhs.rs"]
+mod native_reference_rhs;
 #[path = "nonadvancing_run_skips_the_solver.rs"]
 mod nonadvancing_run_skips_the_solver;
 #[path = "observed_cone.rs"]
