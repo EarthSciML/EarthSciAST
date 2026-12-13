@@ -62,7 +62,7 @@ function EarthSciAST._earthsci_integrator_solve(::EarthSciIntegratorAlg, r::_Inl
         # The test's initial state, as `esm_problem` resolved it: its
         # `initial_conditions`, the caller's seeds, and every default.
         for (i, j) in enumerate(dofs)
-            run.u0[j] = prob.u0[i]
+            j > 0 && (run.u0[j] = prob.u0[i])
         end
         for (k, v) in p_scalar
             haskey(bake, k) && continue
@@ -77,7 +77,11 @@ function EarthSciAST._earthsci_integrator_solve(::EarthSciIntegratorAlg, r::_Inl
         run.retcode == "Success" ||
             return _SampledStates(Float64[], Vector{Float64}[], Symbol(run.retcode), run.failure)
         ts = Float64[t for (t, _) in run.outputs]
-        us = Vector{Float64}[u[dofs] for (_, u) in run.outputs]
+        # An element the plan does not hold keeps its initial value, which
+        # `_check_unwritten_states` has checked is right.
+        us = Vector{Float64}[
+            Float64[j > 0 ? u[j] : prob.u0[i] for (i, j) in enumerate(dofs)] for (_, u) in run.outputs
+        ]
         return _SampledStates(ts, us, :Success)
     finally
         foreach(f -> rm(f; force = true), scratch)
@@ -85,8 +89,8 @@ function EarthSciAST._earthsci_integrator_solve(::EarthSciIntegratorAlg, r::_Inl
     end
 end
 
-# A state no operator of the plan writes stays at its initial value in the
-# run. That is right only when its right-hand side is zero; when the problem
+# A state no operator of the plan writes, or that the plan does not hold at
+# all, stays at its initial value in the run. That is right only when its right-hand side is zero; when the problem
 # says otherwise, the plan has missed an equation, and its numbers would be
 # wrong rather than absent. Refuse instead, checked at the initial state.
 function _check_unwritten_states(prob::EsmProblem, pp, dofs)
@@ -99,14 +103,14 @@ function _check_unwritten_states(prob::EsmProblem, pp, dofs)
     for (name, i) in prob.var_map
         1 <= i <= length(dofs) || continue
         stem = String(first(split(String(name), '[')))
-        stem in written && continue
+        dofs[i] > 0 && stem in written && continue
         if !evaluated
             prob.f!(du, copy(prob.u0), prob.p, prob.tspan[1])
             evaluated = true
         end
         du[i] == 0 || throw(
             SimulateError(
-                "EarthSciIntegratorAlg: no operator of EarthSciIntegrator's plan advances the state " *
+                "EarthSciIntegratorAlg: nothing in EarthSciIntegrator's plan advances the state " *
                     "$name, whose right-hand side is $(du[i]) at the start; the plan has missed its equation",
                 ERROR_CODES.INVALID_ARGUMENT
             )
@@ -170,7 +174,14 @@ function _run_config_path(file)
     )
     path = _percent_decode(chopprefix(loc, "file://"))
     # `file:///C:/…`: a drive path keeps no leading slash.
-    return occursin(r"^/[A-Za-z]:/", path) ? path[2:end] : path
+    occursin(r"^/[A-Za-z]:/", path) && (path = path[2:end])
+    isfile(path) || throw(
+        SimulateError(
+            "EarthSciIntegratorAlg: the run configuration solver.external names, $path, does not exist",
+            ERROR_CODES.INVALID_ARGUMENT
+        )
+    )
+    return path
 end
 
 function _percent_decode(s::AbstractString)
@@ -295,29 +306,24 @@ _row_major(v::AbstractArray) = [_row_major(selectdim(v, 1, i)) for i in axes(v, 
 
 # The DOF of the integrator's state that each element of `prob`'s state is,
 # matched by element name (both name an element `x` or `x[i,j]`), in the
-# problem's layout.
+# problem's layout; 0 for an element the plan does not hold (a state no
+# equation changes, such as a species no reaction touches). Every element the
+# plan holds must be one of the problem's.
 function _state_dofs(prob::EsmProblem, pp)
-    names = pp.layout.names
-    length(names) == length(prob.u0) || throw(
-        SimulateError(
-            "EarthSciIntegratorAlg: the problem has $(length(prob.u0)) state elements and " *
-                "EarthSciIntegrator's plan $(length(names)); its results cannot be matched to the problem's",
-            ERROR_CODES.INVALID_ARGUMENT
-        )
-    )
-    at = Dict{String, Int}(n => j for (j, n) in enumerate(names))
+    at = Dict{String, Int}(n => j for (j, n) in enumerate(pp.layout.names))
     dofs = zeros(Int, length(prob.u0))
     for (name, i) in prob.var_map
         1 <= i <= length(dofs) || continue
-        j = get(at, String(name), nothing)
-        j === nothing && throw(
-            SimulateError(
-                "EarthSciIntegratorAlg: the state element $name is not in EarthSciIntegrator's plan",
-                ERROR_CODES.INVALID_ARGUMENT
-            )
-        )
-        dofs[i] = j
+        dofs[i] = get(at, String(name), 0)
     end
+    held = count(>(0), dofs)
+    held == length(at) || throw(
+        SimulateError(
+            "EarthSciIntegratorAlg: EarthSciIntegrator's plan has $(length(at)) state elements, " *
+                "of which $held are the problem's; its results cannot be matched to the problem's",
+            ERROR_CODES.INVALID_ARGUMENT
+        )
+    )
     return dofs
 end
 

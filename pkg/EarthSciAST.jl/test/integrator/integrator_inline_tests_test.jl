@@ -23,6 +23,8 @@ _it_assert(var, time, expected) =
     Dict{String, Any}("variable" => var, "time" => time, "expected" => expected)
 
 # dx/dt = -k x, x(0) = x0, with the observed y = 2 x: x(t) = x0 exp(-k t).
+# z is a state no equation changes (dz/dt = 0), which EarthSciIntegrator's
+# plan does not hold; it keeps its initial value.
 function _it_decay_doc(tests; solver = nothing)
     doc = Dict{String, Any}(
         "esm" => EarthSciAST.SCHEMA_VERSION,
@@ -33,9 +35,11 @@ function _it_decay_doc(tests; solver = nothing)
                     "x" => _it_var("unknown", 1.0),
                     "k" => _it_var("parameter", 1.0; units = "1/s"),
                     "y" => Dict{String, Any}("type" => "unknown", "units" => "1"),
+                    "z" => _it_var("unknown", 7.0),
                 ),
                 "equations" => Any[
                     Dict{String, Any}("lhs" => _it_D("x"), "rhs" => _it_op("-", _it_op("*", "k", "x"))),
+                    Dict{String, Any}("lhs" => _it_D("z"), "rhs" => 0),
                     Dict{String, Any}("lhs" => "y", "rhs" => _it_op("*", 2, "x")),
                 ],
                 "tolerance" => Dict{String, Any}("rel" => 1.0e-6),
@@ -65,6 +69,7 @@ _it_rows(results, id) = filter(r -> r.test_id == id, results)
                 _it_assert("x", 1.0, exp(-1.0)),
                 _it_assert("x", 2.0, exp(-2.0)),
                 _it_assert("y", 1.0, 2 * exp(-1.0)),
+                _it_assert("z", 2.0, 7.0),
             ],
         ),
         Dict{String, Any}(
@@ -90,7 +95,7 @@ _it_rows(results, id) = filter(r -> r.test_id == id, results)
 
     @testset "states and observeds at the assertion times" begin
         results = run_inline_tests(path; alg = _IT_ALG, reltol = 1.0e-10, abstol = 1.0e-12)
-        @test length(results) == 7
+        @test length(results) == 8
         for id in ("default", "overrides", "zero_span")
             rows = _it_rows(results, id)
             @test !isempty(rows)
@@ -121,13 +126,13 @@ _it_rows(results, id) = filter(r -> r.test_id == id, results)
             options_for = _ -> InlineTestOptions(alg = _IT_ALG)
         )
         @test only(_it_rows(results, "wrong")).actual ≈ exp(-1.0) rtol = 1.0e-5
-        @test count(r -> r.status == PASS, results) == 6
+        @test count(r -> r.status == PASS, results) == 7
     end
 
     @testset "an in-memory document" begin
         file = EarthSciAST.load_path(path)
         results = run_inline_tests(file; alg = _IT_ALG)
-        @test count(r -> r.status == PASS, results) == 6
+        @test count(r -> r.status == PASS, results) == 7
         # The temporary copy went in a directory of its own, not beside a source.
         @test sort(readdir(dir)) == ["decay.esm"]
     end
