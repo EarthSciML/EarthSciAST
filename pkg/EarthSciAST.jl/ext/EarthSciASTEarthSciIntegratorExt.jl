@@ -34,11 +34,19 @@ function EarthSciAST._earthsci_integrator_solve(::EarthSciIntegratorAlg, r::_Inl
     work = mktempdir()
     scratch = String[]
     try
+        raw = _raw_document(r)
         # Pass 1: every scalar parameter override goes through the run's
         # parameter vector; the rest (inline array data) is written into a
-        # copy of the document as the variable's default.
+        # copy of the document as the variable's default. So is a test's
+        # initial condition for an unknown the document gives no default,
+        # without which EarthSciIntegrator's build has no starting value; the
+        # run starts from the problem's initial state either way.
         bake = Dict{String, Any}(k => v for (k, v) in r.parameter_overrides if !haskey(p_scalar, k))
-        run, pp = _planned_run(r, bake, tspan, times, joinpath(work, "1"), scratch)
+        for (k, v) in r.initial_conditions
+            var = _variable_entry(raw, r.model_name, String(k))
+            var === nothing || haskey(var, "default") || (bake[String(k)] = v)
+        end
+        run, pp = _planned_run(r, raw, bake, tspan, times, joinpath(work, "1"), scratch)
         unmatched = [k for k in keys(p_scalar) if _parameter_index(pp.prob.pnames, k) === nothing]
         if !isempty(unmatched)
             # Pass 2: a parameter the plan does not read from its parameter
@@ -47,7 +55,7 @@ function EarthSciAST._earthsci_integrator_solve(::EarthSciIntegratorAlg, r::_Inl
             for k in unmatched
                 bake[k] = r.parameter_overrides[k]
             end
-            run, pp = _planned_run(r, bake, tspan, times, joinpath(work, "2"), scratch)
+            run, pp = _planned_run(r, raw, bake, tspan, times, joinpath(work, "2"), scratch)
         end
         dofs = _state_dofs(prob, pp)
         _check_unwritten_states(prob, pp, dofs)
@@ -136,12 +144,12 @@ end
 # overrides `bake` into a temporary copy of the document when there are any or
 # the test needs a document of its own. Files written outside `dir` are pushed
 # to `scratch`, for the caller to remove once the run is over.
-function _planned_run(r::_InlineTestSolve, bake, tspan, times, dir, scratch)
+function _planned_run(r::_InlineTestSolve, raw, bake, tspan, times, dir, scratch)
     mkpath(dir)
     model = r.source === nothing ? nothing : abspath(r.source)
     external = _run_config_path(r.file)
     if model === nothing || !isempty(bake) || _needs_document(r)
-        model, external = _scratch_documents(r, bake, external, dir, scratch)
+        model, external = _scratch_documents(r, raw, bake, external, dir, scratch)
     end
     draft = external === nothing ? _default_plan(r, model, tspan, dir) :
         ESI.plan(external; tspan)
@@ -204,27 +212,36 @@ function _default_plan(r::_InlineTestSolve, model, tspan, dir)
     return ESI.plan(_write_json(joinpath(dir, "test.run.json"), config(node)); tspan)
 end
 
-# Write the document test `r` runs, with `bake` written in as defaults, beside
-# its source (so its relative references resolve), and, when the document
-# names a run configuration, a copy of that beside it naming the new document.
-# Returns the two paths (`nothing` for the second when there is no run
-# configuration) and records them in `scratch` for removal.
-function _scratch_documents(r::_InlineTestSolve, bake, external, dir, scratch)
+# The document test `r` runs, as the JSON EarthSciIntegrator will read: the
+# source as written, with the test's discretization injected (esm-spec
+# §9.7.10) when it has one; the loaded document when there is no source.
+function _raw_document(r::_InlineTestSolve)
     src = r.source
-    raw = isempty(r.test.expression_template_imports) ?
-        (
-            src === nothing ? EarthSciAST.serialize_esm_file(r.file) :
-            EarthSciAST._to_native_json(EarthSciAST._parse_document_text(read(src, String), src))
-        ) :
-        EarthSciAST._ephemeral_injected_document(r.file, src, r.model_name, r.test.expression_template_imports)
+    isempty(r.test.expression_template_imports) || return EarthSciAST._ephemeral_injected_document(
+        r.file, src, r.model_name, r.test.expression_template_imports
+    )
+    src === nothing && return EarthSciAST.serialize_esm_file(r.file)
+    return EarthSciAST._to_native_json(EarthSciAST._parse_document_text(read(src, String), src))
+end
+
+# Write the raw document `raw` with `bake` written in as defaults, beside its
+# source (so its relative references resolve), and, when the document names a
+# run configuration, a copy of that beside it naming the new document. Returns
+# the two paths (`nothing` for the second when there is no run configuration)
+# and records them in `scratch` for removal.
+function _scratch_documents(r::_InlineTestSolve, raw, bake, external, dir, scratch)
+    src = r.source
+    raw = deepcopy(raw)
     for (k, v) in bake
-        _bake_default!(raw, r.model_name, String(k), v) || throw(
+        var = _variable_entry(raw, r.model_name, String(k))
+        var === nothing && throw(
             SimulateError(
                 "EarthSciIntegratorAlg: cannot apply the override '$k' to EarthSciIntegrator's " *
                     "run: it is not in the run's parameter vector and names no variable of the document",
                 ERROR_CODES.INVALID_ARGUMENT
             )
         )
+        var["default"] = _row_major(v)
     end
     stem = ".esm-integrator-test-$(getpid())-$(basename(dir))-$(basename(tempname()))"
     home = src === nothing ? dir : dirname(abspath(src))
@@ -243,11 +260,11 @@ end
 
 _write_json(path, data) = (write(path, JSON3.write(data)); path)
 
-# Set the `default` of the variable `key` names in the raw document `doc` to
-# `v`: `x` or `sub.x` under component `owner`, or `C.x` under top-level
-# component `C`. Whether there was one.
-function _bake_default!(doc, owner::AbstractString, key::AbstractString, v)
-    occursin('[', key) && return false
+# The entry of the variable `key` names in the raw document `doc`: `x` or
+# `sub.x` under component `owner`, or `C.x` under top-level component `C`;
+# `nothing` when there is none.
+function _variable_entry(doc, owner::AbstractString, key::AbstractString)
+    occursin('[', key) && return nothing
     parts = split(key, '.')
     name = String(last(parts))
     path = String.(parts[1:(end - 1)])
@@ -264,12 +281,10 @@ function _bake_default!(doc, owner::AbstractString, key::AbstractString, v)
         node isa AbstractDict || continue
         for slot in slots
             var = get(get(node, slot, Dict()), name, nothing)
-            var isa AbstractDict || continue
-            var["default"] = _row_major(v)
-            return true
+            var isa AbstractDict && return var
         end
     end
-    return false
+    return nothing
 end
 
 # Inline array data back in the authored row-major nesting (the runner holds

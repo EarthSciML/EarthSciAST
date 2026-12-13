@@ -151,6 +151,25 @@ _it_rows(results, id) = filter(r -> r.test_id == id, results)
         rm(p)
     end
 
+    @testset "an unknown with no default, started by the test" begin
+        tests_nd = Any[
+            Dict{String, Any}(
+                "id" => "no_default",
+                "time_span" => Dict("start" => 0.0, "end" => 1.0),
+                "initial_conditions" => Dict("x" => 2.0),
+                "assertions" => Any[_it_assert("x", 1.0, 2 * exp(-1.0))],
+            ),
+        ]
+        doc = _it_decay_doc(tests_nd)
+        delete!(doc["models"]["Decay"]["variables"]["x"], "default")
+        p = _it_write(dir, "no_default.esm", doc)
+        result = only(run_inline_tests(p; alg = _IT_ALG))
+        @test result.status == PASS
+        @test result.actual ≈ 2 * exp(-1.0) rtol = 1.0e-5
+        rm(p)
+        @test !any(startswith(".esm-integrator-test"), readdir(dir))
+    end
+
     @testset "solver.external names the run configuration" begin
         ext_dir = mktempdir()
         tests_ext = Any[
