@@ -15,7 +15,7 @@ use crate::inspect::{
     run_stoich, run_units, run_validate, run_validate_fixtures,
 };
 use crate::simulate::run_simulate;
-#[cfg(feature = "diffsol")]
+#[cfg(any(feature = "diffsol", feature = "integrator"))]
 use crate::test_cmd::run_test;
 
 // === Exit discipline =======================================================
@@ -45,12 +45,14 @@ pub(crate) fn fail(message: impl Into<String>) -> Box<dyn std::error::Error> {
     })
 }
 
-/// The refusal of a command that runs on diffsol only, in a build without it.
-#[cfg(not(feature = "diffsol"))]
-pub(crate) fn needs_diffsol(command: &str) -> Box<dyn std::error::Error> {
+/// The refusal of a command that integrates, in a build with no time
+/// integrator.
+#[cfg(not(any(feature = "diffsol", feature = "integrator")))]
+pub(crate) fn needs_time_integrator(command: &str) -> Box<dyn std::error::Error> {
     fail(format!(
-        "{command} integrates with diffsol, which this build of `esm` does not \
-         have: rebuild with `--features diffsol`"
+        "{command} integrates with diffsol or EarthSciIntegrator, neither of which \
+         this build of `esm` has: rebuild with `--features diffsol` or \
+         `--features integrator`"
     ))
 }
 
@@ -208,24 +210,25 @@ pub fn main() -> std::process::ExitCode {
             paths,
             model,
             filter,
+            backend,
             solver,
             reltol,
             abstol,
             verbose,
             compiler,
         } => {
-            #[cfg(feature = "diffsol")]
+            #[cfg(any(feature = "diffsol", feature = "integrator"))]
             {
                 run_test(
-                    paths, model, filter, solver, reltol, abstol, verbose, compiler,
+                    paths, model, filter, backend, solver, reltol, abstol, verbose, compiler,
                 )
             }
-            #[cfg(not(feature = "diffsol"))]
+            #[cfg(not(any(feature = "diffsol", feature = "integrator")))]
             {
                 let _ = (
-                    paths, model, filter, solver, reltol, abstol, verbose, compiler,
+                    paths, model, filter, backend, solver, reltol, abstol, verbose, compiler,
                 );
-                Err(needs_diffsol("esm test"))
+                Err(needs_time_integrator("esm test"))
             }
         }
         Commands::ConformanceTest { out_dir, manifest } => {
