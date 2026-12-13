@@ -1176,35 +1176,13 @@ fn collect_join_names(e: &Expr, out: &mut Vec<String>) {
 
 /// The instance body with the reference's remaining bindings applied.
 pub(super) fn specialize_reference(inst: &CallInstance, r: Reference<'_>) -> Expr {
-    let bindings = inst
-        .definition
-        .params
-        .iter()
-        .filter(|p| !inst.instance_params.contains(p))
-        .filter_map(|p| r.binding(p).map(|b| (p.clone(), b.clone())))
-        .collect();
-    specialize(&inst.body, &bindings)
+    inst.bound_body(&r)
 }
 
 /// `body` with each parameter of `fixed` that it reads replaced by what the
 /// instance fixes it to, where a node of `body` does not rebind the name.
 fn specialize(body: &Expr, fixed: &FxHashMap<String, Expr>) -> Expr {
-    match body {
-        Expr::Variable(n) => fixed.get(n).cloned().unwrap_or_else(|| body.clone()),
-        Expr::Operator(node) => {
-            let bound = node.binders(crate::binders::Binders::SCOPE);
-            if bound.iter().any(|b| fixed.contains_key(*b)) {
-                let mut inner = fixed.clone();
-                for b in bound {
-                    inner.remove(b);
-                }
-                Expr::operator(node.map_children(&mut |c| specialize(c, &inner)))
-            } else {
-                Expr::operator(node.map_children(&mut |c| specialize(c, fixed)))
-            }
-        }
-        _ => body.clone(),
-    }
+    crate::operator_refs::substitute_params(body, fixed)
 }
 
 /// What lowering a body gave.

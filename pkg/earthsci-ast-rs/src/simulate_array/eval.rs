@@ -2858,11 +2858,12 @@ impl StandaloneScope<'_> {
     ) -> Option<Result<ArrayD<f64>, CompileError>> {
         // Cheap structural test first: no self-read, nothing to do, and every
         // document that does not use the construct pays one expression walk.
-        if !expr_reads_self(expr, name) {
+        // A reference that carries the sweep reads itself in its denotation.
+        if !expr_reads_self(&super::compile::recurrence_rhs(name, expr, self.ops), name) {
             return None;
         }
         let lhs = Expr::Variable(name.to_string());
-        let lowered = match super::compile::lower_recurrence(name, &lhs, expr) {
+        let lowered = match super::compile::lower_recurrence(name, &lhs, expr, self.ops) {
             Ok(Some(l)) => l,
             // A self-read the lowering does not recognize as a recurrence. It must
             // NOT fall through to a wholesale evaluation, which is what laundered
@@ -3003,13 +3004,13 @@ pub(crate) fn eval_observed_taped(
     recurrence_only: bool,
 ) -> Option<Result<ArrayD<f64>, super::tape::StandaloneError>> {
     use super::tape::StandaloneError;
-    let recurrence = expr_reads_self(expr, name);
+    let recurrence = expr_reads_self(&super::compile::recurrence_rhs(name, expr, scope.ops), name);
     if recurrence_only && !recurrence {
         return None;
     }
     let rule = if recurrence {
         let lhs = Expr::Variable(name.to_string());
-        match super::compile::lower_recurrence(name, &lhs, expr) {
+        match super::compile::lower_recurrence(name, &lhs, expr, scope.ops) {
             Ok(Some(r)) => AlgebraicRule::Recurrence {
                 var: name.to_string(),
                 output_idx_names: r.idx_names,

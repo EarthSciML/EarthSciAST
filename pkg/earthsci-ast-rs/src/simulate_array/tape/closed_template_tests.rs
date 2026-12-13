@@ -836,6 +836,59 @@ fn a_call_reading_an_array_at_a_cell_subscript_matches_the_oracle() {
     compare_tape_at(&compile(doc), &HashMap::new(), &[1.0; 5], 0.0);
 }
 
+/// A definition that carries the whole sweep, called with the defined array
+/// bound BARE to the parameter its body indexes (`s = sweep(u, s)`, the
+/// spelling of ESD's `entraining_plume_lev`): the reference declares the
+/// cell frame its instance body declares, so it lowers to one ordered sweep
+/// whose cell body is the body's term, the step inside it still a call. Seen
+/// as a plain call it read `s` whole before `s` existed and native refused it.
+#[test]
+fn a_reference_carrying_the_sweep_lowers_to_a_sweep() {
+    let km1 = op("-", vec![json!("k"), json!(1)]);
+    let sweep_body = faq(
+        &["k"],
+        json!({"k": {"from": "steps"}}),
+        op(
+            "ifelse",
+            vec![
+                op("<=", vec![json!("k"), json!(1)]),
+                ix("uu", vec![json!(1)]),
+                apply(
+                    "relax",
+                    json!({"tp": ix("prev", vec![km1.clone()]),
+                                  "up": ix("uu", vec![json!("k")])}),
+                ),
+            ],
+        ),
+    );
+    let steps = json!({"k": [1, 5]});
+    let model = json!({
+        "variables": {
+            "u": {"type": "unknown", "shape": ["steps"], "default": 1.0},
+            "s": {"type": "unknown", "shape": ["steps"]}
+        },
+        "operators": {
+            "relax": {"params": ["tp", "up"],
+                "body": op("+", vec![op("*", vec![json!(0.5), json!("tp")]), json!("up")])},
+            "sweep": {"params": ["uu", "prev"], "body": sweep_body}
+        },
+        "equations": [
+            {"lhs": "s", "rhs": apply("sweep", json!({"uu": "u", "prev": "s"}))},
+            {"lhs": d_lhs("u", &["k"], steps.clone()),
+             "rhs": faq(&["k"], steps, op("-", vec![ix("s", vec![json!("k")]), ix("u", vec![json!("k")])]))}
+        ]
+    });
+    let doc = document(
+        "reference_carrying_the_sweep",
+        json!({"steps": {"kind": "interval", "size": 5}}),
+        model,
+    );
+    let (prog, _) = oracle_ab(doc.clone());
+    assert!(count_where(&prog, |x| matches!(x, Instr::Sweep { .. })) == 1);
+    assert!(count_where(&prog, |x| matches!(x, Instr::Call { .. })) > 0);
+    compare_tape_at(&compile(doc), &HashMap::new(), &[1.0; 5], 0.0);
+}
+
 /// A gather at a run-time scalar subscript (`u[kz] * 2`) is passed as a
 /// scalar argument of the inner function. The callee's fault scan must
 /// check that argument on each call in the sweep. This is the shape of
