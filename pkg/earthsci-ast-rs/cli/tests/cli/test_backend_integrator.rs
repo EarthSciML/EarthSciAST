@@ -1,6 +1,7 @@
 //! `esm test --backend integrator`: a document's inline tests planned and run
 //! by EarthSciIntegrator, each test's overrides given to the run rather than
-//! written into the document.
+//! written into the document, unless the document gives the parameter no
+//! value.
 //!
 //! Every document is written at run time, in the esm format this workspace
 //! writes. The models have closed forms, so a value the integrator gets wrong
@@ -185,4 +186,88 @@ fn an_override_of_a_baked_parameter_is_refused() {
     assert_eq!((pass, fail), (6, 0), "{text}");
     assert!(err > 0, "{text}");
     assert!(text.contains("run_year"), "{text}");
+}
+
+/// `c[i]' = k r[i]` over three cells, where neither the array parameter `r`
+/// nor the array state `c` has a `default`: each test gives them. The
+/// planner cannot build the model without them, so each test is planned
+/// from a copy of the document with its values written in. `same_r` gives
+/// them as `first` does, with another `k`, which reaches the run as an
+/// override.
+fn unset_rates() -> Value {
+    let c0 = [0.5, -1.0, 2.0];
+    let test = |id: &str, r: [f64; 3], k: f64| {
+        let mut assertions = Vec::new();
+        for t in [0.5, 1.0] {
+            for (i, ri) in r.iter().enumerate() {
+                let expected = c0[i] + k * ri * t;
+                assertions.push(
+                    json!({"variable": format!("c[{}]", i + 1), "time": t, "expected": expected}),
+                );
+            }
+        }
+        json!({
+            "id": id,
+            "initial_conditions": {"c": c0},
+            "parameter_overrides": {"r": r, "k": k},
+            "time_span": {"start": 0.0, "end": 1.0},
+            "assertions": assertions,
+        })
+    };
+    let cell = |e: Value| json!({"op": "faq", "args": [], "output_idx": ["i"], "ranges": {"i": [1, 3]}, "expr": e});
+    json!({
+        "esm": earthsci_ast::SCHEMA_VERSION,
+        "metadata": {"name": "integrator_unset_rates"},
+        "index_sets": {"x": {"kind": "interval", "size": 3}},
+        "models": {"R": {
+            "variables": {
+                "c": {"type": "unknown", "units": "1", "shape": ["x"]},
+                "r": {"type": "parameter", "units": "1/s", "shape": ["x"]},
+                "k": {"type": "parameter", "units": "1", "default": 1.0},
+            },
+            "equations": [{
+                "lhs": cell(json!({"op": "D", "args": [{"op": "index", "args": ["c", "i"]}], "wrt": "t"})),
+                "rhs": cell(json!({"op": "*", "args": ["k", {"op": "index", "args": ["r", "i"]}]})),
+            }],
+            "tolerance": {"rel": 1e-8},
+            "tests": [
+                test("first", [1.0, 2.0, 3.0], 1.0),
+                test("second", [4.0, -5.0, 6.0], 1.0),
+                test("same_r", [1.0, 2.0, 3.0], 2.0),
+            ],
+        }},
+    })
+}
+
+/// A shaped parameter and an array state the document gives no value and
+/// the test does are written into a copy of the document the test is planned from, and every copy is
+/// removed after the run. With the document's own run configuration, a copy
+/// of that names the copy of the document.
+#[test]
+fn values_only_the_test_gives_are_written_into_a_copy_to_plan() {
+    let dir = tempfile::tempdir().unwrap();
+    let doc = write(dir.path(), "rates.esm", &unset_rates());
+    let (ok, text) = esm_test(&[doc.to_str().unwrap(), "--backend", "integrator"]);
+    assert!(ok, "{text}");
+    assert_eq!(total(&text), (18, 0, 0), "{text}");
+    let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
+    assert_eq!(left.len(), 1, "{left:?}");
+
+    let mut own = unset_rates();
+    own["solver"] = json!({"external": "rates.run.json"});
+    let doc = write(dir.path(), "rates.esm", &own);
+    let rc = json!({
+        "esm_integrator": "0.1.0",
+        "model": "rates.esm",
+        "step": {"dt": 0.25},
+        "operators": {"all": {"select": {"locality": ["pointwise"]}}},
+        "schedule": {"leaf": "all", "alg": "auto",
+                     "control": {"reltol": 1e-10, "abstol": 1e-12}},
+    });
+    write(dir.path(), "rates.run.json", &rc);
+    let (ok, text) = esm_test(&[doc.to_str().unwrap(), "--backend", "integrator"]);
+    assert!(ok, "{text}");
+    assert_eq!(total(&text), (18, 0, 0), "{text}");
+    let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
+    assert_eq!(left.len(), 2, "{left:?}");
 }

@@ -23,6 +23,18 @@
 //! documents baked into their build (a join key, say) is refused by the
 //! integrator rather than silently ignored.
 //!
+//! **Variables the document leaves without a value.** The planner builds
+//! the model from the document, so it cannot plan one whose shaped parameter
+//! has no `default` (it has no data then), nor build the initial state of an
+//! array state that has none. So when a test gives a variable the document
+//! leaves without a `default` its value (an override of a shaped parameter,
+//! or a whole-variable initial condition of any state, as the Julia
+//! extension `EarthSciASTEarthSciIntegratorExt` decides), the test is
+//! planned from a temporary copy of the document with those values written
+//! in as the variables' defaults, and that plan is shared only by tests that
+//! give them the same values. The Julia extension writes the same values
+//! into its copy, so the two runs start from the same document.
+//!
 //! **Observeds** are evaluated from the integrator's states by the planner's
 //! observed program, or, where that cannot be used (a model that reads data,
 //! an array parameter override, an observed the program does not give), by
@@ -39,25 +51,45 @@ use earthsci_integrator_planner::model::ModelInfo;
 use earthsci_integrator_planner::numeric::{Dofs, Program};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 /// The tests of one document: the plans they share, by [`PlanKey`].
 pub(crate) struct InlineTests {
     /// The document, as found on disk.
     source: PathBuf,
+    /// The document as written (JSON), read once, when a test first needs
+    /// to know which of its variables have a `default`.
+    raw: OnceLock<Result<serde_json::Value, String>>,
     plans: Mutex<HashMap<PlanKey, TestPlan>>,
     /// The default run configuration of each document planned without one
     /// of its own, by the document's path.
     defaults: Mutex<HashMap<PathBuf, serde_json::Value>>,
 }
 
-/// What one plan is made for: the document, the run configuration (a path,
-/// or the default configuration's JSON) and the interval.
+/// What one plan is made for: the document (the source, or a copy derived
+/// for an injected test or with test values written in), the run
+/// configuration and the interval.
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct PlanKey {
-    model: PathBuf,
-    run_config: String,
+    /// The test whose discretization the document injects: its document is
+    /// its own.
+    injected: Option<String>,
+    /// The values written into the document, as JSON (empty when none).
+    written: String,
+    run_config: RunConfigKey,
     tspan: (u64, u64),
+}
+
+/// The run configuration of a [`PlanKey`].
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum RunConfigKey {
+    /// The document's own, at this path.
+    Own(PathBuf),
+    /// The default one, at these tolerances (its macro step is the span).
+    Default {
+        reltol: Option<u64>,
+        abstol: Option<u64>,
+    },
 }
 
 /// One plan and the loaded form the tests run.
@@ -72,17 +104,41 @@ struct TestPlan {
     loaded: Option<LoadedPlan<f64>>,
     /// The planner's observed program, built at first use.
     observed: Option<Result<Program, String>>,
-    /// Scratch copies of an injected test's document, removed with the plan.
-    _copy: Option<ScratchFile>,
+    /// The derived document and the copy of its run configuration, removed
+    /// with the plan.
+    _copies: Vec<ScratchFile>,
+}
+
+/// A test's value written into the document as the variable's `default`,
+/// because the document gives it none and the planner needs one.
+struct Written {
+    /// The key, as the test writes it.
+    key: String,
+    /// The JSON pointer of the variable in the document.
+    pointer: String,
+    /// The value, as the test writes it.
+    value: serde_json::Value,
 }
 
 impl InlineTests {
     pub(crate) fn new(source: &Path) -> Result<InlineTests, String> {
         Ok(InlineTests {
             source: absolute(source)?,
+            raw: OnceLock::new(),
             plans: Mutex::default(),
             defaults: Mutex::default(),
         })
+    }
+
+    /// The source document as JSON.
+    fn raw(&self) -> Result<&serde_json::Value, String> {
+        self.raw
+            .get_or_init(|| {
+                let text = crate::input::read_input(&self.source).map_err(|e| e.to_string())?;
+                serde_json::from_str(&text).map_err(|e| format!("{}: {e}", self.source.display()))
+            })
+            .as_ref()
+            .map_err(Clone::clone)
     }
 
     /// Integrates one test: the [`earthsci_ast::ExternalSolve`] of
@@ -97,34 +153,8 @@ impl InlineTests {
         let zero_span = tf.partial_cmp(&t0) != Some(std::cmp::Ordering::Greater);
         let tspan = if zero_span { (t0, t0 + 1.0) } else { (t0, tf) };
 
-        // A test that injects a discretization runs the document the runner
-        // derived for it, which the planner reads from disk beside the
-        // source, so its relative references resolve as the source's do.
-        let injected = !test.expression_template_imports.is_empty();
-        let copy = if injected {
-            if req
-                .file
-                .solver
-                .as_ref()
-                .is_some_and(|s| s.external.is_some())
-            {
-                return Err(
-                    "the test injects a discretization into a document that names its own run \
-                     configuration (solver.external), which names the document itself; the \
-                     integrator backend cannot plan the injected document with it"
-                        .into(),
-                );
-            }
-            Some(ScratchFile::write(&self.source, req.test_id, req.file)?)
-        } else {
-            None
-        };
-        let model_path = copy
-            .as_ref()
-            .map_or_else(|| self.source.clone(), |c| c.0.clone());
-
         let external = req.file.solver.as_ref().and_then(|s| s.external.clone());
-        let (rc_key, own_rc) = match &external {
+        let own_rc = match &external {
             Some(name) => {
                 if name.contains("://") {
                     return Err(format!(
@@ -141,17 +171,40 @@ impl InlineTests {
                         rc.display()
                     ));
                 }
-                let rc = absolute(&rc)?;
-                (rc.display().to_string(), Some(rc))
+                Some(absolute(&rc)?)
             }
-            None => {
-                let rc = self.default_run_config(&model_path, req, tspan.1 - tspan.0)?;
-                (rc.to_string(), None)
-            }
+            None => None,
+        };
+
+        // A test that injects a discretization runs the document the runner
+        // derived for it; any other, the source.
+        let injected = !test.expression_template_imports.is_empty();
+        let derived = if injected {
+            Some(serde_json::to_value(req.file).map_err(|e| e.to_string())?)
+        } else {
+            None
+        };
+        let written = match &derived {
+            Some(doc) => undefaulted(test, req.model_name, doc),
+            None => undefaulted(test, req.model_name, self.raw()?),
         };
         let key = PlanKey {
-            model: model_path.clone(),
-            run_config: rc_key,
+            injected: injected.then(|| req.test_id.to_string()),
+            written: if written.is_empty() {
+                String::new()
+            } else {
+                serde_json::Value::from_iter(
+                    written.iter().map(|w| (w.key.clone(), w.value.clone())),
+                )
+                .to_string()
+            },
+            run_config: match &own_rc {
+                Some(rc) => RunConfigKey::Own(rc.clone()),
+                None => RunConfigKey::Default {
+                    reltol: req.opts.reltol.map(f64::to_bits),
+                    abstol: req.opts.abstol.map(f64::to_bits),
+                },
+            },
             tspan: (tspan.0.to_bits(), tspan.1.to_bits()),
         };
 
@@ -162,11 +215,91 @@ impl InlineTests {
             g
         });
         if !plans.contains_key(&key) {
-            let entry = TestPlan::make(&key, own_rc.as_deref(), tspan, req, copy)?;
+            // The document planned: the source as written, unless the test
+            // injects a discretization or a value has to be written in.
+            let document = match derived {
+                Some(doc) => Some(doc),
+                None if !written.is_empty() => Some(self.raw()?.clone()),
+                None => None,
+            };
+            let document = document.map(|mut doc| {
+                for w in &written {
+                    doc.pointer_mut(&w.pointer).expect("found by `undefaulted`")["default"] =
+                        w.value.clone();
+                }
+                doc
+            });
+            let entry = self.make(own_rc.as_deref(), document, tspan, req)?;
             plans.insert(key.clone(), entry);
         }
         let entry = plans.get_mut(&key).expect("inserted above");
-        entry.run(req, test, tspan, zero_span)
+        entry.run(req, test, tspan, zero_span, &written)
+    }
+
+    /// Plans the document (`document` written beside the source, else the
+    /// source itself) with its run configuration at `own_rc`, else the
+    /// default one; writes the plan and loads it.
+    fn make(
+        &self,
+        own_rc: Option<&Path>,
+        document: Option<serde_json::Value>,
+        tspan: (f64, f64),
+        req: &ExternalSolveRequest<'_>,
+    ) -> Result<TestPlan, String> {
+        let dir = Scratch::new("esm-test-plan")?;
+        let mut copies = Vec::new();
+        let mut rc = own_rc.map(Path::to_path_buf);
+        // A derived document is written beside the source, so its relative
+        // references resolve as the source's do.
+        let model_path = match document {
+            None => self.source.clone(),
+            Some(mut doc) => {
+                let model = scratch_path(&self.source, req.test_id, "esm");
+                if let Some(own) = own_rc {
+                    // The document and its run configuration name each other
+                    // (the planner checks): a copy of the run configuration,
+                    // beside it, names the derived document, and the derived
+                    // document names the copy.
+                    let copy = scratch_path(own, req.test_id, "run.json");
+                    let text = std::fs::read_to_string(own)
+                        .map_err(|e| format!("{}: {e}", own.display()))?;
+                    let mut cfg: serde_json::Value = serde_json::from_str(&text)
+                        .map_err(|e| format!("{}: {e}", own.display()))?;
+                    cfg["model"] = model.to_string_lossy().into();
+                    doc["solver"]["external"] = copy.to_string_lossy().into();
+                    copies.push(ScratchFile::write(copy.clone(), &cfg)?);
+                    rc = Some(copy);
+                }
+                copies.push(ScratchFile::write(model.clone(), &doc)?);
+                model
+            }
+        };
+        let rc = match rc {
+            Some(rc) => rc,
+            None => {
+                let default = self.default_run_config(&model_path, req, tspan.1 - tspan.0)?;
+                let path = dir.0.join("run.json");
+                std::fs::write(&path, default.to_string())
+                    .map_err(|e| format!("{}: {e}", path.display()))?;
+                path
+            }
+        };
+        let planned = plan(&rc, tspan)?;
+        same_index_sets(req.file, &planned.model)?;
+        let plan_dir = dir.0.join("plan");
+        planned
+            .write(&plan_dir)
+            .map_err(|e| format!("writing the plan to {}: {e}", plan_dir.display()))?;
+        let mut entry = TestPlan {
+            dir,
+            model_path,
+            model: planned.model,
+            loaded: None,
+            observed: None,
+            _copies: copies,
+        };
+        entry.loaded = Some(entry.load(req, false)?);
+        Ok(entry)
     }
 
     /// The default run configuration of the document at `model`: one
@@ -229,43 +362,6 @@ impl InlineTests {
 }
 
 impl TestPlan {
-    /// Plans `key` (its run configuration at `own_rc`, else the default one
-    /// it holds), writes the plan and loads it.
-    fn make(
-        key: &PlanKey,
-        own_rc: Option<&Path>,
-        tspan: (f64, f64),
-        req: &ExternalSolveRequest<'_>,
-        copy: Option<ScratchFile>,
-    ) -> Result<TestPlan, String> {
-        let dir = Scratch::new("esm-test-plan")?;
-        let rc = match own_rc {
-            Some(rc) => rc.to_path_buf(),
-            None => {
-                let path = dir.0.join("run.json");
-                std::fs::write(&path, &key.run_config)
-                    .map_err(|e| format!("{}: {e}", path.display()))?;
-                path
-            }
-        };
-        let planned = plan(&rc, tspan)?;
-        same_index_sets(req.file, &planned.model)?;
-        let plan_dir = dir.0.join("plan");
-        planned
-            .write(&plan_dir)
-            .map_err(|e| format!("writing the plan to {}: {e}", plan_dir.display()))?;
-        let mut entry = TestPlan {
-            dir,
-            model_path: key.model.clone(),
-            model: planned.model,
-            loaded: None,
-            observed: None,
-            _copy: copy,
-        };
-        entry.loaded = Some(entry.load(req, false)?);
-        Ok(entry)
-    }
-
     /// The plan loaded for running; with `arrays`, every document reads its
     /// array parameters from run-time slots.
     fn load(
@@ -288,15 +384,17 @@ impl TestPlan {
         .map_err(|e| e.to_string())
     }
 
-    /// Runs `test` on the loaded plan with its overrides.
+    /// Runs `test` on the loaded plan with its overrides, but for those
+    /// `written` into its document.
     fn run(
         &mut self,
         req: &ExternalSolveRequest<'_>,
         test: &ModelTest,
         tspan: (f64, f64),
         zero_span: bool,
+        written: &[Written],
     ) -> Result<Solution, String> {
-        let overrides = Overrides::of(test, req.model_name, &self.model)?;
+        let overrides = Overrides::of(test, req.model_name, &self.model, written)?;
         // Array parameters are set in run-time slots, which keep what they
         // are set to: a test that sets one loads the plan for itself.
         let shared = overrides.arrays.is_empty();
@@ -667,8 +765,14 @@ struct Overrides {
 impl Overrides {
     /// `test`'s `parameter_overrides` and `initial_conditions`, its keys
     /// read in the component `component` (esm-spec §6.6.2) against the
-    /// model the planner read.
-    fn of(test: &ModelTest, component: &str, model: &ModelInfo) -> Result<Overrides, String> {
+    /// model the planner read, but for the parameters `written` into the
+    /// model as their defaults.
+    fn of(
+        test: &ModelTest,
+        component: &str,
+        model: &ModelInfo,
+        written: &[Written],
+    ) -> Result<Overrides, String> {
         let flat = &model.flat;
         let mut out = Overrides::default();
         let resolve = |key: &str, known: &dyn Fn(&str) -> bool| -> Option<String> {
@@ -707,14 +811,24 @@ impl Overrides {
             }
         }
         for (key, value) in test.parameter_overrides.iter().flatten() {
-            let name = resolve(key, &|n| flat.parameters.contains_key(n)).ok_or_else(|| {
-                format!("the parameter override {key} names no parameter of the integrator's plan")
-            })?;
+            let in_model = written.iter().any(|w| &w.key == key);
+            let name = match resolve(key, &|n| flat.parameters.contains_key(n)) {
+                Some(name) => name,
+                None if in_model => continue,
+                None => {
+                    return Err(format!(
+                        "the parameter override {key} names no parameter of the integrator's plan"
+                    ));
+                }
+            };
             if model.used.contains(&name) {
                 return Err(format!(
                     "the test sets {key}, which the integrator's plan reads from the model's \
                      data; the integrator backend cannot replace a data-fed parameter"
                 ));
+            }
+            if in_model {
+                continue;
             }
             let shape = flat.parameters[&name].shape.clone().unwrap_or_default();
             if shape.is_empty() {
@@ -812,6 +926,88 @@ fn cell(mut k: usize, shape: &[usize]) -> String {
     idx.join(",")
 }
 
+/// The values of `test` (in component `component`) the planner needs
+/// written into the raw document `doc`, by key: as the Julia extension
+/// decides, each whole-variable initial condition of a variable the document
+/// gives no `default`, and each override of a shaped parameter the document
+/// gives none. Scalar parameters and the other overrides reach the run as
+/// overrides; the Julia extension also writes in a shaped parameter that has
+/// a default, which here reaches the run's array slots instead.
+fn undefaulted(test: &ModelTest, component: &str, doc: &serde_json::Value) -> Vec<Written> {
+    let entry = |key: &str| {
+        let pointer = variable_pointer(doc, component, key)?;
+        let var = doc.pointer(&pointer)?;
+        var.get("default").is_none().then_some((pointer, var))
+    };
+    let shaped = |var: &serde_json::Value| {
+        var.get("shape")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|s| !s.is_empty())
+    };
+    let ics = test
+        .initial_conditions
+        .iter()
+        .flatten()
+        .filter_map(|(key, value)| {
+            let (pointer, _) = entry(key)?;
+            Some((key, pointer, value))
+        });
+    let params = test
+        .parameter_overrides
+        .iter()
+        .flatten()
+        .filter_map(|(key, value)| {
+            let (pointer, var) = entry(key)?;
+            shaped(var).then_some((key, pointer, value))
+        });
+    let mut out: Vec<Written> = ics
+        .chain(params)
+        .map(|(key, pointer, value)| Written {
+            key: key.clone(),
+            pointer,
+            value: inline_json(value),
+        })
+        .collect();
+    out.sort_by(|a, b| a.key.cmp(&b.key));
+    out
+}
+
+/// The JSON pointer of the variable `key` names in the raw document `doc`:
+/// `x` or `sub.x` under component `owner`, or `C.x` under top-level
+/// component `C`; `None` when there is none. As the Julia extension's
+/// `_variable_entry` finds it.
+fn variable_pointer(doc: &serde_json::Value, owner: &str, key: &str) -> Option<String> {
+    if key.contains('[') {
+        return None;
+    }
+    let esc = |s: &str| s.replace('~', "~0").replace('/', "~1");
+    let mut path: Vec<&str> = key.split('.').collect();
+    let name = path.pop()?;
+    let mut candidates = vec![[&[owner][..], &path].concat()];
+    if !path.is_empty() {
+        candidates.push(path);
+    }
+    let blocks: [(&str, &[&str]); 2] = [
+        ("models", &["variables"]),
+        ("reaction_systems", &["species", "parameters"]),
+    ];
+    for comp in &candidates {
+        for (block, slots) in blocks {
+            let mut at = format!("/{block}/{}", esc(comp[0]));
+            for sub in &comp[1..] {
+                at += &format!("/subsystems/{}", esc(sub));
+            }
+            for slot in slots {
+                let p = format!("{at}/{slot}/{}", esc(name));
+                if doc.pointer(&p).is_some_and(serde_json::Value::is_object) {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    None
+}
+
 /// The test `id` of the component `component` of `file`.
 fn find_test<'a>(
     file: &'a earthsci_ast::EsmFile,
@@ -856,33 +1052,33 @@ fn term_kinds(path: &Path) -> Result<(bool, bool), String> {
     Ok((!terms.is_empty(), !info.residuals.is_empty()))
 }
 
-/// A copy of an injected test's document, written beside its source and
-/// removed when dropped.
+/// A path beside `neighbour` for a temporary file of `test`: hidden, and
+/// unique to this process and call.
+fn scratch_path(neighbour: &Path, test: &str, ext: &str) -> PathBuf {
+    static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let dir = neighbour.parent().unwrap_or(Path::new("."));
+    let name = neighbour
+        .file_name()
+        .and_then(|s| s.to_str())
+        .and_then(|s| s.split('.').next())
+        .unwrap_or("model");
+    let safe: String = test
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    dir.join(format!(
+        ".{name}.{safe}.{}-{}.{ext}",
+        std::process::id(),
+        SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ))
+}
+
+/// A temporary JSON file, removed when dropped.
 struct ScratchFile(PathBuf);
 
 impl ScratchFile {
-    fn write(
-        source: &Path,
-        test: &str,
-        file: &earthsci_ast::EsmFile,
-    ) -> Result<ScratchFile, String> {
-        static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let dir = source.parent().unwrap_or(Path::new("."));
-        let stem = source
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("model");
-        let safe: String = test
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-            .collect();
-        let path = dir.join(format!(
-            ".{stem}.{safe}.{}-{}.esm",
-            std::process::id(),
-            SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        ));
-        let text = serde_json::to_string(file).map_err(|e| e.to_string())?;
-        std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+    fn write(path: PathBuf, doc: &serde_json::Value) -> Result<ScratchFile, String> {
+        std::fs::write(&path, doc.to_string()).map_err(|e| format!("{}: {e}", path.display()))?;
         Ok(ScratchFile(path))
     }
 }
