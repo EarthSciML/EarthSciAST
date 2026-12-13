@@ -1539,22 +1539,55 @@ function _tpl_cell_read_views(tt::_TplTable, f::OpExpr)
         push!(axes, spec.from)
     end
     align = _usable_align(_AxisAlign(axes, Dict{String, Vector{String}}()), loops)
-    function at_cell(x::ASTExpr)
+    outside = IdDict{OpExpr, ASTExpr}()
+    inside = IdDict{OpExpr, ASTExpr}()
+    function walk(x::ASTExpr, in_view::Bool = false)
         x isa OpExpr || return x
-        _is_array_producer(x) && return _index_wrap_producer(x, loops, align)
-        _tpl_skel_glue(x) || return x
-        na = ASTExpr[at_cell(a) for a in x.args]
-        return all(((a, b),) -> a === b, zip(na, x.args)) ? x : reconstruct(x; args = na)
-    end
-    function walk(x::ASTExpr)
-        x isa OpExpr || return x
-        haskey(made, x) && return at_cell(x)
-        _tpl_skel_glue(x) || return x
-        na = ASTExpr[walk(a) for a in x.args]
-        return all(((a, b),) -> a === b, zip(na, x.args)) ? x : reconstruct(x; args = na)
+        in_view = in_view || haskey(made, x)
+        return get!(in_view ? inside : outside, x) do
+            if in_view && _is_array_producer(x)
+                return _tpl_cell_gather(tt, x, loops, align)
+            end
+            # Model broadcasts are lowered after the template-view pass.
+            (_tpl_skel_glue(x) || (x.op == "broadcast" && _is_elementwise_node(x))) || return x
+            na = ASTExpr[walk(a, in_view) for a in x.args]
+            return all(((a, b),) -> a === b, zip(na, x.args)) ? x : reconstruct(x; args = na)
+        end
     end
     nb = walk(body)
     return nb === body ? f : reconstruct(f; expr_body = nb)
+end
+
+# An anonymous producer broadcasts positionally. Extra result axes do not
+# index it, and each singleton operand axis always supplies its first cell.
+function _tpl_cell_gather(tt::_TplTable, x::OpExpr, loops::Vector{String}, align::Union{Nothing, _AxisAlign})
+    if _producer_index_sets(x) === nothing
+        ext = _tpl_positional_extents(tt, x)
+        if ext !== nothing && length(ext) <= length(loops)
+            subs = ASTExpr[ext[d] == 1 ? IntExpr(1) : VarExpr(loops[d]) for d in eachindex(ext)]
+            return OpExpr("index", ASTExpr[x, subs...])
+        end
+    end
+    return _index_wrap_producer(x, loops, align)
+end
+
+function _tpl_positional_extents(tt::_TplTable, x::OpExpr)
+    _is_faq_op(x.op) || return _argarr_extents(tt, x)
+    ranges = _ranges_dict(x)
+    ext = Int[]
+    for n in _output_idx_strings(x)
+        spec = get(ranges, n, nothing)
+        if spec isa IndexSetRef
+            size = _tpl_iset_extent(tt, spec)
+            size === nothing && return nothing
+            push!(ext, size)
+        elseif spec isa AbstractVector && length(spec) in (2, 3) && _is_const_int_range(spec)
+            push!(ext, length(_expand_int_range(spec)))
+        else
+            return nothing
+        end
+    end
+    return ext
 end
 
 # ---- Aggregate and makearray bodies: the loop header in the caller -------------------
@@ -1604,7 +1637,11 @@ function _tpl_skel(tt::_TplTable, name::AbstractString)
     info !== nothing && isempty(info.outs) && return nothing
     decl = _TemplateDecl(tt.reg[name])
     parts = Any[]
-    h = _tpl_skel_node!(tt, parts, def.closed.body, decl.body)
+    # Parts use the authored subexpressions for their bodies. Keep the typed
+    # tree parallel to that syntax: a prepared array lift can turn an operand
+    # into a faq whose term has no corresponding raw `expr` field.
+    body = _tpl_close(tt, def.name, decl, Dict{String, Any}(); lift_arrays = false).body
+    h = _tpl_skel_node!(tt, parts, body, decl.body)
     h === nothing && return nothing
     raw = tt.reg[name]
     for (k, pb) in enumerate(parts)
