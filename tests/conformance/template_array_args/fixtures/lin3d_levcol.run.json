@@ -1,0 +1,20 @@
+{
+  "esm_integrator": "0.1.0",
+  "description": "Runs lin3d_levcol.esm with x and y as horizontal axes and z as the vertical axis.",
+  "model": "lin3d_levcol.esm",
+  "axes": {
+    "horizontal": [
+      "x",
+      "y"
+    ],
+    "vertical": "z"
+  },
+  "time": {
+    "start": 0,
+    "duration": "1 s"
+  },
+  "step": {
+    "dt": 1
+  },
+  "schedule": "auto"
+}
