@@ -28,6 +28,8 @@ mod plan_run;
 mod records_per_sample_conformance;
 #[path = "cli/simulate_backend.rs"]
 mod simulate_backend;
+#[path = "cli/test_backend_integrator.rs"]
+mod test_backend_integrator;
 #[path = "cli/undeclared_operand_gate.rs"]
 mod undeclared_operand_gate;
 #[path = "cli/url_substitutions_conformance.rs"]

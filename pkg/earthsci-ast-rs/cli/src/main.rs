@@ -10,13 +10,15 @@ mod backend;
 mod conformance;
 mod data_sources;
 mod esm_impl;
+#[cfg(feature = "integrator")]
+mod inline_integrator;
 mod input;
 mod inspect;
 mod plan_run;
 mod simulate;
 #[cfg(feature = "integrator")]
 mod stream_output;
-#[cfg(feature = "diffsol")]
+#[cfg(any(feature = "diffsol", feature = "integrator"))]
 mod test_cmd;
 
 fn main() -> std::process::ExitCode {
