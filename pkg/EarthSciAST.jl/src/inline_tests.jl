@@ -684,6 +684,14 @@ function _evaluate_assertion(
     # of another component.
     scoped = owner != String(mname)
     function observed(variable)
+        if sim isa _SampledStates && sim.parameters_changed && ti > 1
+            throw(
+                InlineTestError(
+                    "cannot evaluate observed '$variable' at t=$(a.time): EarthSciIntegrator changed " *
+                        "run parameters through a scheduled map and did not save parameter samples"
+                )
+            )
+        end
         forcing_time === nothing || _seek_test_forcing!(problem, Float64(sim.t[ti]), forcing_time)
         return _assertion_observed(
             problem, insp, eval_file, owner, variable, ctx, state, Float64(sim.t[ti]), var_map;
@@ -988,8 +996,9 @@ struct _SampledStates
     u::Vector{Vector{Float64}}
     retcode::Symbol
     message::String
+    parameters_changed::Bool
 end
-_SampledStates(t, u, retcode::Symbol) = _SampledStates(t, u, retcode, "")
+_SampledStates(t, u, retcode::Symbol, message = "") = _SampledStates(t, u, retcode, message, false)
 
 _static_solution(times::Vector{Float64}) =
     _SampledStates(times, [Float64[] for _ in times], :Success)
@@ -1011,11 +1020,16 @@ Each test with states to integrate is planned and run on EarthSciIntegrator over
 the test's `time_span`, sampled at exactly its assertion times:
 
 * If the document's `solver.external` names a run configuration (esm-spec
-  §2.2.6), that configuration plans the run, with only its run interval
-  replaced by the test's.
+  §2.2.6), its model must be the document under test. Its schedule runs over
+  the test's interval with in-memory assertion samples. Configured output,
+  restart and adjoint settings are skipped. On a fixed-step composition
+  schedule, an off-grid assertion can split a macro step unless the schedule
+  contains discrete `every` or `map` nodes.
 * Otherwise the run is one adaptive leaf over every operator, or one `coupled`
   node when the model has algebraic equations, at the runner's integration
   tolerances (`reltol` / `abstol`, resolved as for any `alg`).
+  When the planner cannot infer stiffness because the Jacobian reads forcing
+  data, the runner uses Tsit5 for ODEs and TRBDF2 for coupled systems.
 
 The test's `initial_conditions` and `parameter_overrides` are applied to the
 integrator's run as they are to the SciML problem: the initial state is the
@@ -1024,12 +1038,17 @@ is set in the run's parameter vector. EarthSciIntegrator builds from a file, so
 an override it cannot take that way (an array-valued parameter, or one its plan
 does not read as a parameter) or a per-test discretization (esm-spec §9.7.10)
 is written into a temporary copy of the document beside its source, so its
-relative references resolve, and the copy is removed after the run. A document
-with no path is written to a temporary directory.
+relative references resolve, and the copy is removed after the run. A
+per-test discretization uses the runner's `base_dir` for its temporary model.
+An in-memory document without injected imports is written to a temporary
+directory. An external configuration whose output, restart or adjoint
+settings are skipped also needs a temporary copy of the configuration and model.
 
 Observeds and every assertion are evaluated by this package from the
-integrator's states, as for a SciML solution. A test with nothing to integrate
-is evaluated without any integrator, as it is under every `alg`.
+integrator's states, as for a SciML solution. After a scheduled map changes
+run parameters, observed assertions after the initial sample report an error
+because EarthSciIntegrator does not save parameter samples. A test with
+nothing to integrate is evaluated without any integrator.
 """
 struct EarthSciIntegratorAlg end
 
@@ -1298,10 +1317,22 @@ function _engine_setup(e::SimulateTestEngine, t)
             _test_name_scope(target === e.file ? e.prep : target)
         scoped_p = _scope_to_component(p, e.mname, scope)
         scoped_u0 = _scope_to_component(u0, e.mname, scope)
+        strip = ()
+        if e.alg isa EarthSciIntegratorAlg && e.compiler in (:native, :interpreter) &&
+                Base.get_extension(@__MODULE__, :EarthSciASTEarthSciIntegratorExt) !== nothing
+            prep = target === e.file ? e.prep : _prepare_tests_document(target)
+            if prep isa PreparedRun && any(eq -> _strippable_implicit(eq.lhs), prep.flat.equations)
+                # EarthSciIntegrator solves the full algebraic system. The
+                # core only needs a state layout and an observed evaluator,
+                # which the regular strip/expose path provides.
+                strip = ("algebraic",)
+                input isa PreparedRun && (input = target)
+            end
+        end
         prob = esm_problem(
             input, (t.time_span.start, t.time_span.stop);
             p = _overrides_or_empty(scoped_p), u0 = scoped_u0,
-            compiler = e.compiler, providers, base_path = e.resolved_base
+            compiler = e.compiler, providers, base_path = e.resolved_base, strip
         )
         # The problem's prepared file carries any provider-discovered extents.
         eval_file = prob.build.seed === nothing || providers === nothing || isempty(providers) ?

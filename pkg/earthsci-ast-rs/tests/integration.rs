@@ -165,6 +165,8 @@ mod index_sets_document_scope;
 mod initial_state_conformance;
 #[path = "inline_test_build_memo.rs"]
 mod inline_test_build_memo;
+#[path = "inline_test_external_solve.rs"]
+mod inline_test_external_solve;
 #[path = "inline_test_reference_mount_name.rs"]
 mod inline_test_reference_mount_name;
 #[path = "interpreter_compiler_no_tape.rs"]
@@ -223,6 +225,8 @@ mod native_interpreter_stencil_agreement;
 mod native_lazy_shapes;
 #[path = "native_model_shapes_conformance.rs"]
 mod native_model_shapes_conformance;
+#[path = "native_reference_rhs.rs"]
+mod native_reference_rhs;
 #[path = "nonadvancing_run_skips_the_solver.rs"]
 mod nonadvancing_run_skips_the_solver;
 #[path = "observed_cone.rs"]

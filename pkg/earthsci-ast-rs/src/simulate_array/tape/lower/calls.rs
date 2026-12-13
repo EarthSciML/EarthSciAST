@@ -48,7 +48,7 @@
 //! same values with the same kernels in the same order.
 
 use super::*;
-use crate::operator_refs::{CallInstance, Reference};
+use crate::operator_refs::{CallInstance, Instances, Reference};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -439,6 +439,8 @@ impl<'m> TapeBuilder<'m> {
         let mut sc_lvs: Vec<LV> = Vec::new();
         let mut cadence = Cadence::Const;
         let mut n_free = 0usize;
+        let mut metadata_names = Vec::new();
+        let mut seen_ragged_instances = HashSet::new();
         for p in &inst.definition.params {
             if inst.instance_params.iter().any(|ip| ip == p) {
                 continue;
@@ -555,6 +557,12 @@ impl<'m> TapeBuilder<'m> {
                     crate::binders::rename_free_names(b, crate::binders::Binders::SCOPE, &|n| {
                         rename.get(n).cloned()
                     });
+                collect_ragged_offsets(
+                    &renamed,
+                    ops,
+                    &mut seen_ragged_instances,
+                    &mut metadata_names,
+                );
                 let text = serde_json::to_string(&renamed).unwrap_or_default();
                 params.push((p.clone(), ArgKind::Inline(text)));
                 continue;
@@ -584,6 +592,19 @@ impl<'m> TapeBuilder<'m> {
                     e.reason
                 ))
             })?;
+            // A binding whose value is an array producer — an inline `faq`
+            // or a reference whose value is one — that is the same array at
+            // every cell of the call's box is one value, and an array value
+            // carries no origin (esm-spec §4.3.2; `index` reads a
+            // materialized `faq` by position). Its lowering sits at the
+            // producer's own coordinates (an interior stencil's `[4, NX-3]`
+            // passed to a frame that places it in its interior region): it is
+            // passed from 1, as the function's array argument is.
+            let lv = if self.binding_is_array_value(b, bx) {
+                self.reorigin_to_one(lv)
+            } else {
+                lv
+            };
             cadence = cadence.max(self.lv_cadence(&lv));
             let kind = self.arg_kind(lv, &mut arrays, &mut scalars, &mut arr_lvs, &mut sc_lvs);
             if kind == ArgKind::Unsupported {
@@ -607,13 +628,19 @@ impl<'m> TapeBuilder<'m> {
                         && !params.iter().any(|(q, _)| q == n)
                 })
                 .collect();
-            // The key columns and envelope factors of a `join` in the body
-            // name build-time data as strings: each is passed as data.
-            let mut join_names: Vec<String> = Vec::new();
-            collect_join_names(&inst.body, &mut join_names);
-            join_names.sort();
-            join_names.dedup();
-            for n in join_names {
+            // Join columns and ragged offsets name build-time data as strings.
+            // Pass reachable ragged offsets through intermediate calls so each
+            // callee can capture the data it needs from its immediate caller.
+            collect_join_names(&inst.body, &mut metadata_names);
+            collect_ragged_offsets(
+                &inst.body,
+                ops,
+                &mut seen_ragged_instances,
+                &mut metadata_names,
+            );
+            metadata_names.sort();
+            metadata_names.dedup();
+            for n in metadata_names {
                 if free.contains(&n) || params.iter().any(|(q, _)| *q == n) {
                     continue;
                 }
@@ -820,6 +847,26 @@ impl<'m> TapeBuilder<'m> {
         self.funcs.borrow_mut().known_vals.insert(id, vals);
         let origin: DimI = shape.iter().map(|_| 1).collect();
         Some(ArgKind::Known(shape, origin, id))
+    }
+
+    /// Whether the binding `b`, passed in `bx`, is an array value the same
+    /// at every cell of the box: an inline `faq` with output indices, or an
+    /// operator reference whose value is an array producer
+    /// (`compile::reference_is_array_producer`), reading none of the box's
+    /// symbols.
+    fn binding_is_array_value(&self, b: &Expr, bx: &LBox) -> bool {
+        let Expr::Operator(node) = b else {
+            return false;
+        };
+        let producer = if node.op == crate::operator_refs::APPLY_OP {
+            self.ops.is_some_and(|ops| {
+                crate::simulate_array::compile::reference_is_array_producer(node, ops)
+            })
+        } else {
+            crate::faq::is_faq_op(&node.op)
+                && node.output_idx.as_ref().is_some_and(|v| !v.is_empty())
+        };
+        producer && self.same_array_at_every_cell(b, bx)
     }
 
     /// What the function sees of an argument the caller lowered to `lv`,
@@ -1174,37 +1221,39 @@ fn collect_join_names(e: &Expr, out: &mut Vec<String>) {
     }
 }
 
+/// The offsets factors of resolved ragged ranges in `e` and its callees. A
+/// contraction reads the per-parent lengths by a name no expression spells.
+fn collect_ragged_offsets(
+    e: &Expr,
+    ops: &Instances,
+    seen: &mut HashSet<*const CallInstance>,
+    out: &mut Vec<String>,
+) {
+    if let Expr::Operator(node) = e {
+        for spec in node.ranges.iter().flat_map(|r| r.values()) {
+            if let Some((offsets, _)) = spec.ragged() {
+                out.push(offsets.to_string());
+            }
+        }
+        if let Some(reference) = crate::operator_refs::reference_node(node)
+            && let Ok(instance) = ops.instance(&reference)
+            && seen.insert(Arc::as_ptr(&instance))
+        {
+            collect_ragged_offsets(&instance.body, ops, seen, out);
+        }
+        node.for_each_child(&mut |c| collect_ragged_offsets(c, ops, seen, out));
+    }
+}
+
 /// The instance body with the reference's remaining bindings applied.
 pub(super) fn specialize_reference(inst: &CallInstance, r: Reference<'_>) -> Expr {
-    let bindings = inst
-        .definition
-        .params
-        .iter()
-        .filter(|p| !inst.instance_params.contains(p))
-        .filter_map(|p| r.binding(p).map(|b| (p.clone(), b.clone())))
-        .collect();
-    specialize(&inst.body, &bindings)
+    inst.bound_body(&r)
 }
 
 /// `body` with each parameter of `fixed` that it reads replaced by what the
 /// instance fixes it to, where a node of `body` does not rebind the name.
 fn specialize(body: &Expr, fixed: &FxHashMap<String, Expr>) -> Expr {
-    match body {
-        Expr::Variable(n) => fixed.get(n).cloned().unwrap_or_else(|| body.clone()),
-        Expr::Operator(node) => {
-            let bound = node.binders(crate::binders::Binders::SCOPE);
-            if bound.iter().any(|b| fixed.contains_key(*b)) {
-                let mut inner = fixed.clone();
-                for b in bound {
-                    inner.remove(b);
-                }
-                Expr::operator(node.map_children(&mut |c| specialize(c, &inner)))
-            } else {
-                Expr::operator(node.map_children(&mut |c| specialize(c, fixed)))
-            }
-        }
-        _ => body.clone(),
-    }
+    crate::operator_refs::substitute_params(body, fixed)
 }
 
 /// What lowering a body gave.

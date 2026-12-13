@@ -1255,6 +1255,45 @@ impl CallInstance {
             out
         })
     }
+
+    /// The instance body with the reference's remaining bindings applied:
+    /// what the reference denotes at its site (esm-spec §9.6.4 rule 2),
+    /// each parameter that is not an instance parameter replaced by the
+    /// value `r` binds it to wherever the body does not rebind the name.
+    pub fn bound_body(&self, r: &Reference<'_>) -> Expr {
+        let bindings: HashMap<String, Expr> = self
+            .definition
+            .params
+            .iter()
+            .filter(|p| !self.instance_params.contains(p))
+            .filter_map(|p| r.binding(p).map(|b| (p.clone(), b.clone())))
+            .collect();
+        substitute_params(&self.body, &bindings)
+    }
+}
+
+/// `body` with each parameter of `fixed` that it reads replaced by what
+/// `fixed` gives it, where a node of `body` does not rebind the name.
+pub(crate) fn substitute_params<S: std::hash::BuildHasher + Clone>(
+    body: &Expr,
+    fixed: &HashMap<String, Expr, S>,
+) -> Expr {
+    match body {
+        Expr::Variable(n) => fixed.get(n).cloned().unwrap_or_else(|| body.clone()),
+        Expr::Operator(node) => {
+            let bound = node.binders(Binders::SCOPE);
+            if bound.iter().any(|b| fixed.contains_key(*b)) {
+                let mut inner = fixed.clone();
+                for b in bound {
+                    inner.remove(b);
+                }
+                Expr::operator(node.map_children(&mut |c| substitute_params(c, &inner)))
+            } else {
+                Expr::operator(node.map_children(&mut |c| substitute_params(c, fixed)))
+            }
+        }
+        _ => body.clone(),
+    }
 }
 
 /// Why a reference names no instance.

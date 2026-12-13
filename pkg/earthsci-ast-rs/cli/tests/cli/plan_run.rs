@@ -125,6 +125,80 @@ mod integrator {
         );
     }
 
+    #[test]
+    fn gridded_fixture_config_is_reusable_and_runs_with_the_inline_test_override() {
+        let fixture_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../tests/conformance/pde_inline_ic_param_override/fixtures");
+        let config_text =
+            std::fs::read(fixture_dir.join("ic_param_override_rank3.run.json")).unwrap();
+        let config: Value = serde_json::from_slice(&config_text).unwrap();
+        let model_name = config["model"].as_str().unwrap();
+        let model_text = std::fs::read(fixture_dir.join(model_name)).unwrap();
+
+        // The browser planner uses this logical filename for all config bytes.
+        earthsci_integrator_planner::plan_in_memory(
+            "run.json",
+            &config_text,
+            &model_text,
+            &Default::default(),
+            &earthsci_integrator_planner::astdiff::AstDiffBands,
+        )
+        .expect("the fixture config plans under the browser's filename");
+
+        let mut model: Value = serde_json::from_slice(&model_text).unwrap();
+        let component = &mut model["models"]["M"];
+        let test = component["tests"][0].clone();
+        let amp = &test["parameter_overrides"]["amp"];
+        let default = &mut component["variables"]["amp"]["default"];
+        assert_ne!(*default, *amp);
+        // `esm plan` builds the input document. Apply the inline test's
+        // parameter override to this copy before the planner builds its IC.
+        *default = amp.clone();
+
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("alternate.run.json");
+        std::fs::write(&config_path, config_text).unwrap();
+        std::fs::write(dir.path().join(model_name), model.to_string()).unwrap();
+        let plan = plan_with_config(dir.path(), &config_path);
+        let out_json = dir.path().join("out.json");
+        let out = esm(&[
+            "run",
+            plan.to_str().unwrap(),
+            "--format",
+            "json",
+            "-o",
+            out_json.to_str().unwrap(),
+        ]);
+        assert!(out.status.success(), "{}", stderr(&out));
+        let result = read(&out_json);
+        assert_eq!(result["time"], serde_json::json!([0.0, 1.0]));
+        let field: Vec<f64> = result["states"]["M.w"]["values"][0]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x.as_f64().unwrap())
+            .collect();
+        let actual = [
+            field[0],
+            *field.last().unwrap(),
+            field.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+            field.iter().copied().fold(f64::INFINITY, f64::min),
+            result["states"]["M.s"]["values"][1][0].as_f64().unwrap(),
+        ];
+        let assertions = test["assertions"].as_array().unwrap();
+        assert_eq!(actual.len(), assertions.len());
+        let tolerance = &model["models"]["M"]["tolerance"];
+        let reltol = tolerance["rel"].as_f64().unwrap();
+        let abstol = tolerance["abs"].as_f64().unwrap();
+        for (got, assertion) in actual.into_iter().zip(assertions) {
+            let expected = assertion["expected"].as_f64().unwrap();
+            assert!(
+                earthsci_ast::check_assertion(got, expected, reltol, abstol),
+                "assertion {assertion}: got {got}, expected {expected}"
+            );
+        }
+    }
+
     /// Every cell at every output time, in the documented layout: one array
     /// per time, column-major over the shape.
     #[test]

@@ -197,6 +197,134 @@ _it_rows(results, id) = filter(r -> r.test_id == id, results)
         @test !any(startswith(".esm-integrator-test"), readdir(dir))
     end
 
+    @testset "a parameter with no default, supplied by the test" begin
+        test = Dict{String, Any}(
+            "id" => "unbound_k",
+            "time_span" => Dict("start" => 0.0, "end" => 1.0),
+            "parameter_overrides" => Dict("k" => 2.0),
+            "assertions" => Any[_it_assert("x", 1.0, exp(-2.0))],
+        )
+        doc = _it_decay_doc([test])
+        delete!(doc["models"]["Decay"]["variables"]["k"], "default")
+        p = _it_write(dir, "unbound_parameter.esm", doc)
+        @test only(run_inline_tests(p; alg = _IT_ALG)).status == PASS
+        rm(p)
+    end
+
+    @testset "default plan refreshes discrete data" begin
+        mktempdir() do data_dir
+            nc = EarthSciIntegrator.EarthSciIO.NCDatasets
+            data_path = joinpath(data_dir, "forcing.nc")
+            nc.NCDataset(data_path, "c") do ds
+                nc.defDim(ds, "time", 2)
+                clock = nc.defVar(ds, "time", Float64, ("time",))
+                clock.attrib["units"] = "seconds since 2016-01-01 00:00:00"
+                clock[:] = [0.0, 1.0]
+                rate = nc.defVar(ds, "k", Float64, ("time",))
+                rate.attrib["units"] = "s-1"
+                rate[:] = [1.0, 2.0]
+            end
+            test = Dict{String, Any}(
+                "id" => "refresh",
+                "time_span" => Dict("start" => 0.0, "end" => 1.5),
+                "assertions" => [_it_assert("x", 1.5, exp(-2.0))],
+            )
+            doc = _it_decay_doc([test])
+            start = "2016-01-01T00:00:00Z"
+            doc["domain"] = Dict("temporal" => Dict("reference_time" => start))
+            doc["data_sources"] = Dict(
+                "Rate" => Dict(
+                    "kind" => "grid", "source" => Dict("url_template" => "file://$data_path"),
+                    "temporal" => Dict(
+                        "start" => start, "frequency" => "PT1S", "file_period" => "PT2S",
+                        "records_per_file" => 2, "time_variable" => "time"
+                    ),
+                    "metadata" => Dict("esio_format" => "netcdf"),
+                ),
+            )
+            k = doc["models"]["Decay"]["variables"]["k"]
+            k["shape"] = []
+            k["update"] = Dict(
+                "kind" => "data", "source" => "Rate", "from" => Dict("file_variable" => "k")
+            )
+            p = _it_write(data_dir, "forcing.esm", doc)
+            @test only(run_inline_tests(p; alg = _IT_ALG, reltol = 1.0e-9, abstol = 1.0e-11)).status == PASS
+        end
+    end
+
+    @testset "a zero starting derivative does not prove a state is constant" begin
+        test = Dict{String, Any}(
+            "id" => "omitted_rhs",
+            "time_span" => Dict("start" => 0.0, "end" => 1.0),
+            "assertions" => Any[_it_assert("u[2]", 1.0, 0.0)],
+        )
+        doc = _it_decay_doc([test])
+        doc["index_sets"] = Dict("cell" => Dict("kind" => "interval", "size" => 2))
+        model = doc["models"]["Decay"]
+        model["variables"]["u"] = Dict("type" => "unknown", "default" => 0.0, "shape" => ["cell"])
+        faq(expr) = Dict(
+            "op" => "faq", "args" => [], "output_idx" => ["i"],
+            "ranges" => Dict("i" => Dict("from" => "cell")), "expr" => expr
+        )
+        push!(model["equations"], Dict("lhs" => faq(_it_D(_it_op("index", "u", "i"))), "rhs" => faq("t")))
+        p = _it_write(dir, "omitted_rhs.esm", doc)
+        result = only(run_inline_tests(p; alg = _IT_ALG))
+        @test result.status == ERROR
+        @test occursin("which has an equation that may change it", result.message)
+        rm(p)
+    end
+
+    @testset "coupled default plan solves an implicit equation" begin
+        # x' = k*z, x(0) = 0 and x+z=1. At one second, z=e^-1 and
+        # the observed sum, computed from both sampled states, is still 1.
+        test = Dict{String, Any}(
+            "id" => "coupled_decay",
+            "time_span" => Dict("start" => 0.0, "end" => 1.0),
+            "initial_conditions" => Dict("z" => 0.75),
+            "assertions" => [
+                _it_assert("x", 1.0, 1.0 - exp(-1.0)),
+                _it_assert("z", 1.0, exp(-1.0)),
+                _it_assert("y", 1.0, 1.0),
+            ],
+        )
+        doc = _it_decay_doc([test])
+        model = doc["models"]["Decay"]
+        model["variables"]["x"]["default"] = 0.0
+        model["variables"]["z"]["default"] = 1.0
+        sum_xz = _it_op("+", "x", "z")
+        model["equations"] = [
+            Dict("lhs" => _it_D("x"), "rhs" => _it_op("*", "k", "z")),
+            Dict("lhs" => sum_xz, "rhs" => 1.0),
+            Dict("lhs" => "y", "rhs" => sum_xz),
+        ]
+        p = _it_write(dir, "coupled.esm", doc)
+        results = run_inline_tests(p; alg = _IT_ALG, reltol = 1.0e-9, abstol = 1.0e-11)
+        @test [r.status for r in results] == [PASS, PASS, PASS]
+        rm(p)
+    end
+
+    @testset "in-memory discretization imports resolve against the test base directory" begin
+        base = mktempdir(dir)
+        _it_write(
+            base, "relative_operator.esm", Dict(
+                "esm" => EarthSciAST.SCHEMA_VERSION,
+                "metadata" => Dict("name" => "relative_operator"),
+                "operators" => Dict("identity_value" => Dict("params" => ["v"], "body" => "v")),
+            )
+        )
+        test = Dict{String, Any}(
+            "id" => "relative_import",
+            "time_span" => Dict("start" => 0.0, "end" => 1.0),
+            "operator_imports" => [Dict("ref" => "relative_operator.esm")],
+            "assertions" => [_it_assert("x", 1.0, exp(-1.0))],
+        )
+        p = _it_write(dir, "relative_import.esm", _it_decay_doc([test]))
+        file = EarthSciAST.load_path(p)
+        @test only(run_inline_tests(file; alg = _IT_ALG, base_dir = base)).status == PASS
+        @test readdir(base) == ["relative_operator.esm"]
+        rm(p)
+    end
+
     @testset "solver.external names the run configuration" begin
         ext_dir = mktempdir()
         tests_ext = Any[
@@ -227,6 +355,50 @@ _it_rows(results, id) = filter(r -> r.test_id == id, results)
         @test loaded.status == PASS
         @test loaded.actual ≈ exp(-0.5) rtol = 1.0e-5
         @test sort(readdir(ext_dir)) == ["decay.esm", "decay.run.json"]
+    end
+
+    @testset "external model identity and isolated off-grid samples" begin
+        mktempdir() do ext_dir
+            test = Dict{String, Any}(
+                "id" => "off_grid",
+                "time_span" => Dict("start" => 0.0, "end" => 1.0),
+                "assertions" => [
+                    _it_assert("x", 0.25, exp(-0.25)), _it_assert("x", 1.0, exp(-1.0)),
+                ],
+            )
+            doc = _it_decay_doc([test]; solver = Dict("external" => "decay.run.json"))
+            p = _it_write(ext_dir, "decay.esm", doc)
+            config = Dict{String, Any}(
+                "esm_integrator" => string(EarthSciIntegrator.SPEC_VERSION),
+                "model" => "other.esm",
+                "schedule" => Dict(
+                    "sequence" => [
+                        Dict(
+                            "leaf" => "default_pointwise", "alg" => "auto",
+                            "control" => Dict("reltol" => 1.0e-9, "abstol" => 1.0e-11)
+                        ),
+                    ],
+                ),
+                "step" => Dict("dt" => 0.3, "hit" => ["output"]),
+                "output" => Dict(
+                    "stream_only" => true, "saveat" => 0.3,
+                    "sinks" => [Dict("format" => "zarr", "path" => joinpath(ext_dir, "results.zarr"))],
+                ),
+            )
+            other = _it_decay_doc([test])
+            other["models"]["Decay"]["variables"]["k"]["default"] = 2.0
+            _it_write(ext_dir, "other.esm", other)
+            _it_write(ext_dir, "decay.run.json", config)
+            mismatch = run_inline_tests(p; alg = _IT_ALG)
+            @test all(r -> r.status == ERROR && occursin("names a different model", r.message), mismatch)
+            config["model"] = "decay.esm"
+            _it_write(ext_dir, "decay.run.json", config)
+            for input in (p, EarthSciAST.load_path(p))
+                results = run_inline_tests(input; alg = _IT_ALG)
+                @test [r.status for r in results] == [PASS, PASS]
+            end
+            @test readdir(ext_dir) == ["decay.esm", "decay.run.json", "other.esm"]
+        end
     end
 
     @testset "an array state" begin
@@ -313,5 +485,89 @@ _it_rows(results, id) = filter(r -> r.test_id == id, results)
         p = _it_write(dir, "static.esm", static)
         @test only(run_inline_tests(p; alg = _IT_ALG)).status == PASS
         rm(p)
+    end
+end
+
+@testset "parameter-writing map cannot silently pass an observed assertion" begin
+    mktempdir() do dir
+        test = Dict{String, Any}(
+            "id" => "mapped_rate",
+            "time_span" => Dict("start" => 0.0, "end" => 0.5),
+            # After the first step x = 0.75 and the map sets k = 0.75, so
+            # rate = 0.5625. The stated value would pass with stale k.
+            "assertions" => [_it_assert("x", 0.25, 0.75), _it_assert("rate", 0.25, 0.75)],
+        )
+        doc = Dict{String, Any}(
+            "esm" => EarthSciAST.SCHEMA_VERSION,
+            "metadata" => Dict("name" => "integrator_parameter_map"),
+            "solver" => Dict("external" => "map.run.json"),
+            "models" => Dict(
+                "Box" => Dict(
+                    "variables" => Dict(
+                        "x" => _it_var("unknown", 1.0),
+                        "k" => _it_var("parameter", 1.0; units = "1/s"),
+                        "rate" => Dict("type" => "unknown", "units" => "1/s"),
+                    ),
+                    "equations" => [
+                        Dict("lhs" => _it_D("x"), "rhs" => _it_op("-", "rate")),
+                        Dict("lhs" => "rate", "rhs" => _it_op("*", "k", "x")),
+                    ],
+                    "tests" => [test],
+                ),
+            ),
+        )
+        rc = Dict(
+            "esm_integrator" => string(EarthSciIntegrator.SPEC_VERSION),
+            "model" => "map.esm",
+            "operators" => Dict(
+                "decay" => Dict("select" => Dict("components" => "Box")),
+                "lag" => Dict("map" => Dict("Box.k" => "Box.rate")),
+            ),
+            "step" => Dict("dt" => 0.25),
+            "schedule" => Dict(
+                "sequence" => [
+                    Dict("leaf" => "decay", "alg" => "ForwardEuler", "dt" => "step"),
+                    Dict("map" => "lag"),
+                ],
+            ),
+        )
+        path = _it_write(dir, "map.esm", doc)
+        _it_write(dir, "map.run.json", rc)
+        state, result = run_inline_tests(path; alg = _IT_ALG)
+        @test state.status == PASS
+        @test result.status == ERROR
+        @test occursin("parameter", result.message)
+    end
+end
+
+@testset "a scalar join-key override reaches the integrator's build" begin
+    mktempdir() do dir
+        fixture = joinpath(
+            @__DIR__, "..", "..", "..", "..", "tests", "conformance",
+            "native_model_shapes", "fixtures", "join_on_parameter_key_dynamic.esm",
+        )
+        doc = EarthSciAST._to_native_json(JSON3.read(read(fixture, String)))
+        doc["esm"] = EarthSciAST.SCHEMA_VERSION
+        model = doc["models"]["JoinOnParameterKey"]
+        model["variables"]["val"]["units"] = "1/s"
+        model["variables"]["wsum"]["units"] = "1/s"
+        model["variables"]["baseline_rate"] = _it_var("parameter", 1.0; units = "1/s")
+        # Make the computed join-key column an explicit dependency too. The
+        # integrator's derived document may otherwise omit its definition.
+        model["equations"][end] = Dict(
+            "lhs" => _it_D("acc"),
+            "rhs" => _it_op("+", "wsum", _it_op("*", "baseline_rate", _it_op("-", "want", "run_year"))),
+        )
+        for test in model["tests"]
+            filter!(assertion -> assertion["variable"] == "acc", test["assertions"])
+            # want - run_year is 0 for the first cell and 1 for the second.
+            test["assertions"][2]["expected"] += 1.0
+        end
+        path = _it_write(dir, "joined.esm", doc)
+        @test EarthSciAST.parameter_classes(esm_problem(path, (0.0, 1.0)))["JoinOnParameterKey.run_year"] === :structural
+        rows = run_inline_tests(path; alg = _IT_ALG)
+        @test length(rows) == 4
+        @test all(row -> row.status == PASS, rows)
+        @test [row.actual for row in rows] ≈ [10.0, 5.0, 1.0, 11.0]
     end
 end

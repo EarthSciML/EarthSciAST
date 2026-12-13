@@ -17,9 +17,41 @@
 //! its own error. Rationale, alternatives, and the reason the lag is DERIVED
 //! rather than declared: `docs/content/rfcs/causal-self-reference-recurrence.md`.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
+use crate::operator_refs::{Instances, reference};
 use crate::types::{Expr, RangeSpec};
+
+/// Read the frame of a recurrence carried by an operator reference. Follow
+/// forwarding calls at the root and bind the frame's parameters, leaving the
+/// calls inside its term intact. A self-read already visible at the call site
+/// is analysed as written.
+pub(crate) fn recurrence_rhs<'a>(rhs: &'a Expr, vars: &[&str], ops: &Instances) -> Cow<'a, Expr> {
+    let Some(r) = reference(rhs) else {
+        return Cow::Borrowed(rhs);
+    };
+    let binds_self = r
+        .bindings
+        .values()
+        .any(|b| matches!(b, Expr::Variable(v) if vars.contains(&v.as_str())));
+    if !binds_self || !collect_self_reads(rhs, vars, &|_| None).reads.is_empty() {
+        return Cow::Borrowed(rhs);
+    }
+
+    let mut view = Cow::Borrowed(rhs);
+    while let Some(r) = reference(&view) {
+        let Ok(instance) = ops.instance(&r) else {
+            return Cow::Borrowed(rhs);
+        };
+        view = Cow::Owned(instance.bound_body(&r));
+    }
+    if collect_self_reads(&view, vars, &|_| None).reads.is_empty() {
+        Cow::Borrowed(rhs)
+    } else {
+        view
+    }
+}
 
 /// Integer bounds of the index symbols in scope.
 pub(crate) type SymbolBounds = HashMap<String, (i64, i64)>;

@@ -27,50 +27,78 @@ function EarthSciAST._earthsci_integrator_solve(::EarthSciIntegratorAlg, r::_Inl
     # The run always reports its start; the other assertion times are its
     # output times. One past the span is left for the runner to refuse.
     times = Float64[x for x in r.saveat if tspan[1] < x <= tspan[2]]
+    z0 = _algebraic_starts(prob)
     # A test over a zero-length span asserts on its initial state, which is
     # the one `esm_problem` resolved: there is nothing to integrate.
-    zero_span && return _SampledStates([Float64(t0)], [copy(prob.u0)], :Success)
-    p_scalar = _scalar_parameter_overrides(r.parameter_overrides)
+    if zero_span
+        initial = copy(prob.u0)
+        for (i, value) in z0
+            value === nothing || (initial[i] = value)
+        end
+        return _SampledStates([Float64(t0)], [initial], :Success)
+    end
+    overrides = _parameter_overrides(r)
+    p_scalar = _scalar_parameter_overrides(overrides)
     work = mktempdir()
     scratch = String[]
     try
         raw = _raw_document(r)
-        # Pass 1: every scalar parameter override goes through the run's
-        # parameter vector; the rest (inline array data) is written into a
-        # copy of the document as the variable's default. So is a test's
-        # initial condition for an unknown the document gives no default,
-        # without which EarthSciIntegrator's build has no starting value; the
-        # run starts from the problem's initial state either way.
-        bake = Dict{String, Any}(k => v for (k, v) in r.parameter_overrides if !haskey(p_scalar, k))
+        external = _run_config_path(r.file)
+        config = external === nothing ? nothing : _read_test_config(r, external)
+        # Numeric overrides can ride the run's parameter vector when the
+        # variable already has a default. Arrays, build-time parameters and
+        # values needed to build the initial run must be in the document.
+        bake = Dict{String, Any}()
+        for (k, v) in overrides
+            var = _variable_entry(raw, r.model_name, String(k))
+            class = get(prob.param_classes, k, :numeric)
+            if !haskey(p_scalar, k) || class in (:structural, :const_folded) ||
+                    (var !== nothing && get(var, "default", nothing) === nothing)
+                bake[k] = v
+            end
+        end
         for (k, v) in r.initial_conditions
             var = _variable_entry(raw, r.model_name, String(k))
-            var === nothing || haskey(var, "default") || (bake[String(k)] = v)
+            var === nothing || get(var, "default", nothing) !== nothing || (bake[String(k)] = v)
         end
-        run, pp = _planned_run(r, raw, bake, tspan, times, joinpath(work, "1"), scratch)
+        run, pp = _planned_run(r, raw, bake, config, tspan, times, joinpath(work, "1"), scratch)
         # A document with no operator to advance (every state has dx/dt = 0)
         # has no plan EarthSciIntegrator will run; each state keeps its
         # initial value, once checked to be right.
         run === nothing && return _constant_states(prob, times)
-        unmatched = [k for k in keys(p_scalar) if _parameter_index(pp.prob.pnames, k) === nothing]
+        unmatched = [
+            k for k in keys(p_scalar) if !haskey(bake, k) && _parameter_index(pp.prob.pnames, k) === nothing
+        ]
         if !isempty(unmatched)
             # Pass 2: a parameter the plan does not read from its parameter
             # vector (folded into a derived document, structural, or read by
             # no operator) is read from the document, so write it in too.
             for k in unmatched
-                bake[k] = r.parameter_overrides[k]
+                bake[k] = overrides[k]
             end
-            run, pp = _planned_run(r, raw, bake, tspan, times, joinpath(work, "2"), scratch)
+            run, pp = _planned_run(r, raw, bake, config, tspan, times, joinpath(work, "2"), scratch)
+            run === nothing && return _constant_states(prob, times)
         end
         dofs = _state_dofs(prob, pp)
         _check_unwritten_states(prob, pp, dofs)
         # The test's initial state, as `esm_problem` resolved it: its
-        # `initial_conditions`, the caller's seeds, and every default.
+        # `initial_conditions`, the caller's seeds, and every default. The
+        # algebraic warm starts come from the strip/expose layout; leave a
+        # missing warm start at the planner's chosen value.
         for (i, j) in enumerate(dofs)
-            j > 0 && (run.u0[j] = prob.u0[i])
+            value = get(z0, i, prob.u0[i])
+            j > 0 && value !== nothing && (run.u0[j] = value)
         end
         for (k, v) in p_scalar
             haskey(bake, k) && continue
-            run.p[_parameter_index(pp.prob.pnames, k)] = v
+            i = _parameter_index(pp.prob.pnames, k)
+            i === nothing && throw(
+                SimulateError(
+                    "EarthSciIntegratorAlg: the rebuilt plan has no parameter slot for $k",
+                    ERROR_CODES.INVALID_ARGUMENT
+                )
+            )
+            run.p[i] = v
         end
         try
             ESI.forward!(run)
@@ -86,11 +114,24 @@ function EarthSciAST._earthsci_integrator_solve(::EarthSciIntegratorAlg, r::_Inl
         us = Vector{Float64}[
             Float64[j > 0 ? u[j] : prob.u0[i] for (i, j) in enumerate(dofs)] for (_, u) in run.outputs
         ]
-        return _SampledStates(ts, us, :Success)
+        return _SampledStates(ts, us, :Success, "", run.pcur !== nothing)
     finally
         foreach(f -> rm(f; force = true), scratch)
         rm(work; recursive = true, force = true)
     end
+end
+
+function _algebraic_starts(prob::EsmProblem)
+    starts = Dict{Int, Union{Nothing, Float64}}()
+    prob.stripped === nothing && return starts
+    for block in prob.stripped.z_layout, (i, cell) in enumerate(CartesianIndices(Tuple(block.shape)))
+        name = isempty(block.shape) ? block.name : EarthSciAST._cell_key(block.name, Tuple(cell))
+        slot = get(prob.var_map, name, 0)
+        slot > 0 || continue
+        value = prob.stripped.z0[block.offset + i - 1]
+        starts[slot] = value === nothing || !isfinite(value) ? nothing : value
+    end
+    return starts
 end
 
 # The states of a run that advances nothing: `prob`'s initial state at its
@@ -101,29 +142,34 @@ function _constant_states(prob::EsmProblem, times)
     return _SampledStates(ts, [copy(prob.u0) for _ in ts], :Success)
 end
 
-# A state no operator of the plan writes, or that the plan does not hold at
-# all, stays at its initial value in the run. That is right only when its right-hand side is zero; when the problem
-# says otherwise, the plan has missed an equation, and its numbers would be
-# wrong rather than absent. Refuse instead, checked at the initial state.
+# Check the equations themselves before returning initial values for omitted
+# states. A derivative that vanishes at the start may change later.
 function _check_unwritten_states(prob::EsmProblem, pp, dofs)
     written = Set{String}()
     for (_, op) in (pp === nothing ? () : get(pp.plan, "operators", Dict()))
         union!(written, String.(get(op, "writes", String[])))
     end
-    du = zeros(length(prob.u0))
-    evaluated = false
+    dynamic = Set{String}()
+    if prob.stripped !== nothing
+        union!(dynamic, (block.name for block in prob.stripped.z_layout))
+    end
+    for eq in only(values(prob.run_file.models)).equations
+        role, name = EarthSciAST._lhs_role(eq.lhs)
+        if role === :implicit
+            EarthSciAST._referenced_var_names(eq.lhs, dynamic)
+            EarthSciAST._referenced_var_names(eq.rhs, dynamic)
+        elseif role === :definition || (role === :derivative && !EarthSciAST._is_zero_expr(eq.rhs))
+            push!(dynamic, name)
+        end
+    end
     for (name, i) in prob.var_map
         1 <= i <= length(dofs) || continue
-        stem = String(first(split(String(name), '[')))
+        stem = first(split(name, '['; limit = 2))
         dofs[i] > 0 && stem in written && continue
-        if !evaluated
-            prob.f!(du, copy(prob.u0), prob.p, prob.tspan[1])
-            evaluated = true
-        end
-        du[i] == 0 || throw(
+        stem in dynamic && throw(
             SimulateError(
                 "EarthSciIntegratorAlg: nothing in EarthSciIntegrator's plan advances the state " *
-                    "$name, whose right-hand side is $(du[i]) at the start; the plan has missed its equation",
+                    "$name, which has an equation that may change it",
                 ERROR_CODES.INVALID_ARGUMENT
             )
         )
@@ -137,6 +183,21 @@ end
 # override has to be written in.
 _needs_document(r::_InlineTestSolve) =
     r.source === nothing || !isempty(r.test.expression_template_imports)
+
+# Use the simulator's canonical names for its parameter classes and for
+# locating authored defaults. Preserve keys only known to the runtime.
+function _parameter_overrides(r::_InlineTestSolve)
+    aliases = EarthSciAST._resolve_merged_renames(r.problem.merged_renames, r.parameter_overrides)
+    table = EarthSciAST.NameTable(keys(r.problem.param_classes))
+    overrides, unknown, ambiguous, collisions = EarthSciAST.canonicalize_keys(Any, table, aliases)
+    if !isempty(ambiguous) || !isempty(collisions)
+        return aliases
+    end
+    for k in unknown
+        overrides[k] = aliases[k]
+    end
+    return overrides
+end
 
 # The overrides that can go into a run's parameter vector: scalars.
 function _scalar_parameter_overrides(overrides)
@@ -157,23 +218,44 @@ function _parameter_index(pnames, k::AbstractString)
 end
 
 # Plan and build the run of test `r` over `tspan` in `dir`, writing the
-# overrides `bake` into a temporary copy of the document when there are any or
-# the test needs a document of its own. Files written outside `dir` are pushed
+# overrides `bake` into a temporary copy of the document when there are any
+# or the test or its sanitized run config needs a document of its own.
+# Files written outside `dir` are pushed
 # to `scratch`, for the caller to remove once the run is over. `(nothing,
 # nothing)` when the document has no operator to advance and names no run
 # configuration.
-function _planned_run(r::_InlineTestSolve, raw, bake, tspan, times, dir, scratch)
+function _planned_run(r::_InlineTestSolve, raw, bake, config, tspan, times, dir, scratch)
     mkpath(dir)
     model = r.source === nothing ? nothing : abspath(r.source)
-    external = _run_config_path(r.file)
-    if model === nothing || !isempty(bake) || _needs_document(r)
-        model, external = _scratch_documents(r, raw, bake, external, dir, scratch)
+    external = config === nothing ? nothing : config.path
+    if model === nothing || !isempty(bake) || _needs_document(r) || (config !== nothing && config.needs_copy)
+        model, external = _scratch_documents(r, raw, bake, config, dir, scratch)
     end
     draft = external === nothing ? _default_plan(r, model, tspan, dir) :
         ESI.plan(external; tspan)
     draft === nothing && return nothing, nothing
     ESI.write_plan(draft, dir)
-    return ESI.build_plan_run(dir; saveat = times, model)
+    try
+        return ESI.build_plan_run(dir; saveat = times, model)
+    catch err
+        err isa ESI.ConfigError && endswith(
+            err.msg, "and the schedule root is not a leaf that substeps to land on it (run-config §4.2, §8 rule 9)"
+        ) || rethrow()
+        # Fixed-step composition roots can only report macro boundaries.
+        # Keep the authored boundaries and split the intervals containing
+        # assertions. Avoid inserting invocations of discrete schedule nodes.
+        run, pp = ESI.build_plan_run(dir; saveat = Float64[], model)
+        any(n -> n isa Union{ESI.EveryNode, ESI.MapNode}, ESI.allnodes(run.root)) && rethrow()
+        run.tstops = sort!(unique!(vcat(run.tstops, times)))
+        # Use the runtime's landing tolerance for nearly aligned grid
+        # points before inserting the remaining off-grid ones.
+        bounds, reasons = ESI.macro_bounds(run.tspan..., run.macro_dt, run.tstops)
+        reason_at = Dict(zip(bounds[2:end], reasons))
+        run.bounds = sort!(unique!(vcat(bounds, times)))
+        run.reasons = [get(reason_at, t, "tstop") for t in run.bounds[2:end]]
+        run.output_times = times
+        return run, pp
+    end
 end
 
 # The run configuration the document's `solver.external` names (esm-spec
@@ -199,6 +281,41 @@ function _run_config_path(file)
     return path
 end
 
+function _read_test_config(r::_InlineTestSolve, external)
+    cfg = EarthSciAST._to_native_json(JSON3.read(read(external, String)))
+    model = cfg isa AbstractDict ? get(cfg, "model", nothing) : nothing
+    model isa AbstractString || throw(
+        SimulateError("EarthSciIntegratorAlg: run configuration $external has no model path", ERROR_CODES.INVALID_ARGUMENT)
+    )
+    configured = normpath(joinpath(dirname(external), model))
+    if !isfile(configured) || !(
+            r.source === nothing ?
+            EarthSciAST.serialize_esm_file(EarthSciAST.load_path(configured)) == EarthSciAST.serialize_esm_file(r.file) :
+            realpath(configured) == realpath(r.source)
+        )
+        throw(
+            SimulateError(
+                "EarthSciIntegratorAlg: run configuration $external names a different model ($model)",
+                ERROR_CODES.INVALID_ARGUMENT
+            )
+        )
+    end
+    # An inline test owns its diagnostics: its assertion times are sampled in
+    # memory and it writes no configured sinks, restart files or checkpoints.
+    omitted = ("output", "restart", "adjoint")
+    needs_copy = any(key -> haskey(cfg, key), omitted)
+    # Even when two paths name the same file, its relative references are
+    # anchored at the directory of the source that the test loaded.
+    needs_copy |= r.source !== nothing && dirname(configured) != dirname(abspath(r.source))
+    foreach(key -> pop!(cfg, key, nothing), omitted)
+    step = get(cfg, "step", nothing)
+    if step isa AbstractDict && get(step, "hit", nothing) isa AbstractVector && "restart" in step["hit"]
+        filter!(!=("restart"), step["hit"])
+        needs_copy = true
+    end
+    return (; path = external, cfg, needs_copy)
+end
+
 function _percent_decode(s::AbstractString)
     io = IOBuffer()
     bytes = codeunits(s)
@@ -217,17 +334,24 @@ end
 
 # The plan of a document with no `solver.external`, Rust's: one adaptive leaf
 # over every operator, or one `coupled` node when some operator is algebraic,
-# at the runner's integration tolerances. The first pass asks the planner's
-# own default schedule for the operators' names and kinds; `nothing` when
-# there are none.
+# at the runner's integration tolerances. Discover operators through the
+# planner's first passes because an automatic schedule refuses algebraic
+# operators. No full plan is needed when there are no operators.
 function _default_plan(r::_InlineTestSolve, model, tspan, dir)
     config(schedule) = Dict{String, Any}(
         "esm_integrator" => string(ESI.SPEC_VERSION), "model" => model,
-        "schedule" => schedule, "step" => Dict{String, Any}("dt" => tspan[2] - tspan[1])
+        "schedule" => schedule,
+        "step" => Dict{String, Any}("dt" => tspan[2] - tspan[1], "hit" => ["forcing_refresh"])
     )
     auto = _write_json(joinpath(dir, "auto.run.json"), config("auto"))
-    draft = ESI.plan(auto; tspan)
-    ops = draft.ctx.ops
+    inputs = ESI.read_inputs(auto)
+    ESI.check_scope(inputs.flat, inputs.file)
+    ESI.check_reserved_names(inputs.file)
+    ctx = ESI.plan_context(inputs, ESI.DiffBackend(); tspan)
+    ctx.terms = ESI.build_terms(ctx.model)
+    ESI.mark_used_forcing!(ctx.model, ctx.terms)
+    ESI.term_localities!(ctx, ctx.terms)
+    ops = ESI.select_operators(ctx.model, ctx.terms, ctx.config)
     isempty(ops) && return nothing
     coupled = any(ESI.is_algebraic, values(ops))
     node = Dict{String, Any}(
@@ -235,7 +359,16 @@ function _default_plan(r::_InlineTestSolve, model, tspan, dir)
         "alg" => "auto",
         "control" => Dict{String, Any}("reltol" => r.reltol, "abstol" => r.abstol)
     )
-    return ESI.plan(_write_json(joinpath(dir, "test.run.json"), config(node)); tspan)
+    path = joinpath(dir, "test.run.json")
+    try
+        return ESI.plan(_write_json(path, config(node)); tspan)
+    catch err
+        err isa ESI.PlannerRefusal && err.code == "auto_stiffness_reads_forcing" || rethrow()
+        # The planner cannot infer stiffness from synthetic forcing values.
+        # Use a named adaptive method, including one that can advance a DAE.
+        node["alg"] = coupled ? "TRBDF2" : "Tsit5"
+        return ESI.plan(_write_json(path, config(node)); tspan)
+    end
 end
 
 # The document test `r` runs, as the JSON EarthSciIntegrator will read: the
@@ -251,11 +384,10 @@ function _raw_document(r::_InlineTestSolve)
 end
 
 # Write the raw document `raw` with `bake` written in as defaults, beside its
-# source (so its relative references resolve), and, when the document names a
-# run configuration, a copy of that beside it naming the new document. Returns
-# the two paths (`nothing` for the second when there is no run configuration)
-# and records them in `scratch` for removal.
-function _scratch_documents(r::_InlineTestSolve, raw, bake, external, dir, scratch)
+# source (so its relative references resolve), or at the base directory the
+# runner uses when it injects per-test imports. A copied run configuration in
+# `dir` points to the same scratch model, which points back to the config.
+function _scratch_documents(r::_InlineTestSolve, raw, bake, config, dir, scratch)
     src = r.source
     raw = deepcopy(raw)
     for (k, v) in bake
@@ -270,17 +402,22 @@ function _scratch_documents(r::_InlineTestSolve, raw, bake, external, dir, scrat
         var["default"] = _row_major(v)
     end
     stem = ".esm-integrator-test-$(getpid())-$(basename(dir))-$(basename(tempname()))"
-    home = src === nothing ? dir : dirname(abspath(src))
+    home = if !isempty(r.test.expression_template_imports)
+        abspath(r.base_path)
+    else
+        src === nothing ? dir : dirname(abspath(src))
+    end
     model = joinpath(home, stem * ".esm")
     rc = nothing
-    if external !== nothing
-        rc = joinpath(dirname(external), stem * ".run.json")
-        cfg = JSON3.read(read(external, String), Dict{String, Any})
+    if config !== nothing
+        rc = joinpath(dir, "external.run.json")
+        cfg = copy(config.cfg)
         cfg["model"] = model
-        raw["solver"]["external"] = relpath(rc, home)
-        push!(scratch, _write_json(rc, cfg))
+        raw["solver"]["external"] = rc
+        _write_json(rc, cfg)
     end
-    push!(scratch, _write_json(model, raw))
+    push!(scratch, model)
+    _write_json(model, raw)
     return model, rc
 end
 
@@ -294,8 +431,7 @@ function _variable_entry(doc, owner::AbstractString, key::AbstractString)
     parts = split(key, '.')
     name = String(last(parts))
     path = String.(parts[1:(end - 1)])
-    candidates = [vcat([String(owner)], path)]
-    isempty(path) || push!(candidates, path)
+    candidates = isempty(path) ? [[String(owner)]] : [path, vcat([String(owner)], path)]
     for comp_path in candidates, (block, slots) in (
                 ("models", ("variables",)), ("reaction_systems", ("species", "parameters")),
             )
