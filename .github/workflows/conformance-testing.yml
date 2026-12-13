@@ -253,6 +253,57 @@ jobs:
             ~/.julia/logs
           key: ${{ steps.depot-key.outputs.key }}
 
+  # The EarthSciIntegrator suite (pkg/EarthSciAST.jl/test/integrator/): the
+  # tests of EarthSciASTEarthSciIntegratorExt, `run_inline_tests` with
+  # `alg = EarthSciIntegratorAlg()`. Its own environment and job, as the
+  # ModelingToolkit and Reactant suites have, so the regular `Pkg.test()` never
+  # resolves or precompiles EarthSciIntegrator's stack. One Julia: the
+  # extension's code is version-independent, and the matrix above already
+  # covers the core it calls.
+  julia-integrator:
+    name: EarthSciIntegrator test suite (julia)
+    runs-on: ubuntu-latest
+    needs: changes
+    if: needs.changes.outputs.julia == 'true'
+    # Cold, dominated by precompiling EarthSciAST and EarthSciIntegrator's
+    # stack. A budget, not a measurement.
+    timeout-minutes: 60
+    env:
+      JULIA_CPU_TARGET: generic
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup Julia
+        id: setup-julia
+        uses: julia-actions/setup-julia@v3
+        with:
+          version: '1'
+
+      # This job's OWN depot cache, keyed on the environment it instantiates
+      # and the package's Project.toml, on a prefix no other job shares.
+      - name: Cache the Julia depot
+        uses: actions/cache@v6
+        with:
+          path: ~/.julia
+          key: ${{ runner.os }}-integrator-tests-${{ steps.setup-julia.outputs.julia-version }}-${{ hashFiles('pkg/EarthSciAST.jl/Project.toml', 'pkg/EarthSciAST.jl/test/integrator/Project.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-integrator-tests-${{ steps.setup-julia.outputs.julia-version }}-
+
+      # Manifest.toml is gitignored repo-wide, so `Pkg.develop` is what points
+      # the suite's environment at THIS checkout rather than at a registered
+      # EarthSciAST (which EarthSciIntegrator would otherwise pull in).
+      - name: Instantiate the EarthSciIntegrator test environment
+        run: |
+          julia --project=pkg/EarthSciAST.jl/test/integrator -e '
+            using Pkg
+            Pkg.develop(path="pkg/EarthSciAST.jl")
+            Pkg.instantiate()
+            Pkg.precompile()
+          '
+
+      - name: Run the EarthSciIntegrator test suite
+        run: julia --project=pkg/EarthSciAST.jl/test/integrator pkg/EarthSciAST.jl/test/integrator/runtests.jl
+
   # The Julia checks that need ONE Julia, not a matrix: they used to ride on the
   # 1.12 test leg, after its full suite, adding ~4 min to the leg that already
   # ran closest to the 90-minute limit. As their own job they run beside the

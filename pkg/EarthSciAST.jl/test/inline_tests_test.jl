@@ -1356,3 +1356,19 @@ end
         @test any(r -> r.file == path && r.status == EarthSciAST.PASS, mixed)
     end
 end
+
+# `EarthSciIntegratorAlg` is nameable without EarthSciIntegrator, and a run that
+# asks for it then reports which package to load on every assertion of a test
+# that integrates, rather than a MethodError. (Its runs are tested in
+# test/integrator/, the suite whose environment loads EarthSciIntegrator.)
+@testset "EarthSciIntegratorAlg without the extension" begin
+    if Base.get_extension(EarthSciAST, :EarthSciASTEarthSciIntegratorExt) === nothing
+        results = run_inline_tests(
+            _pit_load(_pit_decay_doc(Any[_pit_coords_assert(["x" => 3]; expected = 0.0)]));
+            model_name = "M", alg = EarthSciIntegratorAlg(), compiler = :interpreter
+        )
+        @test !isempty(results)
+        @test all(r -> r.status == EarthSciAST.ERROR, results)
+        @test all(r -> occursin("using EarthSciIntegrator", r.message), results)
+    end
+end

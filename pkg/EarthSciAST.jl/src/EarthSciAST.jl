@@ -372,7 +372,7 @@ export
     AssertionStatus, AssertionResult, PASS, FAIL, ERROR, SKIP,
     esm_root, esm_path,
     discover_esm_files, run_esm_tests, write_junit_xml,
-    run_inline_tests, InlineTestOptions,
+    run_inline_tests, InlineTestOptions, EarthSciIntegratorAlg,
     evaluate_cellwise, field_reduce,
     # Load-time lowering: enums, expression templates, template imports
     lower_enums, lower_enums!, EnumLoweringError,

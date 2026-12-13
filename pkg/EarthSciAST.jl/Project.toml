@@ -25,6 +25,7 @@ Unitful = "1986cc42-f94f-5a68-af5c-568840ba703d"
 Catalyst = "479239e8-5488-4da2-87a7-35f2df7eef83"
 DiffEqCallbacks = "459566f4-90b8-5000-8ac3-15dfb0a30def"
 EarthSciIO = "180e2c70-dda6-501b-9997-3c819c50e0c3"
+EarthSciIntegrator = "32373ebd-92e7-4f26-b916-9b5db62dd90f"
 ForwardDiff = "f6369f11-7733-5829-9624-2563aa707210"
 ModelingToolkit = "961ee093-0014-501f-94e3-6117800e7a78"
 ModelingToolkitBase = "7771a370-6774-4173-bd38-47e70ca0b839"
@@ -37,6 +38,7 @@ Symbolics = "0c5d862f-8b57-4792-8d23-62f2024744c7"
 EarthSciASTCallbacksExt = ["DiffEqCallbacks", "SciMLBase"]
 EarthSciASTCatalystExt = ["Catalyst", "ModelingToolkit", "Symbolics"]
 EarthSciASTEarthSciIOExt = "EarthSciIO"
+EarthSciASTEarthSciIntegratorExt = "EarthSciIntegrator"
 EarthSciASTForwardDiffExt = "ForwardDiff"
 EarthSciASTMTKExt = ["ModelingToolkit", "Symbolics"]
 EarthSciASTReactantExt = "Reactant"
@@ -101,6 +103,9 @@ Blosc = "0.7"
 # 0.3 is the first release with `provider_from_esm` (EarthSciML/EarthSciIO#30),
 # which `providers_from_document` builds every source with.
 EarthSciIO = "0.4, 0.5"
+# 0.7 is the first release that accepts EarthSciAST 0.20. EarthSciIntegrator
+# itself depends on EarthSciAST, so its extension loads after both.
+EarthSciIntegrator = "0.7"
 JSON = "1"
 Parquet2 = "0.2"
 SnoopCompileCore = "3"
