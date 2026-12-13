@@ -1,0 +1,20 @@
+{
+  "esm_integrator": "0.1.0",
+  "description": "The run configuration lin3d.esm names in solver.external: x and y are the horizontal axes and z the vertical one. The axes are the document's grid; the model is planned with everything automatic over its tests' span.",
+  "model": "lin3d.esm",
+  "axes": {
+    "horizontal": [
+      "x",
+      "y"
+    ],
+    "vertical": "z"
+  },
+  "time": {
+    "start": 0,
+    "duration": "1 s"
+  },
+  "step": {
+    "dt": 1
+  },
+  "schedule": "auto"
+}

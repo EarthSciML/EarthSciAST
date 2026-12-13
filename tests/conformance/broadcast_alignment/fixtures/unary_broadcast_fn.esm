@@ -1,5 +1,5 @@
 {
-  "esm": "1.1.0",
+  "esm": "1.3.0",
   "metadata": {
     "name": "unary_broadcast_fn",
     "description": "esm-spec \u00a74.3.4's one-operand `broadcast` (issue #101). `broadcast(fn: \"-\", [flux])` is unary negation applied elementwise, and must give exactly what the bare `{op: \"-\"}` spelling gives. `flux` is a*dp with a = -0.3, so the tendency is +0.3*dp and dp(1) = exp(0.3) = 1.3498588075760032. A binding that treats a one-operand `broadcast` as the IDENTITY \u2014 dropping the `fn` \u2014 integrates -0.3*dp instead and lands on exp(-0.3) = 0.7408182206817179, which is finite, plausible, and 4.5e-1 away from the right answer: roughly nine orders of magnitude outside this fixture's band. `dq` carries the BARE spelling of the same maths, so the two states must agree with each other as well as with the number.",
@@ -197,5 +197,8 @@
         }
       ]
     }
+  },
+  "solver": {
+    "external": "unary_broadcast_fn.run.json"
   }
 }

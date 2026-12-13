@@ -1,0 +1,20 @@
+{
+  "esm_integrator": "0.1.0",
+  "description": "The run configuration bare_axis_permuted_operand.esm names in solver.external: lon and lat are the horizontal axes and lev the vertical one. The axes are the document's grid; the model is planned with everything automatic over its tests' span.",
+  "model": "bare_axis_permuted_operand.esm",
+  "axes": {
+    "horizontal": [
+      "lon",
+      "lat"
+    ],
+    "vertical": "lev"
+  },
+  "time": {
+    "start": 0,
+    "duration": "1 s"
+  },
+  "step": {
+    "dt": 1
+  },
+  "schedule": "auto"
+}
