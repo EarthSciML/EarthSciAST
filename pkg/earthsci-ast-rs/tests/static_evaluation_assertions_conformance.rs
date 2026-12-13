@@ -137,14 +137,9 @@ fn declaring_system_kind_nonlinear_changes_nothing() {
 /// esm-spec §6.6.3 constrains an assertion's `time` to `[time_span.start,
 /// time_span.end]`.
 ///
-/// The integrating path enforces that incidentally — the trajectory stops at
-/// the span's end — and Python's runner, which samples a dense grid over the
-/// span, refuses the same assertion on a STATIC document. The static evaluation
-/// added for issue #406 has no boundary of its own: before the grid was
-/// restricted to the span, `y = a*t` on a span of `[0, 1]` answered `t = 100`
-/// with `200` and reported a PASS, and `t = -5` with `-10`. Both now report
-/// `no saved state at t=… (nearest …)`, the same refusal and the same wording
-/// as the integrating path and as Python.
+/// The static evaluator can sample the expression at any time, so the inline
+/// runner limits the grid to the declared span and refuses assertions outside
+/// it. This keeps `y = a*t` over `[0, 1]` from passing at `t = 100` or `t = -5`.
 #[test]
 fn a_static_assertion_outside_the_declared_span_is_refused() {
     let doc = r#"{

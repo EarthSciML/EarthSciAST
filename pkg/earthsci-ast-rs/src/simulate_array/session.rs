@@ -90,7 +90,7 @@ impl ArrayCompiled {
         let mut session = self.start_session(
             run,
             opts.clone(),
-            opts.saveat.as_deref().unwrap_or(&[]),
+            Some(opts.saveat.as_deref().unwrap_or(&[])),
             inspect,
             refresh,
         )?;
@@ -113,7 +113,7 @@ impl ArrayCompiled {
         refresh: &mut Refresh<'_>,
     ) -> Result<Solution, SimulateError> {
         let faults = FaultScope::enter();
-        let mut session = self.start_session(run, opts.clone(), &time, inspect, refresh)?;
+        let mut session = self.start_session(run, opts.clone(), None, inspect, refresh)?;
         session.refresh_through_end(refresh)?;
         session.solution(&faults, time, state)
     }
@@ -129,7 +129,7 @@ impl ArrayCompiled {
         refresh: &mut Refresh<'_>,
     ) -> Result<SolveSession<'_>, SimulateError> {
         let faults = FaultScope::enter();
-        let session = self.start_session(run, opts, grid, None, refresh)?;
+        let session = self.start_session(run, opts, Some(grid), None, refresh)?;
         match faults.finish() {
             Some(fault) => Err(fault_error(fault)),
             None => Ok(session),
@@ -138,12 +138,12 @@ impl ArrayCompiled {
 
     /// Everything a run pays for once: the parameter vector, the forcing at
     /// the start, the initial state, the tape, the cadence partition and the
-    /// static hoist.
+    /// static hoist. Only an integration has a solver grid to validate.
     fn start_session(
         &self,
         run: &RunSpec<'_>,
         opts: SolveOptions,
-        grid: &[f64],
+        integration_grid: Option<&[f64]>,
         inspect: Option<&mut BuildInspection>,
         refresh: &mut Refresh<'_>,
     ) -> Result<SolveSession<'_>, SimulateError> {
@@ -164,7 +164,9 @@ impl ArrayCompiled {
         } else {
             None
         };
-        if precision == Some(Precision::Float32) {
+        if let Some(grid) = integration_grid
+            && precision == Some(Precision::Float32)
+        {
             let reltol = opts.reltol_or_default();
             if reltol < FLOAT32_RELTOL_FLOOR {
                 return Err(SimulateError::ToleranceBelowWorkingPrecision {
