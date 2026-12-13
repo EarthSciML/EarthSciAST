@@ -668,6 +668,48 @@ function evaluate_expr(
 end
 
 
+# esm-spec §4.3.1 / §4.3.4: `model` (copied where it changes) with each array
+# `faq` in an elementwise position of a `faq`'s `expr` or `filter` read at the
+# enclosing cell where the cell says which element (cell_read.jl
+# `_cell_read_producers`), under both compilers, so no tier folds it as a
+# reduction over its whole range. One left there names no element: it is
+# refused with `unevaluable_operator`, as the interpreter refuses an array
+# `faq` outside an `index`, never folded to a number.
+function _read_body_producers_at_cells(model::Model)
+    memo = IdDict{OpExpr, ASTExpr}()
+    model = map_expressions(e -> _cell_read_nested_producers(e, memo), model)
+    # An equation whose left-hand side is a `faq` evaluates its right-hand side
+    # at each of that node's cells.
+    for (i, eq) in enumerate(model.equations)
+        eq.lhs isa OpExpr || continue
+        rhs = _cell_read_rhs_producers(eq.lhs::OpExpr, eq.rhs)
+        rhs === eq.rhs || (model.equations[i] = Equation(eq.lhs, rhs; _comment = eq._comment))
+    end
+    refuse(path, f, p) = throw(
+        _unevaluable_operator(
+            p.op,
+            "$(path): an array `faq` over $(something(p.output_idx, Any[])) stands in an " *
+                "elementwise position of a body evaluated at each cell of a `faq` over " *
+                "$(something(f.output_idx, Any[])) (ranges " *
+                "$(sort!(String[String(k) for k in keys(something(f.ranges, Dict()))]))), " *
+                "which does not say which of its elements each cell reads: it is over " *
+                "neither that node's own output box nor index sets its cell runs over once " *
+                "each; read it through index(faq(...), k1, k2, ...) (esm-spec §4.3.1, §4.3.4)"
+        )
+    )
+    foreach_expression(model) do e, path, _
+        r = _first_unread_producer(e)
+        r === nothing || refuse(path, r...)
+    end
+    for (i, eq) in enumerate(model.equations)
+        (eq.lhs isa OpExpr && _is_faq_op((eq.lhs::OpExpr).op)) || continue
+        eq.rhs isa OpExpr && _is_faq_op((eq.rhs::OpExpr).op) && continue
+        p = _first_elementwise_faq(eq.rhs)
+        p === nothing || refuse("/equations/$(i - 1)/rhs", eq.lhs, p)
+    end
+    return model
+end
+
 # esm-spec §4.3.1: refuse a `faq` whose `expr` or `filter` reads a
 # shaped variable by bare name, with the same code `validate` reports. Run on the
 # template-expanded model at the build entry, so the refusal does not depend on

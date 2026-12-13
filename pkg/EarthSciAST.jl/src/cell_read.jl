@@ -284,6 +284,175 @@ _cell_faq(body::ASTExpr, loops::Vector{String}, ranges::Dict{String, Any})::OpEx
 _cell_ranges(loops::Vector{String}, axes::Vector{String}) =
     Dict{String, Any}(loops[d] => IndexSetRef(axes[d]) for d in eachindex(axes))
 
+# ---- Array `faq`s in a `faq`'s body -----------------------------------------------
+# A `faq`'s `expr` and `filter` are evaluated once per index tuple (esm-spec
+# §4.3.1). An array `faq` (one with output indices) standing in an elementwise
+# position there — an operand of the elementwise operators §4.3.4's alignment
+# rule descends through — is a whole array the body combines with its other
+# operands cell by cell, so each cell reads its element at that cell, never a
+# reduction of the whole array: `faq(k, prefix + g[k])` is `prefix[k] + g[k]`.
+# Two forms say which element unambiguously, and are read:
+#
+# * the nested node is over the enclosing node's own output box (the same
+#   output symbols, in order, over the same ranges, as in
+#   `D(q[f]) = faq_f(Σ_le w[e(f, le)]) - q[f]`, which rebinds `f`): it is read
+#   at those symbols, in any enclosing node, one that contracts included;
+# * the enclosing node is a CELL `faq` (every range key an output index, no
+#   join) whose output indices range over distinct whole index sets, and the
+#   nested node's output indices range over index sets: it is aligned by
+#   index-set name, as a whole-array right-hand side reads it
+#   (`_index_wrap_producer`, §4.3.4), replicating along the axes it lacks; one
+#   over an index set the cell does not run over is
+#   `E_TREEWALK_ARRAY_SHAPE_MISMATCH`.
+#
+# Any other array `faq` there has no element to be read at, and is refused
+# (`_first_unread_producer`). The rule is the same whether the author wrote the
+# nested node there or a reference's view put it there (call.jl
+# `_tpl_whole_views`): a reference denotes its expansion. A `makearray`, which
+# names no index set, is read at the cell positionally in such a cell `faq`
+# (whose loops are then positions), and is otherwise left as written.
+
+_is_array_faq(e::OpExpr) = _is_faq_op(e.op) && _is_array_producer(e)
+
+# Two `ranges` entries for the same axis are the same range.
+_same_range(a::IndexSetRef, b::IndexSetRef) = a.from == b.from && a.of == b.of
+_same_range(a, b) = !(a isa IndexSetRef) && !(b isa IndexSetRef) && isequal(a, b)
+
+# The output symbols of a `faq` every output index of which is a symbol, or
+# `nothing`.
+function _faq_output_syms(f::OpExpr)::Union{Nothing, Vector{String}}
+    oi = f.output_idx
+    (oi !== nothing && !isempty(oi) && all(x -> x isa AbstractString, oi)) || return nothing
+    return String[String(x) for x in oi]
+end
+
+# The alignment of a CELL `faq` over `loops` whose every loop ranges over a
+# whole index set (`{"from": S}`, no `of`), each set once; else `nothing`.
+function _cell_faq_align(f::OpExpr, loops::Vector{String})::Union{Nothing, _AxisAlign}
+    (f.join === nothing && f.join_gates === nothing && f.distinct !== true) || return nothing
+    (f.ranges !== nothing && all(k -> String(k) in loops, keys(f.ranges))) || return nothing
+    axes = String[]
+    for l in loops
+        spec = get(f.ranges, l, nothing)
+        (spec isa IndexSetRef && isempty(spec.of)) || return nothing
+        push!(axes, spec.from)
+    end
+    return _usable_align(_AxisAlign(axes, Dict{String, Vector{String}}()), loops)
+end
+
+# `e` with each array producer in elementwise position (reached from `e`
+# through elementwise operators only) replaced by `read(p)`, or kept where that
+# is `nothing`; every other node is kept whole.
+function _map_elementwise_producers(read, e::ASTExpr, memo::IdDict{OpExpr, ASTExpr})
+    e isa OpExpr || return e
+    hit = get(memo, e, nothing)
+    hit === nothing || return hit
+    r = if _is_array_producer(e)
+        something(read(e), e)
+    elseif _is_elementwise_node(e)
+        na = ASTExpr[_map_elementwise_producers(read, a, memo) for a in e.args]
+        all(((a, b),) -> a === b, zip(na, e.args)) ? e : reconstruct(e; args = na)
+    else
+        e
+    end
+    memo[e] = r
+    return r
+end
+
+# The element of the array producer `p`, nested in elementwise position of
+# `f`'s body, that the cell of `f` over `loops` reads, or `nothing` (above).
+function _nested_array_at_cell(
+        f::OpExpr, p::OpExpr, loops::Vector{String}, align::Union{Nothing, _AxisAlign}
+    )::Union{Nothing, ASTExpr}
+    p.op == "makearray" && return align === nothing ? nothing : _index_wrap(p, loops)
+    if _faq_output_syms(p) == loops && f.ranges !== nothing && p.ranges !== nothing &&
+            all(l -> haskey(f.ranges, l) && haskey(p.ranges, l) && _same_range(f.ranges[l], p.ranges[l]), loops)
+        # The enclosing loop holds coordinates; `index` reads a position of the
+        # computed array, which differ on a range that does not start at 1.
+        return OpExpr("index", ASTExpr[p; _faq_positions_at_coordinates(p, ASTExpr[VarExpr(l) for l in loops])])
+    end
+    align === nothing && return nothing
+    sets = _producer_index_sets(p)
+    (sets === nothing || !allunique(sets)) && return nothing
+    return _index_wrap_producer(p, loops, align)
+end
+
+"""
+    _cell_read_producers(f::OpExpr) -> OpExpr
+
+`f` with each array `faq` in an elementwise position of its `expr` or `filter`
+read at `f`'s cell where the cell says which element (above); every other node
+is returned as it is.
+"""
+function _cell_read_producers(f::OpExpr)::OpExpr
+    (_is_faq_op(f.op) && f.expr_body !== nothing) || return f
+    loops = _faq_output_syms(f)
+    loops === nothing && return f
+    align = _cell_faq_align(f, loops)
+    memo = IdDict{OpExpr, ASTExpr}()
+    read(p) = _nested_array_at_cell(f, p, loops, align)
+    body = _map_elementwise_producers(read, f.expr_body, memo)
+    filt = f.filter === nothing ? nothing : _map_elementwise_producers(read, f.filter, memo)
+    (body === f.expr_body && filt === f.filter) && return f
+    return reconstruct(f; expr_body = body, filter = filt)
+end
+
+# `_cell_read_producers` at every `faq` of `e`, innermost first; `memo` keeps
+# a shared subtree shared.
+function _cell_read_nested_producers(e::ASTExpr, memo::IdDict{OpExpr, ASTExpr})
+    e isa OpExpr || return e
+    hit = get(memo, e, nothing)
+    hit === nothing || return hit
+    r = map_children(c -> _cell_read_nested_producers(c, memo), e)
+    r isa OpExpr && _is_faq_op(r.op) && (r = _cell_read_producers(r))
+    memo[e] = r
+    return r
+end
+
+# The right-hand side of an equation whose left-hand side is the `faq` `lhs`
+# (`faq_f(D(q[f])) = Σ_le w[e(f, le)] - q[f]`, §6.3.1): a body evaluated at
+# each cell of `lhs`, whose array `faq`s in elementwise position are read at
+# that cell as in a `faq`'s own body. A right-hand side that is itself a
+# `faq` is that node's own body's concern (`_cell_read_producers`).
+function _cell_read_rhs_producers(lhs::OpExpr, rhs::ASTExpr)::ASTExpr
+    (_is_faq_op(lhs.op) && !(rhs isa OpExpr && _is_faq_op(rhs.op))) || return rhs
+    loops = _faq_output_syms(lhs)
+    loops === nothing && return rhs
+    align = _cell_faq_align(lhs, loops)
+    read(p) = _nested_array_at_cell(lhs, p, loops, align)
+    return _map_elementwise_producers(read, rhs, IdDict{OpExpr, ASTExpr}())
+end
+
+# The first array `faq` in an elementwise position of `e` (reached from `e`
+# through elementwise operators only), or `nothing`.
+function _first_elementwise_faq(e::ASTExpr)
+    found = Ref{Any}(nothing)
+    probe(p) = (found[] === nothing && _is_array_faq(p) && (found[] = p); nothing)
+    _map_elementwise_producers(probe, e, IdDict{OpExpr, ASTExpr}())
+    return found[]
+end
+
+# The first array `faq` left in an elementwise position of a `faq`'s `expr`
+# or `filter` anywhere in `e`, as `(enclosing faq, nested faq)`, or `nothing`.
+# Each node is visited once.
+function _first_unread_producer(e::ASTExpr, seen::IdDict{OpExpr, Nothing} = IdDict{OpExpr, Nothing}())
+    e isa OpExpr || return nothing
+    haskey(seen, e) && return nothing
+    seen[e] = nothing
+    if _is_faq_op(e.op)
+        for fld in (e.expr_body, e.filter)
+            fld === nothing && continue
+            p = _first_elementwise_faq(fld)
+            p === nothing || return (e, p::OpExpr)
+        end
+    end
+    for c in child_exprs(e)
+        r = _first_unread_producer(c, seen)
+        r === nothing || return r
+    end
+    return nothing
+end
+
 """
     _fresh_loops(exprs, n; ctx = nothing) -> Vector{String}
 
