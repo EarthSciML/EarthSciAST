@@ -165,6 +165,8 @@ mod index_sets_document_scope;
 mod initial_state_conformance;
 #[path = "inline_test_build_memo.rs"]
 mod inline_test_build_memo;
+#[path = "inline_test_external_solve.rs"]
+mod inline_test_external_solve;
 #[path = "inline_test_reference_mount_name.rs"]
 mod inline_test_reference_mount_name;
 #[path = "interpreter_compiler_no_tape.rs"]

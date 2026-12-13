@@ -2355,7 +2355,7 @@ pub(crate) fn stateless_fields(prob: &EsmProblem) -> Option<Vec<(String, ArrayD<
 /// predicate is what lets the runner tell "nothing to integrate, and no scalar
 /// graph to evaluate here" (a shaped document) apart from "something to
 /// integrate".
-#[cfg(all(not(target_arch = "wasm32"), feature = "solve"))]
+#[cfg(feature = "solve")]
 pub(crate) fn has_nothing_to_integrate(prob: &EsmProblem) -> bool {
     match &*prob.backend {
         Backend::Static(_) => true,

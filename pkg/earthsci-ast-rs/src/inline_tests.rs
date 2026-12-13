@@ -2009,36 +2009,11 @@ fn time_pinned_assertion(
 /// asserted times that lie inside the declared span, plus the span's own
 /// endpoints.
 ///
-/// esm-spec §6.6.3 constrains an assertion's `time` to
-/// `[time_span.start, time_span.end]`. An INTEGRATED document enforces that
-/// incidentally — the trajectory stops at the span's end, so an assertion past
-/// it reports `no saved state at t=… (nearest …)` — and Python's runner, which
-/// samples a dense grid over the span, reports the same for a static document.
-/// A static evaluation has no such boundary of its own: evaluating the observed
-/// graph at whatever number the assertion names would answer `t = 100` on a
-/// span of `[0, 1]` and report a PASS, which is the plausible-wrong-number
-/// outcome issue #406 is about reached one road further on, and it would put
-/// this binding on a different verdict from Python for one document.
-///
-/// The span's endpoints are kept whatever the assertions say, for two reasons:
-/// the refusal then names the span (`nearest 1`) instead of an empty
-/// trajectory, and a test whose assertions are ALL out of span — or which has
-/// no assertions at all — still produces a well-formed evaluation rather than
-/// falling through to the integrator this function exists to keep a state-free
-/// document away from.
+/// Including the endpoints gives even a test without in-span assertions a
+/// well-formed static trajectory.
 fn static_evaluation_times(saveat: &[f64], start: f64, end: f64) -> Vec<f64> {
-    let (lo, hi) = if start <= end {
-        (start, end)
-    } else {
-        (end, start)
-    };
-    let mut out: Vec<f64> = saveat
-        .iter()
-        .copied()
-        .filter(|t| *t >= lo && *t <= hi)
-        .collect();
-    out.push(lo);
-    out.push(hi);
+    let mut out = saveat.to_vec();
+    out.extend([start, end]);
     out.sort_by(f64::total_cmp);
     out.dedup();
     out
@@ -2860,7 +2835,16 @@ fn run_component_tests(
             continue;
         }
 
-        let mut times: Vec<f64> = t.assertions.iter().map(|a| a.time).collect();
+        // §6.6.3 limits assertions to the test span, independently of which
+        // backend supplies the trajectory.
+        let (start, end) = (t.time_span.start, t.time_span.end);
+        let span = start.min(end)..=start.max(end);
+        let mut times: Vec<f64> = t
+            .assertions
+            .iter()
+            .map(|a| a.time)
+            .filter(|time| span.contains(time))
+            .collect();
         times.sort_by(f64::total_cmp);
         times.dedup();
         let mut run_opts = opts.clone();
@@ -2936,21 +2920,32 @@ fn run_component_tests(
                 // `unsupported_construct` vocabulary §9.6.6 asks for) and a
                 // forced right-hand side over an empty state vector reaches the
                 // integrator rather than reporting `NotDynamic`.
-                // Restricted to the declared span (esm-spec §6.6.3): a static
-                // evaluation would otherwise answer an assertion at a time the
-                // document never covers, which no integrating path admits and
-                // Python's runner refuses.
-                let static_times =
-                    static_evaluation_times(&saveat, t.time_span.start, t.time_span.end);
+                let static_times = static_evaluation_times(&saveat, start, end);
                 // A value a time-varying source's record at `tspan.0` decided
                 // is the answer there only, whichever arm below would read it.
                 let pinned = time_pinned_assertion(run_file, model_name, t, prob.time_pinned());
-                match pinned
-                    .map(Err)
-                    .or_else(|| static_trajectory(prob, &static_times))
-                {
-                    Some(result) => result,
-                    None => match solve(prob, &run_opts) {
+                // The caller's integrator, for a Problem with something to
+                // integrate; one with nothing takes the arms below.
+                let external = topts
+                    .external_solve
+                    .as_deref()
+                    .filter(|_| !crate::problem::has_nothing_to_integrate(prob));
+                match (
+                    pinned
+                        .map(Err)
+                        .or_else(|| static_trajectory(prob, &static_times)),
+                    external,
+                ) {
+                    (Some(result), _) => result,
+                    (None, Some(external)) => external(&ExternalSolveRequest {
+                        file: run_file,
+                        prob,
+                        opts: &run_opts,
+                        model_name,
+                        test_id: &t.id,
+                    })
+                    .map_err(|e| format!("simulate failed: {e}")),
+                    (None, None) => match solve(prob, &run_opts) {
                         Ok(sol) => Ok(sol),
                         // A document with no ODEs never integrates; its answers
                         // are the build's, materialized at `tspan.0`, so an
@@ -3061,6 +3056,12 @@ fn run_component_tests(
                 resolve_tolerance(tolerance, t.tolerance.as_ref(), a.tolerance.as_ref());
             let outcome = match &sim {
                 Err(msg) => Err(msg.clone()),
+                Ok(_) if !span.contains(&a.time) => Err(format!(
+                    "assertion evaluation failed: no saved state at t={} (outside the declared span [{}, {}])",
+                    a.time,
+                    span.start(),
+                    span.end()
+                )),
                 Ok(sol) => {
                     eval_assertion(sol, a, model_name, run_index_sets, &insp, base_dir, &view)
                         .map_err(|msg| format!("assertion evaluation failed: {msg}"))
@@ -3295,7 +3296,53 @@ pub struct InlineTestOptions {
     /// with no differential equations is tested against the build's own
     /// products at the asserted times.
     pub providers: Option<std::sync::Arc<BuildProviderFactory<'static>>>,
+    /// Integrates each test with a caller-supplied integrator in place of
+    /// [`solve`]. `None` integrates with [`solve`].
+    ///
+    /// Consulted only for a test whose Problem has differential equations; a
+    /// document with nothing to integrate is evaluated exactly as it is
+    /// without this option, and so is an assertion the runner refuses before
+    /// any integration. The callback answers with the [`Solution`] [`solve`]
+    /// would have returned: one column per time of
+    /// [`ExternalSolveRequest::opts`]' `saveat`, the state rows of
+    /// [`EsmProblem::state_variable_names`], and the observed rows `solve`
+    /// appends — which [`crate::solution_from_states`] computes from a state
+    /// trajectory. An `Err` is recorded against every assertion of the test,
+    /// as a failed [`solve`] is; a `Solution` whose
+    /// [`retcode`](crate::ReturnCode) is not a success likewise.
+    pub external_solve: Option<std::sync::Arc<ExternalSolve>>,
 }
+
+/// One test's integration, handed to [`InlineTestOptions::external_solve`].
+///
+/// Everything a test overrides is already applied: its scalar parameter and
+/// initial-condition overrides are bound into [`Self::prob`], and its injected
+/// discretization and array-valued overrides into [`Self::file`]. An
+/// integrator that builds its own system from [`Self::file`] therefore binds
+/// [`EsmProblem::p`] over the document's parameter defaults, and starts from
+/// [`crate::initial_state`] rather than the declared initial values.
+#[non_exhaustive]
+pub struct ExternalSolveRequest<'a> {
+    /// The document the test runs: the loaded document, or the ephemeral copy
+    /// the runner derived for this test.
+    pub file: &'a EsmFile,
+    /// The Problem built for the test. Its [`EsmProblem::tspan`] is the
+    /// test's `time_span`.
+    pub prob: &'a EsmProblem,
+    /// The solve options: the caller's [`InlineTestOptions::solve`] with
+    /// `saveat` set to the test's in-span assertion times (sorted, without
+    /// duplicates), and `output_observed` extended with the array observeds
+    /// the assertions read.
+    pub opts: &'a SolveOptions,
+    /// The component whose test this is.
+    pub model_name: &'a str,
+    /// The test's `id`.
+    pub test_id: &'a str,
+}
+
+/// The signature of [`InlineTestOptions::external_solve`].
+pub type ExternalSolve =
+    dyn Fn(&ExternalSolveRequest<'_>) -> Result<Solution, String> + Send + Sync;
 
 impl std::fmt::Debug for InlineTestOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -3308,6 +3355,10 @@ impl std::fmt::Debug for InlineTestOptions {
             .field("parameter_overrides", &self.parameter_overrides.len())
             .field("compiler", &self.compiler)
             .field("providers", &self.providers.as_ref().map(|_| "<factory>"))
+            .field(
+                "external_solve",
+                &self.external_solve.as_ref().map(|_| "<fn>"),
+            )
             .finish()
     }
 }

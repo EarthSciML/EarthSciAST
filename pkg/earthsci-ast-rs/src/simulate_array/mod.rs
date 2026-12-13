@@ -82,7 +82,7 @@ mod shape_table;
 mod solve_rhs;
 pub(crate) use range::derivative_target;
 #[cfg(feature = "solve")]
-pub(crate) use session::{RunSpec, SolveSession};
+pub(crate) use session::{Refresh, RunSpec, SolveSession};
 pub mod tape;
 mod vectorized;
 

@@ -152,6 +152,14 @@ name:
   `BoundDocument`: the document re-loaded with every metaparameter a source's
   `extent` measured closed, esm-spec §8.9.4, and a `BuildProviderFactory`; a
   build without the `esio` feature refuses a document that consumes a source).
+- **Rust's external-integrator seam** — `InlineTestOptions::external_solve`
+  (an `ExternalSolve` callback handed an `ExternalSolveRequest` per test), which
+  lets an integrator other than diffsol run the inline tests, and
+  `solution_from_states`, which appends to a state trajectory produced
+  elsewhere the observed rows `solve` would. `InlineTestOptions` is `stable` by
+  name only: its fields are not harmonized (§2.3), and Julia's counterpart of
+  this field is the `alg` its runner hands to SciML's `solve`, which any
+  integrator implementing that interface can fill.
 
 Rust's `pub mod` list is pinned at module granularity only: a module's interior
 is an extension seam, and `api-surface.json` records the module list rather than
@@ -2748,6 +2756,7 @@ allowed to differ.
 | Rust `intern` | Rust | Hash-consing of expression subtrees. Performance-shaped, not semantics-shaped. |
 | Rust `simulate_array` | Rust | The native-only spatial/PDE backend. Its surface tracks the backend, not the format. |
 | Rust in-memory sources | Rust | `Sources`, `missing_refs` and `resolve_refs` load a document whose `ref`s are held in memory, for a host with no filesystem (the browser build, `src/wasm.rs`, where the host fetches each file itself); `SolutionField` (`Solution::field`) gathers an array state's rows into one row-major block for drawing it. Host plumbing for the wasm surface, not format semantics. |
+| Rust external integrator | Rust | `ExternalSolve`, `ExternalSolveRequest`, `solution_from_states`: running the inline tests on an integrator other than diffsol. A Rust host's callback, shaped by this crate's `EsmProblem` and `Solution`; Julia reaches other integrators through the SciML `alg` it already accepts. |
 | Runtime I/O | Julia, Python, Rust | Providers, refresh callbacks, sinks, checkpoints. The concrete implementations live in EarthSciIO; these are the protocol the host binds to. |
 | Go diagnostic codes | Go | The `Code*` / `Error*` / `Role*` / `SystemKind*` constants. Their *values* are conformance-pinned by the shared fixture corpus; their Go *identifiers* are not. |
 | TypeScript analysis | TypeScript | The complexity/CSE/differentiation toolkit under `src/analysis/`. A TypeScript-only authoring aid. |
