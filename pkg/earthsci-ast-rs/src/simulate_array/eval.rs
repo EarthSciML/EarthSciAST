@@ -2835,6 +2835,34 @@ impl StandaloneScope<'_> {
         }
     }
 
+    fn lower_observed_recurrence(
+        &self,
+        name: &str,
+        expr: &Expr,
+        fill_shape: Option<&[usize]>,
+    ) -> Result<Option<super::compile::RecurLowering>, CompileError> {
+        let rhs = crate::causal_self_read::recurrence_rhs(expr, &[name], self.ops);
+        if !expr_reads_self(&rhs, name) {
+            return Ok(None);
+        }
+        // The recurrence routes skip eval_walking, so check both the original
+        // expression and every instance it reaches before running either sweep.
+        check_evaluable_all([expr], self.ops)?;
+        let lhs = Expr::Variable(name.to_string());
+        let lowered = super::compile::lower_recurrence(name, &lhs, &rhs)?.ok_or_else(|| {
+            CompileError::coded_build_err(
+                crate::diagnostic::codes::RECURRENCE_UNSUPPORTED_FORM,
+                format!(
+                    "recurrence_unsupported_form: '{name}' reads itself through `index` in its \
+                     own definition, but the build pipeline could not resolve a cell frame to \
+                     sweep (esm-spec §4.3.1.1; CONFORMANCE_SPEC §5.19.4)."
+                ),
+            )
+        })?;
+        lowered.check_shape(name, fill_shape)?;
+        Ok(Some(lowered))
+    }
+
     /// Evaluate the observed `name := expr` in this scope if it is a CAUSAL
     /// SELF-REFERENCE (esm-spec §4.3.1.1).
     ///
@@ -2846,7 +2874,7 @@ impl StandaloneScope<'_> {
     ///
     /// The build pipeline materializes a document's observed graph through
     /// this scope, so a recurrence needs this path as well as the per-step
-    /// one. It resolves the frame with the same [`lower_recurrence`] the
+    /// one. It resolves the frame with the same [`super::compile::lower_recurrence`] the
     /// compiled path uses and runs the same [`sweep_recurrence`]; only the
     /// surrounding environment differs. The sweep's cells are told and
     /// reported through `walks`.
@@ -2854,32 +2882,12 @@ impl StandaloneScope<'_> {
         &self,
         name: &str,
         expr: &Expr,
+        fill_shape: Option<&[usize]>,
         walks: &mut CellWalks,
     ) -> Option<Result<ArrayD<f64>, CompileError>> {
-        // Cheap structural test first: no self-read, nothing to do, and every
-        // document that does not use the construct pays one expression walk.
-        // A reference that carries the sweep reads itself in its denotation.
-        if !expr_reads_self(&super::compile::recurrence_rhs(name, expr, self.ops), name) {
-            return None;
-        }
-        let lhs = Expr::Variable(name.to_string());
-        let lowered = match super::compile::lower_recurrence(name, &lhs, expr, self.ops) {
+        let lowered = match self.lower_observed_recurrence(name, expr, fill_shape) {
             Ok(Some(l)) => l,
-            // A self-read the lowering does not recognize as a recurrence. It must
-            // NOT fall through to a wholesale evaluation, which is what laundered
-            // it into a plausible number before.
-            Ok(None) => {
-                return Some(Err(CompileError::coded_build_err(
-                    crate::diagnostic::codes::RECURRENCE_UNSUPPORTED_FORM,
-                    format!(
-                        "recurrence_unsupported_form: '{name}' reads itself through `index` in its \
-                     own definition, but the build pipeline could not resolve a cell frame to \
-                     sweep. Evaluating it wholesale would resolve the self-read to an unbound \
-                     name, and a body containing `max(x, 0)` would turn the resulting NaN into \
-                     a plausible zero (esm-spec §4.3.1.1; CONFORMANCE_SPEC §5.19.4)."
-                    ),
-                )));
-            }
+            Ok(None) => return None,
             Err(e) => return Some(Err(e)),
         };
         let (shape, origin) = super::rhs::recur_frame(&lowered.ranges);
@@ -3004,38 +3012,25 @@ pub(crate) fn eval_observed_taped(
     recurrence_only: bool,
 ) -> Option<Result<ArrayD<f64>, super::tape::StandaloneError>> {
     use super::tape::StandaloneError;
-    let recurrence = expr_reads_self(&super::compile::recurrence_rhs(name, expr, scope.ops), name);
-    if recurrence_only && !recurrence {
-        return None;
-    }
-    let rule = if recurrence {
-        let lhs = Expr::Variable(name.to_string());
-        match super::compile::lower_recurrence(name, &lhs, expr, scope.ops) {
-            Ok(Some(r)) => AlgebraicRule::Recurrence {
-                var: name.to_string(),
-                output_idx_names: r.idx_names,
-                output_ranges: r.ranges,
-                body: std::sync::Arc::new(r.body),
-                axis: r.axis,
-                max_lag: r.max_lag,
-                lag_proven: r.lag_proven,
-            },
-            // Not a recurrence the lowering recognizes: the caller's own path
-            // reports it ([`StandaloneScope::eval_recurrence`]'s diagnostics).
-            Ok(None) | Err(_) if recurrence_only => return None,
-            Ok(None) | Err(_) => {
-                return Some(Err(StandaloneError::Declined(
-                    "recurrence: a self-read the recurrence lowering does not recognize".into(),
-                )));
-            }
-        }
-    } else {
-        AlgebraicRule::Scalar {
+    let rule = match scope.lower_observed_recurrence(name, expr, fill_shape) {
+        Ok(Some(r)) => AlgebraicRule::Recurrence {
+            var: name.to_string(),
+            output_idx_names: r.idx_names,
+            output_ranges: r.ranges,
+            body: std::sync::Arc::new(r.body),
+            axis: r.axis,
+            max_lag: r.max_lag,
+            lag_proven: r.lag_proven,
+        },
+        // The caller's recurrence route reports the original diagnostic.
+        Ok(None) | Err(_) if recurrence_only => return None,
+        Err(e) => return Some(Err(StandaloneError::Fault(e.to_string()))),
+        Ok(None) => AlgebraicRule::Scalar {
             var: name.to_string(),
             body: std::sync::Arc::new(expr.clone()),
             declared_shape: fill_shape.map(<[usize]>::to_vec),
             data_shaped: None,
-        }
+        },
     };
     let mut mentioned = HashSet::new();
     super::tape::collect_variable_names(expr, &mut mentioned);

@@ -3083,6 +3083,28 @@ pub(super) struct RecurLowering {
     pub(super) lag_proven: bool,
 }
 
+impl RecurLowering {
+    /// A recurrence with a bare LHS defines the entire declared array.
+    pub(super) fn check_shape(
+        &self,
+        var: &str,
+        declared: Option<&[usize]>,
+    ) -> Result<(), CompileError> {
+        if let Some(declared) = declared {
+            let (shape, _) = super::rhs::recur_frame(&self.ranges);
+            if shape.as_slice() != declared {
+                return Err(CompileError::coded_build_err(
+                    crate::diagnostic::codes::ARRAY_SHAPE_MISMATCH,
+                    format!(
+                        "array_shape_mismatch: '{var}' declares extents {declared:?}, but its defining faq ranges over extents {shape:?} (esm-spec §6.3.1)"
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
 fn recur_err(code: &'static str, detail: String) -> CompileError {
     CompileError::coded_build_err(code, format!("{code}: {detail}"))
 }
@@ -3199,69 +3221,19 @@ pub(super) fn cell_restrict_aggregate(node: &ExpressionNode, idx_names: &[String
     Expr::operator(restricted)
 }
 
-/// The right-hand side a recurrence of `var` is recognized and swept on.
-///
-/// Recognition reads what an operator reference denotes (esm-spec §4.3.1.1,
-/// §9.6.4 rule 2), so a definition can carry the whole sweep: a library rule
-/// spelled as one `faq` with the self-read `index(phi, k - 1)` in its body,
-/// called as `phi = rule(…, phi)` with the defined array bound BARE to the
-/// parameter the body indexes. The reference then declares the cell frame its
-/// instance body declares, and the sweep's cell body is that body's term with
-/// each parameter standing for its binding — `phi` reading the cells the sweep
-/// has published. Only the frame's own definition is bound this way; every
-/// reference inside its term stays a call. An RHS with a self-read of its own,
-/// or a reference that binds `var` to no parameter, is read as written.
-pub(super) fn recurrence_rhs<'e>(
-    var: &str,
-    rhs: &'e Expr,
-    ops: &Instances,
-) -> std::borrow::Cow<'e, Expr> {
-    let mut view = std::borrow::Cow::Borrowed(rhs);
-    loop {
-        let Some(r) = crate::operator_refs::reference(&view) else {
-            return view;
-        };
-        let binds_var_bare = r
-            .bindings
-            .values()
-            .any(|b| matches!(b, Expr::Variable(v) if v == var));
-        if !binds_var_bare
-            || !causal_self_read::collect_self_reads(&view, &[var], &|_| None)
-                .reads
-                .is_empty()
-        {
-            return view;
-        }
-        let Ok(inst) = ops.instance(&r) else {
-            return view;
-        };
-        let bound = inst.bound_body(&r);
-        if causal_self_read::collect_self_reads(&bound, &[var], &|_| None)
-            .reads
-            .is_empty()
-        {
-            return view;
-        }
-        view = std::borrow::Cow::Owned(bound);
-    }
-}
-
 /// Recognize and lower a recurrence definition of `var`.
 ///
 /// `Ok(None)` — no causal self-read, so this equation is compiled exactly as it
 /// was before this feature existed. `Err(…)` — a self-read that is not a
 /// well-founded causal read, reported with the esm-spec §4.3.1.1 code. Never a
 /// silent fallback: the pre-feature behaviour for every rejected shape here was
-/// a plausible wrong number. `ops` holds the instances the references in `rhs`
-/// name ([`recurrence_rhs`]).
+/// a plausible wrong number. The caller obtains `rhs` through
+/// [`causal_self_read::recurrence_rhs`] to expose a referenced frame.
 pub(super) fn lower_recurrence(
     var: &str,
     lhs: &Expr,
     rhs: &Expr,
-    ops: &Instances,
 ) -> Result<Option<RecurLowering>, CompileError> {
-    let rhs_view = recurrence_rhs(var, rhs, ops);
-    let rhs: &Expr = &rhs_view;
     let found = causal_self_read::collect_self_reads(rhs, &[var], &|spec| {
         spec.bounds().map(|b| (b[0], b[1]))
     });
@@ -3501,9 +3473,16 @@ fn build_observed_rules(
         // pre-feature behaviour, which validated and then produced nothing.
         // `None` here means the RHS contains no self-read at all, so every
         // existing document takes exactly the paths below, unchanged.
-        if let Some(r) = lower_recurrence(name, &eq.lhs, &eq.rhs, ops)? {
+        let rhs = causal_self_read::recurrence_rhs(&eq.rhs, &[name], ops);
+        if let Some(r) = lower_recurrence(name, &eq.lhs, &rhs)? {
             if let Expr::Operator(lhs) = &eq.lhs {
                 check_observed_frame_extent(model, name, lhs, index_sets)?;
+            } else {
+                let shape = model.variables[name]
+                    .shape
+                    .as_deref()
+                    .and_then(|shape| resolve_declared_shape(shape, index_sets));
+                r.check_shape(name, shape.as_deref())?;
             }
             observed_rules.push(AlgebraicRule::Recurrence {
                 var: name.clone(),
@@ -3552,7 +3531,8 @@ fn build_observed_rules(
     for eq in &model.equations {
         if let Some(a) = extract_algebraic_faq(&eq.lhs, &eq.rhs) {
             if eliminated.contains(&a.var) && !is_observed.contains(a.var.as_str()) {
-                if let Some(r) = lower_recurrence(&a.var, &eq.lhs, &eq.rhs, ops)? {
+                let rhs = causal_self_read::recurrence_rhs(&eq.rhs, &[&a.var], ops);
+                if let Some(r) = lower_recurrence(&a.var, &eq.lhs, &rhs)? {
                     observed_rules.push(AlgebraicRule::Recurrence {
                         var: a.var.clone(),
                         output_idx_names: r.idx_names,

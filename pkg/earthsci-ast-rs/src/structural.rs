@@ -2310,6 +2310,7 @@ fn validate_aggregate_constraints(
     // peers' `index` reads counted as causal reads, and the members' frames
     // are compared once every member has one.
     let groups = recurrence_groups_in(&model.variables, &model.equations, operators);
+    let recurrence_ops = crate::operator_refs::Instances::new(operators.clone());
     let mut frames: Vec<(usize, &str, RecurrenceFrame)> = Vec::new();
     let ragged_sets = esm_file
         .index_sets
@@ -2387,6 +2388,7 @@ fn validate_aggregate_constraints(
                 esm_file,
                 &array_shaped,
                 group,
+                &recurrence_ops,
                 errors,
             ) && group.is_some()
             {
@@ -2502,6 +2504,7 @@ fn check_recurrence_equation(
     esm_file: &EsmFile,
     array_shaped: &HashSet<&str>,
     group: Option<&std::collections::BTreeSet<String>>,
+    ops: &crate::operator_refs::Instances,
     errors: &mut Vec<StructuralError>,
 ) -> Option<RecurrenceFrame> {
     let (var, lhs_idx) = recurrence_lhs_target(&equation.lhs)?;
@@ -2515,8 +2518,9 @@ fn check_recurrence_equation(
         vars.extend(g.iter().map(String::as_str).filter(|n| *n != var));
     }
     let bounds = |spec: &crate::types::RangeSpec| validator_symbol_bounds(spec, esm_file);
+    let rhs = crate::causal_self_read::recurrence_rhs(&equation.rhs, &vars, ops);
     let SelfReads { reads, bare } =
-        crate::causal_self_read::collect_self_reads(&equation.rhs, &vars, &bounds);
+        crate::causal_self_read::collect_self_reads(&rhs, &vars, &bounds);
     if reads.is_empty() {
         return None;
     }
@@ -2570,7 +2574,7 @@ fn check_recurrence_equation(
     }
     // The cell frame: the indexed-`faq` LHS's own indices, else the RHS
     // aggregate's.
-    let rhs_idx = match &equation.rhs {
+    let rhs_idx = match rhs.as_ref() {
         crate::Expr::Operator(node) if node.op == "faq" => node.output_idx.as_ref(),
         _ => None,
     };
@@ -2601,7 +2605,7 @@ fn check_recurrence_equation(
         );
         return None;
     }
-    let frame_env: HashMap<String, (i64, i64)> = match &equation.rhs {
+    let frame_env: HashMap<String, (i64, i64)> = match rhs.as_ref() {
         crate::Expr::Operator(node) if node.op == "faq" => node
             .ranges
             .as_ref()
@@ -2635,7 +2639,7 @@ fn check_recurrence_equation(
     let frame_node = if lhs_idx.is_some() {
         &equation.lhs
     } else {
-        &equation.rhs
+        rhs.as_ref()
     };
     let ranges = match frame_node {
         crate::Expr::Operator(node) if node.op == "faq" => node.ranges.as_ref().map(|m| {
