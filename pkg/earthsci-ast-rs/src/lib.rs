@@ -402,9 +402,10 @@ pub use compile_error::CompileError;
 
 #[cfg(feature = "solve")]
 pub use inline_tests::{
-    AssertionResult, InlineTestOptions, check_assertion, ephemeral_injected_file,
-    evaluate_cellwise, evaluate_cellwise_with_operators, field_reduce, resolve_tolerance,
-    run_inline_tests, run_inline_tests_paths, run_inline_tests_with_options, state_cells,
+    AssertionResult, ExternalSolve, ExternalSolveRequest, InlineTestOptions, check_assertion,
+    ephemeral_injected_file, evaluate_cellwise, evaluate_cellwise_with_operators, field_reduce,
+    resolve_tolerance, run_inline_tests, run_inline_tests_paths, run_inline_tests_with_options,
+    state_cells,
 };
 pub use simulate::{
     Alg, DEFAULT_ABSTOL, DEFAULT_RELTOL, Flow, IntegratorPrecision, Progress, ProgressFn,
@@ -420,8 +421,8 @@ pub use problem::{
 };
 #[cfg(feature = "solve")]
 pub use problem::{
-    Integrator, StepStatus, init, initial_state, observed_trajectories, observed_trajectory, solve,
-    solve_ensemble, solve_to_completion, step,
+    Integrator, StepStatus, init, initial_state, observed_trajectories, observed_trajectory,
+    solution_from_states, solve, solve_ensemble, solve_to_completion, step,
 };
 // Range-restricted and operator-restricted right-hand sides (API_SPEC §5.8).
 pub use simulate_array::range::{

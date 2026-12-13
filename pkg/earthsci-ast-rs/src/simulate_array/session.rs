@@ -99,6 +99,25 @@ impl ArrayCompiled {
         session.solution(&faults, time, state)
     }
 
+    /// The solution over a state trajectory produced elsewhere, with the
+    /// observed rows [`Self::solve_run`] would append: the run's start
+    /// (parameters, initial forcing, tape, static hoist) and its forcing
+    /// refreshes, without integrating anything.
+    pub(crate) fn solution_over(
+        &self,
+        run: &RunSpec<'_>,
+        opts: &SolveOptions,
+        time: Vec<f64>,
+        state: Vec<Vec<f64>>,
+        inspect: Option<&mut BuildInspection>,
+        refresh: &mut Refresh<'_>,
+    ) -> Result<Solution, SimulateError> {
+        let faults = FaultScope::enter();
+        let mut session = self.start_session(run, opts.clone(), &time, inspect, refresh)?;
+        session.refresh_through_end(refresh)?;
+        session.solution(&faults, time, state)
+    }
+
     /// A session at the start of `run`, for a caller that advances it in
     /// pieces. A fault latched while building the initial state is reported
     /// here.
@@ -266,6 +285,19 @@ impl SolveSession<'_> {
         let faults = FaultScope::enter();
         let (time, state) = self.advance_to(target, saveat, &faults, refresh)?;
         self.solution(&faults, time, state)
+    }
+
+    /// Apply every forcing refresh the run has yet to reach, leaving the
+    /// forcing where an advance to the end of the span would.
+    fn refresh_through_end(&mut self, refresh: &mut Refresh<'_>) -> Result<(), SimulateError> {
+        for &b in &self.boundaries[self.next_refresh..] {
+            refresh(b)?;
+            if let Some(p) = &self.program {
+                p.forcing_refreshed();
+            }
+        }
+        self.next_refresh = self.boundaries.len();
+        Ok(())
     }
 
     /// Integrate from where the run stands to `target`, in segments split on

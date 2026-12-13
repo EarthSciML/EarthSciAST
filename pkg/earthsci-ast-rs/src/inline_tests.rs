@@ -2945,12 +2945,28 @@ fn run_component_tests(
                 // A value a time-varying source's record at `tspan.0` decided
                 // is the answer there only, whichever arm below would read it.
                 let pinned = time_pinned_assertion(run_file, model_name, t, prob.time_pinned());
-                match pinned
-                    .map(Err)
-                    .or_else(|| static_trajectory(prob, &static_times))
-                {
-                    Some(result) => result,
-                    None => match solve(prob, &run_opts) {
+                // The caller's integrator, for a Problem with something to
+                // integrate; one with nothing takes the arms below.
+                let external = topts
+                    .external_solve
+                    .as_deref()
+                    .filter(|_| !crate::problem::has_nothing_to_integrate(prob));
+                match (
+                    pinned
+                        .map(Err)
+                        .or_else(|| static_trajectory(prob, &static_times)),
+                    external,
+                ) {
+                    (Some(result), _) => result,
+                    (None, Some(external)) => external(&ExternalSolveRequest {
+                        file: run_file,
+                        prob,
+                        opts: &run_opts,
+                        model_name,
+                        test_id: &t.id,
+                    })
+                    .map_err(|e| format!("simulate failed: {e}")),
+                    (None, None) => match solve(prob, &run_opts) {
                         Ok(sol) => Ok(sol),
                         // A document with no ODEs never integrates; its answers
                         // are the build's, materialized at `tspan.0`, so an
@@ -3295,7 +3311,53 @@ pub struct InlineTestOptions {
     /// with no differential equations is tested against the build's own
     /// products at the asserted times.
     pub providers: Option<std::sync::Arc<BuildProviderFactory<'static>>>,
+    /// Integrates each test with a caller-supplied integrator in place of
+    /// [`solve`]. `None` integrates with [`solve`].
+    ///
+    /// Consulted only for a test whose Problem has differential equations; a
+    /// document with nothing to integrate is evaluated exactly as it is
+    /// without this option, and so is an assertion the runner refuses before
+    /// any integration. The callback answers with the [`Solution`] [`solve`]
+    /// would have returned: one column per time of
+    /// [`ExternalSolveRequest::opts`]' `saveat`, the state rows of
+    /// [`EsmProblem::state_variable_names`], and the observed rows `solve`
+    /// appends — which [`crate::solution_from_states`] computes from a state
+    /// trajectory. An `Err` is recorded against every assertion of the test,
+    /// as a failed [`solve`] is; a `Solution` whose
+    /// [`retcode`](crate::ReturnCode) is not a success likewise.
+    pub external_solve: Option<std::sync::Arc<ExternalSolve>>,
 }
+
+/// One test's integration, handed to [`InlineTestOptions::external_solve`].
+///
+/// Everything a test overrides is already applied: its scalar parameter and
+/// initial-condition overrides are bound into [`Self::prob`], and its injected
+/// discretization and array-valued overrides into [`Self::file`]. An
+/// integrator that builds its own system from [`Self::file`] therefore binds
+/// [`EsmProblem::p`] over the document's parameter defaults, and starts from
+/// [`crate::initial_state`] rather than the declared initial values.
+#[non_exhaustive]
+pub struct ExternalSolveRequest<'a> {
+    /// The document the test runs: the loaded document, or the ephemeral copy
+    /// the runner derived for this test.
+    pub file: &'a EsmFile,
+    /// The Problem built for the test. Its [`EsmProblem::tspan`] is the
+    /// test's `time_span`.
+    pub prob: &'a EsmProblem,
+    /// The solve options: the caller's [`InlineTestOptions::solve`] with
+    /// `saveat` set to exactly the test's assertion times (sorted, without
+    /// duplicates), and `output_observed` extended with the array observeds
+    /// the assertions read.
+    pub opts: &'a SolveOptions,
+    /// The component whose test this is.
+    pub model_name: &'a str,
+    /// The test's `id`.
+    pub test_id: &'a str,
+}
+
+/// The signature of [`InlineTestOptions::external_solve`].
+pub type ExternalSolve =
+    dyn Fn(&ExternalSolveRequest<'_>) -> Result<Solution, String> + Send + Sync;
 
 impl std::fmt::Debug for InlineTestOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -3308,6 +3370,10 @@ impl std::fmt::Debug for InlineTestOptions {
             .field("parameter_overrides", &self.parameter_overrides.len())
             .field("compiler", &self.compiler)
             .field("providers", &self.providers.as_ref().map(|_| "<factory>"))
+            .field(
+                "external_solve",
+                &self.external_solve.as_ref().map(|_| "<fn>"),
+            )
             .finish()
     }
 }

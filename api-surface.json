@@ -95,17 +95,17 @@
     }
   },
   "counts": {
-    "symbols": 1041,
+    "symbols": 1044,
     "note": "`by_binding` counts exported SPELLINGS (so alias pairs count twice); `symbols` counts canonical (name, kind) entries.",
     "by_binding": {
       "julia": 374,
       "typescript": 242,
       "python": 273,
-      "rust": 425,
+      "rust": 428,
       "go": 471
     },
     "by_tier": {
-      "extension": 728,
+      "extension": 731,
       "stable": 313
     }
   },
@@ -4179,6 +4179,22 @@
       }
     },
     {
+      "name": "external_solve",
+      "kind": "type",
+      "tier": "extension",
+      "bindings": {
+        "rust": "ExternalSolve"
+      }
+    },
+    {
+      "name": "external_solve_request",
+      "kind": "type",
+      "tier": "extension",
+      "bindings": {
+        "rust": "ExternalSolveRequest"
+      }
+    },
+    {
       "name": "extract",
       "kind": "function",
       "tier": "stable",
@@ -7689,6 +7705,14 @@
       "tier": "extension",
       "bindings": {
         "rust": "SolutionField"
+      }
+    },
+    {
+      "name": "solution_from_states",
+      "kind": "function",
+      "tier": "extension",
+      "bindings": {
+        "rust": "solution_from_states"
       }
     },
     {
