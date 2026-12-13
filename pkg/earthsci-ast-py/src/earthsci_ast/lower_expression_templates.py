@@ -1724,17 +1724,21 @@ def lower_expression_templates(file: dict) -> dict:
     return out
 
 
-def _strip_fixed_units(node: Any) -> None:
-    """Remove every :data:`FIXED_UNITS_KEY` field from ``node``, in place: a
-    document lowering owns (a fresh copy), as a writer emits it."""
+def _strip_fixed_units(node: dict) -> None:
+    """Strip private fields only from declarations in operator registries."""
     stack = [node]
     while stack:
-        n = stack.pop()
-        if _is_object(n):
-            n.pop(FIXED_UNITS_KEY, None)
-            stack.extend(n.values())
-        elif _is_array(n):
-            stack.extend(n)
+        component = stack.pop()
+        if not _is_object(component):
+            continue
+        operators = component.get("operators")
+        if _is_object(operators):
+            for name, decl in operators.items():
+                operators[name] = _without_private_keys(decl)
+        for section in ("models", "reaction_systems", "subsystems"):
+            children = component.get(section)
+            if _is_object(children):
+                stack.extend(children.values())
 
 
 def _lower_expression_templates_kept(file: dict) -> dict:

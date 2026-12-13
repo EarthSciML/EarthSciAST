@@ -1451,46 +1451,33 @@ function lower_expression_templates(raw_data)
     return _strip_fixed_units(loaded)
 end
 
-# `node` without any `_FIXED_UNITS_KEY` field, copy-on-write: a container is
-# rebuilt only when something below it carried the key, so an untouched
-# subtree (possibly shared with a cache or the caller) is returned as is.
+# Walk only the document and component registries. A declaration name or a
+# key in free-form metadata can use the same spelling as the private field.
 function _strip_fixed_units(node)
-    if _is_object(node)
-        out = nothing
-        for (k, v) in pairs(node)
-            ks = string(k)
-            if ks == _FIXED_UNITS_KEY
-                out === nothing && (out = _strip_copy_upto(node, ks))
-                continue
+    return _map_lowered_fields(node) do key, value
+        if key == "operators"
+            return _without_private_keys(value)
+        elseif key in ("models", "reaction_systems", "subsystems")
+            return _map_lowered_fields(value) do _, component
+                _strip_fixed_units(component)
             end
-            nv = _strip_fixed_units(v)
-            if out === nothing && nv !== v
-                out = _strip_copy_upto(node, ks)
-            end
-            out === nothing || (out[ks] = nv)
         end
-        return out === nothing ? node : out
-    elseif _is_array(node)
-        out = nothing
-        for (i, v) in enumerate(node)
-            nv = _strip_fixed_units(v)
-            if out === nothing && nv !== v
-                out = Any[node[j] for j in 1:(i - 1)]
-            end
-            out === nothing || push!(out, nv)
-        end
-        return out === nothing ? node : out
+        return value
     end
-    return node
 end
 
-# The entries of `node` before key `stop`, in order, as a fresh ordered dict.
-function _strip_copy_upto(node, stop::String)
-    out = OrderedDict{String, Any}()
+# Keep an untouched object shared and copy only when a field changes.
+function _map_lowered_fields(f, node)
+    _is_object(node) || return node
+    out = node
     for (k, v) in pairs(node)
-        ks = string(k)
-        ks == stop && break
-        ks == _FIXED_UNITS_KEY || (out[ks] = v)
+        key = string(k)
+        updated = f(key, v)
+        updated === v && continue
+        if out === node
+            out = OrderedDict{String, Any}(string(name) => value for (name, value) in pairs(node))
+        end
+        out[key] = updated
     end
     return out
 end

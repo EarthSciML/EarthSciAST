@@ -623,21 +623,30 @@ def test_a_fired_partial_rule_is_held_to_partials_fixed_unit():
     assert "__esm_" not in emitted
 
 
-def test_the_public_lowering_carries_no_private_fixed_unit_key():
-    """The public ``lower_expression_templates`` returns a document the schema
-    admits: a fired ``partial`` rule is materialized ``reference_only``, and
-    the fixed unit expression the load path keeps on it for the unit checker
-    (``__esm_fixed_units``) is not on the returned tree. Mirrors Rust's
-    ``lower_expression_templates`` (``strip_fixed_units``)."""
-    out = _lowered(_p("partial_wrt_param_instance", "fixture.esm"))
-    entries = [
-        d
-        for comp in out["models"].values()
-        for d in (comp.get("operators") or {}).values()
-        if isinstance(d, dict) and d.get("reference_only") is True
-    ]
-    assert entries, "the fixture's fired rule is materialized reference_only"
-    assert "__esm_fixed_units" not in json.dumps(out)
+def test_public_lowering_strips_fixed_unit_provenance_from_operator_declarations():
+    path = _p("partial_wrt_param_instance", "fixture.esm")
+    with open(path, encoding="utf-8") as f:
+        raw = json.load(f)
+    key = "__esm_fixed_units"
+    raw["metadata"]["x_esd"] = {key: "authored metadata"}
+    model = raw["models"]["m"]
+    model["operators"][key] = {"params": [], "body": "k"}
+    model["equations"][0]["rhs"]["args"][1] = {
+        "op": "apply_operator",
+        "name": key,
+        "args": [],
+        "bindings": {},
+    }
+    resolved = resolve_template_machinery(raw, os.path.dirname(path))
+
+    out = lower_expression_templates(raw if resolved is None else resolved)
+    lowered = out["models"]["m"]
+    operators = lowered["operators"]
+    assert operators["central_x"]["reference_only"] is True
+    assert all(key not in decl for decl in operators.values())
+    assert operators[key]["body"] == "k"
+    assert lowered["equations"][0]["rhs"]["args"][1]["name"] == key
+    assert out["metadata"]["x_esd"][key] == "authored metadata"
 
 
 def test_a_library_with_an_empty_operators_block_is_valid_and_round_trips():
