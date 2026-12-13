@@ -1712,6 +1712,32 @@ def _validate_makearray_regions_in_registries(registries: Any) -> None:
 
 
 def lower_expression_templates(file: dict) -> dict:
+    """The public load-time rewrite pass: :func:`_lower_expression_templates_kept`
+    with every private :data:`FIXED_UNITS_KEY` it wrote removed, so the
+    returned document carries no load provenance the schema refuses (the
+    ``ExpressionTemplate`` definition admits no additional property). The
+    load path, whose unit checker reads the kept expression, calls
+    :func:`_lower_expression_templates_kept` itself."""
+    out = _lower_expression_templates_kept(file)
+    if _is_object(out):
+        _strip_fixed_units(out)
+    return out
+
+
+def _strip_fixed_units(node: Any) -> None:
+    """Remove every :data:`FIXED_UNITS_KEY` field from ``node``, in place: a
+    document lowering owns (a fresh copy), as a writer emits it."""
+    stack = [node]
+    while stack:
+        n = stack.pop()
+        if _is_object(n):
+            n.pop(FIXED_UNITS_KEY, None)
+            stack.extend(n.values())
+        elif _is_array(n):
+            stack.extend(n)
+
+
+def _lower_expression_templates_kept(file: dict) -> dict:
     """Run the load-time rewrite fixpoint (esm-spec §9.6.3) over `file`,
     Option B (reference-preserving, esm-spec §9.6.4).
 
@@ -2098,7 +2124,7 @@ def emit_document(raw_source: Any, base_path: str) -> dict:
     prepare_document_ops(raw_source)
     authored = _authored_template_names(raw_source)
     resolved = resolve_template_machinery(raw_source, base_path)
-    loaded = lower_expression_templates(raw_source if resolved is None else resolved)
+    loaded = _lower_expression_templates_kept(raw_source if resolved is None else resolved)
     root = loaded
     bump = False
     received = received_transform_refs(root)

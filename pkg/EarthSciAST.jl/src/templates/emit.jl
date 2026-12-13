@@ -291,7 +291,7 @@ function emit_document(raw_source, base_path::AbstractString)
     authored = _authored_template_names(raw_source)
     resolved = resolve_template_machinery(raw_source, String(base_path))
     src = resolved === nothing ? raw_source : resolved
-    loaded = lower_expression_templates(src)
+    loaded = _lower_expression_templates_kept(src)
     # Fast path returns `src` by identity; normalize it into a fresh mutable
     # native tree. The processed path already returns one.
     root = loaded === src ? _to_ordered(loaded)::OrderedDict{String, Any} : loaded

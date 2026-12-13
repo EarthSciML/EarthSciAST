@@ -623,6 +623,23 @@ def test_a_fired_partial_rule_is_held_to_partials_fixed_unit():
     assert "__esm_" not in emitted
 
 
+def test_the_public_lowering_carries_no_private_fixed_unit_key():
+    """The public ``lower_expression_templates`` returns a document the schema
+    admits: a fired ``partial`` rule is materialized ``reference_only``, and
+    the fixed unit expression the load path keeps on it for the unit checker
+    (``__esm_fixed_units``) is not on the returned tree. Mirrors Rust's
+    ``lower_expression_templates`` (``strip_fixed_units``)."""
+    out = _lowered(_p("partial_wrt_param_instance", "fixture.esm"))
+    entries = [
+        d
+        for comp in out["models"].values()
+        for d in (comp.get("operators") or {}).values()
+        if isinstance(d, dict) and d.get("reference_only") is True
+    ]
+    assert entries, "the fixture's fired rule is materialized reference_only"
+    assert "__esm_fixed_units" not in json.dumps(out)
+
+
 def test_a_library_with_an_empty_operators_block_is_valid_and_round_trips():
     """An operator-library file's ``operators`` MAY be empty (esm 2.4.0):
     lib/vector_calculus.esm only documents operator names. It is a library,

@@ -1709,8 +1709,8 @@ def _load_ref_data(
     """
     from .lower_expression_templates import (
         ExpressionTemplateError,
+        _lower_expression_templates_kept,
         expand_document,
-        lower_expression_templates,
         marking_template_origins,
     )
     from .template_imports import (
@@ -1912,7 +1912,7 @@ def _load_ref_data(
     # `expand_document` substitutes each body into the leaf's own expressions,
     # so a body's free names read the leaf's own names, as they do in the
     # mounting document (plain substitution).
-    lowered = lower_expression_templates(ref_data)
+    lowered = _lower_expression_templates_kept(ref_data)
     templates = _LeafTemplates(ref_data, lowered, finish)
     with marking_template_origins():
         ref_data = expand_document(lowered)
@@ -2044,8 +2044,8 @@ def _attach_mounted_template_form(templates: _LeafTemplates, parsed: Any, compon
     (:func:`_graft_mounted_rewrites`)."""
     from .lower_expression_templates import (
         _has_template_machinery,
+        _lower_expression_templates_kept,
         expand_document,
-        lower_expression_templates,
         marking_template_origins,
         mounted_registries,
     )
@@ -2064,7 +2064,7 @@ def _attach_mounted_template_form(templates: _LeafTemplates, parsed: Any, compon
     def compute() -> dict[str, Any] | None:
         doc = copy.deepcopy(templates.pre)
         if _splice_mounted_forms(doc, parsed):
-            lowered = lower_expression_templates(doc)
+            lowered = _lower_expression_templates_kept(doc)
             pre_comp = (templates.pre.get(section) or {}).get(key)
             if _declares_match_rule(pre_comp):
                 with marking_template_origins():
@@ -3595,8 +3595,8 @@ def _load_data(
         _authored_template_names,
         _expand_all,
         _has_template_machinery,
+        _lower_expression_templates_kept,
         expand_document,
-        lower_expression_templates,
         marking_template_origins,
     )
     from .solver import (
@@ -3797,7 +3797,7 @@ def _load_data(
     # The document before the fixpoint, kept for the registries the mounted
     # leaves join (below, after the mounts resolve).
     _pre_lower = data
-    data = lower_expression_templates(data)
+    data = _lower_expression_templates_kept(data)
 
     def instantiate_site(expr, component, location):
         return _expand_all(expr, component.get("operators") or {}, location)
@@ -3886,7 +3886,7 @@ def _load_data(
     if _has_template_machinery(_pre_lower) or _any_mounted_form(esm_file, computed_only=True):
         _shadow = copy.deepcopy(_pre_lower)
         if _splice_mounted_forms(_shadow, esm_file):
-            _lowered_shadow = lower_expression_templates(_shadow)
+            _lowered_shadow = _lower_expression_templates_kept(_shadow)
             join_document = _lowered_shadow
             esm_file.component_templates = _capture_component_templates(
                 _lowered_shadow, _authored_templates

@@ -207,6 +207,25 @@ _oot_code(e) = e === nothing ? nothing : (hasproperty(e, :code) ? String(e.code)
         @test !occursin("__esm", EarthSciAST.to_json(f))
     end
 
+    @testset "the public lowering carries no private fixed-unit key (esm-spec §9.6.4)" begin
+        # A fired `partial` rule is materialized reference-only; the fixed unit
+        # expression the load path keeps on it for the unit checker is not on
+        # the tree `lower_expression_templates` returns (as in Rust).
+        out = _oot_load(_oot("partial_wrt_param_instance", "fixture.esm"))
+        entries = [
+            d for (_, comp) in pairs(out["models"])
+                for (_, d) in pairs(get(comp, "operators", Dict()))
+                if d isa AbstractDict && get(d, "reference_only", false) === true
+        ]
+        @test !isempty(entries)
+        @test !occursin("__esm_fixed_units", JSON3.write(out))
+        # The internal variant keeps it, for the unit checker.
+        raw = JSON3.read(read(_oot("partial_wrt_param_instance", "fixture.esm"), String))
+        resolved = resolve_template_machinery(raw, _oot("partial_wrt_param_instance"))
+        kept = EarthSciAST._lower_expression_templates_kept(resolved === nothing ? raw : resolved)
+        @test occursin("__esm_fixed_units", JSON3.write(kept))
+    end
+
     @testset "unlowered_operator names the operand's declared shape (esm-spec §9.6.6)" begin
         doc = """{"esm": "2.4.0", "metadata": {"name": "shape_msg"},
         "index_sets": {"cells": {"kind": "interval", "size": 3}, "edges": {"kind": "interval", "size": 4}},

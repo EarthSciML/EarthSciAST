@@ -1437,8 +1437,68 @@ Throws [`ExpressionTemplateError`](@ref) on any of:
   esm-spec §9.7.3)
 - the `match`-rule fixpoint fails to converge within `MAX_REWRITE_PASSES`
 - declaration is malformed (params missing, body missing, etc.)
+
+The returned tree carries no private load-provenance key: the fixed unit
+expression a materialized `partial` / `integral` rule keeps for the unit
+checker (`__esm_fixed_units`, `_match_stripped`) is removed, as every writer
+removes it (the schema's `ExpressionTemplate` admits no additional property).
+The load path, which reads it, calls `_lower_expression_templates_kept`.
 """
 function lower_expression_templates(raw_data)
+    loaded = _lower_expression_templates_kept(raw_data)
+    # The no-machinery fast path returns its input by identity, and wrote no key.
+    loaded === raw_data && return loaded
+    return _strip_fixed_units(loaded)
+end
+
+# `node` without any `_FIXED_UNITS_KEY` field, copy-on-write: a container is
+# rebuilt only when something below it carried the key, so an untouched
+# subtree (possibly shared with a cache or the caller) is returned as is.
+function _strip_fixed_units(node)
+    if _is_object(node)
+        out = nothing
+        for (k, v) in pairs(node)
+            ks = string(k)
+            if ks == _FIXED_UNITS_KEY
+                out === nothing && (out = _strip_copy_upto(node, ks))
+                continue
+            end
+            nv = _strip_fixed_units(v)
+            if out === nothing && nv !== v
+                out = _strip_copy_upto(node, ks)
+            end
+            out === nothing || (out[ks] = nv)
+        end
+        return out === nothing ? node : out
+    elseif _is_array(node)
+        out = nothing
+        for (i, v) in enumerate(node)
+            nv = _strip_fixed_units(v)
+            if out === nothing && nv !== v
+                out = Any[node[j] for j in 1:(i - 1)]
+            end
+            out === nothing || push!(out, nv)
+        end
+        return out === nothing ? node : out
+    end
+    return node
+end
+
+# The entries of `node` before key `stop`, in order, as a fresh ordered dict.
+function _strip_copy_upto(node, stop::String)
+    out = OrderedDict{String, Any}()
+    for (k, v) in pairs(node)
+        ks = string(k)
+        ks == stop && break
+        ks == _FIXED_UNITS_KEY || (out[ks] = v)
+    end
+    return out
+end
+
+# [`lower_expression_templates`](@ref) keeping each materialized rule's private
+# fixed unit expression (`_FIXED_UNITS_KEY`) on the returned tree: the load and
+# mount paths, whose unit checker and mounting document read it.
+function _lower_expression_templates_kept(raw_data)
     # Old spellings (esm-spec §9.6.12) when the caller skipped the wire boundary.
     raw_data = _wire_old_spellings(raw_data)
     reject_expression_templates_pre_v04(raw_data)
