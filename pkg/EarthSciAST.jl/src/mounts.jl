@@ -1081,7 +1081,7 @@ function _close_mounted_leaf(
     # `match` rules' fixpoint), which the mounting document merges into its
     # own registry by flatten's rule (`_hoist_mounted_templates!`, or flatten's
     # registry merge for a top-level mount).
-    comp = _mounted_registries!(lower_expression_templates(resolved === nothing ? comp : resolved))
+    comp = _mounted_registries!(_lower_expression_templates_kept(resolved === nothing ? comp : resolved))
     comp = _lower_mounted_enums_at_edge(comp, comp, mount_noun)
     comp isa AbstractDict{String, Any} || (comp = _to_ordered(comp))
 

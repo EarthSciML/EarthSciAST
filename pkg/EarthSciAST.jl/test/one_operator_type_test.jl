@@ -207,6 +207,32 @@ _oot_code(e) = e === nothing ? nothing : (hasproperty(e, :code) ? String(e.code)
         @test !occursin("__esm", EarthSciAST.to_json(f))
     end
 
+    @testset "public lowering strips fixed-unit provenance from operator declarations" begin
+        path = _oot("partial_wrt_param_instance", "fixture.esm")
+        raw = EarthSciAST._to_ordered(JSON3.read(read(path, String)))
+        key = "__esm_fixed_units"
+        raw["metadata"]["x_esd"] = Dict(key => "authored metadata")
+        model = raw["models"]["m"]
+        model["operators"][key] = Dict("params" => String[], "body" => "k")
+        model["equations"][1]["rhs"]["args"][2] = Dict(
+            "op" => "apply_operator", "name" => key, "args" => Any[], "bindings" => Dict()
+        )
+        resolved = resolve_template_machinery(raw, dirname(path))
+        src = resolved === nothing ? raw : resolved
+
+        out = lower_expression_templates(src)
+        lowered = out["models"]["m"]
+        operators = lowered["operators"]
+        @test operators["central_x"]["reference_only"] === true
+        @test all(decl -> !haskey(decl, key), values(operators))
+        @test operators[key]["body"] == "k"
+        @test lowered["equations"][1]["rhs"]["args"][2]["name"] == key
+        @test out["metadata"]["x_esd"][key] == "authored metadata"
+
+        kept = EarthSciAST._lower_expression_templates_kept(src)
+        @test haskey(kept["models"]["m"]["operators"]["central_x"], key)
+    end
+
     @testset "unlowered_operator names the operand's declared shape (esm-spec §9.6.6)" begin
         doc = """{"esm": "2.4.0", "metadata": {"name": "shape_msg"},
         "index_sets": {"cells": {"kind": "interval", "size": 3}, "edges": {"kind": "interval", "size": 4}},

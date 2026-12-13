@@ -1712,6 +1712,36 @@ def _validate_makearray_regions_in_registries(registries: Any) -> None:
 
 
 def lower_expression_templates(file: dict) -> dict:
+    """The public load-time rewrite pass: :func:`_lower_expression_templates_kept`
+    with every private :data:`FIXED_UNITS_KEY` it wrote removed, so the
+    returned document carries no load provenance the schema refuses (the
+    ``ExpressionTemplate`` definition admits no additional property). The
+    load path, whose unit checker reads the kept expression, calls
+    :func:`_lower_expression_templates_kept` itself."""
+    out = _lower_expression_templates_kept(file)
+    if _is_object(out):
+        _strip_fixed_units(out)
+    return out
+
+
+def _strip_fixed_units(node: dict) -> None:
+    """Strip private fields only from declarations in operator registries."""
+    stack = [node]
+    while stack:
+        component = stack.pop()
+        if not _is_object(component):
+            continue
+        operators = component.get("operators")
+        if _is_object(operators):
+            for name, decl in operators.items():
+                operators[name] = _without_private_keys(decl)
+        for section in ("models", "reaction_systems", "subsystems"):
+            children = component.get(section)
+            if _is_object(children):
+                stack.extend(children.values())
+
+
+def _lower_expression_templates_kept(file: dict) -> dict:
     """Run the load-time rewrite fixpoint (esm-spec §9.6.3) over `file`,
     Option B (reference-preserving, esm-spec §9.6.4).
 
@@ -2098,7 +2128,7 @@ def emit_document(raw_source: Any, base_path: str) -> dict:
     prepare_document_ops(raw_source)
     authored = _authored_template_names(raw_source)
     resolved = resolve_template_machinery(raw_source, base_path)
-    loaded = lower_expression_templates(raw_source if resolved is None else resolved)
+    loaded = _lower_expression_templates_kept(raw_source if resolved is None else resolved)
     root = loaded
     bump = False
     received = received_transform_refs(root)

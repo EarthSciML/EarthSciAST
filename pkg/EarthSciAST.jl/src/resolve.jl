@@ -668,7 +668,7 @@ function _lower_and_coerce(
         metaparameters = metaparameters, mount_declared = mount_declared
     )
     lowered_src = resolved === nothing ? machinery_input : resolved
-    loaded = lower_expression_templates(lowered_src)
+    loaded = _lower_expression_templates_kept(lowered_src)
     comp_tpls = nothing
     esm_stamp = nothing
     expanded = loaded
