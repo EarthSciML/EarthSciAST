@@ -24,10 +24,10 @@
 //!   per resolution (loader-API metaparameter binding, esm-spec §9.7.6 site
 //!   4) → `simulate` → `evaluate_cellwise_with_operators(reference)` → `field_reduce`.
 //! - `reproject`   a runner-built invocation document importing the library
-//!   (the manifest's `fixture: null` contract), loaded so §9.7.3 body
-//!   composition inlines the template bodies, then
-//!   [`earthsci_ast::evaluate`] per golden point (mirrors the Julia /
-//!   Python runners' wrapper-doc scheme).
+//!   (the manifest's `fixture: null` contract), loaded, then each
+//!   observed's operator reference evaluated per golden point by
+//!   [`earthsci_ast::evaluate_with_operators`] against the wrapper model's
+//!   registry (mirrors the Julia / Python runners' wrapper-doc scheme).
 //! - `regrid`      the fixture's exact-invariant inline tests via
 //!   `run_inline_tests`, the recorded regridded/invariant state fields at t=1
 //!   via `simulate_with_inspection` + `state_cells`, and the per-pair
@@ -39,8 +39,9 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::process::ExitCode;
 
-use earthsci_ast::evaluate;
+use earthsci_ast::evaluate_with_operators;
 use earthsci_ast::extension::types::AssertionReference;
+use earthsci_ast::operator_refs::OperatorRegistry;
 use earthsci_ast::simulate_array::BuildInspection;
 use earthsci_ast::{Alg, SolveOptions};
 use earthsci_ast::{EsmFile, Expr};
@@ -364,10 +365,11 @@ fn cmd_convergence(
 }
 
 // ---------------------------------------------------------------------------
-// reproject — evaluate the library's public templates at every golden point
+// reproject — evaluate the library's public operators at every golden point
 // through the official pathway: a runner-BUILT invocation document importing
-// the library, loaded so §9.7.3 body composition inlines the template
-// bodies, then `evaluate` per point.
+// the library, loaded, then each observed's operator reference evaluated per
+// point against the wrapper model's registry (esm-spec §9.6.4: a reference
+// is evaluated as a call of the instance it names, never expanded).
 // ---------------------------------------------------------------------------
 
 /// The runner-built invocation document (the manifest's `fixture: null`
@@ -421,8 +423,15 @@ fn reproj_wrapper_doc(lib_file_name: &str, params: &Value) -> Result<Value, Stri
     }))
 }
 
-/// The four composed (import-inlined) expressions of one parameter set.
-fn reproj_expressions(lib: &Path, params: &Value) -> Result<HashMap<String, Expr>, String> {
+/// The four observed definitions of one parameter set — each an operator
+/// reference into the imported library — and the wrapper model's registry
+/// they resolve against.
+struct ReprojSet {
+    exprs: HashMap<String, Expr>,
+    operators: OperatorRegistry,
+}
+
+fn reproj_expressions(lib: &Path, params: &Value) -> Result<ReprojSet, String> {
     let lib_name = lib
         .file_name()
         .and_then(|s| s.to_str())
@@ -450,11 +459,15 @@ fn reproj_expressions(lib: &Path, params: &Value) -> Result<HashMap<String, Expr
             .ok_or_else(|| format!("wrapper variable '{name}' has no composed expression"))?;
         out.insert(name.to_string(), expr);
     }
-    Ok(out)
+    Ok(ReprojSet {
+        exprs: out,
+        operators: file.component_operators("models.Reproject"),
+    })
 }
 
-fn eval_at(expr: &Expr, bindings: &HashMap<String, f64>) -> Result<f64, String> {
-    evaluate(expr, bindings).map_err(|missing| format!("unbound variables: {missing:?}"))
+fn eval_at(set: &ReprojSet, name: &str, bindings: &HashMap<String, f64>) -> Result<f64, String> {
+    evaluate_with_operators(&set.exprs[name], bindings, &set.operators)
+        .map_err(|missing| format!("unbound variables: {missing:?}"))
 }
 
 fn cmd_reproject(positional: &[String]) -> Result<Value, String> {
@@ -467,14 +480,14 @@ fn cmd_reproject(positional: &[String]) -> Result<Value, String> {
     )
     .map_err(|e| format!("{points}: {e}"))?;
 
-    let mut exprs: HashMap<String, HashMap<String, Expr>> = HashMap::new();
+    let mut exprs: HashMap<String, ReprojSet> = HashMap::new();
     for (setname, params) in gold["parameter_sets"]
         .as_object()
         .ok_or("points.json has no parameter_sets")?
     {
         exprs.insert(setname.clone(), reproj_expressions(lib, params)?);
     }
-    let set_exprs = |pt: &Value| -> Result<&HashMap<String, Expr>, String> {
+    let set_exprs = |pt: &Value| -> Result<&ReprojSet, String> {
         let set = pt["set"].as_str().ok_or("point has no 'set'")?;
         exprs
             .get(set)
@@ -489,8 +502,8 @@ fn cmd_reproject(positional: &[String]) -> Result<Value, String> {
             ("lat".to_string(), pt["lat"].as_f64().ok_or("lat")?),
         ]);
         forward.push(json!({"set": pt["set"], "lon": b["lon"], "lat": b["lat"],
-                            "x": eval_at(&e["fwd_x"], &b)?,
-                            "y": eval_at(&e["fwd_y"], &b)?}));
+                            "x": eval_at(e, "fwd_x", &b)?,
+                            "y": eval_at(e, "fwd_y", &b)?}));
     }
     let mut inverse = Vec::new();
     for pt in gold["inverse"].as_array().ok_or("no inverse points")? {
@@ -500,8 +513,8 @@ fn cmd_reproject(positional: &[String]) -> Result<Value, String> {
             ("y".to_string(), pt["y"].as_f64().ok_or("y")?),
         ]);
         inverse.push(json!({"set": pt["set"], "x": b["x"], "y": b["y"],
-                            "lon": eval_at(&e["inv_lon"], &b)?,
-                            "lat": eval_at(&e["inv_lat"], &b)?}));
+                            "lon": eval_at(e, "inv_lon", &b)?,
+                            "lat": eval_at(e, "inv_lat", &b)?}));
     }
     let mut roundtrip = Vec::new();
     for pt in gold["roundtrip"].as_array().ok_or("no roundtrip points")? {
@@ -510,13 +523,13 @@ fn cmd_reproject(positional: &[String]) -> Result<Value, String> {
             ("lon".to_string(), pt["lon"].as_f64().ok_or("lon")?),
             ("lat".to_string(), pt["lat"].as_f64().ok_or("lat")?),
         ]);
-        let xa = eval_at(&e["fwd_x"], &b)?;
-        let ya = eval_at(&e["fwd_y"], &b)?;
+        let xa = eval_at(e, "fwd_x", &b)?;
+        let ya = eval_at(e, "fwd_y", &b)?;
         let b2: HashMap<String, f64> =
             HashMap::from([("x".to_string(), xa), ("y".to_string(), ya)]);
         roundtrip.push(json!({"set": pt["set"], "lon": b["lon"], "lat": b["lat"],
-                              "lon_rt": eval_at(&e["inv_lon"], &b2)?,
-                              "lat_rt": eval_at(&e["inv_lat"], &b2)?}));
+                              "lon_rt": eval_at(e, "inv_lon", &b2)?,
+                              "lat_rt": eval_at(e, "inv_lat", &b2)?}));
     }
     Ok(json!({"forward": forward, "inverse": inverse, "roundtrip": roundtrip}))
 }
