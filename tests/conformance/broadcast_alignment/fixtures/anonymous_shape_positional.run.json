@@ -1,6 +1,6 @@
 {
   "esm_integrator": "0.1.0",
-  "description": "The run configuration anonymous_shape_positional.esm names in solver.external: lon and lat are the horizontal axes and lev the vertical one. The axes are the document's grid; the model is planned with everything automatic over its tests' span.",
+  "description": "Runs anonymous_shape_positional.esm with lon and lat as horizontal axes and lev as the vertical axis.",
   "model": "anonymous_shape_positional.esm",
   "axes": {
     "horizontal": [

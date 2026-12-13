@@ -1,5 +1,5 @@
 {
-  "esm": "1.3.0",
+  "esm": "1.1.0",
   "metadata": {
     "name": "observed_expression_aligned",
     "description": "esm-spec \u00a74.3.4 alignment reaches THROUGH an observed. `q` is a rank-3 OBSERVED whose body is the mixed-rank product w2 * z1 \u2014 w2 over [lon,lat], z1 over [lev] \u2014 and the state's equation reads the bare name `q`. The answer must be the same cell for cell as writing that product directly in the state's own equation: q[i,j,k] = (i + 10 j) * 100 k. A binding that aligns only the operands it finds in a STATE equation, and materializes an observed's body in its own declared layout without aligning it, disagrees everywhere off the leading lon column.",
@@ -245,8 +245,5 @@
         }
       ]
     }
-  },
-  "solver": {
-    "external": "observed_expression_aligned.run.json"
   }
 }

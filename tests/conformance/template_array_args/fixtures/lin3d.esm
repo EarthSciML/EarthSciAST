@@ -1,5 +1,5 @@
 {
- "esm": "1.3.0",
+ "esm": "1.2.0",
  "metadata": {
   "name": "template_array_args_lin3d",
   "description": "esm-spec \u00a79.6.11: `linear` applied to a `[x, y, z]` parameter. Every element must equal the template applied to that element's argument as a scalar, bit for bit."
@@ -464,8 +464,5 @@
     }
    ]
   }
- },
- "solver": {
-  "external": "lin3d.run.json"
  }
 }

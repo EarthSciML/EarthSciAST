@@ -1,6 +1,6 @@
 {
   "esm_integrator": "0.1.0",
-  "description": "The run configuration observed_expression_aligned.esm names in solver.external: lon and lat are the horizontal axes and lev the vertical one. The axes are the document's grid; the model is planned with everything automatic over its tests' span.",
+  "description": "Runs observed_expression_aligned.esm with lon and lat as horizontal axes and lev as the vertical axis.",
   "model": "observed_expression_aligned.esm",
   "axes": {
     "horizontal": [
