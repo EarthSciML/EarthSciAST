@@ -1055,6 +1055,7 @@ impl ArrayCompiled {
             index_sets,
             &shapes,
             &array_axes,
+            &ops,
         )?;
 
         let model = &model_owned;
@@ -3082,6 +3083,28 @@ pub(super) struct RecurLowering {
     pub(super) lag_proven: bool,
 }
 
+impl RecurLowering {
+    /// A recurrence with a bare LHS defines the entire declared array.
+    pub(super) fn check_shape(
+        &self,
+        var: &str,
+        declared: Option<&[usize]>,
+    ) -> Result<(), CompileError> {
+        if let Some(declared) = declared {
+            let (shape, _) = super::rhs::recur_frame(&self.ranges);
+            if shape.as_slice() != declared {
+                return Err(CompileError::coded_build_err(
+                    crate::diagnostic::codes::ARRAY_SHAPE_MISMATCH,
+                    format!(
+                        "array_shape_mismatch: '{var}' declares extents {declared:?}, but its defining faq ranges over extents {shape:?} (esm-spec §6.3.1)"
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
 fn recur_err(code: &'static str, detail: String) -> CompileError {
     CompileError::coded_build_err(code, format!("{code}: {detail}"))
 }
@@ -3204,7 +3227,8 @@ pub(super) fn cell_restrict_aggregate(node: &ExpressionNode, idx_names: &[String
 /// was before this feature existed. `Err(…)` — a self-read that is not a
 /// well-founded causal read, reported with the esm-spec §4.3.1.1 code. Never a
 /// silent fallback: the pre-feature behaviour for every rejected shape here was
-/// a plausible wrong number.
+/// a plausible wrong number. The caller obtains `rhs` through
+/// [`causal_self_read::recurrence_rhs`] to expose a referenced frame.
 pub(super) fn lower_recurrence(
     var: &str,
     lhs: &Expr,
@@ -3376,6 +3400,7 @@ fn build_observed_rules(
     index_sets: &HashMap<String, IndexSet>,
     shapes: &ShapeTable,
     array_axes: &HashMap<String, Vec<String>>,
+    ops: &Instances,
 ) -> Result<Vec<AlgebraicRule>, CompileError> {
     let mut observed_rules: Vec<AlgebraicRule> = Vec::new();
     // Read only for a bare-index definition.
@@ -3448,9 +3473,16 @@ fn build_observed_rules(
         // pre-feature behaviour, which validated and then produced nothing.
         // `None` here means the RHS contains no self-read at all, so every
         // existing document takes exactly the paths below, unchanged.
-        if let Some(r) = lower_recurrence(name, &eq.lhs, &eq.rhs)? {
+        let rhs = causal_self_read::recurrence_rhs(&eq.rhs, &[name], ops);
+        if let Some(r) = lower_recurrence(name, &eq.lhs, &rhs)? {
             if let Expr::Operator(lhs) = &eq.lhs {
                 check_observed_frame_extent(model, name, lhs, index_sets)?;
+            } else {
+                let shape = model.variables[name]
+                    .shape
+                    .as_deref()
+                    .and_then(|shape| resolve_declared_shape(shape, index_sets));
+                r.check_shape(name, shape.as_deref())?;
             }
             observed_rules.push(AlgebraicRule::Recurrence {
                 var: name.clone(),
@@ -3499,7 +3531,8 @@ fn build_observed_rules(
     for eq in &model.equations {
         if let Some(a) = extract_algebraic_faq(&eq.lhs, &eq.rhs) {
             if eliminated.contains(&a.var) && !is_observed.contains(a.var.as_str()) {
-                if let Some(r) = lower_recurrence(&a.var, &eq.lhs, &eq.rhs)? {
+                let rhs = causal_self_read::recurrence_rhs(&eq.rhs, &[&a.var], ops);
+                if let Some(r) = lower_recurrence(&a.var, &eq.lhs, &rhs)? {
                     observed_rules.push(AlgebraicRule::Recurrence {
                         var: a.var.clone(),
                         output_idx_names: r.idx_names,

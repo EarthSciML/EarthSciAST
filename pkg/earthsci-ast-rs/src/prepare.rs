@@ -789,7 +789,7 @@ fn eval_observed(
     } else {
         crate::simulate_array::CellWalks::default()
     };
-    if let Some(res) = scope.eval_recurrence(name, expr, &mut walks) {
+    if let Some(res) = scope.eval_recurrence(name, expr, fill_shape, &mut walks) {
         if walks.refused() {
             return Ok(Evaluated::Refused(PER_CELL_RECURRENCE.to_string()));
         }
