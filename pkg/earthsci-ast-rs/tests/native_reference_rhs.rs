@@ -1,6 +1,6 @@
 //! Whole-array right-hand sides whose value is an operator reference that
-//! `native` compiles as a call, in the three shapes the EarthSciDiscretizations
-//! grids use:
+//! `native` compiles as a call. The EarthSciDiscretizations grids use these
+//! shapes:
 //!
 //! - a rule whose body is a reference to a shared `makearray` frame
 //!   (`varcoeff_face_laplacian_lev_flux_bc` → `varcoeff_face_laplacian_lev_frame`),
@@ -90,6 +90,7 @@ fn assert_agrees(d: &Value, expected: impl Fn(&[f64]) -> Vec<f64>, what: &str) {
                 "{what}, pipeline {build_pipeline}: {a:?} vs {b:?}"
             );
             let want = expected(&u);
+            assert_eq!(a.len(), want.len(), "{what}, pipeline {build_pipeline}");
             for (k, (x, w)) in a.iter().zip(&want).enumerate() {
                 assert!(
                     (x - w).abs() <= 1e-12 * w.abs().max(1.0),
@@ -209,9 +210,55 @@ fn a_frame_whose_interior_is_a_bound_reference() {
     }
 }
 
+fn nullary_rhs_doc(operators: Value) -> Value {
+    json!({
+        "esm": "2.0.0",
+        "metadata": {"name": "NativeNullaryReference"},
+        "index_sets": {"cells": {"kind": "interval", "size": 3}},
+        "models": {"M": {
+            "operators": operators,
+            "variables": {
+                "u": {"type": "unknown", "shape": ["cells"], "default": 1.0}
+            },
+            "equations": [{
+                "lhs": op("D", vec![json!("u")]),
+                "rhs": apply("outer", json!({}))
+            }]
+        }}
+    })
+}
+
+#[test]
+fn a_forwarded_faq_is_indexed_by_position() {
+    let doc = nullary_rhs_doc(json!({
+        "inner": {"params": [], "body": faq(&["k"], json!({"k": [2, 4]}), json!("k"))},
+        "outer": {"params": [], "body": apply("inner", json!({}))}
+    }));
+    assert_agrees(&doc, |_| vec![2.0, 3.0, 4.0], "offset FAQ");
+}
+
+#[test]
+fn a_reference_with_a_scalar_condition_has_the_chosen_arms_shape() {
+    let scalar = json!(7);
+    let array = faq(&["k"], json!({"k": [1, 3]}), json!("k"));
+    for (condition, yes, no, expected) in [
+        (json!(1), &scalar, &array, vec![7.0; 3]),
+        (json!(0), &scalar, &array, vec![1.0, 2.0, 3.0]),
+        (json!(0.25), &array, &scalar, vec![1.0, 2.0, 3.0]),
+    ] {
+        let what = format!("ifelse({condition}, …)");
+        let doc = nullary_rhs_doc(json!({
+            "outer": {"params": [], "body": op("ifelse", vec![
+                condition, yes.clone(), no.clone()
+            ])}
+        }));
+        assert_agrees(&doc, |_| expected.clone(), &what);
+    }
+}
+
 /// `D(u) = -div(u)`, `div` a reference whose body sums over a ragged index
 /// set whose offsets factor is a constant observed, read through an alias.
-fn ragged_doc() -> Value {
+fn ragged_doc(callee: &str) -> Value {
     json!({
         "esm": "2.0.0",
         "metadata": {"name": "NativeReferenceRagged"},
@@ -222,6 +269,7 @@ fn ragged_doc() -> Value {
         },
         "models": {"M": {
             "operators": {
+                "forward": {"params": ["F"], "body": apply("div", json!({"F": "F"}))},
                 "div": {"params": ["F"], "body": {"op": "faq", "args": [],
                     "semiring": "sum_product", "output_idx": ["i"],
                     "ranges": {"i": {"from": "cells"}, "j": {"from": "nbrs", "of": ["i"]}},
@@ -244,7 +292,7 @@ fn ragged_doc() -> Value {
                 {"lhs": "wt", "rhs": {"op": "const", "args": [],
                     "value": [[1.0, 0.0, 0.0], [0.5, -2.0, 0.0], [1.0, 2.0, 4.0]]}},
                 {"lhs": op("D", vec![json!("u")]),
-                 "rhs": op("-", vec![apply("div", json!({"F": "u"}))])}
+                 "rhs": op("-", vec![apply(callee, json!({"F": "u"}))])}
             ]
         }}
     })
@@ -259,5 +307,7 @@ fn a_reference_contracting_over_a_ragged_index_set() {
             -(u[0] + 2.0 * u[1] + 4.0 * u[2]),
         ]
     };
-    assert_agrees(&ragged_doc(), expected, "ragged");
+    for callee in ["div", "forward"] {
+        assert_agrees(&ragged_doc(callee), expected, callee);
+    }
 }

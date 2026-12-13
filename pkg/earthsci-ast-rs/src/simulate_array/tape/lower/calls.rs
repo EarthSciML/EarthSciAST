@@ -48,7 +48,7 @@
 //! same values with the same kernels in the same order.
 
 use super::*;
-use crate::operator_refs::{CallInstance, Reference};
+use crate::operator_refs::{CallInstance, Instances, Reference};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -439,6 +439,8 @@ impl<'m> TapeBuilder<'m> {
         let mut sc_lvs: Vec<LV> = Vec::new();
         let mut cadence = Cadence::Const;
         let mut n_free = 0usize;
+        let mut metadata_names = Vec::new();
+        let mut seen_ragged_instances = HashSet::new();
         for p in &inst.definition.params {
             if inst.instance_params.iter().any(|ip| ip == p) {
                 continue;
@@ -555,6 +557,12 @@ impl<'m> TapeBuilder<'m> {
                     crate::binders::rename_free_names(b, crate::binders::Binders::SCOPE, &|n| {
                         rename.get(n).cloned()
                     });
+                collect_ragged_offsets(
+                    &renamed,
+                    ops,
+                    &mut seen_ragged_instances,
+                    &mut metadata_names,
+                );
                 let text = serde_json::to_string(&renamed).unwrap_or_default();
                 params.push((p.clone(), ArgKind::Inline(text)));
                 continue;
@@ -620,15 +628,19 @@ impl<'m> TapeBuilder<'m> {
                         && !params.iter().any(|(q, _)| q == n)
                 })
                 .collect();
-            // The key columns and envelope factors of a `join` in the body,
-            // and the offsets factor of each ragged range it contracts over,
-            // name build-time data as strings: each is passed as data.
-            let mut join_names: Vec<String> = Vec::new();
-            collect_join_names(&inst.body, &mut join_names);
-            collect_ragged_offsets(&inst.body, &mut join_names);
-            join_names.sort();
-            join_names.dedup();
-            for n in join_names {
+            // Join columns and ragged offsets name build-time data as strings.
+            // Pass reachable ragged offsets through intermediate calls so each
+            // callee can capture the data it needs from its immediate caller.
+            collect_join_names(&inst.body, &mut metadata_names);
+            collect_ragged_offsets(
+                &inst.body,
+                ops,
+                &mut seen_ragged_instances,
+                &mut metadata_names,
+            );
+            metadata_names.sort();
+            metadata_names.dedup();
+            for n in metadata_names {
                 if free.contains(&n) || params.iter().any(|(q, _)| *q == n) {
                     continue;
                 }
@@ -1209,18 +1221,27 @@ fn collect_join_names(e: &Expr, out: &mut Vec<String>) {
     }
 }
 
-/// The offsets factor of every resolved ragged range in `e`
-/// (`RangeSpec::RaggedDyn`): a contraction over a ragged index set reads its
-/// per-parent lengths from that factor as build-time data
-/// (`TapeBuilder::tuple_dim_bounds`), by a name no expression spells.
-fn collect_ragged_offsets(e: &Expr, out: &mut Vec<String>) {
+/// The offsets factors of resolved ragged ranges in `e` and its callees. A
+/// contraction reads the per-parent lengths by a name no expression spells.
+fn collect_ragged_offsets(
+    e: &Expr,
+    ops: &Instances,
+    seen: &mut HashSet<*const CallInstance>,
+    out: &mut Vec<String>,
+) {
     if let Expr::Operator(node) = e {
         for spec in node.ranges.iter().flat_map(|r| r.values()) {
             if let Some((offsets, _)) = spec.ragged() {
                 out.push(offsets.to_string());
             }
         }
-        node.for_each_child(&mut |c| collect_ragged_offsets(c, out));
+        if let Some(reference) = crate::operator_refs::reference_node(node)
+            && let Ok(instance) = ops.instance(&reference)
+            && seen.insert(Arc::as_ptr(&instance))
+        {
+            collect_ragged_offsets(&instance.body, ops, seen, out);
+        }
+        node.for_each_child(&mut |c| collect_ragged_offsets(c, ops, seen, out));
     }
 }
 

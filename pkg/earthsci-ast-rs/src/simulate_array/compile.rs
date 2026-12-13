@@ -3718,8 +3718,13 @@ fn lower_algebraic_body(
         .map(|d| format!("_lp{d}_{name}"))
         .collect();
     let output_ranges: Vec<(i64, i64)> = extents.iter().map(|n| (1i64, *n as i64)).collect();
-    let looped =
-        index_array_leaves_by_loops(&body, array_axes, Some(&plan), &loops, Instances::empty());
+    let looped = index_array_leaves_by_loops(
+        &body,
+        array_axes,
+        Some(&plan),
+        &loops,
+        &mut ArrayProducerRefs::new(Instances::empty()),
+    );
     Ok(AlgebraicRule::ArrayLoop {
         var: name.to_string(),
         output_idx_names: loops,
@@ -3899,7 +3904,13 @@ fn lift_by_name(
             sym
         })
         .collect();
-    let body = index_array_leaves_by_loops(rhs, array_axes, Some(&plan), &loops, ops);
+    let body = index_array_leaves_by_loops(
+        rhs,
+        array_axes,
+        Some(&plan),
+        &loops,
+        &mut ArrayProducerRefs::new(ops),
+    );
     let ranges = loops
         .iter()
         .zip(axes)
@@ -4088,6 +4099,7 @@ fn lower_bare_derivative(
         .get(&var)
         .and_then(|v| v.shape.as_deref())
         .filter(|d| d.len() == shape.shape.len());
+    let mut producers = ArrayProducerRefs::new(ops);
     if shape.shape.is_empty() {
         // Plain scalar D(var, t) = rhs.
         let slot = shape.flat_offset;
@@ -4096,7 +4108,7 @@ fn lower_bare_derivative(
             slot,
             body: Box::new(rhs.clone()),
         });
-    } else if rhs_has_array_producer(rhs, ops) {
+    } else if producers.rhs_has_array_producer(rhs) {
         lower_wholearray_producer_lift(
             var,
             rhs,
@@ -4105,7 +4117,7 @@ fn lower_bare_derivative(
             array_axes,
             covered_slots,
             rhs_rules,
-            ops,
+            &mut producers,
         )?;
     } else {
         lower_wholearray_percell(
@@ -4141,7 +4153,7 @@ fn lower_wholearray_producer_lift(
     array_axes: &HashMap<String, Vec<String>>,
     covered_slots: &mut SlotCoverage,
     rhs_rules: &mut Vec<RhsRule>,
-    ops: &Instances,
+    producers: &mut ArrayProducerRefs<'_>,
 ) -> Result<(), CompileError> {
     let ndim = shape.shape.len();
     let loops: Vec<String> = (0..ndim).map(|d| format!("_lp{d}_{var}")).collect();
@@ -4153,7 +4165,7 @@ fn lower_wholearray_producer_lift(
         .collect();
     let lhs_idx_exprs: Vec<Expr> = loops.iter().map(|l| Expr::Variable(l.clone())).collect();
     let plan = build_gather_plan(rhs, array_axes, &var, target_axes, false)?;
-    let body = index_array_leaves_by_loops(rhs, array_axes, Some(&plan), &loops, ops);
+    let body = index_array_leaves_by_loops(rhs, array_axes, Some(&plan), &loops, producers);
     let total = shape.shape.iter().copied().product::<usize>().max(1);
     covered_slots.insert_range(shape.flat_offset, total);
     rhs_rules.push(RhsRule::ArrayLoop {
@@ -5518,43 +5530,93 @@ pub(super) fn is_array_producer(node: &ExpressionNode) -> bool {
             .unwrap_or(false)
 }
 
-/// True iff the RHS of a whole-array `D(state)` equation contains an
-/// array-producing node in elementwise position — the signature of a
-/// discretization rule's lowered stencil (`alpha * makearray(…)`). Follows the
-/// same descent rules as the Julia `_index_array_leaves`: `index` gathers and
-/// aggregate-family nodes are already scalar/self-indexed and are not entered.
-pub(super) fn rhs_has_array_producer(expr: &Expr, ops: &Instances) -> bool {
-    match expr {
-        Expr::Operator(node) => {
-            if is_array_producer(node) || reference_is_array_producer(node, ops) {
-                return true;
-            }
-            if node.op == "index" || is_faq_op(&node.op) {
-                return false;
-            }
-            node.args.iter().any(|a| rhs_has_array_producer(a, ops))
+/// Determine which referenced instances produce an array. Memoize both results
+/// so that shared scalar and array subgraphs are visited once per analysis.
+struct ArrayProducerRefs<'a> {
+    ops: &'a Instances,
+    memo: HashMap<*const crate::operator_refs::CallInstance, bool>,
+}
+
+impl<'a> ArrayProducerRefs<'a> {
+    fn new(ops: &'a Instances) -> Self {
+        Self {
+            ops,
+            memo: HashMap::new(),
         }
-        _ => false,
+    }
+
+    /// Does the RHS contain a producer that the per-cell rewrite needs to
+    /// gather? An inline conditional can gather each branch separately.
+    fn rhs_has_array_producer(&mut self, expr: &Expr) -> bool {
+        let Expr::Operator(node) = expr else {
+            return false;
+        };
+        is_array_producer(node)
+            || self.reference_is_array_producer(node)
+            || (node.op != "index"
+                && !is_faq_op(&node.op)
+                && node.args.iter().any(|arg| self.rhs_has_array_producer(arg)))
+    }
+
+    fn reference_is_array_producer(&mut self, node: &ExpressionNode) -> bool {
+        let Some(instance) =
+            crate::operator_refs::reference_node(node).and_then(|r| self.ops.instance(&r).ok())
+        else {
+            return false;
+        };
+        let key = Arc::as_ptr(&instance);
+        if let Some(&result) = self.memo.get(&key) {
+            return result;
+        }
+        // Definition references are acyclic (esm-spec §9.7.3).
+        let result = self.denotes_array_producer(&instance.body);
+        self.memo.insert(key, result);
+        result
+    }
+
+    /// Is the body guaranteed to return an array from a producer? A reference
+    /// is gathered as a whole, so a scalar arm of a lazy conditional must not
+    /// become the target of an index merely because the other arm is an array.
+    fn denotes_array_producer(&mut self, expr: &Expr) -> bool {
+        let Expr::Operator(node) = expr else {
+            return false;
+        };
+        if is_array_producer(node) || self.reference_is_array_producer(node) {
+            return true;
+        }
+        match crate::op_registry::elementwise_op(node) {
+            Some("ifelse") => {
+                let [condition, yes, no] = node.args.as_slice() else {
+                    return false;
+                };
+                let taken = match condition {
+                    Expr::Integer(n) => Some(*n != 0),
+                    // A nonzero literal can narrow to zero in Float32.
+                    Expr::Number(n) if *n == 0.0 || *n as f32 != 0.0 => Some(*n != 0.0),
+                    Expr::Operator(c) if c.op == "false" => Some(false),
+                    Expr::Operator(c) if c.op == "true" => Some(true),
+                    _ => None,
+                };
+                if let Some(taken) = taken {
+                    self.denotes_array_producer(if taken { yes } else { no })
+                } else {
+                    self.denotes_array_producer(condition)
+                        || (self.denotes_array_producer(yes) && self.denotes_array_producer(no))
+                }
+            }
+            Some(_) => node.args.iter().any(|arg| self.denotes_array_producer(arg)),
+            None if matches!(node.op.as_str(), "Pre" | crate::precision_infer::MARKER_OP) => node
+                .args
+                .first()
+                .is_some_and(|arg| self.denotes_array_producer(arg)),
+            None => false,
+        }
     }
 }
 
-/// Whether `node` is an operator reference whose value is an array producer:
-/// its instance body holds one in elementwise position
-/// ([`rhs_has_array_producer`]) — the producer itself, a further reference to
-/// one (a rule whose body is a reference to a shared `makearray` frame, as
-/// `varcoeff_face_laplacian_lev_flux_bc` is), or an elementwise combination of
-/// those (`sqrt(frame_x^2 + frame_y^2)`). It denotes that array (esm-spec
-/// §9.6.4 rule 2), so it is gathered per cell as one, and the evaluator reads
-/// the cell through the body ([`super::eval::eval_call`]). Missing a link
-/// sends the right-hand side down the per-cell rewrite
-/// ([`index_array_leaves`]), which gathers the reference's bindings at the
-/// cell although its body reads them whole, at its own subscripts.
+/// Whether this reference denotes an array producer through its instance body.
 pub(super) fn reference_is_array_producer(node: &ExpressionNode, ops: &Instances) -> bool {
-    // A definition does not reach itself (esm-spec §9.7.3), so the descent
-    // through the instance bodies ends.
-    crate::operator_refs::reference_node(node)
-        .and_then(|r| ops.instance(&r).ok())
-        .is_some_and(|i| rhs_has_array_producer(&i.body, ops))
+    ArrayProducerRefs::new(ops).reference_is_array_producer(node)
 }
 
 /// Inline a `makearray`'s ARRAY-VALUED aggregate region values into the
@@ -5948,12 +6010,12 @@ fn plan_is_identity(plan: &GatherPlan, target_rank: usize) -> bool {
 /// axes it does not have, which `index_into` reads as out of bounds and
 /// resolves to the ghost value 0.0 everywhere. An ANONYMOUS operand (no
 /// declared names) and every array PRODUCER keep the positional lowering.
-pub(super) fn index_array_leaves_by_loops(
+fn index_array_leaves_by_loops(
     expr: &Expr,
     array_axes: &HashMap<String, Vec<String>>,
     plan: Option<&GatherPlan>,
     loops: &[String],
-    ops: &Instances,
+    producers: &mut ArrayProducerRefs<'_>,
 ) -> Expr {
     let wrap = |target: Expr, ix: Vec<&String>| {
         let mut args = vec![target];
@@ -5982,7 +6044,7 @@ pub(super) fn index_array_leaves_by_loops(
         Expr::Operator(node) => {
             // A reference to an array producer is gathered whole; the
             // evaluator reads the cell through its body.
-            if reference_is_array_producer(node, ops) {
+            if producers.reference_is_array_producer(node) {
                 return wrap(expr.clone(), loops.iter().collect());
             }
             if is_array_producer(node) {
@@ -6004,7 +6066,7 @@ pub(super) fn index_array_leaves_by_loops(
             out.args = node
                 .args
                 .iter()
-                .map(|a| index_array_leaves_by_loops(a, array_axes, child_plan, loops, ops))
+                .map(|a| index_array_leaves_by_loops(a, array_axes, child_plan, loops, producers))
                 .collect();
             Expr::operator(out)
         }
