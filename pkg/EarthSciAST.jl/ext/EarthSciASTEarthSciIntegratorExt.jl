@@ -47,6 +47,10 @@ function EarthSciAST._earthsci_integrator_solve(::EarthSciIntegratorAlg, r::_Inl
             var === nothing || haskey(var, "default") || (bake[String(k)] = v)
         end
         run, pp = _planned_run(r, raw, bake, tspan, times, joinpath(work, "1"), scratch)
+        # A document with no operator to advance (every state has dx/dt = 0)
+        # has no plan EarthSciIntegrator will run; each state keeps its
+        # initial value, once checked to be right.
+        run === nothing && return _constant_states(prob, times)
         unmatched = [k for k in keys(p_scalar) if _parameter_index(pp.prob.pnames, k) === nothing]
         if !isempty(unmatched)
             # Pass 2: a parameter the plan does not read from its parameter
@@ -89,13 +93,21 @@ function EarthSciAST._earthsci_integrator_solve(::EarthSciIntegratorAlg, r::_Inl
     end
 end
 
+# The states of a run that advances nothing: `prob`'s initial state at its
+# start and at each of `times`.
+function _constant_states(prob::EsmProblem, times)
+    _check_unwritten_states(prob, nothing, zeros(Int, length(prob.u0)))
+    ts = vcat(Float64(prob.tspan[1]), times)
+    return _SampledStates(ts, [copy(prob.u0) for _ in ts], :Success)
+end
+
 # A state no operator of the plan writes, or that the plan does not hold at
 # all, stays at its initial value in the run. That is right only when its right-hand side is zero; when the problem
 # says otherwise, the plan has missed an equation, and its numbers would be
 # wrong rather than absent. Refuse instead, checked at the initial state.
 function _check_unwritten_states(prob::EsmProblem, pp, dofs)
     written = Set{String}()
-    for (_, op) in get(pp.plan, "operators", Dict())
+    for (_, op) in (pp === nothing ? () : get(pp.plan, "operators", Dict()))
         union!(written, String.(get(op, "writes", String[])))
     end
     du = zeros(length(prob.u0))
@@ -147,7 +159,9 @@ end
 # Plan and build the run of test `r` over `tspan` in `dir`, writing the
 # overrides `bake` into a temporary copy of the document when there are any or
 # the test needs a document of its own. Files written outside `dir` are pushed
-# to `scratch`, for the caller to remove once the run is over.
+# to `scratch`, for the caller to remove once the run is over. `(nothing,
+# nothing)` when the document has no operator to advance and names no run
+# configuration.
 function _planned_run(r::_InlineTestSolve, raw, bake, tspan, times, dir, scratch)
     mkpath(dir)
     model = r.source === nothing ? nothing : abspath(r.source)
@@ -157,6 +171,7 @@ function _planned_run(r::_InlineTestSolve, raw, bake, tspan, times, dir, scratch
     end
     draft = external === nothing ? _default_plan(r, model, tspan, dir) :
         ESI.plan(external; tspan)
+    draft === nothing && return nothing, nothing
     ESI.write_plan(draft, dir)
     return ESI.build_plan_run(dir; saveat = times, model)
 end
@@ -203,8 +218,8 @@ end
 # The plan of a document with no `solver.external`, Rust's: one adaptive leaf
 # over every operator, or one `coupled` node when some operator is algebraic,
 # at the runner's integration tolerances. The first pass asks the planner's
-# own default schedule for the operators' names and kinds. A model with no
-# operator keeps that default.
+# own default schedule for the operators' names and kinds; `nothing` when
+# there are none.
 function _default_plan(r::_InlineTestSolve, model, tspan, dir)
     config(schedule) = Dict{String, Any}(
         "esm_integrator" => string(ESI.SPEC_VERSION), "model" => model,
@@ -213,7 +228,7 @@ function _default_plan(r::_InlineTestSolve, model, tspan, dir)
     auto = _write_json(joinpath(dir, "auto.run.json"), config("auto"))
     draft = ESI.plan(auto; tspan)
     ops = draft.ctx.ops
-    isempty(ops) && return draft
+    isempty(ops) && return nothing
     coupled = any(ESI.is_algebraic, values(ops))
     node = Dict{String, Any}(
         (coupled ? "coupled" : "leaf") => sort!(collect(String, keys(ops))),

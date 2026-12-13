@@ -156,6 +156,28 @@ _it_rows(results, id) = filter(r -> r.test_id == id, results)
         rm(p)
     end
 
+    @testset "a document with no operator to advance" begin
+        doc = _it_decay_doc(
+            Any[
+                Dict{String, Any}(
+                    "id" => "held",
+                    "time_span" => Dict("start" => 0.0, "end" => 2.0),
+                    "assertions" => Any[_it_assert("z", 2.0, 7.0)],
+                ),
+            ]
+        )
+        m = doc["models"]["Decay"]
+        m["equations"] = Any[Dict{String, Any}("lhs" => _it_D("z"), "rhs" => 0)]
+        for v in ("x", "y", "k")
+            delete!(m["variables"], v)
+        end
+        p = _it_write(dir, "held.esm", doc)
+        result = only(run_inline_tests(p; alg = _IT_ALG))
+        @test result.status == PASS
+        @test result.actual == 7.0
+        rm(p)
+    end
+
     @testset "an unknown with no default, started by the test" begin
         tests_nd = Any[
             Dict{String, Any}(
