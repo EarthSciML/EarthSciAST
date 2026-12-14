@@ -1384,6 +1384,68 @@ unsafe fn fold_chunk(
     }
 }
 
+/// [`fold_chunk`] for a fold over the box's trailing axes: `acc[(at + k) /
+/// trail] = f(acc[..], v[k])`, ascending in `k`. A cell's first term (at a
+/// multiple of `trail`) is folded into `init` without reading the cell, so
+/// the accumulator needs no seeding pass. Whole cells inside the chunk fold
+/// [`TRAIL_LANES`] at a time, each in its own accumulator: every cell still
+/// takes its terms in ascending order, but one cell's chain of dependent
+/// folds no longer bounds the loop.
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+unsafe fn fold_chunk_trail(
+    acc: *mut f64,
+    trail: usize,
+    at: usize,
+    init: f64,
+    v: *const f64,
+    c: usize,
+    f: impl Fn(f64, f64) -> f64 + Copy,
+) {
+    unsafe {
+        let x = std::slice::from_raw_parts(v, c);
+        let mut k = 0usize;
+        // The rest of a cell an earlier chunk started.
+        let o = at % trail;
+        if o != 0 {
+            let len = c.min(trail - o);
+            let a = acc.add(at / trail);
+            let mut y = *a;
+            for &t in &x[..len] {
+                y = f(y, t);
+            }
+            *a = y;
+            k = len;
+        }
+        while k + TRAIL_LANES * trail <= c {
+            let cell = (at + k) / trail;
+            let mut y = [init; TRAIL_LANES];
+            for j in 0..trail {
+                for (l, y) in y.iter_mut().enumerate() {
+                    *y = f(*y, *x.get_unchecked(k + l * trail + j));
+                }
+            }
+            for (l, y) in y.iter().enumerate() {
+                *acc.add(cell + l) = *y;
+            }
+            k += TRAIL_LANES * trail;
+        }
+        // The remaining cells, the last one possibly cut by the chunk's end.
+        while k < c {
+            let len = (c - k).min(trail);
+            let mut y = init;
+            for &t in &x[k..k + len] {
+                y = f(y, t);
+            }
+            *acc.add((at + k) / trail) = y;
+            k += len;
+        }
+    }
+}
+
+/// Cells [`fold_chunk_trail`] folds side by side.
+const TRAIL_LANES: usize = 4;
+
 #[derive(Clone, Copy)]
 enum FoldSrc<'a> {
     Plain(MSrc),
@@ -1541,7 +1603,7 @@ fn fold_piece_const(
 /// `None` runs the op and the fold as two passes.
 pub(in crate::simulate_array::tape) fn fold_fused_op(fs: &FusedSpec) -> Option<usize> {
     use BinCode::{Add, Div, Mul, Sub};
-    let r = fs.reduce.as_ref()?;
+    let r = fs.reduce.as_ref().filter(|r| r.trail == 1)?;
     let mi = fs.micro.len().checked_sub(1)?;
     let (out, kinds_ok) = match &fs.micro[mi] {
         MicroOp::Bin { op, out, .. } => (
@@ -1573,12 +1635,13 @@ pub(in crate::simulate_array::tape) fn fold_fused_op(fs: &FusedSpec) -> Option<u
 }
 
 /// Whether a group's absorbed reduction writes every accumulator cell before
-/// reading it (see [`fold_chunk`]), so nothing seeds it: the group visits at
-/// least one leading position.
+/// reading it (see [`fold_chunk`] and [`fold_chunk_trail`]), so nothing
+/// seeds it: the group visits at least one leading position, or it folds
+/// trailing axes within windows of whole output cells.
 pub(super) fn seeds_itself(fs: &FusedSpec) -> bool {
-    fs.reduce
-        .as_ref()
-        .is_some_and(|r| r.n_inner > 0 && fs.shape.iter().product::<usize>() >= r.n_inner)
+    fs.reduce.as_ref().is_some_and(|r| {
+        r.trail != 1 || r.n_inner > 0 && fs.shape.iter().product::<usize>() >= r.n_inner
+    })
 }
 
 /// The strip-mined chunk loop of [`exec_fused`], monomorphized per SIMD
@@ -2092,6 +2155,14 @@ unsafe fn exec_fused_runs(
                         (Ge, Add) => ff!(|x, y| (x >= y) as i32 as f64, add),
                         other => unreachable!("unsupported folded reduction ({other:?})"),
                     }
+                } else if r.trail != 1 {
+                    let v = unsafe { rp.add(r.reg as usize * cs) as *const f64 };
+                    macro_rules! fold {
+                        ($f:expr) => {
+                            unsafe { fold_chunk_trail(red, r.trail, at, r.init, v, c, $f) }
+                        };
+                    }
+                    dispatch_bin_kernel!(&r.op, fold);
                 } else {
                     let v = unsafe { rp.add(r.reg as usize * cs) as *const f64 };
                     macro_rules! fold {

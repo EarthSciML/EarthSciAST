@@ -809,7 +809,7 @@ fn run_program(
                             outs[oi][at] = regs[reg as usize];
                         }
                         if let Some(r) = &fs.reduce {
-                            let a = &mut acc[at % r.n_inner];
+                            let a = &mut acc[r.cell(at)];
                             *a = binary_kernel_of(r.op)(*a, regs[r.reg as usize]);
                         }
                     }

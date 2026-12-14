@@ -302,13 +302,13 @@ pub(super) fn split_width(prog: &TapeProgram, ins: &Instr, ways: usize) -> usize
 }
 
 /// How many workers a fused group splits across under call width `ways`:
-/// over its elements, or over its absorbed reduction's inner positions (each
+/// over its elements, or over its absorbed reduction's output cells (each
 /// folded whole by one worker, so every fold keeps its order).
 ///
 /// A group with an absorbed scan carries the scan's running value along each
 /// row, so it splits only at row starts (where the scan restarts), and not
 /// at all when it also folds a reduction.
-pub(super) fn split_ways(fs: &FusedSpec, ways: usize) -> usize {
+pub(in crate::simulate_array::tape) fn split_ways(fs: &FusedSpec, ways: usize) -> usize {
     if ways <= 1 {
         return 1;
     }
@@ -335,6 +335,14 @@ pub(super) fn split_ways(fs: &FusedSpec, ways: usize) -> usize {
     }
     match (&fs.reduce, scan_row(fs)) {
         (Some(_), Some(_)) => 1,
+        // Trailing folds write disjoint runs of output cells. Limit the
+        // width to one worker per cache line of cells and count all terms
+        // when deciding whether the work is worth splitting.
+        (Some(r), None) if r.trail != 1 => {
+            let cells_per_worker = if forced() { 1 } else { ALIGN };
+            let max_ways = (r.n_inner / cells_per_worker).max(1);
+            fused_ways(n, || fused_cost(fs), ways.min(max_ways))
+        }
         // Every worker folds whole cells, so the split needs only enough
         // cells per worker to own whole cache lines, while the work is all
         // of the group's elements.
@@ -854,14 +862,15 @@ struct SplitGeom {
 
 impl SplitGeom {
     fn of(fs: &FusedSpec, outs: &[(GroupIx, *mut f64)], red: *mut f64, ways: usize) -> Self {
-        // A reduction splits its inner positions: worker `w` takes the same
-        // `[lo, hi)` of them at every leading position, so the accumulator
-        // cells each worker folds into are its own.
+        // A leading reduction splits its inner positions: worker `w` takes
+        // the same `[lo, hi)` of them at every leading position. A trailing
+        // reduction instead takes a contiguous range of whole output cells.
         // A pre-reduction splits its inner positions likewise: each worker
         // folds and consumes whole columns of its own.
         let lead = leading_scan_cols(fs);
         let (n, period) = match (&fs.reduce, &fs.pre, lead) {
             (_, _, Some(cols)) => (cols, cols),
+            (Some(r), _, _) if r.trail != 1 => (r.n_inner, 0),
             (Some(r), _, _) => (r.n_inner, r.n_inner),
             (None, Some(p), _) => (p.n_inner, p.n_inner),
             (None, None, None) => (fs.shape.iter().product(), 0),
@@ -880,11 +889,11 @@ impl SplitGeom {
             row: if lead.is_some() { None } else { scan_row(fs) },
             anchor,
             ways,
-            // Each worker of a split reduction folds into cells of its own,
-            // in memory no other worker writes: folding into adjacent ranges
-            // of the shared accumulator lets the hardware prefetchers pull a
-            // neighbour's lines away from it every leading position.
-            init: fs.reduce.as_ref().map(|r| r.init),
+            // Leading reductions fold into private cells. Adjacent ranges
+            // of the shared accumulator would pull neighbouring workers'
+            // cache lines away every time the fold revisits those cells.
+            // Trailing reductions write each run of cells in one pass.
+            init: fs.reduce.as_ref().filter(|r| r.trail == 1).map(|r| r.init),
             seeded: seeds_itself(fs),
         }
     }
@@ -908,8 +917,8 @@ unsafe fn fused_share(sh: &Shared, wk: &mut FusedWorker, geom: &SplitGeom, w: us
     let g = &sh.g;
     // The caller's precision is thread-local; carry it over.
     let _p = crate::precision::enter(sh.precision);
-    // A reduction's cells `[lo, hi)` live in the worker's own buffer,
-    // addressed as if it started at cell 0.
+    // A leading reduction's cells `[lo, hi)` live in the worker's own
+    // buffer, addressed as if it started at cell 0.
     let red = match geom.init {
         Some(init) => {
             let acc = &mut wk.acc[..hi - lo];
@@ -924,8 +933,12 @@ unsafe fn fused_share(sh: &Shared, wk: &mut FusedWorker, geom: &SplitGeom, w: us
         unsafe { run_pre_tiled(g, pt, red, &mut wk.fregs, &mut wk.cursor, lo, hi) };
         return;
     }
+    // The cuts of a trailing reduction are in output cells; its input
+    // window contains all the contiguous terms of those cells.
+    let terms = g.fs.reduce.as_ref().map_or(1, |r| r.trail);
+    let (start, end) = (lo * terms, hi * terms);
     unsafe {
-        fill_whole(g.fs, g.bases, g.whole_src, lo, hi, period);
+        fill_whole(g.fs, g.bases, g.whole_src, start, end, period);
         // A group with a reverse scan visits its rows from the last: the
         // share's columns of each row, one row at a time.
         if let Some((rows, len)) = g.fs.rows_reversed() {
@@ -947,8 +960,8 @@ unsafe fn fused_share(sh: &Shared, wk: &mut FusedWorker, geom: &SplitGeom, w: us
             &mut wk.fregs,
             &mut wk.cursor,
             Window {
-                lo,
-                hi,
+                lo: start,
+                hi: end,
                 period,
                 node_elems: g.node_elems,
             },

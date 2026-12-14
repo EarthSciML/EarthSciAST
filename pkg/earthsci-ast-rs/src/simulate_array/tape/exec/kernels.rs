@@ -939,34 +939,173 @@ pub(super) unsafe fn reduce_rows(
     }
 }
 
-/// One axis of extent `len` folded out of a contiguous row-major source
-/// viewed as `[pre, len, post]`: `acc[p * post + q] = f(acc[..], src[(p *
-/// len + j) * post + q])` for `j` ascending — each output cell's terms in its
-/// own axis order, which is the row-major visiting order restricted to that
-/// cell. `acc` holds `pre * post` elements, already seeded with the
-/// identity, and never aliases `src`.
-pub(super) unsafe fn reduce_axis(
+/// `Instr::Reduce` over any set of axes of a strided source: every source
+/// element in ROW-MAJOR order (the reduction's visiting order), folded into
+/// the output cell its kept axes name, `acc[cell] = f(acc[cell], x)`.
+/// `acc` is the row-major output box, already seeded with the identity, and
+/// never aliases `src`. With `reverse`, the one folded axis `axes[0]` is
+/// walked from its end.
+///
+/// Each output cell receives its own terms in the same order as an
+/// element-at-a-time row-major walk, so the result is that walk's, bit for
+/// bit; only the bookkeeping differs:
+///
+/// * axes of extent 1 are dropped, and two neighbouring axes merge into one
+///   when the outer one's source step is the inner one's step times its
+///   extent and the same holds of their output steps (both folded, or both
+///   kept and neighbours in the output), which enumerates the same elements
+///   in the same order;
+/// * the innermost axis runs as a loop with constant steps, the odometer
+///   advancing once per row;
+/// * when the innermost axis is folded and the next one is kept, up to
+///   [`FOLD_LANES`] neighbouring output cells fold side by side, each in its
+///   own accumulator, so the sequential dependence of one cell's fold no
+///   longer bounds the loop.
+pub(super) unsafe fn reduce_strided(
     acc: *mut f64,
     src: *const f64,
-    pre: usize,
-    len: usize,
-    post: usize,
+    shape: &[usize],
+    strides: &[i64],
+    axes: &[u8],
+    reverse: bool,
     f: impl Fn(f64, f64) -> f64 + Copy,
 ) {
-    unsafe {
-        if post == 1 {
-            for p in 0..pre {
-                let row = std::slice::from_raw_parts(src.add(p * len), len);
-                let mut y = *acc.add(p);
-                for &x in row {
-                    y = f(y, x);
-                }
-                *acc.add(p) = y;
+    let nd = shape.len();
+    if shape.contains(&0) {
+        return;
+    }
+    // Output (row-major) step of each kept source axis; 0 for a folded one.
+    let mut ostep: DimI = DimI::from_elem(0, nd);
+    let mut st = 1i64;
+    for d in (0..nd).rev() {
+        if !axes.contains(&(d as u8)) {
+            ostep[d] = st;
+            st *= shape[d] as i64;
+        }
+    }
+    // `(extent, source step, output step)`, outermost first, with the
+    // reversed axis walked by a negative step from its last element.
+    let mut base = 0i64;
+    let mut dims: SmallVec<[(usize, i64, i64); 6]> = SmallVec::new();
+    for d in 0..nd {
+        let mut s = strides[d];
+        if reverse && axes.first() == Some(&(d as u8)) {
+            base += s * (shape[d] as i64 - 1);
+            s = -s;
+        }
+        if shape[d] == 1 {
+            continue;
+        }
+        if let Some(last) = dims.last_mut() {
+            let n = shape[d] as i64;
+            if last.1 == s * n && last.2 == ostep[d] * n {
+                *last = (last.0 * shape[d], s, ostep[d]);
+                continue;
             }
+        }
+        dims.push((shape[d], s, ostep[d]));
+    }
+    unsafe {
+        let src = src.offset(base as isize);
+        if dims.is_empty() {
+            *acc = f(*acc, *src);
             return;
         }
-        for p in 0..pre {
-            reduce_rows(acc.add(p * post), post, src.add(p * len * post), len, f);
+        let (len, ss, os) = dims[dims.len() - 1];
+        let outer = &dims[..dims.len() - 1];
+        // Folded innermost axis under a kept one: interleave its cells.
+        let lanes = match outer.last() {
+            Some(&(n, _, o)) if os == 0 && o != 0 => n.min(FOLD_LANES),
+            _ => 1,
+        };
+        if lanes > 1 {
+            let (n2, s2, o2) = outer[outer.len() - 1];
+            let rest = &outer[..outer.len() - 1];
+            for_rows(rest, |soff, doff| {
+                let mut i = 0;
+                while i + FOLD_LANES <= n2 {
+                    let mut y = [0.0f64; FOLD_LANES];
+                    for (l, y) in y.iter_mut().enumerate() {
+                        *y = *acc.offset((doff + (i + l) as i64 * o2) as isize);
+                    }
+                    for j in 0..len as i64 {
+                        for (l, y) in y.iter_mut().enumerate() {
+                            let x = *src.offset((soff + (i + l) as i64 * s2 + j * ss) as isize);
+                            *y = f(*y, x);
+                        }
+                    }
+                    for (l, y) in y.iter().enumerate() {
+                        *acc.offset((doff + (i + l) as i64 * o2) as isize) = *y;
+                    }
+                    i += FOLD_LANES;
+                }
+                for i in i..n2 {
+                    let p = acc.offset((doff + i as i64 * o2) as isize);
+                    let mut y = *p;
+                    for j in 0..len as i64 {
+                        y = f(y, *src.offset((soff + i as i64 * s2 + j * ss) as isize));
+                    }
+                    *p = y;
+                }
+            });
+            return;
+        }
+        for_rows(outer, |soff, doff| {
+            let row = src.offset(soff as isize);
+            let a = acc.offset(doff as isize);
+            if os == 0 {
+                let mut y = *a;
+                if ss == 1 {
+                    for &x in std::slice::from_raw_parts(row, len) {
+                        y = f(y, x);
+                    }
+                } else {
+                    for j in 0..len as i64 {
+                        y = f(y, *row.offset((j * ss) as isize));
+                    }
+                }
+                *a = y;
+            } else if ss == 1 && os == 1 {
+                let d = std::slice::from_raw_parts_mut(a, len);
+                for (y, &x) in d.iter_mut().zip(std::slice::from_raw_parts(row, len)) {
+                    *y = f(*y, x);
+                }
+            } else {
+                for j in 0..len as i64 {
+                    let p = a.offset((j * os) as isize);
+                    *p = f(*p, *row.offset((j * ss) as isize));
+                }
+            }
+        });
+    }
+}
+
+/// Output cells [`reduce_strided`] folds side by side.
+const FOLD_LANES: usize = 4;
+
+/// Call `row(source offset, output offset)` for every position of `dims`
+/// (`(extent, source step, output step)`, outermost first) in row-major
+/// order.
+#[inline(always)]
+fn for_rows(dims: &[(usize, i64, i64)], mut row: impl FnMut(i64, i64)) {
+    let n = dims.len();
+    let rows: usize = dims.iter().map(|d| d.0).product();
+    let mut idx: SmallVec<[usize; 6]> = SmallVec::from_elem(0, n);
+    let (mut soff, mut doff) = (0i64, 0i64);
+    for _ in 0..rows {
+        row(soff, doff);
+        let mut d = n;
+        while d > 0 {
+            d -= 1;
+            idx[d] += 1;
+            soff += dims[d].1;
+            doff += dims[d].2;
+            if idx[d] < dims[d].0 {
+                break;
+            }
+            soff -= dims[d].1 * dims[d].0 as i64;
+            doff -= dims[d].2 * dims[d].0 as i64;
+            idx[d] = 0;
         }
     }
 }
@@ -1498,19 +1637,24 @@ mod tests {
                 strides,
                 shape: shape.clone(),
                 whole: false,
+                offsets: None,
             };
             let n: usize = shape.iter().product();
             let src: Vec<f64> = (0..4 * n).map(|k| k as f64 + 0.25).collect();
             let want: Vec<f64> = (0..n)
                 .map(|f| g.src_offset(f).map_or(0.0, |o| src[o as usize]))
                 .collect();
-            for (at, c) in [(0, n), (1, n - 1), (n / 3, n / 2), (n - 1, 1), (2, 3)] {
-                if c == 0 || at + c > n {
-                    continue;
+            // Read row by row and, where it applies, through the inner
+            // offsets.
+            for g in [g.clone(), g.with_offsets()] {
+                for (at, c) in [(0, n), (1, n - 1), (n / 3, n / 2), (n - 1, 1), (2, 3)] {
+                    if c == 0 || at + c > n {
+                        continue;
+                    }
+                    let mut got = vec![f64::NAN; c];
+                    unsafe { g.fill(src.as_ptr(), at, c, got.as_mut_ptr()) };
+                    assert_eq!(got, want[at..at + c], "{g:?} window {at}+{c}");
                 }
-                let mut got = vec![f64::NAN; c];
-                unsafe { g.fill(src.as_ptr(), at, c, got.as_mut_ptr()) };
-                assert_eq!(got, want[at..at + c], "{g:?} window {at}+{c}");
             }
         }
     }

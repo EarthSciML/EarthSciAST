@@ -82,8 +82,23 @@ pub(crate) fn mul<F: Elem>(x: F, y: F) -> F {
 pub(crate) fn div<F: Elem>(x: F, y: F) -> F {
     x / y
 }
+/// `x ^ y`. An exponent of zero or one at a base that is not NaN skips the
+/// C library's `pow`: `x ^ ±0` is 1 (C99 F.9.4.4) and `x ^ 1` is `x`, which
+/// is the exact power, so a `pow` within less than an ulp (glibc's is within
+/// about half) returns it too. These exponents are common in tables of
+/// small integer powers (stoichiometric coefficients, the powers of a
+/// polynomial's terms), where `pow` costs tens of cycles per element. A NaN
+/// base keeps `pow`, which quiets a signaling NaN even at exponent zero.
 #[inline(always)]
 pub(crate) fn pow<F: Elem>(x: F, y: F) -> F {
+    if !x.is_nan() {
+        if y == F::zero() {
+            return F::one();
+        }
+        if y == F::one() {
+            return x;
+        }
+    }
     x.powf(y)
 }
 #[inline(always)]
@@ -395,3 +410,54 @@ macro_rules! with_un_kernel {
     }};
 }
 pub(crate) use with_un_kernel;
+
+#[cfg(test)]
+mod pow_tests {
+    use super::*;
+
+    /// Bases spread over every binade, both signs, the subnormals, the
+    /// signed zeros and the infinities, as bit patterns.
+    fn bases64() -> Vec<f64> {
+        let mut v = vec![
+            0.0,
+            -0.0,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::MIN_POSITIVE,
+        ];
+        let mut s = 0x9e37_79b9_7f4a_7c15u64;
+        for _ in 0..200_000 {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            let x = f64::from_bits(s);
+            if !x.is_nan() {
+                v.push(x);
+            }
+            // A subnormal of the same mantissa.
+            v.push(f64::from_bits(s & 0x800f_ffff_ffff_ffff));
+        }
+        v
+    }
+
+    /// The exponents that skip `pow` give `pow`'s own bits, in both widths.
+    #[test]
+    fn exponents_zero_and_one_match_pow() {
+        for x in bases64() {
+            for y in [0.0, -0.0, 1.0] {
+                assert_eq!(pow(x, y).to_bits(), x.powf(y).to_bits(), "{x:e} ^ {y}");
+                let xf = x as f32;
+                let yf = y as f32;
+                assert_eq!(
+                    pow(xf, yf).to_bits(),
+                    xf.powf(yf).to_bits(),
+                    "{xf:e} ^ {yf}"
+                );
+            }
+        }
+        // A NaN base takes `pow` itself.
+        let nan = f64::from_bits(0x7ff4_0000_0000_0001);
+        assert_eq!(pow(nan, 0.0).to_bits(), nan.powf(0.0).to_bits());
+        assert_eq!(pow(nan, 1.0).to_bits(), nan.powf(1.0).to_bits());
+    }
+}

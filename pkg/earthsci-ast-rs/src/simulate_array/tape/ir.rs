@@ -1387,18 +1387,21 @@ impl FoldedIndex {
     }
 }
 
-/// A gather plan with no permuted axes, read over a flat range of its output
-/// box: the element at row-major output position `(i_0, .., i_{d-1})` is the
-/// source element at `base + Σ strides[a] · (so_a + i_a - o_a)` (a broadcast
-/// axis has stride 0, a fixed source axis is in `base`) when every `i_a` lies in a segment
-/// `(o_a, len, so_a)` of axis `a`, and the zero ghost otherwise — the
-/// element `Instr::Gather` would write there (its segments are disjoint).
+/// A gather plan read over a flat range of its output box: the element at
+/// row-major output position `(i_0, .., i_{d-1})` is the source element at
+/// `base + Σ strides[a] · (so_a + i_a - o_a)` (a broadcast axis has stride
+/// 0, a fixed source axis is in `base`, and a transposing plan's mapped axes
+/// take their source strides in output order, as `exec_gather` permutes
+/// them) when every `i_a` lies in a segment `(o_a, len, so_a)` of axis `a`,
+/// and the zero ghost otherwise — the element `Instr::Gather` would write
+/// there (its segments are disjoint).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ChunkGather {
     /// Per output axis: copy segments `(out_off, len, src_off)`, ascending in
     /// `out_off`.
     pub segs: SmallVec<[SmallVec<[(usize, usize, usize); 2]>; 4]>,
-    /// Per output axis: the source's row-major flat stride.
+    /// Per output axis: the row-major flat stride of the source axis mapped
+    /// onto it (0 along a broadcast axis).
     pub strides: SmallVec<[i64; 4]>,
     /// The output box.
     pub shape: DimU,
@@ -1410,9 +1413,129 @@ pub(crate) struct ChunkGather {
     /// The flat source offset every element adds: the source axes the
     /// gather holds fixed, at their fixed index.
     pub base: i64,
+    /// The source offsets of one period of the innermost axes, for a
+    /// gather with no ghost whose rows are short ([`Self::with_offsets`]).
+    pub offsets: Option<InnerOffsets>,
 }
 
+/// The source offsets, relative to the leading axes' offset, of the
+/// positions of a [`ChunkGather`]'s `axes` innermost axes, row-major: read
+/// through them, a chunk costs one load per element instead of a loop
+/// iteration per short row.
+#[derive(Clone, PartialEq)]
+pub(crate) struct InnerOffsets {
+    pub axes: usize,
+    pub offs: std::sync::Arc<[u32]>,
+}
+
+impl std::fmt::Debug for InnerOffsets {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "InnerOffsets({} axes, {})", self.axes, self.offs.len())
+    }
+}
+
+/// Rows of a [`ChunkGather`] shorter than this read through [`InnerOffsets`].
+const OFFSETS_ROW: usize = 16;
+
+/// The most positions an [`InnerOffsets`] holds.
+const OFFSETS_MAX: usize = 1024;
+
 impl ChunkGather {
+    /// `self` with [`Self::offsets`] built when the gather has no ghost, is
+    /// not a plain shift and its innermost rows are shorter than
+    /// [`OFFSETS_ROW`]: over as many innermost axes as fit in
+    /// [`OFFSETS_MAX`] positions. The elements read are the same either way.
+    pub(crate) fn with_offsets(mut self) -> Self {
+        self.offsets = None;
+        let nd = self.shape.len();
+        if nd == 0
+            || !self.covers_box()
+            || self.flat_shift().is_some()
+            || self.shape[nd - 1] >= OFFSETS_ROW
+        {
+            return self;
+        }
+        let mut axes = 1;
+        let mut period = self.shape[nd - 1];
+        while axes < nd && period * self.shape[nd - 1 - axes] <= OFFSETS_MAX {
+            period *= self.shape[nd - 1 - axes];
+            axes += 1;
+        }
+        if period < 2 {
+            return self;
+        }
+        let mut offs = Vec::with_capacity(period);
+        for r in 0..period {
+            let mut rest = r;
+            let mut off = 0i64;
+            for a in (nd - axes..nd).rev() {
+                let i = rest % self.shape[a];
+                rest /= self.shape[a];
+                off += self.strides[a] * (self.segs[a][0].2 + i) as i64;
+            }
+            let Ok(o) = u32::try_from(off) else {
+                return self;
+            };
+            offs.push(o);
+        }
+        self.offsets = Some(InnerOffsets {
+            axes,
+            offs: offs.into(),
+        });
+        self
+    }
+
+    /// [`Self::fill`] through [`Self::offsets`]: each period of the
+    /// innermost axes is one pass over the offsets from the leading axes'
+    /// source offset, carried from period to period like an odometer.
+    ///
+    /// # Safety
+    /// As for [`Self::fill`], with `src` already advanced by `base`.
+    #[inline(always)]
+    unsafe fn fill_offsets(
+        &self,
+        t: &InnerOffsets,
+        src: *const f64,
+        at: usize,
+        c: usize,
+        dst: *mut f64,
+    ) {
+        let offs = &t.offs[..];
+        let p = offs.len();
+        let lead = self.shape.len() - t.axes;
+        let mut idx: SmallVec<[usize; 4]> = SmallVec::from_elem(0, lead);
+        let mut q = at / p;
+        let mut r = at % p;
+        let mut off = 0i64;
+        for a in (0..lead).rev() {
+            idx[a] = q % self.shape[a];
+            q /= self.shape[a];
+            off += self.strides[a] * (self.segs[a][0].2 + idx[a]) as i64;
+        }
+        let mut k = 0usize;
+        while k < c {
+            let len = (c - k).min(p - r);
+            unsafe {
+                let base = src.offset(off as isize);
+                let d = std::slice::from_raw_parts_mut(dst.add(k), len);
+                for (x, &o) in d.iter_mut().zip(&offs[r..r + len]) {
+                    *x = *base.add(o as usize);
+                }
+            }
+            k += len;
+            r = 0;
+            for a in (0..lead).rev() {
+                idx[a] += 1;
+                off += self.strides[a];
+                if idx[a] < self.shape[a] {
+                    break;
+                }
+                idx[a] = 0;
+                off -= self.strides[a] * self.shape[a] as i64;
+            }
+        }
+    }
+
     /// The source coordinate along axis `a` at output coordinate `i`, or
     /// `None` in the ghost.
     #[inline(always)]
@@ -1450,6 +1573,10 @@ impl ChunkGather {
         let src = unsafe { src.offset(self.base as isize) };
         if let Some(delta) = self.flat_shift() {
             unsafe { self.fill_shifted(delta, src, at, c, dst) };
+            return;
+        }
+        if let Some(t) = &self.offsets {
+            unsafe { self.fill_offsets(t, src, at, c, dst) };
             return;
         }
         if self.covers_box() {
@@ -1893,30 +2020,45 @@ pub(crate) struct ScanFuse {
     pub keep: bool,
 }
 
-/// The fold of a fused group's value over its box's LEADING axes — an
-/// [`Instr::Reduce`] whose source only the group produced and only the
-/// reduction reads, so the source never materializes:
+/// The fold of a fused group's value over its box's LEADING axes, or over
+/// its TRAILING axes — an [`Instr::Reduce`] whose source only the group
+/// produced and only the reduction reads, so the source never materializes:
 ///
 /// ```text
 /// out[*] = init
 /// for k in ROW-MAJOR order of the group box:
-///     out[k % n_inner] = kernel(op)(out[k % n_inner], reg[k])
+///     c = (k / trail) % n_inner
+///     out[c] = kernel(op)(out[c], reg[k])
 /// ```
 ///
-/// Runs and their chunks execute in ascending flat order, which is the
-/// `Reduce` visiting order, so every output cell folds the same terms in the
-/// same association as the unfused instruction.
+/// (`trail == 1` folds the leading axes; otherwise the trailing axes, whose
+/// `trail` elements per output cell are contiguous in the box.) Runs and
+/// their chunks execute in ascending flat order, which is the `Reduce`
+/// visiting order, so every output cell folds the same terms in the same
+/// association as the unfused instruction.
 #[derive(Clone, Debug)]
 pub(crate) struct FusedReduce {
     /// The register holding the folded value (physical, after allocation).
     pub reg: GroupIx,
     pub op: BinCode,
     pub init: f64,
-    /// The reduction's output slot: the group box with the leading axes
+    /// The reduction's output slot: the group box with the folded axes
     /// dropped (a scalar slot when every axis is folded).
     pub out: SlotId,
-    /// Elements per leading-axes position (the output's element count).
+    /// The output's element count (with `trail == 1`, the elements per
+    /// leading-axes position).
     pub n_inner: usize,
+    /// The elements of the folded trailing axes per output cell, or 1 when
+    /// the fold is over the leading axes.
+    pub trail: usize,
+}
+
+impl FusedReduce {
+    /// The output cell flat box position `k` folds into.
+    #[inline(always)]
+    pub(crate) fn cell(&self, k: usize) -> usize {
+        (k / self.trail) % self.n_inner
+    }
 }
 
 impl FusedSpec {
