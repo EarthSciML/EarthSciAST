@@ -332,6 +332,7 @@ fn tuple_arg(o: &Operand, env: &Env, slab: Slab) -> Option<Arg> {
         }
         Operand::State(ix) => {
             let sv = &env.prog.state_vars[*ix as usize];
+            super::resolve::debug_assert_state_read(env.prog, *ix);
             if sv.shape.is_empty() {
                 Arg::S(env.state[sv.flat_offset])
             } else {

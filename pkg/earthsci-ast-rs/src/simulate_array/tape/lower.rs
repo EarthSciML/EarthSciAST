@@ -1090,6 +1090,9 @@ pub(crate) struct TapeBuilder<'m> {
     /// Position in `state_vars`; narrowed to the IR's `u32` by [`tape_index`]
     /// where it is emitted.
     state_ix: FxHashMap<&'m str, usize>,
+    /// Per `state_vars` entry: whether the lowering resolved a read of it
+    /// ([`StateRef::read`]), set through [`Self::state_read_ix`].
+    state_read: Vec<std::cell::Cell<bool>>,
     /// Every name the forcing buffer can serve, with the box a read of it
     /// compiles against ([`ForcingInputs`]).
     forcing_shapes: FxHashMap<String, DimU>,
@@ -1433,6 +1436,15 @@ struct SubTxn {
 }
 
 impl<'m> TapeBuilder<'m> {
+    /// `name`'s position in `state_vars` when it is a state variable, marking
+    /// it read ([`StateRef::read`]). Every lowering path that resolves a name
+    /// to the state goes through here.
+    pub(super) fn state_read_ix(&self, name: &str) -> Option<usize> {
+        let ix = *self.state_ix.get(name)?;
+        self.state_read[ix].set(true);
+        Some(ix)
+    }
+
     fn new(
         var_shapes: &'m IndexMap<String, VarShape>,
         param_names: &'m [String],
@@ -1449,8 +1461,10 @@ impl<'m> TapeBuilder<'m> {
                 shape: vs.shape.iter().copied().collect(),
                 origin: vs.origin.iter().copied().collect(),
                 flat_offset: vs.flat_offset,
+                read: false,
             });
         }
+        let state_read = vec![std::cell::Cell::new(false); state_vars.len()];
         let mut param_ix = FxHashMap::default();
         for (i, name) in param_names.iter().enumerate() {
             param_ix.entry(name.as_str()).or_insert(i);
@@ -1479,6 +1493,7 @@ impl<'m> TapeBuilder<'m> {
             tuples_held: 0,
             state_vars,
             state_ix,
+            state_read,
             forcing_shapes: forcing.shapes.clone(),
             forcing_unsized: forcing.unsized_.clone(),
             discrete_forcing: forcing.discrete,
@@ -2735,7 +2750,7 @@ impl<'m> TapeBuilder<'m> {
                 );
             }
         }
-        if let Some(&ix) = self.state_ix.get(name) {
+        if let Some(ix) = self.state_read_ix(name) {
             return Ok(LV::State(tape_index(ix, "state variables")?));
         }
         if let Some(ov) = self.obs_defined.get(name).cloned() {

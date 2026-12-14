@@ -927,3 +927,152 @@ fn a_failed_gather_cannot_be_evaluated() {
         Err(RhsError::Shape { what: "p", .. })
     ));
 }
+
+// ---------------------------------------------------------------------------
+// The state a native program reads (EarthSciAST #1038).
+// ---------------------------------------------------------------------------
+
+/// `D(u) = k v`, `D(v) = k`, `D(w) = -k`, all on an `nx` x `ny` grid: a
+/// program that carries three state variables and reads one of them.
+fn reads_one_of_three(nx: i64, ny: i64) -> serde_json::Value {
+    let ix = |v: &str| json!({"op": "index", "args": [v, "i", "j"]});
+    let ranges = json!({"i": {"from": "x"}, "j": {"from": "y"}});
+    let eq = |lhs: &str, rhs: serde_json::Value| {
+        json!({
+            "lhs": {"op": "faq", "args": [], "output_idx": ["i", "j"], "ranges": ranges,
+                    "expr": {"op": "D", "args": [ix(lhs)], "wrt": "t"}},
+            "rhs": {"op": "faq", "args": [], "output_idx": ["i", "j"], "ranges": ranges,
+                    "expr": rhs}
+        })
+    };
+    json!({
+        "esm": "2.0.0",
+        "metadata": {"name": "reads_one_of_three", "authors": ["test"]},
+        "index_sets": {"x": {"kind": "interval", "size": nx}, "y": {"kind": "interval", "size": ny}},
+        "models": {"M": {
+            "variables": {
+                "u": {"type": "unknown", "units": "1", "shape": ["x", "y"], "default": 1.0},
+                "v": {"type": "unknown", "units": "1", "shape": ["x", "y"], "default": 2.0},
+                "w": {"type": "unknown", "units": "1", "shape": ["x", "y"], "default": 3.0},
+                "k": {"type": "parameter", "units": "1", "default": 0.3}
+            },
+            "equations": [
+                eq("u", json!({"op": "*", "args": ["k", ix("v")]})),
+                eq("v", json!({"op": "*", "args": ["k", 1.0]})),
+                eq("w", json!({"op": "*", "args": [-1.0, "k"]}))
+            ]
+        }}
+    })
+}
+
+/// A `native` program reports the state it reads, and only that: its result
+/// does not depend on the rest of `u`, which a caller may therefore leave
+/// stale (or never touch).
+#[test]
+fn a_native_program_reports_only_the_state_it_reads() {
+    let prog = program(&reads_one_of_three(3, 4), Compiler::Native);
+    let block = |name: &str| {
+        prog.state_layout()
+            .iter()
+            .find(|b| b.name == name || b.name.ends_with(&format!(".{name}")))
+            .map(|b| (b.flat_offset, b.shape.iter().product::<usize>()))
+            .unwrap_or_else(|| panic!("no block {name}"))
+    };
+    assert_eq!(prog.state_reads(), Some(vec![block("v")]));
+
+    let params = prog.parameter_vector(&HashMap::new()).unwrap();
+    let fs = prog.default_forcing();
+    let n = prog.n_states();
+    let u: Vec<f64> = (0..n).map(|i| 0.25 + i as f64 * 0.5).collect();
+    let mut stale = vec![f64::NAN; n];
+    let (off, len) = block("v");
+    stale[off..off + len].copy_from_slice(&u[off..off + len]);
+    assert_eq!(
+        bits(&eval(&prog, &stale, &params, 0.0, &fs)),
+        bits(&eval(&prog, &u, &params, 0.0, &fs))
+    );
+}
+
+/// The interpreter does not know what it reads.
+#[test]
+fn an_interpreter_program_may_read_all_of_its_state() {
+    let prog = program(&reads_one_of_three(3, 4), Compiler::Interpreter);
+    assert_eq!(prog.state_reads(), None);
+}
+
+/// `x` reads the first element of a field held at its initial value.
+fn reads_held_field(field: &str, members: &[&str]) -> serde_json::Value {
+    json!({
+        "esm": "2.0.0",
+        "metadata": {"name": "reads_held_field"},
+        "index_sets": {"cells": {"kind": "categorical", "members": members}},
+        "models": {"M": {
+            "variables": {
+                "x": {"type": "unknown", "units": "1", "default": 1.0},
+                (field): {"type": "unknown", "units": "1", "shape": ["cells"], "default": 2.0}
+            },
+            "equations": [{
+                "lhs": {"op": "D", "args": ["x"], "wrt": "t"},
+                "rhs": idx1(field, json!(1))
+            }]
+        }}
+    })
+}
+
+#[test]
+fn state_reads_skips_empty_state_blocks() {
+    let prog = program(&reads_held_field("z", &[]), Compiler::Native);
+    assert_eq!(prog.n_states(), 1);
+    assert_eq!(prog.state_reads(), Some(vec![]));
+    assert_eq!(
+        eval(&prog, &[1.0], &[], 0.0, &prog.default_forcing()),
+        [0.0]
+    );
+}
+
+#[test]
+fn native_keep_unwritten_preserves_caller_rows_through_conversions() {
+    // Fields named before x put the internal flat state in a different
+    // order than u and du, which always put scalars first.
+    for field in ["a", "z"] {
+        let doc = reads_held_field(field, &["left", "right"]);
+        let prog = program(&doc, Compiler::Native);
+        assert_eq!(prog.state_reads(), (field == "z").then_some(vec![(1, 2)]));
+        let forcing = prog.default_forcing();
+        let mut ws = prog.new_workspace();
+        let mut du = [0.0, 7.0, 8.0];
+        ws.set_keep_unwritten(true);
+        prog.eval_into(&[1.0, 2.0, 3.0], &[], &[], 0.0, &forcing, &mut du, &mut ws)
+            .unwrap();
+        assert_eq!(du, [2.0, 7.0, 8.0]);
+
+        let mut doc = doc;
+        doc["domain"] = json!({"element_type": "Float32"});
+        let prog = program(&doc, Compiler::Native);
+        let forcing = prog.default_forcing();
+        let mut ws = prog.new_workspace();
+        let mut du = [0.0f32, 7.0, 8.0];
+        ws.set_keep_unwritten(true);
+        prog.eval_into(&[1.0, 2.0, 3.0], &[], &[], 0.0, &forcing, &mut du, &mut ws)
+            .unwrap();
+        assert_eq!(du, [2.0, 7.0, 8.0]);
+
+        let mut du_f64 = [0.0f64, 7.0, 8.0];
+        prog.eval_into(
+            &[1.0, 2.0, 3.0],
+            &[],
+            &[],
+            0.0,
+            &forcing,
+            &mut du_f64,
+            &mut ws,
+        )
+        .unwrap();
+        assert_eq!(du_f64, [2.0, 7.0, 8.0]);
+
+        ws.set_keep_unwritten(false);
+        prog.eval_into(&[1.0, 3.0, 4.0], &[], &[], 0.0, &forcing, &mut du, &mut ws)
+            .unwrap();
+        assert_eq!(du, [3.0, 0.0, 0.0]);
+    }
+}

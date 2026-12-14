@@ -111,6 +111,19 @@ impl<'a> Slab<'a> {
     }
 }
 
+/// Every read of the state runs through a variable the lowering marked read
+/// ([`crate::simulate_array::tape::ir::StateRef::read`]): the executor mirrors,
+/// and [`crate::RhsProgram::state_reads`] reports, only those, so a read of an
+/// unmarked one would see a stale or absent value. Checked in debug builds.
+#[inline(always)]
+pub(super) fn debug_assert_state_read(prog: &TapeProgram, ix: u32) {
+    debug_assert!(
+        prog.is_function || prog.state_vars[ix as usize].read,
+        "state variable `{}` read but not marked read by the lowering",
+        prog.state_vars[ix as usize].name
+    );
+}
+
 /// Where state variable `ix`'s block starts in the layout the program reads
 /// it in: the row-major mirror for a mirrored variable, else the caller's
 /// state in place (a column-major program's reversed box, or a variable whose
@@ -123,13 +136,20 @@ pub(super) fn state_ptr(env: &Env, ix: u32) -> *const f64 {
         return env.arrays[ix as usize];
     }
     let sv = &env.prog.state_vars[ix as usize];
-    let v = if env.mirror[ix as usize] {
-        env.state_rm
-    } else {
-        env.state
-    };
-    debug_assert!(sv.flat_offset <= v.len(), "state block outside the state");
-    v.as_ptr().wrapping_add(sv.flat_offset)
+    debug_assert_state_read(env.prog, ix);
+    match env.mirror[ix as usize] {
+        super::NOT_MIRRORED => {
+            debug_assert!(
+                sv.flat_offset <= env.state.len(),
+                "state block outside the state"
+            );
+            env.state.as_ptr().wrapping_add(sv.flat_offset)
+        }
+        off => {
+            debug_assert!(off <= env.state_rm.len(), "mirror block outside the mirror");
+            env.state_rm.as_ptr().wrapping_add(off)
+        }
+    }
 }
 
 /// A resolved operand for the elementwise kernels: a scalar value, or an
@@ -163,6 +183,7 @@ pub(super) fn resolve_scalar(op: &Operand, env: &Env, slab: Slab) -> f64 {
         }
         Operand::State(ix) => {
             let sv = &env.prog.state_vars[*ix as usize];
+            debug_assert_state_read(env.prog, *ix);
             debug_assert!(sv.shape.is_empty(), "scalar read of array state");
             env.state[sv.flat_offset]
         }
@@ -200,6 +221,7 @@ pub(super) fn resolve_rv(op: &Operand, shape: &[usize], env: &Env, slab: Slab) -
         }
         Operand::State(ix) => {
             let sv = &env.prog.state_vars[*ix as usize];
+            debug_assert_state_read(env.prog, *ix);
             if sv.shape.is_empty() {
                 Rv::S(env.state[sv.flat_offset])
             } else {

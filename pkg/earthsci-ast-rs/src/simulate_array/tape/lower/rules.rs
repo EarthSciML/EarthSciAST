@@ -844,7 +844,13 @@ impl<'m> TapeBuilder<'m> {
             n_segment,
             n_rhs: 0,
             tables: std::mem::take(&mut self.tables),
-            state_vars: std::mem::take(&mut self.state_vars),
+            state_vars: {
+                let mut svs = std::mem::take(&mut self.state_vars);
+                for (sv, r) in svs.iter_mut().zip(&self.state_read) {
+                    sv.read = r.get();
+                }
+                svs
+            },
             forcings: std::mem::take(&mut self.forcings),
             exports,
             rules: std::mem::take(&mut self.rules),

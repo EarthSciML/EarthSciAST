@@ -42,7 +42,7 @@ pub use lanes::{LaneInputs, LaneProgram};
 use model::ProgramModel;
 pub use tile::TileProgram;
 
-use super::tape::{CallInputs, ForcingView, TapeCtx, TapeProgram, run_tape_inputs};
+use super::tape::{CallInputs, ForcingView, TapeCtx, TapeProgram, ZeroDy, run_tape_inputs};
 use super::{ArrayCompiled, RhsCall, RhsScratch, RhsStats, evaluate_rhs_with_scratch};
 use crate::flatten::{FlattenedSystem, TermOrigin};
 use crate::precision::{Precision, PrecisionSource, StateScalar, precision_source};
@@ -456,9 +456,31 @@ impl InputPrecisions {
     }
 
     /// Fill `ingress` with `u`, `aux` and `p` rounded to their slots'
-    /// precisions.
-    fn round_into<T: StateScalar>(&self, ingress: &mut Ingress, u: &[T], aux: &[f64], p: &[f64]) {
-        round_inputs(&mut ingress.u, u, &self.u);
+    /// precisions. When the native tape directly addresses `u`, round only
+    /// the state blocks it may read.
+    fn round_into<T: StateScalar>(
+        &self,
+        ingress: &mut Ingress,
+        u: &[T],
+        aux: &[f64],
+        p: &[f64],
+        tape: Option<&TapeProgram>,
+    ) {
+        if let Some(tape) = tape {
+            ingress.u.resize(u.len(), 0.0);
+            for (offset, len) in tape.state_read_blocks() {
+                let range = offset..offset + len;
+                for ((target, &value), &precision) in ingress.u[range.clone()]
+                    .iter_mut()
+                    .zip(&u[range.clone()])
+                    .zip(&self.u[range])
+                {
+                    *target = precision.round(value.widen());
+                }
+            }
+        } else {
+            round_inputs(&mut ingress.u, u, &self.u);
+        }
         round_inputs(&mut ingress.aux, aux, &self.aux);
         round_inputs(&mut ingress.params, p, &self.params);
     }
@@ -475,7 +497,7 @@ impl InputPrecisions {
         if !self.any_f32 {
             return (u, aux, p);
         }
-        self.round_into(ingress, u, aux, p);
+        self.round_into(ingress, u, aux, p, None);
         (&ingress.u, &ingress.aux, &ingress.params)
     }
 }
@@ -598,6 +620,36 @@ impl ProgramInner {
         self.flat
             .as_deref()
             .expect("a program built by `rhs_program` keeps its flattened system")
+    }
+
+    /// Visit the native tape's possible derivative writes as
+    /// (caller offset, tape offset, length) runs.
+    fn for_each_native_output(&self, mut visit: impl FnMut(usize, usize, usize)) {
+        let ranges = self
+            .tape
+            .as_ref()
+            .expect("a native program has a tape")
+            .derivative_write_ranges();
+        if self.identity {
+            for &(start, end) in ranges {
+                visit(start, start, end - start);
+            }
+            return;
+        }
+        for &(input, base, off, len) in &self.scatter {
+            if input != TileInput::U {
+                continue;
+            }
+            let first = ranges.partition_point(|&(_, end)| end <= off);
+            for &(start, end) in &ranges[first..] {
+                if start >= off + len {
+                    break;
+                }
+                let start = start.max(off);
+                let end = end.min(off + len);
+                visit(base + (start - off), start, end - start);
+            }
+        }
     }
 }
 
@@ -1151,16 +1203,36 @@ impl RhsProgram {
     /// The `(offset, length)` ranges of `u` the program reads, ascending,
     /// when they are known: the values of `u` outside them do not change
     /// what [`Self::eval_into`] writes, so a caller may leave them stale.
-    /// `None` means the program may read all of `u` (a `native` or
-    /// `interpreter` program, or one whose state is laid out again).
+    /// `None` means the program may read all of `u` (an `interpreter`
+    /// program, or one whose state is laid out again).
+    ///
+    /// A `native` program reports the blocks of the state variables its tape
+    /// may read ([`crate::simulate_array::tape`]'s per-variable read flag):
+    /// a program built for one part of a large model carries that model's
+    /// whole state vector but reads a few of its variables (EarthSciAST
+    /// #1038).
     pub fn state_reads(&self) -> Option<Vec<(usize, usize)>> {
+        let inner = &*self.inner;
+        if !inner.identity {
+            return None;
+        }
         #[cfg(feature = "xla")]
-        if let (Some(x), true) = (&self.inner.xla, self.inner.identity) {
+        if let Some(x) = &inner.xla {
             let mut r = x.inputs().to_vec();
             r.sort_unstable();
             return Some(r);
         }
-        None
+        let tape = inner.tape.as_ref()?;
+        let mut r: Vec<(usize, usize)> = Vec::new();
+        let mut blocks: Vec<_> = tape.state_read_blocks().collect();
+        blocks.sort_unstable();
+        for (offset, len) in blocks {
+            match r.last_mut() {
+                Some((off, n)) if *off + *n == offset => *n += len,
+                _ => r.push((offset, len)),
+            }
+        }
+        Some(r)
     }
 
     /// The program as an XLA emission fragment ([`crate::XlaFragment`]),
@@ -1413,8 +1485,9 @@ impl RhsProgram {
 
     /// Evaluate the program over the whole domain: `du = f(u, aux, p, t)` in
     /// [`Self::layout`], reading `forcing`. Every element of `du` is written
-    /// (zero for a state with no `D` equation). This is the reference every
-    /// tile and lane of the program is bitwise against.
+    /// (zero for a state with no `D` equation) by default. See
+    /// [`RhsWorkspace::set_keep_unwritten`]. This is the reference every tile
+    /// and lane of the program is bitwise against.
     ///
     /// The result depends only on the program and the arguments' values:
     /// not on the thread, the workspace's history, or any other call.
@@ -1450,7 +1523,8 @@ impl RhsProgram {
             self.run(&T::widen_slice(u), aux, p, t, Forcing::Set(forcing), du, ws)?;
         } else {
             let mut ingress = std::mem::take(&mut ws.ingress);
-            inner.inputs.round_into(&mut ingress, u, aux, p);
+            let tape = inner.tape.as_deref().filter(|_| inner.identity);
+            inner.inputs.round_into(&mut ingress, u, aux, p, tape);
             ingress.du.resize(du.len(), 0.0);
             let ran = self.run(
                 &ingress.u,
@@ -1461,8 +1535,21 @@ impl RhsProgram {
                 &mut ingress.du,
                 ws,
             );
-            for ((target, &value), prec) in du.iter_mut().zip(&ingress.du).zip(&inner.inputs.u) {
-                *target = T::narrow(prec.round(value));
+            let len = du.len();
+            let mut copy = |offset: usize, len: usize| {
+                let range = offset..offset + len;
+                for ((target, &value), &prec) in du[range.clone()]
+                    .iter_mut()
+                    .zip(&ingress.du[range.clone()])
+                    .zip(&inner.inputs.u[range])
+                {
+                    *target = T::narrow(prec.round(value));
+                }
+            };
+            if ws.keep_unwritten && inner.tape.is_some() {
+                inner.for_each_native_output(|offset, _, len| copy(offset, len));
+            } else {
+                copy(0, len);
             }
             ws.ingress = ingress;
             ran?;
@@ -1602,8 +1689,6 @@ impl RhsProgram {
             keep_unwritten,
             ..
         } = ws;
-        #[cfg(not(feature = "xla"))]
-        let _ = keep_unwritten;
         let (state, dy): (&[f64], &mut [f64]) = if inner.identity {
             (u, &mut *du)
         } else {
@@ -1636,7 +1721,16 @@ impl RhsProgram {
                     t,
                     declared: &inner.declared,
                 };
-                run_tape_inputs(ctx, &inputs, dy, true);
+                // A caller that keeps the unwritten elements of its own `du`
+                // zero ([`RhsWorkspace::set_keep_unwritten`]) is spared the
+                // zeroing, which on a program carrying a large model's whole
+                // state vector touches all of it on every call.
+                let zero_dy = if *keep_unwritten {
+                    ZeroDy::Unsure
+                } else {
+                    ZeroDy::Unwritten
+                };
+                run_tape_inputs(ctx, &inputs, dy, zero_dy);
             }
             WsExec::Lanes { .. } => unreachable!("a whole-domain workspace runs one program"),
             #[cfg(feature = "xla")]
@@ -1684,9 +1778,15 @@ impl RhsProgram {
             }
         }
         if !inner.identity {
-            for &(input, base, off, len) in &inner.scatter {
-                if input == TileInput::U {
+            if ws.keep_unwritten && inner.tape.is_some() {
+                inner.for_each_native_output(|base, off, len| {
                     du[base..base + len].copy_from_slice(&ws.dy[off..off + len]);
+                });
+            } else {
+                for &(input, base, off, len) in &inner.scatter {
+                    if input == TileInput::U {
+                        du[base..base + len].copy_from_slice(&ws.dy[off..off + len]);
+                    }
                 }
             }
         }
@@ -1709,9 +1809,11 @@ impl RhsWorkspace {
     /// its program never writes as they are instead of zeroing them. For a
     /// caller that keeps those elements zero (a `du` buffer of its own that
     /// nothing else writes, zero when allocated), every call's result is
-    /// the same either way; on an `xla` program it saves zeroing the
-    /// unwritten part of `du` on every call. A program that writes every
-    /// element ignores it. Off by default.
+    /// the same either way; on an `xla` or `native` program it saves zeroing
+    /// the unwritten part of `du` on every call, which on a program carrying
+    /// a large model's whole state vector also keeps that part of a fresh
+    /// `du` untouched. A program that writes every element ignores it. Off
+    /// by default.
     pub fn set_keep_unwritten(&mut self, keep: bool) {
         self.keep_unwritten = keep;
     }

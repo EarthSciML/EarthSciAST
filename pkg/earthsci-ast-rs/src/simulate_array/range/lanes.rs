@@ -35,7 +35,7 @@ use crate::binders::{Binders, collect_binders, free_names};
 use crate::operator_refs::{APPLY_OP, CallInstance, Instances, reference_node};
 use crate::simulate::SimulateError;
 use crate::simulate_array::tape::{
-    CallInputs, ForcingView, TapeCtx, TapeProgram, TileLowering, run_tape_inputs,
+    CallInputs, ForcingView, TapeCtx, TapeProgram, TileLowering, ZeroDy, run_tape_inputs,
 };
 use crate::simulate_array::{AlgebraicRule, ArrayCompiled, RhsRule, VarShape};
 use crate::types::{Expr, ExpressionNode, RegionBound};
@@ -464,7 +464,7 @@ impl LaneProgram {
             t,
             declared: &inner.declared,
         };
-        run_tape_inputs(ctx, &call, &mut bufs.values, false);
+        run_tape_inputs(ctx, &call, &mut bufs.values, ZeroDy::None);
         let out = tape_fault(scope, ctx);
         shared.forget_dropped();
         out
@@ -613,7 +613,7 @@ impl LaneProgram {
                     t,
                     declared: &inner.declared,
                 };
-                run_tape_inputs(ctx, &call, du, false);
+                run_tape_inputs(ctx, &call, du, ZeroDy::None);
                 tape_fault(scope, ctx)
             });
         ws.ingress = ingress;

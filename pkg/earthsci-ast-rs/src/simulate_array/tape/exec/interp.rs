@@ -656,6 +656,7 @@ fn scalar_src(prog: &TapeProgram, o: &Operand, slot_off: &[usize]) -> Option<Sca
             if !sv.shape.is_empty() {
                 return None;
             }
+            super::resolve::debug_assert_state_read(prog, *ix);
             ScalarSrc::State(sv.flat_offset)
         }
         _ => return None,
