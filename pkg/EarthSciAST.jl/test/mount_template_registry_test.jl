@@ -108,23 +108,42 @@ end
         cube_model(name, var, val, imports, subs) = begin
             m = Dict{String, Any}(
                 "variables" => Dict(var => Dict("type" => "unknown", "units" => "1", "default" => val)),
-                "equations" => [Dict(
-                    "lhs" => Dict("op" => "D", "args" => [var], "wrt" => "t"),
-                    "rhs" => Dict("op" => "-", "args" => [Dict("op" => "cub", "args" => [var])]))],
-                "subsystems" => subs)
+                "equations" => [
+                    Dict(
+                        "lhs" => Dict("op" => "D", "args" => [var], "wrt" => "t"),
+                        "rhs" => Dict("op" => "-", "args" => [Dict("op" => "cub", "args" => [var])])
+                    ),
+                ],
+                "subsystems" => subs
+            )
             imports && (m["operator_imports"] = [Dict("ref" => "./lib.esm")])
             Dict("esm" => "2.4.0", "metadata" => Dict("name" => name), "models" => Dict(name => m))
         end
-        plain_model(name, var, subs) = Dict("esm" => "2.4.0", "metadata" => Dict("name" => name),
-            "models" => Dict(name => Dict(
-                "variables" => Dict(var => Dict("type" => "unknown", "units" => "1", "default" => 1.0)),
-                "equations" => [Dict("lhs" => Dict("op" => "D", "args" => [var], "wrt" => "t"),
-                    "rhs" => Dict("op" => "-", "args" => [var]))],
-                "subsystems" => subs)))
-        lib = Dict("esm" => "2.4.0", "metadata" => Dict("name" => "cube_lib"),
-            "operators" => Dict("cube" => Dict("params" => ["a"],
-                "match" => Dict("op" => "cub", "args" => ["a"]),
-                "body" => Dict("op" => "*", "args" => ["a", "a", "a"]))))
+        plain_model(name, var, subs) = Dict(
+            "esm" => "2.4.0", "metadata" => Dict("name" => name),
+            "models" => Dict(
+                name => Dict(
+                    "variables" => Dict(var => Dict("type" => "unknown", "units" => "1", "default" => 1.0)),
+                    "equations" => [
+                        Dict(
+                            "lhs" => Dict("op" => "D", "args" => [var], "wrt" => "t"),
+                            "rhs" => Dict("op" => "-", "args" => [var])
+                        ),
+                    ],
+                    "subsystems" => subs
+                )
+            )
+        )
+        lib = Dict(
+            "esm" => "2.4.0", "metadata" => Dict("name" => "cube_lib"),
+            "operators" => Dict(
+                "cube" => Dict(
+                    "params" => ["a"],
+                    "match" => Dict("op" => "cub", "args" => ["a"]),
+                    "body" => Dict("op" => "*", "args" => ["a", "a", "a"])
+                )
+            )
+        )
         docs = Dict(
             "lib.esm" => lib,
             "leaf.esm" => cube_model("Leaf", "c", 2.0, true, Dict()),
@@ -132,7 +151,8 @@ end
             "mid.esm" => plain_model("Mid", "m", Dict("Leaf" => Dict("ref" => "./leaf.esm"))),
             "q.esm" => cube_model("Q", "q", 3.0, true, Dict("Mid" => Dict("ref" => "./mid.esm"))),
             "mid2.esm" => plain_model("Mid2", "n", Dict("Q" => Dict("ref" => "./q.esm"))),
-            "top.esm" => cube_model("Top", "z", 0.5, true, Dict("Mid2" => Dict("ref" => "./mid2.esm"))))
+            "top.esm" => cube_model("Top", "z", 0.5, true, Dict("Mid2" => Dict("ref" => "./mid2.esm")))
+        )
         for (f, d) in docs
             write(joinpath(dir, f), JSON3.write(d))
         end
@@ -147,4 +167,13 @@ end
         @test n["Top.Mid2.Q.q"] == -27.0
         @test n["Top.Mid2.Q.Mid.Leaf.c"] == -8.0
     end
+end
+
+@testset "a mounted rule collision keeps owner identity and renames dependents" begin
+    file = EarthSciAST.load_path(_mtr("mount_shadowed_rule", "fixture.esm"))
+    registry = file.component_templates["models.Host"]
+    @test registry["Host.wrap"]["body"]["name"] == "Host.cube"
+    @test registry["Host.Host.cube"]["body"] == 5
+    @test registry["Host.Host.cube_2"]["body"] == 7
+    @test _mtr_du(file) == Dict("Host.y" => -7.0, "Host.Host.c" => -13.0)
 end

@@ -1,0 +1,13 @@
+{
+  "esm": "2.4.0",
+  "metadata": { "name": "mount_shadowed_rule_outer" },
+  "models": {
+    "Outer": {
+      "variables": { "z": { "type": "unknown", "units": "1", "default": 3.0 } },
+      "equations": [
+        { "lhs": { "op": "D", "args": ["z"], "wrt": "t" }, "rhs": { "op": "-", "args": ["z"] } }
+      ],
+      "subsystems": { "Host": { "ref": "./fixture.esm" } }
+    }
+  }
+}

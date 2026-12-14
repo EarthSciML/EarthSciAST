@@ -5460,10 +5460,12 @@ special-case older versions to recover Option A matching. Motivation and measure
    are renamed by rule 7. A mounted entry also collides with a `match` rule of the mounting
    component that has its name: the typical case is a rule file both import, which a mounted
    leaf brings as the rule's materialized, `reference_only` copy. The rule stays the
-   component's, under its own name, so it still fires at the component's own positions; the
-   mounted entry is renamed `<owner path>.<name>` (its first owner's path) as rule 7 renames
-   a collision, its owners' references following (EarthSciAST #1040). (A binding that still expands — rule 2 says it SHOULD NOT
-   — keeps with each expansion the provenance §9.6.11 "Applications" requires.)
+   component's, under its own name, so it still fires at the component's own positions. The
+   mounted entry and definitions that reference it are renamed together with the other
+   collisions by rule 7 (EarthSciAST #1040). The mounting component and a subsystem are
+   distinct owners even if their paths have the same spelling. (A binding that still expands
+   — rule 2 says it SHOULD NOT — keeps with each expansion the provenance §9.6.11
+   "Applications" requires.)
    Definition references survive
    load; downstream code MAY recognise them (that is the point), but MUST give them the
    semantics of rule 2.
@@ -5799,9 +5801,12 @@ special-case older versions to recover Option A matching. Motivation and measure
    dedup at first occurrence; on a non-deep-equal collision every distinct definition is
    renamed `<ComponentPath>.<name>` after the first owner (document order) that carries it —
    owners whose entries are deep-equal once their nested references are renamed share that
-   one entry — propagated along the reference DAG to every declaration that reaches a
-   colliding name, with references rewritten in lockstep, a coupling transform's references
-   with those of its receiving component (§10.4). A binding that expands every reference at
+   one entry. Reserve the keys that stay in the registry, including active rules at a mount,
+   before allocating collision keys. Allocate in first-occurrence order, visiting a
+   declaration's colliding callees first in UTF-8 order. If a key is already taken, append
+   the first available suffix `_2`, `_3`, and so on. Collisions propagate along the reference
+   DAG to every declaration that reaches a colliding name. References are rewritten in lockstep,
+   including a coupling transform's references with those of its receiving component (§10.4). A binding that expands every reference at
    load carries no registry into flatten and has nothing to close (§10.7, "Applicability
    across bindings").
 8. **Version stamping.** An emitted document that carries any surviving

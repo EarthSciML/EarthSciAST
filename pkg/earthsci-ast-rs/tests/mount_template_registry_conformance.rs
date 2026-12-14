@@ -590,3 +590,15 @@ fn rule_imported_three_times_along_a_mount_chain_lowers_everywhere() {
     assert_eq!(n["Q.q"], -27.0);
     assert_eq!(n["Q.Mid.Leaf.c"], -8.0);
 }
+
+#[test]
+fn mounted_rule_collision_keeps_owner_identity_and_renames_dependents() {
+    let file = load_path(dir("mount_shadowed_rule").join("fixture.esm")).expect("load");
+    let registry = host_registry(&file);
+    assert_eq!(registry["Host.wrap"]["body"]["name"], "Host.cube");
+    assert_eq!(registry["Host.Host.cube"]["body"], 5);
+    assert_eq!(registry["Host.Host.cube_2"]["body"], 7);
+    let n = du(&file);
+    assert_eq!(n["Host.y"], -7.0);
+    assert_eq!(n["Host.Host.c"], -13.0);
+}

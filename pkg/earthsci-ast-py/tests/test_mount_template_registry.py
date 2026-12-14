@@ -287,3 +287,12 @@ class TestRuleImportedAlongMountChain:
         assert du["Top.z"] == -0.125
         assert du["Top.Mid2.Q.q"] == -27.0
         assert du["Top.Mid2.Q.Mid.Leaf.c"] == -8.0
+
+
+def test_mounted_rule_collision_keeps_owner_identity_and_renames_dependents():
+    path = _p("mount_shadowed_rule", "fixture.esm")
+    registry = load_path(path).component_templates["models.Host"]
+    assert registry["Host.wrap"]["body"]["name"] == "Host.cube"
+    assert registry["Host.Host.cube"]["body"] == 5
+    assert registry["Host.Host.cube_2"]["body"] == 7
+    assert _du(path) == {"Host.y": -7.0, "Host.Host.c": -13.0}

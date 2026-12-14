@@ -2669,11 +2669,12 @@ export function renameApplyRefs(node: Json, rename: Record<string, string>): Jso
  */
 export function registryCollisionNames(
   byname: Map<string, { path: string; decl: unknown }[]>,
+  ruleNames: ReadonlySet<string> = new Set(),
 ): Set<string> {
   const collide = new Set<string>()
   const refs = new Map<string, Set<string>>()
   for (const [name, occ] of byname) {
-    if (!occ.every((o) => deepEqual(occ[0]!.decl, o.decl))) collide.add(name)
+    if (ruleNames.has(name) || !occ.every((o) => deepEqual(occ[0]!.decl, o.decl))) collide.add(name)
     const seen = new Set<string>()
     for (const { decl } of occ) for (const r of collectApplyNames(decl, [])) seen.add(r)
     refs.set(name, seen)
@@ -2739,6 +2740,7 @@ export interface FlatRegistryMerge {
  */
 export function mergeFlatRegistry(
   blocks: readonly { path: string; block: Record<string, unknown> }[],
+  ruleNames: ReadonlySet<string> = new Set(),
 ): FlatRegistryMerge {
   const byname = new Map<string, { path: string; decl: unknown }[]>()
   for (const { path, block } of blocks) {
@@ -2748,7 +2750,9 @@ export function mergeFlatRegistry(
       occ.push({ path, decl })
     }
   }
-  const collide = registryCollisionNames(byname)
+  const collide = registryCollisionNames(byname, ruleNames)
+  const usedNames = new Set(ruleNames)
+  for (const name of byname.keys()) if (!collide.has(name)) usedNames.add(name)
   const rename = new Map<string, Record<string, string>>()
   const groups = new Map<string, { name: string; decl: unknown }[]>()
   const settle = (name: string): void => {
@@ -2757,7 +2761,7 @@ export function mergeFlatRegistry(
     for (const { path, decl } of byname.get(name)!) {
       const rn: Record<string, string> = {}
       let renamed = false
-      for (const c of collectApplyNames(decl, [])) {
+      for (const c of collectApplyNames(decl, []).sort(compareUtf8)) {
         if (!collide.has(c) || c === name) continue
         settle(c)
         const target = rename.get(path)?.[c]
@@ -2769,7 +2773,12 @@ export function mergeFlatRegistry(
       const d = renamed ? renameApplyRefs(decl, rn) : decl
       let g = gs.find((x) => deepEqual(x.decl, d))
       if (g === undefined) {
-        g = { name: `${path}.${name}`, decl: d }
+        const owner = path.startsWith('\0') ? path.slice(1) : path
+        const base = `${owner}.${name}`
+        let key = base
+        for (let suffix = 2; usedNames.has(key); suffix++) key = `${base}_${suffix}`
+        usedNames.add(key)
+        g = { name: key, decl: d }
         gs.push(g)
       }
       let perOwner = rename.get(path)
@@ -2833,11 +2842,17 @@ export function hoistMountedTemplates(
     for (const [n, d] of Object.entries(b)) out[n] = withDefines(n, d)
     return out
   }
-  const blocks = [{ path: cname, block: withDefinesAll(matchlessEntries(own)) }]
+  // A subsystem can have the component's name. NUL distinguishes their
+  // rename maps and is forbidden in ESM names.
+  const ownPath = `\0${cname}`
+  const blocks = [{ path: ownPath, block: withDefinesAll(matchlessEntries(own)) }]
   for (const [path, sub] of mounts) {
     blocks.push({ path, block: withDefinesAll(matchlessEntries(sub.operators)) })
   }
-  const { merged, rename } = mergeFlatRegistry(blocks)
+  const ruleNames = new Set(
+    isObject(own) ? Object.keys(own).filter((name) => !isMatchless(own[name])) : [],
+  )
+  const { merged, rename } = mergeFlatRegistry(blocks, ruleNames)
   for (const [path, sub] of mounts) {
     const rm = rename.get(path)
     if (rm === undefined) continue
@@ -2846,7 +2861,7 @@ export function hoistMountedTemplates(
       sub[k] = renameApplyRefs(sub[k], rm)
     }
   }
-  const rn = rename.get(cname)
+  const rn = rename.get(ownPath)
   const block: Record<string, unknown> = {}
   if (isObject(own)) {
     for (const [n, d] of Object.entries(own)) {

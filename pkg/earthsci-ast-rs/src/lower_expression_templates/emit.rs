@@ -417,11 +417,12 @@ pub(crate) fn rename_apply_refs(
 /// Mirrors the Julia reference `_registry_collision_names`.
 pub(crate) fn registry_collision_names(
     byname: &[(String, Vec<(String, Value)>)],
+    rule_names: &std::collections::HashSet<String>,
 ) -> std::collections::HashSet<String> {
     let mut collide: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut refs: Vec<std::collections::HashSet<String>> = Vec::with_capacity(byname.len());
     for (name, occ) in byname {
-        if !occ.iter().all(|o| o.1 == occ[0].1) {
+        if rule_names.contains(name) || !occ.iter().all(|o| o.1 == occ[0].1) {
             collide.insert(name.clone());
         }
         let mut seen = std::collections::HashSet::new();
@@ -474,6 +475,16 @@ pub(crate) type RegistryRenames =
 pub(crate) fn merge_flat_registry(
     blocks: &[(String, Map<String, Value>)],
 ) -> (Map<String, Value>, RegistryRenames) {
+    merge_registry(blocks, &std::collections::HashSet::new())
+}
+
+/// A mounting component's active rules keep their keys. Seed the collision
+/// closure with those keys, then settle their mounted entries alongside the
+/// ordinary collisions.
+pub(crate) fn merge_registry(
+    blocks: &[(String, Map<String, Value>)],
+    rule_names: &std::collections::HashSet<String>,
+) -> (Map<String, Value>, RegistryRenames) {
     let mut byname: Vec<(String, Vec<(String, Value)>)> = Vec::new();
     let mut slot: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     for (path, block) in blocks {
@@ -485,7 +496,7 @@ pub(crate) fn merge_flat_registry(
             byname[i].1.push((path.clone(), decl.clone()));
         }
     }
-    let collide = registry_collision_names(&byname);
+    let collide = registry_collision_names(&byname, rule_names);
 
     /// A colliding name's entries, callees first: each owner's entry with its
     /// nested references renamed to that owner's entries, grouped by deep
@@ -497,6 +508,7 @@ pub(crate) fn merge_flat_registry(
         groups: std::collections::HashMap<String, Vec<(String, Value)>>,
         visiting: std::collections::HashSet<String>,
         rename: RegistryRenames,
+        used_names: std::collections::HashSet<String>,
     }
     impl Settle<'_> {
         fn settle(&mut self, name: &str) {
@@ -508,6 +520,7 @@ pub(crate) fn merge_flat_registry(
             for (path, decl) in &byname[self.slot[name]].1 {
                 let mut callees = Vec::new();
                 collect_apply_names(decl, &mut callees);
+                callees.sort_unstable();
                 let mut rn: std::collections::HashMap<String, String> =
                     std::collections::HashMap::new();
                 for c in callees {
@@ -526,7 +539,15 @@ pub(crate) fn merge_flat_registry(
                 let i = match gs.iter().position(|g| g.1 == d) {
                     Some(i) => i,
                     None => {
-                        gs.push((format!("{path}.{name}"), d));
+                        let owner = path.strip_prefix('\0').unwrap_or(path);
+                        let base = format!("{owner}.{name}");
+                        let mut key = base.clone();
+                        let mut suffix = 2;
+                        while !self.used_names.insert(key.clone()) {
+                            key = format!("{base}_{suffix}");
+                            suffix += 1;
+                        }
+                        gs.push((key, d));
                         gs.len() - 1
                     }
                 };
@@ -546,6 +567,16 @@ pub(crate) fn merge_flat_registry(
         groups: std::collections::HashMap::new(),
         visiting: std::collections::HashSet::new(),
         rename: RegistryRenames::new(),
+        used_names: rule_names
+            .iter()
+            .chain(
+                byname
+                    .iter()
+                    .map(|(name, _)| name)
+                    .filter(|name| !collide.contains(*name)),
+            )
+            .cloned()
+            .collect(),
     };
     for (name, _) in &byname {
         if collide.contains(name) {

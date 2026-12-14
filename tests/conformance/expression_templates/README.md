@@ -480,6 +480,14 @@ its authored subsystem `Inner`, reads `Host.g` and `Host.Inner.g`. Goldens:
 `loaded_registry.esm` (the mounting component's registry after load), and, for
 the inline form, `inline_emitted.esm` and `inline_flattened_registry.esm`.
 
+### `mount_shadowed_rule/` (esm-spec §9.6.4 rules 1 and 7)
+
+`Host` mounts a subsystem also called `Host`. The active `cube` rule keeps
+its key. The child's match-less `cube` moves to `Host.cube`, and its caller
+`wrap` moves to `Host.wrap`. Both owners also declare distinct `Host.cube`
+entries, which take `Host.Host.cube` and `Host.Host.cube_2`. `outer.esm`
+mounts the same fixture to exercise the collision during nested lowering.
+
 ### `mount_host_rule/` (esm-spec §9.6.3 at a §4.7 mount)
 
 A `match` rule of the mounting component fires on the content of the models it
