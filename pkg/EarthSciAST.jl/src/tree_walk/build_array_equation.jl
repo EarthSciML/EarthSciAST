@@ -859,37 +859,6 @@ function _faq_range_view(
     return view, whole
 end
 
-# An array-producing nested `faq` in elementwise position of an equation body
-# over the same output box — `D(q[f]) = faq_f(Σ_le w[e(f, le)]) - q[f]` — is a
-# whole array (it rebinds `f`, esm-spec §4.3.1 shadowing) that the body combines
-# with its other operands cell by cell, so each cell reads its element at that
-# cell, as the Rust binding's whole-array overlay, tape and per-cell oracle do.
-# Make that gather explicit, `index(faq_f(…), f) - q[f]`, so every tier below
-# resolves it through `_resolve_index_of_faq` instead of meeting a bare
-# producer. Only a node whose output indices are the equation's own, in order,
-# over the same ranges is gathered; any other is left as written.
-function _gather_nested_faqs_at_cell(
-        body::ASTExpr, idx_names::Vector{String}, ranges_dict
-    )::ASTExpr
-    isempty(idx_names) && return body
-    same_box(o::OpExpr) = begin
-        _is_faq_op(o.op) && _is_array_producer(o) || return false
-        _output_idx_strings(o) == idx_names || return false
-        r = _ranges_dict(o)
-        all(n -> haskey(r, n) && haskey(ranges_dict, n) && r[n] == ranges_dict[n], idx_names)
-    end
-    coords = ASTExpr[VarExpr(n) for n in idx_names]
-    function at_cell(e, _)
-        if same_box(e)
-            # The surrounding loop holds coordinates, whereas index reads the
-            # position in this computed array, including on a shifted range.
-            return OpExpr("index", ASTExpr[e; _faq_positions_at_coordinates(e, coords)])
-        end
-        return _is_array_producer(e) || e.op in _SELF_INDEXED_OPS ? e : nothing
-    end
-    return _read_at_cell((v, _) -> v, at_cell, body; elementwise = false, inner = Returns(false))
-end
-
 # ---- The array-equation cascade ----
 #
 # An array equation (`faq` over `D(index(var, i…))`) is analysed once into an
@@ -993,7 +962,9 @@ function _analyse_faq_equation(eq::Equation, sc::_FaqScope, label::Union{Nothing
     # which is the only case the gather form costs anything (it hides the
     # contraction from every tier below). See `_unwrap_identity_gather`.
     rhs_expr = _unwrap_identity_gather(eq.rhs, idx_names, ranges_dict)
-    rhs_body = _gather_nested_faqs_at_cell(_extract_faq_body(rhs_expr), idx_names, ranges_dict)
+    # An array `faq` nested in elementwise position of the body was read at the
+    # cell at the build entry (`_read_body_producers_at_cells`).
+    rhs_body = _extract_faq_body(rhs_expr)
     # Contracted indices are keys in the right-hand side's ranges that are not
     # output indices; the default reduce is "+" (esm-spec). A contracted range's
     # bounds may be constant (expanded once, here) or expression-valued per

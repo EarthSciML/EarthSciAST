@@ -1493,101 +1493,22 @@ function _tpl_whole_views(tt::_TplTable, e::ASTExpr, memo::IdDict{OpExpr, ASTExp
     else
         r = map_children(c -> _tpl_whole_views(tt, c, memo), e)
         if _tpl_view_rank(tt, r) > 0
-            r = _tpl_mark_view(tt, _tpl_whole_view(tt, r::OpExpr))
+            r = _tpl_whole_view(tt, r::OpExpr)
         elseif _tpl_is_call(r) && _tpl_call_info(tt, (r::OpExpr).name) === nothing
             # An aggregate or makearray body: its view (above).
             v = _tpl_agg_view(tt, r::OpExpr)
-            v === nothing || (r = _tpl_mark_view(tt, v))
+            v === nothing || (r = v)
         elseif _tpl_is_call(r)
             r = _tpl_with_lanes(tt, r::OpExpr)
         end
-        r isa OpExpr && _is_faq_op(r.op) && (r = _tpl_cell_read_views(tt, r))
+        # A view in an elementwise position of a cell `faq`'s body is read at the
+        # cell, as any array producer there is (cell_read.jl).
+        if r isa OpExpr && _is_faq_op(r.op)
+            r = _cell_read_producers(r, tt.root_memos[:index_sets], tt.root_memos[:vi_extents])
+        end
     end
     memo[e] = r
     return r
-end
-
-# The whole-array views `_tpl_whole_views` made, by identity.
-_tpl_views_made(tt::_TplTable) = get!(() -> IdDict{OpExpr, Nothing}(), tt.root_memos, :views_made)::IdDict{OpExpr, Nothing}
-_tpl_mark_view(tt::_TplTable, v::ASTExpr) = (v isa OpExpr && (_tpl_views_made(tt)[v] = nothing); v)
-
-# A whole-array reference standing in an elementwise position of the body of
-# a CELL `faq` (one whose every range is an output index over an index set):
-# the reference's value at the cell. Such a body is what the elementwise lift
-# writes (esm-spec §9.6.11): a reference whose mixed parameters it re-pointed
-# to a cellwise variant (`prefix(f) + 0.5 f_cell dz_cell`) still holds the
-# arrays its body reads whole in value positions, and those are operands of
-# the elementwise expression the application sits in, so each is read at the
-# cell by index-set name (§4.3.4, as `_index_array_leaves` reads the array
-# producers of a whole-array right-hand side). Its view (above) is the
-# reference's header with each array in it a producer; each such producer in
-# elementwise position is gathered at the cell's loops. Nothing else in the
-# body changes: a producer the author wrote stays as written.
-function _tpl_cell_read_views(tt::_TplTable, f::OpExpr)
-    body = f.expr_body
-    (body isa OpExpr && f.filter === nothing && f.join === nothing && f.join_gates === nothing) || return f
-    made = _tpl_views_made(tt)
-    isempty(made) && return f
-    oi = f.output_idx
-    (oi !== nothing && !isempty(oi) && all(x -> x isa AbstractString, oi) && f.ranges !== nothing) || return f
-    length(f.ranges) == length(oi) || return f
-    loops = String[String(x) for x in oi]
-    axes = String[]
-    for l in loops
-        spec = get(f.ranges, l, nothing)
-        spec isa IndexSetRef || return f
-        push!(axes, spec.from)
-    end
-    align = _usable_align(_AxisAlign(axes, Dict{String, Vector{String}}()), loops)
-    outside = IdDict{OpExpr, ASTExpr}()
-    inside = IdDict{OpExpr, ASTExpr}()
-    function walk(x::ASTExpr, in_view::Bool = false)
-        x isa OpExpr || return x
-        in_view = in_view || haskey(made, x)
-        return get!(in_view ? inside : outside, x) do
-            if in_view && _is_array_producer(x)
-                return _tpl_cell_gather(tt, x, loops, align)
-            end
-            # Model broadcasts are lowered after the template-view pass.
-            (_tpl_skel_glue(x) || (x.op == "broadcast" && _is_elementwise_node(x))) || return x
-            na = ASTExpr[walk(a, in_view) for a in x.args]
-            return all(((a, b),) -> a === b, zip(na, x.args)) ? x : reconstruct(x; args = na)
-        end
-    end
-    nb = walk(body)
-    return nb === body ? f : reconstruct(f; expr_body = nb)
-end
-
-# An anonymous producer broadcasts positionally. Extra result axes do not
-# index it, and each singleton operand axis always supplies its first cell.
-function _tpl_cell_gather(tt::_TplTable, x::OpExpr, loops::Vector{String}, align::Union{Nothing, _AxisAlign})
-    if _producer_index_sets(x) === nothing
-        ext = _tpl_positional_extents(tt, x)
-        if ext !== nothing && length(ext) <= length(loops)
-            subs = ASTExpr[ext[d] == 1 ? IntExpr(1) : VarExpr(loops[d]) for d in eachindex(ext)]
-            return OpExpr("index", ASTExpr[x, subs...])
-        end
-    end
-    return _index_wrap_producer(x, loops, align)
-end
-
-function _tpl_positional_extents(tt::_TplTable, x::OpExpr)
-    _is_faq_op(x.op) || return _argarr_extents(tt, x)
-    ranges = _ranges_dict(x)
-    ext = Int[]
-    for n in _output_idx_strings(x)
-        spec = get(ranges, n, nothing)
-        if spec isa IndexSetRef
-            size = _tpl_iset_extent(tt, spec)
-            size === nothing && return nothing
-            push!(ext, size)
-        elseif spec isa AbstractVector && length(spec) in (2, 3) && _is_const_int_range(spec)
-            push!(ext, length(_expand_int_range(spec)))
-        else
-            return nothing
-        end
-    end
-    return ext
 end
 
 # ---- Aggregate and makearray bodies: the loop header in the caller -------------------

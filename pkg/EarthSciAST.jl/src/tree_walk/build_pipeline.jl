@@ -31,8 +31,8 @@ function _build_lower_and_classify(
     # (see `_prepare_model_equations`: expression-defined observed synthesis,
     # WS4 elementwise array-observed fold, whole-array derivative lift)
     equations, folded_array_obs = _prepare_model_equations(
-        model; vi_vars = vi_vars, index_sets = index_sets,
-        live_array_names = keys(param_arrays), initial_conditions, derived_extents, derived_set_extents
+        model; index_sets, live_array_names = keys(param_arrays),
+        initial_conditions, derived_extents, derived_set_extents
     )
     # Every reachability question phase 1 asks about the observed definitions.
     graph = _DefGraph(equations)
@@ -1401,6 +1401,13 @@ function _build_evaluator_impl_inner(
             )
         )
     end
+    # ---- esm-spec §4.3.1 / §4.3.4: array producers in a `faq` body ----
+    # An array `faq` in an elementwise position of a `faq`'s body (or of the
+    # right-hand side a `faq` left-hand side evaluates per cell) is read at the
+    # cell where the cell says which element, whether the author wrote it there
+    # or a reference's view put it there; any other is refused, never folded
+    # (cell_read.jl).
+    model = _read_body_producers_at_cells(model, index_sets, _vi_extents, _vi_vars)
     # ---- esm-spec §4.3.1 `faq_bare_array_operand` ----
     # `validate` (and the front door's reference-integrity refusal) cannot see a
     # bare shaped name a template binding delivers into a `faq` filter; the

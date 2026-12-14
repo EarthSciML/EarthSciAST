@@ -478,9 +478,9 @@ end
 end
 
 @testset "cell reads of views preserve shared operands" begin
-    tt = _TC._TplTable(_tc_d())
+    index_sets = Dict("lev" => _TC.IndexSet("interval"; size = 4))
     view = _TC.OpExpr("makearray", _TC.ASTExpr[]; regions = [[[1, 1]]], values = _TC.ASTExpr[_TC.NumExpr(2.0)])
-    e = _TC._tpl_mark_view(tt, view)
+    e = view
     depth = 12
     for _ in 1:depth
         e = _TC.OpExpr("+", _TC.ASTExpr[e, e])
@@ -488,7 +488,7 @@ end
     f = _TC.OpExpr(
         "faq", _TC.ASTExpr[]; output_idx = Any["k"], ranges = _tc_d("k" => _TC.IndexSetRef("lev")), expr_body = e
     )
-    cell = _TC._tpl_cell_read_views(tt, f).expr_body
+    cell = _TC._cell_read_producers(f, index_sets, Dict{String, Int}()).expr_body
     for _ in 1:depth
         @test cell.args[1] === cell.args[2]
         cell = cell.args[1]

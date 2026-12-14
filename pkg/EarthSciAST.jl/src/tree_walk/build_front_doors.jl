@@ -668,6 +668,42 @@ function evaluate_expr(
 end
 
 
+# Refuse a bare array producer whose cell cannot be determined.
+function _refuse_unread_body_producer(path, f, p)
+    throw(
+        _unevaluable_operator(
+            p.op,
+            "$(path): an array `faq` over $(p.output_idx) stands in an " *
+                "elementwise position of a body evaluated at each cell of a `faq` over " *
+                "$(f.output_idx), whose ranges do not identify an element to read. " *
+                "Use index(faq(...), k1, k2, ...) (esm-spec §4.3.1, §4.3.4)"
+        )
+    )
+end
+
+function _read_body_producers_at_cells(model::Model, index_sets, derived_extents, vi_vars)
+    # An indexed observed definition can have a whole-array RHS. Normalize the
+    # addressing shell first so only genuine cell bodies use its frame.
+    equations = _normalize_indexed_observed_lhs(model.equations, model; vi_vars, index_sets)
+    equations === model.equations || (model = reconstruct(model; equations))
+    memo = IdDict{OpExpr, ASTExpr}()
+    model = map_expressions(e -> _cell_read_nested_producers(e, memo, index_sets, derived_extents), model)
+    seen = IdDict{OpExpr, Nothing}()
+    foreach_expression(model) do e, path, _
+        r = _first_unread_producer(e, seen)
+        r === nothing || _refuse_unread_body_producer(path, r...)
+    end
+    for (i, eq) in enumerate(model.equations)
+        (eq.lhs isa OpExpr && _is_faq_op(eq.lhs.op)) || continue
+        eq.rhs isa OpExpr && _is_faq_op(eq.rhs.op) && continue
+        rhs = _cell_read_rhs_producers(eq.lhs, eq.rhs, index_sets, derived_extents)
+        p = _first_elementwise_faq(rhs)
+        p === nothing || _refuse_unread_body_producer("/equations/$(i - 1)/rhs", eq.lhs, p)
+        rhs === eq.rhs || (model.equations[i] = Equation(eq.lhs, rhs; _comment = eq._comment))
+    end
+    return model
+end
+
 # esm-spec §4.3.1: refuse a `faq` whose `expr` or `filter` reads a
 # shaped variable by bare name, with the same code `validate` reports. Run on the
 # template-expanded model at the build entry, so the refusal does not depend on
