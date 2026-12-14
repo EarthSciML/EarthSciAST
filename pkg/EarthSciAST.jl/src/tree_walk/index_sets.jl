@@ -54,11 +54,11 @@ end
 # their owning component path, e.g. "nEdgesOnCell" → "Divergence.nEdgesOnCell",
 # while the document-scoped registry keeps the bare authored name).
 function _resolve_one_index_set_ref(
-        ref::IndexSetRef, index_sets::AbstractDict,
+        ref::IndexSetRef, index_sets::Union{Nothing, AbstractDict},
         derived_extents::AbstractDict = _EMPTY_DERIVED_EXTENTS,
         factor_scope::AbstractDict = _EMPTY_FACTOR_SCOPE
     )
-    haskey(index_sets, ref.from) || throw(
+    (index_sets !== nothing && haskey(index_sets, ref.from)) || throw(
         TreeWalkError(
             "E_TREEWALK_UNDECLARED_INDEX_SET",
             "undeclared index set '$(ref.from)' referenced in ranges; declare it in " *
@@ -151,8 +151,9 @@ _has_index_set_ref(eq::Equation) = _has_index_set_ref(eq.lhs) || _has_index_set_
 # identity and identity-preserving: a shared node resolves to one shared output
 # node, and a node with no IndexSetRef below it is returned as it is, so a
 # shared expression is neither walked once per path nor re-inflated into a tree.
+# A document without an index-set registry can still use explicit ranges.
 function _resolve_isr(
-        expr::OpExpr, index_sets::AbstractDict,
+        expr::OpExpr, index_sets::Union{Nothing, AbstractDict},
         derived_extents::AbstractDict = _EMPTY_DERIVED_EXTENTS,
         factor_scope::AbstractDict = _EMPTY_FACTOR_SCOPE,
         memo::IdDict{OpExpr, ASTExpr} = IdDict{OpExpr, ASTExpr}()
@@ -172,12 +173,12 @@ function _resolve_isr(
     return e
 end
 _resolve_isr(
-    expr::ASTExpr, ::AbstractDict, ::AbstractDict = _EMPTY_DERIVED_EXTENTS,
+    expr::ASTExpr, ::Union{Nothing, AbstractDict}, ::AbstractDict = _EMPTY_DERIVED_EXTENTS,
     ::AbstractDict = _EMPTY_FACTOR_SCOPE,
     ::IdDict{OpExpr, ASTExpr} = IdDict{OpExpr, ASTExpr}()
 ) = expr
 _resolve_isr(
-    eq::Equation, index_sets::AbstractDict,
+    eq::Equation, index_sets::Union{Nothing, AbstractDict},
     derived_extents::AbstractDict = _EMPTY_DERIVED_EXTENTS,
     factor_scope::AbstractDict = _EMPTY_FACTOR_SCOPE,
     memo::IdDict{OpExpr, ASTExpr} = IdDict{OpExpr, ASTExpr}()
