@@ -1,6 +1,6 @@
 # The EarthSciIntegrator suite: the tests of EarthSciASTEarthSciIntegratorExt,
 # which runs `run_inline_tests` on EarthSciIntegrator when the caller passes
-# `alg = EarthSciIntegratorAlg()`.
+# `alg = EarthSciIntegratorAlg()`, and `run_inline_analyses`.
 #
 # WHY IT IS A SEPARATE SUITE. EarthSciIntegrator brings its own stack
 # (EarthSciASTDiff, EarthSciIO, ...). Keeping it out of the package's own
@@ -25,6 +25,7 @@ using Test
 # Each file runs in a module of its own, as in test/runtests.jl.
 const FILES = [
     "integrator_inline_tests_test.jl",
+    "integrator_analyses_test.jl",
 ]
 
 function _run_file(path::String)

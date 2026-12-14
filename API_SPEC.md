@@ -161,6 +161,14 @@ name:
   extension-tier `InlineTestOptions::external_solve` callback that
   `esm test --backend integrator` fills; Julia keeps one `alg` field and lets
   the algorithm's type pick the integrator, as it does for SciML's.
+- **Julia's inline-analysis runner** — `run_inline_analyses`, which runs a
+  document's inline analyses (esm-spec §6.7) on EarthSciIntegrator through the
+  same extension, the result type `AnalysisResult` it returns, and
+  `write_analysis_json`, which writes those results as the JSON the `esm` CLI
+  writes for analyses. The entry point lives in the core package and, without
+  the extension, raises an error that names the package to load. Its result's
+  fields and their JSON are the esm-spec §6.7 output contract; the Julia names
+  of the entry point and its keywords are not harmonized.
 - **Rust's external-integrator seam** — `InlineTestOptions::external_solve`
   (an `ExternalSolve` callback handed an `ExternalSolveRequest` per test), which
   lets an integrator other than diffsol run the inline tests, and
@@ -2762,6 +2770,7 @@ allowed to differ.
 | Julia forcing buffers | Julia | The compiled program's argument ABI, now read off an `EsmProblem` (`forcing_buffers(prob)`) rather than off an out-of-place build product. Its shape is dictated by the compiled program's argument arrays and will change with the emitter. |
 | Julia MTK/Catalyst export | Julia | `mtk2esm`, `mtk2esm_gaps`, `GapReport` — migration tooling for one host ecosystem. |
 | Julia EarthSciIntegrator algorithm | Julia | `EarthSciIntegratorAlg`: running the inline tests on EarthSciIntegrator. An `alg` value, the form every Julia integrator takes in `run_inline_tests`; Rust reaches other integrators through an `external_solve` callback on its `InlineTestOptions` instead. |
+| Julia inline-analysis runner | Julia | `run_inline_analyses`, `AnalysisResult`, `write_analysis_json`: running the inline analyses (esm-spec §6.7) on EarthSciIntegrator, from the Julia API. The result's shape and JSON are the spec's output contract; the entry point's name and keywords follow Julia's `run_inline_tests`. |
 | Rust `intern` | Rust | Hash-consing of expression subtrees. Performance-shaped, not semantics-shaped. |
 | Rust `simulate_array` | Rust | The native-only spatial/PDE backend. Its surface tracks the backend, not the format. |
 | Rust in-memory sources | Rust | `Sources`, `missing_refs` and `resolve_refs` load a document whose `ref`s are held in memory, for a host with no filesystem (the browser build, `src/wasm.rs`, where the host fetches each file itself); `SolutionField` (`Solution::field`) gathers an array state's rows into one row-major block for drawing it. Host plumbing for the wasm surface, not format semantics. |
