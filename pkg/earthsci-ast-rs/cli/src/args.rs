@@ -288,9 +288,17 @@ pub(crate) enum Commands {
         /// Only run tests whose id contains this substring
         #[arg(long, value_name = "SUBSTRING")]
         filter: Option<String>,
-        /// Solver family for the inline-test integrations
-        #[arg(long, default_value = "bdf")]
-        solver: SolverAlg,
+        /// The time integrator each test integrates with: `diffsol` (the
+        /// default when the build has it) or `integrator`
+        /// (EarthSciIntegrator, which plans the document's own run
+        /// configuration, or one adaptive leaf over every operator).
+        #[arg(long, value_name = "NAME")]
+        backend: Option<String>,
+        /// Solver family for the inline-test integrations on diffsol
+        /// (default `bdf`); the integrator backend takes the run
+        /// configuration's methods instead.
+        #[arg(long)]
+        solver: Option<SolverAlg>,
         /// Relative SOLVER tolerance — how accurately each test is integrated,
         /// NOT the §6.6.4 tolerance its assertions are judged against.
         /// Unset resolves per esm-spec §2.2.2: the document's `solver.reltol`

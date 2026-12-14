@@ -1558,7 +1558,11 @@ function _tpl_skel(tt::_TplTable, name::AbstractString)
     info !== nothing && isempty(info.outs) && return nothing
     decl = _TemplateDecl(tt.reg[name])
     parts = Any[]
-    h = _tpl_skel_node!(tt, parts, def.closed.body, decl.body)
+    # Parts use the authored subexpressions for their bodies. Keep the typed
+    # tree parallel to that syntax: a prepared array lift can turn an operand
+    # into a faq whose term has no corresponding raw `expr` field.
+    body = _tpl_close(tt, def.name, decl, Dict{String, Any}(); lift_arrays = false).body
+    h = _tpl_skel_node!(tt, parts, body, decl.body)
     h === nothing && return nothing
     raw = tt.reg[name]
     for (k, pb) in enumerate(parts)

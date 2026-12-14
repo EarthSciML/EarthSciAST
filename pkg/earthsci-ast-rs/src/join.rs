@@ -1304,7 +1304,7 @@ pub(crate) fn join_key_cone<'e>(
 pub(crate) fn join_key_parameters(
     models: &indexmap::IndexMap<String, Model>,
 ) -> Vec<(String, String)> {
-    let defs: HashMap<&str, std::collections::BTreeMap<String, Expr>> = models
+    let mut defs: HashMap<&str, std::collections::BTreeMap<String, Expr>> = models
         .iter()
         .map(|(m, model)| {
             (
@@ -1313,6 +1313,34 @@ pub(crate) fn join_key_parameters(
             )
         })
         .collect();
+    // A document may name a model's own unknown under the model's prefix on
+    // the left-hand side (`M.k ~ …` in `M`, as EarthSciIntegrator's derived
+    // documents write every name): that equation defines `k` all the same,
+    // and the build reads it so (the tape's join-key cone is taken from the
+    // flattened rules).
+    for (m, model) in models {
+        let own = defs.get_mut(m.as_str()).expect("one entry per model");
+        for eq in &model.equations {
+            let crate::classification::LhsFormRef::Bare(name) =
+                crate::classification::lhs_form_ref(&eq.lhs)
+            else {
+                continue;
+            };
+            let Some(v) = name
+                .strip_prefix(m.as_str())
+                .and_then(|r| r.strip_prefix('.'))
+            else {
+                continue;
+            };
+            if model
+                .variables
+                .get(v)
+                .is_some_and(|x| x.var_type == crate::types::VariableType::Unknown)
+            {
+                own.entry(v.to_string()).or_insert_with(|| eq.rhs.clone());
+            }
+        }
+    }
     // `name` as read inside model `scope`, as a `(model, variable)` pair, or
     // `None` for a name no model declares (a loop symbol, an index set).
     let resolve = |scope: &str, name: &str| -> Option<(String, String)> {
