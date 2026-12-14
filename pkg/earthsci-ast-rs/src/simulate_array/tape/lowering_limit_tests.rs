@@ -996,7 +996,8 @@ fn count_rewrite_is_a_build_option() {
     compiled.rewrites.count_fold = false;
     let off = tape(&compiled);
     assert!(counts(&off).is_empty(), "the general fold");
-    assert!(opcount(&off, "Reduce") > 0);
+    // The general fold: a `Reduce`, or one a fused group absorbed.
+    assert!(opcount(&off, "Reduce") > 0 || off.fused.iter().any(|g| g.reduce.is_some()));
     compiled.rewrites.count_fold = true;
     assert!(
         std::sync::Arc::ptr_eq(&on, &tape(&compiled)),
