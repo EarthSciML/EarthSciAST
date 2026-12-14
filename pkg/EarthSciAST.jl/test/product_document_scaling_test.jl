@@ -1,0 +1,208 @@
+# BUILD WORK LINEAR IN THE DOCUMENT, FLAT IN THE GRID, for the shape a reverse
+# sweep's derivative products take (EarthSciASTDiff's vjp / hvp documents): a
+# cotangent array observed that sums many per-term array aggregates, read by a
+# scalar reduction over the whole grid (a parameter's cotangent) that also
+# reads a live forcing buffer at a clamped subscript, and a chain of
+# observeds downstream of a live-field regrid.
+#
+# Two mechanisms made such documents build and first-call super-linearly:
+#
+#   1. A scalar reduction whose body reads a live forcing buffer at a clamped
+#      subscript (`F[1, 1 + max(i, 2)]`, a source-grid clamp) could not keep
+#      its indices symbolic, so it unrolled one term per grid point, each term
+#      carrying the whole body: build work and generated code grew with the
+#      grid times the body. A clamp of loop counters is an integer the live
+#      gather evaluates per call, so the reduction is one run-time loop.
+#   2. A live-field geometry observed (one that reads a live buffer and, through
+#      any chain, a geometry setup array) was spliced into every reader, so a
+#      chain of them nested its bodies into each other and into every scalar
+#      reduction reading them. The compiled builds now fill each into a buffer
+#      once per call.
+#
+# Pinned here by structure (the build's node-lowering count and the emitted
+# right-hand side's counters) rather than by wall time, with every build
+# checked against the interpreter.
+using Test
+using EarthSciAST
+include("testutils.jl")
+const PDS = EarthSciAST
+
+_pds_static() = Dict("Src" => Dict("kind" => "static", "source" => Dict("url_template" => "{unused_placeholder}")))
+_pds_fed(shape) = Dict(
+    "type" => "parameter", "units" => "1", "default" => 1.0, "shape" => shape,
+    "update" => Dict("kind" => "data", "source" => "Src", "from" => Dict("file_variable" => "F"))
+)
+
+# `N` columns of `L` levels; the cotangent `vbar` sums `K` per-term aggregates
+# of the state `lam`; the parameter cotangent `s` reduces `vbar` over the whole
+# grid, weighted by a live forcing field read at a clamped column.
+function _pds_cotangent_doc(N::Int, L::Int, K::Int)
+    terms = Any[
+        jfaq(
+            jop("*", 1.0 + m / K, jidx("lam", "i", "k"), jidx("lam", "i", jop("max", jop("-", "k", 1), 1))),
+            ("i", "k"), Dict("i" => [1, N], "k" => [1, L])
+        )
+            for m in 1:K
+    ]
+    vbar = foldl((a, b) -> jop("+", a, b), terms)
+    clamp = jop("+", 1, jop("max", "i", 2))
+    body = jop(
+        "ifelse", jop("==", jidx("vbar", "i", "k"), 0.0), 0.0,
+        jop("*", jop("-", jidx("F", 2, clamp), jidx("F", 1, clamp)), jidx("vbar", "i", "k"))
+    )
+    vars = Dict{String, Any}(
+        "F" => _pds_fed(["fs", "fc"]),
+        "lam" => Dict("type" => "unknown", "units" => "1", "default" => 0.5, "shape" => ["x", "z"]),
+        "vbar" => Dict("type" => "unknown", "units" => "1", "shape" => ["x", "z"]),
+        "s" => Dict("type" => "unknown", "units" => "1", "default" => 0.0)
+    )
+    eqs = Any[
+        Dict("lhs" => "vbar", "rhs" => vbar),
+        Dict(
+            "lhs" => jfaq(jD(jidx("lam", "i", "k")), ("i", "k"), Dict("i" => [1, N], "k" => [1, L])),
+            "rhs" => jfaq(jop("*", -0.1, jidx("lam", "i", "k")), ("i", "k"), Dict("i" => [1, N], "k" => [1, L]))
+        ),
+        Dict("lhs" => jD("s"), "rhs" => jfaq(body, (), Dict("i" => [1, N], "k" => [1, L]))),
+    ]
+    doc = jdoc(
+        vars, eqs; index_sets = Dict(
+            "x" => Dict("kind" => "interval", "size" => N),
+            "z" => Dict("kind" => "interval", "size" => L),
+            "fs" => Dict("kind" => "interval", "size" => 2),
+            "fc" => Dict("kind" => "interval", "size" => N + 1)
+        )
+    )
+    doc["data_sources"] = _pds_static()
+    return doc
+end
+_pds_forcing(N) = Dict{String, Any}("M.F" => [sin(0.3 * a + 0.7 * c) for a in 1:2, c in 1:(N + 1)])
+
+# Build under `compiler`, counting the build's node lowerings; the problem, the
+# count, and du at a state that varies cell to cell.
+function _pds_build(doc, param_arrays, compiler)
+    prob, counts = PDS.Internal.counting() do
+        PDS.esm_problem(doc, (0.0, 1.0); compiler = compiler, param_arrays = param_arrays)
+    end
+    u = [0.25 + 0.01 * k + 0.001 * k^2 for k in eachindex(prob.u0)]
+    return prob, get(counts, :compile_calls, 0), rhs_du(prob.f!, u, prob.p, 0.5)
+end
+
+_pds_row(prob, name) = only(r for r in PDS.compiler_report(prob).rules if r.rule == name)
+
+@testset "a grid reduction reading a clamped live forcing gather is one loop" begin
+    work = Dict{Tuple{Int, Int}, Int}()
+    for (N, K) in ((8, 4), (16, 4), (8, 16))
+        doc = _pds_cotangent_doc(N, 6, K)
+        nat, calls, dn = _pds_build(doc, _pds_forcing(N), :native)
+        _, _, di = _pds_build(doc, _pds_forcing(N), :interpreter)
+        # Bit for bit on the array state; the reduction contracts two indices,
+        # whose emitted nest need not add the cells in the walker's order.
+        @test count(dn .!== di) <= 1
+        @test dn ≈ di rtol = 1.0e-13
+        @test all(isfinite, dn)
+        # The reduction is one run-time loop, not one term per grid point.
+        @test _pds_row(nat, "M.s").tier === :scalar_loop_codegen
+        @test nat.build.products.stats.n_cse_slots <= 2
+        work[(N, K)] = calls
+    end
+    # Flat in the grid: twice the columns lowers no more nodes (the old unroll
+    # lowered the body once per grid point).
+    @test work[(16, 4)] <= 1.1 * work[(8, 4)]
+    # Linear in the document: four times the cotangent's terms lowers at most
+    # about four times the nodes.
+    @test work[(8, 16)] <= 4.5 * work[(8, 4)]
+end
+
+# The overlap regrid of overlap_gate_live_forcing_test.jl (three source cells,
+# two targets, a ring stack built from a parameter, a live source field `F`),
+# with a chain of `depth` observeds downstream of its output, each reading the
+# one before at every target twice, and a scalar reduction of the last.
+const _PDS_GATE = Any[Dict("overlap" => Dict("src_env" => ["src_poly"], "tgt_env" => ["tgt_poly"], "eps" => 1.0e-9))]
+function _pds_regrid_chain_doc(depth::Int)
+    jr(ranges) = Dict{String, Any}(k => Dict{String, Any}("from" => v) for (k, v) in ranges)
+    IJ = jr(("i" => "src_cells", "j" => "tgt_cells"))
+    J = jr(("j" => "tgt_cells",))
+    sliver = jop(">", jidx("A_ij", "i", "j"), "atol")
+    overlap = Dict{String, Any}(
+        "op" => "apply_operator", "args" => Any[], "name" => "overlap_area_planar",
+        "bindings" => Dict{String, Any}(
+            "ring_a" => "src_poly", "cell_a" => "i", "nv_a" => 4,
+            "ring_b" => "tgt_poly", "cell_b" => "j", "nv_b" => 4
+        )
+    )
+    gated(body, out; kw...) = merge(jfaq(body, out, IJ), Dict{String, Any}("join" => _PDS_GATE), Dict{String, Any}(String(k) => v for (k, v) in kw))
+    ring = jop(
+        "ifelse", jop("<", "k", 2),
+        jop(
+            "+", jop("*", jop("-", "c", 1), "pitch"),
+            jop("ifelse", jop("<", "v", 2), 0.0, jop("ifelse", jop("<", "v", 4), 1.0, 0.0))
+        ),
+        jop("ifelse", jop("<", "v", 3), 0.0, 1.0)
+    )
+    vars = Dict{String, Any}(
+        "pitch" => Dict("type" => "parameter", "units" => "1", "default" => 1.5),
+        "atol" => Dict("type" => "parameter", "units" => "1", "default" => 1.0e-12),
+        "F" => _pds_fed(["src_cells"]),
+        "src_poly" => Dict("type" => "unknown", "units" => "1", "shape" => ["src_cells", "verts", "coord"]),
+        "tgt_poly" => Dict("type" => "unknown", "units" => "1", "shape" => ["tgt_cells", "verts", "coord"]),
+        "A_ij" => Dict("type" => "unknown", "units" => "1", "shape" => ["src_cells", "tgt_cells"]),
+        "A_j" => Dict("type" => "unknown", "units" => "1", "shape" => ["tgt_cells"]),
+        "F_tgt" => Dict("type" => "unknown", "units" => "1", "shape" => ["tgt_cells"]),
+        "u" => Dict("type" => "unknown", "units" => "1", "shape" => ["tgt_cells"], "default" => 0.0),
+        "s" => Dict("type" => "unknown", "units" => "1", "default" => 0.0)
+    )
+    eqs = Any[
+        Dict("lhs" => "src_poly", "rhs" => jfaq(ring, ("c", "v", "k"), jr(("c" => "src_cells", "v" => "verts", "k" => "coord")))),
+        Dict("lhs" => "tgt_poly", "rhs" => jconst([[[0, 0], [2, 0], [2, 1], [0, 1]], [[3.5, 0], [4.5, 0], [4.5, 1], [3.5, 1]]])),
+        Dict("lhs" => "A_ij", "rhs" => gated(overlap, ("i", "j"))),
+        Dict("lhs" => "A_j", "rhs" => gated(jidx("A_ij", "i", "j"), ("j",); filter = sliver)),
+        Dict(
+            "lhs" => "F_tgt",
+            "rhs" => gated(jop("/", jop("*", jidx("A_ij", "i", "j"), jidx("F", "i")), jidx("A_j", "j")), ("j",); filter = sliver)
+        ),
+        Dict("lhs" => jfaq(jD(jidx("u", "j")), ("j",), J), "rhs" => jfaq(jop("*", -0.1, jidx("u", "j")), ("j",), J)),
+    ]
+    prev = "F_tgt"
+    for d in 1:depth
+        g = "G$d"
+        vars[g] = Dict("type" => "unknown", "units" => "1", "shape" => ["tgt_cells"])
+        push!(
+            eqs, Dict(
+                "lhs" => g, "rhs" => jfaq(
+                    jop("+", jop("*", jidx(prev, "j"), jidx("u", "j")), jop("*", 0.5, jidx(prev, "j"))), ("j",), J
+                )
+            )
+        )
+        prev = g
+    end
+    push!(eqs, Dict("lhs" => jD("s"), "rhs" => jfaq(jidx(prev, "j"), (), J)))
+    doc = jdoc(
+        vars, eqs; index_sets = Dict(
+            "src_cells" => Dict("kind" => "interval", "size" => 3),
+            "tgt_cells" => Dict("kind" => "interval", "size" => 2),
+            "verts" => Dict("kind" => "interval", "size" => 4),
+            "coord" => Dict("kind" => "interval", "size" => 2)
+        ),
+        operator_imports = Any[Dict("ref" => "esm:std/geometry.esm", "only" => Any["overlap_area_planar"])]
+    )
+    doc["data_sources"] = _pds_static()
+    return doc
+end
+
+@testset "observeds downstream of a live-field regrid are filled, not spliced" begin
+    pa() = Dict{String, Any}("M.F" => [1.0, 2.0, 3.0])
+    work = Dict{Int, Int}()
+    for depth in (2, 8)
+        doc = _pds_regrid_chain_doc(depth)
+        nat, calls, dn = _pds_build(doc, pa(), :native)
+        _, _, di = _pds_build(doc, pa(), :interpreter)
+        @test bitsame(dn, di)
+        @test all(isfinite, dn)
+        # Every observed of the chain gets a buffer (the regrid output itself
+        # is filled once per data refresh, on the discrete-cadence path).
+        @test nat.build.products.stats.n_mat_array_obs == depth
+        work[depth] = calls
+    end
+    # Four times the chain lowers at most about four times the nodes.
+    @test work[8] <= 4.5 * work[2]
+end

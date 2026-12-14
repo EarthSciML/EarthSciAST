@@ -732,22 +732,35 @@ end
     return (false, k, rhs_list[k][2])
 end
 
-# Plan the items of every class: local mode (one item) when a member fits the
-# cap, otherwise statements packed into items of at most `cap` nodes each.
-function _sc_items(classes::Vector{_ScClass}, units::Vector{_ScUnit}, rhs_list, prelude, cap::Int)
+# Plan the items of every class: local mode (one item) when a member's code
+# fits the cap, otherwise statements packed into items of at most `cap` nodes
+# each. Sizes are of the EMITTED code, `emitted(class, stmts, cachemode)`: the
+# cap bounds what Julia infers in one function, and a unit's node trees say
+# little about that (a contraction loop is one tree node and a `let`/`for`
+# nest of a dozen emitted ones), so a class planned on its tree size could
+# emit a function many times the cap. A tree is no larger than its code, so a
+# class whose tree is past the cap goes straight to cache mode.
+function _sc_items(classes::Vector{_ScClass}, units::Vector{_ScUnit}, cap::Int, emitted)
     items = _ScItem[]
     cachemode = falses(length(classes))
     for (ci, C) in enumerate(classes)
         U = units[C.rep]
         nst = length(U.slots) + length(U.outs)
-        if cap <= 0 || C.nodes <= cap
+        if cap <= 0
             push!(items, _ScItem(ci, 1:nst, C.nodes))
             continue
+        end
+        if C.nodes <= cap
+            whole = emitted(ci, 1:nst, false)
+            if whole <= cap
+                push!(items, _ScItem(ci, 1:nst, whole))
+                continue
+            end
         end
         cachemode[ci] = true
         a = 1; cost = 0
         for i in 1:nst
-            c = _cg_node_tree_size(_sc_stmt(U, i, rhs_list, prelude)[3])
+            c = emitted(ci, i:i, true)
             if i > a && cost + c > cap
                 push!(items, _ScItem(ci, a:(i - 1), cost))
                 a = i; cost = 0
@@ -1083,12 +1096,31 @@ function _sc_program(
             budget -= C.nodes
         end
     end
-    items, cachemode = _sc_items(classes, units, rhs_list, prelude, cap)
+    S = _ScSigCtx(cache, Dict{Symbol, Int}(), IdDict{Any, Int}())
+    # An item's emitted size: the item emitted alone into a scratch function.
+    # A class past the budget is never emitted, and one that declines is
+    # found and dropped when its run is emitted, so both keep their estimate.
+    emitted(ci, stmts, cm) = begin
+        C = classes[ci]
+        ok[ci] || return C.nodes
+        try
+            _cg_expr_size(
+                _sc_emit_item!(
+                    _CGFunction(typemax(Int), nothing), _ScItem(ci, stmts, 0), C,
+                    _sc_layout(C, cm, alwaysstore, ext), units[C.rep], cm, S,
+                    rhs_list, prelude, ext, alwaysstore
+                )
+            )
+        catch err
+            err isa _Decline || rethrow()
+            C.nodes
+        end
+    end
+    items, cachemode = _sc_items(classes, units, cap, emitted)
     layouts = _ScLayout[
         _sc_layout(C, cachemode[ci], alwaysstore, ext)
             for (ci, C) in enumerate(classes)
     ]
-    S = _ScSigCtx(cache, Dict{Symbol, Int}(), IdDict{Any, Int}())
     # Pack items into generated functions of at most `cap` nodes (items keep
     # their order, which is the level order).
     gens = Any[]

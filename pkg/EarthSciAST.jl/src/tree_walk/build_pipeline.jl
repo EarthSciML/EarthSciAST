@@ -114,7 +114,7 @@ function _build_lower_and_classify(
             union!(geo.setup_vars, const_mat_vars)
         end
     end
-    gated_geom_vars = _move_gated_geometry_inline_vars!(
+    gated_geom_vars = _move_geometry_inline_vars!(
         geom_inline_vars, array_inline_vars, equations
     )
 
@@ -543,7 +543,7 @@ function _build_state_layout(
         array_var_info_ext = copy(array_var_info)
         mat_blocks = Pair{String, Tuple{Vector{Int}, Vector{Int}}}[]
         # A gated live-field geometry observed has no inline path to fall back
-        # on (`_move_gated_geometry_inline_vars!`), so each skip below that
+        # on (`_move_geometry_inline_vars!`), so each skip below that
         # leaves a reader of it is refused with its reason. One whose equation
         # the range restriction dropped, or that the tile does not need, has
         # no reader here.

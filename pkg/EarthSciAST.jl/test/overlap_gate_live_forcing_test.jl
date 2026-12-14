@@ -439,9 +439,10 @@ end
 end
 
 # Which subscripts a live gather takes under a symbolic resolve: loop counters
-# (a bound symbol or a contraction loop variable), literals, `+ - *`, `mod` and
-# a quotient under `floor` or `ceil` (a flattened loader field's cell-to-row
-# reindex, #665) give a `_NK_LIVE_GATHER`; a bare quotient, and a subscript that reads a state, a parameter, `t` or an
+# (a bound symbol or a contraction loop variable), literals, `+ - *`, `max` /
+# `min` (a clamp into the source grid, `F[28 + max(k, 2)]`) and a quotient
+# under `floor` or `ceil` (a flattened loader field's cell-to-row reindex,
+# #665) give a `_NK_LIVE_GATHER`; a bare quotient, and a subscript that reads a state, a parameter, `t` or an
 # array is refused as it was before the live gather existed, so it never
 # reaches a run-time (or traced) read of a non-counter value.
 @testset "live gather: only loop-counter subscripts" begin
@@ -458,6 +459,7 @@ end
             V("k"), O("-", I(4), V("k")), O("+", O("*", I(2), V("k")), I(-1)), O("-", V(lv), N(1.0)),
             O("+", O("floor", O("/", O("-", V("k"), I(1)), I(2))), I(1)),
             O("ceil", O("/", V(lv), I(2))),
+            O("+", I(28), O("max", V("k"), I(2))), O("min", V(lv), O("+", V("k"), I(1)), I(3)),
         )
         r = res(sub)
         @test r isa EA.OpExpr && r.value isa EA._LiveGatherRef
@@ -467,6 +469,7 @@ end
             O("index", V("conn"), V("k")), O("/", V("k"), I(1)),
             # `mod` is no esm operator; the scalar compiler would refuse it.
             O("+", O("mod", V("k"), I(3)), I(1)),
+            O("max", V("k"), V("m")), O("min", V("k"), V("t")),
             O("floor", O("/", V("k"), V("m"))), O("floor", V("t")),
             # A quotient anywhere but directly under `floor`/`ceil`, and a
             # non-integer literal: the traced evaluator works in integers and

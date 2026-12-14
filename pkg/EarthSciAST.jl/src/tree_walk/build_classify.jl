@@ -81,12 +81,12 @@ end
 #  * `inline_vars` — live-field geometry observeds: array observeds
 #    that are NOT build-once setup vars because they read a live `param_arrays`
 #    buffer (the conservative-regrid output F_tgt = A_ij ⊗ F_src / A_j is the
-#    motivating case). They are INLINED into the array-state RHS that consumes
-#    them, so the build-time `index(faq,…)` reducer collapses
-#    `index(F_tgt, j)` to F_tgt's body — yielding the proven array-state
-#    aggregate kernel (const A_ij/A_j + live F_src), the met→fire coupling
-#    edge. Empty (byte-identical) for files whose geometry outputs are all
-#    const-fed (they stay setup vars).
+#    motivating case). The interpreter INLINES them into the array-state RHS
+#    that consumes them, so the build-time `index(faq,…)` reducer collapses
+#    `index(F_tgt, j)` to F_tgt's body; the compiled builds fill each into a
+#    per-call buffer instead (`_move_geometry_inline_vars!`). Empty
+#    (byte-identical) for files whose geometry outputs are all const-fed
+#    (they stay setup vars).
 # `has_setup_geometry` gates the setup-vars discovery / materialization.
 function _discover_geometry_vars(
         model::Model, equations::Vector{Equation}, g::_DefGraph,
@@ -148,47 +148,55 @@ function _discover_geometry_vars(
     )
 end
 
-# ---- Stage: gated live-field geometry observeds → the materialized path ----
-# A live-field geometry observed (`inline_vars` above) whose definition holds a
-# `join` or `filter` aggregate (the `conservative_overlap_apply_gated` regrid
-# over a live source field) cannot be spliced into its reader: the
-# `index(obs, j)` beta-reduction declines an aggregate with a join or filter
-# (`index(aggregate) with join/filter`), and with no other whole-array route
-# the reader's equation is refused. `esm_problem` never meets this, because its
-# discrete-cadence cut lifts the observed into a per-refresh cache first; an
+# ---- Stage: live-field geometry observeds → the materialized path ----
+# A live-field geometry observed (`inline_vars` above) is, in the compiled
+# builds, handed to the promoted-array-observed set, so it gets a buffer filled
+# once per right-hand-side call (`_collect_materialized_array_obs`) whose fill
+# compiles its definition on its own (live source gathers included), and its
+# readers gather that buffer.
+#
+# Spliced into its readers instead, its whole body is paid once per reader
+# cell, and a chain of them nests multiplicatively. "Live-field geometry" is a
+# transitive property (reads a live buffer and, through any chain, a geometry
+# setup array), so in a flattened document it also takes in observeds far from
+# the regrid: a derivative document's cotangent of a column sum, read inside a
+# scalar reduction over the grid, unrolled that column sum into the
+# reduction's loop body at every point, a generated function too large for
+# Julia to infer in reasonable time. The fill evaluates the same expression at
+# the same cells, so every value is unchanged.
+#
+# A GATED one (its definition holds a `join` or `filter` aggregate, as the
+# `conservative_overlap_apply_gated` regrid over a live source field does)
+# cannot be spliced at all: the `index(obs, j)` beta-reduction declines an
+# aggregate with a join or filter (`index(aggregate) with join/filter`). So one
+# that is read but does not get a buffer is refused by name and with the reason
+# (`_refuse_unmaterialized_gated`) rather than with the reader's error; an
+# ungated one that gets no buffer keeps the inline path of every unbuffered
+# promoted array observed. `esm_problem` usually cuts the state-free ones into
+# per-refresh caches before this (the discrete-cadence split); an
 # `rhs_program` build has no such cut (its forcing is an argument of every
-# call), so the observed stays inline.
+# call). The interpreter inlines every array observed, so nothing moves there.
 #
-# Hand such an observed to the promoted-array-observed set instead, so the
-# compiled builds give it a buffer filled once per right-hand-side call
-# (`_collect_materialized_array_obs`), whose fill compiles the gated aggregate
-# on its own (live source gathers included) and whose readers gather the
-# buffer. The interpreter inlines every array observed anyway, so nothing
-# changes there; an ungated live-field observed keeps the inline path.
-#
-# Returns the names moved. Such an observed has no inline route back, so one
-# that is read but does not get a buffer is refused by name and with the
-# reason (`_refuse_unmaterialized_gated`) rather than with the reader's
-# `index(aggregate) with join/filter`.
+# Returns the gated names moved.
 _has_gated_aggregate(e::ASTExpr) = _any_subexpr(e) do x
     x isa OpExpr && (x.join !== nothing || x.join_gates !== nothing || x.filter !== nothing)
 end
 
-function _move_gated_geometry_inline_vars!(
+function _move_geometry_inline_vars!(
         geom_inline_vars::Set{String}, array_inline_vars::Set{String},
         equations::Vector{Equation}
     )
-    moved = Set{String}()
-    (isempty(geom_inline_vars) || _array_obs_inline_forced()) && return moved
+    gated = Set{String}()
+    (isempty(geom_inline_vars) || _array_obs_inline_forced()) && return gated
     for eq in equations
         eq.lhs isa VarExpr || continue
         name = (eq.lhs::VarExpr).name
-        (name in geom_inline_vars && _has_gated_aggregate(eq.rhs)) || continue
+        name in geom_inline_vars || continue
+        _has_gated_aggregate(eq.rhs) && push!(gated, name)
         delete!(geom_inline_vars, name)
         push!(array_inline_vars, name)
-        push!(moved, name)
     end
-    return moved
+    return gated
 end
 
 # Raise for the first (in name order) of the gated live-field geometry
