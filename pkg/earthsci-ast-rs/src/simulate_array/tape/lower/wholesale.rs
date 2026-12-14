@@ -57,7 +57,7 @@ impl<'m> TapeBuilder<'m> {
         if name == "t" {
             return Ok(self.lower_time());
         }
-        if let Some(&ix) = self.state_ix.get(name) {
+        if let Some(ix) = self.state_read_ix(name) {
             return Ok(LV::State(tape_index(ix, "state variables")?));
         }
         if let Some(ov) = self.obs_defined.get(name).cloned() {
@@ -1016,7 +1016,7 @@ impl<'m> TapeBuilder<'m> {
                 if bx.syms.iter().chain(bx.cnames.iter()).any(|s| s == name) {
                     return Ok(None);
                 }
-                if let Some(&ix) = self.state_ix.get(name.as_str()) {
+                if let Some(ix) = self.state_read_ix(name.as_str()) {
                     LV::State(tape_index(ix, "state variables")?)
                 } else if let Some(ObsVal::Taped(lv)) = self.obs_defined.get(name.as_str()) {
                     lv.clone()

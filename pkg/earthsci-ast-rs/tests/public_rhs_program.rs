@@ -927,3 +927,75 @@ fn a_failed_gather_cannot_be_evaluated() {
         Err(RhsError::Shape { what: "p", .. })
     ));
 }
+
+// ---------------------------------------------------------------------------
+// The state a native program reads (EarthSciAST #1038).
+// ---------------------------------------------------------------------------
+
+/// `D(u) = k v`, `D(v) = k`, `D(w) = -k`, all on an `nx` x `ny` grid: a
+/// program that carries three state variables and reads one of them.
+fn reads_one_of_three(nx: i64, ny: i64) -> serde_json::Value {
+    let ix = |v: &str| json!({"op": "index", "args": [v, "i", "j"]});
+    let ranges = json!({"i": {"from": "x"}, "j": {"from": "y"}});
+    let eq = |lhs: &str, rhs: serde_json::Value| {
+        json!({
+            "lhs": {"op": "faq", "args": [], "output_idx": ["i", "j"], "ranges": ranges,
+                    "expr": {"op": "D", "args": [ix(lhs)], "wrt": "t"}},
+            "rhs": {"op": "faq", "args": [], "output_idx": ["i", "j"], "ranges": ranges,
+                    "expr": rhs}
+        })
+    };
+    json!({
+        "esm": "2.0.0",
+        "metadata": {"name": "reads_one_of_three", "authors": ["test"]},
+        "index_sets": {"x": {"kind": "interval", "size": nx}, "y": {"kind": "interval", "size": ny}},
+        "models": {"M": {
+            "variables": {
+                "u": {"type": "unknown", "units": "1", "shape": ["x", "y"], "default": 1.0},
+                "v": {"type": "unknown", "units": "1", "shape": ["x", "y"], "default": 2.0},
+                "w": {"type": "unknown", "units": "1", "shape": ["x", "y"], "default": 3.0},
+                "k": {"type": "parameter", "units": "1", "default": 0.3}
+            },
+            "equations": [
+                eq("u", json!({"op": "*", "args": ["k", ix("v")]})),
+                eq("v", json!({"op": "*", "args": ["k", 1.0]})),
+                eq("w", json!({"op": "*", "args": [-1.0, "k"]}))
+            ]
+        }}
+    })
+}
+
+/// A `native` program reports the state it reads, and only that: its result
+/// does not depend on the rest of `u`, which a caller may therefore leave
+/// stale (or never touch).
+#[test]
+fn a_native_program_reports_only_the_state_it_reads() {
+    let prog = program(&reads_one_of_three(3, 4), Compiler::Native);
+    let block = |name: &str| {
+        prog.state_layout()
+            .iter()
+            .find(|b| b.name == name || b.name.ends_with(&format!(".{name}")))
+            .map(|b| (b.flat_offset, b.shape.iter().product::<usize>()))
+            .unwrap_or_else(|| panic!("no block {name}"))
+    };
+    assert_eq!(prog.state_reads(), Some(vec![block("v")]));
+
+    let params = prog.parameter_vector(&HashMap::new()).unwrap();
+    let fs = prog.default_forcing();
+    let n = prog.n_states();
+    let u: Vec<f64> = (0..n).map(|i| 0.25 + i as f64 * 0.5).collect();
+    let mut stale = vec![f64::NAN; n];
+    let (off, len) = block("v");
+    stale[off..off + len].copy_from_slice(&u[off..off + len]);
+    assert_eq!(
+        bits(&eval(&prog, &stale, &params, 0.0, &fs)),
+        bits(&eval(&prog, &u, &params, 0.0, &fs))
+    );
+}
+
+/// The interpreter does not know what it reads.
+#[test]
+fn an_interpreter_program_may_read_all_of_its_state() {
+    let prog = program(&reads_one_of_three(3, 4), Compiler::Interpreter);
+    assert_eq!(prog.state_reads(), None);
+}

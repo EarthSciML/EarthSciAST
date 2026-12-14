@@ -43,7 +43,7 @@ impl<'m> TapeBuilder<'m> {
                 {
                     return Some(DimU::new());
                 }
-                if let Some(&i) = self.state_ix.get(name) {
+                if let Some(i) = self.state_read_ix(name) {
                     return Some(self.state_vars[i].shape.clone());
                 }
                 if let Some(ObsVal::Taped(v)) = self.obs_defined.get(name) {

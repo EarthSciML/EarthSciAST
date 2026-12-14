@@ -3050,6 +3050,13 @@ pub(crate) struct StateRef {
     pub shape: DimU,
     pub origin: DimI,
     pub flat_offset: usize,
+    /// Whether any instruction of the program may read the variable. A
+    /// program built for one derived document of a large model carries every
+    /// state variable of that model, but reads a few; the executor mirrors
+    /// only the read ones ([`super::exec`]'s `StateMirror`). Conservative:
+    /// set wherever the lowering resolves the name to the state, including
+    /// on a path it later abandons.
+    pub read: bool,
 }
 
 /// One taped `D(var) = …` result scatter: slot → column-major sub-block of the

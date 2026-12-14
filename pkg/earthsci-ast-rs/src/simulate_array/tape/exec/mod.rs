@@ -320,9 +320,9 @@ pub(super) struct FuncFrames {
     /// a fault before an earlier one does, so a batched execution that
     /// latched one runs again frame by frame ([`interp::run_frames`]).
     pub(super) can_fault: bool,
-    /// Per state variable: `false` (a function's state is its arguments,
-    /// never mirrored).
-    pub(super) no_mirror: Vec<bool>,
+    /// Per state variable: [`NOT_MIRRORED`] (a function's state is its
+    /// arguments, never mirrored).
+    pub(super) no_mirror: Vec<usize>,
     /// Per fused group: whether it runs over all the frames at once
     /// ([`fused::frames_ok`]).
     pub(super) fused_frames: Vec<bool>,
@@ -412,7 +412,7 @@ impl FuncFrames {
             args: FrameArgs::default(),
             by_instr,
             can_fault: by_instr && prog.can_fault(),
-            no_mirror: vec![false; prog.state_vars.len()],
+            no_mirror: vec![NOT_MIRRORED; prog.state_vars.len()],
             fused_frames: prog.fused.iter().map(fused::frames_ok).collect(),
             fx: Default::default(),
             direct: if by_instr { direct_result(prog) } else { None },
@@ -492,50 +492,61 @@ impl TapeExec {
 
 /// The compiled-tape context a [`super::super::RhsScratch`] carries. `None`
 /// on a scratch means "legacy interpreter path".
-/// Row-major mirror of the flat state vector for a program stored row-major
-/// ([`TapeProgram::col_major`] false), refilled once per call for the
-/// variables `mirror` marks (each column-major block transposed in place at
-/// the SAME flat offset), so reads of state run over contiguous memory. Pure
+/// Row-major mirror of the state variables a program stored row-major
+/// ([`TapeProgram::col_major`] false) reads, refilled once per call for the
+/// variables `mirror_vars` lists (each column-major block transposed into its
+/// own packed block), so reads of state run over contiguous memory. Pure
 /// data movement, so bit-identical to reading the strided view directly.
+///
+/// Only variables the program may read ([`super::ir::StateRef::read`]) are
+/// mirrored, packed one after another: a program built for one derived
+/// document of a large model carries every state variable of that model, and
+/// mirroring them all would cost a full-state copy per program and a full
+/// transpose per call (EarthSciAST #1038).
 ///
 /// Kept beside the [`TapeExec`] rather than inside it: a call borrows it
 /// shared (through [`Env`]) while the executor is borrowed mutably.
 pub(in crate::simulate_array) struct StateMirror {
-    /// The mirrored values. Empty when no variable needs it.
+    /// The mirrored values, each mirrored variable's block at its `offset`.
+    /// Empty when no variable needs it.
     state_rm: Vec<f64>,
-    /// Per state variable: whether reads go through `state_rm`. False for a
-    /// column-major program (its boxes ARE the state's layout) and for a
-    /// variable whose two layouts are the same walk; those read the caller's
-    /// state in place.
-    mirror: Vec<bool>,
-    /// The variables `mirror` marks, so a call's refill does not walk every
-    /// state variable (a 0-d state model has one per state).
+    /// Per state variable: where its block starts in `state_rm`, or
+    /// [`NOT_MIRRORED`] when reads go to the caller's state in place (a
+    /// column-major program, whose boxes ARE the state's layout; a variable
+    /// whose two layouts are the same walk; a variable the program does not
+    /// read).
+    offset: Vec<usize>,
+    /// The variables mirrored, so a call's refill does not walk every state
+    /// variable (a 0-d state model has one per state).
     mirror_vars: Vec<u32>,
 }
 
+/// [`StateMirror::offset`] of a variable read in place.
+pub(super) const NOT_MIRRORED: usize = usize::MAX;
+
 impl StateMirror {
     fn new(prog: &TapeProgram) -> Self {
-        let mirror: Vec<bool> = prog
-            .state_vars
-            .iter()
+        let mut offset = vec![NOT_MIRRORED; prog.state_vars.len()];
+        let mut mirror_vars = Vec::new();
+        let mut len = 0usize;
+        for (i, sv) in prog.state_vars.iter().enumerate() {
             // A function's state variables are its array arguments, which the
             // call resolves to the caller's row-major views.
-            .map(|sv| !prog.is_function && !prog.col_major && !super::layout::order_free(&sv.shape))
-            .collect();
-        let n_state: usize = prog
-            .state_vars
-            .iter()
-            .zip(&mirror)
-            .filter(|(_, m)| **m)
-            .map(|(sv, _)| sv.flat_offset + sv.shape.iter().product::<usize>().max(1))
-            .max()
-            .unwrap_or(0);
+            if prog.is_function
+                || prog.col_major
+                || !sv.read
+                || super::layout::order_free(&sv.shape)
+            {
+                continue;
+            }
+            offset[i] = len;
+            len += sv.shape.iter().product::<usize>().max(1);
+            mirror_vars.push(i as u32);
+        }
         StateMirror {
-            state_rm: vec![0.0f64; n_state],
-            mirror_vars: (0..mirror.len() as u32)
-                .filter(|&i| mirror[i as usize])
-                .collect(),
-            mirror,
+            state_rm: vec![0.0f64; len],
+            offset,
+            mirror_vars,
         }
     }
 }
@@ -789,8 +800,10 @@ struct Env<'a> {
     state: &'a [f64],
     /// Row-major per-variable mirror of `state` (see [`StateMirror`]).
     state_rm: &'a [f64],
-    /// Per state variable: read through `state_rm` (see [`StateMirror`]).
-    mirror: &'a [bool],
+    /// Per state variable: where its block starts in `state_rm`, or
+    /// [`NOT_MIRRORED`] when it is read from `state` in place (see
+    /// [`StateMirror`]).
+    mirror: &'a [usize],
     params: &'a [f64],
     t: f64,
     /// The model's declared-name set (see `EvalCtx::declared`), for the
@@ -1102,7 +1115,7 @@ pub(in crate::simulate_array) fn run_tape_inputs(
         unsafe {
             copy_strided_maybe_split(
                 ways,
-                mirror.state_rm.as_mut_ptr().add(sv.flat_offset),
+                mirror.state_rm.as_mut_ptr().add(mirror.offset[i as usize]),
                 &rm,
                 state.as_ptr().add(sv.flat_offset),
                 &cm,
@@ -1116,7 +1129,7 @@ pub(in crate::simulate_array) fn run_tape_inputs(
         forcing,
         state,
         state_rm: &mirror.state_rm,
-        mirror: &mirror.mirror,
+        mirror: &mirror.offset,
         params,
         t,
         declared,
