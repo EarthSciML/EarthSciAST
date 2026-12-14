@@ -10,7 +10,7 @@ use super::fused::{dispatch_bin_kernel, dispatch_un_kernel, exec_fused};
 use super::kernels::scan_leading_cols;
 use super::kernels::{
     copy_strided, count_bisects, count_many, count_one, data_gather, data_gather_sub, ew_select,
-    ew1, ew2, exec_gather, fill_strided, index_gather, reduce_axis, reduce_rows, scan_axis,
+    ew1, ew2, exec_gather, fill_strided, index_gather, reduce_rows, reduce_strided, scan_axis,
     seg_reduce, table_gather,
 };
 use super::resolve::{Rv, Slab, resolve_rv, resolve_scalar, resolve_src, rm_strides, src_base};
@@ -1959,7 +1959,6 @@ pub(super) unsafe fn exec_straight(cx: &Cx, ins: &Instr, scratch: &mut Scratch, 
             src_shape,
             out,
         } => {
-            let f = binary_kernel_of(*op);
             let sv = resolve_src(src, env, slab);
             debug_assert_eq!(&sv.shape[..], &src_shape[..], "Reduce source box");
             let desc = &prog.tables.slots[*out as usize];
@@ -1975,7 +1974,6 @@ pub(super) unsafe fn exec_straight(cx: &Cx, ins: &Instr, scratch: &mut Scratch, 
             // Folding the LEADING axes of a row-major source (the promoted
             // contraction box) is one contiguous row per leading position,
             // in the same row-major visiting order.
-            let nd = sv.shape.len();
             if axes.iter().enumerate().all(|(k, &a)| a as usize == k)
                 && sv.strides[..] == rm_strides(&sv.shape)[..]
             {
@@ -1996,59 +1994,14 @@ pub(super) unsafe fn exec_straight(cx: &Cx, ins: &Instr, scratch: &mut Scratch, 
                 dispatch_bin_kernel!(op, fold_rows);
                 return;
             }
-            // One folded axis anywhere in a contiguous source: each output
-            // cell folds its own run in axis order.
-            if !*reverse && axes.len() == 1 && sv.strides[..] == rm_strides(&sv.shape)[..] {
-                let a = axes[0] as usize;
-                let pre: usize = sv.shape[..a].iter().product();
-                let post: usize = sv.shape[a + 1..].iter().product();
-                let (src, len) = (sv.ptr, sv.shape[a]);
-                macro_rules! fold_axis {
-                    ($f:expr) => {
-                        unsafe { reduce_axis(dst, src, pre, len, post, $f) }
-                    };
-                }
-                dispatch_bin_kernel!(op, fold_axis);
-                return;
+            // Any other fold: the row-major walk, a row at a time.
+            let (src, shape, strides) = (sv.ptr, &sv.shape[..], &sv.strides[..]);
+            macro_rules! fold_any {
+                ($f:expr) => {
+                    unsafe { reduce_strided(dst, src, shape, strides, axes, *reverse, $f) }
+                };
             }
-            // Kept (un-reduced) source axes, in order; their row-major
-            // strides in the OUTPUT box line up positionally.
-            let keep: SmallVec<[usize; 4]> =
-                (0..nd).filter(|d| !axes.contains(&(*d as u8))).collect();
-            let out_rm = rm_strides(&desc.shape);
-            // Row-major (LAST axis fastest) walk of the source box — the
-            // oracle's odometer; see the `Instr::Reduce` docs.
-            let mut idx: SmallVec<[usize; 4]> = SmallVec::from_elem(0usize, nd);
-            let total: usize = sv.shape.iter().product();
-            for _ in 0..total {
-                let mut soff = 0i64;
-                let mut doff = 0i64;
-                for d in 0..nd {
-                    // A reverse fold walks its one folded axis from the end.
-                    let at = if *reverse && axes[0] as usize == d {
-                        sv.shape[d] - 1 - idx[d]
-                    } else {
-                        idx[d]
-                    };
-                    soff += sv.strides[d] * at as i64;
-                }
-                for (j, &d) in keep.iter().enumerate() {
-                    doff += out_rm[j] * idx[d] as i64;
-                }
-                unsafe {
-                    let p = dst.offset(doff as isize);
-                    *p = f(*p, *sv.ptr.offset(soff as isize));
-                }
-                let mut d = nd;
-                while d > 0 {
-                    d -= 1;
-                    idx[d] += 1;
-                    if idx[d] < sv.shape[d] {
-                        break;
-                    }
-                    idx[d] = 0;
-                }
-            }
+            dispatch_bin_kernel!(op, fold_any);
         }
         Instr::Scan {
             op,
