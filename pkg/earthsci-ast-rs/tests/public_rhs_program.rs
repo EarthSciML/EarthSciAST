@@ -1021,7 +1021,8 @@ fn computes_one_of_three(nx: i64, ny: i64) -> serde_json::Value {
 /// zeroes them, as before (EarthSciIntegrator #240).
 #[test]
 fn a_native_program_leaves_zero_rows_to_the_caller() {
-    let doc = computes_one_of_three(3, 4);
+    let mut doc = computes_one_of_three(3, 4);
+    doc["models"]["M"]["equations"][2]["rhs"]["values"][0] = json!(-0.0);
     let prog = program(&doc, Compiler::Native);
     let oracle = program(&doc, Compiler::Interpreter);
     let block = |name: &str| {
@@ -1048,16 +1049,70 @@ fn a_native_program_leaves_zero_rows_to_the_caller() {
     assert_eq!(bits(&got), bits(&want));
 
     let (uo, ul) = block("u");
+    let (wo, wl) = block("w");
+    assert!(
+        want[wo..wo + wl]
+            .iter()
+            .all(|&x| x.to_bits() == (-0.0f64).to_bits())
+    );
     let mut kept = vec![f64::NAN; n];
     let mut ws = prog.new_workspace();
     ws.set_keep_unwritten(true);
     prog.eval_into(&u, &[], &params, 0.0, &fs, &mut kept, &mut ws)
         .unwrap();
     for (i, (k, w)) in kept.iter().zip(&want).enumerate() {
-        if (uo..uo + ul).contains(&i) {
-            assert_eq!(k.to_bits(), w.to_bits(), "u row {i}");
+        if (uo..uo + ul).contains(&i) || (wo..wo + wl).contains(&i) {
+            assert_eq!(k.to_bits(), w.to_bits(), "written row {i}");
         } else {
             assert!(k.is_nan(), "row {i} of a zero rule was written");
+        }
+    }
+}
+
+/// A zero body does not make the filter or a subscript safe to omit. Both
+/// compilers must still report a fault when evaluating an out-of-range
+/// constant-array gather in either position.
+#[test]
+fn a_zero_rule_reports_faults_in_its_filter_and_subscript() {
+    let gather = idx1("w", json!("k"));
+    let zero_array = json!({"op": "makearray", "args": [], "regions": [[[1, 6]]], "values": [0.0]});
+    for (expr, filter) in [
+        (
+            json!(0.0),
+            Some(json!({"op": ">", "args": [gather.clone(), 0.0]})),
+        ),
+        (json!({"op": "index", "args": [zero_array, gather]}), None),
+    ] {
+        let mut doc = weighted(6);
+        let rhs = &mut doc["models"]["M"]["equations"][0]["rhs"];
+        rhs["expr"] = expr;
+        if let Some(filter) = filter {
+            rhs["filter"] = filter;
+        }
+        for compiler in [Compiler::Native, Compiler::Interpreter] {
+            let prog = program(&doc, compiler);
+            let forcing = prog.default_forcing();
+            let mut workspace = prog.new_workspace();
+            let mut params = prog.parameter_vector(&HashMap::new()).unwrap();
+            let u = [1.0; 6];
+            let mut du = [f64::NAN; 6];
+            prog.eval_into(&u, &[], &params, 0.0, &forcing, &mut du, &mut workspace)
+                .unwrap();
+            assert_eq!(bits(&du), bits(&[0.0; 6]), "{compiler}");
+
+            let k = prog
+                .parameters()
+                .iter()
+                .position(|parameter| parameter.name.ends_with('k'))
+                .expect("k");
+            params[k] = 7.0;
+            let err = prog
+                .eval_into(&u, &[], &params, 0.0, &forcing, &mut du, &mut workspace)
+                .expect_err("the constant-array gather must fault");
+            assert!(
+                matches!(&err, RhsError::Fault { code, .. } if *code == "E_TREEWALK_CONSTARRAY_OOB"),
+                "{compiler}: {err}"
+            );
         }
     }
 }
