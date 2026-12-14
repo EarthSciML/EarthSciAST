@@ -1377,9 +1377,10 @@ end
 # it says which package to load, and it refuses any other `alg`. (Its runs are
 # tested in test/integrator/.)
 @testset "run_inline_analyses without the extension" begin
+    file = _pit_load(_pit_decay_doc(Any[_pit_coords_assert(["x" => 3]; expected = 0.0)]))
     if Base.get_extension(EarthSciAST, :EarthSciASTEarthSciIntegratorExt) === nothing
         err = try
-            run_inline_analyses(_pit_load(_pit_decay_doc(Any[])))
+            run_inline_analyses(file)
             nothing
         catch e
             e
@@ -1387,5 +1388,5 @@ end
         @test err isa EarthSciAST.SimulateError
         @test occursin("using EarthSciIntegrator", sprint(showerror, err))
     end
-    @test_throws ArgumentError run_inline_analyses(_pit_load(_pit_decay_doc(Any[])); alg = :tsit5)
+    @test_throws ArgumentError run_inline_analyses(file; alg = :tsit5)
 end
