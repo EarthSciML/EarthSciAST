@@ -5,6 +5,7 @@
 //! `esm simulate` can run on are behind the [`backend::Backend`] trait in
 //! `backend.rs`.
 
+mod analyze_cmd;
 mod args;
 mod backend;
 mod conformance;

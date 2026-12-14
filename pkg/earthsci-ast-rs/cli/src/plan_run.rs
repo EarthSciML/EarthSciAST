@@ -26,9 +26,10 @@ use crate::esm_impl::fail;
 #[cfg(feature = "integrator")]
 const STATES_FILE: &str = "states.json";
 
-/// The refusal of `esm plan` and `esm run` in a build without the integrator.
+/// The refusal of `esm plan`, `esm run` and `esm analyze` in a build without
+/// the integrator.
 #[cfg(not(feature = "integrator"))]
-fn needs_integrator(command: &str) -> Box<dyn std::error::Error> {
+pub(crate) fn needs_integrator(command: &str) -> Box<dyn std::error::Error> {
     crate::esm_impl::fail(format!(
         "{command} runs EarthSciIntegrator, which this build of `esm` does not \
          have: rebuild with `--features integrator`"

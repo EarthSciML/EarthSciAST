@@ -2,7 +2,7 @@
 //! subcommand, and map its result to the exit code.
 //!
 //! The subcommands live in their own modules (`inspect`, `simulate`, `test_cmd`,
-//! `conformance`); `backend.rs` holds the time integrators `simulate` runs on.
+//! `analyze_cmd`, `conformance`); `backend.rs` holds the time integrators `simulate` runs on.
 
 use clap::Parser;
 use std::path::PathBuf;
@@ -231,6 +231,12 @@ pub fn main() -> std::process::ExitCode {
                 Err(needs_time_integrator("esm test"))
             }
         }
+        Commands::Analyze {
+            files,
+            component,
+            analysis,
+            output,
+        } => crate::analyze_cmd::run_analyze(files, component, analysis, output),
         Commands::ConformanceTest { out_dir, manifest } => {
             run_conformance_test(&out_dir, manifest.as_deref())
         }

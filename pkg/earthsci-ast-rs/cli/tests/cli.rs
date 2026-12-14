@@ -10,6 +10,8 @@
 //! fixture of `earthsci-ast` is `../tests/fixtures/...` and a shared fixture
 //! of the repository is `../../../tests/...`.
 
+#[path = "cli/analyze_integrator.rs"]
+mod analyze_integrator;
 #[path = "cli/array_observed_output.rs"]
 mod array_observed_output;
 #[path = "cli/cli_data_source_ingest.rs"]

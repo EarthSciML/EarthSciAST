@@ -321,6 +321,30 @@ pub(crate) enum Commands {
         #[arg(long, value_name = "NAME")]
         compiler: Option<String>,
     },
+    /// Run the inline §6.7 analyses of every named file on EarthSciIntegrator
+    /// and print their results as a JSON array (needs the `integrator`
+    /// feature)
+    ///
+    /// Each analysis's runs are planned and integrated like the tests of
+    /// `esm test --backend integrator`: with the document's own run
+    /// configuration (`solver.external`) when it names one, else one adaptive
+    /// leaf over every term. Exits 1 when an analysis fails as a whole; a
+    /// failed run inside a parameter sweep is a hole in the results, reported
+    /// in its `failures`, and does not change the exit code.
+    Analyze {
+        /// ESM files
+        #[arg(value_name = "FILE", required = true)]
+        files: Vec<PathBuf>,
+        /// Only run the analyses of this component
+        #[arg(long, value_name = "NAME")]
+        component: Option<String>,
+        /// Only run the analysis with this id
+        #[arg(long, value_name = "ID")]
+        analysis: Option<String>,
+        /// Write the JSON to this file instead of standard output
+        #[arg(short, long, value_name = "PATH")]
+        output: Option<PathBuf>,
+    },
     /// Run cross-language conformance tests and write results.json to OUT_DIR
     ConformanceTest {
         /// Directory to write results.json into

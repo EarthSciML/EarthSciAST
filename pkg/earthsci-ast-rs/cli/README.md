@@ -126,6 +126,30 @@ file while the test runs. When the document names a run configuration, the
 test uses a temporary copy of that configuration pointing to the derived
 document.
 
+### Inline analyses on the integrator: `esm analyze`
+
+```bash
+esm analyze model.esm [more.esm ...] [--component NAME] [--analysis ID] [-o results.json]
+```
+
+Runs the inline analyses of each document (esm-spec §6.7) on the integrator
+(needs the `integrator` feature) and prints their results as one JSON array,
+in the shape of esm-spec Appendix A: each analysis's output grid (101 times
+over its `time_span`), its runs in sweep order, and the data of each plot.
+Each run is planned and integrated as a test is above, with the analysis's
+`parameters`, `initial_state` and sweep values as its overrides, at the
+document's `solver` tolerances when it gives them, else the planner's.
+A parameter the AST build bakes in, which a test may not change, is written
+into a temporary copy of the document instead, so a sweep over one plans
+each of its values.
+
+A run that fails inside a parameter sweep leaves `null`s in the plot data and
+is listed in the analysis's `failures`; it does not change the exit code. An
+analysis that fails as a whole (an override key that names nothing, a run
+the planner refuses, the failed run of an analysis without a sweep) is
+reported in its place as `{"component", "analysis", "error"}`, and `esm
+analyze` exits 1. A plot that cannot be drawn carries its own `error`.
+
 ### Planning and running separately: `esm plan` and `esm run`
 
 For a large model, planning (deriving each operator's right-hand-side and
