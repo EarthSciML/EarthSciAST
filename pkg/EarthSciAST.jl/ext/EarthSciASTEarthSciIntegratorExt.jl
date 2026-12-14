@@ -290,8 +290,8 @@ function _read_test_config(r::_InlineTestSolve, external)
     configured = normpath(joinpath(dirname(external), model))
     if !isfile(configured) || !(
             r.source === nothing ?
-            EarthSciAST.serialize_esm_file(EarthSciAST.load_path(configured)) == EarthSciAST.serialize_esm_file(r.file) :
-            realpath(configured) == realpath(r.source)
+                EarthSciAST.serialize_esm_file(EarthSciAST.load_path(configured)) == EarthSciAST.serialize_esm_file(r.file) :
+                realpath(configured) == realpath(r.source)
         )
         throw(
             SimulateError(

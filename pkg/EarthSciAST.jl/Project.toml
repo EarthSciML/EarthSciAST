@@ -103,9 +103,7 @@ Blosc = "0.7"
 # 0.3 is the first release with `provider_from_esm` (EarthSciML/EarthSciIO#30),
 # which `providers_from_document` builds every source with.
 EarthSciIO = "0.4, 0.5"
-# 0.7 is the first release that accepts EarthSciAST 0.20. EarthSciIntegrator
-# itself depends on EarthSciAST, so its extension loads after both.
-EarthSciIntegrator = "0.7"
+EarthSciIntegrator = "0.8"
 JSON = "1"
 Parquet2 = "0.2"
 SnoopCompileCore = "3"

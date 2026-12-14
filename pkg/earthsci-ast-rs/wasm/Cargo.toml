@@ -27,10 +27,6 @@ publish = false
 [patch.crates-io]
 # Use the checkout for transitive dependencies whose requirements match it.
 earthsci-ast = { path = ".." }
-# EarthSciIntegrator 0.4 and EarthSciASTDiff 0.8 still resolve EarthSciAST 0.17.
-# The published 0.17 crate does not export `evaluate` on wasm32. This patch
-# forwards their calls to the same implementation as the browser API.
-earthsci-ast-compat = { package = "earthsci-ast", path = "compat" }
 
 [lib]
 crate-type = ["cdylib", "rlib"]
@@ -39,8 +35,8 @@ crate-type = ["cdylib", "rlib"]
 earthsci-ast = { path = "..", version = "=0.20.1", features = ["wasm"] }
 # EarthSciIntegrator and its planner, without EarthSciIO (`esio`), which does
 # not build for wasm32: a plan that reads data is refused.
-earthsci-integrator = { version = "0.4.0", default-features = false }
-earthsci-integrator-planner = "0.4.0"
+earthsci-integrator = { version = "0.8.0", default-features = false }
+earthsci-integrator-planner = "0.8.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["preserve_order", "float_roundtrip"] }
 wasm-bindgen = "0.2"
