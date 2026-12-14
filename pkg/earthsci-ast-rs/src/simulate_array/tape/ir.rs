@@ -3547,6 +3547,25 @@ impl TapeProgram {
         self.can_fault_with(&funcs_can_fault(self.funcs.iter().map(|f| &**f)))
     }
 
+    /// The nonempty state blocks the program may read, as (offset, length).
+    pub(in crate::simulate_array) fn state_read_blocks(
+        &self,
+    ) -> impl Iterator<Item = (usize, usize)> + '_ {
+        self.state_vars
+            .iter()
+            .filter(|sv| sv.read)
+            .filter_map(|sv| {
+                let len = sv.shape.iter().product();
+                (len != 0).then_some((sv.flat_offset, len))
+            })
+    }
+
+    /// Sorted ranges [start, end) the program may write in its derivative
+    /// layout, including conditional writes.
+    pub(in crate::simulate_array) fn derivative_write_ranges(&self) -> &[(usize, usize)] {
+        self.prepared().dy.written_ranges()
+    }
+
     /// The executor's analyses of this program ([`super::prepared`]), built
     /// on first use. Only a finished program is asked: an execution context
     /// holds it behind an `Arc`, so nothing rewrites it afterwards.

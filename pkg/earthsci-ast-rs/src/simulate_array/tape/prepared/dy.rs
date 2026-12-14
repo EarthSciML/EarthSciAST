@@ -18,6 +18,8 @@ pub(in crate::simulate_array::tape) struct DyPlacement {
     /// The `[start, end)` ranges that a `DyWrite` may write on some calls
     /// but is not certain to write on every call (a conditional region's).
     unsure: Vec<(usize, usize)>,
+    /// All `[start, end)` ranges a derivative instruction may write.
+    written: Vec<(usize, usize)>,
     /// One past the last position some `DyWrite` is certain to write.
     written_end: usize,
     /// The shortest `dy` a call may pass: one past the last position a
@@ -33,19 +35,20 @@ pub(in crate::simulate_array::tape) struct DyPlacement {
 
 impl DyPlacement {
     pub(super) fn of(prog: &TapeProgram, guarded: &[bool]) -> Self {
-        let written = dy_writes(prog, guarded, true);
-        let gaps = runs(written.len(), |k| !written[k]);
+        let certain = dy_writes(prog, guarded, true);
+        let gaps = runs(certain.len(), |k| !certain[k]);
         let maybe = dy_writes(prog, guarded, false);
         let unsure = runs(maybe.len(), |k| {
-            maybe[k] && !written.get(k).copied().unwrap_or(false)
+            maybe[k] && !certain.get(k).copied().unwrap_or(false)
         });
         let (home, home_end) = dy_homes(prog, guarded);
         let home_quiet = quiet_homes(prog, &home);
         DyPlacement {
             gaps,
             unsure,
-            written_end: written.len(),
-            min_len: written.len().max(home_end),
+            written: runs(maybe.len(), |k| maybe[k]),
+            written_end: certain.len(),
+            min_len: certain.len().max(home_end),
             home,
             home_quiet,
         }
@@ -71,6 +74,10 @@ impl DyPlacement {
         &self,
     ) -> impl Iterator<Item = (usize, usize)> + '_ {
         self.unsure.iter().copied()
+    }
+
+    pub(in crate::simulate_array::tape) fn written_ranges(&self) -> &[(usize, usize)] {
+        &self.written
     }
 }
 

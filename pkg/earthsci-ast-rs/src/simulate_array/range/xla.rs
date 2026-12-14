@@ -472,7 +472,7 @@ mod tests {
         let x = block(&xla, "M.x");
         let z = block(&xla, "M.z");
         assert_eq!(xla.state_reads(), Some(vec![x]));
-        assert_eq!(native.state_reads(), None);
+        assert_eq!(native.state_reads(), Some(vec![x]));
         let io = &xla.inner.xla.as_ref().expect("an xla program").io;
         assert_eq!(io.inputs, vec![x]);
         assert!(io.outputs.contains(&x));
