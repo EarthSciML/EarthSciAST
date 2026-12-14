@@ -39,6 +39,14 @@ const STATES_FILE: &str = "states.json";
 /// plan's `inputs` name it, and its `model` is read as a file beside it.
 const RUN_CONFIG_NAME: &str = "run.json";
 
+// EarthSciIntegrator 0.8.0 links atexit for its optional ESI_PROFILE report.
+// Browser WebAssembly has no process exit, so report that registration failed.
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+#[unsafe(no_mangle)]
+extern "C" fn atexit(_callback: extern "C" fn()) -> std::ffi::c_int {
+    1
+}
+
 fn js_err<E: std::fmt::Display>(context: &str) -> impl Fn(E) -> JsValue + '_ {
     move |e| JsValue::from_str(&format!("{context}: {e}"))
 }
@@ -72,7 +80,10 @@ impl IntegratorPlan {
             Some(t) => Some(serde_json::from_str::<Value>(&t).map_err(js_err("time"))?),
             None => None,
         };
-        let options = earthsci_integrator_planner::Options { time };
+        let options = earthsci_integrator_planner::Options {
+            time,
+            ..Default::default()
+        };
         let planned = earthsci_integrator_planner::plan_in_memory(
             RUN_CONFIG_NAME,
             run_config.as_bytes(),
