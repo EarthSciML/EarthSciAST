@@ -185,7 +185,7 @@ be rewritten to its own owner's leaf.
 A consequence worth relying on: a name left OUT of the returned set never
 references a name inside it, so deduped entries need no reference rewriting.
 """
-function _registry_collision_names(byname::AbstractDict)::Set{String}
+function _registry_collision_names(byname::AbstractDict, rule_names)::Set{String}
     refs = OrderedDict{String, Vector{String}}()
     for (name, occ) in byname
         s = String[]
@@ -196,7 +196,7 @@ function _registry_collision_names(byname::AbstractDict)::Set{String}
     end
     flags = _flagged(_TemplateGraph(refs)) do name
         occ = byname[name]
-        !all(o -> _json_equal(occ[1][2], o[2]), occ)
+        name in rule_names || !all(o -> _json_equal(occ[1][2], o[2]), occ)
     end
     return Set{String}(n for (n, f) in flags if f)
 end

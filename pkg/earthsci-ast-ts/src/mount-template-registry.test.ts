@@ -234,3 +234,27 @@ describe('mounted template registries (esm-spec §9.6.4 rule 1)', () => {
     })
   })
 })
+
+it.each(['fixture.esm', 'outer.esm'])(
+  'lowers a mounting rule and renames its mounted dependents in %s',
+  (fixture) => {
+    const file = load('mount_shadowed_rule', fixture)
+    const models = file.models as unknown as Record<string, Comp>
+    const root = fixture === 'outer.esm' ? 'Outer' : 'Host'
+    const host = models.Outer?.subsystems?.Host ?? models.Host!
+    const hostRhs = JSON.parse(emitEsmString(rhsOf(host, 'y')))
+    const leafRhs = JSON.parse(emitEsmString(rhsOf(host.subsystems!.Host!, 'c')))
+    expect(hostRhs).toEqual({
+      op: '-',
+      args: [{ op: '+', args: [{ op: '*', args: [2, 'y'] }, 5] }],
+    })
+    expect(leafRhs).toEqual({
+      op: '-',
+      args: [{ op: '+', args: [{ op: '*', args: [3, 'c'] }, 7] }],
+    })
+    const registry = file.componentTemplates![`models.${root}`] as Record<string, { body: unknown }>
+    expect(registry['Host.wrap']?.body).toMatchObject({ name: 'Host.cube' })
+    expect(registry['Host.Host.cube']?.body).toBeDefined()
+    expect(registry['Host.Host.cube_2']?.body).toBeDefined()
+  },
+)

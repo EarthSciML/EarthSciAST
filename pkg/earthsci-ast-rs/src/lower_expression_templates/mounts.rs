@@ -180,8 +180,11 @@ pub(crate) fn hoist_mounted_templates(comp: &mut Map<String, Value>, cname: &str
     // Each entry records the defined operator it defines under the key it was
     // declared with, before a collision rename (esm-spec §9.6.12
     // "Provenance").
+    // A subsystem can have the same spelling as the component. The NUL
+    // distinguishes the component's rename map and never appears in an ESM name.
+    let own_path = format!("\0{cname}");
     let mut blocks: Vec<(String, Map<String, Value>)> = vec![(
-        cname.to_string(),
+        own_path.clone(),
         own.iter()
             .filter(|(_, d)| d.get("match").is_none())
             .map(|(n, d)| (n.clone(), with_defines(n, d)))
@@ -202,13 +205,18 @@ pub(crate) fn hoist_mounted_templates(comp: &mut Map<String, Value>, cname: &str
             .unwrap_or_default();
         blocks.push((p, block));
     }
-    let (merged, rename) = merge_flat_registry(&blocks);
+    let rule_names = own
+        .iter()
+        .filter(|(_, d)| d.get("match").is_some())
+        .map(|(name, _)| name.clone())
+        .collect();
+    let (merged, rename) = merge_registry(&blocks, &rule_names);
     // The owners of each merged entry, under its merged name: `""` for
     // `comp` itself, the subsystem path below `comp` for a mounted block.
     let mut owners = Owners::new();
     for (path, block) in &blocks {
         let rm = rename.get(path);
-        let owner = if path == cname { "" } else { path.as_str() };
+        let owner = if path == &own_path { "" } else { path.as_str() };
         for n in block.keys() {
             let key = rm.and_then(|m| m.get(n)).unwrap_or(n);
             let os = owners.entry(key.clone()).or_default();
@@ -229,9 +237,8 @@ pub(crate) fn hoist_mounted_templates(comp: &mut Map<String, Value>, cname: &str
                 }
             }
         }
-        sub.shift_remove("operators");
     }
-    let rn = rename.get(cname);
+    let rn = rename.get(&own_path);
     let mut newblock = Map::new();
     for (n, d) in &own {
         if d.get("match").is_none() {
@@ -252,6 +259,11 @@ pub(crate) fn hoist_mounted_templates(comp: &mut Map<String, Value>, cname: &str
             }
         }
         rename_outside_mounts(comp, rn);
+    }
+    for path in &mounts {
+        subsystem_at_mut(comp, path)
+            .expect("collected mount point")
+            .shift_remove("operators");
     }
     comp.insert("operators".to_string(), Value::Object(newblock));
     owners

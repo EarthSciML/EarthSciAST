@@ -371,3 +371,20 @@ func TestSubsystemOnlyOperatorsAreLowered(t *testing.T) {
 		}
 	}
 }
+
+func TestMountedRuleCollisionKeepsOwnerIdentityAndRenamesDependents(t *testing.T) {
+	file, err := LoadPath(mtrPath("mount_shadowed_rule", "outer.esm"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry := file.componentTemplates["models.Outer"]
+	for _, name := range []string{"cube", "Host.cube", "Host.wrap", "Host.Host.cube", "Host.Host.cube_2"} {
+		if registry == nil || registry.get(name) == nil {
+			t.Fatalf("missing %s in merged registry", name)
+		}
+	}
+	wrap := registry.get("Host.wrap").(map[string]any)["body"].(map[string]any)
+	if wrap["name"] != "Host.cube" {
+		t.Fatalf("dependent did not follow the mounted definition: %v", wrap)
+	}
+}

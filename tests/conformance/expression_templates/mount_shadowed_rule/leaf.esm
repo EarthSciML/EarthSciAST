@@ -1,0 +1,39 @@
+{
+  "esm": "2.4.0",
+  "metadata": { "name": "mount_shadowed_rule_leaf" },
+  "models": {
+    "Leaf": {
+      "variables": { "c": { "type": "unknown", "units": "1", "default": 2.0 } },
+      "operators": {
+        "cube": {
+          "params": ["a"],
+          "body": { "op": "*", "args": [3, "a"] },
+          "defines": "cub",
+          "reference_only": true
+        },
+        "Host.cube": { "params": [], "body": 7, "defines": "aux", "reference_only": true },
+        "wrap": {
+          "params": ["a"],
+          "body": { "op": "apply_operator", "args": [], "name": "cube", "bindings": { "a": "a" } }
+        }
+      },
+      "equations": [
+        {
+          "lhs": { "op": "D", "args": ["c"], "wrt": "t" },
+          "rhs": {
+            "op": "-",
+            "args": [
+              {
+                "op": "+",
+                "args": [
+                  { "op": "apply_operator", "args": [], "name": "wrap", "bindings": { "a": "c" } },
+                  { "op": "apply_operator", "args": [], "name": "Host.cube", "bindings": {} }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

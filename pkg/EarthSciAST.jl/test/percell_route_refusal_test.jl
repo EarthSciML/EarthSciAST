@@ -1106,7 +1106,8 @@ end
         native(f) = _PR._with_compiler_plan(f, _PR._compiler_plan(:native))
         interp(f) = _PR._with_compiler_plan(f, _PR._compiler_plan(:interpreter))
         env = Dict{String, Any}("B" => reshape(collect(1.0:20.0), 5, 4))
-        idx = Dict{String, Int}("X" => 5)
+        idx = Dict("X" => _PR.IndexSet("interval"; size = 5))
+        extents = Dict{String, Int}()
         # A MAP whose last cell reads past the end of `B`'s first axis: the
         # compiled-once sweep fails there, and so does the per-cell reference.
         map_oob = _PR.expression_from_json(
@@ -1127,7 +1128,7 @@ end
                 () -> run(
                     () -> _PR._materialize_setup_general_map(
                         map_oob,
-                        copy(env), nothing, idx
+                        copy(env), idx, extents
                     )
                 )
             )
@@ -1147,7 +1148,7 @@ end
                 () -> run(
                     () -> _PR._materialize_setup_wholearray(
                         mk, copy(env),
-                        nothing, idx, ["X"]
+                        idx, extents, ["X"]
                     )
                 )
             )
@@ -1171,7 +1172,7 @@ end
             )
         )
         mat() = _PR._materialize_setup_wholearray(
-            ok, copy(env), nothing, idx, ["X"]
+            ok, copy(env), idx, extents, ["X"]
         )
         insp = _PR._BuildRecord(_PR._compiler_plan(:native))
         an = native(() -> _PR._with_build_record(mat, insp))

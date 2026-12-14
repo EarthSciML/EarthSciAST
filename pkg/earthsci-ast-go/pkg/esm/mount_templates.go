@@ -2,6 +2,7 @@ package esm
 
 import (
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -37,6 +38,10 @@ type registryBlock struct {
 // the caller applies to that owner's reference sites. Mirrors the Julia
 // `_merge_flat_registry`.
 func mergeFlatRegistry(blocks []registryBlock) (*orderedMap, map[string]map[string]string) {
+	return mergeRegistry(blocks, nil)
+}
+
+func mergeRegistry(blocks []registryBlock, ruleNames map[string]bool) (*orderedMap, map[string]map[string]string) {
 	merged := newOrderedMap()
 	rename := map[string]map[string]string{}
 	type occurrence struct {
@@ -64,7 +69,16 @@ func mergeFlatRegistry(blocks []registryBlock) (*orderedMap, map[string]map[stri
 		}
 		grouped.set(name, occ)
 	}
-	collide := registryCollisionNames(grouped)
+	collide := registryCollisionNames(grouped, ruleNames)
+	usedNames := make(map[string]bool, len(ruleNames)+len(order))
+	for name := range ruleNames {
+		usedNames[name] = true
+	}
+	for _, name := range order {
+		if !collide[name] {
+			usedNames[name] = true
+		}
+	}
 
 	type group struct {
 		name string
@@ -83,6 +97,7 @@ func mergeFlatRegistry(blocks []registryBlock) (*orderedMap, map[string]map[stri
 			rn := map[string]string{}
 			var callees []string
 			collectApplyNames(&callees, o.decl)
+			sort.Strings(callees)
 			for _, c := range callees {
 				if !collide[c] || c == name {
 					continue
@@ -104,7 +119,13 @@ func mergeFlatRegistry(blocks []registryBlock) (*orderedMap, map[string]map[stri
 				}
 			}
 			if idx < 0 {
-				gs = append(gs, group{name: o.path + "." + name, decl: d})
+				base := strings.TrimPrefix(o.path, "\x00") + "." + name
+				key := base
+				for suffix := 2; usedNames[key]; suffix++ {
+					key = base + "_" + strconv.Itoa(suffix)
+				}
+				usedNames[key] = true
+				gs = append(gs, group{name: key, decl: d})
 				idx = len(gs) - 1
 			}
 			if rename[o.path] == nil {
@@ -255,19 +276,32 @@ func renameOutsideMounts(node map[string]any, rn map[string]string) {
 // Each mounted subsystem's own references are renamed here, in place; the
 // caller applies the returned rename (or nil) to the component's other sites.
 // own's `match` rules are kept, ahead of the merged entries. Also returns, for
-// each merged match-less entry, the owner paths that contributed it (cname for
-// own's). Mirrors the Julia `_merge_mounted_blocks`.
+// each merged match-less entry, the owner paths that contributed it (empty for
+// the mounting component). Mirrors the Julia `_merge_mounted_blocks`.
 func mergeMountedBlocks(own map[string]any, ownOrder []string, cname string, mounts []mountedBlock, orders map[string][]string) (*orderedMap, map[string]string, map[string]map[string]bool) {
-	blocks := []registryBlock{{path: cname, block: matchlessBlock(own, ownOrder)}}
+	// A subsystem can have the component's name. NUL distinguishes their
+	// rename maps and is forbidden in ESM names.
+	ownPath := "\x00" + cname
+	blocks := []registryBlock{{path: ownPath, block: matchlessBlock(own, ownOrder)}}
 	for _, m := range mounts {
 		tpl, _ := m.sub["operators"].(map[string]any)
 		blocks = append(blocks, registryBlock{path: m.path, block: matchlessBlock(tpl, orders[m.ptr+"/operators"])})
 	}
-	merged, rename := mergeFlatRegistry(blocks)
+	ruleNames := map[string]bool{}
+	for n, d := range own {
+		if obj, ok := d.(map[string]any); ok && declHasMatch(obj) {
+			ruleNames[n] = true
+		}
+	}
+	merged, rename := mergeRegistry(blocks, ruleNames)
 	owners := map[string]map[string]bool{}
 	for _, b := range blocks {
 		if b.block == nil {
 			continue
+		}
+		owner := b.path
+		if owner == ownPath {
+			owner = ""
 		}
 		for _, n := range b.block.keys {
 			if nn, ok := rename[b.path][n]; ok {
@@ -276,7 +310,7 @@ func mergeMountedBlocks(own map[string]any, ownOrder []string, cname string, mou
 			if owners[n] == nil {
 				owners[n] = map[string]bool{}
 			}
-			owners[n][b.path] = true
+			owners[n][owner] = true
 		}
 	}
 	for _, m := range mounts {
@@ -291,7 +325,7 @@ func mergeMountedBlocks(own map[string]any, ownOrder []string, cname string, mou
 			m.sub[k] = renameApplyRefs(m.sub[k], rm)
 		}
 	}
-	rn := rename[cname]
+	rn := rename[ownPath]
 	newblock := newOrderedMap()
 	for _, n := range orderedTemplateNames(own, ownOrder) {
 		d, ok := own[n].(map[string]any)
@@ -335,16 +369,7 @@ func hoistMountedTemplates(comp map[string]any, cname, ptr string, orders map[st
 	own, _ := comp["operators"].(map[string]any)
 	ownOrder := orders[ptr+"/operators"]
 	newblock, rn, byOwner := mergeMountedBlocks(own, ownOrder, cname, mounts, orders)
-	owners := definitionOwners{}
-	for n, ps := range byOwner {
-		owners[n] = map[string]bool{}
-		for p := range ps {
-			if p == cname {
-				p = ""
-			}
-			owners[n][p] = true
-		}
-	}
+	owners := definitionOwners(byOwner)
 	if rn != nil {
 		for _, k := range sortedKeys(comp) {
 			if k == "operators" || k == "subsystems" {
@@ -754,7 +779,7 @@ func (esm *ESMFile) mergeTypedMountedTemplates(kind, name string, subsystems map
 	// An entry only subsystems own is reference-only on the component's block
 	// (markSubsystemOwned), as the load writes it.
 	for _, n := range block.keys {
-		if ps, ok := byOwner[n]; !ok || ps[name] {
+		if ps, ok := byOwner[n]; !ok || ps[""] {
 			continue
 		}
 		if d, ok := block.get(n).(map[string]any); ok && !isReferenceOnly(d) {

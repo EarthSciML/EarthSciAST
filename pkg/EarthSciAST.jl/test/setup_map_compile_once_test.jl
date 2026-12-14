@@ -39,18 +39,23 @@ function _map(output_idx, ranges, expr)
     )
 end
 
-const IDX = Dict{String, Int}("X" => 5, "Y" => 4)
+const MAP_INDEX_SETS = Dict(
+    "X" => EA.IndexSet("interval"; size = 5),
+    "Y" => EA.IndexSet("interval"; size = 4),
+    "X2" => EA.IndexSet("interval"; size = 4)
+)
+const MAP_DERIVED_EXTENTS = Dict{String, Int}()
 
 # Materialize `json` both ways and return (fast, reference, hits, miss).
-function both_ways(json, env)
+function both_ways(json, env; index_sets = MAP_INDEX_SETS)
     rhs = EA.expression_from_json(json)
     fast, c = EA.Internal.counting(
-        () -> EA._materialize_setup_general_map(rhs, copy(env), nothing, IDX)
+        () -> EA._materialize_setup_general_map(rhs, copy(env), index_sets, MAP_DERIVED_EXTENTS)
     )
     hits = get(c, :setup_map_fastpath_hit, 0)
     miss = get(c, :setup_map_fastpath_miss, 0)
     ref = EA._with_compiler_plan(EA._compiler_plan(:interpreter)) do
-        EA._materialize_setup_general_map(rhs, copy(env), nothing, IDX)
+        EA._materialize_setup_general_map(rhs, copy(env), index_sets, MAP_DERIVED_EXTENTS)
     end
     return fast, ref, hits, miss
 end
@@ -121,16 +126,15 @@ const ENV0 = Dict{String, Any}("A" => A, "B" => B, "s" => 1.5, "thr" => 0.0)
             )
         )
         j = _map(["x", "y"], ["x" => "X2", "y" => "Y"], body)
-        idx = Dict{String, Int}("X2" => 4, "Y" => 4)
         rhs = EA.expression_from_json(j)
         fast, c = EA.Internal.counting(
-            () -> EA._materialize_setup_general_map(rhs, copy(ENV0), nothing, idx)
+            () -> EA._materialize_setup_general_map(rhs, copy(ENV0), MAP_INDEX_SETS, MAP_DERIVED_EXTENTS)
         )
         @test get(c, :setup_map_fastpath_hit, 0) == 1
         @test get(c, :setup_map_fastpath_miss, 0) == 0
         ref = EA._with_compiler_plan(EA._compiler_plan(:interpreter)) do
             EA._materialize_setup_general_map(
-                rhs, copy(ENV0), nothing, idx
+                rhs, copy(ENV0), MAP_INDEX_SETS, MAP_DERIVED_EXTENTS
             )
         end
         @test bitsame(fast, ref)
@@ -139,8 +143,8 @@ const ENV0 = Dict{String, Any}("A" => A, "B" => B, "s" => 1.5, "thr" => 0.0)
 
     @testset "rank-1 map" begin
         body = jop("*", jidx("A", "c", 2), "s")
-        j = _map(["c"], ["c" => "X"], body)
-        fast, ref, hits, miss = both_ways(j, ENV0)
+        j = _map(["c"], ["c" => [1, 5]], body)
+        fast, ref, hits, miss = both_ways(j, ENV0; index_sets = nothing)
         @test hits == 1 && miss == 0
         @test bitsame(fast, ref)
     end
@@ -152,7 +156,7 @@ const ENV0 = Dict{String, Any}("A" => A, "B" => B, "s" => 1.5, "thr" => 0.0)
         _, c = EA.Internal.counting() do
             EA._with_compiler_plan(EA._compiler_plan(:interpreter)) do
                 EA._materialize_setup_general_map(
-                    rhs, copy(ENV0), nothing, IDX
+                    rhs, copy(ENV0), MAP_INDEX_SETS, MAP_DERIVED_EXTENTS
                 )
             end
         end
@@ -187,11 +191,11 @@ const ENV0 = Dict{String, Any}("A" => A, "B" => B, "s" => 1.5, "thr" => 0.0)
         catch e
             e isa EA.TreeWalkError ? e.code : e
         end
-        @test code(() -> EA._materialize_setup_general_map(rhs, copy(ENV0), nothing, IDX)) ==
+        @test code(() -> EA._materialize_setup_general_map(rhs, copy(ENV0), MAP_INDEX_SETS, MAP_DERIVED_EXTENTS)) ==
             "E_TREEWALK_INEXACT_SUBSCRIPT"
         @test code(
             () -> EA._with_compiler_plan(EA._compiler_plan(:interpreter)) do
-                EA._materialize_setup_general_map(rhs, copy(ENV0), nothing, IDX)
+                EA._materialize_setup_general_map(rhs, copy(ENV0), MAP_INDEX_SETS, MAP_DERIVED_EXTENTS)
             end
         ) == "E_TREEWALK_INEXACT_SUBSCRIPT"
         # The compile-once guard finds a `/` in a NESTED node's body too, not
@@ -251,11 +255,11 @@ const ENV0 = Dict{String, Any}("A" => A, "B" => B, "s" => 1.5, "thr" => 0.0)
         j["filter"] = jop(">", "k", 1)
         rhs = EA.expression_from_json(j)
         fast = EA._materialize_setup_general_map(
-            rhs, copy(ENV0), nothing, IDX
+            rhs, copy(ENV0), MAP_INDEX_SETS, MAP_DERIVED_EXTENTS
         )
         ref = EA._with_compiler_plan(EA._compiler_plan(:interpreter)) do
             EA._materialize_setup_general_map(
-                rhs, copy(ENV0), nothing, IDX
+                rhs, copy(ENV0), MAP_INDEX_SETS, MAP_DERIVED_EXTENTS
             )
         end
         @test bitsame(fast, ref)
@@ -272,8 +276,7 @@ const ENV0 = Dict{String, Any}("A" => A, "B" => B, "s" => 1.5, "thr" => 0.0)
             rhs = EA.expression_from_json(_map(["x"], ["x" => "X"], body))
             for interp in (false, true)
                 mat() = EA._materialize_setup_general_map(
-                    rhs, copy(ENV0), nothing,
-                    IDX
+                    rhs, copy(ENV0), MAP_INDEX_SETS, MAP_DERIVED_EXTENTS
                 )
                 err = try
                     interp ?

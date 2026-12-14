@@ -1329,7 +1329,10 @@ function _merge_mounted_blocks(own, cname::String, mounts)
     blocks = OrderedDict{String, Any}()
     # Each entry records the defined operator it defines under the key it was
     # declared with, before a collision rename (esm-spec §9.6.12 "Provenance").
-    blocks["models.$cname"] = OrderedDict{String, Any}(
+    # A subsystem key can equal the component name; NUL distinguishes their
+    # rename maps and is forbidden in ESM names.
+    own_path = "\0$cname"
+    blocks["models.$own_path"] = OrderedDict{String, Any}(
         string(n) => _with_defines(string(n), d)
             for (n, d) in pairs(_is_object(own) ? own : Dict{String, Any}())
             if _raw_get(d, "match") === nothing
@@ -1340,7 +1343,11 @@ function _merge_mounted_blocks(own, cname::String, mounts)
                 if _raw_get(d, "match") === nothing
         )
     end
-    merged, rename = _merge_flat_registry(blocks)
+    rule_names = Set{String}(
+        string(n) for (n, d) in pairs(_is_object(own) ? own : Dict{String, Any}())
+            if _raw_get(d, "match") !== nothing
+    )
+    merged, rename = _merge_flat_registry(blocks; rule_names)
     for (path, sub) in mounts
         rm = get(rename, path, nothing)
         rm === nothing && continue
@@ -1349,7 +1356,7 @@ function _merge_mounted_blocks(own, cname::String, mounts)
             sub[k] = _rename_apply_refs(sub[k], rm)
         end
     end
-    rn = get(rename, cname, nothing)
+    rn = get(rename, own_path, nothing)
     own_names = Set{String}()
     if _is_object(own)
         for (n, _) in pairs(own)

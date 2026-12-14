@@ -19,7 +19,7 @@ Returns the merged registry AND the per-component rename map
 component's reference sites — `flatten` does so alongside namespacing — or the
 renamed entries become unreachable. `nothing` in ⇒ empty out.
 """
-function _merge_flat_registry(component_templates)
+function _merge_flat_registry(component_templates; rule_names = Set{String}())
     merged = OrderedDict{String, Any}()
     rename = OrderedDict{String, Dict{String, String}}()
     component_templates === nothing && return (merged, rename)
@@ -35,7 +35,9 @@ function _merge_flat_registry(component_templates)
             push!(get!(byname, name, Tuple{String, Any}[]), (path, _raw_get(block, name)))
         end
     end
-    collide = _registry_collision_names(byname)
+    collide = _registry_collision_names(byname, rule_names)
+    used_names = Set{String}(rule_names)
+    union!(used_names, (n for n in keys(byname) if n ∉ collide))
     # A colliding name's entries, callees first: each owner's entry with its
     # nested references renamed to that owner's entries, grouped by deep
     # equality; a group is one entry, named after its first owner.
@@ -45,7 +47,7 @@ function _merge_flat_registry(component_templates)
         gs = Tuple{String, Any}[]
         for (path, decl) in byname[name]
             rn = Dict{String, String}()
-            for c in _collect_apply_names!(String[], decl)
+            for c in sort!(_collect_apply_names!(String[], decl))
                 (c in collide && c != name) || continue
                 settle(c)
                 new = get(get(rename, path, Dict{String, String}()), c, nothing)
@@ -54,7 +56,16 @@ function _merge_flat_registry(component_templates)
             d = isempty(rn) ? decl : _rename_apply_refs(decl, rn)
             i = findfirst(g -> _json_equal(g[2], d), gs)
             if i === nothing
-                push!(gs, ("$path.$name", d))
+                owner = startswith(path, '\0') ? path[2:end] : path
+                base = "$owner.$name"
+                key = base
+                suffix = 2
+                while key in used_names
+                    key = "$(base)_$suffix"
+                    suffix += 1
+                end
+                push!(used_names, key)
+                push!(gs, (key, d))
                 i = length(gs)
             end
             get!(rename, path, Dict{String, String}())[name] = gs[i][1]

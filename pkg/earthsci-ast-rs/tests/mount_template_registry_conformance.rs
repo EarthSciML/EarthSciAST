@@ -478,3 +478,127 @@ fn a_subsystems_definition_stays_uncallable_after_emit() {
     let again = emit_document(&serde_json::from_str(&emitted).unwrap(), d.path()).expect("emit");
     assert_eq!(emit_esm_string(&again), emitted);
 }
+
+/// A model `name` with one state `var` (default `val`), `D(var) = -cub(var)`,
+/// importing the `match` rule `cube` from `./lib.esm` when `imports`, and
+/// mounting `subs`.
+fn cube_model(name: &str, var: &str, val: f64, imports: bool, subs: Value) -> Value {
+    let mut m = json!({
+        "variables": {var: {"type": "unknown", "units": "1", "default": val}},
+        "equations": [{
+            "lhs": {"op": "D", "args": [var], "wrt": "t"},
+            "rhs": {"op": "-", "args": [{"op": "cub", "args": [var]}]}
+        }],
+        "subsystems": subs
+    });
+    if imports {
+        m["operator_imports"] = json!([{"ref": "./lib.esm"}]);
+    }
+    json!({"esm": "2.4.0", "metadata": {"name": name}, "models": {name: m}})
+}
+
+/// The documents of the EarthSciAST #1040 cases, written to a fresh directory:
+/// the rule library `lib.esm` (`cube` matches `cub(a)`), the leaf `leaf.esm`
+/// that imports it, a `mid.esm` that imports nothing and mounts the leaf, and
+/// the given `(file, document)` pairs.
+fn write_dup_rule_case(docs: &[(&str, Value)]) -> tempfile::TempDir {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let lib = json!({
+        "esm": "2.4.0",
+        "metadata": {"name": "cube_lib"},
+        "operators": {"cube": {
+            "params": ["a"],
+            "match": {"op": "cub", "args": ["a"]},
+            "body": {"op": "*", "args": ["a", "a", "a"]}
+        }}
+    });
+    let mid = json!({
+        "esm": "2.4.0",
+        "metadata": {"name": "Mid"},
+        "models": {"Mid": {
+            "variables": {"m": {"type": "unknown", "units": "1", "default": 1.0}},
+            "equations": [{"lhs": {"op": "D", "args": ["m"], "wrt": "t"},
+                           "rhs": {"op": "-", "args": ["m"]}}],
+            "subsystems": {"Leaf": {"ref": "./leaf.esm"}}
+        }}
+    });
+    let mut all = vec![
+        ("lib.esm", lib),
+        ("leaf.esm", cube_model("Leaf", "c", 2.0, true, json!({}))),
+        ("mid.esm", mid),
+    ];
+    all.extend(docs.iter().cloned());
+    for (f, d) in all {
+        std::fs::write(tmp.path().join(f), d.to_string()).expect("write");
+    }
+    tmp
+}
+
+/// EarthSciAST #1040, esm-spec §4.7, §9.6.4 rule 1: a document that imports a
+/// rule file its DIRECT subsystem also imports. The subsystem, lowered in its
+/// own file, brings the rule's materialized, `reference_only` copy under the
+/// rule's own name; it must not replace the mounting component's callable
+/// rule, so both components' `cub` nodes lower.
+#[test]
+fn rule_imported_by_document_and_direct_subsystem_lowers_in_both() {
+    let host = cube_model(
+        "Host",
+        "y",
+        1.5,
+        true,
+        json!({"Sub": {"ref": "./leaf.esm"}}),
+    );
+    let tmp = write_dup_rule_case(&[("host.esm", host)]);
+    let file = load_path(tmp.path().join("host.esm")).expect("load");
+    let n = du(&file);
+    assert_eq!(n["Host.y"], -(1.5f64.powi(3)));
+    assert_eq!(n["Host.Sub.c"], -8.0);
+}
+
+/// EarthSciAST #1040: the same rule file imported by three documents along one
+/// mount chain, with importers above a mount that imports nothing:
+/// Top(I) -> Mid2 -> Q(I) -> Mid -> Leaf(I). Every importer's `cub` lowers.
+#[test]
+fn rule_imported_three_times_along_a_mount_chain_lowers_everywhere() {
+    let q = cube_model("Q", "q", 3.0, true, json!({"Mid": {"ref": "./mid.esm"}}));
+    let mid2 = json!({
+        "esm": "2.4.0",
+        "metadata": {"name": "Mid2"},
+        "models": {"Mid2": {
+            "variables": {"n": {"type": "unknown", "units": "1", "default": 1.0}},
+            "equations": [{"lhs": {"op": "D", "args": ["n"], "wrt": "t"},
+                           "rhs": {"op": "-", "args": ["n"]}}],
+            "subsystems": {"Q": {"ref": "./q.esm"}}
+        }}
+    });
+    let top = cube_model(
+        "Top",
+        "z",
+        0.5,
+        true,
+        json!({"Mid2": {"ref": "./mid2.esm"}}),
+    );
+    let tmp = write_dup_rule_case(&[("q.esm", q), ("mid2.esm", mid2), ("top.esm", top)]);
+    let file = load_path(tmp.path().join("top.esm")).expect("load");
+    let n = du(&file);
+    assert_eq!(n["Top.z"], -0.125);
+    assert_eq!(n["Top.Mid2.Q.q"], -27.0);
+    assert_eq!(n["Top.Mid2.Q.Mid.Leaf.c"], -8.0);
+    // Q on its own: an importer above a mount that imports nothing.
+    let file = load_path(tmp.path().join("q.esm")).expect("load");
+    let n = du(&file);
+    assert_eq!(n["Q.q"], -27.0);
+    assert_eq!(n["Q.Mid.Leaf.c"], -8.0);
+}
+
+#[test]
+fn mounted_rule_collision_keeps_owner_identity_and_renames_dependents() {
+    let file = load_path(dir("mount_shadowed_rule").join("fixture.esm")).expect("load");
+    let registry = host_registry(&file);
+    assert_eq!(registry["Host.wrap"]["body"]["name"], "Host.cube");
+    assert_eq!(registry["Host.Host.cube"]["body"], 5);
+    assert_eq!(registry["Host.Host.cube_2"]["body"], 7);
+    let n = du(&file);
+    assert_eq!(n["Host.y"], -7.0);
+    assert_eq!(n["Host.Host.c"], -13.0);
+}

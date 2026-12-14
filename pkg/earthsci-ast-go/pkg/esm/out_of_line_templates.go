@@ -1046,10 +1046,13 @@ func sameRef(a, b any) bool {
 // references a name inside it, so deduped entries need no reference rewriting.
 //
 // Mirrors the Julia reference `_registry_collision_names`.
-func registryCollisionNames(byname *orderedMap) map[string]bool {
+func registryCollisionNames(byname *orderedMap, ruleNames map[string]bool) map[string]bool {
 	collide := map[string]bool{}
 	refs := map[string]map[string]bool{}
 	for _, name := range byname.keys {
+		if ruleNames[name] {
+			collide[name] = true
+		}
 		occ, _ := byname.get(name).([]any)
 		first := occ[0].([2]any)[1]
 		seen := map[string]bool{}
