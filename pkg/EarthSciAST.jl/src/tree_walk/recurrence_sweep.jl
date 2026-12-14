@@ -113,6 +113,63 @@ function _collect_self_read_args!(out::Vector{Vector{ASTExpr}}, e::ASTExpr, name
     return out
 end
 
+# A definition whose sweep a REFERENCE carries, read as the cell term the
+# reference denotes. The build entry reads an array-valued reference standing
+# whole as its view, `faq(output_idx = o, ranges = R, expr = ref[o => o])`
+# (call.jl `_tpl_whole_view`), so a rule whose body is the whole causal sweep
+# (`phi = entraining_plume_lev(…, phi)`, its body one `faq` over `lev` whose
+# term reads `index(phi, k - 1)`) reaches the sweep with a term that is one
+# element call binding `phi` bare: the self-read sits in the template's body,
+# where the sweep cannot see it. Its term is then the element call's bound
+# body: the element's expression with each parameter, implicit parameter and
+# output index read as the call binds it (the substitution a frame makes).
+# A nested call can carry the array farther before reading it. Follow those
+# calls until the reads are visible to the sweep, keeping calls that can
+# receive the previous cells through their caller's lane bindings.
+function _recurrence_def(name::String, def::OpExpr)
+    body = def.expr_body
+    (_is_faq_op(def.op) && body !== nothing) || return def
+    (_tpl_is_call(body) && _tpl_is_elem(body::OpExpr)) || return def
+    ct = _call_table()
+    ct === nothing && return def
+    tt = (ct::_CallTable).tt
+    memo = IdDict{OpExpr, ASTExpr}()
+    views = IdDict{OpExpr, ASTExpr}()
+    function reveal(e::ASTExpr)
+        e isa OpExpr || return e
+        return get!(memo, e) do
+            if _tpl_is_call(e)
+                term = _recurrence_call_term(tt, e, name)
+                term === nothing || return reveal(_tpl_whole_views(tt, term, views))
+            end
+            return map_children(reveal, e)
+        end
+    end
+    term = reveal(body)
+    return term === body ? def : reconstruct(def; expr_body = term)
+end
+
+function _recurrence_call_term(tt::_TplTable, call::OpExpr, name::String)
+    slots = _call_array_slots(tt, call)
+    slots === nothing && return nothing
+    b = call.bindings
+    b === nothing && return nothing
+    passes_self(s) = (v = _call_arg(b, s); v isa VarExpr && v.name == name)
+    any(passes_self, slots) || return nothing
+    recurrence_self_reference_kind(name, call; templates = tt) === :indexed || return nothing
+    ib = _call_inst_body(call)
+    ib === nothing && return nothing
+    m = Dict{String, ASTExpr}()
+    for (k, v) in b
+        startswith(k, _TPL_LANE) && continue
+        m[startswith(k, _TPL_FREE) || startswith(k, _TPL_OUT) ? k : _TPL_ARG * k] = v
+    end
+    for s in _tpl_free_leaves_all(ib)
+        startswith(s, _TPL_FREE) && !haskey(m, s) && (m[s] = VarExpr(s[(ncodeunits(_TPL_FREE) + 1):end]))
+    end
+    return _tpl_subst_scoped(ib, m, IdDict{OpExpr, ASTExpr}())
+end
+
 # The recurrence axis of `name`'s definition `def` (a `faq` whose output indices
 # are `idx_names`): its self-reads decided by the validator's own rules
 # (`_recurrence_reads_verdict`, recurrence.jl), against the RESOLVED ranges the
@@ -125,6 +182,7 @@ end
 # to evaluate: an unproven read is ruled out at run time by the fail-closed
 # self-read.
 function _recurrence_axis(name::String, def::OpExpr, idx_names::Vector{String})
+    def = _recurrence_def(name, def)
     env = Dict{String, Tuple{Int, Int}}()
     ranges = _ranges_dict(def)
     for (sym, spec) in ranges
@@ -263,7 +321,7 @@ function _compile_recurrence_sweep(
                 "the body (esm-spec §4.3.1.1)"
         )
     )
-    dop = def::OpExpr
+    dop = _recurrence_def(name, def::OpExpr)
     idx_names = _output_idx_strings(dop)
     rank = length(idx_names)
     rank == length(dims) ||

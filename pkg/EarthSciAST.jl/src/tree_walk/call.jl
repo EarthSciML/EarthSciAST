@@ -678,7 +678,20 @@ function _hoist_rw(e::ASTExpr, cond::Bool, st)
             return VarExpr(_TPL_LANE * string(length(st.gathers)))
         end
         push!(st.keep, (e.args[1]::VarExpr).name)
-        return e
+        # The read stays in the body, but its subscripts are evaluated on the
+        # same paths as the read and may read array arguments themselves (an
+        # indirect read `F[edgesOnCell[i, k]]`): those reads are planned like
+        # any other, so an array read only inside a subscript is never taken
+        # for one whose every read is a lane.
+        na = nothing
+        for j in 2:length(e.args)
+            a = e.args[j]
+            r = _hoist_rw(a, cond, st)
+            r === a && continue
+            na === nothing && (na = copy(e.args))
+            na[j] = r
+        end
+        return na === nothing ? e : reconstruct(e; args = na)
     end
     if _is_faq_op(e.op)
         # A reduction's terms may be none: everything in it is conditional.
@@ -1480,17 +1493,101 @@ function _tpl_whole_views(tt::_TplTable, e::ASTExpr, memo::IdDict{OpExpr, ASTExp
     else
         r = map_children(c -> _tpl_whole_views(tt, c, memo), e)
         if _tpl_view_rank(tt, r) > 0
-            r = _tpl_whole_view(tt, r::OpExpr)
+            r = _tpl_mark_view(tt, _tpl_whole_view(tt, r::OpExpr))
         elseif _tpl_is_call(r) && _tpl_call_info(tt, (r::OpExpr).name) === nothing
             # An aggregate or makearray body: its view (above).
             v = _tpl_agg_view(tt, r::OpExpr)
-            v === nothing || (r = v)
+            v === nothing || (r = _tpl_mark_view(tt, v))
         elseif _tpl_is_call(r)
             r = _tpl_with_lanes(tt, r::OpExpr)
         end
+        r isa OpExpr && _is_faq_op(r.op) && (r = _tpl_cell_read_views(tt, r))
     end
     memo[e] = r
     return r
+end
+
+# The whole-array views `_tpl_whole_views` made, by identity.
+_tpl_views_made(tt::_TplTable) = get!(() -> IdDict{OpExpr, Nothing}(), tt.root_memos, :views_made)::IdDict{OpExpr, Nothing}
+_tpl_mark_view(tt::_TplTable, v::ASTExpr) = (v isa OpExpr && (_tpl_views_made(tt)[v] = nothing); v)
+
+# A whole-array reference standing in an elementwise position of the body of
+# a CELL `faq` (one whose every range is an output index over an index set):
+# the reference's value at the cell. Such a body is what the elementwise lift
+# writes (esm-spec §9.6.11): a reference whose mixed parameters it re-pointed
+# to a cellwise variant (`prefix(f) + 0.5 f_cell dz_cell`) still holds the
+# arrays its body reads whole in value positions, and those are operands of
+# the elementwise expression the application sits in, so each is read at the
+# cell by index-set name (§4.3.4, as `_index_array_leaves` reads the array
+# producers of a whole-array right-hand side). Its view (above) is the
+# reference's header with each array in it a producer; each such producer in
+# elementwise position is gathered at the cell's loops. Nothing else in the
+# body changes: a producer the author wrote stays as written.
+function _tpl_cell_read_views(tt::_TplTable, f::OpExpr)
+    body = f.expr_body
+    (body isa OpExpr && f.filter === nothing && f.join === nothing && f.join_gates === nothing) || return f
+    made = _tpl_views_made(tt)
+    isempty(made) && return f
+    oi = f.output_idx
+    (oi !== nothing && !isempty(oi) && all(x -> x isa AbstractString, oi) && f.ranges !== nothing) || return f
+    length(f.ranges) == length(oi) || return f
+    loops = String[String(x) for x in oi]
+    axes = String[]
+    for l in loops
+        spec = get(f.ranges, l, nothing)
+        spec isa IndexSetRef || return f
+        push!(axes, spec.from)
+    end
+    align = _usable_align(_AxisAlign(axes, Dict{String, Vector{String}}()), loops)
+    outside = IdDict{OpExpr, ASTExpr}()
+    inside = IdDict{OpExpr, ASTExpr}()
+    function walk(x::ASTExpr, in_view::Bool = false)
+        x isa OpExpr || return x
+        in_view = in_view || haskey(made, x)
+        return get!(in_view ? inside : outside, x) do
+            if in_view && _is_array_producer(x)
+                return _tpl_cell_gather(tt, x, loops, align)
+            end
+            # Model broadcasts are lowered after the template-view pass.
+            (_tpl_skel_glue(x) || (x.op == "broadcast" && _is_elementwise_node(x))) || return x
+            na = ASTExpr[walk(a, in_view) for a in x.args]
+            return all(((a, b),) -> a === b, zip(na, x.args)) ? x : reconstruct(x; args = na)
+        end
+    end
+    nb = walk(body)
+    return nb === body ? f : reconstruct(f; expr_body = nb)
+end
+
+# An anonymous producer broadcasts positionally. Extra result axes do not
+# index it, and each singleton operand axis always supplies its first cell.
+function _tpl_cell_gather(tt::_TplTable, x::OpExpr, loops::Vector{String}, align::Union{Nothing, _AxisAlign})
+    if _producer_index_sets(x) === nothing
+        ext = _tpl_positional_extents(tt, x)
+        if ext !== nothing && length(ext) <= length(loops)
+            subs = ASTExpr[ext[d] == 1 ? IntExpr(1) : VarExpr(loops[d]) for d in eachindex(ext)]
+            return OpExpr("index", ASTExpr[x, subs...])
+        end
+    end
+    return _index_wrap_producer(x, loops, align)
+end
+
+function _tpl_positional_extents(tt::_TplTable, x::OpExpr)
+    _is_faq_op(x.op) || return _argarr_extents(tt, x)
+    ranges = _ranges_dict(x)
+    ext = Int[]
+    for n in _output_idx_strings(x)
+        spec = get(ranges, n, nothing)
+        if spec isa IndexSetRef
+            size = _tpl_iset_extent(tt, spec)
+            size === nothing && return nothing
+            push!(ext, size)
+        elseif spec isa AbstractVector && length(spec) in (2, 3) && _is_const_int_range(spec)
+            push!(ext, length(_expand_int_range(spec)))
+        else
+            return nothing
+        end
+    end
+    return ext
 end
 
 # ---- Aggregate and makearray bodies: the loop header in the caller -------------------
@@ -1540,7 +1637,11 @@ function _tpl_skel(tt::_TplTable, name::AbstractString)
     info !== nothing && isempty(info.outs) && return nothing
     decl = _TemplateDecl(tt.reg[name])
     parts = Any[]
-    h = _tpl_skel_node!(tt, parts, def.closed.body, decl.body)
+    # Parts use the authored subexpressions for their bodies. Keep the typed
+    # tree parallel to that syntax: a prepared array lift can turn an operand
+    # into a faq whose term has no corresponding raw `expr` field.
+    body = _tpl_close(tt, def.name, decl, Dict{String, Any}(); lift_arrays = false).body
+    h = _tpl_skel_node!(tt, parts, body, decl.body)
     h === nothing && return nothing
     raw = tt.reg[name]
     for (k, pb) in enumerate(parts)
@@ -1668,7 +1769,48 @@ function _tpl_skel_node!(tt::_TplTable, parts, e, raw)
         end
         return _tpl_subst_scoped(h, lm, IdDict{OpExpr, ASTExpr}())
     end
+    if _tpl_skel_glue(e) && any(a -> _tpl_skel_holds_array(tt, a), e.args)
+        # An elementwise operator over arrays (`sqrt(D1x(u)^2 + D1y(u)^2)`,
+        # `prefix(f) + 0.5 f dz`): the operator stays in the header, applied
+        # elementwise to its operands as the build applies it to any array
+        # operands. An operand holding an array is read through its own
+        # skeleton; a parameter is the reference's binding itself (as a
+        # region's value is, `_TPL_RVAL`: it may be an array); a literal stays;
+        # any other operand is a scalar, one leaf (a part), broadcast.
+        ra = _raw_get(raw, "args")
+        (ra isa AbstractVector && length(ra) == length(e.args)) || return nothing
+        na = ASTExpr[]
+        for (j, a) in enumerate(e.args)
+            h = if a isa VarExpr && _tpl_is_sentinel(a.name)
+                OpExpr(_TPL_RVAL, ASTExpr[a])
+            elseif a isa NumExpr || a isa IntExpr
+                a
+            elseif _tpl_skel_holds_array(tt, a)
+                _tpl_skel_node!(tt, parts, a, ra[j])
+            else
+                _tpl_leaf!(parts, ra[j])
+            end
+            h === nothing && return nothing
+            push!(na, h)
+        end
+        return reconstruct(e; args = na)
+    end
     return nothing
+end
+
+# An elementwise operator a skeleton keeps in its header (`_tpl_skel_node!`).
+_tpl_skel_glue(e::OpExpr) =
+    e.op in _TPL_CALL_OPS && e.op != "const" && _tpl_structless(e) && isempty(_bound_symbols(e))
+
+# Whether the body node `a` holds an array a skeleton reads through its own
+# header: an array `faq`, a `makearray`, a whole-array reference, or an
+# elementwise operator over one of those.
+function _tpl_skel_holds_array(tt::_TplTable, a)
+    a isa OpExpr || return false
+    _is_faq_op(a.op) && return a.output_idx !== nothing && !isempty(a.output_idx)
+    a.op == "makearray" && return true
+    _tpl_is_call(a) && return !_tpl_is_elem(a) && !_tpl_scalar_call(tt, a)
+    return _tpl_skel_glue(a) && any(x -> _tpl_skel_holds_array(tt, x), a.args)
 end
 
 # Each sentinel of `call`'s template mapped to its binding at `call` (an
