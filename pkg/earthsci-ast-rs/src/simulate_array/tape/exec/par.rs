@@ -335,6 +335,8 @@ pub(super) fn split_ways(fs: &FusedSpec, ways: usize) -> usize {
     }
     match (&fs.reduce, scan_row(fs)) {
         (Some(_), Some(_)) => 1,
+        // A fold over the trailing axes runs on one thread.
+        (Some(r), None) if r.trail != 1 => 1,
         // Every worker folds whole cells, so the split needs only enough
         // cells per worker to own whole cache lines, while the work is all
         // of the group's elements.

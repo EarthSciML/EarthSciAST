@@ -59,6 +59,17 @@ const MIN_CHUNK_GATHER_ROW: usize = 12;
 const SHORT_CHUNK_GATHER_ROW: usize = 32;
 const LIGHT_GROUP_OPS: usize = 8;
 
+/// The most elements per output cell of a fold over trailing axes that a
+/// fused group absorbs. Each cell's fold is a chain of dependent kernel
+/// calls; short chains of neighbouring cells overlap, while a long one
+/// runs at the kernel's latency, slower than storing the source and folding
+/// it with the standalone `Reduce`, which interleaves cells.
+const MAX_FUSED_TRAIL: usize = 64;
+
+/// The largest box (in elements) a [`ChunkGather`] is ever read whole
+/// ([`ChunkGather::whole`]): 256 KiB of scratch.
+const WHOLE_READ_MAX_ELEMS: usize = 1 << 15;
+
 /// Maximum simultaneously open groups (oldest is flushed beyond this).
 const MAX_OPEN_GROUPS: usize = 4;
 
@@ -153,6 +164,7 @@ struct ReduceTail {
     init: f64,
     out: SlotId,
     n_inner: usize,
+    trail: usize,
 }
 
 /// Operand resolved for group membership (pre-commit description).
@@ -192,8 +204,10 @@ impl GBuilder {
     }
 
     /// Absorb `Reduce { src, axes, .. }` at instruction `ix` when it folds the
-    /// LEADING axes of this group's box and reads a value only this group
-    /// computes and nothing else reads — so the value never has to be stored.
+    /// LEADING axes of this group's box, or its TRAILING axes, and reads a
+    /// value only this group computes and nothing else reads — so the value
+    /// never has to be stored. A trailing fold is taken only by a group with
+    /// no scan, and only over at most [`MAX_FUSED_TRAIL`] elements per cell.
     /// Returns `false` (group untouched) otherwise.
     fn try_absorb_reduce(&mut self, ix: u32, ins: &Instr, readers: &[SmallVec<[u32; 4]>]) -> bool {
         let Instr::Reduce {
@@ -218,11 +232,30 @@ impl GBuilder {
             || self.reduce.is_some()
             || *src_shape != self.shape
             || axes.is_empty()
-            || axes.iter().enumerate().any(|(k, &a)| a as usize != k)
             || readers[*src as usize].iter().any(|&r| r != ix)
         {
             return false;
         }
+        let nd = src_shape.len();
+        let k = axes.len();
+        let leading = axes.iter().enumerate().all(|(j, &a)| a as usize == j);
+        let trailing = axes
+            .iter()
+            .enumerate()
+            .all(|(j, &a)| a as usize == nd - k + j)
+            && !self.micro.iter().any(|m| matches!(m, MicroOp::Scan { .. }));
+        let (n_inner, trail) = if leading {
+            (src_shape[k..].iter().product::<usize>().max(1), 1)
+        } else if trailing
+            && (1..=MAX_FUSED_TRAIL).contains(&src_shape[nd - k..].iter().product::<usize>())
+        {
+            (
+                src_shape[..nd - k].iter().product::<usize>().max(1),
+                src_shape[nd - k..].iter().product::<usize>(),
+            )
+        } else {
+            return false;
+        };
         let Some(&MRef::Reg(ssa)) = self.val_of.get(src) else {
             return false;
         };
@@ -231,7 +264,8 @@ impl GBuilder {
             op: *op,
             init: *init,
             out: *out,
-            n_inner: src_shape[axes.len()..].iter().product::<usize>().max(1),
+            n_inner,
+            trail,
         });
         self.members.insert(ix);
         self.member_instrs.push(ix);
@@ -659,7 +693,9 @@ fn gather_fold(plan: &GatherPlan, out_shape: &[usize]) -> Option<GatherFold> {
     if foldable_plan(plan) {
         Some(GatherFold::Chunk(rm_strides(&plan.src_shape), 0))
     } else {
-        match broadcast_fold(plan) {
+        // A chunk read walks any per-axis strides, so a transposing plan
+        // folds here too.
+        match plan_geometry(plan) {
             Some(ShiftedGeom::Segs { strides, base, .. }) => Some(GatherFold::Chunk(strides, base)),
             _ => None,
         }
@@ -840,10 +876,18 @@ fn linear_fold(plan: &GatherPlan) -> Option<ShiftedGeom> {
 /// `e[j]` over a `window × output` box: constant along each run, one source
 /// element per run.
 fn broadcast_fold(plan: &GatherPlan) -> Option<ShiftedGeom> {
-    if plan.shape.is_empty() || plan.shape.contains(&0) || plan.src_shape.len() > 16 {
+    if plan.perm.iter().enumerate().any(|(i, &p)| p != i) {
         return None;
     }
-    if plan.perm.iter().enumerate().any(|(i, &p)| p != i) {
+    plan_geometry(plan)
+}
+
+/// A plan's per-output-axis source strides over a row-major source — the
+/// mapped axes in the plan's permutation, exactly as `exec_gather` permutes
+/// them, broadcast axes at stride 0 — with its fixed axes' offset and its
+/// copy segments: what a [`ChunkGather`] reads, transposed or not.
+fn plan_geometry(plan: &GatherPlan) -> Option<ShiftedGeom> {
+    if plan.shape.is_empty() || plan.shape.contains(&0) || plan.src_shape.len() > 16 {
         return None;
     }
     let sstr = rm_strides(&plan.src_shape);
@@ -2447,6 +2491,15 @@ fn flush_one(g: GBuilder, fx: &mut FuseCtx) {
             }
         }
     }
+    // A box too large for the cache is read a chunk at a time whatever its
+    // rows: read whole, it would be written to memory and read back.
+    if n_elems > WHOLE_READ_MAX_ELEMS {
+        for inp in inputs.iter_mut() {
+            if let Some(g) = inp.gather.as_deref_mut() {
+                g.whole = false;
+            }
+        }
+    }
     for op in &micro {
         *fx.sink.micro_hist.entry(mop_label(op)).or_insert(0) += n_elems;
     }
@@ -2467,13 +2520,15 @@ fn flush_one(g: GBuilder, fx: &mut FuseCtx) {
             init: r.init,
             out: r.out,
             n_inner: r.n_inner,
+            trail: r.trail,
         }
     });
     let schedule = build_schedule(&shape, &new_segs);
     let interleave = reduce.as_ref().and_then(|r| {
         const MAX_INTERLEAVED: usize = 16;
         let n_pos = n_elems / r.n_inner;
-        if !(2..=MAX_INTERLEAVED).contains(&n_pos)
+        if r.trail != 1
+            || !(2..=MAX_INTERLEAVED).contains(&n_pos)
             || schedule.n_runs != n_pos
             || micro.iter().any(|m| matches!(m, MicroOp::Scan { .. }))
         {
@@ -2717,7 +2772,9 @@ fn fuse_section(fx: &mut FuseCtx, range: std::ops::Range<usize>) {
                         .last()
                         .is_none_or(|&l| l < MIN_CHUNK_GATHER_ROW),
                     base,
-                };
+                    offsets: None,
+                }
+                .with_offsets();
                 open[gi].add_chunk_gather(i as u32, *src, g, &plan_ref.src_shape, *out);
                 i += 1;
                 continue;
@@ -3259,6 +3316,7 @@ mod chunk_gather_own_columns_tests {
             shape: SmallVec::from_slice(&[2, 6]),
             whole: false,
             base,
+            offsets: None,
         }
     }
 

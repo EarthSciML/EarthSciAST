@@ -2314,6 +2314,115 @@ fn ab_dense_contraction_folds_its_product() {
     );
 }
 
+/// A contraction nested inside an elementwise `faq` — `dc[i, k] = c[i, k] *
+/// Σ_{g, h} nu[k, g, h] w[i, g, h]` — folds the TRAILING axes of its
+/// promoted box: the group computing the product absorbs that fold too, so
+/// the product never materializes, and the result is the interpreter's bit
+/// for bit.
+#[test]
+fn ab_nested_contraction_folds_trailing_axes() {
+    let (ni, nk, ng, nh) = (13i64, 5i64, 7i64, 3i64);
+    let rng = |n: i64| json!([1, n]);
+    let lhs = |v: &str| {
+        json!({"op": "faq", "args": [], "output_idx": ["i", "k"],
+               "expr": {"op": "D", "args": [ix(v, vec![json!("i"), json!("k")])], "wrt": "t"},
+               "ranges": {"i": rng(ni), "k": rng(nk)}})
+    };
+    let inner = json!({"op": "faq", "args": [], "output_idx": [], "reduce": "+",
+        "ranges": {"g": rng(ng), "h": rng(nh)},
+        "expr": {"op": "*", "args": [
+            ix("nu", vec![json!("k"), json!("g"), json!("h")]),
+            ix("w", vec![json!("i"), json!("g"), json!("h")])]}});
+    let doc = json!({
+        "esm": "2.0.0",
+        "metadata": {"name": "tape_nested_contraction"},
+        "models": {"M": {
+            "variables": {
+                "c": {"type": "unknown", "shape": ["i", "k"]},
+                "w": {"type": "unknown", "shape": ["i", "g", "h"]},
+                "nu": {"type": "unknown", "shape": ["k", "g", "h"]}
+            },
+            "equations": [
+                {"lhs": "nu", "rhs": {"op": "faq", "args": [], "output_idx": ["k", "g", "h"],
+                    "ranges": {"k": rng(nk), "g": rng(ng), "h": rng(nh)},
+                    "expr": {"op": "sin", "args": [{"op": "*", "args": ["k", "g", 0.3, "h"]}]}}},
+                {"lhs": lhs("c"), "rhs": {"op": "faq", "args": [], "output_idx": ["i", "k"],
+                    "ranges": {"i": rng(ni), "k": rng(nk)},
+                    "expr": {"op": "*", "args": [
+                        ix("c", vec![json!("i"), json!("k")]), inner]}}},
+                {"lhs": {"op": "faq", "args": [], "output_idx": ["i", "g", "h"],
+                         "expr": {"op": "D", "args": [
+                             ix("w", vec![json!("i"), json!("g"), json!("h")])], "wrt": "t"},
+                         "ranges": {"i": rng(ni), "g": rng(ng), "h": rng(nh)}},
+                 "rhs": {"op": "faq", "args": [], "output_idx": ["i", "g", "h"],
+                         "ranges": {"i": rng(ni), "g": rng(ng), "h": rng(nh)},
+                         "expr": {"op": "*", "args": [-0.1,
+                             ix("w", vec![json!("i"), json!("g"), json!("h")])]}}}
+            ]
+        }}
+    });
+    let prog = ab_check(doc, -2.0, 2.0);
+    assert!(
+        prog.fused.iter().any(|f| f
+            .reduce
+            .as_ref()
+            .is_some_and(|r| r.trail == (ng * nh) as usize)),
+        "the product's group folds the contraction's trailing axes"
+    );
+}
+
+/// A transposed read `m[k, i]` over an `[i, k]` box folds into the group
+/// that consumes it as a chunk gather with the source's strides in output
+/// order, instead of materializing the transposed copy.
+#[test]
+fn ab_transposed_read_folds_as_chunk_gather() {
+    let (ni, nk) = (11i64, 6i64);
+    let rng = |n: i64| json!([1, n]);
+    let ik = || vec![json!("i"), json!("k")];
+    let doc = json!({
+        "esm": "2.0.0",
+        "metadata": {"name": "tape_transposed_read"},
+        "models": {"M": {
+            "variables": {
+                "c": {"type": "unknown", "shape": ["i", "k"]},
+                "s": {"type": "unknown", "shape": ["k", "i"]},
+                "m": {"type": "unknown", "shape": ["k", "i"]}
+            },
+            "equations": [
+                {"lhs": "m", "rhs": {"op": "faq", "args": [], "output_idx": ["k", "i"],
+                    "ranges": {"k": rng(nk), "i": rng(ni)},
+                    "expr": {"op": "exp", "args": [
+                        ix("s", vec![json!("k"), json!("i")])]}}},
+                {"lhs": {"op": "faq", "args": [], "output_idx": ["i", "k"],
+                         "expr": {"op": "D", "args": [ix("c", ik())], "wrt": "t"},
+                         "ranges": {"i": rng(ni), "k": rng(nk)}},
+                 "rhs": {"op": "faq", "args": [], "output_idx": ["i", "k"],
+                         "ranges": {"i": rng(ni), "k": rng(nk)},
+                         "expr": {"op": "*", "args": [ix("c", ik()),
+                             ix("m", vec![json!("k"), json!("i")])]}}},
+                {"lhs": {"op": "faq", "args": [], "output_idx": ["k", "i"],
+                         "expr": {"op": "D", "args": [
+                             ix("s", vec![json!("k"), json!("i")])], "wrt": "t"},
+                         "ranges": {"k": rng(nk), "i": rng(ni)}},
+                 "rhs": {"op": "faq", "args": [], "output_idx": ["k", "i"],
+                         "ranges": {"k": rng(nk), "i": rng(ni)},
+                         "expr": {"op": "*", "args": [-0.2,
+                             ix("s", vec![json!("k"), json!("i")])]}}}
+            ]
+        }}
+    });
+    let prog = ab_check(doc, -1.0, 1.0);
+    assert!(
+        prog.fused.iter().flat_map(|f| &f.inputs).any(|inp| {
+            inp.gather.as_deref().is_some_and(|g| {
+                let st: Vec<i64> = g.strides.iter().copied().filter(|&s| s != 0).collect();
+                st.windows(2).any(|w| w[0] < w[1])
+            })
+        }),
+        "the transposed read is a folded chunk gather"
+    );
+}
+
 /// A declared observed whose whole body is a `makearray` (the boundary-
 /// dispatch stencil shape every discretization template expands to), plus a
 /// wholesale ELEMENTWISE observed combining a state array with a taped

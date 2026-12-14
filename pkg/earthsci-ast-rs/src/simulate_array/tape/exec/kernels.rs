@@ -1715,19 +1715,24 @@ mod tests {
                 strides,
                 shape: shape.clone(),
                 whole: false,
+                offsets: None,
             };
             let n: usize = shape.iter().product();
             let src: Vec<f64> = (0..4 * n).map(|k| k as f64 + 0.25).collect();
             let want: Vec<f64> = (0..n)
                 .map(|f| g.src_offset(f).map_or(0.0, |o| src[o as usize]))
                 .collect();
-            for (at, c) in [(0, n), (1, n - 1), (n / 3, n / 2), (n - 1, 1), (2, 3)] {
-                if c == 0 || at + c > n {
-                    continue;
+            // Read row by row and, where it applies, through the inner
+            // offsets.
+            for g in [g.clone(), g.with_offsets()] {
+                for (at, c) in [(0, n), (1, n - 1), (n / 3, n / 2), (n - 1, 1), (2, 3)] {
+                    if c == 0 || at + c > n {
+                        continue;
+                    }
+                    let mut got = vec![f64::NAN; c];
+                    unsafe { g.fill(src.as_ptr(), at, c, got.as_mut_ptr()) };
+                    assert_eq!(got, want[at..at + c], "{g:?} window {at}+{c}");
                 }
-                let mut got = vec![f64::NAN; c];
-                unsafe { g.fill(src.as_ptr(), at, c, got.as_mut_ptr()) };
-                assert_eq!(got, want[at..at + c], "{g:?} window {at}+{c}");
             }
         }
     }
