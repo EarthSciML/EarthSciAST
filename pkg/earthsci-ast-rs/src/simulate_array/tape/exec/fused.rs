@@ -1637,8 +1637,7 @@ pub(in crate::simulate_array::tape) fn fold_fused_op(fs: &FusedSpec) -> Option<u
 /// Whether a group's absorbed reduction writes every accumulator cell before
 /// reading it (see [`fold_chunk`] and [`fold_chunk_trail`]), so nothing
 /// seeds it: the group visits at least one leading position, or it folds
-/// trailing axes (whose cells all start inside the box, and such a group
-/// runs whole).
+/// trailing axes within windows of whole output cells.
 pub(super) fn seeds_itself(fs: &FusedSpec) -> bool {
     fs.reduce.as_ref().is_some_and(|r| {
         r.trail != 1 || r.n_inner > 0 && fs.shape.iter().product::<usize>() >= r.n_inner

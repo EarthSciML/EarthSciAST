@@ -69,7 +69,7 @@ mod par;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod par_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
-pub(super) use par::force_split;
+pub(super) use par::{force_split, split_ways as fused_split_ways};
 #[cfg(not(target_arch = "wasm32"))]
 mod plan;
 #[cfg(not(target_arch = "wasm32"))]
