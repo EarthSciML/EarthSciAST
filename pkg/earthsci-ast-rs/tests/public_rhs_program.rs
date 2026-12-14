@@ -999,3 +999,80 @@ fn an_interpreter_program_may_read_all_of_its_state() {
     let prog = program(&reads_one_of_three(3, 4), Compiler::Interpreter);
     assert_eq!(prog.state_reads(), None);
 }
+
+/// `x` reads the first element of a field held at its initial value.
+fn reads_held_field(field: &str, members: &[&str]) -> serde_json::Value {
+    json!({
+        "esm": "2.0.0",
+        "metadata": {"name": "reads_held_field"},
+        "index_sets": {"cells": {"kind": "categorical", "members": members}},
+        "models": {"M": {
+            "variables": {
+                "x": {"type": "unknown", "units": "1", "default": 1.0},
+                (field): {"type": "unknown", "units": "1", "shape": ["cells"], "default": 2.0}
+            },
+            "equations": [{
+                "lhs": {"op": "D", "args": ["x"], "wrt": "t"},
+                "rhs": idx1(field, json!(1))
+            }]
+        }}
+    })
+}
+
+#[test]
+fn state_reads_skips_empty_state_blocks() {
+    let prog = program(&reads_held_field("z", &[]), Compiler::Native);
+    assert_eq!(prog.n_states(), 1);
+    assert_eq!(prog.state_reads(), Some(vec![]));
+    assert_eq!(
+        eval(&prog, &[1.0], &[], 0.0, &prog.default_forcing()),
+        [0.0]
+    );
+}
+
+#[test]
+fn native_keep_unwritten_preserves_caller_rows_through_conversions() {
+    // Fields named before x put the internal flat state in a different
+    // order than u and du, which always put scalars first.
+    for field in ["a", "z"] {
+        let doc = reads_held_field(field, &["left", "right"]);
+        let prog = program(&doc, Compiler::Native);
+        assert_eq!(prog.state_reads(), (field == "z").then_some(vec![(1, 2)]));
+        let forcing = prog.default_forcing();
+        let mut ws = prog.new_workspace();
+        let mut du = [0.0, 7.0, 8.0];
+        ws.set_keep_unwritten(true);
+        prog.eval_into(&[1.0, 2.0, 3.0], &[], &[], 0.0, &forcing, &mut du, &mut ws)
+            .unwrap();
+        assert_eq!(du, [2.0, 7.0, 8.0]);
+
+        let mut doc = doc;
+        doc["domain"] = json!({"element_type": "Float32"});
+        let prog = program(&doc, Compiler::Native);
+        let forcing = prog.default_forcing();
+        let mut ws = prog.new_workspace();
+        let mut du = [0.0f32, 7.0, 8.0];
+        ws.set_keep_unwritten(true);
+        prog.eval_into(&[1.0, 2.0, 3.0], &[], &[], 0.0, &forcing, &mut du, &mut ws)
+            .unwrap();
+        assert_eq!(du, [2.0, 7.0, 8.0]);
+
+        let mut du_f64 = [0.0f64, 7.0, 8.0];
+        prog.eval_into(
+            &[1.0, 2.0, 3.0],
+            &[],
+            &[],
+            0.0,
+            &forcing,
+            &mut du_f64,
+            &mut ws,
+        )
+        .unwrap();
+        assert_eq!(du_f64, [2.0, 7.0, 8.0]);
+
+        ws.set_keep_unwritten(false);
+        prog.eval_into(&[1.0, 3.0, 4.0], &[], &[], 0.0, &forcing, &mut du, &mut ws)
+            .unwrap();
+        assert_eq!(du, [3.0, 0.0, 0.0]);
+    }
+}
