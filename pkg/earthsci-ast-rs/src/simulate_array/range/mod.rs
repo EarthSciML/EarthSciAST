@@ -42,7 +42,7 @@ pub use lanes::{LaneInputs, LaneProgram};
 use model::ProgramModel;
 pub use tile::TileProgram;
 
-use super::tape::{CallInputs, ForcingView, TapeCtx, TapeProgram, run_tape_inputs};
+use super::tape::{CallInputs, ForcingView, TapeCtx, TapeProgram, ZeroDy, run_tape_inputs};
 use super::{ArrayCompiled, RhsCall, RhsScratch, RhsStats, evaluate_rhs_with_scratch};
 use crate::flatten::{FlattenedSystem, TermOrigin};
 use crate::precision::{Precision, PrecisionSource, StateScalar, precision_source};
@@ -1659,7 +1659,11 @@ impl RhsProgram {
                 // zero ([`RhsWorkspace::set_keep_unwritten`]) is spared the
                 // zeroing, which on a program carrying a large model's whole
                 // state vector touches all of it on every call.
-                let zero_dy = !(*keep_unwritten && inner.identity);
+                let zero_dy = if *keep_unwritten && inner.identity {
+                    ZeroDy::Unsure
+                } else {
+                    ZeroDy::Unwritten
+                };
                 run_tape_inputs(ctx, &inputs, dy, zero_dy);
             }
             WsExec::Lanes { .. } => unreachable!("a whole-domain workspace runs one program"),

@@ -21,7 +21,7 @@ use crate::diagnostic::codes;
 use crate::simulate::SimulateError;
 use crate::simulate_array::tape::{
     CallInputs, DeclinedTape, ForcingView, TapeCtx, TapeProgram, TileAxisDom, TileLowering,
-    TileObserved, TilePiece, run_tape_inputs,
+    TileObserved, TilePiece, ZeroDy, run_tape_inputs,
 };
 use crate::simulate_array::vectorized::lhs_constant_shifts;
 use crate::simulate_array::{AlgebraicRule, ArrayCompiled, RhsRule, VarShape};
@@ -131,7 +131,7 @@ impl TileProgram {
             t,
             declared: &inner.declared,
         };
-        run_tape_inputs(ctx, &inputs, du, false);
+        run_tape_inputs(ctx, &inputs, du, ZeroDy::None);
         ws.ingress = ingress;
         tape_fault(scope, ctx)
     }

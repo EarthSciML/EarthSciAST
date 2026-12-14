@@ -15,6 +15,9 @@ pub(in crate::simulate_array::tape) struct DyPlacement {
     /// The `[start, end)` ranges below `written_end` that no `DyWrite` is
     /// certain to write.
     gaps: Vec<(usize, usize)>,
+    /// The `[start, end)` ranges that a `DyWrite` may write on some calls
+    /// but is not certain to write on every call (a conditional region's).
+    unsure: Vec<(usize, usize)>,
     /// One past the last position some `DyWrite` is certain to write.
     written_end: usize,
     /// The shortest `dy` a call may pass: one past the last position a
@@ -30,24 +33,17 @@ pub(in crate::simulate_array::tape) struct DyPlacement {
 
 impl DyPlacement {
     pub(super) fn of(prog: &TapeProgram, guarded: &[bool]) -> Self {
-        let written = certain_writes(prog, guarded);
-        let mut gaps = Vec::new();
-        let mut k = 0;
-        while k < written.len() {
-            if written[k] {
-                k += 1;
-                continue;
-            }
-            let start = k;
-            while k < written.len() && !written[k] {
-                k += 1;
-            }
-            gaps.push((start, k));
-        }
+        let written = dy_writes(prog, guarded, true);
+        let gaps = runs(written.len(), |k| !written[k]);
+        let maybe = dy_writes(prog, guarded, false);
+        let unsure = runs(maybe.len(), |k| {
+            maybe[k] && !written.get(k).copied().unwrap_or(false)
+        });
         let (home, home_end) = dy_homes(prog, guarded);
         let home_quiet = quiet_homes(prog, &home);
         DyPlacement {
             gaps,
+            unsure,
             written_end: written.len(),
             min_len: written.len().max(home_end),
             home,
@@ -66,6 +62,34 @@ impl DyPlacement {
         let tail = (n > self.written_end).then_some((self.written_end, n));
         self.gaps.iter().copied().chain(tail)
     }
+
+    /// The ranges some `DyWrite` may write on one call and not on the next:
+    /// a caller that keeps the rows no rule writes as it holds them still
+    /// zeroes these on every call, so a row a conditional write left behind
+    /// does not outlive the call that wrote it.
+    pub(in crate::simulate_array::tape) fn unsure_ranges(
+        &self,
+    ) -> impl Iterator<Item = (usize, usize)> + '_ {
+        self.unsure.iter().copied()
+    }
+}
+
+/// The maximal runs `[start, end)` of `0..n` where `pick` holds.
+fn runs(n: usize, pick: impl Fn(usize) -> bool) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut k = 0;
+    while k < n {
+        if !pick(k) {
+            k += 1;
+            continue;
+        }
+        let start = k;
+        while k < n && pick(k) {
+            k += 1;
+        }
+        out.push((start, k));
+    }
+    out
 }
 
 /// Mark `p` in `written`, growing it as needed.
@@ -81,12 +105,19 @@ fn mark(written: &mut Vec<bool>, p: usize) {
 /// section's leading [`TapeProgram::n_rhs`] instructions (the output-only
 /// tail after them is skipped while exports are off) outside any conditional
 /// region (`guarded`: a `JmpIfZero` branch or a sweep body may not run).
-fn certain_writes(prog: &TapeProgram, guarded: &[bool]) -> Vec<bool> {
+///
+/// With `certain` false, every position any `DyWrite` of the CONTINUOUS
+/// section may write, conditional ones included.
+fn dy_writes(prog: &TapeProgram, guarded: &[bool], certain: bool) -> Vec<bool> {
     let cont = prog.section_range(Cadence::Continuous);
-    let every_call = cont.start..cont.end.min(cont.start + prog.n_rhs as usize);
+    let every_call = if certain {
+        cont.start..cont.end.min(cont.start + prog.n_rhs as usize)
+    } else {
+        cont
+    };
     let mut written = Vec::new();
     for pc in every_call {
-        if guarded[pc] {
+        if certain && guarded[pc] {
             continue;
         }
         let write = match &prog.instrs[pc] {

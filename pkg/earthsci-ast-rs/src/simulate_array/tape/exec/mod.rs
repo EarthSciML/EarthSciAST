@@ -1008,7 +1008,7 @@ pub(in crate::simulate_array) fn run_tape_call(
         t,
         declared,
     };
-    run_tape_inputs(ctx, &inputs, dy, true);
+    run_tape_inputs(ctx, &inputs, dy, ZeroDy::Unwritten);
     stats.taped_rules += ctx.exec.n_taped;
 }
 
@@ -1028,15 +1028,28 @@ pub(in crate::simulate_array) struct CallInputs<'a> {
     pub(in crate::simulate_array) declared: &'a HashSet<String>,
 }
 
-/// [`run_tape_call`]'s body. With `zero_dy` the elements of `dy` no rule
-/// writes are zeroed first; without it they are left as the caller holds them,
-/// which is what a range-restricted program promises (API_SPEC §5.8: only the
-/// owned rows of the written variables are touched).
+/// Which elements of `dy` a call zeroes before the rules write it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(in crate::simulate_array) enum ZeroDy {
+    /// Every element no rule is certain to write.
+    Unwritten,
+    /// Only those a conditional write may write on some calls: the caller
+    /// keeps every row no rule writes zero itself
+    /// ([`crate::RhsWorkspace::set_keep_unwritten`]).
+    Unsure,
+    /// None: they are left as the caller holds them, which is what a
+    /// range-restricted program promises (API_SPEC §5.8: only the owned rows
+    /// of the written variables are touched).
+    None,
+}
+
+/// [`run_tape_call`]'s body; `zero_dy` says which elements of `dy` it zeroes
+/// first ([`ZeroDy`]).
 pub(in crate::simulate_array) fn run_tape_inputs(
     ctx: &mut TapeCtx,
     inputs: &CallInputs,
     dy: &mut [f64],
-    zero_dy: bool,
+    zero_dy: ZeroDy,
 ) {
     let &CallInputs {
         state,
@@ -1100,10 +1113,18 @@ pub(in crate::simulate_array) fn run_tape_inputs(
         prep.dy.min_len
     );
     // Zero what no rule writes; every other element is overwritten below.
-    if zero_dy {
-        for (a, b) in prep.dy.zero_ranges(dy.len()) {
-            dy[a..b].fill(0.0);
+    match zero_dy {
+        ZeroDy::Unwritten => {
+            for (a, b) in prep.dy.zero_ranges(dy.len()) {
+                dy[a..b].fill(0.0);
+            }
         }
+        ZeroDy::Unsure => {
+            for (a, b) in prep.dy.unsure_ranges() {
+                dy[a..b].fill(0.0);
+            }
+        }
+        ZeroDy::None => {}
     }
     // Refill the row-major state mirror: one strided pass per mirrored
     // variable block (column-major flat -> row-major at the same offset).

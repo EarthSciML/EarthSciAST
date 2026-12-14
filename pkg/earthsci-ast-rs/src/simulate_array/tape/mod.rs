@@ -115,7 +115,7 @@ pub use crate::problem::CompilerRewrites;
 #[cfg(test)]
 pub(crate) use exec::section_primes;
 pub(in crate::simulate_array) use exec::{
-    CallInputs, ForcingView, TapeCtx, run_tape_call, run_tape_inputs,
+    CallInputs, ForcingView, TapeCtx, ZeroDy, run_tape_call, run_tape_inputs,
 };
 #[cfg(feature = "xla")]
 pub(crate) use exec::{forcing_len, load_forcing_slot};
