@@ -206,3 +206,84 @@ class TestFlattenClosesJoinNames:
 
     def test_flattened_registry(self):
         assert _flat(_p(self.case, "fixture.esm")) == _golden(self.case, "flattened_registry.esm")
+
+
+def _cube_model(name: str, var: str, val: float, imports: bool, subs: dict) -> dict:
+    m: dict = {
+        "variables": {var: {"type": "unknown", "units": "1", "default": val}},
+        "equations": [
+            {
+                "lhs": {"op": "D", "args": [var], "wrt": "t"},
+                "rhs": {"op": "-", "args": [{"op": "cub", "args": [var]}]},
+            }
+        ],
+        "subsystems": subs,
+    }
+    if imports:
+        m["operator_imports"] = [{"ref": "./lib.esm"}]
+    return {"esm": "2.4.0", "metadata": {"name": name}, "models": {name: m}}
+
+
+def _plain_model(name: str, var: str, subs: dict) -> dict:
+    return {
+        "esm": "2.4.0",
+        "metadata": {"name": name},
+        "models": {
+            name: {
+                "variables": {var: {"type": "unknown", "units": "1", "default": 1.0}},
+                "equations": [
+                    {
+                        "lhs": {"op": "D", "args": [var], "wrt": "t"},
+                        "rhs": {"op": "-", "args": [var]},
+                    }
+                ],
+                "subsystems": subs,
+            }
+        },
+    }
+
+
+class TestRuleImportedAlongMountChain:
+    """esm-spec §4.7, §9.6.4 rule 1, EarthSciAST #1040: a subsystem lowered in
+    its own file brings the materialized, ``reference_only`` copy of a rule it
+    imported under the rule's own name; it must not replace the mounting
+    component's callable rule from the same file."""
+
+    @pytest.fixture
+    def case_dir(self, tmp_path):
+        docs = {
+            "lib.esm": {
+                "esm": "2.4.0",
+                "metadata": {"name": "cube_lib"},
+                "operators": {
+                    "cube": {
+                        "params": ["a"],
+                        "match": {"op": "cub", "args": ["a"]},
+                        "body": {"op": "*", "args": ["a", "a", "a"]},
+                    }
+                },
+            },
+            "leaf.esm": _cube_model("Leaf", "c", 2.0, True, {}),
+            "host.esm": _cube_model("Host", "y", 1.5, True, {"Sub": {"ref": "./leaf.esm"}}),
+            "mid.esm": _plain_model("Mid", "m", {"Leaf": {"ref": "./leaf.esm"}}),
+            "q.esm": _cube_model("Q", "q", 3.0, True, {"Mid": {"ref": "./mid.esm"}}),
+            "mid2.esm": _plain_model("Mid2", "n", {"Q": {"ref": "./q.esm"}}),
+            "top.esm": _cube_model("Top", "z", 0.5, True, {"Mid2": {"ref": "./mid2.esm"}}),
+        }
+        for f, d in docs.items():
+            (tmp_path / f).write_text(json.dumps(d), encoding="utf-8")
+        return tmp_path
+
+    def test_document_and_direct_subsystem(self, case_dir):
+        du = _du(str(case_dir / "host.esm"))
+        assert du["Host.y"] == -(1.5**3)
+        assert du["Host.Sub.c"] == -8.0
+
+    def test_three_importers_along_a_chain(self, case_dir):
+        du = _du(str(case_dir / "q.esm"))
+        assert du["Q.q"] == -27.0
+        assert du["Q.Mid.Leaf.c"] == -8.0
+        du = _du(str(case_dir / "top.esm"))
+        assert du["Top.z"] == -0.125
+        assert du["Top.Mid2.Q.q"] == -27.0
+        assert du["Top.Mid2.Q.Mid.Leaf.c"] == -8.0

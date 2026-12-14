@@ -2413,6 +2413,57 @@ def _rename_outside_mounts(node: dict, rn: dict[str, str]) -> None:
         _rename_outside_mounts(sub, rn)
 
 
+def _rename_rule_shadowing_entries(
+    merged: dict[str, Any],
+    rename: dict[str, dict[str, str]],
+    own: Any,
+    blocks: list[tuple[str, Any]],
+    cname: str,
+) -> dict[str, Any]:
+    """esm-spec §4.7, §9.6.4 rule 1 (EarthSciAST #1040): a merged match-less
+    entry a subsystem brought under the name of one of ``own``'s ``match``
+    rules is a different definition (the subsystem's materialized,
+    ``reference_only`` copy of the same rule, §9.6.4 rule 5). Kept under that
+    name it would replace the rule in the mounting component's block, so the
+    rule would never fire at the component's own positions. It is renamed
+    ``<first owner path>.<name>``, as a registry collision is, and every
+    owner's renames (and the merged bodies' references to it) follow, in
+    ``rename`` in place. Mirrors the Julia ``_rename_rule_shadowing_entries!``."""
+    rules = (
+        {str(n) for n, d in own.items() if _is_object(d) and d.get("match") is not None}
+        if _is_object(own)
+        else set()
+    )
+    if not any(k in rules for k in merged):
+        return merged
+
+    def mname(p: str, n: str) -> str:
+        return (rename.get(p) or {}).get(n, n)
+
+    taken = set(merged) | rules
+    rn: dict[str, str] = {}
+    for k in merged:
+        if k not in rules:
+            continue
+        owner = next(
+            (p for p, b in blocks[1:] if any(mname(p, str(n)) == k for n in b)),
+            cname,
+        )
+        new = f"{owner}.{k}"
+        i = 2
+        while new in taken:
+            new = f"{owner}.{k}_{i}"
+            i += 1
+        taken.add(new)
+        rn[k] = new
+    for p, b in blocks[1:]:
+        for n in b:
+            new = rn.get(mname(p, str(n)))
+            if new is not None:
+                rename.setdefault(p, {})[str(n)] = new
+    return {rn.get(k, k): _rename_apply_refs(d, rn) for k, d in merged.items()}
+
+
 def _merge_mounted_blocks(
     own: Any, cname: str, mounts: list[tuple[str, dict]]
 ) -> tuple[dict[str, Any], dict[str, str] | None, list[frozenset[str]]]:
@@ -2436,6 +2487,7 @@ def _merge_mounted_blocks(
     for path, sub in mounts:
         blocks.append((path, _defined(_matchless(sub.get("operators")))))
     merged, rename = _merge_flat_registry(blocks)
+    merged = _rename_rule_shadowing_entries(merged, rename, own, blocks, cname)
     owned = [
         frozenset((rename.get(path) or {}).get(str(n), str(n)) for n in blk)
         for (path, blk) in blocks[1:]

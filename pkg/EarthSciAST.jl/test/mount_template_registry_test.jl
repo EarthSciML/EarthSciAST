@@ -99,4 +99,52 @@ end
         @test n["Host.Sub.Deep.h"] == -(2 * 0.5^3)
         @test n["Host.Bare.g"] == -(3.0^3)
     end
+    @testset "a rule imported along a mount chain lowers at every importer (#1040)" begin
+        # esm-spec §4.7, §9.6.4 rule 1, EarthSciAST #1040: a subsystem lowered
+        # in its own file brings the materialized, `reference_only` copy of a
+        # rule it imported under the rule's own name; it must not replace the
+        # mounting component's callable rule of the same file.
+        dir = mktempdir()
+        cube_model(name, var, val, imports, subs) = begin
+            m = Dict{String, Any}(
+                "variables" => Dict(var => Dict("type" => "unknown", "units" => "1", "default" => val)),
+                "equations" => [Dict(
+                    "lhs" => Dict("op" => "D", "args" => [var], "wrt" => "t"),
+                    "rhs" => Dict("op" => "-", "args" => [Dict("op" => "cub", "args" => [var])]))],
+                "subsystems" => subs)
+            imports && (m["operator_imports"] = [Dict("ref" => "./lib.esm")])
+            Dict("esm" => "2.4.0", "metadata" => Dict("name" => name), "models" => Dict(name => m))
+        end
+        plain_model(name, var, subs) = Dict("esm" => "2.4.0", "metadata" => Dict("name" => name),
+            "models" => Dict(name => Dict(
+                "variables" => Dict(var => Dict("type" => "unknown", "units" => "1", "default" => 1.0)),
+                "equations" => [Dict("lhs" => Dict("op" => "D", "args" => [var], "wrt" => "t"),
+                    "rhs" => Dict("op" => "-", "args" => [var]))],
+                "subsystems" => subs)))
+        lib = Dict("esm" => "2.4.0", "metadata" => Dict("name" => "cube_lib"),
+            "operators" => Dict("cube" => Dict("params" => ["a"],
+                "match" => Dict("op" => "cub", "args" => ["a"]),
+                "body" => Dict("op" => "*", "args" => ["a", "a", "a"]))))
+        docs = Dict(
+            "lib.esm" => lib,
+            "leaf.esm" => cube_model("Leaf", "c", 2.0, true, Dict()),
+            "host.esm" => cube_model("Host", "y", 1.5, true, Dict("Sub" => Dict("ref" => "./leaf.esm"))),
+            "mid.esm" => plain_model("Mid", "m", Dict("Leaf" => Dict("ref" => "./leaf.esm"))),
+            "q.esm" => cube_model("Q", "q", 3.0, true, Dict("Mid" => Dict("ref" => "./mid.esm"))),
+            "mid2.esm" => plain_model("Mid2", "n", Dict("Q" => Dict("ref" => "./q.esm"))),
+            "top.esm" => cube_model("Top", "z", 0.5, true, Dict("Mid2" => Dict("ref" => "./mid2.esm"))))
+        for (f, d) in docs
+            write(joinpath(dir, f), JSON3.write(d))
+        end
+        n = _mtr_du(EarthSciAST.load_path(joinpath(dir, "host.esm")))
+        @test n["Host.y"] == -(1.5^3)
+        @test n["Host.Sub.c"] == -8.0
+        n = _mtr_du(EarthSciAST.load_path(joinpath(dir, "q.esm")))
+        @test n["Q.q"] == -27.0
+        @test n["Q.Mid.Leaf.c"] == -8.0
+        n = _mtr_du(EarthSciAST.load_path(joinpath(dir, "top.esm")))
+        @test n["Top.z"] == -0.125
+        @test n["Top.Mid2.Q.q"] == -27.0
+        @test n["Top.Mid2.Q.Mid.Leaf.c"] == -8.0
+    end
 end

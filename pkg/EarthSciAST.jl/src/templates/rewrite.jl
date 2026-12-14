@@ -1325,6 +1325,60 @@ function _with_defines(name::String, decl)
     return nd
 end
 
+# esm-spec §4.7, §9.6.4 rule 1 (EarthSciAST #1040): a merged match-less entry
+# a subsystem brought under the name of one of `own`'s `match` rules is a
+# different definition (the subsystem's materialized, `reference_only` copy of
+# the same rule, §9.6.4 rule 5). Kept under that name it would replace the rule
+# in the mounting component's block, so the rule would never fire at the
+# component's own positions. It is renamed `<first owner path>.<name>`, as a
+# registry collision is, and every owner's renames (and the merged bodies'
+# references to it) follow. Mirrors the Rust `rename_rule_shadowing_entries`.
+function _rename_rule_shadowing_entries!(merged, rename, own, cname::String, mounts)
+    rules = Set{String}()
+    if _is_object(own)
+        for (n, d) in pairs(own)
+            _raw_get(d, "match") === nothing || push!(rules, string(n))
+        end
+    end
+    any(k -> k in rules, keys(merged)) || return merged
+    mname(p, n) = get(get(rename, p, Dict{String, String}()), n, n)
+    taken = Set{String}(keys(merged))
+    union!(taken, rules)
+    rn = Dict{String, String}()
+    for k in keys(merged)
+        k in rules || continue
+        owner = cname
+        for (path, sub) in mounts
+            if any(((n, d),) -> _raw_get(d, "match") === nothing && mname(path, string(n)) == k,
+                   pairs(_raw_get(sub, "operators")))
+                owner = path
+                break
+            end
+        end
+        new = "$owner.$k"
+        i = 2
+        while new in taken
+            new = "$owner.$(k)_$i"
+            i += 1
+        end
+        push!(taken, new)
+        rn[k] = new
+    end
+    for (path, sub) in mounts
+        for (n, d) in pairs(_raw_get(sub, "operators"))
+            _raw_get(d, "match") === nothing || continue
+            new = get(rn, mname(path, string(n)), nothing)
+            new === nothing && continue
+            get!(rename, path, Dict{String, String}())[string(n)] = new
+        end
+    end
+    out = OrderedDict{String, Any}()
+    for (k, d) in merged
+        out[get(rn, k, k)] = _rename_apply_refs(d, rn)
+    end
+    return out
+end
+
 function _merge_mounted_blocks(own, cname::String, mounts)
     blocks = OrderedDict{String, Any}()
     # Each entry records the defined operator it defines under the key it was
@@ -1341,6 +1395,7 @@ function _merge_mounted_blocks(own, cname::String, mounts)
         )
     end
     merged, rename = _merge_flat_registry(blocks)
+    merged = _rename_rule_shadowing_entries!(merged, rename, own, cname, mounts)
     for (path, sub) in mounts
         rm = get(rename, path, nothing)
         rm === nothing && continue

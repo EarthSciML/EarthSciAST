@@ -144,6 +144,78 @@ pub(crate) fn with_defines(name: &str, decl: &Value) -> Value {
 /// component's own.
 pub(crate) type Owners = HashMap<String, Vec<String>>;
 
+/// esm-spec §4.7, §9.6.4 rule 1 (EarthSciAST #1040): a merged match-less
+/// entry a subsystem brought under the name of one of `comp`'s own `match`
+/// rules is a different definition (the subsystem's materialized copy of the
+/// same rule, `reference_only` once its file was lowered, §9.6.4 rule 5). Kept
+/// under that name it would REPLACE the rule in `comp`'s block, so the rule
+/// would never fire at `comp`'s own positions (`unlowered_operator`). Such an
+/// entry is renamed `<first owner path>.<name>`, as a registry collision is,
+/// and every owner's renames (and the merged bodies' references to it) follow,
+/// so each importer of the rule file gets its rule. Mirrors the Julia
+/// reference `_rename_rule_shadowing_entries!`.
+fn rename_rule_shadowing_entries(
+    merged: Map<String, Value>,
+    rename: &mut RegistryRenames,
+    own: &Map<String, Value>,
+    blocks: &[(String, Map<String, Value>)],
+    cname: &str,
+) -> Map<String, Value> {
+    let rules: std::collections::HashSet<&str> = own
+        .iter()
+        .filter(|(_, d)| d.get("match").is_some())
+        .map(|(n, _)| n.as_str())
+        .collect();
+    if !merged.keys().any(|k| rules.contains(k.as_str())) {
+        return merged;
+    }
+    let merged_name = |rename: &RegistryRenames, p: &str, n: &str| -> String {
+        rename
+            .get(p)
+            .and_then(|m| m.get(n))
+            .cloned()
+            .unwrap_or_else(|| n.to_string())
+    };
+    let mut taken: std::collections::HashSet<String> =
+        merged.keys().chain(own.keys()).cloned().collect();
+    let mut rn: HashMap<String, String> = HashMap::new();
+    for k in merged.keys().filter(|k| rules.contains(k.as_str())) {
+        let owner = blocks
+            .iter()
+            .filter(|(p, _)| p != cname)
+            .find(|(p, b)| b.keys().any(|n| merged_name(rename, p, n) == *k))
+            .map_or(cname, |(p, _)| p.as_str());
+        let mut new = format!("{owner}.{k}");
+        let mut i = 2;
+        while taken.contains(&new) {
+            new = format!("{owner}.{k}_{i}");
+            i += 1;
+        }
+        taken.insert(new.clone());
+        rn.insert(k.clone(), new);
+    }
+    for (p, b) in blocks {
+        if p == cname {
+            continue;
+        }
+        for n in b.keys() {
+            if let Some(new) = rn.get(&merged_name(rename, p, n)) {
+                rename
+                    .entry(p.clone())
+                    .or_default()
+                    .insert(n.clone(), new.clone());
+            }
+        }
+    }
+    merged
+        .into_iter()
+        .map(|(k, mut d)| {
+            rename_apply_refs(&mut d, &rn);
+            (rn.get(&k).cloned().unwrap_or(k), d)
+        })
+        .collect()
+}
+
 /// Merge into the component `comp`'s `operators` block the template
 /// definitions that models mounted as its subsystems (esm-spec §4.7) brought
 /// with them (esm-spec §9.6.4 rule 1). Each mounted block joins `comp`'s by
@@ -202,7 +274,8 @@ pub(crate) fn hoist_mounted_templates(comp: &mut Map<String, Value>, cname: &str
             .unwrap_or_default();
         blocks.push((p, block));
     }
-    let (merged, rename) = merge_flat_registry(&blocks);
+    let (merged, mut rename) = merge_flat_registry(&blocks);
+    let merged = rename_rule_shadowing_entries(merged, &mut rename, &own, &blocks, cname);
     // The owners of each merged entry, under its merged name: `""` for
     // `comp` itself, the subsystem path below `comp` for a mounted block.
     let mut owners = Owners::new();

@@ -5457,7 +5457,12 @@ special-case older versions to recover Option A matching. Motivation and measure
    mounted twice, at `Sub1` and `Sub2`, brings one copy of each of its definitions, not
    one per mount: its free name `k` denotes `Sub1.k` at a reference inside `Sub1` and
    `Sub2.k` at one inside `Sub2`. Different definitions under one name still collide and
-   are renamed by rule 7. (A binding that still expands — rule 2 says it SHOULD NOT
+   are renamed by rule 7. A mounted entry also collides with a `match` rule of the mounting
+   component that has its name: the typical case is a rule file both import, which a mounted
+   leaf brings as the rule's materialized, `reference_only` copy. The rule stays the
+   component's, under its own name, so it still fires at the component's own positions; the
+   mounted entry is renamed `<owner path>.<name>` (its first owner's path) as rule 7 renames
+   a collision, its owners' references following (EarthSciAST #1040). (A binding that still expands — rule 2 says it SHOULD NOT
    — keeps with each expansion the provenance §9.6.11 "Applications" requires.)
    Definition references survive
    load; downstream code MAY recognise them (that is the point), but MUST give them the
