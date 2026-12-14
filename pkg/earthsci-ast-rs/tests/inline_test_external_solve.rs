@@ -99,13 +99,13 @@ fn analytic(log: Arc<Mutex<Vec<Seen>>>) -> Arc<ExternalSolve> {
         let u: Vec<f64> = time.iter().map(|t| u0 * (-k * t).exp()).collect();
         log.lock().unwrap().push(Seen {
             model: req.model_name.to_owned(),
-            test_id: req.test_id.to_owned(),
+            test_id: req.run.id().to_owned(),
             k,
             u0,
             tspan: req.prob.tspan(),
             saveat: time.clone(),
         });
-        solution_from_states(req.prob, req.opts, time, vec![u]).map_err(|e| e.to_string())
+        solution_from_states(req.prob, req.opts, time, vec![u]).map_err(|e| e.to_string().into())
     })
 }
 
@@ -117,7 +117,7 @@ fn via_solve(calls: Arc<Mutex<usize>>) -> Arc<ExternalSolve> {
         let sol = solve(req.prob, req.opts).map_err(|e| e.to_string())?;
         let n = req.prob.state_variable_names().len();
         solution_from_states(req.prob, req.opts, sol.time, sol.state[..n].to_vec())
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string().into())
     })
 }
 
@@ -184,7 +184,7 @@ fn the_callback_result_is_what_the_assertions_judge() {
     let frozen: Arc<ExternalSolve> = Arc::new(|req: &ExternalSolveRequest<'_>| {
         let time = req.opts.saveat.clone().unwrap_or_default();
         let u = vec![7.0; time.len()];
-        solution_from_states(req.prob, req.opts, time, vec![u]).map_err(|e| e.to_string())
+        solution_from_states(req.prob, req.opts, time, vec![u]).map_err(|e| e.to_string().into())
     });
     let results = run(&file, Some(frozen));
     assert_eq!(results.len(), 4);
@@ -211,7 +211,7 @@ fn assertions_outside_the_span_are_refused_even_with_matching_samples() {
     let extra_samples: Arc<ExternalSolve> = Arc::new(|req: &ExternalSolveRequest<'_>| {
         assert_eq!(req.opts.saveat.as_deref(), Some(&[0.5][..]));
         solution_from_states(req.prob, req.opts, vec![-1.0, 0.5, 2.0], vec![vec![1.0; 3]])
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string().into())
     });
 
     for external in [None, Some(extra_samples)] {
@@ -231,7 +231,7 @@ fn assertions_outside_the_span_are_refused_even_with_matching_samples() {
 fn a_callback_error_fails_every_assertion_of_its_test() {
     let file = load_string(&decay_doc().to_string()).expect("doc loads");
     let failing: Arc<ExternalSolve> = Arc::new(|req: &ExternalSolveRequest<'_>| {
-        Err(format!("no integrator for {}", req.test_id))
+        Err(format!("no integrator for {}", req.run.id()).into())
     });
     let results = run(&file, Some(failing));
     assert_eq!(results.len(), 4);
@@ -400,4 +400,69 @@ fn solution_from_states_refuses_a_trajectory_of_the_wrong_shape() {
     let file = load_string(&decay_doc().to_string()).expect("doc loads");
     let prob = problem(&file, (0.0, 1.0));
     let _ = solution_from_states(&prob, &tight(), vec![0.0, 1.0], vec![]);
+}
+
+/// `run_analyses` hands each run of an analysis to the same callback, saved
+/// on the 101-point output grid, with the run's sweep values bound; a
+/// `Failed` run under a sweep is a hole, a `Refused` one fails the analysis.
+#[test]
+fn analyses_run_through_the_callback_on_the_output_grid() {
+    use earthsci_ast::{
+        AnalysisReport, ExternalRun, ExternalSolveError, InlineAnalysisOptions, PlotData,
+        run_analyses,
+    };
+    let mut doc = decay_doc();
+    let model = &mut doc["models"]["M"];
+    model.as_object_mut().unwrap().remove("tests");
+    model["analyses"] = json!([{
+        "id": "sweep",
+        "initial_state": {"u": 2.0},
+        "time_span": {"start": 0.0, "end": 1.0},
+        "parameter_sweep": {"type": "cartesian", "dimensions": [
+            {"parameter": "k", "values": [1.0, 3.0, 2.0]}
+        ]},
+        "plots": [{"id": "end", "type": "line", "x": {"variable": "k"}, "y": {"variable": "twice"}}]
+    }]);
+    let file = load_string(&doc.to_string()).expect("doc loads");
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let inner = analytic(log.clone());
+    let hook: Arc<ExternalSolve> = Arc::new(move |req: &ExternalSolveRequest<'_>| {
+        let ExternalRun::Analysis { index, .. } = req.run else {
+            panic!("not an analysis run");
+        };
+        if index == 2 {
+            return Err(ExternalSolveError::Failed("diverged".into()));
+        }
+        inner(req)
+    });
+    let reports = run_analyses(&file, &*hook, &InlineAnalysisOptions::default());
+    let [AnalysisReport::Result(r)] = &reports[..] else {
+        panic!("{reports:?}");
+    };
+    assert_eq!(r.failures, [2]);
+    let seen = log.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    assert_eq!(seen[0].saveat, r.times);
+    assert_eq!(r.times.len(), 101);
+    assert_eq!((seen[0].k, seen[1].k), (1.0, 3.0));
+    assert_eq!(seen[0].u0, 2.0);
+    let Some(PlotData::Series { series }) = &r.plots[0].data else {
+        panic!("{:?}", r.plots[0]);
+    };
+    assert_eq!(
+        series[0].y,
+        [
+            Some(4.0 * (-1.0f64).exp()),
+            Some(4.0 * (-3.0f64).exp()),
+            None
+        ]
+    );
+
+    let refusing: Arc<ExternalSolve> =
+        Arc::new(|_: &ExternalSolveRequest<'_>| Err(ExternalSolveError::Refused("no plan".into())));
+    let reports = run_analyses(&file, &*refusing, &InlineAnalysisOptions::default());
+    let [AnalysisReport::Error(e)] = &reports[..] else {
+        panic!("{reports:?}");
+    };
+    assert!(e.error.contains("no plan"), "{e:?}");
 }

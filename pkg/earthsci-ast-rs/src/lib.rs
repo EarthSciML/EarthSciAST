@@ -185,6 +185,11 @@ pub mod simulate_array;
 // there.
 #[cfg(feature = "solve")]
 pub(crate) mod inline_tests;
+// §6.7 inline analyses: sweeps, the output grid, reductions and plot data,
+// over the inline-test runner's build and readout, with the integration
+// supplied by the caller.
+#[cfg(feature = "solve")]
+pub(crate) mod inline_analyses;
 /// Core of the INLINE-TEST conformance adapter (CONFORMANCE_SPEC §5.45), on
 /// the same terms as [`compiler_agreement_adapter`]: in the library so a test
 /// drives the binary's exact code path, and hidden from the published rustdoc
@@ -401,11 +406,17 @@ pub use migration::get_supported_migration_targets;
 pub use compile_error::CompileError;
 
 #[cfg(feature = "solve")]
+pub use inline_analyses::{
+    AnalysisError, AnalysisReport, AnalysisResult, AnalysisRun, FieldSlice, FieldSnapshot,
+    HeatmapAxis, HeatmapValue, InlineAnalysisOptions, PlotData, PlotResult, PlotSeriesData,
+    RunStatus, SweepAxes, SweepAxis, run_analyses,
+};
+#[cfg(feature = "solve")]
 pub use inline_tests::{
-    AssertionResult, ExternalSolve, ExternalSolveRequest, InlineTestOptions, check_assertion,
-    ephemeral_injected_file, evaluate_cellwise, evaluate_cellwise_with_operators, field_reduce,
-    resolve_tolerance, run_inline_tests, run_inline_tests_paths, run_inline_tests_with_options,
-    state_cells,
+    AssertionResult, ExternalRun, ExternalSolve, ExternalSolveError, ExternalSolveRequest,
+    InlineTestOptions, check_assertion, ephemeral_injected_file, evaluate_cellwise,
+    evaluate_cellwise_with_operators, field_reduce, resolve_tolerance, run_inline_tests,
+    run_inline_tests_paths, run_inline_tests_with_options, state_cells,
 };
 pub use simulate::{
     Alg, DEFAULT_ABSTOL, DEFAULT_RELTOL, Flow, IntegratorPrecision, Progress, ProgressFn,

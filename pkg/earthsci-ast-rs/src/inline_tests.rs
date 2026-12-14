@@ -109,7 +109,7 @@ use crate::provider::BuildProviderFactory;
 ///
 /// `flat` holds `file` flattened, filled by the first call that needs it, so
 /// a test's parameter and initial-condition maps share one flatten.
-fn scope_to_component(
+pub(crate) fn scope_to_component(
     overrides: Option<&HashMap<String, InlineValue>>,
     model_name: &str,
     file: &EsmFile,
@@ -683,7 +683,7 @@ pub fn check_assertion(actual: f64, expected: f64, rtol: f64, atol: f64) -> bool
 
 /// Index of the saved output time matching `t` to within
 /// `1e-9 · max(1, |t|)`; `Err` when the trajectory holds no such sample.
-fn time_index(times: &[f64], t: f64) -> Result<usize, String> {
+pub(crate) fn time_index(times: &[f64], t: f64) -> Result<usize, String> {
     let mut best: Option<(usize, f64)> = None;
     for (i, &tv) in times.iter().enumerate() {
         let d = (tv - t).abs();
@@ -1029,15 +1029,15 @@ fn is_build_field(file: &EsmFile, owner: &str, variable: &str) -> bool {
 ///
 /// `prob` is `None` only when the build failed, and then no assertion is
 /// evaluated: every one reports the build failure.
-struct BuildView<'a> {
-    file: &'a EsmFile,
+pub(crate) struct BuildView<'a> {
+    pub(crate) file: &'a EsmFile,
     prob: Option<&'a EsmProblem>,
     /// [`EsmProblem::static_observeds`], computed on first demand.
     static_observeds: OnceCell<Option<HashSet<String>>>,
 }
 
 impl<'a> BuildView<'a> {
-    fn new(file: &'a EsmFile, prob: Option<&'a EsmProblem>) -> Self {
+    pub(crate) fn new(file: &'a EsmFile, prob: Option<&'a EsmProblem>) -> Self {
         BuildView {
             file,
             prob,
@@ -1083,7 +1083,7 @@ impl<'a> BuildView<'a> {
     /// declared `shape` when it declares a non-empty one, else, for a variable
     /// declared with NO `shape` (never one declared `shape: []`, which is a
     /// scalar by declaration), the axes the build gave it.
-    fn effective(&self, owner: &str, variable: &str) -> Option<Vec<String>> {
+    pub(crate) fn effective(&self, owner: &str, variable: &str) -> Option<Vec<String>> {
         match declared_shape(self.file, owner, variable)? {
             Some(shape) if !shape.is_empty() => Some(shape),
             Some(_) => None,
@@ -1415,6 +1415,233 @@ fn assertion_targets(assertion: &crate::types::ModelTestAssertion) -> Vec<String
     }
 }
 
+/// The variable a §6.6.3 `variable` names, resolved for reading: the component
+/// that owns it, its local name there, and the factor a coupling scales it by
+/// when it is an input bound to another component's variable.
+pub(crate) struct ReadTarget {
+    /// The component path that owns the variable.
+    pub(crate) owner: String,
+    /// The variable's name in [`Self::owner`] (an element name keeps its
+    /// `[i]` suffix).
+    pub(crate) variable: String,
+    scale: f64,
+    through_binding: bool,
+    scoped: bool,
+    spellings: Vec<String>,
+}
+
+/// Where a scalar's value at each saved time comes from.
+pub(crate) enum ScalarSource {
+    /// A trajectory row, times a factor.
+    Row(usize, f64),
+    /// A value the build materialized, the same at every time.
+    Value(f64),
+}
+
+impl ScalarSource {
+    /// The value at saved time `ti` of `sol`.
+    pub(crate) fn at(&self, sol: &Solution, ti: usize) -> f64 {
+        match self {
+            ScalarSource::Row(row, scale) => scale * sol.state[*row][ti],
+            ScalarSource::Value(v) => *v,
+        }
+    }
+}
+
+/// Where a field's cells come from: trajectory rows, or a field the build
+/// materialized. Cells are 1-based index tuples in lexicographic order.
+pub(crate) struct FieldSource {
+    pub(crate) cells: Vec<Vec<i64>>,
+    values: FieldValues,
+}
+
+enum FieldValues {
+    Rows(Vec<usize>, f64),
+    Fixed(Vec<f64>),
+}
+
+impl FieldSource {
+    /// The field at saved time `ti` of `sol`, one value per cell.
+    pub(crate) fn at(&self, sol: &Solution, ti: usize) -> Vec<f64> {
+        match &self.values {
+            FieldValues::Rows(rows, scale) => {
+                rows.iter().map(|r| scale * sol.state[*r][ti]).collect()
+            }
+            FieldValues::Fixed(v) => v.clone(),
+        }
+    }
+}
+
+/// What reading a variable off one run needs: the trajectory, the build's
+/// materialized fields, and what the build knows of the variables. Shared by
+/// the assertions of a test and the plots of an analysis
+/// (`crate::inline_analyses`).
+pub(crate) struct Readout<'a> {
+    pub(crate) sol: &'a Solution,
+    /// The component the names are written in.
+    pub(crate) model_name: &'a str,
+    pub(crate) index_sets: &'a HashMap<String, IndexSet>,
+    pub(crate) insp: &'a BuildInspection,
+    pub(crate) view: &'a BuildView<'a>,
+}
+
+/// Resolve `name`, as written in the component `model_name`, for reading
+/// ([`ReadTarget`]).
+pub(crate) fn read_target(view: &BuildView<'_>, model_name: &str, name: &str) -> ReadTarget {
+    let file = view.file;
+    // A scoped `variable` reads the component it names (schema
+    // `Assertion.variable`); every lookup below runs against that owner.
+    let (owner, asserted) = resolve_asserted_name(file, model_name, name);
+    // An input a coupling substituted away (`Box.T`, which a `param_to_var`
+    // binds to `Col.T`) is no variable of the build: it reads the variable
+    // bound in its place, scaled by the entry's factor. An element name
+    // (`Box.T[2]`) reads the same element of it.
+    let (stem, cell_suffix) = match parse_cell_name(asserted) {
+        Some((stem, _)) => (stem, &asserted[stem.len()..]),
+        None => (asserted, ""),
+    };
+    let (owner, variable, scale) = match view.bound_source(&owner, stem) {
+        Some((source_owner, source, factor)) => {
+            (source_owner, format!("{source}{cell_suffix}"), Some(factor))
+        }
+        None => (owner, asserted.to_string(), None),
+    };
+    // A scoped name is read ONLY under a spelling the component it names can
+    // own; the bare-name fallbacks that serve an unscoped assertion would reach
+    // a same-named row of another component
+    // (`tests/conformance/scoped_assertion_variable/fixtures/shadowed_dynamic_field.esm`).
+    let scoped = owner != model_name;
+    let spellings = owner_spellings(file, &owner);
+    ReadTarget {
+        owner,
+        variable,
+        scale: scale.unwrap_or(1.0),
+        through_binding: scale.is_some(),
+        scoped,
+        spellings,
+    }
+}
+
+impl Readout<'_> {
+    /// Resolve `name` as written in [`Self::model_name`].
+    pub(crate) fn target(&self, name: &str) -> ReadTarget {
+        read_target(self.view, self.model_name, name)
+    }
+
+    // An input a coupling substituted away (`Box.T`, which a `param_to_var`
+    // binds to `Col.T`) is no variable of the build: it reads the variable
+    // bound in its place, scaled by the entry's factor. An element name
+    // (`Box.T[2]`) reads the same element of it.
+
+    /// The scalar `target` (`name` as written, for messages).
+    pub(crate) fn scalar(&self, target: &ReadTarget, name: &str) -> Result<ScalarSource, String> {
+        let sol = self.sol;
+        let file = self.view.file;
+        let (model_name, variable) = (target.owner.as_str(), target.variable.as_str());
+        let slot = if target.scoped {
+            scoped_scalar_slot(
+                &sol.state_variable_names,
+                &target.spellings,
+                variable,
+                &sol.metadata.merged_variable_renames,
+            )
+        } else {
+            scalar_slot(
+                &sol.state_variable_names,
+                variable,
+                model_name,
+                &sol.metadata.merged_variable_renames,
+            )
+        };
+        if let Some(slot) = slot {
+            return Ok(ScalarSource::Row(slot, target.scale));
+        }
+        // No trajectory row: a STATE-FREE SCALAR OBSERVED, read from the
+        // fields the build materialized — the 0-D twin of the array branch
+        // below, and the answer for a document with nothing to integrate at
+        // all (an ingesting one, whose whole content IS its build-time
+        // observed graph: `solve` legitimately refuses it and the trajectory
+        // carries no rows).
+        if let Some(value) = scalar_observed(
+            file,
+            model_name,
+            variable,
+            self.insp,
+            target.through_binding,
+        ) {
+            return Ok(ScalarSource::Value(target.scale * value));
+        }
+        // An ELEMENT name (`u[2]`) of a STATE-FREE array observed: one cell of
+        // the field the build materialized. (A state-dependent one is answered
+        // above, from the rows `observed_requests` asked for.)
+        if let Some(value) = parse_cell_name(variable).and_then(|(stem, cell)| {
+            element_of_build_field(
+                file,
+                model_name,
+                stem,
+                &cell,
+                self.insp,
+                target.through_binding,
+            )
+        }) {
+            return Ok(ScalarSource::Value(target.scale * value));
+        }
+        // A variable declared without a `shape` that the build evaluates over
+        // a grid (a pointwise lift, esm-spec §10.5) has no scalar value: say
+        // so, rather than that it does not exist (§6.6.3: a pointwise
+        // assertion on a field names one element or selects with
+        // `coords`/`reduce`). Only a variable DECLARED unshaped is blamed on
+        // the lift: a declared array is a field by its own declaration.
+        if let Some(lifted) = self.view.lifted(model_name, variable) {
+            return Err(format!(
+                "'{name}' is evaluated over [{}] by a pointwise lift (esm-spec §10.5), so a \
+                 pointwise assertion must name one element of it ('{name}[1]') or select a \
+                 scalar with `coords` or `reduce` (§6.6.3, §6.6.5)",
+                lifted.join(", "),
+            ));
+        }
+        Err(format!(
+            "scalar state or state-free scalar observed '{name}' not found \
+             (the build materialized neither)"
+        ))
+    }
+
+    /// The field `target` (`name` as written, for messages): its state rows,
+    /// else a state-free array observed the build materialized.
+    pub(crate) fn field(&self, target: &ReadTarget, name: &str) -> Result<FieldSource, String> {
+        let names = &self.sol.state_variable_names;
+        let (model_name, variable) = (target.owner.as_str(), target.variable.as_str());
+        let cells = if target.scoped {
+            scoped_state_cells(names, &target.spellings, variable)
+        } else {
+            state_cells(names, variable, model_name)
+        };
+        if !cells.is_empty() {
+            let (cells, rows) = cells.into_iter().unzip();
+            return Ok(FieldSource {
+                cells,
+                values: FieldValues::Rows(rows, target.scale),
+            });
+        }
+        // No ODE slots: try a state-free ARRAY OBSERVED (a rule output
+        // asserted directly, §6.6.5).
+        let (mut field, cells) = observed_field(
+            model_name,
+            variable,
+            self.insp,
+            self.index_sets,
+            self.view,
+            target.through_binding,
+        )
+        .ok_or_else(|| format!("array state '{name}' has no cells in var_map"))?;
+        field.iter_mut().for_each(|x| *x *= target.scale);
+        Ok(FieldSource {
+            cells,
+            values: FieldValues::Fixed(field),
+        })
+    }
+}
+
 /// Evaluate one assertion against a solved trajectory; `Err` carries the
 /// reason text (recorded verbatim into the result's `message`). The document
 /// is `view.file`.
@@ -1445,94 +1672,21 @@ fn eval_assertion(
     // The asserting component's registry: the references the assertion's
     // own expressions (an analytic `reference`) make resolve against it.
     let operators = component_registry(file, model_name);
-    // A scoped `variable` reads the component it names (schema
-    // `Assertion.variable`); every lookup below runs against that owner.
-    let (owner, asserted) = resolve_asserted_name(file, model_name, &assertion.variable);
-    // An input a coupling substituted away (`Box.T`, which a `param_to_var`
-    // binds to `Col.T`) is no variable of the build: it reads the variable
-    // bound in its place, scaled by the entry's factor. An element name
-    // (`Box.T[2]`) reads the same element of it.
-    let (stem, cell_suffix) = match parse_cell_name(asserted) {
-        Some((stem, _)) => (stem, &asserted[stem.len()..]),
-        None => (asserted, ""),
+    let readout = Readout {
+        sol,
+        model_name,
+        index_sets,
+        insp,
+        view,
     };
-    let (owner, variable, scale) = match view.bound_source(&owner, stem) {
-        Some((source_owner, source, factor)) => {
-            (source_owner, format!("{source}{cell_suffix}"), Some(factor))
-        }
-        None => (owner, asserted.to_string(), None),
-    };
-    let through_binding = scale.is_some();
-    let scale = scale.unwrap_or(1.0);
-    let variable = variable.as_str();
-    // A scoped name is read ONLY under a spelling the component it names can
-    // own; the bare-name fallbacks that serve an unscoped assertion would reach
-    // a same-named row of another component (`tests/conformance/
-    // scoped_assertion_variable/fixtures/shadowed_dynamic_field.esm`).
-    let scoped = owner != model_name;
-    let spellings = owner_spellings(file, &owner);
-    let model_name = owner.as_str();
+    let target = readout.target(&assertion.variable);
     if assertion.coords.is_some() && assertion.reduce.is_some() {
         return Err("`coords` and `reduce` are mutually exclusive".to_string());
     }
     if assertion.coords.is_none() && assertion.reduce.is_none() {
-        let slot = if scoped {
-            scoped_scalar_slot(
-                &sol.state_variable_names,
-                &spellings,
-                variable,
-                &sol.metadata.merged_variable_renames,
-            )
-        } else {
-            scalar_slot(
-                &sol.state_variable_names,
-                variable,
-                model_name,
-                &sol.metadata.merged_variable_renames,
-            )
-        };
-        if let Some(slot) = slot {
-            return Ok(scale * sol.state[slot][ti]);
-        }
-        // No trajectory row: a STATE-FREE SCALAR OBSERVED, read from the
-        // fields the build materialized — the 0-D twin of the array branch
-        // below, and the answer for a document with nothing to integrate at
-        // all (an ingesting one, whose whole content IS its build-time
-        // observed graph: `solve` legitimately refuses it and the trajectory
-        // carries no rows).
-        if let Some(value) = scalar_observed(file, model_name, variable, insp, through_binding) {
-            return Ok(scale * value);
-        }
-        // An ELEMENT name (`u[2]`) of a STATE-FREE array observed: one cell of
-        // the field the build materialized. (A state-dependent one is answered
-        // above, from the rows `assertion_observed_requests` asked for.)
-        if let Some(value) = parse_cell_name(variable).and_then(|(stem, cell)| {
-            element_of_build_field(file, model_name, stem, &cell, insp, through_binding)
-        }) {
-            return Ok(scale * value);
-        }
-        // A variable declared without a `shape` that the build evaluates over
-        // a grid (a pointwise lift, esm-spec §10.5) has no scalar value: say
-        // so, rather than that it does not exist (§6.6.3: a pointwise
-        // assertion on a field names one element or selects with
-        // `coords`/`reduce`). Only a variable DECLARED unshaped is blamed on
-        // the lift: a declared array is a field by its own declaration.
-        if let Some(lifted) = view.lifted(model_name, variable) {
-            return Err(format!(
-                "'{}' is evaluated over [{}] by a pointwise lift (esm-spec §10.5), so a \
-                 pointwise assertion must name one element of it ('{}[1]') or select a \
-                 scalar with `coords` or `reduce` (§6.6.3, §6.6.5)",
-                assertion.variable,
-                lifted.join(", "),
-                assertion.variable
-            ));
-        }
-        return Err(format!(
-            "scalar state or state-free scalar observed '{}' not found \
-             (the build materialized neither)",
-            assertion.variable
-        ));
+        return Ok(readout.scalar(&target, &assertion.variable)?.at(sol, ti));
     }
+    let (model_name, variable) = (target.owner.as_str(), target.variable.as_str());
     // `coords` validation runs BEFORE field materialization so a coords
     // assertion on a scalar variable fails with the §6.6.5 coords-specific
     // message (identical to the Julia reference).
@@ -1543,37 +1697,9 @@ fn eval_assertion(
         }
         None => None,
     };
-    let cells = if scoped {
-        scoped_state_cells(&sol.state_variable_names, &spellings, variable)
-    } else {
-        state_cells(&sol.state_variable_names, variable, model_name)
-    };
-    let (mut field, cell_tuples): (Vec<f64>, Vec<Vec<i64>>) = if !cells.is_empty() {
-        (
-            cells.iter().map(|(_, row)| sol.state[*row][ti]).collect(),
-            cells.iter().map(|(c, _)| c.clone()).collect(),
-        )
-    } else {
-        // No ODE slots: try a state-free ARRAY OBSERVED (a rule output
-        // asserted directly, §6.6.5).
-        observed_field(
-            model_name,
-            variable,
-            insp,
-            index_sets,
-            view,
-            through_binding,
-        )
-        .ok_or_else(|| {
-            format!(
-                "array state '{}' has no cells in var_map",
-                assertion.variable
-            )
-        })?
-    };
-    if through_binding {
-        field.iter_mut().for_each(|x| *x *= scale);
-    }
+    let source = readout.field(&target, &assertion.variable)?;
+    let field = source.at(sol, ti);
+    let cell_tuples = source.cells;
     if let Some(target) = coords_target {
         let pos = cell_tuples
             .iter()
@@ -1739,19 +1865,32 @@ fn assertion_observed_requests(
     t: &crate::types::ModelTest,
     view: &BuildView<'_>,
 ) -> Vec<String> {
+    // A `coords` / `reduce` assertion reads a FIELD, a pointwise one a scalar.
+    let reads = t.assertions.iter().flat_map(|a| {
+        let wants_array = a.coords.is_some() || a.reduce.is_some();
+        assertion_targets(a)
+            .into_iter()
+            .map(move |name| (name, wants_array))
+    });
+    observed_requests(model_name, reads, view)
+}
+
+/// The observeds to request as output so that each `(name, wants_array)` read
+/// can be answered: `name` as written in `model_name`, read as a whole field
+/// when `wants_array`, else as a scalar (one cell of a field for an element
+/// name). See [`assertion_observed_requests`].
+pub(crate) fn observed_requests(
+    model_name: &str,
+    reads: impl IntoIterator<Item = (String, bool)>,
+    view: &BuildView<'_>,
+) -> Vec<String> {
     let file = view.file;
     let mut classes: HashMap<String, Option<crate::classification::Classification>> =
         HashMap::new();
     let mut out: Vec<String> = Vec::new();
-    for (a, target) in t
-        .assertions
-        .iter()
-        .flat_map(|a| assertion_targets(a).into_iter().map(move |name| (a, name)))
-    {
+    for (target, wants_array) in reads {
         let (owner, asserted) = resolve_asserted_name(file, model_name, &target);
-        // A `coords` / `reduce` assertion reads a FIELD, a pointwise one a
-        // scalar, and a pointwise one on an element name one cell of a field.
-        let wants_array = a.coords.is_some() || a.reduce.is_some();
+        // A pointwise read of an element name reads one cell of a field.
         let (local, element) = match parse_cell_name(asserted) {
             Some((stem, _)) if !wants_array => (stem, true),
             _ => (asserted, false),
@@ -2127,15 +2266,40 @@ fn static_trajectory(_prob: &EsmProblem, _times: &[f64]) -> Option<Result<Soluti
 /// `None` and `Some({})` collapse to the same empty binding list because
 /// [`scope_to_component`] already maps both to an empty map.
 #[derive(PartialEq)]
-struct BuildKey {
+pub(crate) struct BuildKey {
     imports: Vec<serde_json::Value>,
     tspan: (u64, u64),
     p: Vec<(String, String)>,
     u0: Vec<(String, String)>,
 }
 
+/// What one run's BUILD reads: a test's, or one point of an analysis
+/// (`crate::inline_analyses`). The fields are the four a [`BuildKey`] is made
+/// of.
+pub(crate) struct RunInputs<'a> {
+    /// The run's `operator_imports` (§6.6.6, §6.7.2).
+    pub(crate) imports: &'a [serde_json::Value],
+    /// The run's parameter values, keyed as authored.
+    pub(crate) parameter_overrides: Option<&'a HashMap<String, InlineValue>>,
+    /// The run's initial values, keyed as authored.
+    pub(crate) initial_conditions: Option<&'a HashMap<String, InlineValue>>,
+    /// The run's `time_span`, as `(start, end)`.
+    pub(crate) time_span: (f64, f64),
+}
+
+impl<'a> RunInputs<'a> {
+    fn of_test(t: &'a crate::types::ModelTest) -> Self {
+        RunInputs {
+            imports: &t.expression_template_imports,
+            parameter_overrides: t.parameter_overrides.as_ref(),
+            initial_conditions: t.initial_conditions.as_ref(),
+            time_span: (t.time_span.start, t.time_span.end),
+        }
+    }
+}
+
 impl BuildKey {
-    fn of(t: &crate::types::ModelTest) -> Self {
+    pub(crate) fn of(t: &RunInputs<'_>) -> Self {
         // A binding's value is either a scalar or inline array data (esm-spec
         // §6.6.2), so the key carries its JSON spelling rather than one f64's
         // bits. `serde_json` renders an f64 with the shortest round-tripping
@@ -2152,17 +2316,17 @@ impl BuildKey {
             v
         }
         BuildKey {
-            imports: t.expression_template_imports.clone(),
-            tspan: (t.time_span.start.to_bits(), t.time_span.end.to_bits()),
-            p: bindings(t.parameter_overrides.as_ref()),
-            u0: bindings(t.initial_conditions.as_ref()),
+            imports: t.imports.to_vec(),
+            tspan: (t.time_span.0.to_bits(), t.time_span.1.to_bits()),
+            p: bindings(t.parameter_overrides),
+            u0: bindings(t.initial_conditions),
         }
     }
 }
 
 /// What building one test's problem produced — reusable by the next test whose
 /// [`BuildKey`] matches.
-enum Built {
+pub(crate) enum Built {
     /// The problem to solve.
     Problem(Box<EsmProblem>),
     /// Every assertion of the test is an ERROR carrying this message: the
@@ -2188,18 +2352,18 @@ type RetryBindings = (
 /// The fields one build MATERIALIZED, in the order they were produced: the
 /// `(name, array)` pairs `observed_field` reads back
 /// ([`build_pipeline_fields`]).
-type BuiltFields = Vec<(String, ndarray::ArrayD<f64>)>;
+pub(crate) type BuiltFields = Vec<(String, ndarray::ArrayD<f64>)>;
 
 /// The memoised build of one model's tests: the key it was built for, the
 /// ephemeral document (if the key called for one), its index sets, and the
 /// result.
-struct BuiltModel {
+pub(crate) struct BuiltModel {
     key: BuildKey,
     /// `None` when the test declared no `expression_template_imports` and so
     /// ran against `file` as loaded.
-    ephemeral: Option<EsmFile>,
-    index_sets: Option<HashMap<String, IndexSet>>,
-    built: Built,
+    pub(crate) ephemeral: Option<EsmFile>,
+    pub(crate) index_sets: Option<HashMap<String, IndexSet>>,
+    pub(crate) built: Built,
     /// The `(p, u0)` this problem was built from, kept so the build can be
     /// REDONE with the build pipeline on if — and only if — nothing else can
     /// answer the test ([`build_pipeline_fields`]).
@@ -2307,7 +2471,7 @@ fn locate_override_target<'a>(file: &'a mut EsmFile, key: &str) -> Option<(&'a m
 /// variable the broadcast meaning — one value over every element — which the
 /// positional scalar `p` vector cannot carry. So an override of one is bound by
 /// [`bind_array_parameters`] rather than split off as a `p` entry.
-fn names_shaped_parameter(file: &EsmFile, key: &str) -> bool {
+pub(crate) fn names_shaped_parameter(file: &EsmFile, key: &str) -> bool {
     let Some((mname, local)) = resolve_override_target(file, key) else {
         return false;
     };
@@ -2452,11 +2616,11 @@ fn declared_extents(
 /// Build one test's problem — the body that used to be inline in
 /// [`run_model_tests`]'s loop, lifted out so the loop can skip it on a
 /// [`BuildKey`] hit.
-fn build_for_test(
+pub(crate) fn build_for_run(
     key: BuildKey,
     file: &EsmFile,
     model_name: &str,
-    t: &crate::types::ModelTest,
+    t: &RunInputs<'_>,
     retain_data_fields: Vec<String>,
     topts: &InlineTestOptions,
 ) -> BuiltModel {
@@ -2467,14 +2631,14 @@ fn build_for_test(
     // imports appended to its scope and its rewrite-targets lowered; the
     // persisted `file` is untouched. A test with no injection runs against
     // the file as loaded.
-    let (ephemeral, index_sets) = if t.expression_template_imports.is_empty() {
+    let (ephemeral, index_sets) = if t.imports.is_empty() {
         (None, None)
     } else {
         match ephemeral_injected_file(
             file,
             None,
             model_name,
-            &t.expression_template_imports,
+            t.imports,
             base_dir.unwrap_or_else(|| Path::new(".")),
         ) {
             Ok(f) => {
@@ -2503,8 +2667,8 @@ fn build_for_test(
     let mut ephemeral = ephemeral;
     let run_file: &EsmFile = ephemeral.as_ref().unwrap_or(file);
 
-    let seeded_params = lay_under(&topts.parameter_overrides, t.parameter_overrides.as_ref());
-    let seeded_ics = lay_under(&topts.initial_conditions, t.initial_conditions.as_ref());
+    let seeded_params = lay_under(&topts.parameter_overrides, t.parameter_overrides);
+    let seeded_ics = lay_under(&topts.initial_conditions, t.initial_conditions);
     let run_flat = OnceCell::new();
     let params = scope_to_component(seeded_params.as_ref(), model_name, run_file, &run_flat);
     let ics = scope_to_component(seeded_ics.as_ref(), model_name, run_file, &run_flat);
@@ -2620,8 +2784,7 @@ fn build_for_test(
             }
         }
     }
-    let tspan = (t.time_span.start, t.time_span.end);
-    let built = match esm_problem(run_file, tspan, popts) {
+    let built = match esm_problem(run_file, t.time_span, popts) {
         Ok(p) => Built::Problem(Box::new(p)),
         Err(e) => Built::BuildFailed(format!("simulate failed: {e}")),
     };
@@ -2706,21 +2869,22 @@ fn build_pipeline_fields(
 
 /// The variable whose field an assertion's `variable` reads: the stem of an
 /// ELEMENT name (`p` for `p[2]`, §6.6.3), else the name itself.
-fn asserted_field_name(variable: &str) -> &str {
+pub(crate) fn asserted_field_name(variable: &str) -> &str {
     parse_cell_name(variable).map_or(variable, |(stem, _)| stem)
 }
 
 /// The entries of `data_fields` (a build's ingested data-fed parameters, keyed
-/// model-locally — `p`, or `Sub.p` for a mounted subsystem's) that some
-/// assertion of `t` may name: those whose key is the asserted name (the stem
+/// model-locally — `p`, or `Sub.p` for a mounted subsystem's) that one of
+/// `targets` (the names a test's assertions, or an analysis's plots, read) may
+/// name: those whose key is the asserted name (the stem
 /// of an element name, [`asserted_field_name`]) or ends in `.`+ it, or that the
 /// asserted name ends in. A superset is harmless — the
 /// assertion reader still resolves the name under its owner's spellings
 /// ([`build_field`]) — while copying an unnamed table would cost a clone of it
 /// per test.
-fn asserted_data_fields(
+pub(crate) fn asserted_data_fields(
     data_fields: &HashMap<String, ndarray::ArrayD<f64>>,
-    t: &crate::types::ModelTest,
+    targets: &[String],
 ) -> BuiltFields {
     if data_fields.is_empty() {
         return Vec::new();
@@ -2730,7 +2894,6 @@ fn asserted_data_fields(
             || k.strip_suffix(a).is_some_and(|h| h.ends_with('.'))
             || a.strip_suffix(k).is_some_and(|h| h.ends_with('.'))
     };
-    let targets: Vec<_> = t.assertions.iter().flat_map(assertion_targets).collect();
     data_fields
         .iter()
         .filter(|(k, _)| {
@@ -2806,7 +2969,7 @@ fn run_component_tests(
         if test_filter.is_some_and(|needle| !t.id.contains(needle)) {
             continue;
         }
-        let key = BuildKey::of(t);
+        let key = BuildKey::of(&RunInputs::of_test(t));
         if !memo.as_ref().is_some_and(|m| m.key == key) {
             // Drop the previous build BEFORE the next one is constructed, so
             // the slot never holds two documents' worth of materialized fields.
@@ -2817,14 +2980,21 @@ fn run_component_tests(
             // (`ProblemOptions::retain_data_fields`).
             let mut retain: Vec<String> = tests
                 .iter()
-                .filter(|u| BuildKey::of(u) == key)
+                .filter(|u| BuildKey::of(&RunInputs::of_test(u)) == key)
                 .flat_map(|u| &u.assertions)
                 .flat_map(assertion_targets)
                 .map(|name| asserted_field_name(&name).to_owned())
                 .collect();
             retain.sort();
             retain.dedup();
-            memo = Some(build_for_test(key, file, model_name, t, retain, topts));
+            memo = Some(build_for_run(
+                key,
+                file,
+                model_name,
+                &RunInputs::of_test(t),
+                retain,
+                topts,
+            ));
         }
         let cached = memo.as_ref().expect("just built");
         let run_file: &EsmFile = cached.ephemeral.as_ref().unwrap_or(file);
@@ -2903,7 +3073,9 @@ fn run_component_tests(
                 // provider supplied. Kept out of `fields`, whose emptiness
                 // decides the no-integration fallbacks below, and copied only
                 // when named, since an ingested table can be large.
-                let data: BuiltFields = asserted_data_fields(prob.data_fields(), t);
+                let targets: Vec<String> =
+                    t.assertions.iter().flat_map(assertion_targets).collect();
+                let data: BuiltFields = asserted_data_fields(prob.data_fields(), &targets);
                 // Re-arm the state a FRESHLY BUILT problem is in. Construction
                 // leaves `inspection` empty, `solve` fills it only on the array
                 // backend, and `take_inspection` DRAINS it — so without this a
@@ -2937,14 +3109,23 @@ fn run_component_tests(
                     external,
                 ) {
                     (Some(result), _) => result,
-                    (None, Some(external)) => external(&ExternalSolveRequest {
-                        file: run_file,
-                        prob,
-                        opts: &run_opts,
-                        model_name,
-                        test_id: &t.id,
-                    })
-                    .map_err(|e| format!("simulate failed: {e}")),
+                    (None, Some(external)) => {
+                        let none = HashMap::new();
+                        let params =
+                            lay_under(&topts.parameter_overrides, t.parameter_overrides.as_ref());
+                        let ics =
+                            lay_under(&topts.initial_conditions, t.initial_conditions.as_ref());
+                        external(&ExternalSolveRequest {
+                            file: run_file,
+                            prob,
+                            opts: &run_opts,
+                            model_name,
+                            run: ExternalRun::Test(t),
+                            parameter_overrides: params.as_ref().unwrap_or(&none),
+                            initial_conditions: ics.as_ref().unwrap_or(&none),
+                        })
+                        .map_err(|e| format!("simulate failed: {e}"))
+                    }
                     (None, None) => match solve(prob, &run_opts) {
                         Ok(sol) => Ok(sol),
                         // A document with no ODEs never integrates; its answers
@@ -3313,36 +3494,124 @@ pub struct InlineTestOptions {
     pub external_solve: Option<std::sync::Arc<ExternalSolve>>,
 }
 
-/// One test's integration, handed to [`InlineTestOptions::external_solve`].
+/// One run's integration, handed to an [`ExternalSolve`]: a test's, through
+/// [`InlineTestOptions::external_solve`], or one run of an analysis, through
+/// [`crate::run_analyses`].
 ///
-/// Everything a test overrides is already applied: its scalar parameter and
-/// initial-condition overrides are bound into [`Self::prob`], and its injected
+/// Everything the run overrides is already applied: its scalar parameter and
+/// initial-condition values are bound into [`Self::prob`], and its injected
 /// discretization and array-valued overrides into [`Self::file`]. An
 /// integrator that builds its own system from [`Self::file`] therefore binds
 /// [`EsmProblem::p`] over the document's parameter defaults, and starts from
-/// [`crate::initial_state`] rather than the declared initial values.
+/// [`crate::initial_state`] rather than the declared initial values; the
+/// values themselves are also given, as written, in
+/// [`Self::parameter_overrides`] and [`Self::initial_conditions`].
 #[non_exhaustive]
 pub struct ExternalSolveRequest<'a> {
-    /// The document the test runs: the loaded document, or the ephemeral copy
-    /// the runner derived for this test.
+    /// The document the run reads: the loaded document, or the ephemeral copy
+    /// the runner derived for this run.
     pub file: &'a EsmFile,
-    /// The Problem built for the test. Its [`EsmProblem::tspan`] is the
-    /// test's `time_span`.
+    /// The Problem built for the run. Its [`EsmProblem::tspan`] is the run's
+    /// `time_span`.
     pub prob: &'a EsmProblem,
-    /// The solve options: the caller's [`InlineTestOptions::solve`] with
-    /// `saveat` set to the test's in-span assertion times (sorted, without
-    /// duplicates), and `output_observed` extended with the array observeds
-    /// the assertions read.
+    /// The solve options. `saveat` holds the times the run is read at, sorted
+    /// and without duplicates: a test's in-span assertion times, or an
+    /// analysis's output grid (esm-spec §6.7.4). `output_observed` is extended
+    /// with the array observeds the run is read for.
     pub opts: &'a SolveOptions,
-    /// The component whose test this is.
+    /// The component the run belongs to.
     pub model_name: &'a str,
-    /// The test's `id`.
-    pub test_id: &'a str,
+    /// What the run is for.
+    pub run: ExternalRun<'a>,
+    /// The run's parameter values, by key: a test's `parameter_overrides`
+    /// with [`InlineTestOptions::parameter_overrides`] laid under them, or an
+    /// analysis's `parameters` with this run's sweep values laid over them,
+    /// keyed by flattened name (esm-spec §6.6.2).
+    pub parameter_overrides: &'a HashMap<String, InlineValue>,
+    /// The run's initial values, by key: a test's `initial_conditions` with
+    /// [`InlineTestOptions::initial_conditions`] laid under them, or an
+    /// analysis's `initial_state`, keyed by flattened name.
+    pub initial_conditions: &'a HashMap<String, InlineValue>,
 }
 
-/// The signature of [`InlineTestOptions::external_solve`].
+/// What an [`ExternalSolveRequest`] integrates.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy)]
+pub enum ExternalRun<'a> {
+    /// The run of an inline test (esm-spec §6.6).
+    Test(&'a crate::types::ModelTest),
+    /// One run of an inline analysis (esm-spec §6.7): `index` is its position
+    /// in the analysis's runs, in sweep order (0 without a sweep).
+    Analysis {
+        /// The analysis.
+        analysis: &'a crate::types::ModelAnalysis,
+        /// The run's position among the analysis's runs.
+        index: usize,
+    },
+}
+
+impl ExternalRun<'_> {
+    /// The `id` of the test or analysis.
+    pub fn id(&self) -> &str {
+        match self {
+            ExternalRun::Test(t) => &t.id,
+            ExternalRun::Analysis { analysis, .. } => &analysis.id,
+        }
+    }
+
+    /// The run's `operator_imports` (esm-spec §6.6.6, §6.7.2): when not
+    /// empty, [`ExternalSolveRequest::file`] is a copy derived for the run.
+    pub fn operator_imports(&self) -> &[serde_json::Value] {
+        match self {
+            ExternalRun::Test(t) => &t.expression_template_imports,
+            ExternalRun::Analysis { analysis, .. } => &analysis.expression_template_imports,
+        }
+    }
+}
+
+/// Why an [`ExternalSolve`] gave no [`Solution`].
+///
+/// The two kinds differ for an analysis (esm-spec §6.7): a run that
+/// [`Failed`](Self::Failed) under a parameter sweep is a hole in the results,
+/// while a [`Refused`](Self::Refused) run is an error for the whole analysis.
+/// A test reports either as the error of all its assertions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExternalSolveError {
+    /// The integrator would not run this configuration at all, before
+    /// integrating anything: its planner refused it, or its run
+    /// configuration is missing.
+    Refused(String),
+    /// The run started and failed.
+    Failed(String),
+}
+
+impl ExternalSolveError {
+    /// The message, whichever the kind.
+    pub fn message(&self) -> &str {
+        match self {
+            ExternalSolveError::Refused(m) | ExternalSolveError::Failed(m) => m,
+        }
+    }
+}
+
+impl std::fmt::Display for ExternalSolveError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.message())
+    }
+}
+
+impl std::error::Error for ExternalSolveError {}
+
+impl From<String> for ExternalSolveError {
+    fn from(message: String) -> Self {
+        ExternalSolveError::Failed(message)
+    }
+}
+
+/// The signature of [`InlineTestOptions::external_solve`] and of the solve
+/// [`crate::run_analyses`] takes.
 pub type ExternalSolve =
-    dyn Fn(&ExternalSolveRequest<'_>) -> Result<Solution, String> + Send + Sync;
+    dyn Fn(&ExternalSolveRequest<'_>) -> Result<Solution, ExternalSolveError> + Send + Sync;
 
 impl std::fmt::Debug for InlineTestOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

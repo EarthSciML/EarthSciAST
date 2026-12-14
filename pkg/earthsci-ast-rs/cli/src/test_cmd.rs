@@ -326,27 +326,12 @@ pub(crate) fn run_test(
 }
 
 /// The [`earthsci_ast::InlineTestOptions::external_solve`] that integrates
-/// each test of the document at `path` with EarthSciIntegrator
-/// ([`crate::inline_integrator`]). A panic inside the integrator is the
-/// test's error, not the end of the run.
+/// each test of the document at `path` with EarthSciIntegrator.
 #[cfg(feature = "integrator")]
 fn integrator_solve(
     path: &std::path::Path,
 ) -> Result<std::sync::Arc<earthsci_ast::ExternalSolve>, Box<dyn std::error::Error>> {
-    let tests = crate::inline_integrator::InlineTests::new(path).map_err(fail)?;
-    Ok(std::sync::Arc::new(
-        move |req: &earthsci_ast::ExternalSolveRequest<'_>| {
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tests.solve(req)))
-                .unwrap_or_else(|p| {
-                    let what = p
-                        .downcast_ref::<String>()
-                        .cloned()
-                        .or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string()))
-                        .unwrap_or_default();
-                    Err(format!("the integrator panicked: {what}"))
-                })
-        },
-    ))
+    crate::inline_integrator::external_solve(path).map_err(fail)
 }
 
 #[cfg(not(feature = "integrator"))]
