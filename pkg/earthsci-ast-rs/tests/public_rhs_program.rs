@@ -1076,3 +1076,120 @@ fn native_keep_unwritten_preserves_caller_rows_through_conversions() {
         assert_eq!(du, [3.0, 0.0, 0.0]);
     }
 }
+
+/// `D(u) = k v`, and `D(v)`, `D(w)` the zero rows a planner's derived
+/// document writes for the states it does not compute: as
+/// `reads_one_of_three`, with `v`'s and `w`'s rules `makearray`s of `0.0`.
+fn computes_one_of_three(nx: i64, ny: i64) -> serde_json::Value {
+    let mut doc = reads_one_of_three(nx, ny);
+    let zeros = json!({"op": "makearray", "args": [],
+        "regions": [[[1, nx], [1, ny]]], "values": [0.0]});
+    let eqs = doc["models"]["M"]["equations"].as_array_mut().unwrap();
+    for eq in &mut eqs[1..] {
+        eq["rhs"] = zeros.clone();
+        eq["lhs"] = json!({"op": "D", "args": [eq["lhs"]["expr"]["args"][0]["args"][0].clone()],
+            "wrt": "t"});
+    }
+    doc
+}
+
+/// A rule whose rows are a literal zero is not run: a call that keeps its
+/// own `du`'s unwritten rows leaves them as they were, and every other call
+/// zeroes them, as before (EarthSciIntegrator #240).
+#[test]
+fn a_native_program_leaves_zero_rows_to_the_caller() {
+    let mut doc = computes_one_of_three(3, 4);
+    doc["models"]["M"]["equations"][2]["rhs"]["values"][0] = json!(-0.0);
+    let prog = program(&doc, Compiler::Native);
+    let oracle = program(&doc, Compiler::Interpreter);
+    let block = |name: &str| {
+        prog.state_layout()
+            .iter()
+            .find(|b| b.name == name || b.name.ends_with(&format!(".{name}")))
+            .map(|b| (b.flat_offset, b.shape.iter().product::<usize>()))
+            .unwrap_or_else(|| panic!("no block {name}"))
+    };
+    let params = prog.parameter_vector(&HashMap::new()).unwrap();
+    let fs = prog.default_forcing();
+    let n = prog.n_states();
+    let u: Vec<f64> = (0..n).map(|i| 0.25 + i as f64 * 0.5).collect();
+
+    let mut want = vec![f64::NAN; n];
+    let mut ws = oracle.new_workspace();
+    oracle
+        .eval_into(&u, &[], &params, 0.0, &fs, &mut want, &mut ws)
+        .unwrap();
+    let mut got = vec![f64::NAN; n];
+    let mut ws = prog.new_workspace();
+    prog.eval_into(&u, &[], &params, 0.0, &fs, &mut got, &mut ws)
+        .unwrap();
+    assert_eq!(bits(&got), bits(&want));
+
+    let (uo, ul) = block("u");
+    let (wo, wl) = block("w");
+    assert!(
+        want[wo..wo + wl]
+            .iter()
+            .all(|&x| x.to_bits() == (-0.0f64).to_bits())
+    );
+    let mut kept = vec![f64::NAN; n];
+    let mut ws = prog.new_workspace();
+    ws.set_keep_unwritten(true);
+    prog.eval_into(&u, &[], &params, 0.0, &fs, &mut kept, &mut ws)
+        .unwrap();
+    for (i, (k, w)) in kept.iter().zip(&want).enumerate() {
+        if (uo..uo + ul).contains(&i) || (wo..wo + wl).contains(&i) {
+            assert_eq!(k.to_bits(), w.to_bits(), "written row {i}");
+        } else {
+            assert!(k.is_nan(), "row {i} of a zero rule was written");
+        }
+    }
+}
+
+/// A zero body does not make the filter or a subscript safe to omit. Both
+/// compilers must still report a fault when evaluating an out-of-range
+/// constant-array gather in either position.
+#[test]
+fn a_zero_rule_reports_faults_in_its_filter_and_subscript() {
+    let gather = idx1("w", json!("k"));
+    let zero_array = json!({"op": "makearray", "args": [], "regions": [[[1, 6]]], "values": [0.0]});
+    for (expr, filter) in [
+        (
+            json!(0.0),
+            Some(json!({"op": ">", "args": [gather.clone(), 0.0]})),
+        ),
+        (json!({"op": "index", "args": [zero_array, gather]}), None),
+    ] {
+        let mut doc = weighted(6);
+        let rhs = &mut doc["models"]["M"]["equations"][0]["rhs"];
+        rhs["expr"] = expr;
+        if let Some(filter) = filter {
+            rhs["filter"] = filter;
+        }
+        for compiler in [Compiler::Native, Compiler::Interpreter] {
+            let prog = program(&doc, compiler);
+            let forcing = prog.default_forcing();
+            let mut workspace = prog.new_workspace();
+            let mut params = prog.parameter_vector(&HashMap::new()).unwrap();
+            let u = [1.0; 6];
+            let mut du = [f64::NAN; 6];
+            prog.eval_into(&u, &[], &params, 0.0, &forcing, &mut du, &mut workspace)
+                .unwrap();
+            assert_eq!(bits(&du), bits(&[0.0; 6]), "{compiler}");
+
+            let k = prog
+                .parameters()
+                .iter()
+                .position(|parameter| parameter.name.ends_with('k'))
+                .expect("k");
+            params[k] = 7.0;
+            let err = prog
+                .eval_into(&u, &[], &params, 0.0, &forcing, &mut du, &mut workspace)
+                .expect_err("the constant-array gather must fault");
+            assert!(
+                matches!(&err, RhsError::Fault { code, .. } if *code == "E_TREEWALK_CONSTARRAY_OOB"),
+                "{compiler}: {err}"
+            );
+        }
+    }
+}

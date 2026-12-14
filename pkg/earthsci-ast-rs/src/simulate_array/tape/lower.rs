@@ -4456,7 +4456,28 @@ pub(super) fn build_tape_program(
     }
 
     // ---- RHS rules ---------------------------------------------------------
+    // A rule whose rows are a literal `+0` and that is the only rule of its
+    // state writes nothing a call does not already leave zero: the rows it
+    // would write are zeroed with every other unwritten row (or, for a caller
+    // that keeps its own `du`'s unwritten rows zero, never touched). Lowering
+    // it would materialise a zero array the size of its state and copy it
+    // into `dy` on every call, which on a planner's derived document (a few
+    // states computed, every other state of the model given zero rows) is a
+    // full-state slab and a full-state write. A tile or lane program writes
+    // every row of its written states (API_SPEC §5.8) and zeroes nothing, so
+    // it still lowers them.
+    let mut rules_of: FxHashMap<&str, usize> = FxHashMap::default();
+    for rule in rhs_rules {
+        if let Some(state) = rule.state(var_shapes) {
+            *rules_of.entry(state).or_default() += 1;
+        }
+    }
     for (i, rule) in rhs_rules.iter().enumerate() {
+        let skip = tile.is_none()
+            && rule
+                .state(var_shapes)
+                .is_some_and(|state| rules_of[state] == 1)
+            && rhs_rule_writes_plus_zero(rule, var_shapes);
         // The state's NAME, not its slot index. A refusal has to name the
         // rule an author can find (esm-libraries-spec §2.5.10: "naming the
         // compiler, the rule — an equation or an observed,
@@ -4477,6 +4498,10 @@ pub(super) fn build_tape_program(
             kind: RuleKind::Rhs(i),
             cadence: Cadence::Continuous,
         });
+        if skip {
+            b.end_rule();
+            continue;
+        }
         let txn = b.txn();
         // The rule's working precision is its state's, as the per-cell
         // oracle arms it: every instruction it emits is tagged with it.
@@ -4529,6 +4554,82 @@ pub(super) fn build_tape_program(
             )
         }
     }
+}
+
+/// Whether a rule writes only positive zero and can be omitted without
+/// suppressing a fault in its destination, ranges, filter, or body.
+fn rhs_rule_writes_plus_zero(rule: &RhsRule, var_shapes: &IndexMap<String, VarShape>) -> bool {
+    use super::super::vectorized::{lhs_constant_shifts, subblock_dest};
+
+    match rule {
+        RhsRule::ArrayLoop {
+            var_name,
+            output_idx_names,
+            output_ranges,
+            lhs_idx_exprs,
+            body,
+            contract_dims,
+            reduce: crate::faq::ReduceKind::Sum,
+            filter: None,
+            overlap,
+            ..
+        } => {
+            overlap.is_empty()
+                && (is_plus_zero_literal(body)
+                    || reads_zero_makearray_at_cell(body, output_idx_names, output_ranges))
+                && contract_dims
+                    .iter()
+                    .all(|dim| matches!(dim, ContractDim::Static(..)))
+                && lhs_constant_shifts(lhs_idx_exprs, output_idx_names)
+                    .and_then(|shifts| subblock_dest(&var_shapes[var_name], output_ranges, &shifts))
+                    .is_some()
+        }
+        RhsRule::Scalar { body, .. } | RhsRule::IndexedScalar { body, .. } => {
+            is_plus_zero_literal(body)
+        }
+        _ => false,
+    }
+}
+
+fn is_plus_zero_literal(expr: &Expr) -> bool {
+    matches!(expr, Expr::Integer(0)) || matches!(expr, Expr::Number(x) if x.to_bits() == 0)
+}
+
+/// The whole-array derivative lift indexes a makearray at the output cell.
+/// Its scalar literal values and concrete regions within that 1-based box
+/// cannot fault. An uncovered cell is filled with positive zero.
+fn reads_zero_makearray_at_cell(expr: &Expr, symbols: &[String], ranges: &[(i64, i64)]) -> bool {
+    let Expr::Operator(index) = expr else {
+        return false;
+    };
+    let Some((Expr::Operator(makearray), subscripts)) = index.args.split_first() else {
+        return false;
+    };
+    if index.op != "index"
+        || makearray.op != "makearray"
+        || subscripts.len() != symbols.len()
+        || subscripts.len() != ranges.len()
+        || !subscripts
+            .iter()
+            .zip(symbols)
+            .all(|(subscript, symbol)| matches!(subscript, Expr::Variable(v) if v == symbol))
+    {
+        return false;
+    }
+    let (Some(regions), Some(values)) = (&makearray.regions, &makearray.values) else {
+        return false;
+    };
+    !regions.is_empty()
+        && regions.len() == values.len()
+        && values.iter().all(is_plus_zero_literal)
+        && regions.iter().all(|region| {
+            region.len() == ranges.len()
+                && region.iter().zip(ranges).all(|(bounds, &(lo, hi))| {
+                    crate::types::region_bounds(bounds).is_some_and(|[start, stop]| {
+                        lo == 1 && (1..=stop).contains(&start) && stop <= hi
+                    })
+                })
+        })
 }
 
 /// How a subscript of a makearray read in a box reads it
