@@ -284,6 +284,224 @@ _cell_faq(body::ASTExpr, loops::Vector{String}, ranges::Dict{String, Any})::OpEx
 _cell_ranges(loops::Vector{String}, axes::Vector{String}) =
     Dict{String, Any}(loops[d] => IndexSetRef(axes[d]) for d in eachindex(axes))
 
+# ---- Array `faq`s in a `faq`'s body -----------------------------------------------
+# A `faq`'s `expr` and `filter` are evaluated once per index tuple (esm-spec
+# §4.3.1). An array `faq` (one with output indices) standing in an elementwise
+# position there — an operand of the elementwise operators §4.3.4's alignment
+# rule descends through — is a whole array the body combines with its other
+# operands cell by cell, so each cell reads its element at that cell, never a
+# reduction of the whole array: `faq(k, prefix + g[k])` is `prefix[k] + g[k]`.
+# A producer over the same output box reads those symbols. Otherwise a named
+# producer aligns with the enclosing output indices by set name. A contracted
+# index only prevents alignment if it makes one of the producer's axes
+# ambiguous. Anonymous operands broadcast positionally in an output-only box.
+# The same rules apply to authored producers and views of template references.
+
+_is_array_faq(e::OpExpr) = _is_faq_op(e.op) && _is_array_producer(e)
+
+# Compare an inline range with a declared dense range before the build resolves
+# index-set references. Keep the set identity when both ranges name a set.
+function _cell_static_range(spec, index_sets, derived_extents)
+    if spec isa AbstractVector
+        return _is_const_int_range(spec) ? _expand_int_range(spec) : nothing
+    end
+    (spec isa IndexSetRef && isempty(spec.of)) || return nothing
+    set = get(index_sets, spec.from, nothing)
+    set isa IndexSet || return nothing
+    n = if set.kind == "interval"
+        set.size
+    elseif set.kind == "categorical"
+        set.members === nothing ? nothing : length(set.members)
+    elseif set.kind == "derived"
+        get(derived_extents, set.from_faq, nothing)
+    else
+        nothing
+    end
+    return n === nothing ? nothing : (1:Int(n))
+end
+
+function _same_cell_range(a, b, index_sets, derived_extents)
+    if a isa IndexSetRef && b isa IndexSetRef
+        return a.from == b.from && a.of == b.of
+    elseif !(a isa IndexSetRef || b isa IndexSetRef)
+        return isequal(a, b)
+    end
+    ar = _cell_static_range(a, index_sets, derived_extents)
+    return ar !== nothing && ar == _cell_static_range(b, index_sets, derived_extents)
+end
+
+# The whole index sets on the enclosing output axes, in loop order.
+function _cell_faq_align(f::OpExpr, loops::Vector{String})::Union{Nothing, _AxisAlign}
+    (f.join === nothing && f.join_gates === nothing && f.distinct !== true) || return nothing
+    f.ranges === nothing && return nothing
+    axes = String[]
+    for l in loops
+        spec = get(f.ranges, l, nothing)
+        (spec isa IndexSetRef && isempty(spec.of)) || return nothing
+        push!(axes, spec.from)
+    end
+    return _AxisAlign(axes, Dict{String, Vector{String}}())
+end
+
+# Literal output slots have extent one and bind no symbol.
+function _cell_faq_shape(f::OpExpr, index_sets, derived_extents)
+    f.ranges === nothing && return nothing
+    extents = Int[]
+    for slot in f.output_idx
+        if slot isa AbstractString
+            r = _cell_static_range(get(f.ranges, String(slot), nothing), index_sets, derived_extents)
+            r === nothing && return nothing
+            push!(extents, length(r))
+        else
+            push!(extents, 1)
+        end
+    end
+    return extents
+end
+
+function _positional_producer_at_cell(f::OpExpr, p::OpExpr, index_sets, derived_extents)
+    (f.join === nothing && f.join_gates === nothing && f.distinct !== true) || return nothing
+    f.ranges === nothing && return nothing
+    all(k -> k in f.output_idx, keys(f.ranges)) || return nothing
+    shape = if p.op == "makearray"
+        p.regions === nothing && return nothing
+        all(r -> all(b -> b[2] isa Integer, r), p.regions) || return nothing
+        _makearray_extents(p)
+    else
+        _cell_faq_shape(p, index_sets, derived_extents)
+    end
+    shape === nothing && return nothing
+    target = _cell_faq_shape(f, index_sets, derived_extents)
+    subs = ASTExpr[p]
+    for (d, n) in enumerate(shape)
+        if n == 1
+            push!(subs, IntExpr(1))
+            continue
+        end
+        slot = get(f.output_idx, d, 1)
+        if !(slot isa AbstractString) || (target !== nothing && n != target[d])
+            throw(
+                TreeWalkError(
+                    "E_TREEWALK_BROADCAST_SHAPE",
+                    "A `$(p.op)` operand with extents $shape cannot broadcast to the " *
+                        "enclosing faq on axis $d (esm-spec §4.3.4)"
+                )
+            )
+        end
+        push!(subs, _faq_position(f.ranges, String(slot), VarExpr(slot)))
+    end
+    return OpExpr("index", subs)
+end
+
+# `e` with each array producer in elementwise position (reached from `e`
+# through elementwise operators only) replaced by `read(p)`, or kept where that
+# is `nothing`; every other node is kept whole.
+function _map_elementwise_producers(read, e::ASTExpr, memo::IdDict{OpExpr, ASTExpr})
+    e isa OpExpr || return e
+    hit = get(memo, e, nothing)
+    hit === nothing || return hit
+    r = if _is_array_producer(e)
+        something(read(e), e)
+    elseif _is_elementwise_node(e)
+        na = ASTExpr[_map_elementwise_producers(read, a, memo) for a in e.args]
+        all(((a, b),) -> a === b, zip(na, e.args)) ? e : reconstruct(e; args = na)
+    else
+        e
+    end
+    memo[e] = r
+    return r
+end
+
+# The element of an array producer in the enclosing cell, or `nothing` if
+# the ranges do not identify that element.
+function _nested_array_at_cell(
+        f::OpExpr, p::OpExpr, loops::Vector{String}, align::Union{Nothing, _AxisAlign},
+        index_sets, derived_extents
+    )::Union{Nothing, ASTExpr}
+    same_range(l) = haskey(f.ranges, l) && haskey(p.ranges, l) &&
+        _same_cell_range(f.ranges[l], p.ranges[l], index_sets, derived_extents)
+    if _is_faq_op(p.op) && _output_idx_strings(p) == loops &&
+            f.ranges !== nothing && p.ranges !== nothing && all(same_range, loops)
+        # The enclosing loop holds coordinates; index reads one-based positions.
+        return OpExpr("index", ASTExpr[p; _faq_positions_at_coordinates(p, ASTExpr[VarExpr(l) for l in loops])])
+    end
+    sets = _producer_index_sets(p)
+    sets === nothing && return _positional_producer_at_cell(f, p, index_sets, derived_extents)
+    (align === nothing || !allunique(sets)) && return nothing
+    for s in sets
+        count(r -> r isa IndexSetRef && r.from == s, values(f.ranges)) > 1 && return nothing
+    end
+    return _index_wrap_producer(p, loops, align)
+end
+
+# Read array producers at the cell of each `faq`'s body and filter.
+function _cell_read_producers(f::OpExpr, index_sets, derived_extents)::OpExpr
+    (_is_faq_op(f.op) && f.expr_body !== nothing) || return f
+    loops = _output_idx_strings(f)
+    isempty(loops) && return f
+    align = _cell_faq_align(f, loops)
+    memo = IdDict{OpExpr, ASTExpr}()
+    read(p) = _nested_array_at_cell(f, p, loops, align, index_sets, derived_extents)
+    body = _map_elementwise_producers(read, f.expr_body, memo)
+    filt = f.filter === nothing ? nothing : _map_elementwise_producers(read, f.filter, memo)
+    (body === f.expr_body && filt === f.filter) && return f
+    return reconstruct(f; expr_body = body, filter = filt)
+end
+
+# Apply the rewrite innermost first, preserving shared subtrees.
+function _cell_read_nested_producers(e::ASTExpr, memo::IdDict{OpExpr, ASTExpr}, index_sets, derived_extents)
+    e isa OpExpr || return e
+    hit = get(memo, e, nothing)
+    hit === nothing || return hit
+    r = map_children(c -> _cell_read_nested_producers(c, memo, index_sets, derived_extents), e)
+    r isa OpExpr && _is_faq_op(r.op) && (r = _cell_read_producers(r, index_sets, derived_extents))
+    memo[e] = r
+    return r
+end
+
+# A derivative with a `faq` left-hand side also evaluates its right-hand side
+# at each cell. Top-level `faq` and `makearray` right-hand sides have their own
+# output boxes and are handled by the array-equation lowering.
+function _cell_read_rhs_producers(lhs::OpExpr, rhs::ASTExpr, index_sets, derived_extents)::ASTExpr
+    _is_faq_op(lhs.op) || return rhs
+    rhs isa OpExpr && (_is_faq_op(rhs.op) || rhs.op == "makearray") && return rhs
+    loops = _output_idx_strings(lhs)
+    isempty(loops) && return rhs
+    align = _cell_faq_align(lhs, loops)
+    read(p) = _nested_array_at_cell(lhs, p, loops, align, index_sets, derived_extents)
+    return _map_elementwise_producers(read, rhs, IdDict{OpExpr, ASTExpr}())
+end
+
+# The first array `faq` in an elementwise position of `e` (reached from `e`
+# through elementwise operators only), or `nothing`.
+function _first_elementwise_faq(e::ASTExpr)
+    found = Ref{Any}(nothing)
+    probe(p) = (found[] === nothing && _is_array_faq(p) && (found[] = p); nothing)
+    _map_elementwise_producers(probe, e, IdDict{OpExpr, ASTExpr}())
+    return found[]
+end
+
+# The first array `faq` left in an elementwise position of a `faq`'s `expr`
+# or `filter` anywhere in `e`, as `(enclosing faq, nested faq)`, or `nothing`.
+# Each node is visited once.
+function _first_unread_producer(e::ASTExpr, seen::IdDict{OpExpr, Nothing} = IdDict{OpExpr, Nothing}())
+    e isa OpExpr || return nothing
+    haskey(seen, e) && return nothing
+    seen[e] = nothing
+    if _is_faq_op(e.op)
+        for fld in (e.expr_body, e.filter)
+            fld === nothing && continue
+            p = _first_elementwise_faq(fld)
+            p === nothing || return (e, p::OpExpr)
+        end
+    end
+    for c in child_exprs(e)
+        r = _first_unread_producer(c, seen)
+        r === nothing || return r
+    end
+    return nothing
+end
+
 """
     _fresh_loops(exprs, n; ctx = nothing) -> Vector{String}
 

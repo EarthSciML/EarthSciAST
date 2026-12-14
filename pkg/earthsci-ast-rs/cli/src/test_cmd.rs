@@ -154,12 +154,23 @@ pub(crate) fn run_test(
     paths: Vec<PathBuf>,
     model: Option<String>,
     filter: Option<String>,
-    solver: SolverAlg,
+    backend: Option<String>,
+    solver: Option<SolverAlg>,
     reltol: Option<f64>,
     abstol: Option<f64>,
     verbose: bool,
     compiler: Option<String>,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    // Refused before anything is discovered, as `esm simulate` refuses: a
+    // backend this build lacks, or a diffsol method for the integrator.
+    let backend = crate::backend::choose(backend.as_deref(), &Default::default()).map_err(fail)?;
+    let integrator = backend == Some("integrator");
+    if integrator && solver.is_some() {
+        return Err(fail(
+            "--solver picks diffsol's method; the integrator backend takes the run \
+             configuration's methods",
+        ));
+    }
     // Refused before anything is discovered: a value outside the closed
     // vocabulary is `compiler_unknown` and says nothing about any document.
     let compiler = match compiler.as_deref() {
@@ -180,7 +191,7 @@ pub(crate) fn run_test(
     // level 2 of the esm-spec §2.2.2 chain is the document's own `solver`
     // block and this command runs many documents.
     let opts = earthsci_ast::SolveOptions {
-        alg: solver.into(),
+        alg: solver.unwrap_or(SolverAlg::Bdf).into(),
         ..Default::default()
     };
 
@@ -266,6 +277,11 @@ pub(crate) fn run_test(
                         test_filter: filter.clone(),
                         compiler,
                         providers,
+                        external_solve: if integrator {
+                            Some(integrator_solve(path)?)
+                        } else {
+                            None
+                        },
                         ..Default::default()
                     },
                 );
@@ -307,6 +323,37 @@ pub(crate) fn run_test(
         return Err(fail_silent());
     }
     Ok(())
+}
+
+/// The [`earthsci_ast::InlineTestOptions::external_solve`] that integrates
+/// each test of the document at `path` with EarthSciIntegrator
+/// ([`crate::inline_integrator`]). A panic inside the integrator is the
+/// test's error, not the end of the run.
+#[cfg(feature = "integrator")]
+fn integrator_solve(
+    path: &std::path::Path,
+) -> Result<std::sync::Arc<earthsci_ast::ExternalSolve>, Box<dyn std::error::Error>> {
+    let tests = crate::inline_integrator::InlineTests::new(path).map_err(fail)?;
+    Ok(std::sync::Arc::new(
+        move |req: &earthsci_ast::ExternalSolveRequest<'_>| {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tests.solve(req)))
+                .unwrap_or_else(|p| {
+                    let what = p
+                        .downcast_ref::<String>()
+                        .cloned()
+                        .or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string()))
+                        .unwrap_or_default();
+                    Err(format!("the integrator panicked: {what}"))
+                })
+        },
+    ))
+}
+
+#[cfg(not(feature = "integrator"))]
+fn integrator_solve(
+    _path: &std::path::Path,
+) -> Result<std::sync::Arc<earthsci_ast::ExternalSolve>, Box<dyn std::error::Error>> {
+    unreachable!("`choose` admits the integrator only in a build with it")
 }
 
 /// The per-file `pass | fail | err` table, its `TOTAL` row and the `Failures:`

@@ -186,7 +186,7 @@ end
 # The prepared body of `name` with the structural parameters substituted by
 # `S` (parameter => raw value). A nested reference whose structural bindings
 # are then names or numbers reads its instance (`_tpl_structural_refs`).
-function _tpl_close(tt::_TplTable, name::String, decl::_TemplateDecl, S::Dict{String, Any})
+function _tpl_close(tt::_TplTable, name::String, decl::_TemplateDecl, S::Dict{String, Any}; lift_arrays::Bool = true)
     sub = Dict{String, Any}()
     for p in decl.params
         sub[p] = haskey(S, p) ? S[p] : _TPL_ARG * p
@@ -199,8 +199,10 @@ function _tpl_close(tt::_TplTable, name::String, decl::_TemplateDecl, S::Dict{St
     typed = _tpl_lower_broadcast(typed, IdDict{OpExpr, ASTExpr}())
     typed = _tpl_augment(tt, typed)
     typed = _tpl_elem_reads(tt, typed)
-    typed = _tpl_body_lift(tt, typed, IdDict{OpExpr, ASTExpr}())
-    typed = _tpl_lift_root_ref(tt, typed)
+    if lift_arrays
+        typed = _tpl_body_lift(tt, typed, IdDict{OpExpr, ASTExpr}())
+        typed = _tpl_lift_root_ref(tt, typed)
+    end
     free = sort!(collect(_tpl_free_leaves(typed)))
     if !isempty(free)
         m = Dict{String, ASTExpr}(n => VarExpr(_TPL_FREE * n) for n in free)

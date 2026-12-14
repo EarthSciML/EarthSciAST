@@ -169,7 +169,7 @@ impl Backend for Diffsol {
 }
 
 #[cfg(feature = "integrator")]
-mod integrator {
+pub(crate) mod integrator {
     use super::{Backend, IntegratorOptions, SimulateRun};
     use crate::stream_output;
     use earthsci_ast::{ReturnCode, Solution, SolutionMetadata};
@@ -184,8 +184,8 @@ mod integrator {
     /// write the plan, load it and run it forward.
     pub struct Integrator(pub IntegratorOptions);
 
-    /// A plan directory the run made itself, removed when the run ends.
-    struct Scratch(PathBuf);
+    /// A directory the run made itself, removed when the run ends.
+    pub(crate) struct Scratch(pub(crate) PathBuf);
 
     impl Drop for Scratch {
         fn drop(&mut self) {
@@ -193,8 +193,50 @@ mod integrator {
         }
     }
 
-    fn absolute(p: &Path) -> Result<PathBuf, String> {
+    impl Scratch {
+        /// A fresh directory under the system temporary directory, its name
+        /// starting with `prefix`.
+        pub(crate) fn new(prefix: &str) -> Result<Scratch, String> {
+            static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let d = std::env::temp_dir().join(format!(
+                "{prefix}-{}-{}",
+                std::process::id(),
+                SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            ));
+            std::fs::create_dir_all(&d).map_err(|e| format!("{}: {e}", d.display()))?;
+            Ok(Scratch(d))
+        }
+    }
+
+    pub(crate) fn absolute(p: &Path) -> Result<PathBuf, String> {
         std::fs::canonicalize(p).map_err(|e| format!("{}: {e}", p.display()))
+    }
+
+    /// The [`Solution`] of a forward run's `outputs`: the states at each
+    /// output, labeled as [`columns`] gives them, with the run's right-hand-
+    /// side calls and accepted and rejected steps.
+    pub(crate) fn trajectory(
+        outputs: &[(f64, Vec<f64>)],
+        counts: (u64, u64, u64),
+        names: Vec<String>,
+        dofs: &[usize],
+    ) -> Solution {
+        Solution {
+            time: outputs.iter().map(|(t, _)| *t).collect(),
+            state: dofs
+                .iter()
+                .map(|&j| outputs.iter().map(|(_, u)| u[j]).collect())
+                .collect(),
+            state_variable_names: names,
+            retcode: ReturnCode::Success,
+            metadata: SolutionMetadata {
+                alg: "earthsci-integrator".into(),
+                n_rhs_calls: counts.0 as usize,
+                n_accepted_steps: counts.1 as usize,
+                n_rejected_steps: counts.2 as usize,
+                ..Default::default()
+            },
+        }
     }
 
     impl Backend for Integrator {
@@ -210,16 +252,8 @@ mod integrator {
                     (d.clone(), None)
                 }
                 None => {
-                    let d = std::env::temp_dir().join(format!(
-                        "esm-integrator-plan-{}-{}",
-                        std::process::id(),
-                        std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .map(|d| d.as_nanos())
-                            .unwrap_or(0)
-                    ));
-                    std::fs::create_dir_all(&d).map_err(|e| format!("{}: {e}", d.display()))?;
-                    (d.clone(), Some(Scratch(d)))
+                    let s = Scratch::new("esm-integrator-plan")?;
+                    (s.0.clone(), Some(s))
                 }
             };
             let planned = match &self.0.run_config {
@@ -273,30 +307,15 @@ mod integrator {
             let fwd = spec
                 .forward(&u0, &p)
                 .map_err(|e| format!("integration failed: {e}"))?;
-
-            Ok(Solution {
-                time: fwd.outputs.iter().map(|(t, _)| *t).collect(),
-                state: dofs
-                    .iter()
-                    .map(|&j| fwd.outputs.iter().map(|(_, u)| u[j]).collect())
-                    .collect(),
-                state_variable_names: names,
-                retcode: ReturnCode::Success,
-                metadata: SolutionMetadata {
-                    alg: "earthsci-integrator".into(),
-                    n_rhs_calls: fwd.rhs_calls as usize,
-                    n_accepted_steps: fwd.accepted as usize,
-                    n_rejected_steps: fwd.rejected as usize,
-                    ..Default::default()
-                },
-            })
+            let counts = (fwd.rhs_calls, fwd.accepted, fwd.rejected);
+            Ok(trajectory(&fwd.outputs, counts, names, &dofs))
         }
     }
 
     /// The run configuration `rc`, after checking it names the document the
     /// command was given: the planner reads the run configuration's `model`,
     /// so a different one would silently integrate another document.
-    fn check_model(rc: &Path, model: &Path) -> Result<PathBuf, String> {
+    pub(crate) fn check_model(rc: &Path, model: &Path) -> Result<PathBuf, String> {
         let text = std::fs::read_to_string(rc).map_err(|e| format!("{}: {e}", rc.display()))?;
         let doc: serde_json::Value =
             serde_json::from_str(&text).map_err(|e| format!("{}: {e}", rc.display()))?;
@@ -319,7 +338,7 @@ mod integrator {
     /// Plan the run configuration at `rc` over `tspan`. The caller's interval
     /// overrides the run configuration's and the document's
     /// (spec/run-config.md §1.1).
-    fn plan(rc: &Path, tspan: (f64, f64)) -> Result<Planned, String> {
+    pub(crate) fn plan(rc: &Path, tspan: (f64, f64)) -> Result<Planned, String> {
         #[allow(clippy::needless_update)]
         let options = earthsci_integrator_planner::Options {
             time: Some(serde_json::json!({"start": tspan.0, "end": tspan.1})),
@@ -362,7 +381,7 @@ mod integrator {
     /// metaparameter this command closed from the document's data (`earthsci_ast::bind_data_sources`). Refuse when an
     /// index set the integrator planned over has a different size than the
     /// one the Problem was built with, rather than integrate another grid.
-    fn same_index_sets(
+    pub(crate) fn same_index_sets(
         file: &earthsci_ast::EsmFile,
         planned: &earthsci_integrator_planner::model::ModelInfo,
     ) -> Result<(), String> {
@@ -391,7 +410,7 @@ mod integrator {
     /// canonical order. Its numbering is first checked against the loaded
     /// plan's, and any element one side has and the other lacks is refused
     /// rather than written under the wrong name.
-    fn columns(
+    pub(crate) fn columns(
         prob: &earthsci_ast::EsmProblem,
         model: &earthsci_integrator_planner::model::ModelInfo,
         state_dofs: &std::collections::BTreeMap<String, Vec<usize>>,

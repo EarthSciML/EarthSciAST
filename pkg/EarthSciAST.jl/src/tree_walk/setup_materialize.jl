@@ -35,6 +35,8 @@ function _body_needs_general_eval(e::OpExpr)
         return b !== nothing && _anyof(v -> v isa OpExpr && _body_needs_general_eval(v), collect(values(b)))
     end
     e.op in _GEO_EVAL_OPS || return true
+    # The geometry compiler reads named array buffers and ring slices.
+    e.op == "index" && !isempty(e.args) && _is_array_producer(e.args[1]) && return true
     _anyof(a -> a isa OpExpr && _body_needs_general_eval(a), e.args) && return true
     e.expr_body isa OpExpr && _body_needs_general_eval(e.expr_body::OpExpr) && return true
     e.filter isa OpExpr && _body_needs_general_eval(e.filter::OpExpr) && return true
@@ -173,8 +175,9 @@ end
 # `output_idx`/`ranges` extents instead of a makearray's regions.
 function _materialize_setup_general_map(
         rhs::OpExpr, env::AbstractDict,
-        index_sets, derived_extents
+        index_sets, derived_extents; factor_scope = _EMPTY_FACTOR_SCOPE
     )
+    rhs = _resolve_isr(rhs, index_sets, derived_extents, factor_scope)::OpExpr
     out = String[String(s) for s in rhs.output_idx if s isa AbstractString]
     exts = Int[_geo_index_extent(rhs.ranges[v], index_sets, derived_extents) for v in out]
     ca, params = _setup_env_split(env)
@@ -599,6 +602,7 @@ function _materialize_geometry_setup(
     # that differ only in their source arrays (one template site per ring pair)
     # share it.
     kernel_cache = _GeoKernelCache()
+    factor_scope = _ragged_factor_scope(index_sets, model.variables)
     for n in _geom_setup_order(setup, defs)
         rhs = defs[n]
         _open_rule!(n, :setup_array)
@@ -620,7 +624,7 @@ function _materialize_geometry_setup(
             # a reindex — all `_GEO_EVAL_OPS`) fails `_is_setup_general_map` and falls
             # through to the compiled geometry materializer below.
             _materialize_setup_general_map(
-                rhs, env, index_sets, derived_extents
+                rhs, env, index_sets, derived_extents; factor_scope
             )
         else
             _materialize_geom_array(

@@ -415,6 +415,41 @@ fn a_join_keyed_on_a_const_cadence_observed_builds_natively() {
     assert_eq!(values(&native, "M.total"), vec![2.0, 2.0]);
 }
 
+/// The same baked key, in a document that names the model's own variables
+/// under its prefix, as EarthSciIntegrator's derived documents do (`M.want ~
+/// …` in `M`): the parameter is baked, so a substitution is refused rather
+/// than reaching the key column but not the match set built from it.
+#[test]
+fn a_join_key_defined_under_the_models_prefix_bakes_its_parameter() {
+    let doc = model_doc(
+        json!({"rows": {"kind": "interval", "size": 4}, "keys": {"kind": "interval", "size": 2}}),
+        json!({"offset": {"type": "parameter", "units": "1", "default": 0.0},
+               "row_key": {"type": "parameter", "shape": ["rows"], "units": "1",
+                           "default": [1.0, 2.0, 1.0, 2.0]},
+               "want": {"type": "unknown", "shape": ["keys"], "units": "1"},
+               "total": {"type": "unknown", "shape": ["keys"], "units": "1"}}),
+        json!([
+            {"lhs": "M.want", "rhs": {"op": "faq", "args": [], "output_idx": ["k"],
+                "ranges": {"k": {"from": "keys"}}, "expr": {"op": "+", "args": ["k", "M.offset"]}}},
+            {"lhs": "M.total", "rhs": {"op": "faq", "args": [], "semiring": "sum_product",
+                "output_idx": ["k"], "ranges": {"k": {"from": "keys"}, "r": {"from": "rows"}},
+                "join": [{"on": [["M.want", "M.row_key"]]}], "expr": 1.0}},
+        ]),
+    );
+    let prob = esm_problem(&doc, (0.0, 1.0), ProblemOptions::default()).expect("builds");
+    let change = earthsci_ast::Remake {
+        p: [("M.offset".to_string(), 1.0)].into_iter().collect(),
+        ..Default::default()
+    };
+    match earthsci_ast::remake(&prob, &change) {
+        Err(SimulateError::UnsubstitutableBinding { class, .. }) => {
+            assert!(class.contains("baked"), "{class}")
+        }
+        Err(e) => panic!("expected unsubstitutable_binding, got {e}"),
+        Ok(_) => panic!("remake must refuse the baked `M.offset`"),
+    }
+}
+
 /// A key column that reads a scalar parameter bakes that parameter
 /// (CONFORMANCE_SPEC §5.5.8): the match set is built once from its value, so
 /// the join builds natively, under both compilers the caller's `p` decides the

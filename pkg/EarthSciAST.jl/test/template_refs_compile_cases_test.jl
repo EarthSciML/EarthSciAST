@@ -338,3 +338,215 @@ end
     direct = _tc_ref("frame"; u = "u", inner = _tc_ref("wrap"; inner = _tc_ref("wrap"; inner = _tc_ref("interior"; u = "u"))))
     _tc_check(_tc_doc(vars, Any[_tc_d("lhs" => _tc_D("u"), "rhs" => direct)], T, Dict("x" => N)))
 end
+
+# The cases below are the shapes behind EarthSciDiscretizations' julia
+# conformance failures after references became calls: an indirect read through
+# a connectivity table (divergence/gradient/laplacian_mpas), an elementwise
+# operator over makearray frames (levelset_weno5_eno1_2d_bump_mms), a cellwise
+# variant holding a whole-array prefix sum (integral_column_*), and a reference
+# carrying a whole causal sweep (plume_column_trapezoidal).
+
+@testset "an array argument read only inside another read's subscript" begin
+    # `perm` is read only in the subscript of `u`'s read, which stays in the
+    # body (its subscript is no lane subscript). Its own read `perm[i]` is a
+    # lane; before, it was neither a lane nor an array argument, and the body
+    # read the bare parameter.
+    N = 6
+    T = _tc_d(
+        "gather" => _tc_tpl(
+            ["u", "perm", "w"],
+            _tc_op("*", _tc_ix("w", "i"), _tc_ix("u", _tc_ix("perm", "i")))
+        ),
+    )
+    vars = _tc_d(
+        "u" => _tc_d("type" => "unknown", "shape" => Any["x"], "default" => 1.0),
+        "perm" => _tc_d("type" => "parameter", "shape" => Any["x"], "default" => Any[(k % N) + 1 for k in 1:N]),
+        "w" => _tc_d("type" => "parameter", "shape" => Any["x"], "default" => Any[0.5 + k for k in 1:N]),
+    )
+    rhs = _tc_op(
+        "faq"; output_idx = Any["i"], ranges = _tc_d("i" => _tc_d("from" => "x")),
+        expr = _tc_op("-", _tc_ref("gather"; u = "u", perm = "perm", w = "w"))
+    )
+    eqs = Any[_tc_d("lhs" => _tc_D("u"), "rhs" => rhs)]
+    a = _tc_check(_tc_doc(vars, eqs, T, Dict("x" => N)))
+    u = 1.0 .+ 0.01 .* (1:N)
+    @test a == [-(0.5 + i) * u[(i % N) + 1] for i in 1:N]
+end
+
+@testset "an elementwise operator over whole-array references" begin
+    # `norm`'s body is `sqrt(dx(u)^2 + dy(u)^2)`, each operand a makearray
+    # frame: the reference is read through a view that keeps the operators
+    # over the frames' views, each frame's interior a parameter bound to a
+    # stencil over a box that does not start at 1.
+    N = 7
+    frame(d) = _tc_tpl(
+        ["u", "inner"], _tc_d(
+            "op" => "makearray", "args" => Any[],
+            "regions" => Any[Any[Any[2, N - 1]], Any[Any[1, 1]], Any[Any[N, N]]],
+            "values" => Any["inner", _tc_op("*", d, _tc_ix("u", 1)), _tc_op("*", d, _tc_ix("u", N))]
+        )
+    )
+    T = _tc_d(
+        "interior" => _tc_tpl(
+            ["u", "c"], _tc_op(
+                "faq", "u"; output_idx = Any["i"], ranges = _tc_d("i" => Any[2, N - 1]),
+                expr = _tc_op("*", "c", _tc_op("-", _tc_ix("u", _tc_op("+", "i", 1)), _tc_ix("u", _tc_op("-", "i", 1))))
+            )
+        ),
+        "fx" => frame(0.25), "fy" => frame(-0.5),
+        "norm" => _tc_tpl(
+            ["u"], _tc_op(
+                "sqrt", _tc_op(
+                    "+",
+                    _tc_op("^", _tc_ref("fx"; u = "u", inner = _tc_ref("interior"; u = "u", c = 0.5)), 2),
+                    _tc_op("^", _tc_ref("fy"; u = "u", inner = _tc_ref("interior"; u = "u", c = 2.0)), 2)
+                )
+            )
+        ),
+    )
+    vars = _tc_d("u" => _tc_d("type" => "unknown", "shape" => Any["x"], "default" => 1.0))
+    eqs = Any[_tc_d("lhs" => _tc_D("u"), "rhs" => _tc_op("-", 1.0, _tc_ref("norm"; u = "u")))]
+    a = _tc_check(_tc_doc(vars, eqs, T, Dict("x" => N)))
+    u = 1.0 .+ 0.01 .* (1:N)
+    gx = [i == 1 ? 0.25 * u[1] : i == N ? 0.25 * u[N] : 0.5 * (u[i + 1] - u[i - 1]) for i in 1:N]
+    gy = [i == 1 ? -0.5 * u[1] : i == N ? -0.5 * u[N] : 2.0 * (u[i + 1] - u[i - 1]) for i in 1:N]
+    @test isapprox(a, 1.0 .- sqrt.(gx .^ 2 .+ gy .^ 2); rtol = 1.0e-14)
+
+    # Preparing `2 * plain(u)` lifts it to a faq inside the template. Its
+    # authored `*` still supplies the syntax for the view's parts.
+    T["plain"] = _tc_tpl(
+        ["u"], _tc_op("faq"; output_idx = Any["i"], ranges = _tc_d("i" => _tc_d("from" => "x")), expr = _tc_ix("u", "i"))
+    )
+    offset = _tc_op("makearray"; regions = Any[Any[Any[1, N]]], values = Any[3.0])
+    T["mixed"] = _tc_tpl(["u"], _tc_op("+", _tc_op("*", 2, _tc_ref("plain"; u = "u")), offset))
+    eqs = Any[_tc_d("lhs" => _tc_D("u"), "rhs" => _tc_op("-", _tc_ref("mixed"; u = "u")))]
+    @test isapprox(_tc_check(_tc_doc(vars, eqs, T, Dict("x" => N))), -(2 .* u .+ 3.0); rtol = 1.0e-14)
+end
+
+@testset "a cellwise variant holding a whole-array prefix sum" begin
+    # `cum(f) = prefix(f) + 0.5 f dz`: `f` is read whole (prefix's operand)
+    # and in a value position, so the lift makes `F = cum(f)` elementwise
+    # and re-points it to `cum.cellwise1`, whose `prefix(f)` is still the
+    # whole array. Read at the cell by index-set name, F[k] is the prefix sum
+    # below layer k plus the half layer, not the whole column's sum.
+    N = 6
+    T = _tc_d(
+        "prefix" => _tc_tpl(
+            ["f"], _tc_op(
+                "faq", "f"; output_idx = Any["k"], reduce = "+",
+                ranges = _tc_d("k" => _tc_d("from" => "lev"), "j" => _tc_d("from" => "lev")),
+                filter = _tc_op("<", "j", "k"),
+                expr = _tc_op("*", _tc_ix("f", "j"), _tc_ix("dz", "j"))
+            )
+        ),
+        "cum" => _tc_tpl(["f"], _tc_op("+", _tc_ref("prefix"; f = "f"), _tc_op("*", 0.5, "f", "dz"))),
+    )
+    vars = _tc_d(
+        "w" => _tc_d("type" => "unknown", "shape" => Any["lev"], "default" => 0.0),
+        "f" => _tc_d("type" => "unknown", "shape" => Any["lev"]),
+        "dz" => _tc_d("type" => "unknown", "shape" => Any["lev"]),
+        "F" => _tc_d("type" => "unknown", "shape" => Any["lev"]),
+    )
+    cell(e) = _tc_op("faq"; output_idx = Any["i"], ranges = _tc_d("i" => _tc_d("from" => "lev")), expr = e)
+    eqs = Any[
+        _tc_d("lhs" => "f", "rhs" => cell(_tc_op("+", 1.0, _tc_op("*", 0.5, "i")))),
+        _tc_d("lhs" => "dz", "rhs" => cell(_tc_op("/", "i", 10.0))),
+        _tc_d("lhs" => "F", "rhs" => _tc_ref("cum"; f = "f")),
+        _tc_d("lhs" => _tc_D("w"), "rhs" => "F"),
+    ]
+    f = [1.0 + 0.5 * i for i in 1:N]
+    dz = [i / 10.0 for i in 1:N]
+    expected = [sum(f[j] * dz[j] for j in 1:(k - 1); init = 0.0) + 0.5 * f[k] * dz[k] for k in 1:N]
+    singleton = _tc_op("makearray"; regions = Any[Any[Any[1, 1]]], values = Any[3.0])
+    T["biased"] = _tc_tpl(["f"], _tc_op("+", _tc_ref("cum"; f = "f"), singleton))
+    shifted = _tc_op("faq"; output_idx = Any["j"], ranges = _tc_d("j" => Any[4, 4]), expr = "j")
+    T["shifted"] = _tc_tpl(["f"], _tc_op("+", _tc_ref("cum"; f = "f"), shifted))
+    for (rhs, bias) in (
+            (_tc_ref("cum"; f = "f"), 0.0),
+            (_tc_op("broadcast", _tc_ref("cum"; f = "f"), 2.0; fn = "+"), 2.0),
+            (_tc_ref("biased"; f = "f"), 3.0),
+            (_tc_ref("shifted"; f = "f"), 4.0),
+        )
+        eqs[3]["rhs"] = rhs
+        path = _tc_path(_tc_doc(vars, eqs, T, Dict("lev" => N)))
+        a, ca = _tc_du(path, :native)
+        b, cb = _tc_du(path, :interpreter)
+        @test all(a .=== b)
+        @test get(ca, :tpl_expanded, 0) == 0 && get(cb, :tpl_expanded, 0) == 0
+        @test isapprox(a, expected .+ bias; rtol = 1.0e-14)
+    end
+end
+
+@testset "cell reads of views preserve shared operands" begin
+    index_sets = Dict("lev" => _TC.IndexSet("interval"; size = 4))
+    view = _TC.OpExpr("makearray", _TC.ASTExpr[]; regions = [[[1, 1]]], values = _TC.ASTExpr[_TC.NumExpr(2.0)])
+    e = view
+    depth = 12
+    for _ in 1:depth
+        e = _TC.OpExpr("+", _TC.ASTExpr[e, e])
+    end
+    f = _TC.OpExpr(
+        "faq", _TC.ASTExpr[]; output_idx = Any["k"], ranges = _tc_d("k" => _TC.IndexSetRef("lev")), expr_body = e
+    )
+    cell = _TC._cell_read_producers(f, index_sets, Dict{String, Int}()).expr_body
+    for _ in 1:depth
+        @test cell.args[1] === cell.args[2]
+        cell = cell.args[1]
+    end
+    @test cell.op == "index"
+    @test cell.args[1] === view
+    @test cell.args[2].value == 1
+end
+
+@testset "a reference carrying a whole causal sweep" begin
+    # `sweep(phi0, src, phi)`'s body is one `faq` over `lev` whose term reads
+    # `phi[k - 1]` through a nested reference's binding; the caller binds
+    # `phi` bare to the variable it defines. The observed is one ordered
+    # sweep whose term reads the sweep's own earlier cells; `step` stays a
+    # call.
+    N = 6
+    T = _tc_d(
+        "step" => _tc_tpl(["prev", "s"], _tc_op("+", _tc_op("*", 0.5, "prev"), "s")),
+        "sweep" => _tc_tpl(
+            ["phi0", "src", "phi"], _tc_op(
+                "faq"; output_idx = Any["k"], ranges = _tc_d("k" => _tc_d("from" => "lev")),
+                expr = _tc_op(
+                    "ifelse", _tc_op("<=", "k", 1), "phi0",
+                    _tc_ref("step"; prev = _tc_ix("phi", _tc_op("-", "k", 1)), s = _tc_ix("src", "k"))
+                )
+            )
+        ),
+    )
+    vars = _tc_d(
+        "w" => _tc_d("type" => "unknown", "shape" => Any["lev"], "default" => 0.0),
+        "src" => _tc_d("type" => "parameter", "shape" => Any["lev"], "default" => Any[0.1 * k for k in 1:N]),
+        "phi0" => _tc_d("type" => "parameter", "default" => 2.0),
+        "phi" => _tc_d("type" => "unknown", "shape" => Any["lev"]),
+    )
+    eqs = Any[
+        _tc_d("lhs" => "phi", "rhs" => _tc_ref("sweep"; phi0 = "phi0", src = "src", phi = "phi")),
+        _tc_d("lhs" => _tc_D("w"), "rhs" => _tc_op("-", "phi", "w")),
+    ]
+    a = _tc_check(_tc_doc(vars, eqs, T, Dict("lev" => N)))
+    phi = zeros(N)
+    phi[1] = 2.0
+    for k in 2:N
+        phi[k] = 0.5 * phi[k - 1] + 0.1 * k
+    end
+    u = 0.01 .* (1:N)
+    @test a == phi .- u
+    insp = _TC.BuildInspection()
+    _TC.esm_problem(_tc_path(_tc_doc(vars, eqs, T, Dict("lev" => N))), (0.0, 1.0); inspect = insp)
+    @test endswith(only(insp.recurrences).var, "phi")
+
+    # Move the lag inside the nested template. Its own guard keeps the
+    # array read conditional, so the nested call cannot hoist it as a lane.
+    T["step"] = _tc_tpl(
+        ["phi", "k", "s"], _tc_op(
+            "ifelse", _tc_op("<=", "k", 1), 0.0,
+            _tc_op("+", _tc_op("*", 0.5, _tc_ix("phi", _tc_op("-", "k", 1))), "s")
+        )
+    )
+    T["sweep"]["body"]["expr"]["args"][3] = _tc_ref("step"; phi = "phi", k = "k", s = _tc_ix("src", "k"))
+    @test _tc_check(_tc_doc(vars, eqs, T, Dict("lev" => N))) == phi .- u
+end

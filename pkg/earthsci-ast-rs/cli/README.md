@@ -30,13 +30,14 @@ esm convert model.esm --to typst -o model.typ
 
 ## Time integrators
 
-`esm simulate` integrates a document's differential equations on one of two
-backends. Each is a cargo feature, and they are additive:
+`esm simulate` integrates a document's differential equations, and `esm test`
+its inline tests, on one of two backends. Each is a cargo feature, and they
+are additive:
 
-| feature | backend | `--backend` |
-| --- | --- | --- |
-| `diffsol` (default) | [diffsol](https://crates.io/crates/diffsol), the solver `earthsci-ast` links | `diffsol` |
-| `integrator` | [EarthSciIntegrator](https://github.com/EarthSciML/EarthSciIntegrator) | `integrator` |
+| feature | backend | `--backend` | `esm simulate` | `esm test` |
+| --- | --- | --- | --- | --- |
+| `diffsol` (default) | [diffsol](https://crates.io/crates/diffsol), the solver `earthsci-ast` links | `diffsol` | yes | yes |
+| `integrator` | [EarthSciIntegrator](https://github.com/EarthSciML/EarthSciIntegrator) | `integrator` | yes | yes, [below](#inline-tests-on-the-integrator-esm-test---backend-integrator) |
 
 ```bash
 # diffsol only (the default)
@@ -47,8 +48,8 @@ cargo install earthsci-ast-cli --no-default-features --features integrator
 cargo install earthsci-ast-cli --features integrator
 ```
 
-Without `--backend`, `esm simulate` uses diffsol when the build has it and
-the integrator otherwise. Naming a backend the build lacks is an error that
+Without `--backend`, `esm simulate` and `esm test` use diffsol when the build
+has it and the integrator otherwise. Naming a backend the build lacks is an error that
 names the feature to build with. A build with neither still evaluates a
 document with no differential equations.
 
@@ -73,14 +74,57 @@ For a dynamic simulation on the integrator, `-o` streams to a local Zarr v3
 store by default. Use `--format flat` (alias `json`) or `--format grid` for
 JSON. The CLI samples the initial state and every fixed macro-step boundary,
 including the end. With variable macro steps it samples the initial and final
-states. Diffsol supports `--observed` along the trajectory and runs `esm test`.
+states. Diffsol supports `--observed` along the trajectory.
 
-EarthSciIntegrator 0.5.0 uses `earthsci-ast` 0.18.
+EarthSciIntegrator 0.7.0 uses `earthsci-ast` 0.20.
 
 Because the integrator reads the document from disk itself, it also refuses
 what it cannot match with the Problem `esm` builds: `--observed`,
 `--compiler`, a document whose data sizes an index set differently from the
 document's own declaration, and a state it cannot label element by element.
+
+### Inline tests on the integrator: `esm test --backend integrator`
+
+```bash
+esm test model.esm --backend integrator
+```
+
+Each test that has something to integrate is planned and run by the
+integrator; a document with nothing to integrate is evaluated by
+`earthsci-ast` as under diffsol.
+
+- **Run configuration.** A document that names its own run configuration
+  (`solver.external`) is planned with it. The test's `time_span` replaces the
+  configuration's interval; its operators, schedule, methods and tolerances
+  are kept, even when they are looser than the test tolerances. When a fixed
+  `step.dt` does not land on an assertion time inside the span, and the
+  schedule's root does not land on it itself, the macro step is shortened to
+  a common divisor of the original step and the required time offsets.
+  Inline tests sample in memory and start from each test's initial conditions,
+  leaving the run configuration's output and restart destinations alone.
+  A document with no run configuration is planned
+  with one adaptive leaf over every term (a `coupled` node when it has
+  algebraic equations) at the test tolerances (`--reltol`, `--abstol`, the
+  document's `solver` block, else `1e-10` and `1e-14`), so nothing is split.
+- **Overrides.** Tests over the same interval normally share a plan. The
+  integrator builds the initial state with the test's values as defaults
+  when evaluating `ic` equations, then applies explicit initial conditions.
+  Scalar parameters use the run's parameter vector, and array parameters use
+  the documents' runtime slots. If a whole state or shaped parameter has no
+  declared default, the test's value can supply it in a temporary document
+  copy. The CLI refuses overrides of data-fed parameters and changes to
+  parameters the AST build has baked in, such as one a join key reads.
+- **Observeds** are read from the integrator's states by the shared
+  `earthsci-ast` readout. When a schedule's map updates a parameter, tests can
+  still check direct state values. Other assertions after the initial time
+  are refused because the integrator's trajectory carries states only.
+- `--solver` picks diffsol's method and is refused with the integrator.
+
+A test that injects a discretization (`operator_imports`) is planned from a
+copy of the document the runner derived for it, written beside the source
+file while the test runs. When the document names a run configuration, the
+test uses a temporary copy of that configuration pointing to the derived
+document.
 
 ### Planning and running separately: `esm plan` and `esm run`
 
