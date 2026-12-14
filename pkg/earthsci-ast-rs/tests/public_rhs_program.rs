@@ -999,3 +999,65 @@ fn an_interpreter_program_may_read_all_of_its_state() {
     let prog = program(&reads_one_of_three(3, 4), Compiler::Interpreter);
     assert_eq!(prog.state_reads(), None);
 }
+
+/// `D(u) = k v`, and `D(v)`, `D(w)` the zero rows a planner's derived
+/// document writes for the states it does not compute: as
+/// `reads_one_of_three`, with `v`'s and `w`'s rules `makearray`s of `0.0`.
+fn computes_one_of_three(nx: i64, ny: i64) -> serde_json::Value {
+    let mut doc = reads_one_of_three(nx, ny);
+    let zeros = json!({"op": "makearray", "args": [],
+        "regions": [[[1, nx], [1, ny]]], "values": [0.0]});
+    let eqs = doc["models"]["M"]["equations"].as_array_mut().unwrap();
+    for eq in &mut eqs[1..] {
+        eq["rhs"] = zeros.clone();
+        eq["lhs"] = json!({"op": "D", "args": [eq["lhs"]["expr"]["args"][0]["args"][0].clone()],
+            "wrt": "t"});
+    }
+    doc
+}
+
+/// A rule whose rows are a literal zero is not run: a call that keeps its
+/// own `du`'s unwritten rows leaves them as they were, and every other call
+/// zeroes them, as before (EarthSciIntegrator #240).
+#[test]
+fn a_native_program_leaves_zero_rows_to_the_caller() {
+    let doc = computes_one_of_three(3, 4);
+    let prog = program(&doc, Compiler::Native);
+    let oracle = program(&doc, Compiler::Interpreter);
+    let block = |name: &str| {
+        prog.state_layout()
+            .iter()
+            .find(|b| b.name == name || b.name.ends_with(&format!(".{name}")))
+            .map(|b| (b.flat_offset, b.shape.iter().product::<usize>()))
+            .unwrap_or_else(|| panic!("no block {name}"))
+    };
+    let params = prog.parameter_vector(&HashMap::new()).unwrap();
+    let fs = prog.default_forcing();
+    let n = prog.n_states();
+    let u: Vec<f64> = (0..n).map(|i| 0.25 + i as f64 * 0.5).collect();
+
+    let mut want = vec![f64::NAN; n];
+    let mut ws = oracle.new_workspace();
+    oracle
+        .eval_into(&u, &[], &params, 0.0, &fs, &mut want, &mut ws)
+        .unwrap();
+    let mut got = vec![f64::NAN; n];
+    let mut ws = prog.new_workspace();
+    prog.eval_into(&u, &[], &params, 0.0, &fs, &mut got, &mut ws)
+        .unwrap();
+    assert_eq!(bits(&got), bits(&want));
+
+    let (uo, ul) = block("u");
+    let mut kept = vec![f64::NAN; n];
+    let mut ws = prog.new_workspace();
+    ws.set_keep_unwritten(true);
+    prog.eval_into(&u, &[], &params, 0.0, &fs, &mut kept, &mut ws)
+        .unwrap();
+    for (i, (k, w)) in kept.iter().zip(&want).enumerate() {
+        if (uo..uo + ul).contains(&i) {
+            assert_eq!(k.to_bits(), w.to_bits(), "u row {i}");
+        } else {
+            assert!(k.is_nan(), "row {i} of a zero rule was written");
+        }
+    }
+}

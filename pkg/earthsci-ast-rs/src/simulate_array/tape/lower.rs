@@ -4456,7 +4456,28 @@ pub(super) fn build_tape_program(
     }
 
     // ---- RHS rules ---------------------------------------------------------
+    // A rule whose rows are a literal `+0` and that is the only rule of its
+    // state writes nothing a call does not already leave zero: the rows it
+    // would write are zeroed with every other unwritten row (or, for a caller
+    // that keeps its own `du`'s unwritten rows zero, never touched). Lowering
+    // it would materialise a zero array the size of its state and copy it
+    // into `dy` on every call, which on a planner's derived document (a few
+    // states computed, every other state of the model given zero rows) is a
+    // full-state slab and a full-state write. A tile or lane program writes
+    // every row of its written states (API_SPEC §5.8) and zeroes nothing, so
+    // it still lowers them.
+    let mut rules_of: FxHashMap<&str, usize> = FxHashMap::default();
+    for rule in rhs_rules {
+        if let Some(state) = rule.state(var_shapes) {
+            *rules_of.entry(state).or_default() += 1;
+        }
+    }
     for (i, rule) in rhs_rules.iter().enumerate() {
+        let skip = tile.is_none()
+            && rule
+                .state(var_shapes)
+                .is_some_and(|state| rules_of[state] == 1)
+            && rhs_rule_writes_plus_zero(rule);
         // The state's NAME, not its slot index. A refusal has to name the
         // rule an author can find (esm-libraries-spec §2.5.10: "naming the
         // compiler, the rule — an equation or an observed,
@@ -4477,6 +4498,10 @@ pub(super) fn build_tape_program(
             kind: RuleKind::Rhs(i),
             cadence: Cadence::Continuous,
         });
+        if skip {
+            b.end_rule();
+            continue;
+        }
         let txn = b.txn();
         // The rule's working precision is its state's, as the per-cell
         // oracle arms it: every instruction it emits is tagged with it.
@@ -4528,6 +4553,42 @@ pub(super) fn build_tape_program(
                 vn_hits,
             )
         }
+    }
+}
+
+/// Whether every row `rule` writes is the literal `+0.0` ([`is_plus_zero`]),
+/// bit for bit, whatever the state: an array rule's `+`-fold of such a body
+/// (an empty or filtered fold is `+0` too).
+fn rhs_rule_writes_plus_zero(rule: &RhsRule) -> bool {
+    match rule {
+        RhsRule::ArrayLoop { body, reduce, .. } => {
+            *reduce == crate::faq::ReduceKind::Sum && is_plus_zero(body)
+        }
+        RhsRule::Scalar { body, .. } | RhsRule::IndexedScalar { body, .. } => is_plus_zero(body),
+    }
+}
+
+/// Whether `e` is `+0.0` bit for bit: an integer or float literal `+0`, a
+/// `makearray` whose values all are, a read (`index`) of one, or a `faq`
+/// whose `⊕` is `+` over one. A negation is not: `-0` is `-0.0`.
+fn is_plus_zero(e: &Expr) -> bool {
+    match e {
+        Expr::Integer(n) => *n == 0,
+        Expr::Number(x) => x.to_bits() == 0,
+        Expr::Operator(node) if node.op == "index" && !node.args.is_empty() => {
+            is_plus_zero(&node.args[0])
+        }
+        Expr::Operator(node) if node.op == "makearray" => node
+            .values
+            .as_ref()
+            .is_some_and(|v| !v.is_empty() && v.iter().all(is_plus_zero)),
+        Expr::Operator(node) if crate::faq::is_faq_op(&node.op) => {
+            matches!(
+                crate::faq::effective_reduce_kind(node.semiring.as_deref(), node.reduce.as_deref()),
+                Ok(crate::faq::ReduceKind::Sum)
+            ) && node.expr.as_deref().is_some_and(is_plus_zero)
+        }
+        _ => false,
     }
 }
 
