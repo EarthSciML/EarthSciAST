@@ -28,19 +28,6 @@
 # pass, which is what actually gates evaluation.
 const _REDUCE_PROJECTION_KINDS = ("min", "max", "sum", "prod")
 
-# The loop-bound symbols of an aggregate (its `ranges` keys + `output_idx`) — index
-# names, not data references.
-function _agg_bound_syms(e::OpExpr)
-    bound = Set{String}()
-    e.ranges !== nothing && for k in keys(e.ranges)
-        push!(bound, String(k))
-    end
-    e.output_idx !== nothing && for k in e.output_idx
-        push!(bound, String(k))
-    end
-    return bound
-end
-
 # Materializable NON-const-op aggregate array observeds: name → expression. A
 # build-time coordinate derivation can fold only these (a faq over
 # build-time data); a `const`-op / kwarg-supplied array observed is already seeded
@@ -54,6 +41,14 @@ function _agg_array_obs_defs(model, env)
         d[n] = e
     end
     return d
+end
+
+# The front door evaluates these expressions before the normal model build.
+function _read_setup_body_producers(e::OpExpr, name, index_sets, derived_extents)
+    r = _cell_read_nested_producers(e, IdDict{OpExpr, ASTExpr}(), index_sets, derived_extents)
+    unread = _first_unread_producer(r)
+    unread === nothing || _refuse_unread_body_producer("setup array '$name'", unread...)
+    return r::OpExpr
 end
 
 # Evaluate the inline binning-COORDINATE observeds into dense `Vector{Float64}`s,
@@ -106,7 +101,7 @@ function _derive_binning_coords(
         n = pop!(stack)
         (haskey(cand, n) && !(n in want)) || continue
         push!(want, n)
-        for r in _referenced_var_names(cand[n])
+        for r in free_variables(cand[n])
             (haskey(cand, r) && !(r in want)) && push!(stack, r)
         end
     end
@@ -118,13 +113,14 @@ function _derive_binning_coords(
     # existing error). The fixpoint yields a valid topological order.
     derived_extents = Dict{String, Int}()
     accepted = Set{String}()
+    factor_scope = _ragged_factor_scope(index_sets, model.variables)
     _saturate!() do   # CLOSURE-MATERIALIZATION pass: accept once every dep resolves
         changed = false
         for n in want
             n in accepted && continue
-            e = cand[n]; bound = _agg_bound_syms(e); ok = true
-            for r in _referenced_var_names(e)
-                r in bound && continue
+            e = cand[n]
+            ok = true
+            for r in free_variables(e)
                 r in state_names && (ok = false; break)      # never a live state
                 (haskey(env, r) || r in accepted) && continue
                 ok = false; break                            # unresolved dep — retry / drop
@@ -144,10 +140,11 @@ function _derive_binning_coords(
             # (which has no trig): the CALLER supplies only raw `lon`/`lat`, never
             # pre-projected `X`/`Y`. The geometry-vocabulary reduce-projection path
             # is unchanged (`_body_needs_general_eval` is false there).
+            e = _read_setup_body_producers(e, n, index_sets, derived_extents)
             _open_rule!(n, :setup_array)
             env[n] = if _body_needs_general_eval(e)
                 _materialize_setup_general_map(
-                    e, env, index_sets, derived_extents
+                    e, env, index_sets, derived_extents; factor_scope
                 )
             else
                 _materialize_geom_array(e, env, index_sets, derived_extents, var_shapes)
@@ -190,7 +187,7 @@ end
 #
 # `vi_extents` is the value-invention extent map, keyed by PRODUCER id; the
 # setup materializer resolves a range by its index-set NAME, so derived sets are
-# re-keyed through `from_faq` here. Returns name → dense values (empty, hence
+# read via `from_faq`. Returns name → dense values (empty, hence
 # byte-identical, for a document with no overlap gate).
 
 # Every `src_env` / `tgt_env` factor name of every OVERLAP join clause reachable
@@ -240,13 +237,7 @@ function _derive_overlap_env_factors(
     env = _build_setup_env(model, const_arrays_kw; param_overrides = param_overrides)
     todo = sort!(String[n for n in want if !haskey(env, n)])
     isempty(todo) && return out                  # every factor is already const data
-    # Derived-set extents keyed by SET NAME (value invention keys them by producer id).
-    derived_extents = Dict{String, Int}()
-    for (sname, iset) in index_sets
-        (iset isa IndexSet && iset.kind == "derived" && iset.from_faq !== nothing) || continue
-        e = get(vi_extents, String(iset.from_faq), nothing)
-        e === nothing || (derived_extents[String(sname)] = Int(e))
-    end
+    factor_scope = _ragged_factor_scope(index_sets, model.variables)
     var_shapes = _declared_var_shapes(model)
     state_names = Set{String}(solver_unknowns(model))
     obs_defs = observed_definitions(model)
@@ -261,17 +252,17 @@ function _derive_overlap_env_factors(
             e === nothing && continue
             length(get(var_shapes, n, String[])) == 1 || continue
             (e isa OpExpr && _is_faq_op(e.op)) || continue
-            bound = _agg_bound_syms(e); ok = true
-            for r in _referenced_var_names(e)
-                r in bound && continue
+            ok = true
+            for r in free_variables(e)
                 r in state_names && (ok = false; break)     # never a live state
                 haskey(env, r) && continue
                 ok = false; break                            # unresolved dep — retry / drop
             end
             ok || continue
+            e = _read_setup_body_producers(e, n, index_sets, vi_extents)
             _open_rule!(n, :setup_array)
             arr = _materialize_setup_general_map(
-                e, env, index_sets, derived_extents
+                e, env, index_sets, vi_extents; factor_scope
             )
             env[n] = arr
             out[n] = vec(Array{Float64}(arr))

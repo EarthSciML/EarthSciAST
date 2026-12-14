@@ -1503,7 +1503,9 @@ function _tpl_whole_views(tt::_TplTable, e::ASTExpr, memo::IdDict{OpExpr, ASTExp
         end
         # A view in an elementwise position of a cell `faq`'s body is read at the
         # cell, as any array producer there is (cell_read.jl).
-        r isa OpExpr && _is_faq_op(r.op) && (r = _cell_read_producers(r))
+        if r isa OpExpr && _is_faq_op(r.op)
+            r = _cell_read_producers(r, tt.root_memos[:index_sets], tt.root_memos[:vi_extents])
+        end
     end
     memo[e] = r
     return r

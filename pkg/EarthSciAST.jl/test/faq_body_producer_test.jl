@@ -23,7 +23,10 @@ _fbp_prefix(s = "m") = _fbp_faq(
 )
 _fbp_cell(body) = _fbp_faq(body, ["k"], Dict("k" => _fbp_lev))
 
-function _fbp_doc(rhs; observed = true, extra_vars = Dict{String, Any}(), sets = Dict("lev" => _FBP_N))
+function _fbp_doc(
+        rhs; observed = true, extra_vars = Dict{String, Any}(), sets = Dict("lev" => _FBP_N),
+        observed_lhs = "F", derivative_lhs = jD("w"), operators = nothing
+    )
     vars = Dict{String, Any}(
         "w" => Dict("type" => "unknown", "shape" => ["lev"], "default" => 0.0),
         "f" => Dict("type" => "parameter", "shape" => ["lev"], "default" => _FBP_F),
@@ -32,14 +35,16 @@ function _fbp_doc(rhs; observed = true, extra_vars = Dict{String, Any}(), sets =
     merge!(vars, extra_vars)
     eqs = if observed
         vars["F"] = Dict("type" => "unknown", "shape" => ["lev"])
-        Any[Dict("lhs" => "F", "rhs" => rhs), Dict("lhs" => jD("w"), "rhs" => "F")]
+        Any[Dict("lhs" => observed_lhs, "rhs" => rhs), Dict("lhs" => derivative_lhs, "rhs" => "F")]
     else
-        Any[Dict("lhs" => jD("w"), "rhs" => rhs)]
+        Any[Dict("lhs" => derivative_lhs, "rhs" => rhs)]
     end
-    return jdoc(
+    doc = jdoc(
         vars, eqs;
         index_sets = Dict(k => Dict("kind" => "interval", "size" => n) for (k, n) in sets)
     )
+    operators === nothing || (doc["models"]["M"]["operators"] = operators)
+    return doc
 end
 
 function _fbp_rhs(doc, compiler)
@@ -108,6 +113,12 @@ const _FBP_PREFIX_PLUS_G = cumsum(_FBP_F) .+ _FBP_G   # [11, 23, 36, 50, 65]
         )
         a = _fbp_check(doc, repeat(cumsum(_FBP_F), nc))
         @test length(a) == _FBP_N * nc
+
+        # The anonymous vector supplies its first axis and repeats along the
+        # trailing axis. A singleton in that vector also repeats along lev.
+        singleton = jop("makearray"; regions = [[[1, 1]]], values = [10.0])
+        two["expr"] = jop("+", singleton, jidx("h", "k", "c"))
+        _fbp_check(doc, fill(10.0, _FBP_N * nc))
     end
     @testset "over the enclosing node's own box, in a node that contracts" begin
         # `Σ_j (prefix[k] · f[j])`: the nested node is over the enclosing
@@ -119,25 +130,83 @@ const _FBP_PREFIX_PLUS_G = cumsum(_FBP_F) .+ _FBP_G   # [11, 23, 36, 50, 65]
     end
 end
 
-@testset "a nested array faq that names no element of the cell is refused, not folded" begin
-    # In a node that contracts, a `[lev]` producer over its own symbol `m`
-    # names neither `k` nor `j`; an anonymous producer (inline-interval
-    # ranges) names no index set. The native build used to fold each to the
-    # sum of its whole range (525 in every cell for the first).
+@testset "positional broadcast inside a cell faq" begin
+    singleton = jop("makearray"; regions = [[[1, 1]]], values = [10.0])
+    _fbp_check(_fbp_doc(_fbp_cell(jop("+", singleton, jidx("g", "k")))), 10 .+ _FBP_G)
+
+    for n in (1, _FBP_N)
+        anonymous = _fbp_faq(jop("*", 2.0, "m"), ["m"], Dict("m" => [1, n]))
+        rhs = _fbp_cell(jop("+", anonymous, jidx("g", "k")))
+        want = (2 .* collect(1:n)) .+ _FBP_G
+        _fbp_check(_fbp_doc(rhs), want)
+
+        # The reference's view must have the same positional broadcast.
+        ref = jop("apply_operator"; name = "anonymous", bindings = Dict())
+        operators = Dict("anonymous" => Dict("params" => [], "body" => anonymous))
+        rhs = _fbp_cell(jop("+", ref, jidx("g", "k")))
+        _fbp_check(_fbp_doc(rhs; operators), want)
+    end
+end
+
+@testset "whole-array RHS of an indexed observed definition" begin
+    lhs = _fbp_faq(jidx("F", "k"), ["k"], Dict("k" => [1, _FBP_N]))
+    rhs = jop("+", _fbp_prefix(), 1.0)
+    _fbp_check(_fbp_doc(rhs; observed_lhs = lhs), cumsum(_FBP_F) .+ 1.0)
+end
+
+@testset "a named and an inline range can describe the same output box" begin
+    lhs = _fbp_faq(jD(jidx("w", "k")), ["k"], Dict("k" => _fbp_lev))
+    inner = _fbp_faq(
+        jidx("f", "j"), ["k"], Dict("k" => [1, _FBP_N], "j" => _fbp_lev);
+        filter = jop("<=", "j", "k")
+    )
+    rhs = jop("+", inner, jidx("g", "k"))
+    _fbp_check(_fbp_doc(rhs; observed = false, derivative_lhs = lhs), _FBP_PREFIX_PLUS_G)
+end
+
+@testset "an unrelated contracted index does not obstruct name alignment" begin
+    weights = Dict("type" => "parameter", "shape" => ["species"], "default" => [2.0, 3.0])
+    rhs = _fbp_faq(
+        jop("*", _fbp_prefix(), jidx("weights", "s")), ["k"],
+        Dict("k" => _fbp_lev, "s" => Dict("from" => "species"))
+    )
+    _fbp_check(
+        _fbp_doc(rhs; extra_vars = Dict("weights" => weights), sets = Dict("lev" => _FBP_N, "species" => 2)),
+        5 .* cumsum(_FBP_F)
+    )
+end
+
+@testset "binning coordinate materialized before the ODE build" begin
+    # A one-axis observed with reduce=min is a setup coordinate seed. Use
+    # only loop symbols so every input is available in the setup environment.
+    # Exercise both a body that already needs general evaluation and one
+    # whose new gather sends it there.
+    inner(s) = _fbp_faq(jop("*", 2.0, s), [s], Dict(s => _fbp_lev))
+    for (body, want) in (
+            (jop("exp", inner("k")), exp.(2.0 .* (1:_FBP_N))),
+            (jop("+", inner("m"), 1.0), 2.0 .* (1:_FBP_N) .+ 1.0),
+        )
+        rhs = _fbp_cell(body)
+        rhs["reduce"] = "min"
+        _fbp_check(_fbp_doc(rhs), want)
+    end
+end
+
+@testset "ambiguous and incompatible producer reads are refused" begin
+    # Both k and j range over lev, so the producer's lev axis is ambiguous.
     contracting = _fbp_faq(
         jop("*", _fbp_prefix(), jidx("f", "j")), ["k"], Dict("k" => _fbp_lev, "j" => _fbp_lev)
     )
-    anonymous = _fbp_cell(
-        jop(
-            "+", _fbp_faq(
-                jidx("f", "j"), ["m"], Dict("m" => [1, _FBP_N], "j" => [1, _FBP_N]);
-                filter = jop("<=", "j", "m")
-            ), jidx("g", "k")
-        )
-    )
-    for rhs in (contracting, anonymous), compiler in (:native, :interpreter)
-        err = caught(() -> esm_problem(_fbp_doc(rhs), (0.0, 1.0); compiler))
-        @test err isa EarthSciAST.TreeWalkError
-        @test err.code == "unevaluable_operator"
+    anonymous = _fbp_faq(jop("*", 2.0, "m"), ["m"], Dict("m" => [1, _FBP_N - 1]))
+    incompatible = _fbp_cell(jop("+", anonymous, jidx("g", "k")))
+    for compiler in (:native, :interpreter)
+        for (rhs, code) in (
+                (contracting, "unevaluable_operator"),
+                (incompatible, "E_TREEWALK_BROADCAST_SHAPE"),
+            )
+            err = caught(() -> esm_problem(_fbp_doc(rhs), (0.0, 1.0); compiler))
+            @test err isa EarthSciAST.TreeWalkError
+            @test err.code == code
+        end
     end
 end

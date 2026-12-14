@@ -22,17 +22,7 @@
 #     with NO caller pre-inlining (`_resolve_observed` collapses the chain to a
 #     fixed point). Synthesis only adds equations for observeds lacking one,
 #     so an equation-defined model is unchanged by it.
-#  1b. INDEXED OBSERVED-LHS NORMALIZATION (esm-spec §6.3.1): an observed's
-#     defining equation may name it BARE (`y ~ f(…)`) or INDEXED
-#     (`aggregate{k}(y[k]) ~ f(…)`); both spellings are normative and neither is
-#     restricted by rank. Every owner-bucket collector below tests the syntactic
-#     `eq.lhs isa VarExpr`, so an ARRAY-shaped observed written the indexed way
-#     matched none of them and hard-errored in `_partition_variables`
-#     (`E_TREEWALK_UNSUPPORTED_SHAPE`) on a document Rust and Python both run.
-#     `_normalize_indexed_observed_lhs` rewrites the indexed spelling
-#     into the bare one ONCE, before any classifier reads an LHS, so exactly one
-#     form reaches the rest of the build. Must run BEFORE the WS4 fold and the
-#     inline-var collection, which are two of the buckets it feeds.
+#     Indexed observed definitions have already been normalized at build entry.
 #  2. ELEMENTWISE ARRAY-OBSERVED FOLD (WS4): fold every array-shaped observed
 #     whose lowered defining RHS is elementwise (a level-set's `U_n`, `S_n`, …)
 #     into its readers, so a discretization-agnostic PDE leaf can be authored
@@ -51,17 +41,14 @@
 #     without a whole-array D.
 # Returns `(equations, folded_array_obs)`.
 function _prepare_model_equations(
-        model::Model; vi_vars::Set{String} = Set{String}(), index_sets = nothing,
-        live_array_names = (), initial_conditions = Dict{String, Float64}(),
+        model::Model; index_sets = nothing, live_array_names = (),
+        initial_conditions = Dict{String, Float64}(),
         derived_extents = _EMPTY_DERIVED_EXTENTS, derived_set_extents = _EMPTY_DERIVED_EXTENTS
     )
     # esm 1.0.0: an observed unknown's defining right-hand side IS an equation
     # (esm-spec §6.3), so there is no variable-level `expression` left to
     # synthesize an equation from — the list is already complete.
     equations = model.equations
-    equations = _normalize_indexed_observed_lhs(
-        equations, model; vi_vars = vi_vars, index_sets = index_sets
-    )
     equations, folded_array_obs, live_alias_fold = _fold_elementwise_array_observeds(
         equations, model; index_sets, live_array_names, initial_conditions, derived_extents, derived_set_extents
     )
