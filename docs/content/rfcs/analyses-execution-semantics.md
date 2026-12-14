@@ -3,11 +3,35 @@ title: "Analyses (§6.7): settling the semantics an executor would need"
 description: "esm-spec §6.7 specifies the shape of an analysis but not its meaning. Exactly one construct — Cartesian sweep enumeration — is implementable against the text today; the output time grid, the four time reductions, off-grid sampling, plot behavior under a sweep, sweep-point ordering, override-key resolution, pinned_coords' coordinate space, the output contract, and failure handling are all undefined, and each of them changes output bytes. This RFC proposes a ruling for each. Fourteen items: twelve are prose-only, one is a schema description touch, one is an optional schema addition that can wait. It settles meaning; it does not schedule an executor."
 ---
 
-> **Status:** Draft proposal — **rulings only**. Nothing here is a landed
-> change, and nothing here schedules an implementation. The recommendation in
-> §10 is that no executor be built now; the value of the RFC is that the
-> fourteen questions below stop being re-derived from scratch every time
-> someone looks at §6.7.
+> **Status:** Adopted. Rulings R1–R14 are spec prose in `esm-spec.md` §6.7,
+> with R11 also in §6.6.2, and R13's output contract is `esm-spec.md`
+> Appendix A. The two contradictions of §3 are fixed in the spec text. R1's
+> optional `saveat` property stays deferred: no schema change, no format
+> version bump. One ruling was added on adoption: a `line`/`scatter` plot
+> whose `x` names a swept parameter plots, per run, the swept value against
+> the `y` variable at `time_span.end`, one series per combination of the
+> other dimensions (§6.7.4, beside R6). Analyses now execute on
+> EarthSciIntegrator in Julia and Rust (`esm analyze`), so §10's
+> "do not build an executor" recommendation is superseded. The text below
+> is the proposal as it was ruled on; where it and the spec differ, the
+> spec governs.
+>
+> Where each ruling now lives:
+>
+> | Ruling | `esm-spec.md` |
+> |---|---|
+> | R1 output grid | §6.7.5 |
+> | R2 `mean`, `max`/`min`/`final`; R3 `integral`; R4 `at_time`; R5 default `reduce` | §6.7.4, "What the reductions compute" and `PlotValue` |
+> | R6 series per run; x = a swept parameter | §6.7.4, "`line` and `scatter` under a sweep" / "over a swept parameter" |
+> | R7, R8 heatmap needs its two-dimensional sweep (§3.2 fixed) | §6.7.4, "`heatmap`"; `x`/`y` rows of the plot table |
+> | R9a run order; R9b range formulas | §6.7.3 |
+> | R10 a swept value overrides `parameters` | §6.7.3 |
+> | R11 key resolution for analyses | §6.6.2 and §6.7.3 |
+> | R12 `pinned_coords` is physical (§3.1 fixed) | §6.7.4, "Field plots" |
+> | R13 the result value | §6.7.6 and Appendix A |
+> | R14 holes and errors | §6.7.6 |
+>
+> *Original status:* draft proposal, rulings only.
 >
 > **Spec baseline:** `esm-spec.md` §6.7 (lines 2001–2178), schema
 > `$defs.Analysis` / `Plot` / `PlotValue` / `ParameterSweep`.
