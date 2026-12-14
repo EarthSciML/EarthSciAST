@@ -61,12 +61,14 @@ using Test
 
 const _PRELUDE_TEST_DIR = @__DIR__
 const _PRELUDE_PKG_DIR = normpath(joinpath(_PRELUDE_TEST_DIR, ".."))
-# The ModelingToolkit / Catalyst and Reactant suites: each its own driver and
-# environment, the same two invariants (see test/mtk/runtests.jl and
-# test/reactant/runtests.jl).
+# The ModelingToolkit / Catalyst, Reactant and EarthSciIntegrator suites: each
+# its own driver and environment, the same two invariants (see
+# test/mtk/runtests.jl, test/reactant/runtests.jl and
+# test/integrator/runtests.jl).
 const _PRELUDE_MTK_DIR = joinpath(_PRELUDE_TEST_DIR, "mtk")
 const _PRELUDE_REACTANT_DIR = joinpath(_PRELUDE_TEST_DIR, "reactant")
-const _PRELUDE_SUBSUITES = (_PRELUDE_MTK_DIR, _PRELUDE_REACTANT_DIR)
+const _PRELUDE_INTEGRATOR_DIR = joinpath(_PRELUDE_TEST_DIR, "integrator")
+const _PRELUDE_SUBSUITES = (_PRELUDE_MTK_DIR, _PRELUDE_REACTANT_DIR, _PRELUDE_INTEGRATOR_DIR)
 
 # The spellings of the prelude include: `testutils.jl` from this directory,
 # `../testutils.jl` from a sub-suite's.
@@ -209,7 +211,8 @@ end
 
 Every package name this project declares — `[deps]`, `[weakdeps]` and
 `[extras]` of Project.toml, plus the package's own `name` — and every `[deps]`
-entry of the sub-suites' environments (test/mtk/, test/reactant/). A `Mod.` reference
+entry of the sub-suites' environments (test/mtk/, test/reactant/,
+test/integrator/). A `Mod.` reference
 to anything outside this set is some local alias or a submodule, not an import
 this check has an opinion about.
 """
@@ -334,10 +337,11 @@ end
         joinpath(dir, f) for f in sort!(readdir(dir))
             if endswith(f, ".jl") && f != "runtests.jl"
     ]
-    files = vcat(sweep(_PRELUDE_TEST_DIR), sweep(_PRELUDE_MTK_DIR), sweep(_PRELUDE_REACTANT_DIR))
+    files = vcat(map(sweep, (_PRELUDE_TEST_DIR, _PRELUDE_SUBSUITES...))...)
     @test count(f -> dirname(f) == _PRELUDE_TEST_DIR, files) > 100   # the sweep is not vacuous
     @test count(f -> dirname(f) == _PRELUDE_MTK_DIR, files) > 10     # …in any suite
     @test count(f -> dirname(f) == _PRELUDE_REACTANT_DIR, files) >= 5
+    @test count(f -> dirname(f) == _PRELUDE_INTEGRATOR_DIR, files) >= 1
 
     offenders = String[]
     for f in files
@@ -374,11 +378,14 @@ end
 #
 # Every suite, each against its own driver: test/runtests.jl (`Pkg.test()`) for
 # this directory, test/mtk/runtests.jl (the ModelingToolkit CI workflow) for
-# test/mtk/, test/reactant/runtests.jl (the XLA CI workflow) for test/reactant/.
+# test/mtk/, test/reactant/runtests.jl (the XLA CI workflow) for test/reactant/,
+# test/integrator/runtests.jl (conformance-testing.yml's `julia-integrator`
+# job) for test/integrator/.
 @testset "runtests.jl names every test file: $(suite)" for (suite, dir, at_least) in (
         ("test/", _PRELUDE_TEST_DIR, 100),
         ("test/mtk/", _PRELUDE_MTK_DIR, 10),
         ("test/reactant/", _PRELUDE_REACTANT_DIR, 4),
+        ("test/integrator/", _PRELUDE_INTEGRATOR_DIR, 0),
     )
     driver = read(joinpath(dir, "runtests.jl"), String)
     named = Set{String}(m.captures[1] for m in eachmatch(r"\"([^\"/]+_test\.jl)\"", driver))

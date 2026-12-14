@@ -95,17 +95,17 @@
     }
   },
   "counts": {
-    "symbols": 1044,
+    "symbols": 1045,
     "note": "`by_binding` counts exported SPELLINGS (so alias pairs count twice); `symbols` counts canonical (name, kind) entries.",
     "by_binding": {
-      "julia": 374,
+      "julia": 375,
       "typescript": 242,
       "python": 273,
       "rust": 428,
       "go": 471
     },
     "by_tier": {
-      "extension": 731,
+      "extension": 732,
       "stable": 313
     }
   },
@@ -3184,6 +3184,14 @@
       "bindings": {
         "julia": "EarthSciASTError",
         "python": "EarthSciAstError"
+      }
+    },
+    {
+      "name": "earth_sci_integrator_alg",
+      "kind": "type",
+      "tier": "extension",
+      "bindings": {
+        "julia": "EarthSciIntegratorAlg"
       }
     },
     {

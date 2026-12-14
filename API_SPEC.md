@@ -152,14 +152,22 @@ name:
   `BoundDocument`: the document re-loaded with every metaparameter a source's
   `extent` measured closed, esm-spec §8.9.4, and a `BuildProviderFactory`; a
   build without the `esio` feature refuses a document that consumes a source).
+- **Julia's EarthSciIntegrator algorithm** — `EarthSciIntegratorAlg`, the
+  `alg` that runs `run_inline_tests` on EarthSciIntegrator instead of a SciML
+  ODE solver (package extension `EarthSciASTEarthSciIntegratorExt`, active
+  when EarthSciIntegrator is loaded). The type lives in the core package so it
+  can be named before the extension loads; without it, a test run with it is
+  an error row that names the package to load. Rust's counterpart is the
+  extension-tier `InlineTestOptions::external_solve` callback that
+  `esm test --backend integrator` fills; Julia keeps one `alg` field and lets
+  the algorithm's type pick the integrator, as it does for SciML's.
 - **Rust's external-integrator seam** — `InlineTestOptions::external_solve`
   (an `ExternalSolve` callback handed an `ExternalSolveRequest` per test), which
   lets an integrator other than diffsol run the inline tests, and
   `solution_from_states`, which appends to a state trajectory produced
   elsewhere the observed rows `solve` would. `InlineTestOptions` is `stable` by
   name only: its fields are not harmonized (§2.3), and Julia's counterpart of
-  this field is the `alg` its runner hands to SciML's `solve`, which any
-  integrator implementing that interface can fill.
+  this field is the `alg` selected by its inline-test runner.
 
 Rust's `pub mod` list is pinned at module granularity only: a module's interior
 is an extension seam, and `api-surface.json` records the module list rather than
@@ -2753,6 +2761,7 @@ allowed to differ.
 | Julia build/inspection | Julia | `BuildInspection` exposes the tree-walk evaluator's build-time products so downstream analysers (EarthSciASTDiff) can differentiate the expanded tree. There is no cross-language analogue to harmonize against. It remains because `esm_problem`'s `inspect` keyword takes one. Its fields are the seven its docstring lists — `setup_arrays`, `const_arrays`, `observed_exprs`, `params`, `param_classes`, `recurrences` and `compiler_report` (which `compiler_report(insp)` returns, including after a refused build) — and a record describes ONE build: passing it to a second raises. Python's `BuildInspection` is a separate type with its own fields and is not held to this. `build_evaluator` is removed (§8 item 23). |
 | Julia forcing buffers | Julia | The compiled program's argument ABI, now read off an `EsmProblem` (`forcing_buffers(prob)`) rather than off an out-of-place build product. Its shape is dictated by the compiled program's argument arrays and will change with the emitter. |
 | Julia MTK/Catalyst export | Julia | `mtk2esm`, `mtk2esm_gaps`, `GapReport` — migration tooling for one host ecosystem. |
+| Julia EarthSciIntegrator algorithm | Julia | `EarthSciIntegratorAlg`: running the inline tests on EarthSciIntegrator. An `alg` value, the form every Julia integrator takes in `run_inline_tests`; Rust reaches other integrators through an `external_solve` callback on its `InlineTestOptions` instead. |
 | Rust `intern` | Rust | Hash-consing of expression subtrees. Performance-shaped, not semantics-shaped. |
 | Rust `simulate_array` | Rust | The native-only spatial/PDE backend. Its surface tracks the backend, not the format. |
 | Rust in-memory sources | Rust | `Sources`, `missing_refs` and `resolve_refs` load a document whose `ref`s are held in memory, for a host with no filesystem (the browser build, `src/wasm.rs`, where the host fetches each file itself); `SolutionField` (`Solution::field`) gathers an array state's rows into one row-major block for drawing it. Host plumbing for the wasm surface, not format semantics. |

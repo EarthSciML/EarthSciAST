@@ -684,6 +684,14 @@ function _evaluate_assertion(
     # of another component.
     scoped = owner != String(mname)
     function observed(variable)
+        if sim isa _SampledStates && sim.parameters_changed && ti > 1
+            throw(
+                InlineTestError(
+                    "cannot evaluate observed '$variable' at t=$(a.time): EarthSciIntegrator changed " *
+                        "run parameters through a scheduled map and did not save parameter samples"
+                )
+            )
+        end
         forcing_time === nothing || _seek_test_forcing!(problem, Float64(sim.t[ti]), forcing_time)
         return _assertion_observed(
             problem, insp, eval_file, owner, variable, ctx, state, Float64(sim.t[ti]), var_map;
@@ -961,28 +969,136 @@ struct _SimulateHandle
     forcing_time::Base.RefValue{Union{Nothing, Float64}}
 end
 
-# The §6.6 stand-in for a solution when the document has NOTHING TO INTEGRATE:
-# the asserted times, an empty state vector at each, and a successful retcode.
+# A state trajectory sampled at given times: what the runner reads from a
+# solution, and all it reads. Duck-typed on `.t` / `.u` / `.retcode`, the three
+# members `_evaluate_assertion` and `_engine_setup` read, so this file stays
+# solver-free; a SciML solution satisfies the same three. `u[i]` is the state
+# at `t[i]` in the problem's own layout (`prob.var_map`). `message` says why a
+# run that is not `:Success` stopped, for the error row; empty otherwise.
 #
-# A document whose equations are all algebraic declares no state, and handing
-# its zero-length `u0` to an ODE integrator is not a degenerate solve that
-# returns the initial state — OrdinaryDiffEq's dense interpolant reads element
-# one of the state and throws `BoundsError: attempt to access 0-element
-# Vector{Float64} at index [1]` as soon as a saved time is not the span's start.
-# Such a document's answers are its OBSERVED graph, which
-# `_evaluate_assertion` already evaluates out of the build's `BuildProducts` with `t`
-# bound to the sampled time, so the runner needs nothing from a solver here
-# except the time grid — which is exactly what this carries. Duck-typed on `.t`
-# / `.u` / `.retcode`, the three members `_evaluate_assertion` and
-# `_engine_setup` read, so this file stays solver-free.
-struct _StaticSolution
+# Two producers build one. The first is the stand-in for a solution when the
+# document has NOTHING TO INTEGRATE (`_static_solution`): the asserted times,
+# an empty state vector at each, and a successful retcode. A document whose
+# equations are all algebraic declares no state, and handing its zero-length
+# `u0` to an ODE integrator is not a degenerate solve that returns the initial
+# state — OrdinaryDiffEq's dense interpolant reads element one of the state
+# and throws `BoundsError: attempt to access 0-element Vector{Float64} at index
+# [1]` as soon as a saved time is not the span's start. Such a document's
+# answers are its OBSERVED graph, which `_evaluate_assertion` already evaluates
+# out of the build's `BuildProducts` with `t` bound to the sampled time, so the
+# runner needs nothing from a solver here except the time grid.
+#
+# The second is an integrator that is not SciML's (`_integrate_test`), which
+# hands back its states at the assertion times. Observeds are then evaluated
+# here from those states, by the same path a SciML solution's states take.
+struct _SampledStates
     t::Vector{Float64}
     u::Vector{Vector{Float64}}
     retcode::Symbol
+    message::String
+    parameters_changed::Bool
 end
+_SampledStates(t, u, retcode::Symbol, message = "") = _SampledStates(t, u, retcode, message, false)
 
 _static_solution(times::Vector{Float64}) =
-    _StaticSolution(times, [Float64[] for _ in times], :Success)
+    _SampledStates(times, [Float64[] for _ in times], :Success)
+
+# Why a solution that is not `:Success` stopped, when it says.
+_failure_detail(sim) = ""
+_failure_detail(sim::_SampledStates) = sim.message
+
+"""
+    EarthSciIntegratorAlg()
+
+The `alg` that runs [`run_inline_tests`](@ref) on EarthSciIntegrator instead of
+a SciML ODE solver. Pass it as `run_inline_tests(path; alg = EarthSciIntegratorAlg())`
+or in an [`InlineTestOptions`](@ref). It needs EarthSciIntegrator loaded
+(`using EarthSciIntegrator`), which activates the `EarthSciASTEarthSciIntegratorExt`
+extension.
+
+Each test with states to integrate is planned and run on EarthSciIntegrator over
+the test's `time_span`, sampled at exactly its assertion times:
+
+* If the document's `solver.external` names a run configuration (esm-spec
+  §2.2.6), its model must be the document under test. Its schedule runs over
+  the test's interval with in-memory assertion samples. Configured output,
+  restart and adjoint settings are skipped. On a fixed-step composition
+  schedule, an off-grid assertion can split a macro step unless the schedule
+  contains discrete `every` or `map` nodes.
+* Otherwise the run is one adaptive leaf over every operator, or one `coupled`
+  node when the model has algebraic equations, at the runner's integration
+  tolerances (`reltol` / `abstol`, resolved as for any `alg`).
+  When the planner cannot infer stiffness because the Jacobian reads forcing
+  data, the runner uses Tsit5 for ODEs and TRBDF2 for coupled systems.
+
+The test's `initial_conditions` and `parameter_overrides` are applied to the
+integrator's run as they are to the SciML problem: the initial state is the
+one `esm_problem` resolved for the test, and each overridden scalar parameter
+is set in the run's parameter vector. EarthSciIntegrator builds from a file, so
+an override it cannot take that way (an array-valued parameter, or one its plan
+does not read as a parameter) or a per-test discretization (esm-spec §9.7.10)
+is written into a temporary copy of the document beside its source, so its
+relative references resolve, and the copy is removed after the run. A
+per-test discretization uses the runner's `base_dir` for its temporary model.
+An in-memory document without injected imports is written to a temporary
+directory. An external configuration whose output, restart or adjoint
+settings are skipped also needs a temporary copy of the configuration and model.
+
+Observeds and every assertion are evaluated by this package from the
+integrator's states, as for a SciML solution. After a scheduled map changes
+run parameters, observed assertions after the initial sample report an error
+because EarthSciIntegrator does not save parameter samples. A test with
+nothing to integrate is evaluated without any integrator.
+"""
+struct EarthSciIntegratorAlg end
+
+# ---------------------------------------------------------------------------
+# The seam between the inline-test runner and the integrator that runs a test.
+# The runner builds the test's `EsmProblem` (it evaluates every observed and
+# assertion from it) and asks `_integrate_test(alg, req)` for the states at the
+# assertion times: anything with `.t` / `.u` / `.retcode`, like
+# `_SampledStates`. The default hands the problem to SciML's `solve` through
+# `_solve_problem`. An integrator that reads the model itself, rather than the
+# problem's right-hand side, needs to know which document and which test it is
+# running, which `solve(prob, alg)` does not carry; that is what
+# `_InlineTestSolve` adds.
+# ---------------------------------------------------------------------------
+struct _InlineTestSolve
+    problem::EsmProblem
+    # The sorted, deduplicated assertion times.
+    saveat::Vector{Float64}
+    reltol::Float64
+    abstol::Float64
+    # The document as loaded, and the path it was loaded from (`nothing` for
+    # an in-memory `EsmFile`).
+    file::EsmFile
+    source::Union{Nothing, String}
+    model_name::String
+    test::InlineTest
+    # The test's override maps as handed to `esm_problem`: the caller's seeds
+    # merged under the test's own, keys scoped to the flattened system.
+    parameter_overrides::AbstractDict
+    initial_conditions::AbstractDict
+    base_path::String
+end
+
+_integrate_test(alg, r::_InlineTestSolve) = _solve_problem(
+    r.problem, alg; reltol = r.reltol, abstol = r.abstol, saveat = r.saveat
+)
+
+# Implemented by EarthSciASTEarthSciIntegratorExt.
+function _earthsci_integrator_solve end
+
+function _integrate_test(alg::EarthSciIntegratorAlg, r::_InlineTestSolve)
+    Base.get_extension(@__MODULE__, :EarthSciASTEarthSciIntegratorExt) === nothing && throw(
+        SimulateError(
+            "EarthSciIntegratorAlg needs the EarthSciIntegrator extension; add " *
+                "`using EarthSciIntegrator` so EarthSciASTEarthSciIntegratorExt is active",
+            ERROR_CODES.EXTENSION_UNAVAILABLE
+        )
+    )
+    return _earthsci_integrator_solve(alg, r)
+end
 
 # The times a document with NOTHING TO INTEGRATE is evaluated at: the asserted
 # times inside the declared span, plus the span's own endpoints.
@@ -1199,11 +1315,24 @@ function _engine_setup(e::SimulateTestEngine, t)
         # The target is flattened for the scope only when a key needs one.
         scope = (isempty(something(p, ())) && isempty(something(u0, ()))) ? nothing :
             _test_name_scope(target === e.file ? e.prep : target)
+        scoped_p = _scope_to_component(p, e.mname, scope)
+        scoped_u0 = _scope_to_component(u0, e.mname, scope)
+        strip = ()
+        if e.alg isa EarthSciIntegratorAlg && e.compiler in (:native, :interpreter) &&
+                Base.get_extension(@__MODULE__, :EarthSciASTEarthSciIntegratorExt) !== nothing
+            prep = target === e.file ? e.prep : _prepare_tests_document(target)
+            if prep isa PreparedRun && any(eq -> _strippable_implicit(eq.lhs), prep.flat.equations)
+                # EarthSciIntegrator solves the full algebraic system. The
+                # core only needs a state layout and an observed evaluator,
+                # which the regular strip/expose path provides.
+                strip = ("algebraic",)
+                input isa PreparedRun && (input = target)
+            end
+        end
         prob = esm_problem(
             input, (t.time_span.start, t.time_span.stop);
-            p = _overrides_or_empty(_scope_to_component(p, e.mname, scope)),
-            u0 = _scope_to_component(u0, e.mname, scope),
-            compiler = e.compiler, providers, base_path = e.resolved_base
+            p = _overrides_or_empty(scoped_p), u0 = scoped_u0,
+            compiler = e.compiler, providers, base_path = e.resolved_base, strip
         )
         # The problem's prepared file carries any provider-discovered extents.
         eval_file = prob.build.seed === nothing || providers === nothing || isempty(providers) ?
@@ -1229,9 +1358,13 @@ function _engine_setup(e::SimulateTestEngine, t)
                     t.time_span.stop
                 )
             ) :
-            _solve_problem(
-                prob, e.alg; reltol = e.reltol, abstol = e.abstol,
-                saveat = times
+            _integrate_test(
+                e.alg, _InlineTestSolve(
+                    prob, times, e.reltol, e.abstol, e.file,
+                    e.input isa AbstractString ? String(e.input) : nothing,
+                    e.mname, t, _overrides_or_empty(scoped_p),
+                    _overrides_or_empty(scoped_u0), e.resolved_base
+                )
             )
     catch err
         _is_resource_error(err) && rethrow()
@@ -1239,8 +1372,12 @@ function _engine_setup(e::SimulateTestEngine, t)
     end
     # `retcode` is a SciML `ReturnCode` (§2.5.3); compare it by name so this
     # core file stays solver-free.
-    Symbol(sim.retcode) === :Success ||
-        return _EngineFailure("solver retcode $(sim.retcode)", nothing)
+    if Symbol(sim.retcode) !== :Success
+        detail = _failure_detail(sim)
+        return _EngineFailure(
+            "solver retcode $(sim.retcode)" * (isempty(detail) ? "" : ": " * detail), nothing
+        )
+    end
     return _SimulateHandle(
         sim, prob.var_map, prob.build.products, eval_file,
         Dict{String, String}(prob.merged_renames),
@@ -1417,7 +1554,8 @@ Keywords:
   gets `Rodas5P` when it declares `solver.stiffness: "high"` (esm-spec §2.2),
   else `Tsit5`; that needs OrdinaryDiffEqRosenbrock or OrdinaryDiffEqTsit5
   loaded, and a document with tests and no available solver raises an
-  `ArgumentError`.
+  `ArgumentError`. [`EarthSciIntegratorAlg`](@ref) runs the tests on
+  EarthSciIntegrator instead.
 * `reltol` / `abstol` — integration tolerances (not the assertion tolerances
   above). Each resolves most-specific first: an `options_for` override, this
   keyword, the document's `solver.reltol` / `solver.abstol`, then

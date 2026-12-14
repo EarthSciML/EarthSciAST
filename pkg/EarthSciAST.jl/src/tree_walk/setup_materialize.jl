@@ -177,7 +177,10 @@ function _materialize_setup_general_map(
         rhs::OpExpr, env::AbstractDict,
         index_sets, derived_extents; factor_scope = _EMPTY_FACTOR_SCOPE
     )
-    rhs = _resolve_isr(rhs, index_sets, derived_extents, factor_scope)::OpExpr
+    # Without a registry, the output ranges can still use materialized extents.
+    if index_sets !== nothing
+        rhs = _resolve_isr(rhs, index_sets, derived_extents, factor_scope)::OpExpr
+    end
     out = String[String(s) for s in rhs.output_idx if s isa AbstractString]
     exts = Int[_geo_index_extent(rhs.ranges[v], index_sets, derived_extents) for v in out]
     ca, params = _setup_env_split(env)
