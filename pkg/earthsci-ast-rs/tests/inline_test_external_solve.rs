@@ -412,6 +412,7 @@ fn analyses_run_through_the_callback_on_the_output_grid() {
         run_inline_analyses,
     };
     let mut doc = decay_doc();
+    doc["solver"] = json!({"reltol": 1e-8, "abstol": 1e-10});
     let model = &mut doc["models"]["M"];
     model.as_object_mut().unwrap().remove("tests");
     model["analyses"] = json!([{
@@ -427,6 +428,8 @@ fn analyses_run_through_the_callback_on_the_output_grid() {
     let log = Arc::new(Mutex::new(Vec::new()));
     let inner = analytic(log.clone());
     let hook: Arc<ExternalSolve> = Arc::new(move |req: &ExternalSolveRequest<'_>| {
+        assert_eq!(req.opts.reltol, Some(1e-8));
+        assert_eq!(req.opts.abstol, Some(1e-10));
         let ExternalRun::Analysis { index, .. } = req.run else {
             panic!("not an analysis run");
         };
@@ -457,6 +460,21 @@ fn analyses_run_through_the_callback_on_the_output_grid() {
             None
         ]
     );
+
+    let tolerances = |req: &ExternalSolveRequest<'_>| {
+        assert_eq!(req.opts.reltol, Some(1e-6));
+        assert_eq!(req.opts.abstol, Some(1e-10));
+        Err(ExternalSolveError::Refused("checked tolerances".into()))
+    };
+    let caller = InlineAnalysisOptions {
+        solve: SolveOptions {
+            reltol: Some(1e-6),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let reports = run_inline_analyses(&file, &tolerances, &caller);
+    assert!(matches!(&reports[..], [AnalysisReport::Error(e)] if e.error == "checked tolerances"));
 
     let refusing: Arc<ExternalSolve> =
         Arc::new(|_: &ExternalSolveRequest<'_>| Err(ExternalSolveError::Refused("no plan".into())));

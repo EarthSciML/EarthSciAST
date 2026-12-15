@@ -26,7 +26,7 @@ pub(crate) fn run_analyze(
 mod imp {
     use crate::data_sources::cache_root;
     use crate::esm_impl::{fail, fail_silent};
-    use earthsci_ast::{AnalysisReport, InlineAnalysisOptions, SolveOptions};
+    use earthsci_ast::{AnalysisReport, InlineAnalysisOptions};
     use std::path::{Path, PathBuf};
 
     pub(super) fn run(
@@ -80,17 +80,9 @@ mod imp {
             earthsci_ast::load_path_with_options(path, mp)
         })
         .map_err(|e| e.0)?;
-        let solver = bound.file.solver.as_ref();
         let opts = InlineAnalysisOptions {
             model_name: model.clone(),
             analysis: analysis.clone(),
-            // Analyses have no tolerances of their own: the document's
-            // `solver` block (esm-spec §2.2.2), else the planner's defaults.
-            solve: SolveOptions {
-                reltol: solver.and_then(|s| s.reltol),
-                abstol: solver.and_then(|s| s.abstol),
-                ..Default::default()
-            },
             base_dir: path.parent().map(Path::to_path_buf),
             providers: bound.providers,
             ..Default::default()

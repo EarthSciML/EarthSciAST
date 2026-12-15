@@ -497,7 +497,7 @@ pub fn field_reduce(kind: &str, actual: &[f64], reference: Option<&[f64]>) -> Re
 
 /// Split an element name of the form `stem[1,2,…]` into `(stem, cell)`;
 /// `None` for a scalar name (no bracketed all-integer suffix).
-fn parse_cell_name(name: &str) -> Option<(&str, Vec<i64>)> {
+pub(crate) fn parse_cell_name(name: &str) -> Option<(&str, Vec<i64>)> {
     let open = name.rfind('[')?;
     let inner = name.strip_suffix(']')?.get(open + 1..)?;
     if inner.is_empty() {
@@ -2285,6 +2285,9 @@ pub(crate) struct RunInputs<'a> {
     pub(crate) initial_conditions: Option<&'a HashMap<String, InlineValue>>,
     /// The run's `time_span`, as `(start, end)`.
     pub(crate) time_span: (f64, f64),
+    /// Analyses need a compiled evaluator for all grid times and delegate
+    /// implicit constraints to the external integrator.
+    pub(crate) analysis: bool,
 }
 
 impl<'a> RunInputs<'a> {
@@ -2294,6 +2297,7 @@ impl<'a> RunInputs<'a> {
             parameter_overrides: t.parameter_overrides.as_ref(),
             initial_conditions: t.initial_conditions.as_ref(),
             time_span: (t.time_span.start, t.time_span.end),
+            analysis: false,
         }
     }
 }
@@ -2670,8 +2674,16 @@ pub(crate) fn build_for_run(
     let seeded_params = lay_under(&topts.parameter_overrides, t.parameter_overrides);
     let seeded_ics = lay_under(&topts.initial_conditions, t.initial_conditions);
     let run_flat = OnceCell::new();
-    let params = scope_to_component(seeded_params.as_ref(), model_name, run_file, &run_flat);
-    let ics = scope_to_component(seeded_ics.as_ref(), model_name, run_file, &run_flat);
+    let scoped = |values: Option<HashMap<String, InlineValue>>| {
+        if t.analysis {
+            // Analysis overrides were already resolved to canonical names.
+            values.unwrap_or_default()
+        } else {
+            scope_to_component(values.as_ref(), model_name, run_file, &run_flat)
+        }
+    };
+    let params = scoped(seeded_params);
+    let ics = scoped(seeded_ics);
     // Split each override map by the channel that can carry it (esm-spec
     // §6.6.2). A scalar goes on the canonical SciML `p` / `u0` channel
     // unchanged; a whole column needs one that can hold it:
@@ -2738,6 +2750,22 @@ pub(crate) fn build_for_run(
         compiler: topts.compiler,
         ..Default::default()
     };
+    if t.analysis
+        && matches!(
+            topts.compiler.unwrap_or_default(),
+            crate::problem::Compiler::Native | crate::problem::Compiler::Interpreter
+        )
+        && run_flat
+            .get_or_init(|| crate::flatten::flatten(run_file).ok())
+            .as_ref()
+            .is_some_and(|flat| {
+                flat.equations
+                    .iter()
+                    .any(crate::strip::is_strippable_implicit_equation)
+            })
+    {
+        popts.strip = crate::strip::StripSet::ALGEBRAIC;
+    }
     // The document's own `data_sources`, ingested (esm-spec §8.9). A
     // failure here is NOT a solve failure and must not be reported as one:
     // it means the numbers the test asserts on were never read, so every
@@ -2770,7 +2798,9 @@ pub(crate) fn build_for_run(
                 // content IS its build-time observed graph, so let the
                 // backend fall out of the document (`Auto`) and read the
                 // fields the build materialized.
-                popts.rhs = crate::problem::Rhs::Auto;
+                if !t.analysis {
+                    popts.rhs = crate::problem::Rhs::Auto;
+                }
             }
             Err(e) => {
                 return BuiltModel {
@@ -3123,6 +3153,7 @@ fn run_component_tests(
                             run: ExternalRun::Test(t),
                             parameter_overrides: params.as_ref().unwrap_or(&none),
                             initial_conditions: ics.as_ref().unwrap_or(&none),
+                            analysis_needs_parameter_samples: false,
                         })
                         .map_err(|e| format!("simulate failed: {e}"))
                     }
@@ -3532,6 +3563,9 @@ pub struct ExternalSolveRequest<'a> {
     /// [`InlineTestOptions::initial_conditions`] laid under them, or an
     /// analysis's `initial_state`, keyed by flattened name.
     pub initial_conditions: &'a HashMap<String, InlineValue>,
+    /// Whether a resolved analysis plot reads beyond the time and state rows
+    /// (for example a parameter or observed). Unused for inline tests.
+    pub analysis_needs_parameter_samples: bool,
 }
 
 /// What an [`ExternalSolveRequest`] integrates.

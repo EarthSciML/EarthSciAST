@@ -114,6 +114,64 @@ _an_result(results, id) = only(filter(r -> r.analysis == id, results))
         @test readdir(dir) == ["single.esm"]
     end
 
+    @testset "exact overrides and scalar parameter series" begin
+        analysis = Dict{String, Any}(
+            "id" => "exact", "time_span" => _an_span(1.0),
+            "parameters" => Dict("k" => 1.0, "Decay.k" => 2.0),
+            "plots" => Any[
+                Dict("id" => "k", "type" => "line", "x" => Dict("variable" => "t"), "y" => Dict("variable" => "k")),
+                Dict("id" => "x", "type" => "line", "x" => Dict("variable" => "k"), "y" => Dict("variable" => "x")),
+            ],
+        )
+        path = _an_write(dir, "exact.esm", _an_decay_doc([analysis]))
+        r = only(run_inline_analyses(path; _AN_TOL...))
+        @test r.error === nothing
+        @test only(_an_plot(r, "k").series).y == fill(2.0, 101)
+        @test only(_an_plot(r, "x").series).x == fill(2.0, 101)
+        @test last(only(_an_plot(r, "x").series).y) ≈ exp(-2.0) rtol = 1.0e-7
+    end
+
+    @testset "sweep dimensions must resolve to distinct parameters" begin
+        for duplicate in ("k", "Decay.k")
+            analysis = Dict{String, Any}(
+                "id" => "duplicate", "time_span" => _an_span(1.0),
+                "parameter_sweep" => Dict(
+                    "type" => "cartesian", "dimensions" => [
+                        Dict("parameter" => "k", "values" => [1.0, 2.0]),
+                        Dict("parameter" => duplicate, "values" => [3.0, 4.0]),
+                    ]
+                ),
+            )
+            path = _an_write(dir, "duplicate.esm", _an_decay_doc([analysis]))
+            result = only(run_inline_analyses(path; _AN_TOL...))
+            @test occursin("two sweep dimensions name the parameter Decay.k", result.error)
+            @test isempty(result.runs)
+        end
+    end
+
+    @testset "external schedules use the resolved analysis tolerances" begin
+        analysis = Dict{String, Any}(
+            "id" => "external", "time_span" => _an_span(100.0), "parameters" => Dict("k" => 0.5),
+            "plots" => Any[
+                Dict("id" => "x", "type" => "line", "x" => Dict("variable" => "t"), "y" => Dict("variable" => "x")),
+            ],
+        )
+        doc = _an_decay_doc([analysis])
+        doc["solver"] = Dict("external" => "analysis.run.json", "reltol" => 0.5, "abstol" => 0.5)
+        path = _an_write(dir, "external.esm", doc)
+        _an_write(
+            dir, "analysis.run.json", Dict(
+                "esm_integrator" => string(EarthSciIntegrator.SPEC_VERSION), "model" => "external.esm",
+                "operators" => Dict("decay" => Dict("select" => Dict("components" => "Decay"))),
+                "step" => Dict("dt" => 100),
+                "schedule" => Dict("leaf" => "decay", "alg" => "Tsit5", "control" => Dict("reltol" => 0.5, "abstol" => 0.5))
+            )
+        )
+        r = only(run_inline_analyses(path; _AN_TOL...))
+        @test r.error === nothing
+        @test only(_an_plot(r, "x").series).y[13] ≈ exp(-6.0) atol = 1.0e-8
+    end
+
     @testset "a 1-D sweep: one series per run, and x = the swept parameter" begin
         T = 1.0
         ks = [0.5, 1.0, 2.0]
@@ -203,6 +261,10 @@ _an_result(results, id) = only(filter(r -> r.analysis == id, results))
                     "y" => Dict("variable" => "c"), "value" => Dict("variable" => "x", "at_time" => 9.0)
                 ),
                 Dict(
+                    "id" => "parameter", "type" => "heatmap", "x" => Dict("variable" => "k"),
+                    "y" => Dict("variable" => "c"), "value" => Dict("variable" => "Decay.c")
+                ),
+                Dict(
                     "id" => "per_c", "type" => "line", "x" => Dict("variable" => "k"),
                     "y" => Dict("variable" => "y")
                 ),
@@ -230,6 +292,7 @@ _an_result(results, id) = only(filter(r -> r.analysis == id, results))
             @test _an_plot(r, "extremes").z[j][i] == 1.0
             @test _an_plot(r, "low").z[j][i] ≈ x[end] rtol = 1.0e-7
         end
+        @test _an_plot(r, "parameter").z == [fill(c, length(ks)) for c in cs]
         @test _an_plot(r, "default").value.reduce == "final"
         @test _an_plot(r, "at").value == EarthSciAST.AnalysisPlotValue("x", nothing, 0.123)
         @test occursin("not swept", _an_plot(r, "notswept").error)
@@ -405,6 +468,13 @@ _an_result(results, id) = only(filter(r -> r.analysis == id, results))
                 )
             ),
         )
+        field = doc["models"]["Field"]
+        field["variables"]["v_inferred"] = Dict("type" => "unknown", "units" => "1")
+        push!(field["equations"], Dict("lhs" => "v_inferred", "rhs" => _an_op("*", 2, "v")))
+        inferred = deepcopy(analysis["plots"][1])
+        inferred["id"] = "inferred"
+        inferred["y"] = Dict("variable" => "v_inferred")
+        push!(analysis["plots"], inferred)
         path = _an_write(dir, "fields.esm", doc)
         r = only(run_inline_analyses(path; _AN_TOL...))
         @test r.error === nothing
@@ -419,6 +489,9 @@ _an_result(results, id) = only(filter(r -> r.analysis == id, results))
             @test s.x == xc
             @test s.y ≈ u0[:, 1] .* decay(k, 0.123) rtol = 1.0e-7
         end
+        inferred_plot = _an_plot(r, "inferred")
+        @test inferred_plot.slices[1].x == xc
+        @test inferred_plot.slices[1].y ≈ 2 .* line1d.slices[1].y
         pinned = _an_plot(r, "pinned")
         # z = 1.5 is half-way between the two centers: the lower one wins.
         @test pinned.pinned_coords == Dict("z" => 1.0)

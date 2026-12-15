@@ -103,6 +103,8 @@ function EarthSciAST._earthsci_integrator_solve(::EarthSciIntegratorAlg, r::_Inl
         try
             ESI.forward!(run)
         catch err
+            empty!(run.outputs)
+            empty!(run.pending_outputs)
             # A configuration the integrator refuses once it starts (an
             # operator it cannot compile) is a refusal of the run, as a
             # planner refusal is (esm-spec §6.7.6); only the integration
@@ -110,14 +112,19 @@ function EarthSciAST._earthsci_integrator_solve(::EarthSciIntegratorAlg, r::_Inl
             err isa Union{InterruptException, ESI.ConfigError, ESI.PlannerRefusal} && rethrow()
             return _SampledStates(Float64[], Vector{Float64}[], :Failure, sprint(showerror, err))
         end
-        run.retcode == "Success" ||
+        if run.retcode != "Success"
+            empty!(run.outputs)
+            empty!(run.pending_outputs)
             return _SampledStates(Float64[], Vector{Float64}[], Symbol(run.retcode), run.failure)
+        end
         ts = Float64[t for (t, _) in run.outputs]
         # An element the plan does not hold keeps its initial value, which
         # `_check_unwritten_states` has checked is right.
         us = Vector{Float64}[
             Float64[j > 0 ? u[j] : prob.u0[i] for (i, j) in enumerate(dofs)] for (_, u) in run.outputs
         ]
+        empty!(run.outputs)
+        empty!(run.pending_outputs)
         return _SampledStates(ts, us, :Success, "", run.pcur !== nothing)
     finally
         foreach(f -> rm(f; force = true), scratch)
@@ -221,42 +228,69 @@ function _parameter_index(pnames, k::AbstractString)
     return length(hits) == 1 ? only(hits) : nothing
 end
 
-# The planned run of `_planned_run`. The runs of one analysis share a plan
+# The planned run of `_write_run_plan`. The runs of one analysis share a plan
 # (`r.plans`, an `EarthSciAST._RunPlans`) when they plan the same document
 # with the same values written in, under the same run configuration, interval
 # and output times: only the parameter vector and initial state differ, and
-# each run sets both before it runs. A shared plan lives in a directory of its
-# own until the analysis is done.
+# each run sets both before it runs. Plans stay on disk until the analysis
+# finishes. Only the most recently used runtime stays loaded.
 function _plan_for(r::_InlineTestSolve, raw, bake, config, tspan, times, dir, scratch)
-    r.plans === nothing && return _planned_run(r, raw, bake, config, tspan, times, dir, scratch)
+    if r.plans === nothing
+        model = _write_run_plan(r, raw, bake, config, tspan, dir, scratch)
+        return model === nothing ? (nothing, nothing) : _build_run(dir, model, times)
+    end
     written = JSON3.write([[k, _row_major(v)] for (k, v) in sort!(collect(bake); by = first)])
     key = (written, config === nothing ? nothing : config.path, tspan, times, r.reltol, r.abstol)
-    return get!(r.plans.entries, key) do
+    entry = get!(r.plans.entries, key) do
         home = mktempdir()
         files = String[]
         push!(r.plans.cleanup, () -> (foreach(f -> rm(f; force = true), files); rm(home; recursive = true, force = true)))
-        _planned_run(r, raw, bake, config, tspan, times, joinpath(home, "plan"), files)
+        plan_dir = joinpath(home, "plan")
+        model = _write_run_plan(r, raw, bake, config, tspan, plan_dir, files)
+        return (; plan_dir, model)
     end
+    entry.model === nothing && return nothing, nothing
+    loaded = r.plans.loaded[]
+    if loaded === nothing || loaded.key != key
+        loaded = (; key, run = _build_run(entry.plan_dir, entry.model, times))
+        r.plans.loaded[] = loaded
+    end
+    return loaded.run
 end
 
 # Plan and build the run of test `r` over `tspan` in `dir`, writing the
 # overrides `bake` into a temporary copy of the document when there are any
 # or the test or its sanitized run config needs a document of its own.
 # Files written outside `dir` are pushed
-# to `scratch`, for the caller to remove once the run is over. `(nothing,
-# nothing)` when the document has no operator to advance and names no run
-# configuration.
-function _planned_run(r::_InlineTestSolve, raw, bake, config, tspan, times, dir, scratch)
+# to `scratch`, for the caller to remove once the run is over. Returns the
+# model path, or `nothing` if there is no operator or run configuration.
+function _write_run_plan(r::_InlineTestSolve, raw, bake, config, tspan, dir, scratch)
     mkpath(dir)
     model = r.source === nothing ? nothing : abspath(r.source)
     external = config === nothing ? nothing : config.path
     if model === nothing || !isempty(bake) || _needs_document(r) || (config !== nothing && config.needs_copy)
         model, external = _scratch_documents(r, raw, bake, config, dir, scratch)
     end
-    draft = external === nothing ? _default_plan(r, model, tspan, dir) :
+    draft = if external === nothing
+        _default_plan(r, model, tspan, dir)
+    else
+        if config.override_tolerances && config.cfg["schedule"] == "auto"
+            generated = ESI.plan(external; tspan)
+            splitting = generated.ctx.model.file.solver.splitting
+            cfg = deepcopy(config.cfg)
+            cfg["model"] = model
+            cfg["schedule"] = ESI.auto_schedule(generated.ctx.ops, splitting)
+            _schedule_tolerances!(cfg["schedule"], r)
+            _write_json(external, cfg)
+        end
         ESI.plan(external; tspan)
-    draft === nothing && return nothing, nothing
+    end
+    draft === nothing && return nothing
     ESI.write_plan(draft, dir)
+    return model
+end
+
+function _build_run(dir, model, times)
     try
         return ESI.build_plan_run(dir; saveat = times, model)
     catch err
@@ -335,7 +369,28 @@ function _read_test_config(r::_InlineTestSolve, external)
         filter!(!=("restart"), step["hit"])
         needs_copy = true
     end
-    return (; path = external, cfg, needs_copy)
+    override_tolerances = r.plans !== nothing && (r.reltol !== nothing || r.abstol !== nothing)
+    if override_tolerances
+        _schedule_tolerances!(cfg["schedule"], r)
+        needs_copy = true
+    end
+    return (; path = external, cfg, needs_copy, override_tolerances)
+end
+
+function _schedule_tolerances!(node, r::_InlineTestSolve)
+    node isa AbstractDict || return
+    if haskey(node, "leaf") || haskey(node, "coupled")
+        control = get!(node, "control", Dict{String, Any}())
+        r.reltol === nothing || (control["reltol"] = r.reltol)
+        r.abstol === nothing || (control["abstol"] = r.abstol)
+    end
+    for kind in ("sequence", "strang"), child in get(node, kind, ())
+        _schedule_tolerances!(child, r)
+    end
+    for kind in ("subcycle", "every")
+        haskey(node, kind) && _schedule_tolerances!(node[kind], r)
+    end
+    return
 end
 
 function _percent_decode(s::AbstractString)

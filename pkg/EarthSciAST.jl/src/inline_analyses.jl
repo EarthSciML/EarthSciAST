@@ -415,8 +415,9 @@ _lerp(a, b, w) = w == 0 ? a : a + w * (b - a)
 struct _RunPlans
     entries::Dict{Any, Any}
     cleanup::Vector{Any}
+    loaded::Base.RefValue{Any}
 end
-_RunPlans() = _RunPlans(Dict{Any, Any}(), Any[])
+_RunPlans() = _RunPlans(Dict{Any, Any}(), Any[], Ref{Any}(nothing))
 
 function _close!(plans::_RunPlans)
     for f in Iterators.reverse(plans.cleanup)
@@ -428,45 +429,53 @@ function _close!(plans::_RunPlans)
     end
     empty!(plans.cleanup)
     empty!(plans.entries)
+    plans.loaded[] = nothing
     return nothing
 end
 
-# One analysis being run: its engine (the inline-test engine for its
-# component), the analysis, its time grid, and its runs with their handles
-# (`nothing` for a failed run).
-struct _AnalysisRuns
+struct _AnalysisPlotContext
     engine::SimulateTestEngine
     analysis::_Analysis
     times::Vector{Float64}
-    runs::Vector{AnalysisRun}
-    handles::Vector{Any}
-    # Each run's sampled trajectories, by variable, or the error reading one.
-    trajectories::Vector{Dict{String, Any}}
-end
-
-# The flattened name an override key of the analysis's component designates
-# (§6.6.2 resolution, R11), or the key itself when it designates none.
-function _override_name(e::SimulateTestEngine, scope, key::AbstractString)
-    scope === nothing && return String(key)
-    scoped = only(keys(_scope_to_component(Dict{String, Any}(key => 0), e.mname, scope)))
-    hit = resolve_key(NameTable(first(scope)), scoped)
-    return something(hit.name, String(key))
+    parameter_names::NameTable
+    renames::Dict{String, String}
+    swept::Vector{String}
 end
 
 function _run_analysis(e::SimulateTestEngine, a::_Analysis, plans::_RunPlans)
     times = _analysis_times(a.time_span)
-    scope = _test_name_scope(e.prep)
-    # A swept parameter overrides the same parameter in `parameters` (R10),
-    # whichever spelling either uses (R11).
-    swept = Set{String}(_override_name(e, scope, d.parameter) for d in a.sweep)
-    baseline = Dict{String, Any}(k => v for (k, v) in a.parameters if !(_override_name(e, scope, k) in swept))
+    prep = if isempty(a.sweep)
+        nothing
+    elseif isempty(a.imports)
+        e.prep
+    else
+        test = InlineTest(a.id, a.time_span, Assertion[]; expression_template_imports = a.imports)
+        target = _resolve_test_target(e.file, e.input, e.mname, test, e.resolved_base)
+        target isa _EngineFailure && throw(InlineTestError(target.message))
+        _prepare_tests_document(target)
+    end
+    prep isa _EngineFailure && throw(InlineTestError(prep.message))
+    names = NameTable(prep === nothing ? () : keys(prep.flat.parameters))
+    renames = prep === nothing ? Dict{String, String}() : Dict{String, String}(prep.flat.metadata.merged_variable_renames)
+    lookup(k) = _component_override_key(names, renames, e.mname, k)
+    swept = String[]
+    for d in a.sweep
+        hit = lookup(d.parameter)
+        hit.how === :ambiguous && throw(InlineTestError(_override_ambiguous_message("sweep", d.parameter, hit.candidates)))
+        hit.name === nothing && throw(InlineTestError("sweep dimension '$(d.parameter)' names no parameter"))
+        hit.name in swept && throw(InlineTestError("two sweep dimensions name the parameter $(hit.name)"))
+        isempty(d.values) && throw(InlineTestError("sweep dimension '$(d.parameter)' has no values"))
+        push!(swept, hit.name)
+    end
+    ctx = _AnalysisPlotContext(e, a, times, names, renames, swept)
+    baseline = Dict{String, Any}(k => v for (k, v) in a.parameters if !(lookup(k).name in swept))
     runs = AnalysisRun[]
-    handles = Any[]
-    for idx in _sweep_points(a.sweep)
+    plots = Any[]
+    for (r, idx) in enumerate(_sweep_points(a.sweep))
         overrides = copy(baseline)
         point = OrderedDict{String, Float64}()
         for (k, d) in enumerate(a.sweep)
-            point[d.parameter] = overrides[d.parameter] = d.values[idx[k] + 1]
+            point[d.parameter] = overrides[swept[k]] = d.values[idx[k] + 1]
         end
         t = InlineTest(
             a.id, a.time_span, Assertion[];
@@ -474,46 +483,59 @@ function _run_analysis(e::SimulateTestEngine, a::_Analysis, plans::_RunPlans)
             expression_template_imports = a.imports
         )
         h = _engine_setup(e, t; times, analysis = true, plans)
-        if h isa _EngineFailure
-            isempty(a.sweep) && throw(InlineTestError(h.message))
-            push!(runs, AnalysisRun(idx, point, "failed", h.message))
-            push!(handles, nothing)
-        else
-            push!(runs, AnalysisRun(idx, point, "success", nothing))
-            push!(handles, h)
+        failure = _sample_failure(h.sim)
+        failure !== nothing && isempty(a.sweep) && throw(InlineTestError(failure.message))
+        run = AnalysisRun(
+            idx, point, failure === nothing ? "success" : "failed",
+            failure === nothing ? nothing : failure.message
+        )
+        push!(runs, run)
+        if r == 1
+            append!(plots, (_setup_plot(ctx, h, p) for p in a.plots))
+        end
+        cache = Dict{String, Vector{Float64}}()
+        for (j, plot) in enumerate(plots)
+            plot isa AnalysisPlotError && continue
+            try
+                plot.add(run, failure === nothing ? h : nothing, cache)
+            catch err
+                _is_resource_error(err) && rethrow()
+                plots[j] = AnalysisPlotError(plot.id, plot.type, sprint(showerror, err))
+            end
         end
     end
-    return _AnalysisRuns(e, a, times, runs, handles, [Dict{String, Any}() for _ in runs])
+    return times, runs, Any[p isa AnalysisPlotError ? p : p.finish() for p in plots]
 end
 
-# Run `r`'s trajectory of `variable` over the time grid; `NaN`s for a failed
-# run. Throws what reading the variable throws.
-function _trajectory(ar::_AnalysisRuns, r::Int, variable::AbstractString)
-    h = ar.handles[r]
-    h === nothing && return fill(NaN, length(ar.times))
-    cache = ar.trajectories[r]
-    got = get!(cache, String(variable)) do
-        try
-            Float64[_engine_actual(ar.engine, h, Assertion(String(variable), t, 0.0)) for t in ar.times]
-        catch err
-            _is_resource_error(err) && rethrow()
-            err
+function _analysis_value(ctx::_AnalysisPlotContext, h, variable::AbstractString, t::Float64)
+    h === nothing && return NaN
+    owner, local_name = _resolve_asserted_name(h.eval_file, ctx.engine.mname, variable)
+    qualified = string(owner, ".", local_name)
+    name = get(h.merged_renames, qualified, qualified)
+    if haskey(h.insp.params, name)
+        if h.sim.parameters_changed && t > first(h.sim.t)
+            throw(InlineTestError("cannot read parameter '$variable' after a scheduled map changed run parameters"))
         end
+        return h.insp.params[name]
     end
-    got isa Exception && throw(got)
-    return got
+    return _engine_actual(ctx.engine, h, Assertion(String(variable), t, 0.0))
 end
 
-# The field of `variable` in run `r` at time `t`, interpolated between its
-# bracketing grid samples (R4), as `(values, cells)`.
-function _field_at(ar::_AnalysisRuns, r::Int, variable::AbstractString, t::Float64)
-    h = ar.handles[r]
-    e = ar.engine
-    i, j, w = _time_bracket(ar.times, t, "at_time")
+function _trajectory(ctx::_AnalysisPlotContext, h, cache, variable::AbstractString)
+    return get!(cache, String(variable)) do
+        Float64[_analysis_value(ctx, h, variable, t) for t in ctx.times]
+    end
+end
+
+# The field of `variable` at time `t`, interpolated between its bracketing
+# grid samples, as `(values, cells)`.
+function _field_at(ctx::_AnalysisPlotContext, h, variable::AbstractString, t::Float64)
+    e = ctx.engine
+    i, j, w = _time_bracket(ctx.times, t, "at_time")
     owner, loc = _resolve_asserted_name(h.eval_file, e.mname, String(variable))
     sample(ti) = _with_compiler_plan(_plan(h.compiler)) do
         _sample_field(
-            h.sim, _grid_sample(h.sim, ar.times[ti]), h.problem, h.insp, h.eval_file, e.mname,
+            h.sim, _grid_sample(h.sim, ctx.times[ti]), h.problem, h.insp, h.eval_file, e.mname,
             owner, loc, h.var_map, variable; ctx = h.ctx, forcing_time = h.forcing_time
         )
     end
@@ -535,15 +557,21 @@ end
 # Plots
 # ---------------------------------------------------------------------------
 
-function _plot_result(ar::_AnalysisRuns, plot)
+function _setup_plot(ctx::_AnalysisPlotContext, h, plot)
     p = _to_native_json(plot)
     id = String(get(p, "id", ""))
     type = String(get(p, "type", ""))
     try
-        type in ("line", "scatter") && return _line_plot(ar, p, id, type)
-        type == "heatmap" && return _heatmap(ar, p, id)
-        type in ("field_slice", "field_snapshot") && return _field_plot(ar, p, id, type)
-        throw(InlineTestError("unknown plot type \"$type\""))
+        add, finish = if type in ("line", "scatter")
+            _line_plot(ctx, p, id, type)
+        elseif type == "heatmap"
+            _heatmap(ctx, p, id)
+        elseif type in ("field_slice", "field_snapshot")
+            _field_plot(ctx, h, p, id, type)
+        else
+            throw(InlineTestError("unknown plot type \"$type\""))
+        end
+        return (; id, type, add, finish)
     catch err
         _is_resource_error(err) && rethrow()
         return AnalysisPlotError(id, type, sprint(showerror, err))
@@ -553,12 +581,10 @@ end
 _axis_variable(axis, what) = axis isa AbstractDict && get(axis, "variable", nothing) isa AbstractString ?
     String(axis["variable"]) : throw(InlineTestError("plot $what names no variable"))
 
-# The sweep dimension `variable` names (R11), or `nothing`.
-function _swept_dimension(ar::_AnalysisRuns, variable::AbstractString)
-    e = ar.engine
-    scope = _test_name_scope(e.prep)
-    name = _override_name(e, scope, variable)
-    return findfirst(d -> d.parameter == variable || _override_name(e, scope, d.parameter) == name, ar.analysis.sweep)
+function _swept_dimension(ctx::_AnalysisPlotContext, variable::AbstractString)
+    isempty(ctx.swept) && return nothing
+    hit = _component_override_key(ctx.parameter_names, ctx.renames, ctx.engine.mname, variable)
+    return findfirst(==(hit.name), ctx.swept)
 end
 
 # A line or scatter plot's declared series (esm-spec §6.7.4): `series`, else
@@ -575,48 +601,59 @@ function _declared_series(p)
     ]
 end
 
-function _line_plot(ar::_AnalysisRuns, p, id, type)
+function _line_plot(ctx::_AnalysisPlotContext, p, id, type)
     xvar = _axis_variable(get(p, "x", nothing), "x")
     declared = _declared_series(p)
-    a = ar.analysis
-    out = AnalysisSeries[]
-    k = _swept_dimension(ar, xvar)
+    a = ctx.analysis
+    k = _swept_dimension(ctx, xvar)
     if k !== nothing
-        # x = a swept parameter: per declared series and per combination of
-        # the other dimensions, the y variable at the end of each run along
-        # dimension k.
+        # Use the remaining dimensions' mixed-radix index to find the
+        # output series for each run, and read only the final sample.
         others = [j for j in eachindex(a.sweep) if j != k]
-        combos = _sweep_points(a.sweep[others])
+        dims = a.sweep[others]
+        combos = _sweep_points(dims)
+        ncombos = length(combos)
+        out = AnalysisSeries[]
         for (name, var) in declared, combo in combos
             params = OrderedDict{String, Float64}(
-                a.sweep[j].parameter => a.sweep[j].values[c + 1] for (j, c) in zip(others, combo)
+                d.parameter => d.values[c + 1] for (d, c) in zip(dims, combo)
             )
-            ys = Float64[]
-            for v in eachindex(a.sweep[k].values)
-                r = findfirst(run -> run.index[k] == v - 1 && run.index[others] == combo, ar.runs)
-                push!(ys, _trajectory(ar, r, var)[end])
-            end
-            push!(out, AnalysisSeries(name, var, params, copy(a.sweep[k].values), ys))
+            xs = a.sweep[k].values
+            push!(out, AnalysisSeries(name, var, params, copy(xs), fill(NaN, length(xs))))
         end
-        return AnalysisLinePlot(id, type, nothing, out)
+        function add_swept(run, h, cache)
+            combo = 0
+            for j in others
+                combo = combo * length(a.sweep[j].values) + run.index[j]
+            end
+            for (j, (_, var)) in enumerate(declared)
+                series = out[(j - 1) * ncombos + combo + 1]
+                series.y[run.index[k] + 1] = _analysis_value(ctx, h, var, last(ctx.times))
+            end
+            return
+        end
+        return add_swept, () -> AnalysisLinePlot(id, type, nothing, out)
     end
-    time_axis = xvar == _indep_var(ar.engine.file)
-    for (name, var) in declared, (r, run) in enumerate(ar.runs)
-        ys = _trajectory(ar, r, var)
-        xs = ar.handles[r] === nothing ? fill(NaN, length(ar.times)) :
-            time_axis ? copy(ar.times) : _trajectory(ar, r, xvar)
-        push!(out, AnalysisSeries(name, var, copy(run.parameters), xs, ys))
+    data = [AnalysisSeries[] for _ in declared]
+    time_axis = xvar == _indep_var(ctx.engine.file)
+    function add_series(run, h, cache)
+        xs = h !== nothing && time_axis ? ctx.times : _trajectory(ctx, h, cache, xvar)
+        for ((name, var), out) in zip(declared, data)
+            ys = _trajectory(ctx, h, cache, var)
+            push!(out, AnalysisSeries(name, var, copy(run.parameters), copy(xs), copy(ys)))
+        end
+        return
     end
-    return AnalysisLinePlot(id, type, nothing, out)
+    return add_series, () -> AnalysisLinePlot(id, type, nothing, reduce(vcat, data; init = AnalysisSeries[]))
 end
 
-function _heatmap(ar::_AnalysisRuns, p, id)
-    a = ar.analysis
+function _heatmap(ctx::_AnalysisPlotContext, p, id)
+    a = ctx.analysis
     xvar = _axis_variable(get(p, "x", nothing), "x")
     yvar = _axis_variable(get(p, "y", nothing), "y")
     isempty(a.sweep) && throw(InlineTestError("a heatmap needs a parameter sweep (esm-spec §6.7.4)"))
-    i = _swept_dimension(ar, xvar)
-    j = _swept_dimension(ar, yvar)
+    i = _swept_dimension(ctx, xvar)
+    j = _swept_dimension(ctx, yvar)
     (i === nothing || j === nothing) && throw(
         InlineTestError("a heatmap's x and y must name swept parameters; $(i === nothing ? xvar : yvar) is not swept")
     )
@@ -627,41 +664,43 @@ function _heatmap(ar::_AnalysisRuns, p, id)
     value isa AbstractDict || throw(InlineTestError("a heatmap needs a value"))
     var = _axis_variable(value, "value")
     at = get(value, "at_time", nothing)
-    if at !== nothing
+    times = ctx.times
+    bracket = if at !== nothing
         at = _analysis_number(at, "value.at_time")
-        _time_bracket(ar.times, at, "value.at_time")
-        spec = AnalysisPlotValue(var, nothing, at)
+        _time_bracket(times, at, "value.at_time")
     else
-        spec = AnalysisPlotValue(var, String(something(get(value, "reduce", nothing), "final")), nothing)
-        spec.reduce in ("max", "min", "mean", "integral", "final") ||
-            throw(InlineTestError("unknown reduce \"$(spec.reduce)\" (expected max, min, mean, integral or final)"))
+        nothing
     end
+    spec = AnalysisPlotValue(var, at === nothing ? String(something(get(value, "reduce", nothing), "final")) : nothing, at)
+    spec.reduce === nothing || spec.reduce in ("max", "min", "mean", "integral", "final") ||
+        throw(InlineTestError("unknown reduce \"$(spec.reduce)\" (expected max, min, mean, integral or final)"))
     z = [fill(NaN, length(a.sweep[i].values)) for _ in a.sweep[j].values]
-    for (r, run) in enumerate(ar.runs)
-        u = _trajectory(ar, r, var)
-        z[run.index[j] + 1][run.index[i] + 1] = if at === nothing
-            _reduce_trajectory(spec.reduce, ar.times, u)
+    function add_heatmap(run, h, cache)
+        h === nothing && return
+        z[run.index[j] + 1][run.index[i] + 1] = if spec.reduce == "final"
+            _analysis_value(ctx, h, var, last(times))
+        elseif bracket === nothing
+            _reduce_trajectory(spec.reduce, times, _trajectory(ctx, h, cache, var))
         else
-            lo, hi, w = _time_bracket(ar.times, at, "value.at_time")
-            _lerp(u[lo], u[hi], w)
+            lo, hi, w = bracket
+            _lerp(_analysis_value(ctx, h, var, times[lo]), _analysis_value(ctx, h, var, times[hi]), w)
         end
+        return
     end
-    return AnalysisHeatmap(
-        id, "heatmap", nothing, AnalysisAxis(xvar, copy(a.sweep[i].values)),
-        AnalysisAxis(yvar, copy(a.sweep[j].values)), spec, z
-    )
+    return add_heatmap, () -> AnalysisHeatmap(
+            id, "heatmap", nothing, AnalysisAxis(xvar, copy(a.sweep[i].values)),
+            AnalysisAxis(yvar, copy(a.sweep[j].values)), spec, z
+        )
 end
 
-# The declared shape (index-set names) of `variable` of the analysis's
-# component, or an error naming it.
-function _field_shape(file::EsmFile, mname::AbstractString, variable::AbstractString)
-    owner, loc = _resolve_asserted_name(file, mname, variable)
-    comp = _component_at(file, owner)
+# Effective shape, including axes inferred by the observed evaluator's build.
+function _field_shape(h::_SimulateHandle, mname::AbstractString, variable::AbstractString)
+    owner, loc = _resolve_asserted_name(h.eval_file, mname, variable)
+    comp = _component_at(h.eval_file, owner)
     v = comp isa Model ? get(comp.variables, loc, nothing) : nothing
-    (v === nothing || v.shape === nothing || isempty(v.shape)) && throw(
-        InlineTestError("'$variable' is not a variable with a declared spatial shape")
-    )
-    return String[String(s) for s in v.shape]
+    shape = v === nothing ? String[] : _observed_shape(comp, v, h.ctx, owner, loc)
+    isempty(shape) && throw(InlineTestError("'$variable' is not a variable with a spatial shape"))
+    return shape
 end
 
 # The cell centers of dimension `dim` (esm-spec §6.7.4) and the half-widths of
@@ -698,19 +737,19 @@ function _snap((centers, half), c::Float64, dim)
     return best, centers[best]
 end
 
-function _field_plot(ar::_AnalysisRuns, p, id, type)
+function _field_plot(ctx::_AnalysisPlotContext, h, p, id, type)
     snapshot = type == "field_snapshot"
     at = get(p, "at_time", nothing)
     at === nothing && throw(InlineTestError("a $type plot needs at_time"))
     at = _analysis_number(at, "at_time")
-    _time_bracket(ar.times, at, "at_time")
+    _time_bracket(ctx.times, at, "at_time")
     xdim = _axis_variable(get(p, "x", nothing), "x")
     var, plotted = if snapshot
         _axis_variable(get(p, "value", nothing), "value"), [xdim, _axis_variable(get(p, "y", nothing), "y")]
     else
         _axis_variable(get(p, "y", nothing), "y"), [xdim]
     end
-    shape = _field_shape(ar.engine.file, ar.engine.mname, var)
+    shape = _field_shape(h, ctx.engine.mname, var)
     for d in plotted
         d in shape || throw(InlineTestError("'$d' is not a dimension of '$var' ($(join(shape, ", ")))"))
     end
@@ -727,16 +766,14 @@ function _field_plot(ar::_AnalysisRuns, p, id, type)
     for (n, d) in enumerate(shape)
         d in plotted && continue
         haskey(pins, d) || throw(InlineTestError("dimension '$d' of '$var' must be pinned in pinned_coords"))
-        cell[n], pinned[d] = _snap(_cell_centers(ar.engine.file, d), pins[d], d)
+        cell[n], pinned[d] = _snap(_cell_centers(h.eval_file, d), pins[d], d)
     end
     plotted_axes = [findfirst(==(d), shape) for d in plotted]
-    centers = [first(_cell_centers(ar.engine.file, d)) for d in plotted]
-    # The field of run `r` at the plot's time over the plotted dimensions, as
-    # an array indexed like `centers`.
-    function grid(r)
+    centers = [first(_cell_centers(h.eval_file, d)) for d in plotted]
+    function grid(handle)
         out = fill(NaN, Tuple(length.(centers)))
-        ar.handles[r] === nothing && return out
-        values, cells = _field_at(ar, r, var, at)
+        handle === nothing && return out
+        values, cells = _field_at(ctx, handle, var, at)
         at_cell = Dict(zip(cells, values))
         for I in CartesianIndices(out)
             for (m, ax) in enumerate(plotted_axes)
@@ -748,16 +785,15 @@ function _field_plot(ar::_AnalysisRuns, p, id, type)
     end
     if snapshot
         snaps = AnalysisFieldSnapshot[]
-        for (r, run) in enumerate(ar.runs)
-            g = grid(r)
-            push!(snaps, AnalysisFieldSnapshot(copy(run.parameters), centers[1], centers[2], [g[:, j] for j in axes(g, 2)]))
+        add = function (run, handle, cache)
+            g = grid(handle)
+            return push!(snaps, AnalysisFieldSnapshot(copy(run.parameters), centers[1], centers[2], [g[:, j] for j in axes(g, 2)]))
         end
-        return AnalysisFieldSnapshotPlot(id, type, nothing, at, pinned, snaps)
+        return add, () -> AnalysisFieldSnapshotPlot(id, type, nothing, at, pinned, snaps)
     end
-    slices = AnalysisFieldSlice[
-        AnalysisFieldSlice(copy(run.parameters), centers[1], grid(r)) for (r, run) in enumerate(ar.runs)
-    ]
-    return AnalysisFieldSlicePlot(id, type, nothing, at, pinned, slices)
+    slices = AnalysisFieldSlice[]
+    add = (run, handle, cache) -> push!(slices, AnalysisFieldSlice(copy(run.parameters), centers[1], grid(handle)))
+    return add, () -> AnalysisFieldSlicePlot(id, type, nothing, at, pinned, slices)
 end
 
 # ---------------------------------------------------------------------------
@@ -893,11 +929,10 @@ function _analysis_result(engine::SimulateTestEngine, mname, id, raw)
     plans = _RunPlans()
     try
         a = _read_analysis(raw)
-        ar = _run_analysis(engine, a, plans)
-        plots = Any[_plot_result(ar, p) for p in a.plots]
+        times, runs, plots = _run_analysis(engine, a, plans)
         sweep = isempty(a.sweep) ? nothing : AnalysisSweep(copy(a.sweep))
-        failures = Int[r - 1 for (r, run) in enumerate(ar.runs) if run.status == "failed"]
-        return AnalysisResult(mname, id, ar.times, sweep, ar.runs, failures, plots, nothing)
+        failures = Int[r - 1 for (r, run) in enumerate(runs) if run.status == "failed"]
+        return AnalysisResult(mname, id, times, sweep, runs, failures, plots, nothing)
     catch err
         _is_resource_error(err) && rethrow()
         return _analysis_error(mname, id, sprint(showerror, err))

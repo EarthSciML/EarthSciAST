@@ -12,17 +12,18 @@
 //! The result is data, not images: an [`AnalysisReport`] per analysis, whose
 //! JSON serialization is the cross-binding contract.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
 use indexmap::IndexMap;
 use serde::Serialize;
 
+use crate::inline_test_checks::declared_shape;
 use crate::inline_tests::{
     BuildKey, BuildView, Built, BuiltFields, ExternalRun, ExternalSolve, ExternalSolveError,
     ExternalSolveRequest, FieldSource, InlineTestOptions, Readout, RunInputs, ScalarSource,
     asserted_data_fields, asserted_field_name, build_for_run, names_shaped_parameter,
-    observed_requests, read_target, time_index,
+    observed_requests, parse_cell_name, read_target, time_index,
 };
 use crate::problem::{EsmProblem, Remake, remake};
 use crate::provider::BuildProviderFactory;
@@ -39,9 +40,9 @@ pub struct InlineAnalysisOptions {
     pub model_name: Option<String>,
     /// Run only the analysis with this `id`.
     pub analysis: Option<String>,
-    /// Solver tolerances, handed to the solve in
-    /// [`ExternalSolveRequest::opts`]; its `saveat` is replaced by the output
-    /// grid.
+    /// Solver options, handed to the solve in [`ExternalSolveRequest::opts`].
+    /// Unset tolerances fall back to the document's solver settings, and
+    /// `saveat` is replaced by the output grid.
     pub solve: SolveOptions,
     /// Directory the `ref`s of an analysis's `operator_imports` resolve
     /// against; `None` uses the working directory.
@@ -475,72 +476,103 @@ impl KeyNames {
         })
     }
 
-    /// The spelling `key`, written in the component, is resolved under: its
-    /// component-qualified form when that is a name (or was merged away onto
-    /// one), else the key itself.
-    fn scoped(&self, known: &HashMap<String, usize>, key: &str) -> String {
+    fn hit(&self, known: &HashMap<String, usize>, key: &str) -> crate::simulate::KeyHit {
+        use crate::simulate::KeyHit;
+        if known.contains_key(key) {
+            return KeyHit::Exact(key.to_string());
+        }
         let qualified = format!("{}.{key}", self.component);
-        if known.contains_key(&qualified) {
-            return qualified;
+        for spelling in [&qualified, key] {
+            let target = self.renames.get(spelling).map_or(spelling, String::as_str);
+            if known.contains_key(target) {
+                return KeyHit::Alias(target.to_string());
+            }
         }
-        match self.renames.get(&qualified) {
-            Some(survivor) => survivor.clone(),
-            None => key.to_string(),
-        }
+        crate::simulate::resolve_key(known, &self.namespaces, key)
     }
 
-    /// Each of `keys` mapped onto the flattened name it designates, or the
-    /// esm-spec §6.6.2 diagnostic. `states` picks the state names, else the
-    /// parameters.
+    /// Resolve stems in component scope while keeping each authored key's
+    /// priority. The whole field and each of its cells are separate targets.
     fn resolve<'k>(
         &self,
         keys: impl IntoIterator<Item = &'k str>,
         states: bool,
     ) -> Result<Vec<(&'k str, String)>, String> {
+        use crate::simulate::{KeyHit, OverrideKeyError};
+
         let known = if states {
             &self.states
         } else {
             &self.parameters
         };
-        let keys: Vec<(&str, String)> = keys
-            .into_iter()
-            .map(|k| (k, self.scoped(known, k)))
-            .collect();
-        let routing = crate::simulate::route_keys(
-            known,
-            &self.namespaces,
-            keys.iter().map(|(_, s)| s.as_str()),
-        )
-        .map_err(|e| {
+        let key_error = |e| {
             if states {
                 crate::simulate::ic_key_error(e).to_string()
             } else {
                 crate::simulate::param_key_error(e).to_string()
             }
-        })?;
-        let mut out = Vec::with_capacity(keys.len());
-        for (key, spelled) in keys {
-            match routing.targets.get(&spelled) {
-                Some(name) => out.push((key, name.clone())),
-                // An alias an exact key for the same name beat.
-                None if routing.shadowed.contains(&spelled) => {}
-                None => {
+        };
+        let mut claims = BTreeMap::<String, Vec<(&str, bool)>>::new();
+        let mut keys: Vec<&str> = keys.into_iter().collect();
+        keys.sort_unstable();
+        for key in keys {
+            let (stem, cell) = if states {
+                parse_cell_name(key).map_or((key, None), |(n, i)| (n, Some(i)))
+            } else {
+                (key, None)
+            };
+            let (mut name, exact) = match self.hit(known, stem) {
+                KeyHit::Exact(n) => (n, true),
+                KeyHit::Alias(n) => (n, false),
+                KeyHit::Ambiguous(candidates) => {
+                    return Err(key_error(OverrideKeyError::Ambiguous {
+                        key: key.to_string(),
+                        candidates,
+                    }));
+                }
+                KeyHit::Unknown => {
                     let what = if states { "state" } else { "parameter" };
                     return Err(format!(
                         "{key} names no {what} of component {} (esm-spec §6.6.2)",
                         self.component
                     ));
                 }
+            };
+            if let Some(cell) = cell {
+                let indices = cell
+                    .iter()
+                    .map(i64::to_string)
+                    .collect::<Vec<_>>()
+                    .join(",");
+                name.push_str(&format!("[{indices}]"));
             }
+            claims
+                .entry(name.clone())
+                .or_default()
+                .push((key, exact && key == name));
         }
-        Ok(out)
+        claims
+            .into_iter()
+            .map(|(name, keys)| {
+                if let Some(&(key, _)) = keys
+                    .iter()
+                    .find(|(_, exact)| *exact)
+                    .or_else(|| (keys.len() == 1).then(|| &keys[0]))
+                {
+                    Ok((key, name))
+                } else {
+                    Err(key_error(OverrideKeyError::Collision {
+                        name,
+                        keys: keys.into_iter().map(|(key, _)| key.to_string()).collect(),
+                    }))
+                }
+            })
+            .collect()
     }
 
-    /// The parameter `name` (a plot variable) designates, if it designates
-    /// exactly one.
+    /// The parameter a plot variable designates, if it designates exactly one.
     fn parameter(&self, name: &str) -> Option<String> {
-        let spelled = self.scoped(&self.parameters, name);
-        match crate::simulate::resolve_key(&self.parameters, &self.namespaces, &spelled) {
+        match self.hit(&self.parameters, name) {
             crate::simulate::KeyHit::Exact(n) | crate::simulate::KeyHit::Alias(n) => Some(n),
             _ => None,
         }
@@ -572,7 +604,7 @@ enum Var {
     /// The independent variable.
     Time,
     /// The sweep dimension at this position.
-    Swept(usize),
+    Swept(usize, String),
     /// A parameter that is not swept, by flattened name; read from the build.
     Parameter(String, String),
     /// A model variable, as written.
@@ -583,7 +615,7 @@ impl Var {
     /// The name a readout reads, if any.
     fn read_name(&self) -> Option<&str> {
         match self {
-            Var::Model(name) | Var::Parameter(_, name) => Some(name),
+            Var::Model(name) | Var::Parameter(_, name) | Var::Swept(_, name) => Some(name),
             _ => None,
         }
     }
@@ -706,7 +738,7 @@ impl RunView<'_> {
         let n = self.times.len();
         match var {
             Var::Time => Ok(self.times.to_vec()),
-            Var::Swept(d) => Ok(vec![self.swept[*d]; n]),
+            Var::Swept(d, _) => Ok(vec![self.swept[*d]; n]),
             Var::Parameter(flat, name) => match self.readout.insp.params.get(flat) {
                 Some(&v) => Ok(vec![v; n]),
                 None => self.model_series(name),
@@ -818,23 +850,53 @@ struct PlotContext<'a> {
 }
 
 impl PlotContext<'_> {
-    fn var(&self, name: &str) -> Var {
+    fn var(&self, name: &str) -> Result<Var, String> {
         if name == crate::dependency::TIME {
-            return Var::Time;
+            return Ok(Var::Time);
         }
-        match self.names.parameter(name) {
-            Some(flat) => match self.swept.iter().position(|s| *s == flat) {
-                Some(d) => Var::Swept(d),
-                None => Var::Parameter(flat, name.to_string()),
-            },
-            None => Var::Model(name.to_string()),
+        let target = read_target(self.view, self.component, name);
+        let (stem, element) = parse_cell_name(&target.variable)
+            .map_or((target.variable.as_str(), None), |(stem, cell)| {
+                (stem, Some(cell))
+            });
+        let shape = self.view.effective(&target.owner, stem);
+        if let Some(flat) = self.names.parameter(name) {
+            return match self.swept.iter().position(|s| *s == flat) {
+                Some(d) => Ok(Var::Swept(d, name.to_string())),
+                None if shape.is_some() => {
+                    Err(format!("plot variable '{name}' needs a cell index"))
+                }
+                None => Ok(Var::Parameter(flat, name.to_string())),
+            };
         }
+        if declared_shape(self.file, &target.owner, stem).is_none() {
+            return Err(format!("plot variable '{name}' is unresolved"));
+        }
+        match (shape, element) {
+            (Some(dims), Some(cell))
+                if dims.len() == cell.len()
+                    && dims.iter().zip(&cell).all(|(dim, &index)| {
+                        index > 0
+                            && self
+                                .index_sets
+                                .get(dim)
+                                .and_then(|set| set.size)
+                                .is_none_or(|size| index <= size)
+                    }) => {}
+            (None, None) => {}
+            _ => {
+                return Err(format!(
+                    "plot variable '{name}' does not name a scalar or field cell"
+                ));
+            }
+        }
+        Ok(Var::Model(name.to_string()))
     }
 
     /// The declared series of a line or scatter plot: a non-empty `series` wins,
     /// else the `y` array, else `y` alone; each named by its `name`, or its
     /// axis's `label`, else its variable (esm-spec §6.7.4).
-    fn series(&self, plot: &Plot) -> Vec<(String, String, Var)> {
+    fn series(&self, plot: &Plot) -> Result<Vec<(String, String, Var)>, String> {
         let entries: Vec<(String, String)> = match (&plot.series, &plot.y) {
             (Some(series), _) if !series.is_empty() => series
                 .iter()
@@ -857,8 +919,8 @@ impl PlotContext<'_> {
         entries
             .into_iter()
             .map(|(name, variable)| {
-                let var = self.var(&variable);
-                (name, variable, var)
+                let var = self.var(&variable)?;
+                Ok((name, variable, var))
             })
             .collect()
     }
@@ -873,10 +935,10 @@ impl PlotContext<'_> {
     fn try_setup(&self, plot: &Plot) -> Result<PlotAcc, String> {
         match plot.plot_type.as_str() {
             "line" | "scatter" => {
-                let series = self.series(plot);
+                let series = self.series(plot)?;
                 let n = series.len();
-                Ok(match self.var(&plot.x.variable) {
-                    Var::Swept(dim) => PlotAcc::OverSweep {
+                Ok(match self.var(&plot.x.variable)? {
+                    Var::Swept(dim, _) => PlotAcc::OverSweep {
                         dim,
                         series,
                         finals: vec![Vec::new(); n],
@@ -910,8 +972,8 @@ impl PlotContext<'_> {
             .value
             .as_ref()
             .ok_or("a heatmap needs a `value` (esm-spec §6.7.4)")?;
-        let swept = |name: &str| match self.var(name) {
-            Var::Swept(d) => Ok(d),
+        let swept = |name: &str| match self.var(name)? {
+            Var::Swept(d, _) => Ok(d),
             _ => Err(format!(
                 "heatmap axis {name} is not a swept parameter (esm-spec §6.7.4)"
             )),
@@ -936,7 +998,7 @@ impl PlotContext<'_> {
         Ok(PlotAcc::Heatmap {
             x: (plot.x.variable.clone(), dx),
             y: (y.variable.clone(), dy),
-            value: self.var(&value.variable),
+            value: self.var(&value.variable)?,
             reduce,
             spec,
             cells: Vec::new(),
@@ -1435,6 +1497,7 @@ fn run_analysis(
             parameter_overrides: Some(p),
             initial_conditions: Some(&ics),
             time_span: span,
+            analysis: true,
         };
         let retain = plot_names(plots)
             .map(|n| asserted_field_name(&n).to_owned())
@@ -1475,6 +1538,19 @@ fn run_analysis(
     let mut accs: Vec<PlotAcc> = plots.iter().map(|p| ctx.setup(p)).collect();
     let reads: Vec<(String, bool)> = accs.iter().flat_map(plot_reads).collect();
     let mut run_opts = opts.solve.clone();
+    if let Some(solver) = &file.solver {
+        run_opts.reltol = run_opts.reltol.or(solver.reltol);
+        run_opts.abstol = run_opts.abstol.or(solver.abstol);
+    }
+    let needs_parameter_samples = !run_opts.output_observed.is_empty()
+        || reads.iter().any(|(name, _)| {
+            let target = read_target(&view, component, name);
+            let stem = asserted_field_name(&target.variable);
+            let qualified = format!("{}.{stem}", target.owner);
+            !names
+                .states
+                .contains_key(names.renames.get(&qualified).unwrap_or(&qualified))
+        });
     let mut saveat = times.clone();
     saveat.dedup();
     run_opts.saveat = Some(saveat);
@@ -1544,6 +1620,7 @@ fn run_analysis(
                         run: ExternalRun::Analysis { analysis, index: r },
                         parameter_overrides: &p,
                         initial_conditions: &ics,
+                        analysis_needs_parameter_samples: needs_parameter_samples,
                     },
                     solve,
                     &targets,
@@ -1679,6 +1756,9 @@ fn solve_run(
         )));
     }
     let mut insp = prob.take_inspection();
+    for (name, value) in prob.p() {
+        insp.params.entry(name.clone()).or_insert(*value);
+    }
     for (k, v) in fields.into_iter().chain(data) {
         insp.setup_arrays.entry(k).or_insert(v);
     }

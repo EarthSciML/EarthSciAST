@@ -8,8 +8,9 @@
 //! (`solver.external`) is planned with it, the run's interval in place of
 //! the configuration's (the caller's interval wins, EarthSciIntegrator
 //! spec/run-config.md §1.1); its operators, schedule, methods and tolerances
-//! are the author's and are kept. When a fixed macro step would not land on
-//! an output time, the macro step is shortened until it does. A document
+//! are the author's, with analysis tolerances overriding leaf controls when
+//! specified. An analysis refuses sampling that would change a fixed
+//! schedule's macro-step boundaries. A document
 //! with none is planned with one adaptive leaf over every term (a `coupled`
 //! node when there are algebraic equations) at the run's tolerances, so the
 //! run reads the model rather than an operator splitting.
@@ -97,11 +98,12 @@ pub(crate) struct InlineRuns {
 struct PlanKey {
     /// The test or analysis whose discretization the document injects: its
     /// document is its own.
-    injected: Option<String>,
+    injected: Option<(String, String, String)>,
     /// The values written into the document, as JSON (empty when none).
     written: String,
     run_config: RunConfigKey,
     tspan: (u64, u64),
+    tolerances: (Option<u64>, Option<u64>),
 }
 
 /// The run configuration of a [`PlanKey`].
@@ -109,11 +111,8 @@ struct PlanKey {
 enum RunConfigKey {
     /// The document's own, at this path.
     Own(PathBuf),
-    /// The default one, at these tolerances (its macro step is the span).
-    Default {
-        reltol: Option<u64>,
-        abstol: Option<u64>,
-    },
+    /// The default schedule (its macro step is the span).
+    Default,
 }
 
 /// One plan and the loaded form the runs run.
@@ -208,7 +207,11 @@ impl InlineRuns {
         // derived for it; any other, the source.
         let injected = !req.run.operator_imports().is_empty();
         let derived = if injected {
-            Some(serde_json::to_value(req.file).map_err(|e| refused(e.to_string()))?)
+            // The document serializer includes the definitions invoked by
+            // the lowered AST, including those brought in by the injection.
+            let json =
+                earthsci_ast::to_json_compact(req.file).map_err(|e| refused(e.to_string()))?;
+            Some(serde_json::from_str(&json).map_err(|e| refused(e.to_string()))?)
         } else {
             None
         };
@@ -238,23 +241,30 @@ impl InlineRuns {
         loop {
             written.sort_by(|a, b| a.key.cmp(&b.key));
             let key = PlanKey {
-                injected: injected.then(|| id.to_string()),
+                injected: injected.then(|| {
+                    (
+                        req.model_name.to_string(),
+                        id.to_string(),
+                        serde_json::Value::from(req.run.operator_imports()).to_string(),
+                    )
+                }),
                 written: if written.is_empty() {
                     String::new()
                 } else {
                     serde_json::Value::from_iter(
-                        written.iter().map(|w| (w.key.clone(), w.value.clone())),
+                        written.iter().map(|w| (w.pointer.clone(), w.value.clone())),
                     )
                     .to_string()
                 },
                 run_config: match &own_rc {
                     Some(rc) => RunConfigKey::Own(rc.clone()),
-                    None => RunConfigKey::Default {
-                        reltol: req.opts.reltol.map(f64::to_bits),
-                        abstol: req.opts.abstol.map(f64::to_bits),
-                    },
+                    None => RunConfigKey::Default,
                 },
                 tspan: (tspan.0.to_bits(), tspan.1.to_bits()),
+                tolerances: (
+                    req.opts.reltol.map(f64::to_bits),
+                    req.opts.abstol.map(f64::to_bits),
+                ),
             };
             if !plans.contains_key(&key) {
                 // The document planned: the source as written, unless the run
@@ -308,6 +318,13 @@ impl InlineRuns {
         let dir = Scratch::new("esm-run-plan")?;
         let mut copies = Vec::new();
         let mut rc = own_rc.map(Path::to_path_buf);
+        let override_tolerances = own_rc.is_some()
+            && matches!(req.run, ExternalRun::Analysis { .. })
+            && (req.opts.reltol.is_some() || req.opts.abstol.is_some());
+        let document = match document {
+            None if override_tolerances => Some(self.raw()?.clone()),
+            other => other,
+        };
         // A derived document is written beside the source, so its relative
         // references resolve as the source's do.
         let model_path = match document {
@@ -324,6 +341,9 @@ impl InlineRuns {
                         .map_err(|e| format!("{}: {e}", own.display()))?;
                     let mut cfg: serde_json::Value = serde_json::from_str(&text)
                         .map_err(|e| format!("{}: {e}", own.display()))?;
+                    if override_tolerances {
+                        schedule_tolerances(&mut cfg["schedule"], req.opts);
+                    }
                     cfg["model"] = model.to_string_lossy().into();
                     doc["solver"]["external"] = copy.to_string_lossy().into();
                     copies.push(ScratchFile::write(copy.clone(), &cfg)?);
@@ -343,7 +363,19 @@ impl InlineRuns {
                 path
             }
         };
-        let planned = plan(&rc, tspan)?;
+        let mut planned = plan(&rc, tspan)?;
+        if override_tolerances && planned.schedule.generated {
+            // Apply tolerances to the generated, unresolved schedule so the
+            // planner can also use them when choosing a method.
+            let mut cfg: serde_json::Value = serde_json::from_slice(
+                &std::fs::read(&rc).map_err(|e| format!("{}: {e}", rc.display()))?,
+            )
+            .map_err(|e| format!("{}: {e}", rc.display()))?;
+            cfg["schedule"] = planned.schedule.value.into();
+            schedule_tolerances(&mut cfg["schedule"], req.opts);
+            std::fs::write(&rc, cfg.to_string()).map_err(|e| format!("{}: {e}", rc.display()))?;
+            planned = plan(&rc, tspan)?;
+        }
         same_index_sets(req.file, &planned.model)?;
         let plan_dir = dir.0.join("plan");
         planned
@@ -422,6 +454,28 @@ impl InlineRuns {
     }
 }
 
+fn schedule_tolerances(node: &mut serde_json::Value, opts: &earthsci_ast::SolveOptions) {
+    if node.get("leaf").is_some() || node.get("coupled").is_some() {
+        for (key, value) in [("reltol", opts.reltol), ("abstol", opts.abstol)] {
+            if let Some(value) = value {
+                node["control"][key] = value.into();
+            }
+        }
+    }
+    for kind in ["sequence", "strang"] {
+        if let Some(children) = node.get_mut(kind).and_then(serde_json::Value::as_array_mut) {
+            for child in children {
+                schedule_tolerances(child, opts);
+            }
+        }
+    }
+    for kind in ["subcycle", "every"] {
+        if let Some(child) = node.get_mut(kind) {
+            schedule_tolerances(child, opts);
+        }
+    }
+}
+
 impl RunPlan {
     /// The plan loaded for running; with `arrays`, every document reads its
     /// array parameters from run-time slots.
@@ -494,7 +548,21 @@ impl RunPlan {
         let (names, dofs) = labeled
             .expect("a run that succeeds gives its plan back")
             .map_err(refused)?;
-        let sol = trajectory(&outputs, counts, names, &dofs);
+        let mut sol = trajectory(&outputs, counts, names, &dofs);
+        // Direct state/time plots only need the integrator's trajectory,
+        // including when a schedule changes parameters during the run.
+        if matches!(req.run, ExternalRun::Analysis { .. }) && !req.analysis_needs_parameter_samples
+        {
+            sol.metadata.merged_variable_renames = self
+                .model
+                .flat
+                .metadata
+                .merged_variable_renames
+                .iter()
+                .map(|(from, to)| (from.clone(), to.clone()))
+                .collect();
+            return Ok(sol);
+        }
         let mut read = earthsci_ast::solution_from_states(req.prob, req.opts, sol.time, sol.state)
             .map_err(|e| {
                 ExternalSolveError::Failed(format!(
@@ -510,8 +578,7 @@ impl RunPlan {
 }
 
 /// A parameter map can change anything derived from parameters after t0.
-/// Direct state and state-element assertions only read the state samples;
-/// an analysis's plots may read anything.
+/// Direct state and state-element reads only need the state samples.
 fn needs_parameter_samples(
     req: &ExternalSolveRequest<'_>,
     model: &ModelInfo,
@@ -519,7 +586,7 @@ fn needs_parameter_samples(
     t0: f64,
 ) -> bool {
     let ExternalRun::Test(test) = req.run else {
-        return true;
+        return req.analysis_needs_parameter_samples;
     };
     let component = req.model_name;
     let flat = &model.flat;
@@ -569,7 +636,7 @@ fn run_loaded(
                 let name = map.name();
                 let parameter = &lp.problem.param_names[*slot];
                 let error = format!(
-                    "the integrator backend cannot read this assertion after map {name} \
+                    "the integrator backend cannot read this output after map {name} \
                      updates parameter {parameter}; the run's trajectory lacks parameter samples"
                 );
                 return (Some(lp), Err(refused(error)));
@@ -630,6 +697,26 @@ fn run_loaded(
                 }
             }
         }
+        if !zero_span {
+            // The coupled solver needs a finite warm start. Use the exposed
+            // algebraic guesses where the plan left a slot unset. An
+            // unspecified guess starts at zero, as in the stripped build.
+            let stripped = earthsci_ast::stripped(req.prob);
+            for block in stripped.z_layout() {
+                if let Some(dofs) = lp.state_dofs.get(&block.name) {
+                    for (i, &j) in dofs.iter().enumerate() {
+                        if u0[j].is_nan() {
+                            u0[j] = stripped
+                                .z0()
+                                .get(block.offset + i)
+                                .copied()
+                                .flatten()
+                                .unwrap_or(0.0);
+                        }
+                    }
+                }
+            }
+        }
         Ok(u0)
     });
     let u0 = match u0.and_then(|u0| unset_states(&lp, &u0).map(|()| u0)) {
@@ -647,7 +734,14 @@ fn run_loaded(
         .copied()
         .filter(|&t| t > tspan.0)
         .collect();
-    let rc = match landed(&lp.run_config, tspan, &times, lp.timeline.refresh_times()) {
+    let preserve_schedule = matches!(req.run, ExternalRun::Analysis { .. });
+    let rc = match landed(
+        &lp.run_config,
+        tspan,
+        &times,
+        lp.timeline.refresh_times(),
+        preserve_schedule,
+    ) {
         Ok(rc) => rc,
         Err(e) => return (Some(lp), Err(refused(e))),
     };
@@ -713,12 +807,14 @@ fn unset_states(lp: &LoadedPlan<f64>, u0: &[f64]) -> Result<(), String> {
 /// every time of `times` (EarthSciIntegrator spec/run-config.md §5, §8
 /// rule 9), unless its root lands on them itself (a single `leaf` or
 /// `coupled` node). Preserve the original macro-step boundaries, including
-/// any forcing stops that already landed there.
+/// any forcing stops that already landed there. Analyses keep the configured
+/// macro step and refuse off-grid sampling when the root cannot substep.
 fn landed(
     rc: &RunConfig,
     tspan: (f64, f64),
     times: &[f64],
     refresh_times: &[f64],
+    preserve_schedule: bool,
 ) -> Result<RunConfig, String> {
     let mut rc = rc.clone();
     // Inline tests use their own output times and always start from their own
@@ -730,8 +826,19 @@ fn landed(
         hit.retain(|source| !matches!(source.as_str(), "output" | "restart"));
     }
     let root = &rc.schedule;
+    // An empty plan has no operator invocations to preserve. It can advance
+    // to each sample of a state-free analysis.
+    let preserve_schedule =
+        preserve_schedule && !root["sequence"].as_array().is_some_and(Vec::is_empty);
     let lands_itself = (root.get("leaf").is_some() || root.get("coupled").is_some())
         && !matches!(root["dt"].as_str(), Some("step" | "accumulated"));
+    if preserve_schedule
+        && !lands_itself
+        && rc.step.as_ref().is_some_and(|s| s.limits.is_some())
+        && times.iter().any(|&t| t < tspan.1)
+    {
+        return Err("sampling this analysis on a schedule with adaptive macro steps would change its invocation boundaries".into());
+    }
     let Some(dt) = rc.step.as_ref().and_then(|s| s.dt.as_ref()) else {
         return Ok(rc);
     };
@@ -744,6 +851,14 @@ fn landed(
         let b = tspan.0 + k * d;
         (t - b).abs() <= 100.0 * f64::EPSILON * t.abs().max(b.abs()).max(f64::MIN_POSITIVE)
     };
+    if preserve_schedule {
+        if times.iter().any(|&t| t < tspan.1 && !on(dt, t)) {
+            return Err(format!(
+                "the analysis grid has off-grid samples for the configured macro step of {dt} s;                  sampling them would change the schedule's invocation boundaries"
+            ));
+        }
+        return Ok(rc);
+    }
     let mut inner: Vec<f64> = times
         .iter()
         .chain(refresh_times)
@@ -921,6 +1036,9 @@ fn resolve_override_name(
     names: &[&str],
     flat: &earthsci_ast::FlattenedSystem,
 ) -> Result<Option<String>, String> {
+    if names.contains(&key) {
+        return Ok(Some(key.to_owned()));
+    }
     let scoped = format!("{component}.{key}");
     for spelling in [&scoped, key] {
         let name = flat
@@ -1282,33 +1400,33 @@ mod tests {
         let split = rc(serde_json::json!({"sequence": [{"leaf": "a"}, {"leaf": "b"}]}));
         // The end alone needs no landing: the last macro step ends there.
         assert_eq!(
-            dt(&landed(&split, (0.0, 30.0), &[30.0], &[]).unwrap()),
+            dt(&landed(&split, (0.0, 30.0), &[30.0], &[], false).unwrap()),
             3600.0
         );
         assert_eq!(
-            dt(&landed(&split, (0.0, 7200.0), &[1800.0, 7200.0], &[]).unwrap()),
+            dt(&landed(&split, (0.0, 7200.0), &[1800.0, 7200.0], &[], false).unwrap()),
             1800.0
         );
         assert_eq!(
-            dt(&landed(&split, (0.0, 7200.0), &[1200.0, 3000.0, 7200.0], &[]).unwrap()),
+            dt(&landed(&split, (0.0, 7200.0), &[1200.0, 3000.0, 7200.0], &[], false).unwrap()),
             600.0
         );
         // A forced split run still has to reach its original forcing stops.
         assert_eq!(
-            dt(&landed(&split, (0.0, 7200.0), &[2400.0], &[3600.0]).unwrap()),
+            dt(&landed(&split, (0.0, 7200.0), &[2400.0], &[3600.0], false).unwrap()),
             1200.0
         );
         // An absolute cadence can have a different phase after replacing t0.
         let mut phased = split.clone();
         phased.step.as_mut().unwrap().hit_multiples = Some(1800.into());
         assert_eq!(
-            dt(&landed(&phased, (600.0, 7200.0), &[3000.0], &[]).unwrap()),
+            dt(&landed(&phased, (600.0, 7200.0), &[3000.0], &[], false).unwrap()),
             600.0
         );
         // A root leaf lands on the times inside its macro step.
         let leaf = rc(serde_json::json!({"leaf": "a"}));
         assert_eq!(
-            dt(&landed(&leaf, (0.0, 7200.0), &[1234.5, 7200.0], &[]).unwrap()),
+            dt(&landed(&leaf, (0.0, 7200.0), &[1234.5, 7200.0], &[], false).unwrap()),
             3600.0
         );
     }

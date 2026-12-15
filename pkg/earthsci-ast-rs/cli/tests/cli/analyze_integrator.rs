@@ -516,3 +516,235 @@ fn a_model_with_no_states_is_evaluated() {
     assert_eq!(r["failures"], json!([]), "{r}");
     assert_eq!(nums(&r["plots"][0]["series"][0]["y"]), [2.0, 6.0]);
 }
+
+#[test]
+fn exact_parameter_keys_win_over_local_aliases() {
+    let results = analyze(&decay(json!([{
+        "id": "exact",
+        "parameters": {"k": 1.0, "D.k": 2.0},
+        "time_span": {"start": 0.0, "end": 1.0},
+        "plots": [{"id": "state", "type": "line", "x": {"variable": "t"}, "y": {"variable": "x"}}]
+    }])));
+    close(
+        num(&results[0]["plots"][0]["series"][0]["y"][100]),
+        (-2.0f64).exp(),
+        "x(1)",
+    );
+}
+
+#[test]
+fn a_field_profile_and_an_exact_cell_override_are_separate_targets() {
+    let mut model = doc(
+        json!({
+            "u": {"type": "unknown", "units": "1", "shape": ["x"], "default": 0.0},
+        }),
+        json!([{"lhs": {"op": "D", "args": ["u"], "wrt": "t"}, "rhs": "u"}]),
+        json!([{
+            "id": "cell",
+            "initial_state": {"type": "per_variable", "values": {
+                "u": [1, 2, 3], "u[2]": 4, "D.u[2]": 5
+            }},
+            "time_span": {"start": 0.0, "end": 1.0},
+            "plots": [{"id": "u", "type": "field_slice", "at_time": 0,
+                "x": {"variable": "x"}, "y": {"variable": "u"}}]
+        }]),
+    );
+    model["index_sets"] = json!({"x": {"kind": "interval", "size": 3}});
+    let results = analyze(&model);
+    assert_eq!(
+        nums(&results[0]["plots"][0]["slices"][0]["y"]),
+        [1.0, 5.0, 3.0]
+    );
+}
+
+#[test]
+fn an_unknown_plot_name_is_an_error_even_when_every_run_fails() {
+    let mut model = blowup(Some(json!([{"parameter": "k", "values": [1.0, 2.0]}])));
+    model["models"]["D"]["analyses"][0]["plots"][1]["y"]["variable"] = json!("typo");
+    let results = analyze(&model);
+    assert_eq!(results[0]["failures"], json!([0, 1]));
+    assert!(results[0]["plots"][0]["error"].is_null());
+    assert!(
+        results[0]["plots"][1]["error"]
+            .as_str()
+            .unwrap()
+            .contains("typo")
+    );
+}
+
+#[test]
+fn an_analysis_reads_differential_and_algebraic_states() {
+    let results = analyze(&doc(
+        json!({
+            "x": {"type": "unknown", "units": "1", "default": 0},
+            "z": {"type": "unknown", "units": "1"},
+            "sum": {"type": "unknown", "units": "1"}
+        }),
+        json!([
+            {"lhs": {"op": "D", "args": ["x"], "wrt": "t"}, "rhs": "z"},
+            {"lhs": {"op": "+", "args": ["x", "z"]}, "rhs": 1},
+            {"lhs": "sum", "rhs": {"op": "+", "args": ["x", "z"]}}
+        ]),
+        json!([{
+            "id": "coupled", "time_span": {"start": 0.0, "end": 1.0},
+            "plots": [{"id": "trajectory", "type": "line", "x": {"variable": "t"},
+                "y": [{"variable": "x"}, {"variable": "z"}, {"variable": "sum"}]}]
+        }]),
+    ));
+    let series = &results[0]["plots"][0]["series"];
+    close(num(&series[0]["y"][100]), 1.0 - (-1.0f64).exp(), "x(1)");
+    close(num(&series[1]["y"][100]), (-1.0f64).exp(), "z(1)");
+    close(num(&series[2]["y"][100]), 1.0, "sum(1)");
+}
+
+#[test]
+fn a_sample_grid_does_not_insert_state_map_invocations() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut model = decay(json!([{
+        "id": "state_map", "time_span": {"start": 0.0, "end": 1.0},
+        "plots": [{"id": "x", "type": "line", "x": {"variable": "t"}, "y": {"variable": "x"}}]
+    }]));
+    model["models"]["D"]["equations"][1]["rhs"] = json!({"op": "+", "args": ["x", 1]});
+    model["solver"]["external"] = json!("map.run.json");
+    let path = write(dir.path(), "map.esm", &model);
+    write(
+        dir.path(),
+        "map.run.json",
+        &json!({
+            "esm_integrator": "0.1.0", "model": "map.esm",
+            "operators": {
+                "decay": {"select": {"components": "D"}},
+                "increment": {"map": {"D.x": "D.w"}}
+            },
+            "step": {"dt": 0.25},
+            "schedule": {"sequence": [
+                {"leaf": "decay", "alg": "ForwardEuler", "dt": "step"},
+                {"map": "increment"}
+            ]}
+        }),
+    );
+    let (ok, stdout, stderr) = esm_analyze(&[path.to_str().unwrap()]);
+    assert!(
+        !ok && stdout.contains("invocation boundaries"),
+        "{stdout}\n{stderr}"
+    );
+}
+
+#[test]
+fn state_only_plots_can_read_a_run_with_parameter_maps() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut model = decay(json!([{
+        "id": "state", "time_span": {"start": 0.0, "end": 1.0},
+        "plots": [{"id": "x", "type": "line", "x": {"variable": "t"}, "y": {"variable": "x"}}]
+    }, {
+        "id": "parameter", "time_span": {"start": 0.0, "end": 1.0},
+        "plots": [{"id": "k", "type": "line", "x": {"variable": "t"}, "y": {"variable": "k"}}]
+    }]));
+    model["solver"]["external"] = json!("map.run.json");
+    let path = write(dir.path(), "map.esm", &model);
+    write(
+        dir.path(),
+        "map.run.json",
+        &json!({
+            "esm_integrator": "0.1.0", "model": "map.esm",
+            "operators": {
+                "decay": {"select": {"components": "D"}},
+                "change": {"map": {"D.k": "D.w"}}
+            },
+            "step": {"dt": 0.01},
+            "schedule": {"sequence": [
+                {"leaf": "decay", "alg": "ForwardEuler", "dt": "step"},
+                {"map": "change"}
+            ]}
+        }),
+    );
+    let (ok, stdout, stderr) = esm_analyze(&[path.to_str().unwrap()]);
+    assert!(!ok, "{stdout}\n{stderr}");
+    let results: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    assert!(
+        results[0]["plots"][0]["error"].is_null(),
+        "{stdout}\n{stderr}"
+    );
+    close(
+        num(&results[0]["plots"][0]["series"][0]["y"][2]),
+        0.99 * (1.0 - 0.01 * 0.99),
+        "mapped x(0.02)",
+    );
+    assert!(
+        results[1]["error"]
+            .as_str()
+            .unwrap()
+            .contains("lacks parameter samples")
+    );
+}
+
+#[test]
+fn analyses_with_the_same_id_keep_their_own_injected_plan() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut model = doc(
+        json!({"x": {"type": "unknown", "units": "1", "default": 1.0}}),
+        json!([{"lhs": {"op": "D", "args": ["x"], "wrt": "t"},
+                "rhs": {"op": "/", "args": ["x", 7]}}]),
+        json!([{
+            "id": "compare", "time_span": {"start": 0.0, "end": 1.0},
+            "plots": [{"id": "x", "type": "line", "x": {"variable": "t"}, "y": {"variable": "x"}}]
+        }]),
+    );
+    model["models"]["B"] = model["models"]["D"].clone();
+    for (component, rate) in [("D", 2), ("B", 3)] {
+        let library = format!("rate_{rate}.esm");
+        write(
+            dir.path(),
+            &library,
+            &json!({
+                "esm": earthsci_ast::SCHEMA_VERSION, "metadata": {"name": "rate"},
+                "operators": {"change_rate": {
+                    "params": ["v"],
+                    "match": {"op": "/", "args": ["v", 7]},
+                    "body": {"op": "*", "args": [rate, "v"]}
+                }}
+            }),
+        );
+        model["models"][component]["analyses"][0]["operator_imports"] = json!([{"ref": library}]);
+    }
+    let path = write(dir.path(), "model.esm", &model);
+    let (ok, stdout, stderr) = esm_analyze(&[path.to_str().unwrap()]);
+    assert!(ok, "{stdout}\n{stderr}");
+    let results: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(results.len(), 2);
+    for (result, component, rate) in [(&results[0], "D", 2.0_f64), (&results[1], "B", 3.0)] {
+        assert_eq!(result["component"], component);
+        close(
+            num(&result["plots"][0]["series"][0]["y"][100]),
+            rate.exp(),
+            component,
+        );
+    }
+}
+
+#[test]
+fn external_leaf_controls_use_document_analysis_tolerances() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut model = decay(json!([{
+        "id": "external", "time_span": {"start": 0.0, "end": 100.0},
+        "plots": [{"id": "x", "type": "line", "x": {"variable": "t"}, "y": {"variable": "x"}}]
+    }]));
+    model["solver"]["external"] = json!("external.run.json");
+    model["models"]["D"]["variables"]["k"]["default"] = json!(0.5);
+    let path = write(dir.path(), "model.esm", &model);
+    write(
+        dir.path(),
+        "external.run.json",
+        &json!({
+            "esm_integrator": "0.1.0", "model": "model.esm",
+            "operators": {"decay": {"select": {"components": "D"}}},
+            "step": {"dt": 100},
+            "schedule": {"leaf": "decay", "alg": "Tsit5", "control": {"reltol": 0.5, "abstol": 0.5}}
+        }),
+    );
+    let (ok, stdout, stderr) = esm_analyze(&[path.to_str().unwrap()]);
+    assert!(ok, "{stdout}\n{stderr}");
+    let results: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    let actual = num(&results[0]["plots"][0]["series"][0]["y"][12]);
+    assert!((actual - (-6.0f64).exp()).abs() < 1e-8, "{actual}");
+}

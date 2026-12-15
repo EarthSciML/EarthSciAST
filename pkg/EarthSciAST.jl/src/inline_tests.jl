@@ -1197,20 +1197,39 @@ end
 function _scope_to_component(overrides, mname, scope)
     (overrides === nothing || isempty(overrides) || scope === nothing) && return overrides
     known, renames = scope
-    # `Any`-valued: esm-spec §6.6.2 admits a scalar or INLINE ARRAY DATA (a
-    # shaped variable's whole column), and re-scoping must not flatten the
-    # second to a number.
+    table = NameTable(known)
     out = Dict{String, Any}()
+    aliases = Dict{String, Vector{String}}()
     for (rawk, v) in overrides
-        k = String(rawk)
-        q = string(mname, ".", k)
-        # An `operator_compose` renaming match may have DELETED the very name
-        # this component's test keys on (§4.7.1 step 4): `Sink.O3` folded onto
-        # `Chem.ozone` leaves the scoped spelling naming nothing. Resolve it onto
-        # the survivor instead (CONFORMANCE_SPEC §5.35).
-        out[q in known ? q : get(renames, q, k)] = v
+        key = String(rawk)
+        parsed = _parse_cell_key(key)
+        stem = parsed === nothing ? key : first(parsed)
+        hit = _component_override_key(table, renames, mname, stem)
+        if hit.how === :exact || hit.name === nothing
+            out[key] = v
+        else
+            name = parsed === nothing ? hit.name : _cell_key(hit.name, Tuple(last(parsed)))
+            push!(get!(aliases, name, String[]), key)
+        end
+    end
+    for (name, keys) in aliases
+        haskey(out, name) && continue
+        length(keys) == 1 || throw(
+            InlineTestError(_override_collision_message("overrides", "variable", name, sort!(keys)))
+        )
+        out[name] = overrides[only(keys)]
     end
     return out
+end
+
+function _component_override_key(table, renames, mname, key)
+    key in table.names && return KeyResolution(key, :exact, String[])
+    qualified = string(mname, ".", key)
+    for spelling in (qualified, key)
+        survivor = get(renames, spelling, spelling)
+        survivor in table.names && return KeyResolution(survivor, :suffix, String[])
+    end
+    return resolve_key(table, key)
 end
 
 function _test_name_scope(target::Union{EsmFile, PreparedRun, _EngineFailure})
@@ -1404,16 +1423,22 @@ function _engine_setup(
     end
     # `retcode` is a SciML `ReturnCode` (§2.5.3); compare it by name so this
     # core file stays solver-free.
-    if Symbol(sim.retcode) !== :Success
-        detail = _failure_detail(sim)
-        return _EngineFailure(
-            "solver retcode $(sim.retcode)" * (isempty(detail) ? "" : ": " * detail), nothing
-        )
+    if !analysis
+        failure = _sample_failure(sim)
+        failure === nothing || return failure
     end
     return _SimulateHandle(
         sim, prob.var_map, prob.build.products, eval_file,
         Dict{String, String}(prob.merged_renames),
         compiler(prob), _obs_ctx(prob), prob, Ref{Union{Nothing, Float64}}(nothing)
+    )
+end
+
+function _sample_failure(sim)
+    Symbol(sim.retcode) === :Success && return nothing
+    detail = _failure_detail(sim)
+    return _EngineFailure(
+        "solver retcode $(sim.retcode)" * (isempty(detail) ? "" : ": " * detail), nothing
     )
 end
 
