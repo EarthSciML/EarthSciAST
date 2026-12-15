@@ -63,6 +63,7 @@ fn rows_vs_scalar(compiled: &ArrayCompiled, seeds: u64, lo: f64, hi: f64) -> Row
                 stats.scalar_steps += st.scalar_steps;
                 stats.demotions += st.demotions;
                 stats.splits += st.splits;
+                stats.max_ways = stats.max_ways.max(st.max_ways);
                 stats.unary_lanes += st.unary_lanes;
                 stats.masked_merges += st.masked_merges;
                 stats.masked_merge_lanes += st.masked_merge_lanes;
@@ -670,24 +671,95 @@ fn oversized_batched_call_scratch_falls_back_to_scalar() {
         if name == "pair" {
             assert!(prog.funcs.iter().any(|f| f.call_batches.contains(&2)));
         }
-        let state = vec![1.0; compiled.state_variable_names().len()];
-        let pv = compiled.debug_resolve_params(&Default::default());
-        let run = |on| {
-            let _rows = Rows::set(on);
-            let mut scratch = compiled.new_scratch();
-            scratch.install_tape(Arc::clone(&prog));
-            let dy = fast_dy(&compiled, &mut scratch, &state, 0.0, &pv);
-            assert_eq!(take_const_array_oob(), None);
-            dy
-        };
-        let scalar = run(false);
+        let scalar = run_call_sweep(&compiled, &prog, false);
         take_row_stats();
-        let dy = run(true);
+        let dy = run_call_sweep(&compiled, &prog, true);
         assert_bits_eq(&dy, &scalar, name);
         let st = take_row_stats();
         assert_eq!(st.refused, 1, "{name}: {st:?}");
         assert_eq!(st.done, 0, "{name}: {st:?}");
     }
+}
+
+#[test]
+fn rows_budget_nested_calls_in_a_branch_per_parent_frame() {
+    let mut doc = table_sweep_doc(2048, 2, 1200, apply("guarded", json!({"x": prev()})));
+    doc["models"]["M"]["operators"]["guarded"] = json!({
+        "params": ["x"],
+        "body": op("ifelse", vec![
+            op(">", vec![json!("x"), json!(0)]),
+            apply("pair", json!({"x": "x", "y": op("+", vec![json!("x"), json!(1)])})),
+            idx(c3(), &[op("+", vec![json!("x"), json!(10)])]),
+        ]),
+    });
+    let compiled = compile(doc);
+    let prog = Arc::new(taped(compiled.build_tape_opts(&HashSet::new(), None)).0);
+    assert!(prog.funcs.iter().any(|f| f.call_batches.contains(&2)));
+    assert!(
+        prog.funcs
+            .iter()
+            .any(|f| { count_where(f, |x| matches!(x, super::ir::Instr::JmpIfZero { .. })) > 0 })
+    );
+    let scalar = run_call_sweep(&compiled, &prog, false);
+    take_row_stats();
+    let rows = run_call_sweep(&compiled, &prog, true);
+    assert_bits_eq(&rows, &scalar, "branch around a nested batch");
+    let st = take_row_stats();
+    assert_eq!(st.done, 1, "{st:?}");
+    assert_eq!(st.refused, 0, "{st:?}");
+}
+
+#[test]
+fn rows_cap_shares_for_batched_fused_registers() {
+    let mut params = vec!["x".to_owned()];
+    let mut bindings = json!({"x": prev()});
+    let mut inputs = Vec::new();
+    for i in 0..128 {
+        let name = format!("a{i}");
+        bindings[&name] = json!({"op": "const", "args": [], "value": [i, i + 1]});
+        inputs.push(json!(&name));
+        params.push(name);
+    }
+    let mut doc = table_sweep_doc(128, 2, 2, apply("fused_pick", bindings));
+    doc["models"]["M"]["operators"]["fused_pick"] = json!({
+        "params": params,
+        "body": idx(op("+", inputs), &[json!("x")]),
+    });
+    let compiled = compile(doc);
+    let prog = Arc::new(taped(compiled.build_tape_opts(&HashSet::new(), Some(superop_cfg()))).0);
+    assert!(prog.funcs.iter().any(|f| {
+        f.fused.iter().any(|fs| fs.inputs.len() == 128)
+            && f.instrs.iter().any(|ins| {
+                matches!(
+                    ins,
+                    super::ir::Instr::IndexGather { .. } | super::ir::Instr::DataGather { .. }
+                )
+            })
+    }));
+    let scalar = run_call_sweep(&compiled, &prog, false);
+    force_split(Some(64));
+    let _split = Split;
+    take_row_stats();
+    let rows = run_call_sweep(&compiled, &prog, true);
+    assert_bits_eq(&rows, &scalar, "split fused call");
+    let st = take_row_stats();
+    assert_eq!(st.done, 1, "{st:?}");
+    assert!((2..64).contains(&st.max_ways), "{st:?}");
+}
+
+fn run_call_sweep(
+    compiled: &ArrayCompiled,
+    prog: &Arc<super::ir::TapeProgram>,
+    on: bool,
+) -> Vec<f64> {
+    let _rows = Rows::set(on);
+    let mut scratch = compiled.new_scratch();
+    scratch.install_tape(Arc::clone(prog));
+    let state = vec![1.0; compiled.state_variable_names().len()];
+    let pv = compiled.debug_resolve_params(&Default::default());
+    let dy = fast_dy(compiled, &mut scratch, &state, 0.0, &pv);
+    assert_eq!(take_const_array_oob(), None);
+    dy
 }
 
 /// A call in the body runs row-wise, and the result is the scalar sweep's.

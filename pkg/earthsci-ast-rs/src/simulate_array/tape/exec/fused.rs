@@ -2670,19 +2670,43 @@ pub(super) fn frames_ok(fs: &FusedSpec) -> bool {
         })
 }
 
-/// Per-frame byte bound for the buffers that grow with the frame count.
+/// Byte bounds for batched fused scratch, per context and per frame.
 /// Different fused groups can grow different buffers in the same context.
-pub(super) fn frame_scratch_bytes(prog: &TapeProgram) -> usize {
+pub(super) fn frame_scratch_bytes(prog: &TapeProgram, body: &[Instr]) -> (usize, usize) {
     let (mut scalars, mut inputs, mut outputs, mut whole) = (0, 0, 0, 0);
-    for fs in prog.fused.iter().filter(|fs| frames_ok(fs)) {
+    let (mut regs, mut runs, mut run_slots) = (0, 0usize, 0);
+    for ins in body {
+        let Instr::Fused { spec } = *ins else {
+            continue;
+        };
+        let spec = spec as usize;
+        let fs = &prog.fused[spec];
+        if !frames_ok(fs) {
+            continue;
+        }
         scalars = scalars.max(fs.scalars.len());
         inputs = inputs.max(fs.inputs.len());
         outputs = outputs.max(fs.outputs.len());
         let whole_reads = fs.inputs.iter().filter(|i| i.gather.is_some()).count();
         whole = whole.max(whole_reads.saturating_mul(fs.n_elems()));
+        regs = regs.max(frame_regs_len(fs));
+        run_slots = run_slots.max(spec + 1);
+        // Every group's expanded schedule is retained. Each run also
+        // allocates its shifted offsets when they spill out of SmallVec.
+        let shifted = n_shifted(fs);
+        let offsets = if shifted > SmallVec::<[i64; 2]>::new().inline_size() {
+            shifted.saturating_mul(2 * size_of::<i64>())
+        } else {
+            0
+        };
+        runs = runs.saturating_add(
+            fs.schedule
+                .n_runs
+                .saturating_mul(size_of::<FusedRun>().saturating_add(offsets)),
+        );
     }
     // Allow for Vec growth, including an initial capacity of four entries.
-    scalars
+    let per_frame = scalars
         .saturating_add(whole)
         .saturating_mul(size_of::<f64>())
         .saturating_add(
@@ -2690,7 +2714,16 @@ pub(super) fn frame_scratch_bytes(prog: &TapeProgram) -> usize {
                 .saturating_add(outputs)
                 .saturating_mul(size_of::<*const f64>()),
         )
-        .saturating_mul(4)
+        .saturating_mul(4);
+    let per_context = regs
+        .saturating_mul(2 * size_of::<f64>())
+        .saturating_add(run_slots.saturating_mul(4 * size_of::<Option<Vec<FusedRun>>>()))
+        .saturating_add(runs);
+    (per_context, per_frame)
+}
+
+fn frame_regs_len(fs: &FusedSpec) -> usize {
+    (fs.n_regs as usize + fs.inputs.len()) * FCHUNK
 }
 
 /// The most runs a group may have to run over the frames at once (its
@@ -2739,7 +2772,6 @@ pub(super) unsafe fn exec_fused_frames<'s>(
 ) {
     let fs = &prog.fused[spec];
     let nk = envs.n;
-    let ni = fs.inputs.len();
     let n_el = fs.n_elems();
     let n_whole = fs
         .inputs
@@ -2797,9 +2829,9 @@ pub(super) unsafe fn exec_fused_frames<'s>(
         runs.resize_with(spec + 1, || None);
     }
     let runs = runs[spec].get_or_insert_with(|| fs.schedule.expanded());
-    let n_regs = fs.n_regs as usize + ni;
-    if regs.len() < n_regs * FCHUNK {
-        regs.resize(n_regs * FCHUNK, 0.0);
+    let regs_len = frame_regs_len(fs);
+    if regs.len() < regs_len {
+        regs.resize(regs_len, 0.0);
     }
     let w = FramesWork {
         fs,

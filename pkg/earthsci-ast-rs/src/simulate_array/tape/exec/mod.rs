@@ -398,13 +398,7 @@ unsafe impl Send for FrameArgs {}
 
 impl FuncFrames {
     pub(super) fn new(prog: &Arc<TapeProgram>) -> Self {
-        let tables = prog.slot_tables();
-        let prime_end = (prog.n_const + prog.n_segment) as usize;
-        // Per-instruction precision is armed by the instruction loop.
-        let by_instr = prog.precision.is_empty()
-            && prog.instrs[prime_end..]
-                .iter()
-                .all(|i| i.region_len(&tables) == 0 && !matches!(i, Instr::Lanes { .. }));
+        let by_instr = frames_by_instr(prog);
         let mut ctx = Box::new(TapeCtx::new(Arc::clone(prog)));
         // A function runs whole on the thread that calls it: independent
         // calls are what a call plan runs side by side.
@@ -434,6 +428,17 @@ impl FuncFrames {
             .as_ptr()
             .wrapping_add(k * self.frame_len + exec.slot_off[result as usize])
     }
+}
+
+/// Whether the function body can run one instruction at a time across frames.
+fn frames_by_instr(prog: &TapeProgram) -> bool {
+    let tables = prog.slot_tables();
+    let prime_end = (prog.n_const + prog.n_segment) as usize;
+    // Per-instruction precision is armed by the instruction loop.
+    prog.precision.is_empty()
+        && prog.instrs[prime_end..]
+            .iter()
+            .all(|i| i.region_len(&tables) == 0 && !matches!(i, Instr::Lanes { .. }))
 }
 
 /// The logical shape of export `e`'s published array: empty for a scalar,

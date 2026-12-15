@@ -94,6 +94,8 @@ pub(crate) struct RowStats {
     pub demotions: usize,
     /// Rows split across threads.
     pub splits: usize,
+    /// The most shares used by a row.
+    pub max_ways: usize,
     /// Lane evaluations of unary kernels.
     pub unary_lanes: usize,
     /// Branch merges with an active subset of the share.
@@ -106,7 +108,7 @@ pub(crate) struct RowStats {
 thread_local! {
     static STATS: std::cell::Cell<RowStats> = const {
         std::cell::Cell::new(RowStats {
-            done: 0, refused: 0, scalar_steps: 0, demotions: 0, splits: 0,
+            done: 0, refused: 0, scalar_steps: 0, demotions: 0, splits: 0, max_ways: 0,
             unary_lanes: 0, masked_merges: 0, masked_merge_lanes: 0,
         })
     };
@@ -362,8 +364,10 @@ pub(super) struct RowSweep {
     publish: Precision,
     /// Branch nesting depth.
     max_depth: usize,
-    /// Bytes per lane for batched function frames and argument buffers.
-    call_bytes: usize,
+    /// Scratch for the function contexts and their frames and arguments.
+    call_bytes: CallBytes,
+    /// The scratch budget's limit on shares, at the current row width.
+    max_ways: usize,
     /// The frame's extents, recurrence axis and row-major strides.
     shape: DimU,
     axis: usize,
@@ -865,6 +869,7 @@ fn decode(
         ops: d.ops,
         reads: d.reads,
         call_bytes: row_call_bytes(prog, &d.calls),
+        max_ways: 1,
         calls: d.calls,
         uniforms: d.uniforms,
         n_regs: d.regs,
@@ -902,24 +907,45 @@ fn decode(
 /// Per sweep, for row buffers and the storage that grows with batched calls.
 const MAX_ROW_SCRATCH_BYTES: usize = 64 << 20;
 
-fn row_call_bytes(prog: &TapeProgram, calls: &[RowCall]) -> usize {
-    let direct: FxHashSet<_> = calls.iter().map(|c| func_of(prog, c.pc)).collect();
-    let mut costs = FxHashMap::default();
-    direct.into_iter().fold(0usize, |bytes, f| {
-        bytes.saturating_add(frame_bytes(prog, f, &mut costs))
-    })
+#[derive(Clone, Copy, Default)]
+struct CallBytes {
+    per_share: usize,
+    per_frame: usize,
 }
 
-/// Bound the scratch per frame, including the nested contexts it can grow.
-/// Each function context retains its own buffers, shared by all call sites
-/// of that function in its caller. A nested batch can multiply the frame
-/// count by its number of call sites. Function ids are shared by the tapes
-/// and decrease along calls, so memoize each function's cost by id.
-fn frame_bytes(prog: &TapeProgram, f: usize, costs: &mut FxHashMap<usize, usize>) -> usize {
-    if let Some(&bytes) = costs.get(&f) {
+fn row_call_bytes(prog: &TapeProgram, calls: &[RowCall]) -> CallBytes {
+    let direct: FxHashSet<_> = calls.iter().map(|c| func_of(prog, c.pc)).collect();
+    let mut costs = FxHashMap::default();
+    let mut bytes = CallBytes::default();
+    for f in direct {
+        let cost = frame_bytes(prog, f, false, &mut costs);
+        bytes.per_share = bytes.per_share.saturating_add(cost.per_share);
+        bytes.per_frame = bytes.per_frame.saturating_add(cost.per_frame);
+    }
+    bytes
+}
+
+/// Bound scratch for a function context and its children. A context may be
+/// reached only in single-frame calls, which can skip the batched body.
+/// Function ids are shared by the tapes and decrease along calls.
+fn frame_bytes(
+    prog: &TapeProgram,
+    f: usize,
+    single: bool,
+    costs: &mut FxHashMap<(usize, bool), CallBytes>,
+) -> CallBytes {
+    if let Some(&bytes) = costs.get(&(f, single)) {
         return bytes;
     }
     let func = &prog.funcs[f];
+    let prime_end = (func.n_const + func.n_segment) as usize;
+    let batch_body =
+        super::frames_by_instr(func) && (!single || super::direct_result(func).is_some());
+    let (fused_context, fused_frame) = if batch_body {
+        super::fused::frame_scratch_bytes(func, &func.instrs[prime_end..])
+    } else {
+        (0, 0)
+    };
     let slab = func.slab.total_elems.saturating_mul(size_of::<f64>());
     let args = func
         .params_len
@@ -927,23 +953,43 @@ fn frame_bytes(prog: &TapeProgram, f: usize, costs: &mut FxHashMap<usize, usize>
         .saturating_add((func.state_vars.len() + 1).saturating_mul(size_of::<*const f64>()));
     // A growing slab can double its capacity. The argument Vecs can also
     // start with room for four entries, even for a one-frame share.
-    let mut bytes = slab
-        .saturating_mul(2)
-        .saturating_add(args.saturating_mul(4))
-        .saturating_add(super::fused::frame_scratch_bytes(func));
+    let mut bytes = CallBytes {
+        per_share: fused_context,
+        per_frame: slab
+            .saturating_mul(2)
+            .saturating_add(args.saturating_mul(4))
+            .saturating_add(fused_frame),
+    };
+    // Call sites of the same child reuse one context. Remember the largest
+    // local batch and the largest batch that scales with the parent frames.
     let mut batches = FxHashMap::default();
     for (pc, ins) in func.instrs.iter().enumerate() {
         if let Instr::Call { call, .. } = ins {
             let child = func.tables.calls[*call as usize].func as usize;
             let n = calls_at(func, pc);
-            let max: &mut usize = batches.entry(child).or_default();
-            *max = (*max).max(n);
+            let (local, scaled): &mut (usize, usize) = batches.entry(child).or_default();
+            if pc < prime_end {
+                *local = (*local).max(n.min(prime_end - pc));
+            } else if batch_body && !single {
+                *scaled = (*scaled).max(n);
+            } else {
+                *local = (*local).max(n);
+            }
         }
     }
-    for (child, n) in batches {
-        bytes = bytes.saturating_add(n.saturating_mul(frame_bytes(func, child, costs)));
+    for (child, (local, scaled)) in batches {
+        let cost = frame_bytes(func, child, scaled == 0 && local == 1, costs);
+        // `max(local, scaled * frames)` is bounded by this sum for frames >= 1.
+        let extra = local.saturating_sub(scaled);
+        bytes.per_share = bytes
+            .per_share
+            .saturating_add(cost.per_share)
+            .saturating_add(extra.saturating_mul(cost.per_frame));
+        bytes.per_frame = bytes
+            .per_frame
+            .saturating_add(scaled.saturating_mul(cost.per_frame));
     }
-    costs.insert(f, bytes);
+    costs.insert((f, single), bytes);
     bytes
 }
 
@@ -967,10 +1013,14 @@ impl RowSweep {
         let index_cols = (1 + self.n_lane).saturating_add(self.max_depth.saturating_mul(2));
         let bytes_per_lane = (self.n_regs * size_of::<f64>())
             .saturating_add(index_cols.saturating_mul(size_of::<usize>()))
-            .saturating_add(self.call_bytes);
-        if w.saturating_mul(bytes_per_lane) > MAX_ROW_SCRATCH_BYTES {
-            return Err("row scratch exceeds the byte budget");
-        }
+            .saturating_add(self.call_bytes.per_frame);
+        let remaining = MAX_ROW_SCRATCH_BYTES
+            .checked_sub(w.saturating_mul(bytes_per_lane))
+            .filter(|&bytes| bytes >= self.call_bytes.per_share)
+            .ok_or("row scratch exceeds the byte budget")?;
+        let max_ways = remaining
+            .checked_div(self.call_bytes.per_share)
+            .unwrap_or(usize::MAX);
         let n_coords = w * self.n_lane;
         let n_values = w * self.n_regs;
         let n_branch = 2 * self.max_depth * w;
@@ -984,6 +1034,7 @@ impl RowSweep {
         self.serial
             .extend(self.nonrec[self.n_lane..].iter().copied());
         self.w = w;
+        self.max_ways = max_ways;
         self.place = SmallVec::from_elem((false, 0), self.shape.len());
         for (i, &k) in self.serial.iter().enumerate() {
             self.place[k] = (true, i);
@@ -1128,6 +1179,8 @@ impl RowSweep {
         threads: usize,
     ) -> Result<(), Abort> {
         let ways = self.ways(threads);
+        // Release the function scratch of shares outside the current split.
+        self.share_funcs.truncate(ways - 1);
         let ns = self.serial.len();
         let mut sig: SmallVec<[usize; 4]> = SmallVec::from_elem(0, ns);
         sig[0] = s;
@@ -1187,7 +1240,10 @@ impl RowSweep {
             // buffers, sized by `configure`; the caller's contract for the rest.
             unsafe { cx.exec(0, self.ops.len(), None, 0) }
         } else {
-            bump(|st| st.splits += 1);
+            bump(|st| {
+                st.splits += 1;
+                st.max_ways = st.max_ways.max(ways);
+            });
             // SAFETY: as above.
             unsafe { self.row_split(prog, env, slab, sig, funcs, ways) }
         };
@@ -1207,6 +1263,7 @@ impl RowSweep {
     /// [`MIN_ROW_LANES`] lanes and [`ROW_WORK_PER_SHARE`] lane-operations,
     /// else one. Lanes are independent, so the split changes no value.
     fn ways(&self, budget: usize) -> usize {
+        let budget = budget.min(self.max_ways);
         #[cfg(not(target_arch = "wasm32"))]
         {
             if budget <= 1 {
