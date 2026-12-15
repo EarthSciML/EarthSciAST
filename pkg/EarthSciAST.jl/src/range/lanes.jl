@@ -244,10 +244,10 @@ _lane_box_dim(spec::_LaneSpec, shape::Vector{String}, d::Int) =
     shape[d] in spec.sets ?
     (d == findfirst(s -> s in spec.sets, shape) ? (1:spec.C) : (1:1)) : nothing
 
-# A lane program's state is each call's input, over lanes: the field `ic`
-# equations, which read the domain's cells, are not folded into its initial
-# state.
-_range_field_ics(::_LaneSpec) = false
+# A lane program's state is each call's input, over lanes: it has no initial
+# state, so the build evaluates neither the domain's defaults nor its field
+# `ic` equations.
+_range_initial_state(::_LaneSpec) = false
 
 function _range_state_boxes!(spec::_LaneSpec, avi)
     for (n, (lo, hi)) in collect(avi)

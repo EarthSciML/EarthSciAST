@@ -488,24 +488,27 @@ function _build_state_layout(
     # ---- Initial condition vector, with the scoped-reference / array `ic`
     # equations folded in (spec §11.4.1) ----
     # A lane program's state is each call's input, laid out over lanes
-    # rather than the domain: it has no initial state of its own, so the
-    # field `ic` equations, which read the domain's cells, are not folded.
-    fold_ics = _range_field_ics(_range_spec_now())
-    u0 = _build_u0(
-        model, var_map, initial_conditions, parts.eq_ics,
-        set -> fold_ics && _with_param_reads(param_reads) do
+    # rather than the domain: it has no initial state of its own, so neither
+    # the defaults nor the field `ic` equations, which describe the domain's
+    # cells, are evaluated over its lane-shaped blocks.
+    own_u0 = _range_initial_state(_range_spec_now())
+    u0 = if own_u0
+        fold_fields! = set -> _with_param_reads(param_reads) do
             _fold_field_ics!(
                 set, parts.field_ics, array_cells, var_map,
                 parts.ic_start.scalars,
                 _ic_field_arrays(const_arrays, parts.ic_start)
             )
-        end; unvalued = unvalued
-    )
+        end
+        _build_u0(model, var_map, initial_conditions, parts.eq_ics, fold_fields!; unvalued = unvalued)
+    else
+        zeros(length(var_map))
+    end
     # The same initial state at another start of the run (`remake` with a new
     # `tspan`, esm-spec §11.4.2), for a document whose `ic` right-hand sides
     # read the start: `t`, or a data-fed parameter. `nothing` otherwise, since
     # the initial state then does not depend on it.
-    ic_reseed = !parts.ic_start.reads_start ? nothing :
+    ic_reseed = !(own_u0 && parts.ic_start.reads_start) ? nothing :
         _IcReseed(parts.ic_plan, u0, var_map, initial_conditions, array_cells, const_arrays)
 
     # ---- Parameter NamedTuple ----

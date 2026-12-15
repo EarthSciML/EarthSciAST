@@ -21,9 +21,9 @@ _range_restrict_parts(
 # Each array state's block, rebased onto the cells the program stores.
 _range_state_boxes!(::_AnySpec, array_var_info) = array_var_info
 
-# Whether the build folds the field `ic` equations into its initial state: a
-# lane program has no initial state of its own (range/lanes.jl).
-_range_field_ics(::_AnySpec) = true
+# Whether the build has an initial state of its own (its defaults, `ic`
+# equations and initial conditions): a lane program has none (range/lanes.jl).
+_range_initial_state(::_AnySpec) = true
 
 # A materialized array observed's buffer block over its full extent `dims`, or
 # `nothing` to leave the observed inlined.
