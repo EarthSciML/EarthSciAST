@@ -207,6 +207,22 @@ function _geometry_fill_dims(rhs, index_sets, derived_extents)
     return dims
 end
 
+# A transpose is one-based and has the checked operand's extents in output
+# axis order. Other computed targets still need their own bounds proof.
+function _geometry_fill_gather_dims(target, checked_dims)
+    target isa VarExpr && return get(checked_dims, target.name, nothing)
+    (target isa OpExpr && target.op == "transpose" && length(target.args) == 1) || return nothing
+    dims = _geometry_fill_gather_dims(only(target.args), checked_dims)
+    dims === nothing && return nothing
+    perm = try
+        _transpose_perm(target, length(dims))
+    catch err
+        err isa TreeWalkError || rethrow()
+        return nothing
+    end
+    return [dims[d + 1] for d in perm]
+end
+
 function _geometry_fill_gathers_safe(
         rhs, checked_dims, index_sets, derived_extents
     )
@@ -216,8 +232,8 @@ function _geometry_fill_gathers_safe(
         push!(seen, e)
         if e.op == "index" && !isempty(e.args)
             target = e.args[1]
-            if target isa VarExpr && haskey(checked_dims, target.name)
-                dims = checked_dims[target.name]
+            if target isa OpExpr || (target isa VarExpr && haskey(checked_dims, target.name))
+                dims = _geometry_fill_gather_dims(target, checked_dims)
                 (dims !== nothing && length(dims) == length(e.args) - 1) || return false
                 for (a, n) in zip(@view(e.args[2:end]), dims)
                     lo, hi = if a isa VarExpr
@@ -229,11 +245,6 @@ function _geometry_fill_gathers_safe(
                     end
                     (isinteger(lo) && isinteger(hi) && 1 <= lo <= hi <= n) || return false
                 end
-            elseif target isa OpExpr
-                # Computed targets can introduce checked gathers during index
-                # lowering, or check the remapped shape themselves. The spans
-                # of the original subscripts alone do not prove either safe.
-                return false
             end
         end
         inner, inner_seen = spans, seen

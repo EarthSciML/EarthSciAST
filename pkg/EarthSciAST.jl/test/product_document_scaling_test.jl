@@ -229,6 +229,31 @@ end
     @test nat.build.products.stats.n_mat_array_obs == 0
 end
 
+@testset "a bounds-proven transpose gather allows a state-indexed geometry buffer" begin
+    doc = _pds_regrid_chain_doc(1)
+    doc["index_sets"]["singleton"] = Dict("kind" => "interval", "size" => 1)
+    model = doc["models"]["M"]
+    model["variables"]["C"] = Dict("type" => "unknown", "units" => "1", "shape" => ["tgt_cells", "singleton"])
+    eqs = model["equations"]
+    pushfirst!(eqs, Dict("lhs" => "C", "rhs" => jconst([[7.0], [11.0]])))
+    g1 = only(eq for eq in eqs if eq["lhs"] == "G1")
+    g1["rhs"]["expr"] = jop("+", g1["rhs"]["expr"], jidx(jop("transpose", "C"), 1, "j"))
+    last(eqs)["rhs"] = jidx("G1", jop("min", 2, jop("max", 1, "s")))
+    forcing() = Dict{String, Any}("M.F" => [1.0, 2.0, 3.0])
+    nat = PDS.esm_problem(doc, (0.0, 1.0); compiler = :native, param_arrays = forcing())
+    @test nat.build.products.stats.n_mat_array_obs == 1
+    # The interpreter inlines the producer, so give it the concrete cell
+    # selected by each clamped state.
+    for (s, cell) in ((-1.0, 1), (3.0, 2))
+        last(eqs)["rhs"] = jidx("G1", cell)
+        int = PDS.esm_problem(doc, (0.0, 1.0); compiler = :interpreter, param_arrays = forcing())
+        u = fill(s, length(nat.u0))
+        dn = rhs_du(nat.f!, u, nat.p, 0.5)
+        @test all(isfinite, dn)
+        @test bitsame(dn, rhs_du(int.f!, u, int.p, 0.5))
+    end
+end
+
 @testset "observeds downstream of a live-field regrid are filled, not spliced" begin
     pa() = Dict{String, Any}("M.F" => [1.0, 2.0, 3.0])
     work = Dict{Int, Int}()

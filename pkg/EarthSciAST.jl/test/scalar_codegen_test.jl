@@ -283,9 +283,17 @@ end
         end
     end
 
-    @testset "cache-mode sizing releases split helpers after each statement" begin
+    @testset "cache-mode sizing shares template emission and releases split helpers" begin
+        arg = ESM._mknode(kind = ESM._NK_ARG, idx = 1)
+        body = ESM._mknode(kind = ESM._NK_OP, op = :cos, children = [arg])
+        target = ESM._CallTarget(
+            "cosine", "cosine", ["x"], String[], Symbol[], Vector{Int}[],
+            body, ESM._ArgStack(), 0, 2, ESM._ArrArg[], Int[], Int[], Any[]
+        )
+        site = ESM._CallSite(target, ESM._ArrArg[])
         function large_term(i)
-            term = ESM._mknode(kind = ESM._NK_STATE, idx = i)
+            state = ESM._mknode(kind = ESM._NK_STATE, idx = i)
+            term = ESM._mknode(kind = ESM._NK_CALL, op = :cosine, payload = site, children = [state])
             for _ in 1:48
                 term = ESM._mknode(kind = ESM._NK_OP, op = :sin, children = [term])
             end
@@ -302,14 +310,19 @@ end
         item = ESM._ScItem(1, 1:length(rhs), 0)
         withenv("ESS_CODEGEN_FN_NODE_CAP" => "24") do
             ctx = ESM._CGFunction(typemax(Int))
-            _, sizes, _, _ = ESM._sc_emit_item!(
-                ctx, item, C, L, H, unit, true, rhs, prelude, ext, true; measure = true
-            )
+            (_, sizes, _, _), counts = ESM.Internal.counting() do
+                ESM._sc_emit_item!(
+                    ctx, item, C, L, H, unit, true, rhs, prelude, ext, true; measure = true
+                )
+            end
             @test length(sizes) == length(rhs)
-            @test isempty(ctx.helpers)
+            @test counts[:cg_call_fn] == 1
+            @test get(counts, :cg_call_shared, 0) == length(rhs) - 1
+            @test length(ctx.helpers) == 1
             @test isempty(ctx.tx.helper_dedup)
-            ESM._sc_emit_item!(ctx, item, C, L, H, unit, true, rhs, prelude, ext, true)
-            @test length(ctx.helpers) > length(rhs)
+            emitted = ESM._CGFunction(typemax(Int))
+            ESM._sc_emit_item!(emitted, item, C, L, H, unit, true, rhs, prelude, ext, true)
+            @test length(emitted.helpers) > length(rhs)
         end
     end
 

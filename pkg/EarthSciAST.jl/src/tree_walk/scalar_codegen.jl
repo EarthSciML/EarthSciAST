@@ -993,14 +993,19 @@ function _sc_emit_item!(
     for i in it.stmts
         is_slot, sk, tree = _sc_stmt(U, i, rhs_list, prelude)
         ix = H.exprs[H.stmts[i]]
-        # Measurement keeps the shared layout and holes, but only needs the
-        # size of this statement. Release its helpers and dedup keys with it.
-        stmtctx = measure ? _CGFunction(typemax(Int), nothing) : ctx
-        ex = _cg_emit_region(stmtctx, kc, tree)
+        ex = _cg_emit_region(ctx, kc, tree)
         if cachemode
-            ex = _cg_bound_body!(stmtctx, ex)
+            nhelpers = length(ctx.helpers)
+            ex = _cg_bound_body!(ctx, ex)
             stmt = is_slot ? :(_cgcache[$ix] = $ex) : :(du[$ix] = $ex)
             if measure
+                # Keep template functions from emission for the next
+                # statement. Drop this body's split helpers and their keys,
+                # including the dedup table's capacity.
+                if length(ctx.helpers) > nhelpers
+                    resize!(ctx.helpers, nhelpers)
+                    ctx.tx = _CGKernelTx(ctx.tx.mark, Dict{_CGBodyKey, Symbol}())
+                end
                 push!(sizes, _cg_expr_size(stmt))
                 prefetches = Symbol[]
                 if !isempty(H.prefetch)
