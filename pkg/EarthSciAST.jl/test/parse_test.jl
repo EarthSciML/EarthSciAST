@@ -87,6 +87,16 @@ using JSON3
         end
     end
 
+    @testset "Loading signed zero ignores a matching filename" begin
+        mktempdir() do dir
+            write(joinpath(dir, "-0.0"), "1")
+            cd(dir) do
+                raw = EarthSciAST._read_json_document("""{"value": -0.0}""")
+                @test raw["value"] === -0.0
+            end
+        end
+    end
+
     @testset "Loading accepts integer negative zero in a declaration" begin
         doc = EarthSciAST.load_string(
             """

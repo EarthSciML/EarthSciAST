@@ -302,7 +302,7 @@ function _json_negative_zeros(text::AbstractString)
         occursin(_JSON_ZERO_CANDIDATE, s) || continue
         if s == "-0"
             zeros[i] = Int64(0)
-        elseif isequal(JSON3.read(s; numbertype = Float64), -0.0)
+        elseif isequal(JSON3.read(IOBuffer(s); numbertype = Float64), -0.0)
             zeros[i] = -0.0
         end
     end

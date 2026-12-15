@@ -1926,11 +1926,17 @@ class _bound_index_box:
         self.ctx.index_box = self.prev_box
 
 
+def _expand_reduce_range(spec: list[int]) -> list[int]:
+    """Expand a contracted range in increasing index order (esm-spec §4.3.1)."""
+    values = _expand_range(spec)
+    if values and values[0] > values[-1]:
+        values.reverse()
+    return values
+
+
 def _expand_reduce_ranges(resolved: dict[str, Any], reduce_syms: list[str]) -> list[list[int]]:
-    """Dense 1-based value list for each contracted range, in ``reduce_syms``
-    order (``_expand_range`` of each resolved reduce spec) — the one line every
-    scalar / vectorized reduction path repeats to expand its contracted box."""
-    return [_expand_range(resolved[s]) for s in reduce_syms]
+    """Expand each dense contracted range in ``reduce_syms`` axis order."""
+    return [_expand_reduce_range(resolved[s]) for s in reduce_syms]
 
 
 def _decline(tier: str, reason: str) -> None:
@@ -2122,6 +2128,14 @@ def _fold_faq_box(
             ufunc(acc.ravel(), seq[:, 0], out=seq[:, 0])
         ufunc.accumulate(seq, axis=1, out=seq)
         return seq[:, -1].reshape(out_shape).copy()
+    if reducer in ("max", "min") and n_terms <= 4:
+        # A few slab-wise steps avoid a full-box mask and per-row gather indices.
+        indices = np.ndindex(box.shape[len(out_shape) :])
+        if acc is None:
+            acc = box[(..., *next(indices))]
+        for idx in indices:
+            acc = _reduce_step_box(reducer, acc, box[(..., *idx)])
+        return acc
     rows = box.reshape(n_out, n_terms)
     if reducer == "or":
         result = (rows != 0.0).any(axis=1).astype(float)
@@ -4997,10 +5011,12 @@ def _eval_faq_prefix_scan(
 
     # `j = i` must be the newly admitted term at step `i`: same interval.
     try:
-        j_range = _expand_range(resolved[j_name])
+        j_range = _expand_reduce_range(resolved[j_name])
     except (NumpyInterpreterError, KeyError, IndexError, ValueError, TypeError) as exc:
         return _decline("prefix-scan", f"the contracted range does not resolve: {exc}")
-    if j_range != out_ranges_exp[scan_axis]:
+    i_range = out_ranges_exp[scan_axis]
+    reverse_output = i_range[0] > i_range[-1]
+    if j_range != (i_range[::-1] if reverse_output else i_range):
         return _decline("prefix-scan", "the contracted range is not the scanned output range")
     if _expr_mentions(expr.expr, i_name):
         return _decline(
@@ -5050,7 +5066,9 @@ def _eval_faq_prefix_scan(
             shifted[..., :-1] = acc[..., 1:]
         acc = shifted
 
-    # Move the scanned axis from last position back to where it sits in out_syms.
+    # Restore the declared output order and put the scanned axis back in place.
+    if reverse_output:
+        acc = acc[..., ::-1]
     result = np.moveaxis(acc, -1, scan_axis)
     return np.ascontiguousarray(result, dtype=float).reshape(out_shape)
 
@@ -5072,10 +5090,11 @@ def _eval_faq_scalar(
 
     The one non-vectorized evaluator: it serves both a plain reduction and one
     carrying a join and/or filter (an ungated node just resolves to zero gates).
-    The contraction iterates the dense reduce ranges in declared order; for each
-    combination the join gate (value equality of key columns, §5.3) and the
-    filter predicate (§7.2) decide whether it contributes a ⊗-term. An empty set
-    of admitted terms reduces to the semiring identity 0̄ (§5.1).
+    The contraction visits each dense reduce range in increasing index order
+    (decreasing for a reverse scan). For each combination the join gate (value
+    equality of key columns, §5.3) and the filter predicate (§7.2) decide whether
+    it contributes a ⊗-term. An empty set of admitted terms reduces to the
+    semiring identity 0̄ (§5.1).
     """
     red_ranges_exp = _expand_reduce_ranges(resolved, reduce_syms)
     sym_positions: dict[str, list[int]] = {}
