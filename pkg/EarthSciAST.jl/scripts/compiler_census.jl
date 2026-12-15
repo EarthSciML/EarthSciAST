@@ -343,6 +343,45 @@ end
 # ─────────────────────────────────────────────────────────────────────────────
 # Driver.
 # ─────────────────────────────────────────────────────────────────────────────
+# With no worker writing, restore the line boundary before reading or appending.
+function _repair_shard_tail(f::String)
+    isfile(f) || return
+    open(f, "r+") do io
+        size = filesize(io)
+        size == 0 && return
+        seek(io, size - 1)
+        read(io, UInt8) == UInt8('\n') && return
+
+        seekstart(io)
+        tail = last(eachline(io; keep = true))
+        # The tail is a prefix of a _jline object. Find its outer closing
+        # brace, ignoring braces and escaped quotes inside strings.
+        if startswith(tail, '{') && endswith(tail, '}')
+            depth = 0
+            quoted = false
+            chars = Iterators.Stateful(tail)
+            for c in chars
+                if quoted && c == '\\'
+                    popfirst!(chars)
+                elseif c == '"'
+                    quoted = !quoted
+                elseif !quoted && c == '{'
+                    depth += 1
+                elseif !quoted && c == '}'
+                    depth -= 1
+                end
+            end
+            if depth == 0
+                seekend(io)
+                println(io)
+                return
+            end
+        end
+        truncate(io, size - ncodeunits(tail))
+    end
+    return
+end
+
 # Read the latest start and its completion from this worker's part of the log.
 function _worker_progress(f::String, offset::Int)
     isfile(f) || return nothing
@@ -373,6 +412,7 @@ function run_shard(
     )
     i = from
     next_progress = time() + 60
+    _repair_shard_tail(shard_out)
     while i <= to
         offset = isfile(shard_out) ? filesize(shard_out) : 0
         cmd = Cmd(`$(Base.julia_cmd()) --project=$project --threads=2 $script
@@ -403,6 +443,7 @@ function run_shard(
             end
         end
         wait(proc)
+        _repair_shard_tail(shard_out)
         st = _worker_progress(shard_out, offset)
         if st === nothing
             # The worker died before it even started a document (a load
