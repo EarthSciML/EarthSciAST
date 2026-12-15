@@ -4207,6 +4207,27 @@ fn recurrence_group_shares_nested_operator_expansions() {
     }
 }
 
+#[test]
+fn recurrence_group_value_numbering_respects_precision() {
+    let mut doc = nested_operator_group_doc(0, true);
+    doc["models"]["M"]["variables"]["key"] =
+        json!({"type": "parameter", "element_type": "Float32", "default": 0.0});
+    let a = ix("a", vec![json!("i"), json!("j")]);
+    let e = op(
+        "-",
+        vec![
+            plus(json!(16777216), op(">", vec![a, json!(0)])),
+            json!(16777216),
+        ],
+    );
+    // For positive a, e is 1 in the Float64 product and 0 in the Float32 comparison.
+    doc["models"]["M"]["equations"][1]["rhs"]["expr"] =
+        op("*", vec![e.clone(), op("==", vec![json!("key"), e])]);
+
+    let (prog, _) = oracle_ab(doc);
+    assert_eq!(opcount(&prog, "Sweep"), 1);
+}
+
 // ---------------------------------------------------------------------------
 // Nested rank-0 reductions, mixed-box branches, faults behind conditions.
 // ---------------------------------------------------------------------------

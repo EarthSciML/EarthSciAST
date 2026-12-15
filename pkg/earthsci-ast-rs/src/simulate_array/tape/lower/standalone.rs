@@ -29,6 +29,11 @@ use rustc_hash::FxHashSet;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+thread_local! {
+    static SWEEP_BODY_INSTRS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
 /// Why [`eval_standalone_rule`] produced no value.
 #[derive(Debug)]
 pub(crate) enum StandaloneError {
@@ -70,6 +75,9 @@ pub(in crate::simulate_array) fn eval_standalone_rule(
                 StandaloneError::Declined(b.reason)
             }
         })?;
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    SWEEP_BODY_INSTRS
+        .set(SWEEP_BODY_INSTRS.get() + prog.tables.sweeps.iter().map(|s| s.body_len).sum::<u32>());
     run_standalone_program(prog, rule, param_names, params, t)
 }
 
@@ -425,4 +433,58 @@ pub(in crate::simulate_array) fn collect_variable_names(expr: &Expr, out: &mut H
         }
     }
     walk(expr, out, &mut HashSet::new());
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn recurrence_group_prepare_shares_member_independent_terms() {
+    use crate::problem::{Compiler, ProblemOptions};
+    use serde_json::json;
+
+    let body_len = |depth| {
+        let mut b = json!({"op": "index", "args": ["a", "j"]});
+        for _ in 0..depth {
+            // Expand f(x) = x*x + sin(j)/8. The sine term reads no group member.
+            b = json!({"op": "+", "args": [
+                {"op": "*", "args": [b, b]},
+                {"op": "/", "args": [{"op": "sin", "args": ["j"]}, 8]}
+            ]});
+        }
+        let cell = |expr| {
+            json!({"op": "faq", "args": [], "output_idx": ["j"],
+                                 "ranges": {"j": [1, 4]}, "expr": expr})
+        };
+        let doc = json!({
+            "esm": "2.0.0",
+            "metadata": {"name": "prepare_nested_group"},
+            "models": {"M": {
+                "variables": {
+                    "a": {"type": "unknown", "shape": ["j"]},
+                    "b": {"type": "unknown", "shape": ["j"]}
+                },
+                "equations": [
+                    {"lhs": "a", "rhs": cell(json!({"op": "ifelse", "args": [
+                        {"op": "==", "args": ["j", 1]}, 0.5,
+                        {"op": "index", "args": ["b", {"op": "-", "args": ["j", 1]}]}
+                    ]}))},
+                    {"lhs": "b", "rhs": cell(b)}
+                ]
+            }}
+        });
+        let mut opts = ProblemOptions {
+            compiler: Some(Compiler::Native),
+            build_pipeline: true,
+            ..Default::default()
+        };
+        let before = SWEEP_BODY_INSTRS.get();
+        let built = crate::prepare::run_build_pipeline(&doc, 0.0, &mut opts).expect("prepares");
+        assert!(built.refused.is_none());
+        assert!(built.products.fields.contains_key("b"));
+        SWEEP_BODY_INSTRS.get() - before
+    };
+    let (five, six) = (body_len(5), body_len(6));
+    assert!(
+        five > 0 && six <= five + 4,
+        "one level of f: {five} -> {six}"
+    );
 }

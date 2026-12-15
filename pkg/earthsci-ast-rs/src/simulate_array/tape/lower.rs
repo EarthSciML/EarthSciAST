@@ -940,8 +940,8 @@ impl BoxKey {
 /// Scope-local value-numbering key.
 #[derive(Hash, PartialEq, Eq, Clone, Copy)]
 enum VnKey {
-    /// Interned operator node address (`Arc::as_ptr`).
-    Node(usize),
+    /// Interned operator node address (`Arc::as_ptr`) and working precision.
+    Node(usize, Precision),
     /// Coordinate ramp along this output axis.
     Ramp(usize),
     /// An inline array `const` read whole (interned node address): the
@@ -2665,7 +2665,7 @@ impl<'m> TapeBuilder<'m> {
             Expr::Integer(n) => Ok(LV::Lit(crate::precision::round(*n as f64))),
             Expr::Variable(name) => self.resolve_var(name, bx),
             Expr::Operator(node) => {
-                let key = VnKey::Node(Arc::as_ptr(node) as usize);
+                let key = VnKey::Node(Arc::as_ptr(node) as usize, crate::precision::active());
                 if let Some(hit) = self.vn_get(key, bx) {
                     return Ok(hit);
                 }
