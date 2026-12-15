@@ -274,6 +274,11 @@ EXTENSION_OVERRIDES = {
     ("abstract_sink", "type"),
     ("providers_from_document", "function"),
     ("prepare_provider", "type"),
+    # The inline-analysis runner (esm-spec §6.7): one name in Julia and Rust,
+    # but it needs EarthSciIntegrator (a Julia package extension; a Rust
+    # caller-supplied solve), and its options are each binding's own.
+    ("run_inline_analyses", "function"),
+    ("analysis_result", "type"),
 }
 
 # The inverse escape hatch: promote a single-binding symbol to `stable` when its

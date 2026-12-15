@@ -402,14 +402,14 @@ fn solution_from_states_refuses_a_trajectory_of_the_wrong_shape() {
     let _ = solution_from_states(&prob, &tight(), vec![0.0, 1.0], vec![]);
 }
 
-/// `run_analyses` hands each run of an analysis to the same callback, saved
+/// `run_inline_analyses` hands each run of an analysis to the same callback, saved
 /// on the 101-point output grid, with the run's sweep values bound; a
 /// `Failed` run under a sweep is a hole, a `Refused` one fails the analysis.
 #[test]
 fn analyses_run_through_the_callback_on_the_output_grid() {
     use earthsci_ast::{
         AnalysisReport, ExternalRun, ExternalSolveError, InlineAnalysisOptions, PlotData,
-        run_analyses,
+        run_inline_analyses,
     };
     let mut doc = decay_doc();
     let model = &mut doc["models"]["M"];
@@ -435,7 +435,7 @@ fn analyses_run_through_the_callback_on_the_output_grid() {
         }
         inner(req)
     });
-    let reports = run_analyses(&file, &*hook, &InlineAnalysisOptions::default());
+    let reports = run_inline_analyses(&file, &*hook, &InlineAnalysisOptions::default());
     let [AnalysisReport::Result(r)] = &reports[..] else {
         panic!("{reports:?}");
     };
@@ -460,7 +460,7 @@ fn analyses_run_through_the_callback_on_the_output_grid() {
 
     let refusing: Arc<ExternalSolve> =
         Arc::new(|_: &ExternalSolveRequest<'_>| Err(ExternalSolveError::Refused("no plan".into())));
-    let reports = run_analyses(&file, &*refusing, &InlineAnalysisOptions::default());
+    let reports = run_inline_analyses(&file, &*refusing, &InlineAnalysisOptions::default());
     let [AnalysisReport::Error(e)] = &reports[..] else {
         panic!("{reports:?}");
     };

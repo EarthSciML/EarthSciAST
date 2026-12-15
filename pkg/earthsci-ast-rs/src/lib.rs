@@ -409,7 +409,7 @@ pub use compile_error::CompileError;
 pub use inline_analyses::{
     AnalysisError, AnalysisReport, AnalysisResult, AnalysisRun, FieldSlice, FieldSnapshot,
     HeatmapAxis, HeatmapValue, InlineAnalysisOptions, PlotData, PlotResult, PlotSeriesData,
-    RunStatus, SweepAxes, SweepAxis, run_analyses,
+    RunStatus, SweepAxes, SweepAxis, run_inline_analyses,
 };
 #[cfg(feature = "solve")]
 pub use inline_tests::{

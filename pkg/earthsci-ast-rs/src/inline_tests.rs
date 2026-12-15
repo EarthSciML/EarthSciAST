@@ -3496,7 +3496,7 @@ pub struct InlineTestOptions {
 
 /// One run's integration, handed to an [`ExternalSolve`]: a test's, through
 /// [`InlineTestOptions::external_solve`], or one run of an analysis, through
-/// [`crate::run_analyses`].
+/// [`crate::run_inline_analyses`].
 ///
 /// Everything the run overrides is already applied: its scalar parameter and
 /// initial-condition values are bound into [`Self::prob`], and its injected
@@ -3609,7 +3609,7 @@ impl From<String> for ExternalSolveError {
 }
 
 /// The signature of [`InlineTestOptions::external_solve`] and of the solve
-/// [`crate::run_analyses`] takes.
+/// [`crate::run_inline_analyses`] takes.
 pub type ExternalSolve =
     dyn Fn(&ExternalSolveRequest<'_>) -> Result<Solution, ExternalSolveError> + Send + Sync;
 

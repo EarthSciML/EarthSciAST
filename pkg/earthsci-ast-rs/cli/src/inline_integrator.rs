@@ -2,7 +2,7 @@
 //! and of `esm analyze` (inline analyses, esm-spec §6.7), integrated by
 //! EarthSciIntegrator through the [`earthsci_ast::ExternalSolve`] hook that
 //! [`earthsci_ast::InlineTestOptions::external_solve`] and
-//! [`earthsci_ast::run_analyses`] take.
+//! [`earthsci_ast::run_inline_analyses`] take.
 //!
 //! **Run configuration.** A document that names its own run configuration
 //! (`solver.external`) is planned with it, the run's interval in place of

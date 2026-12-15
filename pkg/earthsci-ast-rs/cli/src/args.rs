@@ -335,9 +335,9 @@ pub(crate) enum Commands {
         /// ESM files
         #[arg(value_name = "FILE", required = true)]
         files: Vec<PathBuf>,
-        /// Only run the analyses of this component
+        /// Only run the analyses of this model
         #[arg(long, value_name = "NAME")]
-        component: Option<String>,
+        model: Option<String>,
         /// Only run the analysis with this id
         #[arg(long, value_name = "ID")]
         analysis: Option<String>,

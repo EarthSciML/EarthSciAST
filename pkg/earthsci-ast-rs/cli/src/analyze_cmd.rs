@@ -4,21 +4,21 @@
 
 use std::path::PathBuf;
 
-/// `esm analyze FILE... [--component C] [--analysis ID] [-o PATH]`.
+/// `esm analyze FILE... [--model NAME] [--analysis ID] [-o PATH]`.
 pub(crate) fn run_analyze(
     files: Vec<PathBuf>,
-    component: Option<String>,
+    model: Option<String>,
     analysis: Option<String>,
     output: Option<PathBuf>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(not(feature = "integrator"))]
     {
-        let _ = (files, component, analysis, output);
+        let _ = (files, model, analysis, output);
         Err(crate::plan_run::needs_integrator("esm analyze"))
     }
     #[cfg(feature = "integrator")]
     {
-        imp::run(files, component, analysis, output)
+        imp::run(files, model, analysis, output)
     }
 }
 
@@ -31,14 +31,14 @@ mod imp {
 
     pub(super) fn run(
         files: Vec<PathBuf>,
-        component: Option<String>,
+        model: Option<String>,
         analysis: Option<String>,
         output: Option<PathBuf>,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let mut reports: Vec<AnalysisReport> = Vec::new();
         let mut failed = false;
         for path in &files {
-            match analyze(path, &component, &analysis) {
+            match analyze(path, &model, &analysis) {
                 Ok(r) => reports.extend(r),
                 Err(e) => {
                     eprintln!("{}: {e}", path.display());
@@ -52,8 +52,8 @@ mod imp {
                 failed = true;
             }
         }
-        if reports.is_empty() && (component.is_some() || analysis.is_some()) && !failed {
-            return Err(fail("no analysis matches --component / --analysis"));
+        if reports.is_empty() && (model.is_some() || analysis.is_some()) && !failed {
+            return Err(fail("no analysis matches --model / --analysis"));
         }
         let json = serde_json::to_string_pretty(&reports).map_err(|e| fail(e.to_string()))?;
         match &output {
@@ -71,7 +71,7 @@ mod imp {
     /// The analyses of the document at `path`, each run on EarthSciIntegrator.
     fn analyze(
         path: &Path,
-        component: &Option<String>,
+        model: &Option<String>,
         analysis: &Option<String>,
     ) -> Result<Vec<AnalysisReport>, String> {
         let file = earthsci_ast::load_path(path).map_err(|e| format!("load failed: {e}"))?;
@@ -82,7 +82,7 @@ mod imp {
         .map_err(|e| e.0)?;
         let solver = bound.file.solver.as_ref();
         let opts = InlineAnalysisOptions {
-            component: component.clone(),
+            model_name: model.clone(),
             analysis: analysis.clone(),
             // Analyses have no tolerances of their own: the document's
             // `solver` block (esm-spec §2.2.2), else the planner's defaults.
@@ -96,6 +96,10 @@ mod imp {
             ..Default::default()
         };
         let solve = crate::inline_integrator::external_solve(path)?;
-        Ok(earthsci_ast::run_analyses(&bound.file, &*solve, &opts))
+        Ok(earthsci_ast::run_inline_analyses(
+            &bound.file,
+            &*solve,
+            &opts,
+        ))
     }
 }

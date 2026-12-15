@@ -32,11 +32,11 @@ use crate::types::{EsmFile, IndexSet, InlineValue, ModelAnalysis, Plot, PlotValu
 /// The number of points of an analysis's output grid (esm-spec §6.7.4).
 const GRID_POINTS: usize = 101;
 
-/// What [`run_analyses`] runs, and how.
+/// What [`run_inline_analyses`] runs, and how.
 #[derive(Clone, Default)]
 pub struct InlineAnalysisOptions {
     /// Run only the analyses of this component (`None` runs every one).
-    pub component: Option<String>,
+    pub model_name: Option<String>,
     /// Run only the analysis with this `id`.
     pub analysis: Option<String>,
     /// Solver tolerances, handed to the solve in
@@ -57,7 +57,7 @@ pub struct InlineAnalysisOptions {
 impl std::fmt::Debug for InlineAnalysisOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("InlineAnalysisOptions")
-            .field("component", &self.component)
+            .field("model_name", &self.model_name)
             .field("analysis", &self.analysis)
             .field("solve", &self.solve)
             .field("base_dir", &self.base_dir)
@@ -280,7 +280,7 @@ pub struct FieldSnapshot {
 /// `saveat` set to the output grid (an [`ExternalSolveRequest`] whose
 /// [`ExternalSolveRequest::run`] is [`ExternalRun::Analysis`]). Override keys
 /// resolve by esm-spec §6.6.2, against the flattened document.
-pub fn run_analyses(
+pub fn run_inline_analyses(
     file: &EsmFile,
     solve: &ExternalSolve,
     opts: &InlineAnalysisOptions,
@@ -297,7 +297,7 @@ pub fn run_analyses(
         .map(|(name, r)| (name, r.analyses.as_ref()));
     let mut out = Vec::new();
     for (component, analyses) in models.chain(systems) {
-        if opts.component.as_ref().is_some_and(|c| c != component) {
+        if opts.model_name.as_ref().is_some_and(|c| c != component) {
             continue;
         }
         for analysis in analyses.into_iter().flatten() {

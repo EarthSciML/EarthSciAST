@@ -129,7 +129,7 @@ document.
 ### Inline analyses on the integrator: `esm analyze`
 
 ```bash
-esm analyze model.esm [more.esm ...] [--component NAME] [--analysis ID] [-o results.json]
+esm analyze model.esm [more.esm ...] [--model NAME] [--analysis ID] [-o results.json]
 ```
 
 Runs the inline analyses of each document (esm-spec §6.7) on the integrator

@@ -233,10 +233,10 @@ pub fn main() -> std::process::ExitCode {
         }
         Commands::Analyze {
             files,
-            component,
+            model,
             analysis,
             output,
-        } => crate::analyze_cmd::run_analyze(files, component, analysis, output),
+        } => crate::analyze_cmd::run_analyze(files, model, analysis, output),
         Commands::ConformanceTest { out_dir, manifest } => {
             run_conformance_test(&out_dir, manifest.as_deref())
         }

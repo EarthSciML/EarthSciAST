@@ -95,7 +95,7 @@
     }
   },
   "counts": {
-    "symbols": 1065,
+    "symbols": 1064,
     "note": "`by_binding` counts exported SPELLINGS (so alias pairs count twice); `symbols` counts canonical (name, kind) entries.",
     "by_binding": {
       "julia": 378,
@@ -105,7 +105,7 @@
       "go": 471
     },
     "by_tier": {
-      "extension": 752,
+      "extension": 751,
       "stable": 313
     }
   },
@@ -7492,7 +7492,8 @@
       "kind": "function",
       "tier": "extension",
       "bindings": {
-        "julia": "run_inline_analyses"
+        "julia": "run_inline_analyses",
+        "rust": "run_inline_analyses"
       }
     },
     {
@@ -7518,14 +7519,6 @@
       "tier": "extension",
       "bindings": {
         "rust": "run_inline_tests_with_options"
-      }
-    },
-    {
-      "name": "run_analyses",
-      "kind": "function",
-      "tier": "extension",
-      "bindings": {
-        "rust": "run_analyses"
       }
     },
     {
