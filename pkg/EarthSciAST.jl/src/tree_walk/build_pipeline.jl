@@ -109,7 +109,7 @@ function _build_lower_and_classify(
         end
     end
     gated_geom_vars = _move_geometry_inline_vars!(
-        geom_inline_vars, array_inline_vars, equations, graph, model.initialization_equations
+        geom_inline_vars, array_inline_vars, equations, graph, model, recur_vars
     )
     # Geometry recurrences need the same ordered fill even when their self-read
     # is guarded or the interpreter leaves other geometry observeds inline.

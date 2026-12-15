@@ -175,7 +175,9 @@ end
 # promoted array observed. `esm_problem` usually cuts the state-free ones into
 # per-refresh caches before this (the discrete-cadence split); an
 # `rhs_program` build has no such cut (its forcing is an argument of every
-# call). The interpreter inlines every array observed, so nothing moves there.
+# call). The interpreter also buffers a joined producer when a sweep reads it
+# unconditionally at each cell of its frame. The sweep resolves its indices
+# symbolically, where an inline joined aggregate cannot resolve its gates.
 #
 # Returns the gated names moved.
 _has_gated_aggregate(e::ASTExpr) = _any_subexpr(e) do x
@@ -184,16 +186,37 @@ end
 
 function _move_geometry_inline_vars!(
         geom_inline_vars::Set{String}, array_inline_vars::Set{String},
-        equations::Vector{Equation}, graph::_DefGraph, initialization_equations
+        equations::Vector{Equation}, graph::_DefGraph, model::Model, recur_vars::Set{String}
     )
     gated = Set{String}()
-    (isempty(geom_inline_vars) || _array_obs_inline_forced()) && return gated
+    isempty(geom_inline_vars) && return gated
+    if _array_obs_inline_forced()
+        isempty(recur_vars) && return gated
+        reads = Set{String}()
+        for r in recur_vars
+            def = graph.defs[r]
+            def isa OpExpr && _is_faq_op(def.op) || continue
+            empty!(reads)
+            _recur_unconditional_reads!(reads, def; identity_output = _output_idx_strings(def))
+            for name in reads
+                (name in geom_inline_vars && !(name in recur_vars)) || continue
+                model.variables[name].shape == model.variables[r].shape || continue
+                producer = graph.defs[name]
+                if producer isa OpExpr && (producer.join !== nothing || producer.join_gates !== nothing)
+                    push!(gated, name)
+                end
+            end
+        end
+        setdiff!(geom_inline_vars, gated)
+        union!(array_inline_vars, gated)
+        return gated
+    end
     guarded = Set{String}()
     names = Set(keys(graph.defs))
     seen = _ObsSeen()
     mark(e) = _obs_mark_refs!(e, names, guarded, seen)
     visited = IdDict{OpExpr, Nothing}()
-    for eq in Iterators.flatten((equations, initialization_equations))
+    for eq in Iterators.flatten((equations, model.initialization_equations))
         _foreach_subexpr_once(eq.rhs, visited) do e
             e isa OpExpr || return
             for (i, arg) in enumerate(e.args)
@@ -325,8 +348,8 @@ end
 #   * an observed whose declared shape does not resolve to concrete extents, or
 #     whose defining aggregate's own output ranges are not the dense `1…n` the
 #     buffer layout addresses;
-#   * every array observed at all under `compiler=:interpreter`, which is the
-#     inlining build. Both build forms materialize on the same terms — see the
+#   * observeds in `compiler=:interpreter` outside a sweep's unconditional
+#     dependencies. Both build forms materialize on the same terms — see the
 #     `mat_array_vars` note in `_build_lower_and_classify`.
 #
 # GHOST CELLS. A materialized observed is a first-class array field of its
@@ -337,7 +360,7 @@ _array_obs_inline_forced() = _compiler_plan_now().name === :interpreter
 
 # Inspect the cell expression, preserving the lazy paths the per-cell
 # interpreter follows. Nested contractions and regions can skip terms.
-function _recur_unconditional_reads!(names, body::ASTExpr)
+function _recur_unconditional_reads!(names, body::ASTExpr; identity_output = nothing)
     if body isa OpExpr && _is_faq_op(body.op)
         (body.filter === nothing && body.join === nothing && body.join_gates === nothing) ||
             return nothing
@@ -346,10 +369,14 @@ function _recur_unconditional_reads!(names, body::ASTExpr)
     seen = Base.IdSet{OpExpr}()
     function visit(e)
         if e isa VarExpr
-            push!(names, e.name)
+            identity_output === nothing && push!(names, e.name)
         elseif e isa OpExpr && !(e in seen)
             push!(seen, e)
             _is_self_indexed_op(e.op) && e.op != "index" && return nothing
+            if identity_output !== nothing
+                operand = _identity_gather_operand(e, identity_output)
+                operand isa VarExpr && push!(names, operand.name)
+            end
             for (i, arg) in enumerate(e.args)
                 _cse_arg_conditional(e.op, i) || visit(arg)
             end

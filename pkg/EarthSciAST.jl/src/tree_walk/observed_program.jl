@@ -171,10 +171,14 @@ function _build_observed_program_impl(ctx::_ObsProgramCtx, name::String)
     end
     haskey(ctx.defs, name) || return nothing
     shaped = _is_array_shape(v.shape)
-    # An array observed is taken when it is one the right-hand side's factoring
-    # could materialize — a promoted array observed; the others keep the
-    # build-time route.
-    shaped && !(name in ctx.cls.array_inline_vars) && return nothing
+    # The interpreter also needs the program for a geometry-inline observed
+    # that reads a recurrence. The cellwise route has no sweep buffer to read.
+    if shaped && !(name in ctx.cls.array_inline_vars)
+        (
+            _array_obs_inline_forced() && name in ctx.cls.geom_inline_vars &&
+                _obs_reaches_recurrence(ctx, name)
+        ) || return nothing
+    end
     dims = Int[]
     if shaped
         d = _materialized_obs_dims(
