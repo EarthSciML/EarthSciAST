@@ -33,8 +33,9 @@
 //! * a fault is never latched here. A row whose active lanes meet one stops,
 //!   having published only cells that the scalar sweep would publish with the
 //!   same values, and the instruction loop runs that recurrence step cell by
-//!   cell, where the fault is latched exactly as before, then hands the
-//!   following steps back.
+//!   cell, where the fault is latched exactly as before. The following steps
+//!   return to rows except after a call fault, when they stay scalar to avoid
+//!   rebuilding the discarded function frames at each step.
 //!
 //! A call ([`Instr::Call`], a compiled operator) runs once per row as one
 //! batched function execution with a frame per active lane, the batching
@@ -50,13 +51,14 @@
 //!
 //! A body this module cannot run row-wise (an array value, an array-valued
 //! call, a fault scan, a `dy` write, a nested sweep, a value read across
-//! passes or after the sweep), or a row whose scratch exceeds the budget, is
-//! REFUSED once per decoded layout and runs on the scalar sweep unchanged.
+//! passes or after the sweep) is refused once per decoded layout and runs
+//! on the scalar sweep unchanged. An oversized row demotes lane axes until
+//! it fits the scratch budget or no useful row remains.
 //! `ESS_TAPE_SWEEP_ROWS=0` turns the row walk off (A/B measurement), and
 //! `ESS_TAPE_SWEEP_ROWS_LOG=1` reports each sweep's decision on stderr.
 
 use super::interp::{
-    BlockOp, Builder, ScalarBase, ScalarBin, ScalarSrc, func_of, gather_one, run_frames,
+    BlockOp, Builder, ScalarBase, ScalarBin, ScalarSrc, calls_at, func_of, gather_one, run_frames,
     scalar_src, take_frames,
 };
 use super::kernels::{count_bisects, count_one};
@@ -162,6 +164,8 @@ pub(super) enum Outcome {
 enum Abort {
     /// An active lane meets a fault the scalar sweep latches.
     Fault,
+    /// A call faulted and its context was discarded for scalar replay.
+    CallFault,
     /// An active lane reads a cell this walk has not published yet.
     Unavailable,
 }
@@ -358,6 +362,8 @@ pub(super) struct RowSweep {
     publish: Precision,
     /// Branch nesting depth.
     max_depth: usize,
+    /// Bytes per lane for batched function frames and argument buffers.
+    call_bytes: usize,
     /// The frame's extents, recurrence axis and row-major strides.
     shape: DimU,
     axis: usize,
@@ -858,6 +864,7 @@ fn decode(
     let mut rs = RowSweep {
         ops: d.ops,
         reads: d.reads,
+        call_bytes: row_call_bytes(prog, &d.calls),
         calls: d.calls,
         uniforms: d.uniforms,
         n_regs: d.regs,
@@ -880,7 +887,11 @@ fn decode(
         branch_lanes: Vec::new(),
         share_funcs: Vec::new(),
     };
-    rs.configure()?;
+    if let Err(why) = rs.configure()
+        && !rs.demote()
+    {
+        return Err(why);
+    }
     Ok(rs)
 }
 
@@ -888,18 +899,52 @@ fn decode(
 // Execution.
 // ---------------------------------------------------------------------------
 
-/// Per sweep, for the register file, lane coordinates and branch lane lists.
+/// Per sweep, for row buffers and the storage that grows with batched calls.
 const MAX_ROW_SCRATCH_BYTES: usize = 64 << 20;
 
-fn row_scratch_fits(w: usize, n_regs: usize, n_lane: usize, max_depth: usize) -> bool {
-    // One flat offset and n_lane coordinates per lane, plus two lane lists per depth.
-    let index_cols = n_lane
-        .saturating_add(1)
-        .saturating_add(max_depth.saturating_mul(2));
-    let bytes_per_lane = n_regs
+fn row_call_bytes(prog: &TapeProgram, calls: &[RowCall]) -> usize {
+    let direct: FxHashSet<_> = calls.iter().map(|c| func_of(prog, c.pc)).collect();
+    let mut costs = FxHashMap::default();
+    direct.into_iter().fold(0usize, |bytes, f| {
+        bytes.saturating_add(frame_bytes(prog, f, &mut costs))
+    })
+}
+
+/// Bound the scratch per frame, including the nested contexts it can grow.
+/// Each function context retains its own buffers, shared by all call sites
+/// of that function in its caller. A nested batch can multiply the frame
+/// count by its number of call sites. Function ids are shared by the tapes
+/// and decrease along calls, so memoize each function's cost by id.
+fn frame_bytes(prog: &TapeProgram, f: usize, costs: &mut FxHashMap<usize, usize>) -> usize {
+    if let Some(&bytes) = costs.get(&f) {
+        return bytes;
+    }
+    let func = &prog.funcs[f];
+    let slab = func.slab.total_elems.saturating_mul(size_of::<f64>());
+    let args = func
+        .params_len
         .saturating_mul(size_of::<f64>())
-        .saturating_add(index_cols.saturating_mul(size_of::<usize>()));
-    w.saturating_mul(bytes_per_lane) <= MAX_ROW_SCRATCH_BYTES
+        .saturating_add((func.state_vars.len() + 1).saturating_mul(size_of::<*const f64>()));
+    // A growing slab can double its capacity. The argument Vecs can also
+    // start with room for four entries, even for a one-frame share.
+    let mut bytes = slab
+        .saturating_mul(2)
+        .saturating_add(args.saturating_mul(4))
+        .saturating_add(super::fused::frame_scratch_bytes(func));
+    let mut batches = FxHashMap::default();
+    for (pc, ins) in func.instrs.iter().enumerate() {
+        if let Instr::Call { call, .. } = ins {
+            let child = func.tables.calls[*call as usize].func as usize;
+            let n = calls_at(func, pc);
+            let max: &mut usize = batches.entry(child).or_default();
+            *max = (*max).max(n);
+        }
+    }
+    for (child, n) in batches {
+        bytes = bytes.saturating_add(n.saturating_mul(frame_bytes(func, child, costs)));
+    }
+    costs.insert(f, bytes);
+    bytes
 }
 
 fn reserve_row_buffer<T>(buf: &mut Vec<T>, len: usize) -> DResult<()> {
@@ -918,7 +963,12 @@ impl RowSweep {
         if w < 2 {
             return Err("fewer than two cells per row");
         }
-        if !row_scratch_fits(w, self.n_regs, self.n_lane, self.max_depth) {
+        // One flat offset and n_lane coordinates per lane, plus two lane lists per depth.
+        let index_cols = (1 + self.n_lane).saturating_add(self.max_depth.saturating_mul(2));
+        let bytes_per_lane = (self.n_regs * size_of::<f64>())
+            .saturating_add(index_cols.saturating_mul(size_of::<usize>()))
+            .saturating_add(self.call_bytes);
+        if w.saturating_mul(bytes_per_lane) > MAX_ROW_SCRATCH_BYTES {
             return Err("row scratch exceeds the byte budget");
         }
         let n_coords = w * self.n_lane;
@@ -972,6 +1022,7 @@ impl RowSweep {
     fn demote(&mut self) -> bool {
         while self.n_lane > 0 {
             self.n_lane -= 1;
+            bump(|st| st.demotions += 1);
             if self.configure().is_ok() {
                 return true;
             }
@@ -1030,15 +1081,14 @@ impl RowSweep {
             // SAFETY: the caller's contract; `out` is the frame's array.
             match unsafe { self.step(env, slab, out, s, funcs, threads) } {
                 Ok(()) => s += 1,
-                Err(Abort::Fault) => {
+                Err(abort @ (Abort::Fault | Abort::CallFault)) => {
                     return Outcome::Scalar {
                         step: s,
-                        resume: true,
+                        resume: matches!(abort, Abort::Fault),
                     };
                 }
                 Err(Abort::Unavailable) => {
                     let before = self.n_lane;
-                    bump(|st| st.demotions += 1);
                     if !self.demote() {
                         self.dead = true;
                         if log_enabled() {
@@ -1253,14 +1303,17 @@ impl RowSweep {
                 Ok(()) => 0,
                 Err(Abort::Unavailable) => 1,
                 Err(Abort::Fault) => 2,
+                Err(Abort::CallFault) => 3,
             };
             sh.res[k].store(code, Ordering::Relaxed);
         });
         self.share_funcs = share_funcs;
-        // Either abort is handled correctly whichever share met it; prefer
-        // the one that keeps the most rows row-wise.
+        // Leave the remainder to scalar replay after a call fault. Otherwise
+        // prefer demotion, which can keep more steps row-wise.
         let codes: SmallVec<[u8; 16]> = res.iter().map(|a| a.load(Ordering::Relaxed)).collect();
-        if codes.contains(&1) {
+        if codes.contains(&3) {
+            Err(Abort::CallFault)
+        } else if codes.contains(&1) {
             Err(Abort::Unavailable)
         } else if codes.contains(&2) {
             Err(Abort::Fault)
@@ -1664,7 +1717,7 @@ impl RowCx<'_> {
         if faulted {
             // Priming can fault before the first frame runs. Drop this
             // context and its nested calls so scalar replay primes them.
-            return Err(Abort::Fault);
+            return Err(Abort::CallFault);
         }
         if !direct {
             let mut k = 0;

@@ -2670,6 +2670,29 @@ pub(super) fn frames_ok(fs: &FusedSpec) -> bool {
         })
 }
 
+/// Per-frame byte bound for the buffers that grow with the frame count.
+/// Different fused groups can grow different buffers in the same context.
+pub(super) fn frame_scratch_bytes(prog: &TapeProgram) -> usize {
+    let (mut scalars, mut inputs, mut outputs, mut whole) = (0, 0, 0, 0);
+    for fs in prog.fused.iter().filter(|fs| frames_ok(fs)) {
+        scalars = scalars.max(fs.scalars.len());
+        inputs = inputs.max(fs.inputs.len());
+        outputs = outputs.max(fs.outputs.len());
+        let whole_reads = fs.inputs.iter().filter(|i| i.gather.is_some()).count();
+        whole = whole.max(whole_reads.saturating_mul(fs.n_elems()));
+    }
+    // Allow for Vec growth, including an initial capacity of four entries.
+    scalars
+        .saturating_add(whole)
+        .saturating_mul(size_of::<f64>())
+        .saturating_add(
+            inputs
+                .saturating_add(outputs)
+                .saturating_mul(size_of::<*const f64>()),
+        )
+        .saturating_mul(4)
+}
+
 /// The most runs a group may have to run over the frames at once (its
 /// schedule is kept expanded).
 const FRAMES_MAX_RUNS: usize = 256;

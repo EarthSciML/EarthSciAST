@@ -9,6 +9,7 @@ use crate::simulate_array::take_const_array_oob;
 use crate::{Compiler, ProblemOptions, RhsError, RhsProgram, esm_problem, rhs_program};
 use serde_json::{Value, json};
 use std::collections::HashSet;
+use std::sync::Arc;
 
 /// The row walk on (as the default) and off on this thread for the guard's
 /// life.
@@ -152,24 +153,34 @@ fn eval_fresh(prog: &RhsProgram) -> Result<Vec<f64>, RhsError> {
     Ok(dy)
 }
 
-#[test]
-fn oversized_row_scratch_falls_back_to_scalar() {
+/// Keep the register-heavy arm in the tape and skip it at t = 0.
+fn wide_row_body(seed: Value, previous: Value) -> Value {
     let wide_body = op(
         "+",
-        (1..=256).map(|k| op("*", vec![json!(k), prev()])).collect(),
+        (1..=256)
+            .map(|k| op("*", vec![json!(k), previous.clone()]))
+            .collect(),
     );
-    let body = op(
+    op(
         "ifelse",
         vec![
             op("==", vec![json!("j"), json!(1)]),
-            ix("u", vec![json!("i")]),
+            seed,
             op(
                 "ifelse",
-                vec![op(">", vec![json!("t"), json!(1)]), wide_body, prev()],
+                vec![op(">", vec![json!("t"), json!(1)]), wide_body, previous],
             ),
         ],
-    );
-    let prog = native_rhs(lane_doc(16_384, 2, body));
+    )
+}
+
+#[test]
+fn oversized_row_scratch_falls_back_to_scalar() {
+    let prog = native_rhs(lane_doc(
+        16_384,
+        2,
+        wide_row_body(ix("u", vec![json!("i")]), prev()),
+    ));
     let scalar = {
         let _off = Rows::set(false);
         eval_fresh(&prog).expect("scalar sweep fits")
@@ -181,6 +192,28 @@ fn oversized_row_scratch_falls_back_to_scalar() {
     let st = take_row_stats();
     assert_eq!(st.refused, 1, "{st:?}");
     assert_eq!(st.done, 0, "{st:?}");
+}
+
+#[test]
+fn oversized_row_scratch_demotes_a_lane_axis() {
+    let seed = op("+", vec![ix("u", vec![json!("i")]), json!("k")]);
+    let previous = ix(
+        "r",
+        vec![json!("i"), op("-", vec![json!("j"), json!(1)]), json!("k")],
+    );
+    let prog = native_rhs(three_axis_doc(128, 2, 128, wide_row_body(seed, previous)));
+    let scalar = {
+        let _off = Rows::set(false);
+        eval_fresh(&prog).expect("scalar sweep fits")
+    };
+    let _on = Rows::set(true);
+    take_row_stats();
+    let dy = eval_fresh(&prog).expect("a narrower row fits");
+    assert_bits_eq(&dy, &scalar, "narrower row vs scalar");
+    let st = take_row_stats();
+    assert_eq!(st.demotions, 1, "{st:?}");
+    assert_eq!(st.done, 1, "{st:?}");
+    assert_eq!(st.scalar_steps, 0, "{st:?}");
 }
 
 #[test]
@@ -438,7 +471,13 @@ fn rows_three_axis_frame() {
             ),
         ],
     );
-    let doc = json!({
+    let st = rows_vs_scalar(&compile(three_axis_doc(3, 5, 3, body)), 4, -2.0, 2.0);
+    assert!(st.done > 0, "{st:?}");
+    assert_eq!(st.demotions, 0, "{st:?}");
+}
+
+fn three_axis_doc(ni: usize, nj: usize, nk: usize, body: Value) -> Value {
+    json!({
         "esm": "2.0.0",
         "metadata": {"name": "sweep_rows_3d"},
         "models": {"M": {
@@ -448,22 +487,19 @@ fn rows_three_axis_frame() {
             },
             "equations": [
                 {"lhs": "r", "rhs": {"op": "faq", "args": [], "output_idx": ["i", "j", "k"],
-                    "ranges": {"i": [1, 3], "j": [1, 5], "k": [1, 3]}, "expr": body}},
+                    "ranges": {"i": [1, ni], "j": [1, nj], "k": [1, nk]}, "expr": body}},
                 {
                     "lhs": {"op": "faq", "args": [], "output_idx": ["i"],
                             "expr": {"op": "D", "args": [ix("u", vec![json!("i")])], "wrt": "t"},
-                            "ranges": {"i": [1, 3]}},
+                            "ranges": {"i": [1, ni]}},
                     "rhs": {"op": "faq", "args": [], "output_idx": ["i"],
-                            "ranges": {"i": [1, 3]},
-                            "expr": op("-", vec![rv(json!("i"), json!(5), json!(1)),
-                                                 rv(json!("i"), json!(5), json!(3))])}
+                            "ranges": {"i": [1, ni]},
+                            "expr": op("-", vec![ix("r", vec![json!("i"), json!(nj), json!(1)]),
+                                                 ix("r", vec![json!("i"), json!(nj), json!(nk)])])}
                 }
             ]
         }}
-    });
-    let st = rows_vs_scalar(&compile(doc), 4, -2.0, 2.0);
-    assert!(st.done > 0, "{st:?}");
-    assert_eq!(st.demotions, 0, "{st:?}");
+    })
 }
 
 /// A recurrence group (esm-spec §4.3.1.2): `b` reads `a` at the same cell,
@@ -595,6 +631,65 @@ fn call_doc(ni: i64, n: i64, floor: f64) -> Value {
     doc
 }
 
+fn table_sweep_doc(ni: i64, n: i64, len: usize, after_seed: Value) -> Value {
+    let mut doc = lane_doc(
+        ni,
+        n,
+        op(
+            "ifelse",
+            vec![
+                op("==", vec![json!("j"), json!(1)]),
+                ix("u", vec![json!("i")]),
+                after_seed,
+            ],
+        ),
+    );
+    let table = json!({"op": "const", "args": [], "value": (1..=len).collect::<Vec<_>>()});
+    doc["models"]["M"]["operators"] = json!({
+        "lookup": {"params": ["x"], "body": idx(table, &[json!("x")])},
+        "pair": {"params": ["x", "y"], "body": op("+", vec![
+            apply("lookup", json!({"x": "x"})), apply("lookup", json!({"x": "y"}))])}
+    });
+    doc
+}
+
+#[test]
+fn oversized_batched_call_scratch_falls_back_to_scalar() {
+    for (name, lanes, len, args) in [
+        ("lookup", 4096, 2048, json!({"x": prev()})),
+        (
+            "pair",
+            2048,
+            1200,
+            json!({"x": prev(), "y": op("+", vec![prev(), json!(1)])}),
+        ),
+    ] {
+        let compiled = compile(table_sweep_doc(lanes, 2, len, apply(name, args)));
+        let prog = Arc::new(taped(compiled.build_tape_opts(&HashSet::new(), None)).0);
+        assert!(prog.funcs.iter().any(|f| f.slab.total_elems >= len));
+        if name == "pair" {
+            assert!(prog.funcs.iter().any(|f| f.call_batches.contains(&2)));
+        }
+        let state = vec![1.0; compiled.state_variable_names().len()];
+        let pv = compiled.debug_resolve_params(&Default::default());
+        let run = |on| {
+            let _rows = Rows::set(on);
+            let mut scratch = compiled.new_scratch();
+            scratch.install_tape(Arc::clone(&prog));
+            let dy = fast_dy(&compiled, &mut scratch, &state, 0.0, &pv);
+            assert_eq!(take_const_array_oob(), None);
+            dy
+        };
+        let scalar = run(false);
+        take_row_stats();
+        let dy = run(true);
+        assert_bits_eq(&dy, &scalar, name);
+        let st = take_row_stats();
+        assert_eq!(st.refused, 1, "{name}: {st:?}");
+        assert_eq!(st.done, 0, "{name}: {st:?}");
+    }
+}
+
 /// A call in the body runs row-wise, and the result is the scalar sweep's.
 #[test]
 fn rows_call_in_the_body() {
@@ -616,6 +711,39 @@ fn rows_fault_inside_a_call_is_latched_as_the_scalar_sweep_latches_it() {
     assert!(st.done > 0, "{st:?}");
     assert!(st.scalar_steps > 0, "some seed must fault: {st:?}");
     assert_eq!(st.refused, 0, "{st:?}");
+}
+
+#[test]
+fn rows_finish_the_sweep_scalar_after_a_call_fault() {
+    let lookup = apply("lookup", json!({"x": op("+", vec![json!("i"), json!(1)])}));
+    let doc = table_sweep_doc(1024, 6, 1024, op("+", vec![prev(), lookup]));
+    let compiled = compile(doc);
+    let prog = Arc::new(taped(compiled.build_tape_opts(&HashSet::new(), None)).0);
+    let state = vec![1.0; compiled.state_variable_names().len()];
+    let pv = compiled.debug_resolve_params(&Default::default());
+    let run = |on| {
+        let _rows = Rows::set(on);
+        let mut scratch = compiled.new_scratch();
+        scratch.install_tape(Arc::clone(&prog));
+        let dy = fast_dy(&compiled, &mut scratch, &state, 0.0, &pv);
+        (
+            dy,
+            take_const_array_oob().expect("the last lane's lookup faults"),
+        )
+    };
+    let (scalar, fault) = run(false);
+    for ways in [1, 3] {
+        force_split(Some(ways));
+        let _split = Split;
+        take_row_stats();
+        let (rows, row_fault) = run(true);
+        assert_bits_eq(&rows, &scalar, "call fault vs scalar");
+        assert_eq!(row_fault, fault);
+        let st = take_row_stats();
+        assert_eq!(st.scalar_steps, 1, "{st:?}");
+        assert_eq!(st.done, 0, "{st:?}");
+        assert_eq!(st.splits, if ways == 1 { 0 } else { 2 }, "{st:?}");
+    }
 }
 
 #[test]
