@@ -1,5 +1,5 @@
 import Esm.Closed.Datetime.Exact
-import Mathlib.Basic.Real.Basic
+import Mathlib.Algebra.Order.Archimedean.Real.Basic
 import Mathlib.Tactic.Linarith
 
 /-!
@@ -120,6 +120,10 @@ theorem yearOfDays_lt_iff (n Y : ℤ) : yearOfDays n < Y ↔ n < daysFromCivil �
 end Generic
 
 /-! ## The registry's statements, at `K = ℝ` -/
+
+example : dayNumber (-1 : ℝ) = -1 := by
+  rw [dayNumber, Int.floor_eq_iff]
+  norm_num
 
 /-- Every integer function's output lies in its stated range (year to leap-year flag). -/
 theorem ranges (t : ℝ) :
