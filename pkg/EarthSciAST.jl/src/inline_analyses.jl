@@ -664,9 +664,10 @@ function _field_shape(file::EsmFile, mname::AbstractString, variable::AbstractSt
     return String[String(s) for s in v.shape]
 end
 
-# The cell centers of dimension `dim` (esm-spec §6.7, R12) and the
-# half-widths of its two end cells: the `values` of the `coordinates` entry
-# (esm-spec §2.1) named after the dimension, else the 1-based cell positions.
+# The cell centers of dimension `dim` (esm-spec §6.7.4) and the half-widths of
+# its two end cells: the `values` of the `coordinates` entry (esm-spec §2.1)
+# named after the dimension, else the 1-based cell positions. An end cell's
+# half-width is half the gap to its neighbour, or 0.5 for a single cell.
 function _cell_centers(file::EsmFile, dim::AbstractString)
     iset = file.index_sets === nothing ? nothing : get(file.index_sets, dim, nothing)
     (iset !== nothing && iset.kind == "interval" && iset.size isa Integer) ||
@@ -678,7 +679,7 @@ function _cell_centers(file::EsmFile, dim::AbstractString)
     values = Float64[_analysis_number(v, "a coordinate value") for v in declared]
     length(values) == n ||
         throw(InlineTestError("coordinates $dim has $(length(values)) values for $n cells"))
-    n == 1 && return values, (0.0, 0.0)
+    n == 1 && return values, (0.5, 0.5)
     return values, (abs(values[2] - values[1]) / 2, abs(values[n] - values[n - 1]) / 2)
 end
 
@@ -799,7 +800,8 @@ analysis's `parameters`, `initial_state` (keyed and resolved as a test's
 overrides, esm-spec §6.6.2) and `operator_imports`, as
 [`EarthSciIntegratorAlg`](@ref) describes: the document's `solver.external` run
 configuration if it names one, else the planner's automatic one, at `reltol` /
-`abstol` when given and the planner's own tolerances otherwise. Its
+`abstol` when given, else the document's `solver` tolerances, else the
+planner's own (esm-spec §2.2.2). Its
 trajectories are sampled on 101 uniform times over `time_span`, both ends
 included; observed variables are evaluated from the integrator's states. A
 model with no states is run the same way. Runs whose plan inputs agree share
@@ -855,15 +857,17 @@ function run_inline_analyses(
         isempty(components) && continue
         resolved_base = base_dir !== nothing ? String(base_dir) :
             (document isa AbstractString ? dirname(abspath(String(document))) : pwd())
+        # esm-spec §2.2.2: the keyword, else the document's `solver` block,
+        # else (`nothing`) the planner's own tolerances.
+        run_reltol, run_abstol = _analysis_tolerance(reltol, file.solver, :reltol),
+            _analysis_tolerance(abstol, file.solver, :abstol)
         prep = _prepare_tests_document(file)
         provider_cache = Base.get_extension(@__MODULE__, :EarthSciASTEarthSciIOExt) === nothing ||
             file.data_sources === nothing ? nothing : mktempdir()
         try
             for (mname, component) in components
                 engine = SimulateTestEngine(
-                    file, document, mname, resolved_base, alg,
-                    reltol === nothing ? nothing : Float64(reltol),
-                    abstol === nothing ? nothing : Float64(abstol),
+                    file, document, mname, resolved_base, alg, run_reltol, run_abstol,
                     Dict{String, Any}(), Dict{String, Any}(), compiler, prep, provider_cache
                 )
                 for raw in component.analyses
@@ -877,6 +881,12 @@ function run_inline_analyses(
         end
     end
     return results
+end
+
+function _analysis_tolerance(given, solver, field::Symbol)
+    given !== nothing && return Float64(given)
+    doc = solver === nothing ? nothing : getfield(solver, field)
+    return doc === nothing ? nothing : Float64(doc)
 end
 
 function _analysis_result(engine::SimulateTestEngine, mname, id, raw)

@@ -431,6 +431,33 @@ _an_result(results, id) = only(filter(r -> r.analysis == id, results))
         end
         @test occursin("must be pinned", _an_plot(r, "unpinned").error)
         @test occursin("outside the extent", _an_plot(r, "outside").error)
+
+        # A single cell spans 0.5 either side of its center, whether the
+        # center is its position or a coordinate value.
+        one = EarthSciAST.load_string(
+            JSON3.write(
+                Dict(
+                    "esm" => EarthSciAST.SCHEMA_VERSION, "metadata" => Dict("name" => "c"),
+                    "index_sets" => Dict(
+                        "p" => Dict("kind" => "interval", "size" => 1),
+                        "z" => Dict("kind" => "interval", "size" => 1)
+                    ),
+                    "coordinates" => Dict("z" => Dict("values" => [10.0])),
+                    "models" => Dict(
+                        "M" => Dict(
+                            "variables" => Dict("c" => _an_var("parameter", 1.0)), "equations" => Any[]
+                        )
+                    ),
+                )
+            )
+        )
+        p = EarthSciAST._cell_centers(one, "p")
+        @test EarthSciAST._snap(p, 0.5, "p") == (1, 1.0)
+        @test EarthSciAST._snap(p, 1.5, "p") == (1, 1.0)
+        @test_throws EarthSciAST.InlineTestError EarthSciAST._snap(p, 1.6, "p")
+        z = EarthSciAST._cell_centers(one, "z")
+        @test EarthSciAST._snap(z, 9.6, "z") == (1, 10.0)
+        @test_throws EarthSciAST.InlineTestError EarthSciAST._snap(z, 10.6, "z")
     end
 
     @testset "a model with no states goes through the integrator" begin

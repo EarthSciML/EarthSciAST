@@ -291,9 +291,7 @@ impl InlineRuns {
                 }
                 continue;
             }
-            return entry
-                .run(req, &overrides, tspan, zero_span)
-                .map_err(ExternalSolveError::Failed);
+            return entry.run(req, &overrides, tspan, zero_span);
         }
     }
 
@@ -447,26 +445,31 @@ impl RunPlan {
         .map_err(|e| e.to_string())
     }
 
-    /// Runs the run `req` on the loaded plan with its `overrides`.
+    /// Runs the run `req` on the loaded plan with its `overrides`. Only a
+    /// failure while integrating is the run's own failure; one in loading the
+    /// plan or setting the run up refuses it (esm-spec §6.7.6).
     fn run(
         &mut self,
         req: &ExternalSolveRequest<'_>,
         overrides: &Overrides,
         tspan: (f64, f64),
         zero_span: bool,
-    ) -> Result<Solution, String> {
+    ) -> Result<Solution, ExternalSolveError> {
+        let refused = ExternalSolveError::Refused;
         // Array parameters are set in run-time slots, which keep what they
         // are set to: a run that sets one loads the plan for itself.
         let shared = overrides.arrays.is_empty();
         let lp = if shared {
             match self.loaded.take() {
                 Some(lp) => lp,
-                None => self.load(req, false)?,
+                None => self.load(req, false).map_err(refused)?,
             }
         } else {
-            let lp = self.load(req, true)?;
+            let lp = self.load(req, true).map_err(refused)?;
             for (name, values) in &overrides.arrays {
-                lp.timeline.set_array_parameter(name, values)?;
+                lp.timeline
+                    .set_array_parameter(name, values)
+                    .map_err(|e| refused(e.to_string()))?;
             }
             lp
         };
@@ -488,10 +491,16 @@ impl RunPlan {
             self.loaded = lp;
         }
         let (outputs, counts) = run?;
-        let (names, dofs) = labeled.expect("a run that succeeds gives its plan back")?;
+        let (names, dofs) = labeled
+            .expect("a run that succeeds gives its plan back")
+            .map_err(refused)?;
         let sol = trajectory(&outputs, counts, names, &dofs);
         let mut read = earthsci_ast::solution_from_states(req.prob, req.opts, sol.time, sol.state)
-            .map_err(|e| format!("reading the observeds from the integrator's states: {e}"))?;
+            .map_err(|e| {
+                ExternalSolveError::Failed(format!(
+                    "reading the observeds from the integrator's states: {e}"
+                ))
+            })?;
         read.metadata.alg = sol.metadata.alg;
         read.metadata.n_rhs_calls = sol.metadata.n_rhs_calls;
         read.metadata.n_accepted_steps = sol.metadata.n_accepted_steps;
@@ -540,7 +549,8 @@ type Run = (Vec<(f64, Vec<f64>)>, (u64, u64, u64));
 
 /// Runs a run on the loaded plan `lp` with its `overrides`: its states at
 /// its output times (the initial state alone for a zero-length span).
-/// Gives the loaded plan back, or `None` when the run consumed it.
+/// Gives the loaded plan back, or `None` when the run consumed it. A failure
+/// before the integration starts refuses the run; one during it fails it.
 fn run_loaded(
     lp: LoadedPlan<f64>,
     req: &ExternalSolveRequest<'_>,
@@ -548,7 +558,8 @@ fn run_loaded(
     tspan: (f64, f64),
     zero_span: bool,
     needs_parameter_samples: bool,
-) -> (Option<LoadedPlan<f64>>, Result<Run, String>) {
+) -> (Option<LoadedPlan<f64>>, Result<Run, ExternalSolveError>) {
+    let refused = ExternalSolveError::Refused;
     // An in-memory forward trajectory contains states only. After a map
     // changes a parameter, EarthSciAST cannot read observeds with the
     // parameter values the integrator actually used at each sample.
@@ -561,7 +572,7 @@ fn run_loaded(
                     "the integrator backend cannot read this assertion after map {name} \
                      updates parameter {parameter}; the run's trajectory lacks parameter samples"
                 );
-                return (Some(lp), Err(error));
+                return (Some(lp), Err(refused(error)));
             }
         }
     }
@@ -576,14 +587,14 @@ fn run_loaded(
         // that binding class, which remake will refuse to substitute.
         if let Some(class) = baked(req, name, value) {
             let error = format!("cannot override integrator parameter {name}: {class}");
-            return (Some(lp), Err(error));
+            return (Some(lp), Err(refused(error)));
         }
         if let Some(slot) = slot {
             p[slot] = value;
         } else {
             let error =
                 format!("overridden parameter {name} has no runtime slot in the integrator's plan");
-            return (Some(lp), Err(error));
+            return (Some(lp), Err(refused(error)));
         }
     }
 
@@ -623,7 +634,7 @@ fn run_loaded(
     });
     let u0 = match u0.and_then(|u0| unset_states(&lp, &u0).map(|()| u0)) {
         Ok(u0) => u0,
-        Err(e) => return (Some(lp), Err(e)),
+        Err(e) => return (Some(lp), Err(refused(e))),
     };
     if zero_span {
         return (Some(lp), Ok((vec![(tspan.0, u0)], (0, 0, 0))));
@@ -638,7 +649,7 @@ fn run_loaded(
         .collect();
     let rc = match landed(&lp.run_config, tspan, &times, lp.timeline.refresh_times()) {
         Ok(rc) => rc,
-        Err(e) => return (Some(lp), Err(e)),
+        Err(e) => return (Some(lp), Err(refused(e))),
     };
     let LoadedPlan {
         problem,
@@ -657,7 +668,7 @@ fn run_loaded(
     );
     let mut spec = match spec {
         Ok(s) => s,
-        Err(e) => return (None, Err(e.to_string())),
+        Err(e) => return (None, Err(refused(e.to_string()))),
     };
     spec.history = false;
     let fwd = if overrides.defaults.is_empty() && overrides.states.is_empty() {
@@ -667,7 +678,7 @@ fn run_loaded(
     };
     let fwd = fwd
         .map(|f| (f.outputs, (f.rhs_calls, f.accepted, f.rejected)))
-        .map_err(|e| format!("integration failed: {e}"));
+        .map_err(|e| ExternalSolveError::Failed(format!("integration failed: {e}")));
     let lp = LoadedPlan {
         problem: spec.problem,
         run_config,

@@ -831,16 +831,16 @@ impl PlotContext<'_> {
         }
     }
 
-    /// The declared series of a line or scatter plot: explicit `series` win,
+    /// The declared series of a line or scatter plot: a non-empty `series` wins,
     /// else the `y` array, else `y` alone; each named by its `name`, or its
     /// axis's `label`, else its variable (esm-spec §6.7.4).
     fn series(&self, plot: &Plot) -> Vec<(String, String, Var)> {
         let entries: Vec<(String, String)> = match (&plot.series, &plot.y) {
-            (Some(series), _) => series
+            (Some(series), _) if !series.is_empty() => series
                 .iter()
                 .map(|s| (s.name.clone(), s.variable.clone()))
                 .collect(),
-            (None, PlotY::Axes(axes)) => axes
+            (_, PlotY::Axes(axes)) => axes
                 .iter()
                 .map(|a| {
                     (
@@ -849,7 +849,7 @@ impl PlotContext<'_> {
                     )
                 })
                 .collect(),
-            (None, PlotY::Axis(a)) => vec![(
+            (_, PlotY::Axis(a)) => vec![(
                 a.label.clone().unwrap_or_else(|| a.variable.clone()),
                 a.variable.clone(),
             )],
@@ -1029,7 +1029,8 @@ struct Centers {
 
 /// The cell centers of the interval index set `dim` (esm-spec §6.7.4): the
 /// `values` of the `coordinates` entry named after it, else the 1-based cell
-/// positions `1..=size`.
+/// positions `1..=size`. The extent reaches half a cell past each end center:
+/// half the gap to its neighbour, or 0.5 for a single cell.
 fn centers(
     file: &EsmFile,
     index_sets: &HashMap<String, IndexSet>,
@@ -1060,7 +1061,9 @@ fn centers(
                     (values[size - 1] - values[size - 2]).abs() / 2.0,
                 )
             } else {
-                (0.0, 0.0)
+                // A single cell has no neighbour to take a width from: it
+                // spans half a cell either side, as positions do.
+                (0.5, 0.5)
             };
             Ok(Centers { values, half })
         }
@@ -1528,7 +1531,9 @@ fn run_analysis(
         };
         let outcome: Result<(Solution, crate::simulate_array::BuildInspection), RunFailure> =
             match &prob {
-                Err(msg) => Err(RunFailure::Failed(msg.clone())),
+                // A run that cannot be built is an error for the whole
+                // analysis, sweep or not (esm-spec §6.7.6).
+                Err(msg) => Err(RunFailure::Refused(msg.clone())),
                 Ok(prob) => solve_run(
                     prob,
                     &ExternalSolveRequest {
@@ -1776,6 +1781,30 @@ mod tests {
             half: (0.05, 0.05),
         };
         assert_eq!(snap(&c, 0.0).unwrap(), (1, 0.05));
+    }
+
+    /// A single cell spans 0.5 either side of its center, whether the center
+    /// is its position or a coordinate value.
+    #[test]
+    fn a_single_cell_spans_half_a_cell_either_side() {
+        let file: EsmFile = serde_json::from_value(serde_json::json!({
+            "esm": crate::SCHEMA_VERSION, "metadata": {"name": "c"},
+            "index_sets": {
+                "p": {"kind": "interval", "size": 1},
+                "z": {"kind": "interval", "size": 1},
+            },
+            "coordinates": {"z": {"values": [10.0]}},
+        }))
+        .unwrap();
+        let sets: HashMap<String, IndexSet> =
+            file.index_sets.clone().unwrap().into_iter().collect();
+        let p = centers(&file, &sets, "p").unwrap();
+        assert_eq!(snap(&p, 0.5).unwrap(), (1, 1.0));
+        assert_eq!(snap(&p, 1.5).unwrap(), (1, 1.0));
+        assert!(snap(&p, 1.6).is_err());
+        let z = centers(&file, &sets, "z").unwrap();
+        assert_eq!(snap(&z, 9.6).unwrap(), (1, 10.0));
+        assert!(snap(&z, 10.6).is_err());
     }
 
     #[test]

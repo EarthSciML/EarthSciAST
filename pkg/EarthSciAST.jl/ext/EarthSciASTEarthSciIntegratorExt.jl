@@ -103,7 +103,11 @@ function EarthSciAST._earthsci_integrator_solve(::EarthSciIntegratorAlg, r::_Inl
         try
             ESI.forward!(run)
         catch err
-            err isa InterruptException && rethrow()
+            # A configuration the integrator refuses once it starts (an
+            # operator it cannot compile) is a refusal of the run, as a
+            # planner refusal is (esm-spec §6.7.6); only the integration
+            # failing is the run's own failure.
+            err isa Union{InterruptException, ESI.ConfigError, ESI.PlannerRefusal} && rethrow()
             return _SampledStates(Float64[], Vector{Float64}[], :Failure, sprint(showerror, err))
         end
         run.retcode == "Success" ||
