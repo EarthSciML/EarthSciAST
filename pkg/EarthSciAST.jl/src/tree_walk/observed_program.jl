@@ -280,6 +280,16 @@ function _build_observed_program_impl(ctx::_ObsProgramCtx, name::String)
     )
 end
 
+# A resolved overlap with no candidates never reads its term or filter.
+function _interpreter_observed_refs(def::ASTExpr)
+    if def isa OpExpr && def.join_gates !== nothing && any(
+            g -> isempty(g.codes_l) && g.candidates !== nothing && isempty(g.candidates), def.join_gates
+        )
+        return ()
+    end
+    return _referenced_var_names(def)
+end
+
 # Whether the observed `name`'s definition reaches a causal self-reference —
 # itself or an observed it reads, directly or through other observeds.
 function _obs_reaches_recurrence(ctx::_ObsProgramCtx, name::String)
@@ -294,7 +304,7 @@ function _obs_reaches_recurrence(ctx::_ObsProgramCtx, name::String)
         push!(seen, n)
         (n in shaped && recurrence_self_reference_kind(n, defs[n]; templates = _build_templates()) === :indexed) &&
             return true
-        append!(frontier, collect(_referenced_var_names(defs[n])))
+        append!(frontier, _interpreter_observed_refs(defs[n]))
     end
     return false
 end
@@ -321,12 +331,14 @@ function _program_materialized_set(
     out = Set{String}()
     shaped && push!(out, name)
     seen = Set{String}([name])
-    frontier = collect(_referenced_var_names(defs[name]))
+    inline = _array_obs_inline_forced()
+    refs(def) = inline ? _interpreter_observed_refs(def) : _referenced_var_names(def)
+    frontier = collect(String, refs(defs[name]))
     while !isempty(frontier)
         r = pop!(frontier)
         (r in seen || !haskey(defs, r)) && continue
         push!(seen, r)
-        append!(frontier, collect(_referenced_var_names(defs[r])))
+        append!(frontier, refs(defs[r]))
         r in ctx.cls.array_inline_vars || continue
         haskey(ctx.discrete_caches, r) && continue
         rv = get(model.variables, r, nothing)
@@ -341,7 +353,7 @@ function _program_materialized_set(
         ) && continue
         push!(out, r)
     end
-    if _array_obs_inline_forced()
+    if inline
         # A reachable recurrence needs a sweep buffer even if its reader
         # has a guard. Its ordinary producers can remain inlined under guards,
         # matching the interpreter's right-hand side.
@@ -355,6 +367,16 @@ function _program_materialized_set(
         sseen = _ObsSeen()
         for n in seen
             haskey(defs, n) && _array_obs_structural_refs!(defs[n], producers, hits, sseen)
+        end
+        # A state- or time-dependent recurrence subscript is a runtime gather.
+        # Its other structural uses still need concrete values during the build.
+        dynamic = _state_time_observeds(defs, ctx.state_names, intersect(hits, recurrences))
+        if !isempty(dynamic)
+            setdiff!(hits, dynamic)
+            sseen = _ObsSeen()
+            for n in seen
+                _array_obs_structural_refs!(defs[n], dynamic, hits, sseen; runtime_subscripts = true)
+            end
         end
         setdiff!(out, hits)
     end

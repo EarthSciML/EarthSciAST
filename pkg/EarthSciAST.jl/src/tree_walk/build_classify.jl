@@ -192,19 +192,30 @@ function _move_geometry_inline_vars!(
     isempty(geom_inline_vars) && return gated
     if _array_obs_inline_forced()
         isempty(recur_vars) && return gated
-        reads = Set{String}()
         for r in recur_vars
             def = graph.defs[r]
             def isa OpExpr && _is_faq_op(def.op) || continue
-            empty!(reads)
-            _recur_unconditional_reads!(reads, def; identity_output = _output_idx_strings(def))
-            for name in reads
-                (name in geom_inline_vars && !(name in recur_vars)) || continue
-                model.variables[name].shape == model.variables[r].shape || continue
+            outputs = _output_idx_strings(def)
+            shape = model.variables[r].shape
+            length(outputs) == length(shape) || continue
+            sweep_axes = Dict(zip(outputs, shape))
+            _foreach_recur_unconditional(def) do e
+                e isa OpExpr && e.op == "index" && length(e.args) >= 2 || return
+                operand = e.args[1]
+                operand isa VarExpr || return
+                name = operand.name
+                (name in geom_inline_vars && !(name in recur_vars)) || return
                 producer = graph.defs[name]
-                if producer isa OpExpr && (producer.join !== nothing || producer.join_gates !== nothing)
-                    push!(gated, name)
+                producer isa OpExpr && (producer.join !== nothing || producer.join_gates !== nothing) || return
+                # Both buffers require dense frames. Matching distinct sweep axes
+                # to the producer's declared index sets covers its whole frame.
+                subs = @view e.args[2:end]
+                producer_shape = model.variables[name].shape
+                length(subs) == length(producer_shape) || return
+                covers = all(zip(subs, producer_shape)) do (s, a)
+                    s isa VarExpr && get(sweep_axes, s.name, nothing) == a
                 end
+                covers && allunique((s::VarExpr).name for s in subs) && push!(gated, name)
             end
         end
         setdiff!(geom_inline_vars, gated)
@@ -360,7 +371,7 @@ _array_obs_inline_forced() = _compiler_plan_now().name === :interpreter
 
 # Inspect the cell expression, preserving the lazy paths the per-cell
 # interpreter follows. Nested contractions and regions can skip terms.
-function _recur_unconditional_reads!(names, body::ASTExpr; identity_output = nothing)
+function _foreach_recur_unconditional(f, body::ASTExpr)
     if body isa OpExpr && _is_faq_op(body.op)
         (body.filter === nothing && body.join === nothing && body.join_gates === nothing) ||
             return nothing
@@ -369,14 +380,11 @@ function _recur_unconditional_reads!(names, body::ASTExpr; identity_output = not
     seen = Base.IdSet{OpExpr}()
     function visit(e)
         if e isa VarExpr
-            identity_output === nothing && push!(names, e.name)
+            f(e)
         elseif e isa OpExpr && !(e in seen)
             push!(seen, e)
             _is_self_indexed_op(e.op) && e.op != "index" && return nothing
-            if identity_output !== nothing
-                operand = _identity_gather_operand(e, identity_output)
-                operand isa VarExpr && push!(names, operand.name)
-            end
+            f(e)
             for (i, arg) in enumerate(e.args)
                 _cse_arg_conditional(e.op, i) || visit(arg)
             end
@@ -396,7 +404,11 @@ function _recur_unconditional_reach(defs, roots)
         n = pop!(frontier)
         n in live && continue
         push!(live, n)
-        haskey(defs, n) && _recur_unconditional_reads!(frontier, defs[n])
+        if haskey(defs, n)
+            _foreach_recur_unconditional(defs[n]) do e
+                e isa VarExpr && push!(frontier, e.name)
+            end
+        end
     end
     return live
 end
