@@ -513,3 +513,38 @@ func TestSimplifyLeavesDomainErrorsUnfolded(t *testing.T) {
 func stringPtr(s string) *string {
 	return &s
 }
+
+// n-ary `+` and `*` are the left fold over args in the order written, seeded
+// with the first operand (esm-spec §4.2): the order and the seed are part of
+// the value.
+func TestEvaluateNaryLeftFold(t *testing.T) {
+	vars := map[string]float64{"big": 1e16, "nbig": -1e16, "one": 1, "nz": math.Copysign(0, -1)}
+	cases := []struct {
+		name string
+		expr Expression
+		want float64
+	}{
+		{"cancel first", ExprNode{Op: "+", Args: []any{"big", "nbig", "one"}}, 1},
+		{"absorb first", ExprNode{Op: "+", Args: []any{"big", "one", "nbig"}}, 0},
+		{"literals fold in order", ExprNode{Op: "+", Args: []any{1e16, -1e16, 1.0}}, 1},
+		{"tenths", ExprNode{Op: "+", Args: []any{0.1, 0.2, 0.3}}, 0.6000000000000001},
+		{"product", ExprNode{Op: "*", Args: []any{0.1, 3.0, 0.3}}, 0.09000000000000001},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got, err := Evaluate(c.expr, vars)
+			if err != nil {
+				t.Fatalf("Evaluate() error: %v", err)
+			}
+			if got != c.want {
+				t.Errorf("Evaluate() = %v, want %v", got, c.want)
+			}
+		})
+	}
+	for _, args := range [][]any{{"nz"}, {"nz", "nz"}} {
+		got, err := Evaluate(ExprNode{Op: "+", Args: args}, vars)
+		if err != nil || got != 0 || !math.Signbit(got) {
+			t.Errorf("+%v = %v (err %v), want -0.0", args, got, err)
+		}
+	}
+}

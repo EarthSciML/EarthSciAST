@@ -108,7 +108,9 @@ export const OPS: Record<string, OpInfo> = {
     arity: { min: 1, max: null },
     scalar: true,
     cost: 1,
-    evaluate: (args) => args.reduce((sum, val) => sum + val, 0),
+    // The left fold over args in the order written, seeded with the first
+    // operand (esm-spec §4.2): a 0 seed would turn `+(-0)` into `+0`.
+    evaluate: (args) => args.reduce((sum, val) => sum + val),
   },
   '-': {
     arity: { min: 1, max: null },
@@ -124,7 +126,7 @@ export const OPS: Record<string, OpInfo> = {
     arity: { min: 1, max: null },
     scalar: true,
     cost: 2,
-    evaluate: (args) => args.reduce((prod, val) => prod * val, 1),
+    evaluate: (args) => args.reduce((prod, val) => prod * val),
   },
   '/': {
     arity: { min: 2, max: 2 },

@@ -1850,17 +1850,12 @@ def _eval_faq_vectorized(
     coeff, index_terms = decomp
 
     if not index_terms:
-        # Pure scalar body — tile over output shape, fold reducer.
-        n_red = 1
-        for s in reduce_syms:
-            n_red *= len(sym_0based[s])
-        if reducer == "+":
-            val = coeff * n_red
-        elif reducer == "*":
-            val = coeff**n_red
-        else:
-            val = coeff
-        return np.full(out_shape, val, dtype=float) if out_shape else np.float64(val)
+        # Pure scalar body — tile over output shape. Only an extremum is the
+        # term itself; `coeff * n` and `coeff ** n` are not the left fold of
+        # `n` copies (esm-spec §4.2, §4.3.1), so `+`/`*` take the scalar loop.
+        if reducer in ("+", "*"):
+            return _decline("einsum", f"a constant body under ⊕ {reducer!r} is not a product")
+        return np.full(out_shape, coeff, dtype=float) if out_shape else np.float64(coeff)
 
     # Assign einsum letter labels (output symbols first, then reduction).
     sym_order: list[str] = list(out_syms) + [s for s in reduce_syms if s not in out_syms]
@@ -1926,30 +1921,23 @@ def _eval_faq_vectorized(
         term_specs.append("".join(sym_letter[s] for s in var_syms))
 
     if not sliced:
-        n_red = 1
-        for s in reduce_syms:
-            n_red *= len(sym_0based[s])
-        if reducer == "+":
-            return np.full(out_shape, effective_coeff * n_red, dtype=float)
-        return _decline(
-            "einsum", f"every factor folded to a coefficient and ⊕ {reducer!r} is not '+'"
-        )
+        return _decline("einsum", "every factor folded to a coefficient")
+    if effective_coeff != 1.0:
+        # Multiplying the contraction by the coefficient distributes it over
+        # the sum and moves it out of its place in the body's `*`, which
+        # evaluates as the left fold of its factors in the order written
+        # (esm-spec §4.2); only an exact 1 may be dropped.
+        return _decline("einsum", "the body has a scalar factor other than 1")
 
     out_spec = "".join(sym_letter[s] for s in out_syms)
 
     try:
         if reducer == "+":
             einsum_str = ",".join(term_specs) + "->" + out_spec
-            result = np.asarray(effective_coeff * np.einsum(einsum_str, *sliced), dtype=float)
+            result = np.asarray(np.einsum(einsum_str, *sliced), dtype=float)
             return result.reshape(out_shape) if out_shape else result
 
         # For */max/min: build outer product over all symbols in terms, then reduce.
-        # Scalar coefficient must be 1 for non-additive reducers to distribute correctly.
-        if effective_coeff != 1.0:
-            return _decline(
-                "einsum",
-                f"⊕ is {reducer!r} and the scalar coefficient is not 1, so it would not distribute",
-            )
         all_syms_in_terms: list[str] = []
         for spec in term_specs:
             for c in spec:
