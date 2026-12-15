@@ -638,6 +638,41 @@ def _apply_add(vals: list[Any]) -> Any:
     return acc
 
 
+# An n-ary `+`, `*` or `-` folds its operands as it evaluates them: `vals` is a
+# lazy iterator (a generator over the operands), so operand 1 is evaluated,
+# then each later operand is evaluated, combined into the accumulator in
+# written order, and dropped. The value is the left fold of `_apply_add` /
+# `_apply_mul` / `_apply_sub` bit for bit, and only the accumulator and one
+# operand are live at a time, whatever the arity (esm-spec §4.2).
+_NO_OPERAND = object()
+
+
+def _fold_add(vals: Iterator[Any]) -> Any:
+    acc = next(vals)
+    for v in vals:
+        acc = acc + v
+    return acc
+
+
+def _fold_mul(vals: Iterator[Any]) -> Any:
+    acc = next(vals)
+    for v in vals:
+        acc = acc * v
+    return acc
+
+
+def _fold_sub(vals: Iterator[Any]) -> Any:
+    acc = next(vals, _NO_OPERAND)
+    if acc is _NO_OPERAND:
+        # As `_apply_sub([])` raises.
+        raise IndexError("`-` has no operand")
+    first = True
+    for v in vals:
+        acc = acc - v
+        first = False
+    return -acc if first else acc
+
+
 def _apply_sub(vals: list[Any]) -> Any:
     if len(vals) == 1:
         return -vals[0]
@@ -1100,9 +1135,9 @@ def eval_expr(expr: Expr, ctx: EvalContext) -> float | np.ndarray:
     if op == "+":
         if not expr.args:
             return 0.0
-        return _apply_add([eval_expr(a, ctx) for a in expr.args])
+        return _fold_add(eval_expr(a, ctx) for a in expr.args)
     if op == "-":
-        return _apply_sub([eval_expr(a, ctx) for a in expr.args])
+        return _fold_sub(eval_expr(a, ctx) for a in expr.args)
     if op == "neg":
         # The deprecated word spelling of unary `-` (esm-spec §4.2): the loader
         # rewrites it away, so it arrives only in an AST built in code.
@@ -1112,7 +1147,7 @@ def eval_expr(expr: Expr, ctx: EvalContext) -> float | np.ndarray:
     if op == "*":
         if not expr.args:
             return 1.0
-        return _apply_mul([eval_expr(a, ctx) for a in expr.args])
+        return _fold_mul(eval_expr(a, ctx) for a in expr.args)
     if op == "/":
         if len(expr.args) != 2:
             raise NumpyInterpreterError("/ expects 2 args")
@@ -1397,11 +1432,11 @@ def _build_compiled_node(expr: ExprNode) -> Callable[[EvalContext], Any]:
         if not args:
             return lambda ctx: 0.0
         cs = [_compile_expr(a) for a in args]
-        return lambda ctx: _apply_add([c(ctx) for c in cs])
+        return lambda ctx: _fold_add(c(ctx) for c in cs)
 
     if op == "-":
         cs = [_compile_expr(a) for a in args]
-        return lambda ctx: _apply_sub([c(ctx) for c in cs])
+        return lambda ctx: _fold_sub(c(ctx) for c in cs)
 
     if op == "neg":
         if len(args) != 1:
@@ -1413,7 +1448,7 @@ def _build_compiled_node(expr: ExprNode) -> Callable[[EvalContext], Any]:
         if not args:
             return lambda ctx: 1.0
         cs = [_compile_expr(a) for a in args]
-        return lambda ctx: _apply_mul([c(ctx) for c in cs])
+        return lambda ctx: _fold_mul(c(ctx) for c in cs)
 
     if op == "/":
         if len(args) != 2:

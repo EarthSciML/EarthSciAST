@@ -189,6 +189,14 @@ class _Emitter:
         self.static_memo[id(expr)] = ok
         return ok
 
+    def release(self, part: tuple[str, Any] | None) -> None:
+        """Drop an operand's one-use temporary once it has been folded in. A
+        cached symbol variable is read again later, so it stays."""
+        if part is None or part[0] != "dyn" or part[1] in self.sym_vars.values():
+            return
+        if part[1].startswith(("t", "d")):
+            self.line(f"del {part[1]}")
+
     def delegate(self, node: Any) -> str:
         var = self.fresh("d")
         self.line(f"{var} = eval_expr({self.intern(node)}, ctx)")
@@ -310,20 +318,25 @@ class _Emitter:
             )
             return ("dyn", var)
 
-        if op in ("+", "*"):
-            parts = [self.emit(a) for a in args]
+        if op in ("+", "*", "-") and args:
+            # The left fold as it goes (as the closure tier's `_fold_*`):
+            # each later operand is emitted, combined into the accumulator in
+            # written order, and released, so only the accumulator and one
+            # operand are live whatever the arity.
+            first = self.emit(args[0])
             var = self.fresh("t")
-            joiner = " + " if op == "+" else " * "
-            self.line(f"{var} = " + joiner.join(self.ref(p) for p in parts))
-            return ("dyn", var)
-
-        if op == "-":
-            parts = [self.emit(a) for a in args]
-            var = self.fresh("t")
-            if len(parts) == 1:
-                self.line(f"{var} = -{self.ref(parts[0])}")
-            else:
-                self.line(f"{var} = " + " - ".join(self.ref(p) for p in parts))
+            if len(args) == 1:
+                self.line(f"{var} = {'-' if op == '-' else ''}{self.ref(first)}")
+                self.release(first)
+                return ("dyn", var)
+            acc = self.ref(first)
+            for a in args[1:]:
+                part = self.emit(a)
+                self.line(f"{var} = {acc} {op} {self.ref(part)}")
+                self.release(first)
+                self.release(part)
+                first = None
+                acc = var
             return ("dyn", var)
 
         if op == "neg":
