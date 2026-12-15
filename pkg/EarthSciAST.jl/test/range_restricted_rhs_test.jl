@@ -2345,3 +2345,28 @@ end
     rhs!(du, lp, rhs_workspace(lp), u, Float64[], prob.p, 0.75, refreshed_forcing, Int32[1 3 5 7], 4)
     @test du == -u
 end
+
+@testset "lanes at mixed times skip initialization-only observeds" begin
+    ix, op, faq = _rrt_ix, _rrt_op, _rrt_faq
+    sets = Dict("x" => 8, "z" => 3)
+    field(e) = faq(["i"], Dict("i" => Dict("from" => "x")), e)
+    vars = Dict(
+        "u" => _rrt_st(["x"]),
+        "profile" => Dict("type" => "unknown", "units" => "1", "shape" => ["z"])
+    )
+    eqs = Any[
+        Dict("lhs" => field(jD(ix("u", "i"))), "rhs" => field(op("-", ix("u", "i")))),
+        Dict("lhs" => "profile", "rhs" => faq(["j"], Dict("j" => Dict("from" => "z")), op("+", "t", "j"))),
+        Dict("lhs" => op("ic", "u"), "rhs" => field(ix("profile", 2))),
+    ]
+    prob = _rrt_doc_of("lane_time_ic_field", sets, vars, eqs)
+    @test prob.u0 == fill(2.0, 8)
+    lp = lanes(rhs_program(prob), :cells, ["x"]; chunk = 4)
+    u = [1.0, 2.0, 3.0, 4.0]
+    du = fill(NaN, 4)
+    rhs!(
+        du, lp, rhs_workspace(lp), u, Float64[], prob.p, [0.0, 0.25, 0.5, 0.75],
+        default_forcing_set(lp), Int32[1 3 5 7], 4
+    )
+    @test du == -u
+end

@@ -2193,7 +2193,9 @@ function _range_promote_model(spec::_LaneSpec, model, index_sets = Dict{String, 
     reach = Set{String}()
     stack = String[]
     for eq in model.equations
-        eq.lhs isa VarExpr || append!(stack, _referenced_var_names(eq.rhs))
+        eq.lhs isa VarExpr && continue
+        _is_ic_node(eq.lhs) && continue
+        append!(stack, _referenced_var_names(eq.rhs))
     end
     while !isempty(stack)
         n = pop!(stack)
@@ -2226,10 +2228,9 @@ function _range_promote_model(spec::_LaneSpec, model, index_sets = Dict{String, 
             end
         end
     end
-    is_ic(eq) = eq.lhs isa OpExpr && (eq.lhs::OpExpr).op == "ic"
     eqs = Equation[]
     for eq in model.equations
-        if is_ic(eq) && _anyof(in(reads_P), _referenced_var_names(eq.rhs))
+        if _is_ic_node(eq.lhs) && _anyof(in(reads_P), _referenced_var_names(eq.rhs))
             continue
         elseif eq.lhs isa VarExpr && (eq.lhs::VarExpr).name in P
             F = OpExpr(
