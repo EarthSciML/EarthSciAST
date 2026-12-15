@@ -79,6 +79,23 @@ cell and against the arithmetic rather than a binding:
 The scalar half is `tests/simulation/angle_units_degrees.esm`, pinned by each
 binding's own transcendental-scale tests.
 
+## The fold-order fixture
+
+`nary_fold_order.esm` pins esm-spec §4.2's order of an n-ary `+` and `*`: the
+left fold of the operands in the order written. Its values are chosen so that no
+other order or grouping reaches the expected bits, and it asserts at zero
+tolerance:
+
+* `+(1e16, -1e16, 1)` over parameters is `1`, and `0` in every other order;
+  the parameter names sort in a different order from the one written;
+* `0.1 + 0.2 + 0.3` and `0.1 * 3 * 0.3` each differ in the last bit from the
+  other groupings, and a second test swaps the outer operands by override;
+* a sum of literals, and literals after a variable, which a simplifier may not
+  fold out of turn;
+* `(a + b) + c` and `a + (b + c)`, which are one canonical expression with two
+  values: a binding that shares one computed value between them, or evaluates
+  the sorted canonical form, fails one of them.
+
 ## Named exclusions
 
 The tier found **three disagreements on its first run**, and each contested

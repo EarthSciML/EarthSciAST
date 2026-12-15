@@ -1,0 +1,286 @@
+{
+  "esm": "1.2.0",
+  "metadata": {
+    "name": "N-ary fold order",
+    "description": "esm-spec §4.2, \"Order of an n-ary + and *\": an n-ary + or * is the left fold of its operands in the order written. Every operand is a parameter whose name sorts in a different order than the operands are written, and the values make the result depend on the order: 1e16 - 1e16 + 1 is 1 only when the cancellation comes first, 0.1 + 0.2 + 0.3 and 0.1 * 3 * 0.3 each differ by an ulp from every other grouping, and a literal folded out of turn loses the 1. The two nested sums are one canonical expression with different values, so a binding that shares one computed value between them (or evaluates a sorted, flattened form) fails one of them. The tolerance is zero.",
+    "authors": [
+      "EarthSciML Authors and Contributors"
+    ],
+    "tags": [
+      "conformance",
+      "scalar_operator_semantics",
+      "inline-test",
+      "fold-order"
+    ],
+    "license": "MIT"
+  },
+  "models": {
+    "Fold": {
+      "variables": {
+        "c_big": {
+          "type": "parameter",
+          "units": "1",
+          "default": 1e+16
+        },
+        "b_nbig": {
+          "type": "parameter",
+          "units": "1",
+          "default": -1e+16
+        },
+        "a_one": {
+          "type": "parameter",
+          "units": "1",
+          "default": 1.0
+        },
+        "w_tenth": {
+          "type": "parameter",
+          "units": "1",
+          "default": 0.1
+        },
+        "v_fifth": {
+          "type": "parameter",
+          "units": "1",
+          "default": 0.2
+        },
+        "u_three_tenths": {
+          "type": "parameter",
+          "units": "1",
+          "default": 0.3
+        },
+        "m_tenth": {
+          "type": "parameter",
+          "units": "1",
+          "default": 0.1
+        },
+        "k_three": {
+          "type": "parameter",
+          "units": "1",
+          "default": 3.0
+        },
+        "j_three_tenths": {
+          "type": "parameter",
+          "units": "1",
+          "default": 0.3
+        },
+        "cancel_first": {
+          "type": "unknown",
+          "units": "1"
+        },
+        "absorb_first": {
+          "type": "unknown",
+          "units": "1"
+        },
+        "tenths": {
+          "type": "unknown",
+          "units": "1"
+        },
+        "product": {
+          "type": "unknown",
+          "units": "1"
+        },
+        "literals": {
+          "type": "unknown",
+          "units": "1"
+        },
+        "literals_after_variable": {
+          "type": "unknown",
+          "units": "1"
+        },
+        "nested_left": {
+          "type": "unknown",
+          "units": "1"
+        },
+        "nested_right": {
+          "type": "unknown",
+          "units": "1"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "cancel_first",
+          "rhs": {
+            "op": "+",
+            "args": [
+              "c_big",
+              "b_nbig",
+              "a_one"
+            ]
+          }
+        },
+        {
+          "lhs": "absorb_first",
+          "rhs": {
+            "op": "+",
+            "args": [
+              "c_big",
+              "a_one",
+              "b_nbig"
+            ]
+          }
+        },
+        {
+          "lhs": "tenths",
+          "rhs": {
+            "op": "+",
+            "args": [
+              "w_tenth",
+              "v_fifth",
+              "u_three_tenths"
+            ]
+          }
+        },
+        {
+          "lhs": "product",
+          "rhs": {
+            "op": "*",
+            "args": [
+              "m_tenth",
+              "k_three",
+              "j_three_tenths"
+            ]
+          }
+        },
+        {
+          "lhs": "literals",
+          "rhs": {
+            "op": "+",
+            "args": [
+              1e+16,
+              -1e+16,
+              1.0
+            ]
+          }
+        },
+        {
+          "lhs": "literals_after_variable",
+          "rhs": {
+            "op": "+",
+            "args": [
+              "b_nbig",
+              1e+16,
+              1.0
+            ]
+          }
+        },
+        {
+          "lhs": "nested_left",
+          "rhs": {
+            "op": "+",
+            "args": [
+              {
+                "op": "+",
+                "args": [
+                  "c_big",
+                  "b_nbig"
+                ]
+              },
+              "a_one"
+            ]
+          }
+        },
+        {
+          "lhs": "nested_right",
+          "rhs": {
+            "op": "+",
+            "args": [
+              "c_big",
+              {
+                "op": "+",
+                "args": [
+                  "b_nbig",
+                  "a_one"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "tests": [
+        {
+          "id": "written_order",
+          "time_span": {
+            "start": 0.0,
+            "end": 0.0
+          },
+          "tolerance": {
+            "rel": 0.0,
+            "abs": 0.0
+          },
+          "description": "The defaults: each result is the left fold in the order written, which no other order or grouping reaches.",
+          "assertions": [
+            {
+              "variable": "cancel_first",
+              "time": 0.0,
+              "expected": 1.0
+            },
+            {
+              "variable": "absorb_first",
+              "time": 0.0,
+              "expected": 0.0
+            },
+            {
+              "variable": "tenths",
+              "time": 0.0,
+              "expected": 0.6000000000000001
+            },
+            {
+              "variable": "product",
+              "time": 0.0,
+              "expected": 0.09000000000000001
+            },
+            {
+              "variable": "literals",
+              "time": 0.0,
+              "expected": 1.0
+            },
+            {
+              "variable": "literals_after_variable",
+              "time": 0.0,
+              "expected": 1.0
+            },
+            {
+              "variable": "nested_left",
+              "time": 0.0,
+              "expected": 1.0
+            },
+            {
+              "variable": "nested_right",
+              "time": 0.0,
+              "expected": 0.0
+            }
+          ]
+        },
+        {
+          "id": "swapped_operands",
+          "time_span": {
+            "start": 0.0,
+            "end": 0.0
+          },
+          "tolerance": {
+            "rel": 0.0,
+            "abs": 0.0
+          },
+          "parameter_overrides": {
+            "w_tenth": 0.3,
+            "u_three_tenths": 0.1,
+            "m_tenth": 0.3,
+            "j_three_tenths": 0.1
+          },
+          "description": "Overrides swap the first and last operands of the two ulp-sensitive folds, so a binding that folded the defaults at build time, or sorted the operands by value, lands on the wrong last bit.",
+          "assertions": [
+            {
+              "variable": "tenths",
+              "time": 0.0,
+              "expected": 0.6
+            },
+            {
+              "variable": "product",
+              "time": 0.0,
+              "expected": 0.09
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

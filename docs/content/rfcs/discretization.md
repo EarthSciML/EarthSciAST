@@ -614,10 +614,14 @@ bindings read the same `.esm` file.
 
 ### 5.4 Canonical AST form (normative, new; resolves C3)
 
-Every binding must apply the following canonicalization to every AST subtree
-produced by the rule engine (and to every `.esm` expression at load time
-when the file declares `spec.canonical_form_applied: true`). Two ASTs are
-equal iff their canonical forms are JSON-equal.
+The canonical form below is how bindings compare and hash expressions: two
+ASTs are equal iff their canonical forms are JSON-equal, and every binding
+must produce the same canonical form. It is a key, not a rewrite. Its
+ordering (§5.4.2), flattening (§5.4.3) and identity folds (§5.4.4) change
+the value of a binary64 evaluation, so a binding never evaluates the
+canonical form in place of the expression it was computed from: an n-ary
+`+` or `*` evaluates as the left fold of its operands in the order written
+(esm-spec §4.2, "Order of an n-ary `+` and `*`").
 
 #### 5.4.1 Integer / float promotion
 

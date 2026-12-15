@@ -1,0 +1,67 @@
+{
+  "fixture": "nary_fold_order",
+  "reference_binding": "julia",
+  "reference_compiler": "interpreter",
+  "assertions": [
+    {
+      "test_id": "swapped_operands",
+      "assertion_idx": 1,
+      "variable": "tenths",
+      "actual": 0.6
+    },
+    {
+      "test_id": "swapped_operands",
+      "assertion_idx": 2,
+      "variable": "product",
+      "actual": 0.09
+    },
+    {
+      "test_id": "written_order",
+      "assertion_idx": 1,
+      "variable": "cancel_first",
+      "actual": 1.0
+    },
+    {
+      "test_id": "written_order",
+      "assertion_idx": 2,
+      "variable": "absorb_first",
+      "actual": 0.0
+    },
+    {
+      "test_id": "written_order",
+      "assertion_idx": 3,
+      "variable": "tenths",
+      "actual": 0.6000000000000001
+    },
+    {
+      "test_id": "written_order",
+      "assertion_idx": 4,
+      "variable": "product",
+      "actual": 0.09000000000000001
+    },
+    {
+      "test_id": "written_order",
+      "assertion_idx": 5,
+      "variable": "literals",
+      "actual": 1.0
+    },
+    {
+      "test_id": "written_order",
+      "assertion_idx": 6,
+      "variable": "literals_after_variable",
+      "actual": 1.0
+    },
+    {
+      "test_id": "written_order",
+      "assertion_idx": 7,
+      "variable": "nested_left",
+      "actual": 1.0
+    },
+    {
+      "test_id": "written_order",
+      "assertion_idx": 8,
+      "variable": "nested_right",
+      "actual": 0.0
+    }
+  ]
+}
