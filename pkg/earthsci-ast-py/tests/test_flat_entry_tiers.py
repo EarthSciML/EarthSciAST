@@ -519,3 +519,37 @@ def test_an_overlap_index_from_an_unsorted_array_is_sorted_and_owns_its_rows() -
     assert not np.shares_memory(oi.pair_array(), already)
     assert oi.sorted_pairs() == want
 
+
+# ---------------------------------------------------------------------------
+# Plain contraction fold order
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("compiler", ["interpreter", "native", "oracle"])
+def test_a_plain_contraction_is_the_left_fold_of_its_terms(compiler) -> None:
+    """``y[i] = Σ_j A[i, j] · x[j]`` folds its terms in increasing ``j``
+    (esm-spec §4.3.1), never in SIMD blocks or pairs."""
+    rng = np.random.default_rng(7)
+    n_i, n_j = 4, 64
+    a = rng.standard_normal((n_i, n_j)) * 10.0 ** rng.integers(-8, 17, (n_i, n_j))
+    x = rng.standard_normal(n_j)
+    node = ExprNode(
+        op="faq",
+        output_idx=["i"],
+        semiring="sum_product",
+        expr=_op("*", _ix("A", "i", "j"), _ix("x", "j")),
+        ranges={"i": [1, n_i], "j": [1, n_j]},
+    )
+    want = np.empty(n_i)
+    for i in range(n_i):
+        acc = a[i, 0] * x[0]
+        for j in range(1, n_j):
+            acc = acc + a[i, j] * x[j]
+        want[i] = acc
+    ctx = _ctx({"A": a, "x": x})
+    if compiler == "oracle":
+        got = _oracle(node, ctx)
+    else:
+        with use_policy(CompilerPolicy(compiler=compiler)):
+            got = np.asarray(eval_expr(node, ctx), dtype=float)
+    assert _bitwise(got, want)

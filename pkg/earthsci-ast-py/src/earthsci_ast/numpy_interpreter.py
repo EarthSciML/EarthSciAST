@@ -17,8 +17,8 @@ Design notes
 - Index symbols inside an ``faq`` body are threaded through a ``locals``
   dict. The body is evaluated once per point in the output box; results are
   assembled into an output ndarray.
-- Simple contraction bodies such as ``index(A, i, k) * index(B, k, j)`` can
-  use ``np.einsum`` in :func:`_eval_faq_vectorized`. Join-gated products with
+- Simple contraction bodies such as ``index(A, i, k) * index(B, k, j)`` are
+  folded over a broadcast product box in :func:`_eval_faq_vectorized`. Join-gated products with
   an invariant prefix can reuse it via :func:`_eval_faq_operator_cached`.
 - Shapes are 1-based to match the schema's Julia heritage. When reading an
   element ``u[i]`` we subtract 1 from the declared integer index.
@@ -48,10 +48,6 @@ Shape = tuple[int, ...]
 
 
 # --- Named interpreter limits (were scattered magic numbers) ---
-#: Max distinct index symbols an einsum contraction fast path can name: einsum
-#: subscript labels are single lowercase ASCII letters (``chr(ord("a") + i)``),
-#: so beyond this the fast path declines (→ ``None``) to the generic reduce.
-_EINSUM_MAX_LABELS = 26
 
 
 @dataclass
@@ -1838,19 +1834,10 @@ def _eval_faq_vectorized(
         return _decline(
             "einsum", "the body is not a product of up to two bare-symbol index gathers"
         )
-    if len(box_syms) > _EINSUM_MAX_LABELS:
-        return _decline(
-            "einsum",
-            f"{len(box_syms)} distinct index symbols exceeds the einsum alphabet "
-            f"({_EINSUM_MAX_LABELS})",
-        )
-    # A binary product has no intermediate multiplication to regroup.
-    # Use the direct product for maps and one-term folds so only the
-    # specified reducer can supply an identity.
-    use_einsum = (
-        reducer == "+" and n_terms > 1 and {s for _, syms in factors for s in syms} == set(box_syms)
-    )
-    if not use_einsum and reduce_syms and math.prod(out_shape) * n_terms > _CONTRACTION_BOX_CAP:
+    # `np.einsum` sums in blocks of SIMD lanes, not as the left fold of the
+    # terms in index order (esm-spec §4.2, §4.3.1), so the product box is built
+    # and folded in order instead.
+    if reduce_syms and math.prod(out_shape) * n_terms > _CONTRACTION_BOX_CAP:
         return _decline("einsum", "the product exceeds the broadcast box cap")
     try:
         sliced = []
@@ -1859,12 +1846,6 @@ def _eval_faq_vectorized(
             if arr is None:
                 return _decline("einsum", f"{var!r} is not a plain array gather")
             sliced.append(arr)
-
-        if use_einsum:
-            letters = {s: chr(ord("a") + i) for i, s in enumerate(box_syms)}
-            specs = ["".join(letters[s] for s in syms) for _, syms in factors]
-            out_spec = "".join(letters[s] for s in out_syms)
-            return np.asarray(np.einsum(",".join(specs) + "->" + out_spec, *sliced), dtype=float)
 
         aligned = [
             _align_faq_factor(arr, syms, box_syms) for arr, (_, syms) in zip(sliced, factors)
