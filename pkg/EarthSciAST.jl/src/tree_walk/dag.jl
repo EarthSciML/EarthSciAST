@@ -139,19 +139,20 @@ function _DefGraph(equations::AbstractVector{Equation})
 end
 
 """
-    _readers_of(g::_DefGraph, seeds) -> Set{String}
+    _readers_of(g::_DefGraph, seeds; stop = ()) -> Set{String}
 
 The definitions of `g` that read a name of `seeds`, directly or through other
 definitions. A seed is in the result only when it is itself such a definition.
 Loop symbols a definition binds count as reads (`_referenced_var_names`).
+Readers in `stop` are excluded along with paths through them.
 """
-function _readers_of(g::_DefGraph, seeds)
+function _readers_of(g::_DefGraph, seeds; stop = ())
     out = Set{String}()
     stack = String[String(s) for s in seeds]
     while !isempty(stack)
         x = pop!(stack)
         for n in get(g.readers, x, String[])
-            n in out && continue
+            (n in out || n in stop) && continue
             push!(out, n)
             push!(stack, n)
         end

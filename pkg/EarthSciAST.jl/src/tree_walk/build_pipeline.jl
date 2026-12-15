@@ -126,7 +126,8 @@ function _build_lower_and_classify(
     )
 
     checked_dims = Dict{String, Union{Nothing, Tuple{Vararg{Int}}, Vector{Int}}}()
-    if !isempty(geom_inline_vars) && !_array_obs_inline_forced()
+    geometry_candidates = _array_obs_inline_forced() ? Set{String}() : copy(geom_inline_vars)
+    if !isempty(geometry_candidates)
         for arrays in (const_arrays, const_obs_arrays, param_arrays), (name, arr) in arrays
             arr isa AbstractArray || continue
             checked_dims[String(name)] = size(arr)
@@ -137,7 +138,7 @@ function _build_lower_and_classify(
         end
     end
     gated_geom_vars = _move_geometry_inline_vars!(
-        geom_inline_vars, array_inline_vars, graph, checked_dims, index_sets, derived_extents
+        geom_inline_vars, array_inline_vars, graph, checked_dims, index_sets, derived_extents, recur_vars
     )
 
     # ---- Factored array observeds (buffer-materialized, per RHS call) ----
@@ -165,6 +166,34 @@ function _build_lower_and_classify(
     # `_hoist_array_arguments`): a call reads an array argument from a buffer.
     for name in array_inline_vars
         _is_argarr_name(name) && push!(mat_array_vars, name)
+    end
+
+    # A producer proved safe over its own ranges can still expose a checked
+    # gather when inlined at an out-of-range position in a caller's fill.
+    intersect!(geometry_candidates, mat_array_vars)
+    setdiff!(geometry_candidates, gated_geom_vars)
+    filter!(n -> !_is_argarr_name(n), geometry_candidates)
+    if !isempty(geometry_candidates)
+        inline_producers = intersect(
+            union(geom_inline_vars, array_inline_vars),
+            _readers_of(graph, keys(checked_dims); stop = mat_array_vars)
+        )
+        buffers = setdiff(mat_array_vars, geometry_candidates)
+        callers = _readers_of(graph, inline_producers; stop = buffers)
+        if !isdisjoint(callers, geometry_candidates)
+            for name in inline_producers
+                haskey(checked_dims, name) && continue
+                checked_dims[name] = _geometry_fill_dims(graph.defs[name], index_sets, derived_extents)
+            end
+            unsafe = Set{String}(
+                name for name in callers
+                    if !_geometry_fill_safe(
+                        graph.defs[name], checked_dims, index_sets, derived_extents; inline_producers
+                    )
+            )
+            union!(unsafe, _readers_of(graph, unsafe; stop = buffers))
+            setdiff!(mat_array_vars, intersect(geometry_candidates, unsafe))
+        end
     end
 
     return _VariableClasses(

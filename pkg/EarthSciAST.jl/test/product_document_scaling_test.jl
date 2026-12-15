@@ -250,8 +250,8 @@ end
     @test nat.build.products.stats.n_mat_array_obs == 0
 end
 
-@testset "a geometry recurrence gets an ordered sweep" begin
-    doc = _pds_regrid_chain_doc(1)
+@testset "a geometry recurrence gets an ordered sweep (downstream=$downstream)" for downstream in (false, true)
+    doc = _pds_regrid_chain_doc(downstream ? 2 : 1)
     model = doc["models"]["M"]
     model["variables"]["u"]["default"] = -4.0
     eqs = model["equations"]
@@ -259,13 +259,44 @@ end
     prior = jop("ifelse", jop(">", "j", 1), jidx("G1", jop("-", "j", 1)), 0.0)
     g1["rhs"]["expr"] = jop("+", jidx("F_tgt", "j"), jop("sqrt", jop("abs", jidx("u", "j"))), prior)
     last(eqs)["rhs"] = jidx("G1", 2)
-    for compiler in (:native, :interpreter)
+    if downstream
+        g2 = only(eq for eq in eqs if eq["lhs"] == "G2")
+        g2["rhs"]["expr"] = jop("+", jidx("G1", "j"), jidx("F_tgt", "j"))
+        last(eqs)["rhs"] = jidx("G2", jop("min", 2, jop("max", 1, "s")))
+        model["variables"]["s"]["default"] = 2.0
+    end
+    compilers = downstream ? (:native,) : (:native, :interpreter)
+    for program_build in (false, true), compiler in compilers
         forcing = Dict{String, Any}("M.F" => [2.0, 2.0, 4.0])
-        prob = PDS.esm_problem(doc, (0.0, 1.0); compiler, param_arrays = forcing)
+        prob = PDS.esm_problem(doc, (0.0, 1.0); compiler, program_build, param_arrays = forcing)
         du = rhs_du(prob.f!, prob.u0, prob.p, 0.5)
         @test prob.build.products.stats.n_recurrence_sweeps == 1
-        @test du[prob.var_map["M.s"]] == 10.0
+        @test du[prob.var_map["M.s"]] == (downstream ? 14.0 : 10.0)
     end
+end
+
+@testset "a geometry fill checks inline producers (offset=$offset, size=$q_size)" for (offset, q_size) in ((0, 2), (1, 2), (1, 3))
+    doc = _pds_regrid_chain_doc(1)
+    model = doc["models"]["M"]
+    eqs = model["equations"]
+    g1 = only(eq for eq in eqs if eq["lhs"] == "G1")
+    doc["index_sets"]["q_cells"] = Dict("kind" => "interval", "size" => q_size)
+    for name in ("C", "Q")
+        model["variables"][name] = Dict("type" => "unknown", "units" => "1", "shape" => ["q_cells"])
+    end
+    pushfirst!(
+        eqs, Dict("lhs" => "C", "rhs" => jconst([0.0; ones(q_size - 1)])),
+        Dict("lhs" => "Q", "rhs" => jfaq(jop("+", 1, jidx("C", "k")), ("k",), Dict("k" => [1, q_size])))
+    )
+    q_idx = offset == 0 ? "j" : jop("+", "j", offset)
+    exponent = jidx("u", jidx("Q", q_idx))
+    g1["rhs"]["expr"] = jop("+", jidx("F_tgt", "j"), jop("^", 2, exponent))
+    safe = offset + 2 <= q_size
+    last(eqs)["rhs"] = jidx("G1", safe ? jop("min", 2, jop("max", 1, "s")) : 1)
+    forcing = Dict{String, Any}("M.F" => [2.0, 2.0, 4.0])
+    prob = PDS.esm_problem(doc, (0.0, 1.0); compiler = :native, param_arrays = forcing)
+    @test prob.build.products.stats.n_mat_array_obs == Int(safe)
+    @test rhs_du(prob.f!, prob.u0, prob.p, 0.5)[prob.var_map["M.s"]] == 3.0
 end
 
 @testset "a bounds-proven transpose gather allows a state-indexed geometry buffer (power base $base)" for base in (nothing, 2, 0.5)

@@ -175,7 +175,8 @@ end
 # promoted array observed. `esm_problem` usually cuts the state-free ones into
 # per-refresh caches before this (the discrete-cadence split); an
 # `rhs_program` build has no such cut (its forcing is an argument of every
-# call). The interpreter inlines the remaining geometry observeds here.
+# call). The interpreter buffers gated dependencies on the unconditional
+# paths to a recurrence sweep and inlines other geometry observeds.
 #
 # Returns the gated names moved.
 _has_gated_aggregate(e::ASTExpr) = _any_subexpr(e) do x
@@ -235,7 +236,7 @@ const _GEOMETRY_FILL_SAFE_OPS = Set([
 ])
 
 function _geometry_fill_safe(
-        rhs, checked_dims, index_sets, derived_extents
+        rhs, checked_dims, index_sets, derived_extents; inline_producers = ()
     )
     function safe(e, spans, seen)
         e isa OpExpr || return true
@@ -258,6 +259,13 @@ function _geometry_fill_safe(
                         get(spans, a.name, (0, 0))
                     elseif a isa IntExpr || a isa NumExpr
                         (a.value, a.value)
+                    elseif target isa VarExpr && target.name in inline_producers &&
+                            a isa OpExpr && a.op in ("+", "-") && length(a.args) == 2 &&
+                            a.args[1] isa VarExpr && a.args[2] isa IntExpr
+                        span = get(spans, a.args[1].name, nothing)
+                        span === nothing && return false
+                        offset = a.op == "+" ? Float64(a.args[2].value) : -Float64(a.args[2].value)
+                        (span[1] + offset, span[2] + offset)
                     else
                         return false
                     end
@@ -291,20 +299,27 @@ end
 
 function _move_geometry_inline_vars!(
         geom_inline_vars::Set{String}, array_inline_vars::Set{String},
-        graph::_DefGraph, checked_dims, index_sets, derived_extents
+        graph::_DefGraph, checked_dims, index_sets, derived_extents, recur_vars
     )
     gated = Set{String}()
-    (isempty(geom_inline_vars) || _array_obs_inline_forced()) && return gated
-    unsafe = Set{String}(
-        name for (name, rhs) in graph.defs
-            if !haskey(checked_dims, name) &&
+    isempty(geom_inline_vars) && return gated
+    inline = _array_obs_inline_forced()
+    candidates, blocked = if inline
+        isempty(recur_vars) && return gated
+        intersect(geom_inline_vars, _recur_unconditional_reach(graph.defs, recur_vars)), ()
+    else
+        unsafe = Set{String}(
+            name for (name, rhs) in graph.defs
+                if !(name in recur_vars) && !haskey(checked_dims, name) &&
                 !_geometry_fill_safe(rhs, checked_dims, index_sets, derived_extents)
-    )
-    blocked = union!(unsafe, _readers_of(graph, unsafe))
-    for name in collect(geom_inline_vars)
+        )
+        # The mandatory sweep evaluates its body before any reader of its buffer.
+        geom_inline_vars, union!(unsafe, _readers_of(graph, unsafe; stop = recur_vars))
+    end
+    for name in collect(candidates)
         if _has_gated_aggregate(graph.defs[name])
             push!(gated, name)
-        elseif name in blocked
+        elseif inline || name in blocked
             continue
         end
         delete!(geom_inline_vars, name)
@@ -408,9 +423,8 @@ end
 #   * an observed whose declared shape does not resolve to concrete extents, or
 #     whose defining aggregate's own output ranges are not the dense `1…n` the
 #     buffer layout addresses;
-#   * every array observed at all under `compiler=:interpreter`, which is the
-#     inlining build. Both build forms materialize on the same terms — see the
-#     `mat_array_vars` note in `_build_lower_and_classify`.
+#   * array observeds under `compiler=:interpreter`, except for recurrences
+#     and eligible dependencies of their sweeps.
 #
 # GHOST CELLS. A materialized observed is a first-class array field of its
 # declared shape, so a gather OUTSIDE that shape reads the ghost literal 0.0 —
