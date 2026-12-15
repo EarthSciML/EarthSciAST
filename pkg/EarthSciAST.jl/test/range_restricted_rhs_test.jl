@@ -2351,3 +2351,43 @@ end
     rhs!(du, lp, rhs_workspace(lp), u, Float64[], prob.p, 1.0, fs, Int32[1 2 3 4], length(u))
     @test du == -u
 end
+
+@testset "lanes keep guarded observations used as initial-condition subscripts inline" begin
+    n = 5
+    ranges = Dict("i" => Dict("from" => "x"))
+    vars = Dict(
+        "u" => Dict("type" => "unknown", "shape" => ["x"]),
+        "a" => Dict("type" => "unknown", "shape" => ["x"]),
+        "forcing" => Dict("type" => "parameter", "shape" => ["x"]),
+        "table" => Dict("type" => "parameter", "shape" => ["k"])
+    )
+    forcing_i = jidx("forcing", "i")
+    a_i = jidx("a", "i")
+    tendency = jop("ifelse", jop(">=", forcing_i, 0.0), a_i, jop("-", jidx("u", "i")))
+    doc = jdoc(
+        vars, [
+            Dict("lhs" => jD("u"), "rhs" => jfaq(tendency, ["i"], ranges)),
+            Dict("lhs" => "a", "rhs" => jfaq(jop("sqrt", forcing_i), ["i"], ranges)),
+            Dict("lhs" => jop("ic", "u"), "rhs" => jfaq(jidx("table", a_i), ["i"], ranges)),
+        ]; index_sets = Dict(
+            "x" => Dict("kind" => "interval", "size" => n),
+            "k" => Dict("kind" => "interval", "size" => 2)
+        )
+    )
+    prob = esm_problem(
+        doc, (0.0, 1.0); param_arrays = Dict("M.forcing" => fill(4.0, n)),
+        const_arrays = Dict("M.table" => [3.0, 7.0])
+    )
+    @test prob.u0 == fill(7.0, n)
+    prog = rhs_program(prob)
+    lp = lanes(prog, :cells, ["x"]; chunk = 4)
+    refreshed = forcing_set(prog, [[9.0, -1.0, 4.0, -1.0, -1.0]])
+    whole = fill(NaN, n)
+    rhs!(whole, prog, rhs_workspace(prog), prob.u0, Float64[], prob.p, 0.5, refreshed)
+    @test whole == [3.0, -7.0, 2.0, -7.0, -7.0]
+    cells = Int32[5 3 1 2]
+    u = prob.u0[vec(cells)]
+    du = fill(NaN, length(u))
+    rhs!(du, lp, rhs_workspace(lp), u, Float64[], prob.p, 0.5, refreshed, cells, length(u))
+    @test du == whole[vec(cells)]
+end

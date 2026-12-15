@@ -341,11 +341,13 @@ end
 #
 # `why`, when given, receives a reason for each candidate that is READ but not
 # materialized (an unread one costs nothing inlined and is not recorded).
+# `structural_ics` are explicit initial conditions omitted from a lane build.
+# They can keep a live observed inline without making any observed live.
 function _collect_materialized_array_obs(
         model::Model, equations::Vector{Equation},
         array_inline_vars::Set{String}, discrete_vars::Set{String};
         why::Union{Nothing, Dict{String, String}} = nothing,
-        roots = ()
+        roots = (), structural_ics = ()
     )
     inline = _array_obs_inline_forced()
     (isempty(array_inline_vars) || (inline && isempty(roots))) && return Set{String}()
@@ -419,7 +421,8 @@ function _collect_materialized_array_obs(
         dynamic = _state_time_observeds(defs, Set{String}(ode_states(model)), out)
         hits = Set{String}()
         seen = _ObsSeen()
-        for eq in equations
+        structural_equations = Iterators.flatten((equations, structural_ics))
+        for eq in structural_equations
             _array_obs_structural_refs!(eq.lhs, out, hits, seen)
             _array_obs_structural_refs!(eq.rhs, out, hits, seen)
         end
@@ -429,7 +432,7 @@ function _collect_materialized_array_obs(
         if !isempty(dynamic)
             setdiff!(hits, dynamic)
             seen = _ObsSeen()
-            for eq in equations
+            for eq in structural_equations
                 _array_obs_structural_refs!(
                     eq.lhs, dynamic, hits, seen;
                     runtime_subscripts = true

@@ -56,16 +56,16 @@ end
 const _EMPTY_IC_SYSTEM = _IcSystem(_IcSysEq[])
 
 """
-    _split_initialization_system(model; own_u0) -> Model
+    _split_initialization_system(model; own_u0) -> (Model, structural_ics)
 
 `model` with every initialization equation that is not an explicit initial
 condition (esm-spec §11.4.3, [`_ic_role`](@ref)) moved out of `equations` into
 `initialization_equations`, after a typed model's deprecated block is read as
 the loader reads it (§11.4.4). An explicit `e ~ ic(u)` is filed as
 `ic(u) ~ e`. The trajectory reads of the moved equations are refused
-(`ic_reads_state`). When `own_u0` is false, discard all initialization equations
-before they can act as readers of observed variables. The same object when
-there is nothing to change.
+(`ic_reads_state`). When `own_u0` is false, remove all initialization equations
+from the model and return the explicit initial conditions separately for the
+array-observed structural scan. Return the same model when nothing changes.
 """
 function _split_initialization_system(model::Model; own_u0::Bool)
     migrated, guesses = _migrate_typed_initialization(model)
@@ -74,9 +74,11 @@ function _split_initialization_system(model::Model; own_u0::Bool)
     changed = !isempty(model.initialization_equations)
     kept = Equation[]
     sys = Equation[]
+    structural_ics = Equation[]
     for eq in Iterators.flatten((model.equations, migrated))
         r = _ic_role(eq; isobserved = isobs)
         if !own_u0 && r.kind !== :dynamics
+            r.kind === :explicit && push!(structural_ics, r.oriented)
             changed = true
         elseif r.kind === :system
             push!(sys, eq)
@@ -90,10 +92,10 @@ function _split_initialization_system(model::Model; own_u0::Bool)
             push!(kept, eq)
         end
     end
-    changed || return model
+    changed || return (model, structural_ics)
     _refuse_ic_trajectory_reads(sys, Set{String}(solver_unknowns(model)), obs)
     g = isempty(guesses) ? model.guesses : merge(model.guesses, guesses)
-    return reconstruct(model; equations = kept, initialization_equations = sys, guesses = g)
+    return reconstruct(model; equations = kept, initialization_equations = sys, guesses = g), structural_ics
 end
 
 # An explicit initial condition of an array unknown whose right-hand side is a

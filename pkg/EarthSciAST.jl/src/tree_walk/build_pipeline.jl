@@ -25,7 +25,7 @@ function _build_lower_and_classify(
         const_arrays::AbstractDict, param_arrays::AbstractDict,
         vi_vars::Set{String}, materialize_out::Union{Nothing, DiscreteMaterializer}, index_sets = nothing,
         initial_conditions = Dict{String, Float64}(), derived_extents = _EMPTY_DERIVED_EXTENTS,
-        derived_set_extents = _EMPTY_DERIVED_EXTENTS
+        derived_set_extents = _EMPTY_DERIVED_EXTENTS, structural_ics = ()
     )
     # ---- Observed synthesis + equation pre-lowering ----
     # (see `_prepare_model_equations`: expression-defined observed synthesis,
@@ -145,7 +145,8 @@ function _build_lower_and_classify(
     skipped = Dict{String, String}()
     mat_array_vars = _collect_materialized_array_obs(
         model, equations,
-        array_inline_vars, discrete_vars; why = skipped, roots = recur_vars
+        array_inline_vars, discrete_vars; why = skipped, roots = recur_vars,
+        structural_ics = structural_ics
     )
     _refuse_unmaterialized_gated(filter(kv -> first(kv) in gated_geom_vars, skipped))
     # A recurrence cannot be inlined into its readers — its cells are defined by
@@ -1449,9 +1450,11 @@ function _build_evaluator_impl_inner(
     # for a model with no `broadcast` node.
     model = _lower_broadcast_model(model)
     # ---- The initialization system leaves the equation stream (esm-spec §11.4.3) ----
-    # Explicit initial conditions stay for the u0 fold. A lane build drops
-    # those as well, so their reads cannot make observed fields live in the RHS.
-    model = _split_initialization_system(model; own_u0 = _range_initial_state(_range_spec_now()))
+    # Explicit initial conditions stay for the u0 fold. A lane build keeps
+    # them only for the structural scan of array observeds that the RHS reads.
+    model, structural_ics = _split_initialization_system(
+        model; own_u0 = _range_initial_state(_range_spec_now())
+    )
     # A lane build (src/range/lanes.jl) computes 0-d observeds of `t` per lane.
     model = _range_promote_model(_range_spec_now(), model, index_sets)
     # ---- Structural interning (hash-consing) of the expression AST (perf
@@ -1518,7 +1521,8 @@ function _build_evaluator_impl_inner(
         model;
         const_arrays = const_arrays, param_arrays = param_arrays, vi_vars = _vi_vars,
         materialize_out = materialize_out, index_sets = index_sets,
-        initial_conditions, derived_extents = _vi_extents, derived_set_extents = vi_set_extents
+        initial_conditions, derived_extents = _vi_extents, derived_set_extents = vi_set_extents,
+        structural_ics
     )
 
     # The build-time parameter-read sink: continued from the front door (which
