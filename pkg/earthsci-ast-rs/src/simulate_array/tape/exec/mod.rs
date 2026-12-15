@@ -75,6 +75,9 @@ mod plan;
 #[cfg(not(target_arch = "wasm32"))]
 mod pool;
 mod resolve;
+mod rows;
+#[cfg(test)]
+pub(super) use rows::{RowStats, force_rows, take_row_stats};
 #[cfg(test)]
 mod simd_tests;
 
@@ -226,6 +229,9 @@ pub(crate) struct TapeExec {
     /// The decoded form of the scalar instructions (see
     /// [`interp::ScalarCode`]), for the slot layout of generation `layout`.
     scalar: interp::ScalarCode,
+    /// The row forms of the program's recurrence sweeps (see `rows`), for
+    /// the same layout generation.
+    rows: rows::RowCodes,
     /// Bumped whenever `slot_off` changes, so `scalar` is decoded again.
     layout: u64,
     /// Step 4 epochs: the parameter / forcing epochs the CONST resp. SEGMENT
@@ -461,6 +467,7 @@ impl TapeExec {
             parked,
             pending: Vec::with_capacity(16),
             scalar: interp::ScalarCode::default(),
+            rows: rows::RowCodes::default(),
             layout: 0,
             primed_param_epoch: 0,
             primed_forcing_epoch: 0,
