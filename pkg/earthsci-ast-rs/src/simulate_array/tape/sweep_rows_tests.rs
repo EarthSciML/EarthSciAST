@@ -6,6 +6,7 @@ use super::exec::{RowStats, force_rows, force_split, take_row_stats};
 use super::taped;
 use super::test_support::*;
 use crate::simulate_array::take_const_array_oob;
+use crate::{Compiler, ProblemOptions, RhsError, RhsProgram, esm_problem, rhs_program};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 
@@ -61,6 +62,9 @@ fn rows_vs_scalar(compiled: &ArrayCompiled, seeds: u64, lo: f64, hi: f64) -> Row
                 stats.scalar_steps += st.scalar_steps;
                 stats.demotions += st.demotions;
                 stats.splits += st.splits;
+                stats.unary_lanes += st.unary_lanes;
+                stats.masked_merges += st.masked_merges;
+                stats.masked_merge_lanes += st.masked_merge_lanes;
                 let (off, f_off) = {
                     let _r = Rows::set(false);
                     let mut s = scratch_with(compiled, build());
@@ -114,6 +118,103 @@ fn r_at(i: Value, j: Value) -> Value {
 
 fn prev() -> Value {
     r_at(json!("i"), op("-", vec![json!("j"), json!(1)]))
+}
+
+fn native_rhs(mut doc: Value) -> RhsProgram {
+    doc["models"]["M"]["variables"]["u"]["default"] = json!(1.0);
+    let problem = esm_problem(
+        &typed(doc),
+        (0.0, 1.0),
+        ProblemOptions {
+            compiler: Some(Compiler::Native),
+            ..Default::default()
+        },
+    )
+    .expect("the sweep model builds");
+    rhs_program(&problem).expect("native RHS")
+}
+
+fn eval_fresh(prog: &RhsProgram) -> Result<Vec<f64>, RhsError> {
+    let state = vec![1.0; prog.n_states()];
+    let mut dy = vec![0.0; state.len()];
+    let params = prog
+        .parameter_vector(&Default::default())
+        .expect("parameters");
+    prog.eval_into(
+        &state,
+        &[],
+        &params,
+        0.0,
+        &prog.default_forcing(),
+        &mut dy,
+        &mut prog.new_workspace(),
+    )?;
+    Ok(dy)
+}
+
+#[test]
+fn oversized_row_scratch_falls_back_to_scalar() {
+    let wide_body = op(
+        "+",
+        (1..=256).map(|k| op("*", vec![json!(k), prev()])).collect(),
+    );
+    let body = op(
+        "ifelse",
+        vec![
+            op("==", vec![json!("j"), json!(1)]),
+            ix("u", vec![json!("i")]),
+            op(
+                "ifelse",
+                vec![op(">", vec![json!("t"), json!(1)]), wide_body, prev()],
+            ),
+        ],
+    );
+    let prog = native_rhs(lane_doc(16_384, 2, body));
+    let scalar = {
+        let _off = Rows::set(false);
+        eval_fresh(&prog).expect("scalar sweep fits")
+    };
+    let _on = Rows::set(true);
+    take_row_stats();
+    let dy = eval_fresh(&prog).expect("oversized row runs scalar");
+    assert_bits_eq(&dy, &scalar, "oversized row vs scalar");
+    let st = take_row_stats();
+    assert_eq!(st.refused, 1, "{st:?}");
+    assert_eq!(st.done, 0, "{st:?}");
+}
+
+#[test]
+fn nested_branches_run_arithmetic_and_merges_only_on_active_lanes() {
+    let branch = |cond, yes, no| op("ifelse", vec![cond, yes, no]);
+    let lane_le = |k| op("<=", vec![json!("i"), json!(k)]);
+    let formula = |k| op("exp", vec![op("+", vec![prev(), json!(k)])]);
+    let body = branch(
+        op("==", vec![json!("j"), json!(1)]),
+        ix("u", vec![json!("i")]),
+        branch(
+            lane_le(4),
+            branch(lane_le(2), formula(-2), formula(-3)),
+            branch(lane_le(6), formula(-4), formula(-5)),
+        ),
+    );
+    let prog = native_rhs(lane_doc(8, 3, body));
+    let scalar = {
+        let _off = Rows::set(false);
+        eval_fresh(&prog).expect("scalar sweep succeeds")
+    };
+    let _on = Rows::set(true);
+    take_row_stats();
+    let dy = eval_fresh(&prog).expect("row sweep succeeds");
+    assert_bits_eq(&dy, &scalar, "nested branches vs scalar");
+    let st = take_row_stats();
+    assert_eq!(st.done, 1, "{st:?}");
+    assert_eq!(st.unary_lanes, 8 * 2, "one exp per lane after the seed");
+    assert!(st.masked_merges > 0, "{st:?}");
+    assert_eq!(
+        st.masked_merge_lanes,
+        4 * st.masked_merges,
+        "merges in each inner branch write half the row"
+    );
 }
 
 /// Lanes along `i`; reads at offsets that vary along the row (a state read
@@ -517,17 +618,74 @@ fn rows_fault_inside_a_call_is_latched_as_the_scalar_sweep_latches_it() {
     assert_eq!(st.refused, 0, "{st:?}");
 }
 
+#[test]
+fn rows_replay_a_function_priming_fault_on_the_first_evaluation() {
+    let body = |name| {
+        op(
+            "ifelse",
+            vec![
+                op("==", vec![json!("j"), json!(1)]),
+                ix("u", vec![json!("i")]),
+                apply(name, json!({"x": prev()})),
+            ],
+        )
+    };
+    for name in ["read", "outer"] {
+        let mut doc = lane_doc(5, 3, body(name));
+        doc["models"]["M"]["operators"] = json!({
+            "read": {"params": ["x"], "body": op("+", vec![json!("x"), idx(c3(), &[json!(4)])])},
+            "outer": {"params": ["x"], "body": op("exp", vec![apply("read", json!({"x": "x"}))])}
+        });
+        let prog = native_rhs(doc);
+        let scalar = {
+            let _off = Rows::set(false);
+            eval_fresh(&prog).expect_err("scalar evaluation must report the priming fault")
+        };
+        assert!(
+            matches!(
+                scalar,
+                RhsError::Fault {
+                    code: "E_TREEWALK_CONSTARRAY_OOB",
+                    ..
+                }
+            ),
+            "{scalar:?}"
+        );
+
+        let _on = Rows::set(true);
+        take_row_stats();
+        assert_eq!(eval_fresh(&prog), Err(scalar), "{name}");
+        let st = take_row_stats();
+        assert!(st.scalar_steps > 0, "{st:?}");
+    }
+}
+
+struct Split;
+
+impl Drop for Split {
+    fn drop(&mut self) {
+        force_split(None);
+    }
+}
+
+#[test]
+fn rows_in_a_serial_rhs_workspace_do_not_split() {
+    force_split(Some(3));
+    let _split = Split;
+    let _on = Rows::set(true);
+    let prog = native_rhs(call_doc(5, 7, -1e9));
+    take_row_stats();
+    eval_fresh(&prog).expect("the serial RHS evaluates");
+    let st = take_row_stats();
+    assert!(st.done > 0, "{st:?}");
+    assert_eq!(st.splits, 0, "{st:?}");
+}
+
 /// Every row split across threads (a forced width of 3, so shares are
 /// uneven and some hold a single lane): the same values and faults as the
 /// serial row walk and the scalar sweep, for each of the shapes above.
 #[test]
 fn rows_split_across_threads() {
-    struct Split;
-    impl Drop for Split {
-        fn drop(&mut self) {
-            force_split(None);
-        }
-    }
     force_split(Some(3));
     let _s = Split;
     let prevs = || r_at(json!("i"), op("-", vec![json!("j"), json!(1)]));

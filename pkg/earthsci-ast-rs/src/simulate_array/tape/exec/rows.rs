@@ -18,11 +18,9 @@
 //!
 //! * a branch ([`Instr::JmpIfZero`]) runs both arms over the lanes it selects
 //!   (an arm no lane takes is skipped), and every value the arms define is
-//!   merged lane by lane under the condition after them. An instruction
-//!   that can fault — a gather, a run-time subscript, a [`Instr::Fault`] —
-//!   runs only for the lanes its arm selects, so an untaken arm never faults;
-//!   pure arithmetic runs over every lane (a value nobody selects is never
-//!   read);
+//!   merged lane by lane under the condition after them. Each arm runs its
+//!   instructions only for the selected lanes. When all lanes are selected,
+//!   the kernels run a contiguous loop.
 //! * a causal self-read is checked per lane exactly as the scalar sweep
 //!   checks it (out of the frame, or not before the lane's own cell in sweep
 //!   order, is the fail-closed fault), and additionally must name a cell this
@@ -52,8 +50,8 @@
 //!
 //! A body this module cannot run row-wise (an array value, an array-valued
 //! call, a fault scan, a `dy` write, a nested sweep, a value read across
-//! passes or after the sweep) is REFUSED once per decoded layout and runs on
-//! the scalar sweep unchanged.
+//! passes or after the sweep), or a row whose scratch exceeds the budget, is
+//! REFUSED once per decoded layout and runs on the scalar sweep unchanged.
 //! `ESS_TAPE_SWEEP_ROWS=0` turns the row walk off (A/B measurement), and
 //! `ESS_TAPE_SWEEP_ROWS_LOG=1` reports each sweep's decision on stderr.
 
@@ -66,6 +64,7 @@ use super::resolve::{Slab, src_base, state_ptr};
 use super::*;
 use crate::precision::Precision;
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::mem::size_of;
 
 #[cfg(test)]
 thread_local! {
@@ -93,12 +92,21 @@ pub(crate) struct RowStats {
     pub demotions: usize,
     /// Rows split across threads.
     pub splits: usize,
+    /// Lane evaluations of unary kernels.
+    pub unary_lanes: usize,
+    /// Branch merges with an active subset of the share.
+    pub masked_merges: usize,
+    /// Lanes written by masked merges.
+    pub masked_merge_lanes: usize,
 }
 
 #[cfg(test)]
 thread_local! {
     static STATS: std::cell::Cell<RowStats> = const {
-        std::cell::Cell::new(RowStats { done: 0, refused: 0, scalar_steps: 0, demotions: 0, splits: 0 })
+        std::cell::Cell::new(RowStats {
+            done: 0, refused: 0, scalar_steps: 0, demotions: 0, splits: 0,
+            unary_lanes: 0, masked_merges: 0, masked_merge_lanes: 0,
+        })
     };
 }
 
@@ -196,7 +204,6 @@ impl RowCodes {
     #[allow(clippy::too_many_arguments)]
     pub(super) unsafe fn run(
         &mut self,
-        prog: &TapeProgram,
         slot_off: &[usize],
         layout: u64,
         spc: usize,
@@ -204,7 +211,9 @@ impl RowCodes {
         slab: Slab,
         from: usize,
         funcs: &mut Funcs,
+        threads: usize,
     ) -> Outcome {
+        let prog = env.prog;
         let key = (layout, crate::precision::active());
         if self.key != Some(key) {
             self.key = Some(key);
@@ -248,7 +257,7 @@ impl RowCodes {
         let r = match entry {
             Err(_) => Outcome::Refused,
             // SAFETY: the caller's contract.
-            Ok(rs) => unsafe { rs.run(prog, env, slab, spc, from, funcs) },
+            Ok(rs) => unsafe { rs.run(env, slab, spc, from, funcs, threads) },
         };
         bump(|st| match r {
             Outcome::Done => st.done += 1,
@@ -372,7 +381,7 @@ pub(super) struct RowSweep {
     /// it runs scalar.
     dead: bool,
     regs: Vec<f64>,
-    masks: Vec<bool>,
+    branch_lanes: Vec<usize>,
     /// The function contexts of row shares 1, 2, ... (share 0 runs on the
     /// calling thread with its own).
     share_funcs: Vec<Funcs>,
@@ -868,12 +877,10 @@ fn decode(
         lane_cell: Vec::new(),
         dead: false,
         regs: Vec::new(),
-        masks: Vec::new(),
+        branch_lanes: Vec::new(),
         share_funcs: Vec::new(),
     };
-    if !rs.configure() && !rs.demote() {
-        return Err("fewer than two cells per row");
-    }
+    rs.configure()?;
     Ok(rs)
 }
 
@@ -881,15 +888,47 @@ fn decode(
 // Execution.
 // ---------------------------------------------------------------------------
 
+/// Per sweep, for the register file, lane coordinates and branch lane lists.
+const MAX_ROW_SCRATCH_BYTES: usize = 64 << 20;
+
+fn row_scratch_fits(w: usize, n_regs: usize, n_lane: usize, max_depth: usize) -> bool {
+    // One flat offset and n_lane coordinates per lane, plus two lane lists per depth.
+    let index_cols = n_lane
+        .saturating_add(1)
+        .saturating_add(max_depth.saturating_mul(2));
+    let bytes_per_lane = n_regs
+        .saturating_mul(size_of::<f64>())
+        .saturating_add(index_cols.saturating_mul(size_of::<usize>()));
+    w.saturating_mul(bytes_per_lane) <= MAX_ROW_SCRATCH_BYTES
+}
+
+fn reserve_row_buffer<T>(buf: &mut Vec<T>, len: usize) -> DResult<()> {
+    buf.try_reserve_exact(len.saturating_sub(buf.len()))
+        .map_err(|_| "cannot allocate row scratch")
+}
+
 impl RowSweep {
-    /// Lay the lanes out for the first `n_lane` non-recurrence axes; `false`
-    /// when a row would hold fewer than two cells.
-    fn configure(&mut self) -> bool {
+    /// Lay the lanes out for the first `n_lane` non-recurrence axes.
+    fn configure(&mut self) -> DResult<()> {
         let lane_axes = &self.nonrec[..self.n_lane];
-        let w: usize = lane_axes.iter().map(|&k| self.shape[k]).product();
+        let w = lane_axes
+            .iter()
+            .try_fold(1usize, |w, &k| w.checked_mul(self.shape[k]))
+            .ok_or("row width overflows")?;
         if w < 2 {
-            return false;
+            return Err("fewer than two cells per row");
         }
+        if !row_scratch_fits(w, self.n_regs, self.n_lane, self.max_depth) {
+            return Err("row scratch exceeds the byte budget");
+        }
+        let n_coords = w * self.n_lane;
+        let n_values = w * self.n_regs;
+        let n_branch = 2 * self.max_depth * w;
+        reserve_row_buffer(&mut self.lane_flat, w)?;
+        reserve_row_buffer(&mut self.lane_cell, n_coords)?;
+        reserve_row_buffer(&mut self.regs, n_values)?;
+        reserve_row_buffer(&mut self.branch_lanes, n_branch)?;
+
         self.serial.clear();
         self.serial.push(self.axis);
         self.serial
@@ -923,10 +962,9 @@ impl RowSweep {
             }
         }
         self.regs.clear();
-        self.regs.resize(self.n_regs * w, 0.0);
-        self.masks.clear();
-        self.masks.resize(2 * self.max_depth * w, false);
-        true
+        self.regs.resize(n_values, 0.0);
+        self.branch_lanes.resize(n_branch, 0);
+        Ok(())
     }
 
     /// Walk the innermost remaining lane axis serially; `false` when no
@@ -934,7 +972,7 @@ impl RowSweep {
     fn demote(&mut self) -> bool {
         while self.n_lane > 0 {
             self.n_lane -= 1;
-            if self.configure() {
+            if self.configure().is_ok() {
                 return true;
             }
         }
@@ -966,12 +1004,12 @@ impl RowSweep {
     /// As for [`RowCodes::run`].
     unsafe fn run(
         &mut self,
-        prog: &TapeProgram,
         env: &Env,
         slab: Slab,
         spc: usize,
         from: usize,
         funcs: &mut Funcs,
+        threads: usize,
     ) -> Outcome {
         if self.dead {
             return Outcome::Scalar {
@@ -979,10 +1017,10 @@ impl RowSweep {
                 resume: false,
             };
         }
-        let Instr::Sweep { spec } = &prog.instrs[spc] else {
+        let Instr::Sweep { spec } = &env.prog.instrs[spc] else {
             unreachable!("a row sweep starts at a Sweep")
         };
-        let sw = &prog.tables.sweeps[*spec as usize];
+        let sw = &env.prog.tables.sweeps[*spec as usize];
         // SAFETY: the caller's contract.
         unsafe { self.fill_fixed(env, slab) };
         let out = slab.slot(sw.out);
@@ -990,7 +1028,7 @@ impl RowSweep {
         let mut s = from;
         while s < n_steps {
             // SAFETY: the caller's contract; `out` is the frame's array.
-            match unsafe { self.step(prog, env, slab, out, s, funcs) } {
+            match unsafe { self.step(env, slab, out, s, funcs, threads) } {
                 Ok(()) => s += 1,
                 Err(Abort::Fault) => {
                     return Outcome::Scalar {
@@ -1032,19 +1070,20 @@ impl RowSweep {
     /// As for [`RowCodes::run`].
     unsafe fn step(
         &mut self,
-        prog: &TapeProgram,
         env: &Env,
         slab: Slab,
         out: *mut f64,
         s: usize,
         funcs: &mut Funcs,
+        threads: usize,
     ) -> Result<(), Abort> {
+        let ways = self.ways(threads);
         let ns = self.serial.len();
         let mut sig: SmallVec<[usize; 4]> = SmallVec::from_elem(0, ns);
         sig[0] = s;
         loop {
             // SAFETY: the caller's contract.
-            unsafe { self.row(prog, env, slab, out, &sig, funcs)? };
+            unsafe { self.row(env, slab, out, &sig, funcs, ways)? };
             let mut k = ns;
             loop {
                 if k <= 1 {
@@ -1066,13 +1105,14 @@ impl RowSweep {
     /// As for [`RowCodes::run`].
     unsafe fn row(
         &mut self,
-        prog: &TapeProgram,
         env: &Env,
         slab: Slab,
         out: *mut f64,
         sig: &[usize],
         funcs: &mut Funcs,
+        ways: usize,
     ) -> Result<(), Abort> {
+        let prog = env.prog;
         let w = self.w;
         let mut base = 0usize;
         for (i, &k) in self.serial.iter().enumerate() {
@@ -1080,22 +1120,21 @@ impl RowSweep {
             self.regs[r * w..(r + 1) * w].fill((sig[i] + 1) as f64);
             base += sig[i] * self.strides[k];
         }
-        let ways = self.ways();
         let r = if ways <= 1 {
             let cx = RowCx {
                 prog,
                 env,
                 slab,
                 regs: self.regs.as_mut_ptr(),
-                masks: self.masks.as_mut_ptr(),
+                branch_lanes: self.branch_lanes.as_mut_ptr(),
                 rs: self,
                 sig,
                 funcs: std::cell::RefCell::new(funcs),
                 lo: 0,
                 hi: w,
             };
-            // SAFETY: the registers and masks are this sweep's own buffers,
-            // sized by `configure`; the caller's contract for the rest.
+            // SAFETY: the registers and branch lists are this sweep's own
+            // buffers, sized by `configure`; the caller's contract for the rest.
             unsafe { cx.exec(0, self.ops.len(), None, 0) }
         } else {
             bump(|st| st.splits += 1);
@@ -1113,14 +1152,13 @@ impl RowSweep {
 }
 
 impl RowSweep {
-    /// The shares a row splits into: one per thread of the caller's budget
-    /// ([`super::par::thread_budget`]) when every share gets at least
+    /// The shares a row splits into: one per thread of the executor's budget
+    /// when every share gets at least
     /// [`MIN_ROW_LANES`] lanes and [`ROW_WORK_PER_SHARE`] lane-operations,
     /// else one. Lanes are independent, so the split changes no value.
-    fn ways(&self) -> usize {
+    fn ways(&self, budget: usize) -> usize {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let budget = super::par::thread_budget();
             if budget <= 1 {
                 return 1;
             }
@@ -1135,6 +1173,7 @@ impl RowSweep {
         }
         #[cfg(target_arch = "wasm32")]
         {
+            let _ = budget;
             1
         }
     }
@@ -1142,7 +1181,7 @@ impl RowSweep {
     /// Run the row's body split `ways` wide on [`super::pool`]: share `k`
     /// runs every operation over its own contiguous range of lanes, with its
     /// own function contexts. Shares write disjoint lanes of the registers
-    /// and masks and read nothing another share writes (a row reads no cell
+    /// and branch lists and read nothing another share writes (a row reads no cell
     /// of itself), so each lane computes what it computes serially.
     ///
     /// # Safety
@@ -1164,14 +1203,14 @@ impl RowSweep {
         let mut share_funcs = std::mem::take(&mut self.share_funcs);
         let res: SmallVec<[AtomicU8; 16]> = (0..ways).map(|_| AtomicU8::new(0)).collect();
         let regs = self.regs.as_mut_ptr();
-        let masks = self.masks.as_mut_ptr();
+        let branch_lanes = self.branch_lanes.as_mut_ptr();
         let sh = Share {
             prog,
             env,
             slab,
             rs: self,
             regs,
-            masks,
+            branch_lanes,
             sig,
             funcs0: funcs,
             funcs: share_funcs.as_mut_ptr(),
@@ -1203,7 +1242,7 @@ impl RowSweep {
                 slab: sh.slab,
                 rs: sh.rs,
                 regs: sh.regs,
-                masks: sh.masks,
+                branch_lanes: sh.branch_lanes,
                 sig: sh.sig,
                 funcs: std::cell::RefCell::new(f),
                 lo,
@@ -1259,7 +1298,7 @@ struct Share<'a> {
     slab: Slab<'a>,
     rs: &'a RowSweep,
     regs: *mut f64,
-    masks: *mut bool,
+    branch_lanes: *mut usize,
     sig: &'a [usize],
     funcs0: *mut Funcs,
     funcs: *mut Funcs,
@@ -1270,7 +1309,7 @@ struct Share<'a> {
 
 // SAFETY: the shares of one dispatch read the program, environment and slab
 // (which nothing writes during the row but the shares' own lanes of the
-// registers and masks), and each owns one function context.
+// registers and branch lists), and each owns one function context.
 #[cfg(not(target_arch = "wasm32"))]
 unsafe impl Sync for Share<'_> {}
 
@@ -1281,12 +1320,26 @@ struct RowCx<'a> {
     slab: Slab<'a>,
     rs: &'a RowSweep,
     regs: *mut f64,
-    masks: *mut bool,
+    branch_lanes: *mut usize,
     sig: &'a [usize],
     funcs: std::cell::RefCell<&'a mut Funcs>,
     /// The lanes this context runs: a share of the row.
     lo: usize,
     hi: usize,
+}
+
+// Keep a contiguous loop for full shares so kernels can vectorize it.
+macro_rules! for_lanes {
+    ($cx:expr, $lanes:expr, |$l:ident| $body:block) => {
+        match $lanes {
+            Some(lanes) => {
+                for &$l in lanes $body
+            }
+            None => {
+                for $l in $cx.lo..$cx.hi $body
+            }
+        }
+    };
 }
 
 impl RowCx<'_> {
@@ -1303,17 +1356,18 @@ impl RowCx<'_> {
         }
     }
 
-    /// Run operations `lo..hi` over the lanes `mask` selects (all of them
-    /// when `None`), at branch depth `depth`.
+    /// Run operations `lo..hi` over `lanes` (the full share when `None`),
+    /// at branch depth `depth`. An empty arm is skipped by the caller.
     ///
     /// # Safety
     /// As for [`RowCodes::run`]; the registers hold `n_regs * w` values and
-    /// the masks `2 * max_depth * w`.
+    /// the branch lists hold `2 * max_depth * w` indices, with a disjoint
+    /// range for each share and branch depth.
     unsafe fn exec(
         &self,
         lo: usize,
         hi: usize,
-        mask: Option<*const bool>,
+        lanes: Option<&[usize]>,
         depth: usize,
     ) -> Result<(), Abort> {
         let w = self.rs.w;
@@ -1322,19 +1376,10 @@ impl RowCx<'_> {
         while i < hi {
             match ops[i] {
                 // SAFETY: the caller's contract.
-                RowOp::Op(op) => unsafe { self.op(op, mask)? },
-                RowOp::Read(k) => unsafe { self.read(&self.rs.reads[k as usize], mask)? },
-                RowOp::Call(k) => unsafe { self.call(&self.rs.calls[k as usize], mask)? },
-                RowOp::Fault => {
-                    let any = match mask {
-                        None => true,
-                        // SAFETY: a mask holds `w` lanes.
-                        Some(m) => (self.lo..self.hi).any(|l| unsafe { *m.add(l) }),
-                    };
-                    if any {
-                        return Err(Abort::Fault);
-                    }
-                }
+                RowOp::Op(op) => unsafe { self.op(op, lanes)? },
+                RowOp::Read(k) => unsafe { self.read(&self.rs.reads[k as usize], lanes)? },
+                RowOp::Call(k) => unsafe { self.call(&self.rs.calls[k as usize], lanes)? },
+                RowOp::Fault => return Err(Abort::Fault),
                 RowOp::If {
                     cond,
                     n_true,
@@ -1343,36 +1388,37 @@ impl RowCx<'_> {
                     let t0 = i + 1;
                     let f0 = t0 + n_true as usize;
                     let end = f0 + n_false as usize;
-                    let tm = self.masks.wrapping_add(2 * depth * w);
-                    let fm = tm.wrapping_add(w);
+                    let ts = self.branch_lanes.wrapping_add(2 * depth * w + self.lo);
+                    let fs = ts.wrapping_add(w);
                     let c = self.reg(cond);
                     let (mut nt, mut nf) = (0usize, 0usize);
-                    // SAFETY: registers and masks hold `w` lanes each.
+                    // SAFETY: each list has room for this share's lanes.
+                    // Nested calls write only to lists at deeper levels.
                     unsafe {
-                        for l in self.lo..self.hi {
-                            let on = mask.is_none_or(|m| *m.add(l));
-                            let t = on && *c.add(l) != 0.0;
-                            let f = on && !t;
-                            *tm.add(l) = t;
-                            *fm.add(l) = f;
-                            nt += t as usize;
-                            nf += f as usize;
-                        }
-                        if nt > 0 {
-                            let m = if nt == self.hi - self.lo {
-                                None
+                        for_lanes!(self, lanes, |l| {
+                            if *c.add(l) != 0.0 {
+                                *ts.add(nt) = l;
+                                nt += 1;
                             } else {
-                                Some(tm as *const bool)
+                                *fs.add(nf) = l;
+                                nf += 1;
+                            }
+                        });
+                        if nt > 0 {
+                            let active = if nf == 0 {
+                                lanes
+                            } else {
+                                Some(std::slice::from_raw_parts(ts, nt))
                             };
-                            self.exec(t0, f0, m, depth + 1)?;
+                            self.exec(t0, f0, active, depth + 1)?;
                         }
                         if nf > 0 {
-                            let m = if nf == self.hi - self.lo {
-                                None
+                            let active = if nt == 0 {
+                                lanes
                             } else {
-                                Some(fm as *const bool)
+                                Some(std::slice::from_raw_parts(fs, nf))
                             };
-                            self.exec(f0, end, m, depth + 1)?;
+                            self.exec(f0, end, active, depth + 1)?;
                         }
                     }
                     i = end;
@@ -1380,7 +1426,13 @@ impl RowCx<'_> {
                 }
                 RowOp::Merge { cond, t, f, out } => {
                     let (c, t, f, o) = (self.reg(cond), self.reg(t), self.reg(f), self.reg(out));
-                    for l in self.lo..self.hi {
+                    #[cfg(test)]
+                    let mut written = 0;
+                    for_lanes!(self, lanes, |l| {
+                        #[cfg(test)]
+                        {
+                            written += 1;
+                        }
                         // SAFETY: registers hold `w` lanes each.
                         unsafe {
                             *o.add(l) = if *c.add(l) != 0.0 {
@@ -1389,6 +1441,13 @@ impl RowCx<'_> {
                                 *f.add(l)
                             }
                         };
+                    });
+                    #[cfg(test)]
+                    if lanes.is_some() {
+                        bump(|st| {
+                            st.masked_merges += 1;
+                            st.masked_merge_lanes += written;
+                        });
                     }
                 }
             }
@@ -1397,30 +1456,25 @@ impl RowCx<'_> {
         Ok(())
     }
 
-    /// One decoded scalar operation over the lanes: the arithmetic over
-    /// every lane (it cannot fault), a read only over the selected ones.
+    /// One decoded scalar operation over the selected lanes.
     ///
     /// # Safety
     /// As for [`Self::exec`].
     #[inline(never)]
-    unsafe fn op(&self, op: BlockOp, mask: Option<*const bool>) -> Result<(), Abort> {
+    unsafe fn op(&self, op: BlockOp, lanes: Option<&[usize]>) -> Result<(), Abort> {
         macro_rules! lanes2 {
             ($a:expr, $b:expr, $o:expr, |$x:ident, $y:ident| $e:expr) => {{
                 let (a, b, o) = (self.reg($a), self.reg($b), self.reg($o));
-                for l in self.lo..self.hi {
+                for_lanes!(self, lanes, |l| {
                     // SAFETY: registers hold `w` lanes each.
                     unsafe {
                         let $x = *a.add(l);
                         let $y = *b.add(l);
                         *o.add(l) = $e;
                     }
-                }
+                });
             }};
         }
-        let on = |l: usize| -> bool {
-            // SAFETY: a mask holds `w` lanes.
-            mask.is_none_or(|m| unsafe { *m.add(l) })
-        };
         let gathers = &self.prog.tables.data_gathers;
         match op {
             BlockOp::Add(a, b, o) => lanes2!(a, b, o, |x, y| x + y),
@@ -1440,36 +1494,44 @@ impl RowCx<'_> {
             },
             BlockOp::Un(f, a, o) => {
                 let (a, o) = (self.reg(a), self.reg(o));
-                for l in self.lo..self.hi {
+                #[cfg(test)]
+                let mut evaluated = 0;
+                for_lanes!(self, lanes, |l| {
+                    #[cfg(test)]
+                    {
+                        evaluated += 1;
+                    }
                     // SAFETY: registers hold `w` lanes each.
                     unsafe { *o.add(l) = f(*a.add(l)) };
-                }
+                });
+                #[cfg(test)]
+                bump(|st| st.unary_lanes += evaluated);
             }
             BlockOp::Neg(a, o) => {
                 let (a, o) = (self.reg(a), self.reg(o));
-                for l in self.lo..self.hi {
+                for_lanes!(self, lanes, |l| {
                     // SAFETY: as above.
                     unsafe { *o.add(l) = -*a.add(l) };
-                }
+                });
             }
             BlockOp::Select(c, a, b, o) => {
                 let (c, a, b, o) = (self.reg(c), self.reg(a), self.reg(b), self.reg(o));
-                for l in self.lo..self.hi {
+                for_lanes!(self, lanes, |l| {
                     // SAFETY: as above.
                     unsafe {
                         let (cv, x, y) = (*c.add(l), *a.add(l), *b.add(l));
                         *o.add(l) = if cv != 0.0 { x } else { y };
                     }
-                }
+                });
             }
             BlockOp::Load(b, at, o) => {
                 // SAFETY: the decoded position lies in its source.
                 let v = unsafe { *self.base(b).add(at) };
                 let o = self.reg(o);
-                for l in self.lo..self.hi {
+                for_lanes!(self, lanes, |l| {
                     // SAFETY: as above.
                     unsafe { *o.add(l) = v };
-                }
+                });
             }
             BlockOp::Gather1 {
                 src,
@@ -1479,7 +1541,7 @@ impl RowCx<'_> {
                 out,
             } => {
                 let (x, o, base) = (self.reg(x), self.reg(out), self.base(src));
-                for l in (self.lo..self.hi).filter(|&l| on(l)) {
+                for_lanes!(self, lanes, |l| {
                     // SAFETY: a position inside `1..=n` lies in the source;
                     // anything else resolves through the spec.
                     unsafe {
@@ -1491,7 +1553,7 @@ impl RowCx<'_> {
                             gather_one(&gathers[spec as usize], base, &[v]).ok_or(Abort::Fault)?
                         };
                     }
-                }
+                });
             }
             BlockOp::Gather2 {
                 src,
@@ -1503,7 +1565,7 @@ impl RowCx<'_> {
                 out,
             } => {
                 let (a, b, o, base) = (self.reg(a), self.reg(b), self.reg(out), self.base(src));
-                for l in (self.lo..self.hi).filter(|&l| on(l)) {
+                for_lanes!(self, lanes, |l| {
                     // SAFETY: as for `Gather1`.
                     unsafe {
                         let v = [*a.add(l), *b.add(l)];
@@ -1514,7 +1576,7 @@ impl RowCx<'_> {
                                     .ok_or(Abort::Fault)?,
                             };
                     }
-                }
+                });
             }
             BlockOp::Gather {
                 src,
@@ -1525,7 +1587,7 @@ impl RowCx<'_> {
             } => {
                 let (o, base) = (self.reg(out), self.base(src));
                 let n = n as usize;
-                for l in (self.lo..self.hi).filter(|&l| on(l)) {
+                for_lanes!(self, lanes, |l| {
                     let mut v = [0.0f64; 4];
                     for d in 0..n {
                         // SAFETY: as above.
@@ -1536,7 +1598,7 @@ impl RowCx<'_> {
                         *o.add(l) = gather_one(&gathers[spec as usize], base, &v[..n])
                             .ok_or(Abort::Fault)?
                     };
-                }
+                });
             }
             BlockOp::Count {
                 rel,
@@ -1553,10 +1615,10 @@ impl RowCx<'_> {
                 };
                 let bisect = count_bisects(win, sorted);
                 let (x, o) = (self.reg(x), self.reg(out));
-                for l in self.lo..self.hi {
+                for_lanes!(self, lanes, |l| {
                     // SAFETY: as above.
                     unsafe { *o.add(l) = count_one(rel, win, bisect, *x.add(l)) };
-                }
+                });
             }
         }
         Ok(())
@@ -1570,13 +1632,9 @@ impl RowCx<'_> {
     ///
     /// # Safety
     /// As for [`Self::exec`].
-    unsafe fn call(&self, rc: &RowCall, mask: Option<*const bool>) -> Result<(), Abort> {
+    unsafe fn call(&self, rc: &RowCall, lanes: Option<&[usize]>) -> Result<(), Abort> {
         let prog = self.prog;
         let env = self.env;
-        let on = |l: usize| -> bool {
-            // SAFETY: a mask holds `w` lanes.
-            mask.is_none_or(|m| unsafe { *m.add(l) })
-        };
         let Instr::Call { call, .. } = &prog.instrs[rc.pc] else {
             unreachable!("a row call is a call")
         };
@@ -1585,7 +1643,7 @@ impl RowCx<'_> {
         let mut ff = take_frames(prog, rc.pc, &mut funcs);
         ff.args.clear();
         let o = self.reg(rc.out);
-        for l in (self.lo..self.hi).filter(|&l| on(l)) {
+        for_lanes!(self, lanes, |l| {
             for a in &spec.arrays {
                 ff.args.arrays.push(src_base(a, env, self.slab).0);
             }
@@ -1595,28 +1653,28 @@ impl RowCx<'_> {
             }
             ff.args.targets.push(o.wrapping_add(l));
             ff.args.n += 1;
-        }
-        let mut faulted = false;
-        if ff.args.n > 0 {
-            let _p =
-                (rc.prec != crate::precision::active()).then(|| crate::precision::enter(rc.prec));
-            let scope = crate::simulate_array::eval::FaultScope::enter();
-            // SAFETY: the array arguments are sources the body does not
-            // write, and each target is this call's register at its lane.
-            let direct = unsafe { run_frames(&mut ff, env.t, env.forcing, env.declared) };
-            faulted = scope.take().is_some();
-            drop(scope);
-            if !direct {
-                for (k, l) in (self.lo..self.hi).filter(|&l| on(l)).enumerate() {
-                    // SAFETY: frame `k`'s result is one value.
-                    unsafe { *o.add(l) = *ff.result(k) };
-                }
-            }
-        }
-        funcs[func_of(prog, rc.pc)] = Some(ff);
+        });
+        let _p = (rc.prec != crate::precision::active()).then(|| crate::precision::enter(rc.prec));
+        let scope = crate::simulate_array::eval::FaultScope::enter();
+        // SAFETY: the array arguments are sources the body does not
+        // write, and each target is this call's register at its lane.
+        let direct = unsafe { run_frames(&mut ff, env.t, env.forcing, env.declared, false) };
+        let faulted = scope.take().is_some();
+        drop(scope);
         if faulted {
+            // Priming can fault before the first frame runs. Drop this
+            // context and its nested calls so scalar replay primes them.
             return Err(Abort::Fault);
         }
+        if !direct {
+            let mut k = 0;
+            for_lanes!(self, lanes, |l| {
+                // SAFETY: frame `k`'s result is one value.
+                unsafe { *o.add(l) = *ff.result(k) };
+                k += 1;
+            });
+        }
+        funcs[func_of(prog, rc.pc)] = Some(ff);
         Ok(())
     }
 
@@ -1624,7 +1682,7 @@ impl RowCx<'_> {
     ///
     /// # Safety
     /// As for [`Self::exec`].
-    unsafe fn read(&self, rd: &RowRead, mask: Option<*const bool>) -> Result<(), Abort> {
+    unsafe fn read(&self, rd: &RowRead, lanes: Option<&[usize]>) -> Result<(), Abort> {
         let rs = self.rs;
         let ptr: *const f64 = match rd.src {
             SrcRef::Slot(s) => self.slab.slot(s),
@@ -1635,11 +1693,7 @@ impl RowCx<'_> {
         let nd = rd.subs.len();
         let nl = rs.n_lane;
         let mut raw: SmallVec<[i64; 4]> = SmallVec::from_elem(0, nd);
-        for l in self.lo..self.hi {
-            // SAFETY: a mask holds `w` lanes.
-            if mask.is_some_and(|m| unsafe { !*m.add(l) }) {
-                continue;
-            }
+        for_lanes!(self, lanes, |l| {
             for (d, &r) in rd.subs.iter().enumerate() {
                 // SAFETY: registers hold `w` lanes each.
                 raw[d] = subscript_of(unsafe { *self.reg(r).add(l) });
@@ -1709,7 +1763,7 @@ impl RowCx<'_> {
             };
             // SAFETY: registers hold `w` lanes each.
             unsafe { *o.add(l) = v };
-        }
+        });
         Ok(())
     }
 }

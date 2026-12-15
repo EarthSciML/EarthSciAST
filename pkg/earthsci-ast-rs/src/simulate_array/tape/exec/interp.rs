@@ -45,6 +45,10 @@ pub(super) fn run_range(
 ) {
     // The call's split width (see `par`), for the copies and lanes below.
     let call_split = call_ways(exec);
+    #[cfg(not(target_arch = "wasm32"))]
+    let row_threads = exec.scratch.fscratch.workers.threads;
+    #[cfg(target_arch = "wasm32")]
+    let row_threads = 1;
     let TapeExec {
         slab: slab_vec,
         slot_off,
@@ -127,7 +131,6 @@ pub(super) fn run_range(
                         // and this thread alone runs the loop.
                         let r = unsafe {
                             rows.run(
-                                prog,
                                 slot_off,
                                 *layout,
                                 *spc,
@@ -135,6 +138,7 @@ pub(super) fn run_range(
                                 slab,
                                 cell[sw.axis as usize],
                                 &mut scratch.funcs,
+                                row_threads,
                             )
                         };
                         match r {
@@ -266,7 +270,6 @@ pub(super) fn run_range(
             // thread alone runs the loop.
             match unsafe {
                 rows.run(
-                    prog,
                     slot_off,
                     *layout,
                     pc,
@@ -274,6 +277,7 @@ pub(super) fn run_range(
                     slab,
                     0,
                     &mut scratch.funcs,
+                    row_threads,
                 )
             } {
                 rows::Outcome::Done => {
@@ -1310,7 +1314,7 @@ pub(super) unsafe fn exec_calls(
         ff.args
             .push(&prog.tables.calls[call_of(ins) as usize], env, slab, target);
     }
-    if unsafe { run_frames(&mut ff, env.t, env.forcing, env.declared) } {
+    if unsafe { run_frames(&mut ff, env.t, env.forcing, env.declared, true) } {
         funcs[func_of(prog, pc)] = Some(ff);
         return;
     }
@@ -1395,6 +1399,9 @@ impl super::FrameArgs {
 /// each frame's result straight into its target
 /// ([`super::FuncFrames::direct`]); otherwise [`super::FuncFrames::result`] is
 /// each frame's result, for the caller to copy.
+/// A speculative row passes `replay_faults = false` so any fault,
+/// including one from priming a nested call, reaches the row's fault scope.
+/// The caller then replays the sweep in cell order.
 ///
 /// # Safety
 /// The array arguments must stay live and unwritten while it runs, and the
@@ -1404,6 +1411,7 @@ pub(super) unsafe fn run_frames(
     t: f64,
     forcing: super::ForcingView,
     declared: &HashSet<String>,
+    replay_faults: bool,
 ) -> bool {
     let super::FuncFrames {
         ctx,
@@ -1472,7 +1480,8 @@ pub(super) unsafe fn run_frames(
     // What the frames latch, apart from the caller's latch: run one
     // instruction at a time across the frames, a later frame can fault
     // before an earlier one, so on a fault the frames run again one by one.
-    let faults = (*can_fault && n > 1).then(crate::simulate_array::eval::FaultScope::enter);
+    let faults =
+        (replay_faults && *can_fault && n > 1).then(crate::simulate_array::eval::FaultScope::enter);
     let slots = &prog.tables.slots;
     // The decoded scalar code serves every frame: they share one layout.
     exec.scalar.ensure(prog, &exec.slot_off, exec.layout);
@@ -1525,7 +1534,17 @@ pub(super) unsafe fn run_frames(
                     slot_off,
                     slots,
                 };
-                unsafe { exec_calls_frames(prog, pc, len, &envs, frames, &mut scratch.funcs) };
+                unsafe {
+                    exec_calls_frames(
+                        prog,
+                        pc,
+                        len,
+                        &envs,
+                        frames,
+                        &mut scratch.funcs,
+                        replay_faults,
+                    )
+                };
                 pc += len;
                 continue;
             }
@@ -1691,6 +1710,7 @@ unsafe fn exec_calls_frames(
     envs: &FrameEnvs,
     mut frames: Frames,
     funcs: &mut Vec<Option<Box<super::FuncFrames>>>,
+    replay_faults: bool,
 ) {
     let calls = &prog.instrs[pc..pc + len];
     let mut ff = take_frames(prog, pc, funcs);
@@ -1705,7 +1725,7 @@ unsafe fn exec_calls_frames(
         }
     }
     let env0 = &envs.base;
-    if unsafe { run_frames(&mut ff, env0.t, env0.forcing, env0.declared) } {
+    if unsafe { run_frames(&mut ff, env0.t, env0.forcing, env0.declared, replay_faults) } {
         funcs[func_of(prog, pc)] = Some(ff);
         return;
     }
