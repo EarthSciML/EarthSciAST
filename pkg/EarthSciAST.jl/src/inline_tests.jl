@@ -211,9 +211,11 @@ end
 # An unscoped assertion whose variable has no exact match in the component
 # under test, as a state or as an observed, is refused; a same-named variable
 # of another component is named as a candidate, never read.
-function _refuse_unmatched_assertion(var_map, a, owner::AbstractString, loc::AbstractString, kind::String)
+function _refuse_unmatched_assertion(
+        var_map, variable::AbstractString, owner::AbstractString, loc::AbstractString, kind::String
+    )
     cands = _assertion_candidates(var_map, loc)
-    msg = "$kind '$(a.variable)' not found in component '$owner'"
+    msg = "$kind '$variable' not found in component '$owner'"
     isempty(cands) || (
         msg *= "; a variable of that name exists in another component: " *
             join(cands, ", ") * " (scope the assertion to read it)"
@@ -683,21 +685,9 @@ function _evaluate_assertion(
     # fallbacks that serve an unscoped assertion would reach a same-named row
     # of another component.
     scoped = owner != String(mname)
-    function observed(variable)
-        if sim isa _SampledStates && sim.parameters_changed && ti > 1
-            throw(
-                InlineTestError(
-                    "cannot evaluate observed '$variable' at t=$(a.time): EarthSciIntegrator changed " *
-                        "run parameters through a scheduled map and did not save parameter samples"
-                )
-            )
-        end
-        forcing_time === nothing || _seek_test_forcing!(problem, Float64(sim.t[ti]), forcing_time)
-        return _assertion_observed(
-            problem, insp, eval_file, owner, variable, ctx, state, Float64(sim.t[ti]), var_map;
-            current_forcing = forcing_time !== nothing
-        )
-    end
+    observed(variable) = _sample_observed(
+        sim, ti, problem, insp, eval_file, owner, variable, var_map; ctx, forcing_time
+    )
 
     if a.coords === nothing && a.reduce === nothing
         slot = scoped ? _scoped_scalar_slot(var_map, owner, loc, renames) :
@@ -720,7 +710,7 @@ function _evaluate_assertion(
             # build gave a variable declared without one (esm-spec §4.3.4).
             elem = _parse_cell_key(loc)
             elem === nothing || (obs = observed(first(elem)))
-            obs === nothing && _refuse_unmatched_assertion(var_map, a, owner, loc, "scalar state")
+            obs === nothing && _refuse_unmatched_assertion(var_map, a.variable, owner, loc, "scalar state")
             field, cell_tuples = obs
             pos = findfirst(==(last(elem)), cell_tuples)
             pos === nothing && throw(
@@ -757,22 +747,9 @@ function _evaluate_assertion(
         coords_target = _coords_cell(a.coords, shape, eval_file.index_sets)
     end
 
-    cells = scoped ? _scoped_state_cells(var_map, owner, loc) :
-        _state_cells(var_map, loc, owner)
-    local field::Vector{Float64}, cell_tuples::Vector{Vector{Int}}
-    if !isempty(cells)
-        field = Float64[state[slot] for (_, slot) in cells]
-        cell_tuples = [c for (c, _) in cells]
-    else
-        # No ODE slots: an ARRAY OBSERVED asserted directly (§6.6.5). The
-        # trajectory sample at this time is put in scope alongside the build's
-        # constants and parameters, so a STATE-DEPENDENT observed evaluates at
-        # the state the solver had; a state-free one never reads those names and
-        # is unaffected.
-        obs = observed(loc)
-        obs === nothing && _refuse_unmatched_assertion(var_map, a, owner, loc, "array state")
-        field, cell_tuples = obs
-    end
+    field, cell_tuples = _sample_field(
+        sim, ti, problem, insp, eval_file, mname, owner, loc, var_map, a.variable; ctx, forcing_time
+    )
 
     if coords_target !== nothing
         pos = findfirst(==(coords_target), cell_tuples)
@@ -854,6 +831,47 @@ function _evaluate_assertion(
     return field_reduce(a.reduce, field; reference = ref)
 end
 
+# The observed `loc` of the component at `owner` at saved sample `ti` of
+# `sim`, as `(values, cells)` in row-major cell order, or `nothing` when it is
+# not an observed of that component (`_assertion_observed`). The live forcing
+# is first moved to that sample's time.
+function _sample_observed(
+        sim, ti, problem, insp, eval_file, owner, loc, var_map; ctx = nothing, forcing_time = nothing
+    )
+    if sim isa _SampledStates && sim.parameters_changed && ti > 1
+        throw(
+            InlineTestError(
+                "cannot evaluate observed '$loc' at t=$(sim.t[ti]): EarthSciIntegrator changed " *
+                    "run parameters through a scheduled map and did not save parameter samples"
+            )
+        )
+    end
+    forcing_time === nothing || _seek_test_forcing!(problem, Float64(sim.t[ti]), forcing_time)
+    return _assertion_observed(
+        problem, insp, eval_file, owner, loc, ctx, sim.u[ti], Float64(sim.t[ti]), var_map;
+        current_forcing = forcing_time !== nothing
+    )
+end
+
+# The whole field of `loc` of the component at `owner` (resolved from
+# `variable` by `_resolve_asserted_name` against `mname`) at saved sample `ti`
+# of `sim`, as `(values, cells)` sorted by cell: an array state's elements, or
+# else an ARRAY OBSERVED (§6.6.5). The trajectory sample is put in scope
+# alongside the build's constants and parameters, so a STATE-DEPENDENT observed
+# evaluates at the state the solver had; a state-free one never reads those
+# names and is unaffected.
+function _sample_field(
+        sim, ti, problem, insp, eval_file, mname, owner, loc, var_map, variable;
+        ctx = nothing, forcing_time = nothing
+    )
+    cells = owner != String(mname) ? _scoped_state_cells(var_map, owner, loc) :
+        _state_cells(var_map, loc, owner)
+    isempty(cells) || return Float64[sim.u[ti][slot] for (_, slot) in cells], [c for (c, _) in cells]
+    obs = _sample_observed(sim, ti, problem, insp, eval_file, owner, loc, var_map; ctx, forcing_time)
+    obs === nothing && _refuse_unmatched_assertion(var_map, variable, owner, loc, "array state")
+    return obs
+end
+
 # The observed `loc` of the component at `owner`, at the sampled `state` and
 # time, as `(values, cells)` in row-major cell order, or `nothing` when it is
 # not an observed of that component. A compiler that built its own program
@@ -926,8 +944,8 @@ struct SimulateTestEngine
     mname::String
     resolved_base::String
     alg::Any
-    reltol::Float64
-    abstol::Float64
+    reltol::Union{Nothing, Float64}
+    abstol::Union{Nothing, Float64}
     # Caller-supplied SEEDS from an `InlineTestOptions` (empty when there is
     # none). They sit BENEATH each test's own maps — see `_engine_setup`.
     seed_p::AbstractDict
@@ -1067,8 +1085,10 @@ struct _InlineTestSolve
     problem::EsmProblem
     # The sorted, deduplicated assertion times.
     saveat::Vector{Float64}
-    reltol::Float64
-    abstol::Float64
+    # Integration tolerances; `nothing` leaves a default plan at the planner's
+    # own (an analysis has no tolerance field).
+    reltol::Union{Nothing, Float64}
+    abstol::Union{Nothing, Float64}
     # The document as loaded, and the path it was loaded from (`nothing` for
     # an in-memory `EsmFile`).
     file::EsmFile
@@ -1080,6 +1100,9 @@ struct _InlineTestSolve
     parameter_overrides::AbstractDict
     initial_conditions::AbstractDict
     base_path::String
+    # Plans shared between the runs of one analysis (`_RunPlans`), or
+    # `nothing`: each test plans its own run.
+    plans::Any
 end
 
 _integrate_test(alg, r::_InlineTestSolve) = _solve_problem(
@@ -1286,9 +1309,18 @@ function _seek_test_forcing!(prob::EsmProblem, t::Float64, forcing_time)
     return nothing
 end
 
-function _engine_setup(e::SimulateTestEngine, t)
-    times = sort!(unique(Float64[a.time for a in t.assertions]))
+# Build and run test `t`'s problem, sampled at `times`. An analysis run
+# (`analysis = true`) is integrated even when it has no states, and shares the
+# plans in `plans` with the other runs of its analysis.
+function _engine_setup(
+        e::SimulateTestEngine, t;
+        times = sort!(unique(Float64[a.time for a in t.assertions])),
+        analysis::Bool = false, plans = nothing
+    )
     local prob, sim, eval_file
+    # An analysis run that cannot be built or planned is an error for its
+    # whole analysis; only a run that integrates and fails is its own failure.
+    refuse(f::_EngineFailure) = analysis ? throw(InlineTestError(f.message, something(f.code, ""))) : f
     try
         p = _seeded_overrides(e.seed_p, t.parameter_overrides)
         u0 = _seeded_overrides(e.seed_u0, t.initial_conditions)
@@ -1301,12 +1333,12 @@ function _engine_setup(e::SimulateTestEngine, t)
                 _ephemeral_injected_document(target, e.input, e.mname, t.expression_template_imports)
         else
             target = _resolve_test_target(e.file, e.input, e.mname, t, e.resolved_base)
-            target isa _EngineFailure && return target
+            target isa _EngineFailure && return refuse(target)
             if providers !== nothing && !isempty(providers)
                 providers = _prebound_test_providers(target, providers, t.time_span.start)
                 input = target
             elseif target === e.file
-                e.prep isa _EngineFailure && return e.prep
+                e.prep isa _EngineFailure && return refuse(e.prep)
                 input = e.prep
             else
                 input = target
@@ -1351,7 +1383,7 @@ function _engine_setup(e::SimulateTestEngine, t)
         # says the time "must lie in `[time_span.start, time_span.end]`" and a
         # static evaluation is the one path with no boundary of its own
         # (`_static_evaluation_times`).
-        sim = isempty(prob.u0) ?
+        sim = isempty(prob.u0) && !analysis ?
             _static_solution(
                 _static_evaluation_times(
                     times, t.time_span.start,
@@ -1363,11 +1395,11 @@ function _engine_setup(e::SimulateTestEngine, t)
                     prob, times, e.reltol, e.abstol, e.file,
                     e.input isa AbstractString ? String(e.input) : nothing,
                     e.mname, t, _overrides_or_empty(scoped_p),
-                    _overrides_or_empty(scoped_u0), e.resolved_base
+                    _overrides_or_empty(scoped_u0), e.resolved_base, plans
                 )
             )
     catch err
-        _is_resource_error(err) && rethrow()
+        (analysis || _is_resource_error(err)) && rethrow()
         return _EngineFailure("simulation failed: ", err)
     end
     # `retcode` is a SciML `ReturnCode` (§2.5.3); compare it by name so this

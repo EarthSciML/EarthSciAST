@@ -95,17 +95,17 @@
     }
   },
   "counts": {
-    "symbols": 1063,
+    "symbols": 1065,
     "note": "`by_binding` counts exported SPELLINGS (so alias pairs count twice); `symbols` counts canonical (name, kind) entries.",
     "by_binding": {
-      "julia": 375,
+      "julia": 378,
       "typescript": 242,
       "python": 273,
       "rust": 446,
       "go": 471
     },
     "by_tier": {
-      "extension": 750,
+      "extension": 752,
       "stable": 313
     }
   },
@@ -398,6 +398,7 @@
       "kind": "type",
       "tier": "extension",
       "bindings": {
+        "julia": "AnalysisResult",
         "rust": "AnalysisResult"
       }
     },
@@ -7479,19 +7480,19 @@
       }
     },
     {
-      "name": "run_analyses",
-      "kind": "function",
-      "tier": "extension",
-      "bindings": {
-        "rust": "run_analyses"
-      }
-    },
-    {
       "name": "run_esm_tests",
       "kind": "function",
       "tier": "extension",
       "bindings": {
         "julia": "run_esm_tests"
+      }
+    },
+    {
+      "name": "run_inline_analyses",
+      "kind": "function",
+      "tier": "extension",
+      "bindings": {
+        "julia": "run_inline_analyses"
       }
     },
     {
@@ -7517,6 +7518,14 @@
       "tier": "extension",
       "bindings": {
         "rust": "run_inline_tests_with_options"
+      }
+    },
+    {
+      "name": "run_analyses",
+      "kind": "function",
+      "tier": "extension",
+      "bindings": {
+        "rust": "run_analyses"
       }
     },
     {
@@ -9451,6 +9460,14 @@
       "tier": "extension",
       "bindings": {
         "go": "WithMetaparameters"
+      }
+    },
+    {
+      "name": "write_analysis_json",
+      "kind": "function",
+      "tier": "extension",
+      "bindings": {
+        "julia": "write_analysis_json"
       }
     },
     {

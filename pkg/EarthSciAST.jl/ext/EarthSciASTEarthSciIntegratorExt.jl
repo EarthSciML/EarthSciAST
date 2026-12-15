@@ -2,15 +2,15 @@
     EarthSciASTEarthSciIntegratorExt
 
 Runs [`run_inline_tests`](@ref) on EarthSciIntegrator when the caller passes
-`alg = EarthSciIntegratorAlg()`. Loaded when EarthSciIntegrator is in the
-session. EarthSciIntegrator itself depends on EarthSciAST, so this extension
-loads once both are.
+`alg = EarthSciIntegratorAlg()`, and [`run_inline_analyses`](@ref). Loaded when
+EarthSciIntegrator is in the session. EarthSciIntegrator itself depends on
+EarthSciAST, so this extension loads once both are.
 
-The runner builds each test's `EsmProblem` as it does for any `alg`, and asks
-this extension for the states at the assertion times
-(`EarthSciAST._integrate_test`). Everything else (observeds, `coords`,
-`reduce`, tolerances) is evaluated by the runner from those states, by the path
-a SciML solution's states take.
+The runner builds each test's (or analysis run's) `EsmProblem` as it does for
+any `alg`, and asks this extension for the states at the assertion times (an
+analysis's time grid) through `EarthSciAST._integrate_test`. Everything else
+(observeds, `coords`, `reduce`, tolerances, plot data) is evaluated by the
+runner from those states, by the path a SciML solution's states take.
 """
 module EarthSciASTEarthSciIntegratorExt
 
@@ -61,7 +61,7 @@ function EarthSciAST._earthsci_integrator_solve(::EarthSciIntegratorAlg, r::_Inl
             var = _variable_entry(raw, r.model_name, String(k))
             var === nothing || get(var, "default", nothing) !== nothing || (bake[String(k)] = v)
         end
-        run, pp = _planned_run(r, raw, bake, config, tspan, times, joinpath(work, "1"), scratch)
+        run, pp = _plan_for(r, raw, bake, config, tspan, times, joinpath(work, "1"), scratch)
         # A document with no operator to advance (every state has dx/dt = 0)
         # has no plan EarthSciIntegrator will run; each state keeps its
         # initial value, once checked to be right.
@@ -76,7 +76,7 @@ function EarthSciAST._earthsci_integrator_solve(::EarthSciIntegratorAlg, r::_Inl
             for k in unmatched
                 bake[k] = overrides[k]
             end
-            run, pp = _planned_run(r, raw, bake, config, tspan, times, joinpath(work, "2"), scratch)
+            run, pp = _plan_for(r, raw, bake, config, tspan, times, joinpath(work, "2"), scratch)
             run === nothing && return _constant_states(prob, times)
         end
         dofs = _state_dofs(prob, pp)
@@ -217,6 +217,24 @@ function _parameter_index(pnames, k::AbstractString)
     return length(hits) == 1 ? only(hits) : nothing
 end
 
+# The planned run of `_planned_run`. The runs of one analysis share a plan
+# (`r.plans`, an `EarthSciAST._RunPlans`) when they plan the same document
+# with the same values written in, under the same run configuration, interval
+# and output times: only the parameter vector and initial state differ, and
+# each run sets both before it runs. A shared plan lives in a directory of its
+# own until the analysis is done.
+function _plan_for(r::_InlineTestSolve, raw, bake, config, tspan, times, dir, scratch)
+    r.plans === nothing && return _planned_run(r, raw, bake, config, tspan, times, dir, scratch)
+    written = JSON3.write([[k, _row_major(v)] for (k, v) in sort!(collect(bake); by = first)])
+    key = (written, config === nothing ? nothing : config.path, tspan, times, r.reltol, r.abstol)
+    return get!(r.plans.entries, key) do
+        home = mktempdir()
+        files = String[]
+        push!(r.plans.cleanup, () -> (foreach(f -> rm(f; force = true), files); rm(home; recursive = true, force = true)))
+        _planned_run(r, raw, bake, config, tspan, times, joinpath(home, "plan"), files)
+    end
+end
+
 # Plan and build the run of test `r` over `tspan` in `dir`, writing the
 # overrides `bake` into a temporary copy of the document when there are any
 # or the test or its sanitized run config needs a document of its own.
@@ -334,9 +352,9 @@ end
 
 # The plan of a document with no `solver.external`, Rust's: one adaptive leaf
 # over every operator, or one `coupled` node when some operator is algebraic,
-# at the runner's integration tolerances. Discover operators through the
-# planner's first passes because an automatic schedule refuses algebraic
-# operators. No full plan is needed when there are no operators.
+# at the runner's integration tolerances (the planner's when it has none).
+# Discover operators through the planner's first passes because an automatic
+# schedule refuses algebraic operators. No full plan is needed when there are no operators.
 function _default_plan(r::_InlineTestSolve, model, tspan, dir)
     config(schedule) = Dict{String, Any}(
         "esm_integrator" => string(ESI.SPEC_VERSION), "model" => model,
@@ -355,10 +373,11 @@ function _default_plan(r::_InlineTestSolve, model, tspan, dir)
     isempty(ops) && return nothing
     coupled = any(ESI.is_algebraic, values(ops))
     node = Dict{String, Any}(
-        (coupled ? "coupled" : "leaf") => sort!(collect(String, keys(ops))),
-        "alg" => "auto",
-        "control" => Dict{String, Any}("reltol" => r.reltol, "abstol" => r.abstol)
+        (coupled ? "coupled" : "leaf") => sort!(collect(String, keys(ops))), "alg" => "auto"
     )
+    # Tolerances the runner leaves unset are the planner's own.
+    control = Dict{String, Any}(k => v for (k, v) in ("reltol" => r.reltol, "abstol" => r.abstol) if v !== nothing)
+    isempty(control) || (node["control"] = control)
     path = joinpath(dir, "test.run.json")
     try
         return ESI.plan(_write_json(path, config(node)); tspan)
