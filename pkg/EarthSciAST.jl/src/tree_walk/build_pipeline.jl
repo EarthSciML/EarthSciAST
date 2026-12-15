@@ -115,7 +115,7 @@ function _build_lower_and_classify(
         end
     end
     gated_geom_vars = _move_geometry_inline_vars!(
-        geom_inline_vars, array_inline_vars, equations
+        geom_inline_vars, array_inline_vars, equations, graph, model.initialization_equations
     )
 
     # ---- const-op array observeds (in-file polygon rings / source fields) ----

@@ -35,7 +35,7 @@ const ESM = EarthSciAST
                 vals = [argval(r.sym) + 0.25 * (i - 1) for i in 1:n]
                 r.spec.shape === :select && (vals[1] = 1.0)
                 want = ESM._scalar_op(r.sym, vals)
-                got = Core.eval(ESM, ESM._op_expr(r.spec, Any[v for v in vals]))
+                got = Core.eval(ESM, ESM._op_expr(ESM._CGFunction(typemax(Int)), r.spec, Any[v for v in vals]))
                 @testset "$(r.name)/$n" begin
                     @test isequal(got, want)
                 end

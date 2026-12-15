@@ -206,3 +206,21 @@ end
     # Four times the chain lowers at most about four times the nodes.
     @test work[8] <= 4.5 * work[2]
 end
+
+@testset "guarded regrid observeds are evaluated only at selected cells" begin
+    doc = _pds_regrid_chain_doc(2)
+    eqs = doc["models"]["M"]["equations"]
+    g1 = only(eq["rhs"] for eq in eqs if eq["lhs"] == "G1")
+    arg = jop("+", jidx("u", "j"), jidx("F_tgt", "j"))
+    g1["expr"] = jop("sqrt", arg)
+    eqs[end]["rhs"]["expr"] = jop("ifelse", jop(">=", arg, 0.0), jidx("G2", "j"), -1.0)
+
+    function tendency(compiler)
+        param_arrays = Dict{String, Any}("M.F" => [-4.0, -4.0, 16.0])
+        prob = PDS.esm_problem(doc, (0.0, 1.0); compiler, param_arrays)
+        return rhs_du(prob.f!, prob.u0, prob.p, 0.5)
+    end
+    expected = tendency(:interpreter)
+    @test sort(expected) == [0.0, 0.0, 1.0]
+    @test bitsame(tendency(:native), expected)
+end

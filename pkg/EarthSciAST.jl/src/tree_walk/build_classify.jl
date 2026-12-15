@@ -162,8 +162,8 @@ end
 # the regrid: a derivative document's cotangent of a column sum, read inside a
 # scalar reduction over the grid, unrolled that column sum into the
 # reduction's loop body at every point, a generated function too large for
-# Julia to infer in reasonable time. The fill evaluates the same expression at
-# the same cells, so every value is unchanged.
+# Julia to infer in reasonable time. Observeds reached through lazy branches
+# stay inline so a fill cannot evaluate cells that their readers skip.
 #
 # A GATED one (its definition holds a `join` or `filter` aggregate, as the
 # `conservative_overlap_apply_gated` regrid over a live source field does)
@@ -184,15 +184,46 @@ end
 
 function _move_geometry_inline_vars!(
         geom_inline_vars::Set{String}, array_inline_vars::Set{String},
-        equations::Vector{Equation}
+        equations::Vector{Equation}, graph::_DefGraph, initialization_equations
     )
     gated = Set{String}()
     (isempty(geom_inline_vars) || _array_obs_inline_forced()) && return gated
+    guarded = Set{String}()
+    names = Set(keys(graph.defs))
+    seen = _ObsSeen()
+    mark(e) = _obs_mark_refs!(e, names, guarded, seen)
+    visited = IdDict{OpExpr, Nothing}()
+    for eq in Iterators.flatten((equations, initialization_equations))
+        _foreach_subexpr_once(eq.rhs, visited) do e
+            e isa OpExpr || return
+            for (i, arg) in enumerate(e.args)
+                _op_arg_conditional(e.op, i) && mark(arg)
+            end
+            if e.expr_body !== nothing &&
+                    (e.filter !== nothing || e.join !== nothing || e.join_gates !== nothing)
+                mark(e.expr_body)
+            end
+            e.values === nothing || foreach(mark, e.values)
+        end
+    end
+    # A dependency of a guarded observed can also be reached under the guard.
+    frontier = collect(guarded)
+    while !isempty(frontier)
+        for name in graph.reads[pop!(frontier)]
+            (name in names && !(name in guarded)) || continue
+            push!(guarded, name)
+            push!(frontier, name)
+        end
+    end
     for eq in equations
         eq.lhs isa VarExpr || continue
         name = (eq.lhs::VarExpr).name
         name in geom_inline_vars || continue
-        _has_gated_aggregate(eq.rhs) && push!(gated, name)
+        if _has_gated_aggregate(eq.rhs)
+            push!(gated, name)
+        elseif name in guarded
+            continue
+        end
         delete!(geom_inline_vars, name)
         push!(array_inline_vars, name)
     end

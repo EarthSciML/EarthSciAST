@@ -685,7 +685,7 @@ function _cg_emit(ctx::_CGFunction, kc::_CGUnitCtx, nd::_Node)
         for c in ch
             push!(exprs, _cg_emit(ctx, kc, c))
         end
-        return _cg_foldl(_cg_oplus_fn(nd.op), exprs)
+        return _cg_foldl(ctx, _cg_oplus_fn(nd.op), exprs)
     elseif k === _NK_CACHED
         v = get(kc.locals, nd.idx, nothing)
         v === nothing || return v
@@ -735,6 +735,7 @@ end
 # Plan the items of every class: local mode (one item) when a member's code
 # fits the cap, otherwise statements packed into items of at most `cap` nodes
 # each. Sizes are of the EMITTED code, `emitted(class, stmts, cachemode)`: the
+# whole item in local mode, or the individual statement costs in cache mode. The
 # cap bounds what Julia infers in one function, and a unit's node trees say
 # little about that (a contraction loop is one tree node and a `let`/`for`
 # nest of a dozen emitted ones), so a class planned on its tree size could
@@ -759,8 +760,7 @@ function _sc_items(classes::Vector{_ScClass}, units::Vector{_ScUnit}, cap::Int, 
         end
         cachemode[ci] = true
         a = 1; cost = 0
-        for i in 1:nst
-            c = emitted(ci, i:i, true)
+        for (i, c) in enumerate(emitted(ci, 1:nst, true))
             if i > a && cost + c > cap
                 push!(items, _ScItem(ci, a:(i - 1), cost))
                 a = i; cost = 0
@@ -792,6 +792,7 @@ end
 # in a cadence tier, or when an array kernel reads it. Otherwise its hole is
 # never emitted, and it takes no table column.
 function _sc_layout(C::_ScClass, cachemode::Bool, alwaysstore::Bool, ext::Set{Int})
+    _count!(:scalar_class_layout)
     M = length(C.members)
     ni, nf = C.nih, C.nfh
     ibake = fill(true, ni); icol = zeros(Int, ni)
@@ -867,7 +868,7 @@ end
 function _sc_emit_item!(
         ctx::_CGFunction, it::_ScItem, C::_ScClass, L::_ScLayout,
         U::_ScUnit, cachemode::Bool, S::_ScSigCtx, rhs_list, prelude,
-        ext::Set{Int}, alwaysstore::Bool
+        ext::Set{Int}, alwaysstore::Bool; statement_costs::Bool = false
     )
     # Re-walk the representative to number its holes by node, once per class
     # (a class in cache mode is emitted as several items).
@@ -985,7 +986,7 @@ function _sc_emit_item!(
     L.nfcol > 0 && push!(binds, :(local $ftv = $(_cg_tab!(ctx, L.ftab))))
     append!(binds, obinds)
     mexpr = M == 1 ? 1 : _cg_geo!(ctx, M)
-    return quote
+    loop = quote
         let
             $(binds...)
             local $abv = _chunk_ordinals($mexpr, _cgci, _cgnc)
@@ -998,6 +999,19 @@ function _sc_emit_item!(
             end
         end
     end
+    statement_costs || return loop
+    # Charge each statement for a standalone loop and just the state columns
+    # it reads. Summing these costs keeps the conservative packing bound.
+    costs = _cg_expr_size.(body)
+    read_cost = isempty(pre) ? 0 : _cg_expr_size(first(pre))
+    overhead = _cg_expr_size(loop) - sum(costs) - length(pre) * read_cost
+    prefetched = Set(values(prefetch))
+    for (i, stmt) in enumerate(body)
+        empty!(used)
+        _cg_collect_syms!(used, stmt)
+        costs[i] += overhead + read_cost * count(in(prefetched), used)
+    end
+    return costs
 end
 
 # One generated function over a run of items.
@@ -1097,30 +1111,34 @@ function _sc_program(
         end
     end
     S = _ScSigCtx(cache, Dict{Symbol, Int}(), IdDict{Any, Int}())
-    # An item's emitted size: the item emitted alone into a scratch function.
+    layouts = Vector{_ScLayout}(undef, length(classes))
+    # Emit the representative once in each mode tried. Reuse the chosen
+    # layout for the generated functions.
     # A class past the budget is never emitted, and one that declines is
     # found and dropped when its run is emitted, so both keep their estimate.
     emitted(ci, stmts, cm) = begin
         C = classes[ci]
-        ok[ci] || return C.nodes
+        estimate() = cm ? fill(C.nodes, length(stmts)) : C.nodes
+        ok[ci] || return estimate()
+        layouts[ci] = _sc_layout(C, cm, alwaysstore, ext)
         try
-            _cg_expr_size(
-                _sc_emit_item!(
-                    _CGFunction(typemax(Int), nothing), _ScItem(ci, stmts, 0), C,
-                    _sc_layout(C, cm, alwaysstore, ext), units[C.rep], cm, S,
-                    rhs_list, prelude, ext, alwaysstore
-                )
+            ex = _sc_emit_item!(
+                _CGFunction(typemax(Int), nothing), _ScItem(ci, stmts, 0), C,
+                layouts[ci], units[C.rep], cm, S,
+                rhs_list, prelude, ext, alwaysstore; statement_costs = cm
             )
+            cm ? ex : _cg_expr_size(ex)
         catch err
             err isa _Decline || rethrow()
-            C.nodes
+            estimate()
         end
     end
     items, cachemode = _sc_items(classes, units, cap, emitted)
-    layouts = _ScLayout[
-        _sc_layout(C, cachemode[ci], alwaysstore, ext)
-            for (ci, C) in enumerate(classes)
-    ]
+    for (ci, C) in enumerate(classes)
+        if ok[ci] && !isassigned(layouts, ci)
+            layouts[ci] = _sc_layout(C, cachemode[ci], alwaysstore, ext)
+        end
+    end
     # Pack items into generated functions of at most `cap` nodes (items keep
     # their order, which is the level order).
     gens = Any[]

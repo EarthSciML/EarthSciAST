@@ -348,15 +348,26 @@ end
     cap = 400
 
     # A long fold: each run of terms is one statement's value.
-    fold = ESM._cg_foldl(:+, Any[term(k) for k in 1:300])
+    ctx = ESM._CGFunction(typemax(Int))
+    fold = ESM._cg_foldl(ctx, :+, Any[term(k) for k in 1:300])
     @test fold.head === :let
     want = run(fold, Any[])
-    ctx = ESM._CGFunction(typemax(Int))
     out, sz = ESM._cg_partition!(ctx, deepcopy(fold), cap)
     @test sz <= cap
     @test !isempty(ctx.helpers)
     @test all(h -> ESM._cg_expr_size(h) <= 2cap, ctx.helpers)
     @test run(out, ctx.helpers) === want
+
+    # Each run fits alone. The later run spills as a whole, with the inner
+    # fold's local accumulator and a read of the outer accumulator.
+    ctx = ESM._CGFunction(typemax(Int))
+    n = ESM._CG_FOLD_NEST_MAX
+    inner = ESM._cg_foldl(ctx, :max, Any[1:(n + 1)...])
+    nested = ESM._cg_foldl(ctx, :+, Any[fill(:_cgx, n)..., inner])
+    out, sz = ESM._cg_partition!(ctx, deepcopy(nested), 300)
+    @test sz <= 300
+    @test length(ctx.helpers) == 1
+    @test run(out, ctx.helpers) === run(nested, Any[])
 
     # A reduction: the loop body's value moves, the accumulation stays.
     body = Expr(:call, :+, Any[:($(term(k)) * _cgk) for k in 1:40]...)

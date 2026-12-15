@@ -817,14 +817,14 @@ end
 # some 10^4 calls deep exhausts it ("out of gc handles"). The operations, their
 # operands and their order are the same, so are the values.
 const _CG_FOLD_NEST_MAX = 64
-function _cg_foldl(fnsym::Symbol, exprs::Vector{Any})
+function _cg_foldl(ctx::_CGFunction, fnsym::Symbol, exprs::Vector{Any})
     n = length(exprs)
     acc = exprs[1]
     if n > _CG_FOLD_NEST_MAX
         # One statement per run of `_CG_FOLD_NEST_MAX` terms, each a nested
         # chain on the running value: the depth stays bounded, and each run is
         # a value a split helper can compute (`_cg_partition!`).
-        v = :_cgfacc
+        v = _cg_name(ctx, "facc")
         stmts = Any[]
         a = 1
         while a <= n
@@ -905,7 +905,7 @@ function _cg_emit(ctx::_CGFunction, kc::_CGKernCtx, nd::_Node)
         end
         op = nd.op
         fnsym = _reducer_fnsym(op)
-        return _cg_foldl(fnsym, exprs)
+        return _cg_foldl(ctx, fnsym, exprs)
     elseif k === _NK_CALL
         return _cg_emit_call(ctx, kc, nd)
     elseif k === _NK_OP
@@ -1110,7 +1110,7 @@ function _cg_arg_gather(ctx::_CGFunction, kc::_CGCallCtx, nd::_Node)
         # A block array: its layout is the target's, its base the argument.
         sg = ref.target.blocks[ref.j]::_StateGather
         bs = kc.args[ref.target.baseidx[ref.j]]
-        off = _cg_foldl(:+, Any[:(unsafe_trunc(Int, $bs)), (:(($(subs[d]) - $(sg.lo[d])) * $(sg.strides[d])) for d in eachindex(ch))...])
+        off = _cg_foldl(ctx, :+, Any[:(unsafe_trunc(Int, $bs)), (:(($(subs[d]) - $(sg.lo[d])) * $(sg.strides[d])) for d in eachindex(ch))...])
         inner = :(@inbounds u[$off])
         for d in reverse(eachindex(ch))
             se = d == 1 ? _cg_emit(ctx, kc, ch[d]) : _cg_emit_region(ctx, kc, ch[d])
@@ -1122,7 +1122,7 @@ function _cg_arg_gather(ctx::_CGFunction, kc::_CGCallCtx, nd::_Node)
         return inner
     end
     if kind === :state
-        off = _cg_foldl(:+, Any[0, (:(($(subs[d]) - $A.lo[$d]) * $A.strides[$d]) for d in eachindex(ch))...])
+        off = _cg_foldl(ctx, :+, Any[0, (:(($(subs[d]) - $A.lo[$d]) * $A.strides[$d]) for d in eachindex(ch))...])
         inner = :(@inbounds u[_sg_slot($A, $off)])
         for d in reverse(eachindex(ch))
             se = d == 1 ? _cg_emit(ctx, kc, ch[d]) : _cg_emit_region(ctx, kc, ch[d])
@@ -1148,7 +1148,7 @@ function _cg_arg_gather(ctx::_CGFunction, kc::_CGCallCtx, nd::_Node)
                 :($(subs[d]) = _const_gather_sub($A, $d, _runtime_sub($se)))
         )
     end
-    off = _cg_foldl(:+, Any[1, (:(($(subs[d]) - 1) * $A.strides[$d]) for d in eachindex(ch))...])
+    off = _cg_foldl(ctx, :+, Any[1, (:(($(subs[d]) - 1) * $A.strides[$d]) for d in eachindex(ch))...])
     return Expr(:let, Expr(:block, binds...), Expr(:block, :(@inbounds $A.flat[$off])))
 end
 
@@ -1172,7 +1172,7 @@ function _cg_call_const_gather(ctx::_CGFunction, kc::_CGCallCtx, nd::_Node)
                 :($(subs[d]) = _const_gather_sub($A, $d, _runtime_sub($se)))
         )
     end
-    off = _cg_foldl(:+, Any[1, (:(($(subs[d]) - 1) * $A.strides[$d]) for d in eachindex(ch))...])
+    off = _cg_foldl(ctx, :+, Any[1, (:(($(subs[d]) - 1) * $A.strides[$d]) for d in eachindex(ch))...])
     return Expr(:let, Expr(:block, binds...), Expr(:block, :(@inbounds $A.flat[$off])))
 end
 
@@ -1343,14 +1343,14 @@ const _CG_INSTANCE_INLINE_MAX_NODES = 2000
 # computes what the walkers compute. `operands` holds one expression per operand,
 # with every conditionally evaluated operand (`_op_arg_conditional`) already
 # wrapped as a region of its own by the caller.
-function _op_expr(s::_OpSpec, operands::Vector{Any})
+function _op_expr(ctx::_CGFunction, s::_OpSpec, operands::Vector{Any})
     sh = s.shape
     n = length(operands)
     if sh === :fold
         n == 1 && return operands[1]
-        return _cg_foldl(_op_fnsym(s), operands)
+        return _cg_foldl(ctx, _op_fnsym(s), operands)
     elseif sh === :minmax
-        return _cg_foldl(_op_fnsym(s), operands)
+        return _cg_foldl(ctx, _op_fnsym(s), operands)
     elseif sh === :minus
         n == 1 && return :(-$(operands[1]))
         return :($(operands[1]) - $(operands[2]))
@@ -1394,7 +1394,7 @@ function _cg_emit_op(ctx::_CGFunction, kc, nd::_Node)
         _op_arg_conditional(op, j) ? _cg_emit_region(ctx, kc, c) : _cg_emit(ctx, kc, c)
             for (j, c) in enumerate(ch)
     ]
-    return _op_expr(s, operands)
+    return _op_expr(ctx, s, operands)
 end
 
 # ---- Invariant tier → prologue locals (mirrors `_fill_invariant!`) ----------

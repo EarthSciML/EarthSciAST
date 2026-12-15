@@ -223,7 +223,7 @@ function _cg_emit(ctx::_CGFunction, kc::_CGScalarCtx, nd::_Node)
         for c in ch
             push!(exprs, _cg_emit(ctx, kc, c))
         end
-        return _cg_foldl(fnsym, exprs)
+        return _cg_foldl(ctx, fnsym, exprs)
     elseif k === _NK_RAGGED_LOOP
         return _cg_ragged_loop(ctx, kc, nd)
     elseif k === _NK_CALL
@@ -946,7 +946,7 @@ function _cg_const_gather(ctx::_CGFunction, kc, nd::_Node)
     end
     return Expr(
         :let, Expr(:block, binds...),
-        Expr(:block, :($cgv.flat[$(_cg_foldl(:+, off))]))
+        Expr(:block, :($cgv.flat[$(_cg_foldl(ctx, :+, off))]))
     )
 end
 
@@ -1157,12 +1157,12 @@ function _cg_state_gather_dim(
             return _cg_uread(
                 side, :(
                     $(_cg_geo!(ctx, sg.run_base, (sg.slot_flat, :run))) +
-                        $(_cg_foldl(:+, off))
+                        $(_cg_foldl(ctx, :+, off))
                 )
             )
         end
         side = _cg_slot_side(ctx.space.nst, _cg_table_extent(ctx, sg.slot_flat)...)
-        return _cg_uread(side, :($sgv.slot_flat[$(_cg_foldl(:+, off)) + 1]))
+        return _cg_uread(side, :($sgv.slot_flat[$(_cg_foldl(ctx, :+, off)) + 1]))
     end
     sd = _cg_name(ctx, "sgs")
     lo = _cg_geo!(ctx, sg.lo[d], (sg.lo, d))
