@@ -271,7 +271,8 @@ function _build_partition_and_materialize(
     # The initialization system (esm-spec §11.4.3): classified and ordered
     # here; its explicit equations' seeds are resolved below with the
     # initialization equations, in dependency order.
-    ic_struct = _ic_system_structure(model, model.initialization_equations)
+    own_u0 = _range_initial_state(_range_spec_now())
+    ic_struct = own_u0 ? _ic_system_structure(model, model.initialization_equations) : _EMPTY_IC_SYSTEM
     seed_at = Int[i for (i, e) in enumerate(ic_struct.eqs) if e.seed !== nothing]
     ic_seeds = Equation[ic_struct.eqs[i].seed for i in seed_at]
     # A key column computed from scalar parameters folds their values into the
@@ -373,6 +374,14 @@ function _build_partition_and_materialize(
     # it at a start `t0` with the data-fed values there, and a `remake` that
     # moves the start runs it again.
     equations, scalar_ics, raw_field_ics = _split_ic_equations(equations, model)
+    if !own_u0
+        return _EquationPartition(
+            param_names, observed_names, state_var_names, param_scope,
+            geom_setup_arrays, derived_extents, equations,
+            discrete_defs, Dict{String, Float64}(), Tuple{String, ASTExpr}[],
+            nothing, nothing, _EMPTY_IC_SYSTEM
+        )
+    end
     ic_plan, ic_start, eq_ics, field_ics = _with_param_reads(param_reads) do
         plan = _ic_plan(
             model, scalar_ics, raw_field_ics;
@@ -733,31 +742,33 @@ function _build_compile_evaluator(
     # part refused or stripped, and its triangular part seeded in dependency
     # order against the state built so far. A caller's `u0` is part of the
     # state the seeds read, and a cell it names keeps its value.
-    ic_seeds, ic_stripped = _ic_system_finish(
-        parts.ic_system, model, layout.var_map, u0;
-        eq_ics = parts.eq_ics, field_ics = parts.field_ics,
-        initial_conditions = initial_conditions, caller_u0 = caller_u0,
-        index_sets = index_sets,
-        params = p === nothing ? Dict{String, Float64}() :
-            Dict{String, Float64}(String(k) => Float64(v) for (k, v) in pairs(p) if v isa Real)
-    )
-    products === nothing || (products.ic_stripped = ic_stripped)
-    caller_slots = _apply_caller_u0!(u0, layout.var_map, ic_seeds, caller_u0)
-    # An explicit `ic` among the seeds (`_ic_partial_faq`) reads the
-    # observeds of the start-of-run scope by name (`_ic_seed_scope`).
-    explicit_ics = Base.IdSet{Equation}(e.seed for e in parts.ic_system.eqs if e.explicit)
-    seeded = _seed_faq_init_u0!(
-        u0, ic_seeds, initial_conditions, state_scope, p;
-        skip_slots = caller_slots, t0 = ic_t0, ic_seeds = explicit_ics,
-        ic_scope = isempty(explicit_ics) ? state_scope :
-            _ic_seed_scope(state_scope, parts.ic_plan, parts.ic_start)
-    )
-    # The stripped implicit part's unknowns hold their starting points.
-    ic_stripped === nothing || products === nothing ||
-        filter!(s -> !(_slot_key(layout.var_map, s) in ic_stripped.unknowns), products.unvalued_slots)
-    # A cell an initialization equation set has a starting value.
-    products === nothing || isempty(seeded) ||
-        filter!(s -> !(s in seeded), products.unvalued_slots)
+    if _range_initial_state(_range_spec_now())
+        ic_seeds, ic_stripped = _ic_system_finish(
+            parts.ic_system, model, layout.var_map, u0;
+            eq_ics = parts.eq_ics, field_ics = parts.field_ics,
+            initial_conditions = initial_conditions, caller_u0 = caller_u0,
+            index_sets = index_sets,
+            params = p === nothing ? Dict{String, Float64}() :
+                Dict{String, Float64}(String(k) => Float64(v) for (k, v) in pairs(p) if v isa Real)
+        )
+        products === nothing || (products.ic_stripped = ic_stripped)
+        caller_slots = _apply_caller_u0!(u0, layout.var_map, ic_seeds, caller_u0)
+        # An explicit `ic` among the seeds (`_ic_partial_faq`) reads the
+        # observeds of the start-of-run scope by name (`_ic_seed_scope`).
+        explicit_ics = Base.IdSet{Equation}(e.seed for e in parts.ic_system.eqs if e.explicit)
+        seeded = _seed_faq_init_u0!(
+            u0, ic_seeds, initial_conditions, state_scope, p;
+            skip_slots = caller_slots, t0 = ic_t0, ic_seeds = explicit_ics,
+            ic_scope = isempty(explicit_ics) ? state_scope :
+                _ic_seed_scope(state_scope, parts.ic_plan, parts.ic_start)
+        )
+        # The stripped implicit part's unknowns hold their starting points.
+        ic_stripped === nothing || products === nothing ||
+            filter!(s -> !(_slot_key(layout.var_map, s) in ic_stripped.unknowns), products.unvalued_slots)
+        # A cell an initialization equation set has a starting value.
+        products === nothing || isempty(seeded) ||
+            filter!(s -> !(s in seeded), products.unvalued_slots)
+    end
 
     # The scalar observeds compiled once as named prelude slots
     # (`_plan_observed_slots`), each resolved in dependency order through the

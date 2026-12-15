@@ -1411,7 +1411,7 @@ function _rrt_lanes_vs_whole(
     return compared, differ
 end
 
-function _rrt_doc_of(name, sets, vars, eqs)
+function _rrt_doc_of(name, sets, vars, eqs; kwargs...)
     doc = Dict(
         "esm" => "2.0.0",
         "metadata" => Dict("name" => name, "authors" => ["test"]),
@@ -1420,7 +1420,7 @@ function _rrt_doc_of(name, sets, vars, eqs)
     )
     path = joinpath(mktempdir(), "$name.esm")
     write(path, EarthSciAST.JSON3.write(doc))
-    return esm_problem(path, (0.0, 1.0))
+    return esm_problem(path, (0.0, 1.0); kwargs...)
 end
 
 _rrt_lane_refusal(f) =
@@ -2293,4 +2293,55 @@ end
             @test compared == prod(sets[s] for s in shape) && differ == 0
         end
     end
+end
+
+@testset "lane builds skip initialization system seeds" begin
+    ix, op, faq = _rrt_ix, _rrt_op, _rrt_faq
+    sets = Dict("x" => 8)
+    field(e) = faq(["i"], Dict("i" => Dict("from" => "x")), e)
+    vars = Dict(
+        "u" => Dict("type" => "unknown", "units" => "1", "shape" => ["x"]),
+        "v" => merge(_rrt_st(["x"]), Dict("default" => 4.0))
+    )
+    eqs = Any[
+        Dict("lhs" => field(jD(ix(v, "i"))), "rhs" => field(op("-", ix(v, "i"))))
+            for v in ("u", "v")
+    ]
+    seed = field(op("sqrt", op("-", ix(op("ic", "v"), "i"), 1)))
+    push!(eqs, Dict("lhs" => op("ic", "u"), "rhs" => seed))
+    prob = _rrt_doc_of("lane_init_system", sets, vars, eqs)
+    @test all(prob.u0[prob.var_map["M.u[$i]"]] == sqrt(3.0) for i in 1:8)
+    shapes = Dict("M.u" => ["x"], "M.v" => ["x"])
+    @test _rrt_lanes_vs_whole(prob, :cells, ["x"], shapes, sets; chunk = 8) == (16, 0)
+end
+
+@testset "lane builds skip start-of-run observed fields" begin
+    ix, op, faq = _rrt_ix, _rrt_op, _rrt_faq
+    sets = Dict("x" => 8)
+    field(e) = faq(["i"], Dict("i" => Dict("from" => "x")), e)
+    vars = Dict(
+        "u" => _rrt_st(["x"]),
+        "initial_temperature" => Dict("type" => "unknown", "units" => "1", "shape" => ["x"]),
+        "forcing" => Dict("type" => "parameter", "units" => "1", "shape" => ["x"])
+    )
+    eqs = Any[
+        Dict("lhs" => field(jD(ix("u", "i"))), "rhs" => field(op("-", ix("u", "i")))),
+        Dict("lhs" => "initial_temperature", "rhs" => field(op("sqrt", ix("forcing", "i")))),
+        Dict("lhs" => op("ic", "u"), "rhs" => "initial_temperature"),
+    ]
+    forcing = fill(4.0, 8)
+    prob = _rrt_doc_of(
+        "lane_ic_field", sets, vars, eqs;
+        param_arrays = Dict("M.forcing" => forcing), program_build = true
+    )
+    @test prob.u0 == fill(2.0, 8)
+    valid_forcing = default_forcing_set(rhs_program(prob))
+    # A forcing refresh can make the start-only expression invalid before the
+    # lane build. Supply a valid sample when running the built program.
+    fill!(forcing, -1.0)
+    lp = lanes(rhs_program(prob), :cells, ["x"]; chunk = 4)
+    u = [1.0, 2.0, 3.0, 4.0]
+    du = similar(u)
+    rhs!(du, lp, rhs_workspace(lp), u, Float64[], prob.p, 0.75, valid_forcing, Int32[1 3 5 7], 4)
+    @test du == -u
 end
