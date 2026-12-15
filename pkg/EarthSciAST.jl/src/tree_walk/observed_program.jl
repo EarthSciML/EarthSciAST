@@ -280,14 +280,36 @@ function _build_observed_program_impl(ctx::_ObsProgramCtx, name::String)
     )
 end
 
-# A resolved overlap with no candidates never reads its term or filter.
 function _interpreter_observed_refs(def::ASTExpr)
-    if def isa OpExpr && def.join_gates !== nothing && any(
-            g -> isempty(g.codes_l) && g.candidates !== nothing && isempty(g.candidates), def.join_gates
-        )
-        return ()
+    refs = Set{String}()
+    _interpreter_observed_refs!(def, refs, IdDict{OpExpr, Nothing}())
+    return refs
+end
+
+function _interpreter_observed_refs!(e::ASTExpr, refs, seen)
+    if e isa VarExpr
+        push!(refs, e.name)
+        return nothing
     end
-    return _referenced_var_names(def)
+    (e isa OpExpr && !haskey(seen, e)) || return nothing
+    seen[e] = nothing
+    e.wrt === nothing || push!(refs, e.wrt)
+    # A resolved overlap with no candidates reads its range bounds but never
+    # evaluates its term or filter.
+    if e.join_gates !== nothing && any(
+            g -> isempty(g.codes_l) && g.candidates !== nothing && isempty(g.candidates), e.join_gates
+        )
+        e.ranges === nothing && return nothing
+        for bounds in values(e.ranges)
+            bounds isa AbstractVector || continue
+            for b in bounds
+                b isa ASTExpr && _interpreter_observed_refs!(b, refs, seen)
+            end
+        end
+    else
+        foreach_child(child -> _interpreter_observed_refs!(child, refs, seen), e)
+    end
+    return nothing
 end
 
 # Whether the observed `name`'s definition reaches a causal self-reference —
@@ -368,14 +390,14 @@ function _program_materialized_set(
         for n in seen
             haskey(defs, n) && _array_obs_structural_refs!(defs[n], producers, hits, sseen)
         end
-        # A state- or time-dependent recurrence subscript is a runtime gather.
+        # A recurrence subscript is a runtime gather from the sweep buffer.
         # Its other structural uses still need concrete values during the build.
-        dynamic = _state_time_observeds(defs, ctx.state_names, intersect(hits, recurrences))
-        if !isempty(dynamic)
-            setdiff!(hits, dynamic)
+        gather_recurrences = intersect(hits, recurrences)
+        if !isempty(gather_recurrences)
+            setdiff!(hits, gather_recurrences)
             sseen = _ObsSeen()
             for n in seen
-                _array_obs_structural_refs!(defs[n], dynamic, hits, sseen; runtime_subscripts = true)
+                _array_obs_structural_refs!(defs[n], gather_recurrences, hits, sseen; runtime_subscripts = true)
             end
         end
         setdiff!(out, hits)

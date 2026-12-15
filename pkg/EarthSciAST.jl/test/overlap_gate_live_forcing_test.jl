@@ -176,7 +176,7 @@ end
 _d(v) = Dict("op" => "D", "args" => [v], "wrt" => "t")
 _var(shape) = Dict("type" => "unknown", "units" => "1", "shape" => collect(shape), "default" => 0.0)
 
-function _regridded_recurrence(; column = false)
+function _regridded_recurrence(; column = false, reads_state = true)
     return _with_reader() do m, sets
         if column
             sets["lev"] = Dict("kind" => "interval", "size" => 2)
@@ -188,8 +188,9 @@ function _regridded_recurrence(; column = false)
         m["variables"]["R"] = _var(map(last, axes))
         lagged = _ix("R", idx[1:(end - 1)]..., jop("-", sweep, 1))
         lag = jop("ifelse", jop(">", sweep, 1), lagged, 0.0)
+        state = reads_state ? (_ix("u", idx...),) : ()
         m["equations"][end] = Dict(
-            "lhs" => "R", "rhs" => _faq(idx, axes, jop("+", _ix("u", idx...), _ix("F_tgt", "j"), lag))
+            "lhs" => "R", "rhs" => _faq(idx, axes, jop("+", state..., _ix("F_tgt", "j"), lag))
         )
         push!(m["equations"], Dict("lhs" => _d("u"), "rhs" => _faq(idx, axes, _ix("R", idx...))))
     end
@@ -215,11 +216,11 @@ end
     prob = EA.esm_problem(doc, (0.0, 1.0); compiler = :interpreter, program_build = true, param_arrays)
     u = [1.0, 3.0, 2.0, 4.0] # State slots are column-major.
     @test rhs_du(prob.f!, u, prob.p, 0.0) == [3.0, 6.0, 7.0, 13.0]
-    @test EA.observed_field(prob, "M.R"; u) == [3.0, 7.0, 6.0, 13.0]
+    @test EA.observed_field(prob, "M.R"; u) == [3.0 7.0; 6.0 13.0]
 end
 
-@testset "overlap gate: a diagnostic indexes a lookup with a recurrence" begin
-    doc = _regridded_recurrence()
+@testset "overlap gate: a diagnostic indexes a lookup with a recurrence (reads_state=$reads_state)" for reads_state in (true, false)
+    doc = _regridded_recurrence(; reads_state)
     doc["index_sets"]["lookup_cells"] = Dict("kind" => "interval", "size" => 8)
     m = doc["models"]["M"]
     m["variables"]["Q"] = _var(("tgt_cells",))
@@ -229,7 +230,11 @@ end
     push!(m["equations"], Dict("lhs" => "Q", "rhs" => _faq(("j",), ("j" => "tgt_cells",), lookup)))
     param_arrays = Dict{String, Any}("M.F" => [1.0, 4.0, 3.0])
     prob = EA.esm_problem(doc, (0.0, 1.0); compiler = :interpreter, param_arrays)
-    @test EA.observed_field(prob, "M.Q"; u = [1.0, 2.0]) == [30.0, 80.0]
+    if reads_state
+        @test EA.observed_field(prob, "M.Q"; u = [1.0, 2.0]) == [30.0, 80.0]
+    else
+        @test EA.observed_field(prob, "M.Q") == [20.0, 50.0]
+    end
 end
 
 @testset "overlap gate: a diagnostic on a disjoint grid needs no state" begin
@@ -237,14 +242,18 @@ end
     doc["index_sets"]["report_cells"] = Dict("kind" => "interval", "size" => 1)
     m = doc["models"]["M"]
     m["variables"]["Q"] = _var(("report_cells",))
+    m["variables"]["total"] = _var(())
     m["variables"]["report_poly"] = _var(("report_cells", "verts", "coord"))
     push!(m["equations"], Dict("lhs" => "report_poly", "rhs" => jconst([[[10, 0], [11, 0], [11, 1], [10, 1]]])))
     gate = Any[Dict("overlap" => Dict("src_env" => ["tgt_poly"], "tgt_env" => ["report_poly"], "eps" => 1.0e-9))]
     report = _faq(("r",), ("j" => "tgt_cells", "r" => "report_cells"), _ix("R", "j"); join = gate)
     push!(m["equations"], Dict("lhs" => "Q", "rhs" => report))
+    total = _faq((), ("j" => "tgt_cells", "r" => "report_cells"), _ix("R", "j"); join = gate)
+    push!(m["equations"], Dict("lhs" => "total", "rhs" => jop("+", 1.0, total)))
     param_arrays = Dict{String, Any}("M.F" => [1.0, 4.0, 3.0])
     prob = EA.esm_problem(doc, (0.0, 1.0); compiler = :interpreter, param_arrays)
     @test EA.observed_field(prob, "M.Q") == [0.0]
+    @test EA.observed_field(prob, "M.total") == 1.0
 end
 
 const _READERS = [

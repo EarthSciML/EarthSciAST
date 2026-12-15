@@ -576,10 +576,9 @@ function _array_obs_structural_refs!(
         # EXPRESSION position (`_resolve_index_of_{makearray,faq}` resolves
         # the selected value through `_resolve_indices`), so recurse into it
         # rather than flagging its whole subtree. With `runtime_subscripts`,
-        # a subscript is scanned like any expression: the caller passes only
-        # observeds that read the state or `t`, whose value no build knows, so
-        # a subscript reading them is a run-time gather (`_subscript_is_runtime`)
-        # whether they are inlined or read from their buffer.
+        # a subscript is scanned like any expression. The caller passes only
+        # observeds whose values require a runtime gather, such as those that
+        # read the state or `t` and recurrences read from a sweep buffer.
         for k in 2:length(e.args)
             runtime_subscripts ?
                 _array_obs_structural_refs!(
