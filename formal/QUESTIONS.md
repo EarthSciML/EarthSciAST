@@ -552,7 +552,7 @@ with a pending question among its own clauses.
 - Phase: 6
 - Found by: inventory
 - Problem: Contradicts the field_slice bullet just above and the §6.7.6 example, where y names the plotted variable (u), not a spatial dimension; only field_snapshot's y is a spatial dimension.
-- Ruling: (pending)
+- Ruling: §6.7.4 now specifies that a field slice's y axis names the plotted field and a field snapshot's y axis names a spatial dimension.
 
 ## Q-78 esm-spec.md §6.7.4: field slice pinned
 - Clauses: `spec.6.7.4.field-slice-pinned`
@@ -568,8 +568,8 @@ with a pending question among its own clauses.
 - Problem: Since v0.8.0 (§6.3.1) the domain carries nothing spatial, so 'a domain spatial dimension' and 'more spatial dimensions than the plot uses' have no referent in the format.
 - Ruling: (pending)
 
-## Q-80 esm-spec.md §6.7.6: extra dims pinned
-- Clauses: `spec.6.7.6.extra-dims-pinned`
+## Q-80 esm-spec.md §6.7.8: extra dims pinned
+- Clauses: `spec.6.7.8.extra-dims-pinned`
 - Phase: 6
 - Found by: inventory
 - Problem: Since v0.8.0 (§6.3.1) the domain carries nothing spatial, so 'a domain spatial dimension' and 'more spatial dimensions than the plot uses' have no referent in the format.

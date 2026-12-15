@@ -753,3 +753,35 @@ fn a_document_with_no_data_source_is_unaffected() {
     assert!(ok, "the no-data-source fixture must still pass:\n{out}");
     assert_eq!(total_row(&out), (3, 0, 0), "in:\n{out}");
 }
+
+#[cfg(feature = "integrator")]
+#[test]
+fn a_state_free_analysis_reads_ingested_fields_at_sample_times() {
+    let dir = tempfile::tempdir().unwrap();
+    let url = write_ff10_zip(dir.path());
+    let mut doc = document_with_scalar_total(&url, Sizing::Literal, ANN.iter().sum());
+    let model = &mut doc["models"]["Ingest"];
+    model["variables"]["clock"] = json!({"type": "unknown", "units": "s"});
+    model["equations"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"lhs": "clock", "rhs": "t"}));
+    model["analyses"] = json!([{
+        "id": "ingested", "time_span": {"start": 0.0, "end": 1.0},
+        "plots": [
+            {"id": "column", "type": "field_slice", "at_time": 0.5,
+                "x": {"variable": "records"}, "y": {"variable": "annual_obs"}},
+            {"id": "time", "type": "line", "x": {"variable": "t"}, "y": {"variable": "clock"}}
+        ]
+    }]);
+    let path = dir.path().join("ingest.esm");
+    fs::write(&path, doc.to_string()).unwrap();
+    let (ok, stdout) = esm(
+        &dir.path().join("cache"),
+        &["analyze", path.to_str().unwrap()],
+    );
+    assert!(ok, "{stdout}");
+    let result: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(result[0]["plots"][0]["slices"][0]["y"], json!(ANN));
+    assert_eq!(result[0]["plots"][1]["series"][0]["y"][50], json!(0.5));
+}

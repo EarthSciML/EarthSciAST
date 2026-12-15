@@ -218,6 +218,7 @@ include("pushdown_rewrite.jl")
 # Inline-test runners (spec §6.6; called as API by downstream model repos)
 include("run_tests.jl")
 include("inline_tests.jl")
+include("inline_analyses.jl")
 include("internal.jl")
 
 export
@@ -373,6 +374,7 @@ export
     esm_root, esm_path,
     discover_esm_files, run_esm_tests, write_junit_xml,
     run_inline_tests, InlineTestOptions, EarthSciIntegratorAlg,
+    run_inline_analyses, write_analysis_json, AnalysisResult,
     evaluate_cellwise, field_reduce,
     # Load-time lowering: enums, expression templates, template imports
     lower_enums, lower_enums!, EnumLoweringError,

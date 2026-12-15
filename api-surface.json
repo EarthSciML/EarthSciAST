@@ -95,17 +95,17 @@
     }
   },
   "counts": {
-    "symbols": 1045,
+    "symbols": 1064,
     "note": "`by_binding` counts exported SPELLINGS (so alias pairs count twice); `symbols` counts canonical (name, kind) entries.",
     "by_binding": {
-      "julia": 375,
+      "julia": 378,
       "typescript": 242,
       "python": 273,
-      "rust": 428,
+      "rust": 446,
       "go": 471
     },
     "by_tier": {
-      "extension": 732,
+      "extension": 751,
       "stable": 313
     }
   },
@@ -370,6 +370,14 @@
       }
     },
     {
+      "name": "analysis_error",
+      "kind": "error",
+      "tier": "extension",
+      "bindings": {
+        "rust": "AnalysisError"
+      }
+    },
+    {
       "name": "analysis_options",
       "kind": "type",
       "tier": "extension",
@@ -378,11 +386,36 @@
       }
     },
     {
+      "name": "analysis_report",
+      "kind": "type",
+      "tier": "extension",
+      "bindings": {
+        "rust": "AnalysisReport"
+      }
+    },
+    {
+      "name": "analysis_result",
+      "kind": "type",
+      "tier": "extension",
+      "bindings": {
+        "julia": "AnalysisResult",
+        "rust": "AnalysisResult"
+      }
+    },
+    {
       "name": "analysis_results",
       "kind": "type",
       "tier": "extension",
       "bindings": {
         "typescript": "AnalysisResults"
+      }
+    },
+    {
+      "name": "analysis_run",
+      "kind": "type",
+      "tier": "extension",
+      "bindings": {
+        "rust": "AnalysisRun"
       }
     },
     {
@@ -4187,11 +4220,27 @@
       }
     },
     {
+      "name": "external_run",
+      "kind": "type",
+      "tier": "extension",
+      "bindings": {
+        "rust": "ExternalRun"
+      }
+    },
+    {
       "name": "external_solve",
       "kind": "type",
       "tier": "extension",
       "bindings": {
         "rust": "ExternalSolve"
+      }
+    },
+    {
+      "name": "external_solve_error",
+      "kind": "error",
+      "tier": "extension",
+      "bindings": {
+        "rust": "ExternalSolveError"
       }
     },
     {
@@ -4248,6 +4297,22 @@
       "bindings": {
         "julia": "field_reduce",
         "rust": "field_reduce"
+      }
+    },
+    {
+      "name": "field_slice",
+      "kind": "type",
+      "tier": "extension",
+      "bindings": {
+        "rust": "FieldSlice"
+      }
+    },
+    {
+      "name": "field_snapshot",
+      "kind": "type",
+      "tier": "extension",
+      "bindings": {
+        "rust": "FieldSnapshot"
       }
     },
     {
@@ -4846,6 +4911,22 @@
       }
     },
     {
+      "name": "heatmap_axis",
+      "kind": "type",
+      "tier": "extension",
+      "bindings": {
+        "rust": "HeatmapAxis"
+      }
+    },
+    {
+      "name": "heatmap_value",
+      "kind": "type",
+      "tier": "extension",
+      "bindings": {
+        "rust": "HeatmapValue"
+      }
+    },
+    {
       "name": "higher_order_derivative",
       "kind": "function",
       "tier": "extension",
@@ -4892,6 +4973,14 @@
       "tier": "extension",
       "bindings": {
         "rust": "initial_state"
+      }
+    },
+    {
+      "name": "inline_analysis_options",
+      "kind": "type",
+      "tier": "extension",
+      "bindings": {
+        "rust": "InlineAnalysisOptions"
       }
     },
     {
@@ -6324,12 +6413,36 @@
       }
     },
     {
+      "name": "plot_data",
+      "kind": "type",
+      "tier": "extension",
+      "bindings": {
+        "rust": "PlotData"
+      }
+    },
+    {
+      "name": "plot_result",
+      "kind": "type",
+      "tier": "extension",
+      "bindings": {
+        "rust": "PlotResult"
+      }
+    },
+    {
       "name": "plot_series",
       "kind": "type",
       "tier": "stable",
       "bindings": {
         "go": "PlotSeries",
         "rust": "PlotSeries"
+      }
+    },
+    {
+      "name": "plot_series_data",
+      "kind": "type",
+      "tier": "extension",
+      "bindings": {
+        "rust": "PlotSeriesData"
       }
     },
     {
@@ -7375,6 +7488,15 @@
       }
     },
     {
+      "name": "run_inline_analyses",
+      "kind": "function",
+      "tier": "extension",
+      "bindings": {
+        "julia": "run_inline_analyses",
+        "rust": "run_inline_analyses"
+      }
+    },
+    {
       "name": "run_inline_tests",
       "kind": "function",
       "tier": "stable",
@@ -7397,6 +7519,14 @@
       "tier": "extension",
       "bindings": {
         "rust": "run_inline_tests_with_options"
+      }
+    },
+    {
+      "name": "run_status",
+      "kind": "type",
+      "tier": "extension",
+      "bindings": {
+        "rust": "RunStatus"
       }
     },
     {
@@ -8217,6 +8347,22 @@
         ]
       },
       "notes": "spelling differs from the §2 rule: rust=get_supported_migration_targets (expected supported_migration_targets); typescript=getSupportedMigrationTargets (expected supportedMigrationTargets); multiple spellings exported by: rust, typescript"
+    },
+    {
+      "name": "sweep_axes",
+      "kind": "type",
+      "tier": "extension",
+      "bindings": {
+        "rust": "SweepAxes"
+      }
+    },
+    {
+      "name": "sweep_axis",
+      "kind": "type",
+      "tier": "extension",
+      "bindings": {
+        "rust": "SweepAxis"
+      }
     },
     {
       "name": "sweep_dimension",
@@ -9307,6 +9453,14 @@
       "tier": "extension",
       "bindings": {
         "go": "WithMetaparameters"
+      }
+    },
+    {
+      "name": "write_analysis_json",
+      "kind": "function",
+      "tier": "extension",
+      "bindings": {
+        "julia": "write_analysis_json"
       }
     },
     {

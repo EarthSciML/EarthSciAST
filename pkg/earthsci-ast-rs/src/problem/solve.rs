@@ -25,19 +25,19 @@ use super::*;
 /// to write that field alongside the state (RFC decision 8).
 #[cfg(feature = "solve")]
 pub fn solve(prob: &EsmProblem, opts: &SolveOptions) -> Result<Solution, SimulateError> {
-    run_array(
-        prob,
-        "solve",
-        opts,
-        |compiled, run, effective, sink, refresh| compiled.solve_run(run, effective, sink, refresh),
-    )
+    refuse_stripped(prob, "solve")?;
+    run_array(prob, opts, |compiled, run, effective, sink, refresh| {
+        compiled.solve_run(run, effective, sink, refresh)
+    })
 }
 
 /// The [`Solution`] [`solve`] would return had it produced the state
 /// trajectory `state` over `time`: the observed rows `solve` appends (every
 /// scalar observed, and each array observed `opts.output_observed` names, one
 /// row per cell) computed from the given states. Nothing is integrated. This
-/// is how an integrator other than diffsol answers with a complete solution
+/// also supports a stripped Problem when the supplied states come from an
+/// external integration of the full system, including its algebraic rows.
+/// This is how an integrator other than diffsol answers with a complete solution
 /// ([`crate::InlineTestOptions::external_solve`]).
 ///
 /// `state` holds one row per element of [`EsmProblem::state_variable_names`],
@@ -59,39 +59,33 @@ pub fn solution_from_states(
     time: Vec<f64>,
     state: Vec<Vec<f64>>,
 ) -> Result<Solution, SimulateError> {
-    run_array(
-        prob,
-        "solution_from_states",
-        opts,
-        |compiled, run, effective, sink, refresh| {
-            let n_states = compiled.qualified_state_names().len();
-            assert_eq!(
-                state.len(),
-                n_states,
-                "solution_from_states: {} state rows for {n_states} state elements",
-                state.len()
+    run_array(prob, opts, |compiled, run, effective, sink, refresh| {
+        let n_states = compiled.qualified_state_names().len();
+        assert_eq!(
+            state.len(),
+            n_states,
+            "solution_from_states: {} state rows for {n_states} state elements",
+            state.len()
+        );
+        if let Some(row) = state.iter().position(|row| row.len() != time.len()) {
+            panic!(
+                "solution_from_states: state row {row} has {} values for {} times",
+                state[row].len(),
+                time.len()
             );
-            if let Some(row) = state.iter().position(|row| row.len() != time.len()) {
-                panic!(
-                    "solution_from_states: state row {row} has {} values for {} times",
-                    state[row].len(),
-                    time.len()
-                );
-            }
-            compiled.solution_over(run, effective, time, state, sink, refresh)
-        },
-    )
+        }
+        compiled.solution_over(run, effective, time, state, sink, refresh)
+    })
 }
 
-/// One run of `prob` on the array backend, as `call` names it: refuses a
-/// stripped or static Problem, re-arms the document's working precision
+/// One run of `prob` on the array backend: refuses a static Problem,
+/// re-arms the document's working precision
 /// (`domain.element_type`, esm-spec §11.3; a no-op for a Float64 document),
 /// drives the provider refresh, and records the build inspection when the
 /// Problem asks for one.
 #[cfg(feature = "solve")]
 fn run_array(
     prob: &EsmProblem,
-    call: &str,
     opts: &SolveOptions,
     run: impl FnOnce(
         &crate::simulate_array::ArrayCompiled,
@@ -101,7 +95,6 @@ fn run_array(
         &mut crate::simulate_array::Refresh<'_>,
     ) -> Result<Solution, SimulateError>,
 ) -> Result<Solution, SimulateError> {
-    refuse_stripped(prob, call)?;
     let _precision_guard = prob.precision.enter();
     let effective = effective_options(prob, opts);
     match &*prob.backend {

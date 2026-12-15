@@ -3872,7 +3872,7 @@ This is what lets a column-physics test supply its inputs. The inputs of such a 
 }
 ```
 
-**Override-key resolution.** `parameter_overrides` and `initial_conditions` are keyed by **local** name, but a runtime resolves them against a **flattened** system, in which every variable has been renamed after its owning component (`M.pert_amp`). A binding MUST resolve each key against the flattened names by this precedence, stopping at the first rule that applies:
+**Override-key resolution.** `parameter_overrides` and `initial_conditions` are keyed by **local** name, and so are an analysis's `parameters`, its `initial_state` and the `parameter` of each of its sweep dimensions (§6.7). A runtime resolves all of them against a **flattened** system, in which every variable has been renamed after its owning component (`M.pert_amp`). A binding MUST resolve each key against the flattened names by this precedence, stopping at the first rule that applies:
 
 1. **Exact hit** — the key is a flattened name.
 2. **Dotted key, shorter target** — the key contains a `.` and one of its dotted suffixes (the key with one or more leading segments dropped) is itself a flattened name; the **longest** such suffix wins, the trailing segment being the last one tried. Every leading segment dropped along the way MUST name a **component or subsystem the document declares** — the dropped prefix is a §4.6 qualifier, not filler — so a key whose qualifier names nothing (`Doc.Left.solo` where there is no `Doc`, `Missng.M.pert_amp` where the component is `M`) does NOT resolve under this rule. (What the rule is for: one authored test running against both a single-model system whose names are bare and its composed, qualified form. `M.A` binds a bare `A`, and the §4.6 fully-qualified `M.sub.A` binds a mounted subsystem parameter a single-model build carries as `sub.A` — in both, `M` names the model and `sub` the subsystem.)
@@ -3880,7 +3880,7 @@ This is what lets a column-physics test supply its inputs. The inputs of such a 
 
 A key that reaches none of the three is **unrecognized** and MUST be rejected — see below. Neither rule 2 nor rule 3 ever discards a qualifier: rule 2 drops leading segments **of the key** and validates every one of them against the components and subsystems the document declares, while rule 3 matches the key against the **tail** of a name and drops nothing. So a qualified key naming a component that does not exist (`Missing.pert_amp` where the parameter is `M.pert_amp`) is unrecognized under both — rule 2 rejects the segment `Missing`, and `Missing.pert_amp` is the dotted suffix of no flattened name — rather than being silently re-pointed at `M.pert_amp` by its trailing segment.
 
-**Unrecognized override keys.** A `parameter_overrides` or `initial_conditions` key that resolves to no variable under the rules above is an **error**, and so is a *variable* that two keys both resolve to. A conforming runtime MUST reject the run rather than ignore the key or pick a winner. Three cases are distinguished, because the author's remedy differs and so must the diagnostic:
+**Unrecognized override keys.** A `parameter_overrides` or `initial_conditions` key — or an analysis `parameters`, `initial_state` or sweep-dimension key — that resolves to no variable under the rules above is an **error**, and so is a *variable* that two keys of one map both resolve to. A conforming runtime MUST reject the run rather than ignore the key or pick a winner. Three cases are distinguished, because the author's remedy differs and so must the diagnostic:
 
 | Case | Condition | Diagnostic MUST |
 |---|---|---|
@@ -3890,7 +3890,7 @@ A key that reaches none of the three is **unrecognized** and MUST be rejected �
 
 An **exact hit (rule 1) is never part of a collision**: it identifies its variable outright, so it wins over any rule-2 or rule-3 claim on that same variable and those claims are discarded without a diagnostic. Only two or more NON-exact claims on one name collide.
 
-Silently ignoring an unrecognized key is specifically non-conforming. It produces a *wrong answer rather than a missing one*: the author writes an override, nothing happens, the run proceeds on the declared defaults, and — for a key inside an inline `test` — the runner still reports a pass/fail verdict for a configuration that was never actually exercised. The error type is language-idiomatic (an exception, a `Result` error, a returned diagnostic); the **classification** of each key is the cross-binding contract, gated by the `override_key_diagnostics` conformance category (CONFORMANCE_SPEC §5.15).
+Silently ignoring an unrecognized key is specifically non-conforming. It produces a *wrong answer rather than a missing one*: the author writes an override, nothing happens, the run proceeds on the declared defaults, and — for a key inside an inline `test` — the runner still reports a pass/fail verdict for a configuration that was never actually exercised. Inside an analysis it is worse: a mistyped sweep parameter gives N successful, identical runs, a flat heatmap that looks like a finding. For an analysis the error is the analysis's (§6.7.6). The error type is language-idiomatic (an exception, a `Result` error, a returned diagnostic); the **classification** of each key is the cross-binding contract, gated by the `override_key_diagnostics` conformance category (CONFORMANCE_SPEC §5.15).
 
 **Unknown keys are also a validation error.** Whether a key matches any name at all does not depend on the build, so a validator MUST also reject an unknown key, with `unknown_override_key` at the key's pointer (`…/tests/i/parameter_overrides/<key>` or `…/tests/i/initial_conditions/<key>`, the key escaped as a JSON Pointer token). The names a validator resolves keys against are the document's declared names, qualified the way a flatten qualifies them. Each top-level component's variables, species and parameters are `<component>.<name>`, and each inline subsystem's are `<component>.<subsystem>.<name>`, at any depth. The component and subsystem names are the qualifiers rule 2 checks. A trailing element suffix (`u[1]`) is removed from the key first, because a runtime addresses the elements of a shaped state by it. The validator reports only a key that matches no name under rules 1-3. Ambiguous keys and colliding keys depend on the names the build carries (a single-model build carries bare names), so they remain runtime diagnostics. A document that still holds an unresolved `{ref}` mount skips the check, because a key may name a declaration inside the mount.
 
@@ -3996,9 +3996,9 @@ The check applies to a target the asserting component declares by a bare name: a
 
 `coords` keys MUST match the spatial index-set names the field is shaped over. Three conventions, established by the cross-binding parity implementations, are **pinned** (determinism requires one answer; conforming runtimes MUST implement exactly these):
 
-1. **`coords` are index-space positions.** `coords` values are positions in **index space** — 1-based, fractional allowed — along the named interval index sets, not physical coordinates. Sampling picks the **nearest grid index**, with exact half-way ties rounding **down** toward the lower index: `idx = ceil(c − 1/2)`. The resolved index MUST lie in `1..size`. `coords` may pin a strict subset of dimensions only when every remaining dimension resolves to a single sample (e.g., a 1-D component with a single dimension); otherwise the assertion is ill-defined and validators MUST reject.
+1. **`coords` are index-space positions.** `coords` values are positions in **index space** — 1-based, fractional allowed — along the named interval index sets, not physical coordinates. Sampling picks the **nearest grid index**, with exact half-way ties rounding **down** toward the lower index: `idx = ceil(c − 1/2)`. The resolved index MUST lie in `1..size`. (A plot's `pinned_coords` is the opposite: a **physical** coordinate, snapped by the same tie rule — §6.7.4.) `coords` may pin a strict subset of dimensions only when every remaining dimension resolves to a single sample (e.g., a 1-D component with a single dimension); otherwise the assertion is ill-defined and validators MUST reject.
 
-2. **`integral` measure.** `integral` is the uniform-cell Riemann sum under a **unit total domain measure per axis** — i.e. `Σ field / N_cells`, identical to `mean` over interval index sets. Authors asserting over non-unit physical domains scale the expected value accordingly until the format grows a measure concept. This is exactly the measure convention under which the relative-L2 reduction is measure-free: the per-cell measure cancels between numerator and denominator.
+2. **`integral` measure.** `integral` is the uniform-cell Riemann sum under a **unit total domain measure per axis** — i.e. `Σ field / N_cells`, identical to `mean` over interval index sets. (These reduce over **space**. An analysis's `mean` and `integral` reduce over **time**, and there `integral` is not normalized, so `mean = integral / (end − start)` — §6.7.4. Neither convention should be made to look like the other.) Authors asserting over non-unit physical domains scale the expected value accordingly until the format grows a measure concept. This is exactly the measure convention under which the relative-L2 reduction is measure-free: the per-cell measure cancels between numerator and denominator.
 
 3. **`from_file` resolution and format.** In a `{type: "from_file", path, format?}` reference, `path` resolves relative to the **`.esm` file's directory**. The default and only v1 `format` is `"json"`: a row-major nested JSON array exactly matching the field's shape. Implementations MUST validate the shape and reject mismatches.
 
@@ -4126,8 +4126,8 @@ Like tests, analyses are per-component and travel with the model in the `.esm` d
 |---|---|---|
 | `id` | ✓ | Identifier unique within this component's `analyses` array. |
 | `description` | | Human-readable description. |
-| `initial_state` | | Scalar initial-value overrides for this run, keyed by state-variable name (`{var: number}`). A component's initial fields are declared with `ic` equations in the model (§11.4); this map overrides their scalar values for this run only. |
-| `parameters` | | Parameter overrides, keyed by local parameter name. |
+| `initial_state` | | Initial-value overrides for this run, keyed by state-variable name: a flat map `{var: number}`, or the `{type: "per_variable", values: {var: number}}` form. A component's initial fields are declared with `ic` equations in the model (§11.4); this map overrides their values for this run only. Keys resolve by §6.6.2. |
+| `parameters` | | Parameter overrides, keyed by local parameter name; keys resolve by §6.6.2. The baseline every run of a sweep starts from (§6.7.3). |
 | `time_span` | ✓ | `{start, end}` in the component's time units. |
 | `parameter_sweep` | | Optional parameter sweep; see Section 6.7.3. When present, the analysis represents a family of runs rather than a single trajectory. |
 | `operator_imports` | | Ordered `TemplateImport[]` (§9.7.2 shape) registered into the enclosing component's definition scope **for this run only** — the discretization under which this analysis runs (§9.7.10). Semantics mirror a test's `operator_imports` (§6.6.6): implicit target, per-run ephemeral build, survives `parse → emit`. |
@@ -4156,6 +4156,17 @@ Each dimension specifies one parameter and either:
 
 Exactly one of `values` or `range` must be given per dimension.
 
+**Range values.** A `range` of `count` values (`count ≥ 2`) has, for `i` in `0 … count − 1`, multiplying before dividing:
+
+- `linear`: `v_i = start + i · (stop − start) / (count − 1)`;
+- `log`: `v_i = exp(log(start) + i · (log(stop) − log(start)) / (count − 1))`.
+
+Both include their ends up to rounding. The two forms of the log range that are equal in exact arithmetic (this one, and `start · (stop/start)^(i/(count−1))`) differ in the last bit, so a runtime MUST use the one given.
+
+**Run order.** The runs are the Cartesian product of the dimensions, enumerated **row-major** over `dimensions` in declaration order: the **last** dimension varies fastest. Run `n` has the grid index `(i₀, …, i_{k−1})` of the usual mixed-radix decomposition. Within a dimension, `values` are visited in their **authored** order, never sorted: an author may have ordered them deliberately, and sorting would reorder a plot's axis.
+
+**A swept parameter overrides `parameters`.** `parameters` sets the baseline of every run; a sweep dimension varies its parameter away from it. Sweeping a parameter `parameters` also sets is not an error (the example in §6.7.1 does exactly that), and deleting `parameter_sweep` leaves a runnable single run at the baseline. A dimension's `parameter` resolves by §6.6.2; two dimensions that resolve to one parameter are an error.
+
 #### 6.7.4 Plots
 
 Plots describe how the run (or sweep) result is turned into a visualization. Only **structural** information is recorded: axes, series selection, and value reduction. Styling — colors, fonts, legend placement, themes — is the viewer's concern.
@@ -4173,14 +4184,14 @@ Five plot types are defined:
 | `id` | ✓ | Identifier unique within this analysis's `plots` array. |
 | `type` | ✓ | `line`, `scatter`, `heatmap`, `field_slice`, or `field_snapshot`. |
 | `description` | | Human-readable description. |
-| `x` | ✓ | X-axis specification (`{variable, label?}`). For trajectory/sweep plots `variable` may be any unknown, parameter name, or swept parameter; for `field_slice` and `field_snapshot`, `x` MUST name a domain spatial dimension. |
-| `y` | ✓ | Y-axis specification. May be a single `PlotAxis` (`{variable, label?}`) or, for `line`/`scatter` plots, an array of `PlotAxis` objects as an inline multi-series shorthand (see below). For `field_slice` and `field_snapshot`, `y` MUST be a single `PlotAxis` naming a domain spatial dimension. |
+| `x` | ✓ | X-axis specification (`{variable, label?}`). For `line`/`scatter` plots `variable` may be `t`, any unknown, a parameter, or a swept parameter; for a `heatmap` it MUST name a swept parameter; for `field_slice` and `field_snapshot`, `x` MUST name a domain spatial dimension. |
+| `y` | ✓ | Y-axis specification. May be a single `PlotAxis` (`{variable, label?}`) or, for `line`/`scatter` plots, an array of `PlotAxis` objects as an inline multi-series shorthand (see below). For a `heatmap`, `y` MUST be a single `PlotAxis` naming a swept parameter. For `field_slice`, `y` is a single `PlotAxis` naming the variable plotted; for `field_snapshot`, a single `PlotAxis` naming a domain spatial dimension. |
 | `value` | heatmap, field_snapshot | Color channel for `heatmap` (a `PlotValue`) and for `field_snapshot` (only `value.variable` is used; `at_time` and `reduce` are ignored — the field is sampled at the plot-level `at_time`). |
 | `series` | | For `line`/`scatter`: an array of `{name, variable}` pairs selecting multiple trajectories to overlay. Ignored for heatmap/field plots. |
 | `at_time` | field_slice, field_snapshot | Required for field plots: simulation time at which to extract the spatial field. Must lie within the analysis's `time_span`. |
-| `pinned_coords` | field plots, when domain has higher dimensionality than the plot | Map from each non-plotted spatial dimension name to a numeric coordinate. Required when the component domain has more spatial dimensions than the plot uses (1 axis for `field_slice`, 2 for `field_snapshot`). |
+| `pinned_coords` | field plots, when domain has higher dimensionality than the plot | Map from each non-plotted spatial dimension name to a **physical** coordinate along it (see below). Required when the component domain has more spatial dimensions than the plot uses (1 axis for `field_slice`, 2 for `field_snapshot`). |
 
-**Plot axes are flexible.** Any unknown, parameter, or swept-parameter name is allowed for `x`, `y`, and (for heatmaps) the `value.variable`. The independent variable of the simulation is typically spelled `"t"`.
+**Plot axes are flexible — on `line` and `scatter` plots.** Any unknown, parameter, or swept-parameter name is allowed for their `x` and `y`, and for a heatmap's `value.variable`. The independent variable of the simulation is spelled `"t"`. A heatmap's axes are not flexible: they are the sweep's grid (below). A name is resolved like an assertion `variable` (§6.6.3); a name that names a parameter is matched against the swept parameters by §6.6.2.
 
 **Inline multi-series shorthand for `y`.** For `line` and `scatter` plots, `y` may be an array of `PlotAxis` objects instead of a single object. The first entry is the canonical y-axis; each entry is projected onto the `series` list using `label` as the series name (falling back to `variable` when `label` is absent). Using `y: [a, b, c]` is equivalent to writing `y: a` with `series: [{name: a.label || a.variable, variable: a.variable}, {name: b.label || b.variable, variable: b.variable}, {name: c.label || c.variable, variable: c.variable}]` explicitly. If an explicit `series` array is also present, it takes precedence over the inline array.
 
@@ -4207,11 +4218,42 @@ This is equivalent to specifying `y: {"variable": "O3", "label": "O3"}` and `ser
 { "variable": "O3", "at_time": 1800.0 }
 ```
 
-Exactly one of `at_time` or `reduce` should be specified; if both are present, `at_time` wins. Supported `reduce` values are `max`, `min`, `mean`, `integral`, and `final`. The preferred idiom for "at the end of the run" is `"reduce": "final"` — it is robust to changes in `time_span.end` and does not require the runtime to interpolate onto a specific output time.
+Exactly one of `at_time` or `reduce` should be specified; if both are present, `at_time` wins, and with **neither**, the value is `reduce: "final"`. Supported `reduce` values are `max`, `min`, `mean`, `integral`, and `final`. The preferred idiom for "at the end of the run" is `"reduce": "final"` — it is robust to changes in `time_span.end`.
 
-When `at_time` does not land exactly on an output time, whether the runtime interpolates or snaps to the nearest sample is a runtime concern, not part of this specification.
+**What the reductions compute.** All of them read the run on its output grid `t_0 … t_100` (§6.7.5), with values `u_0 … u_100`:
 
-#### 6.7.5 Worked Example: Heatmap Over a Sweep
+- `final` is `u_100`, the value at `time_span.end`.
+- `max` and `min` are taken over the 101 samples. A peak between two samples is missed: the contract is that every runtime gives the same number, not the exact extremum.
+- `integral` is `∫ u dt` over `time_span` in the component's time units, by the trapezoid rule over the grid, **not normalized**: `Σ_{i=0}^{99} (t_{i+1} − t_i) · (u_i + u_{i+1}) / 2`, summed in order of `i`.
+- `mean` is the time average `integral / (end − start)`.
+- `at_time` is the linear interpolation between the two bracketing samples `t_j < at_time < t_{j+1}`: `u_j + w · (u_{j+1} − u_j)` with `w = (at_time − t_j) / (t_{j+1} − t_j)`, and the sample itself when `at_time` is a grid time. It interpolates on the grid rather than on the solver's dense output, so that the solver's interpolant does not reach the result. An `at_time` outside `time_span` is an error.
+
+These reduce over **time**. The assertion reductions of §6.6.5 reduce over **space**, and their `integral` is normalized (`mean = integral` there, `mean = integral / (end − start)` here); the two are deliberately different.
+
+**`line` and `scatter` under a sweep.** With `x` the independent variable or a model variable, a plot emits one series per declared series (after the `y`-array rewrite) **and** per run: the series loop is outermost, the runs innermost in run order (§6.7.3). Each series carries its run's swept values as data. How a viewer labels it is not specified: a label would have to pin float formatting, which differs between languages.
+
+**`line` and `scatter` over a swept parameter.** When `x` names a swept parameter, the plot contributes one point per run: the swept value, and the value of the `y` variable at `time_span.end`. Under a sweep of several dimensions, each combination of the **other** dimensions' values gives one series (the combinations in run order, the declared series outermost), carrying those values as data. For a component with no states, the value at `time_span.end` is simply the evaluated value.
+
+**`heatmap`.** A heatmap is defined over the sweep's grid, so it requires a `parameter_sweep` whose dimensions are exactly the two swept parameters its `x` and `y` name. A heatmap with no sweep, an axis that is not a swept parameter, or a sweep with a dimension neither axis names is refused: the plot has no data, and says why. (Pinning an extra sweep dimension, the way `pinned_coords` pins an extra spatial one, is a possible extension.) Each run's `value` fills the cell at its grid index.
+
+**Field plots.** `field_slice` and `field_snapshot` read the field at the plot-level `at_time`, each cell interpolated in time as `at_time` is above. Their `x` (and, for a snapshot, `y`) name dimensions of the field; every other dimension of it MUST be pinned in `pinned_coords`. A dimension's **cell centers** are the `values` of the `coordinates` entry named after it (§2.1) when there is one, else the 1-based cell positions `1, 2, …, size`. A `pinned_coords` value is a **physical** coordinate on that axis — unlike an assertion's `coords`, which is an index-space position (§6.6.5 convention 1) — and is snapped to the **nearest cell center**, an exact tie going to the lower index. A coordinate outside the dimension's extent is an error, which refuses the plot. The extent reaches half a cell beyond each outer center — half the distance from that center to its neighbour — and a dimension of a single cell spans 0.5 either side of its center (so `0.5 … 1.5` when its center is the cell position `1`). Space is snapped while time is interpolated because a field plot shows the discrete solution: a slice through a field is a row of cells, and interpolating between cells would need a geometry the plot does not carry.
+
+#### 6.7.5 The Output Grid
+
+Every run of an analysis is reported on one **uniform grid of 101 times** over `time_span`, both ends included: `t_i = start + i · (end − start) / 100` for `i` in `0 … 99`, multiplying before dividing, and `t_100 = end`. The grid is obtained by evaluating the run at those times — not by reporting the steps an integrator took, which differ between integrators. Line plots over time have one point per grid time, and every reduction of §6.7.4 reads the grid; `integral` and `mean` converge as the grid is refined, so the number 101 sets plot resolution and little else. (An optional `saveat` property to change the grid is a possible extension.)
+
+#### 6.7.6 Running an Analysis: Results and Failures
+
+An analysis's result is a **value**: a runtime returns it from a library call, and a command-line tool writes it as JSON. Its shape is given in Appendix A; field names and their order are part of it, and how results are laid out on disk is not.
+
+An analysis has no integration tolerances of its own. They resolve by the chain of §2.2.2: a tolerance the caller names, else the document's `solver.reltol` / `solver.abstol`, else the integrator's own defaults (a planner's, for an integrator that plans the run).
+
+- **A failed run inside a sweep is a hole.** A run *fails* when its integration fails; one that cannot be built or planned is an error of the whole analysis (below), sweep or not. The other runs continue; every number the failed run would have supplied is `null` (never NaN), its status is `failed` with its error, and the analysis lists its position in `failures`, so a result that ran clean can be told from one with holes. Finding where a model breaks is often the point of a sweep.
+- **A failed single run is an error** for the analysis: without a sweep there is nothing to salvage, and an empty plot would look like a flat one.
+- **Errors of the whole analysis**: an override key that resolves to nothing (§6.6.2), any run — of a sweep or not — that cannot be built or planned before integrating (its problem fails to build, its planner refuses the configuration, or its run configuration is missing), and a failed single run. One analysis failing does not stop the others in a document.
+- **Errors of one plot**: a plot whose variable does not resolve, a heatmap refused under §6.7.4, or a field plot whose `pinned_coords` is refused, has no data and carries an `error`; the analysis's other plots are unaffected.
+
+#### 6.7.7 Worked Example: Heatmap Over a Sweep
 
 A heatmap of the maximum O3 concentration over a 20 × 10 sweep of `j_NO2` and `k_NO_O3`, using the box-model ozone model:
 
@@ -4225,9 +4267,9 @@ A heatmap of the maximum O3 concentration over a 20 × 10 sweep of `j_NO2` and `
 }
 ```
 
-For each Cartesian combination of `(j_NO2, k_NO_O3)`, the runtime simulates once, takes the maximum O3 over the trajectory, and places that scalar at the corresponding grid cell.
+For each Cartesian combination of `(j_NO2, k_NO_O3)`, the runtime simulates once, takes the maximum O3 over the 101 samples of the output grid, and places that scalar at the cell of the run's grid index (Appendix A: `z[j][i]` is row `j` of `k_NO_O3`, column `i` of `j_NO2`).
 
-#### 6.7.6 Worked Example: Field Plots for a 1-D Heat Equation
+#### 6.7.8 Worked Example: Field Plots for a 1-D Heat Equation
 
 A 1-D field slice and (for a 2-D companion model) a 2-D field snapshot at `t = 0.1`:
 
@@ -4252,7 +4294,7 @@ A 1-D field slice and (for a 2-D companion model) a 2-D field snapshot at `t = 0
 ]
 ```
 
-If the underlying domain has more spatial dimensions than the plot uses, the extras MUST be pinned, e.g. `"pinned_coords": { "z": 0.0 }`.
+If the underlying domain has more spatial dimensions than the plot uses, the extras MUST be pinned, e.g. `"pinned_coords": { "z": 0.0 }` — a physical coordinate, snapped to the nearest cell center along `z` (§6.7.4); with no `coordinates` entry for `z` its cell centers are `1 … size`, and `0.0` lies outside them.
 
 ---
 
@@ -7734,3 +7776,58 @@ The composition of multiple models and reaction systems resolves to a **single f
 - **Provenance hashing** — Content-addressable hashing of model components for reproducibility
 - **SBML interop** — Import/export to Systems Biology Markup Language for broader compatibility
 - **Web editor** — Visual model composition interface producing `.esm` files
+
+---
+
+## Appendix A. Analysis Result Shape
+
+The value an analysis run produces (§6.7.6), as its canonical JSON. Field names and their order are part of the contract. A number that does not exist — a hole left by a failed run (§6.7.6), or a value that is not finite — is JSON `null`, never NaN. A document's results are an array of these objects in document order: components in the order the document declares them (models, then reaction systems), and each component's analyses in array order.
+
+```jsonc
+{
+  "component": "Model",                   // the component's name
+  "analysis": "rate_sweep",               // the analysis id
+  "times": [0.0, 36.0, /* … 101 values */ 3600.0],   // the output grid, §6.7.5
+  "sweep": null | { "dimensions": [ { "parameter": "k", "values": [/* after §6.7.3 */] } ] },
+  "runs": [                               // run order, §6.7.3; exactly one entry without a sweep
+    { "index": [0, 3],                    // grid index; [] without a sweep
+      "parameters": { "k": 0.001, "j": 2.0 },   // this run's swept values; {} without a sweep
+      "status": "success",                // or "failed"
+      "error": null }                     // the message, when failed
+  ],
+  "failures": [5, 17],                    // positions in `runs` that failed
+  "plots": [
+    // every plot carries "id", "type", "error" (null, or why it has no data);
+    // a plot with an error has no other fields
+    // line / scatter, x = t or a model variable: series outermost, runs innermost
+    { "id": "p", "type": "line", "error": null,
+      "series": [ { "name": "O3", "variable": "O3", "parameters": { "k": 0.001 },
+                    "x": [/* per time */], "y": [/* per time */] } ] },
+    // line / scatter, x = a swept parameter: one series per declared series and
+    // combination of the other dimensions; "parameters" holds those dimensions' values
+    { "id": "q", "type": "line", "error": null,
+      "series": [ { "name": "O3", "variable": "O3", "parameters": {},
+                    "x": [/* sweep values of x */], "y": [/* values at time_span.end */] } ] },
+    // heatmap: z[j][i] = row j over the y values, column i over the x values
+    { "id": "h", "type": "heatmap", "error": null,
+      "x": { "variable": "j", "values": [...] }, "y": { "variable": "k", "values": [...] },
+      "value": { "variable": "O3", "reduce": "final", "at_time": null },
+      "z": [[...], ...] },
+    // field_slice: one entry per run; x = cell centers of the plotted dimension
+    { "id": "s", "type": "field_slice", "error": null, "at_time": 0.1,
+      "pinned_coords": { "z": 0.05 },     // each snapped to its cell center
+      "slices": [ { "parameters": {}, "x": [...], "y": [...] } ] },
+    // field_snapshot: one entry per run; z[j][i] as for a heatmap
+    { "id": "f", "type": "field_snapshot", "error": null, "at_time": 0.1,
+      "pinned_coords": {},
+      "snapshots": [ { "parameters": {}, "x": [...], "y": [...], "z": [[...]] } ] }
+  ]
+}
+```
+
+- **Series names.** A series is named by its `series` entry's `name`; under the `y`-array shorthand, and for a single `y`, by the axis `label`, else its `variable` (§6.7.4).
+- **A heatmap's `value`** is the reduction applied: `reduce` is the given or default reduction and `at_time` is `null`, or, when the plot reads `at_time`, `reduce` is `null` and `at_time` the time.
+- **`pinned_coords`** lists the pinned dimensions in the order of the field's `shape`.
+- **A failed run** supplies no numbers. A line series over time of a failed run is all `null`s, `x` and `y`; over a swept parameter its point keeps its swept `x` and has a `null` `y`. Its heatmap cell is `null`. Its field slice or snapshot keeps the cell centers and has `null` values.
+- **An analysis that fails as a whole** (§6.7.6) is reported in its place in the array as `{"component": …, "analysis": …, "error": "…"}`.
+

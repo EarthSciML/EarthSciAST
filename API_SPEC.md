@@ -161,13 +161,35 @@ name:
   extension-tier `InlineTestOptions::external_solve` callback that
   `esm test --backend integrator` fills; Julia keeps one `alg` field and lets
   the algorithm's type pick the integrator, as it does for SciML's.
+- **Julia's inline-analysis runner** — `run_inline_analyses`, which runs a
+  document's inline analyses (esm-spec §6.7) on EarthSciIntegrator through the
+  same extension, the result type `AnalysisResult` it returns, and
+  `write_analysis_json`, which writes those results as the JSON the `esm` CLI
+  writes for analyses. The entry point lives in the core package and, without
+  the extension, raises an error that names the package to load. Its result's
+  fields and their JSON are the esm-spec §6.7 output contract. The entry
+  point's name is Rust's too, as `run_inline_tests` is; its keywords follow
+  Julia's `run_inline_tests` (`model_name` picks one component).
 - **Rust's external-integrator seam** — `InlineTestOptions::external_solve`
-  (an `ExternalSolve` callback handed an `ExternalSolveRequest` per test), which
+  (an `ExternalSolve` callback handed an `ExternalSolveRequest` per run, whose
+  `ExternalRun` says which test or analysis it is for and which returns an
+  `ExternalSolveError` that tells a refused run from a failed one), which
   lets an integrator other than diffsol run the inline tests, and
   `solution_from_states`, which appends to a state trajectory produced
   elsewhere the observed rows `solve` would. `InlineTestOptions` is `stable` by
   name only: its fields are not harmonized (§2.3), and Julia's counterpart of
   this field is the `alg` selected by its inline-test runner.
+- **Rust's inline-analysis runner** — `run_inline_analyses`, which runs a document's
+  inline analyses (esm-spec §6.7) through the same `ExternalSolve` callback
+  (`esm analyze` fills it with EarthSciIntegrator), its options
+  `InlineAnalysisOptions`, and the result types it returns (`AnalysisReport`,
+  `AnalysisResult`, `AnalysisError`, `AnalysisRun`, `RunStatus`, `SweepAxes`,
+  `SweepAxis`, `PlotResult`, `PlotData`, `PlotSeriesData`, `HeatmapAxis`,
+  `HeatmapValue`, `FieldSlice`, `FieldSnapshot`). Their serde JSON is the
+  esm-spec Appendix A output contract, which Julia's `run_inline_analyses`
+  also writes. The entry point shares Julia's name; the options follow
+  `InlineTestOptions` (`model_name` picks one component), and the Rust type
+  names are this crate's.
 
 Rust's `pub mod` list is pinned at module granularity only: a module's interior
 is an extension seam, and `api-surface.json` records the module list rather than
@@ -2762,10 +2784,12 @@ allowed to differ.
 | Julia forcing buffers | Julia | The compiled program's argument ABI, now read off an `EsmProblem` (`forcing_buffers(prob)`) rather than off an out-of-place build product. Its shape is dictated by the compiled program's argument arrays and will change with the emitter. |
 | Julia MTK/Catalyst export | Julia | `mtk2esm`, `mtk2esm_gaps`, `GapReport` — migration tooling for one host ecosystem. |
 | Julia EarthSciIntegrator algorithm | Julia | `EarthSciIntegratorAlg`: running the inline tests on EarthSciIntegrator. An `alg` value, the form every Julia integrator takes in `run_inline_tests`; Rust reaches other integrators through an `external_solve` callback on its `InlineTestOptions` instead. |
+| Julia inline-analysis runner | Julia | `run_inline_analyses`, `AnalysisResult`, `write_analysis_json`: running the inline analyses (esm-spec §6.7) on EarthSciIntegrator, from the Julia API. The result's shape and JSON are the spec's output contract; the entry point's name is shared with Rust, and its keywords follow Julia's `run_inline_tests`. |
 | Rust `intern` | Rust | Hash-consing of expression subtrees. Performance-shaped, not semantics-shaped. |
 | Rust `simulate_array` | Rust | The native-only spatial/PDE backend. Its surface tracks the backend, not the format. |
 | Rust in-memory sources | Rust | `Sources`, `missing_refs` and `resolve_refs` load a document whose `ref`s are held in memory, for a host with no filesystem (the browser build, `src/wasm.rs`, where the host fetches each file itself); `SolutionField` (`Solution::field`) gathers an array state's rows into one row-major block for drawing it. Host plumbing for the wasm surface, not format semantics. |
-| Rust external integrator | Rust | `ExternalSolve`, `ExternalSolveRequest`, `solution_from_states`: running the inline tests on an integrator other than diffsol. A Rust host's callback, shaped by this crate's `EsmProblem` and `Solution`; Julia reaches other integrators through the SciML `alg` it already accepts. |
+| Rust external integrator | Rust | `ExternalSolve`, `ExternalSolveRequest`, `ExternalRun`, `ExternalSolveError`, `solution_from_states`: running the inline tests and analyses on an integrator other than diffsol. A Rust host's callback, shaped by this crate's `EsmProblem` and `Solution`; Julia reaches other integrators through the SciML `alg` it already accepts. |
+| Rust inline-analysis runner | Rust | `run_inline_analyses`, `InlineAnalysisOptions` and the result types (`AnalysisReport`, `AnalysisResult`, `AnalysisError`, `AnalysisRun`, `RunStatus`, `SweepAxes`, `SweepAxis`, `PlotResult`, `PlotData`, `PlotSeriesData`, `HeatmapAxis`, `HeatmapValue`, `FieldSlice`, `FieldSnapshot`): running the inline analyses (esm-spec §6.7) through an `ExternalSolve`. The results' JSON is the spec's output contract; the entry point's name is shared with Julia, and the Rust types and options are this crate's. |
 | Runtime I/O | Julia, Python, Rust | Providers, refresh callbacks, sinks, checkpoints. The concrete implementations live in EarthSciIO; these are the protocol the host binds to. |
 | Go diagnostic codes | Go | The `Code*` / `Error*` / `Role*` / `SystemKind*` constants. Their *values* are conformance-pinned by the shared fixture corpus; their Go *identifiers* are not. |
 | TypeScript analysis | TypeScript | The complexity/CSE/differentiation toolkit under `src/analysis/`. A TypeScript-only authoring aid. |

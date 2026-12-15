@@ -376,6 +376,15 @@
       "concern": "'Such a document' is not delimited: the clause reads as if every standalone document defers undefined_index_set, which would also stop catching genuine typos in components that are never injected."
     },
     {
+      "id": "spec.6.7.3.log-sweep-range",
+      "section": "6.7.3",
+      "quote": "The two forms of the log range that are equal in exact arithmetic (this one, and `start · (stop/start)^(i/(count−1))`) differ in the last bit, so a runtime MUST use the one given.",
+      "class": "later",
+      "phase": 6,
+      "area": "simulation",
+      "note": "Logarithmic sweep values use exp(log(start) + i · (log(stop) − log(start)) / (count − 1)), with multiplication before division."
+    },
+    {
       "id": "spec.6.7.4.field-slice-pinned",
       "section": "6.7.4",
       "quote": "`y` names the variable plotted as a function of that dimension. Non-plotted spatial dimensions MUST be pinned in `pinned_coords`.",
@@ -396,6 +405,15 @@
       "concern": "Since v0.8.0 (§6.3.1) the domain carries nothing spatial, so 'a domain spatial dimension' and 'more spatial dimensions than the plot uses' have no referent in the format."
     },
     {
+      "id": "spec.6.7.4.heatmap-x-swept",
+      "section": "6.7.4",
+      "quote": "for a `heatmap` it MUST name a swept parameter;",
+      "class": "later",
+      "phase": 6,
+      "area": "simulation",
+      "note": "A heatmap's x axis names a parameter in its sweep."
+    },
+    {
       "id": "spec.6.7.4.field-plot-x-spatial",
       "section": "6.7.4",
       "quote": "for `field_slice` and `field_snapshot`, `x` MUST name a domain spatial dimension.",
@@ -406,18 +424,26 @@
       "concern": "Since v0.8.0 (§6.3.1) the domain carries nothing spatial, so 'a domain spatial dimension' and 'more spatial dimensions than the plot uses' have no referent in the format."
     },
     {
-      "id": "spec.6.7.4.field-plot-y-spatial",
+      "id": "spec.6.7.4.heatmap-y-swept",
       "section": "6.7.4",
-      "quote": "For `field_slice` and `field_snapshot`, `y` MUST be a single `PlotAxis` naming a domain spatial dimension.",
+      "quote": "For a `heatmap`, `y` MUST be a single `PlotAxis` naming a swept parameter.",
+      "class": "later",
+      "phase": 6,
+      "area": "simulation",
+      "note": "A heatmap's y axis is a single PlotAxis naming a parameter in its sweep."
+    },
+    {
+      "id": "spec.6.7.4.field-plot-pinned",
+      "section": "6.7.4",
+      "quote": "Their `x` (and, for a snapshot, `y`) name dimensions of the field; every other dimension of it MUST be pinned in `pinned_coords`.",
       "class": "later",
       "phase": 6,
       "area": "other",
-      "note": "The y axis of a field plot is a single PlotAxis.",
-      "concern": "Contradicts the field_slice bullet just above and the §6.7.6 example, where y names the plotted variable (u), not a spatial dimension; only field_snapshot's y is a spatial dimension."
+      "note": "Every dimension of the plotted field outside the plot's spatial axes has a pinned_coords entry."
     },
     {
-      "id": "spec.6.7.6.extra-dims-pinned",
-      "section": "6.7.6",
+      "id": "spec.6.7.8.extra-dims-pinned",
+      "section": "6.7.8",
       "quote": "If the underlying domain has more spatial dimensions than the plot uses, the extras MUST be pinned",
       "class": "later",
       "phase": 6,
