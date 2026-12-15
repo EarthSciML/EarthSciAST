@@ -241,6 +241,7 @@ jobs:
           cargo clippy -p earthsci-ast-cli --all-targets --features xla -- -D warnings
 
       - name: Run Rust tests (lib + integration)
+        id: rust-tests
         working-directory: pkg/earthsci-ast-rs
         run: cargo test --locked --features conformance-adapters,xla --lib --tests --verbose --timings
 
@@ -336,7 +337,7 @@ jobs:
         run: sccache --show-stats
 
       - name: Save Rust compiler cache
-        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.compiler-cache.outcome == 'success' && steps.compiler-cache.outputs.hit != 'true' }}
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.rust-tests.outcome == 'success' && steps.compiler-cache.outcome == 'success' && steps.compiler-cache.outputs.hit != 'true' }}
         uses: actions/cache/save@v6
         with:
           path: ${{ runner.temp }}/earthsci-sccache

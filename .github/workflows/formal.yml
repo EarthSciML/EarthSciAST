@@ -305,6 +305,14 @@ jobs:
         scope: adapters
         dependencies: ${{ hashFiles('pkg/earthsci-ast-rs/Cargo.lock') }}
 
+    - name: Restore Rust adapter dependencies
+      uses: actions/cache/restore@v6
+      with:
+        path: |
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+        key: ${{ runner.os }}-cargo-adapters-${{ hashFiles('pkg/earthsci-ast-rs/Cargo.lock') }}
+
     - name: Cache Julia differential dependencies
       uses: actions/cache@v6
       with:

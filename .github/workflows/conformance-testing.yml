@@ -561,14 +561,6 @@ jobs:
         if: matrix.rust == 'stable'
         run: rustup target add wasm32-unknown-unknown
 
-      - name: Check WASM library features
-        if: matrix.rust == 'stable'
-        env:
-          RUSTFLAGS: --cfg getrandom_backend="wasm_js"
-        run: |
-          cargo check --locked --lib --target wasm32-unknown-unknown --features wasm
-          cargo check --locked --lib --target wasm32-unknown-unknown --manifest-path wasm/Cargo.toml --target-dir target
-
       - name: Resolve WebAssembly test runner version
         if: matrix.rust == 'stable'
         id: wasm-bindgen
@@ -597,6 +589,7 @@ jobs:
           cargo test --locked --target wasm32-unknown-unknown --manifest-path wasm/Cargo.toml --target-dir target --test integrator
 
       - name: Run Rust tests
+        id: rust-tests
         # stable and beta test the whole surface. The MSRV leg names every
         # feature EXCEPT `esio`: that opt-in bridge pulls earthsciio -> zarrs,
         # whose own MSRV is 1.91, so `--all-features` cannot build the graph at
@@ -700,7 +693,7 @@ jobs:
         run: sccache --show-stats
 
       - name: Save Rust compiler cache
-        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.compiler-cache.outcome == 'success' && steps.compiler-cache.outputs.hit != 'true' }}
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.rust-tests.outcome == 'success' && steps.compiler-cache.outcome == 'success' && steps.compiler-cache.outputs.hit != 'true' }}
         uses: actions/cache/save@v6
         with:
           path: ${{ runner.temp }}/earthsci-sccache
@@ -835,6 +828,17 @@ jobs:
           scope: adapters
           dependencies: ${{ hashFiles('pkg/earthsci-ast-rs/Cargo.lock') }}
 
+      # Formal restores the same Cargo downloads. This job builds the full
+      # adapter set, so it populates the shared cache.
+      - name: Restore Rust adapter dependencies
+        id: cargo-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: &rust-adapter-cache |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+          key: ${{ runner.os }}-cargo-adapters-${{ hashFiles('pkg/earthsci-ast-rs/Cargo.lock') }}
+
       - name: Julia depot cache key
         id: julia-cache-key
         env:
@@ -879,6 +883,7 @@ jobs:
       # harness executes these binaries directly, so a package-specific
       # Cargo invocation cannot rebuild their shared dependencies.
       - name: Build Rust conformance binaries
+        id: rust-build
         working-directory: pkg/earthsci-ast-rs
         run: |
           cargo build --locked --workspace --features earthsci-ast/conformance-adapters \
@@ -916,12 +921,19 @@ jobs:
           path: *standard-julia-cache
           key: ${{ steps.julia-cache-key.outputs.key }}
 
+      - name: Save Rust adapter dependencies
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.rust-build.outcome == 'success' && steps.cargo-cache.outcome == 'success' && steps.cargo-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: *rust-adapter-cache
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+
       - name: Report Rust compiler cache statistics
         if: ${{ !cancelled() && steps.compiler-cache.outcome == 'success' }}
         run: sccache --show-stats
 
       - name: Save Rust compiler cache
-        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.compiler-cache.outcome == 'success' && steps.compiler-cache.outputs.hit != 'true' }}
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.rust-build.outcome == 'success' && steps.compiler-cache.outcome == 'success' && steps.compiler-cache.outputs.hit != 'true' }}
         uses: actions/cache/save@v6
         with:
           path: ${{ runner.temp }}/earthsci-sccache
