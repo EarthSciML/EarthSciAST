@@ -243,6 +243,7 @@ end
     m = doc["models"]["M"]
     m["variables"]["Q"] = _var(("report_cells",))
     m["variables"]["total"] = _var(())
+    m["variables"]["forced_total"] = _var(())
     m["variables"]["report_poly"] = _var(("report_cells", "verts", "coord"))
     push!(m["equations"], Dict("lhs" => "report_poly", "rhs" => jconst([[[10, 0], [11, 0], [11, 1], [10, 1]]])))
     gate = Any[Dict("overlap" => Dict("src_env" => ["tgt_poly"], "tgt_env" => ["report_poly"], "eps" => 1.0e-9))]
@@ -250,10 +251,12 @@ end
     push!(m["equations"], Dict("lhs" => "Q", "rhs" => report))
     total = _faq((), ("j" => "tgt_cells", "r" => "report_cells"), _ix("R", "j"); join = gate)
     push!(m["equations"], Dict("lhs" => "total", "rhs" => jop("+", 1.0, total)))
+    push!(m["equations"], Dict("lhs" => "forced_total", "rhs" => jop("+", _ix("F", 2), total)))
     param_arrays = Dict{String, Any}("M.F" => [1.0, 4.0, 3.0])
     prob = EA.esm_problem(doc, (0.0, 1.0); compiler = :interpreter, param_arrays)
     @test EA.observed_field(prob, "M.Q") == [0.0]
     @test EA.observed_field(prob, "M.total") == 1.0
+    @test EA.observed_field(prob, "M.forced_total") == 4.0
 end
 
 const _READERS = [
