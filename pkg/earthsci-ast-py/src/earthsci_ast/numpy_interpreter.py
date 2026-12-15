@@ -1844,21 +1844,25 @@ def _eval_faq_vectorized(
             f"{len(box_syms)} distinct index symbols exceeds the einsum alphabet "
             f"({_EINSUM_MAX_LABELS})",
         )
-    letters = {s: chr(ord("a") + i) for i, s in enumerate(box_syms)}
+    # A binary product has no intermediate multiplication to regroup.
+    # Use the direct product for maps and one-term folds so only the
+    # specified reducer can supply an identity.
+    use_einsum = (
+        reducer == "+" and n_terms > 1 and {s for _, syms in factors for s in syms} == set(box_syms)
+    )
+    if not use_einsum and reduce_syms and math.prod(out_shape) * n_terms > _CONTRACTION_BOX_CAP:
+        return _decline("einsum", "the product exceeds the broadcast box cap")
     try:
         sliced = []
-        specs = []
         for var, syms in factors:
             arr = _gather_faq_factor(var, syms, ctx, sym_0based)
             if arr is None:
                 return _decline("einsum", f"{var!r} is not a plain array gather")
             sliced.append(arr)
-            specs.append("".join(letters[s] for s in syms))
 
-        # A binary product has no intermediate multiplication to regroup.
-        # Use the direct product for maps and one-term folds so only the
-        # specified reducer can supply an identity.
-        if reducer == "+" and n_terms > 1 and set("".join(specs)) == set(letters.values()):
+        if use_einsum:
+            letters = {s: chr(ord("a") + i) for i, s in enumerate(box_syms)}
+            specs = ["".join(letters[s] for s in syms) for _, syms in factors]
             out_spec = "".join(letters[s] for s in out_syms)
             return np.asarray(np.einsum(",".join(specs) + "->" + out_spec, *sliced), dtype=float)
 
@@ -1866,11 +1870,7 @@ def _eval_faq_vectorized(
             _align_faq_factor(arr, syms, box_syms) for arr, (_, syms) in zip(sliced, factors)
         ]
         box = np.broadcast_to(_apply_mul(aligned), out_shape + red_shape)
-        lead = (slice(None),) * len(out_shape)
-        acc = None
-        for red_idx in np.ndindex(*red_shape):
-            acc = _reduce_step_box(reducer, acc, box[lead + red_idx])
-        return np.array(acc, dtype=float)
+        return _fold_faq_box(reducer, box, out_shape)
     except (NumpyInterpreterError, IndexError, ValueError, TypeError, KeyError) as exc:
         return _decline("einsum", f"the contraction raised {type(exc).__name__}: {exc}")
 
@@ -2103,11 +2103,79 @@ def _materialize_map(
         )
 
 
-# Combined out × reduce box cell cap for the broadcast contraction path; over
-# the cap the node declines to the scalar loop unchanged. 2^22 float64 cells is
-# a ~32 MB body slab — comfortably inside every conformance runner while still
-# admitting any stencil-scale contraction.
+# Maximum materialized out × reduce slab. A 2^22-cell float64 slab is ~32 MB.
 _CONTRACTION_BOX_CAP = 1 << 22
+
+
+def _fold_faq_box(
+    reducer: str, box: np.ndarray, out_shape: tuple[int, ...], acc: np.ndarray | None = None
+) -> np.ndarray:
+    """Fold a nonempty contraction block in C order, continuing any prior block."""
+    n_out = math.prod(out_shape)
+    n_terms = math.prod(box.shape[len(out_shape) :])
+    if n_terms == 1:
+        return _reduce_step_box(reducer, acc, box.reshape(out_shape)).copy()
+    if reducer in ("+", "*"):
+        ufunc = _REDUCE_UFUNCS[reducer]
+        seq = box.copy(order="C").reshape(n_out, n_terms)
+        if acc is not None:
+            ufunc(acc.ravel(), seq[:, 0], out=seq[:, 0])
+        ufunc.accumulate(seq, axis=1, out=seq)
+        return seq[:, -1].reshape(out_shape).copy()
+    rows = box.reshape(n_out, n_terms)
+    if reducer == "or":
+        result = (rows != 0.0).any(axis=1).astype(float)
+    else:
+        # The reduction gives the extreme value (or NaN). Select the first
+        # original term equal to it to keep the sign of an earlier zero.
+        extreme = _REDUCE_UFUNCS[reducer].reduce(rows, axis=1)
+        first = np.argmax(rows == extreme[:, None], axis=1)
+        result = np.where(np.isnan(extreme), extreme, rows[np.arange(n_out), first])
+    return _reduce_step_box(reducer, acc, result.reshape(out_shape))
+
+
+def _faq_box_blocks(shape: tuple[int, ...], cap: int) -> Iterator[tuple[slice, ...]]:
+    """Rectangular slices in C order, each covering at most ``cap`` cells."""
+    widths = [1] * len(shape)
+    for axis in reversed(range(len(shape))):
+        widths[axis] = min(shape[axis], cap)
+        cap //= widths[axis]
+    for block in np.ndindex(*((n + w - 1) // w for n, w in zip(shape, widths))):
+        yield tuple(slice(b * w, (b + 1) * w) for b, w in zip(block, widths))
+
+
+def _is_plain_gather_product(body: Expr, syms: frozenset[str]) -> bool:
+    if isinstance(body, ExprNode) and body.op == "*" and body.args:
+        return all(_is_plain_gather_product(factor, syms) for factor in body.args)
+    return _ordered_product_gathers(body, syms) is not None
+
+
+def _eval_faq_contraction_blocks(
+    body: Expr,
+    ctx: EvalContext,
+    syms: list[str],
+    out_ranges: list[list[int]],
+    red_ranges: list[list[int]],
+    out_shape: tuple[int, ...],
+    red_shape: tuple[int, ...],
+    reducer: str,
+) -> np.ndarray:
+    fn = _closure_box_fn(body, "the contraction is evaluated in bounded broadcast blocks")
+    result = np.empty(out_shape, dtype=float)
+    for out_slice in _faq_box_blocks(out_shape, _CONTRACTION_BOX_CAP):
+        out_block = [values[s] for values, s in zip(out_ranges, out_slice)]
+        block_shape = tuple(map(len, out_block))
+        red_cap = _CONTRACTION_BOX_CAP // math.prod(block_shape)
+        acc = None
+        for red_slice in _faq_box_blocks(red_shape, red_cap):
+            red_block = [values[s] for values, s in zip(red_ranges, red_slice)]
+            with _bound_index_box(ctx, syms, out_block + red_block):
+                term = fn(ctx)
+            shape = block_shape + tuple(map(len, red_block))
+            box = np.broadcast_to(np.asarray(_require_real(term, "aggregate body"), float), shape)
+            acc = _fold_faq_box(reducer, box, block_shape, acc)
+        result[out_slice] = acc
+    return result
 
 
 # A dynamically-keyed codegen cache (a {"from": ...}-ranged node) stops
@@ -2245,10 +2313,9 @@ def _eval_faq_contraction_broadcast(
     the result is bit-for-bit the scalar path's answer; only the per-cell
     Python walk is gone.
 
-    Returns ``None`` (caller falls back to the scalar loop) for a body the
-    broadcast evaluation cannot express — an inner construct that rejects
-    array-bound index symbols, a shape mismatch — or a combined box over
-    :data:`_CONTRACTION_BOX_CAP`.
+    Plain gather products can also stream over bounded blocks. Other bodies
+    must fit within :data:`_CONTRACTION_BOX_CAP` and evaluate with array-bound
+    symbols or this tier declines.
     """
     if not reduce_syms:
         return _decline("broadcast", "the node does not contract; the pure-map tier handles it")
@@ -2258,8 +2325,16 @@ def _eval_faq_contraction_broadcast(
         # semiring identity 0̄ fill, exactly the scalar path's answer.
         return np.full(out_shape, empty_zero, dtype=float)
     red_shape = tuple(len(r) for r in red_ranges_exp)
-    total = int(np.prod(out_shape, dtype=np.int64)) * int(np.prod(red_shape, dtype=np.int64))
+    total = math.prod(out_shape) * math.prod(red_shape)
     if total > _CONTRACTION_BOX_CAP:
+        syms = out_syms + reduce_syms
+        if _is_plain_gather_product(body, frozenset(syms)):
+            try:
+                return _eval_faq_contraction_blocks(
+                    body, ctx, syms, out_ranges_exp, red_ranges_exp, out_shape, red_shape, reducer
+                )
+            except (NumpyInterpreterError, IndexError, ValueError, TypeError, KeyError) as exc:
+                return _decline("broadcast", f"the body could not evaluate in blocks: {exc}")
         return _decline(
             "broadcast",
             f"the combined out × reduce box is {total} cells, over the "
@@ -2289,12 +2364,7 @@ def _eval_faq_contraction_broadcast(
         box = np.broadcast_to(box, tuple(out_shape) + red_shape)
     except (NumpyInterpreterError, ValueError, TypeError) as exc:
         return _decline("broadcast", f"the body's result will not broadcast to out × reduce: {exc}")
-    acc: np.ndarray | None = None
-    lead = (slice(None),) * len(out_shape)
-    for red_idx in np.ndindex(*red_shape):  # last symbol fastest — `_cartesian` order
-        acc = _reduce_step_box(reducer, acc, box[lead + red_idx])
-    # Copy: `acc` may alias the (broadcast) body box after a 1-term fold.
-    return np.array(acc, dtype=float)
+    return _fold_faq_box(reducer, box, out_shape)
 
 
 def _join_admits_mask(

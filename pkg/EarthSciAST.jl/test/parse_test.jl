@@ -55,10 +55,19 @@ using JSON3
     end
 
     @testset "Loading preserves signed zero in a fold" begin
-        raw = EarthSciAST._read_json_document("""{"numbers": [-0.0, 9007199254740993]}""")
+        raw = EarthSciAST._read_json_document(
+            """{"note": "ignore \\\"-0.0\\\" and -1e-500", "numbers": [-0.0, 9007199254740993],
+            "mixed": [-0.399912, -0, {"zero": -0.0, "bound": 2}]}"""
+        )
+        @test raw["note"] == "ignore \"-0.0\" and -1e-500"
         @test raw["numbers"][1] === -0.0
         @test raw["numbers"][2] === Int64(9007199254740993)
-        for zero_token in ("-0.0", "-0e0")
+        @test raw["mixed"][1] === -0.399912
+        @test raw["mixed"][2] === Int64(0)
+        @test raw["mixed"][3]["zero"] === -0.0
+        @test raw["mixed"][3]["bound"] === Int64(2)
+        @test EarthSciAST._parse_json_text("""{"numbers": [-0.399912, -0.000001, -1e-100]}""") isa JSON3.Object
+        for zero_token in ("-0.0", "-0e0", "-1e-500", "-0.0001e-320", "-0.$("0"^323)1")
             doc = EarthSciAST.load_string(
                 """
                 {
@@ -76,6 +85,23 @@ using JSON3
             rhs = only(doc.models["M"].equations).rhs
             @test EarthSciAST.evaluate_expr(rhs, Dict{String, Float64}()) === -Float64(pi)
         end
+    end
+
+    @testset "Loading accepts integer negative zero in a declaration" begin
+        doc = EarthSciAST.load_string(
+            """
+            {
+              "esm": "2.6.0",
+              "metadata": {"name": "integer_zero"},
+              "metaparameters": {"k": {"type": "integer", "default": -0}},
+              "models": {"M": {
+                "variables": {"x": {"type": "unknown"}},
+                "equations": [{"lhs": "x", "rhs": 0}]
+              }}
+            }
+            """
+        )
+        @test doc.metaparameters["k"]["default"] === Int64(0)
     end
 
     @testset "ModelVariableType Parsing" begin

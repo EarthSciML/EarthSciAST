@@ -271,38 +271,42 @@ _read_json_document(json_string::AbstractString) = _wire_document(_parse_json_te
 
 # `JSON3.read`, with a malformed document reported as a `ParseError`.
 function _parse_json_text(json_string::AbstractString)
-    parsed, floats = try
-        doc = JSON3.read(json_string)
-        # The default reader narrows negative zero to integer zero. Consult
-        # the float-only reader when a negative zero or underflow can occur.
-        signed = occursin(
-            r"-(?:0(?:[.eE]|(?=[\s,}\]]|$))|[1-9][0-9]*(?:\.[0-9]+)?[eE]-[0-9]{3})", json_string
-        )
-        (doc, signed ? JSON3.read(json_string; numbertype = Float64) : nothing)
+    parsed = try
+        JSON3.read(json_string)
     catch e
         _is_resource_error(e) && rethrow()
         msg = hasfield(typeof(e), :msg) ? e.msg : sprint(showerror, e)
         throw(ParseError("Invalid JSON: $(msg)", e))
     end
-    floats === nothing && return parsed
-    return _restore_json_negative_zero!(_wire_carrier(parsed), floats)
+    zeros = _json_negative_zeros(json_string)
+    return zeros === nothing ? parsed : _wire_carrier(parsed, zeros)
 end
 
-# Copy only the sign of zero from the float-only view. Its other numbers can
-# have less precision or different inferred types than the default view.
-function _restore_json_negative_zero!(parsed, floats)
-    if parsed isa AbstractDict
-        for k in keys(parsed)
-            parsed[k] = _restore_json_negative_zero!(parsed[k], floats[k])
+# A nonzero mantissa can round to zero only if its first significant digit,
+# after adjusting for the exponent, is at decimal place 324 or later. With a
+# negative exponent smaller than 100 this requires at least 224 leading
+# fractional zeros. Also track -0, which JSON3 can infer as a float in arrays.
+const _JSON_ZERO_CANDIDATE = r"""
+-0(?:[eE]|\.0++(?=[eE\s,}\]]|$)|\.0{323}|\.0{224}[0-9]*+[eE]-|(?=[\s,}\]]|$))
+| -[0-9]++(?:\.[0-9]++)?[eE]-0*+[1-9][0-9]{2}
+"""x
+# Skip quoted strings so digits in keys and values never affect numeric ordinals.
+const _JSON_NUMBER_TOKEN = r"\x22(?:[^\x22\\]++|\\.)*+\x22(*SKIP)(*F)|[+-]?[0-9]++(?:\.[0-9]*+)?(?:[eE][+-]?[0-9]++)?"
+
+function _json_negative_zeros(text::AbstractString)
+    occursin(_JSON_ZERO_CANDIDATE, text) || return nothing
+    zeros = Dict{Int, Union{Int64, Float64}}()
+    for (i, token) in enumerate(eachmatch(_JSON_NUMBER_TOKEN, text))
+        s = token.match
+        startswith(s, '-') || continue
+        occursin(_JSON_ZERO_CANDIDATE, s) || continue
+        if s == "-0"
+            zeros[i] = Int64(0)
+        elseif isequal(JSON3.read(s; numbertype = Float64), -0.0)
+            zeros[i] = -0.0
         end
-    elseif parsed isa AbstractVector
-        for i in eachindex(parsed)
-            parsed[i] = _restore_json_negative_zero!(parsed[i], floats[i])
-        end
-    elseif isequal(floats, -0.0)
-        return -0.0
     end
-    return parsed
+    return isempty(zeros) ? nothing : _JSONNegativeZeros(zeros, 0)
 end
 
 """
@@ -326,7 +330,7 @@ function _parse_document_text(text::AbstractString, location::AbstractString)
 end
 
 """
-    _wire_document(parsed) -> post-wire document
+    _wire_document(doc) -> post-wire document
 
 A parsed JSON value in the post-wire carrier (`_to_ordered`: order-preserving,
 string-keyed native tree) with its expression-node `op` spellings settled
@@ -334,15 +338,17 @@ string-keyed native tree) with its expression-node `op` spellings settled
 root, a mounted document, a template library, a coupling library — so a removed
 op cannot slip in through a reference.
 """
-function _wire_document(parsed)
-    doc = _wire_carrier(parsed)
+_wire_document(parsed::Union{JSON3.Object, JSON3.Array}) = _wire_document(_wire_carrier(parsed))
+
+# Markdown, Typst, and JSON with restored zeros already supplied a fresh native tree.
+function _wire_document(doc)
     _prepare_document_ops!(doc)
     return doc
 end
 
-function _wire_carrier(parsed)
+function _wire_carrier(parsed, zeros = nothing)
     return try
-        _to_ordered(parsed)
+        zeros === nothing ? _to_ordered(parsed) : _json3_to_ordered(parsed, zeros)
     catch e
         # JSON3 interns object keys as `Symbol`s, and a `Symbol` cannot hold a
         # NUL, so a key carrying one fails here, before the schema's

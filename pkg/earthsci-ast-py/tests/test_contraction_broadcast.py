@@ -204,3 +204,59 @@ def test_over_cap_declines_to_scalar(monkeypatch) -> None:
     assert hits == []  # declined — never returned a value
     ref = _scalar_reference(node, _strip_ctx)
     assert np.array_equal(np.asarray(out).view(np.uint64), np.asarray(ref).view(np.uint64))
+
+
+def test_multi_axis_contraction_carries_sum_between_blocks(monkeypatch) -> None:
+    monkeypatch.setattr(NI, "_CONTRACTION_BOX_CAP", 4)
+    node = ExprNode(
+        op="faq",
+        output_idx=["i"],
+        ranges={"i": [1, 2], "j": [2, -1, 1], "k": [1, 3]},
+        expr=ExprNode(
+            op="*",
+            args=[_idx("a", "i"), _idx("b", "j", "k"), _idx("c", "k")],
+        ),
+    )
+
+    def ctx():
+        # Visit 0, 1e16 | 0 | -1e16, 1 | 0. Reducing each block separately
+        # would round away the 1 before the block met the previous accumulator.
+        return _ctx(
+            {
+                "a": np.ones(2),
+                "b": np.array([[-1e16, 1.0, 0.0], [0.0, 1e16, 0.0]]),
+                "c": np.ones(3),
+            }
+        )
+
+    with use_policy(CompilerPolicy(compiler="native", strict=True)):
+        result = eval_expr(node, ctx())
+    np.testing.assert_array_equal(result, [1.0, 1.0])
+    np.testing.assert_array_equal(result, _scalar_reference(node, ctx))
+
+
+@pytest.mark.parametrize("reducer", ["min", "max"])
+def test_plain_extrema_vectorize_and_keep_the_first_equal_term(monkeypatch, reducer) -> None:
+    node = ExprNode(
+        op="faq",
+        output_idx=[],
+        ranges={"i": [1, 1_000_000]},
+        expr=_idx("a", "i"),
+        reduce=reducer,
+    )
+    values = np.full(1_000_000, 1.0 if reducer == "min" else -1.0)
+    values[[1, -2]] = [-0.0, 0.0]
+    step = NI._reduce_step_box
+    calls = []
+
+    def count_step(*args):
+        calls.append(None)
+        assert len(calls) <= 2
+        return step(*args)
+
+    monkeypatch.setattr(NI, "_reduce_step_box", count_step)
+    with use_policy(CompilerPolicy(compiler="native", strict=True)):
+        result = eval_expr(node, _ctx({"a": values}))
+        assert result == 0.0 and np.signbit(result)
+        values[-1] = np.nan
+        assert np.isnan(eval_expr(node, _ctx({"a": values})))
