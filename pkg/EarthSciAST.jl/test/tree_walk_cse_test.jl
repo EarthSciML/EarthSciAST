@@ -388,7 +388,7 @@ end
 # CANONICALLY EQUAL expression; catastrophic cancellation is used here only because
 # it makes an otherwise sub-ulp effect visible to `===`.
 # ====================================================================
-@testset "tree_walk CSE keys on canonical identity (reassociation is shared)" begin
+@testset "tree_walk CSE keys on structure as written (reassociation is not shared)" begin
     # (1e16 + -1e16) + 1.0 == 1.0   but   1e16 + (-1e16 + 1.0) == 0.0
     A, B, C = 1.0e16, -1.0e16, 1.0
     @test (A + B) + C === 1.0
@@ -400,13 +400,17 @@ end
         "c" => ModelVariable(UnknownVariable; default = C),
         "x" => ModelVariable(UnknownVariable; default = 0.0),
         "y" => ModelVariable(UnknownVariable; default = 0.0),
+        "z" => ModelVariable(UnknownVariable; default = 0.0),
     )
     _held() = ESM.Equation[ESM.Equation(_cse_D(s), _cse_n(0)) for s in ("a", "b", "c")]
     left() = _cse_op("+", _cse_op("+", _cse_v("a"), _cse_v("b")), _cse_v("c"))
     right() = _cse_op("+", _cse_v("a"), _cse_op("+", _cse_v("b"), _cse_v("c")))
+    sorted() = _cse_op("+", _cse_v("b"), _cse_v("c"), _cse_v("a"))
 
-    # The two trees ARE one canonical expression — this is the whole mechanism.
-    @test ESM.canonical_json(left()) == ESM.canonical_json(right())
+    # The trees are one canonical expression, but three computations: an n-ary
+    # `+` is the left fold of its operands as written (esm-spec §4.2).
+    @test ESM.canonical_json(left()) == ESM.canonical_json(right()) ==
+        ESM.canonical_json(sorted())
 
     _du(eqs) = begin
         f!, u0, p, _ts, vm, rep = ESM.Internal.build(ESM.Model(_vars(), eqs))
@@ -414,34 +418,38 @@ end
         (du, vm, rep)
     end
 
-    # Alone: nothing to share, so `D(y) = a+(b+c)` evaluates exactly as written.
+    # Alone, each evaluates exactly as written.
     du1, vm1, rep1 = _du(ESM.Equation[_held()..., ESM.Equation(_cse_D("y"), right())])
     @test rep1.stats.n_cse_slots == 0
     @test du1[vm1["M.y"]] === 0.0
 
-    # Add a canonically-equal sibling that is seen FIRST: one slot for both, and
-    # `D(y)` now reads back `(a+b)+c` — the first-seen association.
-    du2, vm2, rep2 = _du(
-        ESM.Equation[
-            _held()...,
-            ESM.Equation(_cse_D("x"), left()), ESM.Equation(_cse_D("y"), right()),
-        ]
-    )
-    @test rep2.stats.n_cse_slots == 1
-    @test rep2.stats.n_cse_occurrences == 2
-    @test du2[vm2["M.x"]] === 1.0
-    @test du2[vm2["M.y"]] === 1.0      # ← NOT 0.0: `D(y)`'s own equation is unchanged
+    # Together, in either order, none shares a slot with another, and each keeps
+    # its own value: adding an equation never changes another equation's value.
+    for order in ((:x, :y, :z), (:z, :y, :x))
+        rhs = Dict(:x => left, :y => right, :z => sorted)
+        du, vm, rep = _du(
+            ESM.Equation[
+                _held()..., (ESM.Equation(_cse_D(String(s)), rhs[s]()) for s in order)...,
+            ]
+        )
+        @test rep.stats.n_cse_slots == 0
+        @test du[vm["M.x"]] === 1.0
+        @test du[vm["M.y"]] === 0.0
+        @test du[vm["M.z"]] === (B + C) + A
+    end
 
-    # Swap the order and the OTHER association wins for both — "first-seen", exactly.
-    du3, vm3, rep3 = _du(
+    # The same tree written twice still shares its slots: one for `(a+b)+c`
+    # and one for its operand `a+b`.
+    du4, vm4, rep4 = _du(
         ESM.Equation[
             _held()...,
-            ESM.Equation(_cse_D("y"), right()), ESM.Equation(_cse_D("x"), left()),
+            ESM.Equation(_cse_D("x"), _cse_op("sin", left())),
+            ESM.Equation(_cse_D("y"), _cse_op("cos", left())),
         ]
     )
-    @test rep3.stats.n_cse_slots == 1
-    @test du3[vm3["M.y"]] === 0.0
-    @test du3[vm3["M.x"]] === 0.0      # ← NOT 1.0, for the same reason
+    @test rep4.stats.n_cse_slots == 2
+    @test du4[vm4["M.x"]] === sin(1.0)
+    @test du4[vm4["M.y"]] === cos(1.0)
 end
 
 # ================================================================

@@ -10,10 +10,10 @@
 # RHS, so results are numerically identical and the cross-binding conformance suite
 # is untouched by construction. Lives only in this Julia evaluator.
 #
-# KEY = `canonical_json(expr)` (canonicalize.jl), the existing cross-binding
-# canonical form. Two subexpressions are "common" iff their canonical bytes are
-# equal, which makes keying on it conformance-safe by construction. No parallel
-# canonicalizer is introduced.
+# KEY = the expression AS WRITTEN: two subexpressions are "common" iff their
+# emitted JSON (`_emit_json`, the node's emitted fields with each operand in
+# order) is equal. Operands are numbered, never reordered or regrouped, so a
+# shared slot computes exactly what each occurrence would.
 #
 # SHARING HANDLE = a value-number (Int cache slot) per distinct key. A shared
 # subexpression is named once and referenced from each use site by a `_NK_CACHED`
@@ -25,22 +25,13 @@
 # evaluates each distinct cached subexpression exactly ONCE per call, in slot order;
 # every occurrence then reads `cache[slot]`.
 #
-# IDENTITY IS CANONICAL, NOT STRUCTURAL — a decision, not an accident.
-# `canonical_json` flattens n-ary `+`/`*` and sorts their arguments, so
-# reassociation-equivalent expressions SHARE A SLOT (`(a+b)+c` and `a+(b+c)` have
-# one key), and the FIRST-SEEN operand order is what every occurrence reads back
-# (the slot's def is compiled from the first occurrence — `_cse_rebuild`).
-#
-# The consequence is worth naming, because it is surprising: since float `+`/`*` are
-# not associative, an equation's numeric output is NOT a function of that equation
-# alone — adding a canonically-equal expression elsewhere in the model can shift it.
-# The difference is bounded by float reassociation of a CANONICALLY EQUAL expression
-# (normally sub-ulp; catastrophic cancellation can amplify it), and the format
-# already reassociates freely: `discretize` canonicalizes each per-cell RHS before it
-# is ever compiled, so canonical form IS this format's notion of expression identity.
-# Keying structurally instead would restore per-equation locality but lose
-# commutative sharing (which tree_walk_cse_test.jl pins) and would itself change the
-# numbers of models that work today. The property is PINNED by a test, not latent.
+# IDENTITY IS STRUCTURAL, NOT CANONICAL. An n-ary `+`/`*` evaluates as the left
+# fold over its operands in the order written (esm-spec §4.2), so `(a+b)+c`,
+# `a+(b+c)` and `c+b+a` are three computations with three values. Keying on the
+# canonical form (`canonical_json`, which flattens and sorts `+`/`*` and folds
+# `x*0 → 0`) made them share a slot compiled from whichever was seen first, so
+# adding an equation could change another equation's value (tree_walk_cse_test.jl
+# pins that it no longer does). Commuted spellings are therefore not shared.
 #
 # A model with nothing to share gets an empty prelude, and `_compile_cse` then
 # produces the identical `_Node` tree `_compile` would.
@@ -68,20 +59,17 @@
 # SCOPE — why this pass is scalar-only. Redundancy is removed at three layers:
 #   * cross-grid-cell  — by whole-array kernels (one broadcast per structural cell
 #                        group), so a stencil is never re-walked per cell;
-#   * intra-expression — at DISCRETIZE time, since canonicalization already merges
-#                        like additive/multiplicative terms;
-#   * cross-equation / intra-RHS across nonlinear contexts — SURVIVES canonicalize,
-#                        which normalizes one expression at a time and does not
-#                        combine `sin(a+b)` with `cos(a+b)`, or share a reaction flux
-#                        `k*A*B` across several species balances. That is this pass.
+#   * cross-equation / intra-RHS — a subexpression written more than once, such
+#                        as `a+b` under both `sin(a+b)` and `cos(a+b)`, or a reaction
+#                        flux `k*A*B` in several species balances. That is this pass.
 # Cross-KERNEL sharing of a lane-invariant subtree across several faq equations
-# is a separate pass, keyed structurally on the kernel spine rather than on
-# `canonical_json`: see tree_walk/xcse.jl.
+# is a separate pass, keyed structurally on the kernel spine: see
+# tree_walk/xcse.jl.
 #
 # WHAT THIS PASS NO LONGER CARRIES: AUTHOR-NAMED sharing. Scalar
 # observeds now compile as NAMED PRELUDE DEFS in this same prelude
 # (`_plan_observed_slots` in build_classify.jl; the `obs_defs` argument of
-# `_cse_compile_scalar`), so what is left for the canonical-key machinery is exactly
+# `_cse_compile_scalar`), so what is left for the structural-key machinery is exactly
 # the ANONYMOUS repeats — a subexpression written twice without a name.
 
 # Ops CSE must not look at: array/aggregate producers, const/enum data carriers,
@@ -230,32 +218,9 @@ end
 # `param_arrays` buffer or discrete cache, and `nothing` otherwise — in which case
 # no `_PGatherRef` can exist and the key is the expression's own.
 #
-# ---------------------------------------------------------------------------
-# WHY A BARE-LITERAL CANONICAL FORM IS REFUSED
-#
-# The CSE key is `canonical_json`, and `canonicalize` contains folds that are NOT
-# value-preserving on the IEEE reals: `_canon_mul` maps `x*0 → 0` and `_canon_div`
-# maps `0/x → 0` **regardless of x**. Those are wrong when `x` is `Inf` or `NaN`
-# (`Inf*0` is `NaN`, not `0`), which is fine for a canonical *identity* key in the
-# abstract-algebra sense, but fatal for CSE: two structurally DIFFERENT
-# expressions both canonicalize to the literal `0.0`, `_cse_count!` sees one key
-# with two occurrences, hoists ONE slot, and compiles that slot's definition from
-# whichever occurrence it saw FIRST. Every other occurrence then reads a value
-# computed from a different expression.
-#
-#     D(x) = (1/z)*0                 alone  ->  du[x] = NaN   (correct: Inf*0)
-#     D(y) = w*0  ;  D(x) = (1/z)*0         ->  du[x] = 0.0   (WRONG)
-#
-# `D(x)` is byte-identical between the two models: adding an UNRELATED equation
-# changed another equation's value, and the error is unbounded (NaN ↔ 0.0), not
-# the sub-ulp reassociation drift the existing pin at the top of this file
-# describes. Fail-close: refuse to key any subexpression whose canonical form
-# collapses to a bare literal.
-#
-# A canonical form that collapses to a bare VARIABLE (`x*1 → x`, `x+0 → x`) is
-# NOT refused: those folds *are* value-preserving, so two expressions sharing
-# such a key really do compute the same value.
-# ---------------------------------------------------------------------------
+# A bare literal is never keyed: it is cheaper than a cache slot. Keying is
+# structural, so no fold can make two different expressions share a key (as
+# the canonical form's `x*0 → 0` once did, sharing `w*0` with `(1/z)*0`).
 function _cse_key(e::ASTExpr, pgctx::Union{Nothing, _PGatherKeyCtx})
     return _cse_key(e, pgctx, _CSEKeyMemos())
 end
@@ -264,28 +229,22 @@ end
 # (template expansion splices identical subtrees by reference, so the same
 # node object hangs under exponentially many paths):
 #
-#   * `canon` — node object → its canonical form (or the `CanonicalizeError`
-#     it raised, replayed on every later consumer so a shared failing subtree
-#     declines every ancestor exactly as the plain recursion did).
 #   * `key`   — node object → its `_cse_key` result (a number or `nothing`).
-#   * `num`, `ids` — the canonical-node numbering (`_cse_node_number!`).
+#   * `num`, `ids` — the node numbering (`_cse_node_number!`).
 #
-# `canon` and `key` are keyed on OBJECT IDENTITY: keying is a pure function of the node
+# `key` and `num` are keyed on OBJECT IDENTITY: keying is a pure function of the node
 # (and the build-constant `pgctx`), so one computation per unique node is
 # byte-identical to one per path. The count pass and the compile pass share
 # ONE memo pair (via `_CSEContext`) for the same reason they share `pgctx`.
 struct _CSEKeyMemos
-    canon::IdDict{OpExpr, Any}   # ASTExpr result or CanonicalizeError
     key::IdDict{OpExpr, Any}     # Int or nothing
-    num::IdDict{OpExpr, Int}     # canonical node => its number (`_cse_node_number!`)
+    num::IdDict{OpExpr, Int}     # node => its number (`_cse_node_number!`)
     ids::Dict{Any, Int}          # a node's fields and operand numbers => its number
 end
-_CSEKeyMemos() = _CSEKeyMemos(
-    IdDict{OpExpr, Any}(), IdDict{OpExpr, Any}(), IdDict{OpExpr, Int}(), Dict{Any, Int}()
-)
+_CSEKeyMemos() = _CSEKeyMemos(IdDict{OpExpr, Any}(), IdDict{OpExpr, Int}(), Dict{Any, Int}())
 
-# The number of a canonical node: two nodes get one number exactly when their
-# canonical JSON (`_emit_node_json`) is equal. The JSON is a function of the
+# The number of a node: two nodes get one number exactly when their JSON
+# (`_emit_node_json`, operands in the order written) is equal. The JSON is a function of the
 # node's emitted fields (`_EMISSIBLE_FIELDS`, canonicalize.jl) and its operands'
 # JSON, injectively (strings are quoted, numbers and nested values are
 # canonical), so the tuple of those fields, with each operand node's NUMBER in
@@ -313,19 +272,16 @@ function _cse_node_number!(e::OpExpr, M::_CSEKeyMemos)
     return n
 end
 
-# The bindings of a template call in its CSE key: each binding's canonical
-# number, by name. A binding whose canonical form collapses to a literal is
-# keyed by identity (never shared), as `_cse_key` refuses such a collapse.
+# The bindings of a template call in its CSE key: each binding's number, by
+# name, numbered like an operand.
 function _cse_bindings_key(e::OpExpr, M::_CSEKeyMemos)
     b = e.bindings
     b === nothing && return ()
     out = Any[]
     for k in sort!(collect(keys(b)))
         v = b[k]
-        c = v isa OpExpr ? _canonicalize_memo(v, M.canon) : v
-        num = c isa OpExpr ? _cse_node_number!(c, M) :
-            c isa VarExpr ? (:var, c.name) :
-            v isa OpExpr ? (:unique, objectid(v)) : _emit_json(c)
+        num = v isa OpExpr ? _cse_node_number!(v, M) :
+            v isa VarExpr ? (:var, v.name) : _emit_json(v)
         push!(out, k => num)
     end
     return Tuple(out)
@@ -346,40 +302,10 @@ _cse_value_key(v::_ConstGatherRef) = (:const_gather, v.name, objectid(v.vals))
 _cse_value_key(v::_GatherBoundsRef) = (:gather_bounds, v.name, Tuple(v.dims))
 _cse_value_key(v) = _emit_canonical_value(v)
 
-# The number of a canonical form that is a bare variable (`x * 1`), in the
-# same numbering: such a key's JSON is the quoted name.
+# The number of a bare variable, in the same numbering: its JSON is the
+# quoted name.
 _cse_leaf_number!(e::ASTExpr, M::_CSEKeyMemos) =
     get!(M.ids, (:leaf, e isa VarExpr ? (:var, e.name) : _emit_json(e)), length(M.ids) + 1)
-
-# Identity-memoized `canonicalize`: drives the recursion over unique nodes
-# only, delegating the per-node work to `_canonicalize_shallow`
-# (canonicalize.jl) — `canonicalize` is compositional, so this is
-# byte-identical to the plain recursion on any tree and processes a shared
-# subtree once on a DAG. A `CanonicalizeError` is memoized and re-thrown so
-# repeated consumers of a failing shared subtree see the plain behavior.
-function _canonicalize_memo(e::ASTExpr, memo::IdDict{OpExpr, Any})
-    e isa OpExpr || return canonicalize(e)
-    v = get(memo, e, nothing)
-    if v !== nothing
-        v isa CanonicalizeError && throw(v)
-        return v::ASTExpr
-    end
-    local res::ASTExpr
-    try
-        new_args = Vector{ASTExpr}(undef, length(e.args))
-        for (i, a) in enumerate(e.args)
-            new_args[i] = _canonicalize_memo(a, memo)
-        end
-        res = _canonicalize_shallow(reconstruct(e; args = new_args))
-    catch err
-        if err isa CanonicalizeError
-            memo[e] = err
-        end
-        rethrow()
-    end
-    memo[e] = res
-    return res
-end
 
 function _cse_key(
         e::ASTExpr, pgctx::Union{Nothing, _PGatherKeyCtx},
@@ -391,13 +317,10 @@ function _cse_key(
     end
     keyed = pgctx === nothing ? e : _pgather_key_expr(e, pgctx)
     r = try
-        # `canonical_json` is `_emit_json ∘ canonicalize`; split it so the
-        # canonical NODE can be inspected before it is flattened to bytes.
-        canon = _canonicalize_memo(keyed, memos.canon)
-        # Fail-close on a non-value-preserving collapse to a literal.
-        (canon isa NumExpr || canon isa IntExpr) ? nothing :
-            canon isa OpExpr ? _cse_node_number!(canon, memos) : _cse_leaf_number!(canon, memos)
+        (keyed isa NumExpr || keyed isa IntExpr) ? nothing :
+            keyed isa OpExpr ? _cse_node_number!(keyed, memos) : _cse_leaf_number!(keyed, memos)
     catch err
+        # A field or value the JSON encoding cannot carry: decline to share.
         err isa CanonicalizeError || rethrow()
         nothing
     end
@@ -417,7 +340,7 @@ const _CSE_KEY_UNSET = _CSEKeyUnset()
 # descendants, so a node inside a guarded arm is guarded however deep.
 @inline _cse_arg_conditional(op::Union{String, Symbol}, i::Int) = _op_arg_conditional(op, i)
 
-# Count pass: tally `canonical_json` occurrences of every hoistable subexpression
+# Count pass: tally the key occurrences of every hoistable subexpression
 # across all RHS trees, splitting each key's tally into (TOTAL, UNCONDITIONAL).
 #
 # An occurrence is CONDITIONAL iff it sits under a guard — under a lazy `ifelse`
@@ -474,7 +397,7 @@ mutable struct _CSEContext
     defs::Vector{_Node}
     cache::_CSECache
     pgctx::Union{Nothing, _PGatherKeyCtx}
-    # The SAME key/canonical memo pair the count pass used (the two passes
+    # The SAME key memos the count pass used (the two passes
     # must key identically), plus a compiled-node identity memo so a subtree
     # shared under many parents is lowered once (`_compile_cse` is a pure
     # function of the node for a fixed build context).
@@ -509,7 +432,7 @@ function _cse_rebuild(expr::OpExpr, var_map, param_syms, ctx::_CSEContext)
     return _mknode(kind = _NK_OP, op = op_sym, children = children)
 end
 
-# Compile `expr` to a `_Node`, hoisting any subexpression whose canonical key is
+# Compile `expr` to a `_Node`, hoisting any subexpression whose key is
 # in `ctx.cached` into the prelude and replacing it with a `_NK_CACHED` ref.
 # Falls back to plain `_compile` for leaves and opaque ops, so the result is
 # identical to `_compile` wherever nothing is hoisted.
@@ -566,7 +489,7 @@ end
 # cross-equation + intra-expression CSE. Returns the compiled rhs list, the
 # prelude (slot-ordered def nodes), the shared cache vector, and a diagnostic
 # `(; n_slots, n_occurrences)` that witnesses the evaluate-once property
-# (criterion #2: distinct evaluations == distinct canonical subexpressions).
+# (criterion #2: distinct evaluations == distinct keyed subexpressions).
 # `has_pgather` is whether the build bound ANY live forcing buffer or discrete
 # cache (`!isempty(pgather)`). It is a required keyword, not a defaulted one: a
 # forgotten `false` would silently stop every expression over a forcing buffer

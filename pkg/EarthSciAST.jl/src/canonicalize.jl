@@ -79,12 +79,8 @@ function canonicalize(e::OpExpr)
 end
 
 # The LOCAL (single-node) canonicalization step, applied to a node whose args
-# are already canonical. Factored out of `canonicalize(::OpExpr)` so the
-# tree-walk CSE's identity-memoized driver (`_canonicalize_memo`,
-# tree_walk/scalar_cse.jl) can canonicalize a structurally-SHARED expression DAG
-# node-by-unique-node — `canonicalize` is compositional, so
-# `canonicalize(e) == _canonicalize_shallow(e with canonicalized args)` and
-# the memoized driver gives the same result as the plain recursion.
+# are already canonical: `canonicalize` is compositional, so
+# `canonicalize(e) == _canonicalize_shallow(e with canonicalized args)`.
 function _canonicalize_shallow(work::OpExpr)
     if work.units !== nothing
         # A `const` node's declared units take the canonical unit spelling
