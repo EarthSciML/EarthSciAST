@@ -105,17 +105,19 @@ function _rrc_problem(c, problems)
     return get!(problems, (document, mp)) do
         RRC.esm_problem(
             joinpath(_RRC_DIR, document), (0.0, 1.0);
-            metaparameters = mp, compiler = :native
+            metaparameters = mp, compiler = :native, program_build = true
         )
     end
 end
 
 function _rrc_op(c, prob)
     prog = RRC.rhs_program(prob)
-    return prog, RRC.select(
-            prog; writes = _rrc_writes(c.selection.writes),
-            terms = _rrc_terms(c.selection.terms)
-        )
+    writes = _rrc_writes(c.selection.writes)
+    terms = _rrc_terms(c.selection.terms)
+    # The unit suite checks that selecting all writes and terms reproduces
+    # the whole program. Only build a selection here when the case narrows it.
+    writes === :all && terms === :all && return prog
+    return RRC.select(prog; writes, terms)
 end
 
 # G: the whole-domain evaluation at the generated state.
@@ -192,7 +194,7 @@ function _rrc_check_tile!(op, dec, tile, G, ext, p; du_shared = nothing)
 end
 
 function _rrc_tile_partition(c, prob)
-    _, op = _rrc_op(c, prob)
+    op = _rrc_op(c, prob)
     dec = _rrc_dec(c.decomposition)
     want = Dict((String(r.variable), String(r.index_set)) => (Int(r.lo), Int(r.hi)) for r in c.halo)
     @test RRC.halo(op, dec) == want
@@ -243,7 +245,7 @@ end
 _rrc_lane_kind(c) = Symbol(String(c.lane_kind))
 
 function _rrc_lanes(c, prob)
-    _, op = _rrc_op(c, prob)
+    op = _rrc_op(c, prob)
     G, ext = _rrc_whole(op, prob.p)
     W = Dict(b.name => b for b in RRC.tile_layout(op).u)
     sets = String[String(s) for s in c.lane_sets]
@@ -392,7 +394,7 @@ function _rrc_selection_sum(c, prob)
 end
 
 function _rrc_selection_ok(c, prob)
-    _, op = _rrc_op(c, prob)
+    op = _rrc_op(c, prob)
     @test [b.name for b in RRC.tile_layout(op).aux] == String[String(x) for x in c.aux]
     G, _ = _rrc_whole(op, prob.p)
     for b in RRC.tile_layout(op).u
@@ -417,7 +419,7 @@ end
             if k == "tile_partition"
                 _rrc_tile_partition(c, prob)
             elseif k == "tile_ok"
-                _, op = _rrc_op(c, prob)
+                op = _rrc_op(c, prob)
                 G, ext = _rrc_whole(op, prob.p)
                 dec = _rrc_dec(c.decomposition)
                 tile = RRC.restrict(
@@ -425,7 +427,7 @@ end
                 )
                 _rrc_check_tile!(op, dec, tile, G, ext, prob.p)
             elseif k == "tile_error"
-                _, op = _rrc_op(c, prob)
+                op = _rrc_op(c, prob)
                 _rrc_expect_error(c) do
                     RRC.restrict(
                         op, _rrc_dec(c.decomposition); owned = _rrc_box(c.tile.owned),
@@ -433,14 +435,14 @@ end
                     )
                 end
             elseif k == "halo_ok"
-                _, op = _rrc_op(c, prob)
+                op = _rrc_op(c, prob)
                 want = Dict(
                     (String(r.variable), String(r.index_set)) => (Int(r.lo), Int(r.hi))
                         for r in c.halo
                 )
                 @test RRC.halo(op, _rrc_dec(c.decomposition)) == want
             elseif k == "halo_error"
-                _, op = _rrc_op(c, prob)
+                op = _rrc_op(c, prob)
                 _rrc_expect_error(() -> RRC.halo(op, _rrc_dec(c.decomposition)), c)
             elseif k == "selection_sum"
                 _rrc_selection_sum(c, prob)
@@ -451,7 +453,7 @@ end
             elseif k == "lanes"
                 _rrc_lanes(c, prob)
             elseif k == "lanes_error"
-                _, op = _rrc_op(c, prob)
+                op = _rrc_op(c, prob)
                 _rrc_expect_error(c) do
                     RRC.lanes(op, _rrc_lane_kind(c), String[String(s) for s in c.lane_sets])
                 end

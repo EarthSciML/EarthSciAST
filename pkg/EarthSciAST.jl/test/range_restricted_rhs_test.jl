@@ -486,7 +486,13 @@ end
 @testset "range_restricted_rhs" begin
     nx, ny = 10, 6
     prob = esm_problem(_rrt_doc(nx, ny), (0.0, 1.0))
+    @test prob.build.seed isa RRT._ProgramSeed
+    @test prob.build.program[] === nothing
     prog = rhs_program(prob)
+    @testset "the program is built on the first rhs_program call, once" begin
+        @test prob.build.program[] === prog
+        @test rhs_program(prob) === prog
+    end
     L = tile_layout(prog)
     u = 0.5 .+ (1:L.n_u) ./ L.n_u
     G = fill(NaN, L.n_u)
@@ -715,10 +721,13 @@ end
 
     @testset "selection" begin
         TO = TermOrigin
-        sel = select(prog; terms = [TO(component = "Diff")])
         du = fill(NaN, L.n_u)
-        rhs!(du, sel, rhs_workspace(sel), u, Float64[], prob.p, 0.0, fs)
-        @test _rrt_bits.(du) == _rrt_bits.(G)
+        for terms in (:all, [TO(component = "Diff")])
+            sel = select(prog; terms)
+            fill!(du, NaN)
+            rhs!(du, sel, rhs_workspace(sel), u, Float64[], prob.p, 0.0, fs)
+            @test _rrt_bits.(du) == _rrt_bits.(G)
+        end
         zero = select(prog; terms = [TO(component = "Nobody")])
         rhs!(du, zero, rhs_workspace(zero), u, Float64[], prob.p, 0.0, fs)
         @test all(==(0.0), du)
@@ -729,16 +738,6 @@ end
         end
         @test err isa SimulateError && err.code == "range_selection_writes_incomplete"
         @test occursin("Diff.u", err.msg)
-    end
-
-    @testset "the program is built on the first rhs_program call, once" begin
-        p2 = esm_problem(_rrt_doc(nx, ny), (0.0, 1.0))
-        @test p2.build.seed isa RRT._ProgramSeed
-        @test p2.build.program[] === nothing
-        pr = rhs_program(p2)
-        @test p2.build.program[] === pr
-        @test rhs_program(p2) === pr
-        @test _rrt_bits.(_rrt_eval(pr, p2.p)) == _rrt_bits.(_rrt_eval(prog, prob.p))
     end
 
     @testset "rhs ranges clip by position when the index names differ" begin
@@ -1420,7 +1419,8 @@ function _rrt_doc_of(name, sets, vars, eqs)
     )
     path = joinpath(mktempdir(), "$name.esm")
     write(path, EarthSciAST.JSON3.write(doc))
-    return esm_problem(path, (0.0, 1.0))
+    # These callers exercise the RHS program and its lane projections.
+    return esm_problem(path, (0.0, 1.0); program_build = true)
 end
 
 _rrt_lane_refusal(f) =

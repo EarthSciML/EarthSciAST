@@ -53,40 +53,49 @@ autotests = false
 # (see `scripts/test-conformance.sh`). Declaring them explicitly rather than
 # letting cargo auto-discover `src/bin/*.rs` is what makes the gate possible:
 # `required-features` only applies to a declared target.
+# The conformance harnesses invoke these adapters as binaries. They contain
+# no unit tests, so the workspace test suite needs no libtest copies.
 [[bin]]
 name = "earthsci-cadence-adapter-rust"
 path = "src/bin/earthsci-cadence-adapter-rust.rs"
 required-features = ["conformance-adapters"]
+test = false
 
 [[bin]]
 name = "earthsci-property-corpus-adapter-rust"
 path = "src/bin/earthsci-property-corpus-adapter-rust.rs"
 required-features = ["conformance-adapters"]
+test = false
 
 [[bin]]
 name = "earthsci-determinism-adapter-rust"
 path = "src/bin/earthsci-determinism-adapter-rust.rs"
 required-features = ["conformance-adapters"]
+test = false
 
 [[bin]]
 name = "earthsci-pde-sim-adapter-rust"
 path = "src/bin/earthsci-pde-sim-adapter-rust.rs"
 required-features = ["conformance-adapters"]
+test = false
 
 [[bin]]
 name = "earthsci-compiled-rhs-adapter-rust"
 path = "src/bin/earthsci-compiled-rhs-adapter-rust.rs"
 required-features = ["conformance-adapters"]
+test = false
 
 [[bin]]
 name = "earthsci-compiler-agreement-adapter-rust"
 path = "src/bin/earthsci-compiler-agreement-adapter-rust.rs"
 required-features = ["conformance-adapters"]
+test = false
 
 [[bin]]
 name = "earthsci-inline-tests-adapter-rust"
 path = "src/bin/earthsci-inline-tests-adapter-rust.rs"
 required-features = ["conformance-adapters"]
+test = false
 
 # The document formats' batch driver: prints corpus files as Markdown and Typst,
 # and reads printed texts back (scripts/gen-document-format-limits.py, and the
@@ -95,6 +104,7 @@ required-features = ["conformance-adapters"]
 name = "earthsci-document-format-adapter-rust"
 path = "src/bin/earthsci-document-format-adapter-rust.rs"
 required-features = ["conformance-adapters"]
+test = false
 
 # The scaling conformance tier's adapter (tests/conformance/scaling/): build
 # time, tape length, first-call latency, steady right-hand-side time, bytes
@@ -105,6 +115,7 @@ required-features = ["conformance-adapters"]
 name = "earthsci-scaling-adapter-rust"
 path = "src/bin/earthsci-scaling-adapter-rust/main.rs"
 required-features = ["conformance-adapters"]
+test = false
 
 # Diagnostics for the XLA backend: which device the client picked, what the
 # `xla` crate reaches for multi-device work, and what a host round trip costs
