@@ -42,6 +42,19 @@
 //! the instruction loop already does for consecutive calls; a fault inside
 //! it stops the row as any other fault does.
 //!
+//! **Cost.** What a row costs is its operations times its lanes, so the
+//! decoded body is kept small and its data close: a branch merges only the
+//! values read after it (in a chain of branches, such as a recurrence
+//! group's member dispatch, merging every value of every later arm made each
+//! row quadratic in the members); registers are reused once their last
+//! reader has run, so the register file holds what is live rather than every
+//! value of the body; and a run-time read resolves a subscript that is one
+//! value across the row (a serial coordinate, a member constant, `k - 1`)
+//! once, takes a lane's own coordinate from a per-layout offset table, and
+//! makes a self-read's order checks once for the whole row where every lane
+//! agrees. `ESS_TAPE_SWEEP_ROWS_LOG=1` also reports each sweep's rows,
+//! operations and selected lanes.
+//!
 //! **Threads.** The lanes of a row are independent, so a large row is cut
 //! into contiguous shares run on the executor's pool ([`super::pool`]), each
 //! share running every operation over its own lanes (one fork-join per row,
@@ -336,7 +349,17 @@ struct RowRead {
     /// The source's box and row-major strides, as `resolve_src` gives them.
     shape: DimU,
     strides: DimI,
+    /// Per subscript: the frame axes its value depends on (bit `d`), or
+    /// [`VARYING`] for anything else ([`analyze_reads`]).
+    deps: SmallVec<[u32; 4]>,
+    /// Per subscript: `1 + d` when it is frame axis `d`'s coordinate itself,
+    /// else 0.
+    coord: SmallVec<[u8; 4]>,
 }
+
+/// A value that may differ between lanes for a reason other than the frame
+/// coordinates (a read, a call).
+const VARYING: u32 = 1 << 31;
 
 /// An [`Instr::Call`] with a scalar result in row form.
 struct RowCall {
@@ -383,6 +406,8 @@ pub(super) struct RowSweep {
     place: SmallVec<[(bool, usize); 4]>,
     /// Lanes per row.
     w: usize,
+    /// The lane axes as frame-axis bits.
+    lane_bits: u32,
     /// Per lane: its offset in the frame (lane axes only), and its 0-based
     /// coordinate on each lane axis (`lane_cell[l * n_lane + i]`).
     lane_flat: Vec<usize>,
@@ -390,8 +415,21 @@ pub(super) struct RowSweep {
     /// Once a sweep cannot run row-wise even with every lane axis demoted,
     /// it runs scalar.
     dead: bool,
+    /// With `ESS_TAPE_SWEEP_ROWS_LOG`: rows run, operations run, lane
+    /// operations run, and of those the lanes selected.
+    counts: [std::sync::atomic::AtomicU64; 4],
     regs: Vec<f64>,
     branch_lanes: Vec<usize>,
+    /// Read scratch: `(max_subs + 1) * w` positions and `w` lane states.
+    max_subs: usize,
+    ibuf: Vec<i64>,
+    sbuf: Vec<u8>,
+    /// Per read: the per-lane offset table of its lane-axis coordinates
+    /// (an index into `lane_tabs`), when it has one ([`Self::configure`]).
+    read_tab: Vec<Option<u32>>,
+    /// Per-lane element offsets, shared by the reads that index the same
+    /// lane axes at the same strides.
+    lane_tabs: Vec<Vec<i64>>,
     /// The function contexts of row shares 1, 2, ... (share 0 runs on the
     /// calling thread with its own).
     share_funcs: Vec<Funcs>,
@@ -424,6 +462,12 @@ struct Decoder<'a> {
     max_depth: usize,
     /// The straight run being decoded.
     seg: Builder,
+    /// Per scalar slab offset: the last body instruction that reads it (the
+    /// sweep's result counts as read at the body's end).
+    last_read: FxHashMap<usize, usize>,
+    /// The slab ranges of the arrays the body reads, with the last reading
+    /// instruction.
+    array_reads: Vec<(std::ops::Range<usize>, usize)>,
 }
 
 /// The register-renamed copy of `op`.
@@ -520,6 +564,19 @@ fn op_base(op: &BlockOp) -> Option<ScalarBase> {
 }
 
 impl Decoder<'_> {
+    /// Whether slab offset `off` may be read at or after instruction `pc`.
+    /// A value a branch defines and nothing reads after it needs no merge:
+    /// most of a branch's values are its own temporaries, and in a chain of
+    /// branches (a recurrence group's member dispatch) merging them all would
+    /// cost every row the values of every later arm.
+    fn live_at(&self, off: usize, pc: usize) -> bool {
+        self.last_read.get(&off).is_some_and(|&p| p >= pc)
+            || self
+                .array_reads
+                .iter()
+                .any(|(r, p)| *p >= pc && r.contains(&off))
+    }
+
     fn fresh(&mut self) -> DResult<u16> {
         if self.regs >= u16::MAX as usize {
             return Err("more row registers than a u16 addresses");
@@ -653,6 +710,11 @@ impl Decoder<'_> {
                         if t == s && f == s {
                             continue;
                         }
+                        if !self.live_at(k, end) {
+                            // Never read again: reading it would be refused.
+                            self.bind.insert(k, Bind::Partial);
+                            continue;
+                        }
                         let m = match (t, f) {
                             (Some(Bind::Reg(a)), Some(Bind::Reg(b))) if a == b => Bind::Reg(a),
                             (Some(Bind::Reg(a)), Some(Bind::Reg(b))) => {
@@ -718,6 +780,8 @@ impl Decoder<'_> {
                         out: o,
                         prec: self.prec_at(pc),
                         self_read,
+                        deps: SmallVec::new(),
+                        coord: SmallVec::new(),
                     });
                     self.ops.push(RowOp::Read(k));
                 }
@@ -829,6 +893,22 @@ fn decode(
             body_offs.insert(slot_off[s as usize]);
         }
     }
+    let mut last_read: FxHashMap<usize, usize> = FxHashMap::default();
+    let mut array_reads = Vec::new();
+    for pc in body.clone() {
+        prog.instrs[pc].for_each_read(&tables, |s| {
+            let slot = &prog.tables.slots[s as usize];
+            let off = slot_off[s as usize];
+            if slot.scalar {
+                last_read.insert(off, pc);
+            } else {
+                array_reads.push((off..off + slot.elems().max(1), pc));
+            }
+        });
+    }
+    if let Operand::Slot(s) = sw.result {
+        last_read.insert(slot_off[s as usize], body.end);
+    }
     let active = crate::precision::active();
     let mut d = Decoder {
         prog,
@@ -848,6 +928,8 @@ fn decode(
         depth: 0,
         max_depth: 0,
         seg: Builder::default(),
+        last_read,
+        array_reads,
     };
     let mut coord_regs = SmallVec::new();
     for &c in &sw.coords {
@@ -865,6 +947,7 @@ fn decode(
         strides[k] = strides[k + 1] * sw.shape[k + 1];
     }
     let nonrec: SmallVec<[usize; 4]> = (0..nd).filter(|&k| k != axis).collect();
+    let max_subs = d.reads.iter().map(|r| r.subs.len()).max().unwrap_or(0);
     let mut rs = RowSweep {
         ops: d.ops,
         reads: d.reads,
@@ -885,19 +968,287 @@ fn decode(
         serial: SmallVec::new(),
         place: SmallVec::new(),
         w: 0,
+        lane_bits: 0,
         lane_flat: Vec::new(),
         lane_cell: Vec::new(),
         dead: false,
+        counts: Default::default(),
         regs: Vec::new(),
         branch_lanes: Vec::new(),
+        max_subs,
+        ibuf: Vec::new(),
+        sbuf: Vec::new(),
+        read_tab: Vec::new(),
+        lane_tabs: Vec::new(),
         share_funcs: Vec::new(),
     };
+    compact_registers(&mut rs);
+    analyze_reads(&mut rs);
     if let Err(why) = rs.configure()
         && !rs.demote()
     {
         return Err(why);
     }
     Ok(rs)
+}
+
+/// The registers operation `op` reads and the one it defines.
+fn op_regs(rs: &RowSweep, op: &RowOp, mut f: impl FnMut(u16, bool)) {
+    let mut bop = |b: &BlockOp| match *b {
+        BlockOp::Add(a, b, o)
+        | BlockOp::Sub(a, b, o)
+        | BlockOp::Mul(a, b, o)
+        | BlockOp::Div(a, b, o)
+        | BlockOp::Bin(_, a, b, o) => {
+            f(a, false);
+            f(b, false);
+            f(o, true);
+        }
+        BlockOp::Un(_, a, o) | BlockOp::Neg(a, o) => {
+            f(a, false);
+            f(o, true);
+        }
+        BlockOp::Select(c, a, b, o) => {
+            f(c, false);
+            f(a, false);
+            f(b, false);
+            f(o, true);
+        }
+        BlockOp::Load(_, _, o) => f(o, true),
+        BlockOp::Gather1 { x, out, .. } | BlockOp::Count { x, out, .. } => {
+            f(x, false);
+            f(out, true);
+        }
+        BlockOp::Gather2 { a, b, out, .. } => {
+            f(a, false);
+            f(b, false);
+            f(out, true);
+        }
+        BlockOp::Gather { subs, n, out, .. } => {
+            for &r in subs.iter().take(n as usize) {
+                f(r, false);
+            }
+            f(out, true);
+        }
+    };
+    match op {
+        RowOp::Op(b) => bop(b),
+        RowOp::Read(k) => {
+            let rd = &rs.reads[*k as usize];
+            for &r in &rd.subs {
+                f(r, false);
+            }
+            f(rd.out, true);
+        }
+        RowOp::Call(k) => {
+            let rc = &rs.calls[*k as usize];
+            for &r in &rc.scalars {
+                f(r, false);
+            }
+            f(rc.out, true);
+        }
+        RowOp::Fault => {}
+        RowOp::If { cond, .. } => f(*cond, false),
+        RowOp::Merge { cond, t, f: e, out } => {
+            f(*cond, false);
+            f(*t, false);
+            f(*e, false);
+            f(*out, true);
+        }
+    }
+}
+
+/// Reuse registers: the decoder gives every value a register of its own, so
+/// a long body's register file (registers x lanes) outgrows the caches and
+/// every operation streams it from memory. The operations always run in
+/// their listed order (a branch only skips some), and each reads its inputs
+/// and writes its output lane by lane, so a register is free once the last
+/// operation listed that reads it has run: a linear scan over the list
+/// renames the registers onto as many as are live at once. The registers
+/// filled outside the operations (the values from outside the body, the
+/// coordinates) and the result keep registers of their own. No value moves.
+fn compact_registers(rs: &mut RowSweep) {
+    let n = rs.n_regs;
+    let mut last = vec![usize::MAX; n];
+    let mut n_defs = vec![0u32; n];
+    for (i, op) in rs.ops.iter().enumerate() {
+        op_regs(rs, op, |r, def| {
+            if def {
+                n_defs[r as usize] += 1;
+            } else {
+                last[r as usize] = i;
+            }
+        });
+    }
+    // A value defined by more than one operation keeps its register (a
+    // register freed between two definitions could be another value's by
+    // the second).
+    for (r, &d) in n_defs.iter().enumerate() {
+        if d > 1 {
+            last[r] = usize::MAX - 1;
+        }
+    }
+    let mut phys = vec![u16::MAX; n];
+    let mut next = 0u16;
+    let pinned = rs
+        .uniforms
+        .iter()
+        .map(|&(_, r)| r)
+        .chain(rs.coord_regs.iter().copied())
+        .chain(std::iter::once(rs.result));
+    for r in pinned {
+        if phys[r as usize] == u16::MAX {
+            phys[r as usize] = next;
+            next += 1;
+        }
+        last[r as usize] = usize::MAX - 1; // never freed
+    }
+    let mut free: Vec<u16> = Vec::new();
+    let mut uses: SmallVec<[u16; 8]> = SmallVec::new();
+    let mut defs: SmallVec<[u16; 2]> = SmallVec::new();
+    for i in 0..rs.ops.len() {
+        uses.clear();
+        defs.clear();
+        op_regs(rs, &rs.ops[i], |r, def| {
+            if def {
+                defs.push(r);
+            } else {
+                uses.push(r);
+            }
+        });
+        let mut alloc = |r: u16, phys: &mut Vec<u16>| {
+            if phys[r as usize] == u16::MAX {
+                phys[r as usize] = free.pop().unwrap_or_else(|| {
+                    next += 1;
+                    next - 1
+                });
+            }
+        };
+        for &r in &uses {
+            // Read before any definition (no lane takes the defining arm
+            // on any row): a register of its own, as before.
+            alloc(r, &mut phys);
+        }
+        for &r in &defs {
+            alloc(r, &mut phys);
+        }
+        // Free after the definition, so an operation never writes a register
+        // it reads.
+        for &r in uses.iter().chain(defs.iter()) {
+            let l = last[r as usize];
+            if (l == i || l == usize::MAX) && phys[r as usize] != u16::MAX {
+                free.push(phys[r as usize]);
+                // Released once (an operation may read a register twice).
+                last[r as usize] = usize::MAX - 1;
+            }
+        }
+    }
+    let map = |r: u16| phys[r as usize];
+    for op in &mut rs.ops {
+        *op = match *op {
+            RowOp::Op(b) => RowOp::Op(map_regs(b, &map)),
+            RowOp::If {
+                cond,
+                n_true,
+                n_false,
+            } => RowOp::If {
+                cond: map(cond),
+                n_true,
+                n_false,
+            },
+            RowOp::Merge { cond, t, f, out } => RowOp::Merge {
+                cond: map(cond),
+                t: map(t),
+                f: map(f),
+                out: map(out),
+            },
+            other => other,
+        };
+    }
+    for rd in &mut rs.reads {
+        for r in rd.subs.iter_mut() {
+            *r = map(*r);
+        }
+        rd.out = map(rd.out);
+    }
+    for rc in &mut rs.calls {
+        for r in rc.scalars.iter_mut() {
+            *r = map(*r);
+        }
+        rc.out = map(rc.out);
+    }
+    for (_, r) in &mut rs.uniforms {
+        *r = map(*r);
+    }
+    for r in rs.coord_regs.iter_mut() {
+        *r = map(*r);
+    }
+    rs.result = map(rs.result);
+    rs.n_regs = next as usize;
+}
+
+/// Record, for each read's subscripts, what their values depend on: a
+/// subscript that depends on no lane axis is one value across the selected
+/// lanes of a row and is decoded once, and a coordinate is never decoded.
+/// One pass in operation order (the order they run in; on the lanes an
+/// operation selects, a register holds what its last listed definition
+/// computed).
+fn analyze_reads(rs: &mut RowSweep) {
+    if rs.shape.len() > 30 {
+        for rd in &mut rs.reads {
+            rd.deps = SmallVec::from_elem(VARYING, rd.subs.len());
+            rd.coord = SmallVec::from_elem(0, rd.subs.len());
+        }
+        return;
+    }
+    let mut deps = vec![VARYING; rs.n_regs];
+    for &(_, r) in &rs.uniforms {
+        deps[r as usize] = 0;
+    }
+    for (a, &r) in rs.coord_regs.iter().enumerate() {
+        deps[r as usize] = 1 << a;
+    }
+    let mut reads: Vec<(usize, SmallVec<[u32; 4]>, SmallVec<[u8; 4]>)> = Vec::new();
+    for op in &rs.ops {
+        match op {
+            RowOp::Read(k) => {
+                let rd = &rs.reads[*k as usize];
+                let d = rd.subs.iter().map(|&r| deps[r as usize]).collect();
+                let c = rd
+                    .subs
+                    .iter()
+                    .map(|&r| {
+                        rs.coord_regs
+                            .iter()
+                            .position(|&c| c == r)
+                            .map_or(0, |a| a as u8 + 1)
+                    })
+                    .collect();
+                reads.push((*k as usize, d, c));
+                deps[rd.out as usize] = VARYING;
+            }
+            RowOp::Call(k) => deps[rs.calls[*k as usize].out as usize] = VARYING,
+            RowOp::Op(BlockOp::Load(_, _, o)) => deps[*o as usize] = 0,
+            other => {
+                let mut u = 0u32;
+                let mut out = None;
+                op_regs(rs, other, |r, def| {
+                    if def {
+                        out = Some(r);
+                    } else {
+                        u |= deps[r as usize];
+                    }
+                });
+                if let Some(o) = out {
+                    deps[o as usize] = u;
+                }
+            }
+        }
+    }
+    for (k, d, c) in reads {
+        rs.reads[k].deps = d;
+        rs.reads[k].coord = c;
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1011,9 +1362,13 @@ impl RowSweep {
         }
         // One flat offset and n_lane coordinates per lane, plus two lane lists per depth.
         let index_cols = (1 + self.n_lane).saturating_add(self.max_depth.saturating_mul(2));
+        // The read scratch: a position per subscript and an offset, a state,
+        // and (at most) one offset table per read.
+        let read_bytes = (self.max_subs + 1 + self.reads.len()) * size_of::<i64>() + 1;
         let bytes_per_lane = (self.n_regs * size_of::<f64>())
             .saturating_add(index_cols.saturating_mul(size_of::<usize>()))
-            .saturating_add(self.call_bytes.per_frame);
+            .saturating_add(self.call_bytes.per_frame)
+            .saturating_add(read_bytes);
         let remaining = MAX_ROW_SCRATCH_BYTES
             .checked_sub(w.saturating_mul(bytes_per_lane))
             .filter(|&bytes| bytes >= self.call_bytes.per_share)
@@ -1028,6 +1383,8 @@ impl RowSweep {
         reserve_row_buffer(&mut self.lane_cell, n_coords)?;
         reserve_row_buffer(&mut self.regs, n_values)?;
         reserve_row_buffer(&mut self.branch_lanes, n_branch)?;
+        reserve_row_buffer(&mut self.ibuf, (self.max_subs + 1) * w)?;
+        reserve_row_buffer(&mut self.sbuf, w)?;
 
         self.serial.clear();
         self.serial.push(self.axis);
@@ -1035,6 +1392,7 @@ impl RowSweep {
             .extend(self.nonrec[self.n_lane..].iter().copied());
         self.w = w;
         self.max_ways = max_ways;
+        self.lane_bits = lane_axes.iter().fold(0, |b, &k| b | 1u32 << k.min(30));
         self.place = SmallVec::from_elem((false, 0), self.shape.len());
         for (i, &k) in self.serial.iter().enumerate() {
             self.place[k] = (true, i);
@@ -1065,7 +1423,65 @@ impl RowSweep {
         self.regs.clear();
         self.regs.resize(n_values, 0.0);
         self.branch_lanes.resize(n_branch, 0);
+        self.ibuf.clear();
+        self.ibuf.resize((self.max_subs + 1) * w, 0);
+        self.sbuf.clear();
+        self.sbuf.resize(w, 0);
+        self.lane_tables();
         Ok(())
+    }
+
+    /// The per-lane offset tables of this lane layout. A read subscripting a
+    /// lane axis by that axis's own coordinate (the usual `index(V, i, …)` at
+    /// the cell) reads at an offset each lane knows before the row runs; the
+    /// table holds the sum of those terms when every lane's coordinate is in
+    /// the source's range.
+    fn lane_tables(&mut self) {
+        let mut keys: FxHashMap<SmallVec<[(usize, i64); 4]>, u32> = FxHashMap::default();
+        self.lane_tabs.clear();
+        self.read_tab.clear();
+        let nl = self.n_lane;
+        for rd in &self.reads {
+            let mut key: SmallVec<[(usize, i64); 4]> = SmallVec::new();
+            let mut ok = true;
+            for d in 0..rd.subs.len() {
+                let a = rd.coord[d] as usize;
+                if a == 0 {
+                    continue;
+                }
+                let (serial, i) = self.place[a - 1];
+                if serial {
+                    continue;
+                }
+                let n = if rd.self_read {
+                    self.shape[d]
+                } else {
+                    rd.shape[d]
+                };
+                if a != d + 1 || self.shape[d] > n {
+                    ok = false;
+                    break;
+                }
+                key.push((i, rd.strides[d]));
+            }
+            if !ok || key.is_empty() {
+                self.read_tab.push(None);
+                continue;
+            }
+            let next = self.lane_tabs.len() as u32;
+            let t = *keys.entry(key.clone()).or_insert(next);
+            if t == next {
+                let tab = (0..self.w)
+                    .map(|l| {
+                        key.iter()
+                            .map(|&(i, st)| self.lane_cell[l * nl + i] as i64 * st)
+                            .sum()
+                    })
+                    .collect();
+                self.lane_tabs.push(tab);
+            }
+            self.read_tab.push(Some(t));
+        }
     }
 
     /// Walk the innermost remaining lane axis serially; `false` when no
@@ -1161,6 +1577,15 @@ impl RowSweep {
                 }
             }
         }
+        if log_enabled() {
+            let c = |i: usize| self.counts[i].swap(0, std::sync::atomic::Ordering::Relaxed);
+            let (rows, ops, lanes, on) = (c(0), c(1), c(2), c(3));
+            eprintln!(
+                "sweep rows: `{}`: ran {rows} rows, {ops} operations, {lanes} lane-operations, {on} selected ({:.1}%)",
+                sw.var,
+                100.0 * on as f64 / lanes.max(1) as f64
+            );
+        }
         Outcome::Done
     }
 
@@ -1223,6 +1648,9 @@ impl RowSweep {
             self.regs[r * w..(r + 1) * w].fill((sig[i] + 1) as f64);
             base += sig[i] * self.strides[k];
         }
+        if log_enabled() {
+            self.counts[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         let r = if ways <= 1 {
             let cx = RowCx {
                 prog,
@@ -1230,6 +1658,8 @@ impl RowSweep {
                 slab,
                 regs: self.regs.as_mut_ptr(),
                 branch_lanes: self.branch_lanes.as_mut_ptr(),
+                ibuf: self.ibuf.as_mut_ptr(),
+                sbuf: self.sbuf.as_mut_ptr(),
                 rs: self,
                 sig,
                 funcs: std::cell::RefCell::new(funcs),
@@ -1311,6 +1741,8 @@ impl RowSweep {
         let res: SmallVec<[AtomicU8; 16]> = (0..ways).map(|_| AtomicU8::new(0)).collect();
         let regs = self.regs.as_mut_ptr();
         let branch_lanes = self.branch_lanes.as_mut_ptr();
+        let ibuf = self.ibuf.as_mut_ptr();
+        let sbuf = self.sbuf.as_mut_ptr();
         let sh = Share {
             prog,
             env,
@@ -1318,6 +1750,8 @@ impl RowSweep {
             rs: self,
             regs,
             branch_lanes,
+            ibuf,
+            sbuf,
             sig,
             funcs0: funcs,
             funcs: share_funcs.as_mut_ptr(),
@@ -1350,6 +1784,8 @@ impl RowSweep {
                 rs: sh.rs,
                 regs: sh.regs,
                 branch_lanes: sh.branch_lanes,
+                ibuf: sh.ibuf,
+                sbuf: sh.sbuf,
                 sig: sh.sig,
                 funcs: std::cell::RefCell::new(f),
                 lo,
@@ -1409,6 +1845,8 @@ struct Share<'a> {
     rs: &'a RowSweep,
     regs: *mut f64,
     branch_lanes: *mut usize,
+    ibuf: *mut i64,
+    sbuf: *mut u8,
     sig: &'a [usize],
     funcs0: *mut Funcs,
     funcs: *mut Funcs,
@@ -1431,6 +1869,9 @@ struct RowCx<'a> {
     rs: &'a RowSweep,
     regs: *mut f64,
     branch_lanes: *mut usize,
+    /// Read scratch (see [`RowSweep::ibuf`]), lane-major like the registers.
+    ibuf: *mut i64,
+    sbuf: *mut u8,
     sig: &'a [usize],
     funcs: std::cell::RefCell<&'a mut Funcs>,
     /// The lanes this context runs: a share of the row.
@@ -1453,6 +1894,17 @@ macro_rules! for_lanes {
 }
 
 impl RowCx<'_> {
+    /// Count one operation over `lanes` (diagnostics).
+    #[cold]
+    fn count(&self, lanes: Option<&[usize]>) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let n = (self.hi - self.lo) as u64;
+        let on = lanes.map_or(n, |s| s.len() as u64);
+        self.rs.counts[1].fetch_add(1, Relaxed);
+        self.rs.counts[2].fetch_add(n, Relaxed);
+        self.rs.counts[3].fetch_add(on, Relaxed);
+    }
+
     #[inline(always)]
     fn reg(&self, r: u16) -> *mut f64 {
         self.regs.wrapping_add(r as usize * self.rs.w)
@@ -1486,8 +1938,13 @@ impl RowCx<'_> {
         while i < hi {
             match ops[i] {
                 // SAFETY: the caller's contract.
-                RowOp::Op(op) => unsafe { self.op(op, lanes)? },
-                RowOp::Read(k) => unsafe { self.read(&self.rs.reads[k as usize], lanes)? },
+                RowOp::Op(op) => {
+                    if log_enabled() {
+                        self.count(lanes);
+                    }
+                    unsafe { self.op(op, lanes)? }
+                }
+                RowOp::Read(k) => unsafe { self.read(k as usize, lanes)? },
                 RowOp::Call(k) => unsafe { self.call(&self.rs.calls[k as usize], lanes)? },
                 RowOp::Fault => return Err(Abort::Fault),
                 RowOp::If {
@@ -1788,92 +2245,299 @@ impl RowCx<'_> {
         Ok(())
     }
 
-    /// [`Instr::ScalarRead`] over the selected lanes.
+    /// [`Instr::ScalarRead`] over the selected lanes. Each subscript is
+    /// either ONE value across the selected lanes (a serial axis's
+    /// coordinate, or a value that depends on no lane axis; decoded once) or
+    /// a value per lane (a lane axis's coordinate, from the lane's own
+    /// position or the layout's offset table, or decoded lane by lane into
+    /// the read scratch). The element's offset is a row constant plus, when
+    /// some subscript is per lane, a per-lane part.
+    ///
+    /// A self-read makes the scalar sweep's checks: inside the frame,
+    /// strictly before the lane's own cell in sweep order (else a fault), and
+    /// published by this walk, i.e. at a serial position before the row's
+    /// (else unavailable). The row stops at the FIRST selected lane, in lane
+    /// order, that fails one, as a lane-by-lane walk would. The comparisons
+    /// run axis by axis and stay scalar while every lane agrees (a lane
+    /// axis's own coordinate never decides one; a row value against the
+    /// row's serial position decides every lane at once), going lane by
+    /// lane only from an axis where the lanes can differ.
     ///
     /// # Safety
-    /// As for [`Self::exec`].
-    unsafe fn read(&self, rd: &RowRead, lanes: Option<&[usize]>) -> Result<(), Abort> {
+    /// As for [`Self::exec`]; the read scratch holds `(max_subs + 1) * w`
+    /// positions and `w` states.
+    unsafe fn read(&self, k: usize, lanes: Option<&[usize]>) -> Result<(), Abort> {
         let rs = self.rs;
+        let rd = &rs.reads[k];
+        let tab = rs.read_tab[k].map(|t| rs.lane_tabs[t as usize].as_ptr());
+        let w = rs.w;
         let ptr: *const f64 = match rd.src {
             SrcRef::Slot(s) => self.slab.slot(s),
             SrcRef::State(ix) => state_ptr(self.env, ix),
         };
-        let sp = &self.prog.tables.scalar_reads[rd.spec as usize];
         let o = self.reg(rd.out);
         let nd = rd.subs.len();
         let nl = rs.n_lane;
-        let mut raw: SmallVec<[i64; 4]> = SmallVec::from_elem(0, nd);
-        for_lanes!(self, lanes, |l| {
+        let cell = |d: usize| self.ibuf.wrapping_add(d * w);
+        let off = self.ibuf.wrapping_add(nd * w);
+        let st = self.sbuf;
+        // Lane states: OUT (a subscript out of range), DONE / BEFORE (the
+        // order comparison decided / its answer).
+        const OUT: u8 = 1;
+        const DONE: u8 = 2;
+        const BEFORE: u8 = 4;
+        let first = match lanes {
+            None => self.lo,
+            Some([]) => return Ok(()),
+            Some(s) => s[0],
+        };
+        // SAFETY: the scratch and registers hold `w` lanes each.
+        unsafe {
+            // Pass 1: each subscript's value(s), range and offset.
+            let mut one: SmallVec<[Option<i64>; 8]> = SmallVec::from_elem(None, nd);
+            let mut off0 = 0i64;
+            let mut all_out = false;
+            let mut per_lane = false;
             for (d, &r) in rd.subs.iter().enumerate() {
-                // SAFETY: registers hold `w` lanes each.
-                raw[d] = subscript_of(unsafe { *self.reg(r).add(l) });
-            }
-            let v = if rd.self_read {
-                // The scalar sweep's check: inside the frame, and strictly
-                // before the lane's own cell in sweep order (recurrence
-                // axis, then the others in order).
-                let mut cell: SmallVec<[usize; 4]> = SmallVec::new();
-                for (d, &r) in raw.iter().enumerate() {
-                    if r < 1 || r > rs.shape[d] as i64 {
-                        return Err(Abort::Fault);
+                let src = self.reg(r);
+                // A self-read is checked against the frame.
+                let n = if rd.self_read {
+                    rs.shape[d]
+                } else {
+                    rd.shape[d]
+                } as i64;
+                let stride = rd.strides[d];
+                let a = rd.coord[d] as usize;
+                let x1 = if a > 0 {
+                    match rs.place[a - 1] {
+                        (true, i) => Some(self.sig[i] as i64 + 1),
+                        (false, _) => None,
                     }
-                    cell.push((r - 1) as usize);
-                }
-                let cur = |d: usize| -> usize {
-                    match rs.place[d] {
-                        (true, i) => self.sig[i],
-                        (false, i) => rs.lane_cell[l * nl + i],
-                    }
+                } else {
+                    (rd.deps[d] & (VARYING | rs.lane_bits) == 0)
+                        .then(|| subscript_of(*src.add(first)))
                 };
-                let order = std::iter::once(rs.axis).chain(rs.nonrec.iter().copied());
-                let mut before = false;
-                for d in order {
-                    let (a, b) = (cell[d], cur(d));
-                    if a != b {
-                        before = a < b;
-                        break;
+                if let Some(x) = x1 {
+                    one[d] = Some(x);
+                    if x < 1 || x > n {
+                        all_out = true;
+                    } else {
+                        off0 += (x - 1) * stride;
                     }
+                    continue;
                 }
-                if !before {
-                    return Err(Abort::Fault);
+                if a > 0 && tab.is_some() {
+                    // In the lane table (own axis, in range on every lane).
+                    continue;
                 }
-                // This walk must have published it: a serial position
-                // before the row's.
-                let mut done = false;
-                for (i, &d) in rs.serial.iter().enumerate() {
-                    if cell[d] != self.sig[i] {
-                        done = cell[d] < self.sig[i];
-                        break;
-                    }
+                // The first per-lane subscript sets the scratch, the others
+                // add to it.
+                let init = !per_lane;
+                per_lane = true;
+                let c = cell(d);
+                macro_rules! pass {
+                    ($x:expr) => {
+                        for_lanes!(self, lanes, |l| {
+                            let x: i64 = $x(l);
+                            *c.add(l) = x - 1;
+                            let (o_, s_) = if x < 1 || x > n {
+                                (0, OUT)
+                            } else {
+                                ((x - 1) * stride, 0)
+                            };
+                            if init {
+                                *off.add(l) = o_;
+                                *st.add(l) = s_;
+                            } else {
+                                *off.add(l) += o_;
+                                *st.add(l) |= s_;
+                            }
+                        });
+                    };
                 }
-                if !done {
-                    return Err(Abort::Unavailable);
+                if a > 0 {
+                    // A lane axis's coordinate: the lane's own position.
+                    let (_, i) = rs.place[a - 1];
+                    pass!(|l: usize| rs.lane_cell[l * nl + i] as i64 + 1);
+                } else {
+                    pass!(|l: usize| subscript_of(*src.add(l)));
                 }
-                let off: i64 = cell
-                    .iter()
-                    .zip(&rd.strides)
-                    .map(|(&i, &st)| i as i64 * st)
-                    .sum();
-                // SAFETY: a frame cell lies in the frame's array.
-                rd.prec.round(unsafe { *ptr.offset(off as isize) })
-            } else {
-                match sp.resolve(&raw, &rd.shape, &self.prog.tables.sweeps, &[]) {
-                    ScalarReadAt::Elem(ix) => {
-                        let off: i64 = ix
-                            .iter()
-                            .zip(&rd.strides)
-                            .map(|(&i, &st)| i as i64 * st)
-                            .sum();
-                        // SAFETY: a resolved position lies in the source.
-                        unsafe { *ptr.offset(off as isize) }
-                    }
-                    ScalarReadAt::Ghost => 0.0,
-                    ScalarReadAt::Fault(_) => return Err(Abort::Fault),
+            }
+            // The per-lane part of the offset: the scratch, plus or else the
+            // lane table.
+            let offp: *const i64 = match (tab, per_lane) {
+                (Some(t), true) => {
+                    for_lanes!(self, lanes, |l| {
+                        *off.add(l) += *t.add(l);
+                    });
+                    off
                 }
+                (Some(t), false) => t,
+                (None, _) => off,
             };
-            // SAFETY: registers hold `w` lanes each.
-            unsafe { *o.add(l) = v };
-        });
+            let lane_out = |l: usize| per_lane && *st.add(l) & OUT != 0;
+            let per_lane_off = per_lane || tab.is_some();
+            if !rd.self_read {
+                if !all_out && !per_lane_off {
+                    let v = *ptr.offset(off0 as isize);
+                    for_lanes!(self, lanes, |l| {
+                        *o.add(l) = v;
+                    });
+                    return Ok(());
+                }
+                let sp = &self.prog.tables.scalar_reads[rd.spec as usize];
+                let mut raw: SmallVec<[i64; 8]> = SmallVec::from_elem(0, nd);
+                for_lanes!(self, lanes, |l| {
+                    let v = if !all_out && !lane_out(l) {
+                        let lo = if per_lane_off { *offp.add(l) } else { 0 };
+                        *ptr.offset((off0 + lo) as isize)
+                    } else {
+                        for (d, x) in raw.iter_mut().enumerate() {
+                            let a = rd.coord[d] as usize;
+                            *x = match one[d] {
+                                Some(x) => x,
+                                None if a > 0 && tab.is_some() => {
+                                    let (_, i) = rs.place[a - 1];
+                                    rs.lane_cell[l * nl + i] as i64 + 1
+                                }
+                                None => *cell(d).add(l) + 1,
+                            };
+                        }
+                        match sp.resolve(&raw, &rd.shape, &self.prog.tables.sweeps, &[]) {
+                            ScalarReadAt::Elem(ix) => {
+                                let at: i64 = ix
+                                    .iter()
+                                    .zip(&rd.strides)
+                                    .map(|(&i, &st)| i as i64 * st)
+                                    .sum();
+                                *ptr.offset(at as isize)
+                            }
+                            ScalarReadAt::Ghost => 0.0,
+                            ScalarReadAt::Fault(_) => return Err(Abort::Fault),
+                        }
+                    };
+                    *o.add(l) = v;
+                });
+                return Ok(());
+            }
+            if all_out {
+                // Out of the frame on every lane: the first selected lane
+                // faults.
+                return Err(Abort::Fault);
+            }
+            if !per_lane {
+                for_lanes!(self, lanes, |l| {
+                    *st.add(l) = 0;
+                });
+            }
+            // A lexicographic comparison of the read cell against a target
+            // over `axes`: on a serial axis the target is the row's position
+            // there (one value), on a lane axis the lane's own coordinate.
+            // `Some(Some(b))`: every lane decided, with answer `b`;
+            // `Some(None)`: every lane equal so far; `None`: the lanes differ
+            // (their states, OUT aside, are in the scratch).
+            let compare = |axes: &mut dyn Iterator<Item = usize>| -> Option<Option<bool>> {
+                let mut agg: Option<Option<bool>> = Some(None);
+                for d in axes {
+                    if let Some(Some(_)) = agg {
+                        break;
+                    }
+                    let (serial, i) = rs.place[d];
+                    if !serial && rd.coord[d] as usize == d + 1 {
+                        // The lane's own coordinate: equal on every lane.
+                        continue;
+                    }
+                    let b1 = serial.then(|| self.sig[i] as i64);
+                    if let (Some(None), Some(x), Some(b)) = (agg, one[d], b1) {
+                        if x - 1 != b {
+                            agg = Some(Some(x - 1 < b));
+                        }
+                        continue;
+                    }
+                    if agg.is_some() {
+                        for_lanes!(self, lanes, |l| {
+                            *st.add(l) &= OUT;
+                        });
+                        agg = None;
+                    }
+                    for_lanes!(self, lanes, |l| {
+                        let s = *st.add(l);
+                        if s & DONE == 0 {
+                            let a = match one[d] {
+                                Some(x) => x - 1,
+                                None => *cell(d).add(l),
+                            };
+                            let b = match b1 {
+                                Some(b) => b,
+                                None => rs.lane_cell[l * nl + i] as i64,
+                            };
+                            if a != b {
+                                *st.add(l) = s | DONE | if a < b { BEFORE } else { 0 };
+                            }
+                        }
+                    });
+                }
+                agg
+            };
+            // Strictly before the lane's own cell in sweep order.
+            let before = compare(&mut std::iter::once(rs.axis).chain(rs.nonrec.iter().copied()));
+            let mut fault = usize::MAX;
+            match before {
+                Some(Some(true)) => {
+                    if per_lane {
+                        for_lanes!(self, lanes, |l| {
+                            if lane_out(l) {
+                                fault = l;
+                                break;
+                            }
+                        });
+                    }
+                }
+                // Not before on any lane: the first selected lane faults.
+                Some(_) => return Err(Abort::Fault),
+                None => {
+                    for_lanes!(self, lanes, |l| {
+                        let s = *st.add(l);
+                        if s & OUT != 0 || s & BEFORE == 0 {
+                            fault = l;
+                            break;
+                        }
+                    });
+                }
+            }
+            // Published by this walk: a serial position before the row's.
+            match compare(&mut rs.serial.iter().copied()) {
+                Some(Some(true)) => {}
+                Some(_) => {
+                    if first < fault {
+                        return Err(Abort::Unavailable);
+                    }
+                }
+                None => {
+                    for_lanes!(self, lanes, |l| {
+                        if l >= fault {
+                            break;
+                        }
+                        if *st.add(l) & BEFORE == 0 {
+                            return Err(Abort::Unavailable);
+                        }
+                    });
+                }
+            }
+            if fault != usize::MAX {
+                return Err(Abort::Fault);
+            }
+            if per_lane_off {
+                for_lanes!(self, lanes, |l| {
+                    *o.add(l) = rd.prec.round(*ptr.offset((off0 + *offp.add(l)) as isize));
+                });
+            } else {
+                let v = rd.prec.round(*ptr.offset(off0 as isize));
+                for_lanes!(self, lanes, |l| {
+                    *o.add(l) = v;
+                });
+            }
+        }
         Ok(())
     }
 }

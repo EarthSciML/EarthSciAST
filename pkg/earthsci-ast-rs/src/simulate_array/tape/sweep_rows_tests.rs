@@ -154,13 +154,26 @@ fn eval_fresh(prog: &RhsProgram) -> Result<Vec<f64>, RhsError> {
     Ok(dy)
 }
 
-/// Keep the register-heavy arm in the tape and skip it at t = 0.
+/// Keep the register-heavy arm in the tape and skip it at t = 0. The arm sums
+/// 600 terms and then their squares: the second sum reuses the first sum's
+/// (value-numbered) terms, so all 600 are live at once and register
+/// compaction cannot shrink the row below them.
 fn wide_row_body(seed: Value, previous: Value) -> Value {
+    let terms: Vec<Value> = (1..=600)
+        .map(|k| op("*", vec![json!(k), previous.clone()]))
+        .collect();
     let wide_body = op(
         "+",
-        (1..=256)
-            .map(|k| op("*", vec![json!(k), previous.clone()]))
-            .collect(),
+        vec![
+            op("+", terms.clone()),
+            op(
+                "+",
+                terms
+                    .iter()
+                    .map(|t| op("*", vec![t.clone(), t.clone()]))
+                    .collect(),
+            ),
+        ],
     );
     op(
         "ifelse",
@@ -920,4 +933,130 @@ fn rows_split_across_threads() {
         faulted |= st.scalar_steps > 0;
     }
     assert!(faulted, "some split row must fault");
+}
+
+/// A five-axis frame (more subscripts than an inline small vector holds),
+/// with the recurrence on the second axis and self-reads that vary along the
+/// row: lag 1 everywhere, and lag 2 on some lanes.
+#[test]
+fn rows_five_axis_frame() {
+    let ax = ["i", "j", "k", "a", "b"];
+    let at = |j: Value| ix("r", vec![json!("i"), j, json!("k"), json!("a"), json!("b")]);
+    let jm = |n: i64| op("-", vec![json!("j"), json!(n)]);
+    let body = op(
+        "ifelse",
+        vec![
+            op("<=", vec![json!("j"), json!(2)]),
+            op(
+                "+",
+                vec![
+                    ix("u", vec![json!("i")]),
+                    op(
+                        "*",
+                        vec![
+                            json!(0.1),
+                            op("+", vec![json!("k"), op("*", vec![json!("a"), json!("b")])]),
+                        ],
+                    ),
+                ],
+            ),
+            op(
+                "+",
+                vec![
+                    op("*", vec![json!(0.6), at(jm(1))]),
+                    op(
+                        "ifelse",
+                        vec![
+                            op(">", vec![json!("a"), json!("b")]),
+                            op("*", vec![json!(0.3), at(jm(2))]),
+                            op("cos", vec![at(jm(1))]),
+                        ],
+                    ),
+                ],
+            ),
+        ],
+    );
+    let ranges: serde_json::Map<String, Value> = ax
+        .iter()
+        .zip([3, 6, 2, 2, 3])
+        .map(|(a, n)| (a.to_string(), json!([1, n])))
+        .collect();
+    let at6 = |k: i64, a: i64, b: i64| {
+        ix(
+            "r",
+            vec![json!("i"), json!(6), json!(k), json!(a), json!(b)],
+        )
+    };
+    let doc = json!({
+        "esm": "2.0.0",
+        "metadata": {"name": "sweep_rows_5d"},
+        "models": {"M": {
+            "variables": {
+                "u": {"type": "unknown", "shape": ["i"]},
+                "r": {"type": "unknown", "shape": ax}
+            },
+            "equations": [
+                {"lhs": "r", "rhs": {"op": "faq", "args": [], "output_idx": ax,
+                    "ranges": ranges, "expr": body}},
+                {
+                    "lhs": {"op": "faq", "args": [], "output_idx": ["i"],
+                            "expr": {"op": "D", "args": [ix("u", vec![json!("i")])], "wrt": "t"},
+                            "ranges": {"i": [1, 3]}},
+                    "rhs": {"op": "faq", "args": [], "output_idx": ["i"],
+                            "ranges": {"i": [1, 3]},
+                            "expr": op("-", vec![at6(1, 1, 1), at6(2, 2, 3)])}
+                }
+            ]
+        }}
+    });
+    let st = rows_vs_scalar(&compile(doc), 4, -2.0, 2.0);
+    assert!(st.done > 0, "{st:?}");
+    assert_eq!(st.refused, 0, "{st:?}");
+    assert_eq!(st.demotions, 0, "{st:?}");
+}
+
+/// Subscripts one value across a row (a serial coordinate minus a lag, a
+/// state read at a position the recurrence step alone sets) read inside an
+/// arm the first lanes do not take, next to a lane coordinate and a
+/// lane-varying position: each is resolved as the scalar sweep resolves it.
+#[test]
+fn rows_row_uniform_subscripts_under_a_mask() {
+    let ni = 6;
+    let lag = |n: i64| op("-", vec![json!("j"), json!(n)]);
+    let body = op(
+        "ifelse",
+        vec![
+            op("<=", vec![json!("j"), json!(2)]),
+            ix("u", vec![json!("i")]),
+            op(
+                "ifelse",
+                vec![
+                    op(">", vec![json!("i"), json!(3)]),
+                    op(
+                        "+",
+                        vec![
+                            op("*", vec![json!(0.5), r_at(json!("i"), lag(1))]),
+                            op(
+                                "+",
+                                vec![
+                                    op("*", vec![json!(0.25), r_at(json!("i"), lag(2))]),
+                                    op(
+                                        "+",
+                                        vec![
+                                            ix("u", vec![op("-", vec![json!(8), json!("j")])]),
+                                            ix("u", vec![op("-", vec![json!(ni + 1), json!("i")])]),
+                                        ],
+                                    ),
+                                ],
+                            ),
+                        ],
+                    ),
+                    op("sin", vec![r_at(json!("i"), lag(1))]),
+                ],
+            ),
+        ],
+    );
+    let st = rows_vs_scalar(&compile(lane_doc(ni, 7, body)), 5, -2.0, 2.0);
+    assert!(st.done > 0, "{st:?}");
+    assert_eq!(st.refused, 0, "{st:?}");
 }
