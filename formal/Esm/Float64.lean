@@ -1,7 +1,11 @@
 import Mathlib.Data.Int.Log
 import Mathlib.Algebra.Order.Archimedean.Real.Basic
 import Mathlib.Data.Rat.Floor
-import Mathlib.Tactic
+import Mathlib.Tactic.Linarith
+import Mathlib.Tactic.NormNum
+import Mathlib.Tactic.Positivity
+import Mathlib.Tactic.Ring
+import Mathlib.Tactic.SplitIfs
 
 /-!
 # A small model of IEEE-754 binary64 arithmetic

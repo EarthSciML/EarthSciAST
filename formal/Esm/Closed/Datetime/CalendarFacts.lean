@@ -1,4 +1,8 @@
 import Esm.Closed.Datetime.Calendar
+import Mathlib.Order.Prod.Lex.Basic
+import Mathlib.Tactic.NormNum
+import Mathlib.Tactic.Ring
+import Mathlib.Tactic.SplitIfs
 
 /-!
 # Facts about the integer calendar
