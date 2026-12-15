@@ -3654,7 +3654,12 @@ def _eval_faq_overlap_driven(
         grid = np.indices([len(all_ranges[a]) for a in other]).reshape(len(other), reps)
         for k, a in enumerate(other):
             cols[a] = np.tile(grid[k], il.size)
-    order = np.lexsort(tuple(cols[a] for a in reversed(range(ndim))))
+    # The contracted range is expanded ascending; a reverse scan folds its
+    # window from the high end (esm-spec §4.3.1), so that one axis sorts
+    # descending.
+    descending = _folds_descending(filter_expr, reduce_syms, out_syms)
+    keys = [-cols[a] if descending and a == len(out_syms) else cols[a] for a in range(ndim)]
+    order = np.lexsort(tuple(keys[a] for a in reversed(range(ndim))))
     cols = [c[order] for c in cols]
     broad_phase.ENUM_VISITS[0] += int(order.size)
     values = [np.asarray(all_ranges[a], dtype=np.int64)[cols[a]] for a in range(ndim)]
@@ -5016,7 +5021,10 @@ def _eval_faq_prefix_scan(
         return _decline("prefix-scan", f"the contracted range does not resolve: {exc}")
     i_range = out_ranges_exp[scan_axis]
     reverse_output = i_range[0] > i_range[-1]
-    if j_range != (i_range[::-1] if reverse_output else i_range):
+    # Both are arithmetic progressions and `j_range` ascends, so equal length
+    # and endpoints make them the same list (read backwards if `i` descends).
+    lo, hi = (i_range[-1], i_range[0]) if reverse_output else (i_range[0], i_range[-1])
+    if len(j_range) != len(i_range) or (j_range and (j_range[0], j_range[-1]) != (lo, hi)):
         return _decline("prefix-scan", "the contracted range is not the scanned output range")
     if _expr_mentions(expr.expr, i_name):
         return _decline(
@@ -5200,6 +5208,10 @@ def _eval_faq_scalar_gate_driven(
     """
     out = np.full(out_shape, empty_zero, dtype=float)
     red_index = {s: d for d, s in enumerate(reduce_syms)}
+    # A reverse scan (one contracted index, so never the `pairs` shape) folds
+    # each window from its high end (esm-spec §4.3.1); the sequences below
+    # are built ascending and reversed.
+    descending = _folds_descending(filter_expr, reduce_syms, out_syms)
     # `_cartesian` varies the LAST symbol fastest, so an unrestricted full
     # product is built once and reused across cells that plan `none`.
     full_cartesian: list[tuple[int, ...]] | None = None
@@ -5228,7 +5240,11 @@ def _eval_faq_scalar_gate_driven(
         else:
             if full_cartesian is None:
                 full_cartesian = _cartesian(red_ranges_exp) if reduce_syms else [()]
+                if descending:
+                    full_cartesian.reverse()
             cartesian_red = full_cartesian
+        if descending and kind == "restrict":
+            cartesian_red.reverse()
         broad_phase.ENUM_VISITS[0] += len(cartesian_red)
         out[multi_idx] = _reduce_over_gated(
             expr.expr,
