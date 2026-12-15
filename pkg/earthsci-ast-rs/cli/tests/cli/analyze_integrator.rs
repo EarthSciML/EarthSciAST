@@ -642,21 +642,25 @@ fn adaptive_macro_steps_refuse_samples_that_add_stops() {
 
 #[test]
 fn adaptive_macro_steps_sample_existing_stops() {
-    let dir = tempfile::tempdir().unwrap();
-    let (ok, stdout, stderr) = adaptive_macro_step_analysis(
-        dir.path(),
-        100.0,
+    for config in [
         json!({"step": {"limits": [{"max": 2}], "hit_multiples": 1}}),
-    );
-    assert!(ok, "{stdout}\n{stderr}");
-    let results: Vec<Value> = serde_json::from_str(&stdout).unwrap();
-    let series = &results[0]["plots"][0]["series"][0];
-    let grid: Vec<f64> = (0..=100).map(f64::from).collect();
-    assert_eq!(nums(&series["x"]), grid);
-    let values = nums(&series["y"]);
-    assert_eq!(values.len(), grid.len());
-    for (value, time) in values.into_iter().zip(grid) {
-        close(value, time, "x(t)");
+        json!({
+            "step": {"limits": [{"max": 2}], "hit_multiples": 1, "hit": ["restart"]},
+            "restart": {"path": "checkpoints", "every": 200}
+        }),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (ok, stdout, stderr) = adaptive_macro_step_analysis(dir.path(), 100.0, config.clone());
+        assert!(ok, "{config}\n{stdout}\n{stderr}");
+        let results: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+        let series = &results[0]["plots"][0]["series"][0];
+        let grid: Vec<f64> = (0..=100).map(f64::from).collect();
+        assert_eq!(nums(&series["x"]), grid);
+        let values = nums(&series["y"]);
+        assert_eq!(values.len(), grid.len());
+        for (value, time) in values.into_iter().zip(grid) {
+            close(value, time, "x(t)");
+        }
     }
 }
 

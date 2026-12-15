@@ -827,6 +827,15 @@ fn run_loaded(
         // before building the spec that runs without sinks or restart files.
         let mut configured = run_config.clone();
         configured.adjoint = None;
+        // An empty restart list contributes no stops and the runtime rejects it.
+        if configured
+            .restart
+            .as_ref()
+            .and_then(|restart| restart["times"].as_array())
+            .is_some_and(Vec::is_empty)
+        {
+            configured.restart = None;
+        }
         let planned = RunSpec::with_problem_and_tstops(problem, &configured, tspan, None, refresh)?;
         let mut spec =
             RunSpec::with_problem_and_tstops(planned.problem, &rc, tspan, Some(saveat), refresh)?;
