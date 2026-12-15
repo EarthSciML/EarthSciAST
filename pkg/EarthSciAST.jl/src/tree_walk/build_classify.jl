@@ -229,7 +229,10 @@ function _geometry_fill_gathers_safe(
                     end
                     (isinteger(lo) && isinteger(hi) && 1 <= lo <= hi <= n) || return false
                 end
-            elseif target isa OpExpr && _is_const_op(target)
+            elseif target isa OpExpr
+                # Computed targets can introduce checked gathers during index
+                # lowering, or check the remapped shape themselves. The spans
+                # of the original subscripts alone do not prove either safe.
                 return false
             end
         end

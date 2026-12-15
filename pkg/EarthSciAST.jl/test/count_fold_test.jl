@@ -270,6 +270,32 @@ end
         @test all(dn["M.s$j"] === Float64(count(<=(qs[j]), ax)) for j in 1:6)
     end
 
+    @testset "a Cartesian sum searches once per query" begin
+        n = 59
+        axis = _cf_axis(n)
+        queries = [-Inf, 0.0, 9.0, Inf, NaN]
+        m = length(queries)
+        ranges = Dict("i" => [1, n], "j" => [1, m])
+        terms = _cf_le(jidx(jconst(axis), "i"), jidx("q", "j"))
+        count_rhs = jfaq(terms, (), ranges)
+        qmap(e) = jfaq(e, ("j",), Dict("j" => [1, m]))
+        doc = jdoc(
+            Dict(
+                "q" => Dict("type" => "unknown", "shape" => ["j"]),
+                "s" => Dict("type" => "unknown", "default" => 0.0)
+            ),
+            [
+                Dict("lhs" => qmap(jD(jidx("q", "j"))), "rhs" => qmap(0.0)),
+                Dict("lhs" => jD("s"), "rhs" => count_rhs),
+            ]
+        )
+        ics = Dict{String, Any}("q[$j]" => x for (j, x) in enumerate(queries))
+        tn, dn = _cf_agree(doc, ics)
+        @test get(tn, :count_fold_search, 0) >= 1
+        @test get(tn, :count_fold_linear, 0) == 0
+        @test dn["M.s"] === Float64(sum(count(<=(x), axis) for x in queries))
+    end
+
     # Every near miss keeps the fold: the rewrite does not fire, and the answer
     # is still the interpreter's.
     near = (

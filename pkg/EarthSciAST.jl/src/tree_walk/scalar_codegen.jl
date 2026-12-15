@@ -993,9 +993,12 @@ function _sc_emit_item!(
     for i in it.stmts
         is_slot, sk, tree = _sc_stmt(U, i, rhs_list, prelude)
         ix = H.exprs[H.stmts[i]]
-        ex = _cg_emit_region(ctx, kc, tree)
+        # Measurement keeps the shared layout and holes, but only needs the
+        # size of this statement. Release its helpers and dedup keys with it.
+        stmtctx = measure ? _CGFunction(typemax(Int), nothing) : ctx
+        ex = _cg_emit_region(stmtctx, kc, tree)
         if cachemode
-            ex = _cg_bound_body!(ctx, ex)
+            ex = _cg_bound_body!(stmtctx, ex)
             stmt = is_slot ? :(_cgcache[$ix] = $ex) : :(du[$ix] = $ex)
             if measure
                 push!(sizes, _cg_expr_size(stmt))

@@ -283,6 +283,36 @@ end
         end
     end
 
+    @testset "cache-mode sizing releases split helpers after each statement" begin
+        function large_term(i)
+            term = ESM._mknode(kind = ESM._NK_STATE, idx = i)
+            for _ in 1:48
+                term = ESM._mknode(kind = ESM._NK_OP, op = :sin, children = [term])
+            end
+            return term
+        end
+        rhs = [(i, large_term(i)) for i in 1:8]
+        unit = ESM._ScUnit(Int[], collect(eachindex(rhs)))
+        cache, prelude, ext = ESM._CSECache(), ESM._Node[], Set{Int}()
+        classes, _ = ESM._sc_classes([unit], rhs, prelude, cache, ext, [1])
+        C = only(classes)
+        L = ESM._sc_layout(C, true, true, ext)
+        sig = ESM._ScSigCtx(cache, Dict{Symbol, Int}(), IdDict{Any, Int}())
+        H = ESM._sc_item_holes!(C, L, unit, true, sig, rhs, prelude, ext)
+        item = ESM._ScItem(1, 1:length(rhs), 0)
+        withenv("ESS_CODEGEN_FN_NODE_CAP" => "24") do
+            ctx = ESM._CGFunction(typemax(Int))
+            _, sizes, _, _ = ESM._sc_emit_item!(
+                ctx, item, C, L, H, unit, true, rhs, prelude, ext, true; measure = true
+            )
+            @test length(sizes) == length(rhs)
+            @test isempty(ctx.helpers)
+            @test isempty(ctx.tx.helper_dedup)
+            ESM._sc_emit_item!(ctx, item, C, L, H, unit, true, rhs, prelude, ext, true)
+            @test length(ctx.helpers) > length(rhs)
+        end
+    end
+
     @testset "a 10^4-term scalar sum compiles, and keeps its order" begin
         # One scalar equation whose right-hand side is a single 10 000-term
         # `+`: emitted as a nested call it is 10^4 levels deep, past what

@@ -1131,7 +1131,14 @@ end
             (Float64[u0[k] + 0.25sin(0.3k) for k in 1:n], 1.0),
             (Float64[u0[k] * (1 + 0.1cos(0.7k)) for k in 1:n], -2.0),
         ]
-        d, _ = _de_compare("halo (lane-batched)", fo, fi!, p, samples)
+        box, _ = _de_compare("halo (rectangular)", fo, fi!, p, samples; census = false)
+        @test get(box.stats, :counted_reduce_box, 0) == 1
+        @test get(box.stats, Symbol("concat@rhs_scalar.x"), 0) + get(box.stats, Symbol("gather@rhs_scalar.x"), 0) == 1
+
+        # Keep the per-term reads for the lane-batching checks below.
+        reduce_min = M * M + 1
+        options = EXT_DE.DirectEmitOptions(; reduce_min)
+        d, _ = _de_compare("halo (lane-batched)", fo, fi!, p, samples; options)
 
         # The GROUP was emitted as a group, once.
         @test get(d.stats, :scalar_batch, 0) == 1
@@ -1144,7 +1151,7 @@ end
         @test isempty(getfield(getfield(fn, :rhs), :rhs_batches).groups)
         dn, _ = _de_compare(
             "halo (per-entry, compiler=:interpreter)", fn, fi!, pn,
-            samples; census = false
+            samples; census = false, options
         )
         println("  batched tally:   ", d.stats)
         println("  per-entry tally: ", dn.stats)
@@ -1173,7 +1180,7 @@ end
         # decision `_de_gather_is_cheaper` exists to make. Force the other side
         # of it and the whole-lane read IS one gather per tent position, with
         # the same numbers.
-        let o = EXT_DE.DirectEmitOptions(; read = :always)
+        let o = EXT_DE.DirectEmitOptions(; read = :always, reduce_min)
             da, _ = _de_compare(
                 "halo (lane-batched, gather)", fo, fi!, p,
                 samples; census = false, options = o
@@ -1232,6 +1239,43 @@ end
         end
         @test operation_counts[1] > 0
         @test operation_counts[1] == operation_counts[2]
+    end
+
+    @testset "a Cartesian counted fold emits one rectangular body per group" begin
+        for merge_lanes in (true, false)
+            operation_counts = Int[]
+            compiler = ESM_DE._plan_with(ESM_DE._plan(:native); oop_merge = merge_lanes)
+            for n in (24, 48)
+                src = Dict("i" => [1, n], "j" => [1, 2])
+                out = Dict("lane" => [1, 4])
+                qmap(e) = jfaq(e, ("i", "j"), src)
+                ymap(e) = jfaq(e, ("lane",), out)
+                body = jop("sin", jop("+", jidx("q", "i", "j"), jidx("y", "lane")))
+                doc = _de_doc(
+                    "CartesianCountedBox",
+                    Dict("q" => _de_state(shape = ["i", "j"]), "y" => _de_state(shape = ["lane"])),
+                    [
+                        Dict("lhs" => qmap(jD(jidx("q", "i", "j"))), "rhs" => qmap(0.0)),
+                        Dict("lhs" => ymap(jD(jidx("y", "lane"))), "rhs" => jfaq(body, ("lane",), merge(src, out))),
+                    ]
+                )
+                ics = Dict{String, Any}(
+                    ("M.q[$i,$j]" => sin(i + j) for i in 1:n for j in 1:2)...,
+                    ("M.y[$lane]" => lane / 10 for lane in 1:4)...
+                )
+                fo, u0, p, _, _ = _de_halo_build(doc, ics; compiler)
+                fi!, u0i, _, _, _ = _de_halo_build(doc, ics; form = :inplace, batch = false)
+                @test u0 == u0i
+                @test isempty(fo.rhs.rhs_batches.groups) == !merge_lanes
+                d, _ = _de_compare("Cartesian counted box, n = $n, merge = $merge_lanes", fo, fi!, p, [(u0, 0.0)])
+                expected = merge_lanes ? 1 : 4
+                @test get(d.stats, :counted_reduce_box, 0) == expected
+                @test get(d.stats, :reduce, 0) == expected
+                push!(operation_counts, get(d.stats, :arith, 0))
+            end
+            @test operation_counts[1] > 0
+            @test operation_counts[1] == operation_counts[2]
+        end
     end
 
     @testset "scalar contraction with a computed constant gather" begin

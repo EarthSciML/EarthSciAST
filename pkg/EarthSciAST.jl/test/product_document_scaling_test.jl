@@ -208,15 +208,19 @@ function _pds_regrid_chain_doc(depth::Int)
     return doc
 end
 
-@testset "a geometry observed is evaluated only at its demanded cell" begin
+@testset "a geometry observed is evaluated only at its demanded cell ($computed)" for computed in (false, true)
     doc = _pds_regrid_chain_doc(2)
     model = doc["models"]["M"]
-    model["variables"]["C"] = Dict("type" => "unknown", "units" => "1", "shape" => ["tgt_cells"])
+    shape = computed ? ["tgt_cells", "singleton"] : ["tgt_cells"]
+    computed && (doc["index_sets"]["singleton"] = Dict("kind" => "interval", "size" => 1))
+    model["variables"]["C"] = Dict("type" => "unknown", "units" => "1", "shape" => shape)
     eqs = model["equations"]
-    pushfirst!(eqs, Dict("lhs" => "C", "rhs" => jconst([7.0, 11.0])))
+    values = computed ? [[7.0], [11.0]] : [7.0, 11.0]
+    pushfirst!(eqs, Dict("lhs" => "C", "rhs" => jconst(values)))
     g1 = only(eq for eq in eqs if eq["lhs"] == "G1")
-    g1["rhs"]["expr"] = jop("+", g1["rhs"]["expr"], jidx("C", jop("-", "j", 1)))
-    last(eqs)["rhs"] = jidx("G2", 2)
+    term = computed ? jidx(jop("transpose", "C"), "j", 1) : jidx("C", jop("-", "j", 1))
+    g1["rhs"]["expr"] = jop("+", g1["rhs"]["expr"], term)
+    last(eqs)["rhs"] = jidx("G2", computed ? 1 : 2)
     forcing() = Dict{String, Any}("M.F" => [1.0, 2.0, 3.0])
     nat, _, dn = _pds_build(doc, forcing(), :native)
     _, _, di = _pds_build(doc, forcing(), :interpreter)

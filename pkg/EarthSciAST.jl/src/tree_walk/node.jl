@@ -184,6 +184,17 @@ _ContractLoop(ref, lo, hi, step) = _ContractLoop(ref, lo, hi, step, _ContractAxi
 _contract_ranges(spec::_ContractLoop) = (spec.lo:spec.step:spec.hi, last.(spec.outer)...)
 _contract_refs(spec::_ContractLoop) = (spec.ref, first.(spec.outer)...)
 
+# Zero denotes an empty contraction or one that exceeds the budget.
+function _bounded_contract_terms(ranges, limit::Integer)
+    n = 1
+    for r in ranges
+        len = length(r)
+        0 < len <= limit ÷ n || return 0
+        n *= len
+    end
+    return n
+end
+
 # A reduction over ONE contracted index whose bounds are themselves nodes,
 # evaluated on every call: a ragged range `[1, index(offsets, i)]` read inside an
 # array equation whose output index `i` is a loop counter of the whole-array

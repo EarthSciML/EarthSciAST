@@ -661,25 +661,33 @@ _cg_oplus_fn(op::Symbol) = _reducer_fnsym(op)
 # subscripts drop its range test.
 function _cg_contraction_loop(ctx::_CGFunction, kc, nd::_Node, lo, st, hi; span = nothing)
     spec = nd.payload::_ContractLoop
-    haskey(kc.loops, spec.ref) && _decline(:loop_reentered, "a contraction loop")
-    if isempty(spec.outer) && _compiler_plan_now().count_fold
-        cnt = _cg_count_loop(ctx, kc, nd, lo, st, hi, span)
-        cnt === nothing || return cnt
-    end
-    fnsym = _cg_oplus_fn(nd.op)
-    kv = _cg_name(ctx, "lk")
-    acc = _cg_name(ctx, "lacc")
-    any(axis -> haskey(kc.loops, first(axis)), spec.outer) &&
+    (haskey(kc.loops, spec.ref) || any(axis -> haskey(kc.loops, first(axis)), spec.outer)) &&
         _decline(:loop_reentered, "a contraction loop")
+    fnsym = _cg_oplus_fn(nd.op)
+    acc = _cg_name(ctx, "lacc")
     outer = Symbol[_cg_name(ctx, "lk") for _ in spec.outer]
-    kc.loops[spec.ref] = kv
-    span === nothing || (kc.spans[spec.ref] = span)
     for ((ref, rng), v) in zip(spec.outer, outer)
         kc.loops[ref] = v
         span === nothing || (kc.spans[ref] = extrema(rng))
     end
-    term = try
-        _cg_emit_region(ctx, kc, nd.children[1])
+    loop = try
+        cnt = if _compiler_plan_now().count_fold
+            _cg_count_loop(ctx, kc, nd, lo, st, hi, span)
+        end
+        if cnt === nothing
+            kv = _cg_name(ctx, "lk")
+            kc.loops[spec.ref] = kv
+            span === nothing || (kc.spans[spec.ref] = span)
+            term = _cg_emit_region(ctx, kc, nd.children[1])
+            :(
+                for $kv in $lo:$st:$hi
+                    $acc = $fnsym($acc, $term)
+                end
+            )
+        else
+            isempty(spec.outer) && return cnt
+            :($acc = $fnsym($acc, $cnt))
+        end
     finally
         delete!(kc.loops, spec.ref)
         span === nothing || delete!(kc.spans, spec.ref)
@@ -688,13 +696,12 @@ function _cg_contraction_loop(ctx::_CGFunction, kc, nd::_Node, lo, st, hi; span 
             span === nothing || delete!(kc.spans, ref)
         end
     end
-    loop = :(for $kv in $lo:$st:$hi
-        $acc = $fnsym($acc, $term)
-    end)
     for ((_, rng), v) in zip(spec.outer, outer)
-        loop = :(for $v in $(first(rng)):$(step(rng)):$(last(rng))
-            $loop
-        end)
+        loop = :(
+            for $v in $(first(rng)):$(step(rng)):$(last(rng))
+                $loop
+            end
+        )
     end
     return quote
         let
@@ -716,7 +723,7 @@ end
 # values swapped, `ifelse(a(k) REL x, 0, 1)`, it is the number of `k` where the
 # comparison fails (a NaN on either side fails it): the range's length less
 # that count, the search form of `searchsorted`. Every term is
-# exactly 0.0 or 1.0 and every partial sum an integer far below 2^53, so the
+# exactly 0.0 or 1.0 and every partial sum an integer at most 2^53, so the
 # fold is exact and ANY algorithm computing that count has its bits, for any
 # content of `a` (unsorted, NaN, ±0.0) and any `x` (a NaN matches nothing). It
 # is emitted as an integer count, `x` evaluated once (it is pure, and the range
@@ -738,7 +745,6 @@ const _COUNT_MIRROR = Dict{Symbol, Symbol}(:<= => :>=, :< => :>, :>= => :<=, :> 
 function _cg_count_loop(ctx::_CGFunction, kc, nd::_Node, lo, st, hi, span)
     spec = nd.payload::_ContractLoop
     (nd.op === :+ && nd.literal === 0.0 && length(nd.children) == 1) || return nothing
-    isempty(spec.lo:spec.step:spec.hi) && return nothing
     body = nd.children[1]
     (body.kind === _NK_OP && body.op === :ifelse && length(body.children) == 3) ||
         return nothing
@@ -749,6 +755,9 @@ function _cg_count_loop(ctx::_CGFunction, kc, nd::_Node, lo, st, hi, span)
     l, r = cond.children
     lk, rk = _reads_counter(l, spec.ref), _reads_counter(r, spec.ref)
     lk == rk && return nothing
+    # The innermost count and the sum of all such counts must be exact.
+    _bounded_contract_terms(_contract_ranges(spec), min(typemax(Int), Int64(1) << 53)) == 0 &&
+        return nothing
     # `rel` is the relation with the counted side on the left: `a rel x`.
     a, x, rel = lk ? (l, r, cond.op) : (r, l, _COUNT_MIRROR[cond.op])
     # The branch values as the fold would emit them: under the scalar tier a

@@ -187,21 +187,19 @@ end
 # Bound the temporary table by the read planner's default base budget so an
 # exceptionally large contraction does not allocate a dense host term box.
 # Short, binary32, and explicit balanced folds retain their existing order.
-function _de_counted_box_fits(ctx::_DECtx, L::Int, n::Int)
-    return !ctx.tree_fold && ctx.precision === Float64 && ctx.opts.read !== :runs &&
-        max(1, ctx.opts.reduce_min) <= n <= _de_gather_base_max(length(ctx.ue.m)) ÷ L
+function _de_counted_box_size(ctx::_DECtx, L::Int, ranges)
+    (!ctx.tree_fold && ctx.precision === Float64 && ctx.opts.read !== :runs) || return 0
+    n = _E._bounded_contract_terms(ranges, _de_gather_base_max(length(ctx.ue.m)) ÷ L)
+    return n >= max(1, ctx.opts.reduce_min) ? n : 0
 end
 
 function _de_batch_counted(
         ctx::_DECtx, b::_E._OopBatchNode, L::Int, cache::Vector{_DEVal}
     )::Union{Nothing, _DEVal}
     loop = b.payload::_E._OopBatchLoop
-    # The rectangular shortcut replaces the fold with a StableHLO reduction.
-    # Keep multidimensional folds on the whole-lane term path.
-    length(loop.ranges) == 1 || return nothing
+    n = _de_counted_box_size(ctx, L, loop.ranges)
+    n == 0 && return nothing
     terms = Iterators.product(loop.ranges...)
-    n = length(terms)
-    _de_counted_box_fits(ctx, L, n) || return nothing
     body = only(b.children)
     _de_batch_rectangular(ctx, body) || return nothing
     previous = copy(ctx.counters)
@@ -222,8 +220,7 @@ function _de_scalar_counted(
         ctx::_DECtx, nd::_E._Node, cache::Vector{_DEVal}
     )::Union{Nothing, _DEVal}
     spec = nd.payload::_E._ContractLoop
-    isempty(spec.outer) || return nothing
-    _de_counted_box_fits(ctx, 1, length(spec.lo:spec.step:spec.hi)) || return nothing
+    _de_counted_box_size(ctx, 1, _E._contract_ranges(spec)) == 0 && return nothing
     loop = _E._oop_batch_lower(_E._Node[nd])
     loop === nothing && return nothing
     return _de_batch_counted(ctx, loop, 1, cache)
