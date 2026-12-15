@@ -751,3 +751,4 @@ for spec in RECORD_FIELD_TABLES
 end
 _def_reconstruct(ReactionSystem, (:species, :reactions))
 _def_reconstruct(EsmFile, (:esm, :metadata))
+_def_reconstruct(Solver, ())

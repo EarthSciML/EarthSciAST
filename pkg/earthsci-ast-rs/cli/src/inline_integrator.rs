@@ -336,8 +336,8 @@ impl InlineRuns {
                 model
             }
             (Some(doc), Some(own)) => {
-                let copy = dir.0.join("external.run.json");
-                let model = dir.0.join("model.esm");
+                let copy = dir.path().join("external.run.json");
+                let model = dir.path().join("model.esm");
                 let text =
                     std::fs::read_to_string(own).map_err(|e| format!("{}: {e}", own.display()))?;
                 let mut cfg: serde_json::Value =
@@ -375,7 +375,7 @@ impl InlineRuns {
             Some(rc) => rc,
             None => {
                 let default = self.default_run_config(&model_path, req, tspan.1 - tspan.0)?;
-                let path = dir.0.join("run.json");
+                let path = dir.path().join("run.json");
                 std::fs::write(&path, default.to_string())
                     .map_err(|e| format!("{}: {e}", path.display()))?;
                 path
@@ -395,7 +395,7 @@ impl InlineRuns {
             planned = plan(&rc, tspan)?;
         }
         same_index_sets(req.file, &planned.model)?;
-        let plan_dir = dir.0.join("plan");
+        let plan_dir = dir.path().join("plan");
         planned
             .write(&plan_dir)
             .map_err(|e| format!("writing the plan to {}: {e}", plan_dir.display()))?;
@@ -550,7 +550,7 @@ impl RunPlan {
             compiler: Some(req.prob.compiler()),
             ..Default::default()
         };
-        let dir = self.dir.0.join("plan");
+        let dir = self.dir.path().join("plan");
         if arrays {
             load_plan_with_array_inputs::<f64>(&dir, &data)
         } else {
@@ -786,7 +786,7 @@ fn run_loaded(
     if zero_span {
         return (Some(lp), Ok((vec![(tspan.0, u0)], (0, 0, 0))));
     }
-    let times: Vec<f64> = req
+    let mut times: Vec<f64> = req
         .opts
         .saveat
         .iter()
@@ -813,32 +813,53 @@ fn run_loaded(
         timeline,
         initial,
     } = lp;
+    let preserve_adaptive_stops =
+        preserve_schedule && rc.step.as_ref().is_some_and(|s| s.limits.is_some());
+    // Let the integrator resolve the schedule's own stops before adding any
+    // analysis outputs. In an adaptive run new stops change its macro steps.
     let spec = RunSpec::with_problem_and_tstops(
         problem,
         &rc,
         tspan,
-        Some(&times),
+        Some(if preserve_adaptive_stops { &[] } else { &times }),
         timeline.refresh_times(),
     );
     let mut spec = match spec {
         Ok(s) => s,
         Err(e) => return (None, Err(refused(e.to_string()))),
     };
-    spec.history = false;
-    let revised_defaults = !overrides.defaults.is_empty() || !overrides.states.is_empty();
-    let fwd = (|| {
-        let initialized = initialized_sample(&spec, &u0, &p, revised_defaults)?;
-        let mut f = if revised_defaults {
-            spec.forward_with_initial_defaults(&u0, &p)?
-        } else {
-            spec.forward(&u0, &p)?
-        };
-        if let Some(state) = initialized {
-            f.outputs[0].1 = state;
+    let adds_adaptive_stops = preserve_adaptive_stops
+        && times.iter().any(|t| {
+            spec.limit_stops
+                .binary_search_by(|s| s.total_cmp(t))
+                .is_err()
+        });
+    let fwd = if adds_adaptive_stops {
+        Err(refused(
+            "sampling this analysis on a schedule with adaptive macro steps would change its invocation boundaries".into(),
+        ))
+    } else {
+        if preserve_adaptive_stops {
+            times.sort_by(f64::total_cmp);
+            times.dedup();
+            spec.output_times = times;
         }
-        Ok::<_, earthsci_integrator::Error>((f.outputs, (f.rhs_calls, f.accepted, f.rejected)))
-    })()
-    .map_err(|e| ExternalSolveError::Failed(format!("integration failed: {e}")));
+        spec.history = false;
+        let revised_defaults = !overrides.defaults.is_empty() || !overrides.states.is_empty();
+        (|| {
+            let initialized = initialized_sample(&spec, &u0, &p, revised_defaults)?;
+            let mut f = if revised_defaults {
+                spec.forward_with_initial_defaults(&u0, &p)?
+            } else {
+                spec.forward(&u0, &p)?
+            };
+            if let Some(state) = initialized {
+                f.outputs[0].1 = state;
+            }
+            Ok::<_, earthsci_integrator::Error>((f.outputs, (f.rhs_calls, f.accepted, f.rejected)))
+        })()
+        .map_err(|e| ExternalSolveError::Failed(format!("integration failed: {e}")))
+    };
     let lp = LoadedPlan {
         problem: spec.problem,
         run_config,
@@ -946,12 +967,6 @@ fn landed(
         hit.retain(|source| !matches!(source.as_str(), "output" | "restart"));
     }
     let root = &rc.schedule;
-    if preserve_schedule
-        && rc.step.as_ref().is_some_and(|s| s.limits.is_some())
-        && times.iter().any(|&t| t < tspan.1)
-    {
-        return Err("sampling this analysis on a schedule with adaptive macro steps would change its invocation boundaries".into());
-    }
     // An empty plan has no operator invocations to preserve. It can advance
     // to each sample of a state-free analysis.
     let preserve_schedule =
@@ -1416,7 +1431,7 @@ fn variable_pointer(doc: &serde_json::Value, owner: &str, key: &str) -> Option<S
 fn term_kinds(path: &Path) -> Result<(bool, bool), String> {
     use earthsci_integrator_planner::{model, runconfig, terms};
     let dir = Scratch::new("esm-test-terms")?;
-    let rc = dir.0.join("run.json");
+    let rc = dir.path().join("run.json");
     let doc = serde_json::json!({
         "esm_integrator": earthsci_integrator::SPEC_VERSION,
         "model": path.to_string_lossy(),
@@ -1472,6 +1487,20 @@ impl Drop for ScratchFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn scratch_directories_are_private_and_removed_on_drop() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = Scratch::new("esm-run-plan").unwrap();
+        let other = Scratch::new("esm-run-plan").unwrap();
+        assert_ne!(dir.path(), other.path());
+        let path = dir.path().to_path_buf();
+        assert_eq!(path.metadata().unwrap().permissions().mode() & 0o077, 0);
+        drop(dir);
+        assert!(!path.exists());
+    }
 
     #[test]
     fn column_major_runs_the_first_index_fastest() {

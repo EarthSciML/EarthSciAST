@@ -487,14 +487,13 @@ function _scratch_documents(r::_InlineTestSolve, raw, bake, config, dir, scratch
     if config !== nothing
         file = EarthSciAST.load_document(raw; base_path = src === nothing ? r.base_path : home)
         coupling = EarthSciAST.expand_coupling_imports(file)
-        raw = EarthSciAST.serialize_esm_file(EarthSciAST.reconstruct(file; coupling))
         model = joinpath(dir, "model.esm")
         rc = joinpath(dir, "external.run.json")
         cfg = copy(config.cfg)
         cfg["model"] = model
-        raw["solver"]["external"] = rc
+        solver = EarthSciAST.reconstruct(file.solver; external = rc)
         _write_json(rc, cfg)
-        _write_json(model, raw)
+        EarthSciAST.write_path(EarthSciAST.reconstruct(file; coupling, solver), model)
         return model, rc
     end
     model = joinpath(home, stem * ".esm")

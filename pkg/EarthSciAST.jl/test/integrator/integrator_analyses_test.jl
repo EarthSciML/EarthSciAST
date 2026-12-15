@@ -157,10 +157,14 @@ _an_result(results, id) = only(filter(r -> r.analysis == id, results))
             ],
         )
         doc = _an_decay_doc([analysis])
+        # Inlining this component in the staged model requires a version bump.
+        doc["esm"] = "2.1.0"
+        doc["models"]["Decay"]["variables"]["x"]["lb"] = 0.0
         doc["models"]["Decay"]["variables"]["k"]["default"] = 0.5
         _an_write(dir, "component.esm", doc)
         inputs = mkdir(joinpath(dir, "inputs"))
         configs = mkdir(joinpath(dir, "configs"))
+        doc["esm"] = "2.0.0"
         doc["models"] = Dict("Decay" => Dict("ref" => "../component.esm"))
         doc["solver"] = Dict("external" => "../configs/analysis.run.json", "reltol" => 0.5, "abstol" => 0.5)
         path = _an_write(inputs, "external.esm", doc)

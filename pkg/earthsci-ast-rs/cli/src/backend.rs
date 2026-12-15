@@ -185,26 +185,27 @@ pub(crate) mod integrator {
     pub struct Integrator(pub IntegratorOptions);
 
     /// A directory the run made itself, removed when the run ends.
-    pub(crate) struct Scratch(pub(crate) PathBuf);
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
+    pub(crate) struct Scratch(tempfile::TempDir);
 
     impl Scratch {
         /// A fresh directory under the system temporary directory, its name
         /// starting with `prefix`.
         pub(crate) fn new(prefix: &str) -> Result<Scratch, String> {
-            static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-            let d = std::env::temp_dir().join(format!(
-                "{prefix}-{}-{}",
-                std::process::id(),
-                SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-            ));
-            std::fs::create_dir_all(&d).map_err(|e| format!("{}: {e}", d.display()))?;
-            Ok(Scratch(d))
+            let mut builder = tempfile::Builder::new();
+            builder.prefix(prefix);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                builder.permissions(std::fs::Permissions::from_mode(0o700));
+            }
+            builder
+                .tempdir()
+                .map(Scratch)
+                .map_err(|e| format!("creating a temporary {prefix} directory: {e}"))
+        }
+
+        pub(crate) fn path(&self) -> &Path {
+            self.0.path()
         }
     }
 
@@ -253,7 +254,7 @@ pub(crate) mod integrator {
                 }
                 None => {
                     let s = Scratch::new("esm-integrator-plan")?;
-                    (s.0.clone(), Some(s))
+                    (s.path().to_path_buf(), Some(s))
                 }
             };
             let planned = match &self.0.run_config {

@@ -599,8 +599,7 @@ fn an_analysis_reads_differential_and_algebraic_states() {
     close(num(&series[2]["y"][100]), 1.0, "sum(1)");
 }
 
-#[test]
-fn a_single_leaf_with_adaptive_macro_steps_refuses_the_sample_grid() {
+fn adaptive_macro_step_analysis(end: f64, step: Value) -> (bool, String, String) {
     let dir = tempfile::tempdir().unwrap();
     let mut model = doc(
         json!({
@@ -609,7 +608,7 @@ fn a_single_leaf_with_adaptive_macro_steps_refuses_the_sample_grid() {
         }),
         json!([{"lhs": {"op": "D", "args": ["x"], "wrt": "t"}, "rhs": "h"}]),
         json!([{
-            "id": "adaptive", "time_span": {"start": 0.0, "end": 1.0},
+            "id": "adaptive", "time_span": {"start": 0.0, "end": end},
             "plots": [{"id": "x", "type": "line", "x": {"variable": "t"}, "y": {"variable": "x"}}]
         }]),
     );
@@ -621,11 +620,17 @@ fn a_single_leaf_with_adaptive_macro_steps_refuses_the_sample_grid() {
         &json!({
             "esm_integrator": "0.1.0", "model": "adaptive.esm",
             "operators": {"advance": {"select": {"components": "D"}}},
-            "step": {"limits": [{"max": 0.25}]},
+            "step": step,
             "schedule": {"leaf": "advance", "alg": "Tsit5", "bind_dt": {"D.h": "macro"}}
         }),
     );
-    let (ok, stdout, stderr) = esm_analyze(&[path.to_str().unwrap()]);
+    esm_analyze(&[path.to_str().unwrap()])
+}
+
+#[test]
+fn adaptive_macro_steps_refuse_samples_that_add_stops() {
+    let (ok, stdout, stderr) =
+        adaptive_macro_step_analysis(1.0, json!({"limits": [{"max": 0.25}]}));
     assert!(!ok, "{stdout}\n{stderr}");
     let results: Vec<Value> = serde_json::from_str(&stdout).unwrap();
     assert!(
@@ -635,6 +640,22 @@ fn a_single_leaf_with_adaptive_macro_steps_refuses_the_sample_grid() {
             .contains("adaptive macro steps"),
         "{stdout}\n{stderr}"
     );
+}
+
+#[test]
+fn adaptive_macro_steps_sample_existing_stops() {
+    let (ok, stdout, stderr) =
+        adaptive_macro_step_analysis(100.0, json!({"limits": [{"max": 2}], "hit_multiples": 1}));
+    assert!(ok, "{stdout}\n{stderr}");
+    let results: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    let series = &results[0]["plots"][0]["series"][0];
+    let grid: Vec<f64> = (0..=100).map(f64::from).collect();
+    assert_eq!(nums(&series["x"]), grid);
+    let values = nums(&series["y"]);
+    assert_eq!(values.len(), grid.len());
+    for (value, time) in values.into_iter().zip(grid) {
+        close(value, time, "x(t)");
+    }
 }
 
 #[test]
