@@ -1,5 +1,6 @@
 import Mathlib.Data.Int.Log
 import Mathlib.Algebra.Order.Archimedean.Real.Basic
+import Mathlib.Algebra.Order.Field.Power
 import Mathlib.Data.Rat.Floor
 import Mathlib.Tactic.Linarith
 import Mathlib.Tactic.NormNum
