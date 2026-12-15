@@ -2341,7 +2341,13 @@ end
     @test prob.u0 == sqrt.(1.0 .+ forcing)
     prog = rhs_program(prob)
     # A later forcing record makes the start-only expression invalid. The
-    # lane build should never compute the observed at the start of the run.
+    # lane build and RHS call should both leave that expression unevaluated.
     fill!(forcing, -10.0)
-    @test lanes(prog, :cells, ["x"]; chunk = 4) isa RRT.LaneProgram
+    lp = lanes(prog, :cells, ["x"]; chunk = 4)
+    @test lp isa RRT.LaneProgram
+    u = prob.u0[1:4]
+    du = fill(NaN, length(u))
+    fs = forcing_set(lp, [forcing])
+    rhs!(du, lp, rhs_workspace(lp), u, Float64[], prob.p, 1.0, fs, Int32[1 2 3 4], length(u))
+    @test du == -u
 end

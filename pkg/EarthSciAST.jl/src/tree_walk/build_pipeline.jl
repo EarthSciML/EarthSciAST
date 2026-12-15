@@ -374,9 +374,8 @@ function _build_partition_and_materialize(
     # `ic_plan` is what that evaluation needs (`_IcPlan`); `_ic_evaluate` runs
     # it at a start `t0` with the data-fed values there, and a `remake` that
     # moves the start runs it again.
-    equations, scalar_ics, raw_field_ics = _split_ic_equations(equations, model)
-    # The dynamics stream excludes these equations even for builds without u0.
     if own_u0
+        equations, scalar_ics, raw_field_ics = _split_ic_equations(equations, model)
         ic_plan, ic_start, eq_ics, field_ics = _with_param_reads(param_reads) do
             plan = _ic_plan(
                 model, scalar_ics, raw_field_ics;
@@ -1450,9 +1449,9 @@ function _build_evaluator_impl_inner(
     # for a model with no `broadcast` node.
     model = _lower_broadcast_model(model)
     # ---- The initialization system leaves the equation stream (esm-spec §11.4.3) ----
-    # Every initialization equation that is not an explicit initial condition
-    # (build_ic_system.jl), before any pass reads the equations as dynamics.
-    model = _split_initialization_system(model)
+    # Explicit initial conditions stay for the u0 fold. A lane build drops
+    # those as well, so their reads cannot make observed fields live in the RHS.
+    model = _split_initialization_system(model; own_u0 = _range_initial_state(_range_spec_now()))
     # A lane build (src/range/lanes.jl) computes 0-d observeds of `t` per lane.
     model = _range_promote_model(_range_spec_now(), model, index_sets)
     # ---- Structural interning (hash-consing) of the expression AST (perf

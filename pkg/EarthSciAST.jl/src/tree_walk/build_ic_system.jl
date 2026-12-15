@@ -56,16 +56,18 @@ end
 const _EMPTY_IC_SYSTEM = _IcSystem(_IcSysEq[])
 
 """
-    _split_initialization_system(model) -> Model
+    _split_initialization_system(model; own_u0) -> Model
 
 `model` with every initialization equation that is not an explicit initial
 condition (esm-spec §11.4.3, [`_ic_role`](@ref)) moved out of `equations` into
 `initialization_equations`, after a typed model's deprecated block is read as
 the loader reads it (§11.4.4). An explicit `e ~ ic(u)` is filed as
 `ic(u) ~ e`. The trajectory reads of the moved equations are refused
-(`ic_reads_state`). The same object when there is nothing to change.
+(`ic_reads_state`). When `own_u0` is false, discard all initialization equations
+before they can act as readers of observed variables. The same object when
+there is nothing to change.
 """
-function _split_initialization_system(model::Model)
+function _split_initialization_system(model::Model; own_u0::Bool)
     migrated, guesses = _migrate_typed_initialization(model)
     obs = observed_definitions(model)
     isobs = n -> haskey(obs, n)
@@ -74,7 +76,9 @@ function _split_initialization_system(model::Model)
     sys = Equation[]
     for eq in Iterators.flatten((model.equations, migrated))
         r = _ic_role(eq; isobserved = isobs)
-        if r.kind === :system
+        if !own_u0 && r.kind !== :dynamics
+            changed = true
+        elseif r.kind === :system
             push!(sys, eq)
             changed = true
         elseif r.kind === :explicit

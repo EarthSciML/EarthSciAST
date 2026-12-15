@@ -2210,28 +2210,9 @@ function _range_promote_model(spec::_LaneSpec, model, index_sets = Dict{String, 
     for n in P
         vars[n] = reconstruct(model.variables[n]; shape = [L1])
     end
-    # An `ic` right-hand side that reads a promoted observed, directly or
-    # through other observeds, would read it as a scalar at the start of the
-    # run; a lane program has no use for the initial state (the caller fills
-    # every lane block), so such an `ic` is left out of the lane build.
-    reads_P = Set{String}(P)
-    grew = true
-    while grew
-        grew = false
-        for (n, d) in defs
-            n in reads_P && continue
-            if _anyof(in(reads_P), _referenced_var_names(d))
-                push!(reads_P, n)
-                grew = true
-            end
-        end
-    end
-    is_ic(eq) = eq.lhs isa OpExpr && (eq.lhs::OpExpr).op == "ic"
     eqs = Equation[]
     for eq in model.equations
-        if is_ic(eq) && _anyof(in(reads_P), _referenced_var_names(eq.rhs))
-            continue
-        elseif eq.lhs isa VarExpr && (eq.lhs::VarExpr).name in P
+        if eq.lhs isa VarExpr && (eq.lhs::VarExpr).name in P
             F = OpExpr(
                 "faq", ASTExpr[]; output_idx = Any[_LANE_PROMOTED_IDX],
                 ranges = Dict{String, Any}(_LANE_PROMOTED_IDX => IndexSetRef(L1)),
