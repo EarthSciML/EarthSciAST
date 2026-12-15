@@ -13,6 +13,7 @@ to have landed on the tier under test.
 
 from __future__ import annotations
 
+import weakref
 from typing import Dict, Tuple
 
 import numpy as np
@@ -387,7 +388,7 @@ def test_an_output_cell_no_candidate_reaches_is_the_semiring_identity() -> None:
     assert _bitwise(got, _oracle(_binning(["p"], "max_product"), _overlap_ctx(geom)))
 
 
-def _overlap_scan(filt: ExprNode) -> tuple[ExprNode, EvalContext]:
+def _overlap_scan(filt: ExprNode | None) -> tuple[ExprNode, EvalContext]:
     """``⊕_{j gated, filt} u[j]`` over three identical cells that each contain
     all three points, with the order-sensitive ``u = [1e16, -1e16, 1]``."""
     geom = {
@@ -438,6 +439,27 @@ def test_an_overlap_gated_scan_folds_in_its_direction(filt, want, compiler) -> N
             got = np.asarray(eval_expr(node, ctx), dtype=float)
         assert policy.report.tiers().get("overlap-driven")
     assert _bitwise(got, np.array(want))
+
+
+def test_overlap_sort_keys_are_released_before_body_evaluation(monkeypatch) -> None:
+    node, ctx = _overlap_scan(None)
+    lexsort = np.lexsort
+    eval_body = ni._eval_body_on_entries
+    key_refs = []
+
+    def track_keys(keys):
+        key_refs[:] = [weakref.ref(key) for key in keys]
+        return lexsort(keys)
+
+    def check_keys(*args):
+        assert key_refs and all(ref() is None for ref in key_refs)
+        return eval_body(*args)
+
+    monkeypatch.setattr(np, "lexsort", track_keys)
+    monkeypatch.setattr(ni, "_eval_body_on_entries", check_keys)
+    got, tiers = _native(node, ctx)
+    assert tiers.get("overlap-driven")
+    assert _bitwise(got, np.ones(3))
 
 
 def test_the_overlap_tier_drives_from_the_candidates() -> None:

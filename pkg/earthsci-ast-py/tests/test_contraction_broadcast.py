@@ -19,6 +19,8 @@ assigning to a module constant. Oracle selection is an argument
 
 from __future__ import annotations
 
+import tracemalloc
+
 import numpy as np
 import pytest
 from test_numpy_interpreter import _ctx
@@ -236,6 +238,31 @@ def test_multi_axis_contraction_carries_sum_between_blocks(
         result = eval_expr(node, ctx())
     np.testing.assert_array_equal(result, [expected, expected])
     np.testing.assert_array_equal(result, _scalar_reference(node, ctx))
+
+
+def test_two_gather_contraction_bounds_scratch_and_preserves_fold_order() -> None:
+    node = ExprNode(
+        op="faq",
+        output_idx=["i"],
+        ranges={"i": [1, 64], "j": [1, 256], "k": [1, 256]},
+        expr=ExprNode(op="*", args=[_idx("a", "i", "j"), _idx("b", "i", "k")]),
+    )
+    a = np.zeros((64, 256))
+    b = np.zeros_like(a)
+    a[:, 127:129] = [-1e16, 1e16]
+    b[:, :2] = [1.0, 1e-16]
+    ctx = _ctx({"a": a, "b": b})
+    policy = CompilerPolicy(compiler="native", strict=True)
+    tracemalloc.start()
+    try:
+        with use_policy(policy):
+            result = eval_expr(node, ctx)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert policy.report.tiers().get("einsum")
+    assert peak < 4 * 1024**2  # A whole product box alone would cost 32 MiB.
+    np.testing.assert_array_equal(result, np.ones(64))
 
 
 @pytest.mark.parametrize(("cmp", "expected"), [("<=", [1.0, 0.0, 1e16]), (">=", [1.0, -1e16, 0.0])])

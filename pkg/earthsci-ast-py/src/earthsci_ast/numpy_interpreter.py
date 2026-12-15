@@ -1836,8 +1836,9 @@ def _eval_faq_vectorized(
         )
     # `np.einsum` sums in blocks of SIMD lanes, not as the left fold of the
     # terms in index order (esm-spec §4.2, §4.3.1), so the product box is built
-    # and folded in order instead.
-    if reduce_syms and math.prod(out_shape) * n_terms > _CONTRACTION_BOX_CAP:
+    # and folded in index order.
+    total = math.prod(out_shape) * n_terms
+    if reduce_syms and total > _CONTRACTION_BOX_CAP:
         return _decline("einsum", "the product exceeds the broadcast box cap")
     try:
         sliced = []
@@ -1850,8 +1851,31 @@ def _eval_faq_vectorized(
         aligned = [
             _align_faq_factor(arr, syms, box_syms) for arr, (_, syms) in zip(sliced, factors)
         ]
-        box = np.broadcast_to(_apply_mul(aligned), out_shape + red_shape)
-        return _fold_faq_box(reducer, box, out_shape)
+        box_shape = out_shape + red_shape
+        if (
+            len(aligned) == 1
+            or not reduce_syms
+            or reducer not in ("+", "*")
+            or total <= _CONTRACTION_TILE_CAP
+        ):
+            box = np.broadcast_to(_apply_mul(aligned), box_shape)
+            return _fold_faq_box(reducer, box, out_shape)
+
+        left, right = (np.broadcast_to(arr, box_shape) for arr in aligned)
+        result = np.empty(out_shape, dtype=float)
+        scratch = np.empty(_CONTRACTION_TILE_CAP, dtype=float)
+        out_ndim = len(out_shape)
+        for block in _faq_box_blocks(box_shape, _CONTRACTION_TILE_CAP):
+            left_block = left[block]
+            box = scratch[: left_block.size].reshape(left_block.shape)
+            np.multiply(left_block, right[block], out=box)
+            out_slice = block[:out_ndim]
+            # A tile starting at zero on every reduce axis seeds its output cells.
+            acc = np.asarray(result[out_slice]) if any(s.start for s in block[out_ndim:]) else None
+            result[out_slice] = _fold_faq_box(
+                reducer, box, box.shape[:out_ndim], acc, overwrite=True
+            )
+        return result
     except (NumpyInterpreterError, IndexError, ValueError, TypeError, KeyError) as exc:
         return _decline("einsum", f"the contraction raised {type(exc).__name__}: {exc}")
 
@@ -2092,19 +2116,29 @@ def _materialize_map(
 
 # Maximum materialized out × reduce slab. A 2^22-cell float64 slab is ~32 MB.
 _CONTRACTION_BOX_CAP = 1 << 22
+# Reusable product scratch for plain two-gather sums and products (256 KiB).
+_CONTRACTION_TILE_CAP = 1 << 15
 
 
 def _fold_faq_box(
-    reducer: str, box: np.ndarray, out_shape: tuple[int, ...], acc: np.ndarray | None = None
+    reducer: str,
+    box: np.ndarray,
+    out_shape: tuple[int, ...],
+    acc: np.ndarray | None = None,
+    *,
+    overwrite: bool = False,
 ) -> np.ndarray:
-    """Fold a nonempty contraction block in C order, continuing any prior block."""
+    """Fold a nonempty contraction block in C order, continuing any prior block.
+
+    ``overwrite`` allows the fold to use a writable C-contiguous box as scratch.
+    """
     n_out = math.prod(out_shape)
     n_terms = math.prod(box.shape[len(out_shape) :])
     if n_terms == 1:
         return _reduce_step_box(reducer, acc, box.reshape(out_shape)).copy()
     if reducer in ("+", "*"):
         ufunc = _REDUCE_UFUNCS[reducer]
-        seq = box.copy(order="C").reshape(n_out, n_terms)
+        seq = (box if overwrite else box.copy(order="C")).reshape(n_out, n_terms)
         if acc is not None:
             ufunc(acc.ravel(), seq[:, 0], out=seq[:, 0])
         ufunc.accumulate(seq, axis=1, out=seq)
@@ -3639,8 +3673,12 @@ def _eval_faq_overlap_driven(
     # window from the high end (esm-spec §4.3.1), so that one axis sorts
     # descending.
     descending = _folds_descending(filter_expr, reduce_syms, out_syms)
-    keys = [-cols[a] if descending and a == len(out_syms) else cols[a] for a in range(ndim)]
-    order = np.lexsort(tuple(keys[a] for a in reversed(range(ndim))))
+    order = np.lexsort(
+        tuple(
+            -cols[a] if descending and a == len(out_syms) else cols[a]
+            for a in reversed(range(ndim))
+        )
+    )
     cols = [c[order] for c in cols]
     broad_phase.ENUM_VISITS[0] += int(order.size)
     values = [np.asarray(all_ranges[a], dtype=np.int64)[cols[a]] for a in range(ndim)]
