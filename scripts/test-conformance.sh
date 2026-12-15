@@ -1217,7 +1217,6 @@ _inline_tests_scope_excludes() {
 _run_inline_tests_stage() {
     local binding="$1" compiler="$2"
     local adapter dir tier manifest report rc=0 note raw_dir
-    local -a batch_args=()
     adapter="$(_inline_tests_adapter_path "$binding")"
     dir="$(_inline_tests_binding_dir "$binding")"
     if [ -z "$adapter" ] || [ -z "$dir" ]; then
@@ -1232,32 +1231,7 @@ _run_inline_tests_stage() {
         error "inline-tests $compiler producer ($binding): the toolchain is missing — this gate cannot run, so it FAILS (it must never silently pass)"
         return 1
     fi
-    # Julia: ONE adapter process per compiler runs every tier, and each tier's
-    # stage below grades the output that launch wrote (`--adapter-output`).
-    # Nearly all of a Julia launch is compiling the build-and-solve path on
-    # first call; one process per tier paid it eight times over
-    # (CONFORMANCE_SPEC.md §5.45.5).
     raw_dir="$OUTPUT_DIR/inline_tests/raw_${binding}_${compiler}"
-    if [ "$binding" = "julia" ]; then
-        rm -rf "$raw_dir" && mkdir -p "$raw_dir"
-        for tier in "${INLINE_TESTS_TIERS[@]}"; do
-            manifest="$TESTS_DIR/conformance/$tier/manifest.json"
-            if ! _inline_tests_scope_excludes "$manifest" "$binding"; then
-                batch_args+=(--manifest "$manifest" --output "$raw_dir/$tier.json")
-            fi
-        done
-        if [ ${#batch_args[@]} -gt 0 ]; then
-            log "Running the Julia inline-test adapter once over every tier ($compiler)..."
-            # A non-zero exit still leaves each tier's report (or its absence)
-            # for that tier's grading below, which is where it fails; the log
-            # is shown so the reason is not lost with the per-tier stderr.
-            if ! julia "$adapter" "${batch_args[@]}" --compiler "$compiler" \
-                > "$raw_dir/adapter.log" 2>&1; then
-                warning "Julia inline-test adapter ($compiler) exited non-zero; last lines of $raw_dir/adapter.log:"
-                tail -n 40 "$raw_dir/adapter.log"
-            fi
-        fi
-    fi
     for tier in "${INLINE_TESTS_TIERS[@]}"; do
         manifest="$TESTS_DIR/conformance/$tier/manifest.json"
         report="$OUTPUT_DIR/inline_tests/${tier}_${binding}_${compiler}_report.json"
@@ -1301,7 +1275,45 @@ _run_inline_tests_stage() {
 # `interpreter` is the reference evaluator and is complete over the evaluable
 # core, so a refusal from it is a defect rather than coverage — which is why
 # every tier of this family names it as well as the strict `native` default.
-run_inline_tests_interpreter_julia()  { _run_inline_tests_stage julia interpreter; }
+run_inline_tests_conformance_julia() {
+    if ! check_language_availability julia "$JULIA_DIR"; then
+        error "Julia's toolchain is missing — the inline-test gate requires it"
+        return 1
+    fi
+    local adapter log_path compiler tier manifest raw_dir rc=0
+    local -a batch_args=() compiler_args=()
+    adapter="$(_inline_tests_adapter_path julia)"
+    log_path="$OUTPUT_DIR/inline_tests/julia_adapter.log"
+    for compiler in interpreter native; do
+        compiler_args=(--compiler "$compiler")
+        raw_dir="$OUTPUT_DIR/inline_tests/raw_julia_$compiler"
+        rm -rf "$raw_dir" && mkdir -p "$raw_dir" || return 1
+        for tier in "${INLINE_TESTS_TIERS[@]}"; do
+            manifest="$TESTS_DIR/conformance/$tier/manifest.json"
+            if ! _inline_tests_scope_excludes "$manifest" julia; then
+                compiler_args+=(--manifest "$manifest" --output "$raw_dir/$tier.json")
+            fi
+        done
+        if [ "${#compiler_args[@]}" -gt 2 ]; then
+            if [ "${#batch_args[@]}" -gt 0 ]; then
+                batch_args+=(--next)
+            fi
+            batch_args+=("${compiler_args[@]}")
+        fi
+    done
+
+    # Grade both batches even when an adapter failure left only some reports.
+    if [ "${#batch_args[@]}" -gt 0 ]; then
+        log "Running the Julia inline-test adapter for both baseline compilers..."
+        if ! julia "$adapter" "${batch_args[@]}" > "$log_path" 2>&1; then
+            warning "Julia inline-test adapter exited non-zero; last lines of $log_path:"
+            tail -n 40 "$log_path"
+        fi
+    fi
+    _run_inline_tests_stage julia interpreter || rc=1
+    _run_inline_tests_stage julia native || rc=1
+    return "$rc"
+}
 run_inline_tests_interpreter_rust()   { _run_inline_tests_stage rust interpreter; }
 run_inline_tests_interpreter_python() { _run_inline_tests_stage python interpreter; }
 
@@ -1310,7 +1322,6 @@ run_inline_tests_interpreter_python() { _run_inline_tests_stage python interpret
 # refusal is red unless a named exclusion records an out-of-scope code
 # (`unsupported_construct` or `unlowered_operator`, API_SPEC §5.8). Python is
 # exempt: its native gaps are named exclusions with any code.
-run_inline_tests_native_julia()  { _run_inline_tests_stage julia native; }
 run_inline_tests_native_rust()   { _run_inline_tests_stage rust native; }
 run_inline_tests_native_python() { _run_inline_tests_stage python native; }
 
@@ -1701,10 +1712,9 @@ main() {
     run_stage "native-coverage self-test" run_native_coverage_self_test
 
     run_stage "inline-test self-test" run_inline_tests_conformance_self_test
-    run_stage "inline-test interpreter producer (julia)" run_inline_tests_interpreter_julia
+    run_stage "inline-test interpreter and native producers (julia)" run_inline_tests_conformance_julia
     run_stage "inline-test interpreter producer (rust)" run_inline_tests_interpreter_rust
     run_stage "inline-test interpreter producer (python)" run_inline_tests_interpreter_python
-    run_stage "inline-test native producer (julia)" run_inline_tests_native_julia
     run_stage "inline-test native producer (rust)" run_inline_tests_native_rust
     run_stage "inline-test native producer (python)" run_inline_tests_native_python
 

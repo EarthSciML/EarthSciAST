@@ -1,0 +1,47 @@
+name: Restore Rust compiler cache
+description: Restore a size-limited sccache directory for Cargo builds
+
+inputs:
+  scope:
+    description: Build configuration sharing this cache
+    required: true
+  dependencies:
+    description: Hash of the workspace lockfiles
+    required: true
+
+outputs:
+  key:
+    description: Key to use when saving the cache
+    value: ${{ steps.key.outputs.key }}
+  hit:
+    description: Whether the primary cache key was restored
+    value: ${{ steps.cache.outputs.cache-hit }}
+
+runs:
+  using: composite
+  steps:
+    - uses: taiki-e/install-action@v2
+      with:
+        tool: sccache
+    - id: key
+      shell: bash
+      env:
+        SCOPE: ${{ inputs.scope }}
+        DEPS: ${{ inputs.dependencies }}
+      run: |
+        rustc_id=$(rustc -vV | sha256sum | cut -d ' ' -f 1)
+        prefix="ast-sccache-v1-$RUNNER_OS-$RUNNER_ARCH-$SCOPE-$rustc_id"
+        echo "prefix=$prefix-" >> "$GITHUB_OUTPUT"
+        echo "key=$prefix-$DEPS-$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+    - id: cache
+      uses: actions/cache/restore@v6
+      with:
+        path: ${{ runner.temp }}/earthsci-sccache
+        key: ${{ steps.key.outputs.key }}
+        restore-keys: ${{ steps.key.outputs.prefix }}
+    - shell: bash
+      run: |
+        echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
+        echo "SCCACHE_DIR=$RUNNER_TEMP/earthsci-sccache" >> "$GITHUB_ENV"
+        echo "SCCACHE_CACHE_SIZE=512M" >> "$GITHUB_ENV"
+        echo "CARGO_INCREMENTAL=0" >> "$GITHUB_ENV"

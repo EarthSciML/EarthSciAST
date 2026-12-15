@@ -69,6 +69,7 @@ on:
       # `--compiler-agreement-only` gate, so a change to it moves this verdict.
       - 'scripts/test-conformance.sh'
       - 'scripts/fetch-xla-extension.sh'
+      - '.github/actions/rust-compiler-cache/**'
       - '.github/workflows/xla-backends.yml'
   pull_request:
     branches: [ main ]
@@ -83,6 +84,7 @@ on:
       - 'scripts/assert-compiled-rhs-available.py'
       - 'scripts/test-conformance.sh'
       - 'scripts/fetch-xla-extension.sh'
+      - '.github/actions/rust-compiler-cache/**'
       - '.github/workflows/xla-backends.yml'
   workflow_dispatch:
 
@@ -141,8 +143,8 @@ jobs:
   #
   # Where the time goes: nearly all of it is compiling the crate graph with the
   # `xla` feature on and linking the test binaries. The tier step's `cargo run`
-  # uses the SAME feature set as the build step, so it relinks rather than
-  # rebuilds. The 144 MB extension download happens once per cache key. The
+  # uses the same features as the test build. The 144 MB extension download
+  # happens once per cache key. The
   # 90-minute budget is sized for a cold cache on a hosted runner, which is
   # slower than the development machine these steps were rehearsed on; it is a
   # ceiling, not a measurement.
@@ -173,6 +175,13 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
+
+      - name: Restore Rust compiler cache
+        id: compiler-cache
+        uses: ./.github/actions/rust-compiler-cache
+        with:
+          scope: xla
+          dependencies: ${{ hashFiles('pkg/earthsci-ast-rs/Cargo.lock', 'scripts/fetch-xla-extension.sh') }}
 
       # Registry + git checkouts only, matching `rust-tests` in
       # conformance-testing.yml: that job's comment records that caching
@@ -231,13 +240,9 @@ jobs:
           cargo clippy --all-targets --features conformance-adapters,xla -- -D warnings
           cargo clippy -p earthsci-ast-cli --all-targets --features xla -- -D warnings
 
-      - name: Build with the xla feature
-        working-directory: pkg/earthsci-ast-rs
-        run: cargo build --features conformance-adapters,xla --verbose
-
       - name: Run Rust tests (lib + integration)
         working-directory: pkg/earthsci-ast-rs
-        run: cargo test --features conformance-adapters,xla --lib --tests --verbose
+        run: cargo test --locked --features conformance-adapters,xla --lib --tests --verbose --timings
 
       # Doctests link the extension at RUN time rather than going through the
       # crate's own build-script rpath, so they need the shared library on the
@@ -325,6 +330,17 @@ jobs:
           # so a missing one means something broke earlier, and a second red step
           # saying "no artifact" would only bury the real one.
           if-no-files-found: warn
+
+      - name: Report Rust compiler cache statistics
+        if: ${{ !cancelled() && steps.compiler-cache.outcome == 'success' }}
+        run: sccache --show-stats
+
+      - name: Save Rust compiler cache
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.compiler-cache.outcome == 'success' && steps.compiler-cache.outputs.hit != 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/earthsci-sccache
+          key: ${{ steps.compiler-cache.outputs.key }}
 
   # ---------------------------------------------------------------------------
   # Julia: the direct StableHLO emitter's own test file, then the compiled_rhs

@@ -63,10 +63,9 @@ const BINDING = "julia"
 
 # `--manifest <m> --output <o>` may repeat: each `--output` belongs to the
 # `--manifest` before it, and every pair is run in this ONE process under the
-# one `--compiler`. Most of a launch is compiling the build-and-solve path on
-# first call, which a second process pays all over again, so
-# `scripts/test-conformance.sh` hands every tier to one launch per compiler
-# (CONFORMANCE_SPEC.md §5.45.5).
+# one `--compiler`. A `--next` starts another batch with its own compiler
+# and manifest/output pairs. The two baseline compilers share a Julia session
+# so the setup and solve methods compiled by the first batch can be reused.
 # The value after the flag at `args[i]`; a flag at the end of the line has none.
 _flag_value(args, i) =
     i < length(args) ? args[i + 1] : error("$(PROGRAM_FILE): $(args[i]) needs a value")
@@ -214,7 +213,7 @@ end
 
 write_payload(output_path, payload) = write_report(output_path, JSON3.write(payload))
 
-function main(argv)
+function run_batch(argv)
     pairs, compiler = parse_args(argv)
     rc = 0
     for (manifest_path, output_path) in pairs
@@ -228,6 +227,16 @@ function main(argv)
             1
         end
         rc = max(rc, this_rc)
+    end
+    return rc
+end
+
+function main(argv)
+    start = 1
+    rc = 0
+    for stop in Iterators.flatten((findall(==("--next"), argv), (length(argv) + 1,)))
+        rc = max(rc, run_batch(argv[start:(stop - 1)]))
+        start = stop + 1
     end
     return rc
 end
