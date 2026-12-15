@@ -250,7 +250,25 @@ end
     @test nat.build.products.stats.n_mat_array_obs == 0
 end
 
-@testset "a bounds-proven transpose gather allows a state-indexed geometry buffer" begin
+@testset "a geometry recurrence gets an ordered sweep" begin
+    doc = _pds_regrid_chain_doc(1)
+    model = doc["models"]["M"]
+    model["variables"]["u"]["default"] = -4.0
+    eqs = model["equations"]
+    g1 = only(eq for eq in eqs if eq["lhs"] == "G1")
+    prior = jop("ifelse", jop(">", "j", 1), jidx("G1", jop("-", "j", 1)), 0.0)
+    g1["rhs"]["expr"] = jop("+", jidx("F_tgt", "j"), jop("sqrt", jop("abs", jidx("u", "j"))), prior)
+    last(eqs)["rhs"] = jidx("G1", 2)
+    for compiler in (:native, :interpreter)
+        forcing = Dict{String, Any}("M.F" => [2.0, 2.0, 4.0])
+        prob = PDS.esm_problem(doc, (0.0, 1.0); compiler, param_arrays = forcing)
+        du = rhs_du(prob.f!, prob.u0, prob.p, 0.5)
+        @test prob.build.products.stats.n_recurrence_sweeps == 1
+        @test du[prob.var_map["M.s"]] == 10.0
+    end
+end
+
+@testset "a bounds-proven transpose gather allows a state-indexed geometry buffer (power base $base)" for base in (nothing, 2, 0.5)
     doc = _pds_regrid_chain_doc(1)
     doc["index_sets"]["singleton"] = Dict("kind" => "interval", "size" => 1)
     model = doc["models"]["M"]
@@ -259,6 +277,9 @@ end
     pushfirst!(eqs, Dict("lhs" => "C", "rhs" => jconst([[7.0], [11.0]])))
     g1 = only(eq for eq in eqs if eq["lhs"] == "G1")
     g1["rhs"]["expr"] = jop("+", g1["rhs"]["expr"], jidx(jop("transpose", "C"), 1, "j"))
+    if base !== nothing
+        g1["rhs"]["expr"] = jop("+", g1["rhs"]["expr"], jop("^", base, jidx("u", "j")))
+    end
     last(eqs)["rhs"] = jidx("G1", jop("min", 2, jop("max", 1, "s")))
     forcing() = Dict{String, Any}("M.F" => [1.0, 2.0, 3.0])
     nat = PDS.esm_problem(doc, (0.0, 1.0); compiler = :native, param_arrays = forcing())

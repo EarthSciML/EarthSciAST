@@ -81,8 +81,8 @@ end
 #  * `inline_vars` — live-field geometry observeds: array observeds
 #    that are NOT build-once setup vars because they read a live `param_arrays`
 #    buffer (the conservative-regrid output F_tgt = A_ij ⊗ F_src / A_j is the
-#    motivating case). The interpreter INLINES them into the array-state RHS
-#    that consumes them, so the build-time `index(faq,…)` reducer collapses
+#    motivating case). The interpreter inlines nonrecurring producers into the
+#    array-state RHS, so the build-time `index(faq,…)` reducer collapses
 #    `index(F_tgt, j)` to F_tgt's body; the compiled builds can fill eligible
 #    producers into per-call buffers (`_move_geometry_inline_vars!`). Empty
 #    (byte-identical) for files whose geometry outputs are all const-fed
@@ -175,7 +175,7 @@ end
 # promoted array observed. `esm_problem` usually cuts the state-free ones into
 # per-refresh caches before this (the discrete-cadence split); an
 # `rhs_program` build has no such cut (its forcing is an argument of every
-# call). The interpreter inlines every array observed, so nothing moves there.
+# call). The interpreter inlines the remaining geometry observeds here.
 #
 # Returns the gated names moved.
 _has_gated_aggregate(e::ASTExpr) = _any_subexpr(e) do x
@@ -243,8 +243,10 @@ function _geometry_fill_safe(
         push!(seen, e)
         if !(e.op in _GEOMETRY_FILL_SAFE_OPS)
             (e.op in ("^", "pow") && length(e.args) == 2) || return false
-            exponent = e.args[2]
-            (exponent isa IntExpr || (exponent isa NumExpr && isinteger(exponent.value))) || return false
+            base, exponent = e.args
+            positive_base = (base isa IntExpr || base isa NumExpr) && isfinite(base.value) && base.value > 0
+            integer_exponent = exponent isa IntExpr || (exponent isa NumExpr && isinteger(exponent.value))
+            (positive_base || integer_exponent) || return false
         end
         if e.op == "index" && !isempty(e.args)
             target = e.args[1]

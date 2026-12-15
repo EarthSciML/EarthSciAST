@@ -73,14 +73,8 @@ function _build_lower_and_classify(
     # is kept out of every cut below that would move it elsewhere, together with
     # everything that reads it (a discrete- or const-cadence fill runs outside
     # the right-hand side, where its buffer is not filled).
-    recur_vars = _recurrence_names(
-        Dict{String, ASTExpr}(
-            (eq.lhs::VarExpr).name => eq.rhs
-                for eq in equations if eq.lhs isa VarExpr &&
-                (eq.lhs::VarExpr).name in array_inline_vars
-        ),
-        array_inline_vars
-    )
+    inline_candidates = union(geom_inline_vars, array_inline_vars)
+    recur_vars = _recurrence_names(graph.defs, inline_candidates)
     discrete_vars = Set{String}()
     if materialize_out !== nothing
         pre_state = setdiff(Set{String}(solver_unknowns(model)), vi_vars)
@@ -89,7 +83,7 @@ function _build_lower_and_classify(
                 if v.type == ParameterVariable && !_is_array_shape(v.shape)
         )
         discrete_vars, const_mat_vars = _discrete_materialize_split(
-            graph, union(geom_inline_vars, array_inline_vars),
+            graph, inline_candidates,
             copy(array_inline_vars), pre_state,
             Set{String}(String(k) for k in keys(param_arrays)), scalar_params
         )
@@ -114,6 +108,10 @@ function _build_lower_and_classify(
             union!(geo.setup_vars, const_mat_vars)
         end
     end
+    # Geometry recurrences also need a sweep, regardless of fill safety.
+    setdiff!(geom_inline_vars, recur_vars)
+    union!(array_inline_vars, recur_vars)
+
     # ---- const-op array observeds (in-file polygon rings / source fields) ----
     const_obs_vars, const_obs_arrays = _collect_const_obs_arrays(
         model,
