@@ -14,6 +14,7 @@ use super::kernels::{
     seg_reduce, table_gather,
 };
 use super::resolve::{Rv, Slab, resolve_rv, resolve_scalar, resolve_src, rm_strides, src_base};
+use super::rows;
 use super::*;
 use crate::simulate_array::eval::{latch_gather_fault, latch_ordered_fault};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -44,6 +45,10 @@ pub(super) fn run_range(
 ) {
     // The call's split width (see `par`), for the copies and lanes below.
     let call_split = call_ways(exec);
+    #[cfg(not(target_arch = "wasm32"))]
+    let row_threads = exec.scratch.fscratch.workers.threads;
+    #[cfg(target_arch = "wasm32")]
+    let row_threads = 1;
     let TapeExec {
         slab: slab_vec,
         slot_off,
@@ -51,6 +56,7 @@ pub(super) fn run_range(
         parked,
         pending,
         scalar,
+        rows,
         layout,
         scratch,
         idx_tables,
@@ -79,6 +85,9 @@ pub(super) fn run_range(
     // The open recurrence sweep, if any: the `Sweep` instruction's position
     // and the 0-based frame cell its body is evaluating.
     let mut sweep: Option<(usize, SmallVec<[usize; 4]>)> = None;
+    // The open sweep runs scalar for one recurrence step, a row having
+    // stopped there (see `rows`), and the steps after it go back to rows.
+    let mut rows_resume = false;
     scalar.ensure(prog, slot_off, *layout);
     let mut pc = range.start;
     // The next segmented-reduction chain that may split (see `chain`).
@@ -115,16 +124,48 @@ pub(super) fn run_range(
                     .unwrap_or_else(crate::precision::active);
                 let out = slab.slot(sw.out);
                 unsafe { *out.add(sw.flat(cell)) = prec.round(v) };
+                let step = cell[sw.axis as usize];
                 if sw.advance(cell) {
-                    unsafe { write_coords(sw, cell, slab) };
-                    pc = body;
-                    continue;
+                    if rows_resume && cell[sw.axis as usize] != step {
+                        // SAFETY: every cell before this step is published,
+                        // and this thread alone runs the loop.
+                        let r = unsafe {
+                            rows.run(
+                                slot_off,
+                                *layout,
+                                *spc,
+                                env,
+                                slab,
+                                cell[sw.axis as usize],
+                                &mut scratch.funcs,
+                                row_threads,
+                            )
+                        };
+                        match r {
+                            rows::Outcome::Done => {
+                                sweep_done = true;
+                            }
+                            rows::Outcome::Scalar { step, resume } => {
+                                rows_resume = resume;
+                                cell.iter_mut().for_each(|c| *c = 0);
+                                cell[sw.axis as usize] = step;
+                            }
+                            rows::Outcome::Refused => rows_resume = false,
+                        }
+                    }
+                    if !sweep_done {
+                        unsafe { write_coords(sw, cell, slab) };
+                        pc = body;
+                        continue;
+                    }
+                } else {
+                    sweep_done = true;
                 }
-                sweep_done = true;
             }
         }
         if sweep_done {
             sweep = None;
+            rows_resume = false;
         }
         if pc >= range.end {
             break;
@@ -218,6 +259,38 @@ pub(super) fn run_range(
                 }
             }
         }
+        // A recurrence sweep runs row by row where its body allows (see
+        // `rows`), decoded under the call's precision as the scalar code is.
+        let mut first_step = 0;
+        if let Instr::Sweep { spec } = &prog.instrs[pc]
+            && rows::enabled()
+            && prog.tables.sweeps[*spec as usize].n_cells() > 0
+        {
+            // SAFETY: every instruction before the sweep has run, and this
+            // thread alone runs the loop.
+            match unsafe {
+                rows.run(
+                    slot_off,
+                    *layout,
+                    pc,
+                    env,
+                    slab,
+                    0,
+                    &mut scratch.funcs,
+                    row_threads,
+                )
+            } {
+                rows::Outcome::Done => {
+                    pc += 1 + prog.tables.sweeps[*spec as usize].body_len as usize;
+                    continue;
+                }
+                rows::Outcome::Scalar { step, resume } => {
+                    first_step = step;
+                    rows_resume = resume;
+                }
+                rows::Outcome::Refused => {}
+            }
+        }
         // The instruction's own precision, armed for it alone (esm-spec
         // §11.3.1); a program without per-instruction precision skips this.
         let _precision = prog
@@ -263,7 +336,8 @@ pub(super) fn run_range(
                     pc += 1 + sw.body_len as usize;
                     continue;
                 }
-                let cell: SmallVec<[usize; 4]> = SmallVec::from_elem(0, sw.shape.len());
+                let mut cell: SmallVec<[usize; 4]> = SmallVec::from_elem(0, sw.shape.len());
+                cell[sw.axis as usize] = first_step;
                 unsafe { write_coords(sw, &cell, slab) };
                 sweep = Some((pc, cell));
             }
@@ -432,7 +506,7 @@ pub(super) enum ScalarBin {
 impl ScalarBin {
     /// [`binary_kernel_of`]'s binary64 arm, for the written-out kernels.
     #[inline(always)]
-    fn apply(self, x: f64, y: f64) -> f64 {
+    pub(super) fn apply(self, x: f64, y: f64) -> f64 {
         match self {
             ScalarBin::Lt => (x < y) as i32 as f64,
             ScalarBin::Le => (x <= y) as i32 as f64,
@@ -451,7 +525,7 @@ impl ScalarBin {
 /// the instruction's [`exec_straight`] arm, with the kernel and the operand
 /// registers decoded.
 #[derive(Clone, Copy)]
-enum BlockOp {
+pub(super) enum BlockOp {
     Add(u16, u16, u16),
     Sub(u16, u16, u16),
     Mul(u16, u16, u16),
@@ -643,7 +717,7 @@ impl ScalarCode {
 }
 
 /// `o` as a decoded scalar operand, or `None` for an array operand.
-fn scalar_src(prog: &TapeProgram, o: &Operand, slot_off: &[usize]) -> Option<ScalarSrc> {
+pub(super) fn scalar_src(prog: &TapeProgram, o: &Operand, slot_off: &[usize]) -> Option<ScalarSrc> {
     Some(match o {
         Operand::Slot(s) if prog.tables.slots[*s as usize].scalar => {
             ScalarSrc::Slot(slot_off[*s as usize])
@@ -669,7 +743,7 @@ fn scalar_src(prog: &TapeProgram, o: &Operand, slot_off: &[usize]) -> Option<Sca
 /// A [`ScalarSrc::Slot`] offset must be one of `slab`'s layout, and no other
 /// thread may be writing it.
 #[inline(always)]
-unsafe fn scalar_get(s: &ScalarSrc, env: &Env, slab: Slab) -> f64 {
+pub(super) unsafe fn scalar_get(s: &ScalarSrc, env: &Env, slab: Slab) -> f64 {
     match *s {
         // SAFETY: the caller's contract.
         ScalarSrc::Slot(o) => unsafe { *slab.at(o) },
@@ -687,7 +761,7 @@ unsafe fn scalar_get(s: &ScalarSrc, env: &Env, slab: Slab) -> f64 {
 /// # Safety
 /// `base` must address the gather's whole source box.
 #[inline]
-unsafe fn gather_one(sp: &DataGatherSpec, base: *const f64, v: &[f64]) -> Option<f64> {
+pub(super) unsafe fn gather_one(sp: &DataGatherSpec, base: *const f64, v: &[f64]) -> Option<f64> {
     match sp.at(|d| v[d]) {
         // SAFETY: the spec resolves only positions inside its source box.
         DataAt::Elem(p) => Some(unsafe { *base.add(p) }),
@@ -906,16 +980,16 @@ impl Block {
 
 /// [`Block::build`]'s register assignment.
 #[derive(Default)]
-struct Builder {
-    regs: usize,
-    inputs: Vec<(ScalarSrc, u16)>,
-    ops: Vec<BlockOp>,
+pub(super) struct Builder {
+    pub(super) regs: usize,
+    pub(super) inputs: Vec<(ScalarSrc, u16)>,
+    pub(super) ops: Vec<BlockOp>,
     /// Slab offset -> the register holding its current value.
-    at: FxHashMap<usize, u16>,
+    pub(super) at: FxHashMap<usize, u16>,
     /// Slab offsets written, in first-write order.
-    written: Vec<usize>,
+    pub(super) written: Vec<usize>,
     seen: FxHashSet<usize>,
-    dy: Vec<(u16, usize)>,
+    pub(super) dy: Vec<(u16, usize)>,
 }
 
 impl Builder {
@@ -961,7 +1035,7 @@ impl Builder {
     /// for operation.
     ///
     /// [`exec_lanes`]: super::lanes::exec_lanes
-    fn decode(&mut self, prog: &TapeProgram, ins: &Instr, slot_off: &[usize]) -> bool {
+    pub(super) fn decode(&mut self, prog: &TapeProgram, ins: &Instr, slot_off: &[usize]) -> bool {
         let src = |o: &Operand| scalar_src(prog, o, slot_off);
         let scalar = |out: &SlotId| prog.tables.slots[*out as usize].scalar;
         let off = |out: &SlotId| slot_off[*out as usize];
@@ -1240,7 +1314,7 @@ pub(super) unsafe fn exec_calls(
         ff.args
             .push(&prog.tables.calls[call_of(ins) as usize], env, slab, target);
     }
-    if unsafe { run_frames(&mut ff, env.t, env.forcing, env.declared) } {
+    if unsafe { run_frames(&mut ff, env.t, env.forcing, env.declared, true) } {
         funcs[func_of(prog, pc)] = Some(ff);
         return;
     }
@@ -1269,13 +1343,13 @@ fn out_of(ins: &Instr) -> SlotId {
     }
 }
 
-fn func_of(prog: &TapeProgram, pc: usize) -> usize {
+pub(super) fn func_of(prog: &TapeProgram, pc: usize) -> usize {
     prog.tables.calls[call_of(&prog.instrs[pc]) as usize].func as usize
 }
 
 /// The context of the function the call at `pc` runs, taken out of `funcs`
 /// (made on first use); the caller puts it back.
-fn take_frames(
+pub(super) fn take_frames(
     prog: &TapeProgram,
     pc: usize,
     funcs: &mut Vec<Option<Box<super::FuncFrames>>>,
@@ -1325,6 +1399,9 @@ impl super::FrameArgs {
 /// each frame's result straight into its target
 /// ([`super::FuncFrames::direct`]); otherwise [`super::FuncFrames::result`] is
 /// each frame's result, for the caller to copy.
+/// A speculative row passes `replay_faults = false` so any fault,
+/// including one from priming a nested call, reaches the row's fault scope.
+/// The caller then replays the sweep in cell order.
 ///
 /// # Safety
 /// The array arguments must stay live and unwritten while it runs, and the
@@ -1334,6 +1411,7 @@ pub(super) unsafe fn run_frames(
     t: f64,
     forcing: super::ForcingView,
     declared: &HashSet<String>,
+    replay_faults: bool,
 ) -> bool {
     let super::FuncFrames {
         ctx,
@@ -1402,7 +1480,8 @@ pub(super) unsafe fn run_frames(
     // What the frames latch, apart from the caller's latch: run one
     // instruction at a time across the frames, a later frame can fault
     // before an earlier one, so on a fault the frames run again one by one.
-    let faults = (*can_fault && n > 1).then(crate::simulate_array::eval::FaultScope::enter);
+    let faults =
+        (replay_faults && *can_fault && n > 1).then(crate::simulate_array::eval::FaultScope::enter);
     let slots = &prog.tables.slots;
     // The decoded scalar code serves every frame: they share one layout.
     exec.scalar.ensure(prog, &exec.slot_off, exec.layout);
@@ -1455,7 +1534,17 @@ pub(super) unsafe fn run_frames(
                     slot_off,
                     slots,
                 };
-                unsafe { exec_calls_frames(prog, pc, len, &envs, frames, &mut scratch.funcs) };
+                unsafe {
+                    exec_calls_frames(
+                        prog,
+                        pc,
+                        len,
+                        &envs,
+                        frames,
+                        &mut scratch.funcs,
+                        replay_faults,
+                    )
+                };
                 pc += len;
                 continue;
             }
@@ -1621,6 +1710,7 @@ unsafe fn exec_calls_frames(
     envs: &FrameEnvs,
     mut frames: Frames,
     funcs: &mut Vec<Option<Box<super::FuncFrames>>>,
+    replay_faults: bool,
 ) {
     let calls = &prog.instrs[pc..pc + len];
     let mut ff = take_frames(prog, pc, funcs);
@@ -1635,7 +1725,7 @@ unsafe fn exec_calls_frames(
         }
     }
     let env0 = &envs.base;
-    if unsafe { run_frames(&mut ff, env0.t, env0.forcing, env0.declared) } {
+    if unsafe { run_frames(&mut ff, env0.t, env0.forcing, env0.declared, replay_faults) } {
         funcs[func_of(prog, pc)] = Some(ff);
         return;
     }

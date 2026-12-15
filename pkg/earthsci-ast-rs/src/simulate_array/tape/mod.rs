@@ -93,6 +93,8 @@ mod scatter_tests;
 mod sink;
 mod slab;
 #[cfg(test)]
+mod sweep_rows_tests;
+#[cfg(test)]
 mod template_fixtures;
 #[cfg(test)]
 mod test_support;

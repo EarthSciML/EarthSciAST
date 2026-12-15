@@ -75,6 +75,9 @@ mod plan;
 #[cfg(not(target_arch = "wasm32"))]
 mod pool;
 mod resolve;
+mod rows;
+#[cfg(test)]
+pub(super) use rows::{RowStats, force_rows, take_row_stats};
 #[cfg(test)]
 mod simd_tests;
 
@@ -226,6 +229,9 @@ pub(crate) struct TapeExec {
     /// The decoded form of the scalar instructions (see
     /// [`interp::ScalarCode`]), for the slot layout of generation `layout`.
     scalar: interp::ScalarCode,
+    /// The row forms of the program's recurrence sweeps (see `rows`), for
+    /// the same layout generation.
+    rows: rows::RowCodes,
     /// Bumped whenever `slot_off` changes, so `scalar` is decoded again.
     layout: u64,
     /// Step 4 epochs: the parameter / forcing epochs the CONST resp. SEGMENT
@@ -392,13 +398,7 @@ unsafe impl Send for FrameArgs {}
 
 impl FuncFrames {
     pub(super) fn new(prog: &Arc<TapeProgram>) -> Self {
-        let tables = prog.slot_tables();
-        let prime_end = (prog.n_const + prog.n_segment) as usize;
-        // Per-instruction precision is armed by the instruction loop.
-        let by_instr = prog.precision.is_empty()
-            && prog.instrs[prime_end..]
-                .iter()
-                .all(|i| i.region_len(&tables) == 0 && !matches!(i, Instr::Lanes { .. }));
+        let by_instr = frames_by_instr(prog);
         let mut ctx = Box::new(TapeCtx::new(Arc::clone(prog)));
         // A function runs whole on the thread that calls it: independent
         // calls are what a call plan runs side by side.
@@ -428,6 +428,17 @@ impl FuncFrames {
             .as_ptr()
             .wrapping_add(k * self.frame_len + exec.slot_off[result as usize])
     }
+}
+
+/// Whether the function body can run one instruction at a time across frames.
+fn frames_by_instr(prog: &TapeProgram) -> bool {
+    let tables = prog.slot_tables();
+    let prime_end = (prog.n_const + prog.n_segment) as usize;
+    // Per-instruction precision is armed by the instruction loop.
+    prog.precision.is_empty()
+        && prog.instrs[prime_end..]
+            .iter()
+            .all(|i| i.region_len(&tables) == 0 && !matches!(i, Instr::Lanes { .. }))
 }
 
 /// The logical shape of export `e`'s published array: empty for a scalar,
@@ -461,6 +472,7 @@ impl TapeExec {
             parked,
             pending: Vec::with_capacity(16),
             scalar: interp::ScalarCode::default(),
+            rows: rows::RowCodes::default(),
             layout: 0,
             primed_param_epoch: 0,
             primed_forcing_epoch: 0,
