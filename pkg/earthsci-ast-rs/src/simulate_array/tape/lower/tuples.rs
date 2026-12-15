@@ -59,9 +59,9 @@ pub(in crate::simulate_array::tape) struct TupleFrame {
     /// times each of its tuples is repeated here (tuple `e` here is tuple
     /// `e / repeat` there).
     parent: Option<(u32, usize)>,
-    /// Nested reductions hoisted to this list (by node address), each a slot
-    /// over the list.
-    hoisted: FxHashMap<usize, SlotId>,
+    /// Nested reductions hoisted to this list, keyed by node address and
+    /// working precision. Each slot is over the list.
+    hoisted: FxHashMap<(usize, Precision), SlotId>,
 }
 
 /// One contracted dimension's bound, before an output cell is chosen.
@@ -674,7 +674,7 @@ impl TapeBuilder<'_> {
         target: usize,
         repeat: usize,
     ) -> LResult<LV> {
-        let key = Arc::as_ptr(node) as usize;
+        let key = (Arc::as_ptr(node) as usize, crate::precision::active());
         let m_t = self.rule.tuple_frames[target].len;
         let m = self.rule.tuple_frames[fi].len;
         if m != m_t * repeat {

@@ -13,7 +13,8 @@
 use std::collections::HashMap;
 
 use earthsci_ast::{
-    Compiler, EsmProblem, ProblemOptions, SimulateError, esm_problem, observed_field,
+    Compiler, EsmProblem, ProblemInput, ProblemOptions, SimulateError, esm_problem, load_string,
+    observed_field,
 };
 use ndarray::{ArrayD, IxDyn};
 use serde_json::{Value, json};
@@ -22,8 +23,8 @@ fn arr(shape: &[usize], data: &[f64]) -> ArrayD<f64> {
     ArrayD::from_shape_vec(IxDyn(shape), data.to_vec()).unwrap()
 }
 
-fn build(
-    doc: &Value,
+fn build<'a>(
+    doc: impl Into<ProblemInput<'a>>,
     compiler: Compiler,
     pipeline: bool,
     consts: &HashMap<String, ArrayD<f64>>,
@@ -65,8 +66,8 @@ fn tier(p: &EsmProblem, rule: &str) -> String {
 
 /// Native through the pipeline: builds, every named field agrees with the
 /// interpreter's pipeline bit for bit, and `rule` is reported `"taped"`.
-fn check_pipeline(
-    doc: &Value,
+fn check_pipeline<'a>(
+    doc: impl Into<ProblemInput<'a>> + Copy,
     consts: &HashMap<String, ArrayD<f64>>,
     rule: &str,
     fields: &[&str],
@@ -179,6 +180,42 @@ fn an_equi_join_over_ingested_columns_in_the_pipeline_is_taped() {
     let native = check_pipeline(&doc, &consts, "M.total", &["M.total", "M.present"]);
     assert_eq!(values(&native, "M.present"), vec![1.0, 0.0, 1.0]);
     assert_eq!(tier(&native, "M.present"), "taped");
+}
+
+#[test]
+fn hoisted_tuple_reductions_keep_their_working_precision() {
+    let sum = |index: &str, expr: Value| {
+        json!({"op": "faq", "args": [], "output_idx": [], "reduce": "+",
+               "ranges": {index: [1, 2]}, "expr": expr})
+    };
+    // At the one matched row i = 1, the inner term is 1 in Float64 and 0 in
+    // Float32. The sum over k can be hoisted out of the sum over j in both cases.
+    let term = json!({"op": "-", "args": [
+        {"op": "+", "args": [16777216, "i"]}, 16777216
+    ]});
+    let q = sum("j", sum("k", term));
+    let doc = model_doc(
+        json!({"rows": {"kind": "interval", "size": 2},
+               "keys": {"kind": "interval", "size": 1}}),
+        json!({"row_key": {"type": "parameter", "default": 0.0, "shape": ["rows"]},
+               "want": {"type": "parameter", "default": 0.0, "shape": ["keys"]},
+               "key": {"type": "parameter", "element_type": "Float32", "default": 0.0},
+               "out": {"type": "unknown", "shape": ["keys"]}}),
+        json!([{"lhs": "out", "rhs": {
+            "op": "faq", "args": [], "output_idx": ["o"], "reduce": "+",
+            "ranges": {"o": {"from": "keys"}, "i": {"from": "rows"}},
+            "join": [{"on": [["want", "row_key"]]}],
+            "expr": {"op": "+", "args": [q, {"op": "==", "args": ["key", q]}]}
+        }}]),
+    );
+    let consts = HashMap::from([
+        ("row_key".to_string(), arr(&[2], &[1.0, 2.0])),
+        ("want".to_string(), arr(&[1], &[1.0])),
+    ]);
+    // A typed input runs precision inference before model-local preparation.
+    let file = load_string(&doc.to_string()).expect("document loads");
+    let native = check_pipeline(&file, &consts, "M.out", &["M.out"]);
+    assert_eq!(values(&native, "M.out"), vec![5.0]);
 }
 
 /// `overlap_area_planar` (`lib/geometry.esm`) of record ring `r` with grid
