@@ -410,7 +410,11 @@
           "native"
         ]
       },
-      "named_exclusions": []
+      "named_exclusions": [],
+      "lean_assertion_exclusions": {
+        "s_left": "An integrated state.",
+        "s_right": "An integrated state."
+      }
     }
   ]
 }
