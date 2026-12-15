@@ -99,6 +99,33 @@ def test_degenerate_join_byte_identical_to_no_join() -> None:
     assert float(r_deg) == pytest.approx(10.0 * 3.0 + 20.0 * 5.0)
 
 
+@pytest.mark.parametrize("invariant_prefix", [False, True])
+def test_operator_cache_preserves_product_prefix(invariant_prefix):
+    index_sets = {"source": {"kind": "categorical", "members": ["only"]}}
+    factors = ["w1", "w2", "v"] if invariant_prefix else ["v", "w1", "w2"]
+    node = ExprNode(
+        op="faq",
+        output_idx=[],
+        ranges={"i": {"from": "source"}},
+        join=[{"on": [["i", "source"]]}],
+        expr=ExprNode(op="*", args=[_index(name, "i") for name in factors]),
+    )
+    ctx = _ctx({"v": np.array([0.1])}, index_sets)
+    ctx.derived_rings = {"w1": np.array([3.0]), "w2": np.array([0.3])}
+    ctx.invariant_names = frozenset(ctx.derived_rings)
+    ctx.op_cache = {}
+
+    for v in (0.1, 0.2):
+        ctx.y[0] = v
+        with use_policy(CompilerPolicy(compiler="native", strict=True)):
+            native = eval_expr(node, ctx)
+        with use_policy(CompilerPolicy(compiler="interpreter", every_tier_off=True)):
+            oracle = eval_expr(node, ctx)
+        expected = (3.0 * 0.3) * v if invariant_prefix else (v * 3.0) * 0.3
+        assert float(native) == float(oracle) == expected
+        assert (id(node) in ctx.op_cache) == invariant_prefix
+
+
 def test_join_key_may_name_the_index_set_or_the_symbol() -> None:
     """A join key resolves a range symbol directly or via its bound index set."""
     idx = {"county": {"kind": "categorical", "members": ["A", "B"]}}

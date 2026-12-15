@@ -10,10 +10,9 @@
 # RHS, so results are numerically identical and the cross-binding conformance suite
 # is untouched by construction. Lives only in this Julia evaluator.
 #
-# KEY = the expression AS WRITTEN: two subexpressions are "common" iff their
-# emitted JSON (`_emit_json`, the node's emitted fields with each operand in
-# order) is equal. Operands are numbered, never reordered or regrouped, so a
-# shared slot computes exactly what each occurrence would.
+# KEY = the expression AS WRITTEN: key the node's fields, with the numeric
+# payload bits intact. Operands are numbered in order, so a shared slot
+# computes exactly what each occurrence would.
 #
 # SHARING HANDLE = a value-number (Int cache slot) per distinct key. A shared
 # subexpression is named once and referenced from each use site by a `_NK_CACHED`
@@ -210,7 +209,7 @@ function _pgather_key_expr_uncached(e::OpExpr, ctx::_PGatherKeyCtx)
     return changed ? rebuilt : e
 end
 
-# Canonical-form key for a subexpression, or `nothing` if it cannot be keyed
+# Structural key for a subexpression, or `nothing` if it cannot be keyed
 # safely. A `nothing` key disables sharing for that subtree — CSE is a pure
 # optimization and silently declines anything it cannot key safely.
 #
@@ -243,17 +242,10 @@ struct _CSEKeyMemos
 end
 _CSEKeyMemos() = _CSEKeyMemos(IdDict{OpExpr, Any}(), IdDict{OpExpr, Int}(), Dict{Any, Int}())
 
-# The number of a node: two nodes get one number exactly when their JSON
-# (`_emit_node_json`, operands in the order written) is equal. The JSON is a function of the
-# node's emitted fields (`_EMISSIBLE_FIELDS`, canonicalize.jl) and its operands'
-# JSON, injectively (strings are quoted, numbers and nested values are
-# canonical), so the tuple of those fields, with each operand node's NUMBER in
-# place of its JSON, is equal exactly when the JSON is, by induction on the
-# operands. The tuple is built from that same field list, so a field the
-# emitter carries is never left out of the key. A bare operand keeps the JSON
-# text (or its name, for a variable, whose JSON is the quoted name); the fields
-# the JSON cannot carry raise as the emission does. Keying a template call site
-# this way costs one node's fields, where its JSON is its whole body.
+# Number nodes from their emitted fields and their operand numbers in written
+# order. A bare operand keeps its literal JSON text or variable name. Numeric
+# payloads use a separate key because canonical JSON normalizes signed zero.
+# Numbering a shared node only once keeps the work linear in the size of the DAG.
 function _cse_node_number!(e::OpExpr, M::_CSEKeyMemos)
     v = get(M.num, e, 0)
     v == 0 || return v
@@ -288,18 +280,18 @@ function _cse_bindings_key(e::OpExpr, M::_CSEKeyMemos)
 end
 
 # One emitted field of `e` in its CSE key: the operand numbers for `args`, the
-# canonical value for `value`, the field itself otherwise.
+# structural payload key for `value`, the field itself otherwise.
 _cse_field_key(e::OpExpr, f::Symbol, ops::Vector{Any}) =
     f === :args ? ops : f === :value ? _cse_value_key(e.value) : getfield(e, f)
 
-# A node's `value` in its key: the canonical JSON of a document value, or, for
-# the run-time const gather (`_ConstGatherRef`, which no JSON carries), the
-# identity of the array it reads. One array object is one registry entry for
-# the whole build, and the subscripts are the node's operands, so two gathers
-# share a key exactly when they read the same element.
+# Preserve the binary64 bits used by the evaluator for scalar consts and
+# elements of literal arrays. Runtime gathers key on array identity and their
+# subscripts, which are already part of the node's operand key.
 _cse_value_key(::Nothing) = nothing
 _cse_value_key(v::_ConstGatherRef) = (:const_gather, v.name, objectid(v.vals))
 _cse_value_key(v::_GatherBoundsRef) = (:gather_bounds, v.name, Tuple(v.dims))
+_cse_value_key(v::AbstractFloat) = (:float, reinterpret(UInt64, Float64(v)))
+_cse_value_key(v::AbstractArray) = (:array, size(v), Any[_cse_value_key(x) for x in v])
 _cse_value_key(v) = _emit_canonical_value(v)
 
 # The number of a bare variable, in the same numbering: its JSON is the

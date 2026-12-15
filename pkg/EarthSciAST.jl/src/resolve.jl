@@ -271,13 +271,38 @@ _read_json_document(json_string::AbstractString) = _wire_document(_parse_json_te
 
 # `JSON3.read`, with a malformed document reported as a `ParseError`.
 function _parse_json_text(json_string::AbstractString)
-    return try
-        JSON3.read(json_string)
+    parsed, floats = try
+        doc = JSON3.read(json_string)
+        # The default reader narrows negative zero to integer zero. Consult
+        # the float-only reader when a negative zero or underflow can occur.
+        signed = occursin(
+            r"-(?:0(?:[.eE]|(?=[\s,}\]]|$))|[1-9][0-9]*(?:\.[0-9]+)?[eE]-[0-9]{3})", json_string
+        )
+        (doc, signed ? JSON3.read(json_string; numbertype = Float64) : nothing)
     catch e
         _is_resource_error(e) && rethrow()
         msg = hasfield(typeof(e), :msg) ? e.msg : sprint(showerror, e)
         throw(ParseError("Invalid JSON: $(msg)", e))
     end
+    floats === nothing && return parsed
+    return _restore_json_negative_zero!(_wire_carrier(parsed), floats)
+end
+
+# Copy only the sign of zero from the float-only view. Its other numbers can
+# have less precision or different inferred types than the default view.
+function _restore_json_negative_zero!(parsed, floats)
+    if parsed isa AbstractDict
+        for k in keys(parsed)
+            parsed[k] = _restore_json_negative_zero!(parsed[k], floats[k])
+        end
+    elseif parsed isa AbstractVector
+        for i in eachindex(parsed)
+            parsed[i] = _restore_json_negative_zero!(parsed[i], floats[i])
+        end
+    elseif isequal(floats, -0.0)
+        return -0.0
+    end
+    return parsed
 end
 
 """
@@ -310,7 +335,13 @@ root, a mounted document, a template library, a coupling library — so a remove
 op cannot slip in through a reference.
 """
 function _wire_document(parsed)
-    doc = try
+    doc = _wire_carrier(parsed)
+    _prepare_document_ops!(doc)
+    return doc
+end
+
+function _wire_carrier(parsed)
+    return try
         _to_ordered(parsed)
     catch e
         # JSON3 interns object keys as `Symbol`s, and a `Symbol` cannot hold a
@@ -325,8 +356,6 @@ function _wire_document(parsed)
         )
         throw(SchemaValidationError(_format_schema_errors([err]), [err]))
     end
-    _prepare_document_ops!(doc)
-    return doc
 end
 
 """

@@ -37,6 +37,7 @@ using JSON3
         # cross-binding canonical-form fix).
         @test EarthSciAST.expression_from_json(1.0) isa IntExpr
         @test EarthSciAST.expression_from_json(8.0) == IntExpr(8)
+        @test EarthSciAST.expression_from_json(-0.0) === NumExpr(-0.0)
         int_ratio = EarthSciAST.expression_from_json(
             Dict("op" => "/", "args" => [1.0, 8.0])
         )
@@ -51,6 +52,30 @@ using JSON3
         @test expr4.op == "D"
         @test expr4.wrt == "t"
         @test expr4.dim === nothing
+    end
+
+    @testset "Loading preserves signed zero in a fold" begin
+        raw = EarthSciAST._read_json_document("""{"numbers": [-0.0, 9007199254740993]}""")
+        @test raw["numbers"][1] === -0.0
+        @test raw["numbers"][2] === Int64(9007199254740993)
+        for zero_token in ("-0.0", "-0e0")
+            doc = EarthSciAST.load_string(
+                """
+                {
+                  "esm": "2.6.0",
+                  "metadata": {"name": "signed_zero"},
+                  "models": {"M": {
+                    "variables": {"angle": {"type": "unknown"}},
+                    "equations": [{"lhs": "angle", "rhs": {"op": "atan2", "args": [
+                      {"op": "+", "args": [$zero_token]}, -1
+                    ]}}]
+                  }}
+                }
+                """
+            )
+            rhs = only(doc.models["M"].equations).rhs
+            @test EarthSciAST.evaluate_expr(rhs, Dict{String, Float64}()) === -Float64(pi)
+        end
     end
 
     @testset "ModelVariableType Parsing" begin

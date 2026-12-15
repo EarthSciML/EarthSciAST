@@ -17,12 +17,9 @@ Design notes
 - Index symbols inside an ``faq`` body are threaded through a ``locals``
   dict. The body is evaluated once per point in the output box; results are
   assembled into an output ndarray.
-- For simple contraction bodies (``index(A, i, k) * index(B, k, j)`` with
-  ``j``, ``k`` implicit / reduced) a vectorized ``np.einsum`` fast path
-  (:func:`_eval_faq_vectorized`, and the cached weight-operator path in
-  :func:`_eval_faq_operator_cached`) handles the common scaled-product
-  forms; bodies it declines fall through to the generic nested loop. The public
-  API is the same either way.
+- Simple contraction bodies such as ``index(A, i, k) * index(B, k, j)`` can
+  use ``np.einsum`` in :func:`_eval_faq_vectorized`. Join-gated products with
+  an invariant prefix can reuse it via :func:`_eval_faq_operator_cached`.
 - Shapes are 1-based to match the schema's Julia heritage. When reading an
   element ``u[i]`` we subtract 1 from the declared integer index.
 """
@@ -115,25 +112,13 @@ class EvalContext:
     # bare name so the existing unresolved-symbol error surfaces). Empty ⇒ bare
     # names resolve as-is (the pre-namespacing behaviour, byte-identical).
     factor_scope: dict[str, str] = field(default_factory=dict)
-    # Build-scoped reusable-operator cache for constant-geometry contractions
-    # (perf idea #3), keyed by the aggregate node's ``id``. A ``sum_product``
-    # join-gated reduce shaped like the conservative-regrid APPLY
-    # ``field_tgt[j] = Σ_i W_ij·field_i`` (join-admitted, ⊗ = ×) factors into a
-    # CONSTANT weight operator ``W_op`` (the loader-invariant geometry × the
-    # join-admit mask) contracted against a VARYING gathered field. ``W_op`` is
-    # built once and cached here so a cadence-segmented rebuild re-applies it (one
-    # ``einsum``) to the refreshed field instead of re-walking the weight + re-
-    # coding the join every segment. ``None`` ⇒ operator caching is off (the
-    # single-shot builds); the dense :func:`_eval_faq_reduce_vectorized` path
-    # (#1) and the scalar loop remain the always-correct fallbacks.
+    # Reusable invariant product prefixes for join-gated contractions during
+    # cadence rebuilds, keyed by aggregate node id. The current field and join
+    # determine which terms are folded on each evaluation. Single-shot builds
+    # leave this as None and use the general gated reduction.
     op_cache: dict[int, Any] | None = None
-    # Names whose materialized value is loader-INVARIANT (constant across cadence
-    # segments) — the geometry ``derived_rings`` / ``observed_values`` the build
-    # hoisted into the const partition (simulation_array `_build_numpy_rhs`). A
-    # weight operator may be cached (above) only when every constant factor it
-    # captures is one of these, so a reused ``W_op`` can never freeze a
-    # loader-dependent quantity. Empty ⇒ nothing is known-invariant, so the
-    # operator path declines and #1's dense reduce handles the node.
+    # Names materialized in the loader-invariant partition during the build.
+    # Every gather in a cached prefix must read one of these names.
     invariant_names: frozenset[str] = field(default_factory=frozenset)
     # FIRST declared shape INDEX SET of each document array, keyed by the
     # (flattened) variable name.
@@ -1780,50 +1765,41 @@ def _eval_index(expr: ExprNode, ctx: EvalContext) -> float | np.ndarray:
     return _gather_index(arr_val, idxs, _const_gather_name(base, ctx), ctx.const_array_boundaries)
 
 
-def _decompose_body_as_scaled_product(
-    body: Expr,
-    all_syms: frozenset,
-) -> tuple[float, list[tuple[str, list[str]]]] | None:
-    """Try to decompose body as (scalar_coeff, [(var, [sym, ...]), ...]).
+def _ordered_product_gathers(
+    body: Expr, all_syms: frozenset[str]
+) -> list[tuple[str, list[str]]] | None:
+    """Read a product of bare-symbol gathers in left-fold order.
 
-    Only handles bodies that are numeric literals or products of ``index(var,
-    sym, ...)`` nodes where every subscript is a bare index symbol present in
-    ``all_syms``. Returns ``None`` for affine subscripts, unary ops, sums, or
-    any other structure that requires the scalar fallback.
+    A product in the first operand continues the enclosing left fold. A
+    product in any later operand has its own grouping and must be evaluated
+    as a subtree.
     """
-    if isinstance(body, bool):
-        return None
-    if isinstance(body, (int, float)):
-        return float(body), []
-    if isinstance(body, str):
-        return None
-    if not isinstance(body, ExprNode):
-        return None
-    if body.op == "index":
-        if not body.args:
+    if isinstance(body, ExprNode) and body.op == "*" and body.args:
+        factors = _ordered_product_gathers(body.args[0], all_syms)
+        if factors is None:
             return None
-        var = body.args[0]
-        if not isinstance(var, str):
+        rest = body.args[1:]
+    else:
+        factors = []
+        rest = [body]
+    for arg in rest:
+        if not isinstance(arg, ExprNode) or arg.op != "index" or len(arg.args) < 2:
             return None
-        subscripts: list[str] = []
-        for s in body.args[1:]:
-            if isinstance(s, str) and s in all_syms:
-                subscripts.append(s)
-            else:
-                return None
-        return 1.0, [(var, subscripts)]
-    if body.op == "*":
-        coeff = 1.0
-        terms: list[tuple[str, list[str]]] = []
-        for arg in body.args:
-            r = _decompose_body_as_scaled_product(arg, all_syms)
-            if r is None:
-                return None
-            c, t = r
-            coeff *= c
-            terms.extend(t)
-        return coeff, terms
-    return None
+        var, *syms = arg.args
+        if not isinstance(var, str) or not all(isinstance(s, str) and s in all_syms for s in syms):
+            return None
+        factors.append((var, syms))
+    return factors
+
+
+def _align_faq_factor(factor: np.ndarray, syms: list[str], box_syms: list[str]) -> np.ndarray:
+    """Place each gather axis in its position within the full FAQ box."""
+    positions = [box_syms.index(s) for s in syms]
+    order = sorted(range(len(positions)), key=positions.__getitem__)
+    shape = [1] * len(box_syms)
+    for axis, pos in enumerate(positions):
+        shape[pos] = factor.shape[axis]
+    return factor.transpose(order).reshape(shape)
 
 
 def _eval_faq_vectorized(
@@ -1834,135 +1810,69 @@ def _eval_faq_vectorized(
     sym_0based: dict[str, list[int]],
     out_shape: tuple[int, ...],
     reducer: str,
+    empty_zero: float,
 ) -> np.ndarray | None:
-    """Vectorized fast path for faq evaluation.
-
-    Handles bodies that are scalar multiples of products of ``index(var,
-    sym, ...)`` with pure symbol subscripts.  For ``+`` reduction uses
-    ``np.einsum``; for ``max``/``min``/``*`` builds a combined outer-product
-    array and reduces along the contraction axes.  Returns ``None`` when the
-    body does not match the supported pattern (falls back to scalar loop).
-    """
-    all_syms: frozenset = frozenset(out_syms) | frozenset(reduce_syms)
-    decomp = _decompose_body_as_scaled_product(body, all_syms)
-    if decomp is None:
-        return _decline("einsum", "the body is not a scaled product of bare-symbol `index` gathers")
-    coeff, index_terms = decomp
-
-    if not index_terms:
-        # Pure scalar body — tile over output shape. Only an extremum is the
-        # term itself; `coeff * n` and `coeff ** n` are not the left fold of
-        # `n` copies (esm-spec §4.2, §4.3.1), so `+`/`*` take the scalar loop.
+    """Evaluate a literal body or a contraction of up to two plain gathers."""
+    if reducer not in _REDUCE_IDENTITY:
+        return _decline(
+            "einsum", f"⊕ {reducer!r} is outside the '+', '*', 'max', 'min' this tier folds"
+        )
+    red_shape = tuple(len(sym_0based[s]) for s in reduce_syms)
+    n_terms = math.prod(red_shape)
+    literal = body.value if isinstance(body, ExprNode) and body.op == "const" else body
+    if isinstance(literal, (int, float)) and not isinstance(literal, bool):
+        if n_terms == 0:
+            return np.full(out_shape, empty_zero, dtype=float)
+        term = float(literal)
+        acc = term
         if reducer in ("+", "*"):
-            return _decline("einsum", f"a constant body under ⊕ {reducer!r} is not a product")
-        return np.full(out_shape, coeff, dtype=float) if out_shape else np.float64(coeff)
+            for _ in range(1, n_terms):
+                acc = _reduce_step(reducer, acc, term)
+        return np.full(out_shape, acc, dtype=float)
+    if n_terms == 0:
+        return _decline("einsum", "the contraction has an empty range")
 
-    # Assign einsum letter labels (output symbols first, then reduction).
-    sym_order: list[str] = list(out_syms) + [s for s in reduce_syms if s not in out_syms]
-    if len(sym_order) > _EINSUM_MAX_LABELS:
+    box_syms = out_syms + reduce_syms
+    factors = _ordered_product_gathers(body, frozenset(box_syms))
+    if factors is None or len(factors) > 2:
+        return _decline(
+            "einsum", "the body is not a product of up to two bare-symbol index gathers"
+        )
+    if len(box_syms) > _EINSUM_MAX_LABELS:
         return _decline(
             "einsum",
-            f"{len(sym_order)} distinct index symbols exceeds the einsum alphabet "
+            f"{len(box_syms)} distinct index symbols exceeds the einsum alphabet "
             f"({_EINSUM_MAX_LABELS})",
         )
-    sym_letter: dict[str, str] = {s: chr(ord("a") + i) for i, s in enumerate(sym_order)}
-
-    # Build 0-based-sliced arrays for each index term.
-    sliced: list[np.ndarray] = []
-    term_specs: list[str] = []
-    effective_coeff = coeff
-
-    for var_name, var_syms in index_terms:
-        if len(set(var_syms)) != len(var_syms):
-            # Diagonal access — fall back.
-            return _decline("einsum", f"{var_name!r} is gathered twice on the same index symbol")
-        # Resolution order MIRRORS `_resolve_symbol`: a materialized derived ring
-        # or an injected input array wins over state/param, so the fast path and
-        # the scalar path can never disagree about which array a name denotes.
-        #
-        # `input_arrays` is load-bearing here, not an edge case: it is where every
-        # provider-/loader-injected array lives (and where a dependency-ordered
-        # observed hoist parks each materialized array observed). Omitting it made
-        # this path decline for ANY data-driven contraction — the einsum fast path
-        # only ever engaged for state-based models. A source-receptor contraction
-        # `conc[rcv] = Σ_s SR[s,rcv]·E[s]` is exactly the pattern this is for, and
-        # it was falling through to the per-element scalar loop.
-        if var_name in ctx.derived_rings:
-            arr = np.asarray(ctx.derived_rings[var_name], dtype=float)
-        elif var_name in ctx.input_arrays:
-            arr = np.asarray(ctx.input_arrays[var_name], dtype=float)
-        elif var_name in ctx.state_layout:
-            arr = _view_state_array(var_name, ctx)
-        elif var_name in ctx.param_values:
-            if var_syms:
-                return _decline("einsum", f"the parameter {var_name!r} is subscripted")
-            effective_coeff *= ctx.param_values[var_name]
-            continue
-        elif var_name in ctx.observed_values:
-            if var_syms:
-                return _decline("einsum", f"the scalar observed {var_name!r} is subscripted")
-            effective_coeff *= ctx.observed_values[var_name]
-            continue
-        else:
-            return _decline(
-                "einsum", f"{var_name!r} resolves to no array, state, parameter or observed"
-            )
-        if arr.ndim == 0 and not var_syms:
-            effective_coeff *= float(arr)
-            continue
-        if arr.ndim != len(var_syms):
-            return _decline(
-                "einsum",
-                f"{var_name!r} has rank {arr.ndim} but is gathered with {len(var_syms)} subscripts",
-            )
-        idx_cols = [np.asarray(sym_0based[s], dtype=int) for s in var_syms]
-        arr_slice = arr[idx_cols[0]] if len(idx_cols) == 1 else arr[np.ix_(*idx_cols)]
-        sliced.append(np.asarray(arr_slice, dtype=float))
-        term_specs.append("".join(sym_letter[s] for s in var_syms))
-
-    if not sliced:
-        return _decline("einsum", "every factor folded to a coefficient")
-    if effective_coeff != 1.0:
-        # Multiplying the contraction by the coefficient distributes it over
-        # the sum and moves it out of its place in the body's `*`, which
-        # evaluates as the left fold of its factors in the order written
-        # (esm-spec §4.2); only an exact 1 may be dropped.
-        return _decline("einsum", "the body has a scalar factor other than 1")
-
-    out_spec = "".join(sym_letter[s] for s in out_syms)
-
+    letters = {s: chr(ord("a") + i) for i, s in enumerate(box_syms)}
     try:
-        if reducer == "+":
-            einsum_str = ",".join(term_specs) + "->" + out_spec
-            result = np.asarray(np.einsum(einsum_str, *sliced), dtype=float)
-            return result.reshape(out_shape) if out_shape else result
+        sliced = []
+        specs = []
+        for var, syms in factors:
+            arr = _gather_faq_factor(var, syms, ctx, sym_0based)
+            if arr is None:
+                return _decline("einsum", f"{var!r} is not a plain array gather")
+            sliced.append(arr)
+            specs.append("".join(letters[s] for s in syms))
 
-        # For */max/min: build outer product over all symbols in terms, then reduce.
-        all_syms_in_terms: list[str] = []
-        for spec in term_specs:
-            for c in spec:
-                if c not in all_syms_in_terms:
-                    all_syms_in_terms.append(c)
-        combined_spec = "".join(all_syms_in_terms)
-        outer_str = ",".join(term_specs) + "->" + combined_spec
-        combined = np.einsum(outer_str, *sliced)
-        red_axes = tuple(i for i, c in enumerate(combined_spec) if c not in out_spec)
-        if not red_axes:
-            return np.asarray(combined, dtype=float).reshape(out_shape)
-        if reducer == "*":
-            return np.asarray(np.prod(combined, axis=red_axes), dtype=float)
-        if reducer == "max":
-            return np.asarray(np.max(combined, axis=red_axes), dtype=float)
-        if reducer == "min":
-            return np.asarray(np.min(combined, axis=red_axes), dtype=float)
+        # A binary product has no intermediate multiplication to regroup.
+        # Use the direct product for maps and one-term folds so only the
+        # specified reducer can supply an identity.
+        if reducer == "+" and n_terms > 1 and set("".join(specs)) == set(letters.values()):
+            out_spec = "".join(letters[s] for s in out_syms)
+            return np.asarray(np.einsum(",".join(specs) + "->" + out_spec, *sliced), dtype=float)
+
+        aligned = [
+            _align_faq_factor(arr, syms, box_syms) for arr, (_, syms) in zip(sliced, factors)
+        ]
+        box = np.broadcast_to(_apply_mul(aligned), out_shape + red_shape)
+        lead = (slice(None),) * len(out_shape)
+        acc = None
+        for red_idx in np.ndindex(*red_shape):
+            acc = _reduce_step_box(reducer, acc, box[lead + red_idx])
+        return np.array(acc, dtype=float)
     except (NumpyInterpreterError, IndexError, ValueError, TypeError, KeyError) as exc:
-        # Decline (→ None, fall back to the scalar loop) on the same narrow error
-        # tuple every sibling fast path catches; an unexpected error propagates.
-        return _decline("einsum", f"the einsum contraction raised {type(exc).__name__}: {exc}")
-
-    return _decline(
-        "einsum", f"⊕ {reducer!r} is outside the '+', '*', 'max', 'min' this tier folds"
-    )
+        return _decline("einsum", f"the contraction raised {type(exc).__name__}: {exc}")
 
 
 def _bind_broadcast_range(
@@ -2813,11 +2723,8 @@ def _eval_faq_dispatch(expr: ExprNode, ctx: EvalContext) -> np.ndarray:
                 if policy is not None:
                     policy.land("overlap-driven")
                 return driven
-        # Cached constant-geometry OPERATOR path (#3): a join-gated sum_product
-        # shaped like the regrid APPLY factors into a reusable weight operator
-        # W_op (built once, cached on ctx.op_cache) applied to the current field
-        # by one einsum. Declines (→ None) to the dense reduce below for anything
-        # outside that shape or when operator caching is off.
+        # Reuse the invariant prefix of a join-gated product across cadence
+        # builds. Other bodies fall through to the general gated reduction.
         op = (
             None
             if overlap_gated
@@ -2954,7 +2861,7 @@ def _eval_faq_dispatch(expr: ExprNode, ctx: EvalContext) -> np.ndarray:
     # sum / conjunction and the scalar loop carries the correct semantics.
     if otimes == "*":
         fast = _eval_faq_vectorized(
-            expr.expr, ctx, out_syms, reduce_syms, sym_0based, out_shape, reducer
+            expr.expr, ctx, out_syms, reduce_syms, sym_0based, out_shape, reducer, empty_zero
         )
         if fast is not None:
             if policy is not None:
@@ -4379,28 +4286,14 @@ _REDUCE_UFUNCS: dict[str, Any] = {
 }
 
 
-def _gather_operator_factor(
+def _gather_faq_factor(
     var: str, syms: list[str], ctx: EvalContext, sym_0based: dict[str, list[int]]
 ) -> np.ndarray | None:
-    """Gather + slice the array backing an ``index(var, *syms)`` factor for the
-    operator path, or ``None`` if it is not a plain per-cell array gather.
-
-    Resolves ``var`` the way :func:`_eval_faq_vectorized` does — a state
-    array, a materialized ``derived_rings`` buffer, or a loader ``input_arrays``
-    field — and slices each declared axis to the factor's 0-based index range.
-    Diagonal / repeated subscripts and rank mismatches decline (→ ``None``) so
-    the caller falls back to the dense reduce."""
-    if len(set(syms)) != len(syms):
+    """Slice a plain gather along each of its named FAQ axes."""
+    if len(set(syms)) != len(syms) or _const_gather_name(var, ctx) is not None:
         return None
-    if var in ctx.state_layout:
-        arr = _view_state_array(var, ctx)
-    elif var in ctx.derived_rings:
-        arr = np.asarray(ctx.derived_rings[var], dtype=float)
-    elif var in ctx.input_arrays:
-        arr = np.asarray(ctx.input_arrays[var], dtype=float)
-    else:
-        return None
-    if arr.ndim != len(syms):
+    arr = _resolve_symbol(var, ctx)
+    if not isinstance(arr, np.ndarray) or arr.ndim != len(syms):
         return None
     cols = [np.asarray(sym_0based[s], dtype=int) for s in syms]
     sl = arr[cols[0]] if len(cols) == 1 else arr[np.ix_(*cols)]
@@ -4420,26 +4313,11 @@ def _eval_faq_operator_cached(
     empty_zero: float,
     filter_expr: Expr | None,
 ) -> np.ndarray | None:
-    """Cached constant-geometry OPERATOR fast path (perf idea #3).
+    """Cache the written invariant prefix of a join-gated product.
 
-    Recognizes the conservative-regrid APPLY — a ``sum_product`` (⊕ = ``+``,
-    ⊗ = ``×``) reducing aggregate, join-gated, whose body is a product of
-    per-cell ``index`` gathers that splits into loader-INVARIANT geometry factors
-    (the weight ``W_ij``, ``ctx.invariant_names``) and a VARYING gathered field
-    (the refreshed loader quantity). It precomputes the constant weight operator
-    once — ``W_op[out…, red…] = coeff · Π(const factors) · join_admit_mask`` — and
-    caches it on ``ctx.op_cache`` keyed by the node ``id``; each call then applies
-    it to the current field with a single ``np.einsum`` that contracts the reduce
-    axes (``"ji,i->j"`` — a BLAS matvec ``field_tgt = W_op · field_src``). A
-    cadence-segmented rebuild reuses ``W_op`` across every hour instead of
-    re-walking the weight and re-coding the join each segment.
-
-    Declines (→ ``None``, caller falls to the dense
-    :func:`_eval_faq_reduce_vectorized`, then the scalar loop) whenever the
-    node is not this exact shape or any factor is not a plain invariant/varying
-    array gather: a non-``+`` ⊕, a ``filter``, no contraction, an affine / summed
-    body, a join key that is not a box axis, or a captured weight factor that is
-    not known-invariant (so a reused operator can never freeze changing data).
+    The cached weight is the left fold of the invariant gathers. The final
+    factor is gathered afresh from the varying field. Keep the join mask
+    separate so excluded tuples never enter the reduction.
     """
     op_cache = ctx.op_cache
     if op_cache is None or not ctx.invariant_names:
@@ -4451,111 +4329,61 @@ def _eval_faq_operator_cached(
             "operator-cache", "⊕ is not '+', or the node carries a filter, or it does not contract"
         )
 
-    all_syms = list(out_syms) + list(reduce_syms)
-    if len(all_syms) > _EINSUM_MAX_LABELS:
+    box_syms = out_syms + reduce_syms
+    factors = _ordered_product_gathers(expr.expr, frozenset(box_syms))
+    if (
+        factors is None
+        or len(factors) < 2
+        or factors[-1][0] in ctx.invariant_names
+        or any(var not in ctx.invariant_names for var, _ in factors[:-1])
+    ):
         return _decline(
             "operator-cache",
-            f"{len(all_syms)} distinct index symbols exceeds the einsum alphabet "
-            f"({_EINSUM_MAX_LABELS})",
+            "the product must have an invariant prefix and one final varying gather",
         )
-    all_ranges_exp = list(out_ranges_exp) + _expand_reduce_ranges(resolved, reduce_syms)
-    combined_shape = tuple(len(r) for r in all_ranges_exp)
-    if 0 in out_shape:
-        return np.zeros(out_shape, dtype=float)
 
-    decomp = _decompose_body_as_scaled_product(expr.expr, frozenset(all_syms))
-    if decomp is None:
-        return _decline(
-            "operator-cache", "the body is not a scaled product of bare-symbol `index` gathers"
-        )
-    coeff, index_terms = decomp
-
-    sym_0based: dict[str, list[int]] = {
-        s: [v - 1 for v in r] for s, r in zip(all_syms, all_ranges_exp)
-    }
-    letters = {s: chr(ord("a") + k) for k, s in enumerate(all_syms)}
-    combined_spec = "".join(letters[s] for s in all_syms)
-    out_spec = "".join(letters[s] for s in out_syms)
-
-    const_terms: list[tuple[str, list[str]]] = []
-    vary_terms: list[tuple[str, list[str]]] = []
-    for var, syms in index_terms:
-        if not syms and var in ctx.param_values:
-            coeff *= ctx.param_values[var]
-            continue
-        if var in ctx.invariant_names:
-            const_terms.append((var, syms))
-        else:
-            vary_terms.append((var, syms))
-    # The operator form needs a constant weight AND a varying field: a pure
-    # geometry reduce (no varying factor) is already materialized once in the
-    # const partition, and a purely-varying reduce has no reusable operator.
-    if not const_terms or not vary_terms:
-        return _decline(
-            "operator-cache",
-            "the factors do not split into an invariant weight and a varying field",
-        )
+    box_ranges = out_ranges_exp + _expand_reduce_ranges(resolved, reduce_syms)
+    box_shape = tuple(len(r) for r in box_ranges)
+    if 0 in box_shape:
+        return np.full(out_shape, empty_zero, dtype=float)
+    sym_0based = {s: [v - 1 for v in r] for s, r in zip(box_syms, box_ranges)}
 
     node_id = id(expr)
-    cached = op_cache.get(node_id)
-    if cached is None:
-        # Build the constant weight operator W_op over the combined box, folding in
-        # the join-admit mask. Every captured factor must be a known-invariant
-        # array gather, else this operator would not be safe to reuse.
-        try:
-            const_operands: list[np.ndarray] = []
-            const_specs: list[str] = []
-            for var, syms in const_terms:
-                sl = _gather_operator_factor(var, syms, ctx, sym_0based)
-                if sl is None:
-                    return _decline(
-                        "operator-cache", f"the constant factor {var!r} is not a plain array gather"
-                    )
-                const_operands.append(sl)
-                const_specs.append("".join(letters[s] for s in syms))
-            operands = list(const_operands)
-            specs = list(const_specs)
-            if getattr(expr, "join", None):
-                sym_positions = {s: list(r) for s, r in zip(all_syms, all_ranges_exp)}
-                gates = _resolve_join(expr, raw_ranges, sym_positions, ctx)
-                mask = _join_admits_mask(gates, all_syms, all_ranges_exp, combined_shape)
-                if mask is None:
-                    return _decline(
-                        "operator-cache", "the join does not code to a dense combined-box mask"
-                    )
-                operands.append(mask.astype(float))
-                specs.append(combined_spec)
-            if not operands:
-                return _decline("operator-cache", "the weight operator has no operands")
-            w_op = coeff * np.einsum(",".join(specs) + "->" + combined_spec, *operands)
-        except (NumpyInterpreterError, IndexError, ValueError, TypeError, KeyError) as exc:
-            return _decline(
-                "operator-cache", f"building the weight operator raised {type(exc).__name__}: {exc}"
-            )
-        vary_specs = ["".join(letters[s] for s in syms) for _, syms in vary_terms]
-        cached = (np.ascontiguousarray(w_op), combined_spec, out_spec, vary_terms, vary_specs)
-        op_cache[node_id] = cached
-
-    w_op, combined_spec, out_spec, vary_terms, vary_specs = cached
-
-    # Apply: contract the cached operator against the CURRENT varying field(s).
     try:
-        vary_operands = []
-        for var, syms in vary_terms:
-            sl = _gather_operator_factor(var, syms, ctx, sym_0based)
-            if sl is None:
-                return _decline(
-                    "operator-cache", f"the varying factor {var!r} is not a plain array gather"
-                )
-            vary_operands.append(sl)
-        einsum_str = combined_spec + "," + ",".join(vary_specs) + "->" + out_spec
-        with np.errstate(divide="ignore", invalid="ignore"):
-            out = np.einsum(einsum_str, w_op, *vary_operands)
+        var, syms = factors[-1]
+        varying = _gather_faq_factor(var, syms, ctx, sym_0based)
+        if varying is None:
+            return _decline("operator-cache", f"the varying factor {var!r} is not a plain gather")
+        cached = op_cache.get(node_id)
+        if cached is None or cached[0] != box_ranges:
+            invariant = []
+            for var, indices in factors[:-1]:
+                arr = _gather_faq_factor(var, indices, ctx, sym_0based)
+                if arr is None:
+                    return _decline(
+                        "operator-cache", f"the invariant factor {var!r} is not a plain gather"
+                    )
+                invariant.append(_align_faq_factor(arr, indices, box_syms))
+            with np.errstate(over="ignore", invalid="ignore"):
+                weight = _apply_mul(invariant)
+            op_cache[node_id] = (box_ranges, weight)
+        else:
+            _, weight = cached
+
+        gates = _resolve_join(expr, raw_ranges, dict(zip(box_syms, box_ranges)), ctx)
+        mask = _join_admits_mask(gates, box_syms, box_ranges, box_shape)
+        if mask is None:
+            return _decline("operator-cache", "the join does not code to a dense combined-box mask")
+        admitted = np.broadcast_to(mask, box_shape).reshape(math.prod(out_shape), -1)
+        with np.errstate(over="ignore", invalid="ignore"):
+            term = weight * _align_faq_factor(varying, syms, box_syms)
+            rows = np.broadcast_to(term, box_shape).reshape(admitted.shape)
+            out = _fold_admitted_rows(reducer, rows, admitted, empty_zero)
     except (NumpyInterpreterError, IndexError, ValueError, TypeError, KeyError) as exc:
         return _decline(
-            "operator-cache", f"applying the weight operator raised {type(exc).__name__}: {exc}"
+            "operator-cache", f"the cached contraction raised {type(exc).__name__}: {exc}"
         )
-    return np.asarray(out, dtype=float).reshape(out_shape)
+    return out.reshape(out_shape)
 
 
 def _eval_faq_reduce_vectorized(

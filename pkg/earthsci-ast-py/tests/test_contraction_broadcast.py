@@ -20,6 +20,7 @@ assigning to a module constant. Oracle selection is an argument
 from __future__ import annotations
 
 import numpy as np
+import pytest
 from test_numpy_interpreter import _ctx
 
 import earthsci_ast.numpy_interpreter as NI
@@ -84,6 +85,42 @@ def _scalar_reference(node: ExprNode, ctx_factory) -> np.ndarray:
     """The scalar loop's answer for ``node``, under ``compiler="interpreter"``."""
     with use_policy(CompilerPolicy(compiler="interpreter", every_tier_off=True)):
         return eval_expr(node, ctx_factory())
+
+
+@pytest.mark.parametrize(
+    ("body", "reduce", "expected"),
+    [
+        (ExprNode(op="*", args=[_idx("c", "i"), 10.0, 0.1]), "+", 0.30000000000000004),
+        (
+            ExprNode(
+                op="*",
+                args=[ExprNode(op="*", args=[_idx("a", "i"), _idx("b", "i")]), _idx("c", "i")],
+            ),
+            "+",
+            0.09000000000000001,
+        ),
+        (
+            ExprNode(
+                op="*",
+                args=[_idx("a", "i"), ExprNode(op="*", args=[_idx("b", "i"), _idx("c", "i")])],
+            ),
+            "+",
+            0.09,
+        ),
+        (ExprNode(op="*", args=[_idx("a", "i"), _idx("zero", "i")]), "*", -0.0),
+    ],
+)
+def test_faq_product_keeps_written_order(body, reduce, expected):
+    def ctx():
+        values = {"a": 3.0, "b": 0.1, "c": 0.3, "zero": -0.0}
+        return _ctx({name: np.array([v]) for name, v in values.items()})
+
+    node = ExprNode(op="faq", output_idx=[], ranges={"i": [1, 1]}, expr=body, reduce=reduce)
+    with use_policy(CompilerPolicy(compiler="native", strict=True)):
+        native = eval_expr(node, ctx())
+    ref = _scalar_reference(node, ctx)
+    assert np.asarray(native, dtype=float).tobytes() == np.float64(expected).tobytes()
+    assert np.asarray(native, dtype=float).tobytes() == np.asarray(ref, dtype=float).tobytes()
 
 
 def _spy_broadcast(monkeypatch):

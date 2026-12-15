@@ -371,22 +371,8 @@ end
 end
 
 # ====================================================================
-# PINNED: CSE keys on CANONICAL identity, so reassociation-equivalent expressions
-# SHARE a slot and the FIRST-SEEN operand order is what every occurrence reads back.
-#
-# `canonical_json` flattens and sorts n-ary `+`/`*`, so `(a+b)+c` and `a+(b+c)` have
-# ONE key. Float `+` is not associative, so the two associations are different
-# numbers — and the consequence, which this test exists to make explicit rather than
-# latent, is that AN EQUATION'S NUMERIC OUTPUT IS NOT A FUNCTION OF THAT EQUATION
-# ALONE: adding a canonically-equal expression elsewhere in the model can shift it.
-#
-# This is a decision, not a bug (see the header note in scalar_cse.jl): canonical form
-# IS this format's notion of expression identity — `discretize` canonicalizes every
-# per-cell RHS before it is compiled, so the format reassociates as a matter of
-# course — and keying structurally instead would lose the commutative sharing the
-# tests above pin. The differences are bounded by float reassociation of a
-# CANONICALLY EQUAL expression; catastrophic cancellation is used here only because
-# it makes an otherwise sub-ulp effect visible to `===`.
+# Canonical comparison flattens and sorts sums. CSE retains the written order
+# and grouping so each equation keeps its value regardless of its neighbors.
 # ====================================================================
 @testset "tree_walk CSE keys on structure as written (reassociation is not shared)" begin
     # (1e16 + -1e16) + 1.0 == 1.0   but   1e16 + (-1e16 + 1.0) == 0.0
@@ -450,6 +436,29 @@ end
     @test rep4.stats.n_cse_slots == 2
     @test du4[vm4["M.x"]] === sin(1.0)
     @test du4[vm4["M.y"]] === cos(1.0)
+end
+
+@testset "CSE distinguishes the signs of zero const payloads" begin
+    vars = Dict{String, ModelVariable}(
+        "x" => ModelVariable(UnknownVariable; default = 0.0),
+        "y" => ModelVariable(UnknownVariable; default = 0.0),
+        "p" => ModelVariable(ParameterVariable; default = 2.0),
+    )
+    reciprocal(z) = _cse_op(
+        "/", _cse_n(1.0),
+        _cse_op("*", _cse_v("p"), _cse_op("const"; value = z, units = "1"))
+    )
+    eqs = ESM.Equation[
+        ESM.Equation(_cse_D("x"), reciprocal(-0.0)),
+        ESM.Equation(_cse_D("y"), reciprocal(0.0)),
+    ]
+    for compiler in (:interpreter, :native)
+        f!, u0, p, _ts, vm, _rep = ESM.Internal.build(ESM.Model(vars, eqs); compiler)
+        du = similar(u0)
+        f!(du, u0, p, 0.0)
+        @test du[vm["M.x"]] === -Inf
+        @test du[vm["M.y"]] === Inf
+    end
 end
 
 # ================================================================

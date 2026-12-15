@@ -540,6 +540,32 @@ def _computed_faq_document(rhs, **sizes):
     )
 
 
+@pytest.mark.parametrize(
+    ("reduce", "body", "stop", "expected"),
+    [
+        ("+", 2.0, 2049, 4098.0),
+        ("+", 0.1, 3, 0.30000000000000004),
+        ("*", 0.1, 4, 0.00010000000000000003),
+        ("+", 2.0, 0, 0.0),
+        ("*", 2.0, 0, 1.0),
+    ],
+)
+def test_native_folds_constant_faq_over_the_contracted_range(reduce, body, stop, expected):
+    rhs = {
+        "op": "faq",
+        "args": [],
+        "output_idx": ["i"],
+        "ranges": {"i": {"from": "x"}, "j": [1, stop]},
+        "reduce": reduce,
+        "expr": body,
+    }
+    # The largest (output × contract) box is 2049², above the 2^22-cell cap.
+    size = 2049 if stop == 2049 else 2
+    doc = _computed_faq_document(rhs, x=size)
+    state = {f"Col.u[{i}]": 0.0 for i in range(1, size + 1)}
+    assert evaluate_rhs(doc, state, compiler="native") == dict.fromkeys(state, expected)
+
+
 @pytest.mark.parametrize("semiring", [None, "sum_product"])
 @pytest.mark.parametrize(
     ("subscripts", "selected"),
