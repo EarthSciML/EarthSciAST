@@ -2294,3 +2294,54 @@ end
         end
     end
 end
+
+@testset "lanes skip initialization equations that read other states" begin
+    sets = Dict("x" => 5)
+    ranges = Dict("i" => Dict("from" => "x"))
+    decay(v) = Dict(
+        "lhs" => jD(v), "rhs" => jfaq(jop("-", jidx(v, "i")), ["i"], ranges)
+    )
+    vars = Dict(
+        "u" => Dict("type" => "unknown", "shape" => ["x"]),
+        "w" => Dict("type" => "unknown", "shape" => ["x"], "default" => 4.0)
+    )
+    seed = Dict("lhs" => jop("ic", "u"), "rhs" => jop("sqrt", jop("-", jop("ic", "w"), 1.0)))
+    doc = jdoc(
+        vars, [decay("u"), decay("w"), seed];
+        index_sets = Dict("x" => Dict("kind" => "interval", "size" => sets["x"]))
+    )
+    prob = esm_problem(doc, (0.0, 1.0))
+    @test prob.u0 == vcat(fill(sqrt(3.0), sets["x"]), fill(4.0, sets["x"]))
+    compared, differ = _rrt_lanes_vs_whole(
+        prob, :cells, ["x"], Dict("M.u" => ["x"], "M.w" => ["x"]), sets; chunk = sets["x"]
+    )
+    @test compared == 2 * sets["x"] && differ == 0
+end
+
+@testset "lanes skip field observations used by initial conditions" begin
+    sets = Dict("x" => 5)
+    ranges = Dict("i" => Dict("from" => "x"))
+    vars = Dict(
+        "u" => Dict("type" => "unknown", "shape" => ["x"]),
+        "start" => Dict("type" => "unknown", "shape" => ["x"]),
+        "forcing" => Dict("type" => "parameter", "shape" => ["x"])
+    )
+    doc = jdoc(
+        vars, [
+            Dict("lhs" => jD("u"), "rhs" => jfaq(jop("-", jidx("u", "i")), ["i"], ranges)),
+            Dict(
+                "lhs" => "start",
+                "rhs" => jfaq(jop("sqrt", jop("+", "t", jidx("forcing", "i"))), ["i"], ranges)
+            ),
+            Dict("lhs" => jop("ic", "u"), "rhs" => "start"),
+        ]; index_sets = Dict("x" => Dict("kind" => "interval", "size" => sets["x"]))
+    )
+    forcing = collect(1.0:sets["x"])
+    prob = esm_problem(doc, (1.0, 2.0); param_arrays = Dict("M.forcing" => forcing))
+    @test prob.u0 == sqrt.(1.0 .+ forcing)
+    prog = rhs_program(prob)
+    # A later forcing record makes the start-only expression invalid. The
+    # lane build should never compute the observed at the start of the run.
+    fill!(forcing, -10.0)
+    @test lanes(prog, :cells, ["x"]; chunk = 4) isa RRT.LaneProgram
+end
