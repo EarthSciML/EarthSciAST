@@ -331,9 +331,9 @@ function run_worker(manifest::String, outpath::String, from::Int, to::Int)
             rec["index"] = i
             println(io, _jline(rec))
             flush(io)
-            # A big build leaves a big heap behind; the next document should not
-            # inherit it (and an OOM kill here costs one restart, not the shard).
-            GC.gc()
+            if rec["build_seconds"] >= 10
+                println(stderr, "slow build: ", round(rec["build_seconds"]; digits = 1), " s: ", p)
+            end
         end
     end
     println(stderr, "worker $from:$to done")
@@ -347,20 +347,17 @@ end
 # `nothing` when the worker wrote none.
 function _last_start(f::String)
     isfile(f) || return nothing
-    last = nothing
-    for ln in eachline(f)
-        occursin("\"marker\":\"start\"", ln) || continue
-        i = match(r"\"index\":(\d+)", ln)
-        a = match(r"\"at\":([0-9.]+)", ln)
-        p = match(r"\"path\":\"([^\"]*)\"", ln)
-        i === nothing && continue
-        last = (
-            parse(Int, i.captures[1]),
-            p === nothing ? "" : p.captures[1],
-            a === nothing ? time() : parse(Float64, a.captures[1]),
-        )
+    return open(f) do io
+        for ln in Iterators.reverse(eachline(io))
+            occursin("\"marker\":\"start\"", ln) || continue
+            i = match(r"\"index\":(\d+)", ln)
+            a = match(r"\"at\":([0-9.]+)", ln)
+            p = match(r"\"path\":\"([^\"]*)\"", ln)
+            (i === nothing || a === nothing || p === nothing) && continue
+            return (parse(Int, i.captures[1]), p.captures[1], parse(Float64, a.captures[1]))
+        end
+        return nothing
     end
-    return last
 end
 
 # Indices already finished (a non-marker record) in `f`.
@@ -380,6 +377,7 @@ function run_shard(
         timeout_s::Int, script::String, project::String
     )
     i = from
+    next_progress = time() + 60
     while i <= to
         cmd = Cmd(`$(Base.julia_cmd()) --project=$project --threads=2 $script
                    --worker $manifest $shard_out $i $to`)
@@ -394,7 +392,14 @@ function run_shard(
         while process_running(proc)
             sleep(2)
             st = _last_start(shard_out)
-            if st !== nothing && (time() - st[3]) > timeout_s
+            now = time()
+            if now >= next_progress
+                current = st === nothing || st[1] < i ? "starting worker at document $i" :
+                    "last started document $(st[1]) ($(st[2]), $(round(Int, now - st[3])) s ago)"
+                println(stderr, "census $(_census_compiler()) shard $from:$to: $current")
+                next_progress = now + 60
+            end
+            if st !== nothing && st[1] >= i && now - st[3] > timeout_s && st[1] ∉ _done_indices(shard_out)
                 killed_at = st
                 kill(proc, Base.SIGKILL)
                 sleep(1)
@@ -404,7 +409,7 @@ function run_shard(
         wait(proc)
         done = _done_indices(shard_out)
         st = _last_start(shard_out)
-        if st === nothing
+        if st === nothing || st[1] < i
             # The worker died before it even started a document (a load
             # failure); nothing more this shard can do.
             open(shard_out, "a") do io
