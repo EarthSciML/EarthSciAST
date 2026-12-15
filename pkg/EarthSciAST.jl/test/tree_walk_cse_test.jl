@@ -461,6 +461,32 @@ end
     end
 end
 
+@testset "inline const arrays differing only in a zero's sign are not interned together" begin
+    # `[0.0, -0.0] == [0.0, 0.0]`, but the two read different elements, so
+    # interning one literal for both would make `1/(p*z[2])` read `-0.0` in the
+    # equation that wrote `0.0`.
+    vars = Dict{String, ModelVariable}(
+        "x" => ModelVariable(UnknownVariable; default = 0.0),
+        "y" => ModelVariable(UnknownVariable; default = 0.0),
+        "p" => ModelVariable(ParameterVariable; default = 2.0),
+    )
+    reciprocal(z) = _cse_op(
+        "/", _cse_n(1.0),
+        _cse_op("*", _cse_v("p"), _cse_op("index", _cse_const(z), IntExpr(2)))
+    )
+    eqs = ESM.Equation[
+        ESM.Equation(_cse_D("x"), reciprocal([0.0, -0.0])),
+        ESM.Equation(_cse_D("y"), reciprocal([0.0, 0.0])),
+    ]
+    for compiler in (:interpreter, :native)
+        f!, u0, p, _ts, vm, _rep = ESM.Internal.build(ESM.Model(vars, eqs); compiler)
+        du = similar(u0)
+        f!(du, u0, p, 0.0)
+        @test du[vm["M.x"]] === -Inf
+        @test du[vm["M.y"]] === Inf
+    end
+end
+
 # ================================================================
 # CSE over LIVE forcing buffers.
 #

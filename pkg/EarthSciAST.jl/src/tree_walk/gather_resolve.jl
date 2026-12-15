@@ -299,22 +299,27 @@ const _INLINE_CONST_PREFIX = "__inline_const#"
 # equations). The gather captures `vals` directly, so registration is not needed
 # for correctness — it is the task's "intern into `const_arrays`" contract plus a
 # single shared array object; it is skipped for the read-only empty sentinel.
+#
+# Identity is `isequal`, not `==`: `[0.0, 0.0]` and `[0.0, -0.0]` are `==` but
+# read different values (`1/0.0` is `Inf`, `1/-0.0` is `-Inf`), so sharing one
+# array between them would hand one literal the other's elements. `isequal`
+# implies equal `hash`, so an equal literal is the one registered under `name`;
+# the scan below only resolves a hash collision.
 function _intern_inline_const(cexpr::OpExpr, const_arrays::AbstractDict)
     vals = _constant_array_values(cexpr)
-    same(v) = v === vals || _dynamic((a, b) -> size(a) == size(b) && a == b, v, vals)::Bool
+    same(v) = v === vals || _dynamic((a, b) -> size(a) == size(b) && isequal(a, b), v, vals)::Bool
     name = string(_INLINE_CONST_PREFIX, hash(vals))
-    # Every interned literal is registered under its own content hash and no
-    # two registered ones are equal, so an equal literal is normally the one
-    # under `name`. Equality is `==`, under which a value equal to this one may
-    # hash differently only through a signed zero: then, or on a hash
-    # collision, the scan below decides.
     v0 = get(const_arrays, name, nothing)
-    v0 !== nothing && same(v0) && return v0, name
-    v0 === nothing && !_dynamic(a -> any(iszero, a), vals)::Bool && return _intern_new_const(vals, name, const_arrays)
+    v0 === nothing && return _intern_new_const(vals, name, const_arrays)
+    same(v0) && return v0, name
     for (k, v) in const_arrays
         (startswith(k, _INLINE_CONST_PREFIX) && same(v)) && return v, k
     end
-    return _intern_new_const(vals, name, const_arrays)
+    i = 1
+    while haskey(const_arrays, string(name, "#", i))
+        i += 1
+    end
+    return _intern_new_const(vals, string(name, "#", i), const_arrays)
 end
 function _intern_new_const(vals, name::String, const_arrays::AbstractDict)
     const_arrays === _EMPTY_CONST_ARRAYS || (const_arrays[name] = vals)
