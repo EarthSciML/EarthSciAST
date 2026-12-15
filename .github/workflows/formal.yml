@@ -70,6 +70,7 @@ on:
       - 'tests/invalid/template_imports/**'
       - 'tests/invalid/expected_errors.json'
       - 'tests/conformance/canonical/**'
+      - '.github/actions/rust-compiler-cache/**'
       - '.github/workflows/formal.yml'
   pull_request:
     paths:
@@ -126,6 +127,7 @@ on:
       - 'tests/invalid/template_imports/**'
       - 'tests/invalid/expected_errors.json'
       - 'tests/conformance/canonical/**'
+      - '.github/actions/rust-compiler-cache/**'
       - '.github/workflows/formal.yml'
   workflow_dispatch:
   schedule:
@@ -142,6 +144,9 @@ jobs:
   lean:
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    env:
+      JULIA_CPU_TARGET: generic
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
     - uses: actions/checkout@v7
 
@@ -292,27 +297,50 @@ jobs:
 
     - uses: dtolnay/rust-toolchain@stable
 
-    - name: Cache native adapter dependencies
+    # The standard conformance job populates this cache. Both build the
+    # differential Rust adapter with the same toolchain and dev profile.
+    - name: Restore Rust compiler cache
+      uses: ./.github/actions/rust-compiler-cache
+      with:
+        scope: adapters
+        dependencies: ${{ hashFiles('pkg/earthsci-ast-rs/Cargo.lock') }}
+
+    - name: Restore Rust adapter dependencies
+      uses: actions/cache/restore@v6
+      with:
+        path: |
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+        key: ${{ runner.os }}-cargo-adapters-${{ hashFiles('pkg/earthsci-ast-rs/Cargo.lock') }}
+
+    - name: Cache Julia differential dependencies
       uses: actions/cache@v6
       with:
         path: |
-          ~/.julia
-          ~/.cargo/registry
-          ~/.cargo/git
-        key: ${{ runner.os }}-formal-native-jl${{ steps.setup-julia.outputs.julia-version }}-${{ hashFiles('pkg/EarthSciAST.jl/Project.toml', 'pkg/earthsci-ast-rs/Cargo.lock', '.github/workflows/formal.yml') }}
+          ~/.julia/artifacts
+          ~/.julia/packages
+          ~/.julia/registries
+          ~/.julia/compiled
+          ~/.julia/scratchspaces
+        key: ${{ runner.os }}-formal-julia-v1-${{ steps.setup-julia.outputs.julia-version }}-${{ hashFiles('pkg/EarthSciAST.jl/Project.toml', 'pkg/EarthSciAST.jl/scripts/pde_sim_adapter/Project.toml') }}
         restore-keys: |
-          ${{ runner.os }}-formal-native-jl${{ steps.setup-julia.outputs.julia-version }}-
+          ${{ runner.os }}-formal-julia-v1-${{ steps.setup-julia.outputs.julia-version }}-
 
-    - name: Set up native differential adapters
+    - name: Install Python differential dependencies
+      run: python -m pip install './pkg/earthsci-ast-py[simulate]' hypothesis==6.170.17
+
+    - name: Instantiate Julia differential environment
       run: |
-        python -m pip install './pkg/earthsci-ast-py[simulate]' hypothesis==6.170.17
-        JULIA_PKG_PRECOMPILE_AUTO=0 julia --project=formal/.lake/difftest-julia -e '
+        JULIA_PKG_PRECOMPILE_AUTO=0 julia --project=pkg/EarthSciAST.jl/scripts/pde_sim_adapter -e '
           using Pkg
           Pkg.develop(path="pkg/EarthSciAST.jl")
-          Pkg.add(["JSON3", "OrdinaryDiffEqTsit5"])
           Pkg.precompile()'
+
+    - name: Build Rust differential adapter
+      run: |
         cargo build --locked --manifest-path pkg/earthsci-ast-rs/Cargo.toml \
           --features conformance-adapters --bin earthsci-inline-tests-adapter-rust
+        sccache --show-stats
 
     - name: Compare generated scalar and shaped cases with native binding compilers
       run: |
@@ -326,7 +354,7 @@ jobs:
           shaped_cases=700
         fi
         adapters=(
-          --adapter 'julia=julia --project=formal/.lake/difftest-julia scripts/difftest/scalar_julia.jl'
+          --adapter 'julia=julia --project=pkg/EarthSciAST.jl/scripts/pde_sim_adapter scripts/difftest/scalar_julia.jl'
           --adapter 'rust=pkg/earthsci-ast-rs/target/debug/earthsci-inline-tests-adapter-rust --jsonl'
         )
         # Every recorded disagreement replays against all participants first.
