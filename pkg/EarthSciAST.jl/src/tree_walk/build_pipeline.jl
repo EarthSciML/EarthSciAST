@@ -145,7 +145,8 @@ function _build_lower_and_classify(
     skipped = Dict{String, String}()
     mat_array_vars = _collect_materialized_array_obs(
         model, equations,
-        array_inline_vars, discrete_vars; why = skipped, roots = recur_vars
+        array_inline_vars, discrete_vars; why = skipped, roots = recur_vars,
+        include_initialization = _range_initial_state(_range_spec_now())
     )
     _refuse_unmaterialized_gated(filter(kv -> first(kv) in gated_geom_vars, skipped))
     # A recurrence cannot be inlined into its readers — its cells are defined by

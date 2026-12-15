@@ -2315,7 +2315,7 @@ end
     @test _rrt_lanes_vs_whole(prob, :cells, ["x"], shapes, sets; chunk = 8) == (16, 0)
 end
 
-@testset "lane builds skip start-of-run observed fields" begin
+@testset "lanes skip start-of-run observed fields" begin
     ix, op, faq = _rrt_ix, _rrt_op, _rrt_faq
     sets = Dict("x" => 8)
     field(e) = faq(["i"], Dict("i" => Dict("from" => "x")), e)
@@ -2335,13 +2335,13 @@ end
         param_arrays = Dict("M.forcing" => forcing), program_build = true
     )
     @test prob.u0 == fill(2.0, 8)
-    valid_forcing = default_forcing_set(rhs_program(prob))
-    # A forcing refresh can make the start-only expression invalid before the
-    # lane build. Supply a valid sample when running the built program.
+    # Use a forcing sample that makes the start-only expression invalid both
+    # when building the lanes and when running them.
     fill!(forcing, -1.0)
     lp = lanes(rhs_program(prob), :cells, ["x"]; chunk = 4)
+    refreshed_forcing = forcing_set(lp, [forcing])
     u = [1.0, 2.0, 3.0, 4.0]
     du = similar(u)
-    rhs!(du, lp, rhs_workspace(lp), u, Float64[], prob.p, 0.75, valid_forcing, Int32[1 3 5 7], 4)
+    rhs!(du, lp, rhs_workspace(lp), u, Float64[], prob.p, 0.75, refreshed_forcing, Int32[1 3 5 7], 4)
     @test du == -u
 end
