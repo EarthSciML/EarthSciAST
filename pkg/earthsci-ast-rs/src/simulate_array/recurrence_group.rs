@@ -104,9 +104,28 @@ fn decompose(var: &str, eq_idx: usize, eq: &Equation) -> Result<Member, CompileE
     }
 }
 
-/// `e` with every `index(V_q, a…)` of a member `V_q` rewritten to
-/// `index(W, a…, q)`, and a bare read of a member refused.
-fn stack_reads(e: &Expr, members: &[&str], w: &str) -> Result<Expr, CompileError> {
+/// Shared subtrees of the member bodies, each rewritten once: (input node
+/// address) → (the input node, its rewrite). The input node is held so its
+/// address cannot be reused while the memo lives.
+type StackMemo = HashMap<*const ExpressionNode, (Expr, Expr)>;
+
+/// `e` with every `index(V_q, i…)` read of member `V_q` rewritten to
+/// `index(W, i…, q)`.
+///
+/// A loaded document shares structurally identical subtrees
+/// ([`crate::intern`]), and the tape's value numbering keys a node by its
+/// address, so the rewrite must keep that sharing: each shared node is
+/// rewritten once (`memo`), a subtree with no member read is returned as it
+/// is, and the nodes it does rebuild are interned by the caller's scope.
+/// Rebuilding every node instead turns an operator expansion that repeats
+/// one subtree into a tree of copies, which the tape then lowers copy by
+/// copy.
+fn stack_reads(
+    e: &Expr,
+    members: &[&str],
+    w: &str,
+    memo: &mut StackMemo,
+) -> Result<Expr, CompileError> {
     match e {
         Expr::Variable(v) if members.contains(&v.as_str()) => Err(group_err(
             "recurrence_not_wellfounded",
@@ -116,32 +135,50 @@ fn stack_reads(e: &Expr, members: &[&str], w: &str) -> Result<Expr, CompileError
             ),
         )),
         Expr::Operator(node) => {
-            if node.op == "index"
+            let key = std::sync::Arc::as_ptr(node);
+            if let Some((_, hit)) = memo.get(&key) {
+                return Ok(hit.clone());
+            }
+            let out = if node.op == "index"
                 && let Some(Expr::Variable(v)) = node.args.first()
                 && let Some(q) = members.iter().position(|m| *m == v.as_str())
             {
                 let mut args = Vec::with_capacity(node.args.len() + 1);
                 args.push(Expr::Variable(w.to_string()));
                 for a in &node.args[1..] {
-                    args.push(stack_reads(a, members, w)?);
+                    args.push(stack_reads(a, members, w, memo)?);
                 }
                 args.push(Expr::Integer(q as i64 + 1));
                 let mut out = (**node).clone();
                 out.args = args;
-                return Ok(Expr::operator(out));
-            }
-            let mut err: Option<CompileError> = None;
-            let mapped = node.map_children(&mut |c| match stack_reads(c, members, w) {
-                Ok(x) => x,
-                Err(e) => {
-                    err.get_or_insert(e);
-                    c.clone()
+                Expr::operator(out)
+            } else {
+                let mut err: Option<CompileError> = None;
+                let mut changed = false;
+                let mapped = node.map_children(&mut |c| match stack_reads(c, members, w, memo) {
+                    Ok(x) => {
+                        changed |= match (c, &x) {
+                            (Expr::Operator(a), Expr::Operator(b)) => !std::sync::Arc::ptr_eq(a, b),
+                            _ => false,
+                        };
+                        x
+                    }
+                    Err(e) => {
+                        err.get_or_insert(e);
+                        c.clone()
+                    }
+                });
+                if let Some(e) = err {
+                    return Err(e);
                 }
-            });
-            match err {
-                Some(e) => Err(e),
-                None => Ok(Expr::operator(mapped)),
-            }
+                if changed {
+                    Expr::operator(mapped)
+                } else {
+                    e.clone()
+                }
+            };
+            memo.insert(key, (e.clone(), out.clone()));
+            Ok(out)
         }
         other => Ok(other.clone()),
     }
@@ -385,9 +422,11 @@ fn lower_one_group(
     // The stacked body: `ifelse(m == 1, body_1, ifelse(m == 2, body_2, … body_M))`,
     // a scalar-conditioned `ifelse`, so only the selected member's body is
     // evaluated at each cell (esm-spec §4.3.1.1).
+    let _intern = crate::intern::InternScope::new();
+    let mut memo = StackMemo::new();
     let mut stacked: Option<Expr> = None;
     for (p, m) in members.iter().enumerate().rev() {
-        let body = stack_reads(&m.body, &names, &w)?;
+        let body = stack_reads(&m.body, &names, &w, &mut memo)?;
         stacked = Some(match stacked {
             None => body,
             Some(rest) => Expr::operator(ExpressionNode {
