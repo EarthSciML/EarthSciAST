@@ -86,10 +86,12 @@ function _de_bhostval(ctx::_DECtx, b::_E._OopBatchNode, l::Int)::Float64
         return _de_host_fold(ctx, b.op, b.literal, terms)
     elseif k === _E._NK_CONTRACTION_LOOP
         body = b.children[1]
-        r = b.refs[l]
+        loop = b.payload::_E._OopBatchLoop
         terms = Float64[]
-        for kk in b.lo:b.step:b.hi
-            _de_set_counter!(ctx, r, kk)
+        for point in Iterators.product(loop.ranges...)
+            for (axis, k) in zip(loop.refs, point)
+                _de_set_counter!(ctx, axis[l], k)
+            end
             push!(terms, _de_bhostval(ctx, body, l))
         end
         return _de_host_fold(ctx, b.op, b.literal, terms)
@@ -129,14 +131,19 @@ end
 
 # Resolve one rectangular column through the same loop bindings as an
 # unroll. Lanes vary fastest, as for the existing seeded reduce.
+function _de_batch_bind_point!(ctx::_DECtx, loop::_E._OopBatchLoop, point)
+    for (axis, k) in zip(loop.refs, point), ref in axis
+        _de_set_counter!(ctx, ref, k)
+    end
+    return nothing
+end
+
 function _de_batch_term_entries(
-        f::F, ::Type{T}, ctx::_DECtx, loop::_E._OopBatchNode, L::Int, terms
+        f::F, ::Type{T}, ctx::_DECtx, loop::_E._OopBatchLoop, L::Int, terms
     ) where {F, T}
     out = Vector{T}(undef, L * length(terms))
-    for (j, k) in enumerate(terms)
-        for r in loop.refs
-            _de_set_counter!(ctx, r, k)
-        end
+    for (j, point) in enumerate(terms)
+        _de_batch_bind_point!(ctx, loop, point)
         for l in 1:L
             out[(j - 1) * L + l] = f(l)
         end
@@ -145,7 +152,7 @@ function _de_batch_term_entries(
 end
 
 function _de_batch_rectangular_body(
-        ctx::_DECtx, b::_E._OopBatchNode, loop::_E._OopBatchNode, L::Int, terms
+        ctx::_DECtx, b::_E._OopBatchNode, loop::_E._OopBatchLoop, L::Int, terms
     )::_E._OopBatchNode
     k = b.kind
     if k === _E._NK_LITERAL && isempty(b.lanes_f)
@@ -188,14 +195,18 @@ end
 function _de_batch_counted(
         ctx::_DECtx, b::_E._OopBatchNode, L::Int, cache::Vector{_DEVal}
     )::Union{Nothing, _DEVal}
-    terms = b.lo:b.step:b.hi
+    loop = b.payload::_E._OopBatchLoop
+    # The rectangular shortcut replaces the fold with a StableHLO reduction.
+    # Keep multidimensional folds on the whole-lane term path.
+    length(loop.ranges) == 1 || return nothing
+    terms = Iterators.product(loop.ranges...)
     n = length(terms)
     _de_counted_box_fits(ctx, L, n) || return nothing
     body = only(b.children)
     _de_batch_rectangular(ctx, body) || return nothing
     previous = copy(ctx.counters)
     rectangular = try
-        _de_batch_rectangular_body(ctx, body, b, L, terms)
+        _de_batch_rectangular_body(ctx, body, loop, L, terms)
     finally
         ctx.counters = previous
     end
@@ -211,6 +222,7 @@ function _de_scalar_counted(
         ctx::_DECtx, nd::_E._Node, cache::Vector{_DEVal}
     )::Union{Nothing, _DEVal}
     spec = nd.payload::_E._ContractLoop
+    isempty(spec.outer) || return nothing
     _de_counted_box_fits(ctx, 1, length(spec.lo:spec.step:spec.hi)) || return nothing
     loop = _E._oop_batch_lower(_E._Node[nd])
     loop === nothing && return nothing
@@ -290,17 +302,12 @@ function _de_batch(
     elseif k === _E._NK_CONTRACTION_LOOP
         rectangular = _de_batch_counted(ctx, b, L, cache)
         rectangular === nothing || return rectangular
-        # The whole group's reduction in ONE loop of `length(lo:step:hi)`
-        # whole-lane steps: write every lane's counter, evaluate the body once
-        # over lanes, fold. Per lane this is the scalar loop's ascending-k fold
-        # from the same 0̄.
+        # One whole-lane step per term, in the scalar fold's order.
         body = b.children[1]
-        refs = b.refs
+        loop = b.payload::_E._OopBatchLoop
         terms = _DEVal[]
-        for kk in b.lo:b.step:b.hi
-            @inbounds for r in refs
-                _de_set_counter!(ctx, r, kk)
-            end
+        for point in Iterators.product(loop.ranges...)
+            _de_batch_bind_point!(ctx, loop, point)
             push!(terms, _de_batch(ctx, body, L, cache))
         end
         return _de_fold_terms(ctx, b.op, b.literal, terms)

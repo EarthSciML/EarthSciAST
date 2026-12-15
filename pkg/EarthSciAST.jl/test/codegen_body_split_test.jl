@@ -348,14 +348,25 @@ end
     cap = 400
 
     # A long fold: each run of terms is one statement's value.
-    fold = ESM._cg_foldl(:+, Any[term(k) for k in 1:300])
+    ctx = ESM._CGFunction(typemax(Int))
+    fold = ESM._cg_foldl(ctx, :+, Any[term(k) for k in 1:300])
     @test fold.head === :let
     want = run(fold, Any[])
-    ctx = ESM._CGFunction(typemax(Int))
     out, sz = ESM._cg_partition!(ctx, deepcopy(fold), cap)
     @test sz <= cap
     @test !isempty(ctx.helpers)
     @test all(h -> ESM._cg_expr_size(h) <= 2cap, ctx.helpers)
+    @test run(out, ctx.helpers) === want
+
+    # The outer fold's second chunk carries its accumulator across an inner
+    # fold. Make that chunk fit on its own and force the outer block to split.
+    ctx = ESM._CGFunction(typemax(Int))
+    inner = ESM._cg_foldl(ctx, :+, Any[:(_cgx * $i) for i in 1:65])
+    outer = ESM._cg_foldl(ctx, :+, Any[fill(:_cgx, 64)..., :(sin($inner))])
+    want = run(outer, Any[])
+    out, sz = ESM._cg_partition!(ctx, deepcopy(outer), 440)
+    @test sz <= 440
+    @test !isempty(ctx.helpers)
     @test run(out, ctx.helpers) === want
 
     # A reduction: the loop body's value moves, the accumulation stays.
@@ -429,6 +440,32 @@ end
     )
 end
 
+@testset "split helpers rematerialize a non-run state table read" begin
+    # One ghost-bearing non-run descriptor, read throughout a cell so it is
+    # shared. The general table read has a let-bound slot in its ghost arm.
+    acc = ESM._AccDesc[ESM._AccStateTblBox([3, 0, 1], 1, 0, 0, 1)]
+    terms = ESM._Node[
+        ESM._aop(:*, ESM._aop(:sin, ESM._acc(1)), ESM._alit(0.125k)) for k in 1:24
+    ]
+    K = ESM._AccKernel(
+        ESM._CellSet([1], UnitRange{Int}[1:3], 0), ESM._aop(:+, terms...), acc
+    )
+    u = [0.5, 1.5, 2.5]
+    want = zeros(3)
+    ESM._run_acc_kernel!(want, u, nothing, 0.0, K)
+    withenv("ESS_CODEGEN_FN_NODE_CAP" => "80", "ESS_CODEGEN_SPLIT_TRANSPORT" => "value") do
+        section, tally = ESM.Internal.counting(
+            () -> ESM._make_kernel_section(ESM._AccKernel[K])
+        )
+        @test get(tally, :codegen_kernel, 0) == 1
+        @test get(tally, :cg_split_by_value, 0) >= 1
+        @test isempty(section.kernels)
+        got = zeros(3)
+        section(got, u, nothing, 0.0, Float64)
+        @test bitsame(got, want)
+    end
+end
+
 # A cell past `_CG_TBL_INLINE_MAX` slot-table reads reads through
 # `_cg_slot_read`: the inline form's three cases — a table, a run, a table
 # with ghosts (slot 0 ⇒ the ghost literal 0.0).
@@ -479,4 +516,26 @@ end
     geo = [3, 0, -1, 5, 2]
     @test ESM._cg_all_runs(geo, [1, 2, 4, 5])
     @test !ESM._cg_all_runs(geo, [1, 3])
+end
+
+@testset "recipe group liveness scales with a chain" begin
+    function chain(n)
+        stmts = Any[:(local _cgq1 = 1.5)]
+        for k in 2:n
+            prev, next = Symbol("_cgq", k - 1), Symbol("_cgq", k)
+            push!(stmts, :(local $next = sin($prev) + $k))
+        end
+        return stmts, Symbol("_cgq", n)
+    end
+    function chunk(stmts, val)
+        ctx = ESM._CGFunction(typemax(Int))
+        return ESM._cg_chunk_recipes!(ctx, stmts, 0, val)
+    end
+    withenv("ESS_CODEGEN_FN_NODE_CAP" => "60") do
+        small, large = chain(512), chain(4096)
+        chunk(small...) # warm up before measuring build allocations
+        small_bytes = @allocated chunk(small...)
+        large_bytes = @allocated chunk(large...)
+        @test large_bytes < 12 * small_bytes
+    end
 end

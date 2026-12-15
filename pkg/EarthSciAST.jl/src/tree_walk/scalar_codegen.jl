@@ -496,11 +496,18 @@ function _sc_sig!(S::_ScSigCtx, nd::_Node)
         spec = nd.payload::_ContractLoop
         push!(
             sig, 11, _sc_sym(S, nd.op), reinterpret(Int, nd.literal),
-            spec.lo, spec.step, spec.hi
+            length(spec.outer), spec.lo, spec.step, spec.hi
         )
+        for (_, rng) in spec.outer
+            push!(sig, first(rng), step(rng), last(rng))
+        end
+        nloops = length(S.loops)
         push!(S.loops, spec.ref)
+        for (ref, _) in spec.outer
+            push!(S.loops, ref)
+        end
         _sc_sig!(S, nd.children[1])
-        pop!(S.loops)
+        resize!(S.loops, nloops)
     else
         _decline(:unknown_kind, string(nd.kind))
     end
@@ -575,6 +582,7 @@ function _sc_classes(
                 )
             )
             ci = byclass[(level[ui], copy(S.sig))] = length(classes)
+            _count!(:sc_class)
         end
         C = classes[ci]
         push!(C.members, ui)
@@ -661,15 +669,18 @@ function _cg_span_literal(kc::_CGUnitCtx, nd::_Node)
     return h isa Float64 ? h : nothing
 end
 
+# The body splitter rewrites emitted expressions in place. Give each use
+# its own copy of a hole expression shared with other statements or items.
+_sc_emit_hole(v) = v
+_sc_emit_hole(v::Expr) = copy(v)
+
 function _cg_emit(ctx::_CGFunction, kc::_CGUnitCtx, nd::_Node)
     _cg_budget!(ctx)
     shared = get(kc.loops, nd, nothing)
     shared === nothing || return shared
     k = nd.kind
-    if k === _NK_LITERAL
-        return kc.holes[nd]
-    elseif k === _NK_STATE
-        return kc.holes[nd]
+    if k === _NK_LITERAL || k === _NK_STATE
+        return _sc_emit_hole(kc.holes[nd])
     elseif k === _NK_PARAM
         return :(_read_param(p, $(QuoteNode(nd.sym)), $(nd.idx)))
     elseif k === _NK_TIME
@@ -685,14 +696,14 @@ function _cg_emit(ctx::_CGFunction, kc::_CGUnitCtx, nd::_Node)
         for c in ch
             push!(exprs, _cg_emit(ctx, kc, c))
         end
-        return _cg_foldl(_cg_oplus_fn(nd.op), exprs)
+        return _cg_foldl(ctx, _cg_oplus_fn(nd.op), exprs)
     elseif k === _NK_CACHED
         v = get(kc.locals, nd.idx, nothing)
-        v === nothing || return v
-        return :(_cgcache[$(kc.holes[nd])])
+        v === nothing || return _sc_emit_hole(v)
+        return :(_cgcache[$(_sc_emit_hole(kc.holes[nd]))])
     elseif k === _NK_PARAM_GATHER
         buf = _cg_tab!(ctx, nd.payload::Vector{Float64})
-        return :($buf[$(kc.holes[nd])])
+        return :($buf[$(_sc_emit_hole(kc.holes[nd]))])
     elseif k === _NK_CONST_GATHER || k === _NK_LIVE_GATHER
         return _cg_const_gather(ctx, kc, nd)
     elseif k === _NK_STATE_GATHER
@@ -734,7 +745,7 @@ end
 
 # Plan the items of every class: local mode (one item) when a member's code
 # fits the cap, otherwise statements packed into items of at most `cap` nodes
-# each. Sizes are of the EMITTED code, `emitted(class, stmts, cachemode)`: the
+# each. Sizes are of the EMITTED code, `emitted(class, cachemode)`: the
 # cap bounds what Julia infers in one function, and a unit's node trees say
 # little about that (a contraction loop is one tree node and a `let`/`for`
 # nest of a dozen emitted ones), so a class planned on its tree size could
@@ -751,21 +762,29 @@ function _sc_items(classes::Vector{_ScClass}, units::Vector{_ScUnit}, cap::Int, 
             continue
         end
         if C.nodes <= cap
-            whole = emitted(ci, 1:nst, false)
+            whole = emitted(ci, false)
+            whole === nothing && continue
             if whole <= cap
                 push!(items, _ScItem(ci, 1:nst, whole))
                 continue
             end
         end
         cachemode[ci] = true
-        a = 1; cost = 0
-        for i in 1:nst
-            c = emitted(ci, i:i, true)
-            if i > a && cost + c > cap
+        measured = emitted(ci, true)
+        measured === nothing && continue
+        overhead, sizes, reads, prefetch_cost = measured
+        prefetches = Set{Symbol}()
+        a = 1; cost = overhead
+        for i in eachindex(sizes)
+            extra = count(s -> !(s in prefetches), reads[i]) * prefetch_cost
+            if i > a && cost + sizes[i] + extra > cap
                 push!(items, _ScItem(ci, a:(i - 1), cost))
-                a = i; cost = 0
+                a = i; cost = overhead
+                empty!(prefetches)
+                extra = length(reads[i]) * prefetch_cost
             end
-            cost += c
+            union!(prefetches, reads[i])
+            cost += sizes[i] + extra
         end
         push!(items, _ScItem(ci, a:nst, cost))
     end
@@ -792,6 +811,7 @@ end
 # in a cadence tier, or when an array kernel reads it. Otherwise its hole is
 # never emitted, and it takes no table column.
 function _sc_layout(C::_ScClass, cachemode::Bool, alwaysstore::Bool, ext::Set{Int})
+    _count!(:sc_layout)
     M = length(C.members)
     ni, nf = C.nih, C.nfh
     ibake = fill(true, ni); icol = zeros(Int, ni)
@@ -862,12 +882,24 @@ function _sc_layout(C::_ScClass, cachemode::Bool, alwaysstore::Bool, ext::Set{In
     return _ScLayout(ibake, icol, nicol, itab, fbake, fcol, nfcol, ftab, obake, ocol, otab)
 end
 
-# Emit one item: a `let` block looping over this chunk's share of the class's
-# members. `stored[s]` (local mode) says a slot must also be stored to the cache.
-function _sc_emit_item!(
-        ctx::_CGFunction, it::_ScItem, C::_ScClass, L::_ScLayout,
-        U::_ScUnit, cachemode::Bool, S::_ScSigCtx, rhs_list, prelude,
-        ext::Set{Int}, alwaysstore::Bool
+struct _ScItemHoles
+    exprs::Vector{Any}
+    nodes::_NodeMap{Any}
+    stmts::Vector{Int}
+    locals::Dict{Int, Any}
+    prefetch::Dict{Symbol, Int}
+    objs::IdDict{Any, Symbol}
+    ocolid::IdDict{Any, Int}
+    ocols::IdDict{Any, Vector{_ConstGatherArray}}
+end
+
+_sc_ocol(c) = Symbol("_cgsc_o", c)
+
+# The names in a hole are local to the item's own `let`, so every item of
+# a class can reuse the same metadata in sizing and in emission.
+function _sc_item_holes!(
+        C::_ScClass, L::_ScLayout, U::_ScUnit, cachemode::Bool,
+        S::_ScSigCtx, rhs_list, prelude, ext::Set{Int}
     )
     # Re-walk the representative to number its holes by node, once per class
     # (a class in cache mode is emitted as several items).
@@ -879,18 +911,11 @@ function _sc_emit_item!(
         S.rec = nothing
     end
     rec = C.rec
-    M = length(C.members)
-    itv = _cg_name(ctx, "it")
-    ftv = _cg_name(ctx, "ft")
-    bv = _cg_name(ctx, "b")
-    bfv = _cg_name(ctx, "bf")
-    jv = _cg_name(ctx, "j")
     # The int holes of the representative in walk order are `1:C.nih`: the
     # store/out holes of the statements interleave with the tree holes. Their
     # emitted expressions:
     iexpr = Vector{Any}(undef, C.nih)
-    prefetch = Dict{Int, Symbol}()            # state table column -> local
-    preorder = Int[]
+    prefetch = Dict{Symbol, Int}()
     for h in 1:C.nih
         if L.ibake[h]
             v = C.ih[h]
@@ -898,19 +923,17 @@ function _sc_emit_item!(
         else
             c = L.icol[h]
             if C.ikind[h] === _SCH_STATE
-                sym = get!(prefetch, c) do
-                    push!(preorder, c)
-                    _cg_name(ctx, "u")
-                end
+                sym = Symbol("_cgsc_u", c)
+                prefetch[sym] = c
                 iexpr[h] = sym
             else
-                iexpr[h] = :($itv[$bv + $c])
+                iexpr[h] = :(_cgsc_it[_cgsc_b + $c])
             end
         end
     end
     fexpr = Vector{Any}(undef, C.nfh)
     for h in 1:C.nfh
-        fexpr[h] = L.fbake[h] ? C.fh[h] : :($ftv[$bfv + $(L.fcol[h])])
+        fexpr[h] = L.fbake[h] ? C.fh[h] : :(_cgsc_ft[_cgsc_bf + $(L.fcol[h])])
     end
     holes = _NodeMap{Any}()
     for (nd, h) in rec
@@ -920,72 +943,99 @@ function _sc_emit_item!(
     # holes the tree walk did not record (`nothing` node).
     recorded = Set(values(rec))
     stmt_hole = Int[h for h in 1:C.nih if !(h in recorded)]
-    ns = length(U.slots)
+    locals = Dict{Int, Any}()
+    if cachemode
+        for (i, s) in enumerate(U.slots)
+            locals[s] = :(_cgcache[$(iexpr[stmt_hole[i]])])
+        end
+    end
+    objs = IdDict{Any, Symbol}()
+    ocolid = IdDict{Any, Int}()
+    ocols = IdDict{Any, Vector{_ConstGatherArray}}()
+    for (obj, h) in C.orec::IdDict{Any, Int}
+        L.obake[h] && continue
+        c = L.ocol[h]
+        objs[obj] = _sc_ocol(c)
+        ocolid[obj] = c
+        ocols[obj] = L.otab[c]
+    end
+    return _ScItemHoles(iexpr, holes, stmt_hole, locals, prefetch, objs, ocolid, ocols)
+end
+
+_sc_prefetch(s, col) = :(local $s = u[_cgsc_it[_cgsc_b + $col]])
+
+# Emit one item: a `let` block looping over this chunk's share of the class's
+# members. During sizing, emit a full class and measure its statements in
+# order, with the loop and per-column prefetch costs reported separately.
+function _sc_emit_item!(
+        ctx::_CGFunction, it::_ScItem, C::_ScClass, L::_ScLayout, H::_ScItemHoles,
+        U::_ScUnit, cachemode::Bool, rhs_list, prelude, ext::Set{Int}, alwaysstore::Bool;
+        measure::Bool = false
+    )
+    jv = _cg_name(ctx, "j")
     kc = _CGUnitCtx(
-        holes, Dict{Int, Any}(), IdDict{Any, Symbol}(), _CGShareKeys(),
-        IdDict{Any, Symbol}(), IdDict{Any, Int}(), IdDict{Any, Vector{_ConstGatherArray}}(), jv
+        H.nodes, cachemode ? H.locals : Dict{Int, Any}(), IdDict{Any, Symbol}(), _CGShareKeys(),
+        H.objs, H.ocolid, H.ocols, jv
     )
     # The member's own constant arrays, one local per varying column.
-    ocolv = Symbol[]
     obinds = Any[]
     ohdr = Any[]
     for c in eachindex(L.otab)
         tv = _cg_name(ctx, "ot")
-        cv = _cg_name(ctx, "oc")
-        push!(ocolv, cv)
+        cv = _sc_ocol(c)
         push!(obinds, :(local $tv = $(_cg_tab!(ctx, L.otab[c]))))
         push!(ohdr, :(local $cv = $tv[$jv]))
     end
-    for (obj, h) in C.orec::IdDict{Any, Int}
-        L.obake[h] && continue
-        c = L.ocol[h]
-        kc.objs[obj] = ocolv[c]
-        kc.ocolid[obj] = c
-        kc.ocols[obj] = L.otab[c]
-    end
-    for i in 1:ns
-        s = U.slots[i]
-        h = stmt_hole[i]
-        kc.locals[s] = cachemode ? :(_cgcache[$(iexpr[h])]) : nothing
-    end
-    cachemode && filter!(kv -> kv[2] !== nothing, kc.locals)
     body = Any[]
+    sizes = Int[]
+    reads = Vector{Symbol}[]
+    used = Set{Symbol}()
     for i in it.stmts
         is_slot, sk, tree = _sc_stmt(U, i, rhs_list, prelude)
-        h = stmt_hole[i]
+        ix = H.exprs[H.stmts[i]]
         ex = _cg_emit_region(ctx, kc, tree)
         if cachemode
             ex = _cg_bound_body!(ctx, ex)
-            push!(
-                body, is_slot ? :(_cgcache[$(iexpr[h])] = $ex) :
-                    :(du[$(iexpr[h])] = $ex)
-            )
+            stmt = is_slot ? :(_cgcache[$ix] = $ex) : :(du[$ix] = $ex)
+            if measure
+                push!(sizes, _cg_expr_size(stmt))
+                prefetches = Symbol[]
+                if !isempty(H.prefetch)
+                    empty!(used)
+                    append!(prefetches, (s for s in _cg_collect_syms!(used, stmt) if haskey(H.prefetch, s)))
+                end
+                push!(reads, prefetches)
+            else
+                push!(body, stmt)
+            end
         elseif is_slot
             lv = _cg_name(ctx, "s")
             push!(body, :(local $lv = convert(_cgT, $ex)))
             kc.locals[sk] = lv
-            (alwaysstore || sk in ext) && push!(body, :(_cgcache[$(iexpr[h])] = $lv))
+            (alwaysstore || sk in ext) && push!(body, :(_cgcache[$ix] = $lv))
         else
-            push!(body, :(du[$(iexpr[h])] = $ex))
+            push!(body, :(du[$ix] = $ex))
         end
     end
     # Prefetch only the state columns this item's statements read.
-    used = _cg_collect_syms!(Set{Symbol}(), Expr(:block, body...))
-    pre = Any[
-        :(local $(prefetch[c]) = u[$itv[$bv + $c]]) for c in preorder
-            if prefetch[c] in used
-    ]
+    pre = Any[]
+    if !measure && !isempty(H.prefetch)
+        _cg_collect_syms!(used, Expr(:block, body...))
+        cols = sort!([s for s in used if haskey(H.prefetch, s)])
+        append!(pre, (_sc_prefetch(s, H.prefetch[s]) for s in cols))
+    end
     hdr = Any[]
-    L.nicol > 0 && push!(hdr, :(local $bv = ($jv - 1) * $(L.nicol)))
-    L.nfcol > 0 && push!(hdr, :(local $bfv = ($jv - 1) * $(L.nfcol)))
+    L.nicol > 0 && push!(hdr, :(local _cgsc_b = ($jv - 1) * $(L.nicol)))
+    L.nfcol > 0 && push!(hdr, :(local _cgsc_bf = ($jv - 1) * $(L.nfcol)))
     append!(hdr, ohdr)
     av = _cg_name(ctx, "a"); ev = _cg_name(ctx, "e"); abv = _cg_name(ctx, "ab")
     binds = Any[]
-    L.nicol > 0 && push!(binds, :(local $itv = $(_cg_tab!(ctx, L.itab))))
-    L.nfcol > 0 && push!(binds, :(local $ftv = $(_cg_tab!(ctx, L.ftab))))
+    L.nicol > 0 && push!(binds, :(local _cgsc_it = $(_cg_tab!(ctx, L.itab))))
+    L.nfcol > 0 && push!(binds, :(local _cgsc_ft = $(_cg_tab!(ctx, L.ftab))))
     append!(binds, obinds)
+    M = length(C.members)
     mexpr = M == 1 ? 1 : _cg_geo!(ctx, M)
-    return quote
+    loop = quote
         let
             $(binds...)
             local $abv = _chunk_ordinals($mexpr, _cgci, _cgnc)
@@ -998,6 +1048,8 @@ function _sc_emit_item!(
             end
         end
     end
+    measure || return loop
+    return _cg_expr_size(loop), sizes, reads, _cg_expr_size(_sc_prefetch(:x, 1))
 end
 
 # One generated function over a run of items.
@@ -1007,8 +1059,8 @@ struct _ScGen{F, TB}
 end
 
 function _sc_build_gen(
-        items::AbstractVector{_ScItem}, classes, layouts, units, cachemode,
-        S::_ScSigCtx, rhs_list, prelude, ext::Set{Int}, alwaysstore::Bool
+        items::AbstractVector{_ScItem}, classes, layouts, holes, units, cachemode,
+        rhs_list, prelude, ext::Set{Int}, alwaysstore::Bool
     )
     ctx = _CGFunction(typemax(Int), nothing)
     loops = Any[]
@@ -1016,8 +1068,8 @@ function _sc_build_gen(
         C = classes[it.class]
         push!(
             loops, _sc_emit_item!(
-                ctx, it, C, layouts[it.class], units[C.rep],
-                cachemode[it.class], S, rhs_list, prelude, ext,
+                ctx, it, C, layouts[it.class], holes[it.class], units[C.rep],
+                cachemode[it.class], rhs_list, prelude, ext,
                 alwaysstore
             )
         )
@@ -1097,30 +1149,42 @@ function _sc_program(
         end
     end
     S = _ScSigCtx(cache, Dict{Symbol, Int}(), IdDict{Any, Int}())
-    # An item's emitted size: the item emitted alone into a scratch function.
-    # A class past the budget is never emitted, and one that declines is
-    # found and dropped when its run is emitted, so both keep their estimate.
-    emitted(ci, stmts, cm) = begin
+    layouts = Vector{_ScLayout}(undef, length(classes))
+    holes = Vector{_ScItemHoles}(undef, length(classes))
+    function prepare!(ci, cm)
         C = classes[ci]
-        ok[ci] || return C.nodes
+        layouts[ci] = _sc_layout(C, cm, alwaysstore, ext)
+        holes[ci] = _sc_item_holes!(C, layouts[ci], units[C.rep], cm, S, rhs_list, prelude, ext)
+        return nothing
+    end
+    # Size a class in one scratch emission per mode and reuse the accepted
+    # layout and hole map for every item of that class.
+    function emitted(ci, cm)
+        ok[ci] || return nothing
+        C = classes[ci]
+        U = units[C.rep]
+        stmts = 1:(length(U.slots) + length(U.outs))
         try
-            _cg_expr_size(
-                _sc_emit_item!(
-                    _CGFunction(typemax(Int), nothing), _ScItem(ci, stmts, 0), C,
-                    _sc_layout(C, cm, alwaysstore, ext), units[C.rep], cm, S,
-                    rhs_list, prelude, ext, alwaysstore
-                )
+            prepare!(ci, cm)
+            ex = _sc_emit_item!(
+                _CGFunction(typemax(Int), nothing), _ScItem(ci, stmts, 0), C,
+                layouts[ci], holes[ci], U, cm, rhs_list, prelude, ext, alwaysstore;
+                measure = cm
             )
+            return cm ? ex : _cg_expr_size(ex)
         catch err
             err isa _Decline || rethrow()
-            C.nodes
+            ok[ci] = false
+            return nothing
         end
     end
     items, cachemode = _sc_items(classes, units, cap, emitted)
-    layouts = _ScLayout[
-        _sc_layout(C, cachemode[ci], alwaysstore, ext)
-            for (ci, C) in enumerate(classes)
-    ]
+    if cap <= 0
+        for ci in eachindex(classes)
+            ok[ci] || continue
+            prepare!(ci, false)
+        end
+    end
     # Pack items into generated functions of at most `cap` nodes (items keep
     # their order, which is the level order).
     gens = Any[]
@@ -1136,7 +1200,7 @@ function _sc_program(
                 try
                     push!(
                         gens, _sc_build_gen(
-                            run, classes, layouts, units, cachemode, S,
+                            run, classes, layouts, holes, units, cachemode,
                             rhs_list, prelude, ext, alwaysstore
                         )
                     )
@@ -1148,9 +1212,9 @@ function _sc_program(
                         try
                             _sc_emit_item!(
                                 _CGFunction(typemax(Int), nothing), it,
-                                classes[it.class], layouts[it.class],
+                                classes[it.class], layouts[it.class], holes[it.class],
                                 units[classes[it.class].rep],
-                                cachemode[it.class], S, rhs_list, prelude,
+                                cachemode[it.class], rhs_list, prelude,
                                 ext, alwaysstore
                             )
                             false

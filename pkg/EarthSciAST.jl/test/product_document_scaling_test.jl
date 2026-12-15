@@ -95,10 +95,7 @@ _pds_row(prob, name) = only(r for r in PDS.compiler_report(prob).rules if r.rule
         doc = _pds_cotangent_doc(N, 6, K)
         nat, calls, dn = _pds_build(doc, _pds_forcing(N), :native)
         _, _, di = _pds_build(doc, _pds_forcing(N), :interpreter)
-        # Bit for bit on the array state; the reduction contracts two indices,
-        # whose emitted nest need not add the cells in the walker's order.
-        @test count(dn .!== di) <= 1
-        @test dn ≈ di rtol = 1.0e-13
+        @test bitsame(dn, di)
         @test all(isfinite, dn)
         # The reduction is one run-time loop, not one term per grid point.
         @test _pds_row(nat, "M.s").tier === :scalar_loop_codegen
@@ -111,6 +108,28 @@ _pds_row(prob, name) = only(r for r in PDS.compiler_report(prob).rules if r.rule
     # Linear in the document: four times the cotangent's terms lowers at most
     # about four times the nodes.
     @test work[(8, 16)] <= 4.5 * work[(8, 4)]
+end
+
+@testset "clamped contraction keeps the flat reduction order" begin
+    doc = jdoc(
+        Dict(
+            "F" => _pds_fed(["x", "y"]),
+            "s" => Dict("type" => "unknown", "units" => "1", "default" => 0.0)
+        ),
+        [Dict("lhs" => jD("s"), "rhs" => jfaq(
+            jidx("F", jop("max", "i", 2), "j"), (), Dict("i" => [1, 4], "j" => [1, 2])
+        ))];
+        index_sets = Dict(
+            "x" => Dict("kind" => "interval", "size" => 4),
+            "y" => Dict("kind" => "interval", "size" => 2)
+        )
+    )
+    doc["data_sources"] = _pds_static()
+    forcing() = Dict{String, Any}("M.F" => [0.0 0.0; 0.0 0.0; 1e16 -1e16; 0.0 1.0])
+    nat, _, dn = _pds_build(doc, forcing(), :native)
+    _, _, di = _pds_build(doc, forcing(), :interpreter)
+    @test _pds_row(nat, "M.s").tier === :scalar_loop_codegen
+    @test only(dn) === only(di) === 1.0
 end
 
 # The overlap regrid of overlap_gate_live_forcing_test.jl (three source cells,
@@ -187,6 +206,23 @@ function _pds_regrid_chain_doc(depth::Int)
     )
     doc["data_sources"] = _pds_static()
     return doc
+end
+
+@testset "a geometry observed is evaluated only at its demanded cell" begin
+    doc = _pds_regrid_chain_doc(2)
+    model = doc["models"]["M"]
+    model["variables"]["C"] = Dict("type" => "unknown", "units" => "1", "shape" => ["tgt_cells"])
+    eqs = model["equations"]
+    pushfirst!(eqs, Dict("lhs" => "C", "rhs" => jconst([7.0, 11.0])))
+    g1 = only(eq for eq in eqs if eq["lhs"] == "G1")
+    g1["rhs"]["expr"] = jop("+", g1["rhs"]["expr"], jidx("C", jop("-", "j", 1)))
+    last(eqs)["rhs"] = jidx("G2", 2)
+    forcing() = Dict{String, Any}("M.F" => [1.0, 2.0, 3.0])
+    nat, _, dn = _pds_build(doc, forcing(), :native)
+    _, _, di = _pds_build(doc, forcing(), :interpreter)
+    @test bitsame(dn, di)
+    @test all(isfinite, dn)
+    @test nat.build.products.stats.n_mat_array_obs == 0
 end
 
 @testset "observeds downstream of a live-field regrid are filled, not spliced" begin

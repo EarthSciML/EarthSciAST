@@ -389,8 +389,11 @@ function _de_hostval(ctx::_DECtx, nd::_E._Node)::Float64
         spec = nd.payload::_E._ContractLoop
         body = nd.children[1]
         terms = Float64[]
-        for kk in spec.lo:spec.step:spec.hi
-            _de_set_counter!(ctx, spec.ref, kk)
+        refs = _E._contract_refs(spec)
+        for point in Iterators.product(_E._contract_ranges(spec)...)
+            for (ref, kk) in zip(refs, point)
+                _de_set_counter!(ctx, ref, kk)
+            end
             push!(terms, _de_hostval(ctx, body))
         end
         return _de_host_fold(ctx, nd.op, nd.literal, terms)

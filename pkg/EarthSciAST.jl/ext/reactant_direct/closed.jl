@@ -79,8 +79,11 @@ function _de_subrange_raw(ctx::_DECtx, nd::_E._Node, cached::F) where {F}
         nd.op === :+ || return nothing
         spec = nd.payload::_E._ContractLoop
         s = (nd.literal, nd.literal)
-        for kk in spec.lo:spec.step:spec.hi
-            _de_set_counter!(ctx, spec.ref, kk)
+        refs = _E._contract_refs(spec)
+        for point in Iterators.product(_E._contract_ranges(spec)...)
+            for (ref, kk) in zip(refs, point)
+                _de_set_counter!(ctx, ref, kk)
+            end
             r = _de_subrange(ctx, nd.children[1], cached)
             r === nothing && return nothing
             s = (s[1] + r[1], s[2] + r[2])
@@ -309,6 +312,7 @@ function _de_count_loop(ctx::_DECtx, nd::_E._Node)
     (nd.kind === _E._NK_CONTRACTION_LOOP && nd.op === :+ && nd.literal === 0.0) ||
         return nothing
     spec = nd.payload::_E._ContractLoop
+    isempty(spec.outer) || return nothing
     rng = spec.lo:spec.step:spec.hi
     length(rng) >= 2 || return nothing
     body = nd.children[1]

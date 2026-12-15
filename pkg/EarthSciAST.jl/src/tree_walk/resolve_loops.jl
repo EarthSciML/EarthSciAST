@@ -51,8 +51,8 @@ function _resolve_symbolic(
     return refs, resolved
 end
 
-# A uniform contraction as one run-time loop: a `__contract_loop` marker per
-# contracted index (lowered to `_NK_CONTRACTION_LOOP` by `_compile`) around the
+# A uniform contraction as one `__contract_loop` marker (lowered to
+# `_NK_CONTRACTION_LOOP` by `_compile`) around the
 # body resolved once with the indices symbolic, or the resolve's `_Decline`, on
 # which the caller unrolls. `rc.bound` and `rc.nest_loops` are the enclosing
 # symbolic resolve's, which the body may read (a reduction nested in the
@@ -61,25 +61,25 @@ function _try_build_contraction_loop(
         body::ASTExpr, contract_names::Vector{String},
         ranges::AbstractVector, oplus::String, zerobar::Float64, rc::_ResolveCtx
     )
+    any(isempty, ranges) && return NumExpr(zerobar)
     got = _resolve_symbolic(body, contract_names, rc)
     got isa _Decline && return got
     refs, resolved = got
-    oplus_sym = Symbol(oplus)
-    node::ASTExpr = resolved
     # `contract_names[1]` varies fastest in the unroll's `Iterators.product`
     # order, so it is the innermost loop and the fold order matches
     # `_combine_with_reducer`'s.
-    for d in eachindex(contract_names)
-        r = ranges[d]
-        node = OpExpr(
-            "__contract_loop", ASTExpr[node];
-            value = _Lowered(
-                _NK_CONTRACTION_LOOP, oplus_sym, zerobar,
-                _ContractLoop(refs[d], first(r), last(r), step(r))
-            )
+    r = first(ranges)
+    outer = _ContractAxis[
+        refs[d] => (first(ranges[d]):step(ranges[d]):last(ranges[d]))
+            for d in 2:length(ranges)
+    ]
+    return OpExpr(
+        "__contract_loop", ASTExpr[resolved];
+        value = _Lowered(
+            _NK_CONTRACTION_LOOP, Symbol(oplus), zerobar,
+            _ContractLoop(refs[1], first(r), last(r), step(r), outer)
         )
-    end
-    return node
+    )
 end
 
 # ── Whole-array contraction loop nest ────────────────
@@ -178,9 +178,7 @@ function _resolve_scalar_faq(faq_expr::OpExpr, rc::_ResolveCtx)
     # In the whole-array nest's term, a reduction over one constant range at
     # least the loop floor long stays a loop that reads the nest's counters. It
     # folds from 0̄, so its value is the unroll's bit for bit: the same terms in
-    # the same order, left to right from the same seed (esm-spec §4.3.1). Two or
-    # more contracted indices keep unrolling, since nested loops would group the
-    # sum by the outer index.
+    # the same order, left to right from the same seed (esm-spec §4.3.1).
     if rc.nest_loops && gates === nothing &&
             filt0 === nothing && length(contract_names) == 1 &&
             _is_numeric_reducer(oplus) &&

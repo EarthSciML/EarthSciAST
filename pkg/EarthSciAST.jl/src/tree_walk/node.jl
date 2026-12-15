@@ -169,17 +169,20 @@ struct _LiveGatherRef
     name::String            # its `pgather` registry name, for `E_TREEWALK_PGATHER_OOB`
 end
 
-# Payload of an `_NK_CONTRACTION_LOOP` node: a uniform reduction over
-# `lo:step:hi` with one compiled body, iterated at evaluation time, so the build
-# is O(1) in the reduction length. `ref` is the counter every `_NK_LOOPVAR` leaf
-# of the body reads. The fold's ⊕ is the node's `op`, seeded from 0̄ in its
-# `literal`, in the unroll's order (`_eval_contraction_loop`).
+# Payload of an `_NK_CONTRACTION_LOOP` node. The innermost counter `ref`
+# ranges over `lo:step:hi`; any outer counters are in fastest-first order.
+# One body reads all counters and folds into a single accumulator.
+const _ContractAxis = Pair{Base.RefValue{Int}, StepRange{Int, Int}}
 struct _ContractLoop
     ref::Base.RefValue{Int}
     lo::Int
     hi::Int
     step::Int
+    outer::Vector{_ContractAxis}
 end
+_ContractLoop(ref, lo, hi, step) = _ContractLoop(ref, lo, hi, step, _ContractAxis[])
+_contract_ranges(spec::_ContractLoop) = (spec.lo:spec.step:spec.hi, last.(spec.outer)...)
+_contract_refs(spec::_ContractLoop) = (spec.ref, first.(spec.outer)...)
 
 # A reduction over ONE contracted index whose bounds are themselves nodes,
 # evaluated on every call: a ragged range `[1, index(offsets, i)]` read inside an

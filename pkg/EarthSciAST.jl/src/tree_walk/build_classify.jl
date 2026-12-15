@@ -83,8 +83,8 @@ end
 #    buffer (the conservative-regrid output F_tgt = A_ij ⊗ F_src / A_j is the
 #    motivating case). The interpreter INLINES them into the array-state RHS
 #    that consumes them, so the build-time `index(faq,…)` reducer collapses
-#    `index(F_tgt, j)` to F_tgt's body; the compiled builds fill each into a
-#    per-call buffer instead (`_move_geometry_inline_vars!`). Empty
+#    `index(F_tgt, j)` to F_tgt's body; the compiled builds can fill eligible
+#    producers into per-call buffers (`_move_geometry_inline_vars!`). Empty
 #    (byte-identical) for files whose geometry outputs are all const-fed
 #    (they stay setup vars).
 # `has_setup_geometry` gates the setup-vars discovery / materialization.
@@ -149,8 +149,8 @@ function _discover_geometry_vars(
 end
 
 # ---- Stage: live-field geometry observeds → the materialized path ----
-# A live-field geometry observed (`inline_vars` above) is, in the compiled
-# builds, handed to the promoted-array-observed set, so it gets a buffer filled
+# Eligible live-field geometry observeds (`inline_vars` above) are handed to
+# the promoted-array-observed set in compiled builds, so each gets a buffer filled
 # once per right-hand-side call (`_collect_materialized_array_obs`) whose fill
 # compiles its definition on its own (live source gathers included), and its
 # readers gather that buffer.
@@ -182,17 +182,99 @@ _has_gated_aggregate(e::ASTExpr) = _any_subexpr(e) do x
     x isa OpExpr && (x.join !== nothing || x.join_gates !== nothing || x.filter !== nothing)
 end
 
+# Dense fills can visit cells skipped by every reader. Keep gathers from
+# bounds-checked arrays inline unless their subscripts are proved in bounds.
+# Track the ranges in scope, so a nested aggregate can shadow a counter.
+function _geometry_fill_range(r, index_sets, derived_extents)
+    if r isa AbstractVector && _is_const_int_range(r)
+        return _expand_int_range(r)
+    elseif r isa IndexSetRef && isempty(r.of) && index_sets !== nothing
+        dims = _declared_shape_extents([r.from], index_sets, derived_extents)
+        return dims === nothing ? nothing : (1:only(dims))
+    end
+    return nothing
+end
+
+function _geometry_fill_dims(rhs, index_sets, derived_extents)
+    rhs isa OpExpr && _is_faq_op(rhs.op) || return nothing
+    dims = Int[]
+    ranges = _ranges_dict(rhs)
+    for name in _output_idx_strings(rhs)
+        rng = _geometry_fill_range(get(ranges, name, nothing), index_sets, derived_extents)
+        rng === nothing && return nothing
+        push!(dims, length(rng))
+    end
+    return dims
+end
+
+function _geometry_fill_gathers_safe(
+        rhs, checked_dims, index_sets, derived_extents
+    )
+    function safe(e, spans, seen)
+        e isa OpExpr || return true
+        e in seen && return true
+        push!(seen, e)
+        if e.op == "index" && !isempty(e.args)
+            target = e.args[1]
+            if target isa VarExpr && haskey(checked_dims, target.name)
+                dims = checked_dims[target.name]
+                (dims !== nothing && length(dims) == length(e.args) - 1) || return false
+                for (a, n) in zip(@view(e.args[2:end]), dims)
+                    lo, hi = if a isa VarExpr
+                        get(spans, a.name, (0, 0))
+                    elseif a isa IntExpr || a isa NumExpr
+                        (a.value, a.value)
+                    else
+                        return false
+                    end
+                    (isinteger(lo) && isinteger(hi) && 1 <= lo <= hi <= n) || return false
+                end
+            elseif target isa OpExpr && _is_const_op(target)
+                return false
+            end
+        end
+        inner, inner_seen = spans, seen
+        if e.ranges !== nothing || e.output_idx !== nothing || e.int_var !== nothing
+            inner = copy(spans)
+            inner_seen = Base.IdSet{OpExpr}()
+            for name in _bound_symbols(e)
+                delete!(inner, name)
+            end
+            for (name, r) in _ranges_dict(e)
+                rng = _geometry_fill_range(r, index_sets, derived_extents)
+                (rng === nothing || isempty(rng)) || (inner[name] = extrema(rng))
+            end
+        end
+        children_safe = true
+        _foreach_child_field(e) do c, field, _
+            children_safe || return
+            in_scope = field in (:expr_body, :filter, :values) ||
+                (field === :args && e.int_var !== nothing)
+            children_safe = safe(c, in_scope ? inner : spans, in_scope ? inner_seen : seen)
+        end
+        return children_safe
+    end
+    return safe(rhs, Dict{String, Tuple{Int, Int}}(), Base.IdSet{OpExpr}())
+end
+
 function _move_geometry_inline_vars!(
         geom_inline_vars::Set{String}, array_inline_vars::Set{String},
-        equations::Vector{Equation}
+        graph::_DefGraph, checked_dims, index_sets, derived_extents
     )
     gated = Set{String}()
     (isempty(geom_inline_vars) || _array_obs_inline_forced()) && return gated
-    for eq in equations
-        eq.lhs isa VarExpr || continue
-        name = (eq.lhs::VarExpr).name
-        name in geom_inline_vars || continue
-        _has_gated_aggregate(eq.rhs) && push!(gated, name)
+    unsafe = Set{String}(
+        name for (name, rhs) in graph.defs
+            if !haskey(checked_dims, name) &&
+                !_geometry_fill_gathers_safe(rhs, checked_dims, index_sets, derived_extents)
+    )
+    blocked = union!(unsafe, _readers_of(graph, unsafe))
+    for name in collect(geom_inline_vars)
+        if _has_gated_aggregate(graph.defs[name])
+            push!(gated, name)
+        elseif name in blocked
+            continue
+        end
         delete!(geom_inline_vars, name)
         push!(array_inline_vars, name)
     end

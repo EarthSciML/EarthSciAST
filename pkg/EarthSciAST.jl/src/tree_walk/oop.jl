@@ -92,6 +92,11 @@
 # read-after-write.
 _oop_batch_enabled() = !_oop_merge_disabled()
 
+struct _OopBatchLoop
+    ranges::Vector{StepRange{Int, Int}}
+    refs::Vector{Vector{Base.RefValue{Int}}}  # per axis, one counter per lane
+end
+
 # One position of a lane-batched tree. `kind` mirrors the `_NK_*` of every
 # lane's node at this position; which fields are live depends on it:
 #   _NK_LITERAL       shared `literal`, or per-lane `lanes_f`
@@ -103,8 +108,8 @@ _oop_batch_enabled() = !_oop_merge_disabled()
 #                     arithmetic — `_index_int` — so this is host work; the
 #                     state read is still one whole-array gather)
 #   _NK_LOOPVAR       `refs`: each lane's counter Ref (values read per lane)
-#   _NK_CONTRACTION_LOOP  shared `op`/`literal`/`lo:step:hi`; `refs` all lanes'
-#                     counters; `children[1]` the batched body
+#   _NK_CONTRACTION_LOOP  shared `op`/`literal`; `payload` holds the loop axes
+#                     and counters; `children[1]` the batched body
 #   _NK_CONTRACTION   shared `op`/`literal`; batched children
 #   _NK_OP            shared `op` and `payload`; batched children
 struct _OopBatchNode
@@ -118,9 +123,6 @@ struct _OopBatchNode
     slots::Vector{Int}
     nodes::Vector{_Node}
     refs::Vector{Base.RefValue{Int}}
-    lo::Int
-    hi::Int
-    step::Int
     children::Vector{_OopBatchNode}
 end
 function _mkbatch(;
@@ -129,12 +131,11 @@ function _mkbatch(;
         lanes_f::Vector{Float64} = Float64[], slots::Vector{Int} = Int[],
         nodes::Vector{_Node} = _Node[],
         refs::Vector{Base.RefValue{Int}} = Base.RefValue{Int}[],
-        lo::Int = 0, hi::Int = 0, step::Int = 1,
         children::Vector{_OopBatchNode} = _OopBatchNode[]
     )
     return _OopBatchNode(
         kind, op, literal, idx, sym, payload, lanes_f, slots,
-        nodes, refs, lo, hi, step, children
+        nodes, refs, children
     )
 end
 
@@ -187,10 +188,7 @@ function _oop_batch_sig!(io::IO, n::_Node, fixed_lit::Bool)::Bool
         print(io, "lv")
     elseif k === _NK_CONTRACTION_LOOP
         spec = n.payload::_ContractLoop
-        print(
-            io, "cl(", n.op, ",", n.literal, ",", spec.lo, ":", spec.step,
-            ":", spec.hi, "){"
-        )
+        print(io, "cl(", n.op, ",", n.literal, ",", _contract_ranges(spec), "){")
         _oop_batch_sig!(io, n.children[1], false) || return false
         print(io, "}")
     elseif k === _NK_CONTRACTION
@@ -271,21 +269,24 @@ function _oop_batch_lower(nodes::Vector{_Node})::Union{Nothing, _OopBatchNode}
             refs = Base.RefValue{Int}[nd.payload::Base.RefValue{Int} for nd in nodes]
         )
     elseif k === _NK_CONTRACTION_LOOP
-        spec = n1.payload::_ContractLoop
+        ranges = _contract_ranges(n1.payload::_ContractLoop)
+        refs = [Base.RefValue{Int}[] for _ in ranges]
         for nd in nodes
             sp = nd.payload::_ContractLoop
             (
                 nd.op === n1.op && isequal(nd.literal, n1.literal) &&
-                    sp.lo == spec.lo && sp.hi == spec.hi && sp.step == spec.step &&
+                    _contract_ranges(sp) == ranges &&
                     length(nd.children) == 1
             ) || return nothing
+            for (axis, ref) in zip(refs, _contract_refs(sp))
+                push!(axis, ref)
+            end
         end
         body = _oop_batch_lower(_Node[nd.children[1] for nd in nodes])
         body === nothing && return nothing
         return _mkbatch(
             kind = k, op = n1.op, literal = n1.literal,
-            refs = Base.RefValue{Int}[(nd.payload::_ContractLoop).ref for nd in nodes],
-            lo = spec.lo, hi = spec.hi, step = spec.step,
+            payload = _OopBatchLoop(collect(ranges), refs),
             children = _OopBatchNode[body]
         )
     elseif k === _NK_CONTRACTION || k === _NK_OP

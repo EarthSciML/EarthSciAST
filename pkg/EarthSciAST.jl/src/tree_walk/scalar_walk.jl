@@ -202,9 +202,8 @@ end
 # yields term(k); folds with ⊕ seeded from 0̄ (`n.literal`). The iteration order is
 # `_expand_int_range`'s order — the SAME order the unroll path (`_foreach_aggregate_term`
 # → `_combine_with_reducer`) accumulates in, from the same 0̄ seed (esm-spec §4.3.1) —
-# so a single-index loop is bit-identical to the unrolled fold. Nested loops
-# (multi-index) group the sum by the outer index, a
-# reassociation within ~length·eps of the flat unroll. Zero per-call allocation: the
+# so the loop is bit-identical to the unrolled fold. For a single index, zero
+# per-call allocation: the
 # ref is built once at compile time; the fold is stack-only and type-stable in `T`.
 #
 # The seed enters the first step as the node's `Float64`, not converted to `T`,
@@ -217,6 +216,17 @@ function _eval_contraction_loop(n::_Node, u, p, t, ::Type{T}) where {T}
     ref = spec.ref
     body = @inbounds n.children[1]
     op = n.op
+    if !isempty(spec.outer)
+        refs = _contract_refs(spec)
+        acc = n.literal
+        for point in Iterators.product(_contract_ranges(spec)...)
+            for (ref, k) in zip(refs, point)
+                ref[] = k
+            end
+            acc = T(_oplus_numeric(op, acc, _eval_node(body, u, p, t, T)))
+        end
+        return T(acc)
+    end
     rng = spec.lo:spec.step:spec.hi
     isempty(rng) && return T(n.literal)
     ref[] = first(rng)

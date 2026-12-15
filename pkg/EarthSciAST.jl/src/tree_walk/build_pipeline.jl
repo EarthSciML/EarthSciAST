@@ -114,10 +114,6 @@ function _build_lower_and_classify(
             union!(geo.setup_vars, const_mat_vars)
         end
     end
-    gated_geom_vars = _move_geometry_inline_vars!(
-        geom_inline_vars, array_inline_vars, equations
-    )
-
     # ---- const-op array observeds (in-file polygon rings / source fields) ----
     const_obs_vars, const_obs_arrays = _collect_const_obs_arrays(
         model,
@@ -129,6 +125,21 @@ function _build_lower_and_classify(
         const_obs_arrays, const_obs_vars, model, equations;
         const_arrays = const_arrays, geom_setup_vars = geo.setup_vars,
         geom_inline_vars = geom_inline_vars, array_inline_vars = array_inline_vars
+    )
+
+    checked_dims = Dict{String, Union{Nothing, Tuple{Vararg{Int}}, Vector{Int}}}()
+    if !isempty(geom_inline_vars) && !_array_obs_inline_forced()
+        for arrays in (const_arrays, const_obs_arrays, param_arrays), (name, arr) in arrays
+            arr isa AbstractArray || continue
+            checked_dims[String(name)] = size(arr)
+        end
+        for name in union(geo.setup_vars, discrete_vars)
+            haskey(checked_dims, name) && continue
+            checked_dims[name] = _geometry_fill_dims(graph.defs[name], index_sets, derived_extents)
+        end
+    end
+    gated_geom_vars = _move_geometry_inline_vars!(
+        geom_inline_vars, array_inline_vars, graph, checked_dims, index_sets, derived_extents
     )
 
     # ---- Factored array observeds (buffer-materialized, per RHS call) ----

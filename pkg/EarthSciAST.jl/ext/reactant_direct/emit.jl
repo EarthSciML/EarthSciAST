@@ -265,8 +265,11 @@ function _de_contraction_loop(ctx::_DECtx, fr::_DEFrame, nd::_E._Node)::_DEVal
     body = nd.children[1]
     terms = _DEVal[]
     bodyfr = _de_unmemoized(fr)              # the counter changes per iteration
-    for kk in spec.lo:spec.step:spec.hi
-        _de_set_counter!(ctx, spec.ref, kk)
+    refs = _E._contract_refs(spec)
+    for point in Iterators.product(_E._contract_ranges(spec)...)
+        for (ref, kk) in zip(refs, point)
+            _de_set_counter!(ctx, ref, kk)
+        end
         push!(terms, _de_walk(ctx, bodyfr, body))
     end
     return _de_fold_terms(ctx, nd.op, nd.literal, terms)

@@ -268,10 +268,11 @@ end
 
     @testset "a unit past the node cap is split, slots through the cache" begin
         withenv("ESS_CODEGEN_FN_NODE_CAP" => "12") do
-            bn = _scg_build(_scg_model(3))
+            bn, counts = ESM.Internal.counting(() -> _scg_build(_scg_model(3)))
             bi = _scg_build(_scg_model(3); compiler = :interpreter)
             @test _scg_tiers(bn.report) == Dict(:scalar_codegen => 10)
             @test length(bn.f!.state.scalars.dynp.gens) > 1
+            @test counts[:sc_layout] <= 2 * counts[:sc_class]
             @test _scg_agree(bn, bi)
             u = _scg_probe(length(bn.u0), 7)
             J(f!, p) = ForwardDiff.jacobian(

@@ -223,7 +223,7 @@ function _cg_emit(ctx::_CGFunction, kc::_CGScalarCtx, nd::_Node)
         for c in ch
             push!(exprs, _cg_emit(ctx, kc, c))
         end
-        return _cg_foldl(fnsym, exprs)
+        return _cg_foldl(ctx, fnsym, exprs)
     elseif k === _NK_RAGGED_LOOP
         return _cg_ragged_loop(ctx, kc, nd)
     elseif k === _NK_CALL
@@ -483,13 +483,14 @@ function _cg_share_key!(
         d === nothing ? (k, :free, _cg_share_obj!(K, nd.payload)) : (k, :at, length(env) - d)
     elseif k === _NK_CONTRACTION_LOOP
         spec = nd.payload::_ContractLoop
-        push!(env, spec.ref)
+        nenv = length(env)
+        append!(env, _contract_refs(spec))
         b = try
             _cg_share_key!(K, kc, nd.children[1], env)
         finally
-            pop!(env)
+            resize!(env, nenv)
         end
-        (k, nd.op, reinterpret(UInt64, nd.literal), spec.lo, spec.step, spec.hi, b)
+        (k, nd.op, reinterpret(UInt64, nd.literal), _contract_ranges(spec), b)
     else
         leaf = _cg_share_leaf(K, kc, nd)
         if leaf === nothing
@@ -661,27 +662,44 @@ _cg_oplus_fn(op::Symbol) = _reducer_fnsym(op)
 function _cg_contraction_loop(ctx::_CGFunction, kc, nd::_Node, lo, st, hi; span = nothing)
     spec = nd.payload::_ContractLoop
     haskey(kc.loops, spec.ref) && _decline(:loop_reentered, "a contraction loop")
-    if _compiler_plan_now().count_fold
+    if isempty(spec.outer) && _compiler_plan_now().count_fold
         cnt = _cg_count_loop(ctx, kc, nd, lo, st, hi, span)
         cnt === nothing || return cnt
     end
     fnsym = _cg_oplus_fn(nd.op)
     kv = _cg_name(ctx, "lk")
     acc = _cg_name(ctx, "lacc")
+    any(axis -> haskey(kc.loops, first(axis)), spec.outer) &&
+        _decline(:loop_reentered, "a contraction loop")
+    outer = Symbol[_cg_name(ctx, "lk") for _ in spec.outer]
     kc.loops[spec.ref] = kv
     span === nothing || (kc.spans[spec.ref] = span)
+    for ((ref, rng), v) in zip(spec.outer, outer)
+        kc.loops[ref] = v
+        span === nothing || (kc.spans[ref] = extrema(rng))
+    end
     term = try
         _cg_emit_region(ctx, kc, nd.children[1])
     finally
         delete!(kc.loops, spec.ref)
         span === nothing || delete!(kc.spans, spec.ref)
+        for (ref, _) in spec.outer
+            delete!(kc.loops, ref)
+            span === nothing || delete!(kc.spans, ref)
+        end
+    end
+    loop = :(for $kv in $lo:$st:$hi
+        $acc = $fnsym($acc, $term)
+    end)
+    for ((_, rng), v) in zip(spec.outer, outer)
+        loop = :(for $v in $(first(rng)):$(step(rng)):$(last(rng))
+            $loop
+        end)
     end
     return quote
         let
             local $acc = $(nd.literal)
-            for $kv in $lo:$st:$hi
-                $acc = $fnsym($acc, $term)
-            end
+            $loop
             $acc
         end
     end
@@ -946,7 +964,7 @@ function _cg_const_gather(ctx::_CGFunction, kc, nd::_Node)
     end
     return Expr(
         :let, Expr(:block, binds...),
-        Expr(:block, :($cgv.flat[$(_cg_foldl(:+, off))]))
+        Expr(:block, :($cgv.flat[$(_cg_foldl(ctx, :+, off))]))
     )
 end
 
@@ -991,9 +1009,15 @@ function _cg_int_span(kc, nd::_Node, inner = nothing)
         isempty(rng) && return (0, 0)
         env = inner === nothing ? IdDict{Any, Tuple{Int, Int}}() : copy(inner)
         env[spec.ref] = extrema((first(rng), last(rng)))
+        n = length(rng)
+        for (ref, axis) in spec.outer
+            isempty(axis) && return (0, 0)
+            length(axis) <= div(_CG_SPAN_MAX, n) || return nothing
+            n *= length(axis)
+            env[ref] = extrema(axis)
+        end
         b = _cg_int_span(kc, nd.children[1], env)
         b === nothing && return nothing
-        n = length(rng)
         max(abs(b[1]), abs(b[2])) <= div(_CG_SPAN_MAX, n) || return nothing
         (n * b[1], n * b[2])
     elseif k === _NK_OP
@@ -1157,12 +1181,12 @@ function _cg_state_gather_dim(
             return _cg_uread(
                 side, :(
                     $(_cg_geo!(ctx, sg.run_base, (sg.slot_flat, :run))) +
-                        $(_cg_foldl(:+, off))
+                        $(_cg_foldl(ctx, :+, off))
                 )
             )
         end
         side = _cg_slot_side(ctx.space.nst, _cg_table_extent(ctx, sg.slot_flat)...)
-        return _cg_uread(side, :($sgv.slot_flat[$(_cg_foldl(:+, off)) + 1]))
+        return _cg_uread(side, :($sgv.slot_flat[$(_cg_foldl(ctx, :+, off)) + 1]))
     end
     sd = _cg_name(ctx, "sgs")
     lo = _cg_geo!(ctx, sg.lo[d], (sg.lo, d))

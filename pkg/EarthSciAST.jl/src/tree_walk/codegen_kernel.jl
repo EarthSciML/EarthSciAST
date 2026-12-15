@@ -817,14 +817,14 @@ end
 # some 10^4 calls deep exhausts it ("out of gc handles"). The operations, their
 # operands and their order are the same, so are the values.
 const _CG_FOLD_NEST_MAX = 64
-function _cg_foldl(fnsym::Symbol, exprs::Vector{Any})
+function _cg_foldl(ctx::_CGFunction, fnsym::Symbol, exprs::Vector{Any})
     n = length(exprs)
     acc = exprs[1]
     if n > _CG_FOLD_NEST_MAX
         # One statement per run of `_CG_FOLD_NEST_MAX` terms, each a nested
         # chain on the running value: the depth stays bounded, and each run is
         # a value a split helper can compute (`_cg_partition!`).
-        v = :_cgfacc
+        v = _cg_name(ctx, "facc")
         stmts = Any[]
         a = 1
         while a <= n
@@ -905,7 +905,7 @@ function _cg_emit(ctx::_CGFunction, kc::_CGKernCtx, nd::_Node)
         end
         op = nd.op
         fnsym = _reducer_fnsym(op)
-        return _cg_foldl(fnsym, exprs)
+        return _cg_foldl(ctx, fnsym, exprs)
     elseif k === _NK_CALL
         return _cg_emit_call(ctx, kc, nd)
     elseif k === _NK_OP
@@ -1110,7 +1110,7 @@ function _cg_arg_gather(ctx::_CGFunction, kc::_CGCallCtx, nd::_Node)
         # A block array: its layout is the target's, its base the argument.
         sg = ref.target.blocks[ref.j]::_StateGather
         bs = kc.args[ref.target.baseidx[ref.j]]
-        off = _cg_foldl(:+, Any[:(unsafe_trunc(Int, $bs)), (:(($(subs[d]) - $(sg.lo[d])) * $(sg.strides[d])) for d in eachindex(ch))...])
+        off = _cg_foldl(ctx, :+, Any[:(unsafe_trunc(Int, $bs)), (:(($(subs[d]) - $(sg.lo[d])) * $(sg.strides[d])) for d in eachindex(ch))...])
         inner = :(@inbounds u[$off])
         for d in reverse(eachindex(ch))
             se = d == 1 ? _cg_emit(ctx, kc, ch[d]) : _cg_emit_region(ctx, kc, ch[d])
@@ -1122,7 +1122,7 @@ function _cg_arg_gather(ctx::_CGFunction, kc::_CGCallCtx, nd::_Node)
         return inner
     end
     if kind === :state
-        off = _cg_foldl(:+, Any[0, (:(($(subs[d]) - $A.lo[$d]) * $A.strides[$d]) for d in eachindex(ch))...])
+        off = _cg_foldl(ctx, :+, Any[0, (:(($(subs[d]) - $A.lo[$d]) * $A.strides[$d]) for d in eachindex(ch))...])
         inner = :(@inbounds u[_sg_slot($A, $off)])
         for d in reverse(eachindex(ch))
             se = d == 1 ? _cg_emit(ctx, kc, ch[d]) : _cg_emit_region(ctx, kc, ch[d])
@@ -1148,7 +1148,7 @@ function _cg_arg_gather(ctx::_CGFunction, kc::_CGCallCtx, nd::_Node)
                 :($(subs[d]) = _const_gather_sub($A, $d, _runtime_sub($se)))
         )
     end
-    off = _cg_foldl(:+, Any[1, (:(($(subs[d]) - 1) * $A.strides[$d]) for d in eachindex(ch))...])
+    off = _cg_foldl(ctx, :+, Any[1, (:(($(subs[d]) - 1) * $A.strides[$d]) for d in eachindex(ch))...])
     return Expr(:let, Expr(:block, binds...), Expr(:block, :(@inbounds $A.flat[$off])))
 end
 
@@ -1172,7 +1172,7 @@ function _cg_call_const_gather(ctx::_CGFunction, kc::_CGCallCtx, nd::_Node)
                 :($(subs[d]) = _const_gather_sub($A, $d, _runtime_sub($se)))
         )
     end
-    off = _cg_foldl(:+, Any[1, (:(($(subs[d]) - 1) * $A.strides[$d]) for d in eachindex(ch))...])
+    off = _cg_foldl(ctx, :+, Any[1, (:(($(subs[d]) - 1) * $A.strides[$d]) for d in eachindex(ch))...])
     return Expr(:let, Expr(:block, binds...), Expr(:block, :(@inbounds $A.flat[$off])))
 end
 
@@ -1343,14 +1343,14 @@ const _CG_INSTANCE_INLINE_MAX_NODES = 2000
 # computes what the walkers compute. `operands` holds one expression per operand,
 # with every conditionally evaluated operand (`_op_arg_conditional`) already
 # wrapped as a region of its own by the caller.
-function _op_expr(s::_OpSpec, operands::Vector{Any})
+function _op_expr(ctx::_CGFunction, s::_OpSpec, operands::Vector{Any})
     sh = s.shape
     n = length(operands)
     if sh === :fold
         n == 1 && return operands[1]
-        return _cg_foldl(_op_fnsym(s), operands)
+        return _cg_foldl(ctx, _op_fnsym(s), operands)
     elseif sh === :minmax
-        return _cg_foldl(_op_fnsym(s), operands)
+        return _cg_foldl(ctx, _op_fnsym(s), operands)
     elseif sh === :minus
         n == 1 && return :(-$(operands[1]))
         return :($(operands[1]) - $(operands[2]))
@@ -1394,7 +1394,7 @@ function _cg_emit_op(ctx::_CGFunction, kc, nd::_Node)
         _op_arg_conditional(op, j) ? _cg_emit_region(ctx, kc, c) : _cg_emit(ctx, kc, c)
             for (j, c) in enumerate(ch)
     ]
-    return _op_expr(s, operands)
+    return _op_expr(ctx, s, operands)
 end
 
 # ---- Invariant tier → prologue locals (mirrors `_fill_invariant!`) ----------
@@ -1727,13 +1727,20 @@ function _cg_chunk_recipes!(ctx::_CGFunction, stmts::Vector{Any}, nreads::Int, v
     push!(groups, lo:length(rec))
     length(groups) < 2 && return stmts
     _tally_cascade!(:cg_recipe_chunked)
-    # Names read after each group: by later statements, and by the cell's value.
-    later = Vector{Set{Symbol}}(undef, length(groups))
-    after = _cg_collect_syms!(Set{Symbol}(), val)
+    # Keep only the last consuming group for each recipe local. Treat the
+    # final cell value as a consumer after all the groups.
+    last_use = Dict{Symbol, Int}((_cg_local_lhs(st)::Symbol) => 0 for st in rec)
+    used = Set{Symbol}()
+    function record_uses!(ex, g)
+        empty!(used)
+        for s in _cg_collect_syms!(used, ex)
+            haskey(last_use, s) && last_use[s] == 0 && (last_use[s] = g)
+        end
+    end
+    record_uses!(val, length(groups) + 1)
     for g in length(groups):-1:1
-        later[g] = copy(after)
         for st in @view rec[groups[g]]
-            _cg_collect_syms!(after, st)
+            record_uses!(st.args[1].args[2], g)
         end
     end
     out = Any[@view(stmts[1:nreads])...]
@@ -1741,8 +1748,8 @@ function _cg_chunk_recipes!(ctx::_CGFunction, stmts::Vector{Any}, nreads::Int, v
         grp = rec[r]
         outs = Symbol[]
         for st in grp
-            l = _cg_local_lhs(st)
-            l !== nothing && l in later[g] && push!(outs, l)
+            l = _cg_local_lhs(st)::Symbol
+            last_use[l] > g && push!(outs, l)
         end
         call = _cg_spill!(ctx, Expr(:block, grp..., _cg_nested_tuple(outs)))
         isempty(outs) && continue
@@ -2659,7 +2666,11 @@ function _node_loop_reach(nd::_Node)
         end
         return r
     elseif nd.kind === _NK_CONTRACTION_LOOP && pl isa _ContractLoop
-        return max(length(pl.lo:pl.step:pl.hi), 1)
+        r = max(length(pl.lo:pl.step:pl.hi), 1)
+        for (_, axis) in pl.outer
+            r = Base.Checked.checked_mul(r, max(length(axis), 1))
+        end
+        return r
     elseif nd.kind === _NK_RAGGED_LOOP && pl isa _RaggedLoop
         return pl.reach
     end
@@ -3286,19 +3297,17 @@ end
 # binding with it, and the call site does not have that name in scope.
 function _cg_collect_bound!(acc::Set{Symbol}, ex)
     ex isa Expr || return acc
-    if ex.head === :(=) || ex.head === :local || ex.head === :global
+    if ex.head === :(=)
+        lhs = ex.args[1]
+        lhs isa Symbol && push!(acc, lhs)
+    elseif ex.head === :local || ex.head === :global
         for a in ex.args
-            if a isa Symbol
-                push!(acc, a)
-            elseif a isa Expr && a.head === :(=) && a.args[1] isa Symbol
-                push!(acc, a.args[1])
-            end
+            a isa Symbol && push!(acc, a)
         end
-    elseif ex.head === :for || ex.head === :while
-        # `for v in range` / a `while`'s loop spec binds its target(s).
-        spec = ex.args[1]
-        if spec isa Expr && spec.head === :(=) && spec.args[1] isa Symbol
-            push!(acc, spec.args[1])
+    elseif ex.head === :let
+        bindings = ex.args[1]
+        for a in (bindings isa Expr && bindings.head === :block ? bindings.args : (bindings,))
+            a isa Symbol && push!(acc, a)
         end
     end
     for a in ex.args
@@ -3306,6 +3315,9 @@ function _cg_collect_bound!(acc::Set{Symbol}, ex)
     end
     return acc
 end
+
+_cg_free_syms(ex) =
+    setdiff!(_cg_collect_syms!(Set{Symbol}(), ex), _cg_collect_bound!(Set{Symbol}(), ex))
 
 # An outer-scope local the emitter minted (coords, tabs, cellsyms, invsyms) —
 # every such name is `_cg…` EXCEPT the value-type `_cgT` (recomputed inside each
@@ -3331,16 +3343,14 @@ _cg_is_passable(s::Symbol) =
 # helper's top.
 const _CG_SPILL_MAX_PARAMS = 64
 function _cg_spill!(ctx::_CGFunction, sub)
-    syms = Set{Symbol}()
-    _cg_collect_syms!(syms, sub)                     # `_cggrpG` containers + coords + child calls
-    bound = _cg_collect_bound!(Set{Symbol}(), sub)   # names the helper binds itself
+    syms = _cg_free_syms(sub)
     made = Symbol[]
-    let todo = Symbol[s for s in syms if haskey(ctx.remat, s) && !(s in bound)]
+    let todo = Symbol[s for s in syms if haskey(ctx.remat, s)]
         seen = Set{Symbol}(todo)
         while !isempty(todo)
             r = pop!(todo)
             push!(made, r)
-            for s in _cg_collect_syms!(Set{Symbol}(), ctx.remat[r][2])
+            for s in _cg_free_syms(ctx.remat[r][2])
                 push!(syms, s)
                 if haskey(ctx.remat, s) && !(s in seen)
                     push!(seen, s)
@@ -3350,7 +3360,7 @@ function _cg_spill!(ctx::_CGFunction, sub)
         end
     end
     sort!(made; by = r -> ctx.remat[r][1])
-    extra = sort!([s for s in syms if _cg_is_passable(s) && !(s in bound) && !haskey(ctx.remat, s)])
+    extra = sort!([s for s in syms if _cg_is_passable(s) && !haskey(ctx.remat, s)])
     packed = length(extra) > _CG_SPILL_MAX_PARAMS
     params = packed ? Symbol[:u, :p, :t, :_cgargs] : Symbol[:u, :p, :t, extra...]
     args = packed ? Any[:u, :p, :t, _cg_nested_tuple(extra)] : params
