@@ -82,3 +82,18 @@ def test_codegen_does_not_raise_on_valid_model():
     """Both generators return non-empty strings without raising."""
     assert to_julia_code(MODEL_DICT).strip()
     assert to_python_code(MODEL_DICT).strip()
+
+
+def test_codegen_parenthesizes_nested_infix_operands():
+    """The printed code keeps the tree's grouping (esm-spec §4.2): a nested
+    `+` is its own sum, not part of a left fold, and a sum under `*` binds
+    before the product."""
+    from earthsci_ast.codegen import _format_expr
+
+    nested = {"op": "+", "args": ["a", {"op": "+", "args": ["b", "c"]}]}
+    scaled = {"op": "*", "args": ["a", {"op": "+", "args": ["b", "c"]}]}
+    flat = {"op": "+", "args": ["a", "b", "c"]}
+    for target in ("julia", "python"):
+        assert _format_expr(nested, target) == "a + (b + c)"
+        assert _format_expr(scaled, target) == "a * (b + c)"
+        assert _format_expr(flat, target) == "a + b + c"

@@ -271,13 +271,42 @@ _read_json_document(json_string::AbstractString) = _wire_document(_parse_json_te
 
 # `JSON3.read`, with a malformed document reported as a `ParseError`.
 function _parse_json_text(json_string::AbstractString)
-    return try
+    parsed = try
         JSON3.read(json_string)
     catch e
         _is_resource_error(e) && rethrow()
         msg = hasfield(typeof(e), :msg) ? e.msg : sprint(showerror, e)
         throw(ParseError("Invalid JSON: $(msg)", e))
     end
+    zeros = _json_negative_zeros(json_string)
+    return zeros === nothing ? parsed : _wire_carrier(parsed, zeros)
+end
+
+# A nonzero mantissa can round to zero only if its first significant digit,
+# after adjusting for the exponent, is at decimal place 324 or later. With a
+# negative exponent smaller than 100 this requires at least 224 leading
+# fractional zeros. Also track -0, which JSON3 can infer as a float in arrays.
+const _JSON_ZERO_CANDIDATE = r"""
+-0(?:[eE]|\.0++(?=[eE\s,}\]]|$)|\.0{323}|\.0{224}[0-9]*+[eE]-|(?=[\s,}\]]|$))
+| -[0-9]++(?:\.[0-9]++)?[eE]-0*+[1-9][0-9]{2}
+"""x
+# Skip quoted strings so digits in keys and values never affect numeric ordinals.
+const _JSON_NUMBER_TOKEN = r"\x22(?:[^\x22\\]++|\\.)*+\x22(*SKIP)(*F)|[+-]?[0-9]++(?:\.[0-9]*+)?(?:[eE][+-]?[0-9]++)?"
+
+function _json_negative_zeros(text::AbstractString)
+    occursin(_JSON_ZERO_CANDIDATE, text) || return nothing
+    zeros = Dict{Int, Union{Int64, Float64}}()
+    for (i, token) in enumerate(eachmatch(_JSON_NUMBER_TOKEN, text))
+        s = token.match
+        startswith(s, '-') || continue
+        occursin(_JSON_ZERO_CANDIDATE, s) || continue
+        if s == "-0"
+            zeros[i] = Int64(0)
+        elseif isequal(JSON3.read(IOBuffer(s); numbertype = Float64), -0.0)
+            zeros[i] = -0.0
+        end
+    end
+    return isempty(zeros) ? nothing : _JSONNegativeZeros(zeros, 0)
 end
 
 """
@@ -301,7 +330,7 @@ function _parse_document_text(text::AbstractString, location::AbstractString)
 end
 
 """
-    _wire_document(parsed) -> post-wire document
+    _wire_document(doc) -> post-wire document
 
 A parsed JSON value in the post-wire carrier (`_to_ordered`: order-preserving,
 string-keyed native tree) with its expression-node `op` spellings settled
@@ -309,9 +338,17 @@ string-keyed native tree) with its expression-node `op` spellings settled
 root, a mounted document, a template library, a coupling library — so a removed
 op cannot slip in through a reference.
 """
-function _wire_document(parsed)
-    doc = try
-        _to_ordered(parsed)
+_wire_document(parsed::Union{JSON3.Object, JSON3.Array}) = _wire_document(_wire_carrier(parsed))
+
+# Markdown, Typst, and JSON with restored zeros already supplied a fresh native tree.
+function _wire_document(doc)
+    _prepare_document_ops!(doc)
+    return doc
+end
+
+function _wire_carrier(parsed, zeros = nothing)
+    return try
+        zeros === nothing ? _to_ordered(parsed) : _json3_to_ordered(parsed, zeros)
     catch e
         # JSON3 interns object keys as `Symbol`s, and a `Symbol` cannot hold a
         # NUL, so a key carrying one fails here, before the schema's
@@ -325,8 +362,6 @@ function _wire_document(parsed)
         )
         throw(SchemaValidationError(_format_schema_errors([err]), [err]))
     end
-    _prepare_document_ops!(doc)
-    return doc
 end
 
 """

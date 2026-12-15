@@ -216,12 +216,6 @@ type IdxMap = HashMap<String, i64, FxBuildHasher>;
 /// there (a shallow clone of the small FAQ/coordinate input maps).
 pub(crate) type ArrMap = HashMap<String, ArrayD<f64>, FxBuildHasher>;
 
-/// Stack-inlined operand buffer for the per-node scalar evaluator. An operator's
-/// arity is ≤ 4 in practice (most are binary), so evaluating `node.args` into
-/// this never touches the heap — removing the per-node `Vec<Value>` temporary
-/// that dominated allocation in the per-cell interpreter profile.
-type ValVec = SmallVec<[Value; 4]>;
-
 // ============================================================================
 // Value type: scalar or dynamic-rank ndarray.
 // ============================================================================

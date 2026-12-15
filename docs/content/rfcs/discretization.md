@@ -614,10 +614,14 @@ bindings read the same `.esm` file.
 
 ### 5.4 Canonical AST form (normative, new; resolves C3)
 
-Every binding must apply the following canonicalization to every AST subtree
-produced by the rule engine (and to every `.esm` expression at load time
-when the file declares `spec.canonical_form_applied: true`). Two ASTs are
-equal iff their canonical forms are JSON-equal.
+The canonical form below is how bindings compare and hash expressions: two
+ASTs are equal iff their canonical forms are JSON-equal, and every binding
+must produce the same canonical form. It is a key, not a rewrite. Its
+ordering (§5.4.2), flattening (§5.4.3) and identity folds (§5.4.4) change
+the value of a binary64 evaluation, so a binding never evaluates the
+canonical form in place of the expression it was computed from: an n-ary
+`+` or `*` evaluates as the left fold of its operands in the order written
+(esm-spec §4.2, "Order of an n-ary `+` and `*`").
 
 #### 5.4.1 Integer / float promotion
 
@@ -787,14 +791,11 @@ any canonical-form JSON number token `T`:
 - Otherwise (`T` matches the JSON-integer grammar `-?(0|[1-9][0-9]*)`),
   it parses to an **integer node**.
 
-This is a strict parse, not lenient: a canonicalizer that accepts `1`
-as a float is non-conforming (it would break the round-trip). Bindings
-that ingest non-canonical JSON (e.g. author input with mixed
-conventions) MUST canonicalize before admitting the document as a
-valid ESM AST; the canonicalization pass is the trust boundary. The
-result: `canonicalize(parse(emit(A))) == A` as a byte-for-byte JSON
-equality on the on-wire form, for every canonical AST `A`. This is
-the invariant §5.4's opening paragraph requires.
+This rule applies when reading canonical comparison forms. The round-trip
+invariant is `canonicalize(parse(emit(A))) == A` as a byte-for-byte JSON
+equality for every canonical AST `A`. For evaluation, bindings load the
+authored AST as written, retaining the sign of `-0.0` even when they narrow
+other integral floats to integers (CONFORMANCE_SPEC §5.5.3.1).
 
 **Worked example — the disambiguation in action:**
 
@@ -2309,8 +2310,7 @@ discretized ODE/DAE system via the following deterministic pipeline:
    §7.2). A rule that emits a cross-grid reference without a `regrid`
    wrapper is a scheme bug and MUST be flagged by the loader's validator
    with `E_MISSING_REGRID`.
-6. **Canonicalize** — apply §5.4 canonical form to every emitted AST.
-7. **Check rule coverage** — for every equation, if `models.<M>.grid` is
+6. **Check rule coverage** — for every equation, if `models.<M>.grid` is
    set and the post-rewrite AST still contains a PDE operator on a gridded
    variable (resolves review Q3, decision 7):
    - Error by default with code `E_UNREWRITTEN_PDE_OP`.
@@ -2318,11 +2318,12 @@ discretized ODE/DAE system via the following deterministic pipeline:
      `passthrough` is a new boolean field on equations and BCs; it is
      authorial opt-in and must be paired with a note in the file describing
      why.
-8. **Collect** — the output is a set of equations over `index`-addressed
-   variables plus the original scalar variables, ready to be handed to the
-   host-language ODE/DAE assembler.
+7. **Collect** — retain the rewritten ASTs, including operand order and
+   grouping, as equations over `index`-addressed variables and the original
+   scalar variables. The host-language ODE/DAE assembler consumes these ASTs.
+   Apply §5.4 only when generating a comparison form.
 
-Step 8 output is still ESM-representable: it is a `models` entry with
+Step 7 output is still ESM-representable: it is a `models` entry with
 arrayed variables (per §10.2 shape) plus algebraic constraints, no new
 node types introduced. A `discretized: true` boolean on the output model
 is the only metadata change.
@@ -2399,9 +2400,10 @@ The conformance harness (`CONFORMANCE_SPEC.md`) gains a new fixture class
 `.esm` output. Each binding must produce byte-identical output after the
 §5.4 canonical form is applied by the harness.
 
-Because coefficients are kept symbolic and §5.4 defines a normative normal
-form, bit-identity across bindings reduces to AST equality after
-canonicalization. This closes the gap identified in review C3.
+Canonical equality checks structural agreement under §5.4. That comparison
+form can give two expressions with different operand order or grouping the
+same bytes. Check numerical agreement separately by evaluating each binding's
+rewritten AST through its simulation runner.
 
 ### 13.1 Rollout — 3 steps with acceptance criteria
 
@@ -2776,7 +2778,7 @@ diff quickly.
   the JSON-schema additions. Rule-cycle detection, pattern-variable
   scoping, and grid/scheme compatibility are loader-side validations
   beyond what JSON Schema can encode.
-- **Q3 (rule miss behavior).** §11 Step 7 errors by default;
+- **Q3 (rule miss behavior).** §11 Step 6 errors by default;
   `passthrough: true` opts out.
 - **Q4 (output caching).** §14 risk 5: per-session, within the rewriting
   binding.

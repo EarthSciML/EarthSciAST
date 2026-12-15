@@ -320,15 +320,17 @@ func logApply(a []float64) (float64, error) {
 // reject `min`/`max` nodes with fewer than two arguments", §4.2).
 var arithOpTable = map[string]arithOp{
 	"+": {1, -1, func(a []float64) (float64, error) {
-		s := 0.0
-		for _, x := range a {
+		// The left fold over args in the order written, seeded with the
+		// first operand (esm-spec §4.2): a 0.0 seed would turn -0.0 into 0.0.
+		s := a[0]
+		for _, x := range a[1:] {
 			s += x
 		}
 		return s, nil
 	}},
 	"*": {1, -1, func(a []float64) (float64, error) {
-		p := 1.0
-		for _, x := range a {
+		p := a[0]
+		for _, x := range a[1:] {
 			p *= x
 		}
 		return p, nil

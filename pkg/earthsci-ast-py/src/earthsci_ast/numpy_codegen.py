@@ -70,7 +70,7 @@ from .numpy_interpreter import (
     eval_expr,
 )
 
-#: Safety cap on generated statements per body; over it the body declines to
+#: Safety cap on generated lines per body; over it the body declines to
 #: the closure tier (no semantic difference — codegen is purely an optimization).
 _MAX_LINES = 20000
 
@@ -189,6 +189,22 @@ class _Emitter:
         self.static_memo[id(expr)] = ok
         return ok
 
+    def release(self, *parts: tuple[str, Any] | None, inline: bool = True) -> None:
+        """Drop one-use temporaries after their last use. Symbol locals may
+        be reused and constants belong to the function namespace. The fold's
+        existing cleanup lines still count toward the codegen cap."""
+        names = [
+            part[1]
+            for part in parts
+            if part is not None and part[0] == "dyn" and part[1].startswith(("t", "d"))
+        ]
+        if inline:
+            if names:
+                self.lines[-1] += f"; del {', '.join(names)}"
+        else:
+            for name in names:
+                self.line(f"del {name}")
+
     def delegate(self, node: Any) -> str:
         var = self.fresh("d")
         self.line(f"{var} = eval_expr({self.intern(node)}, ctx)")
@@ -289,6 +305,7 @@ class _Emitter:
                     f"{var} = _gather_index({self.ref(arr)}, [{items}], "
                     f"{cname}, ctx.const_array_boundaries)"
                 )
+            self.release(arr, *subs)
             return ("dyn", var)
 
         if op in _SCALAR_FUNCS:
@@ -297,6 +314,7 @@ class _Emitter:
             a = self.emit(args[0])
             var = self.fresh("t")
             self.line(f"{var} = {self.intern(_SCALAR_FUNCS[op])}({self.ref(a)})")
+            self.release(a)
             return ("dyn", var)
 
         if op in _CMP_UFUNCS:
@@ -308,22 +326,27 @@ class _Emitter:
             self.line(
                 f"{var} = _apply_cmp({self.ref(a)}, {self.ref(b)}, {self.intern(_CMP_UFUNCS[op])})"
             )
+            self.release(a, b)
             return ("dyn", var)
 
-        if op in ("+", "*"):
-            parts = [self.emit(a) for a in args]
+        if op in ("+", "*", "-") and args:
+            # The left fold as it goes (as the closure tier's `_fold_*`):
+            # each later operand is emitted, combined into the accumulator in
+            # written order, and released, so only the accumulator and one
+            # operand are live whatever the arity.
+            first = self.emit(args[0])
             var = self.fresh("t")
-            joiner = " + " if op == "+" else " * "
-            self.line(f"{var} = " + joiner.join(self.ref(p) for p in parts))
-            return ("dyn", var)
-
-        if op == "-":
-            parts = [self.emit(a) for a in args]
-            var = self.fresh("t")
-            if len(parts) == 1:
-                self.line(f"{var} = -{self.ref(parts[0])}")
-            else:
-                self.line(f"{var} = " + " - ".join(self.ref(p) for p in parts))
+            if len(args) == 1:
+                self.line(f"{var} = {'-' if op == '-' else ''}{self.ref(first)}")
+                self.release(first, inline=False)
+                return ("dyn", var)
+            acc = self.ref(first)
+            for a in args[1:]:
+                part = self.emit(a)
+                self.line(f"{var} = {acc} {op} {self.ref(part)}")
+                self.release(first, part, inline=False)
+                first = None
+                acc = var
             return ("dyn", var)
 
         if op == "neg":
@@ -332,6 +355,7 @@ class _Emitter:
             a = self.emit(args[0])
             var = self.fresh("t")
             self.line(f"{var} = -{self.ref(a)}")
+            self.release(a)
             return ("dyn", var)
 
         if op == "/":
@@ -341,6 +365,7 @@ class _Emitter:
             b = self.emit(args[1])
             var = self.fresh("t")
             self.line(f"{var} = _apply_div({self.ref(a)}, {self.ref(b)})")
+            self.release(a, b)
             return ("dyn", var)
 
         if op in ("^", "**", "pow"):
@@ -350,6 +375,7 @@ class _Emitter:
             b = self.emit(args[1])
             var = self.fresh("t")
             self.line(f"{var} = {self.ref(a)} ** {self.ref(b)}")
+            self.release(a, b)
             return ("dyn", var)
 
         if op == "atan2":
@@ -359,6 +385,7 @@ class _Emitter:
             b = self.emit(args[1])
             var = self.fresh("t")
             self.line(f"{var} = _apply_atan2({self.ref(a)}, {self.ref(b)})")
+            self.release(a, b)
             return ("dyn", var)
 
         if op in ("and", "or"):
@@ -369,6 +396,7 @@ class _Emitter:
             var = self.fresh("t")
             items = ", ".join(self.ref(p) for p in parts)
             self.line(f"{var} = _apply_bool_reduce([{items}], {self.intern(uf)})")
+            self.release(*parts)
             return ("dyn", var)
 
         if op == "not":
@@ -377,6 +405,7 @@ class _Emitter:
             a = self.emit(args[0])
             var = self.fresh("t")
             self.line(f"{var} = _apply_not({self.ref(a)})")
+            self.release(a)
             return ("dyn", var)
 
         if op in ("min", "max"):
@@ -385,6 +414,7 @@ class _Emitter:
             var = self.fresh("t")
             items = ", ".join(self.ref(p) for p in parts)
             self.line(f"{var} = _apply_minmax([{items}], {self.intern(uf)})")
+            self.release(*parts)
             return ("dyn", var)
 
         if op == "ifelse":
@@ -395,6 +425,7 @@ class _Emitter:
             b = self.emit(args[2])
             var = self.fresh("t")
             self.line(f"{var} = _apply_ifelse({self.ref(c)}, {self.ref(a)}, {self.ref(b)})")
+            self.release(c, a, b)
             return ("dyn", var)
 
         # "true"/"false" (no args) are static and folded above; anything else

@@ -712,7 +712,9 @@ numbers by one shared scheme, pinned to what the Julia reference's
    token parses as `Int64`). Because the narrowing forgets the author's
    spelling, fixtures MUST avoid integral-valued float literals wherever the
    float-ness is semantic — write `1.5`, not `1.0` (see
-   `tests/conformance/expression_templates/README.md`).
+   `tests/conformance/expression_templates/README.md`). When loading an
+   expression for evaluation, preserve negative zero as a float. Narrowing
+   it to an integer would change the result of sign-sensitive operations.
 
 2. **Shortest-roundtrip float formatting.** A non-integral finite float
    serializes with the **shortest** digit string that round-trips to the same

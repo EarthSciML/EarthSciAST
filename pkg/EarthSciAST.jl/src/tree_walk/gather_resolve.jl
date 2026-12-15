@@ -286,9 +286,18 @@ end
 
 # Name prefix reserved for INTERNED inline-`const` array literals (below). Kept
 # distinct from any authored variable name so a synthetic entry can never shadow
-# a real const-array observed, and so the dedup scan can cheaply skip non-inline
-# registry rows.
+# a real const-array observed.
 const _INLINE_CONST_PREFIX = "__inline_const#"
+
+# Base can sample long arrays. Hash the whole literal so a difference between
+# sample positions does not put otherwise unrelated literals in one bucket.
+function _inline_const_hash(vals::Array{Float64})
+    h = hash(size(vals))
+    for x in vals
+        h = hash(x, h)
+    end
+    return h
+end
 
 # Materialize an inline `const`-op array literal (a nested-vector `value`) into a
 # dense Float64 array and INTERN it into the const-array registry so it gathers
@@ -299,20 +308,28 @@ const _INLINE_CONST_PREFIX = "__inline_const#"
 # equations). The gather captures `vals` directly, so registration is not needed
 # for correctness — it is the task's "intern into `const_arrays`" contract plus a
 # single shared array object; it is skipped for the read-only empty sentinel.
+#
+# Identity is `isequal`, not `==`: `[0.0, 0.0]` and `[0.0, -0.0]` are `==` but
+# read different values (`1/0.0` is `Inf`, `1/-0.0` is `-Inf`), so sharing one
+# array between them would hand one literal the other's elements. Check only
+# the names with this hash, using a suffix for each distinct collider.
 function _intern_inline_const(cexpr::OpExpr, const_arrays::AbstractDict)
     vals = _constant_array_values(cexpr)
-    same(v) = v === vals || _dynamic((a, b) -> size(a) == size(b) && a == b, v, vals)::Bool
-    name = string(_INLINE_CONST_PREFIX, hash(vals))
-    # Every interned literal is registered under its own content hash and no
-    # two registered ones are equal, so an equal literal is normally the one
-    # under `name`. Equality is `==`, under which a value equal to this one may
-    # hash differently only through a signed zero: then, or on a hash
-    # collision, the scan below decides.
-    v0 = get(const_arrays, name, nothing)
-    v0 !== nothing && same(v0) && return v0, name
-    v0 === nothing && !_dynamic(a -> any(iszero, a), vals)::Bool && return _intern_new_const(vals, name, const_arrays)
-    for (k, v) in const_arrays
-        (startswith(k, _INLINE_CONST_PREFIX) && same(v)) && return v, k
+    same(v) = v === vals || _dynamic((a, b) -> size(a) == size(b) && isequal(a, b), v, vals)::Bool
+    tt = _build_templates()
+    h = if tt === nothing
+        _inline_const_hash(vals)
+    else
+        hashes = get!(IdDict{Array{Float64}, UInt}, tt.root_memos, :inline_const_hashes)
+        get!(() -> _inline_const_hash(vals), hashes, vals)
+    end
+    base = string(_INLINE_CONST_PREFIX, h)
+    name = base
+    i = 0
+    while (v = get(const_arrays, name, nothing)) !== nothing
+        same(v) && return v, name
+        i += 1
+        name = string(base, "#", i)
     end
     return _intern_new_const(vals, name, const_arrays)
 end

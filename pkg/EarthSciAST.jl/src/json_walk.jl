@@ -161,64 +161,55 @@ end
 # Hashing the view instead would hash its `buf`, the whole parsed text.
 _view_key(x::Union{JSON3.Object, JSON3.Array}) = getfield(x, :inds)
 
+# The tokenizer and JSON3 visit numbers in source order. Only tokens spelling
+# negative zero need an override, so JSON3 still infers every other number.
+mutable struct _JSONNegativeZeros
+    values::Dict{Int, Union{Int64, Float64}}
+    seen::Int
+end
+
+_json_number(x, ::Nothing) = x
+function _json_number(x::Union{Int64, Float64}, zeros::_JSONNegativeZeros)
+    zeros.seen += 1
+    return get(zeros.values, zeros.seen, x)
+end
+_json_number(x, ::_JSONNegativeZeros) = x
+
 # The memo-free conversion of the tree under one JSON3 view: every child is a
 # view of the same parsed text or a scalar leaf, so nothing below can alias.
-function _json3_to_ordered(x::JSON3.Object)
+function _json3_to_ordered(x::JSON3.Object, zeros = nothing, reint = false)
     out = OrderedDict{String, Any}()
     for (k, v) in pairs(x)
-        out[string(k)] = _json3_to_ordered(v)
+        out[string(k)] = _json3_to_ordered(v, zeros, reint)
     end
     return out
 end
-function _json3_to_ordered(x::JSON3.Array)
+function _json3_to_ordered(x::JSON3.Array, zeros = nothing, reint = false)
     out = Vector{Any}(undef, length(x))
     # JSON3 keeps every number of an array as a float once one element is a
     # float (`[0.5, 2]` reads `[0.5, 2.0]`), and its parser carries that mode
     # into the objects and arrays that follow the float, so in
     # `[0.5, {"ranges": {"k": [1, "n"]}}]` the bound reads `1.0`. A container
     # after a float element is therefore read back with the integer rule
-    # JSON3 applies everywhere else (`_json3_reint`).
+    # JSON3 applies everywhere else. An integer above 2^53 has already
+    # rounded in a subtree the parser read in float mode.
     floated = false
     for (i, v) in enumerate(x)
-        out[i] = floated && (v isa JSON3.Object || v isa JSON3.Array) ?
-            _json3_reint(v) : _json3_to_ordered(v)
-        v isa Float64 && (floated = true)
-    end
-    return out
-end
-_json3_to_ordered(x) = x
-
-# A subtree JSON3 parsed with every number as a float, normalized as if parsed
-# with its integer rule: an integral number in Int64 range is an `Int64`,
-# except an array's numbers after its first non-integral one, which stay
-# floats as JSON3 keeps them. (An integer literal above 2^53 has already been
-# rounded by then; JSON3 would have re-read its text.)
-function _json3_reint(x::JSON3.Object)
-    out = OrderedDict{String, Any}()
-    for (k, v) in pairs(x)
-        out[string(k)] = v isa Float64 ? something(_as_int64(v), v) :
-            (v isa JSON3.Object || v isa JSON3.Array) ? _json3_reint(v) : v
-    end
-    return out
-end
-function _json3_reint(x::JSON3.Array)
-    out = Vector{Any}(undef, length(x))
-    floated = false
-    for (i, v) in enumerate(x)
-        if v isa Float64
-            i64 = floated ? nothing : _as_int64(v)
-            if i64 !== nothing
-                out[i] = i64
-            else
-                out[i] = v
-                floated = true
-            end
+        if v isa JSON3.Object || v isa JSON3.Array
+            out[i] = _json3_to_ordered(v, zeros, reint || floated)
         else
-            out[i] = (v isa JSON3.Object || v isa JSON3.Array) ? _json3_reint(v) : v
+            inferred = _json3_reint(v, reint && !floated)
+            out[i] = _json_number(inferred, zeros)
+            inferred isa Float64 && (floated = true)
         end
     end
     return out
 end
+_json3_to_ordered(x, zeros = nothing, reint = false) =
+    _json_number(_json3_reint(x, reint), zeros)
+
+_json3_reint(x, reint) = x
+_json3_reint(x::Float64, reint) = reint ? something(_as_int64(x), x) : x
 
 # ---------------------------------------------------------------------------
 # Traversal combinators

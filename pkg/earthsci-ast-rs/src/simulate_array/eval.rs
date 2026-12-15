@@ -875,37 +875,50 @@ fn eval_op_named(op: &str, node: &ExpressionNode, ctx: &mut EvalCtx) -> Value {
 }
 
 pub(super) fn eval_arith(op: &str, args: &[Expr], ctx: &mut EvalCtx) -> Value {
-    // Stack-inlined operand buffer (arity ≤ 4 in practice) — no per-node heap
-    // allocation in the hot per-cell loop.
-    let mut values: ValVec = args.iter().map(|a| eval(a, ctx)).collect();
+    let Some((first, rest)) = args.split_first() else {
+        return Value::Scalar(fold_scalar(op, &[]));
+    };
+    let first = eval(first, ctx);
 
     // Unary minus: 1 arg.
-    if op == "-" && values.len() == 1 {
-        return negate(values.remove(0));
+    if op == "-" && rest.is_empty() {
+        return negate(first);
     }
 
-    // Scalar fast path — if all operands are scalars, compute scalar.
-    if values.iter().all(|v| matches!(v, Value::Scalar(_))) {
-        let scalars: SmallVec<[f64; 4]> = values
-            .iter()
-            .map(|v| match v {
-                Value::Scalar(s) => *s,
-                // The `values.iter().all(matches Scalar)` guard just above proves
-                // every operand here is a `Scalar`; a non-scalar is impossible.
-                _ => unreachable!(
-                    "eval_arith scalar fast path: operand proven Scalar by the all-scalar guard"
-                ),
-            })
-            .collect();
-        return Value::Scalar(fold_scalar(op, &scalars));
+    // Fold as the operands are evaluated: each later operand is evaluated,
+    // combined into the accumulator in written order, and dropped, so only the
+    // accumulator and one operand are live whatever the arity (esm-spec §4.2).
+    // A run of leading scalars is only collected (it costs nothing): an
+    // all-scalar node takes the scalar fast path, and at the first array the
+    // run is folded with `combine` exactly as the array path always has.
+    let (mut scalars, mut acc): (SmallVec<[f64; 4]>, Option<Value>) = match first {
+        Value::Scalar(s) => (smallvec::smallvec![s], None),
+        arr @ Value::Array(_) => (SmallVec::new(), Some(arr)),
+    };
+    for a in rest {
+        let v = eval(a, ctx);
+        acc = Some(match acc.take() {
+            Some(prev) => combine(op, prev, v),
+            None => match v {
+                Value::Scalar(s) => {
+                    scalars.push(s);
+                    continue;
+                }
+                arr @ Value::Array(_) => {
+                    let prefix = scalars[1..]
+                        .iter()
+                        .fold(Value::Scalar(scalars[0]), |p, &x| {
+                            combine(op, p, Value::Scalar(x))
+                        });
+                    combine(op, prefix, arr)
+                }
+            },
+        });
     }
-
-    // Array path: reduce left-to-right with broadcasting.
-    let mut acc = values.remove(0);
-    for v in values {
-        acc = combine(op, acc, v);
+    match acc {
+        Some(v) => v,
+        None => Value::Scalar(fold_scalar(op, &scalars)),
     }
-    acc
 }
 
 /// The all-scalar fast path of [`eval_arith`].

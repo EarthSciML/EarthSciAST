@@ -371,15 +371,26 @@ def _format_expr_node(node: dict[str, Any], target: str) -> str:
     def r(arg: Any) -> str:
         return _format_expr(arg, target)
 
+    def rp(arg: Any) -> str:
+        # An operand that is itself infix is parenthesized, so the printed
+        # code keeps the tree's grouping: `+(a, +(b, c))` is `a + (b + c)`, not
+        # the left fold `a + b + c`, and `*(a, +(b, c))` is not `a * b + c`.
+        s = r(arg)
+        if isinstance(arg, dict) and (
+            arg.get("op") in _INFIX_SEP or arg.get("op") in _COMPARISON_OPS or arg.get("op") == "-"
+        ):
+            return f"({s})"
+        return s
+
     # Table-driven ops (same shape across targets).
     if op in _INFIX_SEP:
-        return _INFIX_SEP[op][target].join(r(arg) for arg in args)
+        return _INFIX_SEP[op][target].join(rp(arg) for arg in args)
     if op in _COMPARISON_OPS:
-        return f" {op} ".join(r(arg) for arg in args)
+        return f" {op} ".join(rp(arg) for arg in args)
     if op == "-":
         if len(args) == 1:
-            return f"-{r(args[0])}"
-        return " - ".join(r(arg) for arg in args)
+            return f"-{rp(args[0])}"
+        return " - ".join(rp(arg) for arg in args)
     if op == "not":
         pfx = _NOT_PREFIX[target]
         return f"{pfx}({r(args[0])})" if args else f"{pfx}()"

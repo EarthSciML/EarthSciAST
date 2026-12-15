@@ -371,24 +371,10 @@ end
 end
 
 # ====================================================================
-# PINNED: CSE keys on CANONICAL identity, so reassociation-equivalent expressions
-# SHARE a slot and the FIRST-SEEN operand order is what every occurrence reads back.
-#
-# `canonical_json` flattens and sorts n-ary `+`/`*`, so `(a+b)+c` and `a+(b+c)` have
-# ONE key. Float `+` is not associative, so the two associations are different
-# numbers — and the consequence, which this test exists to make explicit rather than
-# latent, is that AN EQUATION'S NUMERIC OUTPUT IS NOT A FUNCTION OF THAT EQUATION
-# ALONE: adding a canonically-equal expression elsewhere in the model can shift it.
-#
-# This is a decision, not a bug (see the header note in scalar_cse.jl): canonical form
-# IS this format's notion of expression identity — `discretize` canonicalizes every
-# per-cell RHS before it is compiled, so the format reassociates as a matter of
-# course — and keying structurally instead would lose the commutative sharing the
-# tests above pin. The differences are bounded by float reassociation of a
-# CANONICALLY EQUAL expression; catastrophic cancellation is used here only because
-# it makes an otherwise sub-ulp effect visible to `===`.
+# Canonical comparison flattens and sorts sums. CSE retains the written order
+# and grouping so each equation keeps its value regardless of its neighbors.
 # ====================================================================
-@testset "tree_walk CSE keys on canonical identity (reassociation is shared)" begin
+@testset "tree_walk CSE keys on structure as written (reassociation is not shared)" begin
     # (1e16 + -1e16) + 1.0 == 1.0   but   1e16 + (-1e16 + 1.0) == 0.0
     A, B, C = 1.0e16, -1.0e16, 1.0
     @test (A + B) + C === 1.0
@@ -400,13 +386,17 @@ end
         "c" => ModelVariable(UnknownVariable; default = C),
         "x" => ModelVariable(UnknownVariable; default = 0.0),
         "y" => ModelVariable(UnknownVariable; default = 0.0),
+        "z" => ModelVariable(UnknownVariable; default = 0.0),
     )
     _held() = ESM.Equation[ESM.Equation(_cse_D(s), _cse_n(0)) for s in ("a", "b", "c")]
     left() = _cse_op("+", _cse_op("+", _cse_v("a"), _cse_v("b")), _cse_v("c"))
     right() = _cse_op("+", _cse_v("a"), _cse_op("+", _cse_v("b"), _cse_v("c")))
+    sorted() = _cse_op("+", _cse_v("b"), _cse_v("c"), _cse_v("a"))
 
-    # The two trees ARE one canonical expression — this is the whole mechanism.
-    @test ESM.canonical_json(left()) == ESM.canonical_json(right())
+    # The trees are one canonical expression, but three computations: an n-ary
+    # `+` is the left fold of its operands as written (esm-spec §4.2).
+    @test ESM.canonical_json(left()) == ESM.canonical_json(right()) ==
+        ESM.canonical_json(sorted())
 
     _du(eqs) = begin
         f!, u0, p, _ts, vm, rep = ESM.Internal.build(ESM.Model(_vars(), eqs))
@@ -414,34 +404,87 @@ end
         (du, vm, rep)
     end
 
-    # Alone: nothing to share, so `D(y) = a+(b+c)` evaluates exactly as written.
+    # Alone, each evaluates exactly as written.
     du1, vm1, rep1 = _du(ESM.Equation[_held()..., ESM.Equation(_cse_D("y"), right())])
     @test rep1.stats.n_cse_slots == 0
     @test du1[vm1["M.y"]] === 0.0
 
-    # Add a canonically-equal sibling that is seen FIRST: one slot for both, and
-    # `D(y)` now reads back `(a+b)+c` — the first-seen association.
-    du2, vm2, rep2 = _du(
-        ESM.Equation[
-            _held()...,
-            ESM.Equation(_cse_D("x"), left()), ESM.Equation(_cse_D("y"), right()),
-        ]
-    )
-    @test rep2.stats.n_cse_slots == 1
-    @test rep2.stats.n_cse_occurrences == 2
-    @test du2[vm2["M.x"]] === 1.0
-    @test du2[vm2["M.y"]] === 1.0      # ← NOT 0.0: `D(y)`'s own equation is unchanged
+    # Together, in either order, none shares a slot with another, and each keeps
+    # its own value: adding an equation never changes another equation's value.
+    for order in ((:x, :y, :z), (:z, :y, :x))
+        rhs = Dict(:x => left, :y => right, :z => sorted)
+        du, vm, rep = _du(
+            ESM.Equation[
+                _held()..., (ESM.Equation(_cse_D(String(s)), rhs[s]()) for s in order)...,
+            ]
+        )
+        @test rep.stats.n_cse_slots == 0
+        @test du[vm["M.x"]] === 1.0
+        @test du[vm["M.y"]] === 0.0
+        @test du[vm["M.z"]] === (B + C) + A
+    end
 
-    # Swap the order and the OTHER association wins for both — "first-seen", exactly.
-    du3, vm3, rep3 = _du(
+    # The same tree written twice still shares its slots: one for `(a+b)+c`
+    # and one for its operand `a+b`.
+    du4, vm4, rep4 = _du(
         ESM.Equation[
             _held()...,
-            ESM.Equation(_cse_D("y"), right()), ESM.Equation(_cse_D("x"), left()),
+            ESM.Equation(_cse_D("x"), _cse_op("sin", left())),
+            ESM.Equation(_cse_D("y"), _cse_op("cos", left())),
         ]
     )
-    @test rep3.stats.n_cse_slots == 1
-    @test du3[vm3["M.y"]] === 0.0
-    @test du3[vm3["M.x"]] === 0.0      # ← NOT 1.0, for the same reason
+    @test rep4.stats.n_cse_slots == 2
+    @test du4[vm4["M.x"]] === sin(1.0)
+    @test du4[vm4["M.y"]] === cos(1.0)
+end
+
+@testset "CSE distinguishes the signs of zero const payloads" begin
+    vars = Dict{String, ModelVariable}(
+        "x" => ModelVariable(UnknownVariable; default = 0.0),
+        "y" => ModelVariable(UnknownVariable; default = 0.0),
+        "p" => ModelVariable(ParameterVariable; default = 2.0),
+    )
+    reciprocal(z) = _cse_op(
+        "/", _cse_n(1.0),
+        _cse_op("*", _cse_v("p"), _cse_op("const"; value = z, units = "1"))
+    )
+    eqs = ESM.Equation[
+        ESM.Equation(_cse_D("x"), reciprocal(-0.0)),
+        ESM.Equation(_cse_D("y"), reciprocal(0.0)),
+    ]
+    for compiler in (:interpreter, :native)
+        f!, u0, p, _ts, vm, _rep = ESM.Internal.build(ESM.Model(vars, eqs); compiler)
+        du = similar(u0)
+        f!(du, u0, p, 0.0)
+        @test du[vm["M.x"]] === -Inf
+        @test du[vm["M.y"]] === Inf
+    end
+end
+
+@testset "inline const arrays differing only in a zero's sign are not interned together" begin
+    # `[0.0, -0.0] == [0.0, 0.0]`, but the two read different elements, so
+    # interning one literal for both would make `1/(p*z[2])` read `-0.0` in the
+    # equation that wrote `0.0`.
+    vars = Dict{String, ModelVariable}(
+        "x" => ModelVariable(UnknownVariable; default = 0.0),
+        "y" => ModelVariable(UnknownVariable; default = 0.0),
+        "p" => ModelVariable(ParameterVariable; default = 2.0),
+    )
+    reciprocal(z) = _cse_op(
+        "/", _cse_n(1.0),
+        _cse_op("*", _cse_v("p"), _cse_op("index", _cse_const(z), IntExpr(2)))
+    )
+    eqs = ESM.Equation[
+        ESM.Equation(_cse_D("x"), reciprocal([0.0, -0.0])),
+        ESM.Equation(_cse_D("y"), reciprocal([0.0, 0.0])),
+    ]
+    for compiler in (:interpreter, :native)
+        f!, u0, p, _ts, vm, _rep = ESM.Internal.build(ESM.Model(vars, eqs); compiler)
+        du = similar(u0)
+        f!(du, u0, p, 0.0)
+        @test du[vm["M.x"]] === -Inf
+        @test du[vm["M.y"]] === Inf
+    end
 end
 
 # ================================================================

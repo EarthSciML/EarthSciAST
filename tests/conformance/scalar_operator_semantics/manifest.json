@@ -382,6 +382,39 @@
           "reason": "The scalar model's binary64 arithmetic (Lean's Float) has no gamma, log-gamma or error function, so it refuses these ops by name."
         }
       ]
+    },
+    {
+      "id": "nary_fold_order",
+      "path": "fixtures/nary_fold_order.esm",
+      "model": "Fold",
+      "golden": "golden/nary_fold_order.json",
+      "tags": [
+        "scalar",
+        "operators",
+        "esm-spec-4.2",
+        "fold-order",
+        "static-evaluation"
+      ],
+      "note": "Authored here to pin esm-spec \u00a74.2's left fold of an n-ary `+` and `*` in the order written. Every expected value is the fold computed outside any binding, at zero tolerance.",
+      "required": {
+        "julia": [
+          "interpreter",
+          "native"
+        ],
+        "python": [
+          "interpreter",
+          "native"
+        ],
+        "rust": [
+          "interpreter",
+          "native"
+        ]
+      },
+      "named_exclusions": [],
+      "lean_assertion_exclusions": {
+        "s_left": "An integrated state.",
+        "s_right": "An integrated state."
+      }
     }
   ]
 }

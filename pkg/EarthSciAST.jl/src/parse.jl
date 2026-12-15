@@ -52,7 +52,8 @@ function expression_from_json(data::Any)::ASTExpr
     elseif isa(data, AbstractFloat)
         # A JSON number whose value is integral and Int64-representable is an
         # INTEGER literal, regardless of source spelling (CONFORMANCE_SPEC
-        # §5.5.3.1 rule 1). JSON3's scalar reader already narrows an integral
+        # §5.5.3.1 rule 1), except for negative zero, which carries a sign in
+        # the evaluator. JSON3's scalar reader already narrows an integral
         # float token (`1.0`) to `Int64` on parse; the same narrowing is applied
         # here so the AST-literal boundary is uniform even when JSON3's
         # context-dependent structural inference materialises a bare integer
@@ -60,7 +61,7 @@ function expression_from_json(data::Any)::ASTExpr
         # (e.g. an integer ratio `{op:"/",args:[1,N]}` inside a `faq` `expr`
         # body), so that ratio re-emits as `1/N` in every binding. Non-integral
         # floats stay `NumExpr`.
-        i = _as_int64(data)
+        i = isequal(data, -0.0) ? nothing : _as_int64(data)
         return i === nothing ? NumExpr(Float64(data)) : IntExpr(i)
     elseif isa(data, String)
         return VarExpr(data)

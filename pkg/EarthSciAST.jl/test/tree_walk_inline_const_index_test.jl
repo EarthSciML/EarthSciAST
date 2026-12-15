@@ -97,4 +97,22 @@ const ESM_ICI = EarthSciAST
         @test r2.value.name == r.value.name
         @test length([k for k in keys(ca) if startswith(k, ESM_ICI._INLINE_CONST_PREFIX)]) == 1
     end
+
+    @testset "large literals differing at a skipped sample get distinct hashes" begin
+        ca = Dict{String, AbstractArray{Float64}}()
+        a = collect(1.0:8192)
+        b = copy(a)
+        b[4095] = -1.0 # Skipped by Julia 1.10's sampled array hash.
+        intern(v) = ESM_ICI._intern_inline_const(OpExpr("const", ESM_ICI.ASTExpr[]; value = v), ca)
+        av, aname = intern(a)
+        bv, bname = intern(b)
+        @test aname != bname
+        @test count(==('#'), bname) == 1 # No collision suffix needed.
+        @test av[4095] == 4095.0
+        @test bv[4095] == -1.0
+        duplicate, name = intern(copy(b))
+        @test name == bname
+        @test duplicate === bv
+        @test length(ca) == 2
+    end
 end

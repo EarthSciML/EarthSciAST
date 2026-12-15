@@ -317,13 +317,16 @@ def _vi_eval(node: Any, ctx: _ViCtx, bindings: dict[str, Any]) -> Any:
             den = float(_vi_eval(args[1], ctx, bindings))
             with np.errstate(divide="ignore", invalid="ignore"):
                 return float(np.float64(num) / np.float64(den))
-        if op == "*":
-            acc = 1.0
-            for a in args:
-                acc *= float(_vi_eval(a, ctx, bindings))
+        if op in ("*", "+"):
+            # The left fold over args in the order written, seeded with the
+            # first operand (esm-spec §4.2). Builtin ``sum`` is not one: it
+            # starts from integer 0 (``+(-0.0)`` is ``0.0``) and, from Python
+            # 3.12, compensates the rounding of each step.
+            vals = [float(_vi_eval(a, ctx, bindings)) for a in args]
+            acc = vals[0]
+            for v in vals[1:]:
+                acc = acc * v if op == "*" else acc + v
             return acc
-        if op == "+":
-            return sum(float(_vi_eval(a, ctx, bindings)) for a in args)
         if op == "-":
             if len(args) == 1:
                 return -float(_vi_eval(args[0], ctx, bindings))

@@ -13,6 +13,7 @@ to have landed on the tier under test.
 
 from __future__ import annotations
 
+import weakref
 from typing import Dict, Tuple
 
 import numpy as np
@@ -387,6 +388,80 @@ def test_an_output_cell_no_candidate_reaches_is_the_semiring_identity() -> None:
     assert _bitwise(got, _oracle(_binning(["p"], "max_product"), _overlap_ctx(geom)))
 
 
+def _overlap_scan(filt: ExprNode | None) -> tuple[ExprNode, EvalContext]:
+    """``⊕_{j gated, filt} u[j]`` over three identical cells that each contain
+    all three points, with the order-sensitive ``u = [1e16, -1e16, 1]``."""
+    geom = {
+        "W": np.zeros(3),
+        "S": np.zeros(3),
+        "E": np.full(3, 10.0),
+        "N": np.full(3, 10.0),
+        "X": np.array([1.0, 2.0, 3.0]),
+        "Y": np.array([1.0, 2.0, 3.0]),
+        "u": np.array([1e16, -1e16, 1.0]),
+    }
+    sets = {"points": {"kind": "interval", "size": 3}, "cells": {"kind": "interval", "size": 3}}
+    var_sets = dict.fromkeys(("W", "S", "E", "N"), "cells")
+    var_sets.update(dict.fromkeys(("X", "Y", "u"), "points"))
+    node = ExprNode(
+        op="faq",
+        output_idx=["i"],
+        semiring="sum_product",
+        expr=_ix("u", "j"),
+        ranges={"i": {"from": "cells"}, "j": {"from": "points"}},
+        join=_gate(),
+        filter=filt,
+    )
+    return node, _ctx(geom, sets, var_sets)
+
+
+@pytest.mark.parametrize(
+    ("filt", "want"),
+    [
+        # A forward scan folds its window up: ((u1 + u2) + u3) at i = 3.
+        (_op("<=", "j", "i"), [1e16, 0.0, 1.0]),
+        # A reverse scan folds down from the top: ((u3 + u2) + u1) at i = 1.
+        (_op(">=", "j", "i"), [0.0, -1e16, 1.0]),
+    ],
+    ids=["forward", "reverse"],
+)
+# `oracle` is the per-cell walk (the scalar gate-driven expansion); the other
+# two take the overlap-driven whole-array tier.
+@pytest.mark.parametrize("compiler", ["interpreter", "native", "oracle"])
+def test_an_overlap_gated_scan_folds_in_its_direction(filt, want, compiler) -> None:
+    """esm-spec §4.3.1: an overlap join does not change a scan's direction."""
+    node, ctx = _overlap_scan(filt)
+    if compiler == "oracle":
+        got = _oracle(node, ctx)
+    else:
+        policy = CompilerPolicy(compiler=compiler)
+        with use_policy(policy):
+            got = np.asarray(eval_expr(node, ctx), dtype=float)
+        assert policy.report.tiers().get("overlap-driven")
+    assert _bitwise(got, np.array(want))
+
+
+def test_overlap_sort_keys_are_released_before_body_evaluation(monkeypatch) -> None:
+    node, ctx = _overlap_scan(None)
+    lexsort = np.lexsort
+    eval_body = ni._eval_body_on_entries
+    key_refs = []
+
+    def track_keys(keys):
+        key_refs[:] = [weakref.ref(key) for key in keys]
+        return lexsort(keys)
+
+    def check_keys(*args):
+        assert key_refs and all(ref() is None for ref in key_refs)
+        return eval_body(*args)
+
+    monkeypatch.setattr(np, "lexsort", track_keys)
+    monkeypatch.setattr(ni, "_eval_body_on_entries", check_keys)
+    got, tiers = _native(node, ctx)
+    assert tiers.get("overlap-driven")
+    assert _bitwise(got, np.ones(3))
+
+
 def test_the_overlap_tier_drives_from_the_candidates() -> None:
     """The entries are the candidate pairs, never the dense product."""
     from earthsci_ast import broad_phase
@@ -465,3 +540,38 @@ def test_an_overlap_index_from_an_unsorted_array_is_sorted_and_owns_its_rows() -
     oi = OverlapIndex(already)
     assert not np.shares_memory(oi.pair_array(), already)
     assert oi.sorted_pairs() == want
+
+
+# ---------------------------------------------------------------------------
+# Plain contraction fold order
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("compiler", ["interpreter", "native", "oracle"])
+def test_a_plain_contraction_is_the_left_fold_of_its_terms(compiler) -> None:
+    """``y[i] = Σ_j A[i, j] · x[j]`` folds its terms in increasing ``j``
+    (esm-spec §4.3.1), never in SIMD blocks or pairs."""
+    rng = np.random.default_rng(7)
+    n_i, n_j = 4, 64
+    a = rng.standard_normal((n_i, n_j)) * 10.0 ** rng.integers(-8, 17, (n_i, n_j))
+    x = rng.standard_normal(n_j)
+    node = ExprNode(
+        op="faq",
+        output_idx=["i"],
+        semiring="sum_product",
+        expr=_op("*", _ix("A", "i", "j"), _ix("x", "j")),
+        ranges={"i": [1, n_i], "j": [1, n_j]},
+    )
+    want = np.empty(n_i)
+    for i in range(n_i):
+        acc = a[i, 0] * x[0]
+        for j in range(1, n_j):
+            acc = acc + a[i, j] * x[j]
+        want[i] = acc
+    ctx = _ctx({"A": a, "x": x})
+    if compiler == "oracle":
+        got = _oracle(node, ctx)
+    else:
+        with use_policy(CompilerPolicy(compiler=compiler)):
+            got = np.asarray(eval_expr(node, ctx), dtype=float)
+    assert _bitwise(got, want)

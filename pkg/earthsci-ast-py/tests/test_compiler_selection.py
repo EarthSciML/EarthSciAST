@@ -520,7 +520,7 @@ def test_the_problem_says_which_compiler_built_it() -> None:
         assert name in str(prob)
 
 
-def _computed_faq_document(rhs, **sizes):
+def _computed_faq_document(rhs, *, variables=None, **sizes):
     return load_string(
         json.dumps(
             {
@@ -531,13 +531,73 @@ def _computed_faq_document(rhs, **sizes):
                 },
                 "models": {
                     "Col": {
-                        "variables": {"u": {"type": "unknown", "shape": list(sizes), "default": 0}},
+                        "variables": {
+                            **(variables or {}),
+                            "u": {"type": "unknown", "shape": list(sizes), "default": 0},
+                        },
                         "equations": [{"lhs": {"op": "D", "args": ["u"], "wrt": "t"}, "rhs": rhs}],
                     }
                 },
             }
         )
     )
+
+
+@pytest.mark.parametrize(
+    ("reduce", "body", "stop", "expected"),
+    [
+        ("+", 2.0, 2049, 4098.0),
+        ("+", 0.1, 3, 0.30000000000000004),
+        ("*", 0.1, 4, 0.00010000000000000003),
+        ("+", 2.0, 0, 0.0),
+        ("*", 2.0, 0, 1.0),
+    ],
+)
+def test_native_folds_constant_faq_over_the_contracted_range(reduce, body, stop, expected):
+    rhs = {
+        "op": "faq",
+        "args": [],
+        "output_idx": ["i"],
+        "ranges": {"i": {"from": "x"}, "j": [1, stop]},
+        "reduce": reduce,
+        "expr": body,
+    }
+    # The largest (output × contract) box is 2049², above the 2^22-cell cap.
+    size = 2049 if stop == 2049 else 2
+    doc = _computed_faq_document(rhs, x=size)
+    state = {f"Col.u[{i}]": 0.0 for i in range(1, size + 1)}
+    assert evaluate_rhs(doc, state, compiler="native") == dict.fromkeys(state, expected)
+
+
+def test_native_folds_large_multi_factor_faq_as_written():
+    size = 2049
+    rhs = {
+        "op": "faq",
+        "args": [],
+        "output_idx": ["i"],
+        "ranges": {"i": {"from": "x"}, "j": {"from": "x"}},
+        "expr": {
+            "op": "*",
+            "args": [
+                {"op": "index", "args": ["a", "i"]},
+                {"op": "index", "args": ["b", "j"]},
+                {"op": "index", "args": ["c", "j"]},
+            ],
+        },
+    }
+    # 2049² exceeds the 2^22-cell cap. Put the only nonzero term in the
+    # final block and choose factors whose written grouping affects its bits.
+    variables = {
+        name: {"type": "parameter", "shape": ["x"], "default": values}
+        for name, values in {
+            "a": [0.1] * size,
+            "b": [0.0] * (size - 1) + [3.0],
+            "c": [0.3] * size,
+        }.items()
+    }
+    doc = _computed_faq_document(rhs, variables=variables, x=size)
+    state = {f"Col.u[{i}]": 0.0 for i in range(1, size + 1)}
+    assert evaluate_rhs(doc, state, compiler="native") == dict.fromkeys(state, 0.09000000000000001)
 
 
 @pytest.mark.parametrize("semiring", [None, "sum_product"])

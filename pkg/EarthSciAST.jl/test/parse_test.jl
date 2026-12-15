@@ -37,6 +37,7 @@ using JSON3
         # cross-binding canonical-form fix).
         @test EarthSciAST.expression_from_json(1.0) isa IntExpr
         @test EarthSciAST.expression_from_json(8.0) == IntExpr(8)
+        @test EarthSciAST.expression_from_json(-0.0) === NumExpr(-0.0)
         int_ratio = EarthSciAST.expression_from_json(
             Dict("op" => "/", "args" => [1.0, 8.0])
         )
@@ -51,6 +52,66 @@ using JSON3
         @test expr4.op == "D"
         @test expr4.wrt == "t"
         @test expr4.dim === nothing
+    end
+
+    @testset "Loading preserves signed zero in a fold" begin
+        raw = EarthSciAST._read_json_document(
+            """{"note": "ignore \\\"-0.0\\\" and -1e-500", "numbers": [-0.0, 9007199254740993],
+            "mixed": [-0.399912, -0, {"zero": -0.0, "bound": 2}]}"""
+        )
+        @test raw["note"] == "ignore \"-0.0\" and -1e-500"
+        @test raw["numbers"][1] === -0.0
+        @test raw["numbers"][2] === Int64(9007199254740993)
+        @test raw["mixed"][1] === -0.399912
+        @test raw["mixed"][2] === Int64(0)
+        @test raw["mixed"][3]["zero"] === -0.0
+        @test raw["mixed"][3]["bound"] === Int64(2)
+        @test EarthSciAST._parse_json_text("""{"numbers": [-0.399912, -0.000001, -1e-100]}""") isa JSON3.Object
+        for zero_token in ("-0.0", "-0e0", "-1e-500", "-0.0001e-320", "-0.$("0"^323)1")
+            doc = EarthSciAST.load_string(
+                """
+                {
+                  "esm": "2.6.0",
+                  "metadata": {"name": "signed_zero"},
+                  "models": {"M": {
+                    "variables": {"angle": {"type": "unknown"}},
+                    "equations": [{"lhs": "angle", "rhs": {"op": "atan2", "args": [
+                      {"op": "+", "args": [$zero_token]}, -1
+                    ]}}]
+                  }}
+                }
+                """
+            )
+            rhs = only(doc.models["M"].equations).rhs
+            @test EarthSciAST.evaluate_expr(rhs, Dict{String, Float64}()) === -Float64(pi)
+        end
+    end
+
+    @testset "Loading signed zero ignores a matching filename" begin
+        mktempdir() do dir
+            write(joinpath(dir, "-0.0"), "1")
+            cd(dir) do
+                raw = EarthSciAST._read_json_document("""{"value": -0.0}""")
+                @test raw["value"] === -0.0
+            end
+        end
+    end
+
+    @testset "Loading accepts integer negative zero in a declaration" begin
+        doc = EarthSciAST.load_string(
+            """
+            {
+              "esm": "2.6.0",
+              "metadata": {"name": "integer_zero"},
+              "metaparameters": {"k": {"type": "integer", "default": -0}},
+              "models": {"M": {
+                "variables": {"x": {"type": "unknown"}},
+                "equations": [{"lhs": "x", "rhs": 0}]
+              }}
+            }
+            """
+        )
+        @test doc.metaparameters["k"]["default"] === Int64(0)
     end
 
     @testset "ModelVariableType Parsing" begin

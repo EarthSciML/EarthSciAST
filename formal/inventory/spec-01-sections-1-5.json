@@ -199,6 +199,51 @@
       "note": "Matching, lowering and checking treat grad/div/laplacian/curl and every other defined-operator name alike (renaming invariance); the format gives them no meaning."
     },
     {
+      "id": "spec.4.2.nary-left-fold",
+      "section": "4.2",
+      "quote": "Every executing binding — its interpreter and its native compiled path alike — MUST reach the bits of this fold.",
+      "class": "semantic",
+      "phase": 2,
+      "area": "scalar",
+      "note": "An n-ary + or * evaluates to the left fold of the binary operation over its operands in the order written."
+    },
+    {
+      "id": "spec.4.2.nary-no-reassociation",
+      "section": "4.2",
+      "quote": "but it MUST NOT seed the fold with an identity",
+      "class": "semantic",
+      "phase": 2,
+      "area": "scalar",
+      "note": "The evaluation of an n-ary + or * starts from its first operand: a one-operand node is its operand, -0.0 included, and no reassociated or fused order is the value."
+    },
+    {
+      "id": "spec.4.2.nary-transforms-keep-order",
+      "section": "4.2",
+      "quote": "Such a transform MUST NOT reorder or regroup the operands of a `+` or `*`, and MUST NOT share one computed value between two subexpressions unless they are the same tree as written.",
+      "class": "semantic",
+      "phase": 2,
+      "area": "scalar",
+      "note": "A value-preserving transform keeps the operand order and grouping of every + and *, so the transformed expression evaluates to the same bits."
+    },
+    {
+      "id": "spec.4.2.nary-literal-fold-in-turn",
+      "section": "4.2",
+      "quote": "It MUST NOT combine literals the fold does not combine first",
+      "class": "semantic",
+      "phase": 2,
+      "area": "scalar",
+      "note": "Constant folding of + and * folds only a leading run of literals, in the evaluator's order."
+    },
+    {
+      "id": "spec.4.2.canonical-form-not-evaluated",
+      "section": "4.2",
+      "quote": "MUST NOT evaluate it in place of the expression it was computed from.",
+      "class": "semantic",
+      "phase": 2,
+      "area": "canonical",
+      "note": "The canonical form is an equality key; evaluation reads the expression as written, never its sorted, flattened canonical form."
+    },
+    {
       "id": "spec.4.2.minmax-arity",
       "section": "4.2",
       "quote": "Conforming bindings MUST reject `min`/`max` nodes with fewer than two arguments.",

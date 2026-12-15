@@ -52,6 +52,21 @@ describe('compileExpression / evaluateExpression — TS scalar runner', () => {
       expect(evaluateExpression(expr, bindings)).toBe(10)
     })
 
+    it('folds n-ary + and * left, in the order written (esm-spec §4.2)', () => {
+      const b = new Map<string, number>([
+        ['big', 1e16],
+        ['nbig', -1e16],
+        ['one', 1],
+        ['nz', -0],
+      ])
+      expect(evaluateExpression({ op: '+', args: ['big', 'nbig', 'one'] }, b)).toBe(1)
+      expect(evaluateExpression({ op: '+', args: ['big', 'one', 'nbig'] }, b)).toBe(0)
+      expect(evaluateExpression({ op: '+', args: [0.1, 0.2, 0.3] }, b)).toBe(0.6000000000000001)
+      expect(evaluateExpression({ op: '*', args: [0.1, 3, 0.3] }, b)).toBe(0.09000000000000001)
+      expect(Object.is(evaluateExpression({ op: '+', args: ['nz'] }, b), -0)).toBe(true)
+      expect(Object.is(evaluateExpression({ op: '+', args: ['nz', 'nz'] }, b), -0)).toBe(true)
+    })
+
     it('evaluates subtraction', () => {
       const expr: Expr = { op: '-', args: [10, 'x'] }
       expect(evaluateExpression(expr, bindings)).toBe(8)
