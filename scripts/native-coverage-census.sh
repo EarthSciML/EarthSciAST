@@ -145,7 +145,7 @@ census_julia() {
   for c in native interpreter; do
     julia --project="$env" "$script" --manifest "$CORPUS" --out "$OUT/julia_$c.jsonl" \
       --compiler "$c" --jobs "$JOBS" --timeout "$TIMEOUT" --project "$env" \
-      > "$OUT/julia_$c.log" 2>&1 &
+      2>&1 | tee "$OUT/julia_$c.log" &
     pids+=($!)
   done
   local status=0 p
