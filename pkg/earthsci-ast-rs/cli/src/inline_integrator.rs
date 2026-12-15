@@ -815,19 +815,30 @@ fn run_loaded(
     } = lp;
     let preserve_adaptive_stops =
         preserve_schedule && rc.step.as_ref().is_some_and(|s| s.limits.is_some());
-    // Let the integrator resolve the schedule's own stops before adding any
-    // analysis outputs. In an adaptive run new stops change its macro steps.
-    let spec = RunSpec::with_problem_and_tstops(
-        problem,
-        &rc,
-        tspan,
-        Some(if preserve_adaptive_stops { &[] } else { &times }),
-        timeline.refresh_times(),
-    );
+    let spec = (|| {
+        let refresh = timeline.refresh_times();
+        let saveat: &[f64] = if preserve_adaptive_stops { &[] } else { &times };
+        if !preserve_adaptive_stops || (run_config.output.is_none() && run_config.restart.is_none())
+        {
+            return RunSpec::with_problem_and_tstops(problem, &rc, tspan, Some(saveat), refresh);
+        }
+
+        // Resolve the authored stops, including any snapping of sink times,
+        // before building the spec that runs without sinks or restart files.
+        let mut configured = run_config.clone();
+        configured.adjoint = None;
+        let planned = RunSpec::with_problem_and_tstops(problem, &configured, tspan, None, refresh)?;
+        let mut spec =
+            RunSpec::with_problem_and_tstops(planned.problem, &rc, tspan, Some(saveat), refresh)?;
+        spec.limit_stops = planned.limit_stops;
+        spec.stop_times = planned.stop_times;
+        Ok(spec)
+    })();
     let mut spec = match spec {
         Ok(s) => s,
         Err(e) => return (None, Err(refused(e.to_string()))),
     };
+    // New stops would change the adaptive macro steps.
     let adds_adaptive_stops = preserve_adaptive_stops
         && times.iter().any(|t| {
             spec.limit_stops
@@ -958,7 +969,7 @@ fn landed(
     preserve_schedule: bool,
 ) -> Result<RunConfig, String> {
     let mut rc = rc.clone();
-    // Inline tests use their own output times and always start from their own
+    // Inline runs use their own output times and always start from their own
     // initial conditions. A simulation's sinks and restart files are separate.
     rc.output = None;
     rc.restart = None;

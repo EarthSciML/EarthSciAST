@@ -599,8 +599,7 @@ fn an_analysis_reads_differential_and_algebraic_states() {
     close(num(&series[2]["y"][100]), 1.0, "sum(1)");
 }
 
-fn adaptive_macro_step_analysis(end: f64, step: Value) -> (bool, String, String) {
-    let dir = tempfile::tempdir().unwrap();
+fn adaptive_macro_step_analysis(dir: &Path, end: f64, mut config: Value) -> (bool, String, String) {
     let mut model = doc(
         json!({
             "x": {"type": "unknown", "units": "s^2", "default": 0},
@@ -613,24 +612,23 @@ fn adaptive_macro_step_analysis(end: f64, step: Value) -> (bool, String, String)
         }]),
     );
     model["solver"]["external"] = json!("adaptive.run.json");
-    let path = write(dir.path(), "adaptive.esm", &model);
-    write(
-        dir.path(),
-        "adaptive.run.json",
-        &json!({
-            "esm_integrator": "0.1.0", "model": "adaptive.esm",
-            "operators": {"advance": {"select": {"components": "D"}}},
-            "step": step,
-            "schedule": {"leaf": "advance", "alg": "Tsit5", "bind_dt": {"D.h": "macro"}}
-        }),
-    );
+    let path = write(dir, "adaptive.esm", &model);
+    config["esm_integrator"] = json!("0.1.0");
+    config["model"] = json!("adaptive.esm");
+    config["operators"] = json!({"advance": {"select": {"components": "D"}}});
+    config["schedule"] = json!({"leaf": "advance", "alg": "Tsit5", "bind_dt": {"D.h": "macro"}});
+    write(dir, "adaptive.run.json", &config);
     esm_analyze(&[path.to_str().unwrap()])
 }
 
 #[test]
 fn adaptive_macro_steps_refuse_samples_that_add_stops() {
-    let (ok, stdout, stderr) =
-        adaptive_macro_step_analysis(1.0, json!({"limits": [{"max": 0.25}]}));
+    let dir = tempfile::tempdir().unwrap();
+    let (ok, stdout, stderr) = adaptive_macro_step_analysis(
+        dir.path(),
+        1.0,
+        json!({"step": {"limits": [{"max": 0.25}]}}),
+    );
     assert!(!ok, "{stdout}\n{stderr}");
     let results: Vec<Value> = serde_json::from_str(&stdout).unwrap();
     assert!(
@@ -644,8 +642,12 @@ fn adaptive_macro_steps_refuse_samples_that_add_stops() {
 
 #[test]
 fn adaptive_macro_steps_sample_existing_stops() {
-    let (ok, stdout, stderr) =
-        adaptive_macro_step_analysis(100.0, json!({"limits": [{"max": 2}], "hit_multiples": 1}));
+    let dir = tempfile::tempdir().unwrap();
+    let (ok, stdout, stderr) = adaptive_macro_step_analysis(
+        dir.path(),
+        100.0,
+        json!({"step": {"limits": [{"max": 2}], "hit_multiples": 1}}),
+    );
     assert!(ok, "{stdout}\n{stderr}");
     let results: Vec<Value> = serde_json::from_str(&stdout).unwrap();
     let series = &results[0]["plots"][0]["series"][0];
@@ -655,6 +657,44 @@ fn adaptive_macro_steps_sample_existing_stops() {
     assert_eq!(values.len(), grid.len());
     for (value, time) in values.into_iter().zip(grid) {
         close(value, time, "x(t)");
+    }
+}
+
+#[test]
+fn adaptive_macro_steps_keep_output_and_restart_stops_without_file_io() {
+    for config in [
+        json!({
+            "step": {"limits": [{"max": 2}], "hit_multiples": 1, "hit": ["restart"]},
+            "restart": {"path": "checkpoints", "every": 0.5, "from": "missing.msgpack"}
+        }),
+        json!({
+            "step": {"limits": [{"max": 2}], "hit": ["output"]},
+            "output": {"stream_only": true, "saveat": 0.5, "sinks": [
+                {"path": "out.zarr", "variables": ["D.x"], "saveat": 1}
+            ]}
+        }),
+        json!({
+            "step": {"limits": [{"max": 2}], "hit": ["output"]},
+            "output": {"stream_only": true, "sinks": [
+                {"path": "out.zarr", "variables": ["D.x"], "saveat": 0.5}
+            ]}
+        }),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (ok, stdout, stderr) = adaptive_macro_step_analysis(dir.path(), 100.0, config.clone());
+        assert!(ok, "{config}\n{stdout}\n{stderr}");
+        let results: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+        let series = &results[0]["plots"][0]["series"][0];
+        let grid: Vec<f64> = (0..=100).map(f64::from).collect();
+        assert_eq!(nums(&series["x"]), grid, "{config}");
+        let values = nums(&series["y"]);
+        assert_eq!(values.len(), grid.len(), "{config}");
+        for (value, time) in values.into_iter().zip(grid) {
+            // The half-second macro step is also the slope of x.
+            close(value, 0.5 * time, &format!("x({time}) with {config}"));
+        }
+        assert!(!dir.path().join("out.zarr").exists());
+        assert!(!dir.path().join("checkpoints").exists());
     }
 }
 
