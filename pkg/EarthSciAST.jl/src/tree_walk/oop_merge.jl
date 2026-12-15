@@ -955,6 +955,7 @@ function _merge_acc_kernel_classes(
         merged, mplans, rxdiag = _merge_oop_x_kernels(merged, mplans)
     end
     if _merge_recheck_on() && length(merged) > 1
+        _count!(:classmerge_recheck_runs)
         m2, p2, _ = _merge_oop_acc_kernels(merged, mplans, :classmerge_recheck)
         length(m2) > 1 && _merge_oop_x_kernels(m2, p2, :classmerge_recheck)
     end

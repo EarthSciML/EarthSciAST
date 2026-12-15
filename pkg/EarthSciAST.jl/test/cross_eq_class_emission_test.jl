@@ -280,10 +280,10 @@ _xq_directmerge(t) = get(t, :classmerge_round1_merge, 0) +
         @test dA * N2 == dB * N1
     end
 
-    @testset "(e) class-merge recheck after building $fixture" for (fixture, ics) in (
-            ("ragged_contraction_dynamic.esm", Dict("RaggedContraction.F" => 1.0)),
-            ("join_on_computed_key_dynamic.esm", Dict{String, Float64}()),
-            ("makearray_nested_reduction_dynamic.esm", Dict{String, Float64}()),
+    @testset "(e) class-merge recheck after building $fixture" for (fixture, ics, require_recheck) in (
+            ("ragged_contraction_dynamic.esm", Dict("RaggedContraction.F" => 1.0), true),
+            ("join_on_computed_key_dynamic.esm", Dict{String, Float64}(), false),
+            ("makearray_nested_reduction_dynamic.esm", Dict{String, Float64}(), false),
         )
         path = joinpath(TESTUTILS_REPO_ROOT, "tests", "conformance", "native_model_shapes", "fixtures", fixture)
         build = withenv("ESS_CODEGEN_NODE_BUDGET" => "0") do
@@ -291,7 +291,11 @@ _xq_directmerge(t) = get(t, :classmerge_round1_merge, 0) +
                 ESM.Internal.build(path; compiler = _XQ_NATIVE, initial_conditions = ics)
             end
         end
-        @test _xq_repair(build.report.counts) == 0
+        counts = build.report.counts
+        if require_recheck
+            @test get(counts, :classmerge_recheck_runs, 0) > 0
+        end
+        @test _xq_repair(counts) == 0
     end
 
     # A per-cell cell holding a kind an access kernel has no form for (here a

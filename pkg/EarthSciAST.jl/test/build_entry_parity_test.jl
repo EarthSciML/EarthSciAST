@@ -54,8 +54,8 @@ end
         path = joinpath(TESTUTILS_REPO_ROOT, "tests", "valid", "faq", "fvm_diffusion_sum_product.esm")
         problem_error = _bep_attempt(p -> esm_problem(p, (0.0, 1.0)), path)
         build_error = _bep_attempt(_BEP.Internal.build, path)
-        @test problem_error isa _BEP.EarthSciASTError
-        @test build_error isa _BEP.EarthSciASTError
-        @test _bep_code(problem_error) == _bep_code(build_error)
+        expected = (_BEP.TreeWalkError, "E_TREEWALK_MISSING_INITIAL_VALUE")
+        @test _bep_code(problem_error) == expected
+        @test _bep_code(build_error) == expected
     end
 end

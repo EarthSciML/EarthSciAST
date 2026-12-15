@@ -15,6 +15,7 @@ const GROUPS = [
         "error_hierarchy_test.jl",
         "test_file_prelude_test.jl",
         "environments_test.jl",
+        "compiler_census_test.jl",
     ],
     :document => [
         "types_test.jl",
