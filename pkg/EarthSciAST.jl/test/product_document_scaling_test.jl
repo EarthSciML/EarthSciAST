@@ -275,7 +275,7 @@ end
     end
 end
 
-@testset "a geometry fill checks inline producers (offset=$offset, size=$q_size)" for (offset, q_size) in ((0, 2), (1, 2), (1, 3))
+@testset "a geometry fill checks inline producers (offset=$offset, size=$q_size)" for (offset, q_size, safe) in ((0, 2, true), (1, 2, false), (1, 3, true), (:clamped, 2, true))
     doc = _pds_regrid_chain_doc(1)
     model = doc["models"]["M"]
     eqs = model["equations"]
@@ -288,10 +288,9 @@ end
         eqs, Dict("lhs" => "C", "rhs" => jconst([0.0; ones(q_size - 1)])),
         Dict("lhs" => "Q", "rhs" => jfaq(jop("+", 1, jidx("C", "k")), ("k",), Dict("k" => [1, q_size])))
     )
-    q_idx = offset == 0 ? "j" : jop("+", "j", offset)
+    q_idx = offset === :clamped ? jop("min", 2, jop("max", 1, jop("+", "j", 1))) : offset == 0 ? "j" : jop("+", "j", offset)
     exponent = jidx("u", jidx("Q", q_idx))
     g1["rhs"]["expr"] = jop("+", jidx("F_tgt", "j"), jop("^", 2, exponent))
-    safe = offset + 2 <= q_size
     last(eqs)["rhs"] = jidx("G1", safe ? jop("min", 2, jop("max", 1, "s")) : 1)
     forcing = Dict{String, Any}("M.F" => [2.0, 2.0, 4.0])
     prob = PDS.esm_problem(doc, (0.0, 1.0); compiler = :native, param_arrays = forcing)

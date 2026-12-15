@@ -255,20 +255,24 @@ function _geometry_fill_safe(
                 dims = _geometry_fill_gather_dims(target, checked_dims)
                 (dims !== nothing && length(dims) == length(e.args) - 1) || return false
                 for (a, n) in zip(@view(e.args[2:end]), dims)
-                    lo, hi = if a isa VarExpr
-                        get(spans, a.name, (0, 0))
+                    bounds(a) = if a isa VarExpr
+                        get(spans, a.name, nothing)
                     elseif a isa IntExpr || a isa NumExpr
                         (a.value, a.value)
                     elseif target isa VarExpr && target.name in inline_producers &&
                             a isa OpExpr && a.op in ("+", "-") && length(a.args) == 2 &&
                             a.args[1] isa VarExpr && a.args[2] isa IntExpr
                         span = get(spans, a.args[1].name, nothing)
-                        span === nothing && return false
-                        offset = a.op == "+" ? Float64(a.args[2].value) : -Float64(a.args[2].value)
+                        span === nothing && return nothing
+                        offset = a.op == "+" ? widen(a.args[2].value) : -widen(a.args[2].value)
                         (span[1] + offset, span[2] + offset)
-                    else
-                        return false
+                    elseif a isa OpExpr && a.op in ("min", "max") && length(a.args) >= 2 && target isa VarExpr && target.name in inline_producers
+                        limits = map(bounds, a.args)
+                        all(b -> b !== nothing && all(v -> isinteger(v) && typemin(Int) <= v <= typemax(Int), b), limits) || return nothing
+                        f = a.op == "min" ? min : max
+                        mapreduce(b -> map(Int, b), (l, r) -> map(f, l, r), limits)
                     end
+                    lo, hi = something(bounds(a), (0, 0))
                     (isinteger(lo) && isinteger(hi) && 1 <= lo <= hi <= n) || return false
                 end
             end
