@@ -683,7 +683,8 @@ function _heatmap(ctx::_AnalysisPlotContext, p, id)
             _reduce_trajectory(spec.reduce, times, _trajectory(ctx, h, cache, var))
         else
             lo, hi, w = bracket
-            _lerp(_analysis_value(ctx, h, var, times[lo]), _analysis_value(ctx, h, var, times[hi]), w)
+            first_value = _analysis_value(ctx, h, var, times[lo])
+            w == 0 ? first_value : _lerp(first_value, _analysis_value(ctx, h, var, times[hi]), w)
         end
         return
     end

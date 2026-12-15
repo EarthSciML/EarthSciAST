@@ -151,25 +151,79 @@ _an_result(results, id) = only(filter(r -> r.analysis == id, results))
 
     @testset "external schedules use the resolved analysis tolerances" begin
         analysis = Dict{String, Any}(
-            "id" => "external", "time_span" => _an_span(100.0), "parameters" => Dict("k" => 0.5),
+            "id" => "external", "time_span" => _an_span(100.0),
             "plots" => Any[
                 Dict("id" => "x", "type" => "line", "x" => Dict("variable" => "t"), "y" => Dict("variable" => "x")),
             ],
         )
         doc = _an_decay_doc([analysis])
-        doc["solver"] = Dict("external" => "analysis.run.json", "reltol" => 0.5, "abstol" => 0.5)
-        path = _an_write(dir, "external.esm", doc)
+        doc["models"]["Decay"]["variables"]["k"]["default"] = 0.5
+        _an_write(dir, "component.esm", doc)
+        inputs = mkdir(joinpath(dir, "inputs"))
+        configs = mkdir(joinpath(dir, "configs"))
+        doc["models"] = Dict("Decay" => Dict("ref" => "../component.esm"))
+        doc["solver"] = Dict("external" => "../configs/analysis.run.json", "reltol" => 0.5, "abstol" => 0.5)
+        path = _an_write(inputs, "external.esm", doc)
         _an_write(
-            dir, "analysis.run.json", Dict(
-                "esm_integrator" => string(EarthSciIntegrator.SPEC_VERSION), "model" => "external.esm",
+            configs, "analysis.run.json", Dict(
+                "esm_integrator" => string(EarthSciIntegrator.SPEC_VERSION), "model" => "../inputs/external.esm",
                 "operators" => Dict("decay" => Dict("select" => Dict("components" => "Decay"))),
                 "step" => Dict("dt" => 100),
                 "schedule" => Dict("leaf" => "decay", "alg" => "Tsit5", "control" => Dict("reltol" => 0.5, "abstol" => 0.5))
             )
         )
-        r = only(run_inline_analyses(path; _AN_TOL...))
+        r = try
+            Sys.isunix() && foreach(folder -> chmod(folder, 0o555), (inputs, configs))
+            only(run_inline_analyses(path; _AN_TOL...))
+        finally
+            Sys.isunix() && foreach(folder -> chmod(folder, 0o755), (inputs, configs))
+        end
         @test r.error === nothing
         @test only(_an_plot(r, "x").series).y[13] ≈ exp(-6.0) atol = 1.0e-8
+    end
+
+    @testset "a heatmap at the start reads parameters before a scheduled map changes them" begin
+        analysis = Dict{String, Any}(
+            "id" => "mapped", "time_span" => _an_span(1.0),
+            "parameter_sweep" => Dict(
+                "type" => "cartesian", "dimensions" => [
+                    Dict("parameter" => "k", "values" => [0.5, 1.0]),
+                    Dict("parameter" => "c", "values" => [2.0, 3.0]),
+                ]
+            ),
+            "plots" => [
+                Dict(
+                    "id" => id, "type" => "heatmap", "x" => Dict("variable" => "k"),
+                    "y" => Dict("variable" => "c"), "value" => Dict("variable" => "k", "at_time" => at)
+                ) for (id, at) in (("initial", 0.0), ("between", 0.005))
+            ],
+        )
+        doc = _an_decay_doc([analysis])
+        doc["solver"] = Dict("external" => "parameter-map.run.json")
+        model = doc["models"]["Decay"]
+        model["variables"]["y"]["units"] = "1/s"
+        model["equations"][2]["rhs"] = _an_op("*", "c", "k", "x")
+        path = _an_write(dir, "parameter-map.esm", doc)
+        _an_write(
+            dir, "parameter-map.run.json", Dict(
+                "esm_integrator" => string(EarthSciIntegrator.SPEC_VERSION), "model" => "parameter-map.esm",
+                "operators" => Dict(
+                    "decay" => Dict("select" => Dict("components" => "Decay")),
+                    "change" => Dict("map" => Dict("Decay.k" => "Decay.y"))
+                ),
+                "step" => Dict("dt" => 0.01),
+                "schedule" => Dict(
+                    "sequence" => [
+                        Dict("leaf" => "decay", "alg" => "ForwardEuler", "dt" => "step"),
+                        Dict("map" => "change"),
+                    ]
+                )
+            )
+        )
+        r = only(run_inline_analyses(path))
+        @test r.error === nothing
+        @test _an_plot(r, "initial").z == [[0.5, 1.0], [0.5, 1.0]]
+        @test occursin("scheduled map changed run parameters", _an_plot(r, "between").error)
     end
 
     @testset "a 1-D sweep: one series per run, and x = the swept parameter" begin

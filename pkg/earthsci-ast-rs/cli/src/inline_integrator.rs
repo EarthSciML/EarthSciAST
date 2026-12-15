@@ -9,7 +9,7 @@
 //! the configuration's (the caller's interval wins, EarthSciIntegrator
 //! spec/run-config.md §1.1); its operators, schedule, methods and tolerances
 //! are the author's, with analysis tolerances overriding leaf controls when
-//! specified. An analysis refuses sampling that would change a fixed
+//! specified. An analysis refuses sampling that would change the
 //! schedule's macro-step boundaries. A document
 //! with none is planned with one adaptive leaf over every term (a `coupled`
 //! node when there are algebraic equations) at the run's tolerances, so the
@@ -47,10 +47,11 @@ use crate::backend::integrator::{
     Scratch, absolute, check_model, columns, plan, same_index_sets, trajectory,
 };
 use earthsci_ast::{ExternalRun, ExternalSolveError, ExternalSolveRequest, InlineValue, Solution};
+use earthsci_integrator::algebraic::{Residual, run_solve};
 use earthsci_integrator::config::{RunConfig, parse_duration};
 use earthsci_integrator::forcing::DataOptions;
 use earthsci_integrator::planned::{LoadedPlan, load_plan_with, load_plan_with_array_inputs};
-use earthsci_integrator::schedule::RunSpec;
+use earthsci_integrator::schedule::{RunSpec, SNode};
 use earthsci_integrator_planner::model::ModelInfo;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -127,9 +128,9 @@ struct RunPlan {
     /// The loaded plan: taken while a run holds its problem, and `None`
     /// after a run that could not give it back (then it is loaded again).
     loaded: Option<LoadedPlan<f64>>,
-    /// The derived document and the copy of its run configuration, removed
-    /// with the plan.
-    _copies: Vec<ScratchFile>,
+    /// A derived document written beside the source when there is no
+    /// external configuration, removed with the plan.
+    _copy: Option<ScratchFile>,
 }
 
 /// A run's value written into the document as the variable's `default`,
@@ -305,9 +306,8 @@ impl InlineRuns {
         }
     }
 
-    /// Plans the document (`document` written beside the source, else the
-    /// source itself) with its run configuration at `own_rc`, else the
-    /// default one; writes the plan and loads it.
+    /// Plans the source or a derived document with its own run configuration
+    /// or the default one, then writes and loads the plan.
     fn make(
         &self,
         own_rc: Option<&Path>,
@@ -316,7 +316,7 @@ impl InlineRuns {
         req: &ExternalSolveRequest<'_>,
     ) -> Result<RunPlan, String> {
         let dir = Scratch::new("esm-run-plan")?;
-        let mut copies = Vec::new();
+        let mut sibling = None;
         let mut rc = own_rc.map(Path::to_path_buf);
         let override_tolerances = own_rc.is_some()
             && matches!(req.run, ExternalRun::Analysis { .. })
@@ -325,31 +325,49 @@ impl InlineRuns {
             None if override_tolerances => Some(self.raw()?.clone()),
             other => other,
         };
-        // A derived document is written beside the source, so its relative
-        // references resolve as the source's do.
-        let model_path = match document {
-            None => self.source.clone(),
-            Some(mut doc) => {
+        // A derived document with an external run configuration is staged
+        // with that configuration in scratch space.
+        let model_path = match (document, own_rc) {
+            (None, _) => self.source.clone(),
+            (Some(doc), None) => {
+                // Keep relative references anchored at the source.
                 let model = scratch_path(&self.source, req.run.id(), "esm");
-                if let Some(own) = own_rc {
-                    // The document and its run configuration name each other
-                    // (the planner checks): a copy of the run configuration,
-                    // beside it, names the derived document, and the derived
-                    // document names the copy.
-                    let copy = scratch_path(own, req.run.id(), "run.json");
-                    let text = std::fs::read_to_string(own)
-                        .map_err(|e| format!("{}: {e}", own.display()))?;
-                    let mut cfg: serde_json::Value = serde_json::from_str(&text)
-                        .map_err(|e| format!("{}: {e}", own.display()))?;
-                    if override_tolerances {
-                        schedule_tolerances(&mut cfg["schedule"], req.opts);
-                    }
-                    cfg["model"] = model.to_string_lossy().into();
-                    doc["solver"]["external"] = copy.to_string_lossy().into();
-                    copies.push(ScratchFile::write(copy.clone(), &cfg)?);
-                    rc = Some(copy);
+                sibling = Some(ScratchFile::write(model.clone(), &doc)?);
+                model
+            }
+            (Some(doc), Some(own)) => {
+                let copy = dir.0.join("external.run.json");
+                let model = dir.0.join("model.esm");
+                let text =
+                    std::fs::read_to_string(own).map_err(|e| format!("{}: {e}", own.display()))?;
+                let mut cfg: serde_json::Value =
+                    serde_json::from_str(&text).map_err(|e| format!("{}: {e}", own.display()))?;
+                if override_tolerances && let Some(schedule) = cfg.get_mut("schedule") {
+                    schedule_tolerances(schedule, req.opts)?;
                 }
-                copies.push(ScratchFile::write(model.clone(), &doc)?);
+                anchor_run_config_paths(&mut cfg, own.parent().unwrap_or(Path::new(".")));
+                cfg["model"] = model.to_string_lossy().into();
+                // Resolve imports and data locations at the source before
+                // serializing the AST under its temporary name.
+                let opts = earthsci_ast::LoadOptions {
+                    base_path: self.source.parent().map(Path::to_path_buf),
+                    ..Default::default()
+                };
+                let mut resolved = earthsci_ast::load_document_with_options(&doc, &opts)
+                    .map_err(|e| e.to_string())?;
+                if earthsci_ast::has_coupling_import(&resolved) {
+                    resolved.coupling =
+                        earthsci_ast::expand_coupling_imports(&resolved, &Default::default())
+                            .map_err(|e| e.to_string())?;
+                }
+                if let Some(solver) = &mut resolved.solver {
+                    solver.external = Some(copy.to_string_lossy().into_owned());
+                }
+                let json = earthsci_ast::to_json_compact(&resolved).map_err(|e| e.to_string())?;
+                std::fs::write(&model, json).map_err(|e| format!("{}: {e}", model.display()))?;
+                std::fs::write(&copy, cfg.to_string())
+                    .map_err(|e| format!("{}: {e}", copy.display()))?;
+                rc = Some(copy);
                 model
             }
         };
@@ -372,7 +390,7 @@ impl InlineRuns {
             )
             .map_err(|e| format!("{}: {e}", rc.display()))?;
             cfg["schedule"] = planned.schedule.value.into();
-            schedule_tolerances(&mut cfg["schedule"], req.opts);
+            schedule_tolerances(&mut cfg["schedule"], req.opts)?;
             std::fs::write(&rc, cfg.to_string()).map_err(|e| format!("{}: {e}", rc.display()))?;
             planned = plan(&rc, tspan)?;
         }
@@ -387,7 +405,7 @@ impl InlineRuns {
             model: planned.model,
             param_names: Vec::new(),
             loaded: None,
-            _copies: copies,
+            _copy: sibling,
         };
         let loaded = entry.load(req, false)?;
         entry.param_names = loaded.problem.param_names.clone();
@@ -454,26 +472,68 @@ impl InlineRuns {
     }
 }
 
-fn schedule_tolerances(node: &mut serde_json::Value, opts: &earthsci_ast::SolveOptions) {
+/// The planner resolves diagnostics and restart paths against the run
+/// configuration when checking it, even though inline runs sample in memory.
+fn anchor_run_config_paths(cfg: &mut serde_json::Value, base: &Path) {
+    let anchor = |value: &mut serde_json::Value| {
+        if let Some(path) = value.as_str()
+            && !path.is_empty()
+            && Path::new(path).is_relative()
+        {
+            *value = base.join(path).to_string_lossy().into_owned().into();
+        }
+    };
+    if let Some(sinks) = cfg
+        .pointer_mut("/output/sinks")
+        .and_then(|v| v.as_array_mut())
+    {
+        for sink in sinks {
+            if let Some(path) = sink.get_mut("path") {
+                anchor(path);
+            }
+        }
+    }
+    if let Some(path) = cfg.pointer_mut("/restart/path") {
+        anchor(path);
+    }
+    if let Some(from) = cfg.pointer_mut("/restart/from")
+        && from.as_str() != Some("latest")
+    {
+        anchor(from);
+    }
+}
+
+fn schedule_tolerances(
+    node: &mut serde_json::Value,
+    opts: &earthsci_ast::SolveOptions,
+) -> Result<(), String> {
     if node.get("leaf").is_some() || node.get("coupled").is_some() {
+        let control = node
+            .as_object_mut()
+            .expect("a leaf or coupled node is an object")
+            .entry("control")
+            .or_insert_with(|| serde_json::json!({}))
+            .as_object_mut()
+            .ok_or("run configuration: a leaf or coupled node's control must be an object")?;
         for (key, value) in [("reltol", opts.reltol), ("abstol", opts.abstol)] {
             if let Some(value) = value {
-                node["control"][key] = value.into();
+                control.insert(key.into(), value.into());
             }
         }
     }
     for kind in ["sequence", "strang"] {
         if let Some(children) = node.get_mut(kind).and_then(serde_json::Value::as_array_mut) {
             for child in children {
-                schedule_tolerances(child, opts);
+                schedule_tolerances(child, opts)?;
             }
         }
     }
     for kind in ["subcycle", "every"] {
         if let Some(child) = node.get_mut(kind) {
-            schedule_tolerances(child, opts);
+            schedule_tolerances(child, opts)?;
         }
     }
+    Ok(())
 }
 
 impl RunPlan {
@@ -765,14 +825,20 @@ fn run_loaded(
         Err(e) => return (None, Err(refused(e.to_string()))),
     };
     spec.history = false;
-    let fwd = if overrides.defaults.is_empty() && overrides.states.is_empty() {
-        spec.forward(&u0, &p)
-    } else {
-        spec.forward_with_initial_defaults(&u0, &p)
-    };
-    let fwd = fwd
-        .map(|f| (f.outputs, (f.rhs_calls, f.accepted, f.rejected)))
-        .map_err(|e| ExternalSolveError::Failed(format!("integration failed: {e}")));
+    let revised_defaults = !overrides.defaults.is_empty() || !overrides.states.is_empty();
+    let fwd = (|| {
+        let initialized = initialized_sample(&spec, &u0, &p, revised_defaults)?;
+        let mut f = if revised_defaults {
+            spec.forward_with_initial_defaults(&u0, &p)?
+        } else {
+            spec.forward(&u0, &p)?
+        };
+        if let Some(state) = initialized {
+            f.outputs[0].1 = state;
+        }
+        Ok::<_, earthsci_integrator::Error>((f.outputs, (f.rhs_calls, f.accepted, f.rejected)))
+    })()
+    .map_err(|e| ExternalSolveError::Failed(format!("integration failed: {e}")));
     let lp = LoadedPlan {
         problem: spec.problem,
         run_config,
@@ -782,6 +848,60 @@ fn run_loaded(
         initial,
     };
     (Some(lp), fwd)
+}
+
+/// EarthSciIntegrator 0.8 samples the warm start before a root coupled leaf
+/// initializes its constraint. Use the leaf's own residual and initialization
+/// method to obtain the state for the first sample.
+fn initialized_sample(
+    spec: &RunSpec<f64>,
+    u0: &[f64],
+    p: &[f64],
+    revised_defaults: bool,
+) -> Result<Option<Vec<f64>>, earthsci_integrator::Error> {
+    let SNode::Leaf { idx, .. } = &spec.schedule.root else {
+        return Ok(None);
+    };
+    let leaf = &spec.schedule.leaves[*idx];
+    let Some(dae) = &leaf.dae else {
+        return Ok(None);
+    };
+    let dofs = &dae.info.dofs;
+    let t = spec.tspan.0;
+    let residual = Residual {
+        ops: &dae.ops,
+        dofs,
+        u: u0,
+        t,
+        team: None,
+    };
+    let warm: Vec<_> = dofs.iter().map(|&j| u0[j]).collect();
+    let initial = if revised_defaults {
+        &warm
+    } else {
+        &dae.initial
+    };
+    let solved = run_solve(
+        &residual,
+        &dae.info,
+        p,
+        &dae.pnames,
+        &dae.init,
+        &warm,
+        initial,
+        &leaf.id,
+    )?;
+    if !solved.ok {
+        return Err(earthsci_integrator::Error::Run(format!(
+            "leaf {}: the consistent initialization did not converge at t = {t} (InitialFailure)",
+            leaf.id
+        )));
+    }
+    let mut state = u0.to_vec();
+    for (&j, z) in dofs.iter().zip(solved.z) {
+        state[j] = z;
+    }
+    Ok(Some(state))
 }
 
 /// Refuses an initial state with a state the model gives no starting value
@@ -808,7 +928,7 @@ fn unset_states(lp: &LoadedPlan<f64>, u0: &[f64]) -> Result<(), String> {
 /// rule 9), unless its root lands on them itself (a single `leaf` or
 /// `coupled` node). Preserve the original macro-step boundaries, including
 /// any forcing stops that already landed there. Analyses keep the configured
-/// macro step and refuse off-grid sampling when the root cannot substep.
+/// macro step and refuse sampling that would change its boundaries.
 fn landed(
     rc: &RunConfig,
     tspan: (f64, f64),
@@ -826,19 +946,18 @@ fn landed(
         hit.retain(|source| !matches!(source.as_str(), "output" | "restart"));
     }
     let root = &rc.schedule;
+    if preserve_schedule
+        && rc.step.as_ref().is_some_and(|s| s.limits.is_some())
+        && times.iter().any(|&t| t < tspan.1)
+    {
+        return Err("sampling this analysis on a schedule with adaptive macro steps would change its invocation boundaries".into());
+    }
     // An empty plan has no operator invocations to preserve. It can advance
     // to each sample of a state-free analysis.
     let preserve_schedule =
         preserve_schedule && !root["sequence"].as_array().is_some_and(Vec::is_empty);
     let lands_itself = (root.get("leaf").is_some() || root.get("coupled").is_some())
         && !matches!(root["dt"].as_str(), Some("step" | "accumulated"));
-    if preserve_schedule
-        && !lands_itself
-        && rc.step.as_ref().is_some_and(|s| s.limits.is_some())
-        && times.iter().any(|&t| t < tspan.1)
-    {
-        return Err("sampling this analysis on a schedule with adaptive macro steps would change its invocation boundaries".into());
-    }
     let Some(dt) = rc.step.as_ref().and_then(|s| s.dt.as_ref()) else {
         return Ok(rc);
     };

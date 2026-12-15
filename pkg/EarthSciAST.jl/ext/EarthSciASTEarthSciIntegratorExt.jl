@@ -461,10 +461,9 @@ function _raw_document(r::_InlineTestSolve)
     return EarthSciAST._to_native_json(EarthSciAST._parse_document_text(read(src, String), src))
 end
 
-# Write the raw document `raw` with `bake` written in as defaults, beside its
-# source (so its relative references resolve), or at the base directory the
-# runner uses when it injects per-test imports. A copied run configuration in
-# `dir` points to the same scratch model, which points back to the config.
+# Write the raw document with `bake` written in as defaults. Copies that
+# need a run configuration resolve their references at the source and keep
+# both files in the plan's scratch directory.
 function _scratch_documents(r::_InlineTestSolve, raw, bake, config, dir, scratch)
     src = r.source
     raw = deepcopy(raw)
@@ -485,18 +484,23 @@ function _scratch_documents(r::_InlineTestSolve, raw, bake, config, dir, scratch
     else
         src === nothing ? dir : dirname(abspath(src))
     end
-    model = joinpath(home, stem * ".esm")
-    rc = nothing
     if config !== nothing
+        file = EarthSciAST.load_document(raw; base_path = src === nothing ? r.base_path : home)
+        coupling = EarthSciAST.expand_coupling_imports(file)
+        raw = EarthSciAST.serialize_esm_file(EarthSciAST.reconstruct(file; coupling))
+        model = joinpath(dir, "model.esm")
         rc = joinpath(dir, "external.run.json")
         cfg = copy(config.cfg)
         cfg["model"] = model
         raw["solver"]["external"] = rc
         _write_json(rc, cfg)
+        _write_json(model, raw)
+        return model, rc
     end
+    model = joinpath(home, stem * ".esm")
     push!(scratch, model)
     _write_json(model, raw)
-    return model, rc
+    return model, nothing
 end
 
 _write_json(path, data) = (write(path, JSON3.write(data)); path)

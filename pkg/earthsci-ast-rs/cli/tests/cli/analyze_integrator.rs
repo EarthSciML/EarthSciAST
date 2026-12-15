@@ -592,9 +592,49 @@ fn an_analysis_reads_differential_and_algebraic_states() {
         }]),
     ));
     let series = &results[0]["plots"][0]["series"];
+    close(num(&series[1]["y"][0]), 1.0, "z(0)");
+    close(num(&series[2]["y"][0]), 1.0, "sum(0)");
     close(num(&series[0]["y"][100]), 1.0 - (-1.0f64).exp(), "x(1)");
     close(num(&series[1]["y"][100]), (-1.0f64).exp(), "z(1)");
     close(num(&series[2]["y"][100]), 1.0, "sum(1)");
+}
+
+#[test]
+fn a_single_leaf_with_adaptive_macro_steps_refuses_the_sample_grid() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut model = doc(
+        json!({
+            "x": {"type": "unknown", "units": "s^2", "default": 0},
+            "h": {"type": "parameter", "units": "s", "default": 1}
+        }),
+        json!([{"lhs": {"op": "D", "args": ["x"], "wrt": "t"}, "rhs": "h"}]),
+        json!([{
+            "id": "adaptive", "time_span": {"start": 0.0, "end": 1.0},
+            "plots": [{"id": "x", "type": "line", "x": {"variable": "t"}, "y": {"variable": "x"}}]
+        }]),
+    );
+    model["solver"]["external"] = json!("adaptive.run.json");
+    let path = write(dir.path(), "adaptive.esm", &model);
+    write(
+        dir.path(),
+        "adaptive.run.json",
+        &json!({
+            "esm_integrator": "0.1.0", "model": "adaptive.esm",
+            "operators": {"advance": {"select": {"components": "D"}}},
+            "step": {"limits": [{"max": 0.25}]},
+            "schedule": {"leaf": "advance", "alg": "Tsit5", "bind_dt": {"D.h": "macro"}}
+        }),
+    );
+    let (ok, stdout, stderr) = esm_analyze(&[path.to_str().unwrap()]);
+    assert!(!ok, "{stdout}\n{stderr}");
+    let results: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    assert!(
+        results[0]["error"]
+            .as_str()
+            .unwrap()
+            .contains("adaptive macro steps"),
+        "{stdout}\n{stderr}"
+    );
 }
 
 #[test]
@@ -729,22 +769,80 @@ fn external_leaf_controls_use_document_analysis_tolerances() {
         "id": "external", "time_span": {"start": 0.0, "end": 100.0},
         "plots": [{"id": "x", "type": "line", "x": {"variable": "t"}, "y": {"variable": "x"}}]
     }]));
-    model["solver"]["external"] = json!("external.run.json");
     model["models"]["D"]["variables"]["k"]["default"] = json!(0.5);
-    let path = write(dir.path(), "model.esm", &model);
+    // The staged model must still resolve the referenced component from its
+    // authored location.
+    let component = model["models"].take();
     write(
         dir.path(),
+        "component.esm",
+        &json!({"esm": earthsci_ast::SCHEMA_VERSION, "metadata": {"name": "decay"},
+            "models": component}),
+    );
+    model["models"] = json!({"D": {"ref": "../component.esm"}});
+    let inputs = dir.path().join("inputs");
+    let configs = dir.path().join("configs");
+    std::fs::create_dir(&inputs).unwrap();
+    std::fs::create_dir(&configs).unwrap();
+    model["solver"]["external"] = json!("../configs/external.run.json");
+    let path = write(&inputs, "model.esm", &model);
+    write(
+        &configs,
         "external.run.json",
         &json!({
-            "esm_integrator": "0.1.0", "model": "model.esm",
+            "esm_integrator": "0.1.0", "model": "../inputs/model.esm",
             "operators": {"decay": {"select": {"components": "D"}}},
             "step": {"dt": 100},
             "schedule": {"leaf": "decay", "alg": "Tsit5", "control": {"reltol": 0.5, "abstol": 0.5}}
         }),
     );
+    #[cfg(unix)]
+    for folder in [&inputs, &configs] {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o555)).unwrap();
+    }
     let (ok, stdout, stderr) = esm_analyze(&[path.to_str().unwrap()]);
+    #[cfg(unix)]
+    for folder in [&inputs, &configs] {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
     assert!(ok, "{stdout}\n{stderr}");
     let results: Vec<Value> = serde_json::from_str(&stdout).unwrap();
     let actual = num(&results[0]["plots"][0]["series"][0]["y"][12]);
     assert!((actual - (-6.0f64).exp()).abs() < 1e-8, "{actual}");
+}
+
+#[test]
+fn malformed_leaf_control_is_reported_alongside_other_inputs() {
+    let dir = tempfile::tempdir().unwrap();
+    let good = decay(json!([{
+        "id": "good", "time_span": {"start": 0.0, "end": 1.0}
+    }]));
+    let good_path = write(dir.path(), "good.esm", &good);
+    let mut bad = good;
+    bad["models"]["D"]["analyses"][0]["id"] = json!("bad");
+    bad["solver"]["external"] = json!("bad.run.json");
+    let bad_path = write(dir.path(), "bad.esm", &bad);
+    write(
+        dir.path(),
+        "bad.run.json",
+        &json!({
+            "esm_integrator": "0.1.0", "model": "bad.esm",
+            "operators": {"decay": {"select": {"components": "D"}}},
+            "step": {"dt": 1},
+            "schedule": {"leaf": "decay", "alg": "Tsit5", "control": true}
+        }),
+    );
+    let (ok, stdout, stderr) =
+        esm_analyze(&[bad_path.to_str().unwrap(), good_path.to_str().unwrap()]);
+    assert!(!ok && !stderr.contains("panicked"), "{stdout}\n{stderr}");
+    let results: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    assert!(
+        results[0]["error"]
+            .as_str()
+            .unwrap()
+            .contains("control must be an object")
+    );
+    assert!(results[1]["error"].is_null(), "{stdout}\n{stderr}");
 }
