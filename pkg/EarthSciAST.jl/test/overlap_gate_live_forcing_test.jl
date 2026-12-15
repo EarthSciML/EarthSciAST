@@ -175,6 +175,25 @@ function _with_reader(f!)
 end
 _d(v) = Dict("op" => "D", "args" => [v], "wrt" => "t")
 _var(shape) = Dict("type" => "unknown", "units" => "1", "shape" => collect(shape), "default" => 0.0)
+
+@testset "overlap gate: a recurrence over live regridded forcing" begin
+    doc = _with_reader() do m, _
+        m["variables"]["R"] = _var(("tgt_cells",))
+        J = ("j" => "tgt_cells",)
+        lag = jop("ifelse", jop(">", "j", 1), _ix("R", jop("-", "j", 1)), 0.0)
+        m["equations"][end] = Dict(
+            "lhs" => "R", "rhs" => _faq(("j",), J, jop("+", _ix("u", "j"), _ix("F_tgt", "j"), lag))
+        )
+        push!(m["equations"], Dict("lhs" => _d("u"), "rhs" => _faq(("j",), J, _ix("R", "j"))))
+    end
+    for compiler in (:native, :interpreter)
+        param_arrays = Dict{String, Any}("M.F" => [1.0, 4.0, 3.0])
+        prob = EA.esm_problem(doc, (0.0, 1.0); compiler, param_arrays)
+        @test rhs_du(prob.f!, [1.0, 2.0], prob.p, 0.0) == [3.0, 8.0]
+        @test rhs_du(prob.f!, [2.0, 3.0], prob.p, 0.0) == [4.0, 10.0]
+    end
+end
+
 const _READERS = [
     "plain gather" => document(),
     "state term" => _with_reader() do m, _
