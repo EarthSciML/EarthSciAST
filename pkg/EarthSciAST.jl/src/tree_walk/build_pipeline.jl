@@ -689,7 +689,8 @@ function _build_compile_evaluator(
 
     split = _split_observed_and_derivatives(
         parts.equations, parts.observed_names, cls, mat_vars,
-        Set{String}(n for (n, v) in model.variables if _is_array_shape(v.shape))
+        Set{String}(n for (n, v) in model.variables if _is_array_shape(v.shape)),
+        index_sets, parts.derived_extents
     )
     const_registry = _register_const_arrays(
         const_arrays, const_array_boundaries,

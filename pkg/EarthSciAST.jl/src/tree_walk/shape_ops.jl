@@ -74,6 +74,10 @@ function _remap_operand_shape(e::ASTExpr, rc::_ResolveCtx; whole::Bool = false)
         ext = _materialized_obs_dims(o, nothing, Dict{String, IndexSet}(), _EMPTY_DERIVED_EXTENTS)
         ext === nothing && return nothing
         return (ones(Int, length(ext)), ext)
+    elseif o.op == "makearray" && o.shape !== nothing && all(s -> s isa Integer, o.shape)
+        # Inlined named FAQ observeds carry their resolved extents.
+        ext = Int[Int(s) for s in o.shape]
+        return (ones(Int, length(ext)), ext)
     elseif o.op == "reshape"
         (o.shape === nothing || !all(s -> s isa Integer, o.shape)) && return nothing
         ext = Int[Int(s) for s in o.shape]

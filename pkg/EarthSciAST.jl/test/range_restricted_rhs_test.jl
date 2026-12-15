@@ -2391,3 +2391,51 @@ end
     rhs!(du, lp, rhs_workspace(lp), u, Float64[], prob.p, 0.5, refreshed, cells, length(u))
     @test du == whole[vec(cells)]
 end
+
+@testset "inline column observations retain zero ghosts" begin
+    nx, nz = 5, 3
+    ranges = Dict("i" => Dict("from" => "x"), "j" => Dict("from" => "z"))
+    field(body) = jfaq(body, ["i", "j"], ranges)
+    vars = Dict(
+        "u" => Dict("type" => "unknown", "shape" => ["x", "z"]),
+        "a" => Dict("type" => "unknown", "shape" => ["x", "z"]),
+        "forcing" => Dict("type" => "parameter", "shape" => ["x"]),
+        "table" => Dict("type" => "parameter", "shape" => ["k"])
+    )
+    u_ij = jidx("u", "i", "j")
+    next_a = jidx("a", "i", jop("+", "j", 1))
+    tendency = jop("ifelse", jop(">", u_ij, 0.0), next_a, jop("-", u_ij))
+    doc = jdoc(
+        vars, [
+            Dict("lhs" => jD("u"), "rhs" => field(tendency)),
+            Dict("lhs" => "a", "rhs" => field(jop("sqrt", jidx("forcing", "i")))),
+            Dict("lhs" => jop("ic", "u"), "rhs" => field(jidx("table", jidx("a", "i", "j")))),
+        ]; index_sets = Dict(
+            s => Dict("kind" => "interval", "size" => n)
+                for (s, n) in (("x", nx), ("z", nz), ("k", 2))
+        )
+    )
+    forcing = fill(4.0, nx)
+    build(compiler) = esm_problem(
+        doc, (0.0, 1.0); param_arrays = Dict("M.forcing" => forcing),
+        const_arrays = Dict("M.table" => [3.0, 7.0]), compiler, program_build = true
+    )
+    prob = build(:native)
+    @test prob.u0 == fill(7.0, nx * nz)
+    prog = rhs_program(prob)
+    expected = hcat(fill(2.0, nx, nz - 1), zeros(nx))
+    for full in (prob, build(:interpreter))
+        whole = fill(NaN, nx * nz)
+        whole_prog = rhs_program(full)
+        rhs!(whole, whole_prog, rhs_workspace(whole_prog), full.u0, Float64[], full.p, 0.5, default_forcing_set(whole_prog))
+        @test reshape(whole, nx, nz) == expected
+    end
+
+    lp = lanes(prog, :columns, ["x"]; chunk = 4)
+    cells = Int32[5 3 1 2]
+    batch = length(cells)
+    u = vec(reshape(prob.u0, nx, nz)[vec(cells), :])
+    du = fill(NaN, length(u))
+    rhs!(du, lp, rhs_workspace(lp), u, Float64[], prob.p, 0.5, default_forcing_set(lp), cells, batch)
+    @test reshape(du, batch, nz) == hcat(fill(2.0, batch, nz - 1), zeros(batch))
+end

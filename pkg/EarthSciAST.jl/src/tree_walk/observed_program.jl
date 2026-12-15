@@ -200,7 +200,7 @@ function _build_observed_program_impl(ctx::_ObsProgramCtx, name::String)
     mat_vars = collect(mat)
     split = _split_observed_and_derivatives(
         parts.equations, parts.observed_names, cls,
-        union(mat, recurrences), shaped_vars
+        union(mat, recurrences), shaped_vars, ctx.index_sets, parts.derived_extents
     )
     resolved_obs = split.resolved
     raw_obs = split.raw

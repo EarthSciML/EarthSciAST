@@ -838,6 +838,20 @@ function _partition_variables(
 end
 
 # ---- Stage: observed substitution / derivative-equation split ----
+# Keep the field's gather bounds when its FAQ replaces its name. The
+# resolved output ranges describe the lane-local field in a lane build.
+# Using a makearray region gives both symbolic and per-cell gathers the
+# same lazy zero-ghost behavior as a gather from the observed's buffer.
+function _bound_inline_observed(rhs::ASTExpr, index_sets, derived_extents)
+    (rhs isa OpExpr && _is_array_faq(rhs)) || return rhs
+    outs = _output_idx_strings(rhs)
+    (length(outs) == length(rhs.output_idx) && allunique(outs)) || return rhs
+    dims = _cell_faq_shape(rhs, index_sets, derived_extents)
+    (dims === nothing || any(<=(0), dims)) && return rhs
+    region = [Any[1, n] for n in dims]
+    return OpExpr("makearray", ASTExpr[]; regions = [region], values = ASTExpr[rhs], shape = Any[dims...])
+end
+
 # Partition the surviving equations into derivative equations (scalar,
 # indexed, and faq `D` forms) and the observed substitution map, then
 # resolve observed-into-observed references in dependency order. A live-field
@@ -850,7 +864,7 @@ end
 function _split_observed_and_derivatives(
         equations::Vector{Equation}, observed_names::Vector{String},
         cls::_VariableClasses, mat_array_vars::AbstractSet{String},
-        array_shaped_vars::AbstractSet{String}
+        array_shaped_vars::AbstractSet{String}, index_sets, derived_extents
     )
     geom_setup_vars = cls.geom_setup_vars
     geom_inline_vars = cls.geom_inline_vars
@@ -880,7 +894,9 @@ function _split_observed_and_derivatives(
                     eq.lhs.name in geom_inline_vars ||
                     eq.lhs.name in array_inline_vars
             )
-            observed_exprs[eq.lhs.name] = eq.rhs
+            name = eq.lhs.name
+            observed_exprs[name] = name in array_shaped_vars ?
+                _bound_inline_observed(eq.rhs, index_sets, derived_extents) : eq.rhs
         elseif first(_lhs_role(eq.lhs)) === :implicit &&
                 !_is_spatial_derivative(_lhs_unwrap(eq.lhs))
             # An implicit equation constrains its operands without defining any
