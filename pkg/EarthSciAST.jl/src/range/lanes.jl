@@ -2160,8 +2160,9 @@ The lane rewrite reads it at the lane index wherever the 0-d name is read
 ([`_lane_rewrite`](@ref)), so every position a 0-d observed can be read in is
 read per lane, and each lane equals the whole-domain program bit for bit.
 
-A 0-d observed read by a definition the lane rewrite does not reach (an array
-observed with no lane set, or another 0-d observed that stays 0-d) stays 0-d.
+A 0-d observed read by a retained definition the lane rewrite does not reach
+(an array observed with no lane set, or another 0-d observed that stays 0-d)
+stays 0-d.
 It, and every array observed with no lane set that depends on `t`, is
 evaluated once per call at one time; they are recorded in `spec.tshared`
 (those the state equations read), and a call at mixed times refuses them.
@@ -2178,45 +2179,61 @@ function _range_promote_model(spec::_LaneSpec, model, index_sets = Dict{String, 
     laned(n) = !(n in spec.whole) &&
         (s = shape(n); _is_array_shape(s) && any(x -> String(x) in spec.sets, s))
     P = Set{String}(n for n in tdep if !_is_array_shape(shape(n)))
+    function reach!(seen, stack)
+        while !isempty(stack)
+            n = pop!(stack)
+            (n in seen || !haskey(defs, n)) && continue
+            push!(seen, n)
+            append!(stack, _referenced_var_names(defs[n]))
+        end
+        return seen
+    end
+    stack, ic_stack = String[], String[]
+    for eq in model.equations
+        eq.lhs isa VarExpr && continue
+        append!(_is_ic_node(eq.lhs) ? ic_stack : stack, _referenced_var_names(eq.rhs))
+    end
+    reach = reach!(Set{String}(), stack)
+    for eq in model.initialization_equations
+        append!(ic_stack, _referenced_var_names(eq.lhs))
+        append!(ic_stack, _referenced_var_names(eq.rhs))
+    end
+    # Prune time-dependent observeds used only by initialization. Keep any
+    # read by a retained definition or a runtime left-hand side.
+    init_only = setdiff!(intersect!(reach!(Set{String}(), ic_stack), tdep), reach)
+    if !isempty(init_only)
+        append!(stack, (n for n in keys(defs) if !(n in init_only)))
+        for eq in model.equations
+            (eq.lhs isa VarExpr || _is_ic_node(eq.lhs)) && continue
+            append!(stack, _referenced_var_names(eq.lhs))
+        end
+        setdiff!(init_only, reach!(copy(reach), stack))
+        setdiff!(P, init_only)
+    end
     # Only a lane-rewritten definition has a lane index to read one at.
     changed = true
     while changed
         changed = false
         for (n, d) in defs
-            (n in P || laned(n)) && continue
+            (n in init_only || n in P || laned(n)) && continue
             for r in _referenced_var_names(d)
                 r in P && (delete!(P, r); changed = true)
             end
         end
     end
-    # The observeds the state equations read, through other observeds.
-    reach = Set{String}()
-    stack = String[]
-    for eq in model.equations
-        eq.lhs isa VarExpr && continue
-        _is_ic_node(eq.lhs) && continue
-        append!(stack, _referenced_var_names(eq.rhs))
-    end
-    while !isempty(stack)
-        n = pop!(stack)
-        (n in reach || !haskey(defs, n)) && continue
-        push!(reach, n)
-        append!(stack, _referenced_var_names(defs[n]))
-    end
     spec.tshared = sort!([n for n in tdep if n in reach && !(n in P) && !laned(n)])
     spec.tnames = union!(Set{String}(["t"]), tdep)
-    isempty(P) && return model
+    isempty(P) && isempty(init_only) && return model
     spec.promoted = P
     L1 = spec.sets[1]
     vars = copy(model.variables)
+    foreach(n -> delete!(vars, n), init_only)
     for n in P
         vars[n] = reconstruct(model.variables[n]; shape = [L1])
     end
-    # An `ic` right-hand side that reads a promoted observed, directly or
-    # through other observeds, would read it as a scalar at the start of the
-    # run; a lane program has no use for the initial state (the caller fills
-    # every lane block), so such an `ic` is left out of the lane build.
-    reads_P = Set{String}(P)
+    # Leave out any explicit `ic` that reads a promoted or pruned observed,
+    # directly or transitively. The lane caller supplies the state.
+    reads_P = union(P, init_only)
     grew = true
     while grew
         grew = false
@@ -2239,11 +2256,11 @@ function _range_promote_model(spec::_LaneSpec, model, index_sets = Dict{String, 
                 expr_body = eq.rhs
             )
             push!(eqs, Equation(eq.lhs, F; _comment = eq._comment))
-        else
+        elseif !(eq.lhs isa VarExpr && (eq.lhs::VarExpr).name in init_only)
             push!(eqs, eq)
         end
     end
-    return reconstruct(model; variables = vars, equations = eqs)
+    return reconstruct(model; variables = vars, equations = eqs, initialization_equations = Equation[])
 end
 
 # The loop variable of a promoted observed's definition.

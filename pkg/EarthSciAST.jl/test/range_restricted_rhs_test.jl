@@ -2346,6 +2346,31 @@ end
     @test du == -u
 end
 
+@testset "mixed-time lanes promote scalars shared with initialization" begin
+    ix, op, faq = _rrt_ix, _rrt_op, _rrt_faq
+    sets = Dict("x" => 8, "z" => 3)
+    field(e) = faq(["i"], Dict("i" => Dict("from" => "x")), e)
+    vars = Dict(
+        "u" => _rrt_st(["x"]),
+        "k" => Dict("type" => "unknown", "units" => "1"),
+        "profile" => Dict("type" => "unknown", "units" => "1", "shape" => ["z"])
+    )
+    eqs = Any[
+        Dict("lhs" => "k", "rhs" => op("+", 1.0, "t")),
+        Dict("lhs" => "profile", "rhs" => faq(["j"], Dict("j" => Dict("from" => "z")), op("*", "k", "j"))),
+        Dict("lhs" => op("ic", "u"), "rhs" => field(ix("profile", 2))),
+        Dict("lhs" => field(jD(ix("u", "i"))), "rhs" => field(op("*", -1.0, "k", ix("u", "i")))),
+    ]
+    prob = _rrt_doc_of("lane_time_ic_shared_scalar", sets, vars, eqs)
+    @test prob.u0 == fill(2.0, 8)
+    lp = lanes(rhs_program(prob), :cells, ["x"]; chunk = 4)
+    u = [1.0, 2.0, 3.0, 4.0]
+    ts = [0.0, 0.25, 0.5, 0.75]
+    du = fill(NaN, 4)
+    rhs!(du, lp, rhs_workspace(lp), u, Float64[], prob.p, ts, default_forcing_set(lp), Int32[1 3 5 7], 4)
+    @test du == -(1 .+ ts) .* u
+end
+
 @testset "lanes at mixed times skip initialization-only observeds" begin
     ix, op, faq = _rrt_ix, _rrt_op, _rrt_faq
     sets = Dict("x" => 8, "z" => 3)
