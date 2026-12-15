@@ -162,8 +162,8 @@ end
 # the regrid: a derivative document's cotangent of a column sum, read inside a
 # scalar reduction over the grid, unrolled that column sum into the
 # reduction's loop body at every point, a generated function too large for
-# Julia to infer in reasonable time. The fill evaluates the same expression at
-# the same cells, so every value is unchanged.
+# Julia to infer in reasonable time. The fill evaluates the same expressions
+# as inlining, but can also visit cells no reader demands.
 #
 # A GATED one (its definition holds a `join` or `filter` aggregate, as the
 # `conservative_overlap_apply_gated` regrid over a live source field does)
@@ -182,8 +182,8 @@ _has_gated_aggregate(e::ASTExpr) = _any_subexpr(e) do x
     x isa OpExpr && (x.join !== nothing || x.join_gates !== nothing || x.filter !== nothing)
 end
 
-# Dense fills can visit cells skipped by every reader. Keep gathers from
-# bounds-checked arrays inline unless their subscripts are proved in bounds.
+# Keep gathers from bounds-checked arrays inline unless their subscripts are
+# proved in bounds.
 # Track the ranges in scope, so a nested aggregate can shadow a counter.
 function _geometry_fill_range(r, index_sets, derived_extents)
     if r isa AbstractVector && _is_const_int_range(r)
@@ -223,13 +223,29 @@ function _geometry_fill_gather_dims(target, checked_dims)
     return [dims[d + 1] for d in perm]
 end
 
-function _geometry_fill_gathers_safe(
+# Scalar operators here are defined for all floating-point operands, including
+# nonfinite values. Structural operators still need the gather checks below.
+# Keep opaque calls and operators with unchecked domains inline.
+const _GEOMETRY_FILL_SAFE_OPS = Set([
+    "index", "transpose", "faq", "makearray", "const",
+    "+", "-", "*", "/", "neg", "<", "<=", ">", ">=", "==", "!=",
+    "and", "or", "not", "ifelse", "Pre", "true", "false", "pi", "π", "e",
+    "atan", "atan2", "sinh", "cosh", "tanh", "asinh", "erf", "erfc", "exp",
+    "abs", "sign", "floor", "ceil", "min", "max",
+])
+
+function _geometry_fill_safe(
         rhs, checked_dims, index_sets, derived_extents
     )
     function safe(e, spans, seen)
         e isa OpExpr || return true
         e in seen && return true
         push!(seen, e)
+        if !(e.op in _GEOMETRY_FILL_SAFE_OPS)
+            (e.op in ("^", "pow") && length(e.args) == 2) || return false
+            exponent = e.args[2]
+            (exponent isa IntExpr || (exponent isa NumExpr && isinteger(exponent.value))) || return false
+        end
         if e.op == "index" && !isempty(e.args)
             target = e.args[1]
             if target isa OpExpr || (target isa VarExpr && haskey(checked_dims, target.name))
@@ -280,7 +296,7 @@ function _move_geometry_inline_vars!(
     unsafe = Set{String}(
         name for (name, rhs) in graph.defs
             if !haskey(checked_dims, name) &&
-                !_geometry_fill_gathers_safe(rhs, checked_dims, index_sets, derived_extents)
+                !_geometry_fill_safe(rhs, checked_dims, index_sets, derived_extents)
     )
     blocked = union!(unsafe, _readers_of(graph, unsafe))
     for name in collect(geom_inline_vars)

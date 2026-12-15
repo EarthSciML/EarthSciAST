@@ -229,6 +229,27 @@ end
     @test nat.build.products.stats.n_mat_array_obs == 0
 end
 
+@testset "a geometry fill avoids domain errors in unread cells" begin
+    doc = _pds_regrid_chain_doc(2)
+    doc["index_sets"]["singleton"] = Dict("kind" => "interval", "size" => 1)
+    model = doc["models"]["M"]
+    model["variables"]["C"] = Dict("type" => "unknown", "units" => "1", "shape" => ["tgt_cells", "singleton"])
+    eqs = model["equations"]
+    pushfirst!(eqs, Dict("lhs" => "C", "rhs" => jconst([[1.0], [-1.0]])))
+    g1 = only(eq for eq in eqs if eq["lhs"] == "G1")
+    term = jop("log", jop("+", jidx("u", "j"), jidx(jop("transpose", "C"), 1, "j")))
+    g1["rhs"]["expr"] = jop("+", g1["rhs"]["expr"], term)
+    last(eqs)["rhs"] = jidx("G2", 1)
+    forcing() = Dict{String, Any}("M.F" => [1.0, 2.0, 3.0])
+    int = PDS.esm_problem(doc, (0.0, 1.0); compiler = :interpreter, param_arrays = forcing())
+    nat = PDS.esm_problem(doc, (0.0, 1.0); compiler = :native, param_arrays = forcing())
+    # u starts at zero, so visiting the second cell would evaluate log(-1).
+    dn = rhs_du(nat.f!, nat.u0, nat.p, 0.5)
+    @test bitsame(dn, rhs_du(int.f!, int.u0, int.p, 0.5))
+    @test all(isfinite, dn)
+    @test nat.build.products.stats.n_mat_array_obs == 0
+end
+
 @testset "a bounds-proven transpose gather allows a state-indexed geometry buffer" begin
     doc = _pds_regrid_chain_doc(1)
     doc["index_sets"]["singleton"] = Dict("kind" => "interval", "size" => 1)
