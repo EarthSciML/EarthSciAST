@@ -518,8 +518,9 @@ end
     lit = EA._mknode(kind = EA._NK_LITERAL, literal = 1.0)
     st = EA._mknode(kind = EA._NK_STATE, idx = 1)
     ref = EA._LiveGatherRef(buf, [3, 2], "F")
-    @test EA._def_tier(EA._live_gather_node(ref, [sub, lit]), Int8[], 1, cache) === EA._TIER_TIME
-    @test EA._def_tier(EA._live_gather_node(ref, [st, lit]), Int8[], 1, cache) === EA._TIER_DYNAMIC
+    const_blocks = Set{Tuple{Int, Int}}()
+    @test EA._def_tier(EA._live_gather_node(ref, [sub, lit]), Int8[], 1, cache, const_blocks) === EA._TIER_TIME
+    @test EA._def_tier(EA._live_gather_node(ref, [st, lit]), Int8[], 1, cache, const_blocks) === EA._TIER_DYNAMIC
 end
 
 # Which subscripts a live gather takes under a symbolic resolve: loop counters

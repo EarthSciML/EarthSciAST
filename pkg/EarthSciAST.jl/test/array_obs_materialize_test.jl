@@ -205,6 +205,34 @@ end
         end
     end
 
+    @testset "const reduction refills after a failed parameter trial" begin
+        retry_vars = Dict(
+            "c" => ModelVariable(UnknownVariable; shape = ["x"]),
+            "k" => ModelVariable(ParameterVariable; default = 1.0),
+            "s" => ModelVariable(UnknownVariable; default = 0.0),
+            "total" => ModelVariable(UnknownVariable),
+            "root" => ModelVariable(UnknownVariable),
+        )
+        total = OpExpr(
+            "faq", ASTExpr[]; output_idx = Any[], ranges = Dict("i" => [1, N]),
+            expr_body = _idx("c", _v("i"))
+        )
+        retry_eqs = [
+            Equation(_v("c"), _agg(_op("*", _v("k"), _v("i")))),
+            Equation(_v("total"), total),
+            Equation(_v("root"), _op("sqrt", _v("total"))),
+            Equation(_D("s"), _op("+", _v("total"), _v("root"))),
+        ]
+        f!, u0, p, _, _, stats = _aom_build(Model(retry_vars, retry_eqs); index_sets = isets)
+        @test stats.n_const_slots == 2
+        du = similar(u0)
+        f!(du, u0, p, 0.0)
+        @test only(du) == 42.0
+        @test_throws DomainError f!(du, u0, (; var"M.k" = -1.0), 0.0)
+        f!(du, u0, p, 0.0)
+        @test only(du) == 42.0
+    end
+
     # ---- Time-cadence observeds fill only when (p, t, forcing epoch) moves ----
     # w[i] = t·F[i] + c[i] reads the time, a live forcing buffer and a const
     # observed, but no state: it is filled once per (p, t, forcing epoch), so the

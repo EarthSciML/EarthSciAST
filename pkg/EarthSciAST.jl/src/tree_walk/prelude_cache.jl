@@ -100,16 +100,29 @@ end
 @inline _cse_const_stale(c::_CSECache, ::Type{T}, p) where {T} =
     !_pstamp_same(c.stampalt, p)
 
+# A failed refill can leave partially updated slots. Clear the stamp before the
+# first write, keeping the old snapshot for reuse if the refill succeeds.
+@inline function _cse_clear_const_stamp!(c::_CSECache, ::Type{Float64})
+    old = c.stamp64
+    c.stamp64 = _CSE_INVALID
+    return old
+end
+@inline function _cse_clear_const_stamp!(c::_CSECache, ::Type{T}) where {T}
+    old = c.stampalt
+    c.stampalt = _CSE_INVALID
+    return old
+end
+
 # Record which `p` this buffer's const slots now hold. Storing into an `Any` field
 # BOXES `p` — that is fine and deliberate: it happens only when `p` CHANGES, never on
 # the repeated same-`p` calls whose zero-allocation property `f!` must keep (pinned by
 # tree_walk_allocation_test.jl). A `p` holding arrays is stored as a deep copy.
-@inline function _cse_mark_const!(c::_CSECache, ::Type{Float64}, p)
-    c.stamp64 = _pstamp_reuse(c.stamp64, p)
+@inline function _cse_mark_const!(c::_CSECache, ::Type{Float64}, p, old_stamp)
+    c.stamp64 = _pstamp_reuse(old_stamp, p)
     return nothing
 end
-@inline function _cse_mark_const!(c::_CSECache, ::Type{T}, p) where {T}
-    c.stampalt = _pstamp_reuse(c.stampalt, p)
+@inline function _cse_mark_const!(c::_CSECache, ::Type{T}, p, old_stamp) where {T}
+    c.stampalt = _pstamp_reuse(old_stamp, p)
     return nothing
 end
 
