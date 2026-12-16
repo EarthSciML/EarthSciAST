@@ -423,7 +423,7 @@ function _collect_materialized_array_obs(
         model::Model, equations::Vector{Equation},
         array_inline_vars::Set{String}, discrete_vars::Set{String};
         why::Union{Nothing, Dict{String, String}} = nothing,
-        roots = ()
+        roots = (), include_initialization::Bool = true
     )
     inline = _array_obs_inline_forced()
     (isempty(array_inline_vars) || (inline && isempty(roots))) && return Set{String}()
@@ -446,8 +446,9 @@ function _collect_materialized_array_obs(
             end
         end
     end
-    # LIVE names: everything the non-observed equations (the `D`/`ic` stream and
-    # the initialization equations) can reach through the observed definitions.
+    # LIVE names: everything the non-observed equations can reach through the
+    # observed definitions. Builds that own an initial state also seed from
+    # explicit `ic` and initialization system equations.
     # An observed NOTHING reads costs nothing while it is inlined — its body is
     # spliced into no reader — but a buffer would be refilled on every RHS call
     # forever. So an unread diagnostic array observed keeps the inline path.
@@ -457,10 +458,13 @@ function _collect_materialized_array_obs(
         seed(e) = append!(frontier, collect(_referenced_var_names(e)))
         for eq in equations
             eq.lhs isa VarExpr && continue  # an observed definition, not a root
+            !include_initialization && _is_ic_node(eq.lhs) && continue
             seed(eq.lhs); seed(eq.rhs)
         end
-        for eq in model.initialization_equations
-            seed(eq.lhs); seed(eq.rhs)
+        if include_initialization
+            for eq in model.initialization_equations
+                seed(eq.lhs); seed(eq.rhs)
+            end
         end
         while !isempty(frontier)
             n = pop!(frontier)

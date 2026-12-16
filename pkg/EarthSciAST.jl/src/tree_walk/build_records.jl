@@ -102,8 +102,9 @@ struct _EquationPartition
     discrete_defs::Dict{String, ASTExpr}
     eq_ics::Dict{String, Float64}
     field_ics::Vector{Tuple{String, ASTExpr}}
-    ic_start::_IcStart
-    ic_plan::_IcPlan
+    # Lane programs take their state from the caller and have no `ic` plan.
+    ic_start::Union{Nothing, _IcStart}
+    ic_plan::Union{Nothing, _IcPlan}
     # The initialization system (esm-spec §11.4.3), its seeds range-resolved.
     ic_system::_IcSystem
 end
