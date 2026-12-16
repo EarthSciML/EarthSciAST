@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Decide which binding test suites a CI run needs, and write one
-# `<binding>=true|false` line per binding to $GITHUB_OUTPUT (or stdout).
+# `<binding>=true|false` line per binding and a `python_lock` flag to
+# $GITHUB_OUTPUT (or stdout). The flag selects lockfile checks for PRs.
 #
 # Only a pull_request run is narrowed. Every other event — a push to main, a
 # release's workflow_call, a manual dispatch — runs every suite, so a rule
@@ -38,6 +39,7 @@ emit() {
   for b in "${BINDINGS[@]}"; do
     echo "$b=${RUN[$b]:-false}" >>"$out"
   done
+  echo "python_lock=$python_lock" >>"$out"
   if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
     {
       echo "### Binding suites selected"
@@ -55,10 +57,13 @@ run_all() {
 }
 
 files=""
+python_lock=false
 if [ "${1:-}" = "--files" ]; then
   files=$(cat "$2")
 else
   [ "${GITHUB_EVENT_NAME:-}" = "pull_request" ] || run_all "Event '${GITHUB_EVENT_NAME:-unknown}' is not a pull request"
+  # Use the lockfile if we cannot reliably determine what changed in a PR.
+  python_lock=true
   [ -n "${PR_NUMBER:-}" ] || run_all "No pull request number"
   # The pull-request files API stops at 3000 files; past that the list is
   # incomplete, so it cannot be used to skip anything.
@@ -67,6 +72,12 @@ else
   [ "$(printf '%s\n' "$files" | grep -c .)" -lt 3000 ] || run_all "3000 or more changed files"
 fi
 [ -n "$files" ] || run_all "No changed files listed"
+
+if grep -Fxq 'pkg/earthsci-ast-py/uv.lock' <<< "$files"; then
+  python_lock=true
+else
+  python_lock=false
+fi
 
 while IFS= read -r f; do
   [ -n "$f" ] || continue
