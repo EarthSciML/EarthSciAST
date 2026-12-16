@@ -683,8 +683,7 @@
       "class": "semantic",
       "phase": 3,
       "area": "arrays",
-      "note": "A document in which two expression nodes share an id is rejected at load.",
-      "concern": "A duplicate id is called 'a load-time error' but no diagnostic code is given, so the verdict cannot be pinned as a (code, pointer) pair like the others. Editorial; lands in the follow-up PR (Q-43, 2026-12-16)."
+      "note": "A document in which two expression nodes share an id is rejected at load with duplicate_node_id, reported at every node carrying the id."
     },
     {
       "id": "spec.4.7.element-type-uncarried",

@@ -190,8 +190,9 @@ nodes of its model". A cross-model `from_faq` would then be ambiguous, so
 uniqueness widens to the document.
 
 **A document that reused an `id` across two models was legal and is now
-invalid.** The same id in two models is a load-time
-`E_REF_DUPLICATE_NODE_ID`, reported with model-qualified paths on both sides.
+invalid.** The same id in two models is the load-time diagnostic
+`duplicate_node_id` (formerly each binding's private `E_REF_DUPLICATE_NODE_ID`),
+which `validate()` reports at every node carrying the id.
 
 Verified against every `.esm` under `tests/`: **zero** fixtures reuse an id
 across models, so widening the rule invalidates nothing that exists here. Check
