@@ -379,7 +379,7 @@ function _de_hostval(ctx::_DECtx, nd::_E._Node)::Float64
     elseif k === _E._NK_CONST_GATHER
         cg = nd.payload::_E._ConstGatherArray
         off = _E._const_gather_offset(
-            cg, length(nd.children), d -> _de_index_int(ctx, nd.children[d])
+            cg, length(nd.children), d -> _E._runtime_sub(_de_hostval(ctx, nd.children[d]))
         )
         return Float64(cg.flat[off])
     elseif k === _E._NK_CONTRACTION
@@ -394,6 +394,15 @@ function _de_hostval(ctx::_DECtx, nd::_E._Node)::Float64
             push!(terms, _de_hostval(ctx, body))
         end
         return _de_host_fold(ctx, nd.op, nd.literal, terms)
+    end
+    # Keep guarded gathers lazy when resolving a host subscript.
+    if nd.op === :ifelse
+        branch = _de_hostval(ctx, nd.children[1]) != 0 ? 2 : 3
+        return _de_hostval(ctx, nd.children[branch])
+    elseif nd.op === :and
+        return Float64(all(ch -> _de_hostval(ctx, ch) != 0, nd.children))
+    elseif nd.op === :or
+        return Float64(any(ch -> _de_hostval(ctx, ch) != 0, nd.children))
     end
     # `_NK_OP`: the host ladder, generated as the interpreter's (`_op_ladder`),
     # so a folded subtree is bit-identical to what `f!` computes for it.

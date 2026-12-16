@@ -44,16 +44,25 @@
 # frozen lane constants.
 const _DE_SUB_LIMIT = 2.0^52
 
-function _de_subrange(ctx::_DECtx, fr, nd::_E._Node, lane::Int = 0)::Union{Nothing, NTuple{2, Float64}}
-    r = _de_subrange_raw(ctx, fr, nd, lane)
+function _de_subrange(
+        ctx::_DECtx, fr, nd::_E._Node, lane::Int = 0, ::Type{T} = ctx.precision
+    )::Union{Nothing, NTuple{2, T}} where {T}
+    r = _de_subrange_raw(ctx, fr, nd, lane, T)
     r === nothing && return nothing
-    lo, hi = r
+    # Cast leaves to the emitted precision before using them in any arithmetic.
+    lo, hi = T.(r)
     (isfinite(lo) && isfinite(hi) && -_DE_SUB_LIMIT <= lo <= hi <= _DE_SUB_LIMIT) ||
         return nothing
-    return r
+    return (lo, hi)
 end
 
-function _de_subrange_raw(ctx::_DECtx, fr, nd::_E._Node, lane::Int)
+function _de_subsum(ctx::_DECtx, rs)
+    add(a, b) = (a[1] + b[1], a[2] + b[2])
+    # Match the balanced tree or source-order chain used for Float32 sums.
+    return ctx.tree_fold ? _de_host_balanced(add, rs, 1, length(rs)) : foldl(add, rs)
+end
+
+function _de_subrange_raw(ctx::_DECtx, fr, nd::_E._Node, lane::Int, ::Type{T}) where {T}
     k = nd.kind
     if k === _E._NK_LITERAL
         v = nd.literal
@@ -65,51 +74,51 @@ function _de_subrange_raw(ctx::_DECtx, fr, nd::_E._Node, lane::Int)
         return _de_arg_range(ctx, nd)
     elseif k === _E._NK_CACHED
         c = _de_cached_term(fr, nd)
-        return c === nothing ? nothing : _de_subrange(ctx, fr, c, lane)
+        return c === nothing ? nothing : _de_subrange(ctx, fr, c, lane, T)
     elseif k === _E._NK_ACCESS && fr isa _DEKernelFrame
         vals = fr.plan.consts[nd.idx]
         isempty(vals) && return nothing
         return lane == 0 ? extrema(vals) : (vals[lane], vals[lane])
     elseif k === _E._NK_CONTRACTION
         nd.op === :+ || return nothing
-        s = (nd.literal, nd.literal)
+        rs = NTuple{2, T}[(T(nd.literal), T(nd.literal))]
         for ch in nd.children
-            r = _de_subrange(ctx, fr, ch, lane)
+            r = _de_subrange(ctx, fr, ch, lane, T)
             r === nothing && return nothing
-            s = (s[1] + r[1], s[2] + r[2])
+            push!(rs, r)
         end
-        return s
+        return _de_subsum(ctx, rs)
     elseif k === _E._NK_CONTRACTION_LOOP
         nd.op === :+ || return nothing
         spec = nd.payload::_E._ContractLoop
-        s = (nd.literal, nd.literal)
+        rs = NTuple{2, T}[(T(nd.literal), T(nd.literal))]
         for kk in spec.lo:spec.step:spec.hi
             _de_set_counter!(ctx, spec.ref, kk)
-            r = _de_subrange(ctx, fr, nd.children[1], lane)
+            r = _de_subrange(ctx, fr, nd.children[1], lane, T)
             r === nothing && return nothing
-            s = (s[1] + r[1], s[2] + r[2])
+            push!(rs, r)
         end
-        return s
+        return _de_subsum(ctx, rs)
     elseif k === _E._NK_OP
         op = nd.op
         c = nd.children
         if haskey(_DE_COMPARE, op) || op === :not || op === :and || op === :or
             return (0.0, 1.0)
         elseif op === :ifelse && length(c) == 3
-            a = _de_subrange(ctx, fr, c[2], lane)
-            b = _de_subrange(ctx, fr, c[3], lane)
+            a = _de_subrange(ctx, fr, c[2], lane, T)
+            b = _de_subrange(ctx, fr, c[3], lane, T)
             (a === nothing || b === nothing) && return nothing
             return (min(a[1], b[1]), max(a[2], b[2]))
         end
-        rs = NTuple{2, Float64}[]
+        rs = NTuple{2, T}[]
         for ch in c
-            r = _de_subrange(ctx, fr, ch, lane)
+            r = _de_subrange(ctx, fr, ch, lane, T)
             r === nothing && return nothing
             push!(rs, r)
         end
         isempty(rs) && return nothing
         if op === :+
-            return (sum(first, rs), sum(last, rs))
+            return _de_subsum(ctx, rs)
         elseif (op === :- || op === :neg) && length(rs) == 1
             return (-rs[1][2], -rs[1][1])
         elseif op === :- && length(rs) == 2
@@ -142,7 +151,7 @@ function _de_live_gather(ctx::_DECtx, fr, nd::_E._Node)
     cg = nd.payload::_E._ConstGatherArray
     if all(ch -> _de_static(ctx, ch), nd.children)
         off = _E._const_gather_offset(
-            cg, length(nd.children), d -> _de_index_int(ctx, nd.children[d])
+            cg, length(nd.children), d -> _E._runtime_sub(_de_hostval(ctx, nd.children[d]))
         )
         return _de_buffer_read(ctx, cg.flat, off)
     end

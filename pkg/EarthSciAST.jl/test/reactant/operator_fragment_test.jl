@@ -39,8 +39,11 @@ function fragment_problem(; array = false, n = 4, stencil = false, version = "2.
 end
 
 # A model over `cell` (size `N`) whose states each get one equation
-# `D(name[i]) = rhs`, with array parameters `arrays` (name => (values, set)).
-function cell_problem(eqs::Vector; N = 4, sets = Dict{String, Int}(), arrays = Dict(), runtime_array_parameters = false)
+# `D(name[i]) = rhs`, with array parameters `arrays` (name => (values, shape)).
+function cell_problem(
+        eqs::Vector; N = 4, sets = Dict{String, Int}(), arrays = Dict(),
+        runtime_array_parameters = false, version = "2.0.0"
+    )
     op(name, args...) = Dict("op" => name, "args" => Any[args...])
     faq(expr) = merge(
         op("faq"), Dict(
@@ -55,15 +58,16 @@ function cell_problem(eqs::Vector; N = 4, sets = Dict{String, Int}(), arrays = D
         lhs = faq(merge(op("D", op("index", name, "i")), Dict("wrt" => "t")))
         push!(equations, Dict("lhs" => lhs, "rhs" => faq(rhs)))
     end
-    for (name, (values, set)) in arrays
-        vars[name] = Dict{String, Any}("type" => "parameter", "default" => values, "shape" => [set])
+    for (name, (values, shape)) in arrays
+        dims = shape isa AbstractString ? [shape] : shape
+        vars[name] = Dict{String, Any}("type" => "parameter", "default" => values, "shape" => dims)
     end
     index_sets = Dict{String, Any}("cell" => Dict("kind" => "interval", "size" => N))
     for (name, n) in sets
         index_sets[name] = Dict("kind" => "interval", "size" => n)
     end
     doc = Dict(
-        "esm" => "2.0.0", "metadata" => Dict("name" => "Fragment test"),
+        "esm" => version, "metadata" => Dict("name" => "Fragment test"),
         "index_sets" => index_sets,
         "models" => Dict("M" => Dict("variables" => vars, "equations" => equations))
     )
@@ -346,6 +350,42 @@ end
         run = Reactant.@compile donated_args = :none frag(u, aux, p, t, first)
         @test Array(run(u, aux, p, t, first)) == [10.0, 20.0, 20.0, 10.0]
         @test Array(run(u, aux, p, t, second)) == [30.0, 40.0, 40.0, 30.0]
+    end
+
+    @testset "computed forcing gather with a host scalar parameter" begin
+        row = _op("ifelse", _op(">", "rate", 0), _op("+", "rate", 0.6), 2)
+        prob = cell_problem(
+            [("u", _ix("K", row))]; N = 2, sets = Dict("row" => 2),
+            arrays = Dict("K" => ([10.0, 20.0], "row")), runtime_array_parameters = true
+        )
+        d = EarthSciAST.direct_rhs_with_buffers(operator_ir(prob).f)
+        u, t = ConcreteRArray(prob.u0), ConcreteRNumber(0.0)
+        p = NamedTuple{keys(prob.p)}((0.6,))
+        forcing = (ConcreteRArray([30.0, 40.0]),)
+        run = Reactant.@compile d(u, p, t, forcing)
+        @test Array(run(u, p, t, forcing)) == [30.0, 30.0]
+    end
+
+    @testset "forcing gather bounds follow fragment precision" begin
+        offset = _op("ifelse", _op(">", _ix("u", "i"), 0), Float64(prevfloat(1.0f0)), 0)
+        row = _op("floor", _op("+", "i", offset))
+        prob = cell_problem(
+            [("u", _op("index", "K", row, 1))]; N = 2, sets = Dict("row" => 2, "col" => 2),
+            arrays = Dict("K" => ([[10.0, 30.0], [20.0, 40.0]], ["row", "col"])),
+            runtime_array_parameters = true, version = "2.4.0"
+        )
+        prog = rhs_program(prob)
+        p, t = ConcreteRArray(parameter_vector(prog)), ConcreteRNumber(0.0)
+        forcing = (ConcreteRArray([10.0, 20.0, 30.0, 40.0]),)
+        f64 = emit_fragment(operator_ir(prog))
+        u64, aux64 = ConcreteRArray([1.0, 1.0]), ConcreteRArray(Float64[])
+        run = Reactant.@compile f64(u64, aux64, p, t, forcing)
+        @test Array(run(u64, aux64, p, t, forcing)) == [10.0, 20.0]
+
+        # In Float32, lane 2 can round to row 3 and spill into column 2.
+        f32 = emit_fragment(operator_ir(prog; unspecified_eltype = Float32))
+        u32, aux32 = ConcreteRArray(Float32[1, 1]), ConcreteRArray(Float32[])
+        @test_throws EarthSciAST.DirectEmitError Reactant.@compile f32(u32, aux32, p, t, forcing)
     end
 
     @testset "an RK4 leaf emits the operator once" begin
