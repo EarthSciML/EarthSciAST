@@ -3945,15 +3945,15 @@ This is what lets a column-physics test supply its inputs. The inputs of such a 
 
 A key that reaches none of the three is **unrecognized** and MUST be rejected — see below. Neither rule 2 nor rule 3 ever discards a qualifier: rule 2 drops leading segments **of the key** and validates every one of them against the components and subsystems the document declares, while rule 3 matches the key against the **tail** of a name and drops nothing. So a qualified key naming a component that does not exist (`Missing.pert_amp` where the parameter is `M.pert_amp`) is unrecognized under both — rule 2 rejects the segment `Missing`, and `Missing.pert_amp` is the dotted suffix of no flattened name — rather than being silently re-pointed at `M.pert_amp` by its trailing segment.
 
-**Unrecognized override keys.** A `parameter_overrides` or `initial_conditions` key — or an analysis `parameters`, `initial_state` or sweep-dimension key — that resolves to no variable under the rules above is an **error**, and so is a *variable* that two or more keys of one map reach by rules 2–3 (an exact hit is never part of a collision, below). A conforming runtime MUST reject the run rather than ignore the key or pick a winner. Three cases are distinguished, because the author's remedy differs and so must the diagnostic:
+**Unrecognized override keys.** A `parameter_overrides` or `initial_conditions` key — or an analysis `parameters`, `initial_state` or sweep-dimension key — that resolves to no variable under the rules above is an **error**. Before checking for collisions, discard all rule-2 and rule-3 claims on each variable with an exact hit (rule 1). Two or more remaining claims on one variable in the same map are an **error**. A conforming runtime MUST reject the run rather than ignore the key or pick a winner. Three cases are distinguished, because the author's remedy differs and so must the diagnostic:
 
 | Case | Condition | Diagnostic MUST |
 |---|---|---|
 | **unknown** | The key matches no flattened name under any rule. | Name the offending key. Reporting the names the system does declare is RECOMMENDED. |
 | **ambiguous** | The key is a dotted suffix of **two or more** flattened names (rule 3) — the same local, or partially qualified, name in two mounted components: `gain` where the system carries `Left.gain` and `Right.gain`, `sub.g` where it carries `Left.sub.g` and `Right.sub.g`. | Name the offending key **and every candidate**, so the author can qualify it further. It MUST be distinguishable from the unknown case; binding one candidate arbitrarily is NOT conforming. |
-| **colliding keys** | **Two or more** keys resolve to the **one** flattened name under rules 2 and 3 — a bare spelling beside a more-qualified one (`solo` and `Doc.Left.solo` both reaching `Left.solo`), or two more-qualified ones (`A.M.g` and `B.M.g` both reaching `M.g`). | Name the resolved variable **and every colliding key**. Only one of the overrides can take effect, so choosing between them — by insertion order, or by ranking the rules — produces a wrong answer rather than a missing one, and is NOT conforming. |
+| **colliding keys** | **Two or more** keys resolve under rule 2 or 3 to the **one** flattened name, with no exact hit on that name — a bare spelling beside a more-qualified one (`solo` and `Doc.Left.solo` both reaching `Left.solo`), or two more-qualified ones (`A.M.g` and `B.M.g` both reaching `M.g`). | Name the resolved variable **and every colliding key**. Only one of the overrides can take effect, so choosing between them — by insertion order, or by ranking the rules — produces a wrong answer rather than a missing one, and is NOT conforming. |
 
-An **exact hit (rule 1) is never part of a collision**: it identifies its variable outright, so it wins over any rule-2 or rule-3 claim on that same variable and those claims are discarded without a diagnostic. Only two or more NON-exact claims on one name collide.
+An **exact hit (rule 1) wins** over every rule-2 or rule-3 claim on its variable. For example, `Left.solo`, `solo`, and `Left.Left.solo` can all reach `Left.solo`. The two aliases are discarded without a diagnostic, and the exact override takes effect.
 
 Silently ignoring an unrecognized key is specifically non-conforming. It produces a *wrong answer rather than a missing one*: the author writes an override, nothing happens, the run proceeds on the declared defaults, and — for a key inside an inline `test` — the runner still reports a pass/fail verdict for a configuration that was never actually exercised. Inside an analysis it is worse: a mistyped sweep parameter gives N successful, identical runs, a flat heatmap that looks like a finding. For an analysis the error is the analysis's (§6.7.6). The error type is language-idiomatic (an exception, a `Result` error, a returned diagnostic); the **classification** of each key is the cross-binding contract, gated by the `override_key_diagnostics` conformance category (CONFORMANCE_SPEC §5.15).
 
@@ -7388,7 +7388,9 @@ Precision then propagates from the leaves of an expression, statically:
 An operator whose operands carry **different** declared element types, or an
 equation whose right-hand side disagrees with its left-hand side, MUST be an
 error (`mixed_element_type`) naming the operator (or the equation), both element
-types, and for each type one variable that supplies it. Neither resolution is
+types, and for each type one variable that supplies it. If an equation side uses
+the document default because no variable supplies its precision, identifying
+that side and its element type suffices. Neither resolution is
 available to a runtime: widening makes a quantity declared binary32 come out
 binary64 with nothing in the result to say so, and narrowing destroys the
 binary64 operand — which is the corruption the field exists to prevent. The
