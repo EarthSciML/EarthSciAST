@@ -1042,7 +1042,10 @@ function _range_restrict_parts(
         arrays[String(k)] = v
     end
     for (k, v) in parts.param_scope
-        (v isa Real && isfinite(v) && isinteger(v)) && (spec.params[String(k)] = Int(v))
+        # An integer value a range bound can take (not a number concentration
+        # of 2e19, which is no `Int`).
+        n = v isa Real ? _as_int64(v) : nothing
+        n === nothing || (spec.params[String(k)] = n)
     end
     states = Set{String}(parts.state_var_names)
     defs = Dict{String, ASTExpr}()

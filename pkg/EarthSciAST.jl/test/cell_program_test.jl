@@ -462,3 +462,31 @@ end
     @test sets(Dict{String, Any}("from" => "lev")) == Set(["lev"])
     @test sets(Dict{String, Any}("from" => "lev", "of" => String[])) == Set(["bin"])
 end
+
+# A scalar parameter whose value is integral but no `Int` (a number
+# concentration of 2e19 per kg) is no range bound: the lane build skips it
+# rather than failing to convert it (an `InexactError` before).
+@testset "cell_program with an integral scalar parameter beyond Int" begin
+    doc = _cp_doc(_cp_e_rate())
+    m = doc["models"]["M"]
+    m["variables"]["big"] = Dict("type" => "parameter", "units" => "1", "default" => 2.078702378710519e19)
+    m["equations"][4] = _cp_deq(
+        "n", ["k", "b", "i"], Dict("k" => Dict("from" => "lev"), "b" => Dict("from" => "bin"), "i" => Dict("from" => "ion")),
+        Dict("op" => "*", "args" => Any[-1.0e-20, "big", _cp_ix("n", "k", "b", "i"), _cp_ix("dz", "k")])
+    )
+    prob = esm_problem(doc, (0.0, 1.0))
+    prog = rhs_program(prob)
+    L = tile_layout(prog)
+    u = [0.1 + ((k * 7919) % 101) / 101 for k in 0:(L.n_u - 1)]
+    aux = zeros(L.n_aux)
+    fs = default_forcing_set(prog)
+    whole = fill(NaN, L.n_u)
+    rhs!(whole, prog, rhs_workspace(prog), u, aux, prob.p, 0.0, fs)
+    cp = cell_program(prog, ["lev", "bin"]; chunk = 2)
+    cells = [(3, 2), (1, 1), (5, 3)]
+    du = fill(NaN, L.n_u)
+    rhs!(du, cp, rhs_workspace(cp), u, aux, prob.p, 0.0, fs, Int32[c[d] for d in 1:2, c in cells])
+    for c in cells, s in _cp_slots_on(L, c)
+        @test _cp_bits(du[s]) == _cp_bits(whole[s])
+    end
+end
