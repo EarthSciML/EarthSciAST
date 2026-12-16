@@ -72,6 +72,16 @@ pub(crate) fn force_no_unroll(on: bool) -> bool {
     NO_UNROLL.with(|c| c.replace(on))
 }
 
+/// `EARTHSCI_XLA_SWEEP_TRACE` set (and not `0`): print each sweep's plan
+/// to stderr as it is emitted.
+fn trace_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("EARTHSCI_XLA_SWEEP_TRACE")
+            .is_ok_and(|v| !v.trim().is_empty() && v.trim() != "0")
+    })
+}
+
 fn unroll_allowed() -> bool {
     #[cfg(test)]
     if NO_UNROLL.with(|c| c.get()) {
@@ -637,6 +647,21 @@ impl Emitter<'_> {
         let n_unroll: usize = plan.unrolled.iter().map(|&d| shape[d]).product();
         let lane_dims: Vec<usize> = plan.lanes.iter().map(|&d| shape[d]).collect();
         let n_subs = survey.n_subs;
+        if trace_enabled() {
+            eprintln!(
+                "xla sweep '{}' ({}): shape {shape:?}, lanes {:?}, loop {:?} ({n_loop} \
+                 iterations), unrolled {:?} ({n_unroll}), body {} instructions, {} fault \
+                 sites, {} free inputs",
+                sw.var,
+                self.cur_rule,
+                plan.lanes,
+                plan.loops,
+                plan.unrolled,
+                b1 - b0,
+                survey.sites.len(),
+                survey.free.len()
+            );
+        }
 
         // The carry: counter, frame, first fault (ordinal, site, subscripts),
         // guard, then every input the body reads.
