@@ -4885,5 +4885,28 @@
     ],
     "is_valid": false,
     "notes": "esm-spec \u00a74.7: an expression-node `id` is unique per DOCUMENT, not per model, because `from_faq` resolves at document scope. A duplicate is a load-time error, reported at every node carrying the duplicated id (no traversal order decides which occurrence is 'the duplicate'). Before this code every binding raised its own reference-resolution error (E_REF_DUPLICATE_NODE_ID) only when a reference graph was built, and validate() accepted the document."
+  },
+  "duplicate_subsystem_node_id.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/models/Parent/subsystems/A/equations/0/rhs",
+        "code": "duplicate_node_id",
+        "message": "Expression-node id 'decay_rate' is not unique in the document (esm-spec \u00a74.7)",
+        "details": {
+          "id": "decay_rate"
+        }
+      },
+      {
+        "path": "/models/Parent/subsystems/B/equations/0/rhs",
+        "code": "duplicate_node_id",
+        "message": "Expression-node id 'decay_rate' is not unique in the document (esm-spec \u00a74.7)",
+        "details": {
+          "id": "decay_rate"
+        }
+      }
+    ],
+    "is_valid": false,
+    "notes": "Expression-node ids are unique across sibling subsystems. Both pointers must be reported."
   }
 }

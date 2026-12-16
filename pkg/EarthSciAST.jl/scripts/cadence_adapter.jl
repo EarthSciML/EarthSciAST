@@ -10,8 +10,8 @@
 # classified by the package's cadence classifier (src/cadence.jl), the one the
 # build's value-invention guard uses. This file holds only what the conformance
 # report needs on top of it: the partition summary (class counts of annotated
-# nodes, the materialization frontier) and the CONST-fold kernels over the
-# manifest's value inputs (the fixtures are value-free).
+# nodes and the materialization frontier), built constant observed fields, and
+# topology buffers derived from the manifest's inputs.
 #
 # test/cadence_test.jl includes this file; the `PROGRAM_FILE` guard at the
 # bottom keeps the command-line entry from running under an include.
@@ -218,7 +218,6 @@ module CadenceConformanceAdapter
     """`exp` of each element. Not correctly rounded, so the golden carries a
     `tolerance` and the buffer is compared by [`fold_buffer_matches`](@ref)
     (§5.7.7(c))."""
-    fold_exp(arr) = [exp(Float64(x)) for x in arr]
 
     _within(got::AbstractVector, want::AbstractVector, rtol, atol) =
         length(got) == length(want) && all(_within(g, w, rtol, atol) for (g, w) in zip(got, want))
@@ -260,7 +259,6 @@ module CadenceConformanceAdapter
         kind == "edge_enumeration" &&
             return fold_edge_enumeration(inputs["face_lo"], inputs["face_hi"], mode)
         kind == "rank" && return fold_rank(inputs["face_lo"], inputs["face_hi"], mode)
-        kind == "exp" && return fold_exp(inputs[get(spec, "array", label)])
         return error("buffer $(repr(label)): unknown fold kind $(repr(kind))")
     end
 
@@ -270,6 +268,12 @@ module CadenceConformanceAdapter
     # directories above <root>/tests/conformance/cadence/manifest.json.
     repo_root_of(manifest_path) =
         normpath(joinpath(dirname(abspath(manifest_path)), "..", "..", ".."))
+
+    function fixture_fold(p, label, spec, inputs)
+        haskey(spec, "field") || return compute_fold(label, spec, inputs)
+        prob = esm_problem(p.file, (0.0, 1.0))
+        return observed_field(prob, spec["field"])
+    end
 
     function partition_fixture(fx, repo_root)
         p = load_partition(joinpath(repo_root, fx["fixture"]), fx["model"])
@@ -281,7 +285,7 @@ module CadenceConformanceAdapter
         cf = get(fx, "const_fold", Dict{String, Any}())
         inputs = get(cf, "inputs", Dict{String, Any}())
         for (label, spec) in get(cf, "expected", Dict{String, Any}())
-            buffers[label] = canonical_serialize(compute_fold(label, spec, inputs))
+            buffers[label] = canonical_serialize(fixture_fold(p, label, spec, inputs))
         end
         return Dict{String, Any}(
             "class_summary" => r.class_summary,

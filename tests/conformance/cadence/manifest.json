@@ -440,7 +440,7 @@
       "id": "const_exp_fold",
       "fixture": "tests/valid/cadence/const_exp_fold.esm",
       "model": "ConstExpDecay",
-      "doc": "D(u[i])/dt = -(exp(rate[i]) * u[i]). The CONST buffer exp(rate[i]) folds at compile and feeds the CONTINUOUS decay at the CONST->CONTINUOUS threshold. `exp` is not correctly rounded, so the folded buffer is pinned under `tolerance` (rtol 1e-15, a few ulps) rather than byte for byte (CONFORMANCE_SPEC.md §5.7.7(c)).",
+      "doc": "The CONST observed exp_rate[i] = exp(rate[i]) materializes at build and feeds the CONTINUOUS decay. The built field is pinned under a relative tolerance of 1e-15 for libm rounding differences (CONFORMANCE_SPEC.md §5.7.7(c)).",
       "class_summary": {
         "const": 2,
         "discrete": 0,
@@ -450,26 +450,25 @@
       "event_handler_empty": true,
       "materialization_points": [
         {
-          "label": "exp_rate",
+          "label": "read_exp_rate",
           "kind": "expr_edge",
           "threshold": "const->continuous",
           "provenance": "compile",
-          "array": "rate",
-          "doc": "The CONST elementwise exp(rate[i]) feeding the CONTINUOUS product with u[i] — folds at compile into a per-cell buffer."
+          "doc": "The continuous product reads the constant exp_rate field."
+        },
+        {
+          "label": "exp_rate",
+          "kind": "output_buffer",
+          "threshold": "const->artifact",
+          "provenance": "compile",
+          "doc": "The build materializes exp(rate[i]) as an observed field."
         }
       ],
       "const_fold": {
-        "inputs": {
-          "rate": [
-            -1.0,
-            0.5,
-            2.3
-          ]
-        },
+        "inputs": {},
         "expected": {
           "exp_rate": {
-            "fold": "exp",
-            "array": "rate",
+            "field": "exp_rate",
             "shape": [
               3
             ],

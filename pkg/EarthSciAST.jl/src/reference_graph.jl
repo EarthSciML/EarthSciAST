@@ -471,19 +471,26 @@ document order: the one walk both [`_collect_document_node_ids`](@ref) and the
 function _foreach_document_node_id(f, document::AbstractDict)
     models = _as_dict(_raw_get(document, "models"))
     models === nothing && return nothing
-    for name in _str_keys(models)
-        model = _as_dict(_raw_get(models, name))
-        model === nothing && continue
+    function walk_model(model, prefix)
+        model === nothing && return
         for root in _WALK_ROOTS
             value = _raw_get(model, root)
             value === nothing && continue
             _walk_json_path(value, root; keys = _str_keys) do at, v
                 (v isa AbstractDict && _is_node(v)) || return true
                 nid = _nonempty_str(_raw_get(v, "id"))
-                nid === nothing || f(nid, string("models/", name, "/", at), v)
+                nid === nothing || f(nid, string(prefix, "/", at), v)
                 return true
             end
         end
+        subs = _as_dict(_raw_get(model, "subsystems"))
+        subs === nothing && return
+        for name in _str_keys(subs)
+            walk_model(_as_dict(_raw_get(subs, name)), "$(prefix)/subsystems/$(_pointer_token(name))")
+        end
+    end
+    for name in _str_keys(models)
+        walk_model(_as_dict(_raw_get(models, name)), "models/$(_pointer_token(name))")
     end
     return nothing
 end

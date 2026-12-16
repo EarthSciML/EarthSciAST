@@ -2,7 +2,7 @@
   "esm": "1.1.0",
   "metadata": {
     "name": "const_exp_fold",
-    "description": "Cadence-partition fixture (CONFORMANCE_SPEC.md §5.7.7): a CONST fold that passes through an elementary function. D(u[i])/dt = -exp(rate[i]) * u[i], where `rate` is a document-literal arrayed parameter, so exp(rate[i]) is CONST and folds into the artifact at compile, feeding the CONTINUOUS decay at the CONST->CONTINUOUS threshold. `exp` is not correctly rounded, so two bindings' libms may round the folded buffer differently in the last ulp: the golden pins it under a numeric tolerance rather than byte for byte. Concrete `rate` values and the folded buffer live in tests/conformance/cadence/manifest.json (this fixture is value-free).",
+    "description": "Cadence-partition fixture (CONFORMANCE_SPEC.md \u00a75.7.7). The CONST observed exp_rate[i] = exp(rate[i]) materializes at build and feeds the CONTINUOUS decay D(u[i])/dt = -(exp_rate[i] * u[i]). The manifest pins the observed field under a numeric tolerance for libm rounding differences.",
     "authors": [
       "EarthSciML Authors and Contributors"
     ],
@@ -27,19 +27,66 @@
           "shape": [
             "cells"
           ],
-          "description": "Decaying tracer — CONTINUOUS cadence."
+          "description": "Decaying tracer \u2014 CONTINUOUS cadence.",
+          "default": 1.0
         },
         "rate": {
           "type": "parameter",
           "shape": [
             "cells"
           ],
-          "description": "Log decay rate per cell — a document-literal arrayed parameter, CONST cadence."
+          "description": "Log decay rate per cell \u2014 a document-literal arrayed parameter, CONST cadence.",
+          "default": [
+            -1.0,
+            0.5,
+            2.3
+          ]
+        },
+        "exp_rate": {
+          "type": "unknown",
+          "shape": [
+            "cells"
+          ]
         }
       },
       "equations": [
         {
-          "_comment": "D(u[i])/dt = -(exp(rate[i]) * u[i]). exp(rate[i]) is CONST and folds; the product with u is CONTINUOUS.",
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": ["i"],
+            "ranges": {"i": {"from": "cells"}},
+            "expr": {"op": "index", "args": ["exp_rate", "i"]}
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "cells"
+              }
+            },
+            "expr": {
+              "op": "exp",
+              "expect_cadence": "const",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "rate",
+                    "i"
+                  ],
+                  "expect_cadence": "const"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "_comment": "The build-time exp_rate observed feeds the continuous decay.",
           "lhs": {
             "op": "faq",
             "args": [],
@@ -86,17 +133,10 @@
                   "expect_cadence": "continuous",
                   "args": [
                     {
-                      "op": "exp",
-                      "expect_cadence": "const",
+                      "op": "index",
                       "args": [
-                        {
-                          "op": "index",
-                          "args": [
-                            "rate",
-                            "i"
-                          ],
-                          "expect_cadence": "const"
-                        }
+                        "exp_rate",
+                        "i"
                       ]
                     },
                     {

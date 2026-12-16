@@ -2619,8 +2619,15 @@ def _check_coupling_expressions(
     independent = _independent_variable(data)
 
     def check(expr, pointer: str, what: str, bare_is_undefined: bool = False) -> None:
-        bound = _expression_bound_symbols(expr)
-        for ref in _walk_expression_strings(expr):
+        if bare_is_undefined:
+            from .expr_walk import iter_free_names
+
+            refs = iter_free_names(expr)
+            bound = set()
+        else:
+            refs = _walk_expression_strings(expr)
+            bound = _expression_bound_symbols(expr)
+        for ref in refs:
             if ref == "_var" or ref in bound:
                 continue
             if "." not in ref:

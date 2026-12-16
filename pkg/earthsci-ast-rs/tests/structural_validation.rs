@@ -708,6 +708,7 @@ fn test_shape_coords_and_node_id_rulings() {
         "assertion_coords_invalid_out_of_range",
         "assertion_coords_invalid_unpinned_dimension",
         "duplicate_node_id",
+        "duplicate_subsystem_node_id",
     ] {
         let path = common::repo_root().join(format!("tests/invalid/{name}.esm"));
         let file = load_path(&path).unwrap_or_else(|e| panic!("{name} must load: {e}"));

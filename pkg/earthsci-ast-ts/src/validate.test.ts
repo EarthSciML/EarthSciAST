@@ -10,6 +10,26 @@ import type { ValidationResult } from './validate.js'
 import { readFixture, REPO_ROOT } from './test-helpers.js'
 
 describe('Structural validation', () => {
+  it('keeps a transform loop variable inside its FAQ', () => {
+    const doc = JSON.parse(readFixture('invalid', 'variable_map_transform_unscoped_reference.esm'))
+    doc.esm = '2.4.0'
+    const aggregate = {
+      op: 'faq',
+      args: [],
+      output_idx: [],
+      ranges: { i: [1, 2] },
+      semiring: 'sum_product',
+      expr: 'i',
+    }
+    const transform = { op: '+', args: ['Src.F', aggregate] }
+    doc.coupling[0].transform = transform
+    expect(validateText(JSON.stringify(doc)).structural_errors).toEqual([])
+    transform.args.push('i')
+    expect(validateText(JSON.stringify(doc)).structural_errors).toMatchObject([
+      { code: 'undefined_variable', path: '/coupling/0/transform', details: { variable: 'i' } },
+    ])
+  })
+
   it('refuses array data on scalar overrides and accepts an array on a shaped target', () => {
     const result = validateText(readFixture('invalid', 'array_override_without_shape.esm'))
     expect(result.schema_errors).toEqual([])
@@ -1060,6 +1080,7 @@ describe('inline array shape, assertion coords and node ids (§6.3, §6.6.5, §4
     'assertion_coords_invalid_out_of_range.esm',
     'assertion_coords_invalid_unpinned_dimension.esm',
     'duplicate_node_id.esm',
+    'duplicate_subsystem_node_id.esm',
   ])('%s reports exactly its pinned errors', (name) => {
     const result = validateText(readFixture('invalid', name))
     expect(result.schema_errors).toEqual([])

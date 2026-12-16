@@ -25,14 +25,13 @@ from conftest import CONFORMANCE_DIR, INVALID_DIR, REPO_ROOT
 
 from earthsci_ast.cadence import (
     CadenceError,
-    canonical_serialize,
     classify,
-    compute_fold,
     fold_buffer_matches,
     fold_edge_enumeration,
     model_from_doc,
     partition,
 )
+from earthsci_ast.cli.cadence_adapter import _compute_fixture
 
 MANIFEST = CONFORMANCE_DIR / "cadence" / "manifest.json"
 RUNNER = REPO_ROOT / "scripts" / "run-cadence-conformance.py"
@@ -94,10 +93,19 @@ def test_const_fold_buffers_byte_identical(fixture):
     """Each ``const``-folded buffer serialises byte-for-byte to the golden — the
     topology FAQ folded through the real relational engine."""
     const_fold = fixture.get("const_fold") or {}
-    inputs = const_fold.get("inputs", {})
+    buffers = _compute_fixture(fixture, REPO_ROOT)["const_fold_buffers"]
     for label, spec in (const_fold.get("expected") or {}).items():
-        produced = canonical_serialize(compute_fold(label, spec, inputs))
+        produced = buffers[label]
         assert fold_buffer_matches(produced, spec), f"{fixture['id']}/{label}: {produced}"
+
+
+def test_const_exp_fold_reads_the_fixture_expression(tmp_path):
+    fixture = next(fx for fx in _fixtures() if fx["id"] == "const_exp_fold")
+    doc = json.loads((REPO_ROOT / fixture["fixture"]).read_text())
+    doc["models"][fixture["model"]]["equations"][0]["rhs"]["expr"]["op"] = "abs"
+    (tmp_path / "modified.esm").write_text(json.dumps(doc))
+    report = _compute_fixture({**fixture, "fixture": "modified.esm"}, tmp_path)
+    assert json.loads(report["const_fold_buffers"]["exp_rate"]) == [1.0, 0.5, 2.3]
 
 
 @pytest.mark.parametrize("fixture", _fixtures(), ids=_ids)

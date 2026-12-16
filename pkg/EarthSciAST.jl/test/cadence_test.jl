@@ -67,7 +67,7 @@ end
         cf = get(fx, "const_fold", Dict{String, Any}())
         inputs = get(cf, "inputs", Dict{String, Any}())
         for (label, spec) in get(cf, "expected", Dict{String, Any}())
-            bytes = Pass.canonical_serialize(Pass.compute_fold(label, spec, inputs))
+            bytes = Pass.canonical_serialize(Pass.fixture_fold(p, label, spec, inputs))
             @test Pass.fold_buffer_matches(bytes, spec)
         end
 
