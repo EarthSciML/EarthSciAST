@@ -19,6 +19,7 @@
 
 mod analysis;
 mod cells;
+mod column_tiles;
 mod forcing;
 mod kernels;
 mod lanes;
@@ -511,6 +512,9 @@ enum WsExec {
         ctx: Box<TapeCtx>,
         gather: lanes::GatherBufs,
     },
+    /// A whole-domain program evaluated in column tiles
+    /// ([`column_tiles`]): the tile's buffers.
+    Tiled(Box<column_tiles::TiledWs>),
     /// A whole-domain program compiled by XLA: the host buffers of its calls.
     #[cfg(feature = "xla")]
     Xla(Box<xla::XlaWs>),
@@ -613,6 +617,9 @@ struct ProgramInner {
     /// [`RhsProgram::select`] cuts from it: the cut system may no longer
     /// decide it.
     shapes: Arc<ShapeTable>,
+    /// The program's column tiling ([`column_tiles`]), decided when the
+    /// first workspace is made: `None` when the whole-domain tape runs.
+    tiles: OnceLock<Option<column_tiles::ColumnTiles>>,
 }
 
 impl ProgramInner {
@@ -1155,6 +1162,7 @@ impl RhsProgram {
                 layout,
                 state_layout,
                 precisions: OnceLock::new(),
+                tiles: OnceLock::new(),
                 document_precision_source,
                 inputs,
                 params,
@@ -1440,7 +1448,21 @@ impl RhsProgram {
         if self.inner.compiler != Compiler::Native {
             return Err(native_only(self.inner.compiler, "lanes"));
         }
-        lanes::build(self, &kind, capacity)
+        lanes::build(self, &kind, capacity, false)
+    }
+
+    /// The program's column tiling, decided once ([`column_tiles`]).
+    fn column_tiles(&self) -> Option<&column_tiles::ColumnTiles> {
+        self.inner
+            .tiles
+            .get_or_init(|| {
+                column_tiles::plan(
+                    self,
+                    column_tiles::MIN_SLAB_BYTES,
+                    column_tiles::TILE_SLAB_BYTES,
+                )
+            })
+            .as_ref()
     }
 
     /// Buffers for [`Self::eval_into`].
@@ -1450,14 +1472,21 @@ impl RhsProgram {
         let xla_exec = inner.xla.as_ref().map(|_| WsExec::Xla(Box::default()));
         #[cfg(not(feature = "xla"))]
         let xla_exec: Option<WsExec> = None;
-        let exec = match (xla_exec, &inner.tape) {
-            (Some(exec), _) => exec,
-            (None, Some(t)) => {
+        let tiles = match (&xla_exec, &inner.tape) {
+            (None, Some(_)) => self.column_tiles(),
+            _ => None,
+        };
+        let exec = match (xla_exec, &inner.tape, tiles) {
+            (Some(exec), _, _) => exec,
+            (None, Some(_), Some(tiles)) => WsExec::Tiled(Box::new(column_tiles::TiledWs {
+                ws: tiles.cells.new_workspace(),
+            })),
+            (None, Some(t), None) => {
                 let mut ctx = TapeCtx::new(Arc::clone(t));
                 ctx.set_serial();
                 WsExec::Tape(Box::new(ctx))
             }
-            (None, None) => {
+            (None, None, _) => {
                 let mut s = RhsScratch::new(&inner.model.var_shapes);
                 s.set_const_arrays(Arc::clone(&inner.model.const_scope));
                 WsExec::Interp(Box::new(InterpWs {
@@ -1467,7 +1496,8 @@ impl RhsProgram {
                 }))
             }
         };
-        let n = if inner.identity {
+        // A tiled call reads `u` and writes `du` where they lie.
+        let n = if inner.identity || tiles.is_some() {
             0
         } else {
             inner.model.n_states
@@ -1609,6 +1639,7 @@ impl RhsProgram {
                 aux: Vec::new(),
                 state_layout: Vec::new(),
                 precisions: OnceLock::new(),
+                tiles: OnceLock::new(),
                 document_precision_source: PrecisionSource::Declared(c.precision.document),
                 inputs: InputPrecisions::default(),
                 params: Vec::new(),
@@ -1682,6 +1713,54 @@ impl RhsProgram {
         ws: &mut RhsWorkspace,
     ) -> Result<(), RhsError> {
         let inner = &*self.inner;
+        if let WsExec::Tiled(tw) = &mut ws.exec {
+            let tiles = self
+                .column_tiles()
+                .expect("a tiled workspace's program is tiled");
+            let Forcing::Set(set) = forcing else {
+                unreachable!("the solve's program is never tiled");
+            };
+            // The rows no lane writes (a state the lanes leave out) are
+            // zero, as the whole-domain program writes them.
+            if !ws.keep_unwritten {
+                du.fill(0.0);
+            }
+            let tiled = tiles
+                .cells
+                .eval_cells_into(u, aux, p, t, set, &tiles.all, du, &mut tw.ws);
+            if tiled.is_ok() {
+                return Ok(());
+            }
+            // A fault: evaluate the whole domain, which reports the fault
+            // the whole-domain program meets first.
+            let tape = inner.tape.as_ref().expect("a tiled program is taped");
+            let mut ctx = TapeCtx::new(Arc::clone(tape));
+            ctx.set_serial();
+            let mut whole = RhsWorkspace {
+                owner: inner.id,
+                state: vec![
+                    0.0;
+                    if inner.identity {
+                        0
+                    } else {
+                        inner.model.n_states
+                    }
+                ],
+                dy: vec![
+                    0.0;
+                    if inner.identity {
+                        0
+                    } else {
+                        inner.model.n_states
+                    }
+                ],
+                ingress: Ingress::default(),
+                exec: WsExec::Tape(Box::new(ctx)),
+                keep_unwritten: ws.keep_unwritten,
+                _not_sync: PhantomData,
+            };
+            return self.run(u, aux, p, t, forcing, du, &mut whole);
+        }
         let RhsWorkspace {
             state,
             dy,
@@ -1732,7 +1811,9 @@ impl RhsProgram {
                 };
                 run_tape_inputs(ctx, &inputs, dy, zero_dy);
             }
-            WsExec::Lanes { .. } => unreachable!("a whole-domain workspace runs one program"),
+            WsExec::Lanes { .. } | WsExec::Tiled(_) => {
+                unreachable!("a whole-domain workspace runs one program")
+            }
             #[cfg(feature = "xla")]
             WsExec::Xla(xw) => {
                 let Forcing::Set(set) = forcing else {

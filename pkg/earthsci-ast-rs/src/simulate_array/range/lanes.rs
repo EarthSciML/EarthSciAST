@@ -34,8 +34,10 @@ use super::{
 use crate::binders::{Binders, collect_binders, free_names};
 use crate::operator_refs::{APPLY_OP, CallInstance, Instances, reference_node};
 use crate::simulate::SimulateError;
+use crate::simulate_array::eval::scan_window;
 use crate::simulate_array::tape::{
-    CallInputs, ForcingView, TapeCtx, TapeProgram, TileLowering, ZeroDy, run_tape_inputs,
+    CallInputs, ForcingView, Instr, RuleKind, TapeCtx, TapeProgram, TileLowering, ZeroDy,
+    funcs_can_fault, rhs_rule_writes_plus_zero, run_tape_inputs,
 };
 use crate::simulate_array::{AlgebraicRule, ArrayCompiled, RhsRule, VarShape};
 use crate::types::{Expr, ExpressionNode, RegionBound};
@@ -813,6 +815,22 @@ enum OutBind {
 
 type RResult<T> = Result<T, SimulateError>;
 
+/// The output axis whose index determines the order of a reverse fold.
+fn reverse_window_axis<'a>(
+    outputs: &[String],
+    mut contracted: impl Iterator<Item = &'a String>,
+    filter: Option<&Expr>,
+) -> Option<usize> {
+    let window = scan_window(outputs, contracted.next()?, filter?)?;
+    (window.reverse && contracted.next().is_none()).then_some(window.axis)
+}
+
+fn faq_reverse_window_axis(f: &ExpressionNode) -> Option<usize> {
+    let outputs = f.output_idx.as_deref()?;
+    let contracted = f.ranges.as_ref()?.keys().filter(|k| !outputs.contains(k));
+    reverse_window_axis(outputs, contracted, f.filter.as_deref())
+}
+
 fn mentions(e: &Expr, pred: &mut dyn FnMut(&str) -> bool) -> bool {
     match e {
         Expr::Variable(v) => pred(v),
@@ -1148,6 +1166,20 @@ impl Rewriter<'_> {
             {
                 self.faq_read(node, m, sc)
             }
+            // A closed array expression (an inline constant table, or a
+            // reference to an operator that reads only its own constants):
+            // the same array in every lane, read where it stands at the
+            // subscripts' per-lane values.
+            Expr::Operator(_) if crate::expression::free_variables(base).is_empty() => {
+                let mut new_args = Vec::with_capacity(node.args.len());
+                new_args.push(base.clone());
+                for s in subs {
+                    new_args.push(self.expr(s, sc)?);
+                }
+                let mut n = ExpressionNode::clone(node);
+                n.args = new_args;
+                Ok(Expr::operator(n))
+            }
             _ => self.refuse("subscripts an array expression a lane cannot restrict"),
         }
     }
@@ -1363,6 +1395,151 @@ impl Rewriter<'_> {
         Ok(op_node("ifelse", vec![guard, value, Expr::Number(0.0)]))
     }
 
+    /// `var = makearray(regions, values)`, an array observed assembled from
+    /// regions (a level-interface field with its own boundary rows, a path
+    /// summed from the top), as the same makearray over the lane box: every
+    /// lane-set axis of a region, which must span its whole set, becomes the
+    /// lane axis, and every `faq` region value keeps its form, its output
+    /// over the lane axis in place of the lane sets. Keeping the array form
+    /// keeps the evaluation order the whole-domain program has: a filtered
+    /// region value is a prefix scan there (esm-spec §4.3.2), which a
+    /// reverse scan folds from its high end, and a per-cell scalar fold
+    /// would not reproduce its bits. Returns the body and its shape.
+    fn lane_makearray(&mut self, var: &str, body: &Expr) -> RResult<(Expr, Vec<usize>)> {
+        let Expr::Operator(m) = body else {
+            return self.refuse("is an array observed with no lane form");
+        };
+        let (Some(regions), Some(values), true) =
+            (m.regions.as_ref(), m.values.as_ref(), m.op == "makearray")
+        else {
+            return self.refuse("is an array observed with no lane form");
+        };
+        let var_axes: Vec<Option<String>> = self.axes.get(var).cloned().unwrap_or_default();
+        let lane_set = |d: usize| {
+            var_axes[d]
+                .as_deref()
+                .filter(|set| self.sets.iter().any(|x| x == set))
+                .map(str::to_string)
+        };
+        let mut shape = vec![self.capacity as usize];
+        let mut extent = vec![(i64::MAX, i64::MIN); var_axes.len()];
+        let mut new_regions = Vec::with_capacity(regions.len());
+        let mut new_values = Vec::with_capacity(values.len());
+        for (region, value) in regions.iter().zip(values) {
+            if region.len() != var_axes.len() {
+                return self.refuse("holds a makearray region at the wrong rank");
+            }
+            let mut r = vec![[RegionBound::Int(1), RegionBound::Int(self.capacity)]];
+            for (d, b) in region.iter().enumerate() {
+                let Some([lo, hi]) = crate::types::region_bounds(b) else {
+                    return self.refuse("holds a makearray with a symbolic region bound");
+                };
+                extent[d] = (extent[d].0.min(lo), extent[d].1.max(hi));
+                match lane_set(d) {
+                    Some(set) => {
+                        let n = self.sizes.get(&set).copied().unwrap_or(-1);
+                        if (lo, hi) != (1, n) {
+                            return self.refuse(format_args!(
+                                "holds a makearray region {lo}..{hi} along the lane set `{set}`, \
+                                 which depends on the lane's cell"
+                            ));
+                        }
+                    }
+                    None if self.cells => {
+                        return self
+                            .refuse("holds a makearray along an axis that is not a lane set");
+                    }
+                    None => r.push(b.clone()),
+                }
+            }
+            let v = match value {
+                Expr::Number(_) | Expr::Integer(_) => value.clone(),
+                Expr::Operator(f) if f.op == "faq" => self.lane_region_faq(f, &lane_set)?,
+                _ => return self.refuse("holds a makearray region value with no lane form"),
+            };
+            new_regions.push(r);
+            new_values.push(v);
+        }
+        for (d, &(lo, hi)) in extent.iter().enumerate() {
+            if lane_set(d).is_some() {
+                continue;
+            }
+            if lo != 1 {
+                return self.refuse("holds a makearray that does not start at 1");
+            }
+            shape.push(hi as usize);
+        }
+        let mut nm = ExpressionNode::clone(m);
+        nm.regions = Some(new_regions);
+        nm.values = Some(new_values);
+        Ok((Expr::operator(nm), shape))
+    }
+
+    /// A `faq` region value of [`Self::lane_makearray`] over the lane box:
+    /// its outputs along the lane sets (each over the whole set) become the
+    /// one lane output, the others and every contracted range unchanged.
+    fn lane_region_faq(
+        &mut self,
+        f: &ExpressionNode,
+        lane_set: &dyn Fn(usize) -> Option<String>,
+    ) -> RResult<Expr> {
+        if !lane_faq_fields_ok(f) {
+            return self.refuse(format!("reads an array faq that {LANE_FAQ_FIELDS_REFUSAL}"));
+        }
+        let outs = f.output_idx.clone().unwrap_or_default();
+        let ranges = f.ranges.clone().unwrap_or_default();
+        if faq_reverse_window_axis(f).is_some_and(|axis| lane_set(axis).is_some()) {
+            return self.refuse("has a reverse-window filter along a lane set");
+        }
+        let mut sc = LScope::default();
+        let mut new_outs = vec![self.lane.to_string()];
+        let mut new_ranges = indexmap::IndexMap::new();
+        new_ranges.insert(
+            self.lane.to_string(),
+            crate::types::RangeSpec::Interval([1, self.capacity]),
+        );
+        for (d, o) in outs.iter().enumerate() {
+            let Some(r) = ranges.get(o) else {
+                return self.refuse("holds a faq region value with an unranged output");
+            };
+            match lane_set(d) {
+                Some(set) => {
+                    if !self.whole_lane_range(r, &set) {
+                        return self.refuse(format_args!(
+                            "holds a faq region value whose axis `{o}` does not run over the \
+                             whole lane set `{set}`"
+                        ));
+                    }
+                    sc.lane_syms.push((o.clone(), set));
+                }
+                None => {
+                    if let Some(b) = self.range_bounds(r) {
+                        sc.extents.push((o.clone(), b));
+                    }
+                    sc.inner.push(o.clone());
+                    new_outs.push(o.clone());
+                    new_ranges.insert(o.clone(), r.clone());
+                }
+            }
+        }
+        for (k, r) in &ranges {
+            if !outs.contains(k) {
+                sc.inner.push(k.clone());
+                new_ranges.insert(k.clone(), r.clone());
+            }
+        }
+        let mut n = f.clone();
+        if let Some(b) = f.expr.as_deref() {
+            n.expr = Some(Box::new(self.expr(b, &sc)?));
+        }
+        if let Some(flt) = f.filter.as_deref() {
+            n.filter = Some(Box::new(self.expr(flt, &sc)?));
+        }
+        n.output_idx = Some(new_outs);
+        n.ranges = Some(new_ranges.into_iter().collect());
+        Ok(Expr::operator(n))
+    }
+
     /// Whether the range `r` runs over the whole lane set `set`: `from` it,
     /// or `[1, n]`.
     fn whole_lane_range(&self, r: &crate::types::RangeSpec, set: &str) -> bool {
@@ -1440,6 +1617,9 @@ impl Rewriter<'_> {
     ) -> RResult<Expr> {
         if !lane_faq_fields_ok(f) {
             return self.refuse(format!("reads an array faq that {LANE_FAQ_FIELDS_REFUSAL}"));
+        }
+        if faq_reverse_window_axis(f).is_some() {
+            return self.refuse("scalarizes a reverse-window filter");
         }
         let Some(body) = f.expr.as_deref() else {
             return self.refuse("reads an array faq with no body");
@@ -1579,6 +1759,7 @@ impl Timing {
         axes: &HashMap<String, Vec<Option<String>>>,
         timed: bool,
         scalar_lanes: bool,
+        broadcast: &HashSet<String>,
         whole: &HashSet<String>,
     ) -> Self {
         let state = super::tile::state_dependent(compiled);
@@ -1597,12 +1778,32 @@ impl Timing {
                 .map(|(name, _)| name.clone())
                 .collect()
         } else {
-            HashSet::new()
+            broadcast.clone()
         };
         for rule in observed {
+            // A 0-d observed of a lane scalar is one value per lane too.
+            if let AlgebraicRule::Scalar { var, body, .. } = rule
+                && !broadcast.is_empty()
+                && axes.get(var).is_none_or(Vec::is_empty)
+                && crate::expression::free_variables(body)
+                    .iter()
+                    .any(|x| lane_scalars.contains(x))
+            {
+                lane_scalars.insert(var.clone());
+                continue;
+            }
             match rule {
                 AlgebraicRule::ArrayLoop { var, .. } | AlgebraicRule::Recurrence { var, .. }
                     if dependent.contains(var) =>
+                {
+                    lane_vars.insert(var.clone());
+                }
+                // An array observed assembled by a makearray (see
+                // `Rewriter::lane_makearray`).
+                AlgebraicRule::Scalar { var, body, .. }
+                    if dependent.contains(var)
+                        && axes.get(var).is_some_and(|a| !a.is_empty())
+                        && matches!(&**body, Expr::Operator(m) if m.op == "makearray") =>
                 {
                     lane_vars.insert(var.clone());
                 }
@@ -2106,6 +2307,17 @@ fn rewrite(
                         body: std::sync::Arc::new(body),
                     })
             }
+            AlgebraicRule::Scalar { body, .. }
+                if lane_vars.contains(var) && axes.get(var).is_some_and(|a| !a.is_empty()) =>
+            {
+                rw.lane_makearray(var, body)
+                    .map(|(body, shape)| AlgebraicRule::Scalar {
+                        var: var.clone(),
+                        body: std::sync::Arc::new(body),
+                        declared_shape: Some(shape),
+                        data_shaped: None,
+                    })
+            }
             _ => rw.refuse("is an observed of a state or of `t` with no lane form"),
         };
         match lane {
@@ -2171,6 +2383,11 @@ fn rewrite(
             return rw.refuse("writes through a shifted or computed left-hand side");
         }
         let (mut sc, syms, ranges) = lane_box(&rw, var_name, output_idx_names, output_ranges)?;
+        if reverse_window_axis(output_idx_names, contract_names.iter(), filter.as_deref())
+            .is_some_and(|axis| sc.lane_set(&output_idx_names[axis]).is_some())
+        {
+            return rw.refuse("has a reverse-window filter along a lane set");
+        }
         sc.inner.extend(contract_names.iter().cloned());
         let body = rw.expr(body, &sc)?;
         let filter = match filter {
@@ -2312,6 +2529,7 @@ pub(super) fn build(
     prog: &RhsProgram,
     kind: &LaneKind,
     capacity: usize,
+    automatic: bool,
 ) -> Result<LaneProgram, SimulateError> {
     let compiled = &*prog.inner.model;
     let precision = plain_precision(compiled, "lane")?;
@@ -2410,7 +2628,16 @@ pub(super) fn build(
     }
     // A state the lanes cannot hold that no rule reads and whose own rows
     // are zero is carried: left out of the lane layout, with its rules.
-    let carried = carried_states(prog, compiled, &axes, &sets, cells_mode)?;
+    // In automatic tiling, a 0-d state whose own rows are zero is the same
+    // in every lane: each lane holds its one value.
+    let broadcast = if automatic {
+        broadcast_scalars(prog, compiled, &sets)
+    } else {
+        HashSet::new()
+    };
+    let carried = carried_states(
+        prog, compiled, &axes, &sets, cells_mode, &broadcast, automatic,
+    )?;
     let pruned;
     let compiled: &ProgramModel = if carried.is_empty() {
         compiled
@@ -2442,6 +2669,9 @@ pub(super) fn build(
     // Every state in `u` and `aux` carries every lane set; for `cells` the
     // lane sets are exactly the written variables' index sets.
     for name in writes.iter().chain(&aux) {
+        if broadcast.contains(name) {
+            continue;
+        }
         let var_sets: Vec<String> = axes[name].iter().flatten().cloned().collect();
         if let Some(s) = sets.iter().find(|s| !var_sets.contains(s)) {
             return Err(box_invalid(format!(
@@ -2469,7 +2699,15 @@ pub(super) fn build(
     let cap = capacity as i64;
     let mut lane_rules = lane_forms(compiled, &no_hoist, &axes, &sizes);
     let mut rewrite_with = |timed: bool, whole: &HashSet<String>| loop {
-        let timing = Timing::new(compiled, &lane_rules, &axes, timed, scalar_lanes, whole);
+        let timing = Timing::new(
+            compiled,
+            &lane_rules,
+            &axes,
+            timed,
+            scalar_lanes,
+            &broadcast,
+            whole,
+        );
         let mut keep_whole = None;
         let result = rewrite(
             compiled,
@@ -2538,7 +2776,7 @@ pub(super) fn build(
                 storage.push((o, o + vs.shape[d] as i64 - 1));
                 index_sets.push(a.clone().unwrap_or_default());
             }
-            if vs.shape.is_empty() && !scalar_lanes {
+            if vs.shape.is_empty() && !scalar_lanes && !broadcast.contains(name) {
                 return Err(refused(format!(
                     "lane: `{name}` is a 0-d state, which no lane holds"
                 )));
@@ -2613,17 +2851,6 @@ pub(super) fn build(
     // every read of which is hoisted lives in the gather program alone.
     let roots: Vec<&Expr> = rw.rhs.iter().flat_map(rhs_exprs).collect();
     let observed = reached(roots, rw.observed);
-    let mut lane_shell = shell(compiled, var_shapes, rw.rhs, observed, held);
-    if !rw.defs.is_empty() {
-        lane_shell.operators = Arc::new(
-            compiled
-                .operators
-                .with_definitions(rw.defs)
-                .map_err(|why| refused(format!("lane: {why}")))?,
-        );
-    }
-    let lane_tape = build_tape(&lane_shell)?;
-
     // The gather program: one rule per hoisted read, writing its lanes.
     let mut gshapes: IndexMap<String, VarShape> = IndexMap::new();
     let mut gat = 0usize;
@@ -2660,12 +2887,62 @@ pub(super) fn build(
             .cloned()
             .collect(),
     );
+    let whole_tape = automatic.then(|| {
+        prog.inner
+            .tape
+            .as_deref()
+            .expect("automatic tiling has a tape")
+    });
+    if let Some(whole) = whole_tape {
+        let kept: HashSet<&str> = observed
+            .iter()
+            .chain(&gobserved)
+            .map(observed_var)
+            .collect();
+        let funcs_fault = funcs_can_fault(whole.funcs.iter().map(Arc::as_ref));
+        for (ins, &owner) in whole.instrs.iter().zip(&whole.provenance) {
+            let rule = &whole.rules[owner as usize];
+            // Forcing loads have a checked slot on this API path.
+            if matches!(rule.kind, RuleKind::Observed(_))
+                && !kept.contains(rule.name.as_str())
+                && !matches!(ins, Instr::LoadForcing { .. })
+                && ins.can_fault(&whole.tables.calls, &funcs_fault)
+            {
+                return Err(refused(format!(
+                    "lane: drops a faulting observed `{}`",
+                    rule.name
+                )));
+            }
+        }
+    }
+    let mut lane_shell = shell(compiled, var_shapes, rw.rhs, observed, held);
+    if !rw.defs.is_empty() {
+        lane_shell.operators = Arc::new(
+            compiled
+                .operators
+                .with_definitions(rw.defs)
+                .map_err(|why| refused(format!("lane: {why}")))?,
+        );
+    }
+    let lane_tape = build_tape(&lane_shell)?;
     let gheld: HashSet<String> = sets.iter().map(|s| cell_var(s)).collect();
     let gather_tape = if n_inputs == 0 {
         build_tape(&shell(compiled, gshapes, Vec::new(), Vec::new(), gheld))?
     } else {
         build_tape(&shell(compiled, gshapes, grules, gobserved, gheld))?
     };
+    if let Some(whole) = whole_tape {
+        // A forcing field can occupy its full domain in both tapes.
+        let tiled_elems = lane_tape
+            .slab
+            .total_elems
+            .saturating_add(gather_tape.slab.total_elems);
+        if tiled_elems >= whole.slab.total_elems {
+            return Err(refused(
+                "lane: tiled slabs are no smaller than the whole slab".to_string(),
+            ));
+        }
+    }
     let inputs = InputPrecisions::new(&layout, &compiled.param_names, &compiled.precision);
     let slot_of = [
         slot_map(&lane_tape, &prog.inner.slots)?,
@@ -2756,8 +3033,13 @@ fn carried_states(
     axes: &HashMap<String, Vec<Option<String>>>,
     sets: &[String],
     cells: bool,
+    broadcast: &HashSet<String>,
+    automatic: bool,
 ) -> Result<HashSet<String>, SimulateError> {
     let fits = |name: &str| {
+        if broadcast.contains(name) {
+            return true;
+        }
         let var_axes = &axes[name];
         let has_all = sets
             .iter()
@@ -2806,15 +3088,23 @@ fn carried_states(
         }
         Ok(())
     };
+    let mut seen_carried = HashSet::new();
     for rule in &compiled.rhs_rules {
         let target = rule.state(&compiled.var_shapes).unwrap_or("?");
         let name = format!("D({target})");
         if carried.contains(target) {
-            if !writes_zero(rule) {
-                return Err(refuse(
-                    target,
-                    format!("its rule `{name}` writes rows that are not zero"),
-                ));
+            let elidable = if automatic {
+                seen_carried.insert(target) && rhs_rule_writes_plus_zero(rule, &compiled.var_shapes)
+            } else {
+                writes_zero(rule)
+            };
+            if !elidable {
+                let why = if automatic {
+                    format!("its rule `{name}` cannot be elided as zero")
+                } else {
+                    format!("its rule `{name}` writes rows that are not zero")
+                };
+                return Err(refuse(target, why));
             }
             continue;
         }
@@ -2833,6 +3123,38 @@ fn carried_states(
         }
     }
     Ok(carried)
+}
+
+/// The 0-d states of `prog` a lane program over the non-empty `sets` holds
+/// as one value per lane: each one whose own rule the whole tape can elide,
+/// or that no rule writes. Every lane reads the same value.
+fn broadcast_scalars(
+    prog: &RhsProgram,
+    compiled: &ProgramModel,
+    sets: &[String],
+) -> HashSet<String> {
+    if sets.is_empty() {
+        return HashSet::new();
+    }
+    prog.inner
+        .writes
+        .iter()
+        .chain(&prog.inner.aux)
+        .filter(|name| {
+            if !compiled.var_shapes[*name].shape.is_empty() {
+                return false;
+            }
+            let mut rules = compiled
+                .rhs_rules
+                .iter()
+                .filter(|r| r.state(&compiled.var_shapes) == Some(name.as_str()));
+            rules
+                .next()
+                .is_none_or(|r| rhs_rule_writes_plus_zero(r, &compiled.var_shapes))
+                && rules.next().is_none()
+        })
+        .cloned()
+        .collect()
 }
 
 /// The free variables of `e`, sorted, so an error names the same one on
@@ -3029,6 +3351,9 @@ fn membership_read(
                     return Err(format!(
                         "holds a faq region value that {LANE_FAQ_FIELDS_REFUSAL}"
                     ));
+                }
+                if faq_reverse_window_axis(f).is_some() {
+                    return Err("scalarizes a reverse-window filter".into());
                 }
                 let outs = f.output_idx.as_deref().unwrap_or_default();
                 let dims: Vec<usize> = if outs.len() == bounds.len() {

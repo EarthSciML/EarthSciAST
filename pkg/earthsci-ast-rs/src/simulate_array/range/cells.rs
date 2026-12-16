@@ -50,7 +50,9 @@ impl CellCopy {
                 None => inner.push((whole.strides[d], lo, hi)),
             }
         }
-        if sets.iter().any(|s| !whole.sets.contains(s)) {
+        // A 0-d block (a state every lane holds in automatic tiling) is at the
+        // same slot for every cell.
+        if !whole.storage.is_empty() && sets.iter().any(|s| !whole.sets.contains(s)) {
             return Err(super::build_error(format!(
                 "`cell_program`: the {what} block `{}` does not carry every cell set {sets:?}",
                 whole.name
@@ -121,17 +123,33 @@ impl RhsProgram {
         sets: &[String],
         capacity: usize,
     ) -> Result<CellProgram, SimulateError> {
+        self.cell_program_inner(sets, capacity, false)
+    }
+
+    /// [`Self::cell_program`], also used by the program's automatic column
+    /// tiling ([`super::column_tiles`]).
+    pub(super) fn cell_program_inner(
+        &self,
+        sets: &[String],
+        capacity: usize,
+        automatic: bool,
+    ) -> Result<CellProgram, SimulateError> {
         if sets.is_empty() {
             return Err(super::build_error(
                 "`cell_program`: at least one cell set is needed".to_string(),
             ));
         }
-        let lanes = self.lanes(
-            LaneKind::Columns {
-                sets: sets.to_vec(),
-            },
-            capacity,
-        )?;
+        let kind = LaneKind::Columns {
+            sets: sets.to_vec(),
+        };
+        let lanes = if automatic {
+            if self.compiler() != crate::problem::Compiler::Native {
+                return Err(super::native_only(self.compiler(), "lanes"));
+            }
+            super::lanes::build(self, &kind, capacity, true)?
+        } else {
+            self.lanes(kind, capacity)?
+        };
         let whole = self.layout();
         let lane = lanes.layout().clone();
         let find = |name: &str| -> Result<&TileBlock, SimulateError> {
