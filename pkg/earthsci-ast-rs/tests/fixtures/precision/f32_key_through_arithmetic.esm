@@ -1,0 +1,98 @@
+{
+  "esm": "2.0.0",
+  "metadata": {
+    "name": "Float32KeyThroughArithmetic",
+    "description": "A Float32 document whose key sccA reaches an equality only through arithmetic: (sccA + 0) == sccB. sccA = 2265007010 is not representable in binary32 and rounds to 2265007104, which is sccB, so in binary32 the comparison would report two different codes equal. A variable read in an equality operand through arithmetic reaches the key as surely as a direct operand, so the document is refused at build with key_precision_insufficient naming sccA (esm-spec \u00a711.3.3 P8). sccB is exactly representable and is not the reason."
+  },
+  "domain": {
+    "element_type": "Float32"
+  },
+  "index_sets": {
+    "one": {
+      "kind": "interval",
+      "size": 1
+    }
+  },
+  "models": {
+    "K": {
+      "variables": {
+        "sccA": {
+          "type": "parameter",
+          "units": "1",
+          "default": 2265007010.0,
+          "description": "A ten-digit code binary32 cannot hold; it reaches the comparison through `+ 0`."
+        },
+        "sccB": {
+          "type": "parameter",
+          "units": "1",
+          "default": 2265007104.0,
+          "description": "Exactly representable in binary32: the value sccA would round to."
+        },
+        "codesCollide": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "one"
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": "codesCollide",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "one"
+              }
+            },
+            "expr": {
+              "op": "ifelse",
+              "args": [
+                {
+                  "op": "==",
+                  "args": [
+                    {
+                      "op": "+",
+                      "args": [
+                        "sccA",
+                        0
+                      ]
+                    },
+                    "sccB"
+                  ]
+                },
+                1.0,
+                0.0
+              ]
+            }
+          }
+        }
+      ],
+      "tests": [
+        {
+          "id": "never_evaluated",
+          "description": "Refused at build; were it evaluated in binary32 it would answer 1.",
+          "time_span": {
+            "start": 0.0,
+            "end": 0.0
+          },
+          "assertions": [
+            {
+              "variable": "codesCollide",
+              "time": 0.0,
+              "expected": 0.0,
+              "coords": {
+                "one": 1
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

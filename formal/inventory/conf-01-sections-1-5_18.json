@@ -857,11 +857,11 @@
     {
       "id": "conf.5.18.1.index-extent-below-2-24",
       "section": "5.18.1",
-      "quote": "Under `\"Float32\"`, a binding MUST therefore refuse",
+      "quote": "A binding MUST therefore refuse",
       "class": "semantic",
       "phase": 7,
       "area": "precision",
-      "note": "Under binary32, an index expression (an index subscript or any of its subexpressions) whose range, by interval arithmetic over the loop ranges known at build, exceeds 2^24 in magnitude is refused with float32_unsupported naming the expression; a declared index-set extent above 2^24 is the simplest case."
+      "note": "An index expression (an index subscript or any of its subexpressions) evaluated in binary32, under Float32 or inside a binary32-declared variable's equation in a binary64 document (precision as esm-spec 11.3.1 infers it), whose range, by interval arithmetic over the loop ranges known at build, exceeds 2^24 in magnitude is refused with float32_unsupported naming the expression; under Float32 a declared index-set extent above 2^24 is the simplest case."
     },
     {
       "id": "conf.5.18.2.refuse-unhonoured-clause",

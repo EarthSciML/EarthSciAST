@@ -2171,23 +2171,26 @@ fn refuse_insufficient_keys(
         }
         (None, None) => return Ok(HashSet::new()),
     };
-    // A host value is read under the name it was supplied as: the variable's
-    // full name, or its name inside the model.
-    let host = |name: &str| -> Option<Vec<f64>> {
-        let local = name.split_once('.').map(|(_, rest)| rest);
-        let pick = |n: &str| -> Option<Vec<f64>> {
-            if let Some(v) = opts.p.get(n) {
-                return Some(vec![*v]);
-            }
-            #[cfg(not(target_arch = "wasm32"))]
-            if let Some(a) = opts.const_arrays.get(n) {
-                return Some(a.iter().copied().collect());
-            }
-            None
-        };
-        pick(name).or_else(|| local.and_then(pick))
+    let host = |key: &str| -> Option<Vec<f64>> {
+        if let Some(v) = opts.p.get(key) {
+            return Some(vec![*v]);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(a) = opts.const_arrays.get(key) {
+            return Some(a.iter().copied().collect());
+        }
+        None
     };
-    crate::precision_infer::insufficient_keys(file, host).map_err(|site| {
+    let host_keys = opts.p.keys();
+    #[cfg(not(target_arch = "wasm32"))]
+    let host_keys = host_keys.chain(opts.const_arrays.keys());
+    crate::precision_infer::insufficient_keys(
+        file,
+        opts.model_name.as_deref(),
+        host_keys.map(String::as_str),
+        host,
+    )
+    .map_err(|site| {
         SimulateError::Compile(crate::compile_error::CompileError::coded_build_err(
             crate::diagnostic::codes::KEY_PRECISION_INSUFFICIENT,
             site.message,

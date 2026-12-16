@@ -3087,11 +3087,15 @@ What must NOT round: **index expressions' integer semantics**. Loop-index
 bindings and axis ramps are exact integers used as subscripts. Because the
 expression language has no integer type they share the value kernels, so index
 *arithmetic* is exact only while every value it produces stays within `2^24` in
-magnitude. Under `"Float32"`, a binding MUST therefore refuse
-(`float32_unsupported`, naming the expression) any index expression — an
-`index` subscript, or any of its subexpressions — whose range, computed
-statically by interval arithmetic over the loop ranges known at build, exceeds
-`2^24` in magnitude, rather than let a subscript round silently. A declared
+magnitude. A binding MUST therefore refuse
+(`float32_unsupported`, naming the expression) any index expression evaluated
+in binary32 — an `index` subscript, or any of its subexpressions — whose range,
+computed statically by interval arithmetic over the loop ranges known at build,
+exceeds `2^24` in magnitude, rather than let a subscript round silently. A
+subscript is evaluated in the precision esm-spec §11.3.1 infers for it: under
+`"Float32"` everywhere outside a binary64 subtree, and in a binary64 document
+inside the equation of a variable declared `"Float32"` (fixture
+`f32_per_variable_offset_subscript.esm`). Under `"Float32"`, a declared
 index-set extent above `2^24` is the simplest such case and is refused the same
 way, naming the index set. A subscript whose range depends on a value not known
 at build (a state, a parameter) is not bounded by this rule. Example: the flat
@@ -3272,7 +3276,15 @@ key operands hold `2265007010` and `2265007015` (five apart, one binary32
 value), refused with `key_precision_insufficient` naming the key (esm-spec
 §11.3.3 P8); and `f32_flat_offset_subscript.esm`, whose flat-offset subscript over small
 extents reaches past `2^24`, refused with `float32_unsupported` naming the
-expression (§5.18.1).
+expression (§5.18.1). Two more cover the reach of those rules:
+`f32_per_variable_offset_subscript.esm`, the same subscript in a binary64
+document inside the equation of a variable declared `"Float32"`, refused the
+same way; and `f32_key_through_arithmetic.esm`, whose key reaches `==` only
+through arithmetic (`(sccA + 0) == sccB`), refused with
+`key_precision_insufficient`. By contrast `f32_key_name_in_other_model.esm`
+builds and passes its test: a key and a non-key variable of another model
+share a bare name, and the non-key's unrepresentable values are not a key's
+(P8 matches a key by its fully scoped name).
 
 `bindings_required` is `["rust"]` today. Julia and Python refuse a build that
 needs binary32 evaluation (`float32_unsupported`, §5.18.2b point 3); Go and
