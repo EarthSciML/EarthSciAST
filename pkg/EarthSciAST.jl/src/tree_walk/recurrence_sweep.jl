@@ -550,7 +550,7 @@ function _try_codegen_recurrence(sw::_RecurrenceSweep)
         lo = _cg_geo!(ctx, sw.lo[d], (sw.lo, d))
         push!(off, :(($(isyms[d]) - $lo) * $st))
     end
-    push!(seek, :(local $offv = $(_cg_foldl(:+, off))))
+    push!(seek, :(local $offv = $(_cg_foldl(ctx, :+, off))))
     kvs = Symbol[]
     if sw.fold !== nothing
         for r in sw.fold.refs
@@ -608,7 +608,7 @@ function _cg_recur_gather_dim(
     children = nd.children
     if d > length(children)
         return :(
-            $(_cg_foldl(:+, ord)) < $cv ? u[$(_cg_foldl(:+, slot))] :
+            $(_cg_foldl(ctx, :+, ord)) < $cv ? u[$(_cg_foldl(ctx, :+, slot))] :
                 _recur_unavailable_at($rgv, $cv, Int[$(subs...)])
         )
     end

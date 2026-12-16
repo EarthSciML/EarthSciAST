@@ -325,3 +325,169 @@ end
     )
     @test ESM._cg_split_transport(plain, 0) === (plain, nothing)
 end
+
+# The partition itself, on emitted shapes it used to leave whole. A long fold
+# (`_cg_foldl` past `_CG_FOLD_NEST_MAX` terms) is a `let` of statements, and a
+# reduction a `local` accumulator and a `for` loop: the statements stay, the
+# values they use move into helpers, and the helpers' arguments past
+# `_CG_SPILL_MAX_PARAMS` names ride one tuple. Each split expression, run with
+# its helpers, gives the bits the whole one gives.
+@testset "partition: values inside scope nodes" begin
+    run(ex, helpers) = begin
+        m = Module()
+        foreach(h -> Core.eval(m, h), helpers)
+        Core.eval(
+            m, :(
+                let u = nothing, p = nothing, t = 0.0, _cgx = 0.3
+                    $ex
+                end
+            )
+        )
+    end
+    term(k) = :(sin(_cgx * $k) * cos(_cgx + $k) + $k * _cgx^2 - exp(-_cgx / $k))
+    cap = 400
+
+    # A long fold: each run of terms is one statement's value.
+    ctx = ESM._CGFunction(typemax(Int))
+    fold = ESM._cg_foldl(ctx, :+, Any[term(k) for k in 1:300])
+    @test fold.head === :let
+    want = run(fold, Any[])
+    out, sz = ESM._cg_partition!(ctx, deepcopy(fold), cap)
+    @test sz <= cap
+    @test !isempty(ctx.helpers)
+    @test all(h -> ESM._cg_expr_size(h) <= 2cap, ctx.helpers)
+    @test run(out, ctx.helpers) === want
+
+    # Each run fits alone. The later run spills as a whole, with the inner
+    # fold's local accumulator and a read of the outer accumulator.
+    ctx = ESM._CGFunction(typemax(Int))
+    n = ESM._CG_FOLD_NEST_MAX
+    inner = ESM._cg_foldl(ctx, :max, Any[1:(n + 1)...])
+    nested = ESM._cg_foldl(ctx, :+, Any[fill(:_cgx, n)..., inner])
+    out, sz = ESM._cg_partition!(ctx, deepcopy(nested), 300)
+    @test sz <= 300
+    @test length(ctx.helpers) == 1
+    @test run(out, ctx.helpers) === run(nested, Any[])
+
+    # A reduction: the loop body's value moves, the accumulation stays.
+    body = Expr(:call, :+, Any[:($(term(k)) * _cgk) for k in 1:40]...)
+    red = :(
+        1.0 + begin
+            local _cgr = 0.0
+            for _cgk in 1:5
+                _cgr = _cgr + $body
+            end
+            _cgr
+        end
+    )
+    want = run(red, Any[])
+    ctx = ESM._CGFunction(typemax(Int))
+    out, sz = ESM._cg_partition!(ctx, deepcopy(red), cap)
+    @test sz <= cap
+    @test run(out, ctx.helpers) === want
+
+    # A block that assigns a name it does not declare stays where it is.
+    @test !ESM._cg_self_contained(
+        :(
+            begin
+                _cgr = _cgr + 1.0
+            end
+        )
+    )
+    @test ESM._cg_self_contained(
+        :(
+            let
+                local _cgr = 0.0
+                _cgr = _cgr + 1.0
+            end
+        )
+    )
+    @test !ESM._cg_self_contained(
+        :(
+            begin
+                du[1] = 2.0
+            end
+        )
+    )
+
+    # Many names read from the cell: one tuple argument.
+    many = Expr(:call, :+, Any[:(sin($(Symbol("_cgv", k))) * $k) for k in 1:200]...)
+    ctx = ESM._CGFunction(typemax(Int))
+    call = ESM._cg_spill!(ctx, many)
+    @test length(call.args) == 1 + 4
+    @test call.args[end] isa Expr && call.args[end].head === :tuple
+    # in runs of `_CG_TUPLE_RUN`, so no argument list is tens of thousands long
+    @test length(call.args[end].args) == cld(200, ESM._CG_TUPLE_RUN)
+    m = Module()
+    foreach(h -> Core.eval(m, h), ctx.helpers)
+    vals = [0.01k for k in 1:200]
+    bind = Expr(:block, Any[:($(Symbol("_cgv", k)) = $(vals[k])) for k in 1:200]...)
+    got = Core.eval(
+        m, :(
+            let u = nothing, p = nothing, t = 0.0
+                $bind
+                $call
+            end
+        )
+    )
+    @test got === Core.eval(
+        Module(), :(
+            let
+                $bind
+                $many
+            end
+        )
+    )
+end
+
+# A cell past `_CG_TBL_INLINE_MAX` slot-table reads reads through
+# `_cg_slot_read`: the inline form's three cases — a table, a run, a table
+# with ghosts (slot 0 ⇒ the ghost literal 0.0).
+@testset "slot-table read as one call" begin
+    v = [10.0, 20.0, 30.0]
+    tb = [3, 0, 1]
+    @test ESM._cg_slot_read(v, tb, -2, 1) === 30.0
+    @test ESM._cg_slot_read(v, tb, 1, 1) === 20.0
+    @test ESM._cg_slot_read(v, tb, -1, 2) === 0.0
+    @test ESM._cg_slot_read(v, tb, -1, 3) === 10.0
+end
+
+# A cell whose common subexpressions together pass the cap (each alone fits)
+# runs them in groups, each a helper returning what the rest of the cell reads
+# (`_cg_chunk_recipes!`); the cell's value is bit-identical.
+@testset "common subexpressions in groups" begin
+    run(stmts, val, helpers) = begin
+        m = Module()
+        foreach(h -> Core.eval(m, h), helpers)
+        Core.eval(
+            m, :(
+                let u = nothing, p = nothing, t = 0.0, _cgx = 0.3
+                    $(Expr(:block, stmts..., val))
+                end
+            )
+        )
+    end
+    # 200 subexpressions, each reading the one before and one far back.
+    stmts = Any[:(local _cgq1 = sin(_cgx) + 1.5)]
+    for k in 2:200
+        prev, far = Symbol("_cgq", k - 1), Symbol("_cgq", max(1, k - 37))
+        push!(stmts, :(local $(Symbol("_cgq", k)) = $prev * 0.99 + cos($far * $k) / $k))
+    end
+    val = :(_cgq200 + _cgq3 - _cgq101)
+    want = run(stmts, val, Any[])
+    withenv("ESS_CODEGEN_FN_NODE_CAP" => "400") do
+        ctx = ESM._CGFunction(typemax(Int))
+        out = ESM._cg_chunk_recipes!(ctx, copy(stmts), 0, val)
+        @test length(ctx.helpers) >= 4
+        @test ESM._cg_expr_size(Expr(:block, out...)) < ESM._cg_expr_size(Expr(:block, stmts...))
+        @test run(out, val, ctx.helpers) === want
+        # Under the cap nothing moves.
+        ctx2 = ESM._CGFunction(typemax(Int))
+        @test ESM._cg_chunk_recipes!(ctx2, stmts[1:5], 0, val) == stmts[1:5]
+        @test isempty(ctx2.helpers)
+    end
+    # The run guard over many tables is one call that tests the same integers.
+    geo = [3, 0, -1, 5, 2]
+    @test ESM._cg_all_runs(geo, [1, 2, 4, 5])
+    @test !ESM._cg_all_runs(geo, [1, 3])
+end

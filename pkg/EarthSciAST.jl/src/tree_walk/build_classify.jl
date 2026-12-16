@@ -81,12 +81,12 @@ end
 #  * `inline_vars` — live-field geometry observeds: array observeds
 #    that are NOT build-once setup vars because they read a live `param_arrays`
 #    buffer (the conservative-regrid output F_tgt = A_ij ⊗ F_src / A_j is the
-#    motivating case). They are INLINED into the array-state RHS that consumes
-#    them, so the build-time `index(faq,…)` reducer collapses
-#    `index(F_tgt, j)` to F_tgt's body — yielding the proven array-state
-#    aggregate kernel (const A_ij/A_j + live F_src), the met→fire coupling
-#    edge. Empty (byte-identical) for files whose geometry outputs are all
-#    const-fed (they stay setup vars).
+#    motivating case). The interpreter INLINES them into the array-state RHS
+#    that consumes them, so the build-time `index(faq,…)` reducer collapses
+#    `index(F_tgt, j)` to F_tgt's body; the compiled builds fill each into a
+#    per-call buffer instead (`_move_geometry_inline_vars!`). Empty
+#    (byte-identical) for files whose geometry outputs are all const-fed
+#    (they stay setup vars).
 # `has_setup_geometry` gates the setup-vars discovery / materialization.
 function _discover_geometry_vars(
         model::Model, equations::Vector{Equation}, g::_DefGraph,
@@ -148,47 +148,120 @@ function _discover_geometry_vars(
     )
 end
 
-# ---- Stage: gated live-field geometry observeds → the materialized path ----
-# A live-field geometry observed (`inline_vars` above) whose definition holds a
-# `join` or `filter` aggregate (the `conservative_overlap_apply_gated` regrid
-# over a live source field) cannot be spliced into its reader: the
-# `index(obs, j)` beta-reduction declines an aggregate with a join or filter
-# (`index(aggregate) with join/filter`), and with no other whole-array route
-# the reader's equation is refused. `esm_problem` never meets this, because its
-# discrete-cadence cut lifts the observed into a per-refresh cache first; an
+# ---- Stage: live-field geometry observeds → the materialized path ----
+# A live-field geometry observed (`inline_vars` above) is, in the compiled
+# builds, handed to the promoted-array-observed set, so it gets a buffer filled
+# once per right-hand-side call (`_collect_materialized_array_obs`) whose fill
+# compiles its definition on its own (live source gathers included), and its
+# readers gather that buffer.
+#
+# Spliced into its readers instead, its whole body is paid once per reader
+# cell, and a chain of them nests multiplicatively. "Live-field geometry" is a
+# transitive property (reads a live buffer and, through any chain, a geometry
+# setup array), so in a flattened document it also takes in observeds far from
+# the regrid: a derivative document's cotangent of a column sum, read inside a
+# scalar reduction over the grid, unrolled that column sum into the
+# reduction's loop body at every point, a generated function too large for
+# Julia to infer in reasonable time. Observeds reached through lazy branches
+# stay inline so a fill cannot evaluate cells that their readers skip.
+#
+# A GATED one (its definition holds a `join` or `filter` aggregate, as the
+# `conservative_overlap_apply_gated` regrid over a live source field does)
+# cannot be spliced at all: the `index(obs, j)` beta-reduction declines an
+# aggregate with a join or filter (`index(aggregate) with join/filter`). So one
+# that is read but does not get a buffer is refused by name and with the reason
+# (`_refuse_unmaterialized_gated`) rather than with the reader's error; an
+# ungated one that gets no buffer keeps the inline path of every unbuffered
+# promoted array observed. `esm_problem` usually cuts the state-free ones into
+# per-refresh caches before this (the discrete-cadence split); an
 # `rhs_program` build has no such cut (its forcing is an argument of every
-# call), so the observed stays inline.
+# call). The interpreter also buffers a joined producer when a sweep reads it
+# unconditionally at each cell of its frame. The sweep resolves its indices
+# symbolically, where an inline joined aggregate cannot resolve its gates.
 #
-# Hand such an observed to the promoted-array-observed set instead, so the
-# compiled builds give it a buffer filled once per right-hand-side call
-# (`_collect_materialized_array_obs`), whose fill compiles the gated aggregate
-# on its own (live source gathers included) and whose readers gather the
-# buffer. The interpreter inlines every array observed anyway, so nothing
-# changes there; an ungated live-field observed keeps the inline path.
-#
-# Returns the names moved. Such an observed has no inline route back, so one
-# that is read but does not get a buffer is refused by name and with the
-# reason (`_refuse_unmaterialized_gated`) rather than with the reader's
-# `index(aggregate) with join/filter`.
+# Returns the gated names moved.
 _has_gated_aggregate(e::ASTExpr) = _any_subexpr(e) do x
     x isa OpExpr && (x.join !== nothing || x.join_gates !== nothing || x.filter !== nothing)
 end
 
-function _move_gated_geometry_inline_vars!(
+function _move_geometry_inline_vars!(
         geom_inline_vars::Set{String}, array_inline_vars::Set{String},
-        equations::Vector{Equation}
+        equations::Vector{Equation}, graph::_DefGraph, model::Model, recur_vars::Set{String}
     )
-    moved = Set{String}()
-    (isempty(geom_inline_vars) || _array_obs_inline_forced()) && return moved
+    gated = Set{String}()
+    isempty(geom_inline_vars) && return gated
+    if _array_obs_inline_forced()
+        isempty(recur_vars) && return gated
+        for r in recur_vars
+            def = graph.defs[r]
+            def isa OpExpr && _is_faq_op(def.op) || continue
+            outputs = _output_idx_strings(def)
+            shape = model.variables[r].shape
+            length(outputs) == length(shape) || continue
+            sweep_axes = Dict(zip(outputs, shape))
+            _foreach_recur_unconditional(def) do e
+                e isa OpExpr && e.op == "index" && length(e.args) >= 2 || return
+                operand = e.args[1]
+                operand isa VarExpr || return
+                name = operand.name
+                (name in geom_inline_vars && !(name in recur_vars)) || return
+                producer = graph.defs[name]
+                producer isa OpExpr && (producer.join !== nothing || producer.join_gates !== nothing) || return
+                # Both buffers require dense frames. Matching distinct sweep axes
+                # to the producer's declared index sets covers its whole frame.
+                subs = @view e.args[2:end]
+                producer_shape = model.variables[name].shape
+                length(subs) == length(producer_shape) || return
+                covers = all(zip(subs, producer_shape)) do (s, a)
+                    s isa VarExpr && get(sweep_axes, s.name, nothing) == a
+                end
+                covers && allunique((s::VarExpr).name for s in subs) && push!(gated, name)
+            end
+        end
+        setdiff!(geom_inline_vars, gated)
+        union!(array_inline_vars, gated)
+        return gated
+    end
+    guarded = Set{String}()
+    names = Set(keys(graph.defs))
+    seen = _ObsSeen()
+    mark(e) = _obs_mark_refs!(e, names, guarded, seen)
+    visited = IdDict{OpExpr, Nothing}()
+    for eq in Iterators.flatten((equations, model.initialization_equations))
+        _foreach_subexpr_once(eq.rhs, visited) do e
+            e isa OpExpr || return
+            for (i, arg) in enumerate(e.args)
+                _op_arg_conditional(e.op, i) && mark(arg)
+            end
+            if e.expr_body !== nothing &&
+                    (e.filter !== nothing || e.join !== nothing || e.join_gates !== nothing)
+                mark(e.expr_body)
+            end
+            e.values === nothing || foreach(mark, e.values)
+        end
+    end
+    # A dependency of a guarded observed can also be reached under the guard.
+    frontier = collect(guarded)
+    while !isempty(frontier)
+        for name in graph.reads[pop!(frontier)]
+            (name in names && !(name in guarded)) || continue
+            push!(guarded, name)
+            push!(frontier, name)
+        end
+    end
     for eq in equations
         eq.lhs isa VarExpr || continue
         name = (eq.lhs::VarExpr).name
-        (name in geom_inline_vars && _has_gated_aggregate(eq.rhs)) || continue
+        name in geom_inline_vars || continue
+        if _has_gated_aggregate(eq.rhs)
+            push!(gated, name)
+        elseif name in guarded
+            continue
+        end
         delete!(geom_inline_vars, name)
         push!(array_inline_vars, name)
-        push!(moved, name)
     end
-    return moved
+    return gated
 end
 
 # Raise for the first (in name order) of the gated live-field geometry
@@ -286,8 +359,8 @@ end
 #   * an observed whose declared shape does not resolve to concrete extents, or
 #     whose defining aggregate's own output ranges are not the dense `1…n` the
 #     buffer layout addresses;
-#   * every array observed at all under `compiler=:interpreter`, which is the
-#     inlining build. Both build forms materialize on the same terms — see the
+#   * observeds in `compiler=:interpreter` outside a sweep's unconditional
+#     dependencies. Both build forms materialize on the same terms — see the
 #     `mat_array_vars` note in `_build_lower_and_classify`.
 #
 # GHOST CELLS. A materialized observed is a first-class array field of its
@@ -298,7 +371,7 @@ _array_obs_inline_forced() = _compiler_plan_now().name === :interpreter
 
 # Inspect the cell expression, preserving the lazy paths the per-cell
 # interpreter follows. Nested contractions and regions can skip terms.
-function _recur_unconditional_reads!(names, body::ASTExpr)
+function _foreach_recur_unconditional(f, body::ASTExpr)
     if body isa OpExpr && _is_faq_op(body.op)
         (body.filter === nothing && body.join === nothing && body.join_gates === nothing) ||
             return nothing
@@ -307,10 +380,11 @@ function _recur_unconditional_reads!(names, body::ASTExpr)
     seen = Base.IdSet{OpExpr}()
     function visit(e)
         if e isa VarExpr
-            push!(names, e.name)
+            f(e)
         elseif e isa OpExpr && !(e in seen)
             push!(seen, e)
             _is_self_indexed_op(e.op) && e.op != "index" && return nothing
+            f(e)
             for (i, arg) in enumerate(e.args)
                 _cse_arg_conditional(e.op, i) || visit(arg)
             end
@@ -330,7 +404,11 @@ function _recur_unconditional_reach(defs, roots)
         n = pop!(frontier)
         n in live && continue
         push!(live, n)
-        haskey(defs, n) && _recur_unconditional_reads!(frontier, defs[n])
+        if haskey(defs, n)
+            _foreach_recur_unconditional(defs[n]) do e
+                e isa VarExpr && push!(frontier, e.name)
+            end
+        end
     end
     return live
 end
@@ -498,10 +576,9 @@ function _array_obs_structural_refs!(
         # EXPRESSION position (`_resolve_index_of_{makearray,faq}` resolves
         # the selected value through `_resolve_indices`), so recurse into it
         # rather than flagging its whole subtree. With `runtime_subscripts`,
-        # a subscript is scanned like any expression: the caller passes only
-        # observeds that read the state or `t`, whose value no build knows, so
-        # a subscript reading them is a run-time gather (`_subscript_is_runtime`)
-        # whether they are inlined or read from their buffer.
+        # a subscript is scanned like any expression. The caller passes only
+        # observeds whose values require a runtime gather, such as those that
+        # read the state or `t` and recurrences read from a sweep buffer.
         for k in 2:length(e.args)
             runtime_subscripts ?
                 _array_obs_structural_refs!(

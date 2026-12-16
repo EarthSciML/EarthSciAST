@@ -21,13 +21,11 @@
 # reading problem's, which `remake(prob; p)` swaps without a rebuild), the ones
 # the build bound when it is handed none.
 #
-# `interpreter` does not come here: it keeps the build-time cellwise evaluator
-# (`evaluate_cellwise`), the oracle this program is checked against bit for bit.
-# The one exception is an observed whose definitions reach a causal
-# self-reference (esm-spec §4.3.1.1): a cellwise evaluation has no buffer for the
-# self-read to read, so under `interpreter` such a read also takes this route,
-# with the program built under the interpreter's plan — its fills walked per cell
-# and its recurrence sweeps in their walked form (`_obs_reaches_recurrence`).
+# The interpreter usually uses the build-time cellwise evaluator
+# (`evaluate_cellwise`), which this program is checked against bit for bit.
+# An observed whose definitions reach a causal self-reference (esm-spec
+# §4.3.1.1) can take this route under `interpreter` for access to sweep and live
+# forcing buffers. Its fills and recurrence sweeps use the interpreter's plan.
 
 # Everything a program build needs from the build that produced the problem.
 # Captured by `_build_compile_evaluator` into the problem's `BuildProducts`,
@@ -171,10 +169,13 @@ function _build_observed_program_impl(ctx::_ObsProgramCtx, name::String)
     end
     haskey(ctx.defs, name) || return nothing
     shaped = _is_array_shape(v.shape)
-    # An array observed is taken when it is one the right-hand side's factoring
-    # could materialize — a promoted array observed; the others keep the
-    # build-time route.
-    shaped && !(name in ctx.cls.array_inline_vars) && return nothing
+    # A geometry-inline observed can need the interpreter's program scope.
+    if shaped && !(name in ctx.cls.array_inline_vars)
+        (
+            _array_obs_inline_forced() && name in ctx.cls.geom_inline_vars &&
+                _interpreter_needs_observed_program(ctx, name)
+        ) || return nothing
+    end
     dims = Int[]
     if shaped
         d = _materialized_obs_dims(
@@ -276,23 +277,66 @@ function _build_observed_program_impl(ctx::_ObsProgramCtx, name::String)
     )
 end
 
-# Whether the observed `name`'s definition reaches a causal self-reference —
-# itself or an observed it reads, directly or through other observeds.
-function _obs_reaches_recurrence(ctx::_ObsProgramCtx, name::String)
+function _interpreter_observed_refs(def::ASTExpr)
+    refs = Set{String}()
+    _interpreter_observed_refs!(def, refs, IdDict{OpExpr, Nothing}())
+    return refs
+end
+
+function _interpreter_observed_refs!(e::ASTExpr, refs, seen)
+    if e isa VarExpr
+        push!(refs, e.name)
+        return nothing
+    end
+    (e isa OpExpr && !haskey(seen, e)) || return nothing
+    seen[e] = nothing
+    e.wrt === nothing || push!(refs, e.wrt)
+    # A resolved overlap with no candidates reads its range bounds but never
+    # evaluates its term or filter.
+    if e.join_gates !== nothing && any(
+            g -> isempty(g.codes_l) && g.candidates !== nothing && isempty(g.candidates), e.join_gates
+        )
+        e.ranges === nothing && return nothing
+        for bounds in values(e.ranges)
+            bounds isa AbstractVector || continue
+            for b in bounds
+                b isa ASTExpr && _interpreter_observed_refs!(b, refs, seen)
+            end
+        end
+    else
+        foreach_child(child -> _interpreter_observed_refs!(child, refs, seen), e)
+    end
+    return nothing
+end
+
+# A reachable recurrence needs a sweep buffer. If empty overlaps hide all
+# recurrences, a surviving live forcing read can still need the program scope.
+# The materialization pass uses pruned references in either case.
+function _interpreter_needs_observed_program(
+        ctx::_ObsProgramCtx, name::String; prune_empty::Bool = true
+    )
     defs = ctx.defs
     haskey(defs, name) || return false
     shaped = Set{String}(n for (n, v) in ctx.model.variables if _is_array_shape(v.shape))
     seen = Set{String}()
     frontier = String[name]
+    reads_live_forcing = false
     while !isempty(frontier)
         n = pop!(frontier)
         (n in seen || !haskey(defs, n)) && continue
         push!(seen, n)
         (n in shaped && recurrence_self_reference_kind(n, defs[n]; templates = _build_templates()) === :indexed) &&
             return true
-        append!(frontier, collect(_referenced_var_names(defs[n])))
+        refs = prune_empty ? _interpreter_observed_refs(defs[n]) : _referenced_var_names(defs[n])
+        if prune_empty && !reads_live_forcing
+            reads_live_forcing = any(refs) do ref
+                buffer = get(ctx.scope.pgather, ref, nothing)
+                buffer !== nothing && !buffer.cache
+            end
+        end
+        append!(frontier, refs)
     end
-    return false
+    return reads_live_forcing && _interpreter_needs_observed_program(ctx, name; prune_empty = false)
 end
 
 # Run `f` with `label` as the rule a refusal raised inside it names, outside
@@ -317,12 +361,14 @@ function _program_materialized_set(
     out = Set{String}()
     shaped && push!(out, name)
     seen = Set{String}([name])
-    frontier = collect(_referenced_var_names(defs[name]))
+    inline = _array_obs_inline_forced()
+    refs(def) = inline ? _interpreter_observed_refs(def) : _referenced_var_names(def)
+    frontier = collect(String, refs(defs[name]))
     while !isempty(frontier)
         r = pop!(frontier)
         (r in seen || !haskey(defs, r)) && continue
         push!(seen, r)
-        append!(frontier, collect(_referenced_var_names(defs[r])))
+        append!(frontier, refs(defs[r]))
         r in ctx.cls.array_inline_vars || continue
         haskey(ctx.discrete_caches, r) && continue
         rv = get(model.variables, r, nothing)
@@ -337,7 +383,7 @@ function _program_materialized_set(
         ) && continue
         push!(out, r)
     end
-    if _array_obs_inline_forced()
+    if inline
         # A reachable recurrence needs a sweep buffer even if its reader
         # has a guard. Its ordinary producers can remain inlined under guards,
         # matching the interpreter's right-hand side.
@@ -351,6 +397,16 @@ function _program_materialized_set(
         sseen = _ObsSeen()
         for n in seen
             haskey(defs, n) && _array_obs_structural_refs!(defs[n], producers, hits, sseen)
+        end
+        # A recurrence subscript is a runtime gather from the sweep buffer.
+        # Its other structural uses still need concrete values during the build.
+        gather_recurrences = intersect(hits, recurrences)
+        if !isempty(gather_recurrences)
+            setdiff!(hits, gather_recurrences)
+            sseen = _ObsSeen()
+            for n in seen
+                _array_obs_structural_refs!(defs[n], gather_recurrences, hits, sseen; runtime_subscripts = true)
+            end
         end
         setdiff!(out, hits)
     end

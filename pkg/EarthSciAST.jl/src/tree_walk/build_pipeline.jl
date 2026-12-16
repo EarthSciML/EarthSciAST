@@ -73,14 +73,8 @@ function _build_lower_and_classify(
     # is kept out of every cut below that would move it elsewhere, together with
     # everything that reads it (a discrete- or const-cadence fill runs outside
     # the right-hand side, where its buffer is not filled).
-    recur_vars = _recurrence_names(
-        Dict{String, ASTExpr}(
-            (eq.lhs::VarExpr).name => eq.rhs
-                for eq in equations if eq.lhs isa VarExpr &&
-                (eq.lhs::VarExpr).name in array_inline_vars
-        ),
-        array_inline_vars
-    )
+    inline_candidates = union(geom_inline_vars, array_inline_vars)
+    recur_vars = _recurrence_names(graph.defs, inline_candidates)
     discrete_vars = Set{String}()
     if materialize_out !== nothing
         pre_state = setdiff(Set{String}(solver_unknowns(model)), vi_vars)
@@ -89,7 +83,7 @@ function _build_lower_and_classify(
                 if v.type == ParameterVariable && !_is_array_shape(v.shape)
         )
         discrete_vars, const_mat_vars = _discrete_materialize_split(
-            graph, union(geom_inline_vars, array_inline_vars),
+            graph, inline_candidates,
             copy(array_inline_vars), pre_state,
             Set{String}(String(k) for k in keys(param_arrays)), scalar_params
         )
@@ -114,9 +108,13 @@ function _build_lower_and_classify(
             union!(geo.setup_vars, const_mat_vars)
         end
     end
-    gated_geom_vars = _move_gated_geometry_inline_vars!(
-        geom_inline_vars, array_inline_vars, equations
+    gated_geom_vars = _move_geometry_inline_vars!(
+        geom_inline_vars, array_inline_vars, equations, graph, model, recur_vars
     )
+    # Geometry recurrences need the same ordered fill even when their self-read
+    # is guarded or the interpreter leaves other geometry observeds inline.
+    setdiff!(geom_inline_vars, recur_vars)
+    union!(array_inline_vars, recur_vars)
 
     # ---- const-op array observeds (in-file polygon rings / source fields) ----
     const_obs_vars, const_obs_arrays = _collect_const_obs_arrays(
@@ -543,7 +541,7 @@ function _build_state_layout(
         array_var_info_ext = copy(array_var_info)
         mat_blocks = Pair{String, Tuple{Vector{Int}, Vector{Int}}}[]
         # A gated live-field geometry observed has no inline path to fall back
-        # on (`_move_gated_geometry_inline_vars!`), so each skip below that
+        # on (`_move_geometry_inline_vars!`), so each skip below that
         # leaves a reader of it is refused with its reason. One whose equation
         # the range restriction dropped, or that the tile does not need, has
         # no reader here.

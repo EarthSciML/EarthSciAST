@@ -175,6 +175,90 @@ function _with_reader(f!)
 end
 _d(v) = Dict("op" => "D", "args" => [v], "wrt" => "t")
 _var(shape) = Dict("type" => "unknown", "units" => "1", "shape" => collect(shape), "default" => 0.0)
+
+function _regridded_recurrence(; column = false, reads_state = true)
+    return _with_reader() do m, sets
+        if column
+            sets["lev"] = Dict("kind" => "interval", "size" => 2)
+        end
+        axes = column ? ("j" => "tgt_cells", "k" => "lev") : ("j" => "tgt_cells",)
+        idx = map(first, axes)
+        sweep = last(idx)
+        m["variables"]["u"] = _var(map(last, axes))
+        m["variables"]["R"] = _var(map(last, axes))
+        lagged = _ix("R", idx[1:(end - 1)]..., jop("-", sweep, 1))
+        lag = jop("ifelse", jop(">", sweep, 1), lagged, 0.0)
+        state = reads_state ? (_ix("u", idx...),) : ()
+        m["equations"][end] = Dict(
+            "lhs" => "R", "rhs" => _faq(idx, axes, jop("+", state..., _ix("F_tgt", "j"), lag))
+        )
+        push!(m["equations"], Dict("lhs" => _d("u"), "rhs" => _faq(idx, axes, _ix("R", idx...))))
+    end
+end
+
+@testset "overlap gate: a recurrence over live regridded forcing" begin
+    doc = _regridded_recurrence()
+    m = doc["models"]["M"]
+    m["variables"]["Q"] = _var(("tgt_cells",))
+    push!(m["equations"], Dict("lhs" => "Q", "rhs" => _faq(("j",), ("j" => "tgt_cells",), jop("*", 2, _ix("R", "j")))))
+    @testset "$compiler, program_build=$program_build" for compiler in (:native, :interpreter), program_build in (false, true)
+        param_arrays = Dict{String, Any}("M.F" => [1.0, 4.0, 3.0])
+        prob = EA.esm_problem(doc, (0.0, 1.0); compiler, program_build, param_arrays)
+        @test rhs_du(prob.f!, [1.0, 2.0], prob.p, 0.0) == [3.0, 8.0]
+        @test rhs_du(prob.f!, [2.0, 3.0], prob.p, 0.0) == [4.0, 10.0]
+        @test EA.observed_field(prob, "M.Q"; u = [1.0, 2.0], t = 0.0) == [6.0, 16.0]
+    end
+end
+
+@testset "overlap gate: a column sweep reads horizontal forcing" begin
+    doc = _regridded_recurrence(; column = true)
+    param_arrays = Dict{String, Any}("M.F" => [1.0, 4.0, 3.0])
+    prob = EA.esm_problem(doc, (0.0, 1.0); compiler = :interpreter, program_build = true, param_arrays)
+    u = [1.0, 3.0, 2.0, 4.0] # State slots are column-major.
+    @test rhs_du(prob.f!, u, prob.p, 0.0) == [3.0, 6.0, 7.0, 13.0]
+    @test EA.observed_field(prob, "M.R"; u) == [3.0 7.0; 6.0 13.0]
+end
+
+@testset "overlap gate: a diagnostic indexes a lookup with a recurrence (reads_state=$reads_state)" for reads_state in (true, false)
+    doc = _regridded_recurrence(; reads_state)
+    doc["index_sets"]["lookup_cells"] = Dict("kind" => "interval", "size" => 8)
+    m = doc["models"]["M"]
+    m["variables"]["Q"] = _var(("tgt_cells",))
+    m["variables"]["lookup"] = _var(("lookup_cells",))
+    push!(m["equations"], Dict("lhs" => "lookup", "rhs" => jconst(10 .* collect(1:8))))
+    lookup = _ix("lookup", _ix("R", "j"))
+    push!(m["equations"], Dict("lhs" => "Q", "rhs" => _faq(("j",), ("j" => "tgt_cells",), lookup)))
+    param_arrays = Dict{String, Any}("M.F" => [1.0, 4.0, 3.0])
+    prob = EA.esm_problem(doc, (0.0, 1.0); compiler = :interpreter, param_arrays)
+    if reads_state
+        @test EA.observed_field(prob, "M.Q"; u = [1.0, 2.0]) == [30.0, 80.0]
+    else
+        @test EA.observed_field(prob, "M.Q") == [20.0, 50.0]
+    end
+end
+
+@testset "overlap gate: a diagnostic on a disjoint grid needs no state" begin
+    doc = _regridded_recurrence()
+    doc["index_sets"]["report_cells"] = Dict("kind" => "interval", "size" => 1)
+    m = doc["models"]["M"]
+    m["variables"]["Q"] = _var(("report_cells",))
+    m["variables"]["total"] = _var(())
+    m["variables"]["forced_total"] = _var(())
+    m["variables"]["report_poly"] = _var(("report_cells", "verts", "coord"))
+    push!(m["equations"], Dict("lhs" => "report_poly", "rhs" => jconst([[[10, 0], [11, 0], [11, 1], [10, 1]]])))
+    gate = Any[Dict("overlap" => Dict("src_env" => ["tgt_poly"], "tgt_env" => ["report_poly"], "eps" => 1.0e-9))]
+    report = _faq(("r",), ("j" => "tgt_cells", "r" => "report_cells"), _ix("R", "j"); join = gate)
+    push!(m["equations"], Dict("lhs" => "Q", "rhs" => report))
+    total = _faq((), ("j" => "tgt_cells", "r" => "report_cells"), _ix("R", "j"); join = gate)
+    push!(m["equations"], Dict("lhs" => "total", "rhs" => jop("+", 1.0, total)))
+    push!(m["equations"], Dict("lhs" => "forced_total", "rhs" => jop("+", _ix("F", 2), total)))
+    param_arrays = Dict{String, Any}("M.F" => [1.0, 4.0, 3.0])
+    prob = EA.esm_problem(doc, (0.0, 1.0); compiler = :interpreter, param_arrays)
+    @test EA.observed_field(prob, "M.Q") == [0.0]
+    @test EA.observed_field(prob, "M.total") == 1.0
+    @test EA.observed_field(prob, "M.forced_total") == 4.0
+end
+
 const _READERS = [
     "plain gather" => document(),
     "state term" => _with_reader() do m, _
@@ -439,9 +523,10 @@ end
 end
 
 # Which subscripts a live gather takes under a symbolic resolve: loop counters
-# (a bound symbol or a contraction loop variable), literals, `+ - *`, `mod` and
-# a quotient under `floor` or `ceil` (a flattened loader field's cell-to-row
-# reindex, #665) give a `_NK_LIVE_GATHER`; a bare quotient, and a subscript that reads a state, a parameter, `t` or an
+# (a bound symbol or a contraction loop variable), literals, `+ - *`, `max` /
+# `min` (a clamp into the source grid, `F[28 + max(k, 2)]`) and a quotient
+# under `floor` or `ceil` (a flattened loader field's cell-to-row reindex,
+# #665) give a `_NK_LIVE_GATHER`; a bare quotient, and a subscript that reads a state, a parameter, `t` or an
 # array is refused as it was before the live gather existed, so it never
 # reaches a run-time (or traced) read of a non-counter value.
 @testset "live gather: only loop-counter subscripts" begin
@@ -458,6 +543,7 @@ end
             V("k"), O("-", I(4), V("k")), O("+", O("*", I(2), V("k")), I(-1)), O("-", V(lv), N(1.0)),
             O("+", O("floor", O("/", O("-", V("k"), I(1)), I(2))), I(1)),
             O("ceil", O("/", V(lv), I(2))),
+            O("+", I(28), O("max", V("k"), I(2))), O("min", V(lv), O("+", V("k"), I(1)), I(3)),
         )
         r = res(sub)
         @test r isa EA.OpExpr && r.value isa EA._LiveGatherRef
@@ -467,6 +553,7 @@ end
             O("index", V("conn"), V("k")), O("/", V("k"), I(1)),
             # `mod` is no esm operator; the scalar compiler would refuse it.
             O("+", O("mod", V("k"), I(3)), I(1)),
+            O("max", V("k"), V("m")), O("min", V("k"), V("t")),
             O("floor", O("/", V("k"), V("m"))), O("floor", V("t")),
             # A quotient anywhere but directly under `floor`/`ceil`, and a
             # non-integer literal: the traced evaluator works in integers and

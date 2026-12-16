@@ -55,7 +55,8 @@ _subscript_is_runtime(e::ASTExpr, const_arrays::AbstractDict) =
 
 # True iff a run-time subscript is built only from loop counters — a bound
 # output-index symbol of a symbolic resolve, or a contraction loop variable
-# (`__esm_lv_*`) — integer literals, `+ - *`, and a quotient that is the DIRECT
+# (`__esm_lv_*`) — integer literals, `+ - *`, `max`/`min` (a clamp into a
+# source grid's bounds, `F[28 + max(j, 2)]`), and a quotient that is the DIRECT
 # operand of `floor` or `ceil`: what a gather can evaluate from the counters
 # alone (`_index_int`) and the walk can compile. (`mod` is no esm operator, so
 # the scalar compiler refuses it; admitting it here would refuse a subscript the
@@ -76,7 +77,7 @@ _subscript_from_counters(::IntExpr, ::Set{String}) = true
 _subscript_from_counters(e::NumExpr, ::Set{String}) = isinteger(e.value)
 function _subscript_from_counters(e::OpExpr, bound_syms::Set{String})
     op = e.op
-    if op == "+" || op == "-" || op == "*"
+    if op == "+" || op == "-" || op == "*" || op == "max" || op == "min"
         return all(a -> _subscript_from_counters(a, bound_syms), e.args)
     elseif (op == "floor" || op == "ceil") && length(e.args) == 1
         q = e.args[1]

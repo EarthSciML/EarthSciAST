@@ -256,6 +256,7 @@ const GROUPS = [
         "broad_phase_conformance_test.jl",
         "overlap_gate_conformance_test.jl",
         "overlap_gate_live_forcing_test.jl",
+        "product_document_scaling_test.jl",
         "join_namespacing_test.jl",
         "join_on_equality_gate_test.jl",
         "join_on_self_join_test.jl",
