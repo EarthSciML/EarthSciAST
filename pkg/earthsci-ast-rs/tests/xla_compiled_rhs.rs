@@ -1505,3 +1505,73 @@ fn xla_program_returns_the_native_fault() {
         eval_at_k(&xla, 0.0).0.expect("xla: in range after a fault");
     }
 }
+
+/// Both arms of a `JmpIfZero` are emitted and joined with a `select` over
+/// the slots the arms define, and over those alone: a slot neither arm
+/// touches keeps its value. Forty rules, each a branch whose arm is too
+/// large to become a `select` on the tape, give forty joins, not one per
+/// slot defined so far at each branch (which grew the program with the
+/// square of the rule count: 15 million instructions for one MOSAIC
+/// Jacobian document).
+#[test]
+fn a_branch_joins_only_the_slots_its_arms_define() {
+    if !runtime_available() {
+        return;
+    }
+    use earthsci_ast::simulate_array::tape::xla_emit::emit_rhs;
+    const N: usize = 40;
+    let mut vars = serde_json::Map::new();
+    let mut eqs = Vec::new();
+    for k in 1..=N {
+        let x = format!("x{k}");
+        vars.insert(
+            x.clone(),
+            serde_json::json!({"type": "unknown", "units": "1", "default": 0.1 * k as f64}),
+        );
+        eqs.push(serde_json::json!({
+            "lhs": {"op": "D", "args": [x.clone()], "wrt": "t"},
+            "rhs": {"op": "ifelse", "args": [
+                {"op": ">", "args": [x.clone(), 2.0]},
+                {"op": "sin", "args": [{"op": "cos", "args": [{"op": "exp", "args": [
+                    {"op": "*", "args": [x.clone(), "u"]}]}]}]},
+                1.0
+            ]}
+        }));
+    }
+    vars.insert(
+        "u".into(),
+        serde_json::json!({"type": "parameter", "units": "1", "default": 0.3}),
+    );
+    let doc = serde_json::json!({
+        "esm": "2.0.0",
+        "metadata": {"name": "XlaBranchJoins"},
+        "models": {"M": {"variables": vars, "equations": eqs}}
+    });
+    let file = load_string(&doc.to_string()).expect("loads");
+    let compiled = Rc::new(ArrayCompiled::from_file(&file).expect("compiles"));
+    let hlo = emit_rhs(&compiled)
+        .expect("lowers")
+        .hlo_text()
+        .expect("HLO text");
+    let selects = hlo.matches(" select(").count();
+    assert!(
+        (N..=3 * N).contains(&selects),
+        "{selects} selects for {N} branches"
+    );
+    let program = match CompiledRhs::compile(&compiled) {
+        Ok(p) => p,
+        Err(CompileRhsError::Refused(e)) => panic!("refused rule {}: {}", e.rule, e.reason),
+        Err(CompileRhsError::Runtime(m)) => panic!("xla runtime: {m}"),
+    };
+    let params: HashMap<String, f64> = HashMap::new();
+    let pv = oracle(&compiled, &params).params().to_vec();
+    let u: Vec<f64> = (1..=N).map(|k| 0.1 * k as f64).collect();
+    let want = oracle(&compiled, &params).eval(&u, 0.0);
+    let got = program.eval(&u, &pv, 0.0).expect("compiled eval");
+    for (i, (g, w)) in got.iter().zip(&want).enumerate() {
+        assert!(
+            (g - w).abs() <= 1e-12 * w.abs().max(1.0),
+            "du[{i}]: compiled {g:e} vs interpreter {w:e}"
+        );
+    }
+}
