@@ -1476,19 +1476,17 @@ impl RhsProgram {
             (None, Some(_)) => self.column_tiles(),
             _ => None,
         };
-        let exec = match (xla_exec, &inner.tape) {
-            (Some(exec), _) => exec,
-            (None, Some(_)) if let Some(tiles) = tiles => {
-                WsExec::Tiled(Box::new(column_tiles::TiledWs {
-                    ws: tiles.cells.new_workspace(),
-                }))
-            }
-            (None, Some(t)) => {
+        let exec = match (xla_exec, &inner.tape, tiles) {
+            (Some(exec), _, _) => exec,
+            (None, Some(_), Some(tiles)) => WsExec::Tiled(Box::new(column_tiles::TiledWs {
+                ws: tiles.cells.new_workspace(),
+            })),
+            (None, Some(t), None) => {
                 let mut ctx = TapeCtx::new(Arc::clone(t));
                 ctx.set_serial();
                 WsExec::Tape(Box::new(ctx))
             }
-            (None, None) => {
+            (None, None, _) => {
                 let mut s = RhsScratch::new(&inner.model.var_shapes);
                 s.set_const_arrays(Arc::clone(&inner.model.const_scope));
                 WsExec::Interp(Box::new(InterpWs {
