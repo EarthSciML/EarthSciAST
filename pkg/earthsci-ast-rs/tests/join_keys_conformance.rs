@@ -168,28 +168,39 @@ fn nested_same_row_join_refuses_a_refreshing_provider() {
         }
 
         fn refresh(&mut self, _t: f64) -> Result<Option<ArrayD<f64>>, ProviderError> {
-            Ok(Some(FixedKeys.sample()?))
+            Ok(Some(arr1(&[2.0, 1.0, 2.0]).into_dyn()))
         }
     }
 
     let mut doc = nested_same_row_join_with_provider();
     doc["models"]["M"]["variables"]["total"]["default"] = json!(0);
     doc["models"]["M"]["equations"][0]["lhs"] = json!({"op": "D", "args": ["total"], "wrt": "t"});
-    for compiler in [Compiler::Interpreter, Compiler::Native] {
-        let mut opts = ProblemOptions {
-            compiler: Some(compiler),
-            ..Default::default()
-        };
-        opts.providers
-            .insert("M.start_id".into(), Box::new(RefreshingKeys));
-        let err = esm_problem(&doc, (0.0, 2.0), opts)
-            .err()
-            .expect("a refreshing key must be refused at construction");
-        let message = err.to_string();
-        assert!(
-            message.contains("start_id") && message.contains("not build-time data"),
-            "{compiler:?}: {message}"
-        );
+
+    let mut computed_doc = doc.clone();
+    let model = &mut computed_doc["models"]["M"];
+    model["variables"]["region_id"] = json!({"type": "unknown", "shape": ["rows"]});
+    model["equations"][0]["rhs"]["expr"]["join"][0]["on"] = json!([["region_id", "end_id"]]);
+    model["equations"].as_array_mut().unwrap().push(json!({
+        "lhs": "region_id", "rhs": {"op": "+", "args": ["start_id", 1]}
+    }));
+
+    for (doc, key) in [(&doc, "start_id"), (&computed_doc, "region_id")] {
+        for compiler in [Compiler::Interpreter, Compiler::Native] {
+            let mut opts = ProblemOptions {
+                compiler: Some(compiler),
+                ..Default::default()
+            };
+            opts.providers
+                .insert("M.start_id".into(), Box::new(RefreshingKeys));
+            let err = esm_problem(doc, (0.0, 2.0), opts)
+                .err()
+                .unwrap_or_else(|| panic!("{compiler:?}: refreshing key `{key}` was accepted"));
+            let message = err.to_string();
+            assert!(
+                message.contains(key) && message.contains("not build-time data"),
+                "{compiler:?}, {key}: {message}"
+            );
+        }
     }
 }
 
@@ -208,19 +219,34 @@ fn same_row_join_checks_fixed_provider_keys_inside_operators() {
         "op": "apply_operator", "args": [], "name": "reduce",
         "bindings": {"left": "start_id", "right": "end_id", "cell": "i"}
     });
-    for compiler in [Compiler::Interpreter, Compiler::Native] {
-        let mut opts = ProblemOptions {
-            build_pipeline: false,
-            rhs: Rhs::Always,
-            compiler: Some(compiler),
-            ..Default::default()
-        };
-        opts.providers
-            .insert("M.start_id".into(), Box::new(FixedKeys));
-        let err = esm_problem(&doc, (0.0, 0.0), opts)
-            .err()
-            .expect("a fixed key containing 2.5 must be refused inside an operator");
-        assert_eq!(err.code(), Some("float_join_key"), "{compiler:?}: {err}");
-        assert!(err.to_string().contains("start_id"), "{compiler:?}: {err}");
+
+    let mut ic_doc = doc.clone();
+    let equations = ic_doc["models"]["M"]["equations"].as_array_mut().unwrap();
+    equations[0]["lhs"] = json!({"op": "ic", "args": ["total"]});
+    equations.push(json!({"lhs": {"op": "D", "args": ["total"], "wrt": "t"}, "rhs": 0}));
+
+    for (doc, site) in [(&doc, "observed"), (&ic_doc, "field ic")] {
+        for compiler in [Compiler::Interpreter, Compiler::Native] {
+            let mut opts = ProblemOptions {
+                build_pipeline: false,
+                rhs: Rhs::Always,
+                compiler: Some(compiler),
+                ..Default::default()
+            };
+            opts.providers
+                .insert("M.start_id".into(), Box::new(FixedKeys));
+            let err = esm_problem(doc, (0.0, 0.0), opts).err().unwrap_or_else(|| {
+                panic!("{compiler:?}, {site}: fixed key containing 2.5 was accepted")
+            });
+            assert_eq!(
+                err.code(),
+                Some("float_join_key"),
+                "{compiler:?}, {site}: {err}"
+            );
+            assert!(
+                err.to_string().contains("start_id"),
+                "{compiler:?}, {site}: {err}"
+            );
+        }
     }
 }

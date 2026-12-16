@@ -1812,8 +1812,9 @@ impl ArrayCompiled {
     /// `E_TREEWALK_JOIN_OVERLAP`. Without it `native` refused at its own
     /// gate (the factor is not foldable) while `interpreter` declined the
     /// gate and walked the full product.
-    /// Also check that providers supplying same-row keys are fixed and deliver
-    /// integer IDs.
+    /// In the provider path, also reject refreshing provider keys and
+    /// nonconstant computed keys in same-row comparisons, and check fixed
+    /// provider keys for integer IDs.
     pub(crate) fn validate_join_inputs<'a>(
         &'a self,
         discrete_forcing: &HashSet<String>,
@@ -1839,6 +1840,7 @@ impl ArrayCompiled {
         }
         let forcing = self.forcing.borrow();
         let has_providers = !forcing.is_empty() || !discrete_forcing.is_empty();
+        let mut observed_deps = None;
         let mut check_keys = |clause: &crate::types::JoinClause| -> Result<(), SimulateError> {
             if has_providers
                 && let Some(gate) = &clause.on_gate
@@ -1863,6 +1865,16 @@ impl ArrayCompiled {
                                 format!("{code}: {err}"),
                             )
                         })?;
+                    } else if observed_deps
+                        .get_or_insert_with(|| self.observed_dependencies(discrete_forcing))
+                        .get(name)
+                        .is_some_and(|deps| deps.cadence() != crate::cadence::Cadence::Const)
+                    {
+                        return Err(crate::compile_error::CompileError::build_err(format!(
+                            "join key column `{name}` is not build-time data: a computed key \
+                             must have constant cadence (CONFORMANCE_SPEC §5.5.8)"
+                        ))
+                        .into());
                     }
                 }
             }
@@ -1896,13 +1908,26 @@ impl ArrayCompiled {
                 }
             }
         }
-        if has_providers && !self.operators.registry().is_empty() {
-            let filters = self.rhs_rules.iter().filter_map(|rule| match rule {
-                RhsRule::ArrayLoop { filter, .. } => filter.as_deref(),
-                _ => None,
-            });
-            for instance in eval::reachable_instances(roots.chain(filters), &self.operators)? {
-                visit_joins(&instance.body, &mut check_keys)?;
+        if has_providers {
+            let field_ics = self
+                .field_ics
+                .iter()
+                .chain(&self.init_faqs[..self.n_explicit_faqs])
+                .map(|(_, rhs)| rhs);
+            for body in field_ics.clone() {
+                visit_joins(body, &mut check_keys)?;
+            }
+            if !self.operators.registry().is_empty() {
+                let filters = self.rhs_rules.iter().filter_map(|rule| match rule {
+                    RhsRule::ArrayLoop { filter, .. } => filter.as_deref(),
+                    _ => None,
+                });
+                for instance in eval::reachable_instances(
+                    roots.chain(filters).chain(field_ics),
+                    &self.operators,
+                )? {
+                    visit_joins(&instance.body, &mut check_keys)?;
+                }
             }
         }
         if factors.is_empty() {
