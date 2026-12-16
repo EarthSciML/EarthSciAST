@@ -331,9 +331,9 @@ function run_worker(manifest::String, outpath::String, from::Int, to::Int)
             rec["index"] = i
             println(io, _jline(rec))
             flush(io)
-            # A big build leaves a big heap behind; the next document should not
-            # inherit it (and an OOM kill here costs one restart, not the shard).
-            GC.gc()
+            if rec["build_seconds"] >= 10
+                println(stderr, "slow build: ", round(rec["build_seconds"]; digits = 1), " s: ", p)
+            end
         end
     end
     println(stderr, "worker $from:$to done")
@@ -343,36 +343,67 @@ end
 # ─────────────────────────────────────────────────────────────────────────────
 # Driver.
 # ─────────────────────────────────────────────────────────────────────────────
-# The last progress marker in `f`, as `(index, path, started_at)`, or
-# `nothing` when the worker wrote none.
-function _last_start(f::String)
-    isfile(f) || return nothing
-    last = nothing
-    for ln in eachline(f)
-        occursin("\"marker\":\"start\"", ln) || continue
-        i = match(r"\"index\":(\d+)", ln)
-        a = match(r"\"at\":([0-9.]+)", ln)
-        p = match(r"\"path\":\"([^\"]*)\"", ln)
-        i === nothing && continue
-        last = (
-            parse(Int, i.captures[1]),
-            p === nothing ? "" : p.captures[1],
-            a === nothing ? time() : parse(Float64, a.captures[1]),
-        )
+# With no worker writing, restore the line boundary before reading or appending.
+function _repair_shard_tail(f::String)
+    isfile(f) || return
+    open(f, "r+") do io
+        size = filesize(io)
+        size == 0 && return
+        seek(io, size - 1)
+        read(io, UInt8) == UInt8('\n') && return
+
+        seekstart(io)
+        tail = last(eachline(io; keep = true))
+        # The tail is a prefix of a _jline object. Find its outer closing
+        # brace, ignoring braces and escaped quotes inside strings.
+        if startswith(tail, '{') && endswith(tail, '}')
+            depth = 0
+            quoted = false
+            chars = Iterators.Stateful(tail)
+            for c in chars
+                if quoted && c == '\\'
+                    popfirst!(chars)
+                elseif c == '"'
+                    quoted = !quoted
+                elseif !quoted && c == '{'
+                    depth += 1
+                elseif !quoted && c == '}'
+                    depth -= 1
+                end
+            end
+            if depth == 0
+                seekend(io)
+                println(io)
+                return
+            end
+        end
+        truncate(io, size - ncodeunits(tail))
     end
-    return last
+    return
 end
 
-# Indices already finished (a non-marker record) in `f`.
-function _done_indices(f::String)
-    s = Set{Int}()
-    isfile(f) || return s
-    for ln in eachline(f)
-        occursin("\"marker\":\"start\"", ln) && continue
-        m = match(r"\"index\":(\d+)", ln)
-        m === nothing || push!(s, parse(Int, m.captures[1]))
+# Read the latest start and its completion from this worker's part of the log.
+function _worker_progress(f::String, offset::Int)
+    isfile(f) || return nothing
+    return open(f) do io
+        seek(io, offset)
+        completed = nothing
+        for ln in Iterators.reverse(eachline(io; keep = true))
+            endswith(ln, '\n') || continue
+            i = match(r"\"index\":(\d+)", ln)
+            i === nothing && continue
+            index = parse(Int, i.captures[1])
+            if !occursin("\"marker\":\"start\"", ln)
+                completed = index
+                continue
+            end
+            a = match(r"\"at\":([0-9.]+)", ln)
+            p = match(r"\"path\":\"([^\"]*)\"", ln)
+            (a === nothing || p === nothing) && continue
+            return (; index, path = p.captures[1], at = parse(Float64, a.captures[1]), done = completed == index)
+        end
+        return nothing
     end
-    return s
 end
 
 function run_shard(
@@ -380,7 +411,10 @@ function run_shard(
         timeout_s::Int, script::String, project::String
     )
     i = from
+    next_progress = time() + 60
+    _repair_shard_tail(shard_out)
     while i <= to
+        offset = isfile(shard_out) ? filesize(shard_out) : 0
         cmd = Cmd(`$(Base.julia_cmd()) --project=$project --threads=2 $script
                    --worker $manifest $shard_out $i $to`)
         proc = run(
@@ -393,8 +427,15 @@ function run_shard(
         killed_at = nothing
         while process_running(proc)
             sleep(2)
-            st = _last_start(shard_out)
-            if st !== nothing && (time() - st[3]) > timeout_s
+            st = _worker_progress(shard_out, offset)
+            now = time()
+            if now >= next_progress
+                current = st === nothing ? "starting worker at document $i" :
+                    "last started document $(st.index) ($(st.path), $(round(Int, now - st.at)) s ago)"
+                println(stderr, "census $(_census_compiler()) shard $from:$to: $current")
+                next_progress = now + 60
+            end
+            if st !== nothing && !st.done && now - st.at > timeout_s
                 killed_at = st
                 kill(proc, Base.SIGKILL)
                 sleep(1)
@@ -402,8 +443,8 @@ function run_shard(
             end
         end
         wait(proc)
-        done = _done_indices(shard_out)
-        st = _last_start(shard_out)
+        _repair_shard_tail(shard_out)
+        st = _worker_progress(shard_out, offset)
         if st === nothing
             # The worker died before it even started a document (a load
             # failure); nothing more this shard can do.
@@ -419,10 +460,10 @@ function run_shard(
             end
             return
         end
-        if st[1] in done
+        if st.done
             # Clean finish of the last started document. Either the shard is
             # complete or the worker exited for another reason; continue after it.
-            i = st[1] + 1
+            i = st.index + 1
             i > to && return
             process_exited(proc) && proc.exitcode == 0 && return
         else
@@ -431,7 +472,7 @@ function run_shard(
                 println(
                     io, _jline(
                         Dict{String, Any}(
-                            "index" => st[1], "path" => st[2],
+                            "index" => st.index, "path" => st.path,
                             "status" => killed_at === nothing ? "crashed" : "timeout",
                             "ok" => false, "error_type" =>
                                 killed_at === nothing ? "worker died (likely OOM)" :
@@ -442,7 +483,7 @@ function run_shard(
                     )
                 )
             end
-            i = st[1] + 1
+            i = st.index + 1
         end
     end
     return

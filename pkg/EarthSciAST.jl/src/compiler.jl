@@ -785,6 +785,8 @@ _scatter_keep_now()::Union{Nothing, IdDict{Any, Nothing}} =
 #   :compile_calls / :branch_templates / :body_variants
 #                          — node lowerings, stencil spine templates and
 #                            stencil body variants
+#   :classmerge_recheck_runs
+#                          — a second class-merge pass ran under `_with_merge_recheck`
 _counts_sink()::Union{Nothing, Dict{Symbol, Int}} =
     (c = _build_ctx(); c === nothing ? nothing : c.counts)
 

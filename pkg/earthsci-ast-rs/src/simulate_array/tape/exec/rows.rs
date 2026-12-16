@@ -256,14 +256,17 @@ impl RowCodes {
                 let sw = &prog.tables.sweeps[spec];
                 match &r {
                     Ok(rs) => eprintln!(
-                        "sweep rows: `{}` frame {:?} axis {}: {} body instructions -> {} row ops, {} registers, {} lanes",
+                        "sweep rows: `{}` frame {:?} axis {}: {} body instructions -> {} row ops, {} registers, {} lanes ({} lane axes; call scratch {} B per frame + {} B per share)",
                         sw.var,
                         sw.shape,
                         sw.axis,
                         sw.body_len,
                         rs.ops.len(),
                         rs.n_regs,
-                        rs.w
+                        rs.w,
+                        rs.n_lane,
+                        rs.call_bytes.per_frame,
+                        rs.call_bytes.per_share
                     ),
                     Err(why) => eprintln!(
                         "sweep rows: `{}` frame {:?}: scalar ({why})",

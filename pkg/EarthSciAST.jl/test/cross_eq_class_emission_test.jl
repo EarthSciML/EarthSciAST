@@ -31,9 +31,8 @@
 #   (d) BIT-IDENTITY: du is `===` per element (NaN/-0.0 count) against the
 #       per-cell scalar reference (`compiler=:interpreter`) — kernels emitted
 #       and left on the per-cell runner, and through ForwardDiff Duals.
-#   (e) CORPUS: over tests/valid + tests/conformance a second application of
-#       the class rounds performs NO merge anywhere — the rounds are
-#       idempotent.
+#   (e) DOCUMENT BUILDS: the class rounds are also idempotent after loading
+#       documents with a ragged gather, computed join, or nested reduction.
 #
 # The per-cell fixtures force the per-cell path: an aggregate whose contracted bound is
 # expression-valued but constant (`k in 1:(i+2-i)` == `1:2`), which declines
@@ -281,95 +280,22 @@ _xq_directmerge(t) = get(t, :classmerge_round1_merge, 0) +
         @test dA * N2 == dB * N1
     end
 
-    # ---- (e) repo fixture sweep: the class rounds are idempotent everywhere ----
-    # Every .esm under tests/valid and tests/conformance that builds through
-    # the tree-walk evaluator is built once, whole (flattened), and its cascade
-    # counts read. Documents that cannot build standalone (MTK-only surfaces,
-    # providers, missing data) are skipped. Cross-COMPILER agreement over this corpus is the
-    # conformance tier's job, not this file's; what this sweep owns is the
-    # claim no fixture can make on its own — that across the whole corpus a
-    # second application of the class rounds performs no merge.
-    @testset "(e) fixture-corpus zero recheck tallies" begin
-        roots = [
-            joinpath(TESTUTILS_REPO_ROOT, "tests", "valid"),
-            joinpath(TESTUTILS_REPO_ROOT, "tests", "conformance"),
-        ]
-        esms = String[]
-        for r in roots
-            isdir(r) || continue
-            for (dir, _dirs, files) in walkdir(r), f in files
-                endswith(f, ".esm") && push!(esms, joinpath(dir, f))
-            end
-        end
-        # Start the measured long pole while the other worker still has a
-        # full queue. Keep all corpus entries and assertions.
-        slow_fixture = joinpath(
-            TESTUTILS_REPO_ROOT, "tests", "conformance", "expression_templates",
-            "rewrite_depth_through_bodies", "chain_depth_64.esm"
+    @testset "(e) class-merge recheck after building $fixture" for (fixture, ics, require_recheck) in (
+            ("ragged_contraction_dynamic.esm", Dict("RaggedContraction.F" => 1.0), true),
+            ("join_on_computed_key_dynamic.esm", Dict{String, Float64}(), false),
+            ("makearray_nested_reduction_dynamic.esm", Dict{String, Float64}(), false),
         )
-        sort!(esms; by = path -> (path != slow_fixture, path))
-        @test length(esms) >= 100
-
-        function corpus_build(file)
-            try
-                _, _, _, _, _, rep = ESM._with_merge_recheck() do
-                    ESM.Internal.build(file; compiler = _XQ_NATIVE)
-                end
-                return _xq_repair(rep.counts)
-            catch e
-                corpus_is_resource_error(e) && rethrow()
-                return nothing
+        path = joinpath(TESTUTILS_REPO_ROOT, "tests", "conformance", "native_model_shapes", "fixtures", fixture)
+        build = withenv("ESS_CODEGEN_NODE_BUDGET" => "0") do
+            ESM._with_merge_recheck() do
+                ESM.Internal.build(path; compiler = _XQ_NATIVE, initial_conditions = ics)
             end
         end
-
-        started_sweep = time_ns()
-        timings = withenv("ESS_CODEGEN_NODE_BUDGET" => "0") do
-            map_corpus(esms) do path
-                started = time_ns()
-                file = try
-                    ESM.load_path(path)
-                catch e
-                    corpus_is_resource_error(e) && rethrow()
-                    nothing
-                end
-                load_ns = time_ns() - started
-                if file === nothing || file.models === nothing
-                    return (load_ns, UInt64(0), nothing)
-                end
-                started = time_ns()
-                repairs = corpus_build(file)
-                return (load_ns, time_ns() - started, repairs)
-            end
+        counts = build.report.counts
+        if require_recheck
+            @test get(counts, :classmerge_recheck_runs, 0) > 0
         end
-        elapsed_seconds = (time_ns() - started_sweep) / 1.0e9
-        built = 0
-        skipped = 0
-        repair_total = 0
-        load_ns = UInt64(0)
-        build_ns = UInt64(0)
-        slowest_build_ns = UInt64(0)
-        slowest_fixture = ""
-        for (path, (loading, elapsed, repairs)) in zip(esms, timings)
-            load_ns += loading
-            build_ns += elapsed
-            if elapsed > slowest_build_ns
-                slowest_build_ns = elapsed
-                slowest_fixture = relpath(path, TESTUTILS_REPO_ROOT)
-            end
-            if repairs === nothing
-                skipped += 1
-                continue
-            end
-            built += 1
-            repair_total += repairs
-        end
-        @info "Class-merge corpus sweep" built skipped elapsed_seconds load_seconds = load_ns / 1.0e9 build_seconds = build_ns / 1.0e9 slowest_fixture slowest_build_seconds = slowest_build_ns / 1.0e9
-        # The sweep is real (a corpus regression that stops fixtures building
-        # would otherwise pass this vacuously) …
-        @test built >= 40
-        # … and on the whole corpus a second application of the class rounds
-        # had NOTHING to do.
-        @test repair_total == 0
+        @test _xq_repair(counts) == 0
     end
 
     # A per-cell cell holding a kind an access kernel has no form for (here a

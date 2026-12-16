@@ -73,14 +73,8 @@ function _build_lower_and_classify(
     # is kept out of every cut below that would move it elsewhere, together with
     # everything that reads it (a discrete- or const-cadence fill runs outside
     # the right-hand side, where its buffer is not filled).
-    recur_vars = _recurrence_names(
-        Dict{String, ASTExpr}(
-            (eq.lhs::VarExpr).name => eq.rhs
-                for eq in equations if eq.lhs isa VarExpr &&
-                (eq.lhs::VarExpr).name in array_inline_vars
-        ),
-        array_inline_vars
-    )
+    inline_candidates = union(geom_inline_vars, array_inline_vars)
+    recur_vars = _recurrence_names(graph.defs, inline_candidates)
     discrete_vars = Set{String}()
     if materialize_out !== nothing
         pre_state = setdiff(Set{String}(solver_unknowns(model)), vi_vars)
@@ -89,7 +83,7 @@ function _build_lower_and_classify(
                 if v.type == ParameterVariable && !_is_array_shape(v.shape)
         )
         discrete_vars, const_mat_vars = _discrete_materialize_split(
-            graph, union(geom_inline_vars, array_inline_vars),
+            graph, inline_candidates,
             copy(array_inline_vars), pre_state,
             Set{String}(String(k) for k in keys(param_arrays)), scalar_params
         )
@@ -114,9 +108,13 @@ function _build_lower_and_classify(
             union!(geo.setup_vars, const_mat_vars)
         end
     end
-    gated_geom_vars = _move_gated_geometry_inline_vars!(
-        geom_inline_vars, array_inline_vars, equations
+    gated_geom_vars = _move_geometry_inline_vars!(
+        geom_inline_vars, array_inline_vars, equations, graph, model, recur_vars
     )
+    # Geometry recurrences need the same ordered fill even when their self-read
+    # is guarded or the interpreter leaves other geometry observeds inline.
+    setdiff!(geom_inline_vars, recur_vars)
+    union!(array_inline_vars, recur_vars)
 
     # ---- const-op array observeds (in-file polygon rings / source fields) ----
     const_obs_vars, const_obs_arrays = _collect_const_obs_arrays(
@@ -145,7 +143,8 @@ function _build_lower_and_classify(
     skipped = Dict{String, String}()
     mat_array_vars = _collect_materialized_array_obs(
         model, equations,
-        array_inline_vars, discrete_vars; why = skipped, roots = recur_vars
+        array_inline_vars, discrete_vars; why = skipped, roots = recur_vars,
+        include_initialization = _range_initial_state(_range_spec_now())
     )
     _refuse_unmaterialized_gated(filter(kv -> first(kv) in gated_geom_vars, skipped))
     # A recurrence cannot be inlined into its readers — its cells are defined by
@@ -271,7 +270,8 @@ function _build_partition_and_materialize(
     # The initialization system (esm-spec §11.4.3): classified and ordered
     # here; its explicit equations' seeds are resolved below with the
     # initialization equations, in dependency order.
-    ic_struct = _ic_system_structure(model, model.initialization_equations)
+    own_u0 = _range_initial_state(_range_spec_now())
+    ic_struct = own_u0 ? _ic_system_structure(model, model.initialization_equations) : _EMPTY_IC_SYSTEM
     seed_at = Int[i for (i, e) in enumerate(ic_struct.eqs) if e.seed !== nothing]
     ic_seeds = Equation[ic_struct.eqs[i].seed for i in seed_at]
     # A key column computed from scalar parameters folds their values into the
@@ -373,6 +373,14 @@ function _build_partition_and_materialize(
     # it at a start `t0` with the data-fed values there, and a `remake` that
     # moves the start runs it again.
     equations, scalar_ics, raw_field_ics = _split_ic_equations(equations, model)
+    if !own_u0
+        return _EquationPartition(
+            param_names, observed_names, state_var_names, param_scope,
+            geom_setup_arrays, derived_extents, equations,
+            discrete_defs, Dict{String, Float64}(), Tuple{String, ASTExpr}[],
+            nothing, nothing, _EMPTY_IC_SYSTEM
+        )
+    end
     ic_plan, ic_start, eq_ics, field_ics = _with_param_reads(param_reads) do
         plan = _ic_plan(
             model, scalar_ics, raw_field_ics;
@@ -488,24 +496,27 @@ function _build_state_layout(
     # ---- Initial condition vector, with the scoped-reference / array `ic`
     # equations folded in (spec §11.4.1) ----
     # A lane program's state is each call's input, laid out over lanes
-    # rather than the domain: it has no initial state of its own, so the
-    # field `ic` equations, which read the domain's cells, are not folded.
-    fold_ics = _range_field_ics(_range_spec_now())
-    u0 = _build_u0(
-        model, var_map, initial_conditions, parts.eq_ics,
-        set -> fold_ics && _with_param_reads(param_reads) do
+    # rather than the domain: it has no initial state of its own, so neither
+    # the defaults nor the field `ic` equations, which describe the domain's
+    # cells, are evaluated over its lane-shaped blocks.
+    own_u0 = _range_initial_state(_range_spec_now())
+    u0 = if own_u0
+        fold_fields! = set -> _with_param_reads(param_reads) do
             _fold_field_ics!(
                 set, parts.field_ics, array_cells, var_map,
                 parts.ic_start.scalars,
                 _ic_field_arrays(const_arrays, parts.ic_start)
             )
-        end; unvalued = unvalued
-    )
+        end
+        _build_u0(model, var_map, initial_conditions, parts.eq_ics, fold_fields!; unvalued = unvalued)
+    else
+        zeros(length(var_map))
+    end
     # The same initial state at another start of the run (`remake` with a new
     # `tspan`, esm-spec §11.4.2), for a document whose `ic` right-hand sides
     # read the start: `t`, or a data-fed parameter. `nothing` otherwise, since
     # the initial state then does not depend on it.
-    ic_reseed = !parts.ic_start.reads_start ? nothing :
+    ic_reseed = !(own_u0 && parts.ic_start.reads_start) ? nothing :
         _IcReseed(parts.ic_plan, u0, var_map, initial_conditions, array_cells, const_arrays)
 
     # ---- Parameter NamedTuple ----
@@ -543,7 +554,7 @@ function _build_state_layout(
         array_var_info_ext = copy(array_var_info)
         mat_blocks = Pair{String, Tuple{Vector{Int}, Vector{Int}}}[]
         # A gated live-field geometry observed has no inline path to fall back
-        # on (`_move_gated_geometry_inline_vars!`), so each skip below that
+        # on (`_move_geometry_inline_vars!`), so each skip below that
         # leaves a reader of it is refused with its reason. One whose equation
         # the range restriction dropped, or that the tile does not need, has
         # no reader here.
@@ -730,31 +741,33 @@ function _build_compile_evaluator(
     # part refused or stripped, and its triangular part seeded in dependency
     # order against the state built so far. A caller's `u0` is part of the
     # state the seeds read, and a cell it names keeps its value.
-    ic_seeds, ic_stripped = _ic_system_finish(
-        parts.ic_system, model, layout.var_map, u0;
-        eq_ics = parts.eq_ics, field_ics = parts.field_ics,
-        initial_conditions = initial_conditions, caller_u0 = caller_u0,
-        index_sets = index_sets,
-        params = p === nothing ? Dict{String, Float64}() :
-            Dict{String, Float64}(String(k) => Float64(v) for (k, v) in pairs(p) if v isa Real)
-    )
-    products === nothing || (products.ic_stripped = ic_stripped)
-    caller_slots = _apply_caller_u0!(u0, layout.var_map, ic_seeds, caller_u0)
-    # An explicit `ic` among the seeds (`_ic_partial_faq`) reads the
-    # observeds of the start-of-run scope by name (`_ic_seed_scope`).
-    explicit_ics = Base.IdSet{Equation}(e.seed for e in parts.ic_system.eqs if e.explicit)
-    seeded = _seed_faq_init_u0!(
-        u0, ic_seeds, initial_conditions, state_scope, p;
-        skip_slots = caller_slots, t0 = ic_t0, ic_seeds = explicit_ics,
-        ic_scope = isempty(explicit_ics) ? state_scope :
-            _ic_seed_scope(state_scope, parts.ic_plan, parts.ic_start)
-    )
-    # The stripped implicit part's unknowns hold their starting points.
-    ic_stripped === nothing || products === nothing ||
-        filter!(s -> !(_slot_key(layout.var_map, s) in ic_stripped.unknowns), products.unvalued_slots)
-    # A cell an initialization equation set has a starting value.
-    products === nothing || isempty(seeded) ||
-        filter!(s -> !(s in seeded), products.unvalued_slots)
+    if _range_initial_state(_range_spec_now())
+        ic_seeds, ic_stripped = _ic_system_finish(
+            parts.ic_system, model, layout.var_map, u0;
+            eq_ics = parts.eq_ics, field_ics = parts.field_ics,
+            initial_conditions = initial_conditions, caller_u0 = caller_u0,
+            index_sets = index_sets,
+            params = p === nothing ? Dict{String, Float64}() :
+                Dict{String, Float64}(String(k) => Float64(v) for (k, v) in pairs(p) if v isa Real)
+        )
+        products === nothing || (products.ic_stripped = ic_stripped)
+        caller_slots = _apply_caller_u0!(u0, layout.var_map, ic_seeds, caller_u0)
+        # An explicit `ic` among the seeds (`_ic_partial_faq`) reads the
+        # observeds of the start-of-run scope by name (`_ic_seed_scope`).
+        explicit_ics = Base.IdSet{Equation}(e.seed for e in parts.ic_system.eqs if e.explicit)
+        seeded = _seed_faq_init_u0!(
+            u0, ic_seeds, initial_conditions, state_scope, p;
+            skip_slots = caller_slots, t0 = ic_t0, ic_seeds = explicit_ics,
+            ic_scope = isempty(explicit_ics) ? state_scope :
+                _ic_seed_scope(state_scope, parts.ic_plan, parts.ic_start)
+        )
+        # The stripped implicit part's unknowns hold their starting points.
+        ic_stripped === nothing || products === nothing ||
+            filter!(s -> !(_slot_key(layout.var_map, s) in ic_stripped.unknowns), products.unvalued_slots)
+        # A cell an initialization equation set has a starting value.
+        products === nothing || isempty(seeded) ||
+            filter!(s -> !(s in seeded), products.unvalued_slots)
+    end
 
     # The scalar observeds compiled once as named prelude slots
     # (`_plan_observed_slots`), each resolved in dependency order through the

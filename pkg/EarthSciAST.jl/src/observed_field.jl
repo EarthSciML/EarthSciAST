@@ -845,7 +845,7 @@ _published(r::_ObservedRead, defs::AbstractDict) =
 function _route_program(r::_ObservedRead)
     r.ctx === nothing && return nothing
     bname = _program_build_name(r.ctx, r.qualified, r.bare)
-    (bname !== nothing && (r.cascade || _obs_reaches_recurrence(r.ctx, bname))) ||
+    (bname !== nothing && (r.cascade || _interpreter_needs_observed_program(r.ctx, bname))) ||
         return nothing
     prog = _observed_program!(r.ctx, bname)
     (prog !== nothing && prog.dims == r.exts) || return nothing

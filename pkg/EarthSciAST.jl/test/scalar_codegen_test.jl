@@ -267,9 +267,14 @@ end
     end
 
     @testset "a unit past the node cap is split, slots through the cache" begin
+        model = _scg_model(3)
+        _, unsplit_counts = withenv("ESS_CODEGEN_FN_NODE_CAP" => "0") do
+            ESM.Internal.counting(() -> _scg_build(model))
+        end
         withenv("ESS_CODEGEN_FN_NODE_CAP" => "12") do
-            bn = _scg_build(_scg_model(3))
-            bi = _scg_build(_scg_model(3); compiler = :interpreter)
+            bn, split_counts = ESM.Internal.counting(() -> _scg_build(model))
+            bi = _scg_build(model; compiler = :interpreter)
+            @test split_counts[:scalar_class_layout] <= 2 * unsplit_counts[:scalar_class_layout]
             @test _scg_tiers(bn.report) == Dict(:scalar_codegen => 10)
             @test length(bn.f!.state.scalars.dynp.gens) > 1
             @test _scg_agree(bn, bi)

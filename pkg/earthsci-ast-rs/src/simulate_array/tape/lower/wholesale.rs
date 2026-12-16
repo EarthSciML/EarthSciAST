@@ -31,7 +31,7 @@ impl<'m> TapeBuilder<'m> {
                 if !self.rule.scope_frames.last().is_some_and(|f| f.wholesale) {
                     return self.lower_wholesale_op(node);
                 }
-                let key = VnKey::Node(Arc::as_ptr(node) as usize);
+                let key = VnKey::Node(Arc::as_ptr(node) as usize, crate::precision::active());
                 if let Some(hit) = self.rule.scope_frames.last().and_then(|f| f.map.get(&key)) {
                     self.vn_scope_hits += 1;
                     return Ok(hit.clone());

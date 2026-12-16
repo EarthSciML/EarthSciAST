@@ -162,6 +162,8 @@ jobs:
           name: native-coverage-${{ matrix.binding }}-${{ github.run_number }}
           path: |
             native-coverage/*.jsonl
+            native-coverage/julia_*.log
+            native-coverage/julia_*.jsonl.shard*.err
             native-coverage/*_report.json
             native-coverage/corpus.txt
             native-coverage/provenance.json

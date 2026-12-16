@@ -1410,7 +1410,7 @@ function _rrt_lanes_vs_whole(
     return compared, differ
 end
 
-function _rrt_doc_of(name, sets, vars, eqs)
+function _rrt_doc_of(name, sets, vars, eqs; program_build = true, kwargs...)
     doc = Dict(
         "esm" => "2.0.0",
         "metadata" => Dict("name" => name, "authors" => ["test"]),
@@ -1420,7 +1420,7 @@ function _rrt_doc_of(name, sets, vars, eqs)
     path = joinpath(mktempdir(), "$name.esm")
     write(path, EarthSciAST.JSON3.write(doc))
     # These callers exercise the RHS program and its lane projections.
-    return esm_problem(path, (0.0, 1.0); program_build = true)
+    return esm_problem(path, (0.0, 1.0); program_build, kwargs...)
 end
 
 _rrt_lane_refusal(f) =
@@ -2255,4 +2255,143 @@ end
         @test occursin("'M.b'", msg)
         @test occursin(rule, msg)
     end
+end
+
+# A lane program's state is each call's input, so its build evaluates no
+# initial state: inline array defaults (esm-spec §6.3), which cover the
+# domain's cells, are not read over its lane-shaped blocks, whose first lane
+# set spans `chunk` lanes. A chunk wider than that set builds and runs as one
+# that fits.
+@testset "lanes of states with inline array defaults" begin
+    ix, op, faq = _rrt_ix, _rrt_op, _rrt_faq
+    sets = Dict("x" => 5, "z" => 3)
+    decay(v, outs, ranges) = Dict(
+        "lhs" => faq(outs, ranges, Dict("op" => "D", "args" => Any[ix(v, outs...)], "wrt" => "t")),
+        "rhs" => faq(outs, ranges, op("*", -1.0, "k", ix(v, outs...)))
+    )
+    st(shape, default) = Dict("type" => "unknown", "units" => "1", "shape" => shape, "default" => default)
+    k = Dict("type" => "parameter", "units" => "1", "default" => 0.5)
+    xr = Dict("i" => Dict("from" => "x"))
+    xzr = Dict("i" => Dict("from" => "x"), "j" => Dict("from" => "z"))
+    for (name, var, shape, default, ranges, lsets) in (
+            ("inline1", "u", ["x"], Any[1.0, 2.0, 3.0, 4.0, 5.0], xr, ["x"]),
+            (
+                "inline2", "w", ["x", "z"], Any[Any[3(i - 1) + j for j in 1:3] for i in 1:5],
+                xzr, ["x", "z"],
+            ),
+        )
+        prob = _rrt_doc_of(
+            name, sets, Dict(var => st(shape, default), "k" => k),
+            Any[decay(var, ["i", "j"][1:length(shape)], ranges)]
+        )
+        # The whole-domain problem still starts from the inline data.
+        @test prob.u0 == Float64.(vec(permutedims(reduce(hcat, default))))
+        for chunk in (8, 4)
+            compared, differ = _rrt_lanes_vs_whole(
+                prob, :cells, lsets, Dict("M.$var" => shape), sets; chunk = chunk, batch = chunk - 1
+            )
+            @test compared == prod(sets[s] for s in shape) && differ == 0
+        end
+    end
+end
+
+@testset "lane builds skip initialization system seeds" begin
+    ix, op, faq = _rrt_ix, _rrt_op, _rrt_faq
+    sets = Dict("x" => 8)
+    field(e) = faq(["i"], Dict("i" => Dict("from" => "x")), e)
+    vars = Dict(
+        "u" => Dict("type" => "unknown", "units" => "1", "shape" => ["x"]),
+        "v" => merge(_rrt_st(["x"]), Dict("default" => 4.0))
+    )
+    eqs = Any[
+        Dict("lhs" => field(jD(ix(v, "i"))), "rhs" => field(op("-", ix(v, "i"))))
+            for v in ("u", "v")
+    ]
+    seed = field(op("sqrt", op("-", ix(op("ic", "v"), "i"), 1)))
+    push!(eqs, Dict("lhs" => op("ic", "u"), "rhs" => seed))
+    prob = _rrt_doc_of("lane_init_system", sets, vars, eqs)
+    @test all(prob.u0[prob.var_map["M.u[$i]"]] == sqrt(3.0) for i in 1:8)
+    shapes = Dict("M.u" => ["x"], "M.v" => ["x"])
+    @test _rrt_lanes_vs_whole(prob, :cells, ["x"], shapes, sets; chunk = 8) == (16, 0)
+end
+
+@testset "lanes skip start-of-run observed fields" begin
+    ix, op, faq = _rrt_ix, _rrt_op, _rrt_faq
+    sets = Dict("x" => 8)
+    field(e) = faq(["i"], Dict("i" => Dict("from" => "x")), e)
+    vars = Dict(
+        "u" => _rrt_st(["x"]),
+        "initial_temperature" => Dict("type" => "unknown", "units" => "1", "shape" => ["x"]),
+        "forcing" => Dict("type" => "parameter", "units" => "1", "shape" => ["x"])
+    )
+    eqs = Any[
+        Dict("lhs" => field(jD(ix("u", "i"))), "rhs" => field(op("-", ix("u", "i")))),
+        Dict("lhs" => "initial_temperature", "rhs" => field(op("sqrt", ix("forcing", "i")))),
+        Dict("lhs" => op("ic", "u"), "rhs" => "initial_temperature"),
+    ]
+    forcing = fill(4.0, 8)
+    prob = _rrt_doc_of(
+        "lane_ic_field", sets, vars, eqs;
+        param_arrays = Dict("M.forcing" => forcing), program_build = true
+    )
+    @test prob.u0 == fill(2.0, 8)
+    # Use a forcing sample that makes the start-only expression invalid both
+    # when building the lanes and when running them.
+    fill!(forcing, -1.0)
+    lp = lanes(rhs_program(prob), :cells, ["x"]; chunk = 4)
+    refreshed_forcing = forcing_set(lp, [forcing])
+    u = [1.0, 2.0, 3.0, 4.0]
+    du = similar(u)
+    rhs!(du, lp, rhs_workspace(lp), u, Float64[], prob.p, 0.75, refreshed_forcing, Int32[1 3 5 7], 4)
+    @test du == -u
+end
+
+@testset "mixed-time lanes promote scalars shared with initialization" begin
+    ix, op, faq = _rrt_ix, _rrt_op, _rrt_faq
+    sets = Dict("x" => 8, "z" => 3)
+    field(e) = faq(["i"], Dict("i" => Dict("from" => "x")), e)
+    vars = Dict(
+        "u" => _rrt_st(["x"]),
+        "k" => Dict("type" => "unknown", "units" => "1"),
+        "profile" => Dict("type" => "unknown", "units" => "1", "shape" => ["z"])
+    )
+    eqs = Any[
+        Dict("lhs" => "k", "rhs" => op("+", 1.0, "t")),
+        Dict("lhs" => "profile", "rhs" => faq(["j"], Dict("j" => Dict("from" => "z")), op("*", "k", "j"))),
+        Dict("lhs" => op("ic", "u"), "rhs" => field(ix("profile", 2))),
+        Dict("lhs" => field(jD(ix("u", "i"))), "rhs" => field(op("*", -1.0, "k", ix("u", "i")))),
+    ]
+    prob = _rrt_doc_of("lane_time_ic_shared_scalar", sets, vars, eqs)
+    @test prob.u0 == fill(2.0, 8)
+    lp = lanes(rhs_program(prob), :cells, ["x"]; chunk = 4)
+    u = [1.0, 2.0, 3.0, 4.0]
+    ts = [0.0, 0.25, 0.5, 0.75]
+    du = fill(NaN, 4)
+    rhs!(du, lp, rhs_workspace(lp), u, Float64[], prob.p, ts, default_forcing_set(lp), Int32[1 3 5 7], 4)
+    @test du == -(1 .+ ts) .* u
+end
+
+@testset "lanes at mixed times skip initialization-only observeds" begin
+    ix, op, faq = _rrt_ix, _rrt_op, _rrt_faq
+    sets = Dict("x" => 8, "z" => 3)
+    field(e) = faq(["i"], Dict("i" => Dict("from" => "x")), e)
+    vars = Dict(
+        "u" => _rrt_st(["x"]),
+        "profile" => Dict("type" => "unknown", "units" => "1", "shape" => ["z"])
+    )
+    eqs = Any[
+        Dict("lhs" => field(jD(ix("u", "i"))), "rhs" => field(op("-", ix("u", "i")))),
+        Dict("lhs" => "profile", "rhs" => faq(["j"], Dict("j" => Dict("from" => "z")), op("+", "t", "j"))),
+        Dict("lhs" => op("ic", "u"), "rhs" => field(ix("profile", 2))),
+    ]
+    prob = _rrt_doc_of("lane_time_ic_field", sets, vars, eqs)
+    @test prob.u0 == fill(2.0, 8)
+    lp = lanes(rhs_program(prob), :cells, ["x"]; chunk = 4)
+    u = [1.0, 2.0, 3.0, 4.0]
+    du = fill(NaN, 4)
+    rhs!(
+        du, lp, rhs_workspace(lp), u, Float64[], prob.p, [0.0, 0.25, 0.5, 0.75],
+        default_forcing_set(lp), Int32[1 3 5 7], 4
+    )
+    @test du == -u
 end

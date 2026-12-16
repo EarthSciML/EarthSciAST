@@ -185,14 +185,17 @@ _CGSlotSpace(nst::Int) = _CGSlotSpace(
 #   (`_cg_tbl_versions`): `tblaffine` emits every `_AK_STATE_TBL_BOX` read as
 #   its run form, and `tblcbs` collects the run-mode locals the version guard
 #   tests.
+#   `tblcall`: emit the general form of each `_AK_STATE_TBL_BOX` read as a
+#   call of `_cg_slot_read` rather than inline (`_cg_emit_kernel!`).
 mutable struct _CGNest
     sink::Vector{Any}
     memo::IdDict{Any, Symbol}
     tblread::Bool
     tblaffine::Bool
     tblcbs::Vector{Symbol}
+    tblcall::Bool
 end
-_CGNest() = _CGNest(Any[], IdDict{Any, Symbol}(), false, false, Symbol[])
+_CGNest() = _CGNest(Any[], IdDict{Any, Symbol}(), false, false, Symbol[], false)
 
 # How far a generated function's emission state reached before one kernel (or
 # row group) began: its prologue, its invariant registrations, its split
@@ -214,9 +217,34 @@ end
 # kernel's rolled-back helpers are never referenced (distinct kernels are
 # distinct equations). Emitters that are not kernel transactions share the
 # function's first scope.
+# A split helper's body as a dedup key (`_cg_spill!`): two bodies are the same
+# helper when they are the same code node for node, a leaf by its type and
+# value (`1` and `1.0` are different code). Hashed and compared in one walk
+# each; printing the body, the key this replaces, cost far more than the
+# walk, as the printer indents each nested block by its depth.
+struct _CGBodyKey
+    ex::Expr
+    h::UInt
+end
+_CGBodyKey(ex::Expr) = _CGBodyKey(ex, _cg_code_hash(ex, zero(UInt)))
+function _cg_code_hash(x::Expr, h::UInt)
+    h = hash(x.head, hash(length(x.args), h))
+    for a in x.args
+        h = _cg_code_hash(a, h)
+    end
+    return h
+end
+_cg_code_hash(x, h::UInt) = hash(x, hash(typeof(x), h))
+_cg_same_code(a::Expr, b::Expr) =
+    a.head === b.head && length(a.args) == length(b.args) &&
+    all(i -> _cg_same_code(a.args[i], b.args[i]), eachindex(a.args))
+_cg_same_code(a, b) = typeof(a) === typeof(b) && isequal(a, b)
+Base.hash(k::_CGBodyKey, h::UInt) = hash(k.h, h)
+Base.isequal(a::_CGBodyKey, b::_CGBodyKey) = a.h == b.h && _cg_same_code(a.ex, b.ex)
+
 struct _CGKernelTx
     mark::_CGMark
-    helper_dedup::Dict{String, Symbol}
+    helper_dedup::Dict{_CGBodyKey, Symbol}
 end
 
 # ---- Emission context (one per generated function) --------------------------
@@ -263,15 +291,21 @@ mutable struct _CGFunction
     # `_ConstGatherArray`, its own or a nested call's), in the order of its
     # trailing parameters; a call site passes each (`_cg_emit_call`).
     callconsts::IdDict{Any, Vector{Any}}
+    # Locals a split helper makes again rather than takes (`_cg_spill!`): a
+    # geometry integer (`_cg_geo!`) and a cell's shared read
+    # (`_cg_shared_reads!`), each local → (order made, its definition, its
+    # size counting the locals it reads at theirs).
+    remat::Dict{Symbol, Tuple{Int, Any, Int}}
 end
 _CGFunction(budget::Int, shared_cache::Union{Nothing, _CSECache} = nothing; nst::Int = 0) =
     _CGFunction(
     _CGTabs(), Int[], _CGPrologue(), Any[], 0, budget, 0, shared_cache, 0,
-    _CGSlotSpace(nst), _CGNest(), _CGKernelTx(_CGMark(0, 0, 0, 0, 0), Dict{String, Symbol}()),
+    _CGSlotSpace(nst), _CGNest(), _CGKernelTx(_CGMark(0, 0, 0, 0, 0), Dict{_CGBodyKey, Symbol}()),
     IdDict{Any, Tuple{Symbol, Int, Expr}}(),
     IdDict{Any, Tuple{Vector{Tuple{Int, Int, Int}}, Vector{Int}}}(), Dict{Symbol, Int}(),
     IdDict{Any, Int}(), Dict{Any, Int}(),
-    IdDict{Vector{Float64}, Vector{Float64}}(), IdDict{Any, Vector{Any}}()
+    IdDict{Vector{Float64}, Vector{Float64}}(), IdDict{Any, Vector{Any}}(),
+    Dict{Symbol, Tuple{Int, Any, Int}}()
 )
 
 # The emitted size of `ex` as LLVM sees it: a call of an inlined helper counts
@@ -359,7 +393,9 @@ function _cg_geo!(ctx::_CGFunction, v::Int, key = nothing, unit::Bool = false)
     end
     push!(ctx.geo, v)
     s = _cg_name(ctx, "G")
-    push!(ctx.nest.sink, :(local $s = $(_cg_tab!(ctx, ctx.geo))[$(length(ctx.geo))]))
+    def = :($(_cg_tab!(ctx, ctx.geo))[$(length(ctx.geo))])
+    push!(ctx.nest.sink, :(local $s = $def))
+    _cg_remat!(ctx, s, def)
     key === nothing || (ctx.nest.memo[key] = s)
     if pkey !== nothing
         ctx.prologue.geo[pkey] = s
@@ -661,8 +697,26 @@ function _cg_side(ctx::_CGFunction, kc::_CGKernCtx, a::_AccDesc)
 end
 
 # A state read of slot expression `i` from the buffer `side` names.
-_cg_uread(side::Symbol, i) =
-    side === :s ? :(_cg_bufS(u)[$i]) : side === :o ? :(_cg_oview(u)[$i]) : :(u[$i])
+_cg_uread(side::Symbol, i) = :($(_cg_uvec(side))[$i])
+_cg_uvec(side::Symbol) = side === :s ? :(_cg_bufS(u)) : side === :o ? :(_cg_oview(u)) : :u
+
+# The general form of a slot-table read (`_cg_fetch`, `_AK_STATE_TBL_BOX`) as
+# one call: the same three cases, the same reads, the same ghost literal. A
+# cell that reads hundreds of tables (a derivative product's cell reads a
+# state at every species) would otherwise emit three branches per read, and
+# its function grows by thousands of blocks Julia and LLVM compile. Only the
+# general version of a nest calls it; the version that runs when every table
+# is a run stays inline (`_cg_tbl_versions`).
+@noinline function _cg_slot_read(v::AbstractVector, tb, cb::Int, addr::Int)
+    @inbounds if cb == -2
+        return v[tb[addr]]
+    elseif cb >= 0
+        return v[cb + addr]
+    else
+        s = tb[addr]
+        return s == 0 ? 0.0 : v[s]
+    end
+end
 
 # A large frozen table can repeat a short block. Keep the block in the native
 # program and mask the linear index so the hot loop streams only state/output.
@@ -737,6 +791,7 @@ function _cg_fetch(ctx::_CGFunction, kc::_CGKernCtx, a::_AccDesc, key = nothing)
         end
         tb = _cg_tabh!(ctx, _cg_run_tbl(a.conn, _cg_affine_conn(a.conn)))
         ctx.nest.tblread = true
+        ctx.nest.tblcall && return :(_cg_slot_read($(_cg_uvec(side)), $tb, $cb, $addr))
         # Exactly `_fetch`'s ghost test: slot 0 ⇒ the ghost literal 0.0.
         return :(
             $cb == -2 ? $(_cg_uread(side, :($tb[$addr]))) :
@@ -757,23 +812,33 @@ end
 # `acc = ev(c1); acc = op(acc, ev(ci))` association.
 #
 # A long fold (a contraction unrolled over thousands of terms) is emitted as
-# that accumulation itself, one statement per term in a `let`, rather than as
-# a call nested once per term: Julia's lowering recurses on expression depth,
-# and a chain some 10^4 calls deep exhausts it ("out of gc handles"). The
-# operations, their operands and their order are the same, so are the values.
+# that accumulation itself, statements in a `let`, rather than as a call nested
+# once per term: Julia's lowering recurses on expression depth, and a chain
+# some 10^4 calls deep exhausts it ("out of gc handles"). The operations, their
+# operands and their order are the same, so are the values.
 const _CG_FOLD_NEST_MAX = 64
-function _cg_foldl(fnsym::Symbol, exprs::Vector{Any})
+function _cg_foldl(ctx::_CGFunction, fnsym::Symbol, exprs::Vector{Any})
     n = length(exprs)
+    acc = exprs[1]
     if n > _CG_FOLD_NEST_MAX
-        acc = :_cgfacc
-        stmts = Any[:(local $acc = $(exprs[1]))]
-        for i in 2:n
-            push!(stmts, :($acc = $(Expr(:call, fnsym, acc, exprs[i]))))
+        # One statement per run of `_CG_FOLD_NEST_MAX` terms, each a nested
+        # chain on the running value: the depth stays bounded, and each run is
+        # a value a split helper can compute (`_cg_partition!`).
+        v = _cg_name(ctx, "facc")
+        stmts = Any[]
+        a = 1
+        while a <= n
+            b = min(n, a + _CG_FOLD_NEST_MAX - 1)
+            acc = a == 1 ? exprs[1] : v
+            for i in (a == 1 ? 2 : a):b
+                acc = Expr(:call, fnsym, acc, exprs[i])
+            end
+            push!(stmts, a == 1 ? :(local $v = $acc) : :($v = $acc))
+            a = b + 1
         end
-        push!(stmts, acc)
+        push!(stmts, v)
         return Expr(:let, Expr(:block), Expr(:block, stmts...))
     end
-    acc = exprs[1]
     for i in 2:n
         acc = Expr(:call, fnsym, acc, exprs[i])
     end
@@ -840,7 +905,7 @@ function _cg_emit(ctx::_CGFunction, kc::_CGKernCtx, nd::_Node)
         end
         op = nd.op
         fnsym = _reducer_fnsym(op)
-        return _cg_foldl(fnsym, exprs)
+        return _cg_foldl(ctx, fnsym, exprs)
     elseif k === _NK_CALL
         return _cg_emit_call(ctx, kc, nd)
     elseif k === _NK_OP
@@ -1045,7 +1110,7 @@ function _cg_arg_gather(ctx::_CGFunction, kc::_CGCallCtx, nd::_Node)
         # A block array: its layout is the target's, its base the argument.
         sg = ref.target.blocks[ref.j]::_StateGather
         bs = kc.args[ref.target.baseidx[ref.j]]
-        off = _cg_foldl(:+, Any[:(unsafe_trunc(Int, $bs)), (:(($(subs[d]) - $(sg.lo[d])) * $(sg.strides[d])) for d in eachindex(ch))...])
+        off = _cg_foldl(ctx, :+, Any[:(unsafe_trunc(Int, $bs)), (:(($(subs[d]) - $(sg.lo[d])) * $(sg.strides[d])) for d in eachindex(ch))...])
         inner = :(@inbounds u[$off])
         for d in reverse(eachindex(ch))
             se = d == 1 ? _cg_emit(ctx, kc, ch[d]) : _cg_emit_region(ctx, kc, ch[d])
@@ -1057,7 +1122,7 @@ function _cg_arg_gather(ctx::_CGFunction, kc::_CGCallCtx, nd::_Node)
         return inner
     end
     if kind === :state
-        off = _cg_foldl(:+, Any[0, (:(($(subs[d]) - $A.lo[$d]) * $A.strides[$d]) for d in eachindex(ch))...])
+        off = _cg_foldl(ctx, :+, Any[0, (:(($(subs[d]) - $A.lo[$d]) * $A.strides[$d]) for d in eachindex(ch))...])
         inner = :(@inbounds u[_sg_slot($A, $off)])
         for d in reverse(eachindex(ch))
             se = d == 1 ? _cg_emit(ctx, kc, ch[d]) : _cg_emit_region(ctx, kc, ch[d])
@@ -1083,7 +1148,7 @@ function _cg_arg_gather(ctx::_CGFunction, kc::_CGCallCtx, nd::_Node)
                 :($(subs[d]) = _const_gather_sub($A, $d, _runtime_sub($se)))
         )
     end
-    off = _cg_foldl(:+, Any[1, (:(($(subs[d]) - 1) * $A.strides[$d]) for d in eachindex(ch))...])
+    off = _cg_foldl(ctx, :+, Any[1, (:(($(subs[d]) - 1) * $A.strides[$d]) for d in eachindex(ch))...])
     return Expr(:let, Expr(:block, binds...), Expr(:block, :(@inbounds $A.flat[$off])))
 end
 
@@ -1107,7 +1172,7 @@ function _cg_call_const_gather(ctx::_CGFunction, kc::_CGCallCtx, nd::_Node)
                 :($(subs[d]) = _const_gather_sub($A, $d, _runtime_sub($se)))
         )
     end
-    off = _cg_foldl(:+, Any[1, (:(($(subs[d]) - 1) * $A.strides[$d]) for d in eachindex(ch))...])
+    off = _cg_foldl(ctx, :+, Any[1, (:(($(subs[d]) - 1) * $A.strides[$d]) for d in eachindex(ch))...])
     return Expr(:let, Expr(:block, binds...), Expr(:block, :(@inbounds $A.flat[$off])))
 end
 
@@ -1278,14 +1343,14 @@ const _CG_INSTANCE_INLINE_MAX_NODES = 2000
 # computes what the walkers compute. `operands` holds one expression per operand,
 # with every conditionally evaluated operand (`_op_arg_conditional`) already
 # wrapped as a region of its own by the caller.
-function _op_expr(s::_OpSpec, operands::Vector{Any})
+function _op_expr(ctx::_CGFunction, s::_OpSpec, operands::Vector{Any})
     sh = s.shape
     n = length(operands)
     if sh === :fold
         n == 1 && return operands[1]
-        return _cg_foldl(_op_fnsym(s), operands)
+        return _cg_foldl(ctx, _op_fnsym(s), operands)
     elseif sh === :minmax
-        return _cg_foldl(_op_fnsym(s), operands)
+        return _cg_foldl(ctx, _op_fnsym(s), operands)
     elseif sh === :minus
         n == 1 && return :(-$(operands[1]))
         return :($(operands[1]) - $(operands[2]))
@@ -1329,7 +1394,7 @@ function _cg_emit_op(ctx::_CGFunction, kc, nd::_Node)
         _op_arg_conditional(op, j) ? _cg_emit_region(ctx, kc, c) : _cg_emit(ctx, kc, c)
             for (j, c) in enumerate(ch)
     ]
-    return _op_expr(s, operands)
+    return _op_expr(ctx, s, operands)
 end
 
 # ---- Invariant tier → prologue locals (mirrors `_fill_invariant!`) ----------
@@ -1393,13 +1458,25 @@ end
 # chunk it lands in, so any chunking reproduces the serial values BIT FOR BIT
 # as long as no two cells share a `du` slot (checked at build — see
 # `_cg_covered_outs_disjoint`).
+const _CG_TBL_INLINE_MAX = 64
 function _cg_emit_kernel!(ctx::_CGFunction, K::_AccKernel)
     invsyms = _cg_inv!(ctx, K)
     # The kernel's geometry locals head its own block, outside every loop, so a
     # chunk sub-function that carries the nest carries them too.
     geo = Any[]
-    nest = _cg_with_geosink(ctx, geo) do
-        _cg_tbl_versions(() -> _cg_emit_kernel_nest!(ctx, K, invsyms), ctx)
+    tblcall = ctx.nest.tblcall
+    ctx.nest.tblcall = count(a -> a.kind === _AK_STATE_TBL_BOX, K.acc) > _CG_TBL_INLINE_MAX
+    nest = try
+        _cg_with_geosink(ctx, geo) do
+            _cg_tbl_versions(() -> _cg_emit_kernel_nest!(ctx, K, invsyms), ctx)
+        end
+    finally
+        ctx.nest.tblcall = tblcall
+    end
+    # A geometry integer only split helpers read is theirs to make (`_cg_spill!`).
+    if !isempty(geo)
+        used = _cg_collect_syms!(Set{Symbol}(), nest)
+        filter!(st -> (l = _cg_local_lhs(st); l === nothing || l in used), geo)
     end
     isempty(geo) && return nest
     return Expr(:block, geo..., nest)
@@ -1420,11 +1497,7 @@ function _cg_tbl_versions(emit, ctx::_CGFunction)
     try
         nestG = emit()
         isempty(ctx.nest.tblcbs) && return nestG
-        cond = nothing
-        for cb in unique(ctx.nest.tblcbs)
-            c = :($cb >= 0)
-            cond = cond === nothing ? c : :($cond && $c)
-        end
+        cond = _cg_runs_guard(ctx, unique(ctx.nest.tblcbs))
         ctx.nest.tblaffine = true
         nestA = try
             emit()
@@ -1441,6 +1514,36 @@ function _cg_tbl_versions(emit, ctx::_CGFunction)
     finally
         ctx.nest.tblcbs = cbs0
     end
+end
+
+# The guard of `_cg_tbl_versions`: every table the nest reads is a run. Past
+# `_CG_TBL_INLINE_MAX` tables (a reverse sweep's cell reads thousands) the
+# chain of tests would be a branch and a geometry local per table in the
+# function that holds the loops; it is one call over the tables' slots in the
+# geometry tab instead, which tests the same integers.
+function _cg_runs_guard(ctx::_CGFunction, cbs::Vector{Symbol})
+    if length(cbs) > _CG_TBL_INLINE_MAX
+        defs = Any[(r = get(ctx.remat, cb, nothing); r === nothing ? nothing : r[2]) for cb in cbs]
+        d1 = defs[1]
+        ok = d1 isa Expr && d1.head === :ref && length(d1.args) == 2
+        ok = ok && all(
+            d -> d isa Expr && d.head === :ref && length(d.args) == 2 &&
+                d.args[2] isa Int && d.args[1] == d1.args[1], defs
+        )
+        ok && return :(_cg_all_runs($(d1.args[1]), $(_cg_tab!(ctx, Int[d.args[2] for d in defs]))))
+    end
+    cond = nothing
+    for cb in cbs
+        c = :($cb >= 0)
+        cond = cond === nothing ? c : :($cond && $c)
+    end
+    return cond
+end
+@noinline function _cg_all_runs(geo::AbstractVector{Int}, idx::AbstractVector{Int})
+    for k in idx
+        @inbounds(geo[k]) >= 0 || return false
+    end
+    return true
 end
 
 # A fused scan's consumer cell (scan_fused.jl): kernel `cons.K`'s body at the
@@ -1539,7 +1642,9 @@ function _cg_shared_reads!(stmts::Vector{Any}, ctx::_CGFunction, kc::_CGKernCtx)
         v = get(bykey, key, nothing)
         if v === nothing
             r = _cg_name(ctx, "rd")
-            push!(stmts, :(local $r = $(_cg_fetch(ctx, kc, acc[firstidx[key]], (acc, firstidx[key])))))
+            rd = _cg_fetch(ctx, kc, acc[firstidx[key]], (acc, firstidx[key]))
+            push!(stmts, :(local $r = $rd))
+            _cg_remat!(ctx, r, rd)
             v = bykey[key] = r
         end
         sub[i] = v
@@ -1554,8 +1659,16 @@ end
 function _cg_cell_stmts(ctx::_CGFunction, K::_AccKernel, sm::_CGStore, kc::_CGKernCtx)
     stmts = Any[]
     kc = _cg_shared_reads!(stmts, ctx, kc)
+    nreads = length(stmts)
     _cg_emit_recipes!(stmts, ctx, kc)
     val = _cg_bound_body!(ctx, _cg_emit(ctx, kc, K.spine))
+    stmts = _cg_chunk_recipes!(ctx, stmts, nreads, val)
+    # A shared read only split helpers use is theirs to make (`_cg_spill!`).
+    if nreads > 0
+        used = _cg_collect_syms!(Set{Symbol}(), Expr(:block, @view(stmts[(nreads + 1):end])..., val))
+        keep = [_cg_local_lhs(st) in used for st in @view(stmts[1:nreads])]
+        stmts = Any[@view(stmts[1:nreads])[keep]..., @view(stmts[(nreads + 1):end])...]
+    end
     if sm isa _CGStoreDu
         push!(stmts, :(du[$(kc.oln)] = $val))
     else
@@ -1586,6 +1699,60 @@ function _cg_cell_stmts(ctx::_CGFunction, K::_AccKernel, sm::_CGStore, kc::_CGKe
         end
     end
     return stmts
+end
+
+# A cell's common subexpressions (`_cg_emit_recipes!`) are statements, each
+# bounded by `_cg_bound_body!` but not together: a cell with tens of thousands
+# of them (a reverse sweep's cell sums over a whole stencil of boxes) is one
+# loop body Julia and LLVM compile whole, at a cost that grows faster than its
+# size. Past the cap they run in groups of at most `fn_node_cap`, in their
+# order, each group one helper (`_cg_spill!`) returning, as a tuple, the values
+# the rest of the cell reads. Each value is computed once, by the same
+# expression, in the same order, so the cell's value is unchanged.
+function _cg_chunk_recipes!(ctx::_CGFunction, stmts::Vector{Any}, nreads::Int, val)
+    cap = _codegen_fn_node_cap()
+    rec = @view stmts[(nreads + 1):end]
+    (cap <= 0 || length(rec) < 2) && return stmts
+    sizes = Int[_cg_wsize(ctx, st) for st in rec]
+    sum(sizes) <= cap && return stmts
+    groups = UnitRange{Int}[]
+    lo, acc = 1, 0
+    for (i, sz) in enumerate(sizes)
+        if acc > 0 && acc + sz > cap
+            push!(groups, lo:(i - 1))
+            lo, acc = i, 0
+        end
+        acc += sz
+    end
+    push!(groups, lo:length(rec))
+    length(groups) < 2 && return stmts
+    _tally_cascade!(:cg_recipe_chunked)
+    # Names read after each group: by later statements, and by the cell's value.
+    later = Vector{Set{Symbol}}(undef, length(groups))
+    after = _cg_collect_syms!(Set{Symbol}(), val)
+    for g in length(groups):-1:1
+        later[g] = copy(after)
+        for st in @view rec[groups[g]]
+            _cg_collect_syms!(after, st)
+        end
+    end
+    out = Any[@view(stmts[1:nreads])...]
+    for (g, r) in enumerate(groups)
+        grp = rec[r]
+        outs = Symbol[]
+        for st in grp
+            l = _cg_local_lhs(st)
+            l !== nothing && l in later[g] && push!(outs, l)
+        end
+        call = _cg_spill!(ctx, Expr(:block, grp..., _cg_nested_tuple(outs)))
+        isempty(outs) && continue
+        t = _cg_name(ctx, "ct")
+        push!(out, :(local $t = $call))
+        for (k, o) in enumerate(outs)
+            push!(out, :(local $o = $(_cg_nested_ref(t, k, length(outs)))))
+        end
+    end
+    return out
 end
 
 # Box geometry as the emitted loops read it. Every bound, base and stride is
@@ -3034,14 +3201,85 @@ function _cg_is_spill_call(ex)
 end
 
 # A head that introduces its own scope / bindings (an `_NK_AREDUCE` body is
-# a `quote` block with a `local` accumulator and a `for` loop var). Partitioning
-# must treat such a node ATOMICALLY — never hoist a sub-expression out of it,
-# since that sub-expression may reference a name bound INSIDE it — so it is
-# spilled whole (with its internal bindings excluded from the helper's params)
-# or left inline, never cut open.
+# a `quote` block with a `local` accumulator and a `for` loop var). Its
+# statements are never moved: a statement binds or stores, and moved into a
+# helper it would bind or store there instead. The VALUES its statements use
+# (`_cg_value_slots`) can be: computed by a helper in place, with every name
+# they read from the scope passed in, they leave the statement as it was. A
+# definition (`function`, `->`, `do`) is never cut open.
 _cg_binding_head(h::Symbol) =
     h === :block || h === :for || h === :while || h === :let ||
     h === :local || h === :global || h === :function || h === :(->) || h === :do
+_cg_definition_head(h::Symbol) = h === :function || h === :(->) || h === :do || h === :global
+
+# The value positions among the statements of scope node `ex`: `(holder, i)`
+# with `holder.args[i]` the value a statement uses — the right side of
+# `x = v`, `local x = v` and a `let` binding, and a block's last expression
+# (its value).
+function _cg_value_slots(ex::Expr)
+    slots = Tuple{Expr, Int}[]
+    rhs!(s) = if s isa Expr && s.head === :(=)
+        push!(slots, (s, 2))
+    elseif s isa Expr && s.head === :local && length(s.args) == 1 &&
+            s.args[1] isa Expr && s.args[1].head === :(=)
+        push!(slots, (s.args[1]::Expr, 2))
+    end
+    if ex.head === :block
+        for (i, s) in enumerate(ex.args)
+            if i == lastindex(ex.args) && s isa Expr && !_cg_binding_head(s.head) &&
+                    s.head !== :(=) && s.head !== :return
+                push!(slots, (ex, i))
+            else
+                rhs!(s)
+            end
+        end
+    elseif ex.head === :let || ex.head === :local
+        b = ex.args[1]
+        for s in (b isa Expr && b.head === :block ? b.args : Any[b])
+            rhs!(s)
+        end
+    end
+    return slots
+end
+
+# Whether `ex` only computes a value: every name it assigns it also declares
+# (`local`, a `let` binding, a loop variable), it stores into nothing, and it
+# has no `return`, `break`, `continue` or jump. Only such an expression moves
+# into a helper whole.
+function _cg_self_contained(ex)
+    declared = Set{Symbol}()
+    assigned = Set{Symbol}()
+    return _cg_scan_effects!(declared, assigned, ex) && issubset(assigned, declared)
+end
+function _cg_scan_effects!(declared::Set{Symbol}, assigned::Set{Symbol}, ex)
+    ex isa Expr || return true
+    h = ex.head
+    (
+        h === :return || h === :break || h === :continue || h === :global ||
+            h === :symbolicgoto || h === :symboliclabel
+    ) && return false
+    bind!(e) = if e isa Symbol
+        push!(declared, e)
+    elseif e isa Expr && e.head === :(=) && e.args[1] isa Symbol
+        push!(declared, e.args[1]::Symbol)
+    end
+    if h === :local
+        foreach(bind!, ex.args)
+    elseif h === :let
+        b = ex.args[1]
+        foreach(bind!, b isa Expr && b.head === :block ? b.args : Any[b])
+    elseif h === :for || h === :while
+        bind!(ex.args[1])
+    elseif h === :(=) || (h !== :(==) && endswith(String(h), "="))
+        lhs = ex.args[1]
+        lhs isa Symbol || return false
+        push!(assigned, lhs)
+    end
+    for a in ex.args
+        _cg_scan_effects!(declared, assigned, a) || return false
+    end
+    return true
+end
 
 # Names bound WITHIN `ex` (`local x`, `for x in …`, `x = …`, loop/let targets):
 # excluded from a spilled helper's parameter list because the helper carries the
@@ -3074,8 +3312,10 @@ end
 # helper) and the split helpers `_cgh…` themselves (top-level names, called, not
 # passed). Anything else a helper body references (u, p, t, global fns, literals)
 # needs no argument.
+# A `_cg_`-prefixed name is a library function (`_cg_bufS`, `_cg_slot_read`),
+# never a local: `_cg_name` makes `_cg<base><n>`.
 _cg_is_passable(s::Symbol) =
-    (n = String(s); startswith(n, "_cg") && s !== :_cgT && !startswith(n, "_cgh"))
+    (n = String(s); startswith(n, "_cg") && s !== :_cgT && !startswith(n, "_cgh") && !startswith(n, "_cg_"))
 
 # Spill `sub` (already ≤ cap) into a fresh `@noinline` helper returning its
 # value; return the call expression that replaces it. Tab reads in `sub` are
@@ -3083,72 +3323,162 @@ _cg_is_passable(s::Symbol) =
 # helper's tab dependency is ONE argument per GROUP (a few concrete-typed
 # containers) no matter how many distinct tabs it touches — this is what keeps
 # the split's parameter/inference cost from exploding with the tab count.
+# The geometry integers and shared reads it uses (`ctx.remat`) it makes again
+# itself, from those containers: a pure read gives the helper the value the
+# cell's local holds, and a name a helper makes is not handed down through
+# every helper that calls it. The cell's other locals it reads are arguments;
+# past `_CG_SPILL_MAX_PARAMS` of them they ride one tuple, unpacked at the
+# helper's top.
+const _CG_SPILL_MAX_PARAMS = 64
 function _cg_spill!(ctx::_CGFunction, sub)
     syms = Set{Symbol}()
     _cg_collect_syms!(syms, sub)                     # `_cggrpG` containers + coords + child calls
     bound = _cg_collect_bound!(Set{Symbol}(), sub)   # names the helper binds itself
-    extra = sort!([s for s in syms if _cg_is_passable(s) && !(s in bound)]; by = string)
-    params = Symbol[:u, :p, :t]
-    append!(params, extra)
+    made = Symbol[]
+    let todo = Symbol[s for s in syms if haskey(ctx.remat, s) && !(s in bound)]
+        seen = Set{Symbol}(todo)
+        while !isempty(todo)
+            r = pop!(todo)
+            push!(made, r)
+            for s in _cg_collect_syms!(Set{Symbol}(), ctx.remat[r][2])
+                push!(syms, s)
+                if haskey(ctx.remat, s) && !(s in seen)
+                    push!(seen, s)
+                    push!(todo, s)
+                end
+            end
+        end
+    end
+    sort!(made; by = r -> ctx.remat[r][1])
+    extra = sort!([s for s in syms if _cg_is_passable(s) && !(s in bound) && !haskey(ctx.remat, s)])
+    packed = length(extra) > _CG_SPILL_MAX_PARAMS
+    params = packed ? Symbol[:u, :p, :t, :_cgargs] : Symbol[:u, :p, :t, extra...]
+    args = packed ? Any[:u, :p, :t, _cg_nested_tuple(extra)] : params
     # Helper dedup: an identical body (same code ⇒ same params, since params are
     # exactly the passable names it references) reuses the first helper minted for
     # it. Only the CALL is re-emitted; the compiled function is shared. Value-exact
     # and laziness-preserving — a call in place of the sub-expression evaluates
     # exactly when the sub-expression would.
-    key = string(sub)
+    key = _CGBodyKey(sub)
     let got = get(ctx.tx.helper_dedup, key, nothing)
         if got !== nothing
             _tally_cascade!(:cg_helper_deduped)
-            return Expr(:call, got, params...)
+            return Expr(:call, got, args...)
         end
     end
     ln = LineNumberNode(0, Symbol("ess-iip-split"))
     stmts = Any[]
     (:_cgT in syms) && push!(stmts, :(local _cgT = _rhs_value_type(u, p, t)))
-    push!(stmts, Expr(:macrocall, Symbol("@inbounds"), ln, :(return $sub)))
+    packed && for (k, s) in enumerate(extra)
+        push!(stmts, :(local $s = $(_cg_nested_ref(:_cgargs, k, length(extra)))))
+    end
+    body = Any[:(local $r = $(ctx.remat[r][2])) for r in made]
+    push!(body, :(return $sub))
+    push!(stmts, Expr(:macrocall, Symbol("@inbounds"), ln, Expr(:block, body...)))
     fname = _cg_name(ctx, "h")
     fdef = Expr(:function, Expr(:call, fname, params...), Expr(:block, stmts...))
     push!(ctx.helpers, Expr(:macrocall, Symbol("@noinline"), ln, fdef))
     ctx.tx.helper_dedup[key] = fname
-    return Expr(:call, fname, params...)
+    return Expr(:call, fname, args...)
+end
+
+# Many values in one tuple, as a tuple of tuples of at most `_CG_TUPLE_RUN`:
+# Julia's front end lowers one argument list recursively, and an argument list
+# of tens of thousands of names exhausts it ("out of gc handles").
+const _CG_TUPLE_RUN = 128
+_cg_nested_tuple(xs) = length(xs) <= _CG_TUPLE_RUN ? Expr(:tuple, xs...) :
+    Expr(:tuple, (Expr(:tuple, xs[i:min(i + _CG_TUPLE_RUN - 1, end)]...) for i in 1:_CG_TUPLE_RUN:length(xs))...)
+# Element `k` of a tuple `_cg_nested_tuple` made of `n` values.
+function _cg_nested_ref(t, k::Int, n::Int)
+    n <= _CG_TUPLE_RUN && return :($t[$k])
+    return :($t[$(div(k - 1, _CG_TUPLE_RUN) + 1)][$(rem(k - 1, _CG_TUPLE_RUN) + 1)])
+end
+
+# Record `s = def` as a local a split helper makes again, and its size: the
+# definition's, with each local it reads counted at its own.
+function _cg_remat!(ctx::_CGFunction, s::Symbol, def)
+    ctx.remat[s] = (length(ctx.remat) + 1, def, 1 + _cg_wsize(ctx, def))
+    return s
+end
+
+# The size the partition weighs: `_cg_expr_size`, with a local a helper makes
+# again counted at that local's size (`ctx.remat`), as a helper that reads it
+# carries its definition.
+_cg_wsize(ctx::_CGFunction, ex::Symbol) = (r = get(ctx.remat, ex, nothing); r === nothing ? 1 : r[3])
+function _cg_wsize(ctx::_CGFunction, ex)
+    ex isa Expr || return 1
+    n = 1
+    for a in ex.args
+        n += _cg_wsize(ctx, a)
+    end
+    return n
 end
 
 # Partition `ex` so every generated function (this expression and every helper
 # it spills) is ≤ `cap` nodes. Bottom-up: partition children first (each becomes
 # ≤ cap), then, while this node's inlined size exceeds `cap`, spill its largest
-# still-inline `Expr` child into a helper CALL (small). A node whose children are
-# all spilled is `op(call, call, …)` — small — so the loop always terminates.
-# Returns `(bounded_expr, size)`.
+# still-inline `Expr` child into a helper CALL (small) — at a scope node, its
+# statements' largest value instead (`_cg_binding_head`). A node whose
+# children are all spilled is `op(call, call, …)` — small — so the loop always
+# terminates. Returns `(bounded_expr, size)`.
 function _cg_partition!(ctx::_CGFunction, ex, cap::Int)
-    ex isa Expr || return (ex, 1)
-    # A scope-introducing node is atomic: do not recurse into it (a hoist could
-    # escape a name bound inside). The caller may still spill it WHOLE.
-    _cg_binding_head(ex.head) && return (ex, _cg_expr_size(ex))
+    ex isa Expr || return (ex, _cg_wsize(ctx, ex))
+    _cg_definition_head(ex.head) && return (ex, _cg_wsize(ctx, ex))
     total = 1
     argsz = Vector{Int}(undef, length(ex.args))
     for i in eachindex(ex.args)
         (ex.args[i], argsz[i]) = _cg_partition!(ctx, ex.args[i], cap)
         total += argsz[i]
     end
+    total > cap || return (ex, total)
+    _cg_binding_head(ex.head) && return _cg_partition_values!(ctx, ex, total, cap)
     iscall = ex.head === :call
+    # Of an assignment, only the value moves; its target stays.
+    isassign = ex.head === :(=) || (ex.head !== :(==) && endswith(String(ex.head), "="))
+    stuck = falses(length(ex.args))
     while total > cap
         bi = 0; bs = 0
         for i in eachindex(ex.args)
             # The CALLEE position of a call is not a value to hoist.
             (iscall && i == 1) && continue
+            (isassign && i != 2) && continue
             a = ex.args[i]
             # Only a genuine sub-expression is worth spilling; an already-spilled
             # helper call is irreducible (spilling it again just wraps one call in
             # another of the SAME size — the non-termination this guards against).
-            if a isa Expr && !_cg_is_spill_call(a) && argsz[i] > bs
+            if a isa Expr && !stuck[i] && !_cg_is_spill_call(a) && argsz[i] > bs
                 bs = argsz[i]; bi = i
             end
         end
         bi == 0 && break                       # only calls/leaves left — irreducible
-        ex.args[bi] = _cg_spill!(ctx, ex.args[bi])
-        newsz = _cg_expr_size(ex.args[bi])
+        a = ex.args[bi]::Expr
+        # A scope node moves whole only when nothing in it reaches outside.
+        if _cg_binding_head(a.head) && !_cg_self_contained(a)
+            stuck[bi] = true
+            continue
+        end
+        ex.args[bi] = _cg_spill!(ctx, a)
+        newsz = _cg_wsize(ctx, ex.args[bi])
         total += newsz - argsz[bi]
         argsz[bi] = newsz
+    end
+    return (ex, total)
+end
+
+# A scope node over the cap, its children already partitioned: spill the
+# largest of its statements' values (`_cg_value_slots`) that only compute a
+# value, until it fits or none is left.
+function _cg_partition_values!(ctx::_CGFunction, ex::Expr, total::Int, cap::Int)
+    slots = [
+        (h, i, _cg_wsize(ctx, h.args[i])) for (h, i) in _cg_value_slots(ex)
+            if h.args[i] isa Expr && !_cg_is_spill_call(h.args[i]) &&
+            _cg_self_contained(h.args[i])
+    ]
+    sort!(slots; by = s -> -s[3])
+    for (h, i, sz) in slots
+        total <= cap && break
+        h.args[i] = _cg_spill!(ctx, h.args[i])
+        total += _cg_wsize(ctx, h.args[i]) - sz
     end
     return (ex, total)
 end
@@ -3196,7 +3526,7 @@ end
 # with its emitted-node cost and whether it read the shared prelude, or — when
 # it declines — the `_Decline`, with every piece of state it added taken back.
 function _cg_transaction(emit, ctx::_CGFunction)
-    tx = _CGKernelTx(_cg_mark(ctx), Dict{String, Symbol}())
+    tx = _CGKernelTx(_cg_mark(ctx), Dict{_CGBodyKey, Symbol}())
     ctx.tx = tx
     m = tx.mark
     try

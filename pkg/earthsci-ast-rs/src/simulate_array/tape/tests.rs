@@ -4123,6 +4123,111 @@ fn ab_recurrence_sweep() {
     assert_eq!(small.instrs.len(), large.instrs.len());
 }
 
+/// `f(x) = 0.5 x² / (1 + x²) + 0.25 x`, which uses `x` three times.
+fn f_of(x: serde_json::Value) -> serde_json::Value {
+    json!({"op": "+", "args": [
+        {"op": "/", "args": [
+            {"op": "*", "args": [0.5, {"op": "*", "args": [x.clone(), x.clone()]}]},
+            {"op": "+", "args": [1.0, {"op": "*", "args": [x.clone(), x.clone()]}]}]},
+        {"op": "*", "args": [0.25, x]}]})
+}
+
+/// A recurrence group whose member `b` applies `f` nested `depth` deep to a
+/// same-cell read of member `a`: as a tree that holds `3^depth` copies of the
+/// read, while it has only about `depth` distinct subtrees. `inline` writes
+/// the expansion out, as a document arrives once its operator imports are
+/// expanded; otherwise `b` applies the model's operator `f`.
+fn nested_operator_group_doc(depth: usize, inline: bool) -> serde_json::Value {
+    let mut b_body = json!({"op": "index", "args": ["a", "i", "j"]});
+    for _ in 0..depth {
+        b_body = if inline {
+            f_of(b_body)
+        } else {
+            json!({"op": "apply_operator", "args": [], "name": "f", "bindings": {"x": b_body}})
+        };
+    }
+    let cell = |body: serde_json::Value| {
+        json!({"op": "faq", "args": [], "output_idx": ["i", "j"],
+               "ranges": {"i": [1, 4], "j": [1, 6]}, "expr": body})
+    };
+    json!({
+        "esm": "2.0.0",
+        "metadata": {"name": "group_nested_operator"},
+        "models": {"M": {
+            "operators": {"f": {"params": ["x"], "body": f_of(json!("x"))}},
+            "variables": {
+                "u": {"type": "unknown", "shape": ["i"]},
+                "a": {"type": "unknown", "shape": ["i", "j"]},
+                "b": {"type": "unknown", "shape": ["i", "j"]}
+            },
+            "equations": [
+                {"lhs": "a", "rhs": cell(json!({"op": "ifelse", "args": [
+                    {"op": "<=", "args": ["j", 1]},
+                    {"op": "index", "args": ["u", "i"]},
+                    {"op": "+", "args": [
+                        {"op": "*", "args": [0.5,
+                            {"op": "index", "args": ["b", "i", {"op": "-", "args": ["j", 1]}]}]},
+                        {"op": "*", "args": [0.1, "i"]}]}]}))},
+                {"lhs": "b", "rhs": cell(b_body)},
+                {
+                    "lhs": {"op": "faq", "args": [], "output_idx": ["i"],
+                            "expr": {"op": "D", "args": [{"op": "index", "args": ["u", "i"]}],
+                                     "wrt": "t"},
+                            "ranges": {"i": [1, 4]}},
+                    "rhs": {"op": "faq", "args": [], "output_idx": ["i"],
+                            "ranges": {"i": [1, 4]},
+                            "expr": {"op": "*", "args": [-0.01,
+                                {"op": "index", "args": ["b", "i", 6]}]}}
+                }
+            ]
+        }}
+    })
+}
+
+/// Stacking a recurrence group keeps the subtrees its members share, so
+/// value numbering lowers a nested operator expansion once per distinct
+/// subtree: one more level adds `f`'s few instructions, not three times the
+/// body. Every executor still matches the per-cell oracle.
+#[test]
+fn recurrence_group_shares_nested_operator_expansions() {
+    for inline in [true, false] {
+        let body_len = |depth| {
+            let doc = nested_operator_group_doc(depth, inline);
+            let prog = taped(compile(doc).build_tape_opts(&HashSet::new(), None)).0;
+            assert_eq!(opcount(&prog, "Sweep"), 1);
+            prog.tables.sweeps[0].body_len
+        };
+        let (five, six) = (body_len(5), body_len(6));
+        assert!(
+            six - five <= 12,
+            "inline {inline}: one level of f: {five} -> {six}"
+        );
+        assert!(six < 150, "inline {inline}: depth 6 body: {six}");
+        ab_check(nested_operator_group_doc(6, inline), -2.0, 2.0);
+    }
+}
+
+#[test]
+fn recurrence_group_value_numbering_respects_precision() {
+    let mut doc = nested_operator_group_doc(0, true);
+    doc["models"]["M"]["variables"]["key"] =
+        json!({"type": "parameter", "element_type": "Float32", "default": 0.0});
+    let a = ix("a", vec![json!("i"), json!("j")]);
+    let e = op(
+        "-",
+        vec![
+            plus(json!(16777216), op(">", vec![a, json!(0)])),
+            json!(16777216),
+        ],
+    );
+    // For positive a, e is 1 in the Float64 product and 0 in the Float32 comparison.
+    doc["models"]["M"]["equations"][1]["rhs"]["expr"] =
+        op("*", vec![e.clone(), op("==", vec![json!("key"), e])]);
+
+    let (prog, _) = oracle_ab(doc);
+    assert_eq!(opcount(&prog, "Sweep"), 1);
+}
+
 // ---------------------------------------------------------------------------
 // Nested rank-0 reductions, mixed-box branches, faults behind conditions.
 // ---------------------------------------------------------------------------

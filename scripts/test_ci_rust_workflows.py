@@ -1,0 +1,95 @@
+"""Test the Rust CI workflow definitions with PyYAML installed.
+
+python3 scripts/test_ci_rust_workflows.py
+"""
+
+from __future__ import annotations
+
+import unittest
+from pathlib import Path
+
+import yaml
+
+WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
+
+
+def job_steps(workflow, job):
+    return yaml.safe_load((WORKFLOWS / f"{workflow}.yml").read_text())["jobs"][job]["steps"]
+
+
+class RustWorkflows(unittest.TestCase):
+    def step(self, steps, name):
+        matches = [step for step in steps if step.get("name") == name]
+        self.assertEqual(len(matches), 1, name)
+        return matches[0]
+
+    def test_compiler_cache_save_requires_successful_build(self):
+        cases = (
+            ("conformance-testing", "rust-tests", "Run Rust tests"),
+            (
+                "conformance-testing",
+                "standard-conformance-testing",
+                "Build Rust conformance binaries",
+            ),
+            ("xla-backends", "rust-xla", "Run Rust tests (lib + integration)"),
+        )
+        for workflow, job, build_name in cases:
+            with self.subTest(job=job):
+                steps = job_steps(workflow, job)
+                build = self.step(steps, build_name)
+                save = self.step(steps, "Save Rust compiler cache")
+                self.assertLess(steps.index(build), steps.index(save))
+                self.assertIn("id", build)
+                self.assertIn(f"steps.{build['id']}.outcome == 'success'", save["if"])
+
+    def test_adapter_jobs_share_lockfile_keyed_cargo_downloads(self):
+        standard = job_steps("conformance-testing", "standard-conformance-testing")
+        formal = job_steps("formal", "lean")
+        restores = []
+        for steps, build_name in (
+            (standard, "Build Rust conformance binaries"),
+            (formal, "Build Rust differential adapter"),
+        ):
+            restore = self.step(steps, "Restore Rust adapter dependencies")
+            build = self.step(steps, build_name)
+            self.assertLess(steps.index(restore), steps.index(build))
+            self.assertTrue(restore["uses"].startswith("actions/cache/restore@"))
+            restores.append(restore)
+
+        self.assertEqual(restores[0]["with"], restores[1]["with"])
+        inputs = restores[0]["with"]
+        self.assertEqual(
+            inputs["path"].splitlines(), ["~/.cargo/registry/index", "~/.cargo/registry/cache"]
+        )
+        self.assertIn("hashFiles('pkg/earthsci-ast-rs/Cargo.lock')", inputs["key"])
+
+        save = self.step(standard, "Save Rust adapter dependencies")
+        build = self.step(standard, "Build Rust conformance binaries")
+        self.assertLess(standard.index(build), standard.index(save))
+        self.assertIn(f"steps.{build['id']}.outcome == 'success'", save["if"])
+        self.assertEqual(save["with"]["path"], inputs["path"])
+        self.assertEqual(
+            save["with"]["key"], "${{ steps." + restores[0]["id"] + ".outputs.cache-primary-key }}"
+        )
+
+    def test_wasm_integration_tests_compile_without_standalone_checks(self):
+        steps = job_steps("conformance-testing", "rust-tests")
+        suite = self.step(steps, "Run WASM test suite")
+        self.assertEqual(suite["if"], "matrix.rust == 'stable'")
+        self.assertIn(
+            "cargo test --locked --target wasm32-unknown-unknown --features wasm --test wasm_suite",
+            suite["run"],
+        )
+        self.assertIn(
+            "cargo test --locked --target wasm32-unknown-unknown "
+            "--manifest-path wasm/Cargo.toml --target-dir target --test integrator",
+            suite["run"],
+        )
+        for step in steps:
+            self.assertNotRegex(
+                step.get("run", ""), r"(?m)^\s*cargo check[^\n]*--target wasm32-unknown-unknown\b"
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()
