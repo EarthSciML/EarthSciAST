@@ -634,16 +634,20 @@ pub(crate) fn duplicate_node_id_errors(
     let mut models: Vec<_> = file.models.iter().flatten().collect();
     models.sort_by(|a, b| a.0.cmp(b.0));
     for (name, model) in models {
+        use crate::types::{TreeOrder, component_tree};
         let token = crate::inline_test_checks::pointer_token(name);
-        let roots = [
-            (WALK_ROOTS[0], Some(&model.equations)),
-            (WALK_ROOTS[1], model.initialization_equations.as_ref()),
-        ];
-        for (root, equations) in roots {
-            for (i, eq) in equations.into_iter().flatten().enumerate() {
-                let base = format!("/models/{token}/{root}/{i}");
-                walk(&eq.lhs, format!("{base}/lhs"), &mut occurrences);
-                walk(&eq.rhs, format!("{base}/rhs"), &mut occurrences);
+        for node in component_tree(model, name, &format!("/models/{token}"), TreeOrder::Sorted) {
+            let model = node.component;
+            let roots = [
+                (WALK_ROOTS[0], Some(&model.equations)),
+                (WALK_ROOTS[1], model.initialization_equations.as_ref()),
+            ];
+            for (root, equations) in roots {
+                for (i, eq) in equations.into_iter().flatten().enumerate() {
+                    let base = format!("{}/{root}/{i}", node.pointer);
+                    walk(&eq.lhs, format!("{base}/lhs"), &mut occurrences);
+                    walk(&eq.rhs, format!("{base}/rhs"), &mut occurrences);
+                }
             }
         }
     }
@@ -725,14 +729,28 @@ fn collect_ids(
 fn collect_document_node_ids(
     document: &Value,
 ) -> Result<IndexMap<String, DocNode>, ReferenceResolutionError> {
+    fn collect_model(
+        model: &Value,
+        name: &str,
+        prefix: &str,
+        nodes: &mut IndexMap<String, DocNode>,
+    ) -> Result<(), ReferenceResolutionError> {
+        for root in WALK_ROOTS {
+            if let Some(v) = model.get(root) {
+                collect_ids(v, &format!("{prefix}{root}"), name, nodes)?;
+            }
+        }
+        if let Some(subs) = model.get("subsystems").and_then(Value::as_object) {
+            for (key, sub) in subs {
+                collect_model(sub, name, &format!("{prefix}subsystems/{key}/"), nodes)?;
+            }
+        }
+        Ok(())
+    }
     let mut nodes = IndexMap::new();
     if let Some(models) = document.get("models").and_then(|v| v.as_object()) {
         for (model_name, model) in models {
-            for root in WALK_ROOTS {
-                if let Some(v) = model.get(root) {
-                    collect_ids(v, root, model_name, &mut nodes)?;
-                }
-            }
+            collect_model(model, model_name, "", &mut nodes)?;
         }
     }
     Ok(nodes)

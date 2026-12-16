@@ -35,6 +35,7 @@
  */
 
 import { ERROR_CODES, EsmDiagnosticError } from './errors.js'
+import { pointerToken } from './json-pointer.js'
 import type { EsmFile, Model } from './types.js'
 
 // --- error codes (stable; mirrored across every binding) --------------------
@@ -332,15 +333,15 @@ function forEachDocumentNodeId(
 ): void {
   const models = document.models
   if (!isObject(models)) return
-  for (const [modelName, model] of Object.entries(models)) {
-    if (!isObject(model)) continue
+  const walkModel = (model: unknown, prefix: string, modelName: string): void => {
+    if (!isObject(model)) return
     for (const rootKey of WALK_ROOTS) {
       const walk = (value: unknown, path: string): void => {
         if (isObject(value)) {
           if (isNode(value)) {
             const rawId = value.id
             if (typeof rawId === 'string' && rawId !== '') {
-              visit(rawId, `models/${modelName}/${path}`, value, modelName)
+              visit(rawId, `${prefix}/${path}`, value, modelName)
             }
           }
           for (const [k, v] of Object.entries(value)) walk(v, `${path}/${k}`)
@@ -350,6 +351,14 @@ function forEachDocumentNodeId(
       }
       walk((model as RawObject)[rootKey], rootKey)
     }
+    if (isObject(model.subsystems)) {
+      for (const [name, sub] of Object.entries(model.subsystems)) {
+        walkModel(sub, `${prefix}/subsystems/${pointerToken(name)}`, modelName)
+      }
+    }
+  }
+  for (const [modelName, model] of Object.entries(models)) {
+    walkModel(model, `models/${pointerToken(modelName)}`, modelName)
   }
 }
 

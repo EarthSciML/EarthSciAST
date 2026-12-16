@@ -518,6 +518,11 @@ diagnostic_code_registry! {
     /// resolves perfectly well and that nothing supplied data for
     /// (CONFORMANCE_SPEC §5.46).
     DATA_SOURCE_UNBOUND = "data_source_unbound";
+    /// `providers_from_document` was to build a data source (one the caller
+    /// named in `loaders` or, when it named none, one a parameter reads) that
+    /// declares no `metadata.esio_format` (esm-spec §8.1.1). Refused, never
+    /// skipped: a skipped source leaves its consumers on their `default`.
+    DATA_SOURCE_READER_UNRESOLVED = "data_source_reader_unresolved";
     /// A `data_sources[*].source.url_template` (or `mirrors` entry) that
     /// cannot be resolved to a URL at load time (esm-spec §8.2.1): an
     /// unexpanded `${VAR}` — §8.2 does not expand environment variables
@@ -936,6 +941,7 @@ mod error_code_tests {
             "coupling_library_nested_import",
             "coupling_role_unused",
             "data_source_merge_conflict",
+            "data_source_reader_unresolved",
             "data_source_unbound",
             "data_source_undefined",
             "data_source_url_unresolved",
@@ -1075,6 +1081,7 @@ mod error_code_tests {
             "variable_bound_shape_mismatch",
             "variable_bounds_inverted",
             "variable_bounds_version_too_old",
+            "variable_map_transform_missing_from",
         ];
         assert_eq!(error_code_names(), expected);
     }

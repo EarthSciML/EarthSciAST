@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from ..errors import DataSourceReaderUnresolvedError
 from ..pushdown_rewrite import parse_select_axes
 from .variables import apply_unit_conversion, parse_unit_conversion
 
@@ -1155,8 +1156,10 @@ def providers_from_document(
     store's metadata objects are fetched once.
 
     ``doc`` is a raw document dict or a path to one. ``loaders`` restricts to the
-    named sources (each MUST be constructible — a missing ``metadata.esio_format``
-    raises); an unrestricted sweep skips format-less sources. ``url_overrides``
+    named sources; without it, the sources some parameter reads are built. A
+    source built either way that declares no ``metadata.esio_format`` raises
+    :class:`~earthsci_ast.errors.DataSourceReaderUnresolvedError`
+    (``data_source_reader_unresolved``, esm-spec §8.1.1). ``url_overrides``
     maps a source name to a replacement URL template (e.g. a local ``file://``
     mirror of the canonical source; its mirrors are then dropped).
 
@@ -1239,22 +1242,21 @@ def providers_from_document(
             continue
         if not isinstance(ld, dict):
             continue
+        consumers = bindings.get(lname) or []
+        # A sweep builds the sources a parameter reads; a named source is built
+        # whether or not one does. Either is refused without a reader, never
+        # skipped (esm-spec §8.1.1).
+        if want is None and not consumers:
+            continue
         md = ld.get("metadata")
-        fmt = md.get("esio_format") if isinstance(md, dict) else None
-        if fmt is None:
-            if want is None:
-                continue
-            raise ValueError(
-                f"providers_from_document: data_sources.{lname} declares no "
-                f"metadata.esio_format — cannot construct a provider for it"
-            )
+        if not (isinstance(md, dict) and md.get("esio_format")):
+            raise DataSourceReaderUnresolvedError(lname)
         url_override = None
         if lname in overrides:
             url_override = overrides[lname]
             if url_override == "":
                 raise ValueError(f'providers_from_document: url_overrides["{lname}"] is empty')
         source_subs = dict((substitutions or {}).get(lname) or {})
-        consumers = bindings.get(lname) or []
         if not consumers:
             continue
         cache = esio.Cache(root=_os.path.join(str(cache_root), lname))

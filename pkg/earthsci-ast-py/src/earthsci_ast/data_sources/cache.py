@@ -147,15 +147,11 @@ def _file_source_is_current(url: str, cached: Path, memo: dict) -> bool:
       the hash), or not a regular file → ``False``: re-fetch, and the fetcher
       reports the absence;
     * the path cannot be examined or read for any other reason (no permission,
-      a path component that is not a directory, an I/O error) → ``True``:
-      abstain rather than claim a change that was not observed;
+      a path component that is not a directory, an I/O error) → ``False``;
     * a different length → ``False``, without hashing;
     * a different sha256 → ``False``. Length alone waves through every
       equal-length edit (a float re-encode, a corrected value);
     * otherwise ``True``.
-
-    Only a missing file (``ENOENT``) counts as gone, as in all three EarthSciIO
-    tracks.
 
     ``memo`` remembers the ``(size, mtime)`` of both files at the last verdict
     of "current", so a run hashes each source once rather than on every read.
@@ -187,7 +183,9 @@ def _file_source_is_current(url: str, cached: Path, memo: dict) -> bool:
             and remembered[0] == fingerprint
             and max(src_st.st_mtime_ns, cached_st.st_mtime_ns) < remembered[1] - _RACY_MARGIN_NS
         ):
-            return True
+            # Permissions can change without affecting the fingerprint.
+            with source.open("rb"):
+                return True
         hashed_at = time.time_ns()
         if _sha256_file(source) != _sha256_file(cached):
             return False

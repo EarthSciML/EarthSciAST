@@ -647,6 +647,13 @@ const (
 	// data for. Go does not simulate, so nothing here raises it; the constant
 	// keeps the §9.6.6 vocabulary uniform.
 	CodeDataSourceUnbound = "data_source_unbound"
+	// CodeDataSourceReaderUnresolved: `providers_from_document` was to build a
+	// data source (one the caller named, or, when it named none, one a parameter
+	// reads) that declares no `metadata.esio_format` (esm-spec §8.1.1). Refused,
+	// never skipped: a skipped source leaves its consumers on their `default`.
+	// Go builds no providers, so nothing here raises it; the constant keeps the
+	// §9.6.6 vocabulary uniform.
+	CodeDataSourceReaderUnresolved = "data_source_reader_unresolved"
 	// CodeCompilerUnknown: `esm_problem`'s `compiler` option named a value
 	// outside the closed vocabulary of API_SPEC §5.8 (`interpreter`, `native`,
 	// `xla`, `mtk`, `sympy`).

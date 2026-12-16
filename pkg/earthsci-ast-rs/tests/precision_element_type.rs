@@ -240,6 +240,61 @@ fn a_key_binary32_cannot_represent_is_refused() {
     }
 }
 
+#[test]
+fn fixed_provider_key_is_checked_before_rounding_without_build_pipeline() {
+    use earthsci_ast::provider::{DataProvider, ProviderError};
+    use earthsci_ast::{Compiler, ProblemOptions, Rhs, esm_problem};
+    use serde_json::{Value, json};
+
+    struct Fixed(f64);
+    impl DataProvider for Fixed {
+        fn sample(&mut self) -> Result<ndarray::ArrayD<f64>, ProviderError> {
+            Ok(ndarray::arr1(&[self.0]).into_dyn())
+        }
+    }
+
+    let mut doc: Value = serde_json::from_str(
+        &std::fs::read_to_string(fixture("f32_key_not_representable.esm")).unwrap(),
+    )
+    .unwrap();
+    let model = &mut doc["models"]["K"];
+    for key in ["sccA", "sccB"] {
+        model["variables"][key]["shape"] = json!(["one"]);
+        model["variables"][key]["default"] = json!(0.0);
+    }
+    model["equations"][0]["rhs"]["expr"]["args"][0]["args"] = json!([
+        {"op": "index", "args": ["sccA", "i"]},
+        {"op": "index", "args": ["sccB", "i"]}
+    ]);
+    let error = esm_problem(
+        &doc,
+        (0.0, 1.0),
+        ProblemOptions {
+            compiler: Some(Compiler::Interpreter),
+            rhs: Rhs::Always,
+            providers: [
+                (
+                    "sccA".into(),
+                    Box::new(Fixed(2_265_007_010.0)) as Box<dyn DataProvider>,
+                ),
+                (
+                    "K.sccB".into(),
+                    Box::new(Fixed(2_265_007_015.0)) as Box<dyn DataProvider>,
+                ),
+            ]
+            .into(),
+            ..Default::default()
+        },
+    )
+    .err()
+    .expect("the fixed provider's raw sample should be refused");
+    let message = error.to_string();
+    assert!(
+        message.contains("key_precision_insufficient") && message.contains("sccA"),
+        "{message}"
+    );
+}
+
 /// A flat-offset subscript over small index sets can still reach past 2^24:
 /// `layer * 200000 + c` over 1..100 x 1..200000 reaches 20 200 000. It is
 /// refused naming the expression (CONFORMANCE_SPEC §5.18.1), though every

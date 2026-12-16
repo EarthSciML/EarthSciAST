@@ -554,15 +554,28 @@ func walkDocumentNodeIDs(document map[string]any, visit func(nodeID, modelName, 
 		}
 		return true
 	}
-	for _, modelName := range sortedRawKeys(models) {
-		model, ok := rawObject(models[modelName])
+	var walkModel func(value any, prefix, modelName string) bool
+	walkModel = func(value any, prefix, modelName string) bool {
+		model, ok := rawObject(value)
 		if !ok {
-			continue
+			return true
 		}
 		for _, root := range referenceWalkRoots {
-			if v, has := model[root]; has && !walk(v, root, modelName) {
-				return
+			if v, has := model[root]; has && !walk(v, prefix+root, modelName) {
+				return false
 			}
+		}
+		subs, _ := rawObject(model["subsystems"])
+		for _, name := range sortedRawKeys(subs) {
+			if !walkModel(subs[name], prefix+"subsystems/"+jsonPointerToken(name)+"/", modelName) {
+				return false
+			}
+		}
+		return true
+	}
+	for _, modelName := range sortedRawKeys(models) {
+		if !walkModel(models[modelName], "", modelName) {
+			return
 		}
 	}
 }

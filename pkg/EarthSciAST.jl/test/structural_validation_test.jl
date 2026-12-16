@@ -736,6 +736,7 @@ include("testutils.jl")  # TESTUTILS_REPO_ROOT + _require_fixture
                 "assertion_coords_invalid_unpinned_dimension.esm",
                 # esm-spec §4.7: reported at every node carrying the id.
                 "duplicate_node_id.esm",
+                "duplicate_subsystem_node_id.esm",
             )
             @testset "Inline-test static check: $fixture" begin
                 fixture_path = joinpath(TESTUTILS_REPO_ROOT, "tests", "invalid", fixture)

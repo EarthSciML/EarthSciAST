@@ -28,6 +28,7 @@ import {
   splitScopedRef,
 } from './expr-utils.js'
 import { isExpressionLike } from '../traverse.js'
+import { unboundNames } from '../expression.js'
 import { collectRoleSegments, expandCouplingImports } from '../coupling-imports.js'
 import { derivativeTarget } from '../classification.js'
 import { observedDefinitionReads } from './observed-checks.js'
@@ -882,9 +883,12 @@ export function validateCouplingExpressions(esmFile: EsmFile): StructuralError[]
   const independent = esmFile.domain?.independent_variable ?? 't'
   const check = (expr: unknown, path: string, context: string, transform = false): void => {
     if (!isExpressionLike(expr)) return
-    const bound = collectIndexSymbols(expr as Expression)
-    for (const ref of extractVariableReferences(expr as Expression)) {
-      if (bound.has(ref)) continue
+    const bound = transform ? undefined : collectIndexSymbols(expr as Expression)
+    const refs = transform
+      ? unboundNames(expr as Expression)
+      : extractVariableReferences(expr as Expression)
+    for (const ref of refs) {
+      if (bound?.has(ref)) continue
       if (transform && !ref.includes('.')) {
         if (ref === independent) continue
         errors.push({

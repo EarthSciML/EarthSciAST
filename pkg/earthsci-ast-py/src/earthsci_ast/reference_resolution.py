@@ -304,19 +304,29 @@ def _document_id_nodes(document: dict):
     carries an explicit ``id``, over every model's :data:`_WALK_ROOTS`.
     ``path`` is the node's document path without the leading ``/``
     (``models/A/equations/0/rhs``)."""
+    from .structural_checks import _pointer_token
+
     models = document.get("models") or {}
     if not isinstance(models, dict):
         return
-    for model_name, model in models.items():
+
+    def walk_model(model, prefix, model_name):
         if not isinstance(model, dict):
-            continue
+            return
         for root in _WALK_ROOTS:
             found: list[tuple[dict, str]] = []
             _walk_id_bearing_nodes(model.get(root), root, found)
             for node, path in found:
                 nid = node.get("id")
                 if isinstance(nid, str) and nid:
-                    yield nid, f"models/{model_name}/{path}", node, model_name
+                    yield nid, f"{prefix}/{path}", node, model_name
+        subsystems = model.get("subsystems")
+        if isinstance(subsystems, dict):
+            for name, sub in subsystems.items():
+                yield from walk_model(sub, f"{prefix}/subsystems/{_pointer_token(name)}", model_name)
+
+    for model_name, model in models.items():
+        yield from walk_model(model, f"models/{_pointer_token(model_name)}", model_name)
 
 
 def duplicate_node_ids(document: dict) -> dict[str, list[str]]:

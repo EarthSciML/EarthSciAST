@@ -1,0 +1,58 @@
+{
+  "esm": "1.0.0",
+  "metadata": {
+    "name": "UnreadSourceWithoutReader",
+    "description": "A data source with no `metadata.esio_format` that no parameter reads. With no loaders named, `providers_from_document` has nothing to build and returns no providers; the source is passed over, not refused (esm-spec §8.1.1). Named in `loaders`, it is refused.",
+    "authors": [
+      "Test Suite"
+    ],
+    "tags": [
+      "conformance",
+      "data_source_reader_unresolved"
+    ]
+  },
+  "data_sources": {
+    "Wind": {
+      "kind": "static",
+      "source": {
+        "url_template": "file:///data/wind_that_is_never_read.nc"
+      }
+    }
+  },
+  "models": {
+    "Forcing": {
+      "variables": {
+        "x": {
+          "type": "unknown",
+          "units": "1",
+          "default": 1.0
+        },
+        "k": {
+          "type": "parameter",
+          "units": "1/s",
+          "default": 0.1,
+          "description": "A plain parameter: no parameter reads the Wind source."
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "x"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              -1.0,
+              "k",
+              "x"
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

@@ -25,6 +25,7 @@ from dataclasses import replace
 from typing import Any, Callable
 
 from .esm_types import EXPR_CHILD_SPEC, Expr, ExprNode
+from .json_walk import iter_child_values
 
 __all__ = ["iter_children", "iter_free_names", "any_child", "map_children", "walk"]
 
@@ -55,26 +56,33 @@ def iter_children(node: ExprNode) -> Iterator[Expr]:
             yield from child
 
 
-def iter_free_names(expr: Expr) -> Iterator[str]:
+def iter_free_names(expr: Expr | dict[str, Any]) -> Iterator[str]:
     """Yield every variable reference in ``expr`` that no enclosing node binds,
     once per occurrence. The binders are a ``faq`` / ``makearray`` loop symbol
     (``output_idx``, a ``ranges`` key) and an ``integral``'s integration
-    variable; a node that binds a name shadows it for its whole subtree."""
+    variable; a node that binds a name shadows it for its whole subtree.
+    Raw expressions are accepted for structural validation before parsing."""
     yield from _free_names(expr, frozenset())
 
 
-def _free_names(expr: Expr, bound: frozenset[str]) -> Iterator[str]:
+def _free_names(expr: Expr | dict[str, Any], bound: frozenset[str]) -> Iterator[str]:
     if isinstance(expr, str):
         if expr not in bound:
             yield expr
         return
-    if not isinstance(expr, ExprNode):
+    if isinstance(expr, dict) and "op" in expr and expr["op"] != "enum":
+        output_idx, ranges, var = expr.get("output_idx"), expr.get("ranges"), expr.get("var")
+        children = (child for _, child in iter_child_values(expr))
+    elif isinstance(expr, ExprNode) and expr.op != "enum":
+        output_idx, ranges, var = expr.output_idx, expr.ranges, expr.var
+        children = iter_children(expr)
+    else:
         return
-    binds = [*(expr.output_idx or []), *(expr.ranges or {})]
-    if expr.var is not None:
-        binds.append(expr.var)
+    binds = [*(output_idx or []), *(ranges or {})]
+    if var is not None:
+        binds.append(var)
     inner = bound.union(b for b in binds if isinstance(b, str)) if binds else bound
-    for child in iter_children(expr):
+    for child in children:
         yield from _free_names(child, inner)
 
 

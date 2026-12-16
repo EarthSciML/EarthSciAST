@@ -52,7 +52,6 @@ from __future__ import annotations
 
 import copy
 import json
-import math
 import sys
 from pathlib import Path
 from typing import Any
@@ -446,12 +445,6 @@ def fold_rank(seq: list) -> list:
     return list(range(len(seq)))
 
 
-def fold_exp(arr: list) -> list:
-    """`exp` of each element: not correctly rounded, so the golden carries a
-    `tolerance` and the buffer is compared numerically (§5.7.7(c))."""
-    return [math.exp(x) for x in arr]
-
-
 def _within(got: Any, want: Any, rtol: float, atol: float) -> bool:
     if isinstance(want, list):
         return (
@@ -494,8 +487,6 @@ def compute_fold(label: str, spec: dict, inputs: dict) -> list:
             inputs["face_lo"], inputs["face_hi"], inputs.get("skolem", "undirected")
         )
         return fold_rank(edges)
-    if kind == "exp":
-        return fold_exp(inputs[spec.get("array", label)])
     raise CadenceError(f"buffer {label!r}: unknown fold kind {kind!r}")
 
 
@@ -679,7 +670,9 @@ def self_test(manifest_path: Path) -> int:
         inputs = cf.get("inputs", {})
         for label, spec in (cf.get("expected") or {}).items():
             try:
-                value = compute_fold(label, spec, inputs)
+                # The adapters read observed fields from the built fixture.
+                # Here only check the manifest's expected serialization.
+                value = spec["value"] if "field" in spec else compute_fold(label, spec, inputs)
                 serialized = canonical_serialize(value)
             except CadenceError as e:
                 rc = 1

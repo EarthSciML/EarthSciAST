@@ -365,6 +365,7 @@ struct Feed {
     declared: Option<Vec<usize>>,
     cadence: Cadence,
     precision: crate::precision::Precision,
+    is_key: bool,
     provider: Box<dyn DataProvider>,
     /// The provider's `refresh_times()`, sorted and deduplicated, read once
     /// when the feed is bound.
@@ -399,6 +400,7 @@ impl Feed {
             declared,
             cadence,
             precision: crate::precision::Precision::Float64,
+            is_key: false,
             provider,
             anchors,
             detached: None,
@@ -410,6 +412,10 @@ impl Feed {
     fn checked(&self, mut a: ArrayD<f64>) -> Result<ArrayD<f64>, ProviderError> {
         check_provider_shape(&self.label, &a, self.declared.as_deref())?;
         if self.precision.is_f32() {
+            if self.is_key {
+                crate::precision::check_f32_key_values(&self.target, a.iter().copied())
+                    .map_err(err)?;
+            }
             a.mapv_inplace(|value| self.precision.round(value));
         }
         Ok(a)
@@ -657,6 +663,7 @@ impl RefreshExecutor {
     pub(crate) fn set_precision(&mut self, env: &crate::precision::Env) {
         for feed in &mut self.feeds {
             feed.precision = env.variable(&feed.target);
+            feed.is_key = crate::precision::is_key_column(&feed.target);
         }
     }
 

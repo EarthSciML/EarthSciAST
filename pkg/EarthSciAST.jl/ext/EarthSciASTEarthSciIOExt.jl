@@ -1023,9 +1023,6 @@ struct _SourceIngest
     time_dim::String
 end
 
-# The ingest of source `lname`, or `nothing` for a source with no
-# `metadata.esio_format` that the caller did not ask for by name (an explicitly
-# requested source MUST be constructible; an unrestricted sweep skips it).
 # EarthSciIO reads a blob and its manifest separately. Keep the store selected
 # by the lookup on the calling task, and pin it during a fill or revalidation
 # so the lock, staging file, blob and manifest all use the same root.
@@ -1101,22 +1098,28 @@ function _declared_cache(root, loader_name)
     return EarthSciIO.Cache(_DeclaredCacheStore(shared, EarthSciIO.LocalStore(loader_root)))
 end
 
-function _source_ingest(
-        raw, lname::String, ld::AbstractDict, requested::Bool;
-        cache_root, url_overrides, substitutions
-    )
+# A source being built must name its reader. It is refused, never skipped
+# (esm-spec §8.1.1): a skipped source leaves its consumers on their `default`.
+function _require_reader(lname::String, ld::AbstractDict)
     md = get(ld, "metadata", nothing)
     fmt = md isa AbstractDict ? get(md, "esio_format", nothing) : nothing
-    if fmt === nothing
-        requested || return nothing
-        throw(
-            RefreshError(
-                "providers_from_document: data_sources.$lname declares no " *
-                    "metadata.esio_format — cannot construct a provider for it",
-                EarthSciAST.ERROR_CODES.INVALID_ARGUMENT
-            )
+    fmt === nothing || return nothing
+    throw(
+        RefreshError(
+            "data_source_reader_unresolved: data_sources.$lname declares no " *
+                "metadata.esio_format, so no reader can be built for it. Declare " *
+                "its format, or name the sources to build in `loaders` to leave " *
+                "this one unread (esm-spec §8.1.1)",
+            EarthSciAST.ERROR_CODES.DATA_SOURCE_READER_UNRESOLVED
         )
-    end
+    )
+end
+
+# The ingest of source `lname`, whose reader `_require_reader` has checked.
+function _source_ingest(
+        raw, lname::String, ld::AbstractDict;
+        cache_root, url_overrides, substitutions
+    )
     # An override is honoured whatever its value, so an empty one is refused
     # here rather than silently falling back to the document's URL. A source
     # with neither is EarthSciIO's to refuse (`esm_source_url`).
@@ -1350,12 +1353,12 @@ function providers_from_document(
         ld = dss[lname]
         ld isa AbstractDict || continue
         binds = get(consumers, lname, NamedTuple[])
-        isempty(binds) && continue   # a source nothing reads needs no provider
-        src = _source_ingest(
-            raw, lname, ld, want !== nothing;
-            cache_root, url_overrides, substitutions
-        )
-        src === nothing && continue
+        # A sweep builds the sources a parameter reads; a named source is
+        # built (and checked) whether or not one does.
+        want === nothing && isempty(binds) && continue
+        _require_reader(lname, ld)
+        isempty(binds) && continue
+        src = _source_ingest(raw, lname, ld; cache_root, url_overrides, substitutions)
         _source_providers!(out, raw, src, binds, records_per_sample, origin, run_window)
     end
     return out
