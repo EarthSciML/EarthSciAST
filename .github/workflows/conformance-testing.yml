@@ -654,26 +654,14 @@ jobs:
           python3 ../../tests/conformance/scaling/check.py scaling-rust.json \
             --hosted --require pr
 
-      # `cargo test` does NOT build bench targets -- that needs `--benches` or
-      # `--all-targets` -- so nothing above ever compiles benches/benchmarks.rs,
-      # and it silently drifted out of compiling as five structs gained fields
-      # (#218). Check-only: the point is that the benches still build against
-      # current types, not to spend CI minutes measuring.
-      #
-      # Skipped on the MSRV leg for the same reason the test step drops `esio`
-      # there: `--all-features` pulls earthsciio -> zarrs, whose own MSRV is
-      # 1.91. Benches are dev tooling and make no MSRV claim, so checking them
-      # on stable and beta is enough. `--all-features` (rather than just
-      # `--features benchmarks`) matches the test step above, so this step
-      # reuses that feature resolution instead of rebuilding the dependency
-      # graph under a second one.
-      #
-      # `!cancelled()`: a failing test run must not silently skip this check,
-      # or a broken bench could hide behind an unrelated red suite -- which is
-      # how the drift got here.
-      - name: Build bench targets
+      # Check the Criterion target (#218). `--benches` also selects the
+      # library and binary benchmark harnesses, which have no benchmarks.
+      # Keep the workspace feature resolution used by the tests, including
+      # ESIO on stable and beta, and report benchmark failures even if a test
+      # fails first.
+      - name: Check Criterion benchmark target
         if: ${{ !cancelled() && matrix.rust != '1.89.0' }}
-        run: cargo check --benches --workspace --features "$FEATURES,$FEATURES_ESIO"
+        run: cargo check --bench benchmarks --workspace --features "$FEATURES,$FEATURES_ESIO"
 
       - name: Generate Rust documentation
         if: matrix.rust == 'stable'
