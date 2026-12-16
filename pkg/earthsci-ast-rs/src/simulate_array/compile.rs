@@ -987,6 +987,7 @@ impl ArrayCompiled {
             shapes,
             operators,
         } = normalized;
+        let mut flat_ics = flat_ics.to_vec();
         let ResolvedModel {
             model: mut model_owned,
             index_sets,
@@ -997,6 +998,7 @@ impl ArrayCompiled {
             ops,
         } = resolve_for_compile(
             model,
+            &mut flat_ics,
             index_sets,
             &shapes,
             outside_reads,
@@ -1035,7 +1037,7 @@ impl ArrayCompiled {
         // §6.6.5) — captured before stage (6) moves the bodies out.
         let ic_scope = capture_ic_scope(
             &model_owned,
-            flat_ics,
+            &flat_ics,
             &observed_names,
             &forcing_decls,
             &slots.var_shapes,
@@ -1063,7 +1065,7 @@ impl ArrayCompiled {
         // Classify scoped-reference / array `ic` equations (esm-spec §11.4.1)
         // out of the rule builder into `field_ics` (see [`classify_field_ics`]).
         let mut field_ics = classify_field_ics(model);
-        field_ics.extend(flat_ics.iter().cloned());
+        field_ics.extend(flat_ics);
         let field_ics = align_field_ics(field_ics, &array_axes, &ops);
         // An explicit initial condition over some of its target's cells (a
         // `faq` over bounded ranges, or under a filter) assigns exactly those
@@ -1077,7 +1079,8 @@ impl ArrayCompiled {
 
         // (7)+(7b)+(8) Build the RHS rules, cover held-at-ic slots, and
         // validate that every state slot has a defining equation.
-        let rhs_rules = build_rhs_rules(model, &slots, &held_at_ic, &ops, &array_axes)?;
+        let (rhs_rules, rhs_same_row_joins) =
+            build_rhs_rules(model, &slots, &held_at_ic, &ops, &array_axes)?;
         let held_at_ic_names = held_at_ic.clone();
 
         let SlotTables {
@@ -1111,6 +1114,7 @@ impl ArrayCompiled {
             param_defaults,
             observed_rules,
             rhs_rules,
+            rhs_same_row_joins,
             n_states,
             declared_names,
             built_variables: BuiltVariables {
@@ -1175,8 +1179,10 @@ struct ResolvedModel {
 /// range resolution erases, and value invention reads the producers the strip
 /// drops. `shapes` is the normalized model's table, whose declared axes the
 /// join lowering reads.
+#[allow(clippy::too_many_arguments)]
 fn resolve_for_compile(
     mut model: Model,
+    flat_ics: &mut [(String, Expr)],
     mut index_sets: HashMap<String, IndexSet>,
     shapes: &ShapeTable,
     outside_reads: &HashSet<String>,
@@ -1279,6 +1285,11 @@ fn resolve_for_compile(
     // genuine (non-loop) data column is rejected rather than mis-combined.
     let declared_shapes = shapes.declared_map(|n| model.variables.contains_key(n));
     crate::join::resolve_aggregate_joins(&mut model, &index_sets, |_| declared_shapes.clone())?;
+    // Flattened field ICs are outside the model's equation list. Their
+    // evaluators resolve ranges later, so lower the joins before either sees them.
+    for (_, rhs) in flat_ics {
+        crate::join::resolve_expr_joins(rhs, &index_sets, &declared_shapes)?;
+    }
     // Each instance body an operator reference names is resolved by the same
     // passes, once per instance: its joins, then its ranges.
     let ops = build_instances(operators, &index_sets, declared_shapes, &derived.extents);
@@ -4096,13 +4107,20 @@ fn build_rhs_rules(
     held_at_ic: &HashSet<String>,
     ops: &Instances,
     array_axes: &HashMap<String, Vec<String>>,
-) -> Result<Vec<RhsRule>, CompileError> {
+) -> Result<(Vec<RhsRule>, Vec<crate::types::JoinClause>), CompileError> {
     let var_shapes = &slots.var_shapes;
     let mut rhs_rules: Vec<RhsRule> = Vec::new();
+    let mut same_row_joins = Vec::new();
     let mut covered_slots = SlotCoverage::new(slots.n_states);
 
     for eq in &model.equations {
         if let Some(d) = extract_derivative_faq(&eq.lhs, &eq.rhs) {
+            same_row_joins.extend(
+                d.joins
+                    .iter()
+                    .filter(|clause| clause.on_gate.as_ref().is_some_and(|g| g.sym_l == g.sym_r))
+                    .cloned(),
+            );
             lower_faq_derivative(d, var_shapes, &mut covered_slots, &mut rhs_rules)?;
             continue;
         }
@@ -4138,13 +4156,13 @@ fn build_rhs_rules(
     cover_held_at_ic_slots(held_at_ic, var_shapes, &mut covered_slots);
     check_state_slots_covered(slots, &covered_slots)?;
 
-    Ok(rhs_rules)
+    Ok((rhs_rules, same_row_joins))
 }
 
 /// Lower an array-op derivative over `(idx_names, ranges)` to one
 /// [`RhsRule::ArrayLoop`], marking the covered slots.
 fn lower_faq_derivative(
-    d: DerivArrayop,
+    d: DerivArrayop<'_>,
     var_shapes: &IndexMap<String, VarShape>,
     covered_slots: &mut SlotCoverage,
     rhs_rules: &mut Vec<RhsRule>,
@@ -4159,7 +4177,7 @@ fn lower_faq_derivative(
         contract_dims,
         reduce,
         filter,
-        overlap,
+        joins,
     } = d;
     if !var_shapes.contains_key(&var) {
         return Err(CompileError::build_err(format!(
@@ -4184,7 +4202,11 @@ fn lower_faq_derivative(
         contract_dims,
         reduce,
         filter,
-        overlap,
+        overlap: joins
+            .iter()
+            .filter(|clause| clause.overlap.is_some())
+            .cloned()
+            .collect(),
     });
     Ok(())
 }
@@ -6431,7 +6453,7 @@ pub(super) fn extract_derivative_scalar(lhs: &Expr) -> Option<(String, Option<Ve
 /// The parsed pieces of an `aggregate(expr=D(index(var, …))) = aggregate(…)`
 /// derivative equation, as extracted by [`extract_derivative_faq`]. The
 /// fields mirror [`RhsRule::ArrayLoop`]'s.
-pub(super) struct DerivArrayop {
+pub(super) struct DerivArrayop<'a> {
     /// Target state variable name.
     var: String,
     /// Output loop index names (LHS aggregate `output_idx`).
@@ -6450,10 +6472,10 @@ pub(super) struct DerivArrayop {
     reduce: ReduceKind,
     /// Optional §5.3 filter predicate gating the contraction.
     filter: Option<Box<Expr>>,
-    overlap: Vec<crate::types::JoinClause>,
+    joins: &'a [crate::types::JoinClause],
 }
 
-pub(super) fn extract_derivative_faq(lhs: &Expr, rhs: &Expr) -> Option<DerivArrayop> {
+pub(super) fn extract_derivative_faq<'a>(lhs: &Expr, rhs: &'a Expr) -> Option<DerivArrayop<'a>> {
     let Expr::Operator(node) = lhs else {
         return None;
     };
@@ -6492,7 +6514,7 @@ pub(super) fn extract_derivative_faq(lhs: &Expr, rhs: &Expr) -> Option<DerivArra
     // RHS body: assume rhs is also faq with body, or pass through as
     // scalar-valued expr that evaluates at each tuple.
     // Also extract contracted (reduction) indices and the semiring ⊕ reducer.
-    let (rhs_body, contract_names, contract_dims, reduce, filter, overlap) = match rhs {
+    let (rhs_body, contract_names, contract_dims, reduce, filter, joins) = match rhs {
         Expr::Operator(rnode) if is_faq_op(&rnode.op) => {
             let b = rnode.expr.as_ref().map(|b| b.as_ref().clone())?;
             // Declining (rather than reporting) an out-of-enum ⊕ spelling is
@@ -6517,14 +6539,14 @@ pub(super) fn extract_derivative_faq(lhs: &Expr, rhs: &Expr) -> Option<DerivArra
             }
             // §5.3 filter rides on the RHS aggregate; carry it into the rule so
             // the contraction gates on it (otherwise it would be silently lost).
-            let overlap = rnode
-                .join
-                .iter()
-                .flatten()
-                .filter(|clause| clause.overlap.is_some())
-                .cloned()
-                .collect();
-            (b, c_names, c_dims, rop, rnode.filter.clone(), overlap)
+            (
+                b,
+                c_names,
+                c_dims,
+                rop,
+                rnode.filter.clone(),
+                rnode.join.as_deref().unwrap_or_default(),
+            )
         }
         other => (
             other.clone(),
@@ -6532,7 +6554,7 @@ pub(super) fn extract_derivative_faq(lhs: &Expr, rhs: &Expr) -> Option<DerivArra
             Vec::new(),
             ReduceKind::Sum,
             None,
-            Vec::new(),
+            &[][..],
         ),
     };
     Some(DerivArrayop {
@@ -6545,7 +6567,7 @@ pub(super) fn extract_derivative_faq(lhs: &Expr, rhs: &Expr) -> Option<DerivArra
         contract_dims,
         reduce,
         filter,
-        overlap,
+        joins,
     })
 }
 
@@ -6986,6 +7008,7 @@ mod subsystem_ragged_and_inspection_tests {
         let model = model_from_flattened(&flat);
         let resolved = resolve_for_compile(
             model,
+            &mut [],
             HashMap::new(),
             &ShapeTable::default(),
             &HashSet::new(),

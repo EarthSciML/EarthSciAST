@@ -50,8 +50,7 @@ impl Reads {
     /// as their expansion reads them (esm-spec §9.6.4 rule 2): the bindings
     /// the definition reads as values, and the names its body reads free at
     /// the site ([`crate::operator_refs::DefinitionReads`]). [`Self::of`]
-    /// reads every binding of a reference, which is what a reference into a
-    /// flattened system's closed registry reads.
+    /// conservatively reads every binding when no registry is available.
     pub(crate) fn of_in(expr: &Expr, registry: &crate::operator_refs::OperatorRegistry) -> Reads {
         Self::walk(expr, Some(registry))
     }

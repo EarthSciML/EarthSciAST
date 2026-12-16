@@ -1909,12 +1909,15 @@ impl ArrayCompiled {
             }
         }
         if has_providers {
-            let field_ics = self
+            for clause in &self.rhs_same_row_joins {
+                check_keys(clause)?;
+            }
+            let initialization = self
                 .field_ics
                 .iter()
-                .chain(&self.init_faqs[..self.n_explicit_faqs])
+                .chain(&self.init_faqs)
                 .map(|(_, rhs)| rhs);
-            for body in field_ics.clone() {
+            for body in initialization.clone() {
                 visit_joins(body, &mut check_keys)?;
             }
             if !self.operators.registry().is_empty() {
@@ -1923,7 +1926,7 @@ impl ArrayCompiled {
                     _ => None,
                 });
                 for instance in eval::reachable_instances(
-                    roots.chain(filters).chain(field_ics),
+                    roots.chain(filters).chain(initialization),
                     &self.operators,
                 )? {
                     visit_joins(&instance.body, &mut check_keys)?;
@@ -3114,7 +3117,7 @@ impl ArrayCompiled {
         use crate::dependency::{DependencySummaries, Leaf, Reads};
         let defs = self.observed_rules.iter().map(|rule| {
             let var = observed_rule_var(rule);
-            let reads = Reads::of(observed_rule_body(rule));
+            let reads = Reads::of_in(observed_rule_body(rule), self.operators.registry());
             let reads = if matches!(rule, AlgebraicRule::Recurrence { .. }) {
                 reads.without(var)
             } else {
