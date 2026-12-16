@@ -519,4 +519,136 @@ mod tests {
         p.iter_mut().for_each(|x| *x = -0.0);
         assert_eq!(eval(&xla, &mut ws, &u, &p)[q], f64::NEG_INFINITY);
     }
+
+    /// A recurrence over a rank-2 frame, folding along `j` and free in `i`:
+    /// `m[i, j]` is `j * x[i]` for the first `lag` cells and
+    /// `0.5 * m[i, j - lag] + x[i]` after them. The lag is a parameter, so
+    /// the self-read's subscript is a run-time value, and the body reads a
+    /// state and a parameter from outside the sweep. `x` decays at
+    /// `m[i, J] / 10`.
+    fn sweep_doc() -> Value {
+        let m_at = |j: Value| json!({"op": "index", "args": ["m", "i", j]});
+        let xi = json!({"op": "index", "args": ["x", "i"]});
+        json!({
+            "esm": "2.6.0",
+            "metadata": {"name": "xla recurrence sweep"},
+            "index_sets": {
+                "rows": {"kind": "interval", "size": 3},
+                "cols": {"kind": "interval", "size": 7}
+            },
+            "models": {"M": {
+                "variables": {
+                    "x": {"type": "unknown", "shape": ["rows"], "default": 1.0},
+                    "m": {"type": "unknown", "shape": ["rows", "cols"]},
+                    "lag": {"type": "parameter", "default": 3.0}
+                },
+                "equations": [
+                    {"lhs": "m", "rhs": {"op": "faq", "args": [], "output_idx": ["i", "j"],
+                        "ranges": {"i": {"from": "rows"}, "j": {"from": "cols"}},
+                        "expr": {"op": "ifelse", "args": [
+                            {"op": "<=", "args": ["j", "lag"]},
+                            {"op": "*", "args": ["j", xi.clone()]},
+                            {"op": "+", "args": [
+                                {"op": "*", "args": [0.5, m_at(json!({"op": "-", "args": ["j", "lag"]}))]},
+                                xi.clone()]}
+                        ]}}},
+                    {"lhs": {"op": "faq", "args": [], "output_idx": ["i"],
+                             "ranges": {"i": {"from": "rows"}},
+                             "expr": {"op": "D", "args": [xi.clone()], "wrt": "t"}},
+                     "rhs": {"op": "faq", "args": [], "output_idx": ["i"],
+                             "ranges": {"i": {"from": "rows"}},
+                             "expr": {"op": "*", "args": [-0.1, m_at(json!(7))]}}}
+                ]
+            }}
+        })
+    }
+
+    fn sweep_programs() -> (RhsProgram, RhsProgram) {
+        let prob = crate::esm_problem(
+            crate::ProblemInput::Json(&sweep_doc()),
+            (0.0, 1.0),
+            ProblemOptions {
+                compiler: Some(Compiler::Native),
+                ..Default::default()
+            },
+        )
+        .expect("problem");
+        let native = rhs_program(&prob).expect("native program");
+        let xla = rhs_program_compiled(&prob, Compiler::Xla).expect("xla program");
+        (native, xla)
+    }
+
+    fn try_eval(prog: &RhsProgram, u: &[f64], p: &[f64]) -> Result<Vec<f64>, crate::RhsError> {
+        let mut du = vec![f64::NAN; u.len()];
+        prog.eval_into(
+            u,
+            &[],
+            p,
+            0.0,
+            &prog.default_forcing(),
+            &mut du,
+            &mut prog.new_workspace(),
+        )?;
+        Ok(du)
+    }
+
+    /// The sweep is one `while` loop over the frame's cells in the tape's
+    /// order, each cell reading only cells already published: the same
+    /// values as the `native` program's, at several lags and states.
+    #[test]
+    fn a_recurrence_sweep_agrees_with_native() {
+        if !available() {
+            return;
+        }
+        let (native, xla) = sweep_programs();
+        let (off, n) = block(&xla, "M.x");
+        let mut u = xla.default_state().0;
+        for k in 0..n {
+            u[off + k] = 1.0 / (k as f64 + 3.0) - 0.2 * k as f64;
+        }
+        for lag in [1.0, 2.0, 3.0, 6.0, 7.0, 2.4] {
+            let p = xla
+                .parameter_vector(&HashMap::from([("M.lag".to_string(), lag)]))
+                .unwrap();
+            let want = try_eval(&native, &u, &p).expect("native");
+            let got = try_eval(&xla, &u, &p).expect("xla");
+            for (k, (g, w)) in got.iter().zip(&want).enumerate() {
+                // `0.5 * m + x` may be contracted to one fused multiply-add
+                // on a CPU that has one.
+                assert!(
+                    (g - w).abs() <= 4.0 * f64::EPSILON * w.abs(),
+                    "lag {lag}, du[{k}]: xla {g} vs native {w}"
+                );
+            }
+        }
+    }
+
+    /// A self-read of a cell the sweep has not published fails closed with
+    /// the tape's own fault, where the read is live: at lag 0 (and 0.4,
+    /// which rounds to it) the first cell after the guard reads itself.
+    #[test]
+    fn a_recurrence_sweep_fails_closed_as_native_does() {
+        if !available() {
+            return;
+        }
+        let (native, xla) = sweep_programs();
+        let u = xla.default_state().0;
+        for lag in [0.0, 0.4, -1.0] {
+            let p = xla
+                .parameter_vector(&HashMap::from([("M.lag".to_string(), lag)]))
+                .unwrap();
+            let want = try_eval(&native, &u, &p).expect_err("native faults");
+            let got = try_eval(&xla, &u, &p).expect_err("xla faults");
+            assert_eq!(got.to_string(), want.to_string(), "lag {lag}");
+            assert!(
+                matches!(&got, crate::RhsError::Fault { code, .. } if code.contains("RECUR_UNAVAILABLE")),
+                "lag {lag}: {got:?}"
+            );
+        }
+        // The guard covers every cell a faulting read would run in: no fault.
+        let p = xla
+            .parameter_vector(&HashMap::from([("M.lag".to_string(), 7.0)]))
+            .unwrap();
+        try_eval(&xla, &u, &p).expect("every cell under the guard");
+    }
 }

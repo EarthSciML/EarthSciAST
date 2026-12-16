@@ -244,7 +244,7 @@ fn compiled_rhs_matches_the_interpreter_over_the_tier() {
 /// array-valued part of its cell body (a nested `faq` over `j`): the tape
 /// lowers a recurrence as a sweep that evaluates each self-read one scalar
 /// cell at a time, so this rule stays a `Fallback`. (A plain recurrence is on
-/// the tape now, and is refused for a different reason — see
+/// the tape now, and lowers where the program has a check channel — see
 /// [`a_recurrence_sweep_is_refused_by_name`].)
 #[test]
 fn a_fallback_rule_is_refused_by_name() {
@@ -302,10 +302,13 @@ fn a_fallback_rule_is_refused_by_name() {
     }
 }
 
-/// A recurrence is on the tape as an ordered `Sweep`, which this emitter does
-/// not lower (it has no per-cell loop and no channel for the self-read's
-/// fail-closed fault): a refusal naming the rule and the construct, never a
-/// number (CONFORMANCE_SPEC §5.19.3b).
+/// A recurrence is on the tape as an ordered `Sweep`. The emitter lowers it
+/// as a loop over the frame's cells, whose causal self-read fails closed
+/// through a runtime check the host reads after the call; `CompiledRhs`'s
+/// unchecked whole-state program has no such channel, so there it is a
+/// refusal naming the rule and the construct, never a number
+/// (CONFORMANCE_SPEC §5.19.3b). (`RhsProgram` under the `xla` compiler
+/// runs it: `range::xla`'s tests.)
 #[test]
 fn a_recurrence_sweep_is_refused_by_name() {
     if !runtime_available() {
@@ -321,6 +324,7 @@ fn a_recurrence_sweep_is_refused_by_name() {
         Err(CompileRhsError::Refused(e)) => {
             assert!(!e.rule.is_empty(), "refusal names no rule");
             assert!(e.reason.contains("recurrence"), "{}", e.reason);
+            assert!(e.reason.contains("check channel"), "{}", e.reason);
         }
         Err(CompileRhsError::Runtime(m)) => panic!("xla runtime: {m}"),
     }

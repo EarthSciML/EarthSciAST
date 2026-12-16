@@ -110,10 +110,6 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use xla::{ArrayElement, ElementType, PrimitiveType, XlaBuilder, XlaComputation, XlaOp};
 
-/// Why a recurrence sweep ([`Instr::Sweep`]) is refused: the emitter lowers
-/// neither the ordered per-cell loop nor a channel for the causal self-read's
-/// fail-closed fault, and CONFORMANCE_SPEC §5.19.3b wants a route that cannot
-/// agree to decline loudly rather than return a number.
 /// The window length from which an [`Instr::Count`] over compile-time keys
 /// is lowered as a bisection ([`Emitter::count_search`]) rather than as one
 /// comparison per key.
@@ -127,11 +123,6 @@ const COUNT_SEARCH_MIN: usize = 64;
 /// axis is longer than 32, and a longer window counted in chunks of 32 costs
 /// about what its keys would at 32 each.
 const COUNT_LINEAR_CHUNK: usize = 32;
-
-const RECURRENCE_REFUSAL: &str = "a causal self-reference (recurrence, esm-spec §4.3.1.1) is a \
-     sequential sweep whose self-read fails closed at run time; this emitter lowers neither \
-     the ordered per-cell loop nor a channel for that fault, so the model is refused \
-     (CONFORMANCE_SPEC §5.19.3b)";
 
 /// A model the emitter refuses to lower.
 ///
@@ -1021,6 +1012,17 @@ impl RuntimeCheck {
                 spec.first_fault(|d, k| vals[d][k])
                     .map(|(key, msg)| (rule, key, msg))
             }
+            FaultCheckKind::Sweep { var, rule } => {
+                if vals[0][0] == 0.0 {
+                    return None;
+                }
+                let raw: Vec<i64> = vals[1].iter().map(|&x| x as i64).collect();
+                Some((
+                    *rule,
+                    FaultOrderKey::new(),
+                    crate::simulate_array::eval::recur_unavailable_message(var, &raw),
+                ))
+            }
             FaultCheckKind::Scan { spec, faults, ops } => spec
                 .first(faults, |op, cell| {
                     if let Operand::Lit(v) = op {
@@ -1187,6 +1189,11 @@ enum FaultCheckKind {
     /// A faulting computed-subscript gather: `vals` are its subscripts over
     /// its box.
     Gather(Box<DataGatherSpec>),
+    /// A recurrence sweep's causal self-reads ([`Emitter::emit_sweep`]):
+    /// `vals` are whether one faulted (`[1]`, 0 or 1) and the subscripts of
+    /// the first that did, one per frame axis. `var` is the recurrence's
+    /// variable and `rule` the ordinal of its rule.
+    Sweep { var: String, rule: u32 },
     /// A [`Instr::FaultScan`]: `vals` are the values of `ops`, every operand
     /// its candidates read, resolved as [`FaultScanSpec::first`] reads them.
     Scan {
@@ -1521,6 +1528,31 @@ struct Emitter<'a> {
     /// Every instruction defining each slot, by slot ([`Instr::for_each_def`]),
     /// built on the first [`Self::uniform_value`] query.
     defs_by_slot: OnceCell<Vec<Vec<u32>>>,
+    /// Set only on the emitter of a recurrence sweep's body
+    /// ([`Self::emit_sweep`]): the cell being built and the fault the
+    /// sweep's causal self-reads have latched so far.
+    sweep: Option<SweepCtx>,
+    /// Inside a sweep body, when the instruction being lowered is evaluated:
+    /// the conjunction of the conditions of the `JmpIfZero` arms enclosing
+    /// it (a scalar `PRED`), `None` outside every arm. Both arms of a branch
+    /// are evaluated ([`Self::emit_branch`]), so a self-read's fault counts
+    /// only where the tape would have run the read.
+    live: Option<XlaOp>,
+}
+
+/// One recurrence sweep's body, as its loop runs it ([`Emitter::emit_sweep`]).
+struct SweepCtx {
+    /// The sweep's index in `prog.tables.sweeps`.
+    spec: u32,
+    /// The current cell's ordinal in sweep order (`s64`).
+    cur: XlaOp,
+    /// The array being built: every cell before `cur` is published.
+    out: XlaOp,
+    /// The first fault a live causal self-read raised, as
+    /// `(faulted: s64 0/1, raw subscripts: s64[rank])`, carried from cell
+    /// to cell; the first in sweep order, and in body order within a cell,
+    /// stays.
+    fault: RefCell<(XlaOp, XlaOp)>,
 }
 
 /// The model's flat state layout: every state variable's block, ordered by
@@ -1591,6 +1623,15 @@ enum StateSource<'a> {
         slots: &'a [XlaOp],
         at: Vec<Option<(usize, usize)>>,
         views: RefCell<Vec<Option<XlaOp>>>,
+    },
+    /// A recurrence sweep's body ([`Emitter::emit_sweep`]): the state views
+    /// the loop carries in. While `record`, a first read of a variable gets
+    /// zeros of its view's shape and is listed in `read`, so the loop's
+    /// carried tuple can be declared before the body is emitted for real.
+    Captured {
+        record: bool,
+        views: RefCell<Vec<Option<XlaOp>>>,
+        read: RefCell<Vec<usize>>,
     },
 }
 
@@ -1750,6 +1791,8 @@ impl<'a> Emitter<'a> {
             outputs: Vec::new(),
             uniform_hoisted: HashMap::new(),
             defs_by_slot: OnceCell::new(),
+            sweep: None,
+            live: None,
         })
     }
 
@@ -1840,6 +1883,27 @@ impl<'a> Emitter<'a> {
     fn state_at(&self, ix: usize) -> R<XlaOp> {
         match &self.source {
             StateSource::Views(v) => Ok(v[ix].clone()),
+            StateSource::Captured {
+                record,
+                views,
+                read,
+            } => {
+                if let Some(v) = &views.borrow()[ix] {
+                    return Ok(v.clone());
+                }
+                let sv = &self.prog.state_vars[ix];
+                if !*record {
+                    return Err(self.err(format!(
+                        "a recurrence sweep's body reads state variable {}, which its loop \
+                         does not carry",
+                        sv.name
+                    )));
+                }
+                let z = self.zeros(&sv.shape)?;
+                views.borrow_mut()[ix] = Some(z.clone());
+                read.borrow_mut().push(ix);
+                Ok(z)
+            }
             StateSource::Params(lazy) => {
                 if let Some(v) = &lazy.borrow().views[ix] {
                     return Ok(v.clone());
@@ -2280,8 +2344,17 @@ impl<'a> Emitter<'a> {
                 pc = f_end;
                 continue;
             }
-            if let Instr::Sweep { .. } = &self.prog.instrs[pc] {
-                return Err(self.err(RECURRENCE_REFUSAL));
+            if let Instr::Sweep { spec } = &self.prog.instrs[pc] {
+                let next = pc + 1 + self.prog.tables.sweeps[*spec as usize].body_len as usize;
+                if next > end {
+                    return Err(self.err(format!(
+                        "a recurrence sweep at {pc} spans past the end of its section \
+                         ({next} > {end})"
+                    )));
+                }
+                self.emit_sweep(pc)?;
+                pc = next;
+                continue;
             }
             if !self.prog.instrs[pc]
                 .out()
@@ -2333,12 +2406,30 @@ impl<'a> Emitter<'a> {
         let before = self.slots.clone();
         let blocks_before = self.blocks.clone();
         self.branch_depth += 1;
+        // In a sweep body, each arm's instructions are live where the tape
+        // would take that arm.
+        let live_before = self.live.clone();
+        let (live_t, live_f) = if self.sweep.is_some() {
+            let not0 = self.wrap(pred0.not(), "JmpIfZero: not cond")?;
+            match &live_before {
+                None => (Some(pred0.clone()), Some(not0)),
+                Some(l) => (
+                    Some(self.wrap(l.and(&pred0), "JmpIfZero: live true arm")?),
+                    Some(self.wrap(l.and(&not0), "JmpIfZero: live false arm")?),
+                ),
+            }
+        } else {
+            (None, None)
+        };
+        self.live = live_t;
         let arms = self.emit_range(t0, f0).map(|()| {
             let after_t = std::mem::replace(&mut self.slots, before.clone());
             let blocks_t = std::mem::replace(&mut self.blocks, blocks_before.clone());
             (after_t, blocks_t)
         });
+        self.live = live_f;
         let arms = arms.and_then(|t| self.emit_range(f0, f1).map(|()| t));
+        self.live = live_before;
         self.branch_depth -= 1;
         let (after_t, blocks_t) = arms?;
         let after_f = std::mem::take(&mut self.slots);
@@ -2516,9 +2607,9 @@ impl<'a> Emitter<'a> {
                 out,
             } => {
                 let spec = &self.prog.tables.regions[*region as usize];
-                let basev = self.slots[*base as usize]
-                    .clone()
-                    .ok_or_else(|| self.err("Region base slot is undefined"))?;
+                let basev = self
+                    .operand(&Operand::Slot(*base))
+                    .map_err(|_| self.err("Region base slot is undefined"))?;
                 let sv = self.operand(src)?;
                 let upd = self.to_shape(&sv, &spec.shape)?;
                 let starts: Vec<XlaOp> = spec
@@ -2870,7 +2961,9 @@ impl<'a> Emitter<'a> {
             Instr::JmpIfZero { .. } => {
                 return Err(self.err("JmpIfZero reached emit_one (handled by emit_range)"));
             }
-            Instr::Sweep { .. } => return Err(self.err(RECURRENCE_REFUSAL)),
+            Instr::Sweep { .. } => {
+                return Err(self.err("Instr::Sweep reached emit_one (handled by emit_range)"));
+            }
             Instr::DataGather {
                 src,
                 spec,
@@ -2902,14 +2995,9 @@ impl<'a> Emitter<'a> {
                 let v = self.emit_data_gather(src, *spec, *out)?;
                 self.define(*out, v);
             }
-            Instr::ScalarRead { .. } => {
-                // Only a recurrence body holds one, and the sweep is refused
-                // before its body is reached; this arm keeps the refusal named
-                // should another construct start using it.
-                return Err(self.err(
-                    "a run-time-subscript read (`ScalarRead`) can raise a fail-closed \
-                     fault, which a compiled program cannot report",
-                ));
+            Instr::ScalarRead { src, spec, out } => {
+                let v = self.emit_scalar_read(src, *spec)?;
+                self.define(*out, v);
             }
             Instr::Fused { .. } => {
                 return Err(self.err(
@@ -3021,6 +3109,8 @@ impl<'a> Emitter<'a> {
             outputs: Vec::new(),
             uniform_hoisted: HashMap::new(),
             defs_by_slot: OnceCell::new(),
+            sweep: None,
+            live: None,
         };
         if let Some(h) = hoisted {
             sub.define_hoisted(&h)?;
@@ -3348,33 +3438,7 @@ impl<'a> Emitter<'a> {
         let mut ghost: Option<XlaOp> = None;
         for (d, &n) in spec.src_shape.iter().enumerate() {
             let v = self.operand(&spec.subs[d])?;
-            let v = self.to_shape(&v, &dims)?;
-            let r = self.wrap(v.round(), "data gather: round")?;
-            // `f as i64`: NaN -> 0, and saturation outside the s64 range.
-            let nan = self.wrap(r.ne(&r), "data gather: isnan")?;
-            let zero = self.splat(0.0, &dims)?;
-            let r = self.wrap(nan.select(&zero, &r), "data gather: NaN reads as 0")?;
-            // 2^63 and -2^63, exactly; the largest f64 below 2^63 converts
-            // exactly too.
-            let (hi_f, lo_f) = (
-                self.splat(i64::MAX as f64, &dims)?,
-                self.splat(i64::MIN as f64, &dims)?,
-            );
-            let too_hi = self.wrap(r.ge(&hi_f), "data gather: saturate high")?;
-            let too_lo = self.wrap(r.lt(&lo_f), "data gather: saturate low")?;
-            let safe = self.wrap(
-                r.min(&self.splat((i64::MAX - 1023) as f64, &dims)?)
-                    .and_then(|x| x.max(&lo_f)),
-                "data gather: pin",
-            )?;
-            let ri = self.wrap(safe.convert(PrimitiveType::S64), "data gather: convert")?;
-            let (imax, imin) = (splat_i(i64::MAX)?, splat_i(i64::MIN)?);
-            let ri = self.wrap(
-                too_hi
-                    .select(&imax, &ri)
-                    .and_then(|x| too_lo.select(&imin, &x)),
-                "data gather: saturate",
-            )?;
+            let ri = self.subscript_of(&v, &dims)?;
             let n_i = n as i64;
             let (one, nv) = (splat_i(1)?, splat_i(n_i)?);
             let inside = self.wrap(
@@ -3445,6 +3509,571 @@ impl<'a> Emitter<'a> {
                 self.wrap(gh.select(&zero, &g), "data gather: zero ghost")
             }
         }
+    }
+
+    /// Lower one recurrence sweep ([`Instr::Sweep`] at `pc`) as ONE `while`
+    /// loop over the frame's cells in sweep order — the recurrence axis
+    /// outermost and ascending, the other axes in `output_idx` order — so
+    /// the program's size does not grow with the frame.
+    ///
+    /// Each pass runs the body once, as the tape runs it for one cell: its
+    /// coordinate slots hold the cell's 1-based position, a causal
+    /// self-read reads the array the loop carries ([`Self::emit_scalar_read`]),
+    /// and the cell's value is stored before the next pass, so every cell
+    /// reads exactly the published cells the tape's would.
+    ///
+    /// The body is emitted on the loop's own builder, so every value it
+    /// reads from outside — slots defined before the sweep, state views, `p`
+    /// and `t` — is carried in the loop's tuple. The slots are found from the
+    /// body's reads ([`Instr::for_each_read`]); the state views by emitting
+    /// the body once on a scratch builder that records them
+    /// ([`StateSource::Captured`]).
+    ///
+    /// **Faults.** A live self-read of a cell outside the frame or not yet
+    /// published is the tape's fail-closed `E_TREEWALK_RECUR_UNAVAILABLE`.
+    /// The loop carries the first one — in sweep order, then body order —
+    /// and the program returns it as a runtime check, which the host latches
+    /// with the tape's own message ([`FaultCheckKind::Sweep`]). Without a
+    /// check channel (an unchecked emission) the sweep is refused.
+    fn emit_sweep(&mut self, pc: usize) -> R<()> {
+        use xla::Shape;
+        let Instr::Sweep { spec } = &self.prog.instrs[pc] else {
+            return Err(self.err("emit_sweep called on another instruction"));
+        };
+        let spec = *spec;
+        let sw = self.prog.tables.sweeps[spec as usize].clone();
+        let body = pc + 1..pc + 1 + sw.body_len as usize;
+        if self.sweep.is_some() {
+            return Err(self.err("a recurrence sweep inside another sweep's body"));
+        }
+        if self.branch_depth > 0 {
+            return Err(self.err(
+                "a recurrence sweep inside a JmpIfZero branch: the emitter evaluates both \
+                 arms of a branch, and a sweep's fault would then count where the tape \
+                 never runs it",
+            ));
+        }
+        let Some(checks) = self.fault_checks.clone() else {
+            return Err(self.err(
+                "a recurrence sweep's causal self-read fails closed at run time, and this \
+                 emission has no check channel to report it through",
+            ));
+        };
+        for i in body.clone() {
+            match &self.prog.instrs[i] {
+                Instr::DyWrite { .. }
+                | Instr::Export { .. }
+                | Instr::Sweep { .. }
+                | Instr::LoadForcing { .. }
+                | Instr::Lanes { .. } => {
+                    return Err(self.err(format!(
+                        "instruction {} inside a recurrence sweep's body: the loop's body \
+                         lowers only instructions that define slots",
+                        self.prog.instrs[i].opcode()
+                    )));
+                }
+                _ => {}
+            }
+        }
+        let rank = sw.shape.len();
+        let frame: Vec<usize> = sw.shape.to_vec();
+        let have = self.out_dims(sw.out);
+        if have != frame {
+            return Err(self.err(format!(
+                "a recurrence sweep builds a frame of {frame:?} into a slot of {have:?}"
+            )));
+        }
+        if sw.coords.len() != rank {
+            return Err(self.err("a recurrence sweep's coordinates do not match its frame"));
+        }
+        let n = sw.n_cells();
+        if n == 0 {
+            // The tape skips the body; the array is the slot's zeros.
+            let z = self.zeros(&frame)?;
+            self.define(sw.out, z);
+            return Ok(());
+        }
+        let rule = self
+            .prog
+            .provenance
+            .get(pc)
+            .copied()
+            .ok_or_else(|| self.err("a recurrence sweep with no rule"))?;
+
+        // The slots the body reads from before the sweep.
+        let tables = self.prog.slot_tables();
+        let mut inner: HashSet<SlotId> = sw.coords.iter().copied().collect();
+        inner.insert(sw.out);
+        let mut outer: Vec<SlotId> = Vec::new();
+        for i in body.clone() {
+            let ins = &self.prog.instrs[i];
+            ins.for_each_read(&tables, |sl| {
+                if !inner.contains(&sl) && !outer.contains(&sl) {
+                    outer.push(sl);
+                }
+            });
+            // A slot `hoist` evaluated ahead of the program is not emitted
+            // in the body: it is carried in like any slot from before.
+            ins.for_each_def(&tables, |sl| {
+                if !self.hoisted[sl as usize] {
+                    inner.insert(sl);
+                }
+            });
+        }
+        if let Operand::Slot(sl) = &sw.result
+            && !inner.contains(sl)
+            && !outer.contains(sl)
+        {
+            outer.push(*sl);
+        }
+        let outer_vals: Vec<XlaOp> = outer
+            .iter()
+            .map(|sl| {
+                self.operand(&Operand::Slot(*sl)).map_err(|_| {
+                    self.err(format!(
+                        "a recurrence sweep's body reads slot {sl}, undefined before the sweep"
+                    ))
+                })
+            })
+            .collect::<R<_>>()?;
+        let outer_dims: Vec<Vec<usize>> =
+            outer_vals.iter().map(|v| self.dims(v)).collect::<R<_>>()?;
+        let p_dims = self.dims(&self.p)?;
+
+        // Pass 1: the state views the body reads, recorded on a scratch
+        // builder.
+        let states: Vec<usize> = {
+            let sb = XlaBuilder::new("sweep_record");
+            let zeros = |d: &[usize]| -> R<XlaOp> {
+                let z = self.wrap(sb.c0(0.0f64), "sweep record: zero")?;
+                if d.is_empty() {
+                    return Ok(z);
+                }
+                let d: Vec<i64> = d.iter().map(|&x| x as i64).collect();
+                self.wrap(z.broadcast(&d), "sweep record: zeros")
+            };
+            let source = StateSource::Captured {
+                record: true,
+                views: RefCell::new(vec![None; self.prog.state_vars.len()]),
+                read: RefCell::new(Vec::new()),
+            };
+            let ctx = SweepCtx {
+                spec,
+                cur: self.wrap(sb.c0(0i64), "sweep record: cell")?,
+                out: zeros(&frame)?,
+                fault: RefCell::new((
+                    self.wrap(sb.c0(0i64), "sweep record: fault")?,
+                    self.wrap(
+                        sb.c0(0i64).and_then(|z| z.broadcast(&[rank as i64])),
+                        "sweep record: raw",
+                    )?,
+                )),
+            };
+            let mut slot_vals: Vec<(SlotId, XlaOp)> = Vec::new();
+            for (sl, d) in outer.iter().zip(&outer_dims) {
+                slot_vals.push((*sl, zeros(d)?));
+            }
+            for &c in &sw.coords {
+                slot_vals.push((c, zeros(&[])?));
+            }
+            let mut sub = self.sweep_body(&sb, zeros(&p_dims)?, zeros(&[])?, source, ctx);
+            for (sl, v) in slot_vals {
+                sub.define(sl, v);
+            }
+            sub.emit_range(body.start, body.end)?;
+            sub.operand(&sw.result)?;
+            let StateSource::Captured { read, .. } = sub.source else {
+                unreachable!("the recording pass reads captured state")
+            };
+            read.into_inner()
+        };
+        let state_vals: Vec<XlaOp> = states
+            .iter()
+            .map(|&ix| self.state_at(ix))
+            .collect::<R<_>>()?;
+
+        // The carried tuple: (cell, out, faulted, raw, p, t, outer slots...,
+        // state views...).
+        let shape_of = |d: &[usize]| Shape::array::<f64>(d.iter().map(|&x| x as i64).collect());
+        let mut shapes = vec![
+            Shape::array::<i64>(vec![]),
+            shape_of(&frame),
+            Shape::array::<i64>(vec![]),
+            Shape::array::<i64>(vec![rank as i64]),
+            shape_of(&p_dims),
+            shape_of(&[]),
+        ];
+        shapes.extend(outer_dims.iter().map(|d| shape_of(d)));
+        shapes.extend(
+            states
+                .iter()
+                .map(|&ix| shape_of(&self.prog.state_vars[ix].shape)),
+        );
+        let carried = Shape::tuple(shapes);
+        let n_fixed = 6usize;
+
+        let cb = XlaBuilder::new("sweep_cond");
+        let st = self.wrap(cb.parameter_s(0, &carried, "st"), "sweep cond: parameter")?;
+        let k = self.wrap(st.get_tuple_element(0), "sweep cond: cell")?;
+        let bound = self.wrap(cb.c0(n as i64), "sweep cond: bound")?;
+        let cond = self.wrap(k.lt(&bound), "sweep cond: cell < cells")?;
+        let cond = cond
+            .build()
+            .map_err(|e| self.err(format!("sweep cond build: {e}")))?;
+
+        // Pass 2: the body on the loop's builder.
+        let bb = XlaBuilder::new("sweep_body");
+        let st = self.wrap(bb.parameter_s(0, &carried, "st"), "sweep body: parameter")?;
+        let part = |i: usize| self.wrap(st.get_tuple_element(i as i64), "sweep body: unpack");
+        let (k, out, faulted, raw, p, t) =
+            (part(0)?, part(1)?, part(2)?, part(3)?, part(4)?, part(5)?);
+        let ci = |v: i64| self.wrap(bb.c0(v), "sweep body: s64 constant");
+        // The cell's 0-based position along each frame axis, from its ordinal:
+        // the last axis of the sweep order fastest.
+        let order: Vec<usize> = std::iter::once(sw.axis as usize)
+            .chain((0..rank).filter(|&d| d != sw.axis as usize))
+            .collect();
+        let mut pos: Vec<Option<XlaOp>> = vec![None; rank];
+        let mut rest = k.clone();
+        for &d in order.iter().rev() {
+            let nd = ci(sw.shape[d] as i64)?;
+            pos[d] = Some(self.wrap(rest.rem_(&nd), "sweep body: position")?);
+            rest = self.wrap(rest.div_(&nd), "sweep body: ordinal")?;
+        }
+        let pos: Vec<XlaOp> = pos.into_iter().map(|x| x.expect("every axis")).collect();
+        let source = StateSource::Captured {
+            record: false,
+            views: RefCell::new(vec![None; self.prog.state_vars.len()]),
+            read: RefCell::new(Vec::new()),
+        };
+        if let StateSource::Captured { views, .. } = &source {
+            let mut v = views.borrow_mut();
+            for (j, &ix) in states.iter().enumerate() {
+                v[ix] = Some(part(n_fixed + outer.len() + j)?);
+            }
+        }
+        let ctx = SweepCtx {
+            spec,
+            cur: k.clone(),
+            out: out.clone(),
+            fault: RefCell::new((faulted, raw)),
+        };
+        let mut sub = self.sweep_body(&bb, p.clone(), t.clone(), source, ctx);
+        for (j, sl) in outer.iter().enumerate() {
+            sub.define(*sl, part(n_fixed + j)?);
+        }
+        let one = ci(1)?;
+        for (d, &c) in sw.coords.iter().enumerate() {
+            let x = self.wrap(
+                pos[d]
+                    .add_(&one)
+                    .and_then(|x| x.convert(PrimitiveType::F64)),
+                "sweep body: coordinate",
+            )?;
+            sub.define(c, x);
+        }
+        sub.emit_range(body.start, body.end)?;
+        let v = sub.operand(&sw.result)?;
+        if !self.dims(&v)?.is_empty() {
+            return Err(self.err("a recurrence sweep's cell value is not a scalar"));
+        }
+        // The working precision is Float64 (`XlaFragment::build` refuses
+        // Float32), where the tape's rounding of a published cell is exact.
+        let ones = vec![1i64; rank];
+        let cell_v = self.wrap(v.reshape(&ones), "sweep body: cell value")?;
+        let out = self.wrap(
+            out.dynamic_update_slice(&cell_v, &pos),
+            "sweep body: publish the cell",
+        )?;
+        let (faulted, raw) = sub
+            .sweep
+            .take()
+            .expect("the body's sweep")
+            .fault
+            .into_inner();
+        let k1 = self.wrap(k.add_(&one), "sweep body: next cell")?;
+        let mut next = vec![k1, out, faulted, raw, p, t];
+        for j in 0..outer.len() + states.len() {
+            next.push(part(n_fixed + j)?);
+        }
+        let body_c = self.wrap(bb.tuple(&next), "sweep body: pack")?;
+        let body_c = body_c
+            .build()
+            .map_err(|e| self.err(format!("sweep body build: {e}")))?;
+
+        let mut start = vec![
+            self.ci(0)?,
+            self.zeros(&frame)?,
+            self.ci(0)?,
+            self.wrap(
+                self.ci(0)
+                    .and_then(|z| self.wrap(z.broadcast(&[rank as i64]), "zeros"))?
+                    .reshape(&[rank as i64]),
+                "sweep: raw",
+            )?,
+            self.p.clone(),
+            self.t.clone(),
+        ];
+        start.extend(outer_vals);
+        start.extend(state_vals);
+        let start = self.wrap(self.b.tuple(&start), "sweep: initial state")?;
+        let res = self.wrap(XlaOp::while_(cond, body_c, start), "sweep: while")?;
+        let out = self.wrap(res.get_tuple_element(1), "sweep: result")?;
+        let faulted = self.wrap(
+            res.get_tuple_element(2)
+                .and_then(|f| f.convert(PrimitiveType::F64))
+                .and_then(|f| f.reshape(&[1])),
+            "sweep: faulted",
+        )?;
+        let raw = self.wrap(
+            res.get_tuple_element(3)
+                .and_then(|r| r.convert(PrimitiveType::F64)),
+            "sweep: raw subscripts",
+        )?;
+        checks.borrow_mut().push(FaultCheck {
+            rule: self.cur_rule.clone(),
+            what: FaultCheckKind::Sweep {
+                var: sw.var.clone(),
+                rule,
+            },
+            vals: vec![faulted, raw],
+        });
+        self.define(sw.out, out);
+        Ok(())
+    }
+
+    /// The emitter of a recurrence sweep's body on builder `b`
+    /// ([`Self::emit_sweep`]).
+    fn sweep_body<'b>(
+        &'b self,
+        b: &'b XlaBuilder,
+        p: XlaOp,
+        t: XlaOp,
+        source: StateSource<'b>,
+        ctx: SweepCtx,
+    ) -> Emitter<'b> {
+        Emitter {
+            b,
+            prog: self.prog,
+            source,
+            p,
+            t,
+            slots: vec![None; self.prog.tables.slots.len()],
+            blocks: Vec::new(),
+            var_order: Vec::new(),
+            var_ix: HashMap::new(),
+            cur_rule: self.cur_rule.clone(),
+            forcing_param: None,
+            forcing_offsets: vec![None; self.forcing_offsets.len()],
+            forcing_layout: Vec::new(),
+            forcing_len: 0,
+            hoisted: self.hoisted.clone(),
+            model: self.model,
+            func_hoists: Rc::clone(&self.func_hoists),
+            fault_checks: None,
+            branch_depth: 0,
+            written_only: false,
+            outputs: Vec::new(),
+            uniform_hoisted: self.uniform_hoisted.clone(),
+            defs_by_slot: OnceCell::new(),
+            sweep: Some(ctx),
+            live: None,
+        }
+    }
+
+    /// Lower one [`Instr::ScalarRead`]: a read at run-time scalar subscripts,
+    /// which only a recurrence sweep's body holds.
+    ///
+    /// * A causal self-read reads the cell of the array the sweep carries.
+    ///   A cell outside the frame, or at or after the current cell in sweep
+    ///   order, is the tape's fail-closed fault: where the read is live, the
+    ///   sweep's first fault is latched ([`SweepCtx::fault`]), and the value
+    ///   read is a clamped cell, which the faulted evaluation never returns.
+    /// * A state or observed array reads the zero ghost out of range.
+    /// * A const array resolves by its axes' boundary policies; an axis that
+    ///   can fault (`error`) is refused.
+    fn emit_scalar_read(&self, src: &SrcRef, spec: u32) -> R<XlaOp> {
+        use crate::value_invention::BoundaryKind;
+        let sp = self.prog.tables.scalar_reads[spec as usize].clone();
+        let Some(ctx) = &self.sweep else {
+            return Err(self.err(
+                "a run-time-subscript read (`ScalarRead`) outside a recurrence sweep's body",
+            ));
+        };
+        let ci = |v: i64| self.ci(v);
+        let raw: Vec<XlaOp> = sp
+            .subs
+            .iter()
+            .map(|o| self.operand(o).and_then(|v| self.subscript_of(&v, &[])))
+            .collect::<R<_>>()?;
+        let (source, shape): (XlaOp, Vec<usize>) = match &sp.kind {
+            ScalarReadKind::SelfRead { sweep } => {
+                if *sweep != ctx.spec {
+                    return Err(self.err("a causal self-read of another sweep's array"));
+                }
+                let sw = &self.prog.tables.sweeps[*sweep as usize];
+                (ctx.out.clone(), sw.shape.to_vec())
+            }
+            _ => {
+                let s = self.src(src)?;
+                let d = self.dims(&s)?;
+                (s, d)
+            }
+        };
+        if raw.len() != shape.len() {
+            return Err(self.err(format!(
+                "a run-time-subscript read gives {} subscripts for a source of rank {}",
+                raw.len(),
+                shape.len()
+            )));
+        }
+        let mut inside: Option<XlaOp> = None;
+        let mut pos: Vec<XlaOp> = Vec::with_capacity(raw.len());
+        for (d, r) in raw.iter().enumerate() {
+            let n = shape[d] as i64;
+            let (one, nv) = (ci(1)?, ci(n)?);
+            let ins = self.wrap(
+                r.ge(&one)
+                    .and_then(|lo| r.le(&nv).and_then(|hi| lo.and(&hi))),
+                "scalar read: in range",
+            )?;
+            let top = ci(n.max(1))?;
+            let clamped = self.wrap(
+                r.max(&one)
+                    .and_then(|x| x.min(&top))
+                    .and_then(|x| x.sub_(&one)),
+                "scalar read: clamp",
+            )?;
+            let p = match &sp.kind {
+                ScalarReadKind::ConstArray { policy, .. } => match policy[d] {
+                    BoundaryKind::Periodic if n >= 1 => {
+                        let m =
+                            self.wrap(r.rem_(&nv).and_then(|x| x.sub_(&one)), "scalar read: rem")?;
+                        let neg = self.wrap(m.lt(&ci(0)?), "scalar read: rem sign")?;
+                        let w = self.wrap(m.add_(&nv), "scalar read: rem + n")?;
+                        self.wrap(neg.select(&w, &m), "scalar read: periodic")?
+                    }
+                    BoundaryKind::Clamp if n >= 1 => clamped,
+                    _ => {
+                        return Err(self.err(
+                            "a run-time-subscript const-array read whose out-of-range \
+                             subscript is a fail-closed fault, which this emitter does not \
+                             report from a sweep's body",
+                        ));
+                    }
+                },
+                _ => {
+                    inside = Some(match inside {
+                        None => ins,
+                        Some(a) => self.wrap(a.and(&ins), "scalar read: all in range")?,
+                    });
+                    clamped
+                }
+            };
+            pos.push(p);
+        }
+        let ones = vec![1i64; shape.len()];
+        let v = self.wrap(
+            source
+                .dynamic_slice(&pos, &ones)
+                .and_then(|x| x.reshape(&[])),
+            "scalar read: element",
+        )?;
+        match &sp.kind {
+            ScalarReadKind::SelfRead { sweep } => {
+                let sw = &self.prog.tables.sweeps[*sweep as usize];
+                // The read cell's ordinal in sweep order, against the current
+                // cell's.
+                let mut ord = ci(0)?;
+                let axis = sw.axis as usize;
+                for d in std::iter::once(axis).chain((0..shape.len()).filter(|&d| d != axis)) {
+                    ord = self.wrap(
+                        ord.mul_(&ci(shape[d] as i64)?)
+                            .and_then(|o| o.add_(&pos[d])),
+                        "scalar read: ordinal",
+                    )?;
+                }
+                let earlier = self.wrap(ord.lt(&ctx.cur), "scalar read: published")?;
+                let avail = match inside {
+                    None => earlier,
+                    Some(i) => self.wrap(i.and(&earlier), "scalar read: available")?,
+                };
+                let mut bad = self.wrap(avail.not(), "scalar read: unavailable")?;
+                if let Some(l) = &self.live {
+                    bad = self.wrap(bad.and(l), "scalar read: live")?;
+                }
+                let mut f = ctx.fault.borrow_mut();
+                let (faulted, old_raw) = (f.0.clone(), f.1.clone());
+                let fresh = self.wrap(
+                    faulted.eq(&ci(0)?).and_then(|z| z.and(&bad)),
+                    "scalar read: first fault",
+                )?;
+                let parts: Vec<XlaOp> = raw
+                    .iter()
+                    .map(|r| self.wrap(r.reshape(&[1]), "scalar read: subscript"))
+                    .collect::<R<_>>()?;
+                let raw_v = match parts.split_first() {
+                    Some((head, [])) => head.clone(),
+                    Some((head, rest)) => {
+                        self.wrap(head.concat_in_dim(rest, 0), "scalar read: subscripts")?
+                    }
+                    None => return Err(self.err("a causal self-read with no subscripts")),
+                };
+                let fresh_v =
+                    self.wrap(fresh.broadcast(&[raw.len() as i64]), "scalar read: mask")?;
+                f.1 = self.wrap(
+                    fresh_v.select(&raw_v, &old_raw),
+                    "scalar read: latch subscripts",
+                )?;
+                f.0 = self.wrap(fresh.select(&ci(1)?, &faulted), "scalar read: latch fault")?;
+                Ok(v)
+            }
+            ScalarReadKind::ZeroGhost => match inside {
+                None => Ok(v),
+                Some(i) => {
+                    let z = self.c(0.0)?;
+                    self.wrap(i.select(&v, &z), "scalar read: zero ghost")
+                }
+            },
+            ScalarReadKind::ConstArray { .. } => Ok(v),
+        }
+    }
+
+    /// [`subscript_of`] over `dims`: the 1-based position (`s64`) a computed
+    /// index value names — rounded half away from zero, NaN reading as 0, and
+    /// saturated outside the `s64` range, as `f as i64` saturates.
+    fn subscript_of(&self, v: &XlaOp, dims: &[usize]) -> R<XlaOp> {
+        let splat_i = |v: i64| -> R<XlaOp> {
+            let c = self.ci(v)?;
+            self.to_shape(&c, dims)
+        };
+        let v = self.to_shape(v, dims)?;
+        let r = self.wrap(v.round(), "subscript: round")?;
+        // `f as i64`: NaN -> 0, and saturation outside the s64 range.
+        let nan = self.wrap(r.ne(&r), "subscript: isnan")?;
+        let zero = self.splat(0.0, dims)?;
+        let r = self.wrap(nan.select(&zero, &r), "subscript: NaN reads as 0")?;
+        // 2^63 and -2^63, exactly; the largest f64 below 2^63 converts
+        // exactly too.
+        let (hi_f, lo_f) = (
+            self.splat(i64::MAX as f64, dims)?,
+            self.splat(i64::MIN as f64, dims)?,
+        );
+        let too_hi = self.wrap(r.ge(&hi_f), "subscript: saturate high")?;
+        let too_lo = self.wrap(r.lt(&lo_f), "subscript: saturate low")?;
+        let safe = self.wrap(
+            r.min(&self.splat((i64::MAX - 1023) as f64, dims)?)
+                .and_then(|x| x.max(&lo_f)),
+            "subscript: pin",
+        )?;
+        let ri = self.wrap(safe.convert(PrimitiveType::S64), "subscript: convert")?;
+        let (imax, imin) = (splat_i(i64::MAX)?, splat_i(i64::MIN)?);
+        self.wrap(
+            too_hi
+                .select(&imax, &ri)
+                .and_then(|x| too_lo.select(&imin, &x)),
+            "subscript: saturate",
+        )
     }
 
     // -- gather ------------------------------------------------------------
