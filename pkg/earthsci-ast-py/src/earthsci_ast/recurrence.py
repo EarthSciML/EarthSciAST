@@ -141,11 +141,32 @@ def _int_literal(node: Any) -> int | None:
 # ---------------------------------------------------------------------------
 
 
+_I64_MIN = -(2**63)
+_I64_MAX = 2**63 - 1
+
+_Affine = tuple[int, "tuple[int, int] | None"]
+
+
+def _canonical_index(node: Any) -> Any:
+    """The canonical form (RFC §5.4) of an index argument, or ``None`` when the
+    canonical form refuses it (a non-finite literal, ``0/0``) or it is not an
+    expression at all. The coefficient walk reads this form (esm-spec §4.3.1.1
+    "The coefficient walk"); the read itself is still evaluated as written."""
+    from .canonicalize import CanonicalizeError, canonicalize
+    from .parse import ParseError, _parse_expression
+
+    try:
+        typed = _parse_expression(node) if isinstance(node, dict) else node
+        return canonicalize(typed)
+    except (CanonicalizeError, ParseError, KeyError, TypeError, ValueError):
+        return None
+
+
 def _affine_in_sym(
     node: Any,
     sym: str,
     env: dict[str, tuple[int, int]],
-) -> tuple[int, tuple[int, int] | None] | None:
+) -> _Affine | None:
     """``(coefficient of sym, bounds of the symbol-free part)``, or ``None``.
 
     The two halves carry different weight, and the asymmetry is normative
@@ -165,13 +186,31 @@ def _affine_in_sym(
     so proves strictly less — which is the one divergence between the two that
     is never defensible.
 
-    Deliberately small otherwise: integer literals, symbols, ``+``, ``-``, and
-    multiplication by a PINNED integer. Mirrors the Rust reference's
-    ``affine_in_sym`` / ``structural_affine_in_sym``.
+    The procedure is the normative coefficient walk of esm-spec §4.3.1.1, run
+    over the index argument's canonical form.
     """
+    canonical = _canonical_index(node)
+    if canonical is None:
+        return None
+    return _walk_affine(canonical, sym, env)
+
+
+def _in_i64(*values: int) -> bool:
+    return all(_I64_MIN <= v <= _I64_MAX for v in values)
+
+
+def _checked(coef: int, konst: tuple[int, int] | None) -> _Affine | None:
+    """The walk's result, or ``None`` (not affine) when any value leaves the
+    signed 64-bit range."""
+    if not _in_i64(coef) or (konst is not None and not _in_i64(*konst)):
+        return None
+    return (coef, konst)
+
+
+def _walk_affine(node: Any, sym: str, env: dict[str, tuple[int, int]]) -> _Affine | None:
     lit = _int_literal(node)
     if lit is not None:
-        return (0, (lit, lit))
+        return _checked(0, (lit, lit))
     if isinstance(node, str):
         if node == sym:
             return (1, (0, 0))
@@ -181,34 +220,41 @@ def _affine_in_sym(
         return (0, env.get(node))
     op = _op(node)
     args = _args(node)
-    if op is None or len(args) != 2:
+    if op not in ("+", "-", "*") or not args:
         return None
-    left = _affine_in_sym(args[0], sym, env)
-    right = _affine_in_sym(args[1], sym, env)
-    if left is None or right is None:
+    parts = [_walk_affine(a, sym, env) for a in args]
+    if any(p is None for p in parts):
         return None
-    ca, ka = left
-    cb, kb = right
-    both = (ka, kb) if (ka is not None and kb is not None) else None
-    if op == "+":
-        return (ca + cb, (ka[0] + kb[0], ka[1] + kb[1]) if both else None)
-    if op == "-":
-        return (ca - cb, (ka[0] - kb[1], ka[1] - kb[0]) if both else None)
-    if op == "*":
-        # Scaling only by a symbol-free integer whose value is PINNED
-        # (lo == hi): otherwise the product is not affine with a known
-        # coefficient, and the coefficient is the half that must be provable.
-        if ca == 0 and ka is not None and ka[0] == ka[1]:
-            k, (coef, konst) = ka[0], (cb, kb)
-        elif cb == 0 and kb is not None and kb[0] == kb[1]:
-            k, (coef, konst) = kb[0], (ca, ka)
+    if op == "-" and len(parts) == 1:
+        coef, konst = parts[0]
+        return _checked(-coef, (-konst[1], -konst[0]) if konst is not None else None)
+    if op in ("+", "-"):
+        coef, konst = parts[0]
+        for c, k in parts[1:]:
+            if op == "+":
+                coef += c
+                konst = (konst[0] + k[0], konst[1] + k[1]) if konst and k else None
+            else:
+                coef -= c
+                konst = (konst[0] - k[1], konst[1] - k[0]) if konst and k else None
+        return _checked(coef, konst)
+    # `*`: every operand but at most one must be PINNED (coefficient 0, one
+    # value); the result is the remaining operand scaled by their product.
+    # Otherwise the coefficient, the half that must be provable, is unknown.
+    scale = 1
+    rest: _Affine | None = None
+    for c, k in parts:
+        if c == 0 and k is not None and k[0] == k[1]:
+            scale *= k[0]
+        elif rest is None:
+            rest = (c, k)
         else:
             return None
-        if konst is None:
-            return (coef * k, None)
-        p, q = konst[0] * k, konst[1] * k
-        return (coef * k, (min(p, q), max(p, q)))
-    return None
+    coef, konst = rest if rest is not None else (0, (1, 1))
+    if konst is not None:
+        lo, hi = konst[0] * scale, konst[1] * scale
+        konst = (min(lo, hi), max(lo, hi))
+    return _checked(coef * scale, konst)
 
 
 # How one index argument of a causal self-read relates to its frame symbol,
