@@ -147,11 +147,30 @@ _de_is_cgather(nd::_E._Node) =
     nd.payload isa _E._ConstGatherArray &&
     (nd.kind === _E._NK_CONST_GATHER || (nd.kind === _E._NK_OP && nd.op === Symbol("")))
 
+# Integer address arithmetic can rebase a counter that Float32 cannot
+# represent. Fractional selectors still round in the fragment's precision.
+function _de_integral_subscript(nd::_E._Node)::Bool
+    nd.kind === _E._NK_LOOPVAR && return true
+    nd.kind === _E._NK_LITERAL && return isinteger(nd.literal)
+    return nd.kind === _E._NK_OP &&
+        nd.op in (:+, :-, :neg, :*, :min, :max, :floor, :ceil) &&
+        all(_de_integral_subscript, nd.children)
+end
+
+function _de_host_subscript(ctx::_DECtx, nd::_E._Node)::Int
+    # Reuse the range proof to stay within safe bounds for integer arithmetic.
+    if ctx.precision === Float32 && _de_integral_subscript(nd) &&
+            _de_subrange(ctx, nothing, nd, 0, Float64) !== nothing
+        return _de_index_int(ctx, nd)
+    end
+    return _E._runtime_sub(_de_hostval(ctx, nd, ctx.precision))
+end
+
 function _de_live_gather(ctx::_DECtx, fr, nd::_E._Node)
     cg = nd.payload::_E._ConstGatherArray
     if all(ch -> _de_static(ctx, ch), nd.children)
         off = _E._const_gather_offset(
-            cg, length(nd.children), d -> _E._runtime_sub(_de_hostval(ctx, nd.children[d], ctx.precision))
+            cg, length(nd.children), d -> _de_host_subscript(ctx, nd.children[d])
         )
         return _de_buffer_read(ctx, cg.flat, off)
     end

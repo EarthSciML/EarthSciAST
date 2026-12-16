@@ -326,8 +326,8 @@ _de_foldable_op(op::Symbol) = haskey(_DE_OPS, op)
 # in EMITTED OPS: a `Σ_k` whose body is index arithmetic over frozen data folds
 # to `range` host multiply-adds and, after interning, a handful of constants.
 #
-# Host folds reuse the interpreter's operator ladder (`_op_ladder`). Gather
-# subscripts use the fragment's working precision before rounding to an index.
+# Host folds reuse the interpreter's operator ladder (`_op_ladder`). Fractional
+# gather subscripts use the fragment's working precision before rounding.
 #
 # `_de_static` is memoized per node (structural, so a loop body asked once per
 # `k` pays the walk once); `_de_hostval` is re-evaluated per `k`, because a
@@ -377,7 +377,7 @@ function _de_hostval(ctx::_DECtx, nd::_E._Node, ::Type{T} = Float64)::T where {T
     elseif k === _E._NK_CONST_GATHER
         cg = nd.payload::_E._ConstGatherArray
         off = _E._const_gather_offset(
-            cg, length(nd.children), d -> _E._runtime_sub(_de_hostval(ctx, nd.children[d], ctx.precision))
+            cg, length(nd.children), d -> _de_host_subscript(ctx, nd.children[d])
         )
         return cg.flat[off]
     elseif k === _E._NK_CONTRACTION

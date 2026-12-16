@@ -388,13 +388,16 @@ end
         @test_throws EarthSciAST.DirectEmitError Reactant.@compile f32(u32, aux32, p, t, forcing)
     end
 
-    @testset "host gather subscripts follow fragment precision" begin
-        # The offset rounds to one in Float32, so the counted loop reads rows 2:13.
-        row = _op("floor", _op("+", "k", 0.99999999))
-        rhs = Dict(
+    @testset "host gather subscripts preserve integer offsets and fractional precision" begin
+        gather_sum(bounds, row) = Dict(
             "op" => "faq", "args" => [], "semiring" => "sum_product", "output_idx" => [],
-            "ranges" => Dict("k" => [1, 12]), "expr" => _ix("K", row)
+            "ranges" => Dict("k" => bounds), "expr" => _ix("K", row)
         )
+        # This fractional offset rounds to one in Float32, selecting rows 2:13.
+        fractional = gather_sum([1, 12], _op("floor", _op("+", "k", 0.99999999)))
+        # Adjacent POSIX seconds must remain distinct until rebased to rows 1:12.
+        epoch = 1_700_000_000
+        integer = gather_sum([epoch, epoch + 11], _op("+", 1, _op("-", "k", epoch)))
         data = collect(1.0:13.0)
         doc = Dict(
             "esm" => "2.4.0", "metadata" => Dict("name" => "Counted gather"),
@@ -404,10 +407,11 @@ end
                     "u" => Dict("type" => "unknown", "default" => 1.0),
                     "K" => Dict("type" => "parameter", "default" => data, "shape" => ["row"])
                 ),
-                "equations" => [Dict("lhs" => merge(_op("D", "u"), Dict("wrt" => "t")), "rhs" => rhs)]
+                "equations" => [Dict("lhs" => merge(_op("D", "u"), Dict("wrt" => "t")), "rhs" => fractional)]
             ))
         )
-        for live in (false, true)
+        for (rhs, expected) in ((fractional, sum(2:13)), (integer, sum(1:12))), live in (false, true)
+            doc["models"]["M"]["equations"][1]["rhs"] = rhs
             prob = esm_problem(doc, (0.0, 1.0); runtime_array_parameters = live)
             prog = rhs_program(prob)
             frag = emit_fragment(operator_ir(prog; unspecified_eltype = Float32))
@@ -415,7 +419,7 @@ end
             p, t = ConcreteRArray(parameter_vector(prog)), ConcreteRNumber(0.0)
             forcing = live ? (ConcreteRArray(data),) : ()
             run = Reactant.@compile frag(u, aux, p, t, forcing)
-            @test Array(run(u, aux, p, t, forcing)) == Float32[sum(2:13)]
+            @test Array(run(u, aux, p, t, forcing)) == Float32[expected]
         end
     end
 
