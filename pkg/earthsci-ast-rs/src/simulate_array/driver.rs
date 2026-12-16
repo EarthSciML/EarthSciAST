@@ -1812,7 +1812,8 @@ impl ArrayCompiled {
     /// `E_TREEWALK_JOIN_OVERLAP`. Without it `native` refused at its own
     /// gate (the factor is not foldable) while `interpreter` declined the
     /// gate and walked the full product.
-    pub(crate) fn refuse_live_overlap_factors(&self) -> Result<(), SimulateError> {
+    /// Also refuse nonintegral fixed provider samples used as same-row keys.
+    pub(crate) fn validate_join_inputs<'a>(&'a self) -> Result<(), SimulateError> {
         fn rhs_body(r: &RhsRule) -> &Expr {
             match r {
                 RhsRule::Scalar { body, .. }
@@ -1820,24 +1821,62 @@ impl ArrayCompiled {
                 | RhsRule::ArrayLoop { body, .. } => body,
             }
         }
-        fn overlap_factors<'e>(e: &'e Expr, out: &mut Vec<&'e String>) {
+        fn visit_joins<'e>(
+            e: &'e Expr,
+            visit: &mut impl FnMut(&'e crate::types::JoinClause) -> Result<(), SimulateError>,
+        ) -> Result<(), SimulateError> {
             if let Expr::Operator(n) = e {
-                for ov in n.join.iter().flatten().filter_map(|c| c.overlap.as_ref()) {
-                    out.extend(ov.src_env.iter().chain(&ov.tgt_env));
+                for clause in n.join.iter().flatten() {
+                    visit(clause)?;
                 }
-                n.for_each_child(&mut |c| overlap_factors(c, out));
+                n.try_for_each_child(&mut |c| visit_joins(c, visit))?;
             }
+            Ok(())
         }
         let mut factors: Vec<&String> = Vec::new();
+        let forcing = self.forcing.borrow();
+        let mut visit = |clause: &'a crate::types::JoinClause| -> Result<(), SimulateError> {
+            if let Some(ov) = &clause.overlap {
+                factors.extend(ov.src_env.iter().chain(&ov.tgt_env));
+            }
+            if !forcing.is_empty()
+                && let Some(gate) = &clause.on_gate
+                && gate.sym_l == gate.sym_r
+            {
+                for col in gate.cols_l.iter().chain(&gate.cols_r) {
+                    if let crate::join::KeyColumn::Column(name) = col
+                        && let Some(values) = forcing.get(name)
+                    {
+                        eval::float_declared_key(name, values.iter().copied()).map_err(|err| {
+                            let code = crate::diagnostic::codes::FLOAT_JOIN_KEY;
+                            crate::compile_error::CompileError::coded_build_err(
+                                code,
+                                format!("{code}: {err}"),
+                            )
+                        })?;
+                    }
+                }
+            }
+            Ok(())
+        };
         for body in self
             .observed_rules
             .iter()
             .map(observed_rule_body)
             .chain(self.rhs_rules.iter().map(rhs_body))
         {
-            overlap_factors(body, &mut factors);
+            visit_joins(body, &mut visit)?;
         }
-        factors.extend(self.rhs_rules.iter().flat_map(RhsRule::overlap_factors));
+        for rule in &self.rhs_rules {
+            if let RhsRule::ArrayLoop { overlap, filter, .. } = rule {
+                for clause in overlap {
+                    visit(clause)?;
+                }
+                if let Some(filter) = filter {
+                    visit_joins(filter, &mut visit)?;
+                }
+            }
+        }
         if factors.is_empty() {
             return Ok(());
         }

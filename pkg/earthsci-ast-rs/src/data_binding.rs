@@ -223,16 +223,27 @@ fn esio_factory(
 /// top-level model's do. A binding naming a source the document does not
 /// declare is a validation error, not an ingest one, and is ignored here.
 fn consumed_data_sources(doc: &serde_json::Value) -> BTreeMap<String, Vec<String>> {
-    fn visit(node: &serde_json::Value, prefix: &str, out: &mut BTreeMap<String, Vec<String>>) {
-        if let Some(vars) = node.get("variables").and_then(|v| v.as_object()) {
+    fn visit(
+        node: &serde_json::Value,
+        prefix: &str,
+        table: &str,
+        out: &mut BTreeMap<String, Vec<String>>,
+    ) {
+        if let Some(vars) = node.get(table).and_then(|v| v.as_object()) {
             for (vname, var) in vars {
                 let Some(update) = var.get("update") else {
                     continue;
                 };
-                if update.get("kind").and_then(|k| k.as_str()) != Some("data") {
-                    continue;
-                }
-                let Some(src) = update.get("source").and_then(|s| s.as_str()) else {
+                let rules = update
+                    .as_array()
+                    .map_or(std::slice::from_ref(update), Vec::as_slice);
+                let Some(src) = rules.iter().find_map(|rule| {
+                    if rule.get("kind")?.as_str()? == "data" {
+                        rule.get("source")?.as_str()
+                    } else {
+                        None
+                    }
+                }) else {
                     continue;
                 };
                 out.entry(src.to_string())
@@ -242,7 +253,7 @@ fn consumed_data_sources(doc: &serde_json::Value) -> BTreeMap<String, Vec<String
         }
         if let Some(subs) = node.get("subsystems").and_then(|v| v.as_object()) {
             for (sname, sub) in subs {
-                visit(sub, &format!("{prefix}.{sname}"), out);
+                visit(sub, &format!("{prefix}.{sname}"), table, out);
             }
         }
     }
@@ -251,9 +262,11 @@ fn consumed_data_sources(doc: &serde_json::Value) -> BTreeMap<String, Vec<String
         return BTreeMap::new();
     };
     let mut out = BTreeMap::new();
-    if let Some(models) = doc.get("models").and_then(|v| v.as_object()) {
-        for (mname, model) in models {
-            visit(model, mname, &mut out);
+    for (section, table) in [("models", "variables"), ("reaction_systems", "parameters")] {
+        if let Some(components) = doc.get(section).and_then(|v| v.as_object()) {
+            for (name, component) in components {
+                visit(component, name, table, &mut out);
+            }
         }
     }
     out.retain(|src, _| declared.contains_key(src));
@@ -293,6 +306,15 @@ mod tests {
         let got = consumed_data_sources(&doc);
         assert_eq!(got.len(), 1);
         assert_eq!(got["A"], vec!["M.p".to_string(), "M.S.r".to_string()]);
+    }
+
+    #[test]
+    fn discovers_reaction_system_consumers_for_cli_binding() {
+        let raw = include_str!(
+            "../../../tests/conformance/data_source_reader_unresolved/fixtures/reaction_system_source_without_reader.esm"
+        );
+        let file = crate::load_string(raw).expect("loads");
+        assert_eq!(consumed_of(&file).unwrap()["Wind"], ["Chem.k"]);
     }
 
     #[test]

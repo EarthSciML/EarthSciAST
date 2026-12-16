@@ -1381,12 +1381,15 @@ mod prepare_impl {
         fn visit<'a>(
             model: &'a serde_json::Value,
             prefix: &str,
+            table: &str,
             out: &mut HashMap<String, Vec<ParamBinding<'a>>>,
         ) {
-            let vars = model.get("variables");
+            let vars = model.get(table);
             for vname in sorted_keys(vars) {
                 let vdef = &vars.expect("sorted_keys is empty without an object")[vname];
-                if vdef.get("type").and_then(serde_json::Value::as_str) != Some("parameter") {
+                if table == "variables"
+                    && vdef.get("type").and_then(serde_json::Value::as_str) != Some("parameter")
+                {
                     continue;
                 }
                 let update = vdef.get("update");
@@ -1429,18 +1432,16 @@ mod prepare_impl {
                 } else {
                     format!("{prefix}.{sname}")
                 };
-                visit(sub, &next, out);
+                visit(sub, &next, table, out);
             }
         }
 
         let mut out: HashMap<String, Vec<ParamBinding<'_>>> = HashMap::new();
-        let models = doc.get("models");
-        for mname in sorted_keys(models) {
-            visit(
-                &models.expect("sorted_keys is empty without an object")[mname],
-                mname,
-                &mut out,
-            );
+        for (section, table) in [("models", "variables"), ("reaction_systems", "parameters")] {
+            let components = doc.get(section);
+            for name in sorted_keys(components) {
+                visit(&components.unwrap()[name], name, table, &mut out);
+            }
         }
         for entries in out.values_mut() {
             entries.sort_by(|a, b| a.key.cmp(&b.key));

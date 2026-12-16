@@ -7187,23 +7187,23 @@ register the code.
 
 Building providers from the document (`providers_from_document`) is not a way
 to leave a parameter unbound. A source the call builds, one the caller named in
-`loaders` or, when it named none, one a parameter reads, that declares no
-`metadata.esio_format` is refused with `data_source_reader_unresolved`, naming
-the source (esm-spec §8.1.1). It is never skipped, which would leave its
+`loaders` or, when it named none, one a parameter reads, is refused with
+`data_source_reader_unresolved` when it names no reader in
+`metadata.esio_format` and the binding cannot otherwise determine one. The
+refusal names the source (esm-spec §8.1.1). Skipping it would leave its
 consumers on their `default` by the rule above without the caller having chosen
 it. A caller that does choose it names the sources it reads in `loaders`; an
 inline-test runner that builds providers when EarthSciIO is loaded does exactly
 that, so a document's inline tests answer the same with EarthSciIO as without.
 
-Gate: `tests/conformance/data_source_reader_unresolved/`, a manifest and two
-fixtures, consumed by
+Gate: `tests/conformance/data_source_reader_unresolved/`, consumed by
 `pkg/EarthSciAST.jl/test/data_source_reader_unresolved_conformance_test.jl`,
 `pkg/earthsci-ast-py/tests/test_data_source_reader_unresolved_conformance.py`
 and `pkg/earthsci-ast-rs/tests/data_source_reader_unresolved_conformance.rs`.
-Three cases refuse (a source a parameter reads, with and without `loaders`, and
-a named source nothing reads) and one builds no providers (no loaders named, and
-nothing reads the source). No case reads a file. Go and TypeScript build no
-providers and only register the code.
+The fixtures give no format hint. The gate covers sources read by model and
+reaction-system parameters, a source explicitly named in `loaders`, and an
+unread source passed over when no loaders are named. No case reads a file.
+Go and TypeScript build no providers and only register the code.
 
 ### 5.47 `solver.external` Location Resolution (normative)
 
