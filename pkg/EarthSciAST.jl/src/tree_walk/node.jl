@@ -34,7 +34,7 @@ const _NK_CONTRACTION_LOOP = UInt8(11)  # compile-once ⊕-reduction: iterate a 
 const _NK_STATE_GATHER = UInt8(12)  # read u at a slot computed at eval time from loop-var-dependent subscripts
 const _NK_RECUR_GATHER = UInt8(13)  # a recurrence's causal self-read: a PUBLISHED cell of its own buffer, or a fault (recurrence_sweep.jl)
 const _NK_RAGGED_LOOP = UInt8(14)  # ⊕-reduction over a range whose bounds are evaluated per call (a ragged `offsets` bound), seeded from 0̄
-const _NK_LIVE_GATHER = UInt8(15)  # read a captured live forcing buffer at an EVAL-TIME-computed offset (a loop-var subscript)
+const _NK_LIVE_GATHER = UInt8(15)  # read a live forcing buffer at an offset computed at evaluation time
 const _NK_CALL = UInt8(16)  # call a compiled template instance (call.jl): payload = _CallSite, children = its arguments
 const _NK_ARG = UInt8(17)   # read argument `idx` of the innermost running call of `payload::_CallTarget` (call.jl)
 const _NK_ARG_GATHER = UInt8(18)  # read an ARRAY argument of the running call at the subscripts `children` (payload = _ArgGatherRef, call.jl)
@@ -159,8 +159,8 @@ struct _GatherBoundsRef
     name::String
 end
 
-# Resolve's marker for a live forcing gather whose subscripts are not all build
-# constants (a loop counter of a symbolic resolve): the `index` node's `args`
+# Resolve's marker for a live forcing gather at run-time subscripts or with
+# a deferred bounds error: the `index` node's `args`
 # are the resolved subscripts, and `_compile` lowers it to a `_NK_LIVE_GATHER`
 # (`_live_gather_node`).
 struct _LiveGatherRef
@@ -339,19 +339,23 @@ function _live_gather_node(ref::_LiveGatherRef, subscript_nodes::Vector{_Node})
             "_live_gather_node: expected $nd subscript node(s), got $(length(subscript_nodes))"
         )
     )
+    tabs = _build_ctx() === nothing ? nothing : _build_state().const_tables
+    # The ref's buffer and registered dimensions have stable identity within
+    # the build. Include its name to preserve diagnostics for aliased inputs.
+    cg = tabs === nothing ? _new_live_gather_payload(ref) :
+        get!(() -> _new_live_gather_payload(ref), tabs, ref)::_ConstGatherArray
+    return _mknode(kind = _NK_LIVE_GATHER, payload = cg, children = subscript_nodes)
+end
+
+function _new_live_gather_payload(ref::_LiveGatherRef)
+    nd = length(ref.dims)
     strides = Vector{Int}(undef, nd)
     acc = 1
     for d in 1:nd
         strides[d] = acc
         acc *= ref.dims[d]
     end
-    return _mknode(
-        kind = _NK_LIVE_GATHER,
-        payload = _ConstGatherArray(
-            ref.flat, strides, copy(ref.dims), fill(:live, nd), ref.name
-        ),
-        children = subscript_nodes
-    )
+    return _ConstGatherArray(ref.flat, strides, copy(ref.dims), fill(:live, nd), ref.name)
 end
 
 # The integer a gather subscript computed at run time names: the nearest

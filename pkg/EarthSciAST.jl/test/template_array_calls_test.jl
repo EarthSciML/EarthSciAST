@@ -555,3 +555,22 @@ end
         @test du_of(_ta_reduction_binding_document(; expanded = false); kw...) == want
     end
 end
+
+@testset "a conditional template binding refuses a ragged reduction at admission" begin
+    doc = _ta_reduction_binding_document(; expanded = false)
+    doc["index_sets"]["neighbors"] = Dict(
+        "kind" => "ragged", "of" => ["x"], "offsets" => "M.counts", "values" => "M.neighbors"
+    )
+    model = doc["models"]["M"]
+    model["variables"]["counts"] = Dict("type" => "parameter", "shape" => ["x"], "default" => fill(1.0, 4))
+    model["variables"]["neighbors"] = Dict(
+        "type" => "parameter", "shape" => ["x", "x"], "default" => [fill(1.0, 4) for _ in 1:4]
+    )
+    model["variables"]["G"]["default"] = [2.0, 2.0, 2.0, 1.0]
+    red = only(model["equations"])["rhs"]["expr"]["bindings"]["v"]
+    red["ranges"] = Dict("a" => Dict("from" => "neighbors", "of" => ["i"]))
+    red["expr"] = _ta_op("index", "M.A", _ta_op("+", "i", 1))
+
+    flat = flatten(EarthSciAST.load_string(JSON3.write(doc)))
+    @test_throws r"template reference '.*pick.*' cannot be compiled as a call" esm_problem(flat, (0.0, 1.0))
+end

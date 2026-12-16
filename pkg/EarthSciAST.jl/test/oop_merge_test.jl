@@ -156,6 +156,24 @@ end
         @test _om_fired(dom)
     end
 
+    @testset "computed live gathers share one kernel per source" begin
+        for n in (8, 32)
+            i = _v("i")
+            vars = Dict(x => ESM.ModelVariable(ESM.UnknownVariable) for x in ("u", "v"))
+            equations = [
+                ESM.Equation(
+                    _ao1(_Didx(x, i), "i", 1, n),
+                    _ao1(_idx(src, _op("ifelse", _op(">", _idx(x, i), _n(0)), _n(1), _n(2))), "i", 1, n)
+                )
+                    for (x, src) in (("u", "F"), ("v", "G"))
+            ]
+            model = ESM.Model(vars, equations)
+            pa = Dict{String, Any}("F" => [10.0, 20.0], "G" => [30.0, 40.0])
+            fo, _, _, _, _ = _om_build(model, _om_ics(n); param_arrays = pa)
+            @test sort([length(k.cells.outs) for k in fo.rhs.acc_kernels]) == [n, n]
+        end
+    end
+
     @testset "the merged kernel list is reproducible build to build" begin
         N = 8
         ics = _om_ics(N)

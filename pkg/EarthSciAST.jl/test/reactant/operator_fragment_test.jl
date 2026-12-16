@@ -39,8 +39,8 @@ function fragment_problem(; array = false, n = 4, stencil = false, version = "2.
 end
 
 # A model over `cell` (size `N`) whose states each get one equation
-# `D(name[i]) = rhs`, with constant arrays `arrays` (name => (values, set)).
-function cell_problem(eqs::Vector; N = 4, sets = Dict{String, Int}(), arrays = Dict())
+# `D(name[i]) = rhs`, with array parameters `arrays` (name => (values, set)).
+function cell_problem(eqs::Vector; N = 4, sets = Dict{String, Int}(), arrays = Dict(), runtime_array_parameters = false)
     op(name, args...) = Dict("op" => name, "args" => Any[args...])
     faq(expr) = merge(
         op("faq"), Dict(
@@ -67,7 +67,7 @@ function cell_problem(eqs::Vector; N = 4, sets = Dict{String, Int}(), arrays = D
         "index_sets" => index_sets,
         "models" => Dict("M" => Dict("variables" => vars, "equations" => equations))
     )
-    return esm_problem(doc, (0.0, 1.0))
+    return esm_problem(doc, (0.0, 1.0); runtime_array_parameters)
 end
 
 _op(name, args...) = Dict("op" => name, "args" => Any[args...])
@@ -323,6 +323,29 @@ end
                 @test Array(run_g(g, u, aux, p, t, forcing)) ≈ du rtol = 1.0e-13
             end
         end
+    end
+
+    @testset "computed forcing gathers read the fragment input" begin
+        # The cell-relative offset is 0 or 1 before converting to a one-based index.
+        # Proving that range in the merged kernel requires per-lane bounds.
+        row = _op("ifelse", _op(">", _ix("u", "i"), 0), "i", _op("+", "i", 1))
+        sub = _op("+", 1, _op("-", row, "i"))
+        prob = cell_problem(
+            [("u", _ix("K", sub))]; sets = Dict("row" => 2),
+            arrays = Dict("K" => ([10.0, 20.0], "row")), runtime_array_parameters = true
+        )
+        prog = rhs_program(prob)
+        ir = operator_ir(prog)
+        @test length(forcing_slots(ir)) == 1
+        frag = emit_fragment(ir)
+        u = ConcreteRArray([1.0, -1.0, -2.0, 2.0])
+        aux = ConcreteRArray(Float64[])
+        p, t = ConcreteRArray(parameter_vector(prog)), ConcreteRNumber(0.0)
+        first = (ConcreteRArray([10.0, 20.0]),)
+        second = (ConcreteRArray([30.0, 40.0]),)
+        run = Reactant.@compile donated_args = :none frag(u, aux, p, t, first)
+        @test Array(run(u, aux, p, t, first)) == [10.0, 20.0, 20.0, 10.0]
+        @test Array(run(u, aux, p, t, second)) == [30.0, 40.0, 40.0, 30.0]
     end
 
     @testset "an RK4 leaf emits the operator once" begin
