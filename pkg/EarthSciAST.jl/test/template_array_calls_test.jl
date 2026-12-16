@@ -18,6 +18,59 @@ _ta_ref(name, bindings) = Dict(
 )
 _ta_op(op, args...) = Dict("op" => op, "args" => Any[args...])
 
+@testset "a contraction calling a template with a state block tracks the state" begin
+    n = 16
+    zero_grid = Dict("op" => "makearray", "args" => [], "regions" => [[[1, n]]], "values" => [0.0])
+    grid(expr, output_idx) = Dict(
+        "op" => "faq", "args" => [], "output_idx" => output_idx, "ranges" => Dict("i" => [1, n]),
+        "expr" => expr
+    )
+    total(a) = grid(_ta_ref("sample", Dict("a" => a, "j" => "i")), [])
+    model = Dict(
+        "operators" => Dict(
+            "sample" => Dict(
+                "params" => ["a", "j"],
+                "body" => _ta_op("ifelse", _ta_op(">", "j", 1), _ta_op("index", "a", "j"), 0.0)
+            )
+        ),
+        "variables" => Dict(
+            "q" => Dict("type" => "unknown", "shape" => ["x"], "default" => 1.0),
+            "c" => Dict("type" => "unknown", "shape" => ["x"]),
+            "k" => Dict("type" => "parameter", "default" => 3.0),
+            "q_total" => Dict("type" => "unknown"),
+            "c_total" => Dict("type" => "unknown"),
+            "out" => Dict("type" => "unknown", "default" => 0.0)
+        ),
+        "equations" => [
+            Dict("lhs" => Dict("op" => "D", "args" => ["q"], "wrt" => "t"), "rhs" => zero_grid),
+            Dict("lhs" => "c", "rhs" => grid(_ta_op("*", "k", "i"), ["i"])),
+            Dict("lhs" => "q_total", "rhs" => total("q")),
+            Dict("lhs" => "c_total", "rhs" => total("c")),
+            Dict(
+                "lhs" => Dict("op" => "D", "args" => ["out"], "wrt" => "t"),
+                "rhs" => _ta_op("+", "q_total", "c_total")
+            ),
+        ]
+    )
+    doc = Dict(
+        "esm" => "2.5.0", "metadata" => Dict("name" => "StateBlockContraction"),
+        "index_sets" => Dict("x" => Dict("kind" => "interval", "size" => n)),
+        "models" => Dict("M" => model)
+    )
+    flat = flatten(EarthSciAST.load_string(JSON3.write(doc)))
+    f!, u0, p, _, vm, rep = EarthSciAST.Internal.build(flat; compiler = :native)
+    @test get(rep.counts, :call_targets, 0) == 1
+    @test rep.stats.n_mat_const_levels == 1
+    @test rep.stats.n_const_slots == 1  # c_total
+    @test rep.stats.n_dynamic_slots == 1  # q_total
+    du = similar(u0)
+    c_total = 3 * sum(2:n)
+    f!(du, u0, p, 0.0)
+    @test du[vm["M.out"]] == c_total + n - 1
+    f!(du, 2 .* u0, p, 0.0)
+    @test du[vm["M.out"]] == c_total + 2 * (n - 1)
+end
+
 function _ta_templates()
     lib = JSON3.read(
         read(joinpath(pkgdir(EarthSciAST), "data", "lib", "interp.esm"), String), Dict{String, Any}

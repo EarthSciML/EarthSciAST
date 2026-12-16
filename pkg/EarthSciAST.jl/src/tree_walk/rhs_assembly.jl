@@ -137,12 +137,13 @@ end
     cse_cache = s.cse_cache
     cache = _cse_buf(cse_cache, T)
     if s.has_const && _cse_const_stale(cse_cache, T, p)
+        old_stamp = _cse_clear_const_stamp!(cse_cache, T)
         if s.constp === nothing
             _walk_prelude_slots!(s.walk, cache, s.const_walk, s.cse_prelude, u, p, t, T)
         else
             s.constp(du, u, p, t, cache, T)
         end
-        _cse_mark_const!(cse_cache, T, p)
+        _cse_mark_const!(cse_cache, T, p, old_stamp)
     end
     if s.has_time && _cse_t_stale(cse_cache, T, p, t)
         if s.timep === nothing

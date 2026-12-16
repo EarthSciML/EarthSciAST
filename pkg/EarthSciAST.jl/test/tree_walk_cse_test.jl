@@ -19,6 +19,7 @@
 using Test
 using EarthSciAST
 using ForwardDiff
+using JSON3
 import OrdinaryDiffEqTsit5
 const ESM = EarthSciAST
 
@@ -1149,6 +1150,75 @@ _ct_k(p) = p.var"M.A" * exp(-p.var"M.Ea" / (p.var"M.R" * p.var"M.Tref"))
             @test du[ia] === sin(s) + cos(sin(s))
             @test du[ib] === 2.0 * sin(s)
         end
+    end
+
+    # ----------------------------------------------------------------
+    # (7b) The same trap one level down: a state array read inside a
+    # contraction loop is a gather at a subscript computed from the loop
+    # counters, so its only children are those counters. A scalar observed
+    # that sums an observed array times a state array (a product document's
+    # cotangent of a scalar observed, as EarthSciASTDiff writes it) is such a
+    # loop; read as CONST it froze at its first value while the state moved.
+    # ----------------------------------------------------------------
+    @testset "a contraction over a state array is DYNAMIC" begin
+        idx = Any["i", "j", "k"]
+        rng = Dict("i" => [1, 6], "j" => [1, 4], "k" => [1, 5])
+        reg = Any[[1, 6], [1, 4], [1, 5]]
+        ix(v) = Dict("op" => "index", "args" => Any[v, idx...])
+        total(e) = Dict("op" => "faq", "args" => Any[], "output_idx" => Any[], "ranges" => rng, "expr" => e)
+        zeros3 = Dict("op" => "makearray", "args" => Any[], "regions" => Any[reg], "values" => Any[0.0])
+        cells = Dict(
+            "op" => "faq", "args" => Any[], "output_idx" => idx, "ranges" => rng,
+            "expr" => Dict("op" => "*", "args" => Any["k", ix("x"), ix("x")])
+        )
+        doc = Dict(
+            "esm" => "1.1.0", "metadata" => Dict("name" => "StateContraction"),
+            "index_sets" => Dict(
+                "a" => Dict("kind" => "interval", "size" => 6),
+                "b" => Dict("kind" => "interval", "size" => 4),
+                "c" => Dict("kind" => "interval", "size" => 5)
+            ),
+            "models" => Dict(
+                "M" => Dict(
+                    "variables" => Dict(
+                        "x" => Dict("type" => "unknown", "shape" => ["a", "b", "c"], "default" => 1.0),
+                        "lam" => Dict("type" => "unknown", "shape" => ["a", "b", "c"], "default" => 0.0),
+                        "k" => Dict("type" => "parameter", "default" => 2.0),
+                        "J" => Dict("type" => "unknown", "shape" => ["a", "b", "c"]),
+                        "vb" => Dict("type" => "unknown"),
+                        "out" => Dict("type" => "unknown", "default" => 0.0)
+                    ),
+                    "equations" => Any[
+                        Dict("lhs" => Dict("op" => "D", "args" => ["x"], "wrt" => "t"), "rhs" => zeros3),
+                        Dict("lhs" => Dict("op" => "D", "args" => ["lam"], "wrt" => "t"), "rhs" => zeros3),
+                        Dict(
+                            "lhs" => "J",
+                            "rhs" => Dict("op" => "makearray", "args" => Any[], "regions" => Any[reg, reg], "values" => Any[0.0, cells])
+                        ),
+                        Dict(
+                            "lhs" => "vb",
+                            "rhs" => Dict(
+                                "op" => "+", "args" => Any[
+                                    total(Dict("op" => "*", "args" => Any[Dict("op" => "-", "args" => Any[ix("J")]), ix("lam")])),
+                                    total(Dict("op" => "*", "args" => Any[ix("J"), ix("lam")])),
+                                    total(Dict("op" => "*", "args" => Any[ix("J"), ix("x")])),
+                                ]
+                            )
+                        ),
+                        Dict("lhs" => Dict("op" => "D", "args" => ["out"], "wrt" => "t"), "rhs" => Dict("op" => "*", "args" => Any["t", "vb"])),
+                    ]
+                )
+            )
+        )
+        flat = ESM.flatten(ESM.load_string(JSON3.write(doc)))
+        build() = ESM.esm_problem(flat, (0.0, 1.0); compiler = :native)
+        prob = build()
+        n = length(prob.u0)
+        u1 = collect(1.0:n)
+        u2 = 1.7 .* u1 .+ 0.3
+        _ct_call(prob.f!, u1, prob.p, 0.5)
+        # A second call at another state, against a problem that never saw the first.
+        @test _ct_call(prob.f!, u2, prob.p, 0.5) == _ct_call(build().f!, u2, prob.p, 0.5)
     end
 
     # ----------------------------------------------------------------

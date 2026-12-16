@@ -779,7 +779,7 @@ function _build_compile_evaluator(
         name => _resolve_in(rhs_scope, body) for (name, body) in obs_plan.defs
     ]
 
-    levels = _compile_fill_levels(
+    levels, const_blocks = _compile_fill_levels(
         form, split, mat_vars, layout, model, rhs_scope, products
     )
     oop_levels = _oop_fill_levels(form, levels)
@@ -797,7 +797,7 @@ function _build_compile_evaluator(
 
     sealed = _seal_fill_levels(form, levels, oop_levels, state_eqs, split, n_states, n_total)
     rhs = _compile_scalar_rhs(
-        form, state_eqs, sealed.acc_kernels, obs_defs, rhs_scope, forcing_epoch
+        form, state_eqs, sealed.acc_kernels, obs_defs, rhs_scope, forcing_epoch, const_blocks
     )
     tspan_default = _pick_tspan(tspan)
     if products !== nothing
@@ -952,7 +952,7 @@ function _compile_fill_levels(
         scope.array_var_info[name]
     )
     n_states = _n_states(layout)
-    return _LevelParts[
+    levels = _LevelParts[
         _compile_fill_level(
             lvl, cadence, fill, recurrence, split.resolved, scope, _n_total(layout);
             rhs_list_compiled = _rhs_list_compiled(form),
@@ -960,6 +960,15 @@ function _compile_fill_levels(
         )
             for (lvl, cadence) in plan
     ]
+    const_blocks = Set{Tuple{Int, Int}}()
+    for (names, cadence) in plan
+        cadence === :const || continue
+        for name in names
+            block = _vm_block(scope.var_map, name)
+            push!(const_blocks, (block.base, block.len))
+        end
+    end
+    return levels, const_blocks
 end
 
 # An out-of-place level is sealed as soon as the levels are compiled: its
@@ -1070,7 +1079,7 @@ end
 function _compile_scalar_rhs(
         form::_BuildForm, state_eqs::_CompiledEquations, acc_kernels::Vector{_AccKernel},
         obs_defs::Vector{Pair{String, ASTExpr}}, scope::_CompileScope,
-        forcing_epoch::_ForcingEpoch
+        forcing_epoch::_ForcingEpoch, const_blocks
     )
     var_map = scope.var_map
     rhs_list, prelude, cache, cse_diag = _cse_compile_scalar(
@@ -1081,7 +1090,7 @@ function _compile_scalar_rhs(
     xcse_diag = _share_invariants!(form, rhs_list, prelude, cache, acc_kernels)
     n_scalar_rhs = length(rhs_list)
     isempty(state_eqs.percell) || append!(rhs_list, state_eqs.percell)
-    const_slots, time_slots, dyn_slots = _classify_const_slots(prelude, cache)
+    const_slots, time_slots, dyn_slots = _classify_const_slots(prelude, cache, const_blocks)
     section = _scalar_section(
         form, rhs_list, n_scalar_rhs, prelude, cache, const_slots, time_slots,
         dyn_slots, acc_kernels, var_map
