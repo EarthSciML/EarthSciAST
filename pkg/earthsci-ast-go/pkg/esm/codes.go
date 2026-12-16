@@ -376,6 +376,10 @@ const (
 	CodePrecisionChoiceConflict = "precision_choice_conflict"
 	// CodeKeyPrecisionUnspecified: a variable with unspecified precision is used as a key (§11.3.3 P8).
 	CodeKeyPrecisionUnspecified = "key_precision_unspecified"
+	// CodeKeyPrecisionInsufficient: a binary32 key whose build-time values
+	// binary32 cannot all represent (§11.3.3 P8). Go does not evaluate, so it
+	// never raises it.
+	CodeKeyPrecisionInsufficient = "key_precision_insufficient"
 	// CodeOperatorParamUnread: a definition parameter its body never names, a
 	// validation warning (esm-spec §9.6.1, §9.6.6).
 	CodeOperatorParamUnread = "operator_param_unread"

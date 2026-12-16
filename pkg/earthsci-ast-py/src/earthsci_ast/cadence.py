@@ -89,6 +89,7 @@ The Python producer is :mod:`earthsci_ast.cli.cadence_adapter`; the golden is
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -123,8 +124,10 @@ __all__ = [
     "fold_identity",
     "fold_edge_enumeration",
     "fold_rank",
+    "fold_exp",
     "compute_fold",
     "canonical_serialize",
+    "fold_buffer_matches",
     "model_from_doc",
     "model_rhs_nodes",
     "MaterializationPoint",
@@ -663,6 +666,39 @@ def fold_rank(
     return list(range(len(distinct(_edge_keys(face_lo, face_hi, mode)))))
 
 
+def fold_exp(arr: Sequence[float]) -> list[float]:
+    """``exp`` of each element: a fold through an elementary function that is
+    not correctly rounded, so its bytes may differ by an ulp across bindings
+    and its golden carries a ``tolerance`` (§5.7.7(c))."""
+    return [math.exp(x) for x in arr]
+
+
+def _within(got: Any, want: Any, rtol: float, atol: float) -> bool:
+    if isinstance(want, list):
+        return (
+            isinstance(got, list)
+            and len(got) == len(want)
+            and all(_within(g, w, rtol, atol) for g, w in zip(got, want))
+        )
+    return not isinstance(got, list) and abs(got - want) <= atol + rtol * abs(want)
+
+
+def fold_buffer_matches(serialized: str, spec: Mapping[str, Any]) -> bool:
+    """Does a folded buffer's byte form match its golden entry? Byte for byte,
+    unless the entry carries a ``tolerance`` (``rtol``, ``atol``): then the two
+    parse to the same nesting with every number within ``atol + rtol * |golden|``
+    (§5.7.7(c))."""
+    tol = spec.get("tolerance")
+    if tol is None:
+        return serialized == spec["serialized"]
+    return _within(
+        json.loads(serialized),
+        json.loads(spec["serialized"]),
+        tol.get("rtol", 0.0),
+        tol.get("atol", 0.0),
+    )
+
+
 def compute_fold(label: str, spec: Mapping[str, Any], inputs: Mapping[str, Any]) -> list[Any]:
     """Dispatch a CONST-fold kernel by its declared ``fold`` kind, over the
     document-literal ``inputs``."""
@@ -677,6 +713,8 @@ def compute_fold(label: str, spec: Mapping[str, Any], inputs: Mapping[str, Any])
         )
     if kind == "rank":
         return fold_rank(inputs["face_lo"], inputs["face_hi"], inputs.get("skolem", "undirected"))
+    if kind == "exp":
+        return fold_exp(inputs[spec.get("array", label)])
     raise CadenceError(f"buffer {label!r}: unknown fold kind {kind!r}")
 
 

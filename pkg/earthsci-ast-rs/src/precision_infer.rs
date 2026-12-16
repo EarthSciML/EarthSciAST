@@ -88,7 +88,7 @@
 //! document that exists today — Float64 or Float32 — evaluates through the
 //! identical code path, bit for bit.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::compile_error::CompileError;
@@ -474,15 +474,138 @@ pub(crate) fn unspecified_keys(file: &crate::EsmFile) -> Vec<KeySite> {
     ) {
         return Vec::new();
     }
+    let (declarations, uses) = key_uses(file);
+    uses.into_iter()
+        .filter(|u| declarations.get(&u.variable).is_some_and(|d| d.unspecified))
+        .map(|u| KeySite {
+            message: format!(
+                "{} has unspecified precision in {} at {}",
+                u.variable, u.op, u.path
+            ),
+            path: u.path,
+        })
+        .collect()
+}
+
+/// Refuse a binary32 key whose build-time values binary32 cannot all represent
+/// (esm-spec §11.3.3 P8, `key_precision_insufficient`).
+///
+/// Reads the precision environment the caller armed
+/// ([`crate::precision::of_variable`]). A key's build-time values here are
+/// what `host` supplies for it (a caller parameter or array, which wins), else
+/// its declared inline `default`, else the literal of a `const` equation
+/// defining it. A key with none of these (a state) is outside the rule. Data a
+/// source supplies later is checked where it is rounded on ingress
+/// ([`crate::precision::refuse_inexact_key`]), against the binary32 key
+/// variables this returns, under their full and bare spellings.
+///
+/// # Errors
+///
+/// The first key binary32 cannot represent.
+pub(crate) fn insufficient_keys(
+    file: &crate::EsmFile,
+    host: impl Fn(&str) -> Option<Vec<f64>>,
+) -> Result<HashSet<String>, KeySite> {
+    let (declarations, uses) = key_uses(file);
+    let mut seen = HashSet::new();
+    for u in uses {
+        if !crate::precision::of_variable(&u.variable).is_f32() || seen.contains(&u.variable) {
+            continue;
+        }
+        seen.insert(u.variable.clone());
+        if let Some((_, bare)) = u.variable.rsplit_once('.') {
+            seen.insert(bare.to_string());
+        }
+        let Some(decl) = declarations.get(&u.variable) else {
+            continue;
+        };
+        let values = host(&u.variable).or_else(|| decl.literal_values());
+        let Some(bad) = values
+            .into_iter()
+            .flatten()
+            .find(|v| v.is_finite() && f64::from(*v as f32) != *v)
+        else {
+            continue;
+        };
+        return Err(KeySite {
+            message: format!(
+                "key_precision_insufficient: {} is binary32 and holds {bad}, which binary32 \
+                 cannot represent (it would round to {}), in {} at {}; declare it \
+                 \"Float64\" (esm-spec §11.3.3 P8)",
+                u.variable,
+                f64::from(bad as f32),
+                u.op,
+                u.path
+            ),
+            path: u.path,
+        });
+    }
+    Ok(seen)
+}
+
+/// What [`key_uses`] knows of one declared name.
+struct KeyDecl<'a> {
+    /// No `element_type` on the declaration.
+    unspecified: bool,
+    /// The declared inline `default`, if any.
+    default: Option<&'a crate::types::InlineValue>,
+    /// The right-hand side of the equation defining it, if any.
+    definition: Option<&'a Expr>,
+}
+
+impl KeyDecl<'_> {
+    /// The document's own build-time values: the inline `default`, else a
+    /// `const` definition's literal.
+    fn literal_values(&self) -> Option<Vec<f64>> {
+        if let Some(d) = self.default {
+            return d.to_dense().ok().map(|(_, v)| v);
+        }
+        let Some(Expr::Operator(node)) = self.definition else {
+            return None;
+        };
+        if node.op != "const" {
+            return None;
+        }
+        fn walk(v: &serde_json::Value, out: &mut Vec<f64>) {
+            match v {
+                serde_json::Value::Array(a) => a.iter().for_each(|x| walk(x, out)),
+                serde_json::Value::Number(n) => out.extend(n.as_f64()),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        walk(&node.value.as_ref()?.to_json(), &mut out);
+        Some(out)
+    }
+}
+
+/// One variable used directly as a key (see [`visit_keys`]).
+struct KeyUse {
+    variable: String,
+    path: String,
+    op: String,
+}
+
+/// Every declared name of `file` keyed by its full (component-path) name, and
+/// every direct use of one as a key.
+fn key_uses(file: &crate::EsmFile) -> (HashMap<String, KeyDecl<'_>>, Vec<KeyUse>) {
     let mut declarations = HashMap::new();
     let mut expressions = Vec::new();
     for (name, model) in file.models.iter().flatten() {
         let pointer = format!("/models/{}", name.replace('~', "~0").replace('/', "~1"));
         for component in component_tree(model, name, &pointer, TreeOrder::Declared) {
-            for (name, var) in &component.component.variables {
+            let model = component.component;
+            for (name, var) in &model.variables {
+                let definition = model.equations.iter().find_map(|eq| {
+                    matches!(&eq.lhs, Expr::Variable(v) if v == name).then_some(&eq.rhs)
+                });
                 declarations.insert(
                     format!("{}.{name}", component.path),
-                    var.element_type.is_none(),
+                    KeyDecl {
+                        unspecified: var.element_type.is_none(),
+                        default: var.default.as_ref(),
+                        definition,
+                    },
                 );
             }
             collect_equation_key_sites(
@@ -490,9 +613,9 @@ pub(crate) fn unspecified_keys(file: &crate::EsmFile) -> Vec<KeySite> {
                 &component.path,
                 &component.pointer,
                 "equations",
-                &component.component.equations,
+                &model.equations,
             );
-            if let Some(init) = &component.component.initialization_equations {
+            if let Some(init) = &model.initialization_equations {
                 collect_equation_key_sites(
                     &mut expressions,
                     &component.path,
@@ -511,7 +634,14 @@ pub(crate) fn unspecified_keys(file: &crate::EsmFile) -> Vec<KeySite> {
         for component in component_tree(system, name, &pointer, TreeOrder::Declared) {
             let system = component.component;
             for name in system.species.keys().chain(system.parameters.keys()) {
-                declarations.insert(format!("{}.{name}", component.path), true);
+                declarations.insert(
+                    format!("{}.{name}", component.path),
+                    KeyDecl {
+                        unspecified: true,
+                        default: None,
+                        definition: None,
+                    },
+                );
             }
             for (i, reaction) in system.reactions.iter().enumerate() {
                 expressions.push((
@@ -531,22 +661,25 @@ pub(crate) fn unspecified_keys(file: &crate::EsmFile) -> Vec<KeySite> {
             }
         }
     }
-    let mut sites = Vec::new();
+    let mut uses = Vec::new();
     for (scope, path, expr) in expressions {
         visit_keys(expr, &mut Vec::new(), &mut |key, op| {
             let local = format!("{scope}.{key}");
-            let resolved = declarations
-                .get_key_value(&local)
-                .or_else(|| declarations.get_key_value(key));
-            if let Some((variable, true)) = resolved {
-                sites.push(KeySite {
-                    path: path.clone(),
-                    message: format!("{variable} has unspecified precision in {op} at {path}"),
-                });
-            }
+            let variable = if declarations.contains_key(&local) {
+                local
+            } else if declarations.contains_key(key) {
+                key.to_string()
+            } else {
+                return;
+            };
+            uses.push(KeyUse {
+                variable,
+                path: path.clone(),
+                op: op.to_string(),
+            });
         });
     }
-    sites
+    (declarations, uses)
 }
 
 fn collect_equation_key_sites<'a>(

@@ -348,6 +348,11 @@ MOUNT_FORM_UNSUPPORTED = "mount_form_unsupported"
 ELEMENT_TYPE_UNCARRIED = "element_type_uncarried"
 PRECISION_CHOICE_CONFLICT = "precision_choice_conflict"
 KEY_PRECISION_UNSPECIFIED = "key_precision_unspecified"
+# A binary32 equality or join key whose build-time values binary32 cannot all
+# represent (esm-spec §11.3.3 P8). This binding refuses binary32 evaluation with
+# `float32_unsupported` first, so it never raises it; the constant exists
+# because the code table is cross-language uniform.
+KEY_PRECISION_INSUFFICIENT = "key_precision_insufficient"
 # A warning: a parameter of a match-less definition that its body never names
 # (esm-spec §9.6.1 "A parameter the body never names"), so its binding is dead.
 OPERATOR_PARAM_UNREAD = "operator_param_unread"
@@ -686,6 +691,13 @@ UNDEFINED_INDEX_SET = "undefined_index_set"
 JOIN_KEY_INVALID_TYPE = "join_key_invalid_type"
 JOIN_SYMS_UNKNOWN_SYMBOL = "join_syms_unknown_symbol"
 JOIN_SIDE_AMBIGUOUS = "join_side_ambiguous"
+# A declared data column used as a `join.on` key holds a non-integral or
+# non-finite value (CONFORMANCE_SPEC §5.5.8), refused at build.
+FLOAT_JOIN_KEY = "float_join_key"
+# The projection-pushdown desugar met a cell-axis array read at a computed cell
+# position, which the compact derived axis cannot re-point (CONFORMANCE_SPEC
+# §5.5.7).
+PUSHDOWN_COMPUTED_CELL_POSITION = "pushdown_computed_cell_position"
 #: A unit-analysis finding that is neither a dimensional mismatch nor an
 #: unparseable unit.
 ANALYSIS = "analysis"

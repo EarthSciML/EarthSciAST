@@ -128,6 +128,9 @@ const ERROR_CODES = (
     INVALID_REFERENCE_SYNTAX = "invalid_reference_syntax",
     INVALID_STOICHIOMETRY = "invalid_stoichiometry",
     JOIN_KEY_INVALID_TYPE = "join_key_invalid_type",
+    # CONFORMANCE_SPEC §5.5.8: a declared data key column holds a value that is
+    # not a finite integer; refused at build.
+    FLOAT_JOIN_KEY = "float_join_key",
     JOIN_SIDE_AMBIGUOUS = "join_side_ambiguous",
     JOIN_SYMS_UNKNOWN_SYMBOL = "join_syms_unknown_symbol",
     NULL_REACTION = "null_reaction",
@@ -262,6 +265,9 @@ const ERROR_CODES = (
     # site, so the call-site-only rewrite cannot reach it (esm-spec §9.6.4
     # Option B / CONFORMANCE_SPEC §5.5.7).
     OPERATOR_BODY_REFERENCES_PUSHDOWN_REWRITTEN_VARIABLE = "operator_body_references_pushdown_rewritten_variable",
+    # CONFORMANCE_SPEC §5.5.7: a binning body reads a cell-axis array at a
+    # computed cell position, which the compact derived axis cannot re-point.
+    PUSHDOWN_COMPUTED_CELL_POSITION = "pushdown_computed_cell_position",
 
     # ── Document-scoped solver hints (esm-spec §2.2; solver.jl). ─────────
     SOLVER_VERSION_TOO_OLD = "solver_version_too_old",
@@ -377,6 +383,10 @@ const ERROR_CODES = (
     ELEMENT_TYPE_UNCARRIED = "element_type_uncarried",
     PRECISION_CHOICE_CONFLICT = "precision_choice_conflict",
     KEY_PRECISION_UNSPECIFIED = "key_precision_unspecified",
+    # esm-spec §11.3.3 P8: a binary32 key whose build-time values binary32
+    # cannot all represent. Julia refuses binary32 evaluation outright
+    # (`float32_unsupported`), so it never raises it.
+    KEY_PRECISION_INSUFFICIENT = "key_precision_insufficient",
     # A definition parameter its body never names (esm-spec §9.6.1): a
     # validation warning, never an error.
     OPERATOR_PARAM_UNREAD = "operator_param_unread",
@@ -654,7 +664,6 @@ const _LOCAL_ERROR_CODES = (
     "E_TREEWALK_INTEGRAL_NO_INTVAR",
     "E_TREEWALK_INTERNAL",
     "E_TREEWALK_JOIN_AMBIGUOUS_KEY",
-    "E_TREEWALK_JOIN_FLOAT_KEY",
     "E_TREEWALK_JOIN_KEY_KIND",
     "E_TREEWALK_JOIN_KEY_TYPE",
     "E_TREEWALK_JOIN_NULL_KEY",

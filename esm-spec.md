@@ -6026,6 +6026,7 @@ Bindings MUST emit the following stable diagnostic codes (cross-language uniform
 | `data_source_merge_conflict` | Two mounts contribute the same `data_sources` name to one mounting document with entries that are not identical after `url_substitutions` and §8.2.1 resolution, and the mounting document does not declare that name itself (§4.7 "A mounted document's data sources"). The message names the source and both edges. |
 | `precision_choice_conflict` | An external working precision request mixes precisions within an operator or equation or has no eligible variable to affect (§11.3.3 P4). |
 | `key_precision_unspecified` | An unspecified variable is used directly as an equality or join key (§11.3.3 P8). Refuse a binary32 evaluation request and warn during validation. |
+| `key_precision_insufficient` | A binary32 variable used directly as an equality or join key holds a build-time value binary32 cannot represent exactly (§11.3.3 P8). Refused at build, naming the variable and the value. |
 | `tolerance_below_working_precision` | The resolved relative tolerance is below 2⁻²² for a Float32 state (§11.3.2), or for binary32 state storage chosen by an external consumer (§11.3.3 P7). The diagnostic identifies the source of the tolerance; for an external choice it also names the request. |
 | `element_type_uncarried` | A declared working precision reaches a construct that cannot carry it (§4.7 "Working precision crosses a mount", §11.3.1). At load: a mounted document whose `domain.element_type` must be written onto its component (it differs from the mounting document's effective precision) where the component is, or carries, a reaction system, whose species and parameters have no per-variable `element_type`. At build: an evaluator that cannot carry a declared `element_type` at some construct. MUST name the edge or construct. Refusing is REQUIRED: evaluating the construct in another precision is the silent change of precision §11.3.1 forbids. |
 | `mount_form_unsupported` | A §4.7 `{ref}` mount appears at a mount form this binding does not implement — no current binding leaves a §4.7 mount form unimplemented, so none raises it today (§4.7 "Two mount forms, one mechanism"). Refusing is REQUIRED, at the entry's pointer (for example `/reaction_systems/<k>`): loading the entry as an empty or unresolved component would be silently wrong. Distinct from `subsystem_index_set_rename_unsupported_mount_form`, which refuses one field at a form the binding does mount. |
@@ -7333,8 +7334,10 @@ precision of THAT variable and of the arithmetic over it, overriding
 document-wide precision cannot express. Binary32 represents every integer only
 up to 2²⁴ = 16 777 216, and a relational model's keys are routinely far above
 it: a ten-digit category code is ≈ 2.26 × 10⁹, 135× beyond, so under a document-wide
-`"Float32"` `2265007010` and `2265007015` both become `2265007104` and a
-`join.on` over them merges two unrelated rows. The reference implementations
+`"Float32"` `2265007010` and `2265007015` would both round to `2265007104`, and a
+`join.on` over them would merge two unrelated rows. A binary32 key whose
+build-time values binary32 cannot all represent is therefore refused rather
+than narrowed (§11.3.3 P8, `key_precision_insufficient`). The reference implementations
 such models port are `real*4` in their floating-point QUANTITIES while their
 keys stay `INTEGER` — declaring the key columns `"Float64"` while the quantities
 follow the document is how a document says that.
@@ -7451,7 +7454,16 @@ wire spelling for unspecified precision and survives load and emit.
    warn about unspecified variables in these positions in any run, on the
    validation result's non-unit `warnings` list. A
    comparison between declared binary64 keys can supply its exact flag to
-   binary32 arithmetic under §11.3.1.
+   binary32 arithmetic under §11.3.1. A consumer MUST also refuse, at build,
+   a variable whose precision is binary32 (declared, or the document's
+   `"Float32"`) used directly in the same positions when its build-time values
+   are not all exactly representable in binary32, with
+   `key_precision_insufficient` naming the variable (the key column) and a value
+   binary32 cannot hold. Narrowing such a key would merge distinct keys
+   silently (§11.3.1). Build-time values are those the build reads: inline
+   data, parameter values and overrides, `const` definitions, and caller- or
+   source-supplied data; a variable without them (a state) is outside this
+   rule.
 9. **P9.** Every result produced by a consumer acting on a run configuration,
    including trajectories, output files, observed reads and inline-test
    verdicts, MUST carry the precision record below.

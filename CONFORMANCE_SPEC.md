@@ -627,9 +627,12 @@ on hash-table iteration order or a language-native hash value.
    collation. (For valid UTF-8 the two orders coincide; e.g. `"B"` (U+0042) <
    `"Z"` (U+005A) < `"a"` (U+0061) — a case-insensitive locale would interleave
    them, which is forbidden.) **Floats are forbidden in keys** — keep keys
-   integer / categorical IDs. If a float is genuinely unavoidable it MUST be
-   normalized (`-0.0`→`0.0`, `NaN` rejected) via the existing `canonicalize`
-   float formatting before comparison, never compared as a raw native float.
+   integer / categorical IDs. The one exception is a computed `join.on` key
+   column (§5.5.8), which compares by exact IEEE-754 binary64 `==` (`+0`
+   equals `-0`, `NaN` equals nothing) within the cross-binding limit §5.5.8
+   states; a declared data key column that is not exactly integral is
+   refused (`float_join_key`, §5.5.8). A key MUST NOT be compared through its
+   formatted text.
 
 2. **`distinct`** = sort by the total order, then drop **adjacent** duplicates.
    The output order **is** the sorted order. It MUST NOT be first-seen /
@@ -1294,8 +1297,10 @@ Two reads are deliberately NOT gathered, and MUST NOT be:
 A cell-axis array read at a COMPUTED cell position — `index(F, c + 1)`, or any
 subscript that mentions the cell symbol without being it — cannot be re-pointed:
 the compact axis is a renumbering, and no arithmetic on a support position
-survives it. A binding MUST reject such a document with a hard error naming the
-array and the subscript. Declining silently is not permitted, and neither is
+survives it. A binding MUST reject such a document with a hard error,
+`pushdown_computed_cell_position` (§7.1), naming the array and the subscript
+(fixture: `tests/conformance/pushdown/fixtures/pushdown_computed_cell_position.esm`,
+whose manifest entry carries `"error"`). Declining silently is not permitted, and neither is
 emitting the rewrite anyway: the first hides an ungated whole-array fetch, the
 second produces wrong numbers.
 
@@ -1671,37 +1676,45 @@ is built (`join.rs::equality_predicate` →
 `precision_infer::mark_exact_key_comparison`), which is unconditional and does
 not depend on the annotation pass having run.
 
-A binding that implements the same lowering MUST check the same thing, and a
-binding that evaluates the whole document in one precision only is conforming
-here exactly when that precision separates its key values.
+A binding that lowers `join.on` to a predicate MUST evaluate that predicate
+exactly over the key values, whatever precision context it is built in. A key
+binary32 cannot represent is refused before evaluation (esm-spec §11.3.3 P8,
+`key_precision_insufficient`).
 
-**Float keys stay forbidden in declared data.** A DECLARED data column — data
-supplied to the build: an ingested column, a caller-provided factor, a shaped
-parameter carrying inline data, or a `const`-defined unknown — reaching a
-binding as floating-point storage is admissible **only** where every value is
-exactly integral, and is then an integer ID column. Anything else is a float key, whose equality is not portable
-across bindings (§5.5.1 rule 1): a binding MUST NOT treat it as a key. Rejecting
-the document with a named error is the recommended behaviour and is what the
-Python reference does. The Rust reference instead declines the GATE and lets the
-lowered equality predicate compute float equality on the same values — the
-arithmetic the (already out-of-contract) document asked for, rather than a
-silently different answer. Either is conforming; a document that can tell them
-apart is outside the contract by construction.
+**A non-integral declared key is refused (normative).** A DECLARED data column
+— data supplied to the build: an ingested column, a caller-provided factor, a
+shaped parameter carrying inline data, or a `const`-defined unknown — reaching
+a binding as floating-point storage is admissible **only** where every value it
+holds at a position the node's range reads is finite and exactly integral, and
+is then an integer ID column. Anything else is a float key, whose equality is
+not portable across bindings (§5.5.1 rule 1). A binding MUST reject such a
+document at build with `float_join_key` (§7.1), naming the column, the position
+and the value. Declining the gate and letting the lowered predicate compare the
+floats is not conforming: it answers a document every other binding refuses.
+Cross-binding conformance: `tests/conformance/join_keys/` (README there).
 
 **A computed key column compares by exact numeric equality (normative).** The
 integral-only rule above is about DATA, whose float storage may be an
 accident of a file format. It does not apply to a const-cadence computed
 observed used as a key column (the fourth case of the build-time-constant list
-above): its values are what the document's own arithmetic produced, the same in
-every binding, so a binding MUST admit it as a key whatever its values and
-compare them by exact IEEE-754 binary64 equality — the `==` the lowered
-equality predicate computes. A value matches exactly the values equal to it:
+above): its values are what the document's own arithmetic produced, so a
+binding MUST admit it as a key whatever its values and compare them by exact
+IEEE-754 binary64 equality — the `==` the lowered equality predicate computes. A value matches exactly the values equal to it:
 a non-integral value matches only an identical one, `+Inf` matches only `+Inf`
 (and `-Inf` only `-Inf`), `+0` and `-0` match each other, and `NaN` matches
 nothing. Such a value is neither an error nor a reason to decline the gate; the
 gate still drives over it. The motivating case is a relational port's
 `min` over a filtered set that admits no rows, which is `+Inf` (the `min`
 identity, §5.6.1) and must simply match no row of the other side.
+
+**The limit of that agreement.** A computed column holds the same values in
+every binding when its arithmetic is built only from integer operations,
+gathers and correctly rounded operations (`+ - * /`, `sqrt`, comparisons,
+`min`/`max`, `floor`/`ceil`). A key computed through any other elementary
+function (`exp`, `log`, `sin`, …) may differ in the last ulp from one binding to
+another (§5.18.1), so `round(1e6 * sin(x))` or `exp(log(k))` can match a row in
+one binding and miss it in another. Each binding still compares its own values
+exactly; which rows such a key matches is outside the cross-binding contract.
 
 ### 5.6 Closed Semiring Registry (normative)
 
@@ -2104,14 +2117,24 @@ tree and per-event handler), and (c) the **byte-identical `CONST`-folded
 buffers** (ties to §5.5 — the same canonical-JSON discipline). The §5.2
 tolerances do not apply.
 
-Three fixtures under `tests/valid/cadence/`, each carrying an `expect_cadence`
-assertion on every meaningful node, fix the contract:
+Byte identity in (c) applies to a fold built only from integer operations,
+gathers and correctly rounded operations (`+ - * /`, `sqrt`, comparisons,
+`min`/`max`, `floor`/`ceil`), whose result is the same bits in every binding. A
+fold that passes through any other elementary function (`exp`, `log`, `sin`, …)
+is compared under the §5.9 numeric tolerance instead, because a binding's libm
+may round it differently in the last ulp (§5.18.1); its manifest entry carries
+that tolerance (`tolerance`, with `rtol` and `atol`). (a) and (b) stay exact for
+every node.
+
+These fixtures under `tests/valid/cadence/`, among others, each carrying an
+`expect_cadence` assertion on every meaningful node, fix the contract:
 
 | Fixture | Profile | Exercises |
 |---|---|---|
 | `mixed_stencil.esm` | all three classes, both thresholds | the gather split `index(u, index(nbr,i,k))`; `CONST` topology fold (`nbr_idx`, `coeff`) + `DISCRETE` per-event materialization (`Kdiff`) + `CONTINUOUS` hot contraction |
 | `pure_topology.esm` | all `CONST`, **empty hot tree** | the edge-enumeration FAQ folds entirely into the artifact — nothing per-step (reuses the §5.5 `edge_enumeration` golden) |
 | `pure_pointwise.esm` | all `CONTINUOUS`, **empty handler**, no materialization | the analytic continuous-`t` forcing `sin(omega·t)` stays `CONTINUOUS`; `CONST` scalars inline as literals, not buffers |
+| `const_exp_fold.esm` | `CONST` fold through `exp` + `CONTINUOUS` hot path | a `CONST` buffer computed through `exp`, compared under its manifest `tolerance` rather than byte for byte (the elementary-function case above) |
 
 The golden lives in `tests/conformance/cadence/manifest.json` (per fixture: the
 class summary, the materialization-point set, and the `CONST`-fold inputs +
@@ -3063,9 +3086,18 @@ What must round:
 What must NOT round: **index expressions' integer semantics**. Loop-index
 bindings and axis ramps are exact integers used as subscripts. Because the
 expression language has no integer type they share the value kernels, so index
-*arithmetic* is exact only while every index stays below `2^24`; a binding MUST
-reject a declared index-set extent above that rather than let a subscript round
-silently.
+*arithmetic* is exact only while every value it produces stays within `2^24` in
+magnitude. Under `"Float32"`, a binding MUST therefore refuse
+(`float32_unsupported`, naming the expression) any index expression — an
+`index` subscript, or any of its subexpressions — whose range, computed
+statically by interval arithmetic over the loop ranges known at build, exceeds
+`2^24` in magnitude, rather than let a subscript round silently. A declared
+index-set extent above `2^24` is the simplest such case and is refused the same
+way, naming the index set. A subscript whose range depends on a value not known
+at build (a state, a parameter) is not bounded by this rule. Example: the flat
+offset `index(F, layer * 200000 + c)` over `layer ∈ 1..100`, `c ∈ 1..200000`
+has every extent far below `2^24` and is refused (its range reaches
+20 200 000); fixture `f32_flat_offset_subscript.esm` (§5.18.4).
 
 Elementary functions (`exp`, `log`, `sqrt`, `sin`, …) are evaluated by the
 **binary32** entry points, not by the binary64 function rounded afterwards. The
@@ -3234,6 +3266,14 @@ tolerance for a sharper reason than the one-ulp case:
 inside** the default 1 × 10⁻⁶ relative tolerance, so a tolerance-based assertion
 cannot see this class of corruption at all. A key set must be compared exactly.
 
+Two more documents in the same directory MUST NOT build:
+`f32_key_not_representable.esm`, a `"Float32"` document whose binary32 `==`
+key operands hold `2265007010` and `2265007015` (five apart, one binary32
+value), refused with `key_precision_insufficient` naming the key (esm-spec
+§11.3.3 P8); and `f32_flat_offset_subscript.esm`, whose flat-offset subscript over small
+extents reaches past `2^24`, refused with `float32_unsupported` naming the
+expression (§5.18.1).
+
 `bindings_required` is `["rust"]` today. Julia and Python refuse a build that
 needs binary32 evaluation (`float32_unsupported`, §5.18.2b point 3); Go and
 TypeScript do not evaluate but carry and re-emit the field (§5.18.2b point 1).
@@ -3280,7 +3320,9 @@ witness at zero tolerance. A request introducing a mix or reaching only
 declared variables fails with `precision_choice_conflict`. An unspecified
 variable used as an equality or join key fails with
 `key_precision_unspecified`, and every binding's `validate` reports it as a
-`warnings` entry (never on `unit_warnings`) for any run: the shared fixture is
+`warnings` entry (never on `unit_warnings`) for any run (a binary32 key whose
+build-time values binary32 cannot all represent is refused at build with
+`key_precision_insufficient`, esm-spec §11.3.3 P8): the shared fixture is
 `tests/conformance/precision_source/key_comparison.esm`, its expectations in
 `expected.json` beside it. With both keys declared binary64, their exact
 comparison may feed the binary32 group. Consumer-level tolerance, conversions
@@ -8151,6 +8193,8 @@ ever emitted it, and the code had zero real coverage.
 | `variable_bounds_version_too_old` | Structural | A file declaring `esm` below 2.1.0 carries `lb` or `ub` on a variable (esm-spec §6.3.2). Rejected at load, before schema validation, at the first such field; each file is held to its own declared version. Fixture: `tests/invalid/variable_bounds_version_too_old.esm`. |
 | `special_function_version_too_old` | Structural | A file declaring `esm` below 2.6.0 has an expression node whose `op` is `gamma`, `loggamma`, `erf` or `erfc` (esm-spec §4.2 "Version gate"). Rejected at load, at the first such node in pre-order; each file is held to its own declared version, and saving raises the version to 2.6.0. Fixture: `tests/invalid/special_function_version_too_old.esm` (`resolver_only`). |
 | `enum_duplicate_value` | Load | Two symbols of ONE `enums` entry map to the same integer (esm-spec §9.3, §5.26.5). Raised on the block itself, whether or not an `enum` op names either symbol; `0` is a value like any other. Values MAY coincide across different enums. Hard error in every binding. Fixtures: `tests/invalid/enum_duplicate_value.esm`, `tests/invalid/enum_duplicate_zero_value.esm` (`resolver_only`). |
+| `float_join_key` | Build | A DECLARED data column used as a `join.on` key (an ingested column, a caller-provided factor, a shaped parameter carrying inline data, or a `const`-defined unknown) holds a value that is not finite and exactly integral at a position the node's range reads (§5.5.8, §5.5.1 rule 1). Raised at build by every evaluating binding, naming the column, the position and the value; never a declined gate. A computed key column is exempt (§5.5.8). Fixtures: `tests/conformance/join_keys/`. |
+| `pushdown_computed_cell_position` | Build | The projection-pushdown desugar found a binning `faq` that reads a cell-axis array at a computed cell position (`index(F, c + 1)`, or any subscript that mentions the cell symbol without being it), which the compact derived axis cannot re-point (§5.5.7). Hard error naming the array and the subscript. Fixture: `tests/conformance/pushdown/fixtures/pushdown_computed_cell_position.esm`. |
 | `E_NO_DAE_SUPPORT` | DAE | A model's equations contain algebraic equations alongside differential ones, and DAE support is disabled in the binding (RFC §12). The error message must name at least one algebraic-equation path and the enabling knob. |
 | `E_TREEWALK_RECUR_UNAVAILABLE` | Runtime | A causal self-read (esm-spec §4.3.1.1) named a position outside the recurrence axis, or a cell the sweep has not published yet. Fail-closed: never the §5.5.5 zero ghost, and never a bare NaN (a `max(x, 0)` in the body would launder one). See §5.19.4. |
 | `E_TREEWALK_UNBOUND_NAME` | Runtime | An expression referenced a name bound in NO resolution scope — not the independent variable, a loop binder, a state, an observed, a parameter or a forcing channel. Fail-closed: never a NaN sentinel, which `max(x, floor)` or any comparison launders by DROPPING the operand rather than propagating it. The general case of the previous row. See §5.23. |

@@ -239,6 +239,7 @@ const GROUPS = [
         "cadence_test.jl",
         "value_invention_frontdoor_test.jl",
         "value_invention_materialize_conformance_test.jl",
+        "join_keys_conformance_test.jl",
     ],
     :conformance => [
         "faq_conformance_test.jl",

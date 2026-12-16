@@ -1212,6 +1212,10 @@ fn resolve_for_compile(
                 crate::precision::check_index_set_extent(name, size)?;
             }
         }
+        // A compound subscript over small extents can still reach past
+        // 2^24 (a flat offset `layer * N + c`), so each one's range is bounded
+        // too (CONFORMANCE_SPEC §5.18.1).
+        crate::precision::check_subscript_ranges(&model.equations, &index_sets)?;
     }
     // Build-time value invention for every derived index set (a
     // `distinct` producer, RFC §6.1): the producer's member count sizes a

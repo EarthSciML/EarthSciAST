@@ -28,6 +28,7 @@ from earthsci_ast.cadence import (
     canonical_serialize,
     classify,
     compute_fold,
+    fold_buffer_matches,
     fold_edge_enumeration,
     model_from_doc,
     partition,
@@ -96,7 +97,7 @@ def test_const_fold_buffers_byte_identical(fixture):
     inputs = const_fold.get("inputs", {})
     for label, spec in (const_fold.get("expected") or {}).items():
         produced = canonical_serialize(compute_fold(label, spec, inputs))
-        assert produced == spec["serialized"], f"{fixture['id']}/{label}"
+        assert fold_buffer_matches(produced, spec), f"{fixture['id']}/{label}: {produced}"
 
 
 @pytest.mark.parametrize("fixture", _fixtures(), ids=_ids)
@@ -183,7 +184,7 @@ def test_adapter_matches_golden_manifest():
 
         exp = (fixture.get("const_fold") or {}).get("expected", {})
         for label, spec in exp.items():
-            assert produced["const_fold_buffers"][label] == spec["serialized"], (
+            assert fold_buffer_matches(produced["const_fold_buffers"][label], spec), (
                 f"{fixture['id']}/{label}"
             )
 

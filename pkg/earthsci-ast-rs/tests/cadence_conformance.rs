@@ -9,7 +9,7 @@
 //! byte-identical CONST-folded buffers.
 
 use earthsci_ast::extension::cadence::model_with_loaders;
-use earthsci_ast::{compute_fold, partition_model};
+use earthsci_ast::{compute_fold, fold_buffer_matches, partition_model};
 use serde_json::{Value, json};
 
 use crate::common;
@@ -84,17 +84,18 @@ fn rust_partition_matches_golden() {
             );
         }
 
-        // (c) CONST-folded buffers serialise byte-for-byte to the golden.
+        // (c) CONST-folded buffers serialise byte-for-byte to the golden, or within
+        // the entry's `tolerance`.
         if let Some(cf) = fx.get("const_fold") {
             let inputs = cf.get("inputs").cloned().unwrap_or_else(|| json!({}));
             if let Some(expected) = cf.get("expected").and_then(|v| v.as_object()) {
                 for (label, spec) in expected {
                     let got = compute_fold(label, spec, &inputs)
                         .unwrap_or_else(|e| panic!("[{id}] fold {label}: {e}"));
-                    assert_eq!(
-                        got,
-                        spec["serialized"].as_str().expect("golden serialized"),
-                        "[{id}] CONST-fold buffer {label:?}"
+                    assert!(
+                        fold_buffer_matches(&got, spec),
+                        "[{id}] CONST-fold buffer {label:?}: got {got}, golden {}",
+                        spec["serialized"]
                     );
                 }
             }

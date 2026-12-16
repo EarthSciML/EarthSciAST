@@ -87,6 +87,22 @@ fn pushdown_goldens_match_and_rewrite_is_idempotent_and_pure() {
         let input = common::read_json(&input_path);
         let input_snapshot = input.clone();
 
+        if let Some(code) = fx.get("error").and_then(Value::as_str) {
+            // A refusal fixture: the rewrite raises under the manifest's code
+            // and names the offending array (CONFORMANCE_SPEC §5.5.7).
+            let err = desugar_pushdown(&input, model_name)
+                .err()
+                .unwrap_or_else(|| panic!("{id}: the rewrite must refuse this document"))
+                .to_string();
+            assert!(err.contains(code), "{id}: refusal lacks `{code}`: {err}");
+            let names = fx["names"].as_str().unwrap();
+            assert!(
+                err.contains(names),
+                "{id}: refusal does not name `{names}`: {err}"
+            );
+            assert_eq!(input, input_snapshot, "{id}: the input was mutated");
+            continue;
+        }
         let out = desugar_pushdown(&input, model_name).unwrap_or_else(|e| panic!("{id}: {e}"));
         if fires {
             let mut golden =

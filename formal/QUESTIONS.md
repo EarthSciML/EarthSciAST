@@ -110,7 +110,7 @@ with a pending question among its own clauses.
 - Phase: 2
 - Found by: inventory
 - Problem: It says normalization happens 'via the canonicalize float formatting' before comparison but not whether the comparison is then numeric or on the formatted string; a lexicographic comparison of formatted numbers is not numeric order ("10" < "9"), so the total order on float keys is unspecified.
-- Ruling: Editorial, deferred (2026-12-16): rule 1's "normalized via `canonicalize` formatting" escape hatch is stale. Its only remaining user is the §5.5.8 computed join key, which compares by binary64 `==` and is never ordered observably, so the numeric-versus-string question has no observable consequence. The rewording edits the same §5.5.1 rule 1 sentence that the Q-35 ruling changes, so it lands with Q-35 in the follow-up PR, not here.
+- Ruling: Editorial, deferred (2026-12-16): rule 1's "normalized via `canonicalize` formatting" escape hatch is stale. Its only remaining user is the §5.5.8 computed join key, which compares by binary64 `==` and is never ordered observably, so the numeric-versus-string question has no observable consequence. DONE in the join-key rulings PR: §5.5.1 rule 1 now says a computed key compares by exact binary64 `==` and a declared non-integral key is refused, pointing to §5.5.8.
 
 ## Q-15 CONFORMANCE_SPEC.md §5.5.1: join oplus assoc comm
 - Clauses: `conf.5.5.1.join-oplus-assoc-comm`
@@ -243,7 +243,7 @@ with a pending question among its own clauses.
 - Phase: 3
 - Found by: inventory
 - Problem: Unlike the neighbouring rejections, no diagnostic code is assigned, so the cross-binding verdict can be pinned only as 'some error', not by code.
-- Ruling: Editorial, deferred (2026-12-16): Julia, Python and Rust all raise a hard error with the same "COMPUTED cell position" message; only a code is missing. Naming one (for example `pushdown_computed_cell_position`) changes what every implementing binding emits, so the code, the §7.1 row and a `tests/conformance/pushdown/` rejection fixture land in the follow-up PR.
+- Ruling: Editorial, deferred (2026-12-16): Julia, Python and Rust all raise a hard error with the same "COMPUTED cell position" message; only a code is missing. DONE in the join-key rulings PR: `pushdown_computed_cell_position` in §7.1 and §5.5.7, emitted by Julia, Python and Rust, pinned by `tests/conformance/pushdown/fixtures/pushdown_computed_cell_position.esm`.
 
 ## Q-34 CONFORMANCE_SPEC.md §5.5.7: pushdown identity idempotent pure
 - Clauses: `conf.5.5.7.pushdown-identity-idempotent-pure`
@@ -257,14 +257,14 @@ with a pending question among its own clauses.
 - Phase: 3
 - Found by: inventory
 - Problem: Contradicts §5.5.1 rule 1 (floats forbidden in keys; NaN rejected; -0.0 normalized), and justifies itself by claiming the values are 'the same in every binding', which is false for computed values that pass through elementary functions (§5.9.2 and §5.18.1 both say libm results differ in the last ulp across bindings).
-- Ruling: Ruled 2026-12-16: keep exact binary64 `==` for computed keys, and state the limit: a key computed through a function that is not correctly rounded is outside the cross-binding guarantee. §5.5.1 rule 1 is fixed together with Q-14. Confirm that Python admits computed non-integral keys. Spec text, binding changes and fixtures land together in a follow-up PR.
+- Ruling: Ruled 2026-12-16: keep exact binary64 `==` for computed keys, and state the limit: a key computed through a function that is not correctly rounded is outside the cross-binding guarantee. §5.5.1 rule 1 is fixed together with Q-14. Confirm that Python admits computed non-integral keys. DONE in the join-key rulings PR: §5.5.8 states the limit of agreement; Python now admits computed non-integral keys (it refused them), pinned by `tests/conformance/join_keys/`.
 
 ## Q-36 CONFORMANCE_SPEC.md §5.5.8: float data not key
 - Clauses: `conf.5.5.8.float-data-not-key`
 - Phase: 3
 - Found by: inventory
 - Problem: The text then says declining the gate while the lowered predicate computes float equality is also conforming and that 'a document that can tell them apart is outside the contract', so the MUST NOT constrains no observable result and cannot be stated as a property.
-- Ruling: Ruled 2026-12-16: a declared non-integral data key is REJECTED with a named code in §7.1 (for example `float_join_key`); Rust changes from declining the gate to refusing; one shared fixture. Spec text, binding changes and fixtures land together in a follow-up PR.
+- Ruling: Ruled 2026-12-16: a declared non-integral data key is REJECTED with a named code in §7.1 (for example `float_join_key`); Rust changes from declining the gate to refusing; one shared fixture. DONE in the join-key rulings PR: `float_join_key` in §7.1, raised by Julia, Python, Rust and Lean; Rust refuses instead of declining the gate; shared fixtures in `tests/conformance/join_keys/`.
 
 ## Q-37 CONFORMANCE_SPEC.md §5.5.8: on fallback same answer
 - Clauses: `conf.5.5.8.on-fallback-same-answer`
@@ -447,7 +447,7 @@ with a pending question among its own clauses.
 - Phase: 5
 - Found by: inventory
 - Problem: Requiring byte-identical CONST-folded buffers across bindings is unachievable when a folded buffer passes through elementary functions, whose results §5.9.2 and §5.18.1 acknowledge differ in the last ulp between language math libraries.
-- Ruling: Ruled 2026-12-16: byte identity is required for const folds built only from integer operations, gathers and correctly rounded operations (`+ - * /`, `sqrt`, comparisons, `min`/`max`, `floor`/`ceil`); a fold through any other elementary function is compared under the §5.9 tolerance. An optional fixture puts `exp` in a const fold. Spec text, binding changes and fixtures land together in a follow-up PR.
+- Ruling: Ruled 2026-12-16: byte identity is required for const folds built only from integer operations, gathers and correctly rounded operations (`+ - * /`, `sqrt`, comparisons, `min`/`max`, `floor`/`ceil`); a fold through any other elementary function is compared under the §5.9 tolerance. An optional fixture puts `exp` in a const fold. DONE in the join-key rulings PR: §5.7.7(c) scopes byte identity; `tests/valid/cadence/const_exp_fold.esm` with a `tolerance` manifest entry, compared numerically by the runner and the Julia, Python and Rust cadence tests.
 
 ## Q-62 esm-spec.md §10.4: transform references from
 - Clauses: `spec.10.4.transform-references-from`
@@ -594,7 +594,7 @@ with a pending question among its own clauses.
 - Phase: 7
 - Found by: inventory
 - Problem: Rejecting extents above 2^24 does not ensure index arithmetic stays exact: a flat-offset subscript such as layer · N_C + c (used in §5.5.7) can exceed 2^24 with every extent below it; and the sentence is unconditional, so it reads as also rejecting such extents in Float64 documents.
-- Ruling: Ruled 2026-12-16: under Float32, refuse (`float32_unsupported`, naming the expression) any index expression whose build-time interval range reaches 2^24; keep the extent cap as the simplest case; the sentence gains "Under `"Float32"`". Rust gets a range pass and one fixture. Spec text, binding changes and fixtures land together in a follow-up PR.
+- Ruling: Ruled 2026-12-16: under Float32, refuse (`float32_unsupported`, naming the expression) any index expression whose build-time interval range reaches 2^24; keep the extent cap as the simplest case; the sentence gains "Under `"Float32"`". Rust gets a range pass and one fixture. DONE in the join-key rulings PR: §5.18.1 rewritten; Rust bounds every `index` subscript by interval arithmetic under Float32, pinned by `f32_flat_offset_subscript.esm`.
 
 ## Q-83 CONFORMANCE_SPEC.md §5.18.2a: no override matches document
 - Clauses: `conf.5.18.2a.no-override-matches-document`
@@ -622,14 +622,14 @@ with a pending question among its own clauses.
 - Phase: 7
 - Found by: inventory
 - Problem: Contradicts §5.18.1's table, which says 'every arithmetic, comparison and logical operator' has its operands narrowed to binary32 under "Float32"; §5.18.2a's comparison rule exempts only operands declared binary64, not a lowered join predicate over keys in a document-wide Float32 model.
-- Ruling: Ruled 2026-12-16 (with Q-87): refuse a binary32 `join.on` key column (or `==`/`!=` operand variable) whose build-time values are not all exactly representable in binary32, extending esm-spec §11.3.3 P8 (reuse `key_precision_unspecified` or add `key_precision_insufficient`), naming the column. Rust gets a build check and one fixture. Spec text, binding changes and fixtures land together in a follow-up PR.
+- Ruling: Ruled 2026-12-16 (with Q-87): refuse a binary32 `join.on` key column (or `==`/`!=` operand variable) whose build-time values are not all exactly representable in binary32, extending esm-spec §11.3.3 P8 (reuse `key_precision_unspecified` or add `key_precision_insufficient`), naming the column. Rust gets a build check and one fixture. DONE in the join-key rulings PR: esm-spec §11.3.3 P8 extended with `key_precision_insufficient` (§9.6.6, registered in all five bindings); Rust refuses at problem build, pinned by `f32_key_not_representable.esm`.
 
 ## Q-87 CONFORMANCE_SPEC.md §5.5.8: same lowering same check
 - Clauses: `conf.5.5.8.same-lowering-same-check`
 - Phase: 7
 - Found by: inventory
 - Problem: 'Check the same thing' has no stated referent (mark the comparison binary64? verify it at build?), and the follow-on conformance condition ('exactly when that precision separates its key values') depends on the data, so the clause cannot be stated precisely.
-- Ruling: Ruled 2026-12-16: with Q-86. The sentence becomes: a binding that lowers `join.on` to a predicate MUST evaluate it exactly over the key values whatever precision context it is built in, and a key binary32 cannot represent is refused before evaluation (esm-spec §11.3.3). Spec text, binding changes and fixtures land together in a follow-up PR.
+- Ruling: Ruled 2026-12-16: with Q-86. The sentence becomes: a binding that lowers `join.on` to a predicate MUST evaluate it exactly over the key values whatever precision context it is built in, and a key binary32 cannot represent is refused before evaluation (esm-spec §11.3.3). DONE in the join-key rulings PR: the §5.5.8 sentence replaced with the option-1 wording, and the esm-spec §11.3.1 sentence fixed.
 
 ## Q-88 esm-spec.md §11.3.1: mixed element type
 - Clauses: `spec.11.3.1.mixed-element-type`

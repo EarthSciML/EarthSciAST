@@ -372,6 +372,51 @@ if !isdefined(@__MODULE__, :ESM_TESTUTILS_LOADED)
     end
 
     """
+        check_inline_outcomes(category, alg)
+
+    Run every fixture of a category whose manifest cases are `value` /
+    `refused` outcomes of inline-test assertions (`value_invention_materialize`,
+    `join_keys`): a `value` case passes with the expected actual; a `refused`
+    case fails with no actual and a message carrying its `code` (and `names`).
+    """
+    function check_inline_outcomes(category::AbstractString, alg)
+        dir, manifest = conformance_manifest(category; bindings = ("julia",))
+        @test Set(String(c.outcome) for fx in manifest.fixtures for c in fx.cases) ==
+            Set(["value", "refused"])
+        for fx in manifest.fixtures
+            @testset "$(fx.id)" begin
+                results = run_inline_tests(
+                    joinpath(dir, String(fx.path));
+                    model_name = String(fx.model), alg = alg
+                )
+                @test length(results) == length(fx.cases)
+                for case in fx.cases
+                    idx = findfirst(
+                        r -> r.test_id == String(fx.test_id) &&
+                            r.assertion_idx == case.assertion_idx, results
+                    )
+                    @test idx !== nothing
+                    idx === nothing && continue
+                    r = results[idx]
+                    @test r.variable == String(case.variable)
+                    if case.outcome == "value"
+                        r.passed || @info "$(fx.id) did not pass" r.message
+                        @test r.passed
+                        @test r.actual !== nothing &&
+                            isapprox(r.actual, case.expected; rtol = 1.0e-12)
+                    else
+                        @test !r.passed
+                        @test r.actual === nothing
+                        @test occursin(String(case.code), r.message)
+                        haskey(case, :names) && @test occursin(String(case.names), r.message)
+                    end
+                end
+            end
+        end
+        return nothing
+    end
+
+    """
         check_inline_golden(category, alg; by_test = false, solver_from_manifest = false,
                             compiler = :native, extra = nothing) -> Dict{String,Dict}
 
