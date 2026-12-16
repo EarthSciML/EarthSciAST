@@ -563,16 +563,20 @@ mod tests {
         })
     }
 
-    fn sweep_programs() -> (RhsProgram, RhsProgram) {
-        let prob = crate::esm_problem(
-            crate::ProblemInput::Json(&sweep_doc()),
+    fn sweep_problem(doc: &Value, compiler: Compiler) -> crate::EsmProblem {
+        crate::esm_problem(
+            crate::ProblemInput::Json(doc),
             (0.0, 1.0),
             ProblemOptions {
-                compiler: Some(Compiler::Native),
+                compiler: Some(compiler),
                 ..Default::default()
             },
         )
-        .expect("problem");
+        .expect("problem")
+    }
+
+    fn sweep_programs(doc: &Value) -> (RhsProgram, RhsProgram) {
+        let prob = sweep_problem(doc, Compiler::Native);
         let native = rhs_program(&prob).expect("native program");
         let xla = rhs_program_compiled(&prob, Compiler::Xla).expect("xla program");
         (native, xla)
@@ -600,7 +604,7 @@ mod tests {
         if !available() {
             return;
         }
-        let (native, xla) = sweep_programs();
+        let (native, xla) = sweep_programs(&sweep_doc());
         let (off, n) = block(&xla, "M.x");
         let mut u = xla.default_state().0;
         for k in 0..n {
@@ -631,7 +635,7 @@ mod tests {
         if !available() {
             return;
         }
-        let (native, xla) = sweep_programs();
+        let (native, xla) = sweep_programs(&sweep_doc());
         let u = xla.default_state().0;
         for lag in [0.0, 0.4, -1.0] {
             let p = xla
@@ -650,5 +654,120 @@ mod tests {
             .parameter_vector(&HashMap::from([("M.lag".to_string(), 7.0)]))
             .unwrap();
         try_eval(&xla, &u, &p).expect("every cell under the guard");
+    }
+
+    // Each sweep starts at 1 and adds the supplied sample at all seven cells.
+    fn sampled_sweep_doc(sample: Value) -> Value {
+        let mut doc = sweep_doc();
+        let equations = &mut doc["models"]["M"]["equations"];
+        equations[0]["rhs"]["expr"] = json!({"op": "+", "args": [
+            {"op": "ifelse", "args": [
+                {"op": "==", "args": ["j", 1]},
+                1,
+                {"op": "index", "args": ["m", "i", {"op": "-", "args": ["j", 1]}]}
+            ]},
+            sample
+        ]});
+        equations[1]["rhs"]["expr"] = json!({"op": "index", "args": ["m", "i", 7]});
+        doc
+    }
+
+    #[test]
+    fn a_recurrence_sweep_reads_a_cell_independent_sample() {
+        if !available() {
+            return;
+        }
+        let mut doc = sampled_sweep_doc(json!({"op": "index", "args": ["x", "station"]}));
+        doc["models"]["M"]["variables"]["station"] = json!({"type": "parameter", "default": 2.0});
+        let prob = sweep_problem(&doc, Compiler::Native);
+        let interpreter = rhs_program(&sweep_problem(&doc, Compiler::Interpreter)).unwrap();
+        let xla = rhs_program_compiled(&prob, Compiler::Xla).unwrap();
+        let u = [1.0, 2.0, 4.0];
+        for (station, expected) in [(2.0, 15.0), (4.0, 1.0)] {
+            let params = HashMap::from([("M.station".to_string(), station)]);
+            let p = xla.parameter_vector(&params).unwrap();
+            let p_ref = interpreter.parameter_vector(&params).unwrap();
+            assert_eq!(try_eval(&interpreter, &u, &p_ref).unwrap(), [expected; 3]);
+            assert_eq!(try_eval(&xla, &u, &p).unwrap(), [expected; 3]);
+        }
+    }
+
+    #[test]
+    fn a_recurrence_sweep_reads_the_zero_ghost_of_an_empty_observed() {
+        if !available() {
+            return;
+        }
+        let mut doc = sampled_sweep_doc(json!({"op": "index", "args": ["empty", "j"]}));
+        doc["index_sets"]["none"] = json!({"kind": "interval", "size": 0});
+        let model = &mut doc["models"]["M"];
+        model["variables"]["empty"] = json!({"type": "unknown", "shape": ["none"]});
+        model["equations"].as_array_mut().unwrap().insert(
+            0,
+            json!({"lhs": "empty", "rhs": {"op": "faq", "args": [], "output_idx": ["q"],
+                "ranges": {"q": {"from": "none"}},
+                "expr": {"op": "index", "args": ["x", "q"]}}}),
+        );
+        let (native, xla) = sweep_programs(&doc);
+        let u = xla.default_state().0;
+        let p = xla.parameter_vector(&HashMap::new()).unwrap();
+        assert_eq!(try_eval(&native, &u, &p).unwrap(), [1.0; 3]);
+        assert_eq!(try_eval(&xla, &u, &p).unwrap(), [1.0; 3]);
+    }
+
+    #[test]
+    fn a_recurrence_sweep_device_fault_matches_the_host_check() {
+        use crate::{FragmentArgs, StateBinding};
+        use xla::{ElementType, Literal, PrimitiveType, XlaBuilder};
+
+        if !available() {
+            return;
+        }
+        let (_, xla) = sweep_programs(&sweep_doc());
+        let fragment = xla.xla_fragment().unwrap();
+        let b = XlaBuilder::new("sweep_fault");
+        let u = xla.default_state().0;
+        let slots = [b.c1(&u).unwrap(), b.c1::<f64>(&[]).unwrap()];
+        let p = b
+            .parameter(0, ElementType::F64, &[fragment.params_len() as i64], "p")
+            .unwrap();
+        let out = fragment
+            .emit(
+                &b,
+                &StateBinding::program(xla.layout(), 0, 1),
+                FragmentArgs {
+                    slots: &slots,
+                    p,
+                    t: b.c0(0.0f64).unwrap(),
+                    forcing: None,
+                },
+            )
+            .unwrap();
+        assert_eq!(out.checks.len(), 1);
+        let check = &out.checks[0];
+        let fault = check.fault().expect("device sweep check").unwrap();
+        assert_eq!(fault.primitive_type().unwrap(), PrimitiveType::Pred);
+        assert_eq!(fault.rank().unwrap(), 0);
+        let root = fault
+            .convert(PrimitiveType::F64)
+            .and_then(|f| f.reshape(&[1]))
+            .and_then(|f| f.concat_in_dim(&check.values, 0))
+            .unwrap();
+        let comp = b.build(&root).unwrap();
+        let client = crate::xla_runtime::client().unwrap();
+        let exe = client.compile(&comp).unwrap();
+        for (lag, faulted) in [(1.0, false), (7.0, false), (0.0, true), (-1.0, true)] {
+            let p = xla
+                .parameter_vector(&HashMap::from([("M.lag".to_string(), lag)]))
+                .unwrap();
+            let out = exe.execute(&[Literal::vec1(&p)]).unwrap();
+            let mut values = vec![0.0f64; 1 + check.len()];
+            out[0][0].copy_raw_to_host_sync(&mut values, 0).unwrap();
+            assert_eq!(values[0] != 0.0, faulted, "lag {lag}");
+            assert_eq!(
+                check.first_fault(&values[1..]).is_some(),
+                faulted,
+                "lag {lag}"
+            );
+        }
     }
 }

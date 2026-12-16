@@ -518,10 +518,19 @@ impl FragmentCheck {
     /// for a check that has no device form (a fault scan), which such a
     /// caller has to refuse.
     pub fn fault(&self) -> Option<Result<XlaOp, XlaEmitError>> {
-        let FaultCheckKind::Gather(spec) = &self.check.what else {
-            return None;
-        };
         let err = |e: xla::Error| XlaEmitError::new("<check>", format!("{e}"));
+        let spec = match &self.check.what {
+            FaultCheckKind::Gather(spec) => spec,
+            FaultCheckKind::Sweep { .. } => {
+                let flag = &self.values[0];
+                return Some(
+                    flag.reshape(&[])
+                        .and_then(|f| f.ne(&flag.builder().c0(0.0f64)?))
+                        .map_err(err),
+                );
+            }
+            FaultCheckKind::Scan { .. } => return None,
+        };
         Some((|| {
             use crate::value_invention::BoundaryKind;
             let b = match self.values.first() {
@@ -3881,8 +3890,8 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    /// Lower one [`Instr::ScalarRead`]: a read at run-time scalar subscripts,
-    /// which only a recurrence sweep's body holds.
+    /// Lower one [`Instr::ScalarRead`]: a read at run-time scalar subscripts.
+    /// Cell-independent external reads can be placed before a sweep.
     ///
     /// * A causal self-read reads the cell of the array the sweep carries.
     ///   A cell outside the frame, or at or after the current cell in sweep
@@ -3895,38 +3904,39 @@ impl<'a> Emitter<'a> {
     fn emit_scalar_read(&self, src: &SrcRef, spec: u32) -> R<XlaOp> {
         use crate::value_invention::BoundaryKind;
         let sp = self.prog.tables.scalar_reads[spec as usize].clone();
-        let Some(ctx) = &self.sweep else {
-            return Err(self.err(
-                "a run-time-subscript read (`ScalarRead`) outside a recurrence sweep's body",
-            ));
+        let (source, shape, sweep) = match &sp.kind {
+            ScalarReadKind::SelfRead { sweep } => {
+                let ctx = self.sweep.as_ref().ok_or_else(|| {
+                    self.err("a causal self-read outside a recurrence sweep's body")
+                })?;
+                if *sweep != ctx.spec {
+                    return Err(self.err("a causal self-read of another sweep's array"));
+                }
+                let sw = &self.prog.tables.sweeps[*sweep as usize];
+                (ctx.out.clone(), sw.shape.to_vec(), Some((ctx, sw)))
+            }
+            _ => {
+                let s = self.src(src)?;
+                let d = self.dims(&s)?;
+                (s, d, None)
+            }
         };
+        if sp.subs.len() != shape.len() {
+            return Err(self.err(format!(
+                "a run-time-subscript read gives {} subscripts for a source of rank {}",
+                sp.subs.len(),
+                shape.len()
+            )));
+        }
+        if matches!(sp.kind, ScalarReadKind::ZeroGhost) && shape.contains(&0) {
+            return self.c(0.0);
+        }
         let ci = |v: i64| self.ci(v);
         let raw: Vec<XlaOp> = sp
             .subs
             .iter()
             .map(|o| self.operand(o).and_then(|v| self.subscript_of(&v, &[])))
             .collect::<R<_>>()?;
-        let (source, shape): (XlaOp, Vec<usize>) = match &sp.kind {
-            ScalarReadKind::SelfRead { sweep } => {
-                if *sweep != ctx.spec {
-                    return Err(self.err("a causal self-read of another sweep's array"));
-                }
-                let sw = &self.prog.tables.sweeps[*sweep as usize];
-                (ctx.out.clone(), sw.shape.to_vec())
-            }
-            _ => {
-                let s = self.src(src)?;
-                let d = self.dims(&s)?;
-                (s, d)
-            }
-        };
-        if raw.len() != shape.len() {
-            return Err(self.err(format!(
-                "a run-time-subscript read gives {} subscripts for a source of rank {}",
-                raw.len(),
-                shape.len()
-            )));
-        }
         let mut inside: Option<XlaOp> = None;
         let mut pos: Vec<XlaOp> = Vec::with_capacity(raw.len());
         for (d, r) in raw.iter().enumerate() {
@@ -3957,8 +3967,7 @@ impl<'a> Emitter<'a> {
                     _ => {
                         return Err(self.err(
                             "a run-time-subscript const-array read whose out-of-range \
-                             subscript is a fail-closed fault, which this emitter does not \
-                             report from a sweep's body",
+                             subscript is a fail-closed fault, which this emitter does not report",
                         ));
                     }
                 },
@@ -3979,9 +3988,8 @@ impl<'a> Emitter<'a> {
                 .and_then(|x| x.reshape(&[])),
             "scalar read: element",
         )?;
-        match &sp.kind {
-            ScalarReadKind::SelfRead { sweep } => {
-                let sw = &self.prog.tables.sweeps[*sweep as usize];
+        match (sweep, &sp.kind) {
+            (Some((ctx, sw)), _) => {
                 // The read cell's ordinal in sweep order, against the current
                 // cell's.
                 let mut ord = ci(0)?;
@@ -4028,14 +4036,14 @@ impl<'a> Emitter<'a> {
                 f.0 = self.wrap(fresh.select(&ci(1)?, &faulted), "scalar read: latch fault")?;
                 Ok(v)
             }
-            ScalarReadKind::ZeroGhost => match inside {
+            (None, ScalarReadKind::ZeroGhost) => match inside {
                 None => Ok(v),
                 Some(i) => {
                     let z = self.c(0.0)?;
                     self.wrap(i.select(&v, &z), "scalar read: zero ghost")
                 }
             },
-            ScalarReadKind::ConstArray { .. } => Ok(v),
+            (None, _) => Ok(v),
         }
     }
 
