@@ -31,10 +31,9 @@
       "id": "spec.2.2.2.tolerance-chain-every-entry-point",
       "section": "2.2.2",
       "quote": "A binding MUST run it at *every* entry point that hands a document to an integrator",
-      "class": "later",
-      "phase": 6,
+      "class": "out_of_scope",
       "area": "solver",
-      "note": "The tolerances an integrator receives are call-site argument, else solver.abstol/reltol, else binding default, at every integration entry point (solve and init)."
+      "note": "Integrator behaviour (what a solve receives or produces), which only plan phase 6 (simulation and solver tiers) would have modelled; phase 6 is out of scope by the maintainer's ruling of 2026-12-16. Was: The tolerances an integrator receives are call-site argument, else solver.abstol/reltol, else binding default, at every integration entry point (solve and init)."
     },
     {
       "id": "spec.2.2.2.tolerance-explicit-vs-default-distinguishable",
@@ -105,16 +104,15 @@
       "phase": 2,
       "area": "diagnostics",
       "note": "The solver_external_unresolved message contains the pointer /solver/external and the authored string verbatim between double quotes.",
-      "concern": "This pins diagnostic prose, while §4.9.6 says the prose is 'as everywhere else, not pinned across bindings'; and 'nothing escaped' makes the message ambiguous when the authored string itself contains a double quote or newline."
+      "concern": "This pins diagnostic prose, while §4.9.6 says the prose is 'as everywhere else, not pinned across bindings'; and 'nothing escaped' makes the message ambiguous when the authored string itself contains a double quote or newline. Misreading by the inventory pass (Q-21, 2026-12-16)."
     },
     {
       "id": "spec.2.2.6.external-no-effect-on-integration",
       "section": "2.2.6",
       "quote": "It MUST NOT fail because of `external`, and it MUST NOT change its choice of integrator because `external` is present.",
-      "class": "later",
-      "phase": 6,
+      "class": "out_of_scope",
       "area": "solver",
-      "note": "A binding's own solve/init behave identically on d and on d with solver.external added."
+      "note": "Integrator behaviour (what a solve receives or produces), which only plan phase 6 (simulation and solver tiers) would have modelled; phase 6 is out of scope by the maintainer's ruling of 2026-12-16. Was: A binding's own solve/init behave identically on d and on d with solver.external added."
     },
     {
       "id": "spec.2.2.7.time-span-exact-conversion",
@@ -129,10 +127,9 @@
       "id": "spec.2.2.7.time-span-call-site-wins",
       "section": "2.2.7",
       "quote": "binding that honours it MUST let an explicit interval at the call site override it, with the resolution order of §2.2.2",
-      "class": "later",
-      "phase": 6,
+      "class": "out_of_scope",
       "area": "solver",
-      "note": "The interval used for integration is the call-site interval (both bounds) if given, else the document's converted time_span, else none."
+      "note": "Integrator behaviour (what a solve receives or produces), which only plan phase 6 (simulation and solver tiers) would have modelled; phase 6 is out of scope by the maintainer's ruling of 2026-12-16. Was: The interval used for integration is the call-site interval (both bounds) if given, else the document's converted time_span, else none."
     },
     {
       "id": "spec.3.x-esd-opaque-preserved",
@@ -160,7 +157,7 @@
       "phase": 2,
       "area": "scalar",
       "note": "A D node with wrt \"t\" or no wrt and an arg count other than one is rejected at load.",
-      "concern": "The expected diagnostic is binding-dependent (a schema maxItems error, or operator_arity in a binding that also checks arity), so the clause does not fix one verdict code to pin."
+      "concern": "The expected diagnostic is binding-dependent (a schema maxItems error, or operator_arity in a binding that also checks arity), so the clause does not fix one verdict code to pin. Settled by current text (Q-24, 2026-12-16)."
     },
     {
       "id": "spec.4.2.d-trailing-operands-dimension-neutral",
@@ -384,7 +381,7 @@
       "phase": 3,
       "area": "arrays",
       "note": "A self-read index argument that is not affine in its frame symbol with coefficient 1 is rejected with recurrence_not_wellfounded.",
-      "concern": "'Provably 1' names no decision procedure: whether forms such as `(k+k)-k`, `1*k`, or `p*k` with a parameter p = 1 count as coefficient 1 is unspecified, so validators of different strength can reach different verdicts — the validator/evaluator divergence the following paragraph says is never defensible."
+      "concern": "'Provably 1' names no decision procedure: whether forms such as `(k+k)-k`, `1*k`, or `p*k` with a parameter p = 1 count as coefficient 1 is unspecified, so validators of different strength can reach different verdicts — the validator/evaluator divergence the following paragraph says is never defensible. Ruled 2026-12-16 (Q-41); lands in the follow-up PR."
     },
     {
       "id": "spec.4.3.1.1.recurrence-unproven-lag-admitted",
@@ -606,7 +603,7 @@
       "phase": 5,
       "area": "flatten",
       "note": "The index-set merge folds an incoming contribution against the mounting document's closed metaparameter environment and compares folded forms deep-equal.",
-      "concern": "This states normatively that the merge runs after the mounting document's close, yet the 'Two mount forms' paragraph above says Rust and Julia merge before it, Python/TypeScript/Go after, and that 'which side of that merge order is right' is open — the spec both decides and leaves open the same question."
+      "concern": "This states normatively that the merge runs after the mounting document's close, yet the 'Two mount forms' paragraph above says Rust and Julia merge before it, Python/TypeScript/Go after, and that 'which side of that merge order is right' is open — the spec both decides and leaves open the same question. Fixed editorially 2026-12-16 (Q-65)."
     },
     {
       "id": "spec.4.7.rename-not-nested-contribution",
@@ -677,7 +674,7 @@
       "phase": 3,
       "area": "arrays",
       "note": "A derived index set's from_faq resolves against every expression node id in the document; naming none is unknown_faq_node.",
-      "concern": "It justifies document scope by 'the §3 field table', but §3 is Metadata; the field table that makes index_sets document-scoped is in §2."
+      "concern": "It justifies document scope by 'the §3 field table', but §3 is Metadata; the field table that makes index_sets document-scoped is in §2. Fixed editorially 2026-12-16 (Q-42)."
     },
     {
       "id": "spec.4.7.node-id-unique-per-document",
@@ -687,7 +684,7 @@
       "phase": 3,
       "area": "arrays",
       "note": "A document in which two expression nodes share an id is rejected at load.",
-      "concern": "A duplicate id is called 'a load-time error' but no diagnostic code is given, so the verdict cannot be pinned as a (code, pointer) pair like the others."
+      "concern": "A duplicate id is called 'a load-time error' but no diagnostic code is given, so the verdict cannot be pinned as a (code, pointer) pair like the others. Editorial; lands in the follow-up PR (Q-43, 2026-12-16)."
     },
     {
       "id": "spec.4.7.element-type-uncarried",
@@ -867,7 +864,7 @@
       "phase": 2,
       "area": "units",
       "note": "The determinable operands of +/− must have equal dimension and exact scale; undeterminable ones are skipped; with none determinable the result is undeterminable.",
-      "concern": "The row is headed '`+` `-` (n-ary)' and the constant-expression rule treats `-` over two or more operands as a left fold, but the §4.2 arithmetic table gives `-` arity 'unary or binary'; whether a three-operand `-` is legal is stated both ways."
+      "concern": "The row is headed '`+` `-` (n-ary)' and the constant-expression rule treats `-` over two or more operands as a left fold, but the §4.2 arithmetic table gives `-` arity 'unary or binary'; whether a three-operand `-` is legal is stated both ways. Ruled 2026-12-16 (Q-27); lands in the follow-up PR."
     },
     {
       "id": "spec.4.8.3.pow-exponent-dimensionless",
@@ -1152,12 +1149,12 @@
     {
       "id": "spec.4.9.6.observed-cycle-deterministic",
       "section": "4.9.6",
-      "quote": "The traversal MUST be deterministic — sorted roots, sorted successors — so a binding names the same cycle on every run",
+      "quote": "The traversal MUST be deterministic — sorted roots, sorted successors, both in Unicode code-point order as in §4.9.7 — so a binding names the same cycle on every run",
       "class": "semantic",
       "phase": 5,
       "area": "flatten",
       "note": "details.cycle is the cycle found by depth-first search from sorted roots over sorted successors, closed by repeating its entry node.",
-      "concern": "'Sorted' names no order (code point, UTF-8 bytes, locale), and which cycle and rotation a DFS reports depends on unstated details (whether it stops at the first back edge, which node it enters on), so two compliant bindings can report different `details.cycle` paths."
+      "concern": "'Sorted' names no order (code point, UTF-8 bytes, locale), and which cycle and rotation a DFS reports depends on unstated details (whether it stops at the first back edge, which node it enters on), so two compliant bindings can report different `details.cycle` paths. Fixed editorially 2026-12-16 (Q-66)."
     },
     {
       "id": "spec.5.3.event-affects-unknown-only",

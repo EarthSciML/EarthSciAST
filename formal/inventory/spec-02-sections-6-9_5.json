@@ -9,7 +9,7 @@
       "phase": 5,
       "area": "schema",
       "note": "A variable's declared type is exactly one of unknown or parameter; ODE-state, observed and Brownian status are never read from a declaration.",
-      "concern": "No diagnostic or observable test is given: it is unclear whether this means a loader must reject a legacy type such as \"state\", or only that binding APIs must not expose such a field, so it cannot be stated as an accept/reject property as written."
+      "concern": "No diagnostic or observable test is given: it is unclear whether this means a loader must reject a legacy type such as \"state\", or only that binding APIs must not expose such a field, so it cannot be stated as an accept/reject property as written. Misreading by the inventory pass (Q-68, 2026-12-16)."
     },
     {
       "id": "spec.6.3.shape-equals-faq-ranges",
@@ -28,7 +28,7 @@
       "phase": 3,
       "area": "arrays",
       "note": "An inline array default is accepted only if its nesting is rectangular and equals the folded declared shape; otherwise load fails.",
-      "concern": "No diagnostic code is named for this load-time error (contrast array_default_without_shape just below), so cross-binding agreement can only be on the verdict, not the code."
+      "concern": "No diagnostic code is named for this load-time error (contrast array_default_without_shape just below), so cross-binding agreement can only be on the verdict, not the code. Ruled 2026-12-16 (Q-45); lands in the follow-up PR."
     },
     {
       "id": "spec.6.3.array-default-without-shape",
@@ -56,7 +56,7 @@
       "phase": 5,
       "area": "flatten",
       "note": "ode_states, observed_unknowns and algebraic_unknowns partition the unknowns; brownian/discrete/sampled/constant partition the parameters; system_kind is the first of sde, nonlinear, ode whose condition holds (pde was dropped at esm 2.4.0).",
-      "concern": "The text claims the three unknown sets partition the unknowns, but nothing forbids one unknown being both under D(.,t) on one LHS and the bare LHS of another equation (it would be in ode_states and observed_unknowns), and an unknown that appears in no equation at all is put in algebraic_unknowns by the 'no equation names them on its LHS' wording even though nothing constrains it."
+      "concern": "The text claims the three unknown sets partition the unknowns, but nothing forbids one unknown being both under D(.,t) on one LHS and the bare LHS of another equation (it would be in ode_states and observed_unknowns), and an unknown that appears in no equation at all is put in algebraic_unknowns by the 'no equation names them on its LHS' wording even though nothing constrains it. Fixed editorially 2026-12-16 (Q-67)."
     },
     {
       "id": "spec.6.3.1.declared-pde-deprecated",
@@ -93,7 +93,7 @@
       "phase": 3,
       "area": "arrays",
       "note": "A bare index(V, k...) ~ rhs definition runs as V ~ rhs exactly when the listed conditions hold, and is otherwise refused with indexed_definition_unsupported_form naming V.",
-      "concern": "The preceding text says the definition runs 'when all three hold' but then lists four conditions (the fourth being the rank check), so the set of forms this clause refuses is stated inconsistently."
+      "concern": "The preceding text says the definition runs 'when all three hold' but then lists four conditions (the fourth being the rank check), so the set of forms this clause refuses is stated inconsistently. Fixed editorially 2026-12-16 (Q-44)."
     },
     {
       "id": "spec.6.3.2.bounds-validity",
@@ -130,7 +130,7 @@
       "phase": 3,
       "area": "arrays",
       "note": "An inline-array value in initial_conditions or parameter_overrides is accepted only if it is rectangular and equals the variable's folded shape.",
-      "concern": "No diagnostic code is named for the mismatch, so the property can only fix the verdict."
+      "concern": "No diagnostic code is named for the mismatch, so the property can only fix the verdict. Ruled 2026-12-16 (Q-46); lands in the follow-up PR."
     },
     {
       "id": "spec.6.6.2.scalar-override-broadcast",
@@ -158,7 +158,7 @@
       "phase": 5,
       "area": "flatten",
       "note": "Rule 2 resolves a key only if every leading segment it drops names a declared component or subsystem.",
-      "concern": "Rule 2 says 'the longest such suffix wins' and separately that every dropped segment must be declared; it does not say whether, when the longest suffix's dropped prefix fails the check, a shorter suffix whose dropped prefix passes is tried or rule 2 fails outright."
+      "concern": "Rule 2 says 'the longest such suffix wins' and separately that every dropped segment must be declared; it does not say whether, when the longest suffix's dropped prefix fails the check, a shorter suffix whose dropped prefix passes is tried or rule 2 fails outright. Misreading by the inventory pass (Q-69, 2026-12-16)."
     },
     {
       "id": "spec.6.6.2.override-unrecognized-rejected",
@@ -176,8 +176,8 @@
       "class": "semantic",
       "phase": 5,
       "area": "diagnostics",
-      "note": "A run whose overrides contain an unresolvable key, an ambiguous key, or two keys resolving to one variable is rejected, never run.",
-      "concern": "This sentence makes any variable that two keys both resolve to an error, but the paragraph after the table says an exact hit plus a rule-2/3 claim on the same variable is resolved silently in favour of the exact hit; the two statements disagree on that case."
+      "note": "A run is rejected if an override key is unknown or ambiguous, or if at least two claims on one variable remain after discarding aliases on targets with an exact hit.",
+      "concern": "This sentence makes any variable that two keys both resolve to an error, but the paragraph after the table says an exact hit plus a rule-2/3 claim on the same variable is resolved silently in favour of the exact hit; the two statements disagree on that case. Fixed editorially 2026-12-16 (Q-70)."
     },
     {
       "id": "spec.6.6.2.override-diagnostic-content",
@@ -241,17 +241,17 @@
       "phase": 2,
       "area": "other",
       "note": "pass(a, e) = (a == e) or (a, e both finite and tolerance test holds); so a non-finite actual fails against every finite expected at every tolerance.",
-      "concern": "The motivating claims are false as stated: not every IEEE-754 comparison with NaN is false (!= is true), and with rel = 0 the right side rel * inf is NaN, so the unguarded bound does not 'PASS for every expected value' (and max(abs, NaN) differs by language: Julia max propagates NaN, C fmax drops it)."
+      "concern": "The motivating claims are false as stated: not every IEEE-754 comparison with NaN is false (!= is true), and with rel = 0 the right side rel * inf is NaN, so the unguarded bound does not 'PASS for every expected value' (and max(abs, NaN) differs by language: Julia max propagates NaN, C fmax drops it). Fixed editorially 2026-12-16 (Q-29)."
     },
     {
       "id": "spec.6.6.4.null-tolerance-is-absent",
       "section": "6.6.4",
-      "quote": "a runtime that accepts one MUST treat it as absent.",
+      "quote": "whose field is null MUST be treated as if the field were absent.",
       "class": "semantic",
       "phase": 2,
       "area": "other",
       "note": "In per-field tolerance resolution a null abs or rel behaves exactly like a missing key.",
-      "concern": "The same sentence says null 'is not conforming input', so a model must choose between rejecting it and treating it as absent; the clause permits both, so the verdict on a null tolerance is not determined."
+      "concern": "The same sentence says null 'is not conforming input', so a model must choose between rejecting it and treating it as absent; the clause permits both, so the verdict on a null tolerance is not determined. Fixed editorially 2026-12-16 (Q-30)."
     },
     {
       "id": "spec.6.6.5.whole-field-needs-selector",
@@ -279,16 +279,16 @@
       "phase": 5,
       "area": "diagnostics",
       "note": "Every coords key is one of the index-set names in the asserted variable's shape.",
-      "concern": "No diagnostic code or rejection stage (validation vs run) is given for a coords key naming a set the field is not shaped over."
+      "concern": "No diagnostic code or rejection stage (validation vs run) is given for a coords key naming a set the field is not shaped over. Ruled 2026-12-16 (Q-73); lands in the follow-up PR."
     },
     {
       "id": "spec.6.6.5.pinned-conventions",
       "section": "6.6.5",
       "quote": "conforming runtimes MUST implement exactly these):",
       "class": "later",
-      "phase": 6,
+      "phase": 5,
       "area": "simulation",
-      "note": "Sampling uses idx = ceil(c - 1/2); integral is the mean over cells (unit measure per axis); from_file paths resolve relative to the .esm file's directory."
+      "note": "Sampling uses idx = ceil(c - 1/2); integral is the mean over cells (unit measure per axis); from_file paths resolve relative to the .esm file's directory. (Reassigned from phase 6, which is out of scope by the ruling of 2026-12-16.)"
     },
     {
       "id": "spec.6.6.5.coords-index-in-range",
@@ -298,7 +298,7 @@
       "phase": 5,
       "area": "arrays",
       "note": "ceil(c - 1/2) for each coords value lies in 1..size of its index set, else the assertion is invalid.",
-      "concern": "No diagnostic code or stage is given for an out-of-range resolved index, and validators cannot always check it because index-set sizes may depend on metaparameters closed only at build."
+      "concern": "No diagnostic code or stage is given for an out-of-range resolved index, and validators cannot always check it because index-set sizes may depend on metaparameters closed only at build. Ruled 2026-12-16 (Q-72); lands in the follow-up PR."
     },
     {
       "id": "spec.6.6.5.coords-partial-pin",
@@ -308,16 +308,16 @@
       "phase": 5,
       "area": "diagnostics",
       "note": "coords pinning a strict subset of the field's dimensions is rejected unless every unpinned dimension has size 1.",
-      "concern": "The example ('a 1-D component with a single dimension') does not fit the rule: in a 1-D field a strict subset pins nothing, and the single remaining dimension resolves to one sample only if its size is 1; no diagnostic code is named either."
+      "concern": "The example ('a 1-D component with a single dimension') does not fit the rule: in a 1-D field a strict subset pins nothing, and the single remaining dimension resolves to one sample only if its size is 1; no diagnostic code is named either. Ruled 2026-12-16 (Q-74); lands in the follow-up PR."
     },
     {
       "id": "spec.6.6.5.from-file-shape",
       "section": "6.6.5",
       "quote": "Implementations MUST validate the shape and reject mismatches.",
       "class": "later",
-      "phase": 6,
+      "phase": 5,
       "area": "simulation",
-      "note": "A from_file reference array is accepted only if its nesting equals the asserted field's shape."
+      "note": "A from_file reference array is accepted only if its nesting equals the asserted field's shape. (Reassigned from phase 6, which is out of scope by the ruling of 2026-12-16.)"
     },
     {
       "id": "spec.6.6.5.buildtime-param-spelling",
@@ -336,7 +336,7 @@
       "phase": 5,
       "area": "flatten",
       "note": "A suffix that is neither owner-relative nor globally unique binds nothing in the build-time scope.",
-      "concern": "The clause says an ambiguous suffix 'binds nothing' and the expression must qualify further, but does not say whether this is a distinct error or falls under 'unbound', so the diagnostic for it is undetermined."
+      "concern": "The clause says an ambiguous suffix 'binds nothing' and the expression must qualify further, but does not say whether this is a distinct error or falls under 'unbound', so the diagnostic for it is undetermined. Misreading by the inventory pass (Q-71, 2026-12-16)."
     },
     {
       "id": "spec.6.6.5.dimension-name-clash",
@@ -373,83 +373,83 @@
       "phase": 4,
       "area": "rewrite",
       "note": "Standalone load/validation of a component never reports undefined_index_set; an index-set name still unresolved after test injection is an error at build.",
-      "concern": "'Such a document' is not delimited: the clause reads as if every standalone document defers undefined_index_set, which would also stop catching genuine typos in components that are never injected."
+      "concern": "'Such a document' is not delimited: the clause reads as if every standalone document defers undefined_index_set, which would also stop catching genuine typos in components that are never injected. Settled by current text (Q-48, 2026-12-16)."
     },
     {
       "id": "spec.6.7.3.log-sweep-range",
       "section": "6.7.3",
       "quote": "The two forms of the log range that are equal in exact arithmetic (this one, and `start · (stop/start)^(i/(count−1))`) differ in the last bit, so a runtime MUST use the one given.",
       "class": "later",
-      "phase": 6,
+      "phase": 5,
       "area": "simulation",
-      "note": "Logarithmic sweep values use exp(log(start) + i · (log(stop) − log(start)) / (count − 1)), with multiplication before division."
+      "note": "Logarithmic sweep values use exp(log(start) + i · (log(stop) − log(start)) / (count − 1)), with multiplication before division. (Reassigned from phase 6, which is out of scope by the ruling of 2026-12-16.)"
     },
     {
       "id": "spec.6.7.4.field-slice-pinned",
       "section": "6.7.4",
-      "quote": "`y` names the variable plotted as a function of that dimension. Non-plotted spatial dimensions MUST be pinned in `pinned_coords`.",
+      "quote": "`y` names the variable plotted as a function of that dimension. Every other dimension of the field MUST be pinned in `pinned_coords`.",
       "class": "later",
-      "phase": 6,
+      "phase": 5,
       "area": "other",
-      "note": "A field_slice plot has a pinned_coords entry for every spatial dimension of the field other than x.",
-      "concern": "Since v0.8.0 (§6.3.1) the domain carries nothing spatial, so 'a domain spatial dimension' and 'more spatial dimensions than the plot uses' have no referent in the format."
+      "note": "A field_slice plot has a pinned_coords entry for every dimension of the field other than x. (Reassigned from phase 6, which is out of scope by the ruling of 2026-12-16.)",
+      "concern": "Since v0.8.0 (§6.3.1) the domain carries nothing spatial, so 'a domain spatial dimension' and 'more spatial dimensions than the plot uses' have no referent in the format. Fixed editorially 2026-12-16 (Q-78)."
     },
     {
       "id": "spec.6.7.4.field-snapshot-pinned",
       "section": "6.7.4",
-      "quote": "`value.variable` names the field. Non-plotted spatial dimensions MUST be pinned in `pinned_coords`.",
+      "quote": "Every other dimension of that field MUST be pinned in `pinned_coords`.",
       "class": "later",
-      "phase": 6,
+      "phase": 5,
       "area": "other",
-      "note": "A field_snapshot plot has a pinned_coords entry for every spatial dimension of the field other than x and y.",
-      "concern": "Since v0.8.0 (§6.3.1) the domain carries nothing spatial, so 'a domain spatial dimension' and 'more spatial dimensions than the plot uses' have no referent in the format."
+      "note": "A field_snapshot plot has a pinned_coords entry for every dimension of the field other than x and y. (Reassigned from phase 6, which is out of scope by the ruling of 2026-12-16.)",
+      "concern": "Since v0.8.0 (§6.3.1) the domain carries nothing spatial, so 'a domain spatial dimension' and 'more spatial dimensions than the plot uses' have no referent in the format. Fixed editorially 2026-12-16 (Q-79)."
     },
     {
       "id": "spec.6.7.4.heatmap-x-swept",
       "section": "6.7.4",
       "quote": "for a `heatmap` it MUST name a swept parameter;",
       "class": "later",
-      "phase": 6,
+      "phase": 5,
       "area": "simulation",
-      "note": "A heatmap's x axis names a parameter in its sweep."
+      "note": "A heatmap's x axis names a parameter in its sweep. (Reassigned from phase 6, which is out of scope by the ruling of 2026-12-16.)"
     },
     {
       "id": "spec.6.7.4.field-plot-x-spatial",
       "section": "6.7.4",
-      "quote": "for `field_slice` and `field_snapshot`, `x` MUST name a domain spatial dimension.",
+      "quote": "`x` MUST name a dimension (an index set of the `shape`) of the plotted field.",
       "class": "later",
-      "phase": 6,
+      "phase": 5,
       "area": "other",
-      "note": "The x axis of a field plot names a spatial dimension of the plotted field.",
-      "concern": "Since v0.8.0 (§6.3.1) the domain carries nothing spatial, so 'a domain spatial dimension' and 'more spatial dimensions than the plot uses' have no referent in the format."
+      "note": "The x axis of a field plot names a dimension (an index set of the shape) of the plotted field. (Reassigned from phase 6, which is out of scope by the ruling of 2026-12-16.)",
+      "concern": "Since v0.8.0 (§6.3.1) the domain carries nothing spatial, so 'a domain spatial dimension' and 'more spatial dimensions than the plot uses' have no referent in the format. Fixed editorially 2026-12-16 (Q-76)."
     },
     {
       "id": "spec.6.7.4.heatmap-y-swept",
       "section": "6.7.4",
       "quote": "For a `heatmap`, `y` MUST be a single `PlotAxis` naming a swept parameter.",
       "class": "later",
-      "phase": 6,
+      "phase": 5,
       "area": "simulation",
-      "note": "A heatmap's y axis is a single PlotAxis naming a parameter in its sweep."
+      "note": "A heatmap's y axis is a single PlotAxis naming a parameter in its sweep. (Reassigned from phase 6, which is out of scope by the ruling of 2026-12-16.)"
     },
     {
       "id": "spec.6.7.4.field-plot-pinned",
       "section": "6.7.4",
       "quote": "Their `x` (and, for a snapshot, `y`) name dimensions of the field; every other dimension of it MUST be pinned in `pinned_coords`.",
       "class": "later",
-      "phase": 6,
+      "phase": 5,
       "area": "other",
-      "note": "Every dimension of the plotted field outside the plot's spatial axes has a pinned_coords entry."
+      "note": "Every dimension of the plotted field outside the plot's spatial axes has a pinned_coords entry. (Reassigned from phase 6, which is out of scope by the ruling of 2026-12-16.)"
     },
     {
       "id": "spec.6.7.8.extra-dims-pinned",
       "section": "6.7.8",
-      "quote": "If the underlying domain has more spatial dimensions than the plot uses, the extras MUST be pinned",
+      "quote": "If the plotted field has more dimensions than the plot uses, the extras MUST be pinned",
       "class": "later",
-      "phase": 6,
+      "phase": 5,
       "area": "other",
-      "note": "Same as the field-plot pinning rule: every spatial dimension not on a plot axis has a pinned_coords entry.",
-      "concern": "Since v0.8.0 (§6.3.1) the domain carries nothing spatial, so 'a domain spatial dimension' and 'more spatial dimensions than the plot uses' have no referent in the format."
+      "note": "Same as the field-plot pinning rule: every dimension of the plotted field not on a plot axis has a pinned_coords entry. (Reassigned from phase 6, which is out of scope by the ruling of 2026-12-16.)",
+      "concern": "Since v0.8.0 (§6.3.1) the domain carries nothing spatial, so 'a domain spatial dimension' and 'more spatial dimensions than the plot uses' have no referent in the format. Fixed editorially 2026-12-16 (Q-80)."
     },
     {
       "id": "spec.8.1.determinism-layout",
@@ -492,7 +492,7 @@
       "phase": 5,
       "area": "data_sources",
       "note": "Location resolution is a total function to a file:// or scheme URL or the error data_source_url_unresolved; an error is never replaced by a skip, an empty read or a default.",
-      "concern": "'Cannot be resolved' is defined only by the ${ and ?/# cases; it is unclear whether a resolved URL whose file is missing at read time also falls under this diagnostic and its no-default rule."
+      "concern": "'Cannot be resolved' is defined only by the ${ and ?/# cases; it is unclear whether a resolved URL whose file is missing at read time also falls under this diagnostic and its no-default rule. Ruled 2026-12-16 (Q-75); lands in the follow-up PR."
     },
     {
       "id": "spec.8.5.update-source-defined",
@@ -545,7 +545,7 @@
       "class": "out_of_scope",
       "area": "data_sources",
       "note": "Reader option handling is file decoding, outside the format's semantics.",
-      "concern": "Validity then depends on which format reader a binding binds, so the same document can be valid in one binding and invalid in another; no diagnostic code is named."
+      "concern": "Validity then depends on which format reader a binding binds, so the same document can be valid in one binding and invalid in another; no diagnostic code is named. Fixed editorially 2026-12-16 (Q-95)."
     },
     {
       "id": "spec.8.9.2.select-pushdown-agrees",
@@ -581,7 +581,7 @@
       "phase": 4,
       "area": "data_sources",
       "note": "The extent check accepts a resolved document whenever it accepted the authored one: it is skipped when no {ref} mount remains and an index_sets entry has every interval size a concrete integer.",
-      "concern": "The resolved-shape test is satisfied by an authored single file with literal integer index-set sizes and no mounts, so the misspelled-extent typo the preceding paragraph insists must stay caught escapes the check; 'at least one index_sets entry with every interval size' is also ambiguous about whether 'every' ranges over that entry or all entries."
+      "concern": "The resolved-shape test is satisfied by an authored single file with literal integer index-set sizes and no mounts, so the misspelled-extent typo the preceding paragraph insists must stay caught escapes the check; 'at least one index_sets entry with every interval size' is also ambiguous about whether 'every' ranges over that entry or all entries. Fixed editorially 2026-12-16 (Q-49)."
     },
     {
       "id": "spec.9.3.enum-zero-negative-allowed",

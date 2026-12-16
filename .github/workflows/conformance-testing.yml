@@ -575,6 +575,10 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-${{ matrix.rust }}-
 
+      - name: Check browser WASM lockfile
+        if: matrix.rust == 'stable'
+        run: cargo metadata --locked --format-version 1 --filter-platform wasm32-unknown-unknown --manifest-path wasm/Cargo.toml > /dev/null
+
       # Exercise the default features here. The workspace tests below link
       # the CLI and invoke it through CARGO_BIN_EXE_esm.
       - name: Check default Rust library and CLI features

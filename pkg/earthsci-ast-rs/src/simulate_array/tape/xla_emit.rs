@@ -533,19 +533,15 @@ impl FragmentCheck {
     /// for a check that has no device form (a fault scan), which such a
     /// caller has to refuse.
     pub fn fault(&self) -> Option<Result<XlaOp, XlaEmitError>> {
-        if let FaultCheckKind::Sweep(check) = &self.check.what {
-            return Some(
-                check
-                    .device_fault(&self.values)
-                    .map_err(|e| XlaEmitError::new("<check>", format!("{e}"))),
-            );
-        }
+        let err = |e: xla::Error| XlaEmitError::new("<check>", format!("{e}"));
         let (kind, shape) = match &self.check.what {
             FaultCheckKind::Gather(spec) => (&spec.kind, spec.src_shape.as_slice()),
             FaultCheckKind::ScalarRead { spec, shape } => (&spec.kind, shape.as_slice()),
-            _ => return None,
+            FaultCheckKind::Sweep(check) => {
+                return Some(check.device_fault(&self.values).map_err(err));
+            }
+            FaultCheckKind::Scan { .. } => return None,
         };
-        let err = |e: xla::Error| XlaEmitError::new("<check>", format!("{e}"));
         Some((|| {
             use crate::value_invention::BoundaryKind;
             let b = match self.values.first() {
@@ -2384,9 +2380,15 @@ impl<'a> Emitter<'a> {
                 continue;
             }
             if let Instr::Sweep { spec } = &self.prog.instrs[pc] {
-                let body = self.prog.tables.sweeps[*spec as usize].body_len as usize;
+                let next = pc + 1 + self.prog.tables.sweeps[*spec as usize].body_len as usize;
+                if next > end {
+                    return Err(self.err(format!(
+                        "a recurrence sweep at {pc} spans past the end of its section \
+                         ({next} > {end})"
+                    )));
+                }
                 self.emit_sweep(pc)?;
-                pc += 1 + body;
+                pc = next;
                 continue;
             }
             if !self.prog.instrs[pc]
@@ -2454,30 +2456,43 @@ impl<'a> Emitter<'a> {
         }
         self.blocks = blocks_before;
 
+        // The slots an instruction of either arm defines, nested branches
+        // included. Every other slot is untouched by both arms and keeps its
+        // value: an `XlaOp` has no identity to compare (a clone is a new
+        // handle), so merging by comparing the arms' values would select
+        // between a slot's value and itself, once per slot per branch.
+        let tables = self.prog.slot_tables();
+        let mut touched = vec![false; after_t.len()];
+        for ins in &self.prog.instrs[t0..f1] {
+            ins.for_each_def(&tables, |sl| {
+                if let Some(x) = touched.get_mut(sl as usize) {
+                    *x = true;
+                }
+            });
+        }
         let mut merged = Vec::with_capacity(after_t.len());
         for i in 0..after_t.len() {
+            if !touched[i] {
+                merged.push(after_t[i].clone());
+                continue;
+            }
             let v = match (&after_t[i], &after_f[i]) {
                 (Some(tv), Some(fv)) => {
-                    if before[i].is_some() && std::ptr::eq(tv, fv) {
-                        // Untouched by both arms.
-                        Some(tv.clone())
-                    } else {
-                        let dims = self.dims(tv)?;
-                        let fd = self.dims(fv)?;
-                        if dims != fd {
-                            return Err(self.err(format!(
-                                "JmpIfZero phi slot {i} has shape {dims:?} on one arm and \
-                                 {fd:?} on the other"
-                            )));
-                        }
-                        let pred = if dims.is_empty() {
-                            pred0.clone()
-                        } else {
-                            let d: Vec<i64> = dims.iter().map(|&x| x as i64).collect();
-                            self.wrap(pred0.broadcast(&d), "JmpIfZero: broadcast cond")?
-                        };
-                        Some(self.wrap(pred.select(tv, fv), "JmpIfZero: select")?)
+                    let dims = self.dims(tv)?;
+                    let fd = self.dims(fv)?;
+                    if dims != fd {
+                        return Err(self.err(format!(
+                            "JmpIfZero phi slot {i} has shape {dims:?} on one arm and \
+                             {fd:?} on the other"
+                        )));
                     }
+                    let pred = if dims.is_empty() {
+                        pred0.clone()
+                    } else {
+                        let d: Vec<i64> = dims.iter().map(|&x| x as i64).collect();
+                        self.wrap(pred0.broadcast(&d), "JmpIfZero: broadcast cond")?
+                    };
+                    Some(self.wrap(pred.select(tv, fv), "JmpIfZero: select")?)
                 }
                 // Defined on one arm only: it can only be read inside that
                 // arm (the tape joins its branches on a shared phi slot), so
@@ -2609,9 +2624,9 @@ impl<'a> Emitter<'a> {
                 out,
             } => {
                 let spec = &self.prog.tables.regions[*region as usize];
-                let basev = self.slots[*base as usize]
-                    .clone()
-                    .ok_or_else(|| self.err("Region base slot is undefined"))?;
+                let basev = self
+                    .operand(&Operand::Slot(*base))
+                    .map_err(|_| self.err("Region base slot is undefined"))?;
                 let sv = self.operand(src)?;
                 let upd = self.to_shape(&sv, &spec.shape)?;
                 let starts: Vec<XlaOp> = spec
@@ -2950,7 +2965,7 @@ impl<'a> Emitter<'a> {
                 return Err(self.err("JmpIfZero reached emit_one (handled by emit_range)"));
             }
             Instr::Sweep { .. } => {
-                return Err(self.err("Sweep reached emit_one (handled by emit_range)"));
+                return Err(self.err("Instr::Sweep reached emit_one (handled by emit_range)"));
             }
             Instr::DataGather {
                 src,
@@ -3511,6 +3526,13 @@ impl<'a> Emitter<'a> {
         dims: &[usize],
     ) -> R<(XlaOp, Option<XlaOp>)> {
         use crate::value_invention::BoundaryKind;
+        if subs.len() != src_shape.len() {
+            return Err(self.err(format!(
+                "a run-time-subscript read gives {} subscripts for a source of rank {}",
+                subs.len(),
+                src_shape.len()
+            )));
+        }
         let total: i64 = src_shape.iter().product::<usize>() as i64;
         let flat = self.wrap(s.reshape(&[total]), "data gather: flatten source")?;
         let splat_i = |v: i64| -> R<XlaOp> {

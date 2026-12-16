@@ -368,6 +368,47 @@ def test_overlap_gated_aggregate_is_bitwise_the_per_cell_walk(output_idx, semiri
     assert _bitwise(got, want)
 
 
+@pytest.mark.parametrize(
+    ("axes", "terms"),
+    [
+        (("c", "p"), [[1e16, -1e16], [1.0, 0.0]]),
+        (("c", "lev", "p"), [[[1e16, -1e16], [1.0, 0.0]], [[0.0, 0.0], [0.0, 0.0]]]),
+    ],
+    ids=["two-contracted-axes", "ungated-axis-between"],
+)
+def test_overlap_pair_reduction_preserves_full_product_fold_order(axes, terms) -> None:
+    # Both cells contain both points. The canonical walk cancels the two
+    # large terms before adding 1. Visiting pairs in source-first order
+    # (or visiting the level range inside each pair) loses the 1.
+    geom = {
+        "X": np.ones(2),
+        "Y": np.ones(2),
+        "W": np.zeros(2),
+        "S": np.zeros(2),
+        "E": np.full(2, 2.0),
+        "N": np.full(2, 2.0),
+        "terms": np.array(terms),
+    }
+    sets = {s: {"kind": "interval", "size": 2} for s in ("points", "cells")}
+    var_sets = dict.fromkeys(("W", "S", "E", "N"), "cells")
+    var_sets.update(dict.fromkeys(("X", "Y"), "points"))
+    ctx = _ctx(geom, sets, var_sets)
+    ranges = {"c": {"from": "cells"}, "lev": [1, 2], "p": {"from": "points"}}
+    node = ExprNode(
+        op="faq",
+        output_idx=[],
+        semiring="sum_product",
+        expr=_ix("terms", *axes),
+        ranges={axis: ranges[axis] for axis in axes},
+        join=_gate(),
+    )
+
+    got, tiers = _native(node, ctx)
+    assert tiers.get("overlap-driven")
+    assert _bitwise(got, np.array(1.0))
+    assert _bitwise(_oracle(node, ctx), np.array(1.0))
+
+
 def test_overlap_gate_beside_an_equi_join_applies_both() -> None:
     geom = _overlap_geometry()
     node = _binning(["c"])

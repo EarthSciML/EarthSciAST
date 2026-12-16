@@ -29,15 +29,6 @@
       "note": "A template parameter written as the `from` of a faq ranges entry is a substitution site; the value bound to it must name an index set, and an expanded `from` naming no declared set is undefined_index_set at the call site."
     },
     {
-      "id": "spec.9.6.1.param-name-author-collision",
-      "section": "9.6.1",
-      "quote": "so an author MUST NOT name a parameter after a field literal its body means literally",
-      "class": "out_of_scope",
-      "area": "rewrite",
-      "note": "Authoring policy: the engine must still substitute (next clause), so no verdict depends on it.",
-      "concern": "Phrased as an author MUST NOT, yet the same sentence requires bindings to accept and substitute such a body; a violating document is not rejected by anything, so this behaves as a SHOULD and a document can be non-conforming while every conforming tool accepts it."
-    },
-    {
       "id": "spec.9.6.1.param-shadows-literal-substitute",
       "section": "9.6.1",
       "quote": "bindings MAY surface a lint-grade diagnostic for such a collision but MUST still substitute",
@@ -54,27 +45,27 @@
       "phase": 4,
       "area": "rewrite",
       "note": "Import-edge index-set renaming maps where.shape entries through the same rename map as the imported index_sets, so a renamed instance's constraints name the renamed sets.",
-      "concern": "The §9.7.7 'Transitivity (normative occurrence sites)' list for index-set renames enumerates registry keys, `of`, `from`, wrt/dim/var, integral bounds and join `on`, but not `where.*.shape`; the two normative enumerations of rename sites disagree."
+      "concern": "The §9.7.7 'Transitivity (normative occurrence sites)' list for index-set renames enumerates registry keys, `of`, `from`, wrt/dim/var, integral bounds and join `on`, but not `where.*.shape`; the two normative enumerations of rename sites disagree. Fixed editorially 2026-12-16 (Q-50)."
     },
     {
       "id": "spec.9.6.2.apply-args-empty",
       "section": "9.6.2",
-      "quote": "`args`: MUST be an empty array.",
+      "quote": "`args`: MUST be an empty array (schema-enforced, `maxItems: 0`, so a violation is `schema_validation_failed`).",
       "class": "semantic",
       "phase": 4,
       "area": "rewrite",
       "note": "An apply_expression_template node with non-empty args is rejected at load.",
-      "concern": "No diagnostic code is assigned to a non-empty `args`; the §9.6.6 table has no matching row (invalid_declaration covers template declarations, not call sites)."
+      "concern": "No diagnostic code is assigned to a non-empty `args`; the §9.6.6 table has no matching row (invalid_declaration covers template declarations, not call sites). Misreading by the inventory pass (Q-51, 2026-12-16)."
     },
     {
       "id": "spec.9.6.3.match-no-apply-node",
       "section": "9.6.3",
-      "quote": "`match` patterns MUST NOT contain `apply_operator` nodes. Because selection",
+      "quote": "`match` patterns MUST NOT contain `apply_operator` nodes (`operator_invalid_definition`). Because selection",
       "class": "semantic",
       "phase": 4,
       "area": "rewrite",
       "note": "A match pattern containing an apply_expression_template node is rejected at registration.",
-      "concern": "No diagnostic code is named for this rejection here or in §9.7.3, and the §9.6.6 table has no row for it (only possibly the catch-all 'other structural defects' of invalid_declaration)."
+      "concern": "No diagnostic code is named for this rejection here or in §9.7.3, and the §9.6.6 table has no row for it (only possibly the catch-all 'other structural defects' of invalid_declaration). Fixed editorially 2026-12-16 (Q-52)."
     },
     {
       "id": "spec.9.6.3.fixpoint-byte-identical",
@@ -210,7 +201,7 @@
       "phase": 4,
       "area": "round_trip",
       "note": "emit(load(f)) equals f modulo canonical serialization, omission of default/empty fields, and the enumerated required load-time rewrites.",
-      "concern": "The 'only differences this rule admits' list omits differences the spec itself requires elsewhere: consumption of component expression_template_imports (§9.7.6), materialized registry entries added by rule 5, the esm version bump of rule 8, lowering of rewrite-target ops by the §9.6.3 fixpoint, and consumption of composition-form injections (§9.7.10); read literally, every conforming emit of a document with imports or match rules violates it."
+      "concern": "The 'only differences this rule admits' list omits differences the spec itself requires elsewhere: consumption of component expression_template_imports (§9.7.6), materialized registry entries added by rule 5, the esm version bump of rule 8, lowering of rewrite-target ops by the §9.6.3 fixpoint, and consumption of composition-form injections (§9.7.10); read literally, every conforming emit of a document with imports or match rules violates it. Fixed editorially 2026-12-16 (Q-53)."
     },
     {
       "id": "spec.9.6.4.permitted-rewrite-preserves-rest",
@@ -314,19 +305,19 @@
       "section": "9.6.6",
       "quote": "Fires at BUILD, before evaluation, and MUST name the construct and the evaluator.",
       "class": "semantic",
-      "phase": 6,
+      "phase": 5,
       "area": "solver",
-      "note": "An evaluator that cannot run events, implicit equations or Wiener noise refuses at build with unsupported_construct naming both, rather than running without them."
+      "note": "An evaluator that cannot run events, implicit equations or Wiener noise refuses at build with unsupported_construct naming both, rather than running without them. (Reassigned from phase 6, which is out of scope by the ruling of 2026-12-16.)"
     },
     {
       "id": "spec.9.6.6.pinned-parameter-builds",
       "section": "9.6.6",
       "quote": "A parameter the caller pins with `p` IS bound, MUST build, and the pin MUST reach the right-hand side.",
       "class": "semantic",
-      "phase": 6,
+      "phase": 5,
       "area": "data_sources",
-      "note": "A data-fed parameter given a caller value builds, and the right-hand side reads that value.",
-      "concern": "The data_source_unbound row says the code fires only 'in a case none of the following rules answers', but the rules that follow (default builds, no default is E_TREEWALK_MISSING_DATA, unresolved key is data_source_undefined, pinned builds) appear to cover every case, so the condition under which data_source_unbound is raised is undefined."
+      "note": "A data-fed parameter given a caller value builds, and the right-hand side reads that value. (Reassigned from phase 6, which is out of scope by the ruling of 2026-12-16.)",
+      "concern": "The data_source_unbound row says the code fires only 'in a case none of the following rules answers', but the rules that follow (default builds, no default is E_TREEWALK_MISSING_DATA, unresolved key is data_source_undefined, pinned builds) appear to cover every case, so the condition under which data_source_unbound is raised is undefined. Fixed editorially 2026-12-16 (Q-81)."
     },
     {
       "id": "spec.9.6.6.compiler-unknown-names",
@@ -442,27 +433,27 @@
       "section": "9.6.6",
       "quote": "MUST name the direction, the unknowns no equation determines and the equations no unknown is left for.",
       "class": "semantic",
-      "phase": 6,
+      "phase": 5,
       "area": "diagnostics",
-      "note": "ic_system_unbalanced says whether the initialization system is over- or under-determined and names the unknowns and equations left over."
+      "note": "ic_system_unbalanced says whether the initialization system is over- or under-determined and names the unknowns and equations left over. (Reassigned from phase 6, which is out of scope by the ruling of 2026-12-16.)"
     },
     {
       "id": "spec.9.6.6.ic-invalid-argument-names",
       "section": "9.6.6",
       "quote": "MUST name the node's location.",
       "class": "semantic",
-      "phase": 6,
+      "phase": 5,
       "area": "diagnostics",
-      "note": "ic_invalid_argument names the location of the malformed ic node (or the ic of a parameter)."
+      "note": "ic_invalid_argument names the location of the malformed ic node (or the ic of a parameter). (Reassigned from phase 6, which is out of scope by the ruling of 2026-12-16.)"
     },
     {
       "id": "spec.9.6.6.ic-system-unsolved-names",
       "section": "9.6.6",
       "quote": "MUST name the equations whose residual stayed above tolerance and the guesses the solve started from.",
       "class": "semantic",
-      "phase": 6,
+      "phase": 5,
       "area": "diagnostics",
-      "note": "ic_system_unsolved names the equations whose residual stayed above tolerance and the starting guesses."
+      "note": "ic_system_unsolved names the equations whose residual stayed above tolerance and the starting guesses. (Reassigned from phase 6, which is out of scope by the ruling of 2026-12-16.)"
     },
     {
       "id": "spec.9.6.7.fixture-arrhenius",
@@ -499,12 +490,12 @@
     {
       "id": "spec.9.6.8.spatial-d-must-lower",
       "section": "9.6.8",
-      "quote": "MUST be lowered to a `faq` + `makearray` stencil by a `match` rewrite rule (§9.6) before evaluation",
+      "quote": "MUST be eliminated by a definition (§9.6) before evaluation, or the build refuses it with `unlowered_operator`",
       "class": "semantic",
       "phase": 4,
       "area": "rewrite",
-      "note": "No spatial D reaches evaluation: after the fixpoint any remaining spatial D is rejected by the unlowered_operator gate.",
-      "concern": "The clause prescribes the output form (faq + makearray stencil), but nothing checks the body a rule produces; a rule lowering D to any evaluable-core expression passes the gate, and §9.6.8's own grad_is_Dx example shows rules whose bodies are not stencils, so only 'eliminated before evaluation' is enforceable."
+      "note": "A spatial derivative that no definition eliminates is refused before evaluation with unlowered_operator; it is never evaluated.",
+      "concern": "The clause prescribes the output form (faq + makearray stencil), but nothing checks the body a rule produces; a rule lowering D to any evaluable-core expression passes the gate, and §9.6.8's own grad_is_Dx example shows rules whose bodies are not stencils, so only 'eliminated before evaluation' is enforceable. Fixed editorially 2026-12-16 (Q-54)."
     },
     {
       "id": "spec.9.6.8.lowering-deterministic",
@@ -597,7 +588,7 @@
     {
       "id": "spec.9.7.3.match-no-apply-node-registration",
       "section": "9.7.3",
-      "quote": "A reference in a body denotes its expansion exactly as at any other site (§9.6.4 rule 2). `match` patterns MUST NOT contain `apply_operator` nodes.",
+      "quote": "A reference in a body denotes its expansion exactly as at any other site (§9.6.4 rule 2). `match` patterns MUST NOT contain `apply_operator` nodes (`operator_invalid_definition`).",
       "class": "semantic",
       "phase": 4,
       "area": "rewrite",
@@ -629,7 +620,7 @@
       "phase": 4,
       "area": "rewrite",
       "note": "Folding a metaparameter expression uses exact 64-bit integer arithmetic; an inexact division or an overflow is rejected with metaparameter_type_error.",
-      "concern": "'exact 64-bit integer arithmetic' does not say signed or unsigned, which fixes where overflow occurs; unary minus suggests signed int64 but it is not stated."
+      "concern": "'exact 64-bit integer arithmetic' does not say signed or unsigned, which fixes where overflow occurs; unary minus suggests signed int64 but it is not stated. Fixed editorially 2026-12-16 (Q-55)."
     },
     {
       "id": "spec.9.7.6.structural-field-verbatim",
@@ -684,7 +675,7 @@
       "phase": 4,
       "area": "rewrite",
       "note": "Metaparameter substitution skips exactly the object keys in skip_keys (map keys in name_keyed_map_keys are never tested against it).",
-      "concern": "The normative structural key set is delegated to a test-data file outside the spec, so the spec text alone does not determine substitution; nothing states which wins if that file disagrees with the four families enumerated in the preceding paragraph."
+      "concern": "The normative structural key set is delegated to a test-data file outside the spec, so the spec text alone does not determine substitution; nothing states which wins if that file disagrees with the four families enumerated in the preceding paragraph. Fixed editorially 2026-12-16 (Q-56)."
     },
     {
       "id": "spec.9.7.6.subsystem-binding-names-closed",
@@ -694,7 +685,7 @@
       "phase": 4,
       "area": "rewrite",
       "note": "A subsystem-edge binding value folds immediately against the mounting document's closed metaparameters; a free name absent from that scope is template_import_unknown_name.",
-      "concern": "Defaults apply only at the root's close (site 5) and a non-root document may leave metaparameters open for its importer (site 2), so a non-root mounting document's names need not be closed when its refs resolve; the clause does not say what happens then or which diagnostic applies to a declared-but-still-open name."
+      "concern": "Defaults apply only at the root's close (site 5) and a non-root document may leave metaparameters open for its importer (site 2), so a non-root mounting document's names need not be closed when its refs resolve; the clause does not say what happens then or which diagnostic applies to a declared-but-still-open name. Editorial; lands in the follow-up PR (Q-57, 2026-12-16)."
     },
     {
       "id": "spec.9.7.7.rename-key-in-export-set",
@@ -726,12 +717,12 @@
     {
       "id": "spec.9.7.7.rename-template-references",
       "section": "9.7.7",
-      "quote": "but bindings that compose lazily MUST rewrite them",
+      "quote": "so every binding MUST rewrite them",
       "class": "semantic",
       "phase": 4,
       "area": "rewrite",
       "note": "Renaming a template rewrites every apply_expression_template.name reference to it in the surviving imported declarations.",
-      "concern": "The parenthetical says references are 'in practice already inlined by the target's own §9.7.3 composition', but §9.7.3 says bodies are not inlined from esm 0.9.0; under the current model every binding must rewrite these references, not only those that 'compose lazily'."
+      "concern": "The parenthetical says references are 'in practice already inlined by the target's own §9.7.3 composition', but §9.7.3 says bodies are not inlined from esm 0.9.0; under the current model every binding must rewrite these references, not only those that 'compose lazily'. Fixed editorially 2026-12-16 (Q-58)."
     },
     {
       "id": "spec.9.7.7.rebind-key-free",
@@ -966,7 +957,7 @@
       "phase": 5,
       "area": "coupling",
       "note": "Every free variable reference in an Expression transform is System.var and resolves in the flattened system.",
-      "concern": "A regridding transform is a faq whose bound index symbols (and possibly t or metaparameter names) appear as bare strings in variable-reference positions; the clause does not exempt them, and no diagnostic is named for a violation."
+      "concern": "A regridding transform is a faq whose bound index symbols (and possibly t or metaparameter names) appear as bare strings in variable-reference positions; the clause does not exempt them, and no diagnostic is named for a violation. Ruled 2026-12-16 (Q-63); lands in the follow-up PR."
     },
     {
       "id": "spec.10.4.transform-references-from",
@@ -976,7 +967,7 @@
       "phase": 5,
       "area": "coupling",
       "note": "An Expression transform contains at least one reference to the entry's from variable.",
-      "concern": "No diagnostic code is named, and it is unclear whether a reference reaching `from` only through an apply_expression_template binding (as in the §10.5 example) counts, i.e. whether the check runs on the reference-preserving tree or on Expand(tree)."
+      "concern": "No diagnostic code is named, and it is unclear whether a reference reaching `from` only through an apply_expression_template binding (as in the §10.5 example) counts, i.e. whether the check runs on the reference-preserving tree or on Expand(tree). Editorial; lands in the follow-up PR (Q-62, 2026-12-16)."
     },
     {
       "id": "spec.10.4.library-transform-lowered",
@@ -1134,9 +1125,9 @@
       "section": "10.10.3",
       "quote": "A binding MUST NOT substitute `0.0` (or any other value it chose) for the missing one, and MUST NOT defer the failure to the solve.",
       "class": "semantic",
-      "phase": 6,
+      "phase": 5,
       "area": "solver",
-      "note": "Problem construction with a parameter that has no default and no supplied value fails with E_TREEWALK_MISSING_DATA naming it, before any solve."
+      "note": "Problem construction with a parameter that has no default and no supplied value fails with E_TREEWALK_MISSING_DATA naming it, before any solve. (Reassigned from phase 6, which is out of scope by the ruling of 2026-12-16.)"
     },
     {
       "id": "spec.11.3.1.precision-refuse-construct",
@@ -1150,12 +1141,12 @@
     {
       "id": "spec.11.3.1.mixed-element-type",
       "section": "11.3.1",
-      "quote": "MUST be an error naming both variables (`mixed_element_type`)",
+      "quote": "MUST be an error (`mixed_element_type`) naming the operator (or the equation), both element types",
       "class": "semantic",
       "phase": 7,
       "area": "precision",
       "note": "Static precision propagation: an operator with operands of different declared element types, or an equation whose RHS precision differs from its LHS, is rejected with mixed_element_type.",
-      "concern": "Operands are arbitrary sub-expressions whose precision is inferred from leaves, not necessarily variables, so 'naming both variables' is undefined when an operand is compound or when several variables of each precision feed it."
+      "concern": "Operands are arbitrary sub-expressions whose precision is inferred from leaves, not necessarily variables, so 'naming both variables' is undefined when an operand is compound or when several variables of each precision feed it. Fixed editorially 2026-12-16 (Q-88)."
     },
     {
       "id": "spec.11.3.1.precision-not-entry-only",
@@ -1282,16 +1273,16 @@
       "phase": 5,
       "area": "flatten",
       "note": "Spatial coordinate names in an ic RHS are not undefined_variable.",
-      "concern": "The set of 'spatial coordinate names' is given only by example (x, y, z, lon, lat, lev, 'not necessarily the index-set key'), so which bare names an ic RHS may use without being undefined_variable is not defined."
+      "concern": "The set of 'spatial coordinate names' is given only by example (x, y, z, lon, lat, lev, 'not necessarily the index-set key'), so which bare names an ic RHS may use without being undefined_variable is not defined. Misreading by the inventory pass (Q-64, 2026-12-16)."
     },
     {
       "id": "spec.11.4.missing-initial-value",
       "section": "11.4",
       "quote": "a binding MUST NOT start such an unknown at `0.0` (or any other value it chose), and MUST NOT defer the failure to the solve",
       "class": "semantic",
-      "phase": 6,
+      "phase": 5,
       "area": "solver",
-      "note": "Problem construction with an ODE state or algebraic unknown that gets no starting value from any source fails with E_TREEWALK_MISSING_INITIAL_VALUE naming it, before any solve."
+      "note": "Problem construction with an ODE state or algebraic unknown that gets no starting value from any source fails with E_TREEWALK_MISSING_INITIAL_VALUE naming it, before any solve. (Reassigned from phase 6, which is out of scope by the ruling of 2026-12-16.)"
     },
     {
       "id": "spec.11.4.1.ic-not-in-reaction-system",
@@ -1307,18 +1298,18 @@
       "section": "11.4.2",
       "quote": "A build MUST refuse it at construction with the diagnostic code **`ic_reads_state`**",
       "class": "semantic",
-      "phase": 6,
+      "phase": 5,
       "area": "diagnostics",
-      "note": "An ic right-hand side that reads an ODE state or algebraic unknown, directly or through a chain of observeds, is refused at construction with ic_reads_state naming the target, the state and the chain."
+      "note": "An ic right-hand side that reads an ODE state or algebraic unknown, directly or through a chain of observeds, is refused at construction with ic_reads_state naming the target, the state and the chain. (Reassigned from phase 6, which is out of scope by the ruling of 2026-12-16.)"
     },
     {
       "id": "spec.11.4.2.ic-no-placeholder-state",
       "section": "11.4.2",
       "quote": "A build MUST NOT evaluate such a right-hand side with the state at a placeholder value",
       "class": "semantic",
-      "phase": 6,
+      "phase": 5,
       "area": "diagnostics",
-      "note": "Such an ic is never evaluated with the state at 0, its default or any other stand-in value."
+      "note": "Such an ic is never evaluated with the state at 0, its default or any other stand-in value. (Reassigned from phase 6, which is out of scope by the ruling of 2026-12-16.)"
     },
     {
       "id": "spec.11.4.2.reference-free-t-unchanged",
@@ -1333,27 +1324,27 @@
       "section": "11.4.3",
       "quote": "Every simulating binding MUST solve a system that is **triangular**",
       "class": "semantic",
-      "phase": 6,
+      "phase": 5,
       "area": "solver",
-      "note": "An initialization system whose equations can be ordered so each is explicit in one not-yet-determined unknown is solved by substitution in that order, by every simulating binding."
+      "note": "An initialization system whose equations can be ordered so each is explicit in one not-yet-determined unknown is solved by substitution in that order, by every simulating binding. (Reassigned from phase 6, which is out of scope by the ruling of 2026-12-16.)"
     },
     {
       "id": "spec.11.4.3.implicit-refused-without-solver",
       "section": "11.4.3",
       "quote": "A binding that has none MUST refuse it at build with `unsupported_construct` naming the initialization system and the equations of its implicit part, and MUST NOT start the run from the guesses.",
       "class": "semantic",
-      "phase": 6,
+      "phase": 5,
       "area": "solver",
-      "note": "A binding with no nonlinear solver refuses a truly implicit initialization system at build with unsupported_construct naming its implicit equations, and never starts from the guesses."
+      "note": "A binding with no nonlinear solver refuses a truly implicit initialization system at build with unsupported_construct naming its implicit equations, and never starts from the guesses. (Reassigned from phase 6, which is out of scope by the ruling of 2026-12-16.)"
     },
     {
       "id": "spec.11.4.3.unsolved-no-guess-start",
       "section": "11.4.3",
       "quote": "a build MUST NOT start the run from the guesses instead",
       "class": "semantic",
-      "phase": 6,
+      "phase": 5,
       "area": "solver",
-      "note": "A solve that does not converge, or converges to a non-finite value, is refused with ic_system_unsolved; the run never starts from the guesses."
+      "note": "A solve that does not converge, or converges to a non-finite value, is refused with ic_system_unsolved; the run never starts from the guesses. (Reassigned from phase 6, which is out of scope by the ruling of 2026-12-16.)"
     }
   ]
 }

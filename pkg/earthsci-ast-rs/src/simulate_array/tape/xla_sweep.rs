@@ -639,8 +639,8 @@ impl Emitter<'_> {
         if !survey.sites.is_empty() && self.fault_checks.is_none() {
             return Err(self.err(format!(
                 "the recurrence sweep of '{}' may raise a fail-closed fault (a causal \
-                 self-read, a const-array read), and this program has no host check to \
-                 report it through",
+                 self-read, a const-array read), and this program has no host check channel \
+                 to report it through",
                 sw.var
             )));
         }
