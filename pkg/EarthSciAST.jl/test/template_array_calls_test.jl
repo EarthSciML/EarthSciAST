@@ -494,3 +494,64 @@ end
         @test get(counts, :call_targets, 0) >= (nested ? 2 : 1)
     end
 end
+
+# A binding the body reads on some paths only that is a scalar reduction
+# (`sum over a` of an array read at the enclosing cell's index) is compiled
+# into the instance with its own index kept a name, as the expansion reads it:
+# the reference is a call, and the derivative is the hand-expanded document's.
+function _ta_reduction_binding_document(; expanded::Bool)
+    N = 4
+    ix(a, s...) = _ta_op("index", a, s...)
+    red = Dict(
+        "op" => "faq", "args" => Any[], "output_idx" => Any[], "reduce" => "+",
+        "ranges" => Dict("a" => Dict("from" => "x")),
+        "expr" => _ta_op("ifelse", _ta_op("==", "a", "i"), _ta_op("*", ix("M.A", "a"), ix("M.u", "a")), 0)
+    )
+    pick(g, v) = _ta_op("ifelse", _ta_op("==", g, 2), v, 0)
+    body = expanded ? pick(ix("M.G", "i"), red) :
+        _ta_ref("pick", Dict("g" => ix("M.G", "i"), "v" => red))
+    return Dict(
+        "esm" => "2.0.0", "metadata" => Dict("name" => "template_reduction_binding"),
+        "index_sets" => Dict("x" => Dict("kind" => "interval", "size" => N)),
+        "models" => Dict(
+            "M" => Dict(
+                "operators" => Dict("pick" => Dict("params" => Any["g", "v"], "body" => pick("g", "v"))),
+                "variables" => Dict(
+                    "A" => Dict("type" => "parameter", "units" => "1", "shape" => Any["x"], "default" => Any[1.0, 2.0, 3.0, 4.0]),
+                    "G" => Dict("type" => "parameter", "units" => "1", "shape" => Any["x"], "default" => Any[2.0, 1.0, 2.0, 2.0]),
+                    "u" => Dict("type" => "unknown", "units" => "1", "shape" => Any["x"], "default" => 0.5),
+                ),
+                "equations" => Any[
+                    Dict(
+                        "lhs" => Dict(
+                            "op" => "faq", "output_idx" => Any["i"], "args" => Any[], "ranges" => Dict("i" => Dict("from" => "x")),
+                            "expr" => Dict("op" => "D", "args" => Any[ix("M.u", "i")], "wrt" => "t")
+                        ),
+                        "rhs" => Dict(
+                            "op" => "faq", "output_idx" => Any["i"], "args" => Any[], "ranges" => Dict("i" => Dict("from" => "x")),
+                            "expr" => body
+                        ),
+                    ),
+                ],
+            ),
+        ),
+    )
+end
+
+@testset "a scalar reduction bound to a parameter read on some paths" begin
+    du_of(doc; kw...) = begin
+        flat = flatten(EarthSciAST.load_string(JSON3.write(doc)))
+        prob = EarthSciAST.esm_problem(flat, (0.0, 1.0); kw...)
+        u = collect(1.0:length(prob.u0))
+        du = zeros(length(u))
+        prob.f!(du, u, prob.p, 0.0)
+        du
+    end
+    for compiler in (:interpreter, :native), runtime in (false, true)
+        compiler === :interpreter && runtime && continue
+        kw = runtime ? (; compiler, runtime_array_parameters = true) : (; compiler)
+        want = du_of(_ta_reduction_binding_document(; expanded = true); kw...)
+        @test want == [1.0, 0.0, 9.0, 16.0]
+        @test du_of(_ta_reduction_binding_document(; expanded = false); kw...) == want
+    end
+end

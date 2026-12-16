@@ -1668,9 +1668,29 @@ function _tpl_inlinable(v::ASTExpr, tt::Union{Nothing, _TplTable} = nothing)
     if v.op == "index" && _tpl_structless(v) && length(v.args) >= 2 && _constant_array_operand(tt, v.args[1]) !== nothing
         return all(a -> _tpl_inlinable(a, tt), @view v.args[2:end])
     end
+    # A scalar reduction (`faq` with no output index) over literal ranges or
+    # whole index sets, of such an expression: its own indices stay names in
+    # the instance (call.jl `_inl_mark`), where it is evaluated as a body's
+    # reduction is.
+    _tpl_scalar_reduction(v) && return _tpl_inlinable(v.expr_body, tt)
     (v.op in _TPL_CALL_OPS && v.op != "const" && _tpl_structless(v)) || return false
     isempty(_bound_symbols(v)) || return false
     return all(a -> _tpl_inlinable(a, tt), v.args)
+end
+
+# A `faq` with no output index whose only structure is its ranges (each a
+# literal `[lo, hi]` or a whole index set), its body and its reduction.
+function _tpl_scalar_reduction(v::OpExpr)
+    _is_faq_op(v.op) && v.expr_body !== nothing && isempty(v.args) || return false
+    (v.output_idx === nothing || isempty(v.output_idx)) || return false
+    (v.join === nothing && v.join_gates === nothing && v.filter === nothing && v.key === nothing && v.values === nothing) ||
+        return false
+    v.int_var === nothing && v.lower === nothing && v.upper === nothing || return false
+    v.ranges === nothing && return false
+    return all(values(v.ranges)) do r
+        r isa IndexSetRef ||
+            (r isa AbstractVector && length(r) == 2 && all(x -> x isa Integer && !(x isa Bool), r))
+    end
 end
 
 # A template call inside a compiled-in binding (above): a scalar call the build
