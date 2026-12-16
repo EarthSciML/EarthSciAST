@@ -474,7 +474,7 @@ pub(crate) fn unspecified_keys(file: &crate::EsmFile) -> Vec<KeySite> {
     ) {
         return Vec::new();
     }
-    let (declarations, uses) = key_uses(file);
+    let (declarations, uses) = key_uses(file, KeyReach::Direct);
     uses.into_iter()
         .filter(|u| declarations.get(&u.variable).is_some_and(|d| d.unspecified))
         .map(|u| KeySite {
@@ -490,36 +490,52 @@ pub(crate) fn unspecified_keys(file: &crate::EsmFile) -> Vec<KeySite> {
 /// Refuse a binary32 key whose build-time values binary32 cannot all represent
 /// (esm-spec §11.3.3 P8, `key_precision_insufficient`).
 ///
+/// The variables checked are those whose value reaches an exact key
+/// comparison ([`KeyReach::Operand`]): a `join.on` column, and every variable
+/// read in an operand of `==` or `!=`, through arithmetic as well as directly,
+/// so `(a + 0) == b` checks `a` as `a == b` does.
+///
 /// Reads the precision environment the caller armed
 /// ([`crate::precision::of_variable`]). A key's build-time values here are
-/// what `host` supplies for it (a caller parameter or array, which wins), else
-/// its declared inline `default`, else the literal of a `const` equation
+/// what the host supplies for it (a caller parameter or array, which wins),
+/// else its declared inline `default`, else the literal of a `const` equation
 /// defining it. A key with none of these (a state) is outside the rule. Data a
 /// source supplies later is checked where it is rounded on ingress
 /// ([`crate::precision::refuse_inexact_key`]), against the binary32 key
-/// variables this returns, under their full and bare spellings.
+/// variables this returns, by their fully scoped names only: a same-named
+/// variable of another model is a different variable.
+///
+/// A host key (one of `host_keys`, its values read through `host`)
+/// designates the variable it names by the rule the build reads it by: a
+/// model's names as [`crate::simulate::KeyPolicy::EveryName`] reaches them
+/// when `model` is built alone, else esm-spec §6.6.2 over the document's
+/// fully scoped names. A key that designates no one variable is not read
+/// here; the build reports it.
 ///
 /// # Errors
 ///
 /// The first key binary32 cannot represent.
-pub(crate) fn insufficient_keys(
+pub(crate) fn insufficient_keys<'k>(
     file: &crate::EsmFile,
+    model: Option<&str>,
+    host_keys: impl IntoIterator<Item = &'k str>,
     host: impl Fn(&str) -> Option<Vec<f64>>,
 ) -> Result<HashSet<String>, KeySite> {
-    let (declarations, uses) = key_uses(file);
+    let (declarations, uses) = key_uses(file, KeyReach::Operand);
+    let host_key_of = designated_host_keys(declarations.keys(), model, host_keys);
     let mut seen = HashSet::new();
     for u in uses {
         if !crate::precision::of_variable(&u.variable).is_f32() || seen.contains(&u.variable) {
             continue;
         }
         seen.insert(u.variable.clone());
-        if let Some((_, bare)) = u.variable.rsplit_once('.') {
-            seen.insert(bare.to_string());
-        }
         let Some(decl) = declarations.get(&u.variable) else {
             continue;
         };
-        let values = host(&u.variable).or_else(|| decl.literal_values());
+        let values = host_key_of
+            .get(&u.variable)
+            .and_then(|k| host(k))
+            .or_else(|| decl.literal_values());
         let Some(bad) = values
             .into_iter()
             .flatten()
@@ -541,6 +557,46 @@ pub(crate) fn insufficient_keys(
         });
     }
     Ok(seen)
+}
+
+/// Each fully scoped name of `names` mapped to the host key that supplies it
+/// (see [`insufficient_keys`]).
+fn designated_host_keys<'n, 'k>(
+    names: impl Iterator<Item = &'n String>,
+    model: Option<&str>,
+    host_keys: impl IntoIterator<Item = &'k str>,
+) -> HashMap<String, &'k str> {
+    use crate::simulate::{KeyPolicy, KeyResolver, namespace_scope};
+    let resolved = match model {
+        Some(m) => {
+            let prefix = format!("{m}.");
+            let local: Vec<&str> = names.filter_map(|n| n.strip_prefix(&prefix)).collect();
+            KeyResolver::new(
+                KeyPolicy::EveryName {
+                    model: m.to_string(),
+                },
+                local.iter().copied(),
+                HashSet::new(),
+            )
+            .canonical(host_keys)
+            .map(|found| {
+                found
+                    .into_iter()
+                    .map(|(n, k)| (format!("{prefix}{n}"), k))
+                    .collect()
+            })
+        }
+        None => {
+            let full: Vec<&str> = names.map(String::as_str).collect();
+            KeyResolver::new(
+                KeyPolicy::Spec,
+                full.iter().copied(),
+                namespace_scope(full.iter().copied(), []),
+            )
+            .canonical(host_keys)
+        }
+    };
+    resolved.unwrap_or_default()
 }
 
 /// What [`key_uses`] knows of one declared name.
@@ -586,9 +642,22 @@ struct KeyUse {
     op: String,
 }
 
+/// Which variables of an equality operand count as used as a key.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum KeyReach {
+    /// The operand itself is the variable, or an indexed read of it.
+    Direct,
+    /// Every variable read anywhere in the operand, arithmetic included,
+    /// except inside a nested comparison or logical operator (which hands the
+    /// operand an exact 0/1 flag, not the variable's value; a nested `==` or
+    /// `!=` is a key comparison of its own) and except a name a node in the
+    /// operand binds.
+    Operand,
+}
+
 /// Every declared name of `file` keyed by its full (component-path) name, and
-/// every direct use of one as a key.
-fn key_uses(file: &crate::EsmFile) -> (HashMap<String, KeyDecl<'_>>, Vec<KeyUse>) {
+/// every use of one as a key, as `reach` counts it.
+fn key_uses(file: &crate::EsmFile, reach: KeyReach) -> (HashMap<String, KeyDecl<'_>>, Vec<KeyUse>) {
     let mut declarations = HashMap::new();
     let mut expressions = Vec::new();
     for (name, model) in file.models.iter().flatten() {
@@ -663,7 +732,7 @@ fn key_uses(file: &crate::EsmFile) -> (HashMap<String, KeyDecl<'_>>, Vec<KeyUse>
     }
     let mut uses = Vec::new();
     for (scope, path, expr) in expressions {
-        visit_keys(expr, &mut Vec::new(), &mut |key, op| {
+        visit_keys(expr, reach, &mut Vec::new(), &mut |key, op| {
             let local = format!("{scope}.{key}");
             let variable = if declarations.contains_key(&local) {
                 local
@@ -700,33 +769,29 @@ fn collect_equation_key_sites<'a>(
     }
 }
 
-/// Visit the variables used directly as keys. An indexed read carries its
-/// array's identity. An arithmetic operand yields a value instead.
-fn visit_keys<'a>(expr: &'a Expr, bound: &mut Vec<&'a str>, visit: &mut impl FnMut(&str, &str)) {
+/// Visit the variables used as keys, as `reach` counts them. Under
+/// [`KeyReach::Direct`] an indexed read carries its array's identity and an
+/// arithmetic operand yields a value instead.
+fn visit_keys<'a>(
+    expr: &'a Expr,
+    reach: KeyReach,
+    bound: &mut Vec<&'a str>,
+    visit: &mut impl FnMut(&str, &str),
+) {
     let Expr::Operator(node) = expr else { return };
     let outer = bound.len();
-    bound.extend(
-        node.ranges
-            .iter()
-            .flat_map(|ranges| ranges.keys().map(String::as_str)),
-    );
-    bound.extend(node.output_idx.iter().flatten().map(String::as_str));
-    bound.extend(node.int_var.as_deref());
+    push_binders(node, bound);
     if matches!(node.op.as_str(), "==" | "!=") {
-        for mut arg in &node.args {
-            while let Expr::Operator(index) = arg {
-                if !matches!(index.op.as_str(), "index" | MARKER_OP) {
-                    break;
+        for arg in &node.args {
+            match reach {
+                KeyReach::Direct => {
+                    if let Some(name) = direct_key(arg)
+                        && !bound.contains(&name)
+                    {
+                        visit(name, &node.op);
+                    }
                 }
-                let Some(array) = index.args.first() else {
-                    break;
-                };
-                arg = array;
-            }
-            if let Expr::Variable(name) = arg
-                && !bound.contains(&name.as_str())
-            {
-                visit(name, &node.op);
+                KeyReach::Operand => operand_reads(arg, bound, &mut |name| visit(name, &node.op)),
             }
         }
     }
@@ -735,8 +800,48 @@ fn visit_keys<'a>(expr: &'a Expr, bound: &mut Vec<&'a str>, visit: &mut impl FnM
             visit(name, "join.on");
         }
     }
-    node.for_each_child(&mut |child| visit_keys(child, bound, visit));
+    node.for_each_child(&mut |child| visit_keys(child, reach, bound, visit));
     bound.truncate(outer);
+}
+
+/// The names `node` binds for its children: range and output symbols, and an
+/// integration variable.
+fn push_binders<'a>(node: &'a ExpressionNode, bound: &mut Vec<&'a str>) {
+    bound.extend(
+        node.ranges
+            .iter()
+            .flat_map(|ranges| ranges.keys().map(String::as_str)),
+    );
+    bound.extend(node.output_idx.iter().flatten().map(String::as_str));
+    bound.extend(node.int_var.as_deref());
+}
+
+/// The variable an equality operand is, directly or as an indexed read of it.
+fn direct_key(mut arg: &Expr) -> Option<&str> {
+    while let Expr::Operator(index) = arg {
+        if !matches!(index.op.as_str(), "index" | MARKER_OP) {
+            return None;
+        }
+        arg = index.args.first()?;
+    }
+    match arg {
+        Expr::Variable(name) => Some(name),
+        _ => None,
+    }
+}
+
+/// Every variable read in the equality operand `expr` ([`KeyReach::Operand`]).
+fn operand_reads<'a>(expr: &'a Expr, bound: &mut Vec<&'a str>, visit: &mut impl FnMut(&str)) {
+    match expr {
+        Expr::Variable(name) if !bound.contains(&name.as_str()) => visit(name),
+        Expr::Operator(node) if !is_predicate_op(&node.op) => {
+            let outer = bound.len();
+            push_binders(node, bound);
+            node.for_each_child(&mut |child| operand_reads(child, bound, visit));
+            bound.truncate(outer);
+        }
+        _ => {}
+    }
 }
 
 /// Check a FLATTENED system's equations for `mixed_element_type` (esm-spec

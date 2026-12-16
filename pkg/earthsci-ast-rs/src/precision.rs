@@ -307,9 +307,10 @@ thread_local! {
     /// therefore inert — for every document that declares none. Written only
     /// through [`EnvGuard`].
     static VARS: RefCell<Arc<VarPrecisions>> = RefCell::new(Arc::new(VarPrecisions::default()));
-    /// The variables the current document uses directly as equality or
-    /// `join.on` keys, read where external data is rounded on ingress
-    /// ([`refuse_inexact_key`]). Written only through [`KeyColumnsGuard`].
+    /// The binary32 variables whose value reaches an equality or `join.on`
+    /// key in the current document, by fully scoped name, read where external
+    /// data is rounded on ingress ([`refuse_inexact_key`]). Written only
+    /// through [`KeyColumnsGuard`].
     static KEY_COLUMNS: RefCell<Arc<HashSet<String>>> = RefCell::new(Arc::default());
 }
 
@@ -325,8 +326,8 @@ impl Drop for KeyColumnsGuard {
     }
 }
 
-/// Arm the variables the current document uses directly as keys, under every
-/// spelling a later stage may use (full `Model.name` and bare).
+/// Arm the binary32 key variables of the current document, by fully scoped
+/// name (`Model.var`, `Model.Sub.var`).
 pub fn enter_key_columns(names: HashSet<String>) -> KeyColumnsGuard {
     let prev = KEY_COLUMNS.with(|k| std::mem::replace(&mut *k.borrow_mut(), Arc::new(names)));
     KeyColumnsGuard { prev }
@@ -335,24 +336,29 @@ pub fn enter_key_columns(names: HashSet<String>) -> KeyColumnsGuard {
 /// Refuse external data about to be rounded into a binary32 key column when
 /// binary32 cannot hold one of its values (esm-spec §11.3.3 P8,
 /// `key_precision_insufficient`): narrowing it would merge distinct keys.
-/// `Ok` for a variable that is not a binary32 key.
+/// `name` is the fully scoped name of the variable the data fills, and only
+/// that spelling matches: a variable of the same bare name in another model
+/// is not a key. `Ok` for a variable that is not a binary32 key.
 ///
 /// # Errors
 ///
 /// The refusal message, starting with the code, naming the variable and the
 /// first value binary32 cannot represent.
 pub fn refuse_inexact_key(name: &str, values: impl IntoIterator<Item = f64>) -> Result<(), String> {
-    let tail = name.rsplit('.').next().unwrap_or(name);
-    if of_variable(name).is_f32() && (is_key_column(name) || is_key_column(tail)) {
+    if of_variable(name).is_f32() && is_key_column(name) {
         check_f32_key_values(name, values)?;
     }
     Ok(())
 }
 
+/// Is the variable spelled `name`, fully scoped, a binary32 key column of the
+/// current document ([`enter_key_columns`])?
 pub(crate) fn is_key_column(name: &str) -> bool {
     KEY_COLUMNS.with(|k| k.borrow().contains(name))
 }
 
+/// Refuse `values` for the binary32 key `name` when binary32 cannot hold one
+/// of them (esm-spec §11.3.3 P8, `key_precision_insufficient`).
 pub(crate) fn check_f32_key_values(
     name: &str,
     values: impl IntoIterator<Item = f64>,
@@ -806,8 +812,8 @@ pub fn check_index_set_extent(name: &str, size: i64) -> Result<(), CompileError>
     Ok(())
 }
 
-/// Refuse, under binary32, an index expression whose statically computed range
-/// reaches past `2^24` in magnitude (CONFORMANCE_SPEC §5.18.1).
+/// Refuse an index expression evaluated in binary32 whose statically computed
+/// range reaches past `2^24` in magnitude (CONFORMANCE_SPEC §5.18.1).
 ///
 /// Index arithmetic shares the value kernels, so a subscript is exact only
 /// while every value it produces stays within `2^24`. Capping each index-set
@@ -817,8 +823,15 @@ pub fn check_index_set_extent(name: &str, size: i64) -> Result<(), CompileError>
 /// subexpressions, is computed by interval arithmetic over the loop ranges the
 /// build knows (a `faq` range written as an interval or drawn from a sized
 /// index set). A subexpression that reads anything else — a parameter, a
-/// state — has no static range and is not bounded here. A subtree marked to
-/// evaluate in binary64 is exempt, as is an equation whose variable is.
+/// state — has no static range and is not bounded here.
+///
+/// A subscript is checked where it is evaluated in binary32, which is where
+/// the evaluator computes it: the precision of the variable its equation
+/// defines ([`of_variable`], the document's for an equation that defines
+/// none), re-armed by every precision boundary the inference pass marked
+/// ([`crate::precision_infer::MARKER_OP`]). So a binary32 variable's equation
+/// in a binary64 document is checked, and a binary64 subtree of a binary32
+/// document is not.
 ///
 /// # Errors
 ///
@@ -827,21 +840,24 @@ pub fn check_subscript_ranges(
     equations: &[crate::types::Equation],
     index_sets: &HashMap<String, crate::types::IndexSet>,
 ) -> Result<(), CompileError> {
+    use crate::classification::{LhsFormRef, lhs_form_ref};
+    if !document().is_f32() && !has_variable_overrides() {
+        return Ok(());
+    }
+    let walk = SubscriptRanges { index_sets };
     for eq in equations {
-        if let crate::types::Expr::Variable(v) = &eq.lhs
-            && !of_variable(v).is_f32()
-        {
-            continue;
-        }
+        let prec = match lhs_form_ref(&eq.lhs) {
+            LhsFormRef::Derivative(v) | LhsFormRef::Bare(v) => of_variable(v),
+            LhsFormRef::Expression => document(),
+        };
         for side in [&eq.lhs, &eq.rhs] {
-            let walk = SubscriptRanges { index_sets };
-            if let Some(bad) = walk.first_over(side, &mut Vec::new()) {
+            if let Some(bad) = walk.first_over(side, prec, &mut Vec::new()) {
                 return Err(CompileError::Float32Unsupported {
                     construct: format!("index expression `{bad}`"),
                     reason: format!(
-                        "its range, over the loop ranges known at build, reaches past 2^24 \
-                         ({F32_EXACT_INT_LIMIT}), so binary32 subscript arithmetic would round \
-                         and read the wrong cell"
+                        "it is evaluated in binary32 and its range, over the loop ranges \
+                         known at build, reaches past 2^24 ({F32_EXACT_INT_LIMIT}), so binary32 \
+                         subscript arithmetic would round and read the wrong cell"
                     ),
                 });
             }
@@ -876,28 +892,26 @@ impl SubscriptRanges<'_> {
         }
     }
 
-    /// The first `index` subscript at or below `e` with a subexpression whose
-    /// range exceeds `2^24` in magnitude. `loops` holds the enclosing loop
+    /// The first `index` subscript at or below `e`, evaluated in binary32,
+    /// with a subexpression whose range exceeds `2^24` in magnitude. `prec`
+    /// is the precision `e` is evaluated in; `loops` holds the enclosing loop
     /// symbols' ranges, innermost last.
     fn first_over<'e>(
         &self,
         e: &'e crate::types::Expr,
+        prec: Precision,
         loops: &mut Vec<(&'e str, Option<(f64, f64)>)>,
     ) -> Option<&'e crate::types::Expr> {
         let crate::types::Expr::Operator(node) = e else {
             return None;
         };
-        if node.op == crate::precision_infer::MARKER_OP
-            && node.name.as_deref() != Some(Precision::Float32.element_type())
-        {
-            return None;
-        }
+        let prec = crate::precision_infer::marker_precision(node).unwrap_or(prec);
         let outer = loops.len();
         for (sym, spec) in node.ranges.iter().flatten() {
             loops.push((sym.as_str(), self.loop_range(spec)));
         }
         let mut found = None;
-        if node.op == "index" {
+        if node.op == "index" && prec.is_f32() {
             for sub in node.args.iter().skip(1) {
                 let mut over = false;
                 range_of(sub, loops, &mut over);
@@ -910,7 +924,7 @@ impl SubscriptRanges<'_> {
         if found.is_none() {
             node.for_each_child(&mut |child| {
                 if found.is_none() {
-                    found = self.first_over(child, loops);
+                    found = self.first_over(child, prec, loops);
                 }
             });
         }
@@ -1100,20 +1114,21 @@ mod tests {
     }
 
     /// Source data rounded into a binary32 key column is refused when binary32
-    /// cannot hold it, under the full or the bare spelling; a non-key column,
-    /// a representable key and a binary64 document pass.
+    /// cannot hold it, matched by fully scoped name only: a same-named
+    /// variable of another model, a non-key column, a representable key and a
+    /// binary64 document pass.
     #[test]
     fn inexact_source_key_is_refused() {
         let codes = [2_265_007_010.0, 2_265_007_015.0];
-        let keys = HashSet::from(["K.scc".to_string(), "scc".to_string()]);
+        let keys = HashSet::from(["K.scc".to_string()]);
         {
             let _env = enter_env(Precision::Float32, Arc::default());
             let _keys = enter_key_columns(keys.clone());
-            for name in ["K.scc", "scc", "Model2.scc"] {
-                let err = refuse_inexact_key(name, codes).unwrap_err();
-                assert!(err.starts_with("key_precision_insufficient"), "{err}");
-                assert!(err.contains(name) && err.contains("2265007010"), "{err}");
-            }
+            let err = refuse_inexact_key("K.scc", codes).unwrap_err();
+            assert!(err.starts_with("key_precision_insufficient"), "{err}");
+            assert!(err.contains("K.scc") && err.contains("2265007010"), "{err}");
+            assert!(refuse_inexact_key("Other.scc", codes).is_ok());
+            assert!(refuse_inexact_key("scc", codes).is_ok());
             assert!(refuse_inexact_key("K.other", codes).is_ok());
             assert!(refuse_inexact_key("K.scc", [1.0, 16_777_216.0]).is_ok());
         }

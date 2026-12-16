@@ -286,8 +286,7 @@ fn fixed_provider_key_is_checked_before_rounding_without_build_pipeline() {
             ..Default::default()
         },
     )
-    .err()
-    .expect("the fixed provider's raw sample should be refused");
+    .expect_err("the fixed provider's raw sample should be refused");
     let message = error.to_string();
     assert!(
         message.contains("key_precision_insufficient") && message.contains("sccA"),
@@ -308,6 +307,97 @@ fn a_subscript_whose_range_passes_two_to_the_24_is_refused() {
         let msg = messages("f32_flat_offset_subscript.esm", compiler);
         assert!(msg.contains("float32_unsupported"), "{msg}");
         assert!(msg.contains("200000"), "names the expression: {msg}");
+    }
+}
+
+/// The same flat-offset subscript in a binary64 document, inside the equation
+/// of a variable declared `"Float32"`: that equation, its subscripts included,
+/// is evaluated in binary32, so the range bound applies there too
+/// (CONFORMANCE_SPEC §5.18.1).
+#[test]
+fn a_binary32_variables_subscript_in_a_binary64_document_is_bounded() {
+    for compiler in [
+        earthsci_ast::Compiler::Interpreter,
+        earthsci_ast::Compiler::Native,
+    ] {
+        let msg = messages("f32_per_variable_offset_subscript.esm", compiler);
+        assert!(msg.contains("float32_unsupported"), "{msg}");
+        assert!(msg.contains("200000"), "names the expression: {msg}");
+    }
+}
+
+/// A key that reaches `==` only through arithmetic, `(sccA + 0) == sccB`, is
+/// refused as a direct operand is (esm-spec §11.3.3 P8): binary32 rounds
+/// 2265007010 to 2265007104, which is `sccB`. `sccB` is representable, so the
+/// refusal names `sccA`.
+#[test]
+fn a_key_reaching_an_equality_through_arithmetic_is_refused() {
+    assert_eq!(f64::from(2_265_007_010.0_f64 as f32), 2_265_007_104.0);
+    for compiler in [
+        earthsci_ast::Compiler::Interpreter,
+        earthsci_ast::Compiler::Native,
+    ] {
+        let msg = messages("f32_key_through_arithmetic.esm", compiler);
+        assert!(msg.contains("key_precision_insufficient"), "{msg}");
+        assert!(
+            msg.contains("K.sccA") && msg.contains("2265007010"),
+            "{msg}"
+        );
+    }
+}
+
+/// Key columns are matched by fully scoped name (esm-spec §11.3.3 P8). `K.scc`
+/// and `K.codes` are keys; `Q.scc` and `Q.codes` share their bare names and
+/// are not. Unrepresentable host values for Q's — a scalar parameter, and an
+/// array that also reaches the source-data check where it is rounded on
+/// ingress — build, whether the whole document is built or Q alone; the same
+/// values for K's are refused.
+#[test]
+fn a_same_named_variable_of_another_model_is_not_a_key() {
+    use earthsci_ast::{ProblemOptions, esm_problem};
+    use ndarray::{ArrayD, IxDyn};
+    let file = load_path(fixture("f32_key_name_in_other_model.esm")).expect("fixture parses");
+    let results = run("f32_key_name_in_other_model.esm");
+    assert_eq!(results.len(), 2, "{results:?}");
+    for r in results {
+        assert!(r.passed, "{r:?}");
+    }
+    let code = 2_265_007_010.0;
+    let array = || ArrayD::from_elem(IxDyn(&[1]), code);
+    let build = |model: Option<&str>, p: &[(&str, f64)], arrays: &[&str]| {
+        esm_problem(
+            &file,
+            (0.0, 0.0),
+            ProblemOptions {
+                model_name: model.map(str::to_string),
+                p: p.iter().map(|(k, v)| ((*k).to_string(), *v)).collect(),
+                const_arrays: arrays.iter().map(|k| ((*k).to_string(), array())).collect(),
+                ..Default::default()
+            },
+        )
+        .err()
+        .map(|e| e.to_string())
+    };
+    for (model, p, arrays) in [
+        (None, vec![("Q.scc", code)], vec!["Q.codes"]),
+        (Some("Q"), vec![("scc", code)], vec!["codes"]),
+    ] {
+        assert_eq!(
+            build(model, &p, &arrays),
+            None,
+            "{model:?}: Q's variables are not keys"
+        );
+    }
+    for (model, p, arrays, key) in [
+        (None, vec![("K.scc", code)], vec![], "K.scc"),
+        (None, vec![], vec!["K.codes"], "K.codes"),
+        (Some("K"), vec![("scc", code)], vec![], "K.scc"),
+    ] {
+        let e = build(model, &p, &arrays).expect("an unrepresentable key is refused");
+        assert!(
+            e.contains("key_precision_insufficient") && e.contains(key),
+            "{model:?} {key}: {e}"
+        );
     }
 }
 

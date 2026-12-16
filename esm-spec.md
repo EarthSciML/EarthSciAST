@@ -6049,7 +6049,7 @@ Bindings MUST emit the following stable diagnostic codes (cross-language uniform
 | `data_source_reader_unresolved` | At provider construction from the document (`providers_from_document`, §8.1.1): a source the call builds, one the caller named in `loaders` or, when it named none, one a parameter reads, declares no `metadata.esio_format`, and the binding cannot otherwise determine its reader. The message names the source. Never answered by skipping the source, which would leave its consumers on their `default`. Raised by the bindings that build providers (Julia, Python, Rust); Go and TypeScript register it. |
 | `precision_choice_conflict` | An external working precision request mixes precisions within an operator or equation or has no eligible variable to affect (§11.3.3 P4). |
 | `key_precision_unspecified` | An unspecified variable is used directly as an equality or join key (§11.3.3 P8). Refuse a binary32 evaluation request and warn during validation. |
-| `key_precision_insufficient` | A binary32 variable used directly as an equality or join key holds a build-time value binary32 cannot represent exactly (§11.3.3 P8). Refused at build, naming the variable and the value. |
+| `key_precision_insufficient` | A binary32 variable whose value reaches an equality or join key (an `==`/`!=` operand, through arithmetic included, or a `join.on` column) holds a build-time value binary32 cannot represent exactly (§11.3.3 P8). Refused at build, naming the variable and the value. |
 | `tolerance_below_working_precision` | The resolved relative tolerance is below 2⁻²² for a Float32 state (§11.3.2), or for binary32 state storage chosen by an external consumer (§11.3.3 P7). The diagnostic identifies the source of the tolerance; for an external choice it also names the request. |
 | `element_type_uncarried` | A declared working precision reaches a construct that cannot carry it (§4.7 "Working precision crosses a mount", §11.3.1). At load: a mounted document whose `domain.element_type` must be written onto its component (it differs from the mounting document's effective precision) where the component is, or carries, a reaction system, whose species and parameters have no per-variable `element_type`. At build: an evaluator that cannot carry a declared `element_type` at some construct. MUST name the edge or construct. Refusing is REQUIRED: evaluating the construct in another precision is the silent change of precision §11.3.1 forbids. |
 | `mount_form_unsupported` | A §4.7 `{ref}` mount appears at a mount form this binding does not implement — no current binding leaves a §4.7 mount form unimplemented, so none raises it today (§4.7 "Two mount forms, one mechanism"). Refusing is REQUIRED, at the entry's pointer (for example `/reaction_systems/<k>`): loading the entry as an empty or unresolved component would be silently wrong. Distinct from `subsystem_index_set_rename_unsupported_mount_form`, which refuses one field at a form the binding does mount. |
@@ -7482,14 +7482,20 @@ wire spelling for unspecified precision and survives load and emit.
    comparison between declared binary64 keys can supply its exact flag to
    binary32 arithmetic under §11.3.1. A consumer MUST also refuse, at build,
    a variable whose precision is binary32 (declared, or the document's
-   `"Float32"`) used directly in the same positions when its build-time values
-   are not all exactly representable in binary32, with
-   `key_precision_insufficient` naming the variable (the key column) and a value
-   binary32 cannot hold. Narrowing such a key would merge distinct keys
-   silently (§11.3.1). Build-time values are those the build reads: inline
-   data, parameter values and overrides, `const` definitions, and caller- or
-   source-supplied data; a variable without them (a state) is outside this
-   rule.
+   `"Float32"`) whose value reaches a key when its build-time values are not
+   all exactly representable in binary32, with `key_precision_insufficient`
+   naming the variable (the key column) and a value binary32 cannot hold.
+   Narrowing such a key would merge distinct keys silently (§11.3.1). A
+   variable's value reaches a key when it is a `join.on` column, or is read
+   anywhere in an operand of `==` or `!=` (directly, indexed, or through
+   arithmetic, so `(a + 0) == b` covers `a`), except inside a comparison or
+   logical operator nested in that operand (which hands the operand an exact
+   0/1 flag) and except a name a node in the operand binds (a loop index).
+   Variables are matched by their fully scoped name (§4.6): a same-named
+   variable of another model is a different variable. Build-time values are
+   those the build reads: inline data, parameter values and overrides,
+   `const` definitions, and caller- or source-supplied data; a variable
+   without them (a state) is outside this rule.
 9. **P9.** Every result produced by a consumer acting on a run configuration,
    including trajectories, output files, observed reads and inline-test
    verdicts, MUST carry the precision record below.

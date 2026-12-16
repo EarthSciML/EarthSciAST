@@ -568,11 +568,13 @@ fn scalar_params(
 /// evaluator-produced field (already binary32, so it would be a no-op sweep).
 ///
 /// A binary32 KEY column whose data binary32 cannot hold is refused instead
-/// (`key_precision_insufficient`, esm-spec §11.3.3 P8).
-fn round_external(key: &str, mut a: ArrayD<f64>) -> Result<ArrayD<f64>, SimulateError> {
-    let prec = crate::precision::of_variable(key);
+/// (`key_precision_insufficient`, esm-spec §11.3.3 P8). `scoped` is the fully
+/// scoped name of the variable the data fills ([`BuildState::scoped_name`]),
+/// the one spelling a key column is matched by.
+fn round_external(scoped: &str, mut a: ArrayD<f64>) -> Result<ArrayD<f64>, SimulateError> {
+    let prec = crate::precision::of_variable(scoped);
     if prec.is_f32() {
-        crate::precision::refuse_inexact_key(key, a.iter().copied()).map_err(|m| {
+        crate::precision::refuse_inexact_key(scoped, a.iter().copied()).map_err(|m| {
             SimulateError::Compile(crate::compile_error::CompileError::coded_build_err(
                 crate::diagnostic::codes::KEY_PRECISION_INSUFFICIENT,
                 m,
@@ -2003,7 +2005,7 @@ impl<'o> BuildState<'o> {
             let Some(name) = routes[&k].clone() else {
                 continue;
             };
-            let rounded = round_external(&name, a)?;
+            let rounded = round_external(&self.scoped_name(&name), a)?;
             self.arrays.insert(name, rounded);
         }
         let mut gated: Vec<GatedProvider> = Vec::new();
@@ -2022,7 +2024,8 @@ impl<'o> BuildState<'o> {
                     continue;
                 };
                 self.check_provider_shape(&k, &name, &a)?;
-                self.arrays.insert(name.clone(), round_external(&name, a)?);
+                let rounded = round_external(&self.scoped_name(&name), a)?;
+                self.arrays.insert(name, rounded);
             } else if let Some(gate) = pd_gates.get(&k) {
                 // Record-derived gate (the rewrite's own metadata.x_esd.pushdown):
                 // defer — value-invention must derive the gating set's members
@@ -2040,7 +2043,8 @@ impl<'o> BuildState<'o> {
                     a.shape()
                 ));
                 self.check_provider_shape(&k, &name, &a)?;
-                self.arrays.insert(name.clone(), round_external(&name, a)?);
+                let rounded = round_external(&self.scoped_name(&name), a)?;
+                self.arrays.insert(name, rounded);
             }
         }
         self.report(
@@ -2136,6 +2140,21 @@ impl<'o> BuildState<'o> {
             out.insert(k.to_string(), name);
         }
         Ok(out)
+    }
+
+    /// The fully scoped name (`Model.var`, `Model.Sub.var`) of the variable the
+    /// evaluation namespace holds under `name`. The whole-document build's
+    /// names already are; a model built alone holds its model-local name, or
+    /// the key as the caller spelled it. A name no declared variable answers
+    /// to is returned as it is.
+    fn scoped_name(&self, name: &str) -> String {
+        match &self.spelling {
+            Spelling::Qualified => name.to_string(),
+            Spelling::ModelLocal(model) => match self.keys.strongest(name) {
+                Ok(Some(local)) => format!("{model}.{local}"),
+                _ => name.to_string(),
+            },
+        }
     }
 
     /// The name the evaluation namespace holds a declared variable `name`
@@ -2652,8 +2671,8 @@ impl<'o> BuildState<'o> {
                 "  [prepare] gated fetch {key} -> {target} {:?}",
                 arr.shape()
             ));
-            self.arrays
-                .insert(target.clone(), round_external(&target, arr)?);
+            let rounded = round_external(&self.scoped_name(&target), arr)?;
+            self.arrays.insert(target.clone(), rounded);
             self.const_scope.add_fixed_name(target);
         }
         self.bind_const_boundaries();

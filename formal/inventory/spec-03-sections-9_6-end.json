@@ -1263,7 +1263,7 @@
       "class": "later",
       "phase": 7,
       "area": "precision",
-      "note": "A binary32 variable used directly as an equality operand or join.on key whose build-time values (inline data, parameter values and overrides, const definitions, supplied data) are not all exactly representable in binary32 is refused with key_precision_insufficient, naming the variable and a value."
+      "note": "A binary32 variable whose value reaches a key (a join.on column, or read anywhere in an == or != operand, through arithmetic included, outside a nested comparison or logical operator and outside names the operand binds), matched by fully scoped name, whose build-time values (inline data, parameter values and overrides, const definitions, supplied data) are not all exactly representable in binary32 is refused with key_precision_insufficient, naming the variable and a value."
     },
     {
       "id": "spec.11.3.3.results-carry-precision-record",
