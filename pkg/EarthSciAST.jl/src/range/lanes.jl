@@ -912,8 +912,8 @@ function _lane_affine(e::ASTExpr, vars::Dict{String, Int}, env::Dict{String, Int
         return foldl(add, parts)
     elseif (o.op == "-" || o.op == "neg") && length(parts) == 1
         return scale(parts[1], -1)
-    elseif o.op == "-" && length(parts) == 2
-        return add(parts[1], scale(parts[2], -1))
+    elseif o.op == "-" && length(parts) >= 2
+        return foldl((p, q) -> add(p, scale(q, -1)), @view(parts[2:end]); init = parts[1])
     elseif o.op == "*" && !isempty(parts)
         varying = [p for p in parts if !isempty(p[2])]
         length(varying) <= 1 || return nothing

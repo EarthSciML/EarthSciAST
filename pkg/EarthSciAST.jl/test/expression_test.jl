@@ -28,7 +28,10 @@ using JSON3
         # and Python (pkg/earthsci-ast-py/tests/test_substitute.py). A new fixture case
         # lights up all three bindings at once.
         fixtures_dir = joinpath(@__DIR__, "..", "..", "..", "tests", "substitution")
-        fixture_files = ["simple_var_replace.json", "nested_substitution.json", "scoped_reference.json"]
+        fixture_files = [
+            "simple_var_replace.json", "nested_substitution.json", "scoped_reference.json",
+            "loop_binder_shadowing.json",
+        ]
 
         for filename in fixture_files
             filepath = joinpath(fixtures_dir, filename)

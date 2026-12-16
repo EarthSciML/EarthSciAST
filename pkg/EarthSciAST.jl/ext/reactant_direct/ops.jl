@@ -227,8 +227,10 @@ let T = _DE_OPS
     for (op, f) in ((:+, _hlo.add), (:*, _hlo.multiply), (:max, _hlo.maximum), (:min, _hlo.minimum))
         T[op] = (ctx, _, c) -> _de_chain(ctx, f, c)
     end
+    # `-` over two or more operands is the left fold in written order (esm-spec
+    # §4.2); a balanced tree would compute a different difference.
     T[:-] = (ctx, _, c) -> length(c) == 1 ? _de_un(ctx, _hlo.negate, c[1]) :
-        _de_bin(ctx, _hlo.subtract, c[1], c[2])
+        foldl((a, b) -> _de_bin(ctx, _hlo.subtract, a, b), @view(c[2:end]); init = c[1])
     T[:neg] = (ctx, _, c) -> _de_un(ctx, _hlo.negate, c[1])
     T[:/] = (ctx, op, c) -> _de_bin(ctx, _hlo.divide, c[1], c[2])
     for op in (:^, :pow)

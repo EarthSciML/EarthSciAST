@@ -256,7 +256,7 @@ end
     # Arity is normative: a node outside it is refused where the tree walk
     # compiles it, with one message.
     lit(x) = NumExpr(x)
-    for (op, n) in (("-", 3), ("/", 3), ("and", 1), ("min", 1), ("sin", 2), ("ifelse", 2))
+    for (op, n) in (("-", 0), ("/", 3), ("and", 1), ("min", 1), ("sin", 2), ("ifelse", 2))
         err = try
             ESM._compile(OpExpr(op, ESM.ASTExpr[lit(1.0) for _ in 1:n]), Dict{String, Int}(), Set{Symbol}())
             nothing
