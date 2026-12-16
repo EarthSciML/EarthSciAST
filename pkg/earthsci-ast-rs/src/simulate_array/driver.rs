@@ -1812,9 +1812,8 @@ impl ArrayCompiled {
     /// `E_TREEWALK_JOIN_OVERLAP`. Without it `native` refused at its own
     /// gate (the factor is not foldable) while `interpreter` declined the
     /// gate and walked the full product.
-    /// In the provider path, also reject refreshing provider keys and
-    /// nonconstant computed keys in same-row comparisons, and check fixed
-    /// provider keys for integer IDs.
+    /// Also check declared keys in same-row comparisons for integer IDs. In
+    /// the provider path, refuse keys with nonconstant cadence.
     pub(crate) fn validate_join_inputs<'a>(
         &'a self,
         discrete_forcing: &HashSet<String>,
@@ -1840,10 +1839,10 @@ impl ArrayCompiled {
         }
         let forcing = self.forcing.borrow();
         let has_providers = !forcing.is_empty() || !discrete_forcing.is_empty();
+        let registry = self.operators.registry();
         let mut observed_deps = None;
         let mut check_keys = |clause: &crate::types::JoinClause| -> Result<(), SimulateError> {
-            if has_providers
-                && let Some(gate) = &clause.on_gate
+            if let Some(gate) = &clause.on_gate
                 && gate.sym_l == gate.sym_r
             {
                 for col in gate.cols_l.iter().chain(&gate.cols_r) {
@@ -1857,7 +1856,21 @@ impl ArrayCompiled {
                         ))
                         .into());
                     }
-                    if let Some(values) = forcing.get(name) {
+                    let fixed = forcing.get(name);
+                    let inline = if fixed.is_none() && self.const_scope.is_const(name) {
+                        // Inline defaults are lowered to const observeds. Check the
+                        // declared values before any working-precision rounding.
+                        let _precision =
+                            crate::precision::enter(crate::precision::Precision::Float64);
+                        self.observed_rules
+                            .iter()
+                            .find(|rule| observed_rule_var(rule) == name)
+                            .and_then(|rule| registry.const_operand(observed_rule_body(rule)))
+                            .and_then(|node| node.value.as_ref()?.array())
+                    } else {
+                        None
+                    };
+                    if let Some(values) = fixed.or(inline.as_deref()) {
                         eval::float_declared_key(name, values.iter().copied()).map_err(|err| {
                             let code = crate::diagnostic::codes::FLOAT_JOIN_KEY;
                             crate::compile_error::CompileError::coded_build_err(
@@ -1865,10 +1878,11 @@ impl ArrayCompiled {
                                 format!("{code}: {err}"),
                             )
                         })?;
-                    } else if observed_deps
-                        .get_or_insert_with(|| self.observed_dependencies(discrete_forcing))
-                        .get(name)
-                        .is_some_and(|deps| deps.cadence() != crate::cadence::Cadence::Const)
+                    } else if has_providers
+                        && observed_deps
+                            .get_or_insert_with(|| self.observed_dependencies(discrete_forcing))
+                            .get(name)
+                            .is_some_and(|deps| deps.cadence() != crate::cadence::Cadence::Const)
                     {
                         return Err(crate::compile_error::CompileError::build_err(format!(
                             "join key column `{name}` is not build-time data: a computed key \
@@ -1885,7 +1899,10 @@ impl ArrayCompiled {
             if let Some(ov) = &clause.overlap {
                 factors.extend(ov.src_env.iter().chain(&ov.tgt_env));
             }
-            check_keys(clause)
+            if has_providers {
+                check_keys(clause)?;
+            }
+            Ok(())
         };
         let roots = self
             .observed_rules
@@ -1908,29 +1925,30 @@ impl ArrayCompiled {
                 }
             }
         }
-        if has_providers {
-            for clause in &self.rhs_same_row_joins {
-                check_keys(clause)?;
-            }
-            let initialization = self
-                .field_ics
-                .iter()
-                .chain(&self.init_faqs)
-                .map(|(_, rhs)| rhs);
-            for body in initialization.clone() {
-                visit_joins(body, &mut check_keys)?;
-            }
-            if !self.operators.registry().is_empty() {
-                let filters = self.rhs_rules.iter().filter_map(|rule| match rule {
-                    RhsRule::ArrayLoop { filter, .. } => filter.as_deref(),
-                    _ => None,
-                });
-                for instance in eval::reachable_instances(
-                    roots.chain(filters).chain(initialization),
-                    &self.operators,
-                )? {
-                    visit_joins(&instance.body, &mut check_keys)?;
-                }
+        for clause in &self.rhs_same_row_joins {
+            check_keys(clause)?;
+        }
+        let initialization = self
+            .field_ics
+            .iter()
+            .chain(&self.init_faqs)
+            .map(|(_, rhs)| rhs);
+        for body in initialization.clone() {
+            visit_joins(body, &mut check_keys)?;
+        }
+        if !registry.is_empty() {
+            let filters = self.rhs_rules.iter().filter_map(|rule| match rule {
+                RhsRule::ArrayLoop { filter, .. } => filter.as_deref(),
+                _ => None,
+            });
+            let runtime = has_providers
+                .then_some(roots.chain(filters))
+                .into_iter()
+                .flatten();
+            for instance in
+                eval::reachable_instances(runtime.chain(initialization), &self.operators)?
+            {
+                visit_joins(&instance.body, &mut check_keys)?;
             }
         }
         if factors.is_empty() {
@@ -3117,7 +3135,7 @@ impl ArrayCompiled {
         use crate::dependency::{DependencySummaries, Leaf, Reads};
         let defs = self.observed_rules.iter().map(|rule| {
             let var = observed_rule_var(rule);
-            let reads = Reads::of_in(observed_rule_body(rule), self.operators.registry());
+            let reads = Reads::of_resolved(observed_rule_body(rule), &self.operators);
             let reads = if matches!(rule, AlgebraicRule::Recurrence { .. }) {
                 reads.without(var)
             } else {

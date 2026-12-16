@@ -217,10 +217,7 @@ fn nested_same_row_join_refuses_a_refreshing_provider() {
     assert_refreshing_key_refused(&computed, "region_id");
 }
 
-#[test]
-fn derivative_faq_same_row_join_refuses_a_refreshing_computed_key() {
-    let (_, mut doc) = same_row_joins_with_refreshing_keys();
-    let derivative = &mut doc["models"]["M"]["equations"][0];
+fn promote_derivative_join(derivative: &mut Value) {
     derivative["lhs"] = json!({
         "op": "faq", "args": [], "output_idx": ["i"], "ranges": {"i": {"from": "cells"}},
         "expr": {"op": "D", "wrt": "t", "args": [{"op": "index", "args": ["total", "i"]}]}
@@ -230,6 +227,31 @@ fn derivative_faq_same_row_join_refuses_a_refreshing_computed_key() {
     rhs["ranges"]["r"] = reduce["ranges"]["r"].clone();
     rhs["join"] = reduce["join"].clone();
     rhs["expr"] = reduce["expr"].clone();
+}
+
+#[test]
+fn derivative_faq_same_row_join_refuses_a_refreshing_computed_key() {
+    let (_, mut doc) = same_row_joins_with_refreshing_keys();
+    promote_derivative_join(&mut doc["models"]["M"]["equations"][0]);
+    assert_refreshing_key_refused(&doc, "region_id");
+}
+
+#[test]
+fn same_row_join_refuses_a_computed_key_reading_a_provider_through_an_operator_join() {
+    let (_, mut doc) = same_row_joins_with_refreshing_keys();
+    doc["esm"] = json!("2.6.0");
+    doc["index_sets"]["categories"] = json!({"kind": "interval", "size": 3});
+    let model = &mut doc["models"]["M"];
+    model["operators"] = json!({
+        "region": {"params": ["key"], "body": {
+            "op": "faq", "args": [], "output_idx": ["r"],
+            "ranges": {"r": {"from": "rows"}, "c": {"from": "categories"}},
+            "join": [{"on": [["key", "c"]]}], "expr": "c"
+        }}
+    });
+    model["equations"][1]["rhs"] = json!({
+        "op": "apply_operator", "args": [], "name": "region", "bindings": {"key": "start_id"}
+    });
     assert_refreshing_key_refused(&doc, "region_id");
 }
 
@@ -282,6 +304,43 @@ fn make_field_ic(doc: &mut Value) {
     let equations = doc["models"]["M"]["equations"].as_array_mut().unwrap();
     equations[0]["lhs"] = json!({"op": "ic", "args": ["total"]});
     equations.push(json!({"lhs": {"op": "D", "args": ["total"], "wrt": "t"}, "rhs": 0}));
+}
+
+#[test]
+fn derivative_faq_and_field_ic_refuse_fractional_inline_join_keys() {
+    let mut ic = nested_same_row_join();
+    ic["models"]["M"]["variables"]["start_id"]["default"] = json!([1, 2.5, 3]);
+    let mut derivative = ic.clone();
+    derivative["models"]["M"]["variables"]["total"]["default"] = json!(0);
+    promote_derivative_join(&mut derivative["models"]["M"]["equations"][0]);
+    make_field_ic(&mut ic);
+
+    for (site, doc) in [("derivative", derivative), ("field ic", ic)] {
+        for compiler in [Compiler::Interpreter, Compiler::Native] {
+            let err = esm_problem(
+                &doc,
+                (0.0, 0.0),
+                ProblemOptions {
+                    rhs: Rhs::Always,
+                    compiler: Some(compiler),
+                    ..Default::default()
+                },
+            )
+            .err()
+            .unwrap_or_else(|| {
+                panic!("{compiler:?}, {site}: inline key containing 2.5 was accepted")
+            });
+            assert_eq!(
+                err.code(),
+                Some("float_join_key"),
+                "{compiler:?}, {site}: {err}"
+            );
+            assert!(
+                err.to_string().contains("start_id"),
+                "{compiler:?}, {site}: {err}"
+            );
+        }
+    }
 }
 
 fn assert_fractional_provider_key_refused(doc: &Value, site: &str) {
