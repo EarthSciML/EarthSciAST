@@ -59,7 +59,12 @@
 #     _NK_PARAM_GATHER              → TIME      (see below — epoch-stamped)
 #     _NK_LITERAL / _NK_PARAM       → CONST
 #     _NK_CACHED on slot r          → tier[r]   (clause 2 — the trap)
-#     _NK_OP / _NK_CONTRACTION      → max over children (pure functions)
+#     _NK_OP / _NK_CONTRACTION /
+#       a contraction loop, its
+#       counter, a const gather     → max over children (pure functions)
+#     any other kind                → DYNAMIC   (fail closed: a state gather,
+#                                                a recurrence or call-argument
+#                                                read, an access spine)
 #
 # Clause (2) is the trap, and a naive "does this subtree contain a state leaf?" scan
 # walks straight into it. An `_NK_CACHED` node carries NO state/time/gather leaf of its
@@ -152,12 +157,27 @@ function _def_tier(n::_Node, tier::Vector{Int8}, slot::Int, cache::_CSECache)::I
         (1 <= r < slot) || return _TIER_DYNAMIC       # not below us: fail closed
         return @inbounds tier[r]
     end
-    # `_NK_LITERAL` / `_NK_PARAM` are childless ⇒ const. `_NK_OP` and
-    # `_NK_CONTRACTION` are pure functions of their children: max over them. A
-    # live forcing buffer is refreshed at time boundaries, whatever offset it is
-    # read at, so `_NK_LIVE_GATHER` is at least TIME, and its subscripts can
-    # raise it further: a subscript that reads the state makes it DYNAMIC.
-    tr = k === _NK_LIVE_GATHER ? _TIER_TIME : _TIER_CONST
+    # `_NK_LITERAL` / `_NK_PARAM` are childless ⇒ const. `_NK_OP`,
+    # `_NK_CONTRACTION`, a contraction loop (static or ragged), its counter and
+    # a read of a const array are pure functions of their children: max over
+    # them. A live forcing buffer is refreshed at time boundaries, whatever
+    # offset it is read at, so `_NK_LIVE_GATHER` is at least TIME, and its
+    # subscripts can raise it further: a subscript that reads the state makes
+    # it DYNAMIC.
+    #
+    # Every other kind is DYNAMIC (fail closed). A state read at a subscript
+    # computed in a loop (`_NK_STATE_GATHER`) has only loop counters for
+    # children, so a max over them would call a contraction over the state
+    # CONST and freeze it at its first value.
+    tr = if k === _NK_LIVE_GATHER
+        _TIER_TIME
+    elseif k === _NK_LITERAL || k === _NK_PARAM || k === _NK_OP || k === _NK_CONTRACTION ||
+            k === _NK_CONTRACTION_LOOP || k === _NK_RAGGED_LOOP || k === _NK_LOOPVAR ||
+            k === _NK_CONST_GATHER
+        _TIER_CONST
+    else
+        return _TIER_DYNAMIC
+    end
     for c in n.children
         tc = _def_tier(c, tier, slot, cache)
         tc === _TIER_DYNAMIC && return _TIER_DYNAMIC
