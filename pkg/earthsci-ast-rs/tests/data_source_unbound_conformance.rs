@@ -22,10 +22,11 @@ use serde_json::Value;
 
 use crate::common;
 
-/// The codes a case may be refused with. Every case names `data_source_unbound`;
-/// `unresolvable_source` additionally admits `data_source_undefined`, because a
-/// front door that validates structurally reports that one and never reaches
-/// the build (README, "`unresolvable_source` accepts two codes").
+/// The codes a case may be refused with, as its manifest `accepts` lists them.
+/// `unbound_array_forcing` is missing data (`E_TREEWALK_MISSING_DATA`);
+/// `unresolvable_source` admits `data_source_undefined`, which a front door
+/// that validates structurally reports without reaching the build (README,
+/// "`unresolvable_source` accepts two codes"), and also `data_source_unbound`.
 fn accepted(case: &Value) -> Vec<String> {
     case["accepts"]
         .as_array()

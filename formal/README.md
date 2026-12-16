@@ -195,11 +195,12 @@ one spec file:
   rewriting, flattening, ordering of emitted sets), or an exact constant.
 - **`later`** — formalizable in principle, but it depends on something the plan
   does not model in phases 0–7, such as runtime event handling or an
-  integrator's trajectory. Give the nearest phase.
+  integrator's trajectory. Give the nearest phase (not 6, which is out of scope).
 - **`out_of_scope`** — not a property of the format's semantics: file I/O and
   data access, performance and memory, API shape and naming in a binding,
-  review or authoring policy ("reviewers MUST reject…"), or the mechanics of the
-  conformance harness itself.
+  review or authoring policy ("reviewers MUST reject…"), the mechanics of the
+  conformance harness itself, or integrator behaviour that only the dropped
+  phase 6 would have modelled.
 
 ### Phases
 
@@ -210,8 +211,8 @@ one spec file:
 | 2 | Scalar expression evaluation (§4.1–4.2), parsing, canonical form, round-trip, the units checker (§4.8.2+), the determinism contract and semiring registry (CONFORMANCE §5.5–5.6), diagnostics for these |
 | 3 | Arrays, `faq`, `makearray`, broadcasting, gathers (§4.3 and the array sections of CONFORMANCE §5) |
 | 4 | Rewrite rules, templates, imports, metaparameters, discretization rules (§9.6–9.7) |
-| 5 | Reaction systems, flattening, coupling, name resolution, subsystem inclusion, events, domain/ICs (§4.4–4.7, §4.9, §5, §7, §10, §11) |
-| 6 | Simulation against manufactured or exact solutions (the PDE-simulation and solver tiers) |
+| 5 | Reaction systems, flattening, coupling, name resolution, subsystem inclusion, events, domain/ICs, inline tests and analyses (§4.4–4.7, §4.9, §5, §6.6–6.7, §7, §10, §11) |
+| 6 | Out of scope (maintainer ruling, 2026-12-16). It was simulation against manufactured or exact solutions (proving `pde_simulation` references exact, a new `tests/manufactured` tier, and the solver tiers). The existing periodic heat proofs (`Esm/Simulation/`, `properties/periodic-heat.json`) stay. No clause is assigned here: its clauses moved to phase 5, or to `out_of_scope` when they concern only what an integrator receives or produces. |
 | 7 | Compiled backends, precision, anything beyond the spec core |
 
 ## The property registry (`properties/*.json`)

@@ -942,6 +942,26 @@ mod tests {
     }
 
     #[test]
+    fn implicit_equation_reports_document_precision_for_literal_lhs() {
+        let mut m = model(
+            &[("x", Some("Float32"))],
+            vec![Equation {
+                lhs: Expr::Integer(0),
+                rhs: v("x"),
+                comment: None,
+            }],
+        );
+        let err = annotate_model(&mut m, Precision::Float64).unwrap_err();
+        let msg = format!("{err}");
+        assert!(msg.contains("mixed_element_type"), "{msg}");
+        assert!(msg.contains("equation"), "{msg}");
+        assert!(
+            msg.contains("the left-hand side is Float64 and x is Float32"),
+            "{msg}"
+        );
+    }
+
+    #[test]
     fn a_float64_document_can_declare_a_float32_variable() {
         let mut m = model(
             &[("q", Some("Float32")), ("r", Some("Float32"))],
