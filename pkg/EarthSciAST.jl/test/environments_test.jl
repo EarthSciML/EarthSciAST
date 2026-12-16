@@ -10,6 +10,7 @@
 # 2. Every package a script environment lists is imported by a script that
 #    activates it, or carries a holdback cap: an unused entry costs every run a
 #    resolve and a precompile, and can break the bootstrap.
+using JSON3
 using Test
 
 const _ENV_PKG_DIR = normpath(joinpath(@__DIR__, ".."))
@@ -96,5 +97,25 @@ end
         used = union(Set{String}(), (imported(read(f, String)) for f in activators)...)
         unused = sort!([d for d in keys(_sect(_project_sections(env), "deps")) if !(d in used) && !haskey(held, d)])
         @test isempty(unused)
+    end
+end
+
+@testset "property-corpus driver activates the conformance project" begin
+    driver = joinpath(_ENV_REPO_ROOT, "scripts", "property_corpus", "roundtrip_julia.jl")
+    corpus = joinpath(_ENV_REPO_ROOT, "tests", "property_corpus")
+    fixture = "expr_const_integral_floats.json"
+    child = """
+        push!(LOAD_PATH, dirname(Base.active_project()))
+        include(popfirst!(ARGS))
+        @assert Base.active_project() == joinpath(ENV["ESM_JULIA_CONFORMANCE_ENV"], "Project.toml")
+        """
+    mktempdir() do env
+        # The child can load the installed test dependencies through LOAD_PATH.
+        write(joinpath(env, "Project.toml"), "[deps]\n")
+        input = joinpath(corpus, "expressions", fixture)
+        cmd = `$(Base.julia_cmd()) --startup-file=no --project=$(Base.active_project()) -e $child $driver $input`
+        output = JSON3.read(read(addenv(cmd, "ESM_JULIA_CONFORMANCE_ENV" => env), String))
+        @test output[fixture].ok
+        @test output[fixture].value == JSON3.read(read(joinpath(corpus, "expected", fixture), String))
     end
 end
