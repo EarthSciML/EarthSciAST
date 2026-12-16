@@ -83,6 +83,8 @@ mod data_output_derivation;
 mod data_output_zarr_roundtrip;
 #[path = "data_source_extent_scope.rs"]
 mod data_source_extent_scope;
+#[path = "data_source_reader_unresolved_conformance.rs"]
+mod data_source_reader_unresolved_conformance;
 #[path = "data_source_unbound_conformance.rs"]
 mod data_source_unbound_conformance;
 #[path = "data_source_url_conformance.rs"]

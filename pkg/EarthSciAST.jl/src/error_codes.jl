@@ -111,6 +111,11 @@ const ERROR_CODES = (
     # rather than bound from the parameter's `default`, which produces a whole
     # trajectory under the label of a rate the document says comes from a file.
     DATA_SOURCE_UNBOUND = "data_source_unbound",
+    # esm-spec §8.1.1: `providers_from_document` was to build a data source --
+    # one the caller named in `loaders` or, when it named none, one a parameter
+    # reads -- that declares no `metadata.esio_format`. Refused, never skipped:
+    # a skipped source leaves its consumers on their `default`.
+    DATA_SOURCE_READER_UNRESOLVED = "data_source_reader_unresolved",
     # esm-spec §8.2.1: a `data_sources[*].source.url_template` (or a `mirrors`
     # entry) that cannot be resolved to a URL at load time -- an unexpanded
     # `${VAR}` (§8.2 does not expand environment variables into a source's

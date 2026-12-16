@@ -1502,10 +1502,11 @@ mod prepare_impl {
     /// loader's providers share one [`Cache`] (a per-loader subdir under
     /// `cache_root`) so a store's metadata objects are fetched once.
     ///
-    /// `loaders` restricts to the named loaders (each MUST be constructible —
-    /// a missing `metadata.esio_format` errors); an unrestricted sweep skips
-    /// format-less loaders. `url_overrides` maps a loader name to a
-    /// replacement URL (e.g. a local `file://` mirror).
+    /// `loaders` names the loaders to build; `None` builds every loader a
+    /// parameter reads. A loader built either way that declares no
+    /// `metadata.esio_format` is refused with `data_source_reader_unresolved`
+    /// (esm-spec §8.1.1), never skipped. `url_overrides` maps a loader name to
+    /// a replacement URL (e.g. a local `file://` mirror).
     pub fn providers_from_document(
         doc: &serde_json::Value,
         cache_root: &std::path::Path,
@@ -1784,26 +1785,31 @@ mod prepare_impl {
                 }
                 other => other.cloned(),
             };
+            // A sweep builds the sources a parameter reads; a named source is
+            // built (and checked) whether or not one does. A source no
+            // parameter reads has nothing to provide, which is not an error: a
+            // document may carry a source only some of its models consume.
+            let consumers = bindings.get(lname.as_str()).filter(|c| !c.is_empty());
+            if loaders.is_none() && consumers.is_none() {
+                continue;
+            }
+            // A source built without a reader is refused, never skipped
+            // (esm-spec §8.1.1): its consumers would run on their `default`.
             let has_format = ld
                 .get("metadata")
                 .and_then(|m| m.get("esio_format"))
                 .and_then(|v| v.as_str())
                 .is_some();
             if !has_format {
-                if loaders.is_none() {
-                    continue;
-                }
                 return Err(perr(format!(
-                    "providers_from_document: data_sources.{lname} declares no \
-                     metadata.esio_format — cannot construct a provider for it"
+                    "{}: data_sources.{lname} declares no metadata.esio_format, so no \
+                     reader can be built for it. Declare its format, or name the sources \
+                     to build in `loaders` to leave this one unread (esm-spec §8.1.1)",
+                    crate::diagnostic::codes::DATA_SOURCE_READER_UNRESOLVED
                 )));
             }
-            let consumers = match bindings.get(lname.as_str()) {
-                Some(c) if !c.is_empty() => c,
-                // A source no parameter reads has nothing to provide. Not an
-                // error: a document may carry a source only some of its models
-                // consume.
-                _ => continue,
+            let Some(consumers) = consumers else {
+                continue;
             };
             let cache = Arc::new(
                 Cache::builder()

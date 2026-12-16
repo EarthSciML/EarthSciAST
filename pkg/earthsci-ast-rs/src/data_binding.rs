@@ -195,10 +195,8 @@ fn esio_factory(
     let summary = consumed_summary(&consumed);
     let names: Vec<String> = consumed.into_keys().collect();
     Ok(Arc::new(move || {
-        // NAMED, not an unrestricted sweep: `providers_from_document` skips a
-        // source with no `metadata.esio_format` when it is sweeping. Naming
-        // them makes a source that cannot be constructed an error that names
-        // it.
+        // NAMED: exactly the sources this build consumes, each of which
+        // `providers_from_document` refuses if it names no reader.
         let selected: Vec<&str> = names.iter().map(String::as_str).collect();
         crate::esio_provider::providers_from_document(
             &doc,

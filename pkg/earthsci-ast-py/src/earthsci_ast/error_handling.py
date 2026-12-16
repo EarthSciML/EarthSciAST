@@ -519,6 +519,13 @@ CALLBACK_UNREGISTERED = "callback_unregistered"
 #: its default produces a whole trajectory that looks like an answer.
 DATA_SOURCE_UNBOUND = "data_source_unbound"
 
+#: ``providers_from_document`` was to build a data source -- one the caller
+#: named in ``loaders`` or, when it named none, one a parameter reads -- that
+#: declares no ``metadata.esio_format`` (esm-spec §8.1.1, §9.6.6). Raised as
+#: ``earthsci_ast.errors.DataSourceReaderUnresolvedError``; never answered by
+#: skipping the source, which would leave its consumers on their ``default``.
+DATA_SOURCE_READER_UNRESOLVED = "data_source_reader_unresolved"
+
 
 # ===========================================================================
 # Compiler selection (API_SPEC.md §5.8, esm-libraries-spec.md §2.5.10,
