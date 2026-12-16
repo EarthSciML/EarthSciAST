@@ -105,14 +105,42 @@ def test_rank2_inline_array_is_read_row_major() -> None:
             assert result.y[idx[cell]][0] == pytest.approx(float(declared[i][j]))
 
 
-def test_inline_array_shape_mismatch_is_a_load_time_error() -> None:
-    """esm-spec §6.6.2: the array MUST match the declared shape after
-    metaparameter folding, and a mismatch is a load-time error — never a
-    silently truncated or broadcast column."""
+def test_inline_array_shape_mismatch_is_a_build_error() -> None:
+    """esm-spec §6.3 / §6.6.2: the array MUST match the declared shape after
+    metaparameter folding. A caller's ``p`` array goes through the same check as
+    the document's own inline data, and is refused with
+    ``inline_array_shape_mismatch`` naming the variable — never a silently
+    truncated or broadcast column."""
+    from earthsci_ast.errors import InlineArrayShapeMismatchError
     from earthsci_ast.parse import load_path
     from earthsci_ast.problem import esm_problem
-    from earthsci_ast.sympy_bridge import SimulationError
 
     esm = load_path(str(_ROOT / "fixtures" / "column_array_overrides.esm"))
-    with pytest.raises(SimulationError, match="does not match the declared shape"):
+    with pytest.raises(
+        InlineArrayShapeMismatchError, match="does not match the declared shape"
+    ) as exc:
         esm_problem(esm, (0.0, 1.0), p={"theta0": [1.0, 2.0]})
+    assert exc.value.code == "inline_array_shape_mismatch"
+    assert "theta0" in str(exc.value)
+
+
+@pytest.mark.parametrize("refusal", _manifest()["refusals"], ids=lambda r: r["id"])
+def test_build_time_shape_mismatch_is_refused(refusal: dict) -> None:
+    """CONFORMANCE §5.28.4, build half: an axis whose extent only the build
+    knows cannot be judged by ``validate()``, which accepts the document; the
+    build then refuses the mismatch with the same code, and the runner reports
+    every assertion unpassed with no actual."""
+    from earthsci_ast import validate_path
+
+    path = str(_ROOT / refusal["path"])
+    assert refusal["validate"] == "accepts"
+    result = validate_path(path)
+    assert result.is_valid, [(e.code, e.path) for e in result.structural_errors]
+
+    results = run_inline_tests(path, model_name=refusal["model"])
+    rows = [r for r in results if r.test_id == refusal["test_id"]]
+    assert rows
+    for r in rows:
+        assert not r.passed and r.actual is None
+        assert refusal["code"] in r.message, r.message
+        assert refusal["names"] in r.message, r.message

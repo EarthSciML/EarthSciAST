@@ -47,6 +47,7 @@ module-import graph acyclic.
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Callable, Iterator, Mapping
 from typing import Any
@@ -59,7 +60,9 @@ from .classification import (
     _variables,
     algebraic_unknowns,
     declared_system_kind,
+    inline_array_shape_fault,
     is_initial_condition,
+    load_time_extent,
     model_nodes,
     observed_definitions,
     ode_states,
@@ -2114,7 +2117,78 @@ def _unique_override_target(
     return candidates[0] if len(candidates) == 1 else None
 
 
-def _check_inline_tests(data: dict[str, Any], errors: list) -> None:
+def _load_time_extents(data: dict[str, Any], extent_bound: frozenset[str]) -> dict[str, int]:
+    """Every document index set with a load-time extent (esm-spec §6.3), by
+    name: an interval whose size folded to an integer, less those an ``extent``
+    sizes at build (``extent_bound``), and every categorical set."""
+    isets = data.get("index_sets")
+    if not isinstance(isets, dict):
+        return {}
+    out: dict[str, int] = {}
+    for name, entry in isets.items():
+        n = None if name in extent_bound else load_time_extent(entry)
+        if n is not None:
+            out[name] = n
+    return out
+
+
+def _inline_array_finding(
+    value: Any,
+    shape: Any,
+    extents: dict[str, int],
+    pointer: str,
+    label: str,
+    variable: str,
+    section: str,
+) -> tuple | None:
+    """``inline_array_shape_mismatch`` for inline array ``value`` on a variable
+    declared with ``shape``, or ``None`` when it matches or when some axis has no
+    load-time extent (the build decides it then)."""
+    if not isinstance(shape, list) or not shape:
+        return None
+    axes = [str(axis) for axis in shape]
+    if any(axis not in extents for axis in axes):
+        return None
+    want = [extents[axis] for axis in axes]
+    fault = inline_array_shape_fault(value, axes, want)
+    if fault is None:
+        return None
+    return (
+        ErrorCode.INLINE_ARRAY_SHAPE_MISMATCH.value,
+        pointer,
+        f"{label} '{variable}': {fault} ({section})",
+        {"variable": variable, "shape": axes, "extents": want},
+    )
+
+
+def _coords_fault(
+    coords: dict[str, Any], shape: list[str], extents: dict[str, int]
+) -> tuple | None:
+    """The first ``assertion_coords_invalid`` fault of an assertion's
+    ``coords`` on a field over ``shape`` (esm-spec §6.6.5 convention 1), as
+    ``(axis, message)``: a key that is not an index set of the shape (always),
+    or, on an axis with a load-time extent, a position resolving outside
+    ``1..size`` or an unpinned axis of extent > 1."""
+    for key in coords:
+        if key not in shape:
+            return key, f"coords key '{key}' is not an index set of its shape [{', '.join(shape)}]"
+    for axis in shape:
+        n = extents.get(axis)
+        if n is None:
+            continue
+        if axis in coords:
+            c = coords[axis]
+            if not isinstance(c, (int, float)) or isinstance(c, bool):
+                continue
+            idx = math.ceil(c - 0.5)
+            if not 1 <= idx <= n:
+                return axis, f"coords {axis} = {c} resolves to index {idx}, outside 1..{n}"
+        elif n > 1:
+            return axis, f"coords leave axis '{axis}' (extent {n}) unpinned"
+    return None
+
+
+def _check_inline_tests(data: dict[str, Any], errors: list, extents: dict[str, int]) -> None:
     """Static checks on every inline test (esm-spec §6.6):
 
     * an assertion ``variable`` that is a bare name (element suffix removed) the
@@ -2124,7 +2198,11 @@ def _check_inline_tests(data: dict[str, Any], errors: list) -> None:
       declared name is ``unknown_override_key`` (§6.6.2); skipped when the
       document holds an unresolved mount a key could name into;
     * an assertion whose form does not match the declared rank of its target is
-      ``assertion_rank_mismatch`` (§6.6.5).
+      ``assertion_rank_mismatch`` (§6.6.5);
+    * inline array data in an override that does not match its target's shape is
+      ``inline_array_shape_mismatch`` (§6.6.2), and ``coords`` that do not
+      resolve to one cell of their target are ``assertion_coords_invalid``
+      (§6.6.5), each decided only on axes with a load-time extent (``extents``).
     """
     from .expr_walk import mentions_free
     from .parse import _parse_expression
@@ -2169,6 +2247,23 @@ def _check_inline_tests(data: dict[str, Any], errors: list) -> None:
                                             {"key": key, "field": field},
                                         )
                                     )
+                                elif target is not None and key == bare_key:
+                                    label = (
+                                        "Override"
+                                        if field == "parameter_overrides"
+                                        else "Initial condition"
+                                    )
+                                    finding = _inline_array_finding(
+                                        value,
+                                        names[target],
+                                        extents,
+                                        path,
+                                        label,
+                                        key,
+                                        "esm-spec §6.6.2",
+                                    )
+                                    if finding is not None:
+                                        errors.append(finding)
                 for ai, assertion in enumerate(test.get("assertions") or []):
                     if not isinstance(assertion, dict):
                         continue
@@ -2235,6 +2330,19 @@ def _check_inline_tests(data: dict[str, Any], errors: list) -> None:
                                 {"variable": bare, "shape": []},
                             )
                         )
+                    elif shape and isinstance(assertion.get("coords"), dict):
+                        axes = [str(axis) for axis in shape]
+                        fault = _coords_fault(assertion["coords"], axes, extents)
+                        if fault is not None:
+                            axis, why = fault
+                            errors.append(
+                                (
+                                    ErrorCode.ASSERTION_COORDS_INVALID.value,
+                                    pointer,
+                                    f'Assertion on "{bare}": {why} (esm-spec §6.6.5)',
+                                    {"variable": bare, "shape": axes, "axis": axis},
+                                )
+                            )
 
 
 def _update_rules_with_paths(update: Any):
@@ -3367,16 +3475,20 @@ def _check_reserved_declaration_names(data: dict[str, Any], errors: list[str]) -
             scan(rs["parameters"], f"/reaction_systems/{rname}/parameters", owner, "parameter")
 
 
-def _check_array_default_without_shape(data: dict[str, Any], errors: list[str]) -> None:
-    """``array_default_without_shape``: inline array data as the ``default`` of a
-    variable that declares no ``shape`` (esm-spec §6.3).
+def _check_inline_array_defaults(
+    data: dict[str, Any], errors: list, extents: dict[str, int]
+) -> None:
+    """Inline array data as a variable's ``default`` (esm-spec §6.3).
 
     Inline array data is a SHAPED variable's value: its nesting is matched
     against the declared ``shape``. With no shape (omitted, null or empty) there
     is nothing for the array to fill and no scalar reading of it, so the
-    document is malformed. Rejected here, at the declaration, rather than left
-    to a runtime that would have to drop the parameter or fabricate a value.
-    Inline subsystems are models, so they are walked too.
+    document is malformed: ``array_default_without_shape``, rejected here, at
+    the declaration, rather than left to a runtime that would have to drop the
+    parameter or fabricate a value. With a shape whose every axis has a
+    load-time extent, nesting that disagrees with it is
+    ``inline_array_shape_mismatch``. Inline subsystems are models, so they are
+    walked too.
     """
 
     def scan_model(m: Any, pointer: str, owner: str) -> None:
@@ -3388,11 +3500,23 @@ def _check_array_default_without_shape(data: dict[str, Any], errors: list[str]) 
                 var = variables[name]
                 if not isinstance(var, dict) or not isinstance(var.get("default"), list):
                     continue
+                path = f"{pointer}/variables/{name}/default"
                 if var.get("shape"):
+                    finding = _inline_array_finding(
+                        var["default"],
+                        var["shape"],
+                        extents,
+                        path,
+                        "Variable",
+                        str(name),
+                        "esm-spec §6.3",
+                    )
+                    if finding is not None:
+                        errors.append(finding)
                     continue
                 errors.append(
                     (
-                        f"{pointer}/variables/{name}/default",
+                        path,
                         f"{owner} variable '{name}' has inline array data as its default "
                         "but declares no shape; inline array data is a shaped variable's "
                         "value (esm-spec §6.3)",
@@ -3408,6 +3532,23 @@ def _check_array_default_without_shape(data: dict[str, Any], errors: list[str]) 
     if isinstance(models, dict):
         for mname in sorted(models, key=str):
             scan_model(models[mname], f"/models/{mname}", f"Model '{mname}'")
+
+
+def _check_duplicate_node_ids(data: dict[str, Any], errors: list) -> None:
+    """``duplicate_node_id`` (esm-spec §4.7): an expression-node ``id`` is unique
+    per document. Reported at EVERY node carrying a duplicated id, so no
+    traversal order decides which occurrence is "the duplicate"."""
+    from .reference_resolution import duplicate_node_ids
+
+    for nid, paths in duplicate_node_ids(data).items():
+        for path in paths:
+            errors.append(
+                (
+                    f"/{path}",
+                    f"Expression-node id '{nid}' is not unique in the document (esm-spec §4.7)",
+                    {"id": nid},
+                )
+            )
 
 
 def _check_event_affects_parameter(data: dict[str, Any], errors: list[str]) -> None:
@@ -3856,7 +3997,13 @@ def _raise_structural_findings(findings: list, records: list) -> None:
         raise _structural_validation_error_cls()(blob, findings=findings, records=records)
 
 
-def _validate_structural(data: dict[str, Any], file_path=None, *, template_sites=None) -> None:
+def _validate_structural(
+    data: dict[str, Any],
+    file_path=None,
+    *,
+    template_sites=None,
+    extent_bound_index_sets: frozenset[str] | None = None,
+) -> None:
     """
     Perform post-schema structural validation.
 
@@ -3865,6 +4012,11 @@ def _validate_structural(data: dict[str, Any], file_path=None, *, template_sites
     findings under a stable diagnostic code, collected onto the raised error's
     ``.findings`` list as ``(code, message)`` pairs; the raised error's
     ``str()`` is the same collapsed prose blob as before.
+
+    ``extent_bound_index_sets`` names the index sets a data source's ``extent``
+    sizes at build (§8.9.4), read off the authored tree before the §9.7.6 close
+    folded their metaparameter to its default; such an axis has no load-time
+    extent (esm-spec §6.3).
     """
     findings: list[tuple[str, str]] = []
     records: list[dict] = []
@@ -3950,7 +4102,12 @@ def _validate_structural(data: dict[str, Any], file_path=None, *, template_sites
     collect("undefined_variable", lambda sub: sub.extend(_variable_bound_findings(data)))
     # An inline test's assertion target, override keys and assertion rank (esm-spec
     # §6.6.2, §6.6.3, §6.6.5). Each finding carries its own code via a 4-tuple.
-    collect("inline_test_semantics", lambda sub: _check_inline_tests(data, sub))
+    if extent_bound_index_sets is None:
+        from .template_imports import extent_bound_index_sets as _extent_bound
+
+        extent_bound_index_sets = _extent_bound(data)
+    extents = _load_time_extents(data, extent_bound_index_sets)
+    collect("inline_test_semantics", lambda sub: _check_inline_tests(data, sub, extents))
     # Three statically-decidable aggregate defects (join_key_invalid_type,
     # relational_node_in_continuous, undefined_index_set). Each finding carries
     # its own explicit code via a 4-tuple, so the collect-level code is only a
@@ -4001,12 +4158,14 @@ def _validate_structural(data: dict[str, Any], file_path=None, *, template_sites
         "reserved_variable_name",
         lambda sub: _check_reserved_declaration_names(data, sub),
     )
-    # Inline array data is a shaped variable's value (esm-spec §6.3); on a
-    # variable with no `shape` it has nothing to fill.
+    # Inline array data is a shaped variable's value (esm-spec §6.3): on a
+    # variable with no `shape` it has nothing to fill, and on a shaped one it
+    # must match the shape. Each mismatch finding names its own code.
     collect(
         "array_default_without_shape",
-        lambda sub: _check_array_default_without_shape(data, sub),
+        lambda sub: _check_inline_array_defaults(data, sub, extents),
     )
+    collect("duplicate_node_id", lambda sub: _check_duplicate_node_ids(data, sub))
     collect("system_kind_mismatch", lambda sub: _check_system_kind(data, sub))
     collect("invalid_metadata_format", lambda sub: _check_metadata_formats(data, sub))
     collect("invalid_temporal_resolution", lambda sub: _check_temporal_resolution(data, sub))

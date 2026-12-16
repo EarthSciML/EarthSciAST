@@ -14,6 +14,7 @@
 use crate::EsmFile;
 use crate::binders::{Binders, collect_bare_symbols};
 use crate::causal_self_read::{SelfReadDefect, SelfReads, classify_self_reads, data_lag_guidance};
+use crate::inline_test_checks::pointer_token;
 use crate::types::{HasSubsystems, TreeOrder, component_tree, subsystem_tree};
 use crate::units::{
     ComponentUnitEnv, Unit, UnitEnv, build_unit_env, equation_findings, expression_findings,
@@ -56,8 +57,10 @@ pub(crate) fn validate_model(
     // and a MOUNTED subsystem is exactly the shape issue #200 was reported in.
     check_reserved_subsystem_names(esm_file, model, &format!("/models/{model_name}"), errors);
     // esm-spec §6.3: inline array data is a shaped variable's value, so on a
-    // variable with no `shape` it has nothing to fill.
-    check_array_defaults_have_shape(
+    // variable with no `shape` it has nothing to fill, and on a shaped one it
+    // must fill the declared shape exactly.
+    check_array_defaults(
+        esm_file,
         model,
         &format!("/models/{model_name}"),
         &format!("Model '{model_name}'"),
@@ -1974,48 +1977,155 @@ fn array_default_without_shape(
 
 /// `array_default_without_shape` for every variable of `model`, and of its
 /// inline subsystems, whose `default` is inline ARRAY data but which declares
-/// no `shape` (esm-spec §6.3).
+/// no `shape` (esm-spec §6.3); `inline_array_shape_mismatch` for one that
+/// declares a shape its data does not fill, whenever every axis of that shape
+/// has a load-time extent ([`LoadTimeExtents`]).
 ///
 /// Inline array data is a SHAPED variable's value, so with no shape (omitted,
 /// null or empty) there is nothing for it to fill. `prepare::scalar_params`
 /// still keeps such a parameter out of the build's scalar scope, so a route
 /// that skips validation reads it fail-closed rather than as a fabricated
-/// number; this is the load-time rejection that names the declaration.
-fn check_array_defaults_have_shape(
+/// number; this is the load-time rejection that names the declaration. A
+/// mismatch on an axis sized only at build is the build's to refuse, under
+/// the same code.
+fn check_array_defaults(
+    esm_file: &EsmFile,
     model: &crate::Model,
     model_path: &str,
     owner: &str,
     errors: &mut Vec<StructuralError>,
 ) {
+    let extents = LoadTimeExtents::of(esm_file);
     for node in component_tree(model, "", model_path, TreeOrder::Sorted) {
         let owner = if node.depth == 0 {
             owner.to_string()
         } else {
             format!("Model '{}'", node.key)
         };
-        let mut unshaped: Vec<(&String, &crate::ModelVariable)> = node
+        let mut arrays: Vec<(&String, &crate::ModelVariable)> = node
             .component
             .variables
             .iter()
-            .filter(|(_, var)| {
-                let is_array = matches!(var.default, Some(crate::types::InlineValue::Array(_)));
-                let shaped = var.shape.as_ref().is_some_and(|s| !s.is_empty());
-                is_array && !shaped
-            })
+            .filter(|(_, var)| matches!(var.default, Some(crate::types::InlineValue::Array(_))))
             .collect();
-        unshaped.sort_by(|a, b| a.0.cmp(b.0));
-        for (name, var) in unshaped {
-            let var_type = serde_json::to_value(var.var_type)
-                .ok()
-                .and_then(|v| v.as_str().map(str::to_string))
-                .unwrap_or_default();
-            errors.push(array_default_without_shape(
-                &node.pointer,
-                &owner,
-                name,
-                &var_type,
-            ));
+        arrays.sort_by(|a, b| a.0.cmp(b.0));
+        for (name, var) in arrays {
+            let shape = var.shape.as_deref().unwrap_or(&[]);
+            if shape.is_empty() {
+                let var_type = serde_json::to_value(var.var_type)
+                    .ok()
+                    .and_then(|v| v.as_str().map(str::to_string))
+                    .unwrap_or_default();
+                errors.push(array_default_without_shape(
+                    &node.pointer,
+                    &owner,
+                    name,
+                    &var_type,
+                ));
+            } else if let Some(default) = &var.default
+                && let Some(finding) = extents.shape_mismatch(
+                    default,
+                    name,
+                    shape,
+                    format!("{}/variables/{}/default", node.pointer, pointer_token(name)),
+                    &format!("Variable '{name}'"),
+                    "§6.3",
+                )
+            {
+                errors.push(finding);
+            }
         }
+    }
+}
+
+/// The index-set extents `validate()` can decide inline array data and
+/// `coords` against (esm-spec §6.3 "load-time extent"): an `interval` set's
+/// folded `size`, or a `categorical` set's member count. A `derived` or
+/// `ragged` set, an undeclared name and an interval without a `size` have
+/// none; their extent exists only at build.
+///
+/// An interval sized by a metaparameter that a data source's `extent` binds
+/// (§8.9.4) has no load-time extent either: its folded size is the
+/// metaparameter's placeholder until the build measures the data. The loader
+/// records which sets those are ([`EsmFile::extent_sized_index_sets`]).
+pub(crate) struct LoadTimeExtents<'a> {
+    index_sets: Option<&'a indexmap::IndexMap<String, crate::types::IndexSet>>,
+    extent_sized: &'a std::collections::BTreeSet<String>,
+}
+
+impl<'a> LoadTimeExtents<'a> {
+    pub(crate) fn of(file: &'a EsmFile) -> Self {
+        LoadTimeExtents {
+            index_sets: file.index_sets.as_ref(),
+            extent_sized: &file.extent_sized_index_sets,
+        }
+    }
+
+    /// The load-time extent of the index set `name`, or `None`.
+    pub(crate) fn extent(&self, name: &str) -> Option<usize> {
+        let set = self.index_sets?.get(name)?;
+        match set.kind.as_str() {
+            "interval" if !self.extent_sized.contains(name) => usize::try_from(set.size?).ok(),
+            "categorical" => set.members.as_ref().map(Vec::len),
+            _ => None,
+        }
+    }
+
+    /// The load-time extent of every axis of `shape`, or `None` when any
+    /// axis has none.
+    pub(crate) fn extents(&self, shape: &[String]) -> Option<Vec<usize>> {
+        shape.iter().map(|s| self.extent(s)).collect()
+    }
+
+    /// `inline_array_shape_mismatch` at `path` when `value` is inline array
+    /// data that does not fill `shape` and every axis of `shape` has a
+    /// load-time extent. The match rule (esm-spec §6.3): every array at
+    /// nesting depth `k` holds exactly as many entries as axis `k + 1` has
+    /// extent, and every entry at depth `rank(shape)` is a number. A scalar
+    /// broadcasts and is never a mismatch. `subject` opens the message and
+    /// `section` cites the rule.
+    pub(crate) fn shape_mismatch(
+        &self,
+        value: &crate::types::InlineValue,
+        variable: &str,
+        shape: &[String],
+        path: String,
+        subject: &str,
+        section: &str,
+    ) -> Option<StructuralError> {
+        if !value.is_array() {
+            return None;
+        }
+        let extents = self.extents(shape)?;
+        let declared = format!("[{}]", shape.join(", "));
+        let fault = match value.to_dense() {
+            Err(_) => format!(
+                "inline array data is ragged; it does not match the declared shape {declared} \
+                 with extents {extents:?}"
+            ),
+            Ok((dense, _)) if dense.len() != extents.len() => format!(
+                "inline array data has rank {} but the declared shape {declared} has rank {}",
+                dense.len(),
+                extents.len()
+            ),
+            Ok((dense, _)) => {
+                let axis = dense.iter().zip(&extents).position(|(d, e)| d != e)?;
+                format!(
+                    "inline array data has extent {} on axis '{}' but the declared extent is {}",
+                    dense[axis], shape[axis], extents[axis]
+                )
+            }
+        };
+        Some(StructuralError {
+            path,
+            code: StructuralErrorCode::InlineArrayShapeMismatch,
+            message: format!("{subject}: {fault} (esm-spec {section})"),
+            details: serde_json::json!({
+                "variable": variable,
+                "shape": shape,
+                "extents": extents,
+            }),
+        })
     }
 }
 

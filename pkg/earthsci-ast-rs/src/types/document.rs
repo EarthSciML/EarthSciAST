@@ -170,6 +170,16 @@ pub struct EsmFile {
     /// NOT a wire field: `#[serde(skip)]` keeps it out of both directions.
     #[serde(default, skip)]
     pub document_base: Option<String>,
+
+    /// The index sets whose authored `size` names a metaparameter a data
+    /// source's `extent` binds (esm-spec §8.9.4), recorded at load from the
+    /// document's own registry before the §9.7.6 close folds that spelling into
+    /// a placeholder integer. Such a set has no load-time extent (§6.3), so
+    /// `validate` leaves inline data and `coords` over it to the build.
+    ///
+    /// NOT a wire field: `#[serde(skip)]` keeps it out of both directions.
+    #[serde(default, skip)]
+    pub extent_sized_index_sets: std::collections::BTreeSet<String>,
 }
 
 /// The empty document: every optional section absent, `esm` set to
@@ -197,6 +207,7 @@ impl Default for EsmFile {
             component_templates: None,
             coupling_import_base: None,
             document_base: None,
+            extent_sized_index_sets: Default::default(),
         }
     }
 }

@@ -100,10 +100,10 @@ pub(crate) use compile::check_free_variables;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use compile::inline_parameter_arrays;
 pub(crate) use compile::model_tree_any;
-pub(crate) use compile::resolve_declared_shape;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use compile::{MemberFactorColumn, member_factor_columns, run_value_invention_in_scope};
 pub(crate) use compile::{data_feed_source, is_data_fed_unshaped};
+pub(crate) use compile::{inline_shape_mismatch_text, resolve_declared_shape};
 pub(crate) use shape_table::{BuiltVariables, ShapeTable};
 // The build pipeline normalizes what it builds through the same front half
 // as the compile path.

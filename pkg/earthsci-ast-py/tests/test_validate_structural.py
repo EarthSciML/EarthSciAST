@@ -1429,6 +1429,53 @@ class TestInlineTestStaticChecks:
         assert result.schema_errors == []
         assert got == expected
 
+    @pytest.mark.parametrize(
+        "fixture_name",
+        [
+            "inline_array_shape_mismatch_default.esm",
+            "inline_array_shape_mismatch_override.esm",
+            "inline_array_shape_mismatch_initial_condition.esm",
+            "assertion_coords_invalid_unknown_key.esm",
+            "assertion_coords_invalid_out_of_range.esm",
+            "assertion_coords_invalid_unpinned_dimension.esm",
+            "duplicate_node_id.esm",
+        ],
+    )
+    def test_fixture_reports_exactly_its_pins_in_any_order(self, fixture_name):
+        """The pins of a fixture with several findings are listed by pointer;
+        the order findings are reported in is not part of the contract."""
+        pins = json.loads((FIXTURES_ROOT / "invalid" / "expected_errors.json").read_text())
+        result = validate_text((FIXTURES_ROOT / "invalid" / fixture_name).read_text())
+        got = [(e.code, e.path, e.message, e.details) for e in result.structural_errors]
+        expected = [
+            (p["code"], p["path"], p["message"], p["details"])
+            for p in pins[fixture_name]["structural_errors"]
+        ]
+        assert result.schema_errors == []
+        assert sorted(got, key=repr) == sorted(expected, key=repr)
+
+    def test_extent_bound_axis_is_decided_at_build_not_validate(self):
+        """An interval sized by a metaparameter a data source's `extent` binds
+        has no load-time extent (esm-spec §6.3, §8.9.4): its default is a
+        placeholder for the record count, so validate() cannot judge inline
+        array data, or `coords`, against it."""
+        doc = json.loads(
+            (FIXTURES_ROOT / "invalid" / "inline_array_shape_mismatch_default.esm").read_text()
+        )
+        doc["data_sources"] = {
+            "records": {
+                "kind": "points",
+                "source": {"url_template": "file://./records.csv"},
+                "extent": {"metaparameter": "NX"},
+                "metadata": {"esio_format": "ff10"},
+            }
+        }
+        result = validate_text(json.dumps(doc))
+        # Every mismatch in the fixture is over `x`, so none is decidable now.
+        assert [
+            e for e in result.structural_errors if e.code == "inline_array_shape_mismatch"
+        ] == []
+
     def test_every_accepted_spelling_validates_clean(self):
         result = validate_text(
             (FIXTURES_ROOT / "valid" / "inline_test_static_check_spellings.esm").read_text()

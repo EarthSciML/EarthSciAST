@@ -74,7 +74,7 @@ eqn(lhs, rhs) = Dict{String, Any}("lhs" => lhs, "rhs" => rhs)
             e
         end
         @test err isa ReferenceResolutionError
-        @test err.code == ESS.E_REF_DUPLICATE_NODE_ID
+        @test err.code == ESS.ERROR_CODES.DUPLICATE_NODE_ID == "duplicate_node_id"
     end
 
     @testset "ranges[*].from resolves to an index set" begin
@@ -512,7 +512,7 @@ eqn(lhs, rhs) = Dict{String, Any}("lhs" => lhs, "rhs" => rhs)
             e
         end
         @test err isa ESS.ReferenceResolutionError
-        @test err.code == ESS.E_REF_DUPLICATE_NODE_ID
+        @test err.code == ESS.ERROR_CODES.DUPLICATE_NODE_ID == "duplicate_node_id"
         # Model-qualified on both sides, so the cross-model clash is visible.
         @test occursin("models/A/", err.message)
         @test occursin("models/B/", err.message)

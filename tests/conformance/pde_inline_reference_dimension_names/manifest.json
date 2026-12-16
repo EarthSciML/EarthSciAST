@@ -104,5 +104,56 @@
       ],
       "golden": "golden/reference_dimension_names.json"
     }
-  ]
+  ],
+  "refusals": [
+    {
+      "id": "clash_state_free_array_observed",
+      "path": "fixtures/clash_state_free_array_observed.esm",
+      "model": "M",
+      "test_id": "clash",
+      "assertion_idx": 1,
+      "kind": "a materialized state-free array observed",
+      "names": "lev",
+      "outcome": "refused"
+    },
+    {
+      "id": "clash_const_array",
+      "path": "fixtures/clash_const_array.esm",
+      "model": "M",
+      "test_id": "clash",
+      "assertion_idx": 1,
+      "kind": "an inline `const` array",
+      "names": "lev",
+      "outcome": "refused"
+    },
+    {
+      "id": "clash_shaped_parameter_column",
+      "path": "fixtures/clash_shaped_parameter_column.esm",
+      "model": "M",
+      "test_id": "clash",
+      "assertion_idx": 1,
+      "kind": "a shaped parameter's inline column",
+      "names": "lev",
+      "outcome": "refused"
+    },
+    {
+      "id": "clash_injected_input_field",
+      "path": "fixtures/clash_injected_input_field.esm",
+      "model": "M",
+      "test_id": "clash",
+      "assertion_idx": 1,
+      "kind": "a provider- or loader-injected input field",
+      "names": "lev",
+      "outcome": "refused",
+      "inject": {
+        "M.lev": [
+          1.0,
+          4.0,
+          9.0
+        ]
+      },
+      "note": "`lev` is data-fed with no default and its source is never read: the runner test supplies [1, 4, 9] for `M.lev` through the binding's channel for provider- or loader-injected data, so the field is in the build-time array scope when the reference is bound."
+    }
+  ],
+  "refusals_note": "CONFORMANCE §5.30: one fixture per build-time array kind the clash scope lists (normative). In each, `lev` is both the asserted field's dimension name and a build-time array the inline `reference` `index(lev, lev)` mentions free. Every required binding MUST refuse the assertion (it does not pass and has no actual) with an error naming `lev`; binding it to the cell position is the failure."
 }

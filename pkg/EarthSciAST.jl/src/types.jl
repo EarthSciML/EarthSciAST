@@ -939,6 +939,21 @@ const _MODEL_VARIABLE_TYPE_FROM_STRING = let d = Dict{String, ModelVariableType}
 end
 
 """
+    _RaggedInlineArray(data)
+
+Inline array data whose nesting is not rectangular: sibling arrays of different
+lengths, or a number and an array at one depth. It matches no declared shape,
+so it is kept exactly as authored (`data`, the nested JSON) for `validate()` to
+report and the build to refuse as `inline_array_shape_mismatch` (esm-spec
+§6.3), and it emits back verbatim.
+"""
+struct _RaggedInlineArray
+    data::Vector{Any}
+end
+Base.:(==)(a::_RaggedInlineArray, b::_RaggedInlineArray) = a.data == b.data
+Base.hash(a::_RaggedInlineArray, h::UInt) = hash(a.data, hash(_RaggedInlineArray, h))
+
+"""
     VariableBound
 
 The value of a variable's `lb` or `ub` (esm-spec §6.3.2): absent, a number as
@@ -982,7 +997,7 @@ struct ModelVariable
     # field, authored as a row-major nested JSON array whose nesting matches the
     # declared `shape` after metaparameter folding (esm-spec §6.3 / §6.6.2). A
     # scalar on a shaped variable keeps its broadcast meaning.
-    default::Union{Float64, Array{Float64}, Nothing}
+    default::Union{Float64, Array{Float64}, _RaggedInlineArray, Nothing}
     description::Union{String, Nothing}
     units::Union{String, Nothing}
     default_units::Union{String, Nothing}
@@ -1046,13 +1061,16 @@ _coerce_variable_bound(x) =
 # first to `Float64` and the second to a dense `Array{Float64,N}` whose axis `d`
 # is the nesting depth `d`, so `A[i, j]` is the authored `data[i][j]`. A ragged
 # array (sibling axes of different lengths, or a mix of number and array at one
-# depth) is a load-time error, mirroring the `from_file` convention of §6.6.5.
+# depth) is kept as authored, a `_RaggedInlineArray`: it matches no shape, so
+# `validate()` reports it as `inline_array_shape_mismatch` at its pointer and
+# the build refuses it with the same code ([`_inline_shape_fault`](@ref)).
 _coerce_inline_value(::Nothing) = nothing
 # Already a dense NUMERIC array (a re-coerced value, or one a caller built
 # directly): its axes ARE the shape, so it passes through. Walking it as if it
 # were nested would read `length` on the whole array and collapse a 2x3 slab to
 # a 6-vector.
 _coerce_inline_value(x::AbstractArray{<:Real}) = Array{Float64}(x)
+_coerce_inline_value(x::_RaggedInlineArray) = x
 # The wire form: a nested `Vector{Any}` (JSON), one level per axis.
 _coerce_inline_value(x::AbstractArray) = _inline_array(x)
 _coerce_inline_value(x) = Float64(x)
@@ -1066,36 +1084,48 @@ function _inline_array(v::AbstractArray)
         node = first(node)
     end
     A = Array{Float64}(undef, dims...)
-    _fill_inline_array!(A, v, (), dims)
+    _fill_inline_array!(A, v, (), dims) ||
+        return _RaggedInlineArray(Any[_to_native_json(x) for x in v])
     return A
 end
 
-function _fill_inline_array!(A::Array{Float64}, v, idx::Tuple, dims::Vector{Int})
+# Fill `A` from the nested `v`; `false` as soon as the nesting is ragged.
+function _fill_inline_array!(A::Array{Float64}, v, idx::Tuple, dims::Vector{Int})::Bool
     depth = length(idx)
     if v isa AbstractArray
-        depth < length(dims) || throw(
-            ParseError(
-                "inline array data is ragged: an array appears where a number is expected " *
-                    "(esm-spec §6.3)"
-            )
-        )
-        length(v) == dims[depth + 1] || throw(
-            ParseError(
-                "inline array data is ragged: axis $(depth + 1) has both $(dims[depth + 1]) " *
-                    "and $(length(v)) elements (esm-spec §6.3)"
-            )
-        )
+        (depth < length(dims) && length(v) == dims[depth + 1]) || return false
         for (i, x) in enumerate(v)
-            _fill_inline_array!(A, x, (idx..., i), dims)
+            _fill_inline_array!(A, x, (idx..., i), dims) || return false
         end
     else
-        depth == length(dims) || throw(
-            ParseError(
-                "inline array data is ragged: a number appears at nesting depth $(depth) " *
-                    "where an array of $(dims[depth + 1]) elements is expected (esm-spec §6.3)"
-            )
-        )
+        depth == length(dims) || return false
         A[idx...] = Float64(v)
+    end
+    return true
+end
+
+"""
+    _inline_shape_fault(value, shape, extents) -> Union{Nothing, String}
+
+How the inline array data `value` (a coerced `default` / override value) fails
+to match the declared `shape` whose axes have `extents` (esm-spec §6.3): every
+array at nesting depth `k` holds exactly `extents[k + 1]` entries and every
+entry at depth `length(shape)` is a number. `nothing` when it matches, or when
+`value` is a scalar (which broadcasts); otherwise the fault as a phrase
+completing "inline array data …". The one rule `validate()` and the build both
+apply, so the two report one mismatch alike.
+"""
+function _inline_shape_fault(value, shape::AbstractVector, extents::AbstractVector{<:Integer})
+    is_inline_array(value) || return nothing
+    if value isa _RaggedInlineArray
+        return "is ragged; it does not match the declared shape [$(join(shape, ", "))] " *
+            "with extents [$(join(extents, ", "))]"
+    end
+    ndims(value) == length(extents) || return "has rank $(ndims(value)) but the declared " *
+        "shape [$(join(shape, ", "))] has rank $(length(extents))"
+    for (d, n) in enumerate(extents)
+        size(value, d) == n && continue
+        return "has extent $(size(value, d)) on axis '$(shape[d])' but the declared extent is $(n)"
     end
     return nothing
 end
@@ -1109,6 +1139,7 @@ as (axis 1 outermost), so `parse → emit` is the identity on the document text.
 """
 _emit_inline_value(x::Nothing) = nothing
 _emit_inline_value(x::Number) = x
+_emit_inline_value(x::_RaggedInlineArray) = x.data
 function _emit_inline_value(A::AbstractArray)
     ndims(A) == 0 && return Float64(A[])
     return [_emit_inline_value(_inline_slice(A, i)) for i in axes(A, 1)]
@@ -1125,7 +1156,7 @@ _inline_slice(A::AbstractArray, i) =
 Whether a resolved `default` / override value is INLINE ARRAY DATA (esm-spec
 §6.3) rather than a scalar.
 """
-is_inline_array(x) = x isa AbstractArray
+is_inline_array(x) = x isa Union{AbstractArray, _RaggedInlineArray}
 
 # `update` accepts a single rule or a vector of rules; it is stored as a vector
 # (or `nothing`) so every consumer iterates one shape. The emitted wire form is
@@ -2231,6 +2262,14 @@ struct EsmFile
     # `flatten`'s `base_path` in charge. NOT a wire field; never emitted.
     coupling_import_base::Union{String, Nothing}
 
+    # The `interval` index sets whose AUTHORED `size` mentions a metaparameter
+    # some `data_sources.*.extent` binds (esm-spec §8.9.4), recorded at load
+    # before the §9.7.6 fold replaces the size with an integer. Their extent is
+    # known only at build, so `validate()` does not judge inline array data or
+    # `coords` against them (esm-spec §6.3 "load-time extent"). Read off the
+    # root document only. NOT a wire field; never emitted.
+    extent_sized_index_sets::Set{String}
+
     # Constructor with optional parameters
     EsmFile(
         esm::String, metadata::Metadata;
@@ -2248,7 +2287,8 @@ struct EsmFile
         coupling_roles = nothing,
         solver = nothing,
         document_base = nothing,
-        coupling_import_base = nothing
+        coupling_import_base = nothing,
+        extent_sized_index_sets = Set{String}()
     ) =
         new(
         esm, metadata,
@@ -2261,6 +2301,7 @@ struct EsmFile
         expression_templates, metaparameters,
         component_templates === nothing ? nothing :
             OrderedDict{String, Any}(component_templates),
-        coordinates, coupling_roles, solver, document_base, coupling_import_base
+        coordinates, coupling_roles, solver, document_base, coupling_import_base,
+        Set{String}(extent_sized_index_sets)
     )
 end

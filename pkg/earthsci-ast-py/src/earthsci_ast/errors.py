@@ -213,3 +213,35 @@ class IcReadsStateError(SimulationError):
             "but not a state (esm-spec §11.4.2). Seed it from a parameter or an observed "
             "that reads no state, or pass its value as `u0`."
         )
+
+
+class InlineArrayShapeMismatchError(SimulationError):
+    """``inline_array_shape_mismatch``: inline array data (a shaped variable's
+    ``default``, a test's ``parameter_overrides`` / ``initial_conditions``
+    value, or a caller's array for it) whose nesting disagrees with the declared
+    shape: a wrong extent, a wrong rank or a ragged array (esm-spec §6.3,
+    §6.6.2). ``validate()`` reports it when every axis has a load-time extent;
+    the build refuses it with the same code otherwise, never truncating, padding
+    or broadcasting the array. Julia and Rust raise the same code.
+    """
+
+    code = "inline_array_shape_mismatch"
+
+    def __init__(self, name: str, detail: str) -> None:
+        self.name = name
+        super().__init__(f"{self.code}: '{name}': {detail}")
+
+
+class AssertionCoordsInvalidError(EarthSciAstError):
+    """``assertion_coords_invalid``: an inline-test assertion's ``coords`` do
+    not resolve to one cell of its field (esm-spec §6.6.5 convention 1): a key
+    that is not an index set of the field's shape, a position whose index
+    ``ceil(c - 1/2)`` lies outside ``1..size``, or an unpinned axis of extent
+    greater than 1. The runner refuses the assertion with this code when the
+    axis's extent is known only at build; ``validate()`` reports the rest.
+    """
+
+    code = "assertion_coords_invalid"
+
+    def __init__(self, detail: str) -> None:
+        super().__init__(f"{self.code}: {detail}")

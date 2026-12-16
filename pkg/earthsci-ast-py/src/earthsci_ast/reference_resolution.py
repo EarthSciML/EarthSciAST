@@ -37,6 +37,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from .error_handling import ErrorCode
 from .errors import EarthSciAstError
 from .esm_types import AGGREGATE_OPS
 
@@ -57,8 +58,10 @@ __all__ = [
 E_REF_UNDECLARED_INDEX_SET = "E_REF_UNDECLARED_INDEX_SET"
 #: a ``kind:"derived"`` index set's ``from_faq`` names no node id in the document.
 E_REF_UNKNOWN_FAQ_NODE = "E_REF_UNKNOWN_FAQ_NODE"
-#: two expression nodes in the same document share an explicit ``id``.
-E_REF_DUPLICATE_NODE_ID = "E_REF_DUPLICATE_NODE_ID"
+#: two expression nodes in the same document share an explicit ``id``: the
+#: public §7.1 code ``duplicate_node_id`` (esm-spec §4.7), which ``validate()``
+#: also reports at every node carrying the id.
+DUPLICATE_NODE_ID = ErrorCode.DUPLICATE_NODE_ID.value
 #: a ``join.on`` factor reference names nothing in the node's scope.
 E_REF_UNRESOLVED_JOIN_FACTOR = "E_REF_UNRESOLVED_JOIN_FACTOR"
 #: a directed cycle exists among the reference edges.
@@ -68,9 +71,9 @@ E_REF_CYCLE = "E_REF_CYCLE"
 class ReferenceResolutionError(EarthSciAstError):
     """A reference could not be resolved, or the reference graph has a cycle.
 
-    Carries a stable ``code`` (one of the ``E_REF_*`` constants) so callers and
-    the cross-binding conformance suite can assert on the failure mode, and a
-    human-readable ``message``. For a cycle, ``cycle`` holds the offending path.
+    Carries a stable ``code`` (``duplicate_node_id`` or one of the ``E_REF_*``
+    constants) so callers and the cross-binding conformance suite can assert on
+    the failure mode, and a human-readable ``message``. For a cycle, ``cycle`` holds the offending path.
     """
 
     def __init__(self, code: str, message: str, cycle: list[str] | None = None):
@@ -296,6 +299,38 @@ def _walk_id_bearing_nodes(value, path: str, out: list[tuple[dict, str]]) -> Non
             _walk_id_bearing_nodes(v, f"{path}/{i}", out)
 
 
+def _document_id_nodes(document: dict):
+    """Yield ``(id, path, node, model_name)`` for every expression node that
+    carries an explicit ``id``, over every model's :data:`_WALK_ROOTS`.
+    ``path`` is the node's document path without the leading ``/``
+    (``models/A/equations/0/rhs``)."""
+    models = document.get("models") or {}
+    if not isinstance(models, dict):
+        return
+    for model_name, model in models.items():
+        if not isinstance(model, dict):
+            continue
+        for root in _WALK_ROOTS:
+            found: list[tuple[dict, str]] = []
+            _walk_id_bearing_nodes(model.get(root), root, found)
+            for node, path in found:
+                nid = node.get("id")
+                if isinstance(nid, str) and nid:
+                    yield nid, f"models/{model_name}/{path}", node, model_name
+
+
+def duplicate_node_ids(document: dict) -> dict[str, list[str]]:
+    """Every expression-node ``id`` carried by more than one node of
+    ``document``, mapped to the document paths of ALL its nodes in walk order
+    (esm-spec §4.7). The walk is the one :func:`resolve_references` collects ids
+    with, so ``validate()`` and the reference graph agree on what is a
+    duplicate."""
+    paths: dict[str, list[str]] = {}
+    for nid, path, _node, _model in _document_id_nodes(document):
+        paths.setdefault(nid, []).append(path)
+    return {nid: found for nid, found in paths.items() if len(found) > 1}
+
+
 def _collect_document_node_ids(document: dict) -> dict[str, _DocNode]:
     """Every explicit expression-node ``id`` in ``document``, keyed by id.
 
@@ -306,31 +341,18 @@ def _collect_document_node_ids(document: dict) -> dict[str, _DocNode]:
 
     Because ids from different models share one namespace, uniqueness is a
     **document**-wide requirement: a duplicate ``id`` anywhere in the document
-    is ``E_REF_DUPLICATE_NODE_ID``.
+    is ``duplicate_node_id`` (esm-spec §4.7).
     """
     nodes: dict[str, _DocNode] = {}
-    models = document.get("models") or {}
-    if not isinstance(models, dict):
-        return nodes
-    for model_name, model in models.items():
-        if not isinstance(model, dict):
-            continue
-        for root in _WALK_ROOTS:
-            found: list[tuple[dict, str]] = []
-            _walk_id_bearing_nodes(model.get(root), root, found)
-            for node, path in found:
-                nid = node.get("id")
-                if not isinstance(nid, str) or not nid:
-                    continue
-                qualified = f"models/{model_name}/{path}"
-                first = nodes.get(nid)
-                if first is not None:
-                    raise ReferenceResolutionError(
-                        E_REF_DUPLICATE_NODE_ID,
-                        f"duplicate expression-node id '{nid}' in document "
-                        f"(at {qualified} and {first.path})",
-                    )
-                nodes[nid] = _DocNode(addr=nid, path=qualified, op=node.get("op"), model=model_name)
+    for nid, qualified, node, model_name in _document_id_nodes(document):
+        first = nodes.get(nid)
+        if first is not None:
+            raise ReferenceResolutionError(
+                DUPLICATE_NODE_ID,
+                f"duplicate expression-node id '{nid}' in document "
+                f"(at {qualified} and {first.path})",
+            )
+        nodes[nid] = _DocNode(addr=nid, path=qualified, op=node.get("op"), model=model_name)
     return nodes
 
 
@@ -415,7 +437,7 @@ def _build_reference_graph(
         if nid is not None:
             if nid in local_nodes:
                 raise ReferenceResolutionError(
-                    E_REF_DUPLICATE_NODE_ID,
+                    DUPLICATE_NODE_ID,
                     f"duplicate expression-node id '{nid}' in model "
                     f"'{model_name}' (at {path} and {local_nodes[nid].path})",
                 )

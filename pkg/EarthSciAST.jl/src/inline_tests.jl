@@ -300,15 +300,18 @@ end
 # array registries bind, plus each one's UNAMBIGUOUS bare alias — the same alias
 # rule `_param_scope_with_aliases` applies to the scalar half, and the rule under
 # which a flattened `M.table` is readable as `table`. Accepts any number of
-# name-keyed collections (`insp.const_arrays`, `insp.setup_arrays`), so a binding
-# that keeps its build arrays in more than one registry passes all of them.
+# name-keyed dictionaries or name sets, so a binding that keeps its build
+# arrays in more than one place passes all of them: the runner passes `insp.const_arrays` (caller and inline const arrays, a
+# shaped parameter's column, const-op and bare-alias array observeds),
+# `insp.setup_arrays`, the live forcing buffers (`insp.forcing_buffer_index`) and
+# the state-free array observeds (`_state_free_array_observeds`).
 # The Python (`_array_scope_names`) and Rust (`array_scope_names`) mirrors derive
 # the same set.
 function _array_scope_names(regs...)::Set{String}
     names = Set{String}()
     for r in regs
         r === nothing && continue
-        for k in keys(r)
+        for k in (r isa AbstractDict ? keys(r) : r)
             push!(names, String(k))
         end
     end
@@ -322,6 +325,29 @@ function _array_scope_names(regs...)::Set{String}
     for n in names
         b = _bare_param_name(n)
         (b != n && counts[b] == 1 && !(b in out)) && push!(out, b)
+    end
+    return out
+end
+
+# The ARRAY observeds of a build that read no state and not the independent
+# variable `iv`, by flattened name: the first array kind of the §6.6.5 clash
+# scope (CONFORMANCE_SPEC §5.30), "a materialized state-free array observed".
+# `evaluate_cellwise` does not read an observed by name, so no build registry
+# carries one, but the clash scope is the document's, not the evaluator's.
+# `var_map` names the states (`M.u`, `M.f[2]`); `insp.observed_exprs` holds each
+# observed fully substituted, so a state read through another observed shows.
+function _state_free_array_observeds(insp::BuildProducts, file::EsmFile, var_map, iv)
+    states = Set{String}(String(first(split(String(k), '['; limit = 2))) for k in keys(var_map))
+    push!(states, String(iv))
+    out = Set{String}()
+    for (name, expr) in insp.observed_exprs
+        parts = rsplit(String(name), '.'; limit = 2)
+        length(parts) == 2 || continue
+        component = _component_at(file, parts[1])
+        component isa Model || continue
+        v = get(component.variables, String(parts[2]), nothing)
+        (v !== nothing && _is_array_shape(v.shape)) || continue
+        any(in(states), _referenced_var_names(expr)) || push!(out, String(name))
     end
     return out
 end
@@ -372,8 +398,10 @@ clash scope the WHOLE build-time scope, in two halves:
 
   * `scope` — the scalar parameter scope (flattened names plus their
     unambiguous bare aliases, `_param_scope_with_aliases`); and
-  * `arrays` — the build-time ARRAY names (`_array_scope_names` over
-    `insp.const_arrays` / `insp.setup_arrays`), likewise with bare aliases.
+  * `arrays` — the build-time ARRAY names, likewise with bare aliases
+    (`_array_scope_names`): every variable of the four array kinds
+    CONFORMANCE_SPEC §5.30 lists, whether or not `evaluate_cellwise` reads
+    that kind by name.
 
 The array half is not decorative here: Julia hands `evaluate_cellwise` its
 `const_arrays`, so a `const` array named after a shape index set (an array `lev`
@@ -460,59 +488,31 @@ function _variable_shape(
 end
 
 # Resolve a §6.6.5 `coords` map to a concrete 1-based cell tuple over `shape`
-# (the field's ordered index-set names), per the pinned cross-binding
-# convention: coords values are positions in INDEX space (1-based, fractional
-# allowed) along interval index sets; sampling = nearest grid index with exact
-# half-way ties rounding DOWN (`idx = ceil(c - 1/2)`). A strict subset of
-# dimensions may be pinned only when every remaining dimension is singleton.
+# (the field's ordered index-set names), whose axes have the build's `extents`
+# (`nothing` when some axis has none), per the pinned cross-binding convention:
+# coords values are positions in INDEX space (1-based, fractional allowed);
+# sampling = nearest grid index with exact half-way ties rounding DOWN
+# (`idx = ceil(c - 1/2)`). A strict subset of dimensions may be pinned only
+# when every remaining dimension is singleton. A `coords` that names no single
+# cell is refused as `assertion_coords_invalid` by the rule `validate()` applies
+# at load (`_coords_fault`), here with the extents the build gave every axis,
+# including one sized only at build.
 function _coords_cell(
         coords::AbstractDict, shape::Vector{String},
-        index_sets::AbstractDict
+        extents::Union{Nothing, AbstractVector{<:Integer}}
     )::Vector{Int}
-    for k in keys(coords)
-        String(k) in shape ||
-            throw(
-            InlineTestError(
-                "`coords` names unknown dimension '$(k)' " *
-                    "(field dimensions: $(join(shape, ", ")))"
-            )
+    extent = s -> extents === nothing ? nothing : extents[findfirst(==(s), shape)]
+    fault = _coords_fault(coords, shape, extent)
+    fault === nothing || throw(
+        InlineTestError("$(fault.message) (esm-spec §6.6.5)", ERROR_CODES.ASSERTION_COORDS_INVALID)
+    )
+    extents === nothing && throw(
+        InlineTestError(
+            "`coords` sampling requires index sets with a known extent; " *
+                "[$(join(shape, ", "))] has an axis without one"
         )
-    end
-    cell = Int[]
-    for s in shape
-        iset = get(index_sets, s, nothing)
-        (iset !== nothing && iset.kind == "interval" && iset.size !== nothing) ||
-            throw(
-            InlineTestError(
-                "`coords` sampling requires interval index sets " *
-                    "with a declared size; '$(s)' is not one"
-            )
-        )
-        n = Int(iset.size)
-        if haskey(coords, s)
-            c = Float64(coords[s])
-            idx = ceil(Int, c - 0.5)  # nearest index; exact ties round DOWN
-            (1 <= idx <= n) ||
-                throw(
-                InlineTestError(
-                    "`coords` position $(c) along '$(s)' resolves " *
-                        "to index $(idx), outside 1..$(n)"
-                )
-            )
-            push!(cell, idx)
-        else
-            n == 1 ||
-                throw(
-                InlineTestError(
-                    "`coords` leaves dimension '$(s)' unpinned " *
-                        "with $(n) samples; a strict subset pins only when every " *
-                        "remaining dimension is singleton"
-                )
-            )
-            push!(cell, 1)
-        end
-    end
-    return cell
+    )
+    return Int[haskey(coords, s) ? ceil(Int, Float64(coords[s]) - 0.5) : 1 for s in shape]
 end
 
 # Walk a row-major nested JSON array to the value at 1-based `cell`,
@@ -744,7 +744,7 @@ function _evaluate_assertion(
     coords_target = nothing
     if a.coords !== nothing
         shape = _variable_shape(eval_file, owner, loc)
-        coords_target = _coords_cell(a.coords, shape, eval_file.index_sets)
+        coords_target = _coords_cell(a.coords, shape, _shape_extents(insp, eval_file, shape))
     end
 
     field, cell_tuples = _sample_field(
@@ -799,7 +799,10 @@ function _evaluate_assertion(
                     const_arrays[name] = const_arrays[qualified]
                 end
             end
-            arrays = _array_scope_names(const_arrays, insp.setup_arrays)
+            arrays = _array_scope_names(
+                const_arrays, insp.setup_arrays, insp.forcing_buffer_index,
+                _state_free_array_observeds(insp, eval_file, var_map, _indep_var(eval_file))
+            )
             # THE SPLIT between the model and the test's oracle. Everything above
             # is a value OF THE MODEL and runs under the plan of the compiler that
             # built it. An analytic `reference` is not: it is the expected value

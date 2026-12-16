@@ -131,6 +131,18 @@ class ErrorCode(Enum):
     # (esm-spec §6.3). Inline array data is a SHAPED variable's value, so with no
     # shape there is nothing for the array to fill.
     ARRAY_DEFAULT_WITHOUT_SHAPE = "array_default_without_shape"
+    # Inline array data (a shaped variable's `default`, a test's override or
+    # initial condition) whose nesting disagrees with the declared shape after
+    # metaparameter folding: a wrong extent, a wrong rank or a ragged array
+    # (esm-spec §6.3, §6.6.2). validate() reports it when every axis has a
+    # load-time extent; the build refuses it otherwise.
+    INLINE_ARRAY_SHAPE_MISMATCH = "inline_array_shape_mismatch"
+    # esm-spec §6.6.5 convention 1: an assertion's `coords` names a key outside
+    # the target's shape, a position that resolves outside 1..size, or leaves an
+    # axis of extent > 1 unpinned.
+    ASSERTION_COORDS_INVALID = "assertion_coords_invalid"
+    # esm-spec §4.7: two expression nodes of one document share an `id`.
+    DUPLICATE_NODE_ID = "duplicate_node_id"
     MISSING_REQUIRED_FIELD = "missing_required_field"
     UNIT_MISMATCH = "unit_mismatch"
     # Codes emitted by earthsci_ast.validation (previously ad-hoc string

@@ -25,10 +25,10 @@ import {
   EdgeKind,
   E_REF_UNDECLARED_INDEX_SET,
   E_REF_UNKNOWN_FAQ_NODE,
-  E_REF_DUPLICATE_NODE_ID,
   E_REF_UNRESOLVED_JOIN_FACTOR,
   E_REF_CYCLE,
 } from './reference-resolution.js'
+import { ERROR_CODES } from './errors.js'
 import { loadPath } from './parse.js'
 import { resolveSubsystemRefsSync } from './ref-loading.js'
 import { dirname } from 'node:path'
@@ -93,7 +93,7 @@ describe('buildReferenceGraph', () => {
         }),
         'M',
       ),
-    ).toThrow(expect.objectContaining({ code: E_REF_DUPLICATE_NODE_ID }) as unknown as Error)
+    ).toThrow(expect.objectContaining({ code: ERROR_CODES.DUPLICATE_NODE_ID }) as unknown as Error)
   })
 
   it('links a derived index set to its from_faq node — even when the node comes LATER', () => {
@@ -452,7 +452,7 @@ describe('from_faq resolves at DOCUMENT scope (esm-spec §9.7.5)', () => {
       },
     }
     expect(() => resolveReferences(doc)).toThrow(
-      expect.objectContaining({ code: E_REF_DUPLICATE_NODE_ID }) as unknown as Error,
+      expect.objectContaining({ code: ERROR_CODES.DUPLICATE_NODE_ID }) as unknown as Error,
     )
   })
 

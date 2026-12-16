@@ -1402,6 +1402,11 @@ type ESMFile struct {
 	// nobody has resolved yet, which the serializer writes back out as authored.
 	// Empty for a document with no such mount, and for a struct built in code.
 	topLevelRefs map[string]map[string]map[string]any
+	// extentSizedSets names the interval index sets whose authored `size` a
+	// data source's `extent` binds (extentSizedIndexSets): their folded size is
+	// a default, not a load-time extent (esm-spec §6.3, §8.9.4). Nil for a
+	// struct built in code.
+	extentSizedSets map[string]bool
 }
 
 // declarationOrder returns the authored key order recorded for `path`, or nil

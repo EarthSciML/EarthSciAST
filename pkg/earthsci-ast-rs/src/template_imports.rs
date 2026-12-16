@@ -2906,6 +2906,38 @@ pub(crate) fn document_declares_an_extent(raw: &Value) -> bool {
         })
 }
 
+/// The `index_sets` of the AUTHORED document `raw` whose `size` — a
+/// metaparameter name or a metaparameter expression — mentions a metaparameter
+/// some `data_sources.<k>.extent` binds (§8.9.4). Such a set's folded size is a
+/// placeholder until the build measures the data, so it has no load-time extent
+/// (esm-spec §6.3). Read before the §9.7.6 close folds the spelling away; only
+/// the document's own registry is read, not a mounted leaf's.
+pub(crate) fn extent_sized_index_sets(raw: &Value) -> BTreeSet<String> {
+    let bound: BTreeSet<&str> = raw
+        .get("data_sources")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flat_map(|sources| sources.values())
+        .filter_map(|src| src.get("extent")?.get("metaparameter")?.as_str())
+        .collect();
+    if bound.is_empty() {
+        return BTreeSet::new();
+    }
+    raw.get("index_sets")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .filter(|(_, decl)| {
+            decl.get("size").is_some_and(|size| {
+                let mut names = Vec::new();
+                collect_names(size, &mut names);
+                names.iter().any(|n| bound.contains(n.as_str()))
+            })
+        })
+        .map(|(name, _)| name.clone())
+        .collect()
+}
+
 /// esm-spec §8.9.4: every `data_sources.<k>.extent.metaparameter` MUST name a
 /// metaparameter THIS document declares, or one a document it mounts declares.
 ///

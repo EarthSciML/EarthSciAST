@@ -326,6 +326,12 @@ export const ERROR_CODES = {
   //   (esm-spec §6.3). Inline array data is a SHAPED variable's value, so with
   //   no shape there is nothing for the array to fill.
   ARRAY_DEFAULT_WITHOUT_SHAPE: 'array_default_without_shape',
+  // `inline_array_shape_mismatch` — inline array data (a shaped variable's
+  //   `default`, an inline test's override or initial-condition value) that does
+  //   not match the declared `shape` after metaparameter folding: a wrong extent,
+  //   rank, or a ragged array (esm-spec §6.3, §6.6.2). validate() decides it when
+  //   every axis has a load-time extent.
+  INLINE_ARRAY_SHAPE_MISMATCH: 'inline_array_shape_mismatch',
   // `variable_bound_shape_mismatch` — a variable's `lb` / `ub` names a variable
   //   whose declared shape is neither scalar nor the bounded variable's (esm-spec
   //   §6.3.2 rule 2). Shapes compare by index-set name, in order.
@@ -346,11 +352,15 @@ export const ERROR_CODES = {
   //   §6.6.2 override-key rules. Static, so a typo'd key is named at validation
   //   rather than only when a runtime builds the test.
   UNKNOWN_OVERRIDE_KEY: 'unknown_override_key',
+  ARRAY_OVERRIDE_WITHOUT_SHAPE: 'array_override_without_shape',
   // `assertion_rank_mismatch` — an assertion whose form does not match the
   //   declared rank of the variable it names (esm-spec §6.6.5): pointwise on a
   //   shaped variable, or `coords` / `reduce` on a scalar one.
-  ARRAY_OVERRIDE_WITHOUT_SHAPE: 'array_override_without_shape',
   ASSERTION_RANK_MISMATCH: 'assertion_rank_mismatch',
+  // `assertion_coords_invalid` — an assertion's `coords` names a key that is not
+  //   an index set of the target's shape, pins an index outside `1..size`, or
+  //   leaves an axis of extent > 1 unpinned (esm-spec §6.6.5 convention 1).
+  ASSERTION_COORDS_INVALID: 'assertion_coords_invalid',
   REFERENCE_MENTIONS_TIME: 'reference_mentions_time',
   UNIT_ERROR: 'unit_error',
   // A PROVABLE dimensional inconsistency (metres plus kilograms, log of a
@@ -577,6 +587,9 @@ export const ERROR_CODES = {
   UNKNOWN_ENUM_SYMBOL: 'unknown_enum_symbol',
   // Two symbols of one enum map to the same integer (esm-spec §9.3).
   ENUM_DUPLICATE_VALUE: 'enum_duplicate_value',
+  // `duplicate_node_id` — two or more expression nodes in one document carry
+  //   the same `id` (esm-spec §4.7), reported at every such node.
+  DUPLICATE_NODE_ID: 'duplicate_node_id',
 
   // ---- evaluation: the tree-walking evaluator (codegen.ts; raised as
   //      UnloweredOperatorError / EvaluatorError). `unlowered_operator` is the

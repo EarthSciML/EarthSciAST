@@ -155,6 +155,7 @@ fn load_value(json_value: Value, options: &LoadOptions) -> Result<EsmFile, EsmEr
     // the same files.
     let _parse_cache = crate::ref_reader::ParseCacheScope::on();
 
+    let extent_sized_index_sets = crate::template_imports::extent_sized_index_sets(&json_value);
     let mut doc = Doc::new(json_value, DocRole::Root, options);
     doc.run_passes()?;
     let Doc {
@@ -174,6 +175,7 @@ fn load_value(json_value: Value, options: &LoadOptions) -> Result<EsmFile, EsmEr
         serde_json::from_value(json_value).map_err(EsmError::JsonParse)?
     };
     esm_file.component_templates = facts.component_templates;
+    esm_file.extent_sized_index_sets = extent_sized_index_sets;
 
     // The reference rules a load refuses on that read the typed document: a
     // coupling `from` that does not resolve, a cross-scope dependency cycle,
