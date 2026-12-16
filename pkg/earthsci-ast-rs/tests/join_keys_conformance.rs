@@ -9,6 +9,18 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use crate::common::tier;
+use earthsci_ast::provider::{DataProvider, ProviderError};
+use earthsci_ast::{Compiler, ProblemOptions, Rhs, esm_problem};
+use ndarray::{ArrayD, arr1};
+use serde_json::{Value, json};
+
+struct FixedKeys;
+
+impl DataProvider for FixedKeys {
+    fn sample(&mut self) -> Result<ArrayD<f64>, ProviderError> {
+        Ok(arr1(&[1.0, 2.5, 3.0]).into_dyn())
+    }
+}
 
 #[test]
 fn manifest_requires_rust_and_both_halves() {
@@ -22,18 +34,6 @@ fn join_keys_outcomes_match_the_manifest() {
 
 #[test]
 fn declared_same_row_join_key_is_checked() {
-    use earthsci_ast::provider::{DataProvider, ProviderError};
-    use earthsci_ast::{Compiler, ProblemOptions, Rhs, esm_problem};
-    use ndarray::{ArrayD, IxDyn};
-    use serde_json::{Value, json};
-
-    struct FixedKeys;
-    impl DataProvider for FixedKeys {
-        fn sample(&mut self) -> Result<ArrayD<f64>, ProviderError> {
-            Ok(ArrayD::from_shape_vec(IxDyn(&[3]), vec![1.0, 2.5, 3.0]).unwrap())
-        }
-    }
-
     let mut doc: Value = serde_json::from_str(include_str!(
         "../../../tests/conformance/join_keys/fixtures/declared_noninteger_key.esm"
     ))
@@ -92,12 +92,8 @@ fn declared_same_row_join_key_is_checked() {
     }
 }
 
-#[test]
-fn same_row_join_can_reduce_inside_an_enclosing_grid() {
-    use earthsci_ast::{Compiler, ProblemOptions, esm_problem, observed_field};
-    use serde_json::json;
-
-    let doc = json!({
+fn nested_same_row_join() -> Value {
+    json!({
         "esm": "2.0.0",
         "metadata": {"name": "NestedSameRowJoin"},
         "index_sets": {
@@ -124,7 +120,12 @@ fn same_row_join_can_reduce_inside_an_enclosing_grid() {
                 }
             }]
         }}
-    });
+    })
+}
+
+#[test]
+fn same_row_join_can_reduce_inside_an_enclosing_grid() {
+    let doc = nested_same_row_join();
     for compiler in [Compiler::Interpreter, Compiler::Native] {
         let prob = esm_problem(
             &doc,
@@ -136,7 +137,90 @@ fn same_row_join_can_reduce_inside_an_enclosing_grid() {
             },
         )
         .unwrap_or_else(|e| panic!("{compiler:?}: {e}"));
-        let total = observed_field(&prob, "M.total").unwrap();
+        let total = earthsci_ast::observed_field(&prob, "M.total").unwrap();
         assert_eq!(total.as_slice().unwrap(), [4.0, 8.0], "{compiler:?}");
+    }
+}
+
+fn nested_same_row_join_with_provider() -> Value {
+    let mut doc = nested_same_row_join();
+    doc["data_sources"] = json!({
+        "Keys": {"kind": "static", "source": {"url_template": "file:///unused"}}
+    });
+    doc["models"]["M"]["variables"]["start_id"] = json!({
+        "type": "parameter", "shape": ["rows"],
+        "update": {"kind": "data", "source": "Keys", "from": {"file_variable": "start_id"}}
+    });
+    doc
+}
+
+#[test]
+fn nested_same_row_join_refuses_a_refreshing_provider() {
+    struct RefreshingKeys;
+
+    impl DataProvider for RefreshingKeys {
+        fn sample(&mut self) -> Result<ArrayD<f64>, ProviderError> {
+            Ok(arr1(&[1.0, 2.0, 3.0]).into_dyn())
+        }
+
+        fn refresh_times(&self) -> Vec<f64> {
+            vec![0.0, 1.0]
+        }
+
+        fn refresh(&mut self, _t: f64) -> Result<Option<ArrayD<f64>>, ProviderError> {
+            Ok(Some(FixedKeys.sample()?))
+        }
+    }
+
+    let mut doc = nested_same_row_join_with_provider();
+    doc["models"]["M"]["variables"]["total"]["default"] = json!(0);
+    doc["models"]["M"]["equations"][0]["lhs"] = json!({"op": "D", "args": ["total"], "wrt": "t"});
+    for compiler in [Compiler::Interpreter, Compiler::Native] {
+        let mut opts = ProblemOptions {
+            compiler: Some(compiler),
+            ..Default::default()
+        };
+        opts.providers
+            .insert("M.start_id".into(), Box::new(RefreshingKeys));
+        let err = esm_problem(&doc, (0.0, 2.0), opts)
+            .err()
+            .expect("a refreshing key must be refused at construction");
+        let message = err.to_string();
+        assert!(
+            message.contains("start_id") && message.contains("not build-time data"),
+            "{compiler:?}: {message}"
+        );
+    }
+}
+
+#[test]
+fn same_row_join_checks_fixed_provider_keys_inside_operators() {
+    let mut doc = nested_same_row_join_with_provider();
+    doc["esm"] = json!("2.6.0");
+    let model = &mut doc["models"]["M"];
+    let mut reduce = model["equations"][0]["rhs"]["expr"].take();
+    reduce["join"][0]["on"] = json!([["left", "right"]]);
+    reduce["expr"]["args"][0] = json!("cell");
+    model["operators"] = json!({
+        "reduce": {"params": ["left", "right", "cell"], "body": reduce}
+    });
+    model["equations"][0]["rhs"]["expr"] = json!({
+        "op": "apply_operator", "args": [], "name": "reduce",
+        "bindings": {"left": "start_id", "right": "end_id", "cell": "i"}
+    });
+    for compiler in [Compiler::Interpreter, Compiler::Native] {
+        let mut opts = ProblemOptions {
+            build_pipeline: false,
+            rhs: Rhs::Always,
+            compiler: Some(compiler),
+            ..Default::default()
+        };
+        opts.providers
+            .insert("M.start_id".into(), Box::new(FixedKeys));
+        let err = esm_problem(&doc, (0.0, 0.0), opts)
+            .err()
+            .expect("a fixed key containing 2.5 must be refused inside an operator");
+        assert_eq!(err.code(), Some("float_join_key"), "{compiler:?}: {err}");
+        assert!(err.to_string().contains("start_id"), "{compiler:?}: {err}");
     }
 }

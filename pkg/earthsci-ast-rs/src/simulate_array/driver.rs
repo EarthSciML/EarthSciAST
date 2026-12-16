@@ -1812,8 +1812,12 @@ impl ArrayCompiled {
     /// `E_TREEWALK_JOIN_OVERLAP`. Without it `native` refused at its own
     /// gate (the factor is not foldable) while `interpreter` declined the
     /// gate and walked the full product.
-    /// Also refuse nonintegral fixed provider samples used as same-row keys.
-    pub(crate) fn validate_join_inputs<'a>(&'a self) -> Result<(), SimulateError> {
+    /// Also check that providers supplying same-row keys are fixed and deliver
+    /// integer IDs.
+    pub(crate) fn validate_join_inputs<'a>(
+        &'a self,
+        discrete_forcing: &HashSet<String>,
+    ) -> Result<(), SimulateError> {
         fn rhs_body(r: &RhsRule) -> &Expr {
             match r {
                 RhsRule::Scalar { body, .. }
@@ -1833,20 +1837,25 @@ impl ArrayCompiled {
             }
             Ok(())
         }
-        let mut factors: Vec<&String> = Vec::new();
         let forcing = self.forcing.borrow();
-        let mut visit = |clause: &'a crate::types::JoinClause| -> Result<(), SimulateError> {
-            if let Some(ov) = &clause.overlap {
-                factors.extend(ov.src_env.iter().chain(&ov.tgt_env));
-            }
-            if !forcing.is_empty()
+        let has_providers = !forcing.is_empty() || !discrete_forcing.is_empty();
+        let mut check_keys = |clause: &crate::types::JoinClause| -> Result<(), SimulateError> {
+            if has_providers
                 && let Some(gate) = &clause.on_gate
                 && gate.sym_l == gate.sym_r
             {
                 for col in gate.cols_l.iter().chain(&gate.cols_r) {
-                    if let crate::join::KeyColumn::Column(name) = col
-                        && let Some(values) = forcing.get(name)
-                    {
+                    let crate::join::KeyColumn::Column(name) = col else {
+                        continue;
+                    };
+                    if discrete_forcing.contains(name) {
+                        return Err(crate::compile_error::CompileError::build_err(format!(
+                            "join key column `{name}` is not build-time data: its provider \
+                             refreshes during the run (CONFORMANCE_SPEC §5.5.8)"
+                        ))
+                        .into());
+                    }
+                    if let Some(values) = forcing.get(name) {
                         eval::float_declared_key(name, values.iter().copied()).map_err(|err| {
                             let code = crate::diagnostic::codes::FLOAT_JOIN_KEY;
                             crate::compile_error::CompileError::coded_build_err(
@@ -1859,22 +1868,41 @@ impl ArrayCompiled {
             }
             Ok(())
         };
-        for body in self
+        let mut factors: Vec<&String> = Vec::new();
+        let mut visit = |clause: &'a crate::types::JoinClause| -> Result<(), SimulateError> {
+            if let Some(ov) = &clause.overlap {
+                factors.extend(ov.src_env.iter().chain(&ov.tgt_env));
+            }
+            check_keys(clause)
+        };
+        let roots = self
             .observed_rules
             .iter()
             .map(observed_rule_body)
-            .chain(self.rhs_rules.iter().map(rhs_body))
-        {
+            .chain(self.rhs_rules.iter().map(rhs_body));
+        for body in roots.clone() {
             visit_joins(body, &mut visit)?;
         }
         for rule in &self.rhs_rules {
-            if let RhsRule::ArrayLoop { overlap, filter, .. } = rule {
+            if let RhsRule::ArrayLoop {
+                overlap, filter, ..
+            } = rule
+            {
                 for clause in overlap {
                     visit(clause)?;
                 }
                 if let Some(filter) = filter {
                     visit_joins(filter, &mut visit)?;
                 }
+            }
+        }
+        if has_providers && !self.operators.registry().is_empty() {
+            let filters = self.rhs_rules.iter().filter_map(|rule| match rule {
+                RhsRule::ArrayLoop { filter, .. } => filter.as_deref(),
+                _ => None,
+            });
+            for instance in eval::reachable_instances(roots.chain(filters), &self.operators)? {
+                visit_joins(&instance.body, &mut check_keys)?;
             }
         }
         if factors.is_empty() {

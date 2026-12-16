@@ -41,7 +41,7 @@ pub(super) fn build_compiler_report(
     };
     // Both compilers check the resolved join inputs before tape lowering.
     compiled
-        .validate_join_inputs()
+        .validate_join_inputs(discrete_forcing)
         .map_err(|e| compiled.show_error(e))?;
     #[cfg_attr(not(feature = "solve"), allow(unused_mut))]
     let mut report = rule_report(compiled, model_name, compiler, discrete_forcing, true)?;

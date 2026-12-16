@@ -1392,37 +1392,22 @@ mod prepare_impl {
                 {
                     continue;
                 }
-                let update = vdef.get("update");
-                let rules: Vec<&serde_json::Value> = match update {
-                    Some(serde_json::Value::Array(a)) => a.iter().collect(),
-                    Some(v) => vec![v],
-                    None => Vec::new(),
+                let Some((source, binding)) = crate::data_binding::first_data_binding(vdef) else {
+                    continue;
                 };
-                for rule in rules {
-                    if rule.get("kind").and_then(serde_json::Value::as_str) != Some("data") {
-                        continue;
-                    }
-                    let (Some(binding), Some(source)) = (
-                        rule.get("from").filter(|f| f.is_object()),
-                        rule.get("source").and_then(serde_json::Value::as_str),
-                    ) else {
-                        continue;
-                    };
-                    let key = if prefix.is_empty() {
-                        vname.to_string()
-                    } else {
-                        format!("{prefix}.{vname}")
-                    };
-                    out.entry(source.to_string())
-                        .or_default()
-                        .push(ParamBinding {
-                            key,
-                            local: vname.to_string(),
-                            from: binding,
-                            shape: vdef.get("shape").filter(|v| !v.is_null()),
-                        });
-                    break; // the FIRST data rule of an `update` (esm-spec §5.4)
-                }
+                let key = if prefix.is_empty() {
+                    vname.to_string()
+                } else {
+                    format!("{prefix}.{vname}")
+                };
+                out.entry(source.to_string())
+                    .or_default()
+                    .push(ParamBinding {
+                        key,
+                        local: vname.to_string(),
+                        from: binding,
+                        shape: vdef.get("shape").filter(|v| !v.is_null()),
+                    });
             }
             let subs = model.get("subsystems");
             for sname in sorted_keys(subs) {
