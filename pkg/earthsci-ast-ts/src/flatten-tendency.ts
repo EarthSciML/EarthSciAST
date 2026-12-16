@@ -194,11 +194,17 @@ function deriv(e: Expression, tables: DerivTables, active: string[]): Expression
         const da = d(args[0])
         return da === undefined ? undefined : negate(da)
       }
-      if (e.op === '-' && args.length === 2) {
-        const da = d(args[0])
-        if (da === undefined) return undefined
-        const db = d(args[1])
-        return db === undefined ? undefined : difference(da, db)
+      if (e.op === '-' && args.length >= 2) {
+        // An n-ary `-` is the left fold of subtraction (esm-spec §4.2), so its
+        // derivative is the first operand's minus each of the others'.
+        let acc = d(args[0])
+        for (const b of args.slice(1)) {
+          if (acc === undefined) return undefined
+          const db = d(b)
+          if (db === undefined) return undefined
+          acc = difference(acc, db)
+        }
+        return acc
       }
       return undefined
     }

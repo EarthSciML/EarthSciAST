@@ -64,6 +64,7 @@
 
 import { isExprNode } from './expression.js'
 import { numericValue } from './numeric-literal.js'
+import { canonicalize } from './canonicalize.js'
 import { ERROR_CODES } from './errors.js'
 import type { Model, ExpressionNode, EsmFile, IndexSet } from './types.js'
 import type { Expr } from './expression.js'
@@ -149,77 +150,137 @@ interface Affine {
 }
 
 /**
- * The affine form of `e` in `sym`, or `undefined` when `e` is not affine in
- * `sym` at all (an unsupported operator, a non-integral literal, a product of
- * two non-constants).
+ * The affine form of an index argument in the frame symbol `sym`, by the
+ * coefficient walk of esm-spec §4.3.1.1: the argument is put in its canonical
+ * form first (RFC §5.4; an argument the canonicalizer refuses is not affine),
+ * and the walk then reads that form. `undefined` means not affine.
  *
- * Must agree exactly with an evaluator's `affine_in_sym` on which COEFFICIENTS
- * are decidable. It deliberately does NOT have to match on which constant parts
- * are bounded — an evaluator resolves ranges this function cannot see, and the
- * asymmetry is safe in exactly one direction: proving less here admits more, and
- * an admitted-but-ill-founded read faults at evaluation instead of returning a
+ * The coefficient is the half every binding must decide identically. The
+ * constant part may be proved less tightly here than in an evaluator, which
+ * resolves ranges this pass cannot see: proving less admits more, and an
+ * admitted-but-ill-founded read faults at evaluation instead of returning a
  * number.
  */
 function affineInSym(e: Expr, sym: string, env: ReadonlyMap<string, Bounds>): Affine | undefined {
+  let canonical: Expr
+  try {
+    canonical = canonicalize(e)
+  } catch {
+    return undefined
+  }
+  const walked = walkAffine(canonical, sym, env)
+  if (walked === undefined) return undefined
+  return {
+    coef: Number(walked.coef),
+    konst: walked.konst && [Number(walked.konst[0]), Number(walked.konst[1])],
+  }
+}
+
+/**
+ * The walk itself, in exact `bigint` arithmetic so that the signed 64-bit range
+ * the spec bounds it by is checked exactly rather than through doubles.
+ */
+interface ExactAffine {
+  coef: bigint
+  konst?: [bigint, bigint]
+}
+
+const I64_MIN = -(1n << 63n)
+const I64_MAX = (1n << 63n) - 1n
+const inI64 = (v: bigint): boolean => v >= I64_MIN && v <= I64_MAX
+
+/** `a`, or `undefined` when its coefficient or a bound leaves the signed 64-bit range. */
+function checkedAffine(a: ExactAffine): ExactAffine | undefined {
+  if (!inI64(a.coef)) return undefined
+  if (a.konst !== undefined && !(inI64(a.konst[0]) && inI64(a.konst[1]))) return undefined
+  return a
+}
+
+function walkAffine(
+  e: Expr,
+  sym: string,
+  env: ReadonlyMap<string, Bounds>,
+): ExactAffine | undefined {
   if (typeof e === 'string') {
-    if (e === sym) return { coef: 1, konst: [0, 0] }
-    // Any other NAME contributes no coefficient. If it is an index symbol in
-    // scope it also contributes its range — `y - a` is affine in `y` with the
-    // symbol-free part `-a` bounded by `a`'s range, which is what admits the
-    // banded-fold spelling. If it is a parameter, or a symbol whose range this
-    // pass cannot resolve, the constant part is simply UNKNOWN: still affine,
-    // still coefficient 0, and the lag's sign is left unproven rather than
-    // treated as illegal (fixture 08).
-    return { coef: 0, konst: env.get(e) }
+    if (e === sym) return { coef: 1n, konst: [0n, 0n] }
+    // Any other NAME contributes no coefficient. An index symbol in scope also
+    // contributes its range (`y - a` with `a` ranged); a parameter, or a symbol
+    // whose range this pass cannot resolve, leaves the constant part UNKNOWN:
+    // still affine, the lag's sign unproven rather than illegal (fixture 08).
+    const b = env.get(e)
+    if (b === undefined) return { coef: 0n }
+    if (!Number.isSafeInteger(b[0]) || !Number.isSafeInteger(b[1])) return { coef: 0n }
+    return { coef: 0n, konst: [BigInt(b[0]), BigInt(b[1])] }
   }
   const literal = numericValue(e)
   if (literal !== undefined) {
     // A non-integral or infinite literal cannot name an index position.
     if (!Number.isFinite(literal) || !Number.isInteger(literal)) return undefined
-    return { coef: 0, konst: [literal, literal] }
+    const n = BigInt(literal)
+    return checkedAffine({ coef: 0n, konst: [n, n] })
   }
-  if (!isExprNode(e) || (e.args ?? []).length !== 2) return undefined
-  const a = affineInSym(e.args[0], sym, env)
-  const b = affineInSym(e.args[1], sym, env)
-  if (a === undefined || b === undefined) return undefined
-  // An interval arithmetic result is known only when BOTH operands' are.
-  const both = a.konst !== undefined && b.konst !== undefined
+  if (!isExprNode(e)) return undefined
+  const args = e.args ?? []
+  if (args.length === 0) return undefined
+  const parts: ExactAffine[] = []
+  for (const a of args) {
+    const w = walkAffine(a, sym, env)
+    if (w === undefined) return undefined
+    parts.push(w)
+  }
   switch (e.op) {
     case '+':
-      return {
-        coef: a.coef + b.coef,
-        konst: both ? [a.konst![0] + b.konst![0], a.konst![1] + b.konst![1]] : undefined,
-      }
+      return parts
+        .slice(1)
+        .reduce<ExactAffine | undefined>(
+          (acc, b) => acc && checkedAffine(addAffine(acc, b, 1n)),
+          parts[0],
+        )
     case '-':
-      return {
-        coef: a.coef - b.coef,
-        konst: both ? [a.konst![0] - b.konst![1], a.konst![1] - b.konst![0]] : undefined,
-      }
+      if (parts.length === 1) return checkedAffine(scaleAffine(parts[0], -1n))
+      return parts
+        .slice(1)
+        .reduce<ExactAffine | undefined>(
+          (acc, b) => acc && checkedAffine(addAffine(acc, b, -1n)),
+          parts[0],
+        )
     case '*': {
-      // One side must be a single KNOWN constant; the other carries the symbol.
-      // Scaling by an interval, or by an unknown, is not affine — and here the
-      // coefficient itself would be unprovable, which is the half that may not
-      // be guessed at.
-      const scalar = (x: Affine): number | undefined =>
-        x.coef === 0 && x.konst !== undefined && x.konst[0] === x.konst[1] ? x.konst[0] : undefined
-      const ka = scalar(a)
-      const kb = scalar(b)
-      const [k, other] = ka !== undefined ? [ka, b] : kb !== undefined ? [kb, a] : [undefined, a]
-      if (k === undefined) return undefined
-      return {
-        coef: other.coef * k,
-        konst:
-          other.konst === undefined
-            ? undefined
-            : [
-                Math.min(other.konst[0] * k, other.konst[1] * k),
-                Math.max(other.konst[0] * k, other.konst[1] * k),
-              ],
+      // Every factor but at most one must be PINNED (coefficient 0, one value);
+      // the remaining factor, or the literal 1, is scaled by their product.
+      // Scaling by an interval or an unknown would leave the coefficient
+      // unprovable, which is the half that may not be guessed at.
+      let scale = 1n
+      let other: ExactAffine | undefined
+      for (const p of parts) {
+        if (p.coef === 0n && p.konst !== undefined && p.konst[0] === p.konst[1]) {
+          scale *= p.konst[0]
+          if (!inI64(scale)) return undefined
+        } else if (other === undefined) {
+          other = p
+        } else {
+          return undefined
+        }
       }
+      return checkedAffine(scaleAffine(other ?? { coef: 0n, konst: [1n, 1n] }, scale))
     }
     default:
       return undefined
   }
+}
+
+/** `a + sign·b`, coefficients and bounds alike; bounds are known only when both are. */
+function addAffine(a: ExactAffine, b: ExactAffine, sign: 1n | -1n): ExactAffine {
+  const coef = a.coef + sign * b.coef
+  if (a.konst === undefined || b.konst === undefined) return { coef }
+  return sign === 1n
+    ? { coef, konst: [a.konst[0] + b.konst[0], a.konst[1] + b.konst[1]] }
+    : { coef, konst: [a.konst[0] - b.konst[1], a.konst[1] - b.konst[0]] }
+}
+
+function scaleAffine(a: ExactAffine, k: bigint): ExactAffine {
+  if (a.konst === undefined) return { coef: a.coef * k }
+  const [p, q] = [a.konst[0] * k, a.konst[1] * k]
+  return { coef: a.coef * k, konst: p <= q ? [p, q] : [q, p] }
 }
 
 /**
