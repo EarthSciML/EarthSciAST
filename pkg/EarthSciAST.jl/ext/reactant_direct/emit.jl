@@ -184,6 +184,12 @@ function _de_walk_node(ctx::_DECtx, fr::_DEFrame, nd::_E._Node)::_DEVal
                 return _de_emit_count(ctx, cnt, _de_walk(ctx, fr, cnt.query))
         end
         _de_is_cgather(nd) && return _de_cgather(ctx, fr, nd)
+        if nd.op === :ifelse && length(nd.children) == 3 && _de_static(ctx, nd.children[1])
+            cond, yes, no = nd.children
+            if ctx.precision === Float64 || (haskey(_DE_COMPARE, cond.op) && all(ch -> isempty(ch.children) || _de_integral_subscript(ch), cond.children))
+                return _de_walk(ctx, fr, _de_hostval(ctx, cond, ctx.precision) != 0 ? yes : no)
+            end
+        end
         exact = _de_exact_compare(ctx, nd)
         exact === nothing || return exact
         if (nd.op === :^ || nd.op === :pow) && length(nd.children) == 2 &&

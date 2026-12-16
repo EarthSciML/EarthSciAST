@@ -389,35 +389,40 @@ end
     end
 
     @testset "host gather subscripts preserve integer offsets and fractional precision" begin
-        gather_sum(bounds, row) = Dict(
+        gather_sum(bounds, expr) = Dict(
             "op" => "faq", "args" => [], "semiring" => "sum_product", "output_idx" => [],
-            "ranges" => Dict("k" => bounds), "expr" => _ix("K", row)
+            "ranges" => Dict("k" => bounds), "expr" => expr
         )
         # This fractional offset rounds to one in Float32, selecting rows 2:13.
-        fractional = gather_sum([1, 12], _op("floor", _op("+", "k", 0.99999999)))
+        fractional = gather_sum([1, 12], _ix("K", _op("floor", _op("+", "k", 0.99999999))))
         # Adjacent POSIX seconds must remain distinct until rebased to rows 1:12.
         epoch = 1_700_000_000
-        integer = gather_sum([epoch, epoch + 11], _op("+", 1, _op("-", "k", epoch)))
+        seconds = [epoch, epoch + 11]
+        row = _op("+", 1, _op("-", "k", epoch))
+        integer = gather_sum(seconds, _ix("K", row))
+        mixed = gather_sum(seconds, _op("index", "B", row, _op("ifelse", _op(">", "u", 0), 1, 2)))
+        guarded = gather_sum(seconds, _op("ifelse", _op("<", "k", epoch), _ix("K", _op("+", 13, _op("-", "k", epoch - 1))), 0))
         data = collect(1.0:13.0)
         doc = Dict(
             "esm" => "2.4.0", "metadata" => Dict("name" => "Counted gather"),
-            "index_sets" => Dict("row" => Dict("kind" => "interval", "size" => 13)),
+            "index_sets" => Dict("row" => Dict("kind" => "interval", "size" => 13), "col" => Dict("kind" => "interval", "size" => 2)),
             "models" => Dict("M" => Dict(
                 "variables" => Dict(
                     "u" => Dict("type" => "unknown", "default" => 1.0),
+                    "B" => Dict("type" => "parameter", "default" => [[v, v + 20] for v in data], "shape" => ["row", "col"]),
                     "K" => Dict("type" => "parameter", "default" => data, "shape" => ["row"])
                 ),
                 "equations" => [Dict("lhs" => merge(_op("D", "u"), Dict("wrt" => "t")), "rhs" => fractional)]
             ))
         )
-        for (rhs, expected) in ((fractional, sum(2:13)), (integer, sum(1:12))), live in (false, true)
+        for (rhs, expected) in ((fractional, sum(2:13)), (integer, sum(1:12)), (mixed, sum(1:12)), (guarded, 0)), live in (false, true)
             doc["models"]["M"]["equations"][1]["rhs"] = rhs
             prob = esm_problem(doc, (0.0, 1.0); runtime_array_parameters = live)
             prog = rhs_program(prob)
             frag = emit_fragment(operator_ir(prog; unspecified_eltype = Float32))
             u, aux = ConcreteRArray(Float32[1]), ConcreteRArray(Float32[])
             p, t = ConcreteRArray(parameter_vector(prog)), ConcreteRNumber(0.0)
-            forcing = live ? (ConcreteRArray(data),) : ()
+            forcing = Tuple(ConcreteRArray(buf) for buf in default_forcing_set(prog).bufs)
             run = Reactant.@compile frag(u, aux, p, t, forcing)
             @test Array(run(u, aux, p, t, forcing)) == Float32[expected]
         end

@@ -186,12 +186,17 @@ function _de_cgather(
     cg = nd.payload::_E._ConstGatherArray
     kind = src === nothing ? "const array" : "forcing array"
     nm = isempty(cg.name) ? "a $kind" : "the $kind `$(cg.name)`"
-    subs = _DEVal[]
+    subs = Union{Int, _DEVal}[]
     wraps = Symbol[]
     for d in eachindex(nd.children)
         ch = nd.children[d]
         n = cg.dims[d]
         pol = cg.boundary[d]
+        if ctx.precision === Float32 && _de_integral_subscript(ch)
+            push!(subs, _E._const_gather_sub(cg, d, _de_host_subscript(ctx, ch)))
+            push!(wraps, :none)
+            continue
+        end
         # The extremes as the interpreter rounds them (`_runtime_sub`: halves
         # away from zero).
         inside_axis(r) = r !== nothing &&
@@ -233,8 +238,8 @@ function _de_cgather(
     # integers exactly only up to 2^24, so a periodic wrap, a stride multiply
     # or an offset sum done in it would address the wrong element of a larger
     # table.
-    L = maximum(s -> s.len, subs)
-    lanes = map(s -> _de_traced(_de_cast(_de_bcast(ctx, s, L), ctx.precision, Float64)), subs)
+    L = maximum(s -> s isa Int ? 1 : s.len, subs)
+    lanes = map(s -> s isa Int ? s : _de_traced(_de_cast(_de_bcast(ctx, s, L), ctx.precision, Float64)), subs)
     if src !== nothing
         _de_tally!(ctx, :live_gather_traced)
         return _de_untraced(
@@ -261,6 +266,7 @@ function _de_cg_linear(subs, dims, strides, wraps)
     lin = 1
     for d in eachindex(subs)
         s, n = subs[d], dims[d]
+        s = s isa Int ? s : _rx_int(s)
         if wraps[d] === :periodic
             s = mod.(s .- 1, n) .+ 1
         elseif wraps[d] === :clamp
@@ -268,16 +274,16 @@ function _de_cg_linear(subs, dims, strides, wraps)
         end
         lin = lin .+ (s .- 1) .* strides[d]
     end
-    return lin
+    return lin isa Int ? Reactant.Ops.constant([lin]) : lin
 end
 
-_de_cg_take(flat::Vector{Float64}, dims, strides, wraps, subs::TracedRArray{Float64, 1}...) =
-    _rx_take(flat, _de_cg_linear(map(_rx_int, subs), dims, strides, wraps))
+_de_cg_take(flat::Vector{Float64}, dims, strides, wraps, subs::Union{Int, TracedRArray{Float64, 1}}...) =
+    _rx_take(flat, _de_cg_linear(subs, dims, strides, wraps))
 
 _de_bcast_any(v::_DEVal) = v
 
-function _de_cg_take_traced(src::TracedRArray, dims, strides, wraps, subs::TracedRArray{Float64, 1}...)
-    lin = _de_cg_linear(map(_rx_int, subs), dims, strides, wraps)
+function _de_cg_take_traced(src::TracedRArray, dims, strides, wraps, subs::Union{Int, TracedRArray{Float64, 1}}...)
+    lin = _de_cg_linear(subs, dims, strides, wraps)
     return Reactant.Ops.gather_getindex(src, Reactant.Ops.reshape(lin, length(lin), 1))
 end
 
