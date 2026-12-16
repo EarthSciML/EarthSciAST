@@ -3960,6 +3960,10 @@ fn resolve_join_gates(join: &[JoinClause], ctx: &EvalCtx) -> Result<Vec<JoinGate
         let Some(g) = &clause.on_gate else {
             continue;
         };
+        if g.sym_l == g.sym_r {
+            refuse_float_declared_keys(g, ctx)?;
+            continue;
+        }
         if g.cols_l.len() != g.cols_r.len() || g.cols_l.is_empty() {
             continue;
         }
@@ -4288,20 +4292,15 @@ fn column_fingerprint(a: &ArrayD<f64>, acc: &mut u64) {
 
 /// The `(positions, keys)` of one resolved key column: the loop-symbol values
 /// the column is defined at, and the [`crate::relational::Key`] at each.
-///
-/// A data column's values are `f64` in the dense evaluator, so they are
-/// admitted only when EXACTLY integral — §5.3 forbids float join keys because
-/// their equality is not portable across bindings, and a non-integral column is
-/// exactly that. Returning `None` declines the gate; the lowered `filter`
-/// predicate still computes the right answer, just without the driver.
 fn key_column_values(
     col: &crate::join::KeyColumn,
     ctx: &EvalCtx,
+    left: bool,
 ) -> Option<(Vec<i64>, Vec<crate::relational::Key>)> {
     use crate::join::KeyColumn;
     match col {
         KeyColumn::Const { positions, values } => Some(const_key_column(positions, values)),
-        KeyColumn::Column(name) => with_named_array(name, ctx, data_key_column)?,
+        KeyColumn::Column(name) => with_named_array(name, ctx, |a| data_key_column(a, left))?,
     }
 }
 
@@ -4310,7 +4309,7 @@ fn key_column_values(
 /// column is data the build was given — a const-array factor (inline
 /// parameter data, a `const`-defined unknown, a caller array) or a forcing
 /// input. A computed observed is not one: it keys by exact binary64 equality
-/// whatever its values, and the gate merely declines to drive on it.
+/// whatever its values.
 fn refuse_float_declared_keys(g: &crate::join::OnGate, ctx: &EvalCtx) -> Result<(), Fault> {
     use crate::join::KeyColumn;
     for c in g.cols_l.iter().chain(&g.cols_r) {
@@ -4370,16 +4369,32 @@ pub(super) fn const_key_column(
     (positions.to_vec(), keys)
 }
 
-/// The `(positions, keys)` of a 1-D data column, or `None` when it is not one
-/// or holds a value that is not EXACTLY integral (see [`key_column_values`]).
-pub(super) fn data_key_column(a: &ArrayD<f64>) -> Option<(Vec<i64>, Vec<crate::relational::Key>)> {
+/// The `(positions, keys)` of a 1-D data column under exact numeric equality.
+fn data_key_column(a: &ArrayD<f64>, left: bool) -> Option<KeyPart> {
     if a.ndim() != 1 {
         return None;
     }
-    data_key_values(a.len(), a.iter().copied())
+    use crate::relational::Key;
+    let keys = a
+        .iter()
+        .map(|&v| {
+            if v.fract() == 0.0 && v >= i64::MIN as f64 && v < -(i64::MIN as f64) {
+                return Key::Int(v as i64);
+            }
+            // The tuple separates bit patterns from integer IDs. Give NaNs
+            // disjoint encodings on the two sides so no NaN pair can match.
+            let bits = if v.is_nan() {
+                if left { f64::NAN } else { -f64::NAN }.to_bits()
+            } else {
+                v.to_bits()
+            };
+            Key::Tuple(vec![Key::Int(bits as i64)])
+        })
+        .collect();
+    Some(((1..=a.len() as i64).collect(), keys))
 }
 
-/// Share integer-key conversion with the tape's already-contiguous columns.
+/// The tape's integer fast path for already-contiguous columns.
 pub(super) fn data_key_values(len: usize, values: impl Iterator<Item = f64>) -> Option<KeyPart> {
     let mut keys = Vec::with_capacity(len);
     for v in values {
@@ -4400,9 +4415,13 @@ pub(super) fn data_key_values(len: usize, values: impl Iterator<Item = f64>) -> 
 /// left and right sides build comparable keys as long as the pairs are listed
 /// in one order —
 /// which the build-time grouping guarantees by construction.
-fn side_key_parts(cols: &[crate::join::KeyColumn], ctx: &EvalCtx) -> Option<Vec<KeyPart>> {
+fn side_key_parts(
+    cols: &[crate::join::KeyColumn],
+    ctx: &EvalCtx,
+    left: bool,
+) -> Option<Vec<KeyPart>> {
     cols.iter()
-        .map(|c| key_column_values(c, ctx))
+        .map(|c| key_column_values(c, ctx, left))
         .collect::<Option<Vec<_>>>()
 }
 
@@ -4538,8 +4557,8 @@ fn equality_cache_key(g: &crate::join::OnGate, ctx: &EvalCtx) -> Option<EqGateKe
 /// the same answer over the full product.
 fn equality_sides(g: &crate::join::OnGate, ctx: &EvalCtx) -> Option<EqSides> {
     let ((pos_l, keys_l), (pos_r, keys_r)) = composite_pair_keys(
-        side_key_parts(&g.cols_l, ctx)?,
-        side_key_parts(&g.cols_r, ctx)?,
+        side_key_parts(&g.cols_l, ctx, true)?,
+        side_key_parts(&g.cols_r, ctx, false)?,
     )?;
     Some((pos_l, keys_l, pos_r, keys_r))
 }
@@ -6532,6 +6551,20 @@ mod gate_plan_tests {
 
     fn arr1(v: &[f64]) -> ArrayD<f64> {
         ArrayD::from_shape_vec(IxDyn(&[v.len()]), v.to_vec()).unwrap()
+    }
+
+    #[test]
+    fn computed_float_join_keys_match_exactly_and_exclude_nan_pairs() {
+        let left = arr1(&[2.5, 2.5_f64.next_up(), -0.0, f64::NAN, f64::INFINITY]);
+        let right = arr1(&[2.5, 0.0, f64::NAN, f64::INFINITY]);
+        let (pos_l, keys_l) = super::data_key_column(&left, true).unwrap();
+        let (pos_r, keys_r) = super::data_key_column(&right, false).unwrap();
+        let (index, _, _) = super::index_from_sides((pos_l, keys_l, pos_r, keys_r));
+        assert_eq!(index.partners(crate::broad_phase::Side::Src, 1), &[1]);
+        assert!(index.partners(crate::broad_phase::Side::Src, 2).is_empty());
+        assert_eq!(index.partners(crate::broad_phase::Side::Src, 3), &[2]);
+        assert!(index.partners(crate::broad_phase::Side::Src, 4).is_empty());
+        assert_eq!(index.partners(crate::broad_phase::Side::Src, 5), &[4]);
     }
 
     fn ix(f: &str, i: &str) -> Value {

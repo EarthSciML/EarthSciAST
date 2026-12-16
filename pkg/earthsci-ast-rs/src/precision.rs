@@ -342,16 +342,21 @@ pub fn enter_key_columns(names: HashSet<String>) -> KeyColumnsGuard {
 /// The refusal message, starting with the code, naming the variable and the
 /// first value binary32 cannot represent.
 pub fn refuse_inexact_key(name: &str, values: impl IntoIterator<Item = f64>) -> Result<(), String> {
-    if !of_variable(name).is_f32() {
-        return Ok(());
-    }
     let tail = name.rsplit('.').next().unwrap_or(name);
-    if !KEY_COLUMNS.with(|k| {
-        let k = k.borrow();
-        k.contains(name) || k.contains(tail)
-    }) {
-        return Ok(());
+    if of_variable(name).is_f32() && (is_key_column(name) || is_key_column(tail)) {
+        check_f32_key_values(name, values)?;
     }
+    Ok(())
+}
+
+pub(crate) fn is_key_column(name: &str) -> bool {
+    KEY_COLUMNS.with(|k| k.borrow().contains(name))
+}
+
+pub(crate) fn check_f32_key_values(
+    name: &str,
+    values: impl IntoIterator<Item = f64>,
+) -> Result<(), String> {
     match values
         .into_iter()
         .find(|v| v.is_finite() && f64::from(*v as f32) != *v)
@@ -942,12 +947,21 @@ fn range_of(
                     })
             };
             match (node.op.as_str(), args.len()) {
-                ("+", _) => all()?.into_iter().reduce(|a, b| (a.0 + b.0, a.1 + b.1)),
                 ("-", 1) => args[0].map(|a| (-a.1, -a.0)),
-                ("-", _) => all()?.into_iter().reduce(|a, b| (a.0 - b.1, a.1 - b.0)),
-                ("*", _) => all()?
-                    .into_iter()
-                    .reduce(|a, b| hull(&[a.0 * b.0, a.0 * b.1, a.1 * b.0, a.1 * b.1])),
+                ("+" | "-" | "*", _) => {
+                    let mut args = args.into_iter();
+                    let first = args.next()??;
+                    args.try_fold(first, |a, b| {
+                        let b = b?;
+                        let acc = match node.op.as_str() {
+                            "+" => (a.0 + b.0, a.1 + b.1),
+                            "-" => (a.0 - b.1, a.1 - b.0),
+                            _ => hull(&[a.0 * b.0, a.0 * b.1, a.1 * b.0, a.1 * b.1]),
+                        };
+                        *over |= range_over_limit(acc);
+                        Some(acc)
+                    })
+                }
                 ("/", 2) => {
                     let (a, b) = (args[0]?, args[1]?);
                     (b.0 > 0.0 || b.1 < 0.0)
@@ -977,17 +991,29 @@ fn range_of(
             }
         }
     };
-    if let Some((lo, hi)) = r
-        && lo.abs().max(hi.abs()) > F32_EXACT_INT_LIMIT as f64
-    {
-        *over = true;
-    }
+    *over |= r.is_some_and(range_over_limit);
     r
+}
+
+fn range_over_limit((lo, hi): (f64, f64)) -> bool {
+    lo.abs().max(hi.abs()) > F32_EXACT_INT_LIMIT as f64
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subscript_range_checks_each_left_fold_accumulator() {
+        let expr = serde_json::from_value(serde_json::json!({
+            "op": "+", "args": ["i", 10000000, 7000000, -10000000, -7000000]
+        }))
+        .unwrap();
+        let mut over = false;
+        let range = range_of(&expr, &[("i", Some((1.0, 2.0)))], &mut over);
+        assert_eq!(range, Some((1.0, 2.0)));
+        assert!(over);
+    }
 
     #[test]
     fn external_precision_record_serializes_with_sorted_keys() {

@@ -1418,13 +1418,8 @@ impl TapeBuilder<'_> {
     /// Both keyed sides of an `on` clause, `(positions, keys)` left then
     /// right, from build-time data.
     fn on_gate_sides(&self, g: &crate::join::OnGate) -> LResult<EqSides> {
-        // `exact_ints`: each data column must hold exact integers, which is
-        // what the interpreter drives on. A clause over other values is
-        // not a gate there — the filter's `==` decides every pair of the
-        // full product — so here it drives on the values' bits instead
-        // (`float_key_column`): the same pairs the filter admits, and
-        // a NaN pair the filter then rejects, so the walk is still the
-        // filtered product's order-preserving subsequence.
+        // Try the integer fast path before comparing floating-point bits.
+        // The filter's `==` rejects any NaN pairs admitted by the bit keys.
         let side = |cols: &[crate::join::KeyColumn], exact_ints: bool| -> LResult<_> {
             let mut parts = Vec::with_capacity(cols.len());
             for c in cols {
@@ -1504,7 +1499,10 @@ impl TapeBuilder<'_> {
         // hash table when its result cannot change the plan.
         let compare_gates = join
             .iter()
-            .filter(|clause| clause.overlap.is_some() || clause.on_gate.is_some())
+            .filter(|clause| {
+                clause.overlap.is_some()
+                    || clause.on_gate.as_ref().is_some_and(|g| g.sym_l != g.sym_r)
+            })
             .take(2)
             .count()
             > 1;
@@ -1563,6 +1561,19 @@ impl TapeBuilder<'_> {
             let Some(g) = &clause.on_gate else {
                 continue;
             };
+            if g.sym_l == g.sym_r {
+                for col in g.cols_l.iter().chain(&g.cols_r) {
+                    if let crate::join::KeyColumn::Column(name) = col
+                        && self.const_arrays.is_const(name)
+                        && let Some((_, values)) = self.known_named(name)
+                    {
+                        float_declared_key(name, values.iter().copied()).map_err(|m| {
+                            Bail::coded(crate::diagnostic::codes::FLOAT_JOIN_KEY, m)
+                        })?;
+                    }
+                }
+                continue;
+            }
             if g.cols_l.len() != g.cols_r.len() || g.cols_l.is_empty() {
                 continue;
             }

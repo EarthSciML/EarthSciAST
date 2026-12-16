@@ -184,6 +184,8 @@ pub enum KeyColumn {
 /// values. The structural mirror of [`crate::types::OverlapClause`]'s
 /// `sym_src` / `sym_tgt` (CONFORMANCE_SPEC.md §5.5.6 / §5.5.8), and like those it
 /// is resolved at build time and is NOT part of the wire form.
+/// When both sides use the same symbol, the resolved columns are retained for
+/// validation and the filter handles row selection.
 ///
 /// A multi-pair `on` clause (a **composite key**) resolving to the same symbol
 /// pair collapses into ONE gate carrying one column per pair; the evaluator
@@ -526,28 +528,23 @@ fn lower_node_joins(
             // any other `filter` …
             conjuncts.push(equality_predicate(&l, &r)?);
 
-            // … and, when the two sides run over DISTINCT loop symbols, also
-            // recorded as a gate the evaluator can drive enumeration from. A
-            // same-symbol pair (two different columns of one table) gates a
-            // single axis, which no pair-driven enumeration can accelerate, so
-            // it stays predicate-only.
-            if l.sym != r.sym {
-                let slot = groups.iter_mut().find(|(a, b, _, _)| {
-                    (*a == l.sym && *b == r.sym) || (*a == r.sym && *b == l.sym)
-                });
-                match slot {
-                    // Pairs spelled in the opposite orientation still belong to
-                    // the same gate; swap the columns into the group's order.
-                    Some((a, _, cl, cr)) if *a == r.sym => {
-                        cl.push(r.col);
-                        cr.push(l.col);
-                    }
-                    Some((_, _, cl, cr)) => {
-                        cl.push(l.col);
-                        cr.push(r.col);
-                    }
-                    None => groups.push((l.sym, r.sym, vec![l.col], vec![r.col])),
+            // … and recorded for declared-key validation. Only pairs over
+            // distinct symbols can also drive enumeration.
+            let slot = groups
+                .iter_mut()
+                .find(|(a, b, _, _)| (*a == l.sym && *b == r.sym) || (*a == r.sym && *b == l.sym));
+            match slot {
+                // Pairs spelled in the opposite orientation still belong to
+                // the same gate; swap the columns into the group's order.
+                Some((a, _, cl, cr)) if *a == r.sym => {
+                    cl.push(r.col);
+                    cr.push(l.col);
                 }
+                Some((_, _, cl, cr)) => {
+                    cl.push(l.col);
+                    cr.push(r.col);
+                }
+                None => groups.push((l.sym, r.sym, vec![l.col], vec![r.col])),
             }
         }
         for (sym_l, sym_r, cols_l, cols_r) in groups {

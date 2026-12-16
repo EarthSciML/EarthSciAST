@@ -688,23 +688,6 @@ pub fn canonical_serialize(value: &Value) -> String {
     serde_json::to_string(value).expect("serialising a JSON value never fails")
 }
 
-/// `exp` of every element of a 1-D numeric array. `exp` is not correctly
-/// rounded, so the bytes may differ by an ulp across bindings and the golden
-/// carries a `tolerance` ([`fold_buffer_matches`], §5.7.7(c)).
-fn fold_exp(arr: &Value) -> Result<Value, CadenceError> {
-    arr.as_array()
-        .ok_or_else(|| err("exp: expected a 1-D array"))?
-        .iter()
-        .map(|x| {
-            let v = x.as_f64().ok_or_else(|| err("exp: expected numbers"))?;
-            serde_json::Number::from_f64(v.exp())
-                .map(Value::Number)
-                .ok_or_else(|| err(format!("exp: exp({v}) is not finite")))
-        })
-        .collect::<Result<Vec<_>, _>>()
-        .map(Value::Array)
-}
-
 /// Does a folded buffer's byte form match its golden entry `spec`? Byte for
 /// byte, unless the entry carries a `tolerance` (`rtol`, `atol`): then both
 /// parse to the same nesting with every number within `atol + rtol * |golden|`
@@ -840,7 +823,6 @@ pub fn compute_fold(label: &str, spec: &Value, inputs: &Value) -> Result<String,
             let ids: Vec<Value> = (0..distinct(&keys).len() as i64).map(Value::from).collect();
             Ok(canonical_serialize(&Value::Array(ids)))
         }
-        "exp" => Ok(canonical_serialize(&fold_exp(input(array_name)?)?)),
         other => Err(err(format!(
             "buffer {label:?}: unknown fold kind {other:?}"
         ))),

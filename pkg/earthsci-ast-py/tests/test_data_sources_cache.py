@@ -387,6 +387,27 @@ class TestFileSourceRecheck:
             fetch(url)
         assert calls == [url, url]
 
+    def test_source_open_failure_after_hash_was_memoized(self, tmp_path, monkeypatch):
+        src, url = self._source(tmp_path, b"A" * 64)
+        data_dir = tmp_path / "cache"
+        fetch = cached_fetcher(fetcher=_counting_file_fetcher([]), data_dir=data_dir, offline=False)
+        fetch(url)
+        old = int(time.time()) - 60
+        _set_mtime(src, old)
+        _set_mtime(cache_mod.cache_path_for_url(url, data_dir=data_dir), old)
+        assert fetch(url) == b"A" * 64
+
+        real_open = Path.open
+
+        def denied(path, *args, **kwargs):
+            if path == src:
+                raise PermissionError(path)
+            return real_open(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "open", denied)
+        with pytest.raises(PermissionError):
+            fetch(url)
+
     def test_opener_serves_the_replaced_source(self, tmp_path):
         src, url = self._source(tmp_path, b"A" * 371)
         opener = cached_opener(

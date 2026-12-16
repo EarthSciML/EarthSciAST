@@ -19,6 +19,28 @@ from earthsci_ast.validation import validate_path, validate_text, SchemaValidati
 class TestStructuralValidation:
     """Test structural validation with specific error codes."""
 
+    def test_transform_loop_binding_is_local_to_its_faq(self):
+        doc = json.loads(
+            (FIXTURES_ROOT / "invalid" / "variable_map_transform_unscoped_reference.esm").read_text()
+        )
+        doc["esm"] = "2.4.0"
+        aggregate = {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {"i": [1, 2]},
+            "semiring": "sum_product",
+            "expr": "i",
+        }
+        transform = {"op": "+", "args": ["Src.F", aggregate]}
+        doc["coupling"][0]["transform"] = transform
+        assert validate_text(json.dumps(doc)).is_valid
+        transform["args"].append("i")
+        findings = validate_text(json.dumps(doc)).structural_errors
+        assert [(e.code, e.path) for e in findings] == [
+            ("undefined_variable", "/coupling/0/transform")
+        ]
+
     @pytest.fixture
     def fixtures_dir(self):
         """Get path to validation fixtures."""
@@ -1439,6 +1461,7 @@ class TestInlineTestStaticChecks:
             "assertion_coords_invalid_out_of_range.esm",
             "assertion_coords_invalid_unpinned_dimension.esm",
             "duplicate_node_id.esm",
+            "duplicate_subsystem_node_id.esm",
         ],
     )
     def test_fixture_reports_exactly_its_pins_in_any_order(self, fixture_name):
