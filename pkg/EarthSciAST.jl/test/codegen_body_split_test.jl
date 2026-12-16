@@ -19,8 +19,8 @@
 #     inner definition into an opaque closure is typed) while the generated
 #     function is at most `_CG_BY_VALUE_MIN_NODES` emitted nodes;
 #   * BY VALUE — each sub-function compiled on its own (a `_CGSubFn`)
-#     and handed to the body in a tuple appended to `tabs`, called as
-#     `_cgfns[k](...)` at a literal index. Julia < 1.12 always takes this one (an
+#     and handed to the body in a tuple (behind one reference, `_CGFns`)
+#     appended to `tabs`, called as `_cgfns.fns[k](...)` at a literal index. Julia < 1.12 always takes this one (an
 #     inner definition is an UNTYPED opaque closure there: it boxes per cell and
 #     segfaults when nested), 1.12+ takes it above the size threshold, and
 #     `ESS_CODEGEN_SPLIT_TRANSPORT=value` / `=definition` forces one or the
@@ -281,7 +281,7 @@ end
     end
 
     # The rewrite to by-value form: every call of an inner definition — from
-    # the body and from another definition — becomes `_cgfns[k](…, _cgfns)`,
+    # the body and from another definition — becomes `_cgfns.fns[k](…, _cgfns)`,
     # and the definitions leave the body.
     ex = :(
         function (du, u, p, t, tabs, _cgci, _cgnc)
@@ -302,9 +302,9 @@ end
         @test fns[1].args[1] == Expr(:tuple, :u, :p, :t, :x, :_cgfns)
         txt = string(ex2)
         @test occursin("_cgfns = tabs[2]", txt)
-        @test occursin("(_cgfns[2])(u, p, t, u[1], _cgfns)", txt)
+        @test occursin("(_cgfns.fns[2])(u, p, t, u[1], _cgfns)", txt)
         @test !occursin("_cgh", txt)
-        @test occursin("(_cgfns[1])(u, p, t, x, _cgfns)", string(fns[2]))
+        @test occursin("(_cgfns.fns[1])(u, p, t, x, _cgfns)", string(fns[2]))
         # A definition referenced other than by a call cannot be carried.
         bad = :(
             function (du, u, p, t, tabs, _cgci, _cgnc)
@@ -324,6 +324,56 @@ end
         end
     )
     @test ESM._cg_split_transport(plain, 0) === (plain, nothing)
+end
+
+# A sub-function that calls many others passes the sub-function tuple at each
+# call. Passed by value, a tuple of `_CGSubFn`s (each holds its definition)
+# takes one GC root per entry at every such call: calls × entries words of
+# stack in one frame, which overflowed the stack on a reverse-sweep product
+# document (2,965 calls over 2,978 sub-functions). Behind one reference
+# (`_CGFns`) the frame stays small whatever the counts.
+@testset "by-value calls pass the sub-function tuple by reference" begin
+    n = 300
+    helpers = Any[
+        :(
+            @noinline function $(Symbol(:_cgh, k))(u, p, t, x)
+                return x + $(Float64(k))
+            end
+        ) for k in 1:n
+    ]
+    chain = Any[:(x = $(Symbol(:_cgh, k))(u, p, t, x)) for k in 1:n]
+    top = :(
+        @noinline function _cgh0(u, p, t, x)
+            $(chain...)
+            return x
+        end
+    )
+    ex = :(
+        function (du, u, p, t, tabs, _cgci, _cgnc)
+            local _cggrp1 = tabs[1]
+            $(helpers...)
+            $top
+            du[1] = _cgh0(u, p, t, u[1])
+            return nothing
+        end
+    )
+    withenv("ESS_CODEGEN_SPLIT_TRANSPORT" => "value") do
+        ex2, fns = ESM._cg_split_transport(Base.remove_linenums!(ex), 1)
+        tabs = ESM._cg_pack_fns((Float64[],), fns)
+        f = eval(ex2)
+        du = [0.0]
+        u = [0.5]
+        # Compile on the main stack, then run on a stack the by-value frame
+        # (300 × 301 words, about 720 KB) does not fit in.
+        Base.invokelatest(f, du, u, nothing, 0.0, tabs, 1, 1)
+        @test du[1] == 0.5 + sum(Float64, 1:n)
+        du[1] = 0.0
+        t = Task(() -> Base.invokelatest(f, du, u, nothing, 0.0, tabs, 1, 1), 512 * 1024)
+        schedule(t)
+        @test (wait(t); true)
+        @test du[1] == 0.5 + sum(Float64, 1:n)
+        @test !(tabs[end] isa Tuple)
+    end
 end
 
 # The partition itself, on emitted shapes it used to leave whole. A long fold
