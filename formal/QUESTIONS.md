@@ -412,7 +412,7 @@ with a pending question among its own clauses.
 - Phase: 4
 - Found by: inventory
 - Problem: Defaults apply only at the root's close (site 5) and a non-root document may leave metaparameters open for its importer (site 2), so a non-root mounting document's names need not be closed when its refs resolve; the clause does not say what happens then or which diagnostic applies to a declared-but-still-open name.
-- Ruling: Editorial, deferred (2026-12-16): a mounted document closes every name it declares at its own edge (edge `bindings`, then loader-API bindings, then its own defaults), or fails with `metaparameter_unbound`; site 5's "(site 1 or site 3)" says otherwise. The proposed site-3 sentence names `metaparameter_unbound` for this case, which was confirmed by running Python and by reading Rust only; Julia, TypeScript and Go were not checked. So the site-3 and site-5 wording lands in the follow-up PR, after those three are confirmed or fixed.
+- Ruling: Editorial, deferred (2026-12-16): a mounted document closes every name it declares at its own edge (edge `bindings`, then loader-API bindings, then its own defaults), or fails with `metaparameter_unbound`; site 5's "(site 1 or site 3)" says otherwise. The proposed site-3 sentence names `metaparameter_unbound` for this case, which was confirmed by running Python and by reading Rust only; Julia, TypeScript and Go were not checked. Julia, TypeScript and Go were then run and agree (all five raise `metaparameter_unbound` at the mount). DONE in the follow-up: the site-3 sentence and site 5's "(site 1)", pinned by `tests/invalid/template_imports/metaparameter_unbound_at_mount.esm` and its positive twin `tests/valid/mount_binds_open_metaparameter.esm`.
 
 ## Q-58 esm-spec.md §9.7.7: rename template references
 - Clauses: `spec.9.7.7.rename-template-references`
@@ -433,7 +433,7 @@ with a pending question among its own clauses.
 - Phase: 5
 - Found by: inventory
 - Problem: The section records but does not settle that structural validation disagrees on the offset fixture (Rust's validator calls `k` in w_offset[k+1] undeclared, Python loads it), so the required verdict for that shape is not pinned; and the exemption 'Value-invention outputs are materialized by their own engine and are outside this rule' uses a term the clause does not define.
-- Ruling: Ruled 2026-12-16: a right-hand side `faq`'s `output_idx` binds the symbol anywhere it occurs in the left-hand side's subscripts. `validate()` accepts `w_offset[k+1] ~ faq{k}(…)`, and the build refuses it with `indexed_definition_unsupported_form`. The Rust validator changes; one esm-spec §6.3.1 sentence; a pin for the fixture. Also editorial: CONFORMANCE §5.36.2's "Value-invention outputs" becomes "Value-invention outputs (a `distinct` producer)". Spec text, binding changes and fixtures land together in a follow-up PR.
+- Ruling: Ruled 2026-12-16: a right-hand side `faq`'s `output_idx` binds the symbol anywhere it occurs in the left-hand side's subscripts. `validate()` accepts `w_offset[k+1] ~ faq{k}(…)`, and the build refuses it with `indexed_definition_unsupported_form`. The Rust validator changes; one esm-spec §6.3.1 sentence; a pin for the fixture. Also editorial: CONFORMANCE §5.36.2's "Value-invention outputs" becomes "Value-invention outputs (a `distinct` producer)". DONE in the follow-up: the esm-spec §6.3.1 sentence, the CONFORMANCE §5.36.2 note replaced by the verdict, and `tests/valid/bare_index_offset_subscript.esm` pinning the offset definition as valid in every binding's validation sweep; the editorial "(a `distinct` producer)" is applied.
 
 ## Q-60 CONFORMANCE_SPEC.md §5.42: literal t every layer
 - Clauses: `conf.5.42.literal-t-every-layer`
@@ -454,14 +454,14 @@ with a pending question among its own clauses.
 - Phase: 5
 - Found by: inventory
 - Problem: No diagnostic code is named, and it is unclear whether a reference reaching `from` only through an apply_expression_template binding (as in the §10.5 example) counts, i.e. whether the check runs on the reference-preserving tree or on Expand(tree).
-- Ruling: Editorial, deferred (2026-12-16): all five bindings refuse a transform that does not reference `from`, at flatten, and an `apply_operator`'s `bindings` values count as part of the expression (they are expressions of the call site, §9.6.3 constraint 2). Only Julia emits a stable code (`variable_map_transform_missing_from`); naming it in the spec changes what the other four emit, so the wording and the code land in the follow-up PR.
+- Ruling: Editorial, deferred (2026-12-16): all five bindings refuse a transform that does not reference `from`, at flatten, and an `apply_operator`'s `bindings` values count as part of the expression (they are expressions of the call site, §9.6.3 constraint 2). DONE in the follow-up: §10.4 names `variable_map_transform_missing_from` (also in the esm-libraries-spec coupling diagnostics), all five bindings emit it at `/coupling/<i>/transform`, and the flatten corpus refusal `coupling/variable_map_transform_missing_from.esm` pins the code.
 
 ## Q-63 esm-spec.md §10.4: transform refs fully scoped
 - Clauses: `spec.10.4.transform-refs-fully-scoped`
 - Phase: 5
 - Found by: inventory
 - Problem: A regridding transform is a faq whose bound index symbols (and possibly t or metaparameter names) appear as bare strings in variable-reference positions; the clause does not exempt them, and no diagnostic is named for a violation.
-- Ruling: Ruled 2026-12-16: a transform may use, unscoped, the loop symbols it binds and the independent variable; every other bare name must be fully scoped. A violation is `undefined_variable` at the transform's pointer, checked at flatten, in all five bindings; one invalid fixture and one positive fixture using `t`. Spec text, binding changes and fixtures land together in a follow-up PR.
+- Ruling: Ruled 2026-12-16: a transform may use, unscoped, the loop symbols it binds and the independent variable; every other bare name must be fully scoped. A violation is `undefined_variable` at the transform's pointer, checked at flatten, in all five bindings; one invalid fixture and one positive fixture using `t`. DONE in the follow-up: §10.4 states the two exemptions and the code; all five flatten paths refuse a bare name with `undefined_variable` at `/coupling/<i>/transform`, and all five `validate()`s report it for an authored entry (Go and TypeScript already checked transforms at validate, TypeScript with another code and without the `t` exemption); `tests/invalid/variable_map_transform_unscoped_reference.esm` and `tests/valid/coupling_transform_time_dependent.esm` (also a flatten corpus case) pin it.
 
 ## Q-64 esm-spec.md §11.4: ic coordinate symbols declared
 - Clauses: `spec.11.4.ic-coordinate-symbols-declared`
@@ -545,7 +545,7 @@ with a pending question among its own clauses.
 - Phase: 5
 - Found by: inventory
 - Problem: 'Cannot be resolved' is defined only by the ${ and ?/# cases; it is unclear whether a resolved URL whose file is missing at read time also falls under this diagnostic and its no-default rule.
-- Ruling: Editorial, plus a maintainer confirmation (2026-12-16): `data_source_url_unresolved` is the load-time failure to resolve a location; a resolved location whose file is absent or unreadable when read is a read failure of the ingest layer. The maintainer confirmed that the rule "never skipped, never an empty read, never a consuming parameter's `default`" applies to read-time failures too, and so binds EarthSciIO. Because that sentence extends obligations, the wording is ruled here and lands in the follow-up PR.
+- Ruling: Editorial, plus a maintainer confirmation (2026-12-16): `data_source_url_unresolved` is the load-time failure to resolve a location; a resolved location whose file is absent or unreadable when read is a read failure of the ingest layer. The maintainer confirmed that the rule "never skipped, never an empty read, never a consuming parameter's `default`" applies to read-time failures too, and so binds EarthSciIO. DONE in the follow-up: the §8.2.1 wording (load-time resolution failure vs read failure of the ingest layer; either stops the read). No binding read path substitutes a default or an empty read for a missing file; EarthSciIO non-compliance is reported separately.
 
 ## Q-76 esm-spec.md §6.7.4: field plot x spatial
 - Clauses: `spec.6.7.4.field-plot-x-spatial`

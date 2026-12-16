@@ -370,10 +370,10 @@ class TestFileSourceRecheck:
         with pytest.raises(FileNotFoundError):
             fetch(url)
 
-    def test_unwalkable_source_path_abstains(self, tmp_path):
-        # A path component that is a regular file (ENOTDIR) says this host
-        # cannot see the corpus, not that it changed: the warm entry is served,
-        # the same verdict ("unknown") all three EarthSciIO tracks give.
+    def test_unreadable_source_path_is_a_read_failure(self, tmp_path):
+        # A path component that is a regular file (ENOTDIR) leaves the source
+        # unreadable. The warm entry is not served in its place: the entry is
+        # re-fetched and the fetch reports the failure (esm-spec §8.2.1).
         src, url = self._source(tmp_path, b"A" * 64)
         calls: list[str] = []
         fetch = cached_fetcher(
@@ -383,8 +383,9 @@ class TestFileSourceRecheck:
         src.unlink()
         src.parent.rmdir()
         src.parent.write_bytes(b"not a directory")
-        assert fetch(url) == b"A" * 64
-        assert calls == [url]
+        with pytest.raises(OSError):
+            fetch(url)
+        assert calls == [url, url]
 
     def test_opener_serves_the_replaced_source(self, tmp_path):
         src, url = self._source(tmp_path, b"A" * 371)
