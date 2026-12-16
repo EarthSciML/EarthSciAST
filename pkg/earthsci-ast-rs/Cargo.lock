@@ -962,7 +962,7 @@ dependencies = [
  "getrandom 0.3.4",
  "indexmap",
  "js-sys",
- "jsonschema 0.66.0",
+ "jsonschema 0.66.1",
  "libm",
  "ndarray",
  "num-bigint 0.4.8",
@@ -2207,9 +2207,9 @@ dependencies = [
 
 [[package]]
 name = "jsonschema"
-version = "0.66.0"
+version = "0.66.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1b57785680d0f569e72def6e0580e49621fa807274aaf2286e251704c882d5b3"
+checksum = "4c61a58bdc092eb91bc2b8753f82109b0a317b892cc74da6e56141375da9326b"
 dependencies = [
  "ahash",
  "bytecount",
