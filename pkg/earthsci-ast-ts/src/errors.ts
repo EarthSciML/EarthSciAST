@@ -213,6 +213,13 @@ export const ERROR_CODES = {
   //   simulate, so it never raises it; the entry keeps the §9.6.6 vocabulary
   //   uniform across the five registries.
   DATA_SOURCE_UNBOUND: 'data_source_unbound',
+  // `data_source_reader_unresolved` — `providers_from_document` was to build a
+  //   data source (one the caller named, or, when it named none, one a
+  //   parameter reads) that declares no `metadata.esio_format` (esm-spec
+  //   §8.1.1). Refused, never skipped: a skipped source leaves its consumers on
+  //   their `default`. This binding builds no providers, so it never raises
+  //   it; the entry keeps the §9.6.6 vocabulary uniform across the registries.
+  DATA_SOURCE_READER_UNRESOLVED: 'data_source_reader_unresolved',
   // `compiler_unknown` / `compiler_unavailable` / `compiler_refused_rule` —
   //   the three ways naming a compiler can fail (API_SPEC §5.8,
   //   esm-libraries-spec §2.5.10). `esm_problem(..., compiler=...)` draws from a

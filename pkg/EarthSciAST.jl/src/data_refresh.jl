@@ -161,8 +161,9 @@ Keywords:
     (`v1/blobs`) exists, look there first for each object, then in the loader's
     subdirectory. Existing entries are refreshed in their own store, and new
     downloads go to the shared cache. Other roots use one subdirectory per loader.
-  * `loaders` — restrict to these loader names (`nothing` = every loader with an
-    `esio_format`).
+  * `loaders` — build these loader names (`nothing` = every loader a parameter
+    reads). A loader built either way that declares no `esio_format` raises
+    `data_source_reader_unresolved` (esm-spec §8.1.1); it is never skipped.
   * `url_overrides` — loader name ⇒ URL template, replacing `url_template` and
     its mirrors. An empty entry is an error.
   * `substitutions` — loader name ⇒ `Dict(placeholder => value)`, binding the

@@ -83,6 +83,9 @@ class PointsLoader:
         ``fetcher(url) -> bytes`` defaults to ``urllib.request.urlopen``. The
         ``parser(body) -> list[dict]`` argument controls decoding; by default
         it sniffs JSON vs CSV by trying JSON first.
+
+        Raises :class:`PointsLoaderError` when the payload holds no records and
+        ``KeyError`` when a bound ``file_variable`` is absent from it.
         """
         urls = self._resolve_urls(time=time, substitutions=substitutions)
         if fetcher is None:
@@ -93,9 +96,17 @@ class PointsLoader:
             urls, fetcher, expected_errors=(OSError, RuntimeError, ValueError)
         )
         records = parser(body)
+        # An empty read is refused, never delivered: a consumer cannot tell zero
+        # records from a station network that reported nothing (esm-spec §8.2.1).
+        if not records:
+            raise PointsLoaderError(
+                f"points source {self.dl.name!r} delivered no records (tried {urls})"
+            )
         raw = _records_to_columns(records)
+        # Strict, as the grid and static loaders are: a bound `file_variable` the
+        # payload lacks raises rather than dropping the parameter's column.
         mapped = (
-            apply_variable_mapping(raw, self.bindings, strict=False) if self.bindings else dict(raw)
+            apply_variable_mapping(raw, self.bindings, strict=True) if self.bindings else dict(raw)
         )
         return PointsLoadResult(urls_tried=urls, records=records, variables=mapped)
 

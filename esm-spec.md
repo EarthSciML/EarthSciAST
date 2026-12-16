@@ -4702,6 +4702,16 @@ for a source whose `esio_format` is present. A binding MAY infer a reader
 for a source without one (Python infers `netcdf` from a `.nc` URL); a
 document meant to run in every binding declares it.
 
+A source is asked to be built when the caller names it in `loaders`, or, when
+the caller names no loaders, when a parameter of the document reads it (§8.5); a
+source no parameter reads has nothing to provide and is passed over unless
+named. The refusal is the build error `data_source_reader_unresolved`. Such a
+source is never skipped: its consumers would then run on their `default`
+(§6.3), which a consumer cannot tell from data, the reason §8.2.1 stops a read
+that fails. A caller that means to leave a source unread names the sources it
+does read in `loaders`; the consumers of the others are then parameters nothing
+bound (§9.6.6 `data_source_unbound`).
+
 ### 8.2 `source` — file discovery
 
 ```
@@ -6036,6 +6046,7 @@ Bindings MUST emit the following stable diagnostic codes (cross-language uniform
 | `subsystem_index_set_rename_unsupported_mount_form` | A mount edge carries `index_set_rename` at a mount form this binding cannot apply it at (§4.7 "Mount-edge index-set renaming", "Where it applies"). Refusing is REQUIRED: mounting the leaf under its pre-rename axis names would be silently wrong. |
 | `url_substitution_unknown_name` | A mount edge's `url_substitutions` key names no bare `{name}` placeholder of any `url_template` or `mirrors` entry of the referenced document's `data_sources` (§4.7 "Binding a data source's location at the mount"). |
 | `data_source_merge_conflict` | Two mounts contribute the same `data_sources` name to one mounting document with entries that are not identical after `url_substitutions` and §8.2.1 resolution, and the mounting document does not declare that name itself (§4.7 "A mounted document's data sources"). The message names the source and both edges. |
+| `data_source_reader_unresolved` | At provider construction from the document (`providers_from_document`, §8.1.1): a source the call builds, one the caller named in `loaders` or, when it named none, one a parameter reads, declares no `metadata.esio_format`, and the binding cannot otherwise determine its reader. The message names the source. Never answered by skipping the source, which would leave its consumers on their `default`. Raised by the bindings that build providers (Julia, Python, Rust); Go and TypeScript register it. |
 | `precision_choice_conflict` | An external working precision request mixes precisions within an operator or equation or has no eligible variable to affect (§11.3.3 P4). |
 | `key_precision_unspecified` | An unspecified variable is used directly as an equality or join key (§11.3.3 P8). Refuse a binary32 evaluation request and warn during validation. |
 | `key_precision_insufficient` | A binary32 variable used directly as an equality or join key holds a build-time value binary32 cannot represent exactly (§11.3.3 P8). Refused at build, naming the variable and the value. |
