@@ -12,9 +12,8 @@
 //! and no rule reads another cell along them — [`RhsProgram::eval_into`]
 //! runs the program's column lane program ([`super::cells`]) over every
 //! cell of those sets, a tile of columns at a time, instead of the
-//! whole-domain tape. The tile is sized so its slab is about
-//! [`TILE_SLAB_BYTES`]. The whole-domain tape is never executed, and its
-//! slab never allocated.
+//! whole-domain tape. The tile targets [`TILE_SLAB_BYTES`], and the compiled
+//! lane and gather slabs must together be smaller than the whole-domain slab.
 //!
 //! This is an execution strategy, not a change of meaning: a lane program
 //! is bitwise equal to the whole-domain program at every cell (API_SPEC
@@ -23,7 +22,7 @@
 //!
 //! - a 0-d state whose own rows are zero (a clock the program only reads)
 //!   is held in every lane, each lane holding its one value
-//!   ([`super::lanes::build`]'s `broadcast_0d`);
+//!   ([`super::lanes::build`]'s `automatic` mode);
 //! - a call that faults is evaluated again over the whole domain, so the
 //!   fault reported is the one the whole-domain program reports first
 //!   (CONFORMANCE_SPEC §5.19), not the first tile's.
@@ -371,6 +370,124 @@ mod tests {
                 assert_eq!(first_diff(&whole, &a, &b), None);
             }
         }
+    }
+
+    #[test]
+    fn a_reverse_window_keeps_its_output_axis_whole() {
+        let mut d = doc(false);
+        let model = &mut d["models"]["M"];
+        model["variables"]["w"]["default"] = json!([1e16, -1e16, 1.0, 0.0, 0.0]);
+        let region = &mut model["equations"][3]["rhs"]["values"][0];
+        region["filter"]["args"] = json!(["l", "a"]);
+        region["expr"]["args"][0] = ix("T", &[json!("a"), json!("b"), json!("c")]);
+        let (whole, tiled, sets) = pair(&d, 1);
+        assert_eq!(sets, Some(vec!["y".to_string()]));
+        let u = vec![1.0; whole.n_states()];
+        let a = eval(&whole, &u, false).unwrap();
+        let b = eval(&tiled, &u, false).unwrap();
+        assert_eq!(a[whole.layout().block("M.P").unwrap().base].to_bits(), 0);
+        assert_eq!(first_diff(&whole, &a, &b), None);
+    }
+
+    #[test]
+    fn a_dropped_output_only_observed_can_fault() {
+        let mut d = doc(false);
+        let model = &mut d["models"]["M"];
+        model["variables"]["lookup"] = json!({"type": "parameter", "units": "1", "default": 1});
+        model["variables"]["diagnostic"] = json!({"type": "unknown", "units": "1"});
+        model["equations"].as_array_mut().unwrap().push(json!({
+            "lhs": "diagnostic", "rhs": table(json!("lookup"))
+        }));
+        let (_, prog, sets) = pair(&d, 1);
+        assert_eq!(sets, None);
+        let u = state(&prog, &[]);
+        let forcing = prog.default_forcing();
+        let mut ws = prog.new_workspace();
+        let mut du = vec![0.0; u.len()];
+        let p = prog.parameter_vector(&HashMap::new()).unwrap();
+        prog.eval_into(&u, &[], &p, 0.0, &forcing, &mut du, &mut ws)
+            .unwrap();
+        let p = prog
+            .parameter_vector(&HashMap::from([("M.lookup".to_string(), 9.0)]))
+            .unwrap();
+        let error = prog
+            .eval_into(&u, &[], &p, 0.0, &forcing, &mut du, &mut ws)
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("E_TREEWALK_CONSTARRAY_OOB"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn carried_derivatives_must_be_safe_to_elide() {
+        let mut d = doc(false);
+        d["index_sets"]["other"] = json!({"kind": "interval", "size": 2});
+        let model = &mut d["models"]["M"];
+        model["variables"]["carried"] = json!({
+            "type": "unknown", "units": "1", "shape": ["other"], "default": 1.0
+        });
+        let ranges = json!({"q": {"from": "other"}});
+        let lhs = json!({"op": "faq", "args": [], "output_idx": ["q"], "ranges": ranges,
+            "expr": {"op": "D", "args": [ix("carried", &[json!("q")])], "wrt": "t"}});
+        let rhs = json!({"op": "faq", "args": [], "output_idx": ["q"], "ranges": ranges,
+            "expr": 0.0});
+        let equations = model["equations"].as_array_mut().unwrap();
+        let at = equations.len();
+        equations.push(json!({"lhs": lhs, "rhs": rhs}));
+        let (_, _, sets) = pair(&d, 1);
+        assert!(sets.is_some(), "positive zero can be carried");
+
+        d["models"]["M"]["equations"][at]["rhs"]["expr"] = json!(-0.0);
+        let (_, prog, sets) = pair(&d, 1);
+        assert_eq!(sets, None);
+        let u = state(&prog, &[]);
+        let du = eval(&prog, &u, false).unwrap();
+        let block = prog.layout().block("M.carried").unwrap();
+        assert!(
+            du[block.base..block.base + block.len()]
+                .iter()
+                .all(|v| v.to_bits() == (-0.0_f64).to_bits())
+        );
+
+        let rhs = &mut d["models"]["M"]["equations"][at]["rhs"];
+        rhs["expr"] = json!(0.0);
+        rhs["filter"] = json!({"op": ">", "args": [table(json!(9)), 0.0]});
+        let (_, prog, sets) = pair(&d, 1);
+        assert_eq!(sets, None);
+        let error = eval(&prog, &u, false).unwrap_err();
+        assert!(error.contains("E_TREEWALK_CONSTARRAY_OOB"), "{error}");
+    }
+
+    #[test]
+    fn a_forcing_slot_duplicated_in_both_slabs_can_make_tiling_larger() {
+        let ranges = json!({"i": {"from": "x"}});
+        let level = json!({"op": "ifelse", "args": [{"op": "<", "args": ["t", 0.5]}, 1, 2]});
+        let d = json!({
+            "esm": "2.0.0",
+            "metadata": {"name": "duplicate_forcing", "authors": ["test"]},
+            "index_sets": {
+                "x": {"kind": "interval", "size": 8},
+                "z": {"kind": "interval", "size": 64}
+            },
+            "models": {"M": {
+                "variables": {
+                    "u": {"type": "unknown", "units": "1", "shape": ["x"], "default": 1.0},
+                    "F": {"type": "parameter", "units": "1", "shape": ["x", "z"], "default": 1.0,
+                        "update": {"kind": "schedule", "interval": 60.0, "handler": {"handler_id": "reload"}}}
+                },
+                "equations": [{
+                    "lhs": {"op": "faq", "args": [], "output_idx": ["i"], "ranges": ranges,
+                        "expr": {"op": "D", "args": [ix("u", &[json!("i")])], "wrt": "t"}},
+                    "rhs": {"op": "faq", "args": [], "output_idx": ["i"], "ranges": ranges,
+                        "expr": {"op": "+", "args": [ix("F", &[json!("i"), json!(1)]),
+                            ix("F", &[json!("i"), level])]}}
+                }]
+            }}
+        });
+        let prog = program(&d);
+        assert!(prog.cell_program(&["x".to_string()], 1).is_ok());
+        assert!(plan(&prog, 0, 1).is_none());
     }
 
     #[test]

@@ -50,7 +50,7 @@ impl CellCopy {
                 None => inner.push((whole.strides[d], lo, hi)),
             }
         }
-        // A 0-d block (a state every lane holds, `broadcast_0d`) is at the
+        // A 0-d block (a state every lane holds in automatic tiling) is at the
         // same slot for every cell.
         if !whole.storage.is_empty() && sets.iter().any(|s| !whole.sets.contains(s)) {
             return Err(super::build_error(format!(
@@ -126,14 +126,13 @@ impl RhsProgram {
         self.cell_program_inner(sets, capacity, false)
     }
 
-    /// [`Self::cell_program`]; with `broadcast_0d`, a 0-d state whose own
-    /// rows are zero is held in every lane (the program's own column tiling,
-    /// [`super::column_tiles`], only).
+    /// [`Self::cell_program`], also used by the program's automatic column
+    /// tiling ([`super::column_tiles`]).
     pub(super) fn cell_program_inner(
         &self,
         sets: &[String],
         capacity: usize,
-        broadcast_0d: bool,
+        automatic: bool,
     ) -> Result<CellProgram, SimulateError> {
         if sets.is_empty() {
             return Err(super::build_error(
@@ -143,7 +142,7 @@ impl RhsProgram {
         let kind = LaneKind::Columns {
             sets: sets.to_vec(),
         };
-        let lanes = if broadcast_0d {
+        let lanes = if automatic {
             if self.compiler() != crate::problem::Compiler::Native {
                 return Err(super::native_only(self.compiler(), "lanes"));
             }

@@ -4558,7 +4558,10 @@ pub(super) fn build_tape_program(
 
 /// Whether a rule writes only positive zero and can be omitted without
 /// suppressing a fault in its destination, ranges, filter, or body.
-fn rhs_rule_writes_plus_zero(rule: &RhsRule, var_shapes: &IndexMap<String, VarShape>) -> bool {
+pub(in crate::simulate_array) fn rhs_rule_writes_plus_zero(
+    rule: &RhsRule,
+    var_shapes: &IndexMap<String, VarShape>,
+) -> bool {
     use super::super::vectorized::{lhs_constant_shifts, subblock_dest};
 
     match rule {
