@@ -1,0 +1,234 @@
+{
+  "esm": "1.2.0",
+  "metadata": {
+    "name": "computed_noninteger_key",
+    "description": "Both key columns are const-cadence COMPUTED observeds with non-integral values: `half[k] = k / 2` over three keys and `row_half[r] = r / 2` over four rows. A computed key compares by exact binary64 equality whatever its values (CONFORMANCE_SPEC \u00a75.5.8), and halves are exact, so every key matches exactly one row: `total` counts 1 for each key and `wsum` sums `val` over the matching row (1, 2, 4).",
+    "authors": [
+      "EarthSciML Authors and Contributors"
+    ],
+    "tags": [
+      "join",
+      "conformance"
+    ]
+  },
+  "index_sets": {
+    "rows": {
+      "kind": "interval",
+      "size": 4
+    },
+    "keys": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "ComputedHalfKey": {
+      "variables": {
+        "half": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "keys"
+          ]
+        },
+        "row_half": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "rows"
+          ]
+        },
+        "val": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "rows"
+          ],
+          "default": [
+            1.0,
+            2.0,
+            4.0,
+            8.0
+          ]
+        },
+        "total": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "keys"
+          ]
+        },
+        "wsum": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "keys"
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": "half",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "keys"
+              }
+            },
+            "expr": {
+              "op": "/",
+              "args": [
+                "k",
+                2
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "row_half",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "r"
+            ],
+            "ranges": {
+              "r": {
+                "from": "rows"
+              }
+            },
+            "expr": {
+              "op": "/",
+              "args": [
+                "r",
+                2
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "total",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "keys"
+              },
+              "r": {
+                "from": "rows"
+              }
+            },
+            "semiring": "sum_product",
+            "join": [
+              {
+                "on": [
+                  [
+                    "half",
+                    "row_half"
+                  ]
+                ]
+              }
+            ],
+            "expr": 1.0
+          }
+        },
+        {
+          "lhs": "wsum",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "keys"
+              },
+              "r": {
+                "from": "rows"
+              }
+            },
+            "semiring": "sum_product",
+            "join": [
+              {
+                "on": [
+                  [
+                    "half",
+                    "row_half"
+                  ]
+                ]
+              }
+            ],
+            "expr": {
+              "op": "index",
+              "args": [
+                "val",
+                "r"
+              ]
+            }
+          }
+        }
+      ],
+      "tests": [
+        {
+          "id": "values",
+          "time_span": {
+            "start": 0.0,
+            "end": 0.0
+          },
+          "assertions": [
+            {
+              "variable": "total",
+              "time": 0.0,
+              "expected": 1.0,
+              "coords": {
+                "keys": 1
+              }
+            },
+            {
+              "variable": "total",
+              "time": 0.0,
+              "expected": 1.0,
+              "coords": {
+                "keys": 3
+              }
+            },
+            {
+              "variable": "wsum",
+              "time": 0.0,
+              "expected": 1.0,
+              "coords": {
+                "keys": 1
+              }
+            },
+            {
+              "variable": "wsum",
+              "time": 0.0,
+              "expected": 2.0,
+              "coords": {
+                "keys": 2
+              }
+            },
+            {
+              "variable": "wsum",
+              "time": 0.0,
+              "expected": 4.0,
+              "coords": {
+                "keys": 3
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

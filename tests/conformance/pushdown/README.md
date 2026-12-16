@@ -83,6 +83,11 @@ is **deep-equal as parsed JSON** to the committed golden.
   4-factor envelope one. The rewrite MUST
   leave the document unchanged AND MUST report why — its golden is the
   `pushdown_diagnostics` list, not a rewritten document.
+- `fixtures/pushdown_computed_cell_position.esm` — an `error` fixture: the
+  polygon-allocation body reads the cell-axis array `cell_area` at `c + 1`,
+  a computed cell position the compact derived axis cannot re-point. The
+  rewrite MUST refuse it with `pushdown_computed_cell_position`, naming the
+  array (CONFORMANCE_SPEC §5.5.7).
 - `fixtures/isrm.esm` — the real `isrm.esm` (from the isrm.esm repo), loaded
   with its metaparameter defaults and re-emitted via `serialize_esm_file` so
   the committed input is self-contained (no open metaparameters), at REDUCED
@@ -149,18 +154,21 @@ For each manifest fixture, a binding adapter MUST:
    When the fixture declares `"fires": false`: assert the rewrite returned the
    input document UNCHANGED (same object / borrowed, per the binding's
    convention).
-4. When the fixture carries a `diagnostics` path: assert the binding's
+4. When the fixture carries an `error` code instead: assert `desugar_pushdown`
+   raises an error whose code is that value (or whose message carries it) and
+   whose message names the fixture's `names` array. No golden is compared.
+5. When the fixture carries a `diagnostics` path: assert the binding's
    `pushdown_diagnostics` returns a list deep-equal to that golden. Records
    carry `code`, `variable`, `consumer`, `array`, `index_set`, `reason`
    (`predicate_unparsed` | `surviving_template_reference`), `template` (the
    template name, or `null`) and `consequence`, sorted by
    `(variable, consumer, array)`. The human-readable warning text a binding
    also emits is NOT part of the contract; this record set is.
-5. Assert **input purity**: the input document is not mutated by the rewrite
+6. Assert **input purity**: the input document is not mutated by the rewrite
    (the rewrite returns a fresh document).
 
 New fixtures need no adapter code: the manifest drives the loop, and the two
-optional keys above (`fires`, `diagnostics`) are the whole vocabulary.
+optional keys above (`fires`, `error`, `diagnostics`) are the whole vocabulary.
 
 Byte-level equality is deliberately NOT asserted across bindings — the
 committed files are canonical JSON (recursively sorted keys, 2-space indent,

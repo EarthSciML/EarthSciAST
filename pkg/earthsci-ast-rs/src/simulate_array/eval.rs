@@ -3859,7 +3859,14 @@ fn overlap_cache_key(
 /// `ctx.observed_arrays` (the prepare front door and the compiled observed
 /// pipeline both evaluate observeds in dependency order). The ordering
 /// constraint the hook exists to satisfy is satisfied structurally.
-fn resolve_join_gates(join: &[JoinClause], ctx: &EvalCtx) -> Result<Vec<JoinGate>, String> {
+fn resolve_join_gates(join: &[JoinClause], ctx: &EvalCtx) -> Result<Vec<JoinGate>, Fault> {
+    let overlap_fault = |detail: String| {
+        let code = fault_code::JOIN_OVERLAP;
+        Fault {
+            code,
+            message: format!("{code}: {detail}"),
+        }
+    };
     let mut gates: Vec<JoinGate> = Vec::new();
     // An upper bound on how many DISTINCT positions each gated symbol can still
     // take, given the gates resolved so far: a gate with `m` pairs leaves at
@@ -3879,10 +3886,12 @@ fn resolve_join_gates(join: &[JoinClause], ctx: &EvalCtx) -> Result<Vec<JoinGate
             continue;
         };
         let (Some(sym_src), Some(sym_tgt)) = (&ov.sym_src, &ov.sym_tgt) else {
-            return Err("overlap join has unresolved position ranges".to_string());
+            return Err(overlap_fault(
+                "overlap join has unresolved position ranges".to_string(),
+            ));
         };
         let eps = ov.eps.unwrap_or(0.0);
-        let key = overlap_cache_key(ov, eps, ctx)?;
+        let key = overlap_cache_key(ov, eps, ctx).map_err(overlap_fault)?;
         let (nsrc, ntgt) = (key.3, key.4);
         let budget = crate::broad_phase::gate_cache_pair_budget();
         let cached = GATE_CACHE.with(|c| c.borrow_mut().get_within_budget(&key, budget));
@@ -3893,7 +3902,10 @@ fn resolve_join_gates(join: &[JoinClause], ctx: &EvalCtx) -> Result<Vec<JoinGate
                 // one, so the two are never resident at once (issue #418).
                 GATE_CACHE.with(|c| c.borrow_mut().evict_to_budget(budget));
                 crate::broad_phase::bump_gate_index_builds();
-                let built = Rc::new(build_overlap_index(&ov.src_env, &ov.tgt_env, eps, ctx)?);
+                let built = Rc::new(
+                    build_overlap_index(&ov.src_env, &ov.tgt_env, eps, ctx)
+                        .map_err(overlap_fault)?,
+                );
                 GATE_CACHE.with(|c| c.borrow_mut().insert(key, Rc::clone(&built)));
                 built
             }
@@ -3911,6 +3923,10 @@ fn resolve_join_gates(join: &[JoinClause], ctx: &EvalCtx) -> Result<Vec<JoinGate
     }
 
     if !crate::broad_phase::join_gate_enabled() {
+        // Not driven, but a declared non-integral key is refused all the same.
+        for g in join.iter().filter_map(|c| c.on_gate.as_ref()) {
+            refuse_float_declared_keys(g, ctx)?;
+        }
         return Ok(gates);
     }
 
@@ -3986,6 +4002,7 @@ fn resolve_join_gates(join: &[JoinClause], ctx: &EvalCtx) -> Result<Vec<JoinGate
             });
             continue;
         }
+        refuse_float_declared_keys(g, ctx)?;
         let Some(sides) = equality_sides(g, ctx) else {
             // The columns cannot be read as exact-equality keys here. Memoize
             // the decline, as the pre-planner path did, so it is not retried.
@@ -4286,6 +4303,55 @@ fn key_column_values(
         KeyColumn::Const { positions, values } => Some(const_key_column(positions, values)),
         KeyColumn::Column(name) => with_named_array(name, ctx, data_key_column)?,
     }
+}
+
+/// Refuse a DECLARED data key column of `g` that holds a value that is not a
+/// finite integer (CONFORMANCE_SPEC §5.5.8, `float_join_key`). A declared
+/// column is data the build was given — a const-array factor (inline
+/// parameter data, a `const`-defined unknown, a caller array) or a forcing
+/// input. A computed observed is not one: it keys by exact binary64 equality
+/// whatever its values, and the gate merely declines to drive on it.
+fn refuse_float_declared_keys(g: &crate::join::OnGate, ctx: &EvalCtx) -> Result<(), Fault> {
+    use crate::join::KeyColumn;
+    for c in g.cols_l.iter().chain(&g.cols_r) {
+        let KeyColumn::Column(name) = c else {
+            continue;
+        };
+        let declared = ctx.const_arrays.is_const(name) || ctx.forcing.borrow().contains_key(name);
+        if !declared {
+            continue;
+        }
+        if let Some(Err(message)) =
+            with_named_array(name, ctx, |a| float_declared_key(name, a.iter().copied()))
+        {
+            let code = crate::diagnostic::codes::FLOAT_JOIN_KEY;
+            return Err(Fault {
+                code,
+                message: format!("{code}: {message}"),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// The `float_join_key` refusal of declared key column `name`, at its first
+/// value that is not a finite integer (CONFORMANCE_SPEC §5.5.8). The message
+/// does not carry the code; each caller attaches it.
+pub(super) fn float_declared_key(
+    name: &str,
+    values: impl Iterator<Item = f64>,
+) -> Result<(), String> {
+    for (p, v) in values.enumerate() {
+        if !v.is_finite() || v.fract() != 0.0 {
+            return Err(format!(
+                "join key column `{name}` holds {v} at position {}, which is not a \
+                 finite integer; a declared key column must hold integer IDs \
+                 (CONFORMANCE_SPEC §5.5.8)",
+                p + 1
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The `(positions, keys)` of a build-time constant key column.
@@ -5176,9 +5242,8 @@ pub(super) fn resolve_placed_join_gates(
                 })
                 .collect(),
         ),
-        Err(detail) => {
-            let code = fault_code::JOIN_OVERLAP;
-            latch_fault(code, format!("{code}: {detail}"));
+        Err(Fault { code, message }) => {
+            latch_fault(code, message);
             None
         }
     }

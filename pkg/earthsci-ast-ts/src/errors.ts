@@ -543,6 +543,11 @@ export const ERROR_CODES = {
   /** An unspecified variable is used as a key (§11.3.3 P8). */
   KEY_PRECISION_UNSPECIFIED: 'key_precision_unspecified',
   /**
+   * A binary32 key whose build-time values binary32 cannot all represent
+   * (§11.3.3 P8). TypeScript does not evaluate, so it never raises it.
+   */
+  KEY_PRECISION_INSUFFICIENT: 'key_precision_insufficient',
+  /**
    * A definition without `match` names one of its `params` nowhere in its
    * `body` or `where`, so every binding of it is dead (esm-spec §9.6.1). A
    * validation warning, never an error.

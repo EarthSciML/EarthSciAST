@@ -77,6 +77,53 @@ def load_fixture(relative_path: Union[str, Path]) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def _load_refusal_codes(exc: Exception) -> set[str]:
+    """The finding codes a load-time structural refusal carries."""
+    codes = {str(r.get("code")) for r in getattr(exc, "records", []) if isinstance(r, dict)}
+    codes.update(str(code) for code, _ in getattr(exc, "findings", []))
+    return codes
+
+
+def check_inline_cases(category: Path, fixture: dict) -> None:
+    """Run one fixture of a manifest whose cases are ``value`` / ``refused``
+    outcomes of inline-test assertions (``value_invention_materialize``,
+    ``join_keys``): a ``value`` case passes with the expected actual, a
+    ``refused`` case fails with no actual and a message carrying its ``code``
+    (and ``names``). A refusal at load is admitted only for a case whose
+    ``refused_at`` lists ``load``."""
+    from earthsci_ast.inline_tests import run_inline_tests
+
+    path = category / fixture["path"]
+    cases = fixture["cases"]
+    try:
+        results = run_inline_tests(str(path), model_name=fixture["model"])
+    except Exception as exc:
+        for case in cases:
+            assert case["outcome"] == "refused", f"{fixture['id']}: refused at load: {exc}"
+            assert "load" in case.get("refused_at", []), f"{fixture['id']}: refused at load: {exc}"
+            assert case["code"] in _load_refusal_codes(exc), (
+                f"{fixture['id']}: load refusal lacks {case['code']!r}: {exc}"
+            )
+        return
+    assert len(results) == len(cases), (
+        f"{fixture['id']}: ran {len(results)} assertions, manifest declares {len(cases)}"
+    )
+    by_idx = {r.assertion_idx: r for r in results if r.test_id == fixture["test_id"]}
+    for case in cases:
+        r = by_idx.get(case["assertion_idx"])
+        assert r is not None, f"{fixture['id']}#{case['assertion_idx']}: no result row"
+        assert r.variable == case["variable"]
+        if case["outcome"] == "value":
+            assert r.passed, f"{fixture['id']}: {r.message}"
+            assert r.actual == pytest.approx(case["expected"], rel=1e-12, abs=0.0)
+        else:
+            assert not r.passed
+            assert r.actual is None, f"{fixture['id']}: refused case produced {r.actual!r}"
+            assert case["code"] in r.message, f"{fixture['id']}: {r.message}"
+            if "names" in case:
+                assert case["names"] in r.message, f"{fixture['id']}: {r.message}"
+
+
 @pytest.fixture(scope="session")
 def repo_root() -> Path:
     """Session-scoped fixture exposing the repository root."""

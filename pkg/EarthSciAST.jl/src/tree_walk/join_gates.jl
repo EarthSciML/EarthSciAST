@@ -166,7 +166,7 @@ function _validated_key_member(m, set_name::String)
     elseif m isa AbstractFloat
         throw(
             TreeWalkError(
-                "E_TREEWALK_JOIN_FLOAT_KEY",
+                ERROR_CODES.FLOAT_JOIN_KEY,
                 "floating-point member $(repr(m)) in join key index set '$set_name': " *
                     "float join keys are forbidden — equality is not portable across " *
                     "bindings (RFC semiring-faq-unified-ir §5.3 / §5.7 rule 1)"
@@ -194,11 +194,10 @@ end
 # buffer), so an integer ID column is INDISTINGUISHABLE from a float one by type
 # alone. Admit it exactly where every value is integral — then it IS an integer
 # ID column — and reject anything else as the non-portable float key it is.
-# Rejecting the document is the RECOMMENDED behaviour of §5.5.8 and what the
-# Python reference does; Julia follows Python here rather than Rust (which
-# declines the gate and lets the lowered predicate compute float equality),
-# because Julia has no lowered predicate to fall back on.
-function _validated_key_datum(v, col_name::String)
+# Rejecting the document at build with `float_join_key` is what §5.5.8 requires
+# of every evaluating binding. A COMPUTED key column never reaches here
+# (`_ComputedKeys`): it keys by exact binary64 equality whatever its values.
+function _validated_key_datum(v, col_name::String, pos = nothing)
     v === nothing && throw(
         TreeWalkError(
             "E_TREEWALK_JOIN_NULL_KEY",
@@ -221,8 +220,10 @@ function _validated_key_datum(v, col_name::String)
     elseif v isa AbstractFloat
         (isfinite(v) && v == round(v)) || throw(
             TreeWalkError(
-                "E_TREEWALK_JOIN_FLOAT_KEY",
-                "non-integral value $(repr(v)) in join key column '$col_name': a " *
+                ERROR_CODES.FLOAT_JOIN_KEY,
+                "float_join_key: value $(repr(v)) in join key column '$col_name'" *
+                    (pos === nothing ? "" : " at position $pos") *
+                    " is not a finite integer: a " *
                     "float-stored key column is admissible ONLY where every value is " *
                     "exactly integral (an integer ID column) — float equality is not " *
                     "portable across bindings (CONFORMANCE_SPEC §5.5.8 / §5.5.1 rule 1)"

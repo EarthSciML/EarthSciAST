@@ -177,6 +177,8 @@ mod inverse_trig_conformance;
 mod join_contracted_gate_propagation;
 #[path = "join_gate_cache_budget.rs"]
 mod join_gate_cache_budget;
+#[path = "join_keys_conformance.rs"]
+mod join_keys_conformance;
 #[path = "join_namespacing.rs"]
 mod join_namespacing;
 #[path = "join_on_conjunctive_gate.rs"]

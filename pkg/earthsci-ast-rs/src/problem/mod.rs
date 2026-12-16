@@ -33,7 +33,7 @@
 //! [`init`], [`step`] and [`solve_to_completion`] need it. `diffsol` is behind
 //! that feature and is not an unconditional dependency.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -1570,7 +1570,13 @@ fn build_problem(
     // every operation having rounded. Each is rounded to the precision of the
     // variable it binds: an override that spared a key column on the provider
     // path but not on the host-supplied one would be no exemption at all.
+    let mut _key_columns_guard = None;
     if prec.is_f32() || precision::has_variable_overrides() {
+        // A binary32 key whose values binary32 cannot hold is refused before
+        // anything rounds it (esm-spec §11.3.3 P8): narrowing would merge
+        // distinct keys silently. Checked here, on the raw host values.
+        let keys = refuse_insufficient_keys(&opts, owned_file.as_ref(), owned_json.as_ref())?;
+        _key_columns_guard = Some(precision::enter_key_columns(keys));
         for (k, v) in opts.p.iter_mut() {
             *v = precision::of_variable(k).round(*v);
         }
@@ -2132,6 +2138,61 @@ fn build_problem(
         strip_source: None,
     };
     Ok(prob)
+}
+
+/// Refuse a binary32 equality or join key whose build-time values binary32
+/// cannot all represent (esm-spec §11.3.3 P8, `key_precision_insufficient`),
+/// and return the binary32 key variables, for the check on source data as it
+/// is rounded on ingress.
+///
+/// Runs on the RAW host values, before ingress rounds them. A raw-JSON input
+/// has no typed form yet, so it is loaded here for the walk; one that does not
+/// load is left to the load stage, which reports why.
+fn refuse_insufficient_keys(
+    opts: &ProblemOptions,
+    file: Option<&EsmFile>,
+    raw: Option<&JsonValue>,
+) -> Result<HashSet<String>, SimulateError> {
+    let loaded;
+    let file = match (file, raw) {
+        (Some(f), _) => f,
+        (None, Some(raw)) => {
+            let load_opts = crate::parse::LoadOptions {
+                base_path: opts.base_path.clone(),
+                metaparameters: opts.metaparameters.clone(),
+            };
+            match crate::parse::load_document_with_options(raw, &load_opts) {
+                Ok(f) => {
+                    loaded = f;
+                    &loaded
+                }
+                Err(_) => return Ok(HashSet::new()),
+            }
+        }
+        (None, None) => return Ok(HashSet::new()),
+    };
+    // A host value is read under the name it was supplied as: the variable's
+    // full name, or its name inside the model.
+    let host = |name: &str| -> Option<Vec<f64>> {
+        let local = name.split_once('.').map(|(_, rest)| rest);
+        let pick = |n: &str| -> Option<Vec<f64>> {
+            if let Some(v) = opts.p.get(n) {
+                return Some(vec![*v]);
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(a) = opts.const_arrays.get(n) {
+                return Some(a.iter().copied().collect());
+            }
+            None
+        };
+        pick(name).or_else(|| local.and_then(pick))
+    };
+    crate::precision_infer::insufficient_keys(file, host).map_err(|site| {
+        SimulateError::Compile(crate::compile_error::CompileError::coded_build_err(
+            crate::diagnostic::codes::KEY_PRECISION_INSUFFICIENT,
+            site.message,
+        ))
+    })
 }
 
 /// Read `domain.element_type` off whichever form of the input the caller gave

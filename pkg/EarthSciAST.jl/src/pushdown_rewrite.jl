@@ -1287,16 +1287,16 @@ function _pd_refuse_ungatherable(
     )
     isempty(bad) && return nothing
     detail = join(("'$(F)' at [$(bad[F])]" for F in sort(collect(keys(bad)))), "; ")
-    error(
-        "projection-pushdown desugar: the binning aggregate reads a cell-axis " *
-            "array at a COMPUTED cell position ($(detail)). The rewrite re-points the " *
-            "reduction onto the derived support set '$(setname)', which renumbers " *
-            "'$(C)' — support position i is grid cell member_factor[i], and no " *
-            "arithmetic on i survives that renumbering. A gather can carry `F[c]`, " *
-            "and `F[c, …]`, but not `F[f(c)]`. Index the array with the bare cell " *
-            "symbol, or move the value off the '$(C)' axis (declare it over the axis " *
-            "it is really indexed by, so it stays full-grid and is left alone)."
-    )
+    code = ERROR_CODES.PUSHDOWN_COMPUTED_CELL_POSITION
+    msg = "$(code): projection-pushdown desugar: the binning aggregate reads a cell-axis " *
+        "array at a COMPUTED cell position ($(detail)). The rewrite re-points the " *
+        "reduction onto the derived support set '$(setname)', which renumbers " *
+        "'$(C)' — support position i is grid cell member_factor[i], and no " *
+        "arithmetic on i survives that renumbering. A gather can carry `F[c]`, " *
+        "and `F[c, …]`, but not `F[f(c)]`. Index the array with the bare cell " *
+        "symbol, or move the value off the '$(C)' axis (declare it over the axis " *
+        "it is really indexed by, so it stays full-grid and is left alone)."
+    throw(RefreshError(msg, code))
 end
 
 # The names the rewrite generates for cell set `C`.

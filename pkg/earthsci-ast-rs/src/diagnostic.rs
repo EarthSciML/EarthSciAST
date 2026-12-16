@@ -444,6 +444,16 @@ diagnostic_code_registry! {
     PRECISION_CHOICE_CONFLICT = "precision_choice_conflict";
     /// A variable without declared precision is used as a key (§11.3.3 P8).
     KEY_PRECISION_UNSPECIFIED = "key_precision_unspecified";
+    /// A binary32 key whose build-time values binary32 cannot all represent
+    /// (§11.3.3 P8): refused at build, naming the variable and the value.
+    KEY_PRECISION_INSUFFICIENT = "key_precision_insufficient";
+    /// A declared data column used as a `join.on` key holds a value that is not
+    /// a finite integer (CONFORMANCE_SPEC §5.5.8): refused at build.
+    FLOAT_JOIN_KEY = "float_join_key";
+    /// The projection-pushdown desugar met a cell-axis array read at a computed
+    /// cell position, which the compact derived axis cannot re-point
+    /// (CONFORMANCE_SPEC §5.5.7).
+    PUSHDOWN_COMPUTED_CELL_POSITION = "pushdown_computed_cell_position";
     /// A definition's parameter its body never names (esm-spec §9.6.1): a
     /// validation warning, never an error.
     OPERATOR_PARAM_UNREAD = "operator_param_unread";
@@ -931,6 +941,7 @@ mod error_code_tests {
             "factor_with_expression_transform",
             "faq_bare_array_operand",
             "faq_version_too_old",
+            "float_join_key",
             "ic_in_reaction_system",
             "ic_invalid_argument",
             "ic_system_unbalanced",
@@ -942,6 +953,7 @@ mod error_code_tests {
             "join_side_ambiguous",
             "join_syms_unknown_symbol",
             "kernel_output_unresolved",
+            "key_precision_insufficient",
             "key_precision_unspecified",
             "lift_over_invalid",
             "lift_over_unsupported",
@@ -983,6 +995,7 @@ mod error_code_tests {
             "operator_version_too_old",
             "parse_error",
             "precision_choice_conflict",
+            "pushdown_computed_cell_position",
             "ragged_values_not_gathered",
             "range_box_invalid",
             "range_global_locality",

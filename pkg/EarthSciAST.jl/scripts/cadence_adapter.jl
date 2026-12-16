@@ -198,6 +198,7 @@ module CadenceConformanceAdapter
     canonical_serialize(x::Integer) = string(x)
     canonical_serialize(v::AbstractVector) = "[" * join((canonical_serialize(e) for e in v), ",") * "]"
     canonical_serialize(t::Tuple) = "[" * join((canonical_serialize(e) for e in t), ",") * "]"
+    canonical_serialize(x::AbstractFloat) = repr(Float64(x))
 
     fold_to_zero_based(arr) = [[x - 1 for x in row] for row in arr]
     fold_identity(arr) = arr
@@ -212,6 +213,32 @@ module CadenceConformanceAdapter
             push!(pairs, mode == "undirected" && hi < lo ? (hi, lo) : (lo, hi))
         end
         return distinct(pairs)
+    end
+
+    """`exp` of each element. Not correctly rounded, so the golden carries a
+    `tolerance` and the buffer is compared by [`fold_buffer_matches`](@ref)
+    (§5.7.7(c))."""
+    fold_exp(arr) = [exp(Float64(x)) for x in arr]
+
+    _within(got::AbstractVector, want::AbstractVector, rtol, atol) =
+        length(got) == length(want) && all(_within(g, w, rtol, atol) for (g, w) in zip(got, want))
+    _within(got::Real, want::Real, rtol, atol) = abs(got - want) <= atol + rtol * abs(want)
+    _within(got, want, rtol, atol) = false
+
+    """
+        fold_buffer_matches(serialized, spec) -> Bool
+
+    A folded buffer's byte form against its golden entry: byte for byte, unless
+    the entry carries a `tolerance` (`rtol`, `atol`); then both parse to the
+    same nesting with every number within `atol + rtol * |golden|` (§5.7.7(c)).
+    """
+    function fold_buffer_matches(serialized::AbstractString, spec)
+        tol = get(spec, "tolerance", nothing)
+        tol === nothing && return serialized == spec["serialized"]
+        return _within(
+            JSON3.read(serialized), JSON3.read(spec["serialized"]),
+            Float64(get(tol, "rtol", 0.0)), Float64(get(tol, "atol", 0.0))
+        )
     end
 
     """Dense 0-based ids over the enumerated edge set."""
@@ -233,6 +260,7 @@ module CadenceConformanceAdapter
         kind == "edge_enumeration" &&
             return fold_edge_enumeration(inputs["face_lo"], inputs["face_hi"], mode)
         kind == "rank" && return fold_rank(inputs["face_lo"], inputs["face_hi"], mode)
+        kind == "exp" && return fold_exp(inputs[get(spec, "array", label)])
         return error("buffer $(repr(label)): unknown fold kind $(repr(kind))")
     end
 

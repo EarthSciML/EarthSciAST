@@ -688,6 +688,55 @@ pub fn canonical_serialize(value: &Value) -> String {
     serde_json::to_string(value).expect("serialising a JSON value never fails")
 }
 
+/// `exp` of every element of a 1-D numeric array. `exp` is not correctly
+/// rounded, so the bytes may differ by an ulp across bindings and the golden
+/// carries a `tolerance` ([`fold_buffer_matches`], §5.7.7(c)).
+fn fold_exp(arr: &Value) -> Result<Value, CadenceError> {
+    arr.as_array()
+        .ok_or_else(|| err("exp: expected a 1-D array"))?
+        .iter()
+        .map(|x| {
+            let v = x.as_f64().ok_or_else(|| err("exp: expected numbers"))?;
+            serde_json::Number::from_f64(v.exp())
+                .map(Value::Number)
+                .ok_or_else(|| err(format!("exp: exp({v}) is not finite")))
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map(Value::Array)
+}
+
+/// Does a folded buffer's byte form match its golden entry `spec`? Byte for
+/// byte, unless the entry carries a `tolerance` (`rtol`, `atol`): then both
+/// parse to the same nesting with every number within `atol + rtol * |golden|`
+/// (CONFORMANCE_SPEC §5.7.7(c)).
+#[must_use]
+pub fn fold_buffer_matches(serialized: &str, spec: &Value) -> bool {
+    fn within(got: &Value, want: &Value, rtol: f64, atol: f64) -> bool {
+        match (got, want) {
+            (Value::Array(g), Value::Array(w)) => {
+                g.len() == w.len() && g.iter().zip(w).all(|(g, w)| within(g, w, rtol, atol))
+            }
+            (Value::Number(g), Value::Number(w)) => match (g.as_f64(), w.as_f64()) {
+                (Some(g), Some(w)) => (g - w).abs() <= atol + rtol * w.abs(),
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+    let golden = spec["serialized"].as_str().unwrap_or_default();
+    let Some(tol) = spec.get("tolerance") else {
+        return serialized == golden;
+    };
+    let (Ok(got), Ok(want)) = (
+        serde_json::from_str::<Value>(serialized),
+        serde_json::from_str::<Value>(golden),
+    ) else {
+        return false;
+    };
+    let bound = |k: &str| tol.get(k).and_then(Value::as_f64).unwrap_or(0.0);
+    within(&got, &want, bound("rtol"), bound("atol"))
+}
+
 /// Subtract 1 from every component of a 2-D integer array (a 1-based neighbour
 /// index table folded to the 0-based array backend).
 fn fold_to_zero_based(arr: &Value) -> Result<Value, CadenceError> {
@@ -791,6 +840,7 @@ pub fn compute_fold(label: &str, spec: &Value, inputs: &Value) -> Result<String,
             let ids: Vec<Value> = (0..distinct(&keys).len() as i64).map(Value::from).collect();
             Ok(canonical_serialize(&Value::Array(ids)))
         }
+        "exp" => Ok(canonical_serialize(&fold_exp(input(array_name)?)?)),
         other => Err(err(format!(
             "buffer {label:?}: unknown fold kind {other:?}"
         ))),

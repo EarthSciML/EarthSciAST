@@ -39,7 +39,7 @@
 use super::*;
 use crate::broad_phase::OverlapIndex;
 use crate::simulate_array::eval::{
-    EqSides, data_key_values, folds_from_the_top, narrow_reach, reach_of,
+    EqSides, data_key_values, float_declared_key, folds_from_the_top, narrow_reach, reach_of,
 };
 use crate::simulate_array::gate_walk::{GatePlan, TupleSink};
 use crate::types::JoinClause;
@@ -1445,6 +1445,13 @@ impl TapeBuilder<'_> {
                         })?;
                         if shape.len() != 1 {
                             bail_tape!("aggregate: join key column `{name}` is not a 1-D column");
+                        }
+                        // A declared data column (a const-array factor) must
+                        // hold integer IDs (CONFORMANCE_SPEC §5.5.8).
+                        if self.const_arrays.is_const(name) {
+                            float_declared_key(name, values.iter().copied()).map_err(|m| {
+                                Bail::coded(crate::diagnostic::codes::FLOAT_JOIN_KEY, m)
+                            })?;
                         }
                         if exact_ints {
                             let Some(col) = data_key_values(values.len(), values.iter().copied())

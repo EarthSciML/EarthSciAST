@@ -37,7 +37,7 @@ _deep_eq(a, b) = isequal(a, b)
         input_path = joinpath(_TESTS_DIR, String(fixture["input"]))
         # A fixture either carries a rewrite `golden` (the pattern fires) or
         # declares `fires: false` and pins the residual `diagnostics` instead.
-        fires = get(fixture, "fires", true) !== false
+        fires = get(fixture, "fires", true) !== false && !haskey(fixture, "error")
         golden_path = fires ? joinpath(_TESTS_DIR, String(fixture["golden"])) : ""
         dg = get(fixture, "diagnostics", nothing)
         diag_path = dg === nothing ? nothing : joinpath(_TESTS_DIR, String(dg))
@@ -50,6 +50,23 @@ _deep_eq(a, b) = isequal(a, b)
             input = EA._wire_old_spellings(JSON.parsefile(input_path))
             pristine = EA._wire_old_spellings(JSON.parsefile(input_path))
 
+            if haskey(fixture, "error")
+                # A refusal fixture: the rewrite raises under the manifest's
+                # code and names the offending array (CONFORMANCE_SPEC §5.5.7).
+                err = try
+                    mn === nothing ? EA.desugar_pushdown(input) :
+                        EA.desugar_pushdown(input; model_name = String(mn))
+                    nothing
+                catch e
+                    e
+                end
+                @test err !== nothing
+                msg = err === nothing ? "" : sprint(showerror, err)
+                @test occursin(String(fixture["error"]), msg)
+                @test occursin(String(fixture["names"]), msg)
+                @test _deep_eq(input, pristine)
+                continue
+            end
             rewritten = mn === nothing ? EA.desugar_pushdown(input) :
                 EA.desugar_pushdown(input; model_name = String(mn))
             if fires

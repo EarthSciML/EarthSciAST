@@ -62,12 +62,13 @@ end
         @test r.hot_tree_empty == fx["hot_tree_empty"]
         @test r.event_handler_empty == fx["event_handler_empty"]
 
-        # (c) CONST-folded buffers serialize byte for byte to the golden.
+        # (c) CONST-folded buffers serialize byte for byte to the golden, or within
+        # the entry's `tolerance`.
         cf = get(fx, "const_fold", Dict{String, Any}())
         inputs = get(cf, "inputs", Dict{String, Any}())
         for (label, spec) in get(cf, "expected", Dict{String, Any}())
             bytes = Pass.canonical_serialize(Pass.compute_fold(label, spec, inputs))
-            @test bytes == spec["serialized"]
+            @test Pass.fold_buffer_matches(bytes, spec)
         end
 
         # (d) the guards hold on a valid fixture (no false positives).

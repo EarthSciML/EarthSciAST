@@ -52,6 +52,7 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 import sys
 from pathlib import Path
 from typing import Any
@@ -445,6 +446,39 @@ def fold_rank(seq: list) -> list:
     return list(range(len(seq)))
 
 
+def fold_exp(arr: list) -> list:
+    """`exp` of each element: not correctly rounded, so the golden carries a
+    `tolerance` and the buffer is compared numerically (§5.7.7(c))."""
+    return [math.exp(x) for x in arr]
+
+
+def _within(got: Any, want: Any, rtol: float, atol: float) -> bool:
+    if isinstance(want, list):
+        return (
+            isinstance(got, list)
+            and len(got) == len(want)
+            and all(_within(g, w, rtol, atol) for g, w in zip(got, want))
+        )
+    return not isinstance(got, list) and abs(got - want) <= atol + rtol * abs(want)
+
+
+def buffer_matches(serialized: Any, spec: dict) -> bool:
+    """A folded buffer against its golden entry: byte for byte, or, when the
+    entry carries a `tolerance` (`rtol`, `atol`), number by number within
+    `atol + rtol * |golden|` over the same nesting (§5.7.7(c))."""
+    tol = spec.get("tolerance")
+    if tol is None:
+        return serialized == spec["serialized"]
+    if not isinstance(serialized, str):
+        return False
+    return _within(
+        json.loads(serialized),
+        json.loads(spec["serialized"]),
+        tol.get("rtol", 0.0),
+        tol.get("atol", 0.0),
+    )
+
+
 def compute_fold(label: str, spec: dict, inputs: dict) -> list:
     kind = spec.get("fold")
     if kind == "to_zero_based":
@@ -460,6 +494,8 @@ def compute_fold(label: str, spec: dict, inputs: dict) -> list:
             inputs["face_lo"], inputs["face_hi"], inputs.get("skolem", "undirected")
         )
         return fold_rank(edges)
+    if kind == "exp":
+        return fold_exp(inputs[spec.get("array", label)])
     raise CadenceError(f"buffer {label!r}: unknown fold kind {kind!r}")
 
 
@@ -510,8 +546,8 @@ def model_nodes(model: dict):
 
 def compare_to_golden(fx: dict, produced: dict) -> dict:
     """Compare one producer's partition output for one fixture to the golden:
-    class summary, materialization-point threshold multiset, and byte-identical
-    CONST-folded buffers."""
+    class summary, materialization-point threshold multiset, and CONST-folded
+    buffers (byte-identical, or within the entry's `tolerance`)."""
     problems: list = []
     if produced.get("class_summary") != fx["class_summary"]:
         problems.append(
@@ -525,7 +561,7 @@ def compare_to_golden(fx: dict, produced: dict) -> dict:
     exp = (fx.get("const_fold") or {}).get("expected", {})
     got_buffers = produced.get("const_fold_buffers", {})
     for label, spec in exp.items():
-        if got_buffers.get(label) != spec["serialized"]:
+        if not buffer_matches(got_buffers.get(label), spec):
             problems.append(
                 f"CONST-folded buffer {label!r} differs:\n"
                 f"    golden={spec['serialized']!r}\n    got   ={got_buffers.get(label)!r}"
@@ -649,13 +685,13 @@ def self_test(manifest_path: Path) -> int:
                 rc = 1
                 _eprint(f"self-test FAIL [{fx['id']}/fold:{label}]: {e}")
                 continue
-            if serialized != spec["serialized"]:
+            if not buffer_matches(serialized, spec):
                 rc = 1
                 _eprint(
-                    f"self-test FAIL [{fx['id']}/fold:{label}]: byte mismatch\n"
+                    f"self-test FAIL [{fx['id']}/fold:{label}]: buffer mismatch\n"
                     f"    golden={spec['serialized']!r}\n    got   ={serialized!r}"
                 )
-            elif value != spec.get("value", value):
+            elif "tolerance" not in spec and value != spec.get("value", value):
                 rc = 1
                 _eprint(f"self-test FAIL [{fx['id']}/fold:{label}]: value mismatch")
             else:

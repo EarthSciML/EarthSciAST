@@ -206,6 +206,56 @@ fn an_unaddressable_index_set_is_named() {
 // assertion cannot see this class of corruption at all.
 // ---------------------------------------------------------------------------
 
+/// The messages of every result of `name` under `compiler`, joined.
+fn messages(name: &str, compiler: earthsci_ast::Compiler) -> String {
+    let results = run_with(name, compiler);
+    assert!(
+        !results.is_empty(),
+        "{name}: the document must report a failure"
+    );
+    assert!(
+        results.iter().all(|r| !r.passed && r.actual.is_none()),
+        "{name}: must be refused, not answered: {results:?}"
+    );
+    results
+        .iter()
+        .map(|r| r.message.clone())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// A binary32 key whose values binary32 cannot represent is refused at build,
+/// naming the key (esm-spec §11.3.3 P8). Narrowing it would round 2265007010
+/// and 2265007015 to the same 2265007104 and make the `==` over them true.
+#[test]
+fn a_key_binary32_cannot_represent_is_refused() {
+    assert_eq!(2_265_007_010.0_f64 as f32, 2_265_007_015.0_f64 as f32);
+    for compiler in [
+        earthsci_ast::Compiler::Interpreter,
+        earthsci_ast::Compiler::Native,
+    ] {
+        let msg = messages("f32_key_not_representable.esm", compiler);
+        assert!(msg.contains("key_precision_insufficient"), "{msg}");
+        assert!(msg.contains("sccA") && msg.contains("2265007010"), "{msg}");
+    }
+}
+
+/// A flat-offset subscript over small index sets can still reach past 2^24:
+/// `layer * 200000 + c` over 1..100 x 1..200000 reaches 20 200 000. It is
+/// refused naming the expression (CONFORMANCE_SPEC §5.18.1), though every
+/// index set passes the extent check.
+#[test]
+fn a_subscript_whose_range_passes_two_to_the_24_is_refused() {
+    for compiler in [
+        earthsci_ast::Compiler::Interpreter,
+        earthsci_ast::Compiler::Native,
+    ] {
+        let msg = messages("f32_flat_offset_subscript.esm", compiler);
+        assert!(msg.contains("float32_unsupported"), "{msg}");
+        assert!(msg.contains("200000"), "names the expression: {msg}");
+    }
+}
+
 /// One document, two element types: the quantities round per operation in
 /// binary32 while the keys stay exact through ingress, through
 /// `floor(scc/1000)*1000`, and through an equality that binary32 would make two
