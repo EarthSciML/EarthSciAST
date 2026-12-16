@@ -136,6 +136,8 @@ struct Survey {
     free: Vec<SlotId>,
     /// State variables the body reads, in first-read order.
     states: Vec<usize>,
+    /// Loads served by the packed forcing input, captured before the loop.
+    forcings: Vec<(u32, SlotId)>,
     /// The fault sites, in body order, and each one's position.
     sites: Vec<SiteKind>,
     site_at: HashMap<usize, usize>,
@@ -280,6 +282,7 @@ impl Emitter<'_> {
         let tables = prog.slot_tables();
         let n = prog.tables.slots.len();
         let mut body = vec![false; n];
+        let mut forcings = Vec::new();
         for pc in b0..b1 {
             let ins = &prog.instrs[pc];
             match ins {
@@ -295,6 +298,10 @@ impl Emitter<'_> {
                 | Instr::ScalarRead { .. }
                 | Instr::Fault { .. }
                 | Instr::JmpIfZero { .. } => {}
+                Instr::LoadForcing { forcing, out } => {
+                    forcings.push((*forcing, *out));
+                    continue;
+                }
                 Instr::Call { call, .. } => {
                     let spec = &prog.tables.calls[*call as usize];
                     if spec.arrays.contains(&SrcRef::Slot(sw.out)) {
@@ -331,6 +338,9 @@ impl Emitter<'_> {
         }
         let mut free: Vec<SlotId> = Vec::new();
         let mut seen = vec![false; n];
+        for &(_, out) in &forcings {
+            seen[out as usize] = true;
+        }
         let mut note = |s: SlotId, free: &mut Vec<SlotId>| {
             let u = s as usize;
             if s != sw.out && !sw.coords.contains(&s) && (!body[u] || self.hoisted[u]) && !seen[u] {
@@ -464,6 +474,7 @@ impl Emitter<'_> {
             body,
             free,
             states,
+            forcings,
             sites,
             site_at,
             n_subs,
@@ -654,6 +665,9 @@ impl Emitter<'_> {
                 ))
             })?);
         }
+        for &(forcing, out) in &survey.forcings {
+            init.push(self.forcing_at(forcing, out)?);
+        }
         let init_t = b.tuple(&init).map_err(&err)?;
         let carry_shape = init_t.shape().map_err(&err)?;
 
@@ -709,6 +723,9 @@ impl Emitter<'_> {
         let n_fixed_states = FIXED + survey.states.len();
         for (j, &s) in survey.free.iter().enumerate() {
             sub.slots[s as usize] = Some(el(n_fixed_states + j)?);
+        }
+        for (j, &(_, s)) in survey.forcings.iter().enumerate() {
+            sub.slots[s as usize] = Some(el(n_fixed_states + survey.free.len() + j)?);
         }
         let serr = err.clone();
         // The loop axes' coordinates, decoded from the counter.
@@ -1020,7 +1037,7 @@ impl Emitter<'_> {
     /// position after it.
     /// A function a sweep body calls is emitted over the lanes too, so it
     /// may hold only what a lane body lowers without a fault channel of its
-    /// own: elementwise scalar arithmetic, branches, element loads from its
+    /// own: elementwise scalar arithmetic, branches, gathers from its
     /// array arguments, and calls of the same kind.
     fn lane_callee_ok(&self, f: &TapeProgram, var: &str) -> R<()> {
         let tables = f.slot_tables();
@@ -1033,6 +1050,7 @@ impl Emitter<'_> {
                 | Instr::Copy { .. }
                 | Instr::Fill { .. }
                 | Instr::LoadElem { .. }
+                | Instr::IndexGather { .. }
                 | Instr::Count { .. }
                 | Instr::JmpIfZero { .. }
                 | Instr::Export { .. } => {}
@@ -1179,6 +1197,7 @@ impl Emitter<'_> {
         }
         match ins {
             Instr::ScalarRead { .. } => self.lane_read(pc)?,
+            Instr::LoadForcing { .. } => {} // Already captured from the packed input.
             Instr::Call { call, out } => {
                 let (call, out) = (*call, *out);
                 let v = self.lane_call(call)?;
@@ -1237,15 +1256,15 @@ impl Emitter<'_> {
         let pred = self.wrap(c.ne(&z), "recurrence sweep: cond != 0")?;
         let not_pred = self.wrap(pred.not(), "recurrence sweep: !cond")?;
         let tables = self.prog.slot_tables();
+        let lane = self.lane.as_ref().expect("in a recurrence body");
         let mut defined: Vec<SlotId> = Vec::new();
         for pc in t0..f1 {
             self.prog.instrs[pc].for_each_def(&tables, |s| {
-                if !defined.contains(&s) {
+                if lane.body[s as usize] && !defined.contains(&s) {
                     defined.push(s);
                 }
             });
         }
-        let lane = self.lane.as_ref().expect("in a recurrence body");
         let (mask0, known0) = (lane.mask.clone(), lane.known.clone());
         let before: Vec<Option<XlaOp>> = defined
             .iter()

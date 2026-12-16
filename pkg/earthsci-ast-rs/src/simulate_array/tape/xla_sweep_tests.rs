@@ -7,7 +7,8 @@
 use super::sweep_rows_tests::{c3, lane_doc, prev, r_at, three_axis_doc};
 use super::test_support::*;
 use crate::{
-    Compiler, ProblemOptions, RhsError, RhsProgram, esm_problem, rhs_program, rhs_program_compiled,
+    Compiler, ForcingSet, ProblemOptions, RhsError, RhsProgram, esm_problem, rhs_program,
+    rhs_program_compiled,
 };
 use serde_json::{Value, json};
 
@@ -46,6 +47,15 @@ fn programs(mut doc: Value) -> (RhsProgram, RhsProgram) {
 }
 
 fn eval(prog: &RhsProgram, state: &[f64], t: f64) -> Result<Vec<f64>, RhsError> {
+    eval_with_forcing(prog, state, t, &prog.default_forcing())
+}
+
+fn eval_with_forcing(
+    prog: &RhsProgram,
+    state: &[f64],
+    t: f64,
+    forcing: &ForcingSet,
+) -> Result<Vec<f64>, RhsError> {
     let mut dy = vec![0.0; state.len()];
     let params = prog
         .parameter_vector(&Default::default())
@@ -55,11 +65,108 @@ fn eval(prog: &RhsProgram, state: &[f64], t: f64) -> Result<Vec<f64>, RhsError> 
         &[],
         &params,
         t,
-        &prog.default_forcing(),
+        forcing,
         &mut dy,
         &mut prog.new_workspace(),
     )?;
     Ok(dy)
+}
+
+#[test]
+fn a_sweep_can_read_hoisted_scalars() {
+    if !available() {
+        return;
+    }
+    let body = op(
+        "+",
+        vec![
+            ix("u", vec![json!(1)]),
+            idx(c3(), &[op("+", vec![json!("t"), json!(1)])]),
+            op(
+                "ifelse",
+                vec![op("<=", vec![json!("j"), json!(1)]), json!(0), prev()],
+            ),
+        ],
+    );
+    let (native, xla) = programs(lane_doc(3, 4, body));
+    let state = [1.5, -2.0, 3.5];
+    assert_bits_eq(
+        &eval(&xla, &state, 0.0).unwrap(),
+        &eval(&native, &state, 0.0).unwrap(),
+        "hoisted reads of state and const arrays",
+    );
+    let want = eval(&native, &state, 3.0).unwrap_err().to_string();
+    assert!(want.contains("E_TREEWALK_CONSTARRAY_OOB"), "{want}");
+    assert_eq!(eval(&xla, &state, 3.0).unwrap_err().to_string(), want);
+}
+
+#[test]
+fn forcing_read_only_in_the_base_case() {
+    if !available() {
+        return;
+    }
+    let body = op(
+        "ifelse",
+        vec![
+            op("<=", vec![json!("j"), json!(1)]),
+            ix("surface", vec![json!("i")]),
+            op("+", vec![prev(), json!(0.5)]),
+        ],
+    );
+    let mut doc = lane_doc(3, 4, body);
+    doc["index_sets"] = json!({"i": {"kind": "interval", "size": 3}});
+    doc["data_sources"] = json!({
+        "met": {"kind": "grid", "source": {"url_template": "file:///met.nc"}}
+    });
+    doc["models"]["M"]["variables"]["surface"] = json!({
+        "type": "parameter", "shape": ["i"], "units": "1", "default": 0.0,
+        "update": {"kind": "data", "source": "met", "from": {"file_variable": "surface"}}
+    });
+    let (native, xla) = programs(doc);
+    let state = [0.0; 3];
+    for values in [[0.5, -4.5, 16.5], [8.5, 14.5, -1.5]] {
+        let run = |p: &RhsProgram| {
+            assert_eq!(p.forcing_slots().len(), 1);
+            let forcing = p.default_forcing().replace(0, values.into()).unwrap();
+            eval_with_forcing(p, &state, 0.0, &forcing).unwrap()
+        };
+        assert_bits_eq(&run(&xla), &run(&native), "guarded forcing read");
+    }
+}
+
+#[test]
+fn scalar_callee_gathers_at_a_sweep_coordinate() {
+    if !available() {
+        return;
+    }
+    let body = |sample| {
+        op(
+            "+",
+            vec![
+                sample,
+                op(
+                    "ifelse",
+                    vec![op("<=", vec![json!("j"), json!(1)]), json!(0), prev()],
+                ),
+            ],
+        )
+    };
+    // The lane-dependent subscript includes fractional and out-of-range reads.
+    let level = op("-", vec![op("+", vec![json!("i"), json!("j")]), json!(2.5)]);
+    let (native, inline) = programs(lane_doc(3, 4, body(ix("u", vec![level.clone()]))));
+    let mut doc = lane_doc(
+        3,
+        4,
+        body(apply("sample", json!({"field": "u", "level": level}))),
+    );
+    doc["models"]["M"]["operators"] = json!({
+        "sample": {"params": ["field", "level"], "body": ix("field", vec![json!("level")])}
+    });
+    let (_, xla) = programs(doc);
+    let state = [1.5, -2.0, 3.5];
+    let want = eval(&native, &state, 0.0).unwrap();
+    assert_bits_eq(&eval(&inline, &state, 0.0).unwrap(), &want, "inline gather");
+    assert_bits_eq(&eval(&xla, &state, 0.0).unwrap(), &want, "callee gather");
 }
 
 /// What [`agree`] saw.

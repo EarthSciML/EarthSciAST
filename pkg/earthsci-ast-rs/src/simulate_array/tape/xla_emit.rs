@@ -540,8 +540,10 @@ impl FragmentCheck {
                     .map_err(|e| XlaEmitError::new("<check>", format!("{e}"))),
             );
         }
-        let FaultCheckKind::Gather(spec) = &self.check.what else {
-            return None;
+        let (kind, shape) = match &self.check.what {
+            FaultCheckKind::Gather(spec) => (&spec.kind, spec.src_shape.as_slice()),
+            FaultCheckKind::ScalarRead { spec, shape } => (&spec.kind, shape.as_slice()),
+            _ => return None,
         };
         let err = |e: xla::Error| XlaEmitError::new("<check>", format!("{e}"));
         Some((|| {
@@ -554,11 +556,11 @@ impl FragmentCheck {
                 .c0(0i32)
                 .and_then(|x| x.convert(PrimitiveType::Pred))
                 .map_err(err)?;
-            let ScalarReadKind::ConstArray { policy, .. } = &spec.kind else {
+            let ScalarReadKind::ConstArray { policy, .. } = kind else {
                 // Out of range reads the zero ghost: never a fault.
                 return Ok(any);
             };
-            for (d, &n) in spec.src_shape.iter().enumerate() {
+            for (d, &n) in shape.iter().enumerate() {
                 let resolves = matches!(policy[d], BoundaryKind::Periodic | BoundaryKind::Clamp);
                 if resolves && n >= 1 {
                     continue;
@@ -1030,24 +1032,31 @@ impl RuntimeCheck {
                 sweep::SweepFault::Plain(msg) => CheckLatch::Plain(msg),
                 sweep::SweepFault::Runtime(msg) => CheckLatch::Runtime(msg),
             }),
-            _ => self.first_fault(out).map(CheckLatch::Ordered),
+            FaultCheckKind::ScalarRead { spec, shape } => {
+                let raw: Vec<_> = out.iter().map(|&v| subscript_of(v)).collect();
+                match spec.resolve(&raw, shape, &[], &[]) {
+                    ScalarReadAt::Fault(msg) => Some(CheckLatch::Plain(msg)),
+                    _ => None,
+                }
+            }
+            _ => self.ordered_fault(out).map(CheckLatch::Ordered),
         }
     }
 
     /// The fault the tape would latch first among the values `out` (this
-    /// check's slice of the output), with its position in evaluation order;
-    /// a recurrence sweep's fault, which may carry no position, as its rule
-    /// ordinal `u32::MAX` and an empty key ([`Self::latch_of`] keeps them
-    /// apart).
+    /// check's slice of the output), with its position in evaluation order.
+    /// Faults without a position carry rule ordinal `u32::MAX` and an empty
+    /// key. [`Self::latch_of`] preserves their latch kind.
     pub(crate) fn first_fault(&self, out: &[f64]) -> Option<CheckedFault> {
-        if let FaultCheckKind::Sweep(_) = &self.what {
-            return self.latch_of(out).map(|l| match l {
-                CheckLatch::Ordered(f) => f,
-                CheckLatch::Plain(msg) | CheckLatch::Runtime(msg) => {
-                    (u32::MAX, FaultOrderKey::new(), msg)
-                }
-            });
-        }
+        self.latch_of(out).map(|l| match l {
+            CheckLatch::Ordered(f) => f,
+            CheckLatch::Plain(msg) | CheckLatch::Runtime(msg) => {
+                (u32::MAX, FaultOrderKey::new(), msg)
+            }
+        })
+    }
+
+    fn ordered_fault(&self, out: &[f64]) -> Option<CheckedFault> {
         let mut vals: Vec<&[f64]> = Vec::with_capacity(self.lens.len());
         let mut at = 0;
         for &n in &self.lens {
@@ -1075,7 +1084,9 @@ impl RuntimeCheck {
                     }
                 })
                 .map(|(key, msg)| (spec.rule, key, msg)),
-            FaultCheckKind::Sweep(_) => unreachable!("handled above"),
+            FaultCheckKind::Sweep(_) | FaultCheckKind::ScalarRead { .. } => {
+                unreachable!("handled by latch_of")
+            }
         }
     }
 }
@@ -1239,6 +1250,11 @@ enum FaultCheckKind {
     /// A faulting computed-subscript gather: `vals` are its subscripts over
     /// its box.
     Gather(Box<DataGatherSpec>),
+    /// A const-array read hoisted out of a sweep. Its subscripts are scalar.
+    ScalarRead {
+        spec: Box<ScalarReadSpec>,
+        shape: Vec<usize>,
+    },
     /// A [`Instr::FaultScan`]: `vals` are the values of `ops`, every operand
     /// its candidates read, resolved as [`FaultScanSpec::first`] reads them.
     Scan {
@@ -2080,6 +2096,23 @@ impl<'a> Emitter<'a> {
         }
     }
 
+    fn forcing_at(&self, forcing: u32, out: SlotId) -> R<XlaOp> {
+        let fr = &self.prog.forcings[forcing as usize];
+        let off = self.forcing_offsets[forcing as usize]
+            .ok_or_else(|| self.err("forcing load with no place in `f`"))?;
+        let n = super::exec::forcing_len(fr);
+        let f = self
+            .forcing_param
+            .as_ref()
+            .ok_or_else(|| self.err("forcing load in a program without `f`"))?;
+        let flat = self.wrap(
+            f.slice_in_dim(off as i64, (off + n) as i64, 1, 0),
+            "forcing: slice",
+        )?;
+        let d: Vec<i64> = self.out_dims(out).iter().map(|&x| x as i64).collect();
+        self.wrap(flat.reshape(&d), "forcing: reshape")
+    }
+
     /// The output box of a slot, as a `dims` slice (empty for a scalar).
     fn out_dims(&self, slot: SlotId) -> Vec<usize> {
         // A scalar a recurrence body defines is one value per lane.
@@ -2643,21 +2676,7 @@ impl<'a> Emitter<'a> {
                 self.define(*out, v);
             }
             Instr::LoadForcing { forcing, out } => {
-                let fr = &self.prog.forcings[*forcing as usize];
-                let off = self.forcing_offsets[*forcing as usize]
-                    .ok_or_else(|| self.err("forcing load with no place in `f`"))?;
-                let n = super::exec::forcing_len(fr);
-                let f = self
-                    .forcing_param
-                    .clone()
-                    .ok_or_else(|| self.err("forcing load in a program without `f`"))?;
-                let flat = self.wrap(
-                    f.slice_in_dim(off as i64, (off + n) as i64, 1, 0),
-                    "forcing: slice",
-                )?;
-                let dims = self.out_dims(*out);
-                let d: Vec<i64> = dims.iter().map(|&x| x as i64).collect();
-                let v = self.wrap(flat.reshape(&d), "forcing: reshape")?;
+                let v = self.forcing_at(*forcing, *out)?;
                 self.define(*out, v);
             }
             // `reverse` fixes a fold order, and XLA's `reduce` pins none (module
@@ -2857,7 +2876,7 @@ impl<'a> Emitter<'a> {
                 spec,
                 out,
             } => {
-                let v = self.emit_index_gather(src, idx, *spec)?;
+                let v = self.emit_index_gather(src, idx, *spec, *out)?;
                 self.define(*out, v);
             }
             Instr::Reshape { src, out } => {
@@ -2964,14 +2983,40 @@ impl<'a> Emitter<'a> {
                 let v = self.emit_data_gather(src, *spec, *out)?;
                 self.define(*out, v);
             }
-            Instr::ScalarRead { .. } => {
-                // Only a recurrence body holds one, and the sweep is refused
-                // before its body is reached; this arm keeps the refusal named
-                // should another construct start using it.
-                return Err(self.err(
-                    "a run-time-subscript read (`ScalarRead`) can raise a fail-closed \
-                     fault, which a compiled program cannot report",
-                ));
+            Instr::ScalarRead { src, spec, out } => {
+                let sp = &self.prog.tables.scalar_reads[*spec as usize];
+                if matches!(sp.kind, ScalarReadKind::SelfRead { .. }) {
+                    return Err(self.err("a causal `ScalarRead` outside its recurrence sweep"));
+                }
+                let s = self.src(src)?;
+                let shape = self.dims(&s)?;
+                let subs = sp
+                    .subs
+                    .iter()
+                    .map(|o| self.operand(o))
+                    .collect::<R<Vec<_>>>()?;
+                let (v, fault) = self.runtime_gather(&s, &shape, &subs, &sp.kind, &[])?;
+                if fault.is_some() {
+                    let Some(checks) = self
+                        .fault_checks
+                        .as_ref()
+                        .filter(|_| self.branch_depth == 0)
+                    else {
+                        return Err(self.err(
+                            "a run-time-subscript read (`ScalarRead`) can raise a \
+                            fail-closed fault, which a compiled program cannot report",
+                        ));
+                    };
+                    checks.borrow_mut().push(FaultCheck {
+                        rule: self.cur_rule.clone(),
+                        what: FaultCheckKind::ScalarRead {
+                            spec: Box::new(sp.clone()),
+                            shape,
+                        },
+                        vals: subs,
+                    });
+                }
+                self.define(*out, v);
             }
             Instr::Fused { .. } => {
                 return Err(self.err(
@@ -3301,7 +3346,7 @@ impl<'a> Emitter<'a> {
     /// an out-of-range position as the zero ghost), each output element's
     /// row-major source offset is built in `s64`, and one `take` over the
     /// flattened source reads them.
-    fn emit_index_gather(&self, src: &SrcRef, idx: &Operand, spec: u32) -> R<XlaOp> {
+    fn emit_index_gather(&self, src: &SrcRef, idx: &Operand, spec: u32, out: SlotId) -> R<XlaOp> {
         let spec = &self.prog.tables.index_gathers[spec as usize];
         let s = self.src(src)?;
         let have = self.dims(&s)?;
@@ -3311,7 +3356,14 @@ impl<'a> Emitter<'a> {
                 &spec.src_shape[..]
             )));
         }
-        let dims: Vec<usize> = spec.shape.to_vec();
+        // A scalar gather has only data and fixed axes. Inside a sweep
+        // callee its scalar subscript and result each have one value per lane.
+        let dims = self
+            .lane_dims_of(out)
+            .unwrap_or_else(|| spec.shape.to_vec());
+        if spec.src_shape.contains(&0) {
+            return self.zeros(&dims);
+        }
         let d64: Vec<i64> = dims.iter().map(|&x| x as i64).collect();
         let total: i64 = spec.src_shape.iter().product::<usize>() as i64;
         let flat = self.wrap(s.reshape(&[total]), "indexed gather: flatten source")?;
