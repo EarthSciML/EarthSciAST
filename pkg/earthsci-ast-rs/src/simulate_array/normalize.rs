@@ -122,6 +122,9 @@ pub(super) fn unqualify(model: &mut Model, local: &str) {
         .into_iter()
         .map(|(n, v)| (strip(&n).unwrap_or(n), v))
         .collect();
+    // The scope-aware rename rebuilds children before their parents. Intern
+    // its results so repeated subtrees stay shared through normalization.
+    let _intern = crate::intern::InternScope::new();
     let rename = |e: &crate::types::Expr| {
         crate::binders::rename_free_names_uncaptured(e, crate::binders::Binders::BODY, &strip)
     };
