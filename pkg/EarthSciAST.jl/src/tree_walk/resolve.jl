@@ -399,20 +399,14 @@ function _resolve_index_of_forcing(name::String, idx_args_expr::Vector{ASTExpr},
                 "but got $(length(idx_args_expr)) indices"
         )
     )
-    # A subscript a symbolic resolve keeps symbolic (a contraction's loop
-    # counter, `F[i]`) has no build-time value: the gather stays a read of
-    # the live buffer at an offset computed per call (`_LiveGatherRef`),
-    # with each constant subscript bounds-checked here as below. Only
-    # loop counters and literals, and live forcing reads at them
-    # (`_subscript_from_live_counters`), qualify; any other run-time
-    # subscript (one reading a state, a parameter or `t`) is refused below.
-    if _is_symbolic(rc) &&
-            _anyof(a -> _subscript_is_runtime(a, const_arrays), idx_args_expr) &&
-            all(
-            a -> !_subscript_is_runtime(a, const_arrays) ||
-                _subscript_from_live_counters(a, rc),
-            idx_args_expr
-        )
+    # A subscript with no build-time value — a loop counter a symbolic
+    # resolve keeps symbolic (`F[i]`), or a read of a state, an observed, a
+    # scalar parameter, `t` or another array (`F[k]`, `F[code[i]]`) — makes
+    # the gather a read of the live buffer at an offset computed per call
+    # (`_LiveGatherRef`), as a const array is read at a run-time subscript
+    # (`_resolve_const_array_gather`), with each constant subscript
+    # bounds-checked here as below.
+    if _anyof(a -> _subscript_is_runtime(a, const_arrays), idx_args_expr)
         sub_nodes = Vector{ASTExpr}(undef, length(idx_args_expr))
         for d in eachindex(idx_args_expr)
             a = idx_args_expr[d]

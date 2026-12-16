@@ -53,57 +53,6 @@ end
 _subscript_is_runtime(e::ASTExpr, const_arrays::AbstractDict) =
     _subscript_is_runtime(e, _EMPTY_BOUND_SYMS, const_arrays)
 
-# True iff a run-time subscript is built only from loop counters — a bound
-# output-index symbol of a symbolic resolve, or a contraction loop variable
-# (`__esm_lv_*`) — integer literals, `+ - *`, `max`/`min` (a clamp into a
-# source grid's bounds, `F[28 + max(j, 2)]`), and a quotient that is the DIRECT
-# operand of `floor` or `ceil`: what a gather can evaluate from the counters
-# alone (`_index_int`) and the walk can compile. (`mod` is no esm operator, so
-# the scalar compiler refuses it; admitting it here would refuse a subscript the
-# unrolled fold evaluates.) The rounded quotient is the cell-to-row
-# reindex a flattened loader field takes (`F[floor((c - 1) / NX) + 1, c - NX *
-# floor((c - 1) / NX)]`).
-#
-# Every intermediate must be an integer, because the traced evaluator works in
-# integers while the walk evaluates the subscript in floating point and rounds
-# once at the end. So a quotient anywhere else (`floor(2 * (k / 3))`,
-# `floor(k / 2 + k / 3)`, a bare `k / 2`) and a non-integer literal
-# (`floor(k * 0.5)`) are refused: the two evaluators would read different rows.
-# The quotient's own operands follow the same rule. A subscript that reads a
-# state, an observed, a parameter, `t` or an array is not one.
-_subscript_from_counters(e::VarExpr, bound_syms::Set{String}) =
-    e.name in bound_syms || startswith(e.name, _LOOPVAR_PREFIX)
-_subscript_from_counters(::IntExpr, ::Set{String}) = true
-_subscript_from_counters(e::NumExpr, ::Set{String}) = isinteger(e.value)
-function _subscript_from_counters(e::OpExpr, bound_syms::Set{String})
-    op = e.op
-    if op == "+" || op == "-" || op == "*" || op == "max" || op == "min"
-        return all(a -> _subscript_from_counters(a, bound_syms), e.args)
-    elseif (op == "floor" || op == "ceil") && length(e.args) == 1
-        q = e.args[1]
-        q isa OpExpr && q.op == "/" && length(q.args) == 2 &&
-            return all(a -> _subscript_from_counters(a, bound_syms), q.args)
-        return _subscript_from_counters(q, bound_syms)
-    end
-    return false
-end
-_subscript_from_counters(::ASTExpr, ::Set{String}) = false
-
-# A run-time subscript of a live forcing gather (`_resolve_index_of_forcing`):
-# one built from loop counters (`_subscript_from_counters`), or a read of a
-# live forcing buffer at such subscripts, which the gather evaluates per call
-# as a nested gather (`_index_int`). A lane program reads each lane's global
-# index along a lane set this way, `__lane_<set>[l]`, so it reads an array
-# parameter served from the forcing buffer at the lane's own cell. A
-# subscript that reads a state, an observed, a parameter or `t` is not one.
-function _subscript_from_live_counters(e::ASTExpr, rc)
-    _subscript_from_counters(e, rc.bound) && return true
-    (e isa OpExpr && e.op == "index" && length(e.args) >= 2) || return false
-    b = e.args[1]
-    (b isa VarExpr && haskey(rc.pgather, b.name)) || return false
-    return all(a -> _subscript_from_counters(a, rc.bound), @view e.args[2:end])
-end
-
 # ── Guarded out-of-range reads ───────────────────────────────────────────────
 # esm-spec evaluates `ifelse` lazily and `and` / `or` with short circuit, so a
 # const read out of range under a branch the cell does not take is no error

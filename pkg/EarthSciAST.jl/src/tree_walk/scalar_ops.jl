@@ -48,8 +48,7 @@ end
 # `_index_int` (a `_Node` subscript on the out-of-place path). They share this
 # table of operators with their arities and the integer meaning of each, so a
 # subscript reads the same element on every route. A registry operator keeps its
-# registry arity; `mod` has no registry row and is a subscript operator only
-# (the run-time gather path, `_subscript_from_counters`, does not admit it).
+# registry arity; `mod` has no registry row and is a subscript operator only.
 #
 # The rounding rules: `floor(a / b)` and `ceil(a / b)` round the EXACT quotient
 # (`fld`/`cld`), as the walker's floating-point value rounds; over an integer
