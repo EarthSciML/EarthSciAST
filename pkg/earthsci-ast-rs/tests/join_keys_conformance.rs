@@ -49,8 +49,7 @@ fn declared_same_row_join_key_is_checked() {
                 ..Default::default()
             },
         )
-        .err()
-        .expect("same-row key containing 2.5 must be refused");
+        .expect_err("same-row key containing 2.5 must be refused");
         let message = error.to_string();
         assert!(
             message.contains("float_join_key") && message.contains("tbl_key"),

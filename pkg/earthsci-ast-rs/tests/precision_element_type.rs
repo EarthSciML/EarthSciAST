@@ -286,8 +286,7 @@ fn fixed_provider_key_is_checked_before_rounding_without_build_pipeline() {
             ..Default::default()
         },
     )
-    .err()
-    .expect("the fixed provider's raw sample should be refused");
+    .expect_err("the fixed provider's raw sample should be refused");
     let message = error.to_string();
     assert!(
         message.contains("key_precision_insufficient") && message.contains("sccA"),
