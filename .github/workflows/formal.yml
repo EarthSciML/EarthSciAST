@@ -184,9 +184,8 @@ jobs:
         echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
 
     # The package checkouts (Mathlib and its dependencies) and the prebuilt
-    # Mathlib oleans that `cache get` unpacks into them. Keyed on the manifest,
-    # which pins every package revision; the model's own build output is not
-    # cached, so a stale olean can never stand in for a proof.
+    # Mathlib oleans that `cache get` unpacks into them. The manifest pins every
+    # package revision.
     - name: Cache Lake packages
       uses: actions/cache@v6
       with:
@@ -199,12 +198,37 @@ jobs:
       working-directory: formal
       run: lake exe cache get
 
+    # Reuse model artifacts from audited main builds with identical Lean
+    # inputs. Lake checks the restored build traces before the registry audit.
+    - name: Key Lean model build
+      id: lean-build-key
+      shell: bash
+      run: |
+        inputs=$(git ls-files --stage -- ':(glob)formal/**/*.lean' \
+          formal/lakefile.toml formal/lake-manifest.json formal/lean-toolchain \
+          | sha256sum | cut -d ' ' -f 1)
+        echo "key=lean-model-v1-$RUNNER_OS-$RUNNER_ARCH-$ImageOS-$inputs" >> "$GITHUB_OUTPUT"
+
+    - name: Restore Lean model build
+      id: lean-build-cache
+      uses: actions/cache/restore@v6
+      with:
+        path: formal/.lake/build
+        key: ${{ steps.lean-build-key.outputs.key }}
+
     - name: Build model
       working-directory: formal
       run: lake build
 
     - name: Audit registry against the build
       run: python3 scripts/formal-audit.py registry --lean
+
+    - name: Save Lean model build
+      if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.lean-build-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        path: formal/.lake/build
+        key: ${{ steps.lean-build-cache.outputs.cache-primary-key }}
 
     - name: Check exact reaction stoichiometry and conservation certificates
       run: |
@@ -322,23 +346,40 @@ jobs:
           ~/.julia/registries
           ~/.julia/compiled
           ~/.julia/scratchspaces
-        key: ${{ runner.os }}-formal-julia-v1-${{ steps.setup-julia.outputs.julia-version }}-${{ hashFiles('pkg/EarthSciAST.jl/Project.toml', 'pkg/EarthSciAST.jl/scripts/pde_sim_adapter/Project.toml') }}
+        key: ${{ runner.os }}-formal-julia-v2-${{ steps.setup-julia.outputs.julia-version }}-${{ hashFiles('pkg/EarthSciAST.jl/Project.toml', 'pkg/EarthSciAST.jl/scripts/pde_sim_adapter/Project.toml') }}
         restore-keys: |
-          ${{ runner.os }}-formal-julia-v1-${{ steps.setup-julia.outputs.julia-version }}-
+          ${{ runner.os }}-formal-julia-v2-${{ steps.setup-julia.outputs.julia-version }}-
 
     - name: Install Python differential dependencies
       run: python -m pip install './pkg/earthsci-ast-py[simulate]' hypothesis==6.170.17
 
     - name: Instantiate Julia differential environment
       run: |
-        JULIA_PKG_PRECOMPILE_AUTO=0 julia --project=pkg/EarthSciAST.jl/scripts/pde_sim_adapter -e '
+        project="$RUNNER_TEMP/formal-difftest-julia"
+        mkdir -p "$project"
+        cp pkg/EarthSciAST.jl/scripts/pde_sim_adapter/Project.toml "$project/"
+        # The static probes compile native code on demand. Disable example
+        # workloads in this temporary project.
+        cat >> "$project/Project.toml" <<'EOF'
+
+        [extras]
+        PrecompileTools = "aea7be01-6a6a-4083-8856-8a6e6704d82a"
+
+        [preferences.PrecompileTools]
+        precompile_workloads = false
+        EOF
+        JULIA_PKG_PRECOMPILE_AUTO=0 julia --project="$project" -e '
           using Pkg
-          Pkg.develop(path="pkg/EarthSciAST.jl")
+          Pkg.develop(path=abspath("pkg/EarthSciAST.jl"))
           Pkg.precompile()'
+        echo "JULIA_PROJECT=$project" >> "$GITHUB_ENV"
 
     - name: Build Rust differential adapter
       run: |
+        # Use cheaper code generation for the binding's small static probes.
+        # Keep dependency settings aligned with the shared compiler cache.
         cargo build --locked --manifest-path pkg/earthsci-ast-rs/Cargo.toml \
+          --config 'profile.dev.package.earthsci-ast.opt-level=0' \
           --features conformance-adapters --bin earthsci-inline-tests-adapter-rust
         sccache --show-stats
 
@@ -354,7 +395,7 @@ jobs:
           shaped_cases=700
         fi
         adapters=(
-          --adapter 'julia=julia --project=pkg/EarthSciAST.jl/scripts/pde_sim_adapter scripts/difftest/scalar_julia.jl'
+          --adapter 'julia=julia scripts/difftest/scalar_julia.jl'
           --adapter 'rust=pkg/earthsci-ast-rs/target/debug/earthsci-inline-tests-adapter-rust --jsonl'
         )
         # Every recorded disagreement replays against all participants first.
@@ -362,9 +403,8 @@ jobs:
         for fixture in tests/differential/*/*.esm; do
           replays+=(--fixture "$fixture")
         done
-        python scripts/difftest/scalar.py --timeout 300 "${adapters[@]}" "${replays[@]}"
-        python scripts/difftest/scalar.py --seed "$seed" --cases "$scalar_cases" --timeout 300 "${adapters[@]}"
-        python scripts/difftest/scalar.py --shaped --seed "$seed" --cases "$shaped_cases" --timeout 300 "${adapters[@]}"
+        python scripts/difftest/scalar.py --seed "$seed" --cases "$scalar_cases" \
+          --shaped-cases "$shaped_cases" --timeout 300 "${adapters[@]}" "${replays[@]}"
 
     - uses: actions/upload-artifact@v7
       if: failure() && hashFiles('conformance-results/scalar-difftest.esm') != ''

@@ -221,6 +221,7 @@ class Mismatch(Exception):
     def __init__(self, fixture: dict, outcomes: dict[str, str]):
         super().__init__(", ".join(f"{name}={value}" for name, value in outcomes.items()))
         self.fixture = fixture
+        self.sweep_kind: str | None = None
 
 
 def compare(
@@ -262,14 +263,16 @@ def compare(
     return tuple(map(bits_to_float, reference))
 
 
-def run(commands: dict[str, list[str]], args: argparse.Namespace) -> None:
+def run_sweep(
+    participants: dict[str, subprocess.Popen], args: argparse.Namespace, *, shaped: bool, count: int
+) -> None:
     op_counts: Counter[str] = Counter()
     edge_counts: Counter[str] = Counter()
     cases = 0
     disagreements = 0
     shrinking = not args.observer
     runner_error: Exception | None = None
-    if args.shaped:
+    if shaped:
         families = [shaped_fixture(MODEL, REQUEST["test_id"], kind) for kind in KINDS]
     else:
         expr = st.recursive(
@@ -278,71 +281,63 @@ def run(commands: dict[str, list[str]], args: argparse.Namespace) -> None:
             max_leaves=12,
         )
         families = [st.builds(document, expr, st.tuples(VALUES, VALUES, VALUES))]
-    with ExitStack() as stack:
-        participants = {name: stack.enter_context(adapter(cmd)) for name, cmd in commands.items()}
-        if args.fixture is not None:
-            for path in args.fixture:
-                fixture = json.loads(path.read_text(encoding="utf-8"))
-                try:
-                    compare(fixture, participants, args.timeout)
-                except Mismatch:
-                    print(f"Disagreement on {path}", file=sys.stderr)
-                    raise
-                print(f"{path} passed for {', '.join(commands)}")
+
+    def check(fixture: dict) -> None:
+        nonlocal cases, disagreements, runner_error
+        if runner_error is not None:
             return
+        try:
+            result = compare(fixture, participants, args.timeout)
+        except Mismatch:
+            if shrinking:
+                raise
+            disagreements += 1
+            result = ()
+        except (OSError, ValueError, RuntimeError, KeyError, TypeError) as exc:
+            # A broken stream can leave a late reply in flight. Do not
+            # reuse it to shrink an adapter startup or protocol failure.
+            runner_error = exc
+            return
+        if shrinking and args.observer:
+            return
+        cases += 1
+        model = fixture["models"][MODEL]
+        op_counts.update(
+            {
+                term["op"]
+                for term in walk(model["equations"])
+                if isinstance(term, dict) and "op" in term
+            }
+        )
+        observed = [var["default"] for var in model["variables"].values() if "default" in var]
+        observed.extend(result)
+        edge_counts.update({kind for value in observed if (kind := edge(value)) is not None})
 
-        def check(fixture: dict) -> None:
-            nonlocal cases, disagreements, runner_error
-            if runner_error is not None:
-                return
-            try:
-                result = compare(fixture, participants, args.timeout)
-            except Mismatch:
-                if shrinking:
-                    raise
-                disagreements += 1
-                result = ()
-            except (OSError, ValueError, RuntimeError, KeyError, TypeError) as exc:
-                # A broken stream can leave a late reply in flight. Do not
-                # reuse it to shrink an adapter startup or protocol failure.
-                runner_error = exc
-                return
-            if shrinking and args.observer:
-                return
-            cases += 1
-            model = fixture["models"][MODEL]
-            op_counts.update(
-                {
-                    term["op"]
-                    for term in walk(model["equations"])
-                    if isinstance(term, dict) and "op" in term
-                }
-            )
-            observed = [var["default"] for var in model["variables"].values() if "default" in var]
-            observed.extend(result)
-            edge_counts.update({kind for value in observed if (kind := edge(value)) is not None})
-
-        def sweep() -> None:
-            cases_per_family, remainder = divmod(args.cases, len(families))
-            try:
-                for index, family in enumerate(families):
-                    count = cases_per_family + (index < remainder)
-                    if count == 0:
-                        break
-                    test = settings(
-                        max_examples=count, deadline=None, database=None, report_multiple_bugs=False
-                    )(given(family)(check))
-                    seed(args.seed)(test)()
-                    if runner_error is not None:
-                        break
-            finally:
+    def sweep() -> None:
+        cases_per_family, remainder = divmod(count, len(families))
+        try:
+            for index, family in enumerate(families):
+                family_count = cases_per_family + (index < remainder)
+                if family_count == 0:
+                    break
+                test = settings(
+                    max_examples=family_count,
+                    deadline=None,
+                    database=None,
+                    report_multiple_bugs=False,
+                )(given(family)(check))
+                seed(args.seed)(test)()
                 if runner_error is not None:
-                    raise runner_error
+                    break
+        finally:
+            if runner_error is not None:
+                raise runner_error
 
+    kind = "shaped" if shaped else "scalar"
+    try:
         sweep()
-        kind = "shaped" if args.shaped else "scalar"
         print(
-            f"{cases} {kind} cases for {', '.join(commands)} "
+            f"{cases} {kind} cases for {', '.join(participants)} "
             f"(seed {args.seed}, {disagreements} disagreements)",
             flush=True,
         )
@@ -353,6 +348,28 @@ def run(commands: dict[str, list[str]], args: argparse.Namespace) -> None:
             # shrink one discrepancy after coverage for the sweep is reported.
             shrinking = True
             sweep()
+    except Mismatch as exc:
+        exc.sweep_kind = kind
+        raise
+
+
+def run(commands: dict[str, list[str]], args: argparse.Namespace) -> None:
+    with ExitStack() as stack:
+        participants = {name: stack.enter_context(adapter(cmd)) for name, cmd in commands.items()}
+        if args.fixture is not None:
+            for path in args.fixture:
+                fixture = json.loads(path.read_text(encoding="utf-8"))
+                try:
+                    compare(fixture, participants, args.timeout)
+                except Mismatch:
+                    print(f"Disagreement on {path}", file=sys.stderr)
+                    raise
+                print(f"{path} passed for {', '.join(participants)}")
+            if args.shaped_cases is None:
+                return
+        run_sweep(participants, args, shaped=args.shaped, count=args.cases)
+        if args.shaped_cases is not None:
+            run_sweep(participants, args, shaped=True, count=args.shaped_cases)
 
 
 def main() -> int:
@@ -362,12 +379,14 @@ def main() -> int:
     parser.add_argument("--seed", type=int, default=20261026)
     parser.add_argument("--cases", type=int, default=200)
     parser.add_argument("--timeout", type=float, default=30.0)
-    parser.add_argument("--shaped", action="store_true", help="generate static array expressions")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--shaped", action="store_true", help="generate static array expressions")
+    mode.add_argument("--shaped-cases", type=int, help="add a shaped sweep after the scalar sweep")
     parser.add_argument(
         "--fixture",
         type=Path,
         action="append",
-        help="replay a differential fixture (repeat to replay several with one set of adapters)",
+        help="replay a fixture before the combined sweeps, or on its own",
     )
     parser.add_argument(
         "--observer", action="store_true", help="report disagreements without failing"
@@ -376,9 +395,8 @@ def main() -> int:
     args = parser.parse_args()
     if args.cases < 1 or not math.isfinite(args.timeout) or args.timeout <= 0:
         parser.error("--cases and --timeout must be positive")
-    if args.reproducer is None:
-        kind = "shaped" if args.shaped else "scalar"
-        args.reproducer = ROOT / "conformance-results" / f"{kind}-difftest.esm"
+    if args.shaped_cases is not None and args.shaped_cases < 1:
+        parser.error("--shaped-cases must be positive")
     commands = {
         "lean": [str(args.lean.resolve()), "static-assertions-jsonl", MODEL],
         "python": [sys.executable, str(Path(__file__).with_name("scalar_python.py"))],
@@ -392,10 +410,13 @@ def main() -> int:
     try:
         run(commands, args)
     except Mismatch as exc:
-        if args.fixture is None:
-            args.reproducer.parent.mkdir(parents=True, exist_ok=True)
-            args.reproducer.write_text(dumps(exc.fixture, indent=2) + "\n", encoding="utf-8")
-            print(f"Seed {args.seed} shrank a disagreement to {args.reproducer}", file=sys.stderr)
+        if exc.sweep_kind is not None:
+            path = (
+                args.reproducer or ROOT / "conformance-results" / f"{exc.sweep_kind}-difftest.esm"
+            )
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(dumps(exc.fixture, indent=2) + "\n", encoding="utf-8")
+            print(f"Seed {args.seed} shrank a disagreement to {path}", file=sys.stderr)
         print(str(exc), file=sys.stderr)
         return 0 if args.observer else 1
     except (OSError, ValueError, RuntimeError, KeyError, TypeError) as exc:
