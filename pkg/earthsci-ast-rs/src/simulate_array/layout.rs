@@ -387,7 +387,8 @@ pub(super) fn write_state_default(vs: &VarShape, default: &StateDefault, out: &m
 /// An index expression as the integer-linear form `c + Σ_k a_k · t_k` over the
 /// loop symbols `idx_names` — exactly the function `eval_simple_index`
 /// computes, taken apart once instead of evaluated per cell. Integer and
-/// numeric literals are constants, `+` / `-` of two arguments combine, a
+/// numeric literals are constants, a `+` and a `-` of two or more arguments
+/// combine (a left fold, esm-spec §4.2), a
 /// symbol that is not a loop symbol and any other node read as 0. A symbol
 /// bound twice in `idx_names` reads its LAST binding, as the per-cell bind map
 /// does.
@@ -407,10 +408,16 @@ fn linear_index_into(expr: &Expr, idx_names: &[String], sign: i64, coef: &mut [i
             }
             0
         }
-        Expr::Operator(node) if (node.op == "+" || node.op == "-") && node.args.len() == 2 => {
-            let a = linear_index_into(&node.args[0], idx_names, sign, coef);
-            let s2 = if node.op == "+" { sign } else { -sign };
-            a + linear_index_into(&node.args[1], idx_names, s2, coef)
+        Expr::Operator(node)
+            if (node.op == "+" || node.op == "-" && node.args.len() >= 2)
+                && !node.args.is_empty() =>
+        {
+            let rest_sign = if node.op == "+" { sign } else { -sign };
+            let mut c = linear_index_into(&node.args[0], idx_names, sign, coef);
+            for a in &node.args[1..] {
+                c += linear_index_into(a, idx_names, rest_sign, coef);
+            }
+            c
         }
         _ => 0,
     }

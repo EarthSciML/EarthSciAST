@@ -474,10 +474,16 @@ pub(super) fn affine_terms_any(expr: &Expr, bx: &VecBox) -> Option<(Option<usize
                 }
                 Some((sym, coeff, konst))
             }
-            "-" if node.args.len() == 2 => {
-                let (s0, c0, k0) = affine_terms_any(&node.args[0], bx)?;
-                let (s1, c1, k1) = affine_terms_any(&node.args[1], bx)?;
-                Some((join(s0, s1)?, c0.checked_sub(c1)?, k0.checked_sub(k1)?))
+            // A `-` of two or more operands is the left fold (esm-spec §4.2).
+            "-" if node.args.len() >= 2 => {
+                let (mut sym, mut coeff, mut konst) = affine_terms_any(&node.args[0], bx)?;
+                for a in &node.args[1..] {
+                    let (s, c, k) = affine_terms_any(a, bx)?;
+                    sym = join(sym, s)?;
+                    coeff = coeff.checked_sub(c)?;
+                    konst = konst.checked_sub(k)?;
+                }
+                Some((sym, coeff, konst))
             }
             "-" | "neg" if node.args.len() == 1 => {
                 let (s, c, k) = affine_terms_any(&node.args[0], bx)?;
@@ -584,10 +590,15 @@ pub(super) fn affine_terms(expr: &Expr, sym: &str, bx: &VecBox) -> Option<(i64, 
                 }
                 Some((coeff, konst))
             }
-            "-" if node.args.len() == 2 => {
-                let (c0, k0) = affine_terms(&node.args[0], sym, bx)?;
-                let (c1, k1) = affine_terms(&node.args[1], sym, bx)?;
-                Some((c0.checked_sub(c1)?, k0.checked_sub(k1)?))
+            // A `-` of two or more operands is the left fold (esm-spec §4.2).
+            "-" if node.args.len() >= 2 => {
+                let (mut coeff, mut konst) = affine_terms(&node.args[0], sym, bx)?;
+                for a in &node.args[1..] {
+                    let (c, k) = affine_terms(a, sym, bx)?;
+                    coeff = coeff.checked_sub(c)?;
+                    konst = konst.checked_sub(k)?;
+                }
+                Some((coeff, konst))
             }
             "-" | "neg" if node.args.len() == 1 => {
                 let (c, k) = affine_terms(&node.args[0], sym, bx)?;

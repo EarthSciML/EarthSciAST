@@ -5767,7 +5767,8 @@ pub(super) fn eval_broadcast(node: &ExpressionNode, ctx: &mut EvalCtx) -> Value 
 }
 
 /// Evaluate a simple index expression given concrete loop variable bindings.
-/// Supports integer literals, bare variable lookups, and `a + b` / `a - b`.
+/// Supports integer literals, bare variable lookups, and sums and differences
+/// of any number of operands.
 /// Generic over the map hasher so it accepts both the build-time std-`HashMap`
 /// binds and the hot-path [`IdxMap`] (`ctx.loop_binds`).
 pub(super) fn eval_simple_index<S: std::hash::BuildHasher>(
@@ -5778,10 +5779,18 @@ pub(super) fn eval_simple_index<S: std::hash::BuildHasher>(
         Expr::Integer(n) => *n,
         Expr::Number(n) => *n as i64,
         Expr::Variable(name) => binds.get(name).copied().unwrap_or(0),
-        Expr::Operator(node) if (node.op == "+" || node.op == "-") && node.args.len() == 2 => {
-            let a = eval_simple_index(&node.args[0], binds);
-            let b = eval_simple_index(&node.args[1], binds);
-            if node.op == "+" { a + b } else { a - b }
+        // `+` and a `-` of two or more operands fold left (esm-spec §4.2).
+        Expr::Operator(node)
+            if (node.op == "+" || node.op == "-" && node.args.len() >= 2)
+                && !node.args.is_empty() =>
+        {
+            let mut it = node.args.iter().map(|a| eval_simple_index(a, binds));
+            let first = it.next().expect("non-empty");
+            if node.op == "+" {
+                it.fold(first, |acc, v| acc + v)
+            } else {
+                it.fold(first, |acc, v| acc - v)
+            }
         }
         _ => 0,
     }
@@ -5789,7 +5798,7 @@ pub(super) fn eval_simple_index<S: std::hash::BuildHasher>(
 
 /// Evaluate the integer range of an index expression given the currently
 /// active loop variable ranges. Supports: integer literals, a bare symbol
-/// bound to a loop, and `(i + k)` / `(i - k)` / `(k + i)` arithmetic.
+/// bound to a loop, and sums and differences of two or more operands.
 pub(super) fn evaluate_index_range(
     expr: &Expr,
     loop_ranges: &HashMap<String, (i64, i64)>,
@@ -5808,17 +5817,23 @@ pub(super) fn evaluate_index_range(
             }
         }
         Expr::Operator(node) => match node.op.as_str() {
+            // `+` and a `-` of two or more operands fold left (esm-spec §4.2).
             "+" | "-" => {
-                if node.args.len() != 2 {
+                if node.args.len() < 2 {
                     return (0, 0);
                 }
-                let a = evaluate_index_range(&node.args[0], loop_ranges);
-                let b = evaluate_index_range(&node.args[1], loop_ranges);
-                if node.op == "+" {
-                    (a.0 + b.0, a.1 + b.1)
-                } else {
-                    (a.0 - b.1, a.1 - b.0)
-                }
+                let mut ranges = node
+                    .args
+                    .iter()
+                    .map(|a| evaluate_index_range(a, loop_ranges));
+                let first = ranges.next().expect("two or more operands");
+                ranges.fold(first, |acc, b| {
+                    if node.op == "+" {
+                        (acc.0 + b.0, acc.1 + b.1)
+                    } else {
+                        (acc.0 - b.1, acc.1 - b.0)
+                    }
+                })
             }
             _ => (0, 0),
         },
