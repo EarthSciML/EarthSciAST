@@ -244,7 +244,7 @@ fn compiled_rhs_matches_the_interpreter_over_the_tier() {
 /// array-valued part of its cell body (a nested `faq` over `j`): the tape
 /// lowers a recurrence as a sweep that evaluates each self-read one scalar
 /// cell at a time, so this rule stays a `Fallback`. (A plain recurrence is on
-/// the tape now, and is refused for a different reason — see
+/// the tape now; this entry point refuses it for a different reason — see
 /// [`a_recurrence_sweep_is_refused_by_name`].)
 #[test]
 fn a_fallback_rule_is_refused_by_name() {
@@ -302,10 +302,12 @@ fn a_fallback_rule_is_refused_by_name() {
     }
 }
 
-/// A recurrence is on the tape as an ordered `Sweep`, which this emitter does
-/// not lower (it has no per-cell loop and no channel for the self-read's
-/// fail-closed fault): a refusal naming the rule and the construct, never a
-/// number (CONFORMANCE_SPEC §5.19.3b).
+/// A recurrence is on the tape as an ordered `Sweep`, whose causal self-read
+/// can raise a fail-closed fault. The emitter lowers a sweep as a `While`
+/// loop that carries its first fault to a host check (`xla_sweep`), which
+/// `RhsProgram` under the `xla` compiler reads back; `CompiledRhs` emits
+/// without host checks, so here the sweep is a refusal naming the rule and
+/// the construct, never a number (CONFORMANCE_SPEC §5.19.3b).
 #[test]
 fn a_recurrence_sweep_is_refused_by_name() {
     if !runtime_available() {
