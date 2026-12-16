@@ -151,7 +151,7 @@ function _de_live_gather(ctx::_DECtx, fr, nd::_E._Node)
     cg = nd.payload::_E._ConstGatherArray
     if all(ch -> _de_static(ctx, ch), nd.children)
         off = _E._const_gather_offset(
-            cg, length(nd.children), d -> _E._runtime_sub(_de_hostval(ctx, nd.children[d]))
+            cg, length(nd.children), d -> _E._runtime_sub(_de_hostval(ctx, nd.children[d], ctx.precision))
         )
         return _de_buffer_read(ctx, cg.flat, off)
     end

@@ -388,6 +388,37 @@ end
         @test_throws EarthSciAST.DirectEmitError Reactant.@compile f32(u32, aux32, p, t, forcing)
     end
 
+    @testset "host gather subscripts follow fragment precision" begin
+        # The offset rounds to one in Float32, so the counted loop reads rows 2:13.
+        row = _op("floor", _op("+", "k", 0.99999999))
+        rhs = Dict(
+            "op" => "faq", "args" => [], "semiring" => "sum_product", "output_idx" => [],
+            "ranges" => Dict("k" => [1, 12]), "expr" => _ix("K", row)
+        )
+        data = collect(1.0:13.0)
+        doc = Dict(
+            "esm" => "2.4.0", "metadata" => Dict("name" => "Counted gather"),
+            "index_sets" => Dict("row" => Dict("kind" => "interval", "size" => 13)),
+            "models" => Dict("M" => Dict(
+                "variables" => Dict(
+                    "u" => Dict("type" => "unknown", "default" => 1.0),
+                    "K" => Dict("type" => "parameter", "default" => data, "shape" => ["row"])
+                ),
+                "equations" => [Dict("lhs" => merge(_op("D", "u"), Dict("wrt" => "t")), "rhs" => rhs)]
+            ))
+        )
+        for live in (false, true)
+            prob = esm_problem(doc, (0.0, 1.0); runtime_array_parameters = live)
+            prog = rhs_program(prob)
+            frag = emit_fragment(operator_ir(prog; unspecified_eltype = Float32))
+            u, aux = ConcreteRArray(Float32[1]), ConcreteRArray(Float32[])
+            p, t = ConcreteRArray(parameter_vector(prog)), ConcreteRNumber(0.0)
+            forcing = live ? (ConcreteRArray(data),) : ()
+            run = Reactant.@compile frag(u, aux, p, t, forcing)
+            @test Array(run(u, aux, p, t, forcing)) == Float32[sum(2:13)]
+        end
+    end
+
     @testset "an RK4 leaf emits the operator once" begin
         f, args = fragment_rk4_inputs()
         h = repr(Reactant.@code_hlo optimize = false fragment_rk4(f, args...))
