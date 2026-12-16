@@ -141,9 +141,9 @@
       "section": "5.21.3",
       "quote": "`{\"rel\": 0}` says *\"no relative bound\"* and MUST stop the fallthrough",
       "class": "semantic",
-      "phase": 6,
+      "phase": 5,
       "area": "other",
-      "note": "Per-field tolerance resolution: a level whose block declares a bound with value 0 supplies 0 for that field; only an absent key (or null) falls through to the next level, the implementation default being the fourth level."
+      "note": "Per-field tolerance resolution: a level whose block declares a bound with value 0 supplies 0 for that field; only an absent key (or null) falls through to the next level, the implementation default being the fourth level. (Reassigned from phase 6, which is out of scope by the ruling of 2026-12-16.)"
     },
     {
       "id": "conf.5.22.1.env-var-template-refused",
@@ -200,16 +200,16 @@
     {
       "id": "conf.5.24.1.selectivity-exact-comparison",
       "section": "5.24.1",
-      "quote": "It MUST be compared exactly.** Compare two gates as a rational",
+      "quote": "A binding that uses this estimate MUST compare it exactly.",
       "class": "out_of_scope",
       "area": "arrays",
       "note": "Concerns only the choice of which join gate drives enumeration, which the section says cannot affect any emitted value; a performance matter.",
-      "concern": "This MUST (and the tie-break MUST after it) sits inside an estimate the section calls 'explicitly NOT normative' that a binding 'MAY' replace or omit, and since the result cannot depend on the driver choice, a violation is unobservable; also the justification that a float division rounds 'differently in different languages' is doubtful, as IEEE-754 division is correctly rounded and gives identical results for identical binary64 inputs in every conforming language."
+      "concern": "This MUST (and the tie-break MUST after it) sits inside an estimate the section calls 'explicitly NOT normative' that a binding 'MAY' replace or omit, and since the result cannot depend on the driver choice, a violation is unobservable; also the justification that a float division rounds 'differently in different languages' is doubtful, as IEEE-754 division is correctly rounded and gives identical results for identical binary64 inputs in every conforming language. Fixed editorially 2026-12-16 (Q-90)."
     },
     {
       "id": "conf.5.24.1.tie-break-document-position",
       "section": "5.24.1",
-      "quote": "Ties MUST break on document position.",
+      "quote": "A binding that uses it MUST also break ties on document position.",
       "class": "out_of_scope",
       "area": "arrays",
       "note": "Driver-order tie-break for an optional optimisation; no emitted value depends on it (see the concern on conf.5.24.1.selectivity-exact-comparison)."
@@ -221,15 +221,6 @@
       "class": "out_of_scope",
       "area": "conformance_harness",
       "note": "Testing obligation on a binding (many-to-many joins under intersection)."
-    },
-    {
-      "id": "conf.5.24.2.both-contracted-driver-intersects",
-      "section": "5.24.2",
-      "quote": "MUST then intersect that gate's partner list with whatever the bound gates already admitted for that axis",
-      "class": "out_of_scope",
-      "area": "arrays",
-      "note": "Enumeration strategy for an optional optimisation (performance).",
-      "concern": "A MUST inside a SHOULD-level optimisation whose violation the section says cannot change any result (the lowered filter still decides every leaf), so it is not observable and reads as a SHOULD."
     },
     {
       "id": "conf.5.24.2.should-not-must",
@@ -276,9 +267,9 @@
       "section": "5.25.3",
       "quote": "permuting a component's `tests` array MUST NOT change any assertion's actual, and MUST NOT change which assertions are reported.",
       "class": "semantic",
-      "phase": 6,
+      "phase": 5,
       "area": "other",
-      "note": "Inline-test results are invariant under permutation of a component's tests array: the same set of reported assertions, each with the same actual."
+      "note": "Inline-test results are invariant under permutation of a component's tests array: the same set of reported assertions, each with the same actual. (Reassigned from phase 6, which is out of scope by the ruling of 2026-12-16.)"
     },
     {
       "id": "conf.5.25.4.filter-equals-postfilter",
@@ -338,18 +329,18 @@
       "section": "5.27",
       "quote": "a binding MUST answer from the observed's own definition evaluated **at the sampled state** — the same value the right-hand side saw at that time — and MUST NOT substitute a build-time snapshot for a state-dependent one.",
       "class": "semantic",
-      "phase": 6,
+      "phase": 5,
       "area": "simulation",
-      "note": "A coords/reduce assertion on an array observed reads the observed's definition evaluated at the sampled (t, state); for a state-free observed this equals the build-time field."
+      "note": "A coords/reduce assertion on an array observed reads the observed's definition evaluated at the sampled (t, state); for a state-free observed this equals the build-time field. (Reassigned from phase 6, which is out of scope by the ruling of 2026-12-16.)"
     },
     {
       "id": "conf.5.27.scope-not-mode-switch",
       "section": "5.27",
-      "quote": "A binding that reaches the answer by adding the sample to an existing evaluation scope MUST NOT make the state-free path conditional on that scope being empty.",
+      "quote": "A binding that reaches the answer by adding the sample to an existing evaluation scope MUST NOT make the state-free path conditional on that scope being empty",
       "class": "out_of_scope",
       "area": "api",
       "note": "Implementation constraint protecting a build optimisation (materialize state-free producers once).",
-      "concern": "This normative paragraph is placed in the middle of the binding table (between the Julia and Python rows) and names only Julia functions, so it is unclear whether it binds every binding or is a Julia-specific note; it also breaks the Markdown table."
+      "concern": "This normative paragraph is placed in the middle of the binding table (between the Julia and Python rows) and names only Julia functions, so it is unclear whether it binds every binding or is a Julia-specific note; it also breaks the Markdown table. Fixed editorially 2026-12-16 (Q-92)."
     },
     {
       "id": "conf.5.27.1.asserted-component-declares",
@@ -365,9 +356,9 @@
       "section": "5.27.3",
       "quote": "An assertion MUST be answerable on an array OBSERVED that **no live equation consumes**.",
       "class": "semantic",
-      "phase": 6,
+      "phase": 5,
       "area": "simulation",
-      "note": "The answer to an assertion on an observed does not depend on whether any equation consumes it: a dead observed reads its own definition at the sampled state."
+      "note": "The answer to an assertion on an observed does not depend on whether any equation consumes it: a dead observed reads its own definition at the sampled state. (Reassigned from phase 6, which is out of scope by the ruling of 2026-12-16.)"
     },
     {
       "id": "conf.5.27.3.readable-however-built",
@@ -394,7 +385,7 @@
       "phase": 3,
       "area": "arrays",
       "note": "Inline array data (default, override or initial condition) whose nested extents, rank or nesting differ from the declared shape (after metaparameter folding) is rejected; it is never truncated, padded or broadcast.",
-      "concern": "The heading calls this a load-time error, but the text describes per-binding runners and language-specific build/run error types, and no diagnostic code is named although 'the CLASSIFICATION is the cross-binding contract'; when it is raised and with which code is unspecified."
+      "concern": "The heading calls this a load-time error, but the text describes per-binding runners and language-specific build/run error types, and no diagnostic code is named although 'the CLASSIFICATION is the cross-binding contract'; when it is raised and with which code is unspecified. Ruled 2026-12-16 (Q-31); lands in the follow-up PR."
     },
     {
       "id": "conf.5.29.gather-distributes-to-leaves",
@@ -440,7 +431,7 @@
       "phase": 3,
       "area": "diagnostics",
       "note": "A reference that mentions free a name that is both a dimension of the asserted field and bound in the build-time scope (parameters with their aliases, build-time arrays with their bare aliases) is rejected with an error naming it.",
-      "concern": "The clash scope is defined by what each binding's build happens to carry ('Which names a build carries in each half is an implementation matter'; Rust has no const_arrays), so whether a given document is rejected can differ between bindings; the clause cannot be stated as a function of the document alone."
+      "concern": "The clash scope is defined by what each binding's build happens to carry ('Which names a build carries in each half is an implementation matter'; Rust has no const_arrays), so whether a given document is rejected can differ between bindings; the clause cannot be stated as a function of the document alone. Ruled 2026-12-16 (Q-32); lands in the follow-up PR."
     },
     {
       "id": "conf.5.31.dropped-prefix-validated",
@@ -504,7 +495,7 @@
       "phase": 5,
       "area": "diagnostics",
       "note": "A bare index(V, k...) ~ rhs runs only when V is named directly, every subscript is a plain symbol, rhs is a faq whose output_idx lists those symbols in order and the count matches V's rank; otherwise it is refused with indexed_definition_unsupported_form, or unbound_index_symbol when a subscript is bound by no faq.",
-      "concern": "The section records but does not settle that structural validation disagrees on the offset fixture (Rust's validator calls `k` in w_offset[k+1] undeclared, Python loads it), so the required verdict for that shape is not pinned; and the exemption 'Value-invention outputs are materialized by their own engine and are outside this rule' uses a term the clause does not define."
+      "concern": "The section records but does not settle that structural validation disagrees on the offset fixture (Rust's validator calls `k` in w_offset[k+1] undeclared, Python loads it), so the required verdict for that shape is not pinned; and the exemption 'Value-invention outputs are materialized by their own engine and are outside this rule' uses a term the clause does not define. Ruled 2026-12-16 (Q-59); lands in the follow-up PR."
     },
     {
       "id": "conf.5.37.2.unrecognised-token-fails",
@@ -579,7 +570,7 @@
       "phase": 5,
       "area": "other",
       "note": "One predicate decides the derivative axis everywhere (classification, units, equation balance, DAE analysis): D with wrt absent or \"t\" is the time derivative; a D whose wrt names the document's declared independent variable is read at load as wrt \"t\", so it is the time derivative too; any other wrt is read as partial, a spatial rewrite target.",
-      "concern": "The rationale says reading wrt: \"t\" as the independent variable in a document that renames it to s and declares t as air temperature would leave d/d(air temperature) unwritable, but under the literal rule it is unwritable anyway: wrt \"t\" on D is the time derivative and a partial's wrt is never \"t\", so the section does not say how a derivative with respect to a declared variable named t is written."
+      "concern": "The rationale says reading wrt: \"t\" as the independent variable in a document that renames it to s and declares t as air temperature would leave d/d(air temperature) unwritable, but under the literal rule it is unwritable anyway: wrt \"t\" on D is the time derivative and a partial's wrt is never \"t\", so the section does not say how a derivative with respect to a declared variable named t is written. Settled by current text (Q-60, 2026-12-16)."
     },
     {
       "id": "conf.5.44.1.no-structural-assertion",
@@ -626,10 +617,9 @@
       "id": "conf.5.53.initial-state-equals-solve-start",
       "section": "5.53",
       "quote": "It MUST equal, bit for bit, the state at `tspan[0]` of a solve of the same Problem.",
-      "class": "later",
-      "phase": 6,
+      "class": "out_of_scope",
       "area": "simulation",
-      "note": "initial_state(prob) equals, bitwise, the state a solve of the same Problem holds at tspan[0]."
+      "note": "Integrator behaviour (what a solve receives or produces), which only plan phase 6 (simulation and solver tiers) would have modelled; phase 6 is out of scope by the maintainer's ruling of 2026-12-16. Was: initial_state(prob) equals, bitwise, the state a solve of the same Problem holds at tspan[0]."
     },
     {
       "id": "conf.5.46.missing-data-fails",
@@ -704,10 +694,9 @@
       "id": "conf.5.47.1.advisory-integrates",
       "section": "5.47.1",
       "quote": "MUST integrate under each simulating binding's built-in `solve()` and pass its inline tests.",
-      "class": "later",
-      "phase": 6,
+      "class": "out_of_scope",
       "area": "solver",
-      "note": "solver.external is advisory: a document naming a nonexistent external file still integrates under the built-in solver and passes its inline tests."
+      "note": "Integrator behaviour (what a solve receives or produces), which only plan phase 6 (simulation and solver tiers) would have modelled; phase 6 is out of scope by the maintainer's ruling of 2026-12-16. Was: solver.external is advisory: a document naming a nonexistent external file still integrates under the built-in solver and passes its inline tests."
     },
     {
       "id": "conf.5.47.3.not-in-skip-lists",
@@ -729,12 +718,12 @@
     {
       "id": "conf.5.49.1.refusals",
       "section": "5.49.1",
-      "quote": "Seven fixtures MUST be refused at load",
+      "quote": "Eight fixtures MUST be refused at load",
       "class": "semantic",
       "phase": 7,
       "area": "solver",
       "note": "solver.time_span is refused at load when empty, reversed (including a reversal visible only after converting a timestamp against a number), naming a nonexistent date, or with an unreadable or null origin (solver_time_span_invalid), and in a 1.2.0 document (solver_time_span_version_too_old).",
-      "concern": "The text says 'Seven fixtures' but enumerates eight: empty, reversed, conversion-only reversal, 02-30, 02-29 in 2100, unreadable origin, null origin, and the 1.2.0 document."
+      "concern": "The text says 'Seven fixtures' but enumerates eight: empty, reversed, conversion-only reversal, 02-30, 02-29 in 2100, unreadable origin, null origin, and the 1.2.0 document. Fixed editorially 2026-12-16 (Q-85)."
     },
     {
       "id": "conf.5.49.1.call-site-interval",
@@ -854,7 +843,7 @@
       "class": "out_of_scope",
       "area": "conformance_harness",
       "note": "Pin contract of tests/invalid/expected_errors.json: pinned schema errors are a required subset of what a binding emits.",
-      "concern": "Schema pins are {path, message, keyword} triples, so they pin message prose, which contradicts §5.19.5's 'What is pinned is the (code, path) pair, and NOT the diagnostic prose' and is fragile across validator libraries whose messages differ."
+      "concern": "Schema pins are {path, message, keyword} triples, so they pin message prose, which contradicts §5.19.5's 'What is pinned is the (code, path) pair, and NOT the diagnostic prose' and is fragile across validator libraries whose messages differ. Fixed editorially 2026-12-16 (Q-94)."
     },
     {
       "id": "conf.7.1.2.structural-errors-pinned",
@@ -875,7 +864,7 @@
     {
       "id": "conf.7.1.2.harness-compares-code-path",
       "section": "7.1.2",
-      "quote": "A conforming harness MUST compare emitted `(code, path)` pairs against these pins.",
+      "quote": "A conforming harness MUST compare emitted `(code, path)` pairs (structural) and `(keyword, path)` pairs (schema) against these pins.",
       "class": "out_of_scope",
       "area": "conformance_harness",
       "note": "Harness rule: compare (code, path) pairs, not just 'some error'."
@@ -883,12 +872,12 @@
     {
       "id": "conf.7.1.unresolved-order-not-unbound",
       "section": "7.1",
-      "quote": "A binding whose evaluator cannot distinguish the two cases MUST NOT claim the stronger one.",
+      "quote": "A binding whose evaluator cannot tell whether the missing name is declared MUST NOT report `E_TREEWALK_UNBOUND_NAME` for it",
       "class": "semantic",
       "phase": 2,
       "area": "diagnostics",
       "note": "A reference to a declared name that has no value yet at evaluation is reported as E_TREEWALK_UNRESOLVED_ORDER (or a weaker diagnosis), never as E_TREEWALK_UNBOUND_NAME, which is reserved for names no scope binds.",
-      "concern": "Placement resolved 2026-10-26 (Q-18 part): the row is back in the §7.1 table. Still open: what 'claim the stronger one' lets a binding report instead."
+      "concern": "Placement resolved 2026-10-26 (Q-18 part): the row is back in the §7.1 table. Still open: what 'claim the stronger one' lets a binding report instead. Fixed editorially 2026-12-16 (Q-18)."
     },
     {
       "id": "conf.5.60.expanded-goldens-unchanged",

@@ -136,12 +136,14 @@ All implementations MUST implement `substitute` with the following behavior:
    for self-referential and mutually-referential bindings without requiring
    explicit cycle detection.
 2. **Recursive over AST structure.** Substitution descends into every
-   `args` child of an operator node. Nesting is bounded only by the host
+   Expression-valued child of a node: its `args`, and every other field whose
+   value is an Expression (e.g. a `faq`'s `expr` and `filter`, an `integral`'s
+   `lower` and `upper`, a `makearray`'s `values`). Nesting is bounded only by the host
    language's native stack; implementations SHOULD support at least 200
    levels of structural nesting in typical configurations.
-3. **Operator-node metadata is preserved.** Fields such as `wrt`, `dim`
-   (and other sidecar fields like `faq`'s `expr`, `output_idx`,
-   `ranges`, `reduce`) are carried through unchanged.
+3. **Operator-node metadata is preserved.** Fields that hold no Expression
+   (`wrt`, `dim`, and sidecar fields like a `faq`'s `output_idx`, `ranges`
+   and `reduce`) are carried through unchanged.
 4. **Empty-args operator nodes are valid inputs.** A node with `"op": "+"`
    and no `args` (or `args: []`) MUST NOT panic or raise; it is returned
    structurally equivalent.
@@ -638,11 +640,12 @@ on hash-table iteration order or a language-native hash value.
 
 5. **`join` / group-by aggregate.** Hashing MAY be used only to *bucket*; the
    emitted result MUST be **sorted by the canonical key**. The semiring `⊕` used
-   to combine duplicates MUST be associative + commutative (every registry `⊕` —
-   sum, product, min, max, count, boolean-or — is), so input and parallel order
-   cannot change the result. For a **floating-point** `⊕`, the per-bucket
-   reduction MUST be done sequentially in canonical order to avoid last-ULP
-   drift.
+   to combine duplicates MUST be associative + commutative over exact values
+   (every registry `⊕` — sum, product, min, max, count, boolean-or — is), so
+   over integers and booleans input and parallel order cannot change the result.
+   Floating-point `+` and `×` are not associative, so for a **floating-point**
+   `⊕` the per-bucket reduction MUST be done sequentially in canonical order to
+   avoid last-ULP drift.
 
 6. **Arg-witness reducers.** The `argmin` / `argmax` (and `argmin_where` /
    `argmax_where`) definitions of `lib/relational.esm` return the **arg** — the
@@ -1013,8 +1016,11 @@ resolves `src_env` → one loop symbol and `tgt_env` → the other purely from e
 side's declared 1-D shape, and the `faq`'s own `output_idx` decides the
 result's orientation independently. Concretely:
 
-* both gated symbols contracted ⇒ drive from the sorted candidate PAIRS, then
-  take the cartesian product with any ungated ranges (the producer case);
+* both gated symbols contracted ⇒ if they are the node's only contracted axes,
+  drive from the sorted candidate PAIRS (the producer case); otherwise walk the
+  ranges in their usual order, the later gated axis enumerating only the
+  candidate partners of the earlier one's current position (§5.24.2 extends
+  this to several gates);
 * one gated symbol already bound (it is an **output** index of a dense
   `faq`) and the other contracted ⇒ the contracted one enumerates only that
   bound position's candidate partners, in the same ascending order its own range
@@ -1035,8 +1041,7 @@ admitted, in the same relative order. The three shapes above MUST be driven —
 that is what the MUST NOT above forbids sidestepping by looking at whether the
 node is a producer. A binding MAY fall back to the full product ONLY for a shape
 outside them, where it cannot show that the driven sequence preserves the
-⊕-accumulation order (a `faq` with additional contracted axes beside two
-contracted gated ones, say); such a fallback is slower but produces the same
+⊕-accumulation order; such a fallback is slower but produces the same
 answer. The materialised member set is
 likewise IDENTICAL to the full-product path — the gate is conservative, so it
 only skips tuples the narrow `filter` would have rejected. Because the broad
@@ -1121,8 +1126,9 @@ discovered value rather than silently preferring either.
 > pairs, one per recognised shape, compared as parsed JSON.
 
 The rewrite is a **narrow pattern recogniser**, not a general optimiser. It MUST
-leave a document it does not recognise byte-identical, and it MUST be idempotent
-and pure: re-running it on its own output returns that output unchanged (the
+return a document it does not recognise unchanged (equal as parsed JSON, so its
+canonical emission is byte-identical), and it MUST be idempotent and pure:
+re-running it on its own output returns that output unchanged (the
 provenance record `metadata.x_esd.pushdown` is the guard), and the input document
 is never mutated.
 
@@ -1433,7 +1439,8 @@ canonical range order. Then:
   `C[1]`. Left-to-earlier is the reading the construct's grammar suggests: in a
   one-output self-join the output symbol is `C[0]`, so `[[prior_id, id]]` reads
   "for each output row, match the row whose `id` equals my `prior_id`".
-* `|C| >= 3` — a binding MUST **reject** the document, naming the candidates.
+* `|C| >= 3` and the clause carries no `syms` — a binding MUST **reject** the
+  document (`join_side_ambiguous`), naming the candidates.
   Taking two of three would be a guess, and a guess here yields a plausible
   wrong number (the wrong neighbour's value) rather than a failure.
 
@@ -2247,12 +2254,14 @@ tolerance-dependent surviving-overlap set).
 
 Two consequences are load-bearing:
 
-- **No FP comparison in the broad phase.** The bin key MUST be integer and
+- **No FP comparison in a bin-key broad phase.** The bin key MUST be integer and
   reproducibly derived (e.g. from the cells' own integer grid indices, or an
   exactly-defined integer quantization), **never** a raw floating-point
   coordinate comparison — otherwise a cell near a bin boundary could be bucketed
   differently per binding and the candidate set would diverge. Floating-point
-  coordinates enter **only** the narrow-phase area (§5.8.2).
+  coordinates enter **only** the narrow-phase area (§5.8.2). This rule governs
+  the bin-key equi-join only; the §5.5.6 overlap gate's conservative broad phase
+  compares the document's own envelope factors and is specified there.
 - **Candidate set ≠ surviving-overlap set.** The byte-identity guarantee is on the
   *candidate* set (broad phase). *Which* candidates have a **nonzero** overlap
   MAY differ between bindings in the sliver regime — that is expected and
@@ -3074,7 +3083,8 @@ this section exists to prevent.
 A variable MAY declare its own `element_type`, which overrides the document's
 for that variable and for the arithmetic over it. Absent, it is the document's,
 and a document in which no variable declares one MUST behave exactly as §5.18.1
-describes — bit for bit, on the same code path.
+describes, bit for bit. (The straightforward way to keep this true is to run such
+a document through the same path as before the field existed.)
 
 **Why the field exists.** One document-wide float precision cannot express the
 split every relational port of a `real*4` reference needs. Binary32 represents
@@ -3105,7 +3115,8 @@ distinct keys test equal — and hands the arithmetic a flag, not a key.
 
 **Refusal.** An operator whose operands carry different declared element types,
 or an equation whose right-hand side disagrees with its left-hand side, MUST be
-an error naming BOTH variables and both types (`mixed_element_type`). A binding
+an error (`mixed_element_type`) naming the operator (or the equation), BOTH
+element types, and for each type one variable that supplies it. A binding
 MUST NOT resolve the mix by a usual-arithmetic-conversions rule: widening makes
 a quantity declared binary32 come out binary64 with nothing in the result to say
 so, and narrowing destroys the binary64 operand, which is the corruption the
@@ -3209,9 +3220,10 @@ tolerance for a sharper reason than the one-ulp case:
 inside** the default 1 × 10⁻⁶ relative tolerance, so a tolerance-based assertion
 cannot see this class of corruption at all. A key set must be compared exactly.
 
-`bindings_required` is `["rust"]` today; Julia, Python, Go and TypeScript ignore
-`element_type` and are tracked in `ESM_COMPLIANCE_VALIDATION_MATRIX.md`
-§Precision.
+`bindings_required` is `["rust"]` today. Julia and Python refuse a build that
+needs binary32 evaluation (`float32_unsupported`, §5.18.2b point 3); Go and
+TypeScript do not evaluate but carry and re-emit the field (§5.18.2b point 1).
+Status is tracked in `ESM_COMPLIANCE_VALIDATION_MATRIX.md` §Precision.
 
 #### 5.18.5 Integration gate
 
@@ -4001,14 +4013,14 @@ the number of positions on each side, which the same pass produces. So the
 estimate costs one division's worth of arithmetic on numbers already in hand.
 **Lower is better.**
 
-**It MUST be compared exactly.** Compare two gates as a rational —
-`a₁ · s₂` against `a₂ · s₁` in integer arithmetic — never by evaluating the
-division in floating point. Two bindings must agree on which of two nearly-equal
-estimates is smaller, and a float division can round two distinct fractions
-together, or apart, differently in different languages.
+**A binding that uses this estimate MUST compare it exactly.** Compare two
+gates as a rational — `a₁ · s₂` against `a₂ · s₁` in integer arithmetic — never
+by evaluating the division in floating point, so that two bindings using it
+choose the same driver: two distinct fractions can round to the same binary64
+value, and a float comparison then cannot order them.
 
-**Ties MUST break on document position.** Gates estimating equally selective —
-including the degenerate case where a side is empty, so both products are zero —
+**A binding that uses it MUST also break ties on document position.** Gates
+estimating equally selective — including the degenerate case where a side is empty, so both products are zero —
 are ordered by the gate's index in the node's resolved `join` list, ascending.
 That index is a property of the FILE. The resulting order is therefore a pure
 function of the document and the data, and two bindings that agree on the match
@@ -4106,7 +4118,7 @@ axis enumerates the **intersection** of their partner lists.
   bit-identical; many-to-many partners all survive the union and the
   intersection, by the argument of the previous bullet. A binding that does
   neither MAY instead let one of these gates drive the partner-restricted walk
-  — the most selective, per §5.24.1 — and it MUST then intersect that gate's
+  — the most selective, per §5.24.1 — and it SHOULD then intersect that gate's
   partner list with whatever the bound gates already admitted for that axis;
   the rest remain per-leaf `filter` tests. That is correct, and on the joins
   measured below it is the difference between seconds and hours.
@@ -4419,20 +4431,21 @@ shadow evaluator for it:
 | Binding | How |
 |---|---|
 | Julia | `_state_scope` re-assembles the solved state (and `t`) from the flat state vector and puts it into the two `evaluate_cellwise` scopes the observed's resolved expression already resolves against; without it the same expression raised `E_TREEWALK_UNBOUND_VARIABLE: <Model>.u` |
+| Python | `observed_at_state` seeds an `EvalContext` with the build's once-materialized state-free products and replays `_materialize_observeds` over the dependency-ordered time-varying observeds at that `(t, y)` — the same driver the per-step RHS uses |
+| Rust | the runner REQUESTS the asserted array observed (`SolveOptions::output_observed`), which the array runtime already knew how to emit as one row per cell; the assertion then reads ordinary cell rows |
 
 **The trajectory sample is a SCOPE, not a mode switch.** A binding that reaches
 the answer by adding the sample to an existing evaluation scope MUST NOT make
-the state-free path conditional on that scope being empty. The assertion path
+the state-free path conditional on that scope being empty (a performance rule:
+the values are the same either way). The assertion path
 seeds the scope unconditionally (with `t` if nothing else), so such a condition
 never holds there, and what it disables is the build's own optimisation for the
 state-FREE target — the MPAS `div_flux` case, whose producers are then
 re-executed once per output cell of the consumer instead of materialized once
-each. Julia's `_materialized_obs_scope` therefore takes the scope it evaluates
+each. For example, Julia's `_materialized_obs_scope` takes the scope it evaluates
 against from its caller: the build path passes the const arrays, the assertion
 path passes those plus the sample, and a state-dependent target's producers
 materialize at that sample exactly as a state-free one's do at build.
-| Python | `observed_at_state` seeds an `EvalContext` with the build's once-materialized state-free products and replays `_materialize_observeds` over the dependency-ordered time-varying observeds at that `(t, y)` — the same driver the per-step RHS uses |
-| Rust | the runner REQUESTS the asserted array observed (`SolveOptions::output_observed`), which the array runtime already knew how to emit as one row per cell; the assertion then reads ordinary cell rows |
 
 #### 5.27.1 The companion rule: a field belongs to ONE component
 
@@ -6200,9 +6213,12 @@ the differential-algebraic contract simultaneously refused with
 **Why literal and not "the independent variable".** §11.3 lets a document rename
 its independent variable precisely so that `t` becomes an ordinary declarable
 name. `tests/valid/independent_variable_renamed.esm` renames it to `s` and then
-declares `t` as air temperature. Reading `wrt: "t"` as "the independent variable"
-in that document silently retargets the author's derivative onto `s` and leaves
-∂x/∂(air temperature) unwritable. A model that genuinely differentiates along a
+declares `t` as air temperature. `D` is only ever the time derivative, so in that
+document `D(x, wrt: "t")` is still the derivative along `s`; whether a node is a
+time derivative is answered from the node alone, with no lookup that a later layer
+could do differently. A derivative along the declared variable `t` (the air
+temperature) is written `partial(x, wrt: "t")`, a rewrite target like any other
+spatial derivative. A model that genuinely differentiates along a
 renamed independent variable may spell either `wrt: "t"` or that name: the
 loader reads the second as the first, so both are the same time derivative and
 no layer ever sees the renamed spelling.
@@ -7270,7 +7286,7 @@ seconds on bounds and origin, and a bound before 1970 and on a leap day. Each
 also pins the emitted `solver` block, numbers compared by value, so the
 authored bounds — not the seconds — are what `emit` writes.
 
-**Refusal.** Seven fixtures MUST be refused at load: an empty and a reversed
+**Refusal.** Eight fixtures MUST be refused at load: an empty and a reversed
 interval, a reversal only the conversion can see (a timestamp against a
 number), two dates that match the pattern and name no day (`02-30`, and
 `02-29` in 2100), an unreadable origin and a `null` one (`solver_time_span_invalid`,
@@ -7314,7 +7330,7 @@ There is **no adapter and no golden**. Each binding's own suite reads
 | Rust | `pkg/earthsci-ast-rs/tests/solver_time_span_conformance.rs` |
 | Go | `pkg/earthsci-ast-go/pkg/esm/solver_time_span_conformance_test.go` |
 
-Five further fixtures enter the ordinary §2.2.1 corpus sweep:
+Six further fixtures enter the ordinary §2.2.1 corpus sweep:
 `tests/valid/solver_time_span.esm` and `tests/valid/solver_time_span_only.esm`
 MUST be accepted; `tests/invalid/solver_time_span_missing_end.esm` is a
 `required` schema error at `/solver/time_span` and
@@ -8122,7 +8138,7 @@ ever emitted it, and the code had zero real coverage.
 | `E_NO_DAE_SUPPORT` | DAE | A model's equations contain algebraic equations alongside differential ones, and DAE support is disabled in the binding (RFC §12). The error message must name at least one algebraic-equation path and the enabling knob. |
 | `E_TREEWALK_RECUR_UNAVAILABLE` | Runtime | A causal self-read (esm-spec §4.3.1.1) named a position outside the recurrence axis, or a cell the sweep has not published yet. Fail-closed: never the §5.5.5 zero ghost, and never a bare NaN (a `max(x, 0)` in the body would launder one). See §5.19.4. |
 | `E_TREEWALK_UNBOUND_NAME` | Runtime | An expression referenced a name bound in NO resolution scope — not the independent variable, a loop binder, a state, an observed, a parameter or a forcing channel. Fail-closed: never a NaN sentinel, which `max(x, floor)` or any comparison launders by DROPPING the operand rather than propagating it. The general case of the previous row. See §5.23. |
-| `E_TREEWALK_UNRESOLVED_ORDER` | Runtime | An expression referenced a name the model DOES declare — a state, a parameter or an observed — for which no value existed at the point of evaluation. For an observed that means its defining rule had not run: the materialization order stalled, which is what an `observed_cycle` (esm-spec §4.9.6) looks like from inside the evaluator. Split out of `E_TREEWALK_UNBOUND_NAME` because reporting a DECLARED name as bound-by-nothing is a false statement about the document, and the name it lands on is whichever the walk reached first — routinely an innocent one (issue #181). A binding whose evaluator cannot distinguish the two cases MUST NOT claim the stronger one. |
+| `E_TREEWALK_UNRESOLVED_ORDER` | Runtime | An expression referenced a name the model DOES declare — a state, a parameter or an observed — for which no value existed at the point of evaluation. For an observed that means its defining rule had not run: the materialization order stalled, which is what an `observed_cycle` (esm-spec §4.9.6) looks like from inside the evaluator. Split out of `E_TREEWALK_UNBOUND_NAME` because reporting a DECLARED name as bound-by-nothing is a false statement about the document, and the name it lands on is whichever the walk reached first — routinely an innocent one (issue #181). A binding whose evaluator cannot tell whether the missing name is declared MUST NOT report `E_TREEWALK_UNBOUND_NAME` for it; reporting `E_TREEWALK_UNRESOLVED_ORDER`, or another runtime error that names the variable, is conforming. |
 | `E_TREEWALK_INDEX_ON_SCALAR` | Runtime | A subscript was applied to a value with NO axes: `index(x, i, …)` where `x` is 0-D (esm-spec §4.3.4 — a scalar declares no index sets, so there is no axis for `i` to range over). Fail-closed: never the §5.5.5 zero ghost, which is the boundary convention for a gather that HAS an axis to fall outside of, and never a bare NaN, which `max(x, 0)` or any comparison launders into a plausible number. `index(x)` with no subscript is the identity and is NOT this condition — it is how a body reads an unshaped quantity through the gather spelling. Python raises `index applied to scalar value` for the same input. |
 | `E_NONTRIVIAL_DAE` | DAE | Binding with trivial-DAE-only strategy (Go, Rust) found algebraic equations that could not be factored symbolically — cyclic observed equations, implicit residuals, or genuine algebraic constraints remain after observed-style `y ~ f(...)` substitution (RFC §12, `docs/rfcs/dae-binding-strategies.md`). The error message must name each residual equation path and point the user at a full-DAE-capable binding (Julia). |
 
@@ -8189,9 +8205,11 @@ Every fixture under `tests/invalid/**` has an entry keyed by its **basename**. A
 a claim about *why* the file is invalid, not merely *that* it is:
 
 - `schema_errors` — JSON-Schema violations the file MUST produce. Each pinned entry is a
-  `{path, message, keyword}` triple and is a **required subset** of what a binding emits
-  (a binding may emit additional, incidental schema errors; ajv-style validators enumerate
-  `oneOf`/`anyOf` branches differently).
+  `{path, message, keyword}` triple. `(keyword, path)` is the claim, and it is a
+  **required subset** of what a binding emits (a binding may emit additional, incidental
+  schema errors; ajv-style validators enumerate `oneOf`/`anyOf` branches differently);
+  `message` records the reference validator's wording for human readers and is never
+  compared.
 - `structural_errors` — post-schema findings the file MUST produce, each a `{path, code}`
   pair, again a required subset. **A schema-invalid file never reaches structural
   validation**, so a fixture with a non-empty `schema_errors` MUST have
@@ -8227,7 +8245,8 @@ a claim about *why* the file is invalid, not merely *that* it is:
   legacy shape, or a schema rule that has since absorbed the check). Restoring the coverage
   means modernising the fixture, never relaxing a checker.
 
-A conforming harness MUST compare emitted `(code, path)` pairs against these pins. Asserting
+A conforming harness MUST compare emitted `(code, path)` pairs (structural) and
+`(keyword, path)` pairs (schema) against these pins. Asserting
 only "some error was produced" is what let 42 pins drift undetected (audit 2026-07-14, F4).
 
 #### 7.1.3 Checker semantics that MUST NOT re-diverge
