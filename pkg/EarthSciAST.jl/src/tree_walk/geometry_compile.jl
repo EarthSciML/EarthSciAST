@@ -736,7 +736,7 @@ end
 struct _GeoKernel{F, S, C}
     f::F
     srcs::S
-    fns::C          # the template call functions (`_CGSubFn`s), or `nothing`
+    fns::C          # the template call functions (`_CGFns` of `_CGSubFn`s), or `nothing`
 end
 @inline _geo_body_eval(n::_Node, u) = _eval_node(n, u, nothing, 0.0, Float64)
 @inline _geo_body_eval(k::_GeoKernel, u) = k.f(u, k.srcs, k.fns)
@@ -1149,7 +1149,7 @@ function _geo_kernel(body::_Node; cache::Union{Nothing, _GeoKernelCache} = nothi
             ]
             e = _cg_calls_by_value(e, idx, left, embed)
             left[] == 0 || error("geometry codegen: a call function referenced other than by a call")
-            fns = _cg_subfns(fexs, heights)
+            fns = _CGFns(_cg_subfns(fexs, heights))
         end
         for m in get(g.resets, 0, Symbol[])
             push!(top, :(local $m::Float64 = 0.0), :(local $(Symbol(m, :_set))::Bool = false))

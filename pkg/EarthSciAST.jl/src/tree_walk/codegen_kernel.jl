@@ -2716,7 +2716,7 @@ const _CG_FNS = :_cgfns
 #   BY VALUE: each sub-function is compiled on its own, as a `_CGSubFn` (a
 #     generated function of this module, not an RGF — see there for why), and
 #     handed to the body at run time in a tuple, appended to the `tabs`
-#     argument; a call site is `_cgfns[k](…)` at a LITERAL `k`, so the callee is
+#     argument; a call site is `_cgfns.fns[k](…)` at a LITERAL `k`, so the callee is
 #     a concrete callable the compiler resolves statically — no closure is
 #     constructed, and nothing is boxed. The tuple is the last argument of every
 #     sub-function, so nesting works to any depth.
@@ -2806,7 +2806,7 @@ function _cg_inner_def(s)
 end
 
 # Rewrite every call `name(args…)` of an inner definition in `idx` to the
-# by-value call `_cgfns[k](args…, _cgfns)`. `left` counts the names in `idx` met
+# by-value call `_cgfns.fns[k](args…, _cgfns)`. `left` counts the names in `idx` met
 # anywhere other than a call head, which the rewrite cannot carry.
 function _cg_calls_by_value(
         ex, idx::Dict{Symbol, Int}, left::Base.RefValue{Int},
@@ -2825,7 +2825,7 @@ function _cg_calls_by_value(
             # `_cg_embed_call_fns`), with no sub-function tuple.
             embed !== nothing && haskey(embed, f) &&
                 return Expr(:call, embed[f], args..., nothing)
-            return Expr(:call, Expr(:ref, _CG_FNS, idx[f]), args..., _CG_FNS)
+            return Expr(:call, Expr(:ref, Expr(:., _CG_FNS, QuoteNode(:fns)), idx[f]), args..., _CG_FNS)
         end
     end
     return Expr(ex.head, Any[_cg_calls_by_value(a, idx, left, embed) for a in ex.args]...)
@@ -2853,7 +2853,7 @@ end
 # tabs, …) … end` whose body holds its sub-functions as top-level inner
 # definitions and whose `tabs` argument packs `ngrp` tab groups. Returns `(ex,
 # nothing)` to keep the inner definitions, or `(ex′, fns)`: `ex′` reads the
-# sub-function tuple from `tabs[ngrp + 1]` and calls `_cgfns[k]`, and `fns` are
+# sub-function tuple from `tabs[ngrp + 1]` and calls `_cgfns.fns[k]`, and `fns` are
 # the sub-functions' own definitions, in that tuple's order (`_cg_pack_fns`).
 # `by_value` fixes the choice instead (a second generated function that shares
 # the first one's `tabs`, and so must take the transport the first one took).
@@ -3108,13 +3108,27 @@ for H in 1:_CG_MAX_CALL_HEIGHT
 end
 
 
+# The sub-function tuple as the generated code receives it: behind one
+# reference. Every sub-function takes it as its last argument and passes it on
+# at each call. Each entry of the tuple holds its definition, so a tuple passed
+# by value takes one GC root per entry at every call that passes it, and a body
+# with thousands of calls over thousands of sub-functions (the cell of a
+# reverse-sweep product document) needs a stack frame of calls × entries
+# words, tens of megabytes, more than a thread's stack. Behind a reference a
+# call passes one pointer, and `_cgfns.fns[k]` at a literal `k` still names
+# one concrete callee.
+mutable struct _CGFns{T <: Tuple}
+    const fns::T
+end
+
 # The runtime `tabs` tuple, plus — in the by-value transport — the sub-function
-# tuple as one more element: a heterogeneous tuple of concrete callables, so a
-# call site reading it at a LITERAL index resolves its callee statically.
+# tuple (`_CGFns`) as one more element: a heterogeneous tuple of concrete
+# callables, so a call site reading it at a LITERAL index resolves its callee
+# statically.
 _cg_pack_fns(tabpack::Tuple, ::Nothing) = tabpack
-_cg_pack_fns(tabpack::Tuple, fns::Vector{Expr}) = (tabpack..., _cg_subfns(fns))
+_cg_pack_fns(tabpack::Tuple, fns::Vector{Expr}) = (tabpack..., _CGFns(_cg_subfns(fns)))
 _cg_pack_fns(tabpack::Tuple, fh::Tuple{Vector{Expr}, Vector{Int}}) =
-    (tabpack..., _cg_subfns(fh[1], fh[2]))
+    (tabpack..., _CGFns(_cg_subfns(fh[1], fh[2])))
 
 """
     _cg_finish(ctx, args, stmts...; pre = (), by_value = nothing) -> (f, fns)
