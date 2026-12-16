@@ -136,11 +136,12 @@ All implementations MUST implement `substitute` with the following behavior:
    for self-referential and mutually-referential bindings without requiring
    explicit cycle detection.
 2. **Recursive over AST structure.** Substitution descends into every
-   Expression-valued child of a node: its `args`, and every other field whose
-   value is an Expression (e.g. a `faq`'s `expr` and `filter`, an `integral`'s
-   `lower` and `upper`, a `makearray`'s `values`). Nesting is bounded only by the host
-   language's native stack; implementations SHOULD support at least 200
-   levels of structural nesting in typical configurations.
+   Expression-valued child of a node, including entries in `args` and
+   `makearray`'s `values`, the values of an `apply_operator`'s `bindings` map,
+   and fields such as a `faq`'s `expr` and `filter` or an `integral`'s `lower`
+   and `upper`. Nesting is bounded only by the host language's native stack.
+   Implementations SHOULD support at least 200 levels of structural nesting
+   in typical configurations.
 3. **Operator-node metadata is preserved.** Fields that hold no Expression
    (`wrt`, `dim`, and sidecar fields like a `faq`'s `output_idx`, `ranges`
    and `reduce`) are carried through unchanged.
@@ -1005,22 +1006,22 @@ result is:
 candidate set (positions 1-based, matching the enumeration bindings). The gate's
 candidate set is built ONCE per node (not per tuple).
 
-An overlap gate **DRIVES enumeration** of the `faq` it is attached to. This
-holds for **any** `faq` — an ordinary dense reduction as much as an
-index-set-producing `distinct` producer; nothing in the contract distinguishes
-them, and a binding MUST NOT restrict the driver to the producer. The gate binds
-its two gated symbols from the candidate set rather than testing every tuple of
-the full product, so the cost is `O(|candidates|·∏ungated)` rather than
-`O(∏ranges)`. Which side is **keyed**, reduced, or output is FREE: the gate
+An overlap gate **DRIVES enumeration** of the `faq` it is attached to in the
+shapes below, subject to the fallback allowance. This applies to ordinary dense
+reductions and index-set-producing `distinct` producers, and a binding MUST NOT
+restrict the driver to the producer. When driven, the gate binds its two gated
+symbols from the candidate set at a cost of `O(|candidates|·∏ungated)`. Which
+side is **keyed**, reduced, or output is FREE: the gate
 resolves `src_env` → one loop symbol and `tgt_env` → the other purely from each
 side's declared 1-D shape, and the `faq`'s own `output_idx` decides the
 result's orientation independently. Concretely:
 
 * both gated symbols contracted ⇒ if they are the node's only contracted axes,
-  drive from the sorted candidate PAIRS (the producer case); otherwise walk the
-  ranges in their usual order, the later gated axis enumerating only the
-  candidate partners of the earlier one's current position (§5.24.2 extends
-  this to several gates);
+  visit candidate pairs in the full product's fold order, ordered first by
+  the outer contracted axis's position and then by the inner one's. With
+  additional contracted axes, a driver walks the ranges in their usual order,
+  with the later gated axis enumerating only the candidate partners of the
+  earlier one's current position (§5.24.2 extends this to several gates);
 * one gated symbol already bound (it is an **output** index of a dense
   `faq`) and the other contracted ⇒ the contracted one enumerates only that
   bound position's candidate partners, in the same ascending order its own range
@@ -1037,12 +1038,12 @@ as `0` under the additive monoid.
 
 The driver is a pure optimisation of the enumeration EXTENT, never of the
 result: the emitted leaf set is exactly the set the membership test would have
-admitted, in the same relative order. The three shapes above MUST be driven —
-that is what the MUST NOT above forbids sidestepping by looking at whether the
-node is a producer. A binding MAY fall back to the full product ONLY for a shape
-outside them, where it cannot show that the driven sequence preserves the
-⊕-accumulation order; such a fallback is slower but produces the same
-answer. The materialised member set is
+admitted, in the same relative order. The three shapes above MUST be driven,
+except that a binding MAY fall back to the full product when both gated axes
+are contracted and there is an additional contracted axis. A binding MAY also
+fall back for a shape outside those listed above when it cannot preserve the
+⊕-accumulation order with a driver. The fallback applies the same membership
+test in the full product's fold order. The materialised member set is
 likewise IDENTICAL to the full-product path — the gate is conservative, so it
 only skips tuples the narrow `filter` would have rejected. Because the broad
 phase compares only floating-point envelopes but the emitted **keys are integer**
@@ -3116,7 +3117,9 @@ distinct keys test equal — and hands the arithmetic a flag, not a key.
 **Refusal.** An operator whose operands carry different declared element types,
 or an equation whose right-hand side disagrees with its left-hand side, MUST be
 an error (`mixed_element_type`) naming the operator (or the equation), BOTH
-element types, and for each type one variable that supplies it. A binding
+element types, and for each type one variable that supplies it. If an equation
+side uses the document default because no variable supplies its precision,
+identifying that side and its element type suffices. A binding
 MUST NOT resolve the mix by a usual-arithmetic-conversions rule: widening makes
 a quantity declared binary32 come out binary64 with nothing in the result to say
 so, and narrowing destroys the binary64 operand, which is the corruption the
@@ -4940,14 +4943,11 @@ rule must not become a suffix-match on the key's own tail.
 
 **Key collisions.** Widening rule 2 also made it possible for TWO distinct keys
 to designate ONE build name — `solo` (rule 3) and `Doc.Left.solo` (rule 2) both
-reaching `Left.solo`, or `A.M.g` and `B.M.g` both reaching `M.g`. That is a
-document authoring error and MUST be reported, naming the resolved variable and
-every colliding key. Only one of the two overrides can take effect, so settling
-it — by hash order, or by ranking the rules exact-before-bare-before-dotted —
-turns a diagnosable mistake into a wrong answer, and the ranking inverts §6.6.2's
-own rule-2-before-rule-3 order besides. An EXACT hit is never part of a
-collision: rule 1 identifies its variable outright, wins over any rule-2/rule-3
-claim on it, and those claims are discarded silently.
+reaching `Left.solo`, or `A.M.g` and `B.M.g` both reaching `M.g`. For each
+variable with an exact hit (rule 1), discard all rule-2 and rule-3 claims
+silently before checking for collisions. Two or more remaining claims on one
+variable are a document authoring error and MUST be reported, naming the resolved
+variable and every colliding key.
 
 The diagnostic is worded identically in all three bindings (Rust
 `SimulateError::CollidingParameterKeys` / `CollidingInitialConditionKeys`, Python

@@ -445,11 +445,11 @@
     {
       "id": "conf.5.31.key-collision-reported",
       "section": "5.31",
-      "quote": "That is a document authoring error and MUST be reported, naming the resolved variable and every colliding key.",
+      "quote": "Two or more remaining claims on one variable are a document authoring error and MUST be reported, naming the resolved variable and every colliding key.",
       "class": "semantic",
       "phase": 5,
       "area": "flatten",
-      "note": "Two or more non-exact override keys that designate the same build name are an error naming the variable and every key; an exact (rule 1) hit wins and is never part of a collision."
+      "note": "All alias claims on targets with an exact hit are discarded before checking for collisions. Two or more remaining claims on one name produce an error naming the variable and every colliding key."
     },
     {
       "id": "conf.5.32.3.scalar-override-broadcasts",

@@ -342,7 +342,8 @@ with a pending question among its own clauses.
 - Phase: 4
 - Found by: inventory
 - Problem: Rule 3 lists a faq's `expr` among sidecar fields 'carried through unchanged', but `expr` is the faq's body expression; read literally, substitution never reaches variables inside a faq body, which contradicts rule 2's 'descends into every args child' intent and is likely not meant.
-- Ruling: Editorial (2026-12-16): all five bindings substitute inside a `faq`'s `expr` and the other Expression-valued fields. Rule 2 now says substitution descends into every Expression-valued child (`args`, and fields such as `expr`, `filter`, `integral` bounds, `makearray` `values`); rule 3 lists only fields that hold no Expression. DONE in this PR. A side finding (bindings differ on substituting a name a node binds as a loop symbol) is ruled separately as Q-117.
+- Ruling: Editorial (2026-12-16): rule 2 now says substitution descends into every Expression-valued child, including the values of an `apply_operator`'s `bindings` map. Rule 3 lists only fields that hold no Expression. The editorial correction is done in this PR. Substitution under loop binders is ruled separately as Q-117.
+- Binding follow-up: Python's public `substitute` skips map-valued child fields in raw expression dictionaries. With `{"x": 2}`, an `apply_operator` call with `bindings: {"f": "x"}` keeps `"x"` in Python and substitutes `2` in TypeScript. Align the bindings and add a shared `tests/substitution/` case for template-call operands.
 
 ## Q-48 esm-spec.md §6.6.6: standalone undeclared index set
 - Clauses: `spec.6.6.6.standalone-undeclared-index-set`
@@ -425,8 +426,8 @@ with a pending question among its own clauses.
 - Clauses: `conf.2.2.3.substitute-semantics`
 - Phase: 4
 - Found by: triage of Q-47 (2026-12-16)
-- Problem: The bindings differ when a substitution map is keyed by a name that a node inside the tree binds as a loop symbol. Go tracks binder-bound names and does not substitute a loop symbol (`substitute.go`, `bound[e]`). Julia substitutes it and documents that the caller must not pass such a key (`expression.jl`, 945879bb7). Python, Rust and TypeScript were not checked. The same map applied to the same `faq` can therefore give different trees.
-- Ruling: Ruled 2026-12-16: add CONFORMANCE §2.2.3 rule 8: a name a node binds as a loop symbol is not substituted inside that node (esm-spec §4.3 "Shadowing"). Julia, and any other binding that differs, changes; one conformance case under `tests/substitution/`. Spec text, binding changes and fixtures land together in a follow-up PR.
+- Problem: A substitution map can contain the name of a loop symbol bound inside the expression. Go's public `Substitute` starts with a nil bound-name map, so substituting `i → 10` in a `faq` that binds `i` replaces `i` in the body. Go's `namespaceEventExpr` starts with a bound-name map and respects loop binders. Julia's public `substitute` also replaces the loop reference and documents that the caller must exclude its name from the map (`expression.jl`, 945879bb7).
+- Ruling: Ruled 2026-12-16: add CONFORMANCE §2.2.3 rule 8: a name a node binds as a loop symbol is not substituted inside that node (esm-spec §4.3 "Shadowing"). Update Go's public substitution entry point, Julia, and any other binding that differs, and add one conformance case under `tests/substitution/`. Spec text, binding changes and fixtures land together in a follow-up PR.
 
 ## Q-59 CONFORMANCE_SPEC.md §5.36.2: bare index refused
 - Clauses: `conf.5.36.2.bare-index-refused`
@@ -510,7 +511,7 @@ with a pending question among its own clauses.
 - Phase: 5
 - Found by: inventory
 - Problem: This sentence makes any variable that two keys both resolve to an error, but the paragraph after the table says an exact hit plus a rule-2/3 claim on the same variable is resolved silently in favour of the exact hit; the two statements disagree on that case.
-- Ruling: Editorial (2026-12-16): the specific rule (an exact hit is never part of a collision) governs. The general sentence now says a variable that two or more keys reach by rules 2–3 is an error, pointing at that rule. DONE in this PR.
+- Ruling: Editorial (2026-12-16): discard every rule-2 or rule-3 claim on a variable with an exact hit before checking for collisions. Two or more remaining claims on one variable are an error. DONE in this PR.
 
 ## Q-71 esm-spec.md §6.6.5: buildtime ambiguous qualify
 - Clauses: `spec.6.6.5.buildtime-ambiguous-qualify`
@@ -636,7 +637,7 @@ with a pending question among its own clauses.
 - Phase: 7
 - Found by: inventory
 - Problem: Operands are arbitrary sub-expressions whose precision is inferred from leaves, not necessarily variables, so 'naming both variables' is undefined when an operand is compound or when several variables of each precision feed it.
-- Ruling: Editorial (2026-12-16): both documents now require `mixed_element_type` to name the operator (or the equation), both element types, and for each type one variable that supplies it, which is what Rust (the only binding that evaluates per-variable precision) reports. DONE in this PR.
+- Ruling: Editorial (2026-12-16): both documents now require `mixed_element_type` to name the operator (or the equation), both element types, and for each type one variable that supplies it. If an equation side uses the document default because no variable supplies its precision, Rust identifies the side and its element type, which suffices. DONE in this PR.
 
 ## Q-90 CONFORMANCE_SPEC.md §5.24.1: selectivity exact comparison
 - Clauses: `conf.5.24.1.selectivity-exact-comparison`
@@ -664,7 +665,7 @@ with a pending question among its own clauses.
 - Phase: none (out_of_scope)
 - Found by: inventory
 - Problem: The permitted fallback example ('a faq with additional contracted axes beside two contracted gated ones') is inside the first mandatory shape ('both gated symbols contracted ⇒ drive from the sorted candidate PAIRS, then take the cartesian product with any ungated ranges'); and driving pairs first then ungated ranges is not the full product's relative order when an ungated axis precedes the gated ones, so the 'same relative order' claim fails for that shape.
-- Ruling: Editorial (2026-12-16): the first driven shape now drives from the sorted candidate pairs only when the two gated axes are the node's only contracted axes; otherwise the ranges are walked in their usual order with the later gated axis restricted to the earlier one's partners, which keeps the full product's relative order (Rust already does this). The fallback example, which fell inside that shape, is dropped. DONE in this PR.
+- Ruling: Editorial (2026-12-16): when the two gated axes are the node's only contracted axes, visit candidate pairs in the full product's fold order. With additional contracted axes, a driver walks the ranges in their usual order and restricts the later gated axis to the earlier one's partners, as Rust already does. This shape retains the full-product fallback while Python's scalar path relies on it. DONE in this PR.
 
 ## Q-94 CONFORMANCE_SPEC.md §7.1.2: schema errors pinned
 - Clauses: `conf.7.1.2.schema-errors-pinned`

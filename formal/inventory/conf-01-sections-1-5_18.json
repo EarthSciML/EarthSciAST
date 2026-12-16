@@ -16,8 +16,8 @@
       "class": "semantic",
       "phase": 4,
       "area": "rewrite",
-      "note": "substitute is single-pass (no re-substitution of replacements), recurses into every args child, preserves operator metadata, passes unbound names through, and is the identity under an empty map.",
-      "concern": "Rule 3 lists a faq's `expr` among sidecar fields 'carried through unchanged', but `expr` is the faq's body expression; read literally, substitution never reaches variables inside a faq body, which contradicts rule 2's 'descends into every args child' intent and is likely not meant. Fixed editorially 2026-12-16 (Q-47). Capture of loop symbols: Ruled 2026-12-16 (Q-117); lands in the follow-up PR."
+      "note": "substitute is single-pass (no re-substitution of replacements), recurses into every Expression-valued child including operator-call binding values, preserves operator metadata, passes unbound names through, and is the identity under an empty map.",
+      "concern": "Rule 3 lists a faq's `expr` among sidecar fields 'carried through unchanged', but `expr` is the faq's body expression; read literally, substitution never reaches variables inside a faq body, which contradicts rule 2's 'descends into every args child' intent and is likely not meant. Fixed editorially 2026-12-16 (Q-47). Python's raw operator-call bindings need follow-up under Q-47. Loop-symbol capture is ruled under Q-117 and lands in a follow-up PR."
     },
     {
       "id": "conf.2.2.3.substitute-empty-args",
@@ -265,11 +265,11 @@
     {
       "id": "conf.5.5.6.three-shapes-driven",
       "section": "5.5.6",
-      "quote": "The three shapes above MUST be driven — that is what the MUST NOT above forbids sidestepping",
+      "quote": "The three shapes above MUST be driven, except that a binding MAY fall back to the full product when both gated axes are contracted and there is an additional contracted axis.",
       "class": "out_of_scope",
       "area": "arrays",
       "note": "Enumeration driving is a performance requirement; the result-equivalence it must preserve is captured by the identity-fill and same-answer clauses.",
-      "concern": "The permitted fallback example ('a faq with additional contracted axes beside two contracted gated ones') is inside the first mandatory shape ('both gated symbols contracted ⇒ drive from the sorted candidate PAIRS, then take the cartesian product with any ungated ranges'); and driving pairs first then ungated ranges is not the full product's relative order when an ungated axis precedes the gated ones, so the 'same relative order' claim fails for that shape. Fixed editorially 2026-12-16 (Q-93)."
+      "concern": "Driving pairs first can change the fold order when an ungated axis precedes a gated one. The driver preserves the full product's order, and the fallback for additional contracted axes is explicit (Q-93)."
     },
     {
       "id": "conf.5.5.6.envelope-factors-build-time",
@@ -901,7 +901,7 @@
     {
       "id": "conf.5.18.2a.mixed-element-type-refused",
       "section": "5.18.2a",
-      "quote": "or an equation whose right-hand side disagrees with its left-hand side, MUST be an error (`mixed_element_type`) naming the operator (or the equation), BOTH element types, and for each type one variable that supplies it. A binding MUST NOT resolve the mix by a usual-arithmetic-conversions rule",
+      "quote": "or an equation whose right-hand side disagrees with its left-hand side, MUST be an error (`mixed_element_type`) naming the operator (or the equation), BOTH element types, and for each type one variable that supplies it. If an equation side uses the document default because no variable supplies its precision, identifying that side and its element type suffices. A binding MUST NOT resolve the mix by a usual-arithmetic-conversions rule",
       "class": "semantic",
       "phase": 7,
       "area": "precision",

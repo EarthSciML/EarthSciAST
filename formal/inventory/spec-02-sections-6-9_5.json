@@ -176,7 +176,7 @@
       "class": "semantic",
       "phase": 5,
       "area": "diagnostics",
-      "note": "A run whose overrides contain an unresolvable key, an ambiguous key, or two keys resolving to one variable is rejected, never run.",
+      "note": "A run is rejected if an override key is unknown or ambiguous, or if at least two claims on one variable remain after discarding aliases on targets with an exact hit.",
       "concern": "This sentence makes any variable that two keys both resolve to an error, but the paragraph after the table says an exact hit plus a rule-2/3 claim on the same variable is resolved silently in favour of the exact hit; the two statements disagree on that case. Fixed editorially 2026-12-16 (Q-70)."
     },
     {
