@@ -1,0 +1,124 @@
+{
+  "esm": "1.1.0",
+  "metadata": {
+    "name": "bare_index_offset_subscript",
+    "description": "The definition of tests/conformance/pde_inline_observed_indexed_lhs/fixtures/refuse_offset_subscript.esm without its inline test: `w_offset[k+1] ~ faq{k}(2*k)`. The right-hand faq's output_idx binds `k` wherever it occurs in the left-hand subscripts, inside the expression subscript `k+1` too, so the document is VALID (esm-spec 6.3.1); its build refuses it with indexed_definition_unsupported_form (CONFORMANCE_SPEC 5.36.2)."
+  },
+  "index_sets": {
+    "lev": {
+      "kind": "interval",
+      "size": 4
+    }
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "u": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "lev"
+          ]
+        },
+        "w_offset": {
+          "type": "unknown",
+          "units": "1/s",
+          "shape": [
+            "lev"
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "index",
+            "args": [
+              "w_offset",
+              {
+                "op": "+",
+                "args": [
+                  "k",
+                  1
+                ]
+              }
+            ]
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                2.0,
+                "k"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "ic",
+            "args": [
+              "u"
+            ]
+          },
+          "rhs": 0.0
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "u",
+                    "k"
+                  ]
+                }
+              ],
+              "wrt": "t"
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "w_offset",
+                "k"
+              ]
+            }
+          }
+        }
+      ]
+    }
+  }
+}

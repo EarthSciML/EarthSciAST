@@ -5661,8 +5661,9 @@ every assertion reports **no actual** and is not passed, and the message carries
 the code and **names the offending variable**. A best-effort answer is not
 allowed, because each wrong answer here is plausible: filling the array from a
 scalar RHS, or writing `V[k+1]`'s shifted window as though it were the whole
-array, produces a number that looks like a result. Value-invention outputs are
-materialized by their own engine and are outside this rule.
+array, produces a number that looks like a result. Value-invention outputs (a
+`distinct` producer) are materialized by their own engine and are outside this
+rule.
 
 **Gate.** The category holds three more fixtures, driven by the same three
 per-binding runners:
@@ -5712,10 +5713,11 @@ shared flatten corpus compares across all five bindings and where
 Each matches a subscript spelled as authored (`k`) or as flatten namespaces a
 free symbol (`M.k`), since a `faq` binder is not namespaced.
 
-Structural validation does not agree on the offset fixture: Rust's validator
-reports the `k` in `w_offset[k+1]` as an undeclared variable, while Python's
-loads the document. The runners do not validate, so the gate is unaffected. The
-disagreement is recorded here and not settled.
+The offset fixture is VALID: the right-hand `faq`'s `output_idx` binds the `k`
+in `w_offset[k+1]` (esm-spec §6.3.1), so structural validation accepts the
+document and the build refuses it with `indexed_definition_unsupported_form`.
+`tests/valid/bare_index_offset_subscript.esm`, the same definition with no
+inline test, pins that verdict in every binding's validation sweep.
 
 For either indexed spelling, a statically sized dense frame starting at 1 must
 have the same extents as the declared array it defines. The bare-index form

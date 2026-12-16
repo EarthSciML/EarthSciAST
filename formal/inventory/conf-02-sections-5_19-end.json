@@ -495,7 +495,7 @@
       "phase": 5,
       "area": "diagnostics",
       "note": "A bare index(V, k...) ~ rhs runs only when V is named directly, every subscript is a plain symbol, rhs is a faq whose output_idx lists those symbols in order and the count matches V's rank; otherwise it is refused with indexed_definition_unsupported_form, or unbound_index_symbol when a subscript is bound by no faq.",
-      "concern": "The section records but does not settle that structural validation disagrees on the offset fixture (Rust's validator calls `k` in w_offset[k+1] undeclared, Python loads it), so the required verdict for that shape is not pinned; and the exemption 'Value-invention outputs are materialized by their own engine and are outside this rule' uses a term the clause does not define. Ruled 2026-12-16 (Q-59); lands in the follow-up PR."
+      "concern": "The section records but does not settle that structural validation disagrees on the offset fixture (Rust's validator calls `k` in w_offset[k+1] undeclared, Python loads it), so the required verdict for that shape is not pinned; and the exemption 'Value-invention outputs are materialized by their own engine and are outside this rule' uses a term the clause does not define. Ruled 2026-12-16 (Q-59): the right-hand output_idx binds the symbol anywhere in the left-hand subscripts, so the offset fixture is valid and refused at build (pinned by tests/valid/bare_index_offset_subscript.esm); the exemption now names a `distinct` producer."
     },
     {
       "id": "conf.5.37.2.unrecognised-token-fails",
