@@ -2034,6 +2034,14 @@
       }
     },
     {
+      "name": "code_variable_map_transform_missing_from",
+      "kind": "constant",
+      "tier": "extension",
+      "bindings": {
+        "go": "CodeVariableMapTransformMissingFrom"
+      }
+    },
+    {
       "name": "coerce_coupling_entry",
       "kind": "function",
       "tier": "extension",

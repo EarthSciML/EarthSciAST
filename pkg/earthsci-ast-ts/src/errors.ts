@@ -591,6 +591,7 @@ export const ERROR_CODES = {
   CONFLICTING_DERIVATIVE: 'conflicting_derivative',
   DIMENSION_PROMOTION: 'dimension_promotion',
   FLATTEN_ERROR: 'flatten_error',
+  VARIABLE_MAP_TRANSFORM_MISSING_FROM: 'variable_map_transform_missing_from',
 
   // ---- evaluator: an evaluable-core op with no scalar rule (codegen.ts;
   //      UnevaluableOperatorError, esm-spec §9.6.6) ----

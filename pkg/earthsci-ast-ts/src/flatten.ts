@@ -67,7 +67,7 @@ import type {
 import type { Distribution, ParameterUpdateSpec } from './types.js'
 import { numericValue } from './numeric-literal.js'
 import { expandCouplingImports, type CouplingImportOptions } from './coupling-imports.js'
-import { mapChildren } from './expression.js'
+import { mapChildren, unboundNames } from './expression.js'
 import { explicitInitialCondition, isInitializationEquation } from './initialization.js'
 import { forEachComponent } from './traverse.js'
 import {
@@ -2186,19 +2186,35 @@ function applyCouple(
  * It promotes like `param_to_var` — the target parameter is removed — but
  * consumer references to the target are NOT substituted. Instead the target
  * becomes an OBSERVED variable named exactly `to`, whose defining equation is the
- * transform expression VERBATIM: by contract every reference inside an expression
- * transform is already fully scoped, so no namespacing applies.
+ * transform expression VERBATIM: every reference inside an expression transform
+ * is fully scoped (checked here), so no namespacing applies.
  */
 function applyVariableMapExpression(
   components: Record<string, ComponentSystem>,
   entry: CouplingEntry,
   index: number,
+  independent: string,
 ): void {
   const e = entry as unknown as { from: string; to: string; transform: Expression }
+  const pointer = `/coupling/${index}/transform`
   if (!exprReferencesVar(e.transform, e.from)) {
     throw new FlattenError(
-      `variable_map expression transform mapping '${e.from}' -> '${e.to}' does not reference ` +
-        `its source variable '${e.from}'`,
+      `${pointer}: variable_map expression transform mapping '${e.from}' -> '${e.to}' does not ` +
+        `reference its source variable '${e.from}' (esm-spec §10.4)`,
+      ERROR_CODES.VARIABLE_MAP_TRANSFORM_MISSING_FROM,
+      { pointer, from: e.from, to: e.to },
+    )
+  }
+  // Every other name the transform reads MUST be fully scoped: only the loop
+  // symbols it binds and the independent variable are exempt (esm-spec §10.4).
+  for (const name of [...unboundNames(e.transform)].sort()) {
+    if (name.includes('.') || name === independent) continue
+    throw new FlattenError(
+      `${pointer}: variable_map expression transform mapping '${e.from}' -> '${e.to}' reads ` +
+        `'${name}', which is not fully scoped (\`System.var\`), not a loop symbol the ` +
+        `transform binds, and not the independent variable '${independent}' (esm-spec §10.4)`,
+      ERROR_CODES.UNDEFINED_VARIABLE,
+      { pointer, from: e.from, to: e.to, variable: name },
     )
   }
 
@@ -2254,6 +2270,7 @@ function applyVariableMap(
   index: number,
   shapeless: ReadonlySet<string>,
   replaced: Map<string, VariableMapBinding>,
+  independent: string,
 ): void {
   const e = entry as unknown as {
     from?: string
@@ -2265,7 +2282,7 @@ function applyVariableMap(
   const toVar = e.to
   if (fromVar === undefined || toVar === undefined || fromVar === '' || toVar === '') return
   if (e.transform !== undefined && typeof e.transform !== 'string') {
-    applyVariableMapExpression(components, entry, index)
+    applyVariableMapExpression(components, entry, index, independent)
     return
   }
 
@@ -2521,9 +2538,10 @@ function applyCouplings(
 
   const shapeless = dataFedWithoutShape(file)
   const replaced = new Map<string, VariableMapBinding>()
+  const independent = file.domain?.independent_variable ?? 't'
   for (const [index, vm] of varMaps) {
     const resolved = retargetPendingEntry(vm, mergedRenames)
-    applyVariableMap(components, resolved, index, shapeless, replaced)
+    applyVariableMap(components, resolved, index, shapeless, replaced, independent)
   }
 }
 

@@ -202,6 +202,74 @@ func (e *variableMapUnresolvedEndpointError) Error() string {
 		e.From, e.To, e.Side, e.Endpoint)
 }
 
+// variableMapTransformError reports that a `variable_map` expression transform
+// breaks an esm-spec §10.4 reference rule: it does not reference the entry's
+// `from` (CodeVariableMapTransformMissingFrom), or it reads a bare name that is
+// neither a loop symbol it binds nor the independent variable, where every
+// other name MUST be fully scoped (ErrorUndefinedVariable). Pointer is the
+// transform's, `/coupling/<i>/transform`. Unexported for the same reason as
+// variableMapUnresolvedEndpointError; callers read the code through
+// DiagnosticError.
+type variableMapTransformError struct {
+	Code, Pointer, Message string
+}
+
+func (e *variableMapTransformError) Error() string {
+	return fmt.Sprintf("[%s] %s: %s", e.Code, e.Pointer, e.Message)
+}
+
+// DiagnosticCode returns the stable diagnostic code (DiagnosticError).
+func (e *variableMapTransformError) DiagnosticCode() string { return e.Code }
+
+// checkExpressionTransform applies the esm-spec §10.4 reference rules to a
+// `variable_map` expression transform, on the authored node.
+func checkExpressionTransform(entry VariableMapCoupling, index int, independent string) error {
+	pointer := fmt.Sprintf("/coupling/%d/transform", index)
+	if !exprReferencesVar(entry.Transform, entry.From) {
+		return &variableMapTransformError{
+			Code:    CodeVariableMapTransformMissingFrom,
+			Pointer: pointer,
+			Message: fmt.Sprintf(
+				"variable_map expression transform mapping '%s' -> '%s' does not reference its source variable '%s' (esm-spec §10.4)",
+				entry.From, entry.To, entry.From),
+		}
+	}
+	names := map[string]bool{}
+	collectUnboundNames(entry.Transform, nil, names)
+	for _, name := range sortedKeys(names) {
+		if strings.Contains(name, ".") || name == independent {
+			continue
+		}
+		return &variableMapTransformError{
+			Code:    ErrorUndefinedVariable,
+			Pointer: pointer,
+			Message: fmt.Sprintf(
+				"variable_map expression transform mapping '%s' -> '%s' reads '%s', which is not fully scoped (`System.var`), not a loop symbol the transform binds, and not the independent variable '%s' (esm-spec §10.4)",
+				entry.From, entry.To, name, independent),
+		}
+	}
+	return nil
+}
+
+// collectUnboundNames adds to out every variable reference in expr that no
+// enclosing node binds as a loop symbol (expressionBoundNames).
+func collectUnboundNames(expr Expression, bound map[string]bool, out map[string]bool) {
+	if s, ok := expr.(string); ok {
+		if !bound[s] {
+			out[s] = true
+		}
+		return
+	}
+	node, ok := asExprNode(expr)
+	if !ok {
+		return
+	}
+	inner := expressionBoundNames(node, bound)
+	for _, child := range exprRefChildren(node) {
+		collectUnboundNames(child.Child, inner, out)
+	}
+}
+
 // variableMapShapeConflictError reports that a data-fed `variable_map` source's
 // declared shape differs from the shape of the shaped target it replaces
 // (esm-libraries-spec §4.7.3).
@@ -2506,12 +2574,12 @@ type variableMapBinding struct {
 //
 // shapeless is dataFedWithoutShape of the document: the data-fed parameters
 // that take a shaped target's shape rather than keep their own.
-func applyVariableMap(components map[string]*componentSystem, order []string, entry VariableMapCoupling, index int, shapeless map[string]bool, replaced map[string]variableMapBinding) error {
+func applyVariableMap(components map[string]*componentSystem, order []string, entry VariableMapCoupling, index int, shapeless map[string]bool, replaced map[string]variableMapBinding, independent string) error {
 	if entry.From == "" || entry.To == "" {
 		return nil
 	}
 	if entry.TransformIsExpression() {
-		return applyVariableMapExpression(components, order, entry, index)
+		return applyVariableMapExpression(components, order, entry, index, independent)
 	}
 	scaled := entry.Factor != nil && *entry.Factor != 1.0
 	if entry.From == entry.To && !scaled {
@@ -2684,13 +2752,11 @@ func isDataFed(v FlattenedVariable) bool {
 // Expression (esm-spec §10.4/§10.5). It promotes like `param_to_var` — the
 // target parameter is removed — but references to the target are NOT
 // substituted: the target becomes an OBSERVED variable named exactly `to` whose
-// defining equation is the transform expression VERBATIM (by contract every
-// reference inside an expression transform is already fully scoped).
-func applyVariableMapExpression(components map[string]*componentSystem, order []string, entry VariableMapCoupling, index int) error {
-	if !exprReferencesVar(entry.Transform, entry.From) {
-		return fmt.Errorf(
-			"flatten: variable_map expression transform mapping '%s' -> '%s' does not reference its source variable '%s'",
-			entry.From, entry.To, entry.From)
+// defining equation is the transform expression VERBATIM (every reference
+// inside an expression transform is fully scoped, checkExpressionTransform).
+func applyVariableMapExpression(components map[string]*componentSystem, order []string, entry VariableMapCoupling, index int, independent string) error {
+	if err := checkExpressionTransform(entry, index, independent); err != nil {
+		return err
 	}
 	var targetComp *componentSystem
 	var removed *FlattenedVariable
@@ -3217,9 +3283,13 @@ func applyCouplings(file *ESMFile, components map[string]*componentSystem, order
 	}
 	shapeless := dataFedWithoutShape(file)
 	replaced := map[string]variableMapBinding{}
+	independent := "t"
+	if file.Domain != nil && file.Domain.IndependentVariable != nil && *file.Domain.IndependentVariable != "" {
+		independent = *file.Domain.IndependentVariable
+	}
 	for _, vm := range varMaps {
 		resolved := retargetPendingVariableMap(vm.entry, mergedRenames)
-		if err := applyVariableMap(components, order, resolved, vm.index, shapeless, replaced); err != nil {
+		if err := applyVariableMap(components, order, resolved, vm.index, shapeless, replaced, independent); err != nil {
 			return err
 		}
 	}
