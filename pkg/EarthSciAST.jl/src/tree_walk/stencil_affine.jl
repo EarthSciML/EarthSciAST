@@ -207,7 +207,7 @@ function _affine_form(e::ASTExpr, idx_names::AbstractVector{String}; single::Boo
         # At most one factor names a loop index; the product of the others
         # scales it.
         count(a -> !_names_no_loop(a, idx_names), o.args) <= 1 || return nothing
-    elseif !(op == "+" || (op == "-" && n <= 2) || (op == "neg" && n == 1))
+    elseif !(op == "+" || op == "-" || (op == "neg" && n == 1))
         return nothing
     end
     parts = Vector{_AffineForm}(undef, n)
@@ -225,7 +225,11 @@ function _affine_form(e::ASTExpr, idx_names::AbstractVector{String}; single::Boo
     elseif op == "neg" || (op == "-" && n == 1)
         _AffineForm(-parts[1].c0, -parts[1].c)
     elseif op == "-"
-        _AffineForm(parts[1].c0 - parts[2].c0, parts[1].c .- parts[2].c)
+        c0 = parts[1].c0; c = copy(parts[1].c)
+        for j in 2:n
+            c0 -= parts[j].c0; c .-= parts[j].c
+        end
+        _AffineForm(c0, c)
     else                                            # `*`
         k = 1; var = nothing
         for (j, p) in enumerate(parts)

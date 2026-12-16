@@ -304,7 +304,8 @@ impl TapeBuilder<'_> {
                         IxNode::Neg(Box::new(args.into_iter().next().expect("one operand")))
                     }
                     // The registry's arities; anything else is not folded here.
-                    "-" | "/" if args.len() != 2 => return None,
+                    // A `-` of two or more operands is a left fold, as `+`.
+                    "/" if args.len() != 2 => return None,
                     _ => IxNode::Fold(op, args),
                 }
             }

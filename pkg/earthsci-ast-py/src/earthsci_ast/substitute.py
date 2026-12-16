@@ -45,6 +45,34 @@ def _substitute_in_variable(var, bindings: dict[str, Expr]):
     return replace(var, update=_substitute_in_update(var.update, bindings))
 
 
+def _loop_binders(node) -> set[str]:
+    """The loop symbols ``node`` binds for all of its children: its
+    ``output_idx`` names, its ``ranges`` keys and its ``var`` (an integral's
+    integration variable), whatever its ``op`` (esm-spec §4.3 "Shadowing").
+    ``node`` is an ``ExprNode`` or its dict form."""
+    if isinstance(node, dict):
+        out_idx, ranges, var = node.get("output_idx"), node.get("ranges"), node.get("var")
+    else:
+        out_idx, ranges, var = node.output_idx, node.ranges, node.var
+    out = {x for x in out_idx or () if isinstance(x, str)}
+    if isinstance(ranges, dict):
+        out.update(str(k) for k in ranges)
+    if isinstance(var, str):
+        out.add(var)
+    return out
+
+
+def _unshadowed(node, bindings: dict[str, Expr]) -> dict[str, Expr]:
+    """``bindings`` without the names ``node`` binds as loop symbols: inside
+    the node those names are its loop indices, not what the map names
+    (CONFORMANCE_SPEC §2.2.3 rule 8). A dotted key is never a loop symbol, so
+    it is never dropped."""
+    shadowed = _loop_binders(node) & bindings.keys()
+    if not shadowed:
+        return bindings
+    return {k: v for k, v in bindings.items() if k not in shadowed}
+
+
 def substitute(expr: Expr, bindings: dict[str, Expr]) -> Expr:
     """
     Recursively substitute variables in an expression with their bindings.
@@ -73,7 +101,8 @@ def substitute(expr: Expr, bindings: dict[str, Expr]) -> Expr:
         # ``const`` table substituted through a ``param_to_var`` coupling lost
         # its ``value`` and the discretized document failed schema validation
         # with an empty ``{"op": "const", "args": []}`` node.
-        return map_children(expr, lambda child: substitute(child, bindings))
+        inner = _unshadowed(expr, bindings)
+        return map_children(expr, lambda child: substitute(child, inner))
     if isinstance(expr, dict):
         # Handle dict-form expression nodes (e.g. {"op": "+", "args": ["x", "y"]}).
         # Copy ALL keys verbatim — hand-listing keys silently dropped
@@ -86,12 +115,13 @@ def substitute(expr: Expr, bindings: dict[str, Expr]) -> Expr:
         # key is preserved verbatim by the initial ``dict(expr)`` copy.
         if "op" in expr:
             result = dict(expr)
+            inner = _unshadowed(expr, bindings)
             for k in DICT_SINGLE_CHILD_FIELDS:
                 if k in result:
-                    result[k] = substitute(result[k], bindings)
+                    result[k] = substitute(result[k], inner)
             for k in DICT_LIST_CHILD_FIELDS:
                 if k in result and isinstance(result[k], list):
-                    result[k] = [substitute(v, bindings) for v in result[k]]
+                    result[k] = [substitute(v, inner) for v in result[k]]
             return result
         # For other dicts, return unchanged
         return expr

@@ -1770,7 +1770,7 @@ impl TapeBuilder<'_> {
             } else {
                 (*parts[0]).clone()
             };
-            if n.op == "-" && parts.len() > 2 || n.op == "/" && parts.len() != 2 {
+            if n.op == "/" && parts.len() != 2 {
                 return Ok(None);
             }
             let k = binary_kernel_for(&n.op);

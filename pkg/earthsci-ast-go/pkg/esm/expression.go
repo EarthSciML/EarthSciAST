@@ -155,15 +155,12 @@ func simplifySubtraction(node ExprNode) Expression {
 		return node
 	}
 
-	if len(node.Args) == 2 {
-		if result, ok := tryConstantFolding(node); ok {
-			return result
-		}
-
-		// x - 0 = x
-		if isZero(node.Args[1]) {
-			return node.Args[0]
-		}
+	if result, ok := tryConstantFolding(node); ok {
+		return result
+	}
+	// x - 0 = x
+	if len(node.Args) == 2 && isZero(node.Args[1]) {
+		return node.Args[0]
 	}
 
 	return node
@@ -340,11 +337,17 @@ var arithOpTable = map[string]arithOp{
 	// the canonicalizer never emits it; it is evaluated here only for an
 	// expression built in code.
 	"neg": {1, 1, func(a []float64) (float64, error) { return -a[0], nil }},
-	"-": {1, 2, func(a []float64) (float64, error) {
+	// One operand is negation; two or more are the left fold of binary
+	// subtraction in the order written (esm-spec §4.2).
+	"-": {1, -1, func(a []float64) (float64, error) {
 		if len(a) == 1 {
 			return -a[0], nil
 		}
-		return a[0] - a[1], nil
+		d := a[0]
+		for _, x := range a[1:] {
+			d -= x
+		}
+		return d, nil
 	}},
 	"/": {2, 2, func(a []float64) (float64, error) {
 		if a[1] == 0 {

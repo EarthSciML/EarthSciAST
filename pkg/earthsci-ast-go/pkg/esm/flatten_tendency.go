@@ -228,16 +228,21 @@ func (r derivTables) deriv(expr Expression, active *[]string) (Expression, bool)
 			return nil, false
 		}
 		return derivNegate(da), true
-	case node.Op == "-" && len(args) == 2:
-		da, ok := r.deriv(args[0], active)
+	case node.Op == "-" && len(args) >= 2:
+		// An n-ary `-` is the left fold a − b − c − …, so its derivative is
+		// the left fold of derivDifference over the operands' derivatives.
+		acc, ok := r.deriv(args[0], active)
 		if !ok {
 			return nil, false
 		}
-		db, ok := r.deriv(args[1], active)
-		if !ok {
-			return nil, false
+		for _, b := range args[1:] {
+			db, ok := r.deriv(b, active)
+			if !ok {
+				return nil, false
+			}
+			acc = derivDifference(acc, db)
 		}
-		return derivDifference(da, db), true
+		return acc, true
 	case node.Op == "*":
 		// Product rule over an n-ary `*`: one term per factor, that factor
 		// differentiated and the others left alone.

@@ -201,7 +201,7 @@ with a pending question among its own clauses.
 - Phase: 2
 - Found by: inventory
 - Problem: The row is headed '`+` `-` (n-ary)' and the constant-expression rule treats `-` over two or more operands as a left fold, but the §4.2 arithmetic table gives `-` arity 'unary or binary'; whether a three-operand `-` is legal is stated both ways.
-- Ruling: Ruled 2026-12-16: `-` is n-ary, a left fold in written order, like `+`. The §4.2 arithmetic table and the resolution row change, the "Order of an n-ary `+` and `*`" paragraph extends to `-`, Rust, Julia, Go and the Lean model add the fold, Rust's divergent-arity test inverts, and the two existing 3-operand fixtures stay valid. Spec text, binding changes and fixtures land together in a follow-up PR.
+- Ruling: Ruled 2026-12-16: `-` is n-ary, a left fold in written order, like `+`. The §4.2 arithmetic table and the resolution row change, the "Order of an n-ary `+` and `*`" paragraph extends to `-`, Rust, Julia, Go and the Lean model add the fold, Rust's divergent-arity test inverts, and the two existing 3-operand fixtures stay valid. DONE in the n-ary `-` change: esm-spec §4.2 table, order paragraph and resolution row; RFC discretization §5.4.7 keeps a `-` of three or more operands as one node; all five bindings and the Lean evaluator fold it; fixtures `nary_fold_order.esm` (three `-` cases) and `tests/conformance/canonical/n_ary_minus.json`.
 
 ## Q-28 esm-spec.md §4.9.5: evaluator fail closed
 - Clauses: `spec.4.9.5.evaluator-fail-closed`, `conf.5.23.unbound-name-is-fault`
@@ -300,7 +300,7 @@ with a pending question among its own clauses.
 - Phase: 3
 - Found by: inventory
 - Problem: 'Provably 1' names no decision procedure: whether forms such as `(k+k)-k`, `1*k`, or `p*k` with a parameter p = 1 count as coefficient 1 is unspecified, so validators of different strength can reach different verdicts — the validator/evaluator divergence the following paragraph says is never defensible.
-- Ruling: Ruled 2026-12-16: CANONICALIZE FIRST, then the shared syntactic affine procedure (flatten n-ary `+`, n-ary `-` per Q-27, fold unary `-`, `1*x` → `x`), made normative in §4.3.1.1. Every binding canonicalizes before the affine walk; the recurrence corpus pins the edge forms `p*k`, `1*k`, `(k+k)-k`, `+(k,-1,0)` and `-(-(k))`. Julia is checked. Spec text, binding changes and fixtures land together in a follow-up PR.
+- Ruling: Ruled 2026-12-16: CANONICALIZE FIRST, then the shared syntactic affine procedure (flatten n-ary `+`, n-ary `-` per Q-27, fold unary `-`, `1*x` → `x`), made normative in §4.3.1.1. Every binding canonicalizes before the affine walk; the recurrence corpus pins the edge forms `p*k`, `1*k`, `(k+k)-k`, `+(k,-1,0)` and `-(-(k))`. Julia is checked. DONE in the coefficient-walk change: esm-spec §4.3.1.1 "The coefficient walk"; all five bindings canonicalize the index with their own canonicalizer before the walk; `tests/valid/recurrence_index_canonical_forms.esm` (admitted spellings) and `rejections.json` cases `scaled_by_parameter` and `negated_frame_symbol`.
 
 ## Q-42 esm-spec.md §4.7: from faq document scope
 - Clauses: `spec.4.7.from-faq-document-scope`
@@ -426,7 +426,7 @@ with a pending question among its own clauses.
 - Phase: 4
 - Found by: triage of Q-47 (2026-12-16)
 - Problem: The bindings differ when a substitution map is keyed by a name that a node inside the tree binds as a loop symbol. Go tracks binder-bound names and does not substitute a loop symbol (`substitute.go`, `bound[e]`). Julia substitutes it and documents that the caller must not pass such a key (`expression.jl`, 945879bb7). Python, Rust and TypeScript were not checked. The same map applied to the same `faq` can therefore give different trees.
-- Ruling: Ruled 2026-12-16: add CONFORMANCE §2.2.3 rule 8: a name a node binds as a loop symbol is not substituted inside that node (esm-spec §4.3 "Shadowing"). Julia, and any other binding that differs, changes; one conformance case under `tests/substitution/`. Spec text, binding changes and fixtures land together in a follow-up PR.
+- Ruling: Ruled 2026-12-16: add CONFORMANCE §2.2.3 rule 8: a name a node binds as a loop symbol is not substituted inside that node (esm-spec §4.3 "Shadowing"). Julia, and any other binding that differs, changes; one conformance case under `tests/substitution/`. DONE in the substitution-shadowing change: CONFORMANCE §2.2.3 rule 8; all five bindings' `substitute`; corpus `tests/substitution/loop_binder_shadowing.json`, read by every binding.
 
 ## Q-59 CONFORMANCE_SPEC.md §5.36.2: bare index refused
 - Clauses: `conf.5.36.2.bare-index-refused`

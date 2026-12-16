@@ -3962,10 +3962,17 @@ def _deriv(
         if len(args) == 1:
             da = d(args[0])
             return None if da is None else _negate(da)
-        if len(args) == 2:
-            da, db = d(args[0]), d(args[1])
-            return None if da is None or db is None else _difference(da, db)
-        return None
+        if not args:
+            return None
+        # Two or more operands: the derivative of the left fold is the fold of
+        # the derivatives (esm-spec §4.2).
+        acc = d(args[0])
+        for b in args[1:]:
+            db = d(b)
+            if acc is None or db is None:
+                return None
+            acc = _difference(acc, db)
+        return acc
     if op == "neg" and len(args) == 1:
         da = d(args[0])
         return None if da is None else _negate(da)

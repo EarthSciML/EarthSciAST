@@ -423,10 +423,13 @@ function _dt_deriv(st::_DtState, e::ASTExpr, ctx, acc::_DtAcc, active::Vector{St
     elseif op == "-" && length(args) == 1
         da = d(args[1]); da === nothing && return nothing
         return _negate_expr(da)
-    elseif op == "-" && length(args) == 2
-        da = d(args[1]); da === nothing && return nothing
-        db = d(args[2]); db === nothing && return nothing
-        return _difference_expr(da, db)
+    elseif op == "-" && length(args) >= 2
+        acc = d(args[1]); acc === nothing && return nothing
+        for a in @view args[2:end]
+            da = d(a); da === nothing && return nothing
+            acc = _difference_expr(acc, da)
+        end
+        return acc
     elseif op == "neg" && length(args) == 1
         da = d(args[1]); da === nothing && return nothing
         return _negate_expr(da)
