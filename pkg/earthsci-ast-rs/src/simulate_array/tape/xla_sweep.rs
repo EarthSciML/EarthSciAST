@@ -83,11 +83,13 @@ fn trace_enabled() -> bool {
     })
 }
 
+#[cfg(test)]
 fn unroll_allowed() -> bool {
-    #[cfg(test)]
-    if NO_UNROLL.with(|c| c.get()) {
-        return false;
-    }
+    !NO_UNROLL.with(|c| c.get())
+}
+
+#[cfg(not(test))]
+fn unroll_allowed() -> bool {
     true
 }
 
