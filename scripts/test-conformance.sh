@@ -22,6 +22,7 @@ NC='\033[0m' # No Color
 
 # Language implementation directories
 JULIA_DIR="$PROJECT_ROOT/pkg/EarthSciAST.jl"
+JULIA_CONFORMANCE_ENV="${ESM_JULIA_CONFORMANCE_ENV:-$JULIA_DIR}"
 TYPESCRIPT_DIR="$PROJECT_ROOT/pkg/earthsci-ast-ts"
 PYTHON_DIR="$PROJECT_ROOT/pkg/earthsci-ast-py"
 RUST_DIR="$PROJECT_ROOT/pkg/earthsci-ast-rs"
@@ -299,7 +300,7 @@ run_julia_tests() {
 
     # Generate conformance test outputs
     log "Generating Julia conformance outputs..."
-    run_corpus_adapter julia --project=. "$SCRIPT_DIR/run-julia-conformance.jl" "$JULIA_OUTPUT" "$CORPUS_MANIFEST"
+    run_corpus_adapter julia --project="$JULIA_CONFORMANCE_ENV" "$SCRIPT_DIR/run-julia-conformance.jl" "$JULIA_OUTPUT" "$CORPUS_MANIFEST"
 
     return $?
 }
@@ -468,7 +469,8 @@ run_determinism_conformance_julia() {
         return 1
     fi
     log "Running determinism conformance with the Julia relational engine..."
-    EARTHSCI_DETERMINISM_ADAPTER_JULIA="julia --project=$JULIA_DIR $JULIA_DIR/scripts/determinism_adapter.jl" \
+    JULIA_PROJECT="$JULIA_CONFORMANCE_ENV" \
+    EARTHSCI_DETERMINISM_ADAPTER_JULIA="julia $JULIA_DIR/scripts/determinism_adapter.jl" \
         python3 "$SCRIPT_DIR/run-determinism-conformance.py" \
             --bindings julia \
             --output "$OUTPUT_DIR/determinism/julia_report.json"
@@ -566,7 +568,8 @@ run_cadence_conformance_julia() {
         return 1
     fi
     log "Running cadence-partition conformance with the Julia partition pass..."
-    EARTHSCI_CADENCE_ADAPTER_JULIA="julia --project=$JULIA_DIR $JULIA_DIR/scripts/cadence_adapter.jl" \
+    JULIA_PROJECT="$JULIA_CONFORMANCE_ENV" \
+    EARTHSCI_CADENCE_ADAPTER_JULIA="julia $JULIA_DIR/scripts/cadence_adapter.jl" \
         python3 "$SCRIPT_DIR/run-cadence-conformance.py" \
             --bindings julia \
             --output "$OUTPUT_DIR/cadence/julia_report.json"

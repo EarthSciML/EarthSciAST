@@ -24,7 +24,7 @@ using Pkg
 
 project_dir = dirname(dirname(@__FILE__))
 julia_package = joinpath(project_dir, "pkg", "EarthSciAST.jl")
-Pkg.activate(julia_package)
+Pkg.activate(get(ENV, "ESM_JULIA_CONFORMANCE_ENV", julia_package))
 
 using EarthSciAST
 using JSON3

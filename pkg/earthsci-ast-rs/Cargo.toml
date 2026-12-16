@@ -365,3 +365,9 @@ opt-level = 2
 
 [profile.dev.package.earthsci-ast]
 opt-level = 2
+
+# The unit and integration targets spend more time compiling the binding
+# than evaluating their small fixtures. Keep the solver dependencies at
+# the dev setting and use a cheaper optimization level for the binding.
+[profile.test.package.earthsci-ast]
+opt-level = 1
