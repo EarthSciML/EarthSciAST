@@ -284,11 +284,16 @@ function _expand_inline_array_ics(
     return _InlineICs(out, arrays)
 end
 
-# esm-spec §6.6.2: inline array data MUST match the variable's declared `shape`
-# after metaparameter folding, and a mismatch is a LOAD-TIME error. A shape that
-# does not resolve against the registry (an unmaterialized derived set) is
-# accepted as authored — the build's own extent checks then report any real
-# disagreement.
+# esm-spec §6.3 / §6.6.2: inline array data MUST match the variable's declared
+# `shape` after metaparameter folding, and a mismatch (a wrong extent, a wrong
+# rank, a ragged array) is `inline_array_shape_mismatch`. `validate()` reports
+# it when every axis has a load-time extent; the build refuses it here, with
+# every extent it knows — a derived set's included, once value invention has
+# sized it — under the same code and the same rule (`_inline_shape_fault`).
+# Ragged data matches no shape, so it is refused even when some axis has no
+# extent here; otherwise a shape that does not resolve (an unmaterialized
+# derived set) is accepted as authored, and the build's own extent checks
+# report any real disagreement.
 function _check_inline_shape(
         name::AbstractString, value, shape, index_sets::AbstractDict,
         origin::AbstractString;
@@ -302,15 +307,31 @@ function _check_inline_shape(
         )
     )
     exts = _declared_shape_extents(shape, index_sets, derived_extents)
-    exts === nothing && return nothing
-    size(value) == Tuple(exts) || throw(
+    exts === nothing && !(value isa _RaggedInlineArray) && return nothing
+    fault = _inline_shape_fault(value, shape, something(exts, Int[]))
+    fault === nothing || throw(
         TreeWalkError(
-            "E_TREEWALK_UNSUPPORTED_SHAPE",
-            "$(origin)[$(name)]: inline array data has shape $(size(value)), which does not " *
-                "match the declared shape $(Tuple(exts)) (esm-spec §6.6.2 — the array MUST match " *
-                "the variable\'s declared shape after metaparameter folding)"
+            ERROR_CODES.INLINE_ARRAY_SHAPE_MISMATCH,
+            "$(origin)[$(name)]: inline array data $(fault) (esm-spec §6.3 / §6.6.2: the " *
+                "array MUST match the variable's declared shape after metaparameter folding)"
         )
     )
+    return nothing
+end
+
+# Every shaped variable's inline array `default`, checked against its declared
+# shape (`_check_inline_shape`) whatever its type: a parameter's becomes const
+# data (`_register_inline_array_parameters`), an unknown's seeds its cells, and
+# a default an override replaces is still the document's and still wrong.
+function _check_inline_defaults(
+        model::Model, index_sets::AbstractDict;
+        derived_extents::AbstractDict = _EMPTY_DERIVED_EXTENTS
+    )
+    for name in sort!(collect(keys(model.variables)))
+        v = model.variables[name]
+        is_inline_array(v.default) && _is_array_shape(v.shape) || continue
+        _check_inline_shape(name, v.default, v.shape, index_sets, "default"; derived_extents)
+    end
     return nothing
 end
 

@@ -41,6 +41,9 @@ struct _ValidationContext
     # instance's frame built once per pass, not once per check.
     tables::Dict{String, Any}
     checked::Base.RefValue{Any}
+    # The serialized document (`serialize_esm_file`), made on first use
+    # (`_serialized`) or handed over by `validate`, which has made it already.
+    serialized::Base.RefValue{Any}
 end
 
 const _UnitsInputs = _ValidationContext
@@ -66,8 +69,14 @@ function _ValidationContext(file::EsmFile)
         file, _indep_var(file), _coupled_system_names(file),
         _operator_composed_systems(file), _document_declared_names(file),
         _coordinate_names(file), _callback_injected_names(file),
-        index, _scoped_units(index), models, rss, tables, Ref{Any}(nothing)
+        index, _scoped_units(index), models, rss, tables, Ref{Any}(nothing), Ref{Any}(nothing)
     )
+end
+
+# The serialized document the checks that walk wire JSON read.
+function _serialized(ctx::_ValidationContext)
+    ctx.serialized[] === nothing && (ctx.serialized[] = serialize_esm_file(ctx.file))
+    return ctx.serialized[]
 end
 
 # The top-level models in name order.
@@ -142,14 +151,15 @@ _check_records!(errors, ctx) =
 
 # Declarations: a present `system_kind` agrees with the derivation (esm-spec
 # §6.3.1); no declaration spells the independent variable or `_var`
-# (§4.9.1.1); inline array data sits only on a shaped variable (§6.3).
+# (§4.9.1.1); inline array data sits only on a shaped variable, and matches
+# its shape (§6.3).
 function _check_declarations!(errors, ctx)
     for (name, model) in _sorted_models(ctx.file)
         _check_system_kind!(errors, model, _pointer("", "models", name))
     end
     _check_reserved_file_names!(errors, ctx.file)
     for (name, model) in _sorted_models(ctx.file)
-        _check_array_defaults_have_shape!(errors, model, _pointer("", "models", name), "Model '$name'")
+        _check_array_defaults!(errors, ctx.file, model, _pointer("", "models", name), "Model '$name'")
     end
     return errors
 end
@@ -222,6 +232,28 @@ _check_observed_dependency_cycles!(errors, ctx) =
 _check_variable_maps!(errors, ctx) =
     append!(errors, validate_variable_map_units(ctx.file; index = ctx.index))
 
+# An expression-node `id` two or more nodes carry (esm-spec §4.7), reported at
+# EVERY node carrying it, so no traversal order decides which one is the
+# duplicate. Read off the walk reference resolution collects ids with
+# (`_foreach_document_node_id`).
+function _check_duplicate_node_ids!(errors, ctx)
+    paths = OrderedDict{String, Vector{String}}()
+    _foreach_document_node_id(_serialized(ctx)) do nid, path, _
+        push!(get!(paths, nid, String[]), "/" * path)
+    end
+    for (nid, at) in paths
+        length(at) > 1 || continue
+        for path in at
+            _report!(
+                errors, ERROR_CODES.DUPLICATE_NODE_ID, path,
+                "Expression-node id '$nid' is not unique in the document (esm-spec §4.7)",
+                Dict{String, Any}("id" => nid)
+            )
+        end
+    end
+    return errors
+end
+
 # A species with both an explicit derivative equation and a reaction
 # contribution (§4.7.5 item E). It spans two top-level blocks, so it is
 # reported at the document root, `""`.
@@ -242,6 +274,7 @@ const _STRUCTURAL_CHECKS = (
     _check_equation_lhs!, _check_events!, _check_units!, _check_coupling_cycles!,
     _check_bounds!, _check_faq!, _check_broadcast!, _check_recurrences!,
     _check_observed_dependency_cycles!, _check_variable_maps!, _check_conflicting_derivatives!,
+    _check_duplicate_node_ids!,
 )
 
 function _validate_structural(file::EsmFile, ctx::_ValidationContext)::Vector{StructuralError}
@@ -272,6 +305,7 @@ function validate(file::EsmFile)::ValidationResult
 
     schema_errors = validate_schema(data)
     units = _ValidationContext(file)
+    units.serialized[] = data
     structural_errors = _validate_structural(file, units)
     # As in the TS binding (validate.ts): a provable unit mismatch is surfaced
     # both as a `unit_warnings` record and as a promoted `unit_inconsistency`

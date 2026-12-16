@@ -89,12 +89,17 @@ pub enum ReferenceResolutionError {
         model: String,
     },
 
-    /// Two expression nodes in the same DOCUMENT share an explicit `id`.
+    /// Two expression nodes in the same DOCUMENT share an explicit `id`:
+    /// `duplicate_node_id` (esm-spec §4.7), which `validate()` also reports,
+    /// at every node carrying the id ([`duplicate_node_id_errors`]).
     ///
     /// Node ids are unique per document, not per model (esm-spec.md §9.7.5);
     /// when the two occurrences are in different models the paths are
     /// model-qualified and `model` names the second occurrence's model.
-    #[error("duplicate expression-node id '{id}' in model '{model}' (at {path} and {first})")]
+    #[error(
+        "{code}: duplicate expression-node id '{id}' in model '{model}' (at {path} and {first})",
+        code = crate::diagnostic::codes::DUPLICATE_NODE_ID
+    )]
     DuplicateNodeId {
         id: String,
         model: String,
@@ -607,6 +612,58 @@ fn walk(
 
 /// The model members whose expression trees carry addressable nodes.
 const WALK_ROOTS: [&str; 2] = ["equations", "initialization_equations"];
+
+/// `duplicate_node_id` (esm-spec §4.7) at the pointer of EVERY expression
+/// node whose `id` another node of the document also carries, so no
+/// traversal order decides which occurrence is the duplicate. Walks the
+/// places [`collect_document_node_ids`] does — each model's [`WALK_ROOTS`] —
+/// over the typed document, models in sorted order.
+pub(crate) fn duplicate_node_id_errors(
+    file: &crate::EsmFile,
+) -> Vec<crate::validate::StructuralError> {
+    fn walk(expr: &crate::Expr, path: String, out: &mut IndexMap<String, Vec<String>>) {
+        let crate::Expr::Operator(node) = expr else {
+            return;
+        };
+        if let Some(id) = node.id.as_deref().filter(|id| !id.is_empty()) {
+            out.entry(id.to_string()).or_default().push(path.clone());
+        }
+        node.for_each_child_keyed(&mut |key, child| walk(child, format!("{path}/{key}"), out));
+    }
+    let mut occurrences: IndexMap<String, Vec<String>> = IndexMap::new();
+    let mut models: Vec<_> = file.models.iter().flatten().collect();
+    models.sort_by(|a, b| a.0.cmp(b.0));
+    for (name, model) in models {
+        let token = crate::inline_test_checks::pointer_token(name);
+        let roots = [
+            (WALK_ROOTS[0], Some(&model.equations)),
+            (WALK_ROOTS[1], model.initialization_equations.as_ref()),
+        ];
+        for (root, equations) in roots {
+            for (i, eq) in equations.into_iter().flatten().enumerate() {
+                let base = format!("/models/{token}/{root}/{i}");
+                walk(&eq.lhs, format!("{base}/lhs"), &mut occurrences);
+                walk(&eq.rhs, format!("{base}/rhs"), &mut occurrences);
+            }
+        }
+    }
+    occurrences
+        .into_iter()
+        .filter(|(_, paths)| paths.len() > 1)
+        .flat_map(|(id, paths)| {
+            paths
+                .into_iter()
+                .map(move |path| crate::validate::StructuralError {
+                    path,
+                    code: crate::validate::StructuralErrorCode::DuplicateNodeId,
+                    message: format!(
+                        "Expression-node id '{id}' is not unique in the document (esm-spec §4.7)"
+                    ),
+                    details: serde_json::json!({ "id": id }),
+                })
+        })
+        .collect()
+}
 
 /// Collect every explicit expression-node `id` under one model's `value`.
 fn collect_ids(

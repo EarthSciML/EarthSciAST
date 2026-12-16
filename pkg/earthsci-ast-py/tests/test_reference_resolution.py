@@ -18,8 +18,8 @@ from conftest import FIXTURES_ROOT, load_fixture
 
 from earthsci_ast import esm_problem, load_path, load_string, solve, to_json
 from earthsci_ast.reference_resolution import (
+    DUPLICATE_NODE_ID,
     E_REF_CYCLE,
-    E_REF_DUPLICATE_NODE_ID,
     E_REF_UNDECLARED_INDEX_SET,
     E_REF_UNKNOWN_FAQ_NODE,
     E_REF_UNRESOLVED_JOIN_FACTOR,
@@ -90,7 +90,7 @@ def test_duplicate_node_id_errors():
     }
     with pytest.raises(ReferenceResolutionError) as exc:
         build_reference_graph(model, "M")
-    assert exc.value.code == E_REF_DUPLICATE_NODE_ID
+    assert exc.value.code == DUPLICATE_NODE_ID
 
 
 # --- ranges[*].from resolves to an index set -------------------------------
@@ -334,7 +334,7 @@ def test_duplicate_node_id_across_two_models_errors():
     }
     with pytest.raises(ReferenceResolutionError) as exc:
         resolve_references(doc)
-    assert exc.value.code == E_REF_DUPLICATE_NODE_ID
+    assert exc.value.code == DUPLICATE_NODE_ID
     assert "dup" in str(exc.value)
 
 

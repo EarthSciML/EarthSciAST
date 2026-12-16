@@ -46,6 +46,9 @@ import (
 )
 
 // --- stable diagnostic codes (mirrored across the Julia / Python bindings) ---
+//
+// A duplicate expression-node id is the public §7.1 code ErrorDuplicateNodeID
+// (codes.go), which validate() also reports.
 
 const (
 	// CodeRefUndeclaredIndexSet: an undeclared name in a `ranges[*].from`.
@@ -53,9 +56,6 @@ const (
 	// CodeRefUnknownFAQNode: a `kind:"derived"` index set's `from_faq` names no
 	// node id in the document.
 	CodeRefUnknownFAQNode = "E_REF_UNKNOWN_FAQ_NODE"
-	// CodeRefDuplicateNodeID: two expression nodes in the same document share
-	// an explicit `id`.
-	CodeRefDuplicateNodeID = "E_REF_DUPLICATE_NODE_ID"
 	// CodeRefUnresolvedJoinFactor: a `join.on` factor reference names nothing in
 	// the node's scope.
 	CodeRefUnresolvedJoinFactor = "E_REF_UNRESOLVED_JOIN_FACTOR"
@@ -497,12 +497,62 @@ type nodeAddr struct {
 //
 // Because ids from different models share one namespace, uniqueness is a
 // DOCUMENT-wide requirement: a duplicate id anywhere in the document is
-// CodeRefDuplicateNodeID.
+// ErrorDuplicateNodeID.
 func collectDocumentNodeIDs(document map[string]any) (map[string]nodeAddr, error) {
 	nodes := map[string]nodeAddr{}
+	var dup error
+	walkDocumentNodeIDs(document, func(nodeID, modelName, path string, node map[string]any) bool {
+		qualified := "models/" + modelName + "/" + path
+		if first, seen := nodes[nodeID]; seen {
+			dup = refErr(ErrorDuplicateNodeID,
+				"duplicate expression-node id '%s' in document (at %s and %s)",
+				nodeID, qualified, first.path)
+			return false
+		}
+		op, _ := node["op"].(string)
+		nodes[nodeID] = nodeAddr{addr: nodeID, path: qualified, op: op}
+		return true
+	})
+	if dup != nil {
+		return nil, dup
+	}
+	return nodes, nil
+}
+
+// walkDocumentNodeIDs calls visit for every expression node carrying an explicit
+// `id` in the expression trees of every model of `document` (the
+// referenceWalkRoots of each), in sorted model and key order. path is relative
+// to the model (`equations/0/rhs`). The walk stops when visit returns false.
+//
+// It is the one definition of where an id is in scope: the reference graph's
+// id collection and validate()'s duplicate_node_id check both read it.
+func walkDocumentNodeIDs(document map[string]any, visit func(nodeID, modelName, path string, node map[string]any) bool) {
 	models, ok := rawObject(document["models"])
 	if !ok {
-		return nodes, nil
+		return
+	}
+	var walk func(value any, path, modelName string) bool
+	walk = func(value any, path, modelName string) bool {
+		switch v := value.(type) {
+		case map[string]any:
+			if _, isNode := v["op"]; isNode {
+				if nodeID, hasID := nonEmptyString(v, "id"); hasID && !visit(nodeID, modelName, path, v) {
+					return false
+				}
+			}
+			for _, k := range sortedRawKeys(v) {
+				if !walk(v[k], path+"/"+k, modelName) {
+					return false
+				}
+			}
+		case []any:
+			for i, el := range v {
+				if !walk(el, fmt.Sprintf("%s/%d", path, i), modelName) {
+					return false
+				}
+			}
+		}
+		return true
 	}
 	for _, modelName := range sortedRawKeys(models) {
 		model, ok := rawObject(models[modelName])
@@ -510,48 +560,11 @@ func collectDocumentNodeIDs(document map[string]any) (map[string]nodeAddr, error
 			continue
 		}
 		for _, root := range referenceWalkRoots {
-			v, has := model[root]
-			if !has {
-				continue
-			}
-			if err := collectIDs(v, root, modelName, nodes); err != nil {
-				return nil, err
+			if v, has := model[root]; has && !walk(v, root, modelName) {
+				return
 			}
 		}
 	}
-	return nodes, nil
-}
-
-// collectIDs descends one model's expression trees, recording every explicit
-// node id under a model-qualified path.
-func collectIDs(value any, path, modelName string, nodes map[string]nodeAddr) error {
-	switch v := value.(type) {
-	case map[string]any:
-		if _, isNode := v["op"]; isNode {
-			if nodeID, hasID := nonEmptyString(v, "id"); hasID {
-				qualified := "models/" + modelName + "/" + path
-				if first, seen := nodes[nodeID]; seen {
-					return refErr(CodeRefDuplicateNodeID,
-						"duplicate expression-node id '%s' in document (at %s and %s)",
-						nodeID, qualified, first.path)
-				}
-				op, _ := v["op"].(string)
-				nodes[nodeID] = nodeAddr{addr: nodeID, path: qualified, op: op}
-			}
-		}
-		for _, k := range sortedRawKeys(v) {
-			if err := collectIDs(v[k], path+"/"+k, modelName, nodes); err != nil {
-				return err
-			}
-		}
-	case []any:
-		for i, el := range v {
-			if err := collectIDs(el, fmt.Sprintf("%s/%d", path, i), modelName, nodes); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
 }
 
 // registerAndProcess registers one operator node as an addressable vertex (when
@@ -580,7 +593,7 @@ func registerAndProcess(
 
 	if hasID {
 		if first, seen := idToAddr[nodeID]; seen {
-			return refErr(CodeRefDuplicateNodeID,
+			return refErr(ErrorDuplicateNodeID,
 				"duplicate expression-node id '%s' in model '%s' (at %s and %s)",
 				nodeID, modelName, path, first.path)
 		}

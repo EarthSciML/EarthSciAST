@@ -46,6 +46,20 @@ const ERROR_CODES = (
     # `reduce` on a scalar one.
     ARRAY_OVERRIDE_WITHOUT_SHAPE = "array_override_without_shape",
     ASSERTION_RANK_MISMATCH = "assertion_rank_mismatch",
+    # esm-spec §6.6.5 convention 1: an assertion's `coords` names a key that is
+    # not an index set of the target's shape, pins a position outside `1..size`,
+    # or leaves an axis of extent > 1 unpinned. Raised by `validate()` and, for
+    # an axis sized only at build, by the inline-test runner.
+    ASSERTION_COORDS_INVALID = "assertion_coords_invalid",
+    # esm-spec §6.3 / §6.6.2: inline array data (a shaped variable's `default`,
+    # a test's `parameter_overrides` / `initial_conditions` value) that does not
+    # match the declared shape: a wrong extent, a wrong rank or a ragged array.
+    # Raised by `validate()` when every axis has a load-time extent, else by
+    # the build.
+    INLINE_ARRAY_SHAPE_MISMATCH = "inline_array_shape_mismatch",
+    # esm-spec §4.7: an expression-node `id` that two or more nodes of one
+    # document carry. Raised by `validate()` and by reference resolution.
+    DUPLICATE_NODE_ID = "duplicate_node_id",
     REFERENCE_MENTIONS_TIME = "reference_mentions_time",
     CIRCULAR_DEPENDENCY = "circular_dependency",
     CONFLICTING_DERIVATIVE = "conflicting_derivative",
@@ -621,7 +635,6 @@ const _LOCAL_ERROR_CODES = (
     "E_DIRECT_EMIT_UNSUPPORTED",
     # REF
     "E_REF_CYCLE",
-    "E_REF_DUPLICATE_NODE_ID",
     "E_REF_UNDECLARED_INDEX_SET",
     "E_REF_UNKNOWN_FAQ_NODE",
     "E_REF_UNRESOLVED_JOIN_FACTOR",

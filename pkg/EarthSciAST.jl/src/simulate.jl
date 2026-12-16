@@ -290,6 +290,31 @@ function _ic_cell_resolution(sp::_IcSpace, bases::NameTable, parsed)
     return KeyResolution(_cell_key(r.name, idx), r.how, String[])
 end
 
+# esm-spec §6.6.2: an inline array initial condition MUST match its state's
+# shape, here the extents of the state's cells (a cell outside `1..extent`, a
+# ghost cell, is one no array can hold); a mismatch (a wrong extent or rank, a
+# ragged array) is `inline_array_shape_mismatch`, the code `validate()` and the
+# build give it (`_inline_shape_fault`), never a truncation or a partial fill.
+function _refuse_inline_ic_mismatch(sp::_IcSpace, key, resolved, value)
+    exts = Int[]
+    inside = Ref(true)
+    _ic_foreach_cell(sp, resolved) do idxs, _
+        isempty(exts) && append!(exts, zeros(Int, length(idxs)))
+        exts .= max.(exts, idxs)
+        any(<(1), idxs) && (inside[] = false)
+    end
+    fault = _inline_shape_fault(value, string.(eachindex(exts)), exts)
+    fault === nothing && inside[] && return nothing
+    throw(
+        SimulateError(
+            "esm_problem: initial_conditions['$key'] for '$resolved': inline array data " *
+                "$(something(fault, "does not cover the cells of the state")) (esm-spec §6.6.2: " *
+                "the array MUST match the variable's declared shape after metaparameter folding)",
+            ERROR_CODES.INLINE_ARRAY_SHAPE_MISMATCH
+        )
+    )
+end
+
 function _apply_initial_conditions!(
         u0::Vector{Float64}, var_map::AbstractDict,
         ics::AbstractDict
@@ -382,16 +407,8 @@ function _apply_initial_conditions!(
             continue
         end
         if is_inline_array(value)
+            _refuse_inline_ic_mismatch(sp, key, resolved, value)
             _ic_foreach_cell(sp, resolved) do idxs, idx
-                checkbounds(Bool, value, idxs...) || throw(
-                    SimulateError(
-                        "esm_problem: initial_conditions['$key'] has shape $(size(value)), " *
-                            "which does not cover cell $(Tuple(idxs)) of '$resolved' " *
-                            "(esm-spec §6.6.2 — the array MUST match the variable's declared " *
-                            "shape after metaparameter folding)",
-                        ERROR_CODES.ARRAY_SHAPE_MISMATCH
-                    )
-                )
                 u0[idx] = Float64(value[idxs...])
             end
         else

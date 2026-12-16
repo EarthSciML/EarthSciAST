@@ -1,0 +1,205 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "InlineArrayShapeMismatchOverride",
+    "description": "Invalid: a test's `parameter_overrides` supplies inline array data that disagrees with each target's declared `shape` after metaparameter folding (esm-spec §6.6.2): `k` gets a 2-element column on an axis whose extent folds to 3 (wrong extent), `w` gets a flat 6-element array for a rank-2 [x, species] shape (3 x 2) (wrong rank), and `r` gets rows of lengths 2, 1, 2 for a [x, species] shape (3 x 2) (ragged). Every extent is known at load, so validate() MUST reject each at the override key. The declared defaults match their shapes. Expected errors: inline_array_shape_mismatch @ /models/TestModel/tests/0/parameter_overrides/{k,w,r}.",
+    "authors": [
+      "EarthSciML"
+    ],
+    "created": "2026-12-16T00:00:00Z"
+  },
+  "metaparameters": {
+    "NX": {
+      "type": "integer",
+      "default": 3,
+      "description": "Extent of `x`, folded at load (esm-spec §9.7.6)."
+    }
+  },
+  "index_sets": {
+    "x": {
+      "kind": "interval",
+      "size": "NX"
+    },
+    "species": {
+      "kind": "categorical",
+      "members": [
+        "a",
+        "b"
+      ]
+    }
+  },
+  "models": {
+    "TestModel": {
+      "variables": {
+        "u": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "x"
+          ],
+          "description": "Decaying field.",
+          "default": 1.0
+        },
+        "k": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "x"
+          ],
+          "description": "Override target, rank 1.",
+          "default": [
+            1.0,
+            2.0,
+            3.0
+          ]
+        },
+        "w": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "x",
+            "species"
+          ],
+          "description": "Override target, rank 2.",
+          "default": [
+            [
+              1.0,
+              2.0
+            ],
+            [
+              3.0,
+              4.0
+            ],
+            [
+              5.0,
+              6.0
+            ]
+          ]
+        },
+        "r": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "x",
+            "species"
+          ],
+          "description": "Override target, rank 2.",
+          "default": [
+            [
+              1.0,
+              2.0
+            ],
+            [
+              3.0,
+              4.0
+            ],
+            [
+              5.0,
+              6.0
+            ]
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "x"
+              }
+            },
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "u",
+                    "k"
+                  ]
+                }
+              ],
+              "wrt": "t"
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "x"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                -1.0,
+                {
+                  "op": "index",
+                  "args": [
+                    "u",
+                    "k"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "tests": [
+        {
+          "id": "overrides",
+          "time_span": {
+            "start": 0.0,
+            "end": 1.0
+          },
+          "assertions": [
+            {
+              "variable": "u",
+              "time": 0.0,
+              "coords": {
+                "x": 1
+              },
+              "expected": 1.0
+            }
+          ],
+          "parameter_overrides": {
+            "k": [
+              1.0,
+              2.0
+            ],
+            "w": [
+              1.0,
+              2.0,
+              3.0,
+              4.0,
+              5.0,
+              6.0
+            ],
+            "r": [
+              [
+                1.0,
+                2.0
+              ],
+              [
+                3.0
+              ],
+              [
+                4.0,
+                5.0
+              ]
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

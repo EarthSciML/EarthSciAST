@@ -4693,15 +4693,37 @@ off-diagonal cell instead. Each per-binding runner additionally pins the order
 directly, off the runner path, by reading the declared array and the seeded
 state cell-by-cell.
 
-#### 5.28.4 Shape mismatch is a load-time error
+#### 5.28.4 Shape mismatch: `inline_array_shape_mismatch`, at load where decidable
 
-An array whose extents, rank, or nesting disagree with the declared `shape` MUST
-be rejected — never truncated, padded, or broadcast — mirroring convention 3 of
-§6.6.5 for `from_file` data. Each per-binding runner drives a deliberately
-2-element column at a `lev`-shaped (=4) parameter and requires the diagnostic to
-name the mismatch. The error type is language-idiomatic (`TreeWalkError`,
-`SimulationError`, `CompileError`); the CLASSIFICATION is the cross-binding
-contract.
+An array whose extents, rank, or nesting disagree with the declared `shape`
+MUST be rejected — never truncated, padded, or broadcast — mirroring convention
+3 of §6.6.5 for `from_file` data. The rejection is ONE code,
+`inline_array_shape_mismatch`, at the value's pointer: the `default`
+(`/models/M/variables/p/default`) or the override key
+(`/models/M/tests/i/parameter_overrides/p`, `…/initial_conditions/u`).
+**When** it is reported depends only on the declared shape (esm-spec §6.3):
+
+- **every axis has a load-time extent** (an `interval` whose `size` folds to
+  an integer at the §9.7.6 close and is not sized by a data source's
+  `extent`, or a `categorical` set) — `validate()` reports it, in all five
+  bindings. Fixtures: `tests/invalid/inline_array_shape_mismatch_default.esm`,
+  `…_override.esm`, `…_initial_condition.esm`, which between them put a wrong
+  extent, a wrong rank and a ragged array in each of the three value positions,
+  on an axis sized by a metaparameter and a categorical one.
+- **otherwise** (a `derived` or `ragged` set, an `extent`-sized interval) —
+  `validate()` accepts the document, and the build refuses it with the same
+  code. The same build check also covers a call-site array (`p`) of the wrong
+  shape, which no document carries.
+
+Each per-binding runner pins the build half twice: the deliberately 2-element
+column at a `lev`-shaped (=4) parameter of `column_array_overrides.esm`, and
+the shared `refusals` case of this tier's manifest,
+`fixtures/derived_axis_default_mismatch.esm` — a 2-entry `default` on a
+parameter over a `derived` set the build materializes with 3 members, which
+`validate()` MUST accept and the build MUST refuse with
+`inline_array_shape_mismatch` naming the parameter. The error type is
+language-idiomatic (`TreeWalkError`, `SimulationError`, `CompileError`); the
+code is the cross-binding contract.
 
 #### 5.28.5 Gate
 
@@ -4715,6 +4737,8 @@ the committed goldens: **Julia** —
 `bindings_required` is `["julia", "python", "rust"]`; TypeScript and Go are
 `scope_excluded` (rewrite-only ports with no `makearray` lowering, simulator, or
 inline PDE-test runner), though both accept and round-trip the widened schema.
+
+The same three runner files drive the manifest's `refusals` (§5.28.4).
 
 Each binding routes the value through whatever channel it already uses for
 build-time constant arrays rather than through its scalar parameter vector — a
@@ -4869,17 +4893,25 @@ unaffected, as is a gather that rebinds it as its own loop symbol.
    in neither half).
 
 The array half is what keeps the three on one rule, and checking only the
-parameter half was a live divergence (issue #226). Julia hands its cellwise
+parameter half was a live divergence (issue #226): Julia hands its cellwise
 evaluator the build's `const_arrays`, so a const array named after a shape index
 set — an array `lev` over the index set `lev` — is a name the reference could
-already read there, and the wrap rebound it to the cell index in silence; Python
-and Rust have no const-array-by-name channel in this position and merely
-wrapped. Erroring in Julia alone would have reintroduced the divergence #202
-closed, so the rule is the same in all three and each supplies what its
-inspection carries: Julia `const_arrays` + `setup_arrays`, Python the same two,
-Rust `setup_arrays` (its `BuildInspection` has no `const_arrays` field). Which
-names a build carries in each half is an implementation matter; that the clash
-is checked against **all** of them is the contract.
+already read there, and the wrap rebound it to the cell index in silence.
+
+**The list of array kinds is normative.** The clash scope is exactly the
+parameters (with the three spellings above) plus EVERY variable of the four
+array kinds — a materialized state-free array observed, an inline `const`
+array, a shaped parameter's inline column, a provider- or loader-injected input
+field — whether or not the binding's own evaluator reads that kind by name in
+this position. The verdict is then a function of the document and its call-site
+inputs, the same in every binding. What remains an implementation matter is
+only WHERE a binding keeps each kind (Julia `const_arrays`, `setup_arrays`, its
+live forcing buffers and the state-free array observeds it derives from
+`observed_exprs`; Python `const_arrays` + `setup_arrays`; Rust `setup_arrays`
+plus the run document's inline `const` arrays, shaped parameters with inline
+array data and shaped data-fed parameters, which it otherwise keeps only in its
+forcing buffer); a binding whose inspection does not carry a kind
+MUST add its names to the array half before calling `bind_dimension_names`.
 
 #### 5.30.1 Gate
 
@@ -4903,6 +4935,13 @@ rewrite-only ports with no inline-test runner and are `scope_excluded`.
 The two clauses above that a document cannot express as a passing fixture — a
 `wrt` that must not trigger the wrap, and the scope clash that must be a fault —
 are gated per binding on `bind_dimension_names` directly, one test each.
+The scope clash is ALSO gated end to end, one shared fixture per array kind,
+by the manifest's `refusals`: `fixtures/clash_state_free_array_observed.esm`,
+`clash_const_array.esm`, `clash_shaped_parameter_column.esm` and
+`clash_injected_input_field.esm` (whose data-fed `lev` the runner test supplies
+through the binding's injected-data channel). In each, `index(lev, lev)` is
+asserted on a field over `lev`, and every required binding MUST refuse the
+assertion — it does not pass and has no actual — with an error naming `lev`.
 
 The `wrt` clause: **Julia** `test/inline_tests_test.jl`
 (`bind_dimension_names` wraps only a free mention), **Python**
@@ -4923,8 +4962,8 @@ Its ARRAY half is gated beside it, one test each — **Julia**
 **Rust** `inline_tests::tests::bind_dimension_names_rejects_a_dimension_a_build_array_binds`
 — each pinning the flattened name, its unambiguous bare alias, that an AMBIGUOUS
 bare tail is in neither half, and that a non-mention and a rebinding gather are
-untouched. Neither clause is expressible as a passing shared fixture: the fixture
-would have to be a document every binding REJECTS.
+untouched. Neither clause is expressible as a passing shared fixture; the `refusals`
+above are documents every binding rejects.
 
 ### 5.31 Override Keys: the Longest Dotted Suffix, Its Guard, and Key Collisions (normative)
 
@@ -8184,9 +8223,12 @@ ever emitted it, and the code had zero real coverage.
 | `unknown_override_key` | Structural | An inline test's `initial_conditions` or `parameter_overrides` key that matches no declared name under esm-spec §6.6.2 rules 1-3. Names are qualified by component and inline subsystem, and a trailing element suffix (`u[1]`) is removed from the key first. Pointer: the key, e.g. `/models/M/tests/0/parameter_overrides/rx`. Only the unknown case is a validation error; ambiguous and colliding keys stay runtime diagnostics (§5.15). A document with an unresolved `{ref}` mount skips the check. Fixtures: `tests/invalid/unknown_override_key_*.esm`. |
 | `array_override_without_shape` | Structural | An inline test supplies an array in `initial_conditions` or `parameter_overrides` for a target without a non-empty `shape` (esm-spec §6.6.2). Pointer: the override key. Fixture: `tests/invalid/array_override_without_shape.esm`. |
 | `assertion_rank_mismatch` | Structural | An assertion whose form does not match the declared rank of the variable it names (esm-spec §6.6.5): pointwise on a variable declared with a non-empty `shape` (unless the target is an element name such as `u[1]`), or `coords` / `reduce` on a variable declared without one. Checked for targets the asserting component declares by a bare name. Pointer: the assertion, e.g. `/models/M/tests/0/assertions/0`. Fixtures: `tests/invalid/assertion_rank_mismatch_*.esm`. |
+| `assertion_coords_invalid` | Structural | An assertion's `coords` (esm-spec §6.6.5 convention 1) names a key that is not an index set of the target's declared `shape`, pins a position whose resolved index `ceil(c − 1/2)` lies outside `1..size`, or leaves an axis of extent > 1 unpinned. Checked for the targets `assertion_rank_mismatch` checks. `validate()` reports an unknown key always and the other two whenever the axis has a load-time extent; for an axis sized only at build the inline-test runner refuses the assertion with the same code. Pointer: the assertion, e.g. `/models/M/tests/0/assertions/1`. Fixtures: `tests/invalid/assertion_coords_invalid_*.esm`. |
+| `inline_array_shape_mismatch` | Structural | Inline array data — a shaped variable's `default`, or a test's `parameter_overrides` / `initial_conditions` value — that does not match the declared `shape` after metaparameter folding: a wrong extent, a wrong rank, or a ragged array (esm-spec §6.3, §6.6.2). `validate()` reports it whenever every axis of the shape has a load-time extent; otherwise the build refuses it with the same code (§5.28.4). Pointer: the value, e.g. `/models/M/variables/p/default`, `/models/M/tests/0/parameter_overrides/p`. Fixtures: `tests/invalid/inline_array_shape_mismatch_*.esm`; build half `tests/conformance/pde_inline_array_overrides/` (`refusals`). |
 | `reference_mentions_time` | Structural | An inline analytic assertion reference reads the document's independent variable free (`domain.independent_variable`, default `t`, esm-spec §6.6.5). Declared assertion target dimensions are in scope, including a dimension whose name matches the independent variable. Pointer: the assertion's `reference` field. Fixtures: `tests/invalid/reference_mentions_time.esm` and `tests/invalid/reference_mentions_renamed_time.esm`. |
 | `reserved_variable_name` | Structural | A declaration spelled with a globally-scoped name — the document's independent variable (`domain.independent_variable`, default `"t"`) or the §6.4 `_var` placeholder (esm-spec §4.9.1.1). Both are in scope in every model and resolve BY NAME, so the declaration is unreachable and every reader silently gets the implicit symbol instead. Covers all three declaration maps: `models[M].variables` (recursing into every INLINE subsystem, at any depth), `reaction_systems[S].species`, `reaction_systems[S].parameters`. Pointer: the offending key, e.g. `/models/M/variables/t`, `/models/M/subsystems/S/variables/t`. Hard error in EVERY binding — the pre-fix behaviour was a validated document whose equations silently read the simulation clock. The reserved set FOLLOWS the document, exactly as `reserved_index_symbol` does; a binding that hard-codes the literal `"t"` fails `tests/valid/independent_variable_renamed.esm`. |
 | `array_default_without_shape` | Structural | Inline array data as the `default` of a variable that declares no `shape` — omitted, `null` or empty (esm-spec §6.3). Inline array data is a shaped variable's value, so with no shape there is nothing for it to fill and no scalar reading of it. Covers both declared types and the `variables` of every INLINE subsystem, at any depth. Pointer: the offending `default`, e.g. `/models/M/variables/k/default`, `/models/M/subsystems/S/variables/x/default`. Hard error in every binding, and a structural check rather than a schema constraint because whether an array is legal depends on the sibling `shape` field. Fixture: `tests/invalid/array_default_without_shape.esm`. |
+| `duplicate_node_id` | Structural | Two or more expression nodes in one document carry the same `id` (esm-spec §4.7). Reported at the pointer of EVERY node carrying the duplicated `id`, so no traversal order decides which one is the duplicate; the `id` is in the details. Fixture: `tests/invalid/duplicate_node_id.esm`. |
 | `variable_bound_shape_mismatch` | Structural | A variable's `lb` or `ub` references a variable whose declared shape is neither scalar nor the bounded variable's declared shape (esm-spec §6.3.2 rule 2). Shapes compare by ordered index-set name, so equal extents over different index sets still mismatch. Pointer: the offending bound, e.g. `/models/M/variables/x/ub`. Fixtures: `tests/invalid/variable_bound_shape_mismatch.esm`, `tests/invalid/variable_bound_shape_mismatch_axes.esm`. |
 | `variable_bound_circular` | Structural | A variable's `lb` or `ub` refers to the variable itself, or to an observed whose definition depends on it, transitively through observed definitions (esm-spec §6.3.2 rule 3). Pointer: the offending bound. Fixtures: `tests/invalid/variable_bound_circular_self.esm`, `tests/invalid/variable_bound_circular_observed.esm`. |
 | `variable_bounds_inverted` | Structural | Both bounds of a variable are numbers and `lb > ub` (esm-spec §6.3.2 rule 4); `lb == ub` is legal. Pointer: the variable, e.g. `/models/M/variables/x`. Fixture: `tests/invalid/variable_bounds_inverted.esm`. An unresolved bound reference is `undefined_variable` at the bound (`tests/invalid/variable_bound_unresolved.esm`). |

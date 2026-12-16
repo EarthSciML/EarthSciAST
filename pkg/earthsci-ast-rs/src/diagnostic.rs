@@ -666,6 +666,18 @@ diagnostic_code_registry! {
     ASSERTION_RANK_MISMATCH = "assertion_rank_mismatch" => AssertionRankMismatch;
     /// Array data on an inline-test override of a scalar variable (esm-spec §6.6.2).
     ARRAY_OVERRIDE_WITHOUT_SHAPE = "array_override_without_shape" => ArrayOverrideWithoutShape;
+    /// An assertion's `coords` names a key outside its target's `shape`, pins
+    /// a position that resolves outside `1..size`, or leaves an axis of
+    /// extent > 1 unpinned (esm-spec §6.6.5 convention 1).
+    ASSERTION_COORDS_INVALID = "assertion_coords_invalid" => AssertionCoordsInvalid;
+    /// Inline array data (a shaped variable's `default`, or an inline test's
+    /// override value) whose extents, rank or nesting disagree with the
+    /// declared `shape` after metaparameter folding (esm-spec §6.3, §6.6.2).
+    INLINE_ARRAY_SHAPE_MISMATCH = "inline_array_shape_mismatch" => InlineArrayShapeMismatch;
+    /// Two or more expression nodes of one document carry the same `id`
+    /// (esm-spec §4.7): ids are unique per document because `from_faq`
+    /// resolves at document scope.
+    DUPLICATE_NODE_ID = "duplicate_node_id" => DuplicateNodeId;
     /// An analytic reference reads the independent variable free (esm-spec §6.6.5).
     REFERENCE_MENTIONS_TIME = "reference_mentions_time" => ReferenceMentionsTime;
     /// A provable dimensional inconsistency, promoted from a unit finding.
@@ -905,6 +917,7 @@ mod error_code_tests {
             "array_default_without_shape",
             "array_override_without_shape",
             "array_shape_mismatch",
+            "assertion_coords_invalid",
             "assertion_rank_mismatch",
             "callback_unregistered",
             "circular_dependency",
@@ -933,6 +946,7 @@ mod error_code_tests {
             "derived_index_set_unmaterialized",
             "dimensional_mismatch",
             "domain_unit_mismatch",
+            "duplicate_node_id",
             "element_type_uncarried",
             "enum_duplicate_value",
             "enum_invalid_args",
@@ -950,6 +964,7 @@ mod error_code_tests {
             "ic_system_unbalanced",
             "ic_system_unsolved",
             "indexed_definition_unsupported_form",
+            "inline_array_shape_mismatch",
             "invalid_broadcast_fn",
             "invalid_enums_block",
             "join_key_invalid_type",

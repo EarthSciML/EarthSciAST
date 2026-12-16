@@ -75,7 +75,7 @@ import numpy as np
 
 from .classification import is_observed_unknown
 from .error_handling import REFERENCE_MENTIONS_TIME_MESSAGE as REFERENCE_MENTIONS_TIME
-from .errors import SimulationError
+from .errors import AssertionCoordsInvalidError, SimulationError
 from .esm_types import EsmFile, Expr, ExprNode, Tolerance
 from .expr_walk import mentions_free as _mentions_free
 from .expression import free_variables
@@ -1009,10 +1009,15 @@ def _coords_cell(
     nearest grid index with exact half-way ties rounding DOWN
     (``idx = ceil(c - 1/2)``). A strict subset of dimensions may be pinned
     only when every remaining dimension is singleton. Identical to the Julia
-    reference's ``_coords_cell``."""
+    reference's ``_coords_cell``.
+
+    An unknown key, an index outside ``1..size`` and an unpinned axis of extent
+    > 1 are :class:`AssertionCoordsInvalidError` (``assertion_coords_invalid``,
+    §6.6.5 convention 1): ``validate()`` reports those it can decide at load,
+    and this refuses the rest, on axes sized only at build."""
     for k in coords:
         if str(k) not in shape:
-            raise RuntimeError(
+            raise AssertionCoordsInvalidError(
                 f"`coords` names unknown dimension '{k}' (field dimensions: {', '.join(shape)})"
             )
     index_sets = index_sets or {}
@@ -1034,13 +1039,13 @@ def _coords_cell(
             c = float(coords[s])
             idx = math.ceil(c - 0.5)  # nearest index; exact ties round DOWN
             if not 1 <= idx <= n:
-                raise RuntimeError(
+                raise AssertionCoordsInvalidError(
                     f"`coords` position {c} along '{s}' resolves to index {idx}, outside 1..{n}"
                 )
             cell.append(int(idx))
         else:
             if n != 1:
-                raise RuntimeError(
+                raise AssertionCoordsInvalidError(
                     f"`coords` leaves dimension '{s}' unpinned with {n} "
                     f"samples; a strict subset pins only when every "
                     f"remaining dimension is singleton"

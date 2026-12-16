@@ -38,7 +38,6 @@ using OrderedCollections: OrderedDict
 
 const E_REF_UNDECLARED_INDEX_SET = "E_REF_UNDECLARED_INDEX_SET"
 const E_REF_UNKNOWN_FAQ_NODE = "E_REF_UNKNOWN_FAQ_NODE"
-const E_REF_DUPLICATE_NODE_ID = "E_REF_DUPLICATE_NODE_ID"
 const E_REF_UNRESOLVED_JOIN_FACTOR = "E_REF_UNRESOLVED_JOIN_FACTOR"
 const E_REF_CYCLE = "E_REF_CYCLE"
 
@@ -56,7 +55,8 @@ const REF_EDGE_JOIN_FACTOR = "join_factor"
     ReferenceResolutionError(code, message[, cycle])
 
 A reference could not be resolved, or the reference graph has a cycle. Carries a
-stable `code` (one of the `E_REF_*` constants) so callers and the cross-binding
+stable `code` (one of the `E_REF_*` constants, or the public
+`duplicate_node_id`, esm-spec §4.7) so callers and the cross-binding
 conformance suite can assert on the failure mode, and a human-readable
 `message`. For a cycle, `cycle` holds the offending vertex-key path.
 """
@@ -343,7 +343,7 @@ function _register_and_process!(
         if haskey(id_to_addr, nid)
             throw(
                 ReferenceResolutionError(
-                    E_REF_DUPLICATE_NODE_ID,
+                    ERROR_CODES.DUPLICATE_NODE_ID,
                     "duplicate expression-node id '$(nid)' in model '$(model_name)' " *
                         "(at $(path) and $(id_to_addr[nid].path))"
                 )
@@ -459,28 +459,33 @@ function _walk!(
     return g
 end
 
-# Collect every explicit expression-node id under one model's `value`, keyed by
-# id, under a model-qualified path.
-function _collect_ids!(
-        nodes::OrderedDict{String, _RefNode}, value, path::AbstractString,
-        model_name::AbstractString
-    )
-    _walk_json_path(value, path; keys = _str_keys) do at, v
-        (v isa AbstractDict && _is_node(v)) || return true
-        nid = _nonempty_str(_raw_get(v, "id"))
-        nid === nothing && return true
-        qualified = string("models/", model_name, "/", at)
-        haskey(nodes, nid) && throw(
-            ReferenceResolutionError(
-                E_REF_DUPLICATE_NODE_ID,
-                "duplicate expression-node id '$(nid)' in document " *
-                    "(at $(qualified) and $(nodes[nid].path))"
-            )
-        )
-        nodes[nid] = _RefNode(nid, qualified, _as_str(_raw_get(v, "op")))
-        return true
+"""
+    _foreach_document_node_id(f, document)
+
+Call `f(id, path, node)` for every expression node of `document` carrying an
+explicit `id`, where `path` is the node's JSON Pointer without its leading `/`
+(`models/M/equations/0/rhs`). Walks every model's [`_WALK_ROOTS`](@ref), in
+document order: the one walk both [`_collect_document_node_ids`](@ref) and the
+`duplicate_node_id` validator (esm-spec §4.7) read ids off.
+"""
+function _foreach_document_node_id(f, document::AbstractDict)
+    models = _as_dict(_raw_get(document, "models"))
+    models === nothing && return nothing
+    for name in _str_keys(models)
+        model = _as_dict(_raw_get(models, name))
+        model === nothing && continue
+        for root in _WALK_ROOTS
+            value = _raw_get(model, root)
+            value === nothing && continue
+            _walk_json_path(value, root; keys = _str_keys) do at, v
+                (v isa AbstractDict && _is_node(v)) || return true
+                nid = _nonempty_str(_raw_get(v, "id"))
+                nid === nothing || f(nid, string("models/", name, "/", at), v)
+                return true
+            end
+        end
     end
-    return nodes
+    return nothing
 end
 
 """
@@ -495,19 +500,19 @@ graph is built.
 
 Because ids from different models share one namespace, uniqueness is a
 DOCUMENT-wide requirement: a duplicate `id` anywhere in the document is
-`E_REF_DUPLICATE_NODE_ID`.
+`duplicate_node_id` (esm-spec §4.7).
 """
 function _collect_document_node_ids(document::AbstractDict)
     nodes = OrderedDict{String, _RefNode}()
-    models = _as_dict(_raw_get(document, "models"))
-    models === nothing && return nodes
-    for name in _str_keys(models)
-        model = _as_dict(_raw_get(models, name))
-        model === nothing && continue
-        for root in _WALK_ROOTS
-            v = _raw_get(model, root)
-            v === nothing || _collect_ids!(nodes, v, root, name)
-        end
+    _foreach_document_node_id(document) do nid, path, v
+        haskey(nodes, nid) && throw(
+            ReferenceResolutionError(
+                ERROR_CODES.DUPLICATE_NODE_ID,
+                "duplicate expression-node id '$(nid)' in document " *
+                    "(at $(path) and $(nodes[nid].path))"
+            )
+        )
+        nodes[nid] = _RefNode(nid, path, _as_str(_raw_get(v, "op")))
     end
     return nodes
 end

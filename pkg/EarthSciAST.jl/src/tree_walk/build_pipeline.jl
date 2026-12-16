@@ -1509,6 +1509,7 @@ function _build_evaluator_impl_inner(
             if is.kind == "derived" && is.from_faq !== nothing &&
             haskey(_vi_extents, is.from_faq)
         )
+    _check_inline_defaults(model, index_sets; derived_extents = vi_set_extents)
     const_arrays = _register_inline_array_parameters(
         model, const_arrays,
         parameter_overrides, index_sets;

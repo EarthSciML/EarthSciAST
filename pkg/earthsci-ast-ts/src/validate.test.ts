@@ -1040,6 +1040,77 @@ describe('array default without shape (§6.3)', () => {
   })
 })
 
+/**
+ * esm-spec §6.3, §6.6.2, §6.6.5 convention 1, §4.7: inline array data must
+ * match its declared shape, `coords` must name one cell, and a node `id` is
+ * unique per document. Each fixture pins every (code, path) it reports.
+ */
+describe('inline array shape, assertion coords and node ids (§6.3, §6.6.5, §4.7)', () => {
+  const pinned = JSON.parse(
+    readFileSync(join(REPO_ROOT, 'tests', 'invalid', 'expected_errors.json'), 'utf8'),
+  ) as Record<string, { structural_errors: { code: string; path: string }[] }>
+  const pairs = (errors: { code: string; path: string }[]): string[] =>
+    errors.map(({ code, path }) => `${code} @ ${path}`).sort()
+
+  it.each([
+    'inline_array_shape_mismatch_default.esm',
+    'inline_array_shape_mismatch_override.esm',
+    'inline_array_shape_mismatch_initial_condition.esm',
+    'assertion_coords_invalid_unknown_key.esm',
+    'assertion_coords_invalid_out_of_range.esm',
+    'assertion_coords_invalid_unpinned_dimension.esm',
+    'duplicate_node_id.esm',
+  ])('%s reports exactly its pinned errors', (name) => {
+    const result = validateText(readFixture('invalid', name))
+    expect(result.schema_errors).toEqual([])
+    expect(pairs(result.structural_errors)).toEqual(pairs(pinned[name].structural_errors))
+  })
+
+  it('leaves a shape over a derived axis to the build', () => {
+    const text = readFileSync(
+      join(
+        REPO_ROOT,
+        'tests',
+        'conformance',
+        'pde_inline_array_overrides',
+        'fixtures',
+        'derived_axis_default_mismatch.esm',
+      ),
+      'utf8',
+    )
+    expect(validateText(text).structural_errors).toEqual([])
+  })
+
+  it('leaves an axis sized by a data source extent to the build', () => {
+    const doc = JSON.parse(readFixture('invalid', 'inline_array_shape_mismatch_default.esm'))
+    doc.data_sources = {
+      recs: {
+        kind: 'points',
+        source: { url_template: 'file:///data/recs.nc' },
+        extent: { metaparameter: 'NX' },
+      },
+    }
+    expect(validate(doc).structural_errors).toEqual([])
+  })
+
+  it('admits an unpinned axis of extent 1 and skips coords on an axis sized at build', () => {
+    const doc = JSON.parse(
+      readFixture('invalid', 'assertion_coords_invalid_unpinned_dimension.esm'),
+    )
+    doc.metaparameters.NX.default = 1
+    expect(validate(doc).structural_errors).toEqual([])
+    const out = JSON.parse(readFixture('invalid', 'assertion_coords_invalid_out_of_range.esm'))
+    out.data_sources = {
+      recs: {
+        kind: 'points',
+        source: { url_template: 'file:///data/recs.nc' },
+        extent: { metaparameter: 'NX' },
+      },
+    }
+    expect(validate(out).structural_errors).toEqual([])
+  })
+})
+
 describe('reserved declaration names (§4.9.1.1)', () => {
   const reserved = (result: ValidationResult) =>
     result.structural_errors.filter((e) => e.code === 'reserved_variable_name')

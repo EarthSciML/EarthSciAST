@@ -422,8 +422,8 @@ func TestReferenceGraphDuplicateNodeID(t *testing.T) {
 	}
 	_, err := BuildReferenceGraph(model, "M", nil)
 	var refErr *ReferenceResolutionError
-	if err == nil || !asReferenceError(err, &refErr) || refErr.Code != CodeRefDuplicateNodeID {
-		t.Fatalf("want E_REF_DUPLICATE_NODE_ID, got %v", err)
+	if err == nil || !asReferenceError(err, &refErr) || refErr.Code != ErrorDuplicateNodeID {
+		t.Fatalf("want duplicate_node_id, got %v", err)
 	}
 	if !strings.Contains(refErr.Message, "dup") {
 		t.Fatalf("message does not name the duplicated id: %s", refErr.Message)
@@ -667,8 +667,8 @@ func TestDuplicateNodeIDAcrossModels(t *testing.T) {
 	}
 	_, err := ResolveReferences(doc)
 	var refErr *ReferenceResolutionError
-	if err == nil || !asReferenceError(err, &refErr) || refErr.Code != CodeRefDuplicateNodeID {
-		t.Fatalf("want E_REF_DUPLICATE_NODE_ID, got %v", err)
+	if err == nil || !asReferenceError(err, &refErr) || refErr.Code != ErrorDuplicateNodeID {
+		t.Fatalf("want duplicate_node_id, got %v", err)
 	}
 	// Model-qualified on both sides, so the cross-model clash is visible.
 	if !strings.Contains(refErr.Message, "models/A/") || !strings.Contains(refErr.Message, "models/B/") {

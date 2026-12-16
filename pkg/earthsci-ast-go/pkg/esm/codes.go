@@ -500,6 +500,23 @@ const (
 	// SHAPED variable's value, so with no shape there is nothing for the array
 	// to fill (tests/invalid/array_default_without_shape.esm).
 	ErrorArrayDefaultWithoutShape = "array_default_without_shape"
+	// ErrorInlineArrayShapeMismatch is inline array data — a shaped variable's
+	// `default`, or a test's `parameter_overrides` / `initial_conditions` value —
+	// whose nesting disagrees with the declared shape after metaparameter
+	// folding: a wrong extent, a wrong rank, or a ragged array (esm-spec §6.3,
+	// §6.6.2; tests/invalid/inline_array_shape_mismatch_*.esm).
+	ErrorInlineArrayShapeMismatch = "inline_array_shape_mismatch"
+	// ErrorAssertionCoordsInvalid is an assertion whose `coords` name a key that
+	// is not an index set of the target's shape, pin a position whose resolved
+	// index lies outside 1..size, or leave an axis of extent > 1 unpinned
+	// (esm-spec §6.6.5 convention 1; tests/invalid/assertion_coords_invalid_*.esm).
+	ErrorAssertionCoordsInvalid = "assertion_coords_invalid"
+	// ErrorDuplicateNodeID is two or more expression nodes in one document
+	// carrying the same `id` (esm-spec §4.7: `from_faq` resolves at document
+	// scope, so an id is unique per document; tests/invalid/duplicate_node_id.esm).
+	// validate() reports it at every such node; building a reference graph
+	// (ResolveReferences) refuses the document with it.
+	ErrorDuplicateNodeID = "duplicate_node_id"
 )
 
 // --- Diagnostic codes: structural validation, peers of the Error* block

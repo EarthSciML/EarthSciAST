@@ -34,7 +34,7 @@
  * and message shapes follow Python byte for byte.
  */
 
-import { EsmDiagnosticError } from './errors.js'
+import { ERROR_CODES, EsmDiagnosticError } from './errors.js'
 import type { EsmFile, Model } from './types.js'
 
 // --- error codes (stable; mirrored across every binding) --------------------
@@ -43,8 +43,6 @@ import type { EsmFile, Model } from './types.js'
 export const E_REF_UNDECLARED_INDEX_SET = 'E_REF_UNDECLARED_INDEX_SET'
 /** A `kind: "derived"` index set's `from_faq` names no node id in the document. */
 export const E_REF_UNKNOWN_FAQ_NODE = 'E_REF_UNKNOWN_FAQ_NODE'
-/** Two expression nodes in the same document share an explicit `id`. */
-export const E_REF_DUPLICATE_NODE_ID = 'E_REF_DUPLICATE_NODE_ID'
 /** A `join.on` factor reference names nothing in the node's scope. */
 export const E_REF_UNRESOLVED_JOIN_FACTOR = 'E_REF_UNRESOLVED_JOIN_FACTOR'
 /** A directed cycle exists among the reference edges. */
@@ -53,9 +51,10 @@ export const E_REF_CYCLE = 'E_REF_CYCLE'
 /**
  * A reference could not be resolved, or the reference graph has a cycle.
  *
- * Carries the stable `code` (one of the `E_REF_*` constants above) so callers
- * and the cross-binding conformance suite can assert on the failure mode. For a
- * cycle, `cycle` holds the offending vertex-key path.
+ * Carries the stable `code` (one of the `E_REF_*` constants above, or
+ * `duplicate_node_id`) so callers and the cross-binding conformance suite can
+ * assert on the failure mode. For a cycle, `cycle` holds the offending
+ * vertex-key path.
  */
 export class ReferenceResolutionError extends EsmDiagnosticError {
   declare code: string
@@ -320,21 +319,19 @@ interface DocNode {
 const WALK_ROOTS = ['equations', 'initialization_equations'] as const
 
 /**
- * Every explicit expression-node `id` in `document`, keyed by id.
+ * Visit every expression node carrying an explicit `id` in `document`, with
+ * its model and its path below `models/` (no leading slash).
  *
  * `from_faq` resolves at DOCUMENT scope (esm-spec.md §9.7.5): a document-scoped
  * `index_sets` entry is visible to every model, so the node it names may live in
- * any of them. This pass therefore runs over all models BEFORE any single
- * model's graph is built.
- *
- * Because ids from different models share one namespace, uniqueness is a
- * DOCUMENT-wide requirement: a duplicate `id` anywhere is
- * {@link E_REF_DUPLICATE_NODE_ID}.
+ * any of them, and ids from different models share one namespace.
  */
-function collectDocumentNodeIds(document: RawObject): Map<string, DocNode> {
-  const nodes = new Map<string, DocNode>()
+function forEachDocumentNodeId(
+  document: RawObject,
+  visit: (id: string, path: string, node: RawObject, modelName: string) => void,
+): void {
   const models = document.models
-  if (!isObject(models)) return nodes
+  if (!isObject(models)) return
   for (const [modelName, model] of Object.entries(models)) {
     if (!isObject(model)) continue
     for (const rootKey of WALK_ROOTS) {
@@ -343,21 +340,7 @@ function collectDocumentNodeIds(document: RawObject): Map<string, DocNode> {
           if (isNode(value)) {
             const rawId = value.id
             if (typeof rawId === 'string' && rawId !== '') {
-              const qualified = `models/${modelName}/${path}`
-              const first = nodes.get(rawId)
-              if (first !== undefined) {
-                throw new ReferenceResolutionError(
-                  E_REF_DUPLICATE_NODE_ID,
-                  `duplicate expression-node id '${rawId}' in document ` +
-                    `(at ${qualified} and ${first.path})`,
-                )
-              }
-              nodes.set(rawId, {
-                addr: rawId,
-                path: qualified,
-                op: typeof value.op === 'string' ? value.op : undefined,
-                model: modelName,
-              })
+              visit(rawId, `models/${modelName}/${path}`, value, modelName)
             }
           }
           for (const [k, v] of Object.entries(value)) walk(v, `${path}/${k}`)
@@ -368,7 +351,50 @@ function collectDocumentNodeIds(document: RawObject): Map<string, DocNode> {
       walk((model as RawObject)[rootKey], rootKey)
     }
   }
+}
+
+/**
+ * Every explicit expression-node `id` in `document`, keyed by id. This pass
+ * runs over all models BEFORE any single model's graph is built, because
+ * uniqueness is a DOCUMENT-wide requirement: a duplicate `id` anywhere is
+ * `duplicate_node_id` (esm-spec §4.7).
+ */
+function collectDocumentNodeIds(document: RawObject): Map<string, DocNode> {
+  const nodes = new Map<string, DocNode>()
+  forEachDocumentNodeId(document, (id, path, node, model) => {
+    const first = nodes.get(id)
+    if (first !== undefined) {
+      throw new ReferenceResolutionError(
+        ERROR_CODES.DUPLICATE_NODE_ID,
+        `duplicate expression-node id '${id}' in document (at ${path} and ${first.path})`,
+      )
+    }
+    nodes.set(id, {
+      addr: id,
+      path,
+      op: typeof node.op === 'string' ? node.op : undefined,
+      model,
+    })
+  })
   return nodes
+}
+
+/**
+ * Every node whose `id` another node of `document` also carries (esm-spec
+ * §4.7): ALL occurrences, as JSON Pointers, so no traversal order decides which
+ * one is the duplicate. The structural half of `duplicate_node_id`, over the
+ * same nodes {@link resolveReferences} registers.
+ */
+export function duplicateNodeIds(document: object): { id: string; path: string }[] {
+  const sites = new Map<string, string[]>()
+  forEachDocumentNodeId(document as RawObject, (id, path) => {
+    const paths = sites.get(id)
+    if (paths === undefined) sites.set(id, [`/${path}`])
+    else paths.push(`/${path}`)
+  })
+  return [...sites].flatMap(([id, paths]) =>
+    paths.length > 1 ? paths.map((path) => ({ id, path })) : [],
+  )
 }
 
 /**
@@ -430,7 +456,7 @@ function buildReferenceGraphImpl(
       const prior = localNodes.get(nid)
       if (prior !== undefined) {
         throw new ReferenceResolutionError(
-          E_REF_DUPLICATE_NODE_ID,
+          ERROR_CODES.DUPLICATE_NODE_ID,
           `duplicate expression-node id '${nid}' in model '${modelName}' ` +
             `(at ${path} and ${prior.path})`,
         )

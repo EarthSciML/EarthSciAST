@@ -1191,6 +1191,8 @@ fn resolve_for_compile(
     // is lowered under its namespaced name too; `vi_arrays` is passed so a
     // caller-supplied factor array stays authoritative over a declared
     // default.
+    let derived_axis_arrays =
+        inline_arrays_over_derived_axes(&model, &index_sets, supplied.vi_arrays);
     let (runtime_params, unread_broadcasts, broadcast_params) = lower_inline_array_parameters(
         &mut model,
         &index_sets,
@@ -1227,6 +1229,7 @@ fn resolve_for_compile(
     // registry, each instance body compiled once.
     let vi_ops = crate::operator_refs::Instances::new(operators.clone());
     let derived = materialize_derived_extents(&model, &index_sets, supplied, &vi_ops);
+    refuse_derived_axis_mismatches(&derived_axis_arrays, &index_sets, &derived.extents)?;
     bind_member_factors(&mut model, &derived.member_factors);
     // Drop value-invention (relational) scaffolding — `distinct` producers
     // and membership sets over `kind: "derived"` index sets — plus the
@@ -2572,8 +2575,9 @@ fn broadcast_is_read(
 ///
 /// # Errors
 ///
-/// [`CompileError::InterpreterBuildError`] when the data is ragged, the
-/// parameter declares no `shape`, or the extents disagree with it.
+/// [`CompileError::InterpreterBuildError`] when the parameter declares no
+/// `shape`; `inline_array_shape_mismatch` ([`inline_shape_mismatch`]) when the
+/// data is ragged or its rank or extents disagree with the declaration.
 fn inline_array_default(
     name: &str,
     var: &ModelVariable,
@@ -2582,7 +2586,7 @@ fn inline_array_default(
 ) -> Result<(Vec<usize>, Vec<f64>), CompileError> {
     let (shape, values) = default
         .to_dense()
-        .map_err(|e| CompileError::build_err(format!("parameter '{name}': {e} (esm-spec §6.3)")))?;
+        .map_err(|e| inline_shape_mismatch(format!("parameter '{name}'"), e))?;
     let declared = var.shape.as_deref().unwrap_or(&[]);
     if declared.is_empty() {
         return Err(CompileError::build_err(format!(
@@ -2591,23 +2595,133 @@ fn inline_array_default(
         )));
     }
     if declared.len() != shape.len() {
-        return Err(CompileError::build_err(format!(
-            "parameter '{name}': inline array data has shape {shape:?}, but the declared shape \
-             {declared:?} has {} axes (esm-spec §6.6.2 — the array MUST match the variable's \
-             declared shape after metaparameter folding)",
-            declared.len()
-        )));
+        return Err(inline_shape_mismatch(
+            format!("parameter '{name}'"),
+            format!(
+                "inline array data has shape {shape:?}, but the declared shape {declared:?} has \
+                 {} axes",
+                declared.len()
+            ),
+        ));
     }
     if let Some(want) = resolve_declared_shape(declared, index_sets)
         && want != shape
     {
-        return Err(CompileError::build_err(format!(
-            "parameter '{name}': inline array data has shape {shape:?}, which does not match \
-             the declared shape {want:?} (esm-spec §6.6.2 — the array MUST match the \
-             variable's declared shape after metaparameter folding)"
-        )));
+        return Err(shape_disagreement(
+            &format!("parameter '{name}'"),
+            &shape,
+            &want,
+        ));
     }
     Ok((shape, values))
+}
+
+/// The build's refusal of inline array data — a shaped variable's `default`,
+/// an inline test's override, a caller's array — whose rank, extents or
+/// nesting disagree with the declared `shape` after metaparameter folding:
+/// `inline_array_shape_mismatch` (esm-spec §6.3, §6.6.2; CONFORMANCE_SPEC
+/// §5.28.4). `validate()` reports it where every axis is sized at load; this
+/// is where an axis sized only at build is caught.
+fn inline_shape_mismatch(
+    subject: impl std::fmt::Display,
+    detail: impl std::fmt::Display,
+) -> CompileError {
+    CompileError::coded_build_err(
+        crate::diagnostic::codes::INLINE_ARRAY_SHAPE_MISMATCH,
+        inline_shape_mismatch_text(subject, detail),
+    )
+}
+
+/// The text of an [`inline_shape_mismatch`], code first, for a site that
+/// reports the refusal as a message rather than a [`CompileError`].
+pub(crate) fn inline_shape_mismatch_text(
+    subject: impl std::fmt::Display,
+    detail: impl std::fmt::Display,
+) -> String {
+    format!(
+        "{}: {subject}: {detail} (esm-spec §6.6.2 — the array MUST match the variable's \
+         declared shape after metaparameter folding)",
+        crate::diagnostic::codes::INLINE_ARRAY_SHAPE_MISMATCH
+    )
+}
+
+/// [`inline_shape_mismatch`] for dense data of extents `shape` where the
+/// declaration resolves to `want`.
+fn shape_disagreement(subject: &str, shape: &[usize], want: &[usize]) -> CompileError {
+    inline_shape_mismatch(
+        subject,
+        format!(
+            "inline array data has shape {shape:?}, which does not match the declared shape {want:?}"
+        ),
+    )
+}
+
+/// Each parameter whose inline array `default` is shaped over a `derived`
+/// index set: its name, declared shape and the data's extents. Such an axis
+/// has no extent until value invention sizes it, after
+/// [`lower_inline_array_parameters`] has run, so the comparison waits for
+/// [`refuse_derived_axis_mismatches`]. A caller's `vi_arrays` entry is
+/// authoritative over the default and is not checked against it; ragged data
+/// is left to the lowering, which refuses it.
+fn inline_arrays_over_derived_axes(
+    model: &Model,
+    index_sets: &HashMap<String, IndexSet>,
+    caller_arrays: Option<&HashMap<String, ArrayD<f64>>>,
+) -> Vec<(String, Vec<String>, Vec<usize>)> {
+    if !index_sets.values().any(|s| s.kind == "derived") {
+        return Vec::new();
+    }
+    model
+        .variables
+        .iter()
+        .filter(|(name, var)| {
+            var.var_type == VariableType::Parameter
+                && !caller_arrays.is_some_and(|a| a.contains_key(*name))
+        })
+        .filter_map(|(name, var)| {
+            let declared = var.shape.as_deref()?;
+            if !declared
+                .iter()
+                .any(|s| index_sets.get(s).is_some_and(|is| is.kind == "derived"))
+            {
+                return None;
+            }
+            let (shape, _) = var.default_array()?.ok()?;
+            Some((name.clone(), declared.to_vec(), shape))
+        })
+        .collect()
+}
+
+/// Refuse every [`inline_arrays_over_derived_axes`] entry whose data
+/// disagrees with its declared shape once value invention has sized the
+/// derived sets (`extents`, keyed by each set's `from_faq`).
+fn refuse_derived_axis_mismatches(
+    arrays: &[(String, Vec<String>, Vec<usize>)],
+    index_sets: &HashMap<String, IndexSet>,
+    extents: &HashMap<String, i64>,
+) -> Result<(), CompileError> {
+    for (name, declared, shape) in arrays {
+        let want: Option<Vec<usize>> = declared
+            .iter()
+            .map(|s| {
+                let is = index_sets.get(s)?;
+                match is.kind.as_str() {
+                    "derived" => usize::try_from(*extents.get(is.from_faq.as_deref()?)?).ok(),
+                    _ => resolve_declared_shape(std::slice::from_ref(s), index_sets)?.pop(),
+                }
+            })
+            .collect();
+        if let Some(want) = want
+            && want != *shape
+        {
+            return Err(shape_disagreement(
+                &format!("parameter '{name}'"),
+                shape,
+                &want,
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The value of each shaped parameter the document supplies — inline array
@@ -2979,8 +3093,9 @@ struct SlotTables {
 ///
 /// # Errors
 ///
-/// [`CompileError::InterpreterBuildError`] when a state's inline array `default`
-/// (esm-spec §6.3) is ragged or does not match its resolved grid shape.
+/// `inline_array_shape_mismatch` ([`inline_shape_mismatch`]) when a state's
+/// inline array `default` (esm-spec §6.3) is ragged or does not match its
+/// resolved grid shape.
 fn build_slot_tables(
     model: &Model,
     final_states: &[String],
@@ -3007,10 +3122,11 @@ fn build_slot_tables(
         let default = match var.and_then(|v| v.default_array()) {
             Some(Ok((dshape, values))) => {
                 if dshape != shape {
-                    return Err(CompileError::build_err(format!(
-                        "state '{name}': inline array `default` has shape {dshape:?}, which does \
-                         not match the resolved grid shape {shape:?} (esm-spec §6.6.2)"
-                    )));
+                    return Err(shape_disagreement(
+                        &format!("state '{name}'"),
+                        &dshape,
+                        &shape,
+                    ));
                 }
                 if shape.is_empty() {
                     StateDefault::Scalar(var.and_then(|v| v.default_scalar()))
@@ -3018,11 +3134,7 @@ fn build_slot_tables(
                     StateDefault::Field(values)
                 }
             }
-            Some(Err(e)) => {
-                return Err(CompileError::build_err(format!(
-                    "state '{name}': {e} (esm-spec §6.3)"
-                )));
-            }
+            Some(Err(e)) => return Err(inline_shape_mismatch(format!("state '{name}'"), e)),
             _ => StateDefault::Scalar(var.and_then(|v| v.default_scalar())),
         };
         let total = shape.iter().copied().product::<usize>().max(1);
@@ -4832,14 +4944,15 @@ fn forcing_default_values(
         let values = if let Some(scalar) = default.as_scalar() {
             vec![scalar; want.iter().product::<usize>()]
         } else {
-            let (shape, values) = default.to_dense().map_err(|e| {
-                CompileError::build_err(format!("parameter '{name}': {e} (esm-spec §6.3)"))
-            })?;
+            let (shape, values) = default
+                .to_dense()
+                .map_err(|e| inline_shape_mismatch(format!("parameter '{name}'"), e))?;
             if &shape != want {
-                return Err(CompileError::build_err(format!(
-                    "parameter '{name}': inline array data has shape {shape:?}, which does not \
-                     match the declared shape {want:?} (esm-spec §6.6.2)"
-                )));
+                return Err(shape_disagreement(
+                    &format!("parameter '{name}'"),
+                    &shape,
+                    want,
+                ));
             }
             values
         };

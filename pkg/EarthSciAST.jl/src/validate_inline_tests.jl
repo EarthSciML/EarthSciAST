@@ -7,8 +7,13 @@
 # - an `initial_conditions` / `parameter_overrides` key that matches no declared
 #   name under the §6.6.2 rules is `unknown_override_key`; skipped when the
 #   document still holds an unresolved `{ref}` mount a key could name into;
+# - inline array data in an `initial_conditions` / `parameter_overrides` value
+#   is `array_override_without_shape` on a target without a shape, and
+#   `inline_array_shape_mismatch` when it does not match the target's shape
+#   and every axis of that shape has a load-time extent (§6.6.2);
 # - an assertion whose form does not match the declared rank of its target is
-#   `assertion_rank_mismatch` (§6.6.5).
+#   `assertion_rank_mismatch` (§6.6.5), and one whose `coords` do not name
+#   exactly one cell of it is `assertion_coords_invalid` (§6.6.5 convention 1).
 
 const _ELEMENT_SUFFIX = r"^(.*?)\[[^\]]*\]$"
 
@@ -75,16 +80,16 @@ function _unique_override_target(owner, key, names, namespaces)
 end
 
 function _check_inline_tests!(
-        errors::Vector{StructuralError}, tests, component_path::String,
+        errors::Vector{StructuralError}, tests, component_path::String, file::EsmFile,
         ix::_ScopedIndex, owner::String, independent::AbstractString,
         shapes::Dict{String, Vector{String}}, names, namespaces, complete
     )
     for (ti, test) in enumerate(tests)
         base = _pointer(component_path, "tests", ti)
         if complete
-            for (field, overrides) in (
-                    ("initial_conditions", test.initial_conditions),
-                    ("parameter_overrides", test.parameter_overrides),
+            for (field, subject, overrides) in (
+                    ("initial_conditions", "Initial condition", test.initial_conditions),
+                    ("parameter_overrides", "Override", test.parameter_overrides),
                 )
                 for key in sort!(collect(keys(overrides)))
                     bare_key, _ = _strip_element_suffix(key)
@@ -95,15 +100,22 @@ function _check_inline_tests!(
                             "Override key \"$key\" in $field matches no declared name",
                             Dict{String, Any}("key" => key, "field" => field)
                         )
-                    elseif overrides[key] isa AbstractArray
+                    elseif is_inline_array(overrides[key])
                         target = _unique_override_target(owner, bare_key, names, namespaces)
                         key == bare_key && target !== nothing && target != key &&
                             haskey(overrides, target) && continue
-                        if target !== nothing && isempty(something(_declared_shape_of(ix, target), ()))
+                        target === nothing && continue
+                        shape = something(_declared_shape_of(ix, target), String[])
+                        if isempty(shape)
                             _report!(
                                 errors, ERROR_CODES.ARRAY_OVERRIDE_WITHOUT_SHAPE, path,
                                 "Inline array override \"$key\" in $field requires a non-empty shape",
                                 Dict{String, Any}("key" => key, "field" => field)
+                            )
+                        elseif key == bare_key
+                            _report_inline_shape_mismatch!(
+                                errors, file, path, "$subject '$key'", key, shape,
+                                overrides[key], "§6.6.2"
                             )
                         end
                     end
@@ -152,6 +164,13 @@ function _check_inline_tests!(
                     "Assertion on scalar variable \"$bare\" carries coords or reduce",
                     Dict{String, Any}("variable" => bare, "shape" => String[])
                 )
+            elseif !isempty(shape) && assertion.coords !== nothing
+                fault = _coords_fault(assertion.coords, shape, s -> _load_time_extent(file, s))
+                fault === nothing || _report!(
+                    errors, ERROR_CODES.ASSERTION_COORDS_INVALID, pointer,
+                    "Assertion on \"$bare\": $(fault.message) (esm-spec §6.6.5)",
+                    Dict{String, Any}("variable" => bare, "shape" => shape, "axis" => fault.axis)
+                )
             end
         end
     end
@@ -169,7 +188,7 @@ function _validate_inline_tests(file::EsmFile)::Vector{StructuralError}
         for name in sort!(collect(keys(file.models)))
             model = file.models[name]
             _check_inline_tests!(
-                errors, model.tests, _pointer("", "models", name), ix, name, independent,
+                errors, model.tests, _pointer("", "models", name), file, ix, name, independent,
                 _test_target_shapes(model), names, namespaces, complete
             )
         end
@@ -178,10 +197,47 @@ function _validate_inline_tests(file::EsmFile)::Vector{StructuralError}
         for name in sort!(collect(keys(file.reaction_systems)))
             rs = file.reaction_systems[name]
             _check_inline_tests!(
-                errors, rs.tests, _pointer("", "reaction_systems", name), ix, name, independent,
+                errors, rs.tests, _pointer("", "reaction_systems", name), file, ix, name, independent,
                 _test_target_shapes(rs), names, namespaces, complete
             )
         end
     end
     return errors
+end
+
+"""
+    _coords_fault(coords, shape, extent) -> Union{Nothing, @NamedTuple{axis::String, message::String}}
+
+The first way the assertion `coords` fail to name exactly one cell of a field
+over `shape` (esm-spec §6.6.5 convention 1), as the axis at fault and a
+message, or `nothing`: a key that is not an index set of `shape`; a position
+`c` whose index `ceil(c - 1/2)` lies outside `1..extent`; an unpinned axis of
+extent > 1. `extent(axis)` is the axis's extent, or `nothing` when it is not
+known here, which leaves that axis unjudged. `validate()` passes the load-time
+extents and the inline-test runner the build's, so both refuse one assertion
+alike, under `assertion_coords_invalid`.
+"""
+function _coords_fault(coords::AbstractDict, shape::AbstractVector, extent)
+    for k in sort!(String[String(k) for k in keys(coords)])
+        k in shape && continue
+        return (
+            axis = k,
+            message = "coords key '$k' is not an index set of its shape [$(join(shape, ", "))]",
+        )
+    end
+    for s in shape
+        n = extent(s)
+        n === nothing && continue
+        if haskey(coords, s)
+            c = Float64(coords[s])
+            idx = ceil(Int, c - 0.5)  # the nearest index; an exact tie rounds DOWN
+            1 <= idx <= n || return (
+                axis = String(s),
+                message = "coords $s = $c resolves to index $idx, outside 1..$n",
+            )
+        elseif n > 1
+            return (axis = String(s), message = "coords leave axis '$s' (extent $n) unpinned")
+        end
+    end
+    return nothing
 end

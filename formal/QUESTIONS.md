@@ -229,14 +229,14 @@ with a pending question among its own clauses.
 - Phase: 3
 - Found by: inventory
 - Problem: The heading calls this a load-time error, but the text describes per-binding runners and language-specific build/run error types, and no diagnostic code is named although 'the CLASSIFICATION is the cross-binding contract'; when it is raised and with which code is unspecified.
-- Ruling: Ruled 2026-12-16 (one ruling with Q-45 and Q-46): one code (for example `inline_array_shape_mismatch`) at the value's pointer. `validate()` rejects the mismatch when every axis extent of the declared shape is known at load; the build rejects it with the same code otherwise. All five bindings; `tests/invalid` fixtures for default, override and initial condition, each with a wrong extent, a wrong rank and a ragged array. The §5.28.4 heading and text follow. Spec text, binding changes and fixtures land together in a follow-up PR.
+- Ruling: Ruled 2026-12-16 (one ruling with Q-45 and Q-46): one code (for example `inline_array_shape_mismatch`) at the value's pointer. `validate()` rejects the mismatch when every axis extent of the declared shape is known at load; the build rejects it with the same code otherwise. All five bindings; `tests/invalid` fixtures for default, override and initial condition, each with a wrong extent, a wrong rank and a ragged array. The §5.28.4 heading and text follow. DONE in the shape/coords/clash/node-id rulings change: `inline_array_shape_mismatch` at the value's pointer; validate() in all five bindings when every axis has a load-time extent, the Julia/Python/Rust builds with the same code otherwise; §5.28.4 heading and text rewritten; `tests/invalid/inline_array_shape_mismatch_{default,override,initial_condition}.esm` and the build-time `derived_axis_default_mismatch` refusal in `tests/conformance/pde_inline_array_overrides/`.
 
 ## Q-32 CONFORMANCE_SPEC.md §5.30: dimension name clash fault
 - Clauses: `conf.5.30.dimension-name-clash-fault`
 - Phase: 3
 - Found by: inventory
 - Problem: The clash scope is defined by what each binding's build happens to carry ('Which names a build carries in each half is an implementation matter'; Rust has no const_arrays), so whether a given document is rejected can differ between bindings; the clause cannot be stated as a function of the document alone.
-- Ruling: Ruled 2026-12-16: the CONFORMANCE §5.30 list of build-time array kinds is normative: parameters with their spellings, plus all four listed kinds of build-time array. "Implementation matter" narrows to where a binding keeps them. Bindings are extended to check every kind, with a fixture per kind. Spec text, binding changes and fixtures land together in a follow-up PR.
+- Ruling: Ruled 2026-12-16: the CONFORMANCE §5.30 list of build-time array kinds is normative: parameters with their spellings, plus all four listed kinds of build-time array. "Implementation matter" narrows to where a binding keeps them. Bindings are extended to check every kind, with a fixture per kind. DONE in the shape/coords/clash/node-id rulings change: CONFORMANCE §5.30 states the list as normative and names where each binding keeps each kind; Julia gained state-free array observeds and live forcing buffers, Rust gained inline const arrays, shaped parameters with inline data and data-fed shaped parameters, Python already covered all four; one refusal fixture per kind (`clash_*.esm`) in `tests/conformance/pde_inline_reference_dimension_names/`.
 
 ## Q-33 CONFORMANCE_SPEC.md §5.5.7: computed cell position rejected
 - Clauses: `conf.5.5.7.computed-cell-position-rejected`
@@ -314,7 +314,7 @@ with a pending question among its own clauses.
 - Phase: 3
 - Found by: inventory
 - Problem: A duplicate id is called 'a load-time error' but no diagnostic code is given, so the verdict cannot be pinned as a (code, pointer) pair like the others.
-- Ruling: Editorial, deferred (2026-12-16): every binding checked raises a hard error on a duplicate node `id`, but none emits a shared code (TypeScript has a private `E_REF_DUPLICATE_NODE_ID`). Naming one (for example `duplicate_node_id`, reported at the second occurrence) changes what bindings emit, so the code, its §9.6.6 row and a `tests/invalid` fixture land in the follow-up PR.
+- Ruling: Editorial, deferred (2026-12-16): every binding checked raises a hard error on a duplicate node `id`, but none emits a shared code (TypeScript has a private `E_REF_DUPLICATE_NODE_ID`). Naming one (for example `duplicate_node_id`, reported at the second occurrence) changes what bindings emit, so the code, its §9.6.6 row and a `tests/invalid` fixture were deferred. DONE in the shape/coords/clash/node-id rulings change: `duplicate_node_id`, reported by validate() in all five bindings at EVERY node carrying the id (so no traversal order decides which occurrence is the duplicate), replacing the private `E_REF_DUPLICATE_NODE_ID`; §4.7 sentence, §9.6.6 and §7.1 rows, `tests/invalid/duplicate_node_id.esm`.
 
 ## Q-44 esm-spec.md §6.3.1: bare index unsupported form
 - Clauses: `spec.6.3.1.bare-index-unsupported-form`
@@ -328,14 +328,14 @@ with a pending question among its own clauses.
 - Phase: 3
 - Found by: inventory
 - Problem: No diagnostic code is named for this load-time error (contrast array_default_without_shape just below), so cross-binding agreement can only be on the verdict, not the code.
-- Ruling: Ruled 2026-12-16 (one ruling with Q-31 and Q-46): one code (for example `inline_array_shape_mismatch`) at the value's pointer; `validate()` rejects when every axis extent is known at load, the build rejects with the same code otherwise. All five bindings; `tests/invalid` fixtures for default, override and initial condition × wrong extent, wrong rank, ragged. Spec text, binding changes and fixtures land together in a follow-up PR.
+- Ruling: Ruled 2026-12-16 (one ruling with Q-31 and Q-46): one code (for example `inline_array_shape_mismatch`) at the value's pointer; `validate()` rejects when every axis extent is known at load, the build rejects with the same code otherwise. All five bindings; `tests/invalid` fixtures for default, override and initial condition × wrong extent, wrong rank, ragged. DONE in the shape/coords/clash/node-id rulings change (see Q-31): §6.3 defines the match rule, the code, and load-time extent (an interval whose size folds to an integer and is not sized by a data source's `extent`, or a categorical set).
 
 ## Q-46 esm-spec.md §6.6.2: override array matches shape
 - Clauses: `spec.6.6.2.override-array-matches-shape`
 - Phase: 3
 - Found by: inventory
 - Problem: No diagnostic code is named for the mismatch, so the property can only fix the verdict.
-- Ruling: Ruled 2026-12-16: as Q-45. The override pointer is `/models/<M>/tests/<i>/parameter_overrides/<key>` (or `initial_conditions`), matching `array_override_without_shape`. Spec text, binding changes and fixtures land together in a follow-up PR.
+- Ruling: Ruled 2026-12-16: as Q-45. The override pointer is `/models/<M>/tests/<i>/parameter_overrides/<key>` (or `initial_conditions`), matching `array_override_without_shape`. DONE in the shape/coords/clash/node-id rulings change (see Q-31): §6.6.2 names the code at the override key.
 
 ## Q-47 CONFORMANCE_SPEC.md §2.2.3: substitute semantics
 - Clauses: `conf.2.2.3.substitute-semantics`
@@ -524,21 +524,21 @@ with a pending question among its own clauses.
 - Phase: 5
 - Found by: inventory
 - Problem: No diagnostic code or stage is given for an out-of-range resolved index, and validators cannot always check it because index-set sizes may depend on metaparameters closed only at build.
-- Ruling: Ruled 2026-12-16 (one ruling with Q-73 and Q-74): one code (for example `assertion_coords_invalid`) at the assertion's pointer, covering an unknown `coords` key, an out-of-range index and an unpinned dimension. `validate()` reports it when the axis sizes are concrete after load; the runner refuses with the same code otherwise. All five validators and runners; three `tests/invalid` fixtures. Spec text, binding changes and fixtures land together in a follow-up PR.
+- Ruling: Ruled 2026-12-16 (one ruling with Q-73 and Q-74): one code (for example `assertion_coords_invalid`) at the assertion's pointer, covering an unknown `coords` key, an out-of-range index and an unpinned dimension. `validate()` reports it when the axis sizes are concrete after load; the runner refuses with the same code otherwise. All five validators and runners; three `tests/invalid` fixtures. DONE in the shape/coords/clash/node-id rulings change: `assertion_coords_invalid` at the assertion pointer; validate() in all five bindings reports an unknown key always and an out-of-range index or unpinned axis when that axis has a load-time extent; the Julia/Python/Rust runners (and the Lean static adapter) refuse with the same code; `tests/invalid/assertion_coords_invalid_{unknown_key,out_of_range,unpinned_dimension}.esm`.
 
 ## Q-73 esm-spec.md §6.6.5: coords keys match index sets
 - Clauses: `spec.6.6.5.coords-keys-match-index-sets`
 - Phase: 5
 - Found by: inventory
 - Problem: No diagnostic code or rejection stage (validation vs run) is given for a coords key naming a set the field is not shaped over.
-- Ruling: Ruled 2026-12-16: as Q-72. Spec text, binding changes and fixtures land together in a follow-up PR.
+- Ruling: Ruled 2026-12-16: as Q-72. DONE with Q-72.
 
 ## Q-74 esm-spec.md §6.6.5: coords partial pin
 - Clauses: `spec.6.6.5.coords-partial-pin`
 - Phase: 5
 - Found by: inventory
 - Problem: The example ('a 1-D component with a single dimension') does not fit the rule: in a 1-D field a strict subset pins nothing, and the single remaining dimension resolves to one sample only if its size is 1; no diagnostic code is named either.
-- Ruling: Ruled 2026-12-16: as Q-72, and the example is fixed (a valid one is a field over `[x, y]` with `size(y) = 1` asserted with `{"x": 3}`). Spec text, binding changes and fixtures land together in a follow-up PR.
+- Ruling: Ruled 2026-12-16: as Q-72, and the example is fixed (a valid one is a field over `[x, y]` with `size(y) = 1` asserted with `{"x": 3}`). DONE with Q-72; the example now reads a field over `[x, y]` with `size(y) = 1` asserted with `{"x": 3}`.
 
 ## Q-75 esm-spec.md §8.2.1: unresolved source fails
 - Clauses: `spec.8.2.1.unresolved-source-fails`

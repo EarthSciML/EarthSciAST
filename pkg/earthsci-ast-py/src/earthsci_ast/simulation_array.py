@@ -82,6 +82,7 @@ from .simulation_common import (
     _resolve_override,
     _retcode_for_error,
     _retcode_from_scipy,
+    check_inline_array_shape,
     coerce_inline_array,
     dotted_suffixes,
     flat_namespace_scope,
@@ -3418,6 +3419,9 @@ def _build_numpy_rhs(
         _bare_owners.setdefault(_n.rsplit(".", 1)[-1], []).append(_n)
     param_values: dict[str, float] = {}
     param_array_names: set[str] = set()
+    # Inline arrays over an axis whose extent the build materializes (a
+    # `derived` set): checked against the shape once that extent is known.
+    unsized_inline_arrays: list[tuple[str, np.ndarray, Any, str]] = []
     # §5.5.5 binds supplied snapshots and authored shaped defaults as const
     # arrays. A cadence-driven field stays refreshable even with a default.
     const_param_names = {
@@ -3460,17 +3464,17 @@ def _build_numpy_rhs(
                 if decl
                 else None
             )
-            arr = coerce_inline_array(
-                pname,
-                raw,
-                want,
-                # esm-spec §6.6.2 rule 3 admits EVERY dotted suffix of the
-                # flattened name, not just its trailing segment, so `sub.g`
-                # names `P.sub.g` as surely as `g` does.
-                origin="parameter_overrides"
+            # esm-spec §6.6.2 rule 3 admits EVERY dotted suffix of the
+            # flattened name, not just its trailing segment, so `sub.g` names
+            # `P.sub.g` as surely as `g` does.
+            origin = (
+                "parameter_overrides"
                 if (pname in parameters or any(s in parameters for s in dotted_suffixes(pname)))
-                else "default",
+                else "default"
             )
+            arr = coerce_inline_array(pname, raw, want, origin=origin)
+            if decl and want is None:
+                unsized_inline_arrays.append((pname, arr, decl, origin))
             _bind_param_array(pname, arr, alias)
             continue
         val = _resolve_override(
@@ -3550,6 +3554,13 @@ def _build_numpy_rhs(
         if static_cache is not None:
             static_cache["derived_extents"] = derived_extents
             static_cache["vi_members"] = vi_members
+    # esm-spec §6.3: an inline array over an axis known only at build is
+    # refused here, with the code validate() gives a load-time mismatch, before
+    # any evaluator gathers from it.
+    for pname, arr, decl, origin in unsized_inline_arrays:
+        want = _resolve_index_set_shape(decl, flat.index_sets, derived_extents)
+        if want is not None:
+            check_inline_array_shape(pname, arr, want, origin=origin)
 
     # ---- Phase 3 pushdown hook 1: value-invention MEMBERS fed back as const
     # factors. A `kind:"derived"` index set naming a `member_factor` gets that

@@ -74,11 +74,13 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
+use crate::diagnostic::codes;
 use crate::inline_test_checks::{
     ComponentAt, REFERENCE_MENTIONS_TIME, component_at, declared_shape, mentions_free,
 };
 use crate::problem::{EsmProblem, ProblemOptions, esm_problem, solve};
 use crate::simulate::{Solution, SolveOptions};
+use crate::simulate_array::inline_shape_mismatch_text;
 
 use crate::provider::BuildProviderFactory;
 
@@ -786,6 +788,60 @@ pub(crate) fn array_scope_names<'a>(
     out
 }
 
+/// The build-time arrays a run document names itself, under their flattened
+/// names (`M.v`, `M.sub.v`): the kinds of the CONFORMANCE_SPEC §5.30 clash
+/// scope that do not all reach a [`BuildInspection`]'s `setup_arrays`, which
+/// holds only the state-free observeds the run materialized. They are
+///
+/// * an inline `const` array — a variable an equation defines as `const`
+///   array data, which the build reads through its `const` observed channel
+///   and does not materialize when nothing reads it;
+/// * a shaped parameter's inline column — inline array data as its
+///   `default`, a test's or caller's array override included (the runner
+///   binds one onto the run document's `default`, [`bind_array_parameters`]),
+///   which a build may keep in its run-time forcing buffer rather than lower;
+/// * a provider- or loader-injected input field — a shaped data-fed
+///   parameter, whose field only the forcing buffer holds.
+///
+/// The list is normative whether or not an evaluator reads a kind by name in
+/// a reference's position, so the clash is decided by the document and its
+/// call-site inputs alone.
+fn document_array_names(file: &EsmFile) -> Vec<String> {
+    let mut out = Vec::new();
+    for (model_name, model) in file.models.iter().flatten() {
+        for node in
+            crate::types::component_tree(model, model_name, "", crate::types::TreeOrder::Declared)
+        {
+            let component = node.component;
+            for (name, var) in &component.variables {
+                let shaped = var.shape.as_ref().is_some_and(|s| !s.is_empty());
+                let column = var.default.as_ref().is_some_and(InlineValue::is_array);
+                let fed = var
+                    .update
+                    .as_ref()
+                    .and_then(crate::simulate_array::data_feed_source)
+                    .is_some();
+                if var.var_type == crate::types::VariableType::Parameter
+                    && shaped
+                    && (column || fed)
+                {
+                    out.push(format!("{}.{name}", node.path));
+                }
+            }
+            for eq in &component.equations {
+                if let Expr::Variable(name) = &eq.lhs
+                    && let Expr::Operator(rhs) = &eq.rhs
+                    && rhs.op == "const"
+                    && rhs.value.as_ref().is_some_and(|v| v.is_array())
+                {
+                    out.push(format!("{}.{name}", node.path));
+                }
+            }
+        }
+    }
+    out
+}
+
 /// A §6.6.5 assertion may target an ARRAY OBSERVED (e.g. a rule output
 /// surfaced "for direct assertion", like the MPAS `div_flux`) rather than a
 /// state: an observed carries no ODE slot, so its field is read from the
@@ -1181,17 +1237,26 @@ fn element_of_build_field(
 /// (`idx = ceil(c - 1/2)`). A strict subset of dimensions may be pinned only
 /// when every remaining dimension is singleton (identical to the Julia
 /// reference's `_coords_cell`).
+///
+/// An unknown key, an out-of-range position and an unpinned axis of extent
+/// above 1 are one refusal, `assertion_coords_invalid` (§6.6.5 convention 1),
+/// spelled at the front of the message: `validate()` reports it where the
+/// axis is sized at load, and this is where an axis sized only at build is
+/// caught.
 fn coords_cell(
     coords: &HashMap<String, f64>,
     shape: &[String],
     index_sets: &HashMap<String, IndexSet>,
 ) -> Result<Vec<i64>, String> {
-    for k in coords.keys() {
+    let invalid = |detail: String| format!("{}: {detail}", codes::ASSERTION_COORDS_INVALID);
+    let mut keys: Vec<&String> = coords.keys().collect();
+    keys.sort();
+    for k in keys {
         if !shape.iter().any(|s| s == k) {
-            return Err(format!(
+            return Err(invalid(format!(
                 "`coords` names unknown dimension '{k}' (field dimensions: {})",
                 shape.join(", ")
-            ));
+            )));
         }
     }
     let mut cell = Vec::with_capacity(shape.len());
@@ -1210,20 +1275,20 @@ fn coords_cell(
             Some(&c) => {
                 let idx = (c - 0.5).ceil() as i64; // nearest index; exact ties round DOWN
                 if idx < 1 || idx > size {
-                    return Err(format!(
+                    return Err(invalid(format!(
                         "`coords` position {c} along '{s}' resolves to index \
                          {idx}, outside 1..{size}"
-                    ));
+                    )));
                 }
                 cell.push(idx);
             }
             None => {
                 if size != 1 {
-                    return Err(format!(
+                    return Err(invalid(format!(
                         "`coords` leaves dimension '{s}' unpinned with {size} \
                          samples; a strict subset pins only when every \
                          remaining dimension is singleton"
-                    ));
+                    )));
                 }
                 cell.push(1);
             }
@@ -1737,11 +1802,20 @@ fn eval_assertion(
             // build's resolved scalar params. The field's dimension names are
             // in scope too, bound per cell (`bind_dimension_names`).
             let scope = param_scope_with_aliases(&insp.params, model_name);
-            // The ARRAY half of the §6.6.5 clash scope: the three bindings must
-            // reject the same documents, and Julia's cellwise evaluator reads
-            // build arrays by name, so an array named after a shape index set
-            // is a clash there and must be one here too (issue #226).
-            let arrays = array_scope_names(insp.setup_arrays.keys().map(String::as_str));
+            // The ARRAY half of the §6.6.5 clash scope, every one of the four
+            // kinds CONFORMANCE_SPEC §5.30 lists: the state-free observeds the
+            // build materialized, plus the kinds the run document names
+            // itself ([`document_array_names`]). The bindings must reject the
+            // same documents, and Julia's cellwise evaluator reads build arrays
+            // by name, so an array named after a shape index set is a clash
+            // there and must be one here too (issue #226).
+            let documented = document_array_names(view.file);
+            let arrays = array_scope_names(
+                insp.setup_arrays
+                    .keys()
+                    .chain(&documented)
+                    .map(String::as_str),
+            );
             let dims = view.field_shape(model_name, variable).unwrap_or_default();
             let bound = bind_dimension_names(expr, &dims, &scope, &arrays)?;
             Some(evaluate_cellwise_with_operators(
@@ -2551,17 +2625,20 @@ fn expand_array_initial_conditions(
     let mut keys: Vec<&String> = arrays.keys().collect();
     keys.sort();
     for key in keys {
+        let subject = format!("initial_conditions[{key}]");
         let (shape, values) = arrays[key]
             .to_dense()
-            .map_err(|e| format!("initial_conditions[{key}]: {e} (esm-spec §6.3)"))?;
+            .map_err(|e| inline_shape_mismatch_text(&subject, e))?;
         let declared = declared_extents(file, key, &index_sets);
         if let Some(want) = declared.as_ref()
             && *want != shape
         {
-            return Err(format!(
-                "initial_conditions[{key}]: inline array data has shape {shape:?}, which does not \
-                 match the declared shape {want:?} (esm-spec §6.6.2 — the array MUST match the \
-                 variable's declared shape after metaparameter folding)"
+            return Err(inline_shape_mismatch_text(
+                &subject,
+                format!(
+                    "inline array data has shape {shape:?}, which does not match the declared \
+                     shape {want:?}"
+                ),
             ));
         }
         if shape.is_empty() {
@@ -5086,6 +5163,13 @@ mod tests {
         for r in &results {
             assert!(!r.passed);
             assert_eq!(r.actual, None);
+        }
+        for r in &results {
+            assert!(
+                r.message.contains("assertion_coords_invalid: "),
+                "the refusal carries its code: {}",
+                r.message
+            );
         }
         assert!(results[0].message.contains("names unknown dimension 'y'"));
         assert!(results[1].message.contains("outside 1..8"));
