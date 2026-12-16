@@ -167,12 +167,13 @@ def _file_source_is_current(url: str, cached: Path, memo: dict) -> bool:
     source = _local_source_path(url)
     if source is None:
         return True
+    # A source that is absent or unreadable is never "current": the entry is
+    # re-fetched, and the fetch reports the read failure rather than serving
+    # bytes the source no longer backs (esm-spec §8.2.1).
     try:
         src_st = source.stat()
-    except FileNotFoundError:
-        return False
     except OSError:
-        return True
+        return False
     if not stat.S_ISREG(src_st.st_mode):
         return False
     try:
@@ -190,12 +191,10 @@ def _file_source_is_current(url: str, cached: Path, memo: dict) -> bool:
         hashed_at = time.time_ns()
         if _sha256_file(source) != _sha256_file(cached):
             return False
-    except FileNotFoundError:
-        # Either file vanished after its ``stat``: re-fetch rather than serve a
-        # copy whose source is gone (or a cache entry that is no longer there).
-        return False
     except OSError:
-        return True
+        # Either file vanished or became unreadable after its ``stat``: re-fetch
+        # rather than serve a copy the source no longer backs.
+        return False
     memo[os.fspath(cached)] = (fingerprint, hashed_at)
     return True
 

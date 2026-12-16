@@ -26,7 +26,7 @@ from typing import Any, Callable
 
 from .esm_types import EXPR_CHILD_SPEC, Expr, ExprNode
 
-__all__ = ["iter_children", "any_child", "map_children", "walk"]
+__all__ = ["iter_children", "iter_free_names", "any_child", "map_children", "walk"]
 
 # The child-bearing ExprNode fields and their codec kinds, in canonical visit
 # order — read from the SINGLE ExprNode field declaration (``EXPR_CHILD_SPEC`` in
@@ -55,18 +55,32 @@ def iter_children(node: ExprNode) -> Iterator[Expr]:
             yield from child
 
 
-def mentions_free(expr: Expr, name: str) -> bool:
-    """Whether ``name`` occurs FREE in ``expr``: as a variable reference not
-    bound by an enclosing ``faq`` / ``makearray`` loop
-    symbol (``output_idx``, a ``ranges`` key) or an ``integral``'s integration
-    variable. A node that binds ``name`` shadows it for its whole subtree."""
+def iter_free_names(expr: Expr) -> Iterator[str]:
+    """Yield every variable reference in ``expr`` that no enclosing node binds,
+    once per occurrence. The binders are a ``faq`` / ``makearray`` loop symbol
+    (``output_idx``, a ``ranges`` key) and an ``integral``'s integration
+    variable; a node that binds a name shadows it for its whole subtree."""
+    yield from _free_names(expr, frozenset())
+
+
+def _free_names(expr: Expr, bound: frozenset[str]) -> Iterator[str]:
     if isinstance(expr, str):
-        return expr == name
+        if expr not in bound:
+            yield expr
+        return
     if not isinstance(expr, ExprNode):
-        return False
-    if name in (expr.output_idx or []) or name in (expr.ranges or {}) or expr.var == name:
-        return False
-    return any(mentions_free(child, name) for child in iter_children(expr))
+        return
+    binds = [*(expr.output_idx or []), *(expr.ranges or {})]
+    if expr.var is not None:
+        binds.append(expr.var)
+    inner = bound.union(b for b in binds if isinstance(b, str)) if binds else bound
+    for child in iter_children(expr):
+        yield from _free_names(child, inner)
+
+
+def mentions_free(expr: Expr, name: str) -> bool:
+    """Whether ``name`` occurs FREE in ``expr`` (see :func:`iter_free_names`)."""
+    return any(n == name for n in iter_free_names(expr))
 
 
 def any_child(node: ExprNode, predicate: Callable[[Expr], bool]) -> bool:

@@ -1689,6 +1689,15 @@ describe('(h) reference integrity covers the non-model expression sites', () => 
     const t = scopedRefs(vmap({ op: '*', args: ['TestModel.y', 'TestModel.undefined_xyz'] }))
     expect(t).toHaveLength(1)
     expect(t[0].path).toBe('/coupling/0/transform')
+    // esm-spec §10.4: the independent variable is exempt; any other bare name
+    // in a transform is `undefined_variable` at the transform.
+    const transformErrors = (transform: unknown) =>
+      validate(vmap(transform)).structural_errors.filter((e) => e.path === '/coupling/0/transform')
+    expect(transformErrors({ op: '*', args: ['TestModel.y', { op: 'sin', args: ['t'] }] })).toEqual(
+      [],
+    )
+    const bare = transformErrors({ op: '*', args: ['TestModel.y', 'k'] })
+    expect(bare.map((e) => e.code)).toEqual(['undefined_variable'])
 
     // Site 10 — couple connector equation expression.
     const conn = (expression: unknown) => ({

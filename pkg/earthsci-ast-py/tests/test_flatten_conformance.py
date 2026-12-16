@@ -182,10 +182,13 @@ def test_document_order_survives_coupling():
 )
 def test_the_refusals_are_refused(entry):
     """A document the corpus records as refused must still be refused, with the
-    named error class. The ``reason`` is prose for a human and is not asserted."""
+    named error class and, where the entry names one, the diagnostic code. The
+    ``reason`` is prose for a human and is not asserted."""
     with pytest.raises(Exception) as excinfo:  # noqa: B017 - the class name IS the assert
         flatten(load_path(str(FIXTURES_ROOT / entry["fixture"])))
     assert type(excinfo.value).__name__ == entry["error"]
+    if "code" in entry:
+        assert getattr(excinfo.value, "code", None) == entry["code"], str(excinfo.value)
 
 
 def test_the_template_registry_is_closed_before_it_is_unioned():

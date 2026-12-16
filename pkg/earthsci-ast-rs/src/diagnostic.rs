@@ -685,6 +685,9 @@ diagnostic_code_registry! {
     UNEVALUABLE_OPERATOR = "unevaluable_operator";
     /// A scoped reference (`A.b`) that resolves to nothing.
     UNRESOLVED_SCOPED_REF = "unresolved_scoped_ref" => UnresolvedScopedRef;
+    /// A `variable_map` expression transform that does not reference the
+    /// entry's `from` variable, refused at flatten (esm-spec §10.4).
+    VARIABLE_MAP_TRANSFORM_MISSING_FROM = "variable_map_transform_missing_from";
 
     // ---- unit FINDING kinds (`units.rs`): a second, smaller vocabulary
     // carried on `UnitWarning.code` rather than on a `StructuralError`. The

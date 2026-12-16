@@ -487,12 +487,12 @@
     {
       "id": "spec.8.2.1.unresolved-source-fails",
       "section": "8.2.1",
-      "quote": "A source whose location cannot be resolved MUST fail with this diagnostic. It MUST NOT be skipped, and it MUST NOT be allowed to deliver an empty read or a consuming parameter's `default`",
+      "quote": "A source whose location cannot be resolved by the rules above MUST fail at load with this diagnostic. A resolved location whose file is absent or unreadable when the source is read is a read failure, reported by the ingest layer, not this diagnostic. Either failure MUST stop the read: it MUST NOT be skipped, and it MUST NOT deliver an empty read or a consuming parameter's `default`",
       "class": "semantic",
       "phase": 5,
       "area": "data_sources",
-      "note": "Location resolution is a total function to a file:// or scheme URL or the error data_source_url_unresolved; an error is never replaced by a skip, an empty read or a default.",
-      "concern": "'Cannot be resolved' is defined only by the ${ and ?/# cases; it is unclear whether a resolved URL whose file is missing at read time also falls under this diagnostic and its no-default rule. Ruled 2026-12-16 (Q-75); lands in the follow-up PR."
+      "note": "Location resolution is a total function to a file:// or scheme URL or the error data_source_url_unresolved; a resolved file that is absent or unreadable when read is a read failure of the ingest layer; neither error is ever replaced by a skip, an empty read or a default.",
+      "concern": "'Cannot be resolved' is defined only by the ${ and ?/# cases; it is unclear whether a resolved URL whose file is missing at read time also falls under this diagnostic and its no-default rule. Ruled 2026-12-16 (Q-75): an unresolvable location fails at load with data_source_url_unresolved; a resolved location whose file is absent or unreadable at read time is a read failure of the ingest layer; neither may be skipped or deliver an empty read or a default."
     },
     {
       "id": "spec.8.5.update-source-defined",

@@ -303,6 +303,11 @@ const (
 	// where only ONE side is a state is not ambiguous: the state owns it.
 	CodeOperatorComposeAmbiguousBareName = "operator_compose_ambiguous_bare_name"
 
+	// CodeVariableMapTransformMissingFrom: a `variable_map` expression
+	// transform does not reference the entry's `from` variable, the data-flow
+	// edge the entry declares (esm-spec §10.4). Refused at flatten.
+	CodeVariableMapTransformMissingFrom = "variable_map_transform_missing_from"
+
 	// CodeOperatorComposeRequireMatchUnmatched: an `operator_compose` entry
 	// declared `require_match: true` and one of Systems[1]'s equations found no
 	// equation of Systems[0] to land on (esm-libraries-spec §4.7.1 step 5). A
@@ -754,6 +759,7 @@ var (
 	_ DiagnosticError = (*OperatorComposeNoMergeError)(nil)
 	_ DiagnosticError = (*OperatorComposeAmbiguousBareNameError)(nil)
 	_ DiagnosticError = (*OperatorComposeRequireMatchError)(nil)
+	_ DiagnosticError = (*variableMapTransformError)(nil)
 )
 
 // errorCodeAliases maps each diagnostic code esm 2.4.0 renamed to its new

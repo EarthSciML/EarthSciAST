@@ -510,6 +510,7 @@ fn flatten_matches_the_shared_corpus() {
 /// Where the two taxonomies share a name the variant is pinned too: a
 /// `ConflictingDerivativeError` refusal must be `FlattenError::ConflictingDerivative`,
 /// and a `VariableMapShapeConflictError` one `FlattenError::VariableMapShapeConflict`.
+/// An entry that names a `code` must be refused with that diagnostic code.
 #[test]
 fn corpus_refusals_are_refused() {
     let corpus = corpus();
@@ -538,6 +539,14 @@ fn corpus_refusals_are_refused() {
                         failures.push(format!(
                             "{rel}: the oracle refuses it with {}, Rust with {e:?}",
                             entry["error"]
+                        ));
+                    }
+                    if let Some(code) = entry["code"].as_str()
+                        && e.code() != Some(code)
+                    {
+                        failures.push(format!(
+                            "{rel}: the corpus pins the code {code}, Rust refuses with {:?}: {e}",
+                            e.code()
                         ));
                     }
                 }

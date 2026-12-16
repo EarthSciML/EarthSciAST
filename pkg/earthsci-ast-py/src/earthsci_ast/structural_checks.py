@@ -2495,9 +2495,12 @@ def _check_coupling_expressions(
     """§4.9.5: the two Expression-bearing fields of a coupling edge — a
     connector equation's ``expression`` and a ``variable_map``'s Expression-form
     ``transform``. Coupling refs are FULLY QUALIFIED (§4.6), so an unresolvable
-    name here is an ``unresolved_scoped_ref``, not an ``undefined_variable``.
-    Bare names are left alone: a coupling expression may legitimately name the
-    edge's own operands, which are not document symbols.
+    scoped name here is an ``unresolved_scoped_ref``. In a connector equation
+    bare names are left alone: it may legitimately name the edge's own
+    operands, which are not document symbols. In a transform a bare name that
+    is neither a loop symbol the transform binds nor the independent variable
+    is ``undefined_variable`` at the transform (esm-spec §10.4); flatten
+    applies the same rule to an edge a ``coupling_import`` expands.
     """
     # A coupling LIBRARY names roles, not systems, at every §10.10.2 occurrence
     # site, and holds no systems to resolve against (esm-spec §10.9); its refs
@@ -2505,10 +2508,25 @@ def _check_coupling_expressions(
     if "coupling_roles" in data:
         return
 
-    def check(expr, pointer: str, what: str) -> None:
+    independent = _independent_variable(data)
+
+    def check(expr, pointer: str, what: str, bare_is_undefined: bool = False) -> None:
         bound = _expression_bound_symbols(expr)
         for ref in _walk_expression_strings(expr):
-            if ref == "_var" or ref in bound or "." not in ref:
+            if ref == "_var" or ref in bound:
+                continue
+            if "." not in ref:
+                if bare_is_undefined and ref != independent:
+                    errors.append(
+                        (
+                            "undefined_variable",
+                            pointer,
+                            f'Variable "{ref}" referenced in {what} is not fully scoped '
+                            f"(`System.var`), not a loop symbol the transform binds, and "
+                            f"not the independent variable '{independent}' (esm-spec §10.4)",
+                            {"variable": ref},
+                        )
+                    )
                 continue
             _system, _var, status = _resolve_scoped_ref(ref, tables)
             if status in ("no_system", "no_var"):
@@ -2541,6 +2559,7 @@ def _check_coupling_expressions(
                 transform,
                 f"/coupling/{i}/transform",
                 "variable_map Expression transform",
+                bare_is_undefined=True,
             )
 
 

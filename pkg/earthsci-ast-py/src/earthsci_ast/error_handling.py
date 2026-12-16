@@ -655,6 +655,9 @@ COUPLE_MULTIPLICATIVE_NO_TENDENCY = "couple_multiplicative_no_tendency"
 OPERATOR_COMPOSE_NO_MERGE = "operator_compose_no_merge"
 OPERATOR_COMPOSE_REQUIRE_MATCH_UNMATCHED = "operator_compose_require_match_unmatched"
 OPERATOR_COMPOSE_AMBIGUOUS_BARE_NAME = "operator_compose_ambiguous_bare_name"
+#: A ``variable_map`` expression transform that does not reference the entry's
+#: ``from`` variable (esm-spec §10.4), refused at flatten.
+VARIABLE_MAP_TRANSFORM_MISSING_FROM = "variable_map_transform_missing_from"
 
 #: The projection-pushdown rewrite met a join it does not recognise
 #: (:mod:`earthsci_ast.pushdown_rewrite`).

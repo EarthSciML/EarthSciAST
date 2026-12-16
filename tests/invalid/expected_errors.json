@@ -4621,5 +4621,27 @@
       }
     ],
     "is_valid": false
+  },
+  "variable_map_transform_unscoped_reference.esm": {
+    "schema_errors": [],
+    "structural_errors": [
+      {
+        "path": "/coupling/0/transform",
+        "code": "undefined_variable",
+        "details": {
+          "variable": "scale"
+        }
+      }
+    ],
+    "is_valid": false,
+    "notes": "esm-spec §10.4: apart from the loop symbols a variable_map expression transform binds and the independent variable, every name it reads MUST be fully scoped. The transform reads `scale` bare (meaning `Sink.scale`). Reported by validate() at the transform's pointer; flatten refuses the same edge with the same code."
+  },
+  "metaparameter_unbound_at_mount.esm": {
+    "schema_errors": [],
+    "structural_errors": [],
+    "is_valid": true,
+    "resolver_only": true,
+    "resolver_error_code": "metaparameter_unbound",
+    "notes": "Resolver-level invalid (esm-spec §9.7.6 site 3). Lives under tests/invalid/template_imports/. Mounts metaparameter_unbound.esm as a subsystem with no `bindings`. A mounted document closes every name it declares at its own edge (edge bindings, then loader-API bindings, then its own defaults); NX has no default and the edge binds nothing, so the mount fails with metaparameter_unbound and nothing upstream may close it. The positive twin tests/valid/mount_binds_open_metaparameter.esm binds NX at the edge."
   }
 }

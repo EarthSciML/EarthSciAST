@@ -1,0 +1,72 @@
+{
+  "esm": "1.0.0",
+  "metadata": {
+    "name": "variable_map_transform_unscoped_reference",
+    "description": "A variable_map expression transform that reads `scale` bare where it means `Sink.scale`: Sink.F_in := Src.F * scale. Apart from the loop symbols the transform binds and the independent variable, every name a transform reads MUST be fully scoped (esm-spec \u00a710.4). A violation is undefined_variable at /coupling/0/transform: validate() reports it for an authored edge, and flatten refuses it with the same code (which also covers an edge a coupling_import expands). The positive twin, which reads the independent variable bare, is tests/valid/coupling_transform_time_dependent.esm.",
+    "authors": [
+      "esm coupling conformance"
+    ]
+  },
+  "models": {
+    "Src": {
+      "variables": {
+        "F": {
+          "type": "unknown",
+          "units": "1",
+          "description": "Source field: the constant 4."
+        }
+      },
+      "equations": [
+        {
+          "lhs": "F",
+          "rhs": 4.0
+        }
+      ]
+    },
+    "Sink": {
+      "variables": {
+        "u": {
+          "type": "unknown",
+          "units": "1",
+          "default": 0.0
+        },
+        "scale": {
+          "type": "parameter",
+          "units": "1",
+          "default": 0.5
+        },
+        "F_in": {
+          "type": "parameter",
+          "units": "1",
+          "description": "Receiving target: becomes an observed bound to the transform at flatten."
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "u"
+            ],
+            "wrt": "t"
+          },
+          "rhs": "F_in"
+        }
+      ]
+    }
+  },
+  "coupling": [
+    {
+      "type": "variable_map",
+      "from": "Src.F",
+      "to": "Sink.F_in",
+      "transform": {
+        "op": "*",
+        "args": [
+          "Src.F",
+          "scale"
+        ]
+      }
+    }
+  ]
+}

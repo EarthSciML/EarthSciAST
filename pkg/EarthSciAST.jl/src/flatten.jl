@@ -1299,12 +1299,14 @@ function _apply_coupling!(st::FlattenState)
     # below reach it like any other site.
     shapeless = _data_fed_without_shape(file)
     replaced = Dict{String, Tuple{String, ASTExpr}}()
+    independent = file.domain === nothing ? "t" : file.domain.independent_variable
     for (k, entry) in enumerate(file.coupling)
         entry isa CouplingVariableMap || continue
         resolved = _retarget_pending_entry(entry, st.merged_renames)
         rewrite = _apply_variable_map!(
             st.equations, st.params, resolved;
-            observeds = st.observeds, index = k - 1, shapeless = shapeless, replaced = replaced
+            observeds = st.observeds, index = k - 1, shapeless = shapeless,
+            replaced = replaced, independent = independent
         )
         rewrite === nothing && continue
         # Every other site naming the replaced parameter follows the
