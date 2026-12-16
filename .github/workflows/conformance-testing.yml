@@ -79,6 +79,7 @@ jobs:
       julia: ${{ steps.select.outputs.julia }}
       typescript: ${{ steps.select.outputs.typescript }}
       python: ${{ steps.select.outputs.python }}
+      python_lock: ${{ steps.select.outputs.python_lock }}
       rust: ${{ steps.select.outputs.rust }}
       go: ${{ steps.select.outputs.go }}
     steps:
@@ -92,7 +93,7 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: ./scripts/ci-changed-bindings.sh
 
-  # The lint and format gates run in lint.yml, through the shared workflow in
+  # The shared lint and format gates run in lint.yml, through the workflow in
   # EarthSciML/.github, which pins the tool versions. What stays here are the
   # repository-specific consistency checks that used to ride along in that
   # lint job; both are plain Python or shell.
@@ -453,6 +454,7 @@ jobs:
       # Keyed on the RESOLVED Python version: `3.x` is an alias, so a key built
       # from the matrix value would keep restoring the old release's wheels.
       - name: Cache Python dependencies
+        if: needs.changes.outputs.python_lock != 'true'
         uses: actions/cache@v6
         with:
           path: ~/.cache/pip
@@ -461,12 +463,40 @@ jobs:
             ${{ runner.os }}-pip-${{ steps.setup-python.outputs.python-version }}-
 
       - name: Install Python dependencies
+        if: needs.changes.outputs.python_lock != 'true'
         run: |
           python -m pip install --upgrade pip
           pip install -e .[dev,test]
 
+      - name: Setup uv
+        if: needs.changes.outputs.python_lock == 'true'
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: latest-known
+          require-checksums: true
+          cache-dependency-glob: pkg/earthsci-ast-py/uv.lock
+          cache-suffix: ${{ steps.setup-python.outputs.python-version }}
+
+      - name: Install locked Python dependencies
+        id: sync-python
+        if: needs.changes.outputs.python_lock == 'true'
+        env:
+          UV_PYTHON: ${{ steps.setup-python.outputs.python-path }}
+        run: |
+          uv sync --locked --extra dev --extra test
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+
       - name: Run Python tests
         run: pytest tests/ -v --durations=30
+
+      # Ruff uses the same paths as lint.yml and only needs one matrix leg.
+      - name: Run locked Ruff lint
+        if: ${{ !cancelled() && steps.sync-python.outcome == 'success' && matrix.python-version == '3.x' }}
+        run: ruff check --output-format=github src tests ../../scripts
+
+      - name: Run locked Ruff format check
+        if: ${{ !cancelled() && steps.sync-python.outcome == 'success' && matrix.python-version == '3.x' }}
+        run: ruff format --check --diff src tests ../../scripts
 
   rust-tests:
     runs-on: ubuntu-latest
@@ -544,6 +574,10 @@ jobs:
           key: ${{ runner.os }}-cargo-${{ matrix.rust }}-${{ hashFiles('pkg/earthsci-ast-rs/**/Cargo.lock', 'pkg/earthsci-narrative/Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-cargo-${{ matrix.rust }}-
+
+      - name: Check browser WASM lockfile
+        if: matrix.rust == 'stable'
+        run: cargo metadata --locked --format-version 1 --filter-platform wasm32-unknown-unknown --manifest-path wasm/Cargo.toml > /dev/null
 
       # Exercise the default features here. The workspace tests below link
       # the CLI and invoke it through CARGO_BIN_EXE_esm.
