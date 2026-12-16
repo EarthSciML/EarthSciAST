@@ -176,6 +176,35 @@ end
         @test (@allocated ff!(du, u0, p, 0.0)) == 0
     end
 
+    @testset "gathers of a const-cadence buffer also depend on their subscripts" begin
+        grid_vars = Dict(
+            "c" => ModelVariable(UnknownVariable; shape = ["x"]),
+            "k" => ModelVariable(ParameterVariable; default = 2.0),
+            "s" => ModelVariable(UnknownVariable; default = 1.0),
+            "total" => ModelVariable(UnknownVariable),
+            "picked" => ModelVariable(UnknownVariable),
+        )
+        total = OpExpr(
+            "faq", ASTExpr[]; output_idx = Any[], ranges = Dict("i" => [1, N]),
+            expr_body = _idx("c", _v("i"))
+        )
+        grid_eqs = [
+            Equation(_v("c"), _agg(_op("*", _v("k"), _v("i")))),
+            Equation(_v("total"), total),
+            Equation(_v("picked"), _idx("c", _v("s"))),
+            Equation(_D("s"), _op("+", _v("total"), _v("picked"))),
+        ]
+        f!, u0, p, _, _, stats = _aom_build(Model(grid_vars, grid_eqs); index_sets = isets)
+        @test stats.n_mat_const_levels == 1
+        @test stats.n_const_slots == 1   # total
+        @test stats.n_dynamic_slots == 1 # picked
+        du = similar(u0)
+        for (u, pp) in ((u0, p), ([2.0], p), ([2.0], (; var"M.k" = 3.0)))
+            f!(du, u, pp, 0.0)
+            @test only(du) == pp.var"M.k" * (sum(1:N) + only(u))
+        end
+    end
+
     # ---- Time-cadence observeds fill only when (p, t, forcing epoch) moves ----
     # w[i] = t·F[i] + c[i] reads the time, a live forcing buffer and a const
     # observed, but no state: it is filled once per (p, t, forcing epoch), so the

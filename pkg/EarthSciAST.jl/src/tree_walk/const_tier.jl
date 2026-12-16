@@ -59,12 +59,12 @@
 #     _NK_PARAM_GATHER              → TIME      (see below — epoch-stamped)
 #     _NK_LITERAL / _NK_PARAM       → CONST
 #     _NK_CACHED on slot r          → tier[r]   (clause 2 — the trap)
+#     _NK_STATE_GATHER              → max over subscripts for a const observed block,
+#                                      DYNAMIC otherwise
 #     _NK_OP / _NK_CONTRACTION /
 #       a contraction loop, its
 #       counter, a const gather     → max over children (pure functions)
-#     any other kind                → DYNAMIC   (fail closed: a state gather,
-#                                                a recurrence or call-argument
-#                                                read, an access spine)
+#     any unrecognized kind         → DYNAMIC   (fail closed)
 #
 # Clause (2) is the trap, and a naive "does this subtree contain a state leaf?" scan
 # walks straight into it. An `_NK_CACHED` node carries NO state/time/gather leaf of its
@@ -117,7 +117,7 @@ const _TIER_DYNAMIC = Int8(2)
 # The tier of `n` — a subtree of `prelude[slot]` — in the CONST ⊏ TIME ⊏ DYNAMIC
 # lattice. `tier` must be filled for every slot BELOW `slot`; entries at or above it
 # are not read.
-function _def_tier(n::_Node, tier::Vector{Int8}, slot::Int, cache::_CSECache)::Int8
+function _def_tier(n::_Node, tier::Vector{Int8}, slot::Int, cache::_CSECache, const_blocks)::Int8
     k = n.kind
     if k === _NK_STATE
         return _TIER_DYNAMIC
@@ -135,6 +135,14 @@ function _def_tier(n::_Node, tier::Vector{Int8}, slot::Int, cache::_CSECache)::I
         # a state array or a lane buffer makes it DYNAMIC, a live buffer at
         # least TIME. A forwarded argument is only known at run time: fail
         # closed.
+        target = (n.payload::_CallSite).target
+        # A dense block passes its base slot as a scalar argument.
+        for (j, baseidx) in pairs(target.baseidx)
+            baseidx == 0 && continue
+            base = n.children[baseidx]
+            block = target.blocks[j]::_StateGather
+            base.kind === _NK_LITERAL && (base.literal, block.len) in const_blocks || return _TIER_DYNAMIC
+        end
         tr = _TIER_CONST
         spec = _range_spec_now()
         for a in (n.payload::_CallSite).arrays
@@ -144,7 +152,7 @@ function _def_tier(n::_Node, tier::Vector{Int8}, slot::Int, cache::_CSECache)::I
             tr = _TIER_TIME
         end
         for c in n.children
-            tc = _def_tier(c, tier, slot, cache)
+            tc = _def_tier(c, tier, slot, cache, const_blocks)
             tc === _TIER_DYNAMIC && return _TIER_DYNAMIC
             tc > tr && (tr = tc)
         end
@@ -165,12 +173,14 @@ function _def_tier(n::_Node, tier::Vector{Int8}, slot::Int, cache::_CSECache)::I
     # subscripts can raise it further: a subscript that reads the state makes
     # it DYNAMIC.
     #
-    # Every other kind is DYNAMIC (fail closed). A state read at a subscript
-    # computed in a loop (`_NK_STATE_GATHER`) has only loop counters for
-    # children, so a max over them would call a contraction over the state
-    # CONST and freeze it at its first value.
+    # A state gather's children describe only its subscripts. Its source is
+    # dynamic unless it reads a block filled at const cadence before the prelude.
     tr = if k === _NK_LIVE_GATHER
         _TIER_TIME
+    elseif k === _NK_STATE_GATHER
+        gather = n.payload::_StateGather
+        (gather.run_base, gather.len) in const_blocks || return _TIER_DYNAMIC
+        _TIER_CONST
     elseif k === _NK_LITERAL || k === _NK_PARAM || k === _NK_OP || k === _NK_CONTRACTION ||
             k === _NK_CONTRACTION_LOOP || k === _NK_RAGGED_LOOP || k === _NK_LOOPVAR ||
             k === _NK_CONST_GATHER
@@ -179,7 +189,7 @@ function _def_tier(n::_Node, tier::Vector{Int8}, slot::Int, cache::_CSECache)::I
         return _TIER_DYNAMIC
     end
     for c in n.children
-        tc = _def_tier(c, tier, slot, cache)
+        tc = _def_tier(c, tier, slot, cache, const_blocks)
         tc === _TIER_DYNAMIC && return _TIER_DYNAMIC
         tc > tr && (tr = tc)
     end
@@ -221,7 +231,7 @@ _untiered() = !_compiler_plan_now().tiered
 #
 # Untiered, BOTH other vectors come back empty and `dyn_slots` is
 # `1:length(prelude)` — the oracle build described at `_untiered` above.
-function _classify_const_slots(prelude::AbstractVector{_Node}, cache::_CSECache)
+function _classify_const_slots(prelude::AbstractVector{_Node}, cache::_CSECache, const_blocks)
     n = length(prelude)
     tdisabled = _tcadence_disabled()
     untiered = _untiered()
@@ -230,7 +240,7 @@ function _classify_const_slots(prelude::AbstractVector{_Node}, cache::_CSECache)
     time_slots = Int[]
     dyn_slots = Int[]
     for s in 1:n
-        tr = _def_tier(prelude[s], tier, s, cache)
+        tr = _def_tier(prelude[s], tier, s, cache, const_blocks)
         @inbounds tier[s] = tr
         if untiered
             push!(dyn_slots, s)      # untiered: no slot may be skipped
