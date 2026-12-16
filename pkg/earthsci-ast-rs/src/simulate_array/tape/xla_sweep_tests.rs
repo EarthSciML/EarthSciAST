@@ -73,6 +73,44 @@ fn eval_with_forcing(
 }
 
 #[test]
+fn sweep_trace_tolerates_closed_stderr() {
+    use std::process::Command;
+
+    if !available() {
+        return;
+    }
+    const CHILD: &str = "EARTHSCI_TEST_XLA_SWEEP_TRACE_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        let body = op(
+            "ifelse",
+            vec![op("<=", vec![json!("j"), json!(1)]), json!(1), prev()],
+        );
+        programs(lane_doc(3, 4, body));
+        return;
+    }
+
+    // Set up a broken stderr before the child starts so the write fails
+    // deterministically. Uncaptured output goes through the real descriptor.
+    let (reader, writer) = std::io::pipe().expect("stderr pipe");
+    drop(reader);
+    let (_, module) = module_path!().split_once("::").expect("test module");
+    let test = format!("{module}::sweep_trace_tolerates_closed_stderr");
+    let output = Command::new(std::env::current_exe().expect("test binary"))
+        .args([test.as_str(), "--exact", "--nocapture"])
+        .env(CHILD, "1")
+        .env("EARTHSCI_XLA_SWEEP_TRACE", "1")
+        .stderr(writer)
+        .output()
+        .expect("run the trace test child");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "sweep compilation in child failed ({}): {stdout}",
+        output.status
+    );
+}
+
+#[test]
 fn a_sweep_can_read_hoisted_scalars() {
     if !available() {
         return;

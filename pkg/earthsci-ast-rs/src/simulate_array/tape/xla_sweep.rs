@@ -53,6 +53,7 @@ use super::*;
 use crate::simulate_array::DimU;
 use crate::simulate_array::eval::{binary_kernel_of, unary_kernel_of};
 use smallvec::SmallVec;
+use std::io::{self, Write};
 
 /// Serial positions unrolled inside one loop iteration, at most.
 const UNROLL_MAX: usize = 128;
@@ -648,7 +649,8 @@ impl Emitter<'_> {
         let lane_dims: Vec<usize> = plan.lanes.iter().map(|&d| shape[d]).collect();
         let n_subs = survey.n_subs;
         if trace_enabled() {
-            eprintln!(
+            let _ = writeln!(
+                io::stderr().lock(),
                 "xla sweep '{}' ({}): shape {shape:?}, lanes {:?}, loop {:?} ({n_loop} \
                  iterations), unrolled {:?} ({n_unroll}), body {} instructions, {} fault \
                  sites, {} free inputs",
