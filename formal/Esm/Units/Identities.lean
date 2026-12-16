@@ -1,5 +1,6 @@
 import Esm.Units.Laws
 import Esm.Float64
+import Mathlib.Tactic.NormNum.Prime
 
 /-!
 # The identities §4.8.1 states, checked against the table
