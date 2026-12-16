@@ -156,6 +156,17 @@ All implementations MUST implement `substitute` with the following behavior:
    implementations (Rust, Julia) use closed expression types where `null`
    is not representable, so this case does not apply and no conformance
    test is required.
+8. **A loop symbol is not substituted inside the node that binds it.** A name
+   a node binds as a loop symbol (an `output_idx` entry, a `ranges` key, a
+   `var` such as an `integral`'s, whatever the node's `op`) denotes that loop
+   index everywhere inside the node
+   (esm-spec §4.3 "Shadowing"), so a binding for that name is not applied
+   anywhere in the node's Expression-valued children (`args`, `expr`,
+   `filter`, `key`, range bounds, `lower`, `upper`, nested nodes). The same
+   binding still applies outside the node, and a nested node shadows only the
+   names it binds itself. Only a bare name is shadowed: a dotted key such as
+   `j.x` is substituted inside a node that binds `j`. The binder names themselves (`output_idx` entries, `ranges`
+   keys, `var`) are never rewritten (rule 3).
 
 These semantics are exercised by:
 - Python: `pkg/earthsci-ast-py/tests/test_substitute.py`
@@ -164,6 +175,9 @@ These semantics are exercised by:
   (the `edge cases and error handling` section)
 - Julia: `pkg/EarthSciAST.jl/test/expression_test.jl`
   (`@testset "substitute edge cases"`)
+
+Rule 8 is pinned by the shared corpus `tests/substitution/loop_binder_shadowing.json`,
+which every binding's substitution tests read.
 
 #### 2.2.4 Graph Generation Tests (`tests/conformance/graph/`)
 

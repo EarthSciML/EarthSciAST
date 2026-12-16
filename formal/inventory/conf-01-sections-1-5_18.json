@@ -16,8 +16,8 @@
       "class": "semantic",
       "phase": 4,
       "area": "rewrite",
-      "note": "substitute is single-pass (no re-substitution of replacements), recurses into every args child, preserves operator metadata, passes unbound names through, and is the identity under an empty map.",
-      "concern": "Rule 3 lists a faq's `expr` among sidecar fields 'carried through unchanged', but `expr` is the faq's body expression; read literally, substitution never reaches variables inside a faq body, which contradicts rule 2's 'descends into every args child' intent and is likely not meant. Fixed editorially 2026-12-16 (Q-47). Capture of loop symbols: Ruled 2026-12-16 (Q-117); lands in the follow-up PR."
+      "note": "substitute is single-pass (no re-substitution of replacements), recurses into every args child, preserves operator metadata, passes unbound names through, is the identity under an empty map, and never substitutes a bare name inside a node that binds it as a loop symbol.",
+      "concern": "Rule 3 lists a faq's `expr` among sidecar fields 'carried through unchanged', but `expr` is the faq's body expression; read literally, substitution never reaches variables inside a faq body, which contradicts rule 2's 'descends into every args child' intent and is likely not meant. Fixed editorially 2026-12-16 (Q-47). Capture of loop symbols: Ruled 2026-12-16 (Q-117): rule 8, a name a node binds as a loop symbol is not substituted inside that node."
     },
     {
       "id": "conf.2.2.3.substitute-empty-args",

@@ -20,6 +20,7 @@
     {"id": "unit_spelling_ordering",      "path": "unit_spelling_ordering.json",      "tags": ["supported", "const", "units", "unit_spelling", "ordering"]},
     {"id": "unit_spelling_dimensionless", "path": "unit_spelling_dimensionless.json", "tags": ["supported", "const", "units", "unit_spelling", "zero_elim", "integer"]},
     {"id": "unary_minus",                 "path": "unary_minus.json",                 "tags": ["negation", "power", "deprecated", "ordering", "nonleaf"]},
-    {"id": "zero_minuend",                "path": "zero_minuend.json",                "tags": ["negation", "signed_zero", "integer", "float", "nonleaf"]}
+    {"id": "zero_minuend",                "path": "zero_minuend.json",                "tags": ["negation", "signed_zero", "integer", "float", "nonleaf"]},
+    {"id": "n_ary_minus",                 "path": "n_ary_minus.json",                 "tags": ["negation", "n_ary_minus", "nonleaf", "ordering"]}
   ]
 }

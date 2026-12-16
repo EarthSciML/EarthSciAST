@@ -1,0 +1,273 @@
+[
+  {
+    "description": "A ranges key is not substituted inside the faq that binds it (CONFORMANCE \u00a72.2.3 rule 8, esm-spec \u00a74.3 Shadowing); the same name outside the faq is, and an unbound name inside it is",
+    "input": {
+      "op": "+",
+      "args": [
+        "k",
+        {
+          "op": "faq",
+          "args": [],
+          "output_idx": [],
+          "ranges": {
+            "k": {
+              "from": "steps"
+            }
+          },
+          "expr": {
+            "op": "*",
+            "args": [
+              {
+                "op": "index",
+                "args": [
+                  "u",
+                  "k"
+                ]
+              },
+              "c"
+            ]
+          }
+        }
+      ]
+    },
+    "bindings": {
+      "k": 3,
+      "c": 2.5
+    },
+    "expected": {
+      "op": "+",
+      "args": [
+        3,
+        {
+          "op": "faq",
+          "args": [],
+          "output_idx": [],
+          "ranges": {
+            "k": {
+              "from": "steps"
+            }
+          },
+          "expr": {
+            "op": "*",
+            "args": [
+              {
+                "op": "index",
+                "args": [
+                  "u",
+                  "k"
+                ]
+              },
+              2.5
+            ]
+          }
+        }
+      ]
+    }
+  },
+  {
+    "description": "An output_idx symbol and a contracted ranges key are shadowed throughout the body, inside a nested faq that binds another name too; the nested faq shadows its own symbol, and a name no node binds is substituted",
+    "input": {
+      "op": "faq",
+      "args": [],
+      "output_idx": [
+        "i"
+      ],
+      "ranges": {
+        "i": {
+          "from": "cells"
+        },
+        "j": {
+          "from": "cells"
+        }
+      },
+      "expr": {
+        "op": "*",
+        "args": [
+          {
+            "op": "index",
+            "args": [
+              "w",
+              "i",
+              "j"
+            ]
+          },
+          {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "m": {
+                "from": "cells"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "v",
+                "i",
+                "m",
+                "n"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "bindings": {
+      "i": 1,
+      "j": 2,
+      "m": 3,
+      "n": 4
+    },
+    "expected": {
+      "op": "faq",
+      "args": [],
+      "output_idx": [
+        "i"
+      ],
+      "ranges": {
+        "i": {
+          "from": "cells"
+        },
+        "j": {
+          "from": "cells"
+        }
+      },
+      "expr": {
+        "op": "*",
+        "args": [
+          {
+            "op": "index",
+            "args": [
+              "w",
+              "i",
+              "j"
+            ]
+          },
+          {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "m": {
+                "from": "cells"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "v",
+                "i",
+                "m",
+                4
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "description": "An integral's integration variable is not substituted in its integrand or bounds; the same name outside the integral is",
+    "input": {
+      "op": "*",
+      "args": [
+        "z",
+        {
+          "op": "integral",
+          "args": [
+            {
+              "op": "*",
+              "args": [
+                "z",
+                "a"
+              ]
+            }
+          ],
+          "var": "z",
+          "lower": 0,
+          "upper": "L"
+        }
+      ]
+    },
+    "bindings": {
+      "z": 5,
+      "a": "b",
+      "L": 10
+    },
+    "expected": {
+      "op": "*",
+      "args": [
+        5,
+        {
+          "op": "integral",
+          "args": [
+            {
+              "op": "*",
+              "args": [
+                "z",
+                "b"
+              ]
+            }
+          ],
+          "var": "z",
+          "lower": 0,
+          "upper": 10
+        }
+      ]
+    }
+  },
+  {
+    "description": "Only a bare name is shadowed: a dotted reference whose first segment is the loop symbol is substituted inside the node",
+    "input": {
+      "op": "faq",
+      "args": [],
+      "output_idx": [],
+      "ranges": {
+        "j": {
+          "from": "steps"
+        }
+      },
+      "expr": {
+        "op": "*",
+        "args": [
+          {
+            "op": "index",
+            "args": [
+              "u",
+              "j"
+            ]
+          },
+          "j.x"
+        ]
+      }
+    },
+    "bindings": {
+      "j": 1,
+      "j.x": 7
+    },
+    "expected": {
+      "op": "faq",
+      "args": [],
+      "output_idx": [],
+      "ranges": {
+        "j": {
+          "from": "steps"
+        }
+      },
+      "expr": {
+        "op": "*",
+        "args": [
+          {
+            "op": "index",
+            "args": [
+              "u",
+              "j"
+            ]
+          },
+          7
+        ]
+      }
+    }
+  }
+]

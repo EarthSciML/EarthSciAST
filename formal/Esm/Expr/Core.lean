@@ -24,7 +24,8 @@ The evaluator covers the scalar operations and the array operations below:
 * references to variables and parameters, looked up in an environment, whose
   values may be arrays (§4.3.3: a variable whose defining equation is a
   `const` node gathers like an inline `const`);
-* `+` and `*` (n-ary left folds), binary `-` and `/` (§4.2 Arithmetic);
+* `+`, `*` and `-` of two or more operands (n-ary left folds) and binary `/`
+  (§4.2 Arithmetic);
 * unary `-` and `neg`;
 * `<=`, `>=`, `<`, `>`, `==`, `!=` (IEEE comparisons; §4.2 encodes a comparison
   as `1`/`0` in a numeric position), `and`, `or`, `not` (an operand holds when
@@ -502,8 +503,11 @@ def applyStrict : StrictOp → List (Val α) → Except EvalError α
     let u ← asNum v
     let us ← vs.mapM asNum
     return us.foldl mul u
-  | .sub, [a, b] => do return sub (← asNum a) (← asNum b)
   | .sub, [a] => do return Elem.neg (← asNum a)
+  | .sub, v :: w :: vs => do
+    let u ← asNum v
+    let us ← (w :: vs).mapM asNum
+    return us.foldl sub u
   | .neg, [a] => do return Elem.neg (← asNum a)
   | .div, [a, b] => do return div (← asNum a) (← asNum b)
   | .le, [a, b] => do return ofBool (le (← asNum a) (← asNum b))
@@ -1159,9 +1163,8 @@ def broadcastArity (fn : String) (arity : Nat) : Bool :=
     arity == 1 && ["asin", "acos", "atan", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh"].contains s
   | .strict o => match o with
     | .index | .bool _ => false
-    | .add | .mul => arity ≥ 1
+    | .add | .mul | .sub => arity ≥ 1
     | .min | .max | .and | .or => arity ≥ 2
-    | .sub => arity == 1 || arity == 2
     | .div | .pow | .le | .ge | .lt | .gt | .eq | .ne | .atan2 => arity == 2
     | _ => arity == 1
 

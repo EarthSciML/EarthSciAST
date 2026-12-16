@@ -851,7 +851,7 @@ compares node kind first, value second; neither side of an
 integer/float pair can be substituted for the other without changing
 the canonical serialization.
 
-#### 5.4.7 Canonicalization for `-`, `/`, unary `-` (resolves gt-adhm M6)
+#### 5.4.7 Canonicalization for `-` (binary, n-ary, unary) and `/` (resolves gt-adhm M6)
 
 §5.4.2 and §5.4.3 specify ordering and flattening for `+` and `*` only.
 This subsection pins the canonical form for the remaining arithmetic
@@ -867,6 +867,15 @@ canonicalize(c)))`, not to `+(a, -b, c)`. Identity rules: `-(x, 0)` →
 numeric literal (see unary `-` below). `-(x, x)` is NOT simplified to `0` (that is an
 algebraic rewrite, not a canonical-form operation; see §5.4 closing
 paragraph).
+
+**N-ary `-`.** A `-` of three or more operands, `{op:"-", args:[a, b, c, …]}`, is
+the left fold `((a − b) − c) − …` (esm-spec §4.2). Its canonical form is **one
+node with its operands canonicalized, in the order written**. It is not flattened
+in either direction: `-(-(a, b), c)` and `-(a, -(b, c))` keep their nesting, and
+neither they nor `-(a, b, c)` are rewritten into one another or into nested binary
+nodes. The binary identity rules above do not apply to it: a literal `0` subtrahend,
+a literal zero minuend and an all-literal node are kept as written. Fixture:
+`tests/conformance/canonical/n_ary_minus.json`.
 
 **Unary `-` (unary negation).** Negation has two input spellings:
 the unary `{op:"-", args:[x]}` and the deprecated word spelling

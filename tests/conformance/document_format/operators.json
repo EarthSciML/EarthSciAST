@@ -112,6 +112,24 @@
       "typst": "#import \"@preview/esm:0.1.0\": *\n#show: esm-document.with(esm: \"2.4.0\", name: \"fixture\")\n\n#model(\"M\")\n\n#var($y$)\n\n$ y = -1 $\n"
     },
     {
+      "id": "minus_three_operands",
+      "kind": "print",
+      "description": "A `-` of three operands, the left fold (a - b) - c, prints in the escape form so it reads back as one node.",
+      "esm": {"esm": "2.4.0", "metadata": {"name": "fixture"}, "models": {"M": {"equations": [{"lhs": "y", "rhs": {"args": ["a", "b", "c"], "op": "-"}}], "variables": {"a": {"type": "parameter"}, "b": {"type": "parameter"}, "y": {"type": "unknown"}}}}},
+      "math": {"latex": "y = \\esm{-}{{}}{a, b, c}", "typst": "y = esm.node(\"-\", #(:), a, b, c)"},
+      "markdown": "---\nesm: \"2.4.0\"\nname: \"fixture\"\n---\n\n::model[M]\n\n:param[$a$]{}\n\n:param[$b$]{}\n\n:var[$y$]{}\n\n$$\ny = \\esm{-}{{}}{a, b, c}\n$$\n",
+      "typst": "#import \"@preview/esm:0.1.0\": *\n#show: esm-document.with(esm: \"2.4.0\", name: \"fixture\")\n\n#model(\"M\")\n\n#param($a$)\n\n#param($b$)\n\n#var($y$)\n\n$ y = esm.node(\"-\", #(:), a, b, c) $\n"
+    },
+    {
+      "id": "minus_nested_left",
+      "kind": "print",
+      "description": "A two-operand `-` whose first operand is a two-operand `-` prints as a - b - c and reads back nested.",
+      "esm": {"esm": "2.4.0", "metadata": {"name": "fixture"}, "models": {"M": {"equations": [{"lhs": "y", "rhs": {"args": [{"args": ["a", "b"], "op": "-"}, "c"], "op": "-"}}], "variables": {"a": {"type": "parameter"}, "b": {"type": "parameter"}, "y": {"type": "unknown"}}}}},
+      "math": {"latex": "y = a - b - c", "typst": "y = a - b - c"},
+      "markdown": "---\nesm: \"2.4.0\"\nname: \"fixture\"\n---\n\n::model[M]\n\n:param[$a$]{}\n\n:param[$b$]{}\n\n:var[$y$]{}\n\n$$\ny = a - b - c\n$$\n",
+      "typst": "#import \"@preview/esm:0.1.0\": *\n#show: esm-document.with(esm: \"2.4.0\", name: \"fixture\")\n\n#model(\"M\")\n\n#param($a$)\n\n#param($b$)\n\n#var($y$)\n\n$ y = a - b - c $\n"
+    },
+    {
       "id": "numbers",
       "kind": "print",
       "description": "Integers, decimals, and scientific notation as one literal.",

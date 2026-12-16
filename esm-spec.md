@@ -915,37 +915,42 @@ declared version (§4.7).
 | Op | Arity | Example | Meaning |
 |---|---|---|---|
 | `+` | n-ary | `{"op": "+", "args": ["a", "b", "c"]}` | a + b + c |
-| `-` | unary or binary | `{"op": "-", "args": ["a"]}` | −a |
+| `-` | n-ary | `{"op": "-", "args": ["a", "b", "c"]}`, `{"op": "-", "args": ["a"]}` | (a − b) − c; one operand: −a |
 | `*` | n-ary | `{"op": "*", "args": ["k", "A", "B"]}` | k·A·B |
 | `/` | binary | `{"op": "/", "args": ["a", "b"]}` | a / b |
 | `^` | binary | `{"op": "^", "args": ["x", 2]}` | x² |
 | `pow` | binary | `{"op": "pow", "args": ["x", 2]}` | **Deprecated** (below): the word spelling of `^`, rewritten to `^` on load |
 | `neg` | unary | `{"op": "neg", "args": ["a"]}` | **Deprecated** (below): the word spelling of unary `-`, rewritten to `-` on load |
 
-**Order of an n-ary `+` and `*` (normative).** An n-ary `+` or `*` is the left fold
-of the binary operation over `args`, in the order written:
+**Order of an n-ary `+`, `-` and `*` (normative).** An n-ary `+`, `-` or `*` is the
+left fold of the binary operation over `args`, in the order written:
 `{"op": "+", "args": [a₁, a₂, a₃, …, aₙ]}` is `((a₁ + a₂) + a₃) + … + aₙ`, and `*`
-likewise. A one-operand node is its operand. Floating-point addition and
+likewise; `{"op": "-", "args": [a₁, a₂, a₃, …, aₙ]}` is `((a₁ − a₂) − a₃) − … − aₙ`,
+the first operand minus each of the others in turn. A one-operand `+` or `*` is its
+operand; a one-operand `-` is negation, not a fold. Floating-point addition and
 multiplication are not associative, so the order is part of the value: with
 `a = 1e16`, `b = -1e16`, `c = 1`, `+(a, b, c)` is `1` while `+(a, c, b)`, `+(b, c, a)`
-and `a + (b + c)` are all `0`. Every executing binding — its interpreter and its native
+and `a + (b + c)` are all `0`; and `-(a, a, c)` is `-1` while `-(a, c, a)` is `0`
+(`1e16 − 1` rounds back to `1e16`). Every executing binding — its interpreter and its native
 compiled path alike — MUST reach the bits of this fold. It may get there however it
 likes (one loop over `args`, a chain of statements that each add the next run of
 terms to an accumulator), but it MUST NOT seed the fold with an identity (`0 + a₁`
 is `+0.0` when `a₁` is `-0.0`), sum pairwise, in blocks, in parallel or in a sorted
 order, or contract a product and a sum into a fused multiply-add the fold does not
 perform. Nesting is association: `+(+(a, b), c)` and `+(a, b, c)` are one
-computation, but `+(a, +(b, c))` is another. A producer that writes a long sum
+computation, as are `-(-(a, b), c)` and `-(a, b, c)`, but `+(a, +(b, c))` and
+`-(a, -(b, c))` are others. A producer that writes a long sum
 therefore writes it as one flat node in the order it wants, never as a deep nest of
 two-operand nodes, which pins nothing more and makes the document as deep as the
 sum is long.
 
 The same rule binds every transform whose output is evaluated: loading, flattening,
 template expansion, discretization, simplification, common-subexpression sharing and
-compilation. Such a transform MUST NOT reorder or regroup the operands of a `+` or
-`*`, and MUST NOT share one computed value between two subexpressions unless they are
+compilation. Such a transform MUST NOT reorder or regroup the operands of a `+`, `-`
+or `*`, and MUST NOT share one computed value between two subexpressions unless they are
 the same tree as written. It MAY merge a FIRST operand of the same op into its parent
-(`+(+(a, b), c)` → `+(a, b, c)`), which is the same fold, and it MAY replace a leading
+(`+(+(a, b), c)` → `+(a, b, c)`, and `-(-(a, b), c)` → `-(a, b, c)` when the inner `-`
+has two or more operands), which is the same fold, and it MAY replace a leading
 run of numeric literals by their fold, computed as the evaluator would. It MUST NOT
 combine literals the fold does not combine first: `+(x, 1e16, 1)` is not
 `+(x, 1e16)` (at `x = -1e16` the first is `1`, the second `0`). Dropping a literal `0`
@@ -1072,7 +1077,7 @@ by structural recursion, and by nothing else:
 | a name carrying a defining equation `y ~ g` (an **observed** or algebraic unknown) | the resolution of `g` — the **chain rule**, applied by substituting the definition |
 | a name that does not vary with `t` (a **parameter**) | `0` |
 | a numeric **literal** | `0` |
-| `+`, unary and binary `-`, n-ary `*`, binary `/` | the operands' resolutions combined by the sum, product and quotient rules |
+| n-ary `+`, unary and n-ary `-`, n-ary `*`, binary `/` | the operands' resolutions combined by the sum, product and quotient rules |
 | anything else | **nothing** — see the refusal rule below |
 
 Two consequences are worth stating. Resolution **recurses**: a tendency may itself name another
@@ -1722,6 +1727,44 @@ not bound it: a self-read resolves only against cells the sweep has already
 published, so an ill-founded read cannot return a number — it faults (point 5
 below).
 
+**The coefficient walk (normative).** "Provably 1" is decided by one syntactic
+procedure, and every validator and every evaluator MUST decide it by exactly this
+procedure, neither a stronger nor a weaker one. The index argument is
+first put in its canonical form (`docs/content/rfcs/discretization.md` §5.4: nested
+`+` and `*` flattened, a literal `0` addend and a literal `1` factor dropped, a
+product with a literal `0` factor replaced by `0`, a double negation collapsed and a
+negated literal folded; a `-` of three or more operands is kept as written). An index
+argument whose canonical form is refused (a non-finite literal, `0/0`) is not affine.
+The walk then gives every node of the canonical form a **coefficient**, the integer
+multiple of the frame symbol `k_d` it carries, and integer **bounds** for the rest,
+which may be unknown:
+
+- an integer literal `n`, or a float literal with the integral value `n`: coefficient
+  0, bounds `[n, n]`;
+- `k_d` itself: coefficient 1, bounds `[0, 0]`;
+- any other bare name: coefficient 0, and the bounds of its range when it is an index
+  symbol in scope whose range the checker resolves to integers, else unknown (a
+  parameter's bounds are always unknown);
+- `+` over any number of operands: the sum of the operands' coefficients and of
+  their bounds;
+- `-` over one operand: the operand's coefficient and bounds negated; `-` over two or
+  more: the first operand minus each of the others, coefficients and bounds alike;
+- `*` over any number of operands, when every operand but at most one is **pinned**
+  (coefficient 0, bounds `[v, v]`): the remaining operand, or the literal `1` when
+  every operand is pinned, scaled by the product of the pinned values;
+- anything else (another op, a product with two operands that are not pinned, a
+  non-integral literal) is **not affine**. So is any coefficient or bound outside the
+  signed 64-bit integer range.
+
+The read's index argument has coefficient 1 exactly when the walk reaches its root
+with coefficient 1, and the bounds of `lag` in the table above are then the root's
+bounds negated. Hence `1·k`, `(k + k) − k`, `+(k, −1, 0)`, `−(−(k))` and `−(k, 1, 0)`
+all carry `k` with coefficient 1, while `p·k` with `p` a parameter (whatever its
+value), `−k` and `2·k` do not. The canonical form is only the input of the walk:
+the read itself is evaluated as written (§4.2). `tests/valid/recurrence_index_canonical_forms.esm`
+pins the admitted spellings, and `tests/conformance/recurrence/rejections.json`
+(`scaled_by_parameter`, `negated_frame_symbol`) the refused ones.
+
 That asymmetry is what keeps a binding's validator and its evaluator from
 disagreeing. A validator sees `ranges` before they are resolved against the
 `index_sets` registry and so proves strictly less than the evaluator does; a
@@ -1830,7 +1873,7 @@ error, not a boundary case, and every binding MUST reject it:
 | Situation | Code |
 |---|---|
 | A self-read provably at the same cell or a later one on its axis (`k`, `k+c`) | `recurrence_not_wellfounded` |
-| An index argument not affine in its frame symbol with coefficient 1 (a bare constant, `2·k`, another axis's symbol) | `recurrence_not_wellfounded` |
+| An index argument not affine in its frame symbol with coefficient 1 by the coefficient walk (a bare constant, `2·k`, `−k`, `p·k` with `p` a parameter, another axis's symbol) | `recurrence_not_wellfounded` |
 | Self-reads on two different axes, or two self-reads that disagree on the axis | `recurrence_not_wellfounded` |
 | A non-identity index at a non-recurrence axis (`index(V, k−1, j+1)`) | `recurrence_not_wellfounded` |
 | Bare `V` (not through `index`) anywhere in `V`'s own RHS | `recurrence_not_wellfounded` |
