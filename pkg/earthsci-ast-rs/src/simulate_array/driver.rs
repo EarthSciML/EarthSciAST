@@ -1812,7 +1812,12 @@ impl ArrayCompiled {
     /// `E_TREEWALK_JOIN_OVERLAP`. Without it `native` refused at its own
     /// gate (the factor is not foldable) while `interpreter` declined the
     /// gate and walked the full product.
-    pub(crate) fn refuse_live_overlap_factors(&self) -> Result<(), SimulateError> {
+    /// Also check declared keys in same-row comparisons for integer IDs. In
+    /// the provider path, refuse keys with nonconstant cadence.
+    pub(crate) fn validate_join_inputs<'a>(
+        &'a self,
+        discrete_forcing: &HashSet<String>,
+    ) -> Result<(), SimulateError> {
         fn rhs_body(r: &RhsRule) -> &Expr {
             match r {
                 RhsRule::Scalar { body, .. }
@@ -1820,24 +1825,132 @@ impl ArrayCompiled {
                 | RhsRule::ArrayLoop { body, .. } => body,
             }
         }
-        fn overlap_factors<'e>(e: &'e Expr, out: &mut Vec<&'e String>) {
+        fn visit_joins<'e>(
+            e: &'e Expr,
+            visit: &mut impl FnMut(&'e crate::types::JoinClause) -> Result<(), SimulateError>,
+        ) -> Result<(), SimulateError> {
             if let Expr::Operator(n) = e {
-                for ov in n.join.iter().flatten().filter_map(|c| c.overlap.as_ref()) {
-                    out.extend(ov.src_env.iter().chain(&ov.tgt_env));
+                for clause in n.join.iter().flatten() {
+                    visit(clause)?;
                 }
-                n.for_each_child(&mut |c| overlap_factors(c, out));
+                n.try_for_each_child(&mut |c| visit_joins(c, visit))?;
             }
+            Ok(())
         }
+        let forcing = self.forcing.borrow();
+        let has_providers = !forcing.is_empty() || !discrete_forcing.is_empty();
+        let registry = self.operators.registry();
+        let mut observed_deps = None;
+        let mut check_keys = |clause: &crate::types::JoinClause| -> Result<(), SimulateError> {
+            if let Some(gate) = &clause.on_gate
+                && gate.sym_l == gate.sym_r
+            {
+                for col in gate.cols_l.iter().chain(&gate.cols_r) {
+                    let crate::join::KeyColumn::Column(name) = col else {
+                        continue;
+                    };
+                    if discrete_forcing.contains(name) {
+                        return Err(crate::compile_error::CompileError::build_err(format!(
+                            "join key column `{name}` is not build-time data: its provider \
+                             refreshes during the run (CONFORMANCE_SPEC §5.5.8)"
+                        ))
+                        .into());
+                    }
+                    let fixed = forcing.get(name);
+                    let inline = if fixed.is_none() && self.const_scope.is_const(name) {
+                        // Inline defaults are lowered to const observeds. Check the
+                        // declared values before any working-precision rounding.
+                        let _precision =
+                            crate::precision::enter(crate::precision::Precision::Float64);
+                        self.observed_rules
+                            .iter()
+                            .find(|rule| observed_rule_var(rule) == name)
+                            .and_then(|rule| registry.const_operand(observed_rule_body(rule)))
+                            .and_then(|node| node.value.as_ref()?.array())
+                    } else {
+                        None
+                    };
+                    if let Some(values) = fixed.or(inline.as_deref()) {
+                        eval::float_declared_key(name, values.iter().copied()).map_err(|err| {
+                            let code = crate::diagnostic::codes::FLOAT_JOIN_KEY;
+                            crate::compile_error::CompileError::coded_build_err(
+                                code,
+                                format!("{code}: {err}"),
+                            )
+                        })?;
+                    } else if has_providers
+                        && observed_deps
+                            .get_or_insert_with(|| self.observed_dependencies(discrete_forcing))
+                            .get(name)
+                            .is_some_and(|deps| deps.cadence() != crate::cadence::Cadence::Const)
+                    {
+                        return Err(crate::compile_error::CompileError::build_err(format!(
+                            "join key column `{name}` is not build-time data: a computed key \
+                             must have constant cadence (CONFORMANCE_SPEC §5.5.8)"
+                        ))
+                        .into());
+                    }
+                }
+            }
+            Ok(())
+        };
         let mut factors: Vec<&String> = Vec::new();
-        for body in self
+        let mut visit = |clause: &'a crate::types::JoinClause| -> Result<(), SimulateError> {
+            if let Some(ov) = &clause.overlap {
+                factors.extend(ov.src_env.iter().chain(&ov.tgt_env));
+            }
+            if has_providers {
+                check_keys(clause)?;
+            }
+            Ok(())
+        };
+        let roots = self
             .observed_rules
             .iter()
             .map(observed_rule_body)
-            .chain(self.rhs_rules.iter().map(rhs_body))
-        {
-            overlap_factors(body, &mut factors);
+            .chain(self.rhs_rules.iter().map(rhs_body));
+        for body in roots.clone() {
+            visit_joins(body, &mut visit)?;
         }
-        factors.extend(self.rhs_rules.iter().flat_map(RhsRule::overlap_factors));
+        for rule in &self.rhs_rules {
+            if let RhsRule::ArrayLoop {
+                overlap, filter, ..
+            } = rule
+            {
+                for clause in overlap {
+                    visit(clause)?;
+                }
+                if let Some(filter) = filter {
+                    visit_joins(filter, &mut visit)?;
+                }
+            }
+        }
+        for clause in &self.rhs_same_row_joins {
+            check_keys(clause)?;
+        }
+        let initialization = self
+            .field_ics
+            .iter()
+            .chain(&self.init_faqs)
+            .map(|(_, rhs)| rhs);
+        for body in initialization.clone() {
+            visit_joins(body, &mut check_keys)?;
+        }
+        if !registry.is_empty() {
+            let filters = self.rhs_rules.iter().filter_map(|rule| match rule {
+                RhsRule::ArrayLoop { filter, .. } => filter.as_deref(),
+                _ => None,
+            });
+            let runtime = has_providers
+                .then_some(roots.chain(filters))
+                .into_iter()
+                .flatten();
+            for instance in
+                eval::reachable_instances(runtime.chain(initialization), &self.operators)?
+            {
+                visit_joins(&instance.body, &mut check_keys)?;
+            }
+        }
         if factors.is_empty() {
             return Ok(());
         }
@@ -3022,7 +3135,7 @@ impl ArrayCompiled {
         use crate::dependency::{DependencySummaries, Leaf, Reads};
         let defs = self.observed_rules.iter().map(|rule| {
             let var = observed_rule_var(rule);
-            let reads = Reads::of(observed_rule_body(rule));
+            let reads = Reads::of_resolved(observed_rule_body(rule), &self.operators);
             let reads = if matches!(rule, AlgebraicRule::Recurrence { .. }) {
                 reads.without(var)
             } else {

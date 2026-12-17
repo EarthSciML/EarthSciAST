@@ -1,7 +1,7 @@
 {
   "category": "data_source_reader_unresolved",
   "version": "1.0",
-  "description": "Cross-binding conformance for building providers from a document (`providers_from_document`) when a data source it builds declares no `metadata.esio_format` (esm-spec §8.1.1, §9.6.6 `data_source_reader_unresolved`). A source is built when the caller names it in `loaders` or, when the caller names none, when a parameter reads it. Such a source is refused, naming it, and never skipped: a skipped source leaves its consumers on their `default`, which a consumer cannot tell from data (§8.2.1). A source no parameter reads is passed over by a call that names no loaders. No case reads a file. Go and TypeScript build no providers and only register the code.",
+  "description": "Cross-binding conformance for building providers from a document (`providers_from_document`) when a data source names no reader in `metadata.esio_format` and its reader cannot otherwise be determined (esm-spec §8.1.1, §9.6.6 `data_source_reader_unresolved`). A source is built when the caller names it in `loaders` or, when the caller names none, when a parameter reads it. A refusal names the source. A source no parameter reads is passed over by a call that names no loaders. No case reads a file. Go and TypeScript build no providers and only register the code.",
   "code": "data_source_reader_unresolved",
   "bindings": [
     "julia",
@@ -20,6 +20,14 @@
       "source": "Wind",
       "expect": "refuse",
       "note": "No loaders named: Forcing.k reads Wind, so Wind is built, and it has no reader."
+    },
+    {
+      "id": "reaction_system_source_no_loaders_named",
+      "path": "fixtures/reaction_system_source_without_reader.esm",
+      "loaders": null,
+      "source": "Wind",
+      "expect": "refuse",
+      "note": "Chem.k is the only consumer of Wind."
     },
     {
       "id": "consumed_source_named",

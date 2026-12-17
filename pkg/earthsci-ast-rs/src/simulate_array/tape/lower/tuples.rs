@@ -1485,10 +1485,31 @@ impl TapeBuilder<'_> {
         Ok((pos_l, keys_l, pos_r, keys_r))
     }
 
+    pub(super) fn check_same_row_join_keys(&self, join: &[JoinClause]) -> LResult<()> {
+        for gate in join.iter().filter_map(|clause| clause.on_gate.as_ref()) {
+            if gate.sym_l != gate.sym_r {
+                continue;
+            }
+            for col in gate.cols_l.iter().chain(&gate.cols_r) {
+                let crate::join::KeyColumn::Column(name) = col else {
+                    continue;
+                };
+                if self.const_arrays.is_const(name)
+                    && let Some((_, values)) = self.known_named(name)
+                {
+                    float_declared_key(name, values.iter().copied())
+                        .map_err(|m| Bail::coded(crate::diagnostic::codes::FLOAT_JOIN_KEY, m))?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Resolve every drivable clause of `join` from build-time data, most
     /// selective first (the interpreter's §5.24 order). A drivable clause
     /// whose data the build does not know is a refusal (module docs).
     fn build_join_gates(&mut self, join: &[JoinClause]) -> LResult<Vec<BuiltGate>> {
+        self.check_same_row_join_keys(join)?;
         let mut gates = Vec::new();
         // How many distinct positions each gated symbol can still take, given
         // the gates built so far (the interpreter's `reach`).
@@ -1562,16 +1583,6 @@ impl TapeBuilder<'_> {
                 continue;
             };
             if g.sym_l == g.sym_r {
-                for col in g.cols_l.iter().chain(&g.cols_r) {
-                    if let crate::join::KeyColumn::Column(name) = col
-                        && self.const_arrays.is_const(name)
-                        && let Some((_, values)) = self.known_named(name)
-                    {
-                        float_declared_key(name, values.iter().copied()).map_err(|m| {
-                            Bail::coded(crate::diagnostic::codes::FLOAT_JOIN_KEY, m)
-                        })?;
-                    }
-                }
                 continue;
             }
             if g.cols_l.len() != g.cols_r.len() || g.cols_l.is_empty() {

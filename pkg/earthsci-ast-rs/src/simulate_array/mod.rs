@@ -794,6 +794,9 @@ pub struct ArrayCompiled {
     observed_rules: Vec<AlgebraicRule>,
     /// Per-state RHS rules.
     rhs_rules: Vec<RhsRule>,
+    /// Same-row joins on derivative FAQ nodes split into loop rules. The
+    /// loop uses the equality filter, and construction validates the keys.
+    rhs_same_row_joins: Vec<crate::types::JoinClause>,
     /// Number of flat state slots.
     n_states: usize,
     /// External refreshable forcing-array channel (PR-1, ess-14f.7): the live

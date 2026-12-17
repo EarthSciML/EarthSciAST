@@ -1,8 +1,8 @@
 """Manifest-driven adapter for ``tests/conformance/data_source_reader_unresolved``.
 
-``providers_from_document`` refuses a data source it builds that declares no
-``metadata.esio_format`` (esm-spec §8.1.1, §9.6.6), and never skips it. No case
-reads a file.
+``providers_from_document`` refuses a data source it builds when its reader
+cannot be determined (esm-spec §8.1.1, §9.6.6). Reader selection precedes the
+optional EarthSciIO import.
 """
 
 from __future__ import annotations
@@ -12,11 +12,9 @@ import pathlib
 
 import pytest
 
-esio = pytest.importorskip("earthsciio", reason="EarthSciIO not installed")
-
-from earthsci_ast.data_sources.esio_provider import providers_from_document  # noqa: E402
-from earthsci_ast.error_handling import ERROR_CODES  # noqa: E402
-from earthsci_ast.errors import DataSourceReaderUnresolvedError  # noqa: E402
+from earthsci_ast.data_sources.esio_provider import providers_from_document
+from earthsci_ast.error_handling import ERROR_CODES
+from earthsci_ast.errors import DataSourceReaderUnresolvedError
 
 CATEGORY_DIR = (
     pathlib.Path(__file__).resolve().parents[3]

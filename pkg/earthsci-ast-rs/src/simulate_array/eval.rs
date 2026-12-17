@@ -5164,6 +5164,16 @@ impl ArrayOpSpec<'_> {
         self.join
             .is_some_and(|j| j.iter().any(|c| c.on_gate.is_some() || c.overlap.is_some()))
     }
+
+    /// Whether a join can drive enumeration. A same-row equality adds only a
+    /// filter once its declared keys have been validated.
+    pub(super) fn has_driving_join_gate(&self) -> bool {
+        self.join.is_some_and(|j| {
+            j.iter().any(|c| {
+                c.overlap.is_some() || c.on_gate.as_ref().is_some_and(|g| g.sym_l != g.sym_r)
+            })
+        })
+    }
 }
 
 /// Extract an aggregate node's evaluation parameters. `None` when the node

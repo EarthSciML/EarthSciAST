@@ -1381,45 +1381,33 @@ mod prepare_impl {
         fn visit<'a>(
             model: &'a serde_json::Value,
             prefix: &str,
+            table: &str,
             out: &mut HashMap<String, Vec<ParamBinding<'a>>>,
         ) {
-            let vars = model.get("variables");
+            let vars = model.get(table);
             for vname in sorted_keys(vars) {
                 let vdef = &vars.expect("sorted_keys is empty without an object")[vname];
-                if vdef.get("type").and_then(serde_json::Value::as_str) != Some("parameter") {
+                if table == "variables"
+                    && vdef.get("type").and_then(serde_json::Value::as_str) != Some("parameter")
+                {
                     continue;
                 }
-                let update = vdef.get("update");
-                let rules: Vec<&serde_json::Value> = match update {
-                    Some(serde_json::Value::Array(a)) => a.iter().collect(),
-                    Some(v) => vec![v],
-                    None => Vec::new(),
+                let Some((source, binding)) = crate::data_binding::first_data_binding(vdef) else {
+                    continue;
                 };
-                for rule in rules {
-                    if rule.get("kind").and_then(serde_json::Value::as_str) != Some("data") {
-                        continue;
-                    }
-                    let (Some(binding), Some(source)) = (
-                        rule.get("from").filter(|f| f.is_object()),
-                        rule.get("source").and_then(serde_json::Value::as_str),
-                    ) else {
-                        continue;
-                    };
-                    let key = if prefix.is_empty() {
-                        vname.to_string()
-                    } else {
-                        format!("{prefix}.{vname}")
-                    };
-                    out.entry(source.to_string())
-                        .or_default()
-                        .push(ParamBinding {
-                            key,
-                            local: vname.to_string(),
-                            from: binding,
-                            shape: vdef.get("shape").filter(|v| !v.is_null()),
-                        });
-                    break; // the FIRST data rule of an `update` (esm-spec §5.4)
-                }
+                let key = if prefix.is_empty() {
+                    vname.to_string()
+                } else {
+                    format!("{prefix}.{vname}")
+                };
+                out.entry(source.to_string())
+                    .or_default()
+                    .push(ParamBinding {
+                        key,
+                        local: vname.to_string(),
+                        from: binding,
+                        shape: vdef.get("shape").filter(|v| !v.is_null()),
+                    });
             }
             let subs = model.get("subsystems");
             for sname in sorted_keys(subs) {
@@ -1429,18 +1417,16 @@ mod prepare_impl {
                 } else {
                     format!("{prefix}.{sname}")
                 };
-                visit(sub, &next, out);
+                visit(sub, &next, table, out);
             }
         }
 
         let mut out: HashMap<String, Vec<ParamBinding<'_>>> = HashMap::new();
-        let models = doc.get("models");
-        for mname in sorted_keys(models) {
-            visit(
-                &models.expect("sorted_keys is empty without an object")[mname],
-                mname,
-                &mut out,
-            );
+        for (section, table) in [("models", "variables"), ("reaction_systems", "parameters")] {
+            let components = doc.get(section);
+            for name in sorted_keys(components) {
+                visit(&components.unwrap()[name], name, table, &mut out);
+            }
         }
         for entries in out.values_mut() {
             entries.sort_by(|a, b| a.key.cmp(&b.key));

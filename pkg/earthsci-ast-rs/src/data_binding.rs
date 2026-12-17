@@ -20,6 +20,7 @@ use std::sync::Arc;
 use crate::error::{EsmError, MessageError};
 use crate::provider::{BuildProviderFactory, ProviderError};
 use crate::types::EsmFile;
+use serde_json::Value;
 
 /// A document bound to its `data_sources`, as [`bind_data_sources`] returns it.
 #[derive(Clone)]
@@ -214,6 +215,21 @@ fn esio_factory(
     }))
 }
 
+/// A parameter reads through its first data rule with a `from` binding.
+pub(crate) fn first_data_binding(var: &Value) -> Option<(&str, &Value)> {
+    let update = var.get("update")?;
+    let rules = update
+        .as_array()
+        .map_or(std::slice::from_ref(update), Vec::as_slice);
+    rules.iter().find_map(|rule| {
+        if rule.get("kind")?.as_str()? != "data" {
+            return None;
+        }
+        let from = rule.get("from").filter(|from| from.is_object())?;
+        Some((rule.get("source")?.as_str()?, from))
+    })
+}
+
 /// The `data_sources` entries some parameter actually READS, mapped to the
 /// flattened names of the parameters that read them.
 ///
@@ -223,16 +239,15 @@ fn esio_factory(
 /// top-level model's do. A binding naming a source the document does not
 /// declare is a validation error, not an ingest one, and is ignored here.
 fn consumed_data_sources(doc: &serde_json::Value) -> BTreeMap<String, Vec<String>> {
-    fn visit(node: &serde_json::Value, prefix: &str, out: &mut BTreeMap<String, Vec<String>>) {
-        if let Some(vars) = node.get("variables").and_then(|v| v.as_object()) {
+    fn visit(
+        node: &serde_json::Value,
+        prefix: &str,
+        table: &str,
+        out: &mut BTreeMap<String, Vec<String>>,
+    ) {
+        if let Some(vars) = node.get(table).and_then(|v| v.as_object()) {
             for (vname, var) in vars {
-                let Some(update) = var.get("update") else {
-                    continue;
-                };
-                if update.get("kind").and_then(|k| k.as_str()) != Some("data") {
-                    continue;
-                }
-                let Some(src) = update.get("source").and_then(|s| s.as_str()) else {
+                let Some((src, _)) = first_data_binding(var) else {
                     continue;
                 };
                 out.entry(src.to_string())
@@ -242,7 +257,7 @@ fn consumed_data_sources(doc: &serde_json::Value) -> BTreeMap<String, Vec<String
         }
         if let Some(subs) = node.get("subsystems").and_then(|v| v.as_object()) {
             for (sname, sub) in subs {
-                visit(sub, &format!("{prefix}.{sname}"), out);
+                visit(sub, &format!("{prefix}.{sname}"), table, out);
             }
         }
     }
@@ -251,9 +266,11 @@ fn consumed_data_sources(doc: &serde_json::Value) -> BTreeMap<String, Vec<String
         return BTreeMap::new();
     };
     let mut out = BTreeMap::new();
-    if let Some(models) = doc.get("models").and_then(|v| v.as_object()) {
-        for (mname, model) in models {
-            visit(model, mname, &mut out);
+    for (section, table) in [("models", "variables"), ("reaction_systems", "parameters")] {
+        if let Some(components) = doc.get(section).and_then(|v| v.as_object()) {
+            for (name, component) in components {
+                visit(component, name, table, &mut out);
+            }
         }
     }
     out.retain(|src, _| declared.contains_key(src));
@@ -282,17 +299,44 @@ mod tests {
             "data_sources": {"A": {}, "Unused": {}},
             "models": {"M": {
                 "variables": {
-                    "p": {"type": "parameter", "update": {"kind": "data", "source": "A"}},
-                    "q": {"type": "parameter", "update": {"kind": "data", "source": "Undeclared"}}
+                    "p": {"type": "parameter", "update": {"kind": "data", "source": "A", "from": {"file_variable": "p"}}},
+                    "q": {"type": "parameter", "update": {"kind": "data", "source": "Undeclared", "from": {"file_variable": "q"}}}
                 },
                 "subsystems": {"S": {"variables": {
-                    "r": {"type": "parameter", "update": {"kind": "data", "source": "A"}}
+                    "r": {"type": "parameter", "update": {"kind": "data", "source": "A", "from": {"file_variable": "r"}}}
                 }}}
             }}
         });
         let got = consumed_data_sources(&doc);
         assert_eq!(got.len(), 1);
         assert_eq!(got["A"], vec!["M.p".to_string(), "M.S.r".to_string()]);
+    }
+
+    #[test]
+    fn a_data_handler_does_not_mask_a_later_read() {
+        let doc = json!({
+            "data_sources": {"Clock": {}, "Rates": {}},
+            "models": {"M": {"variables": {"k": {
+                "type": "parameter", "update": [
+                    {"kind": "data", "source": "Clock", "handler": "tick"},
+                    {"kind": "data", "source": "Rates", "from": {"file_variable": "k"}}
+                ]
+            }}}}
+        });
+        let got = consumed_data_sources(&doc);
+        assert_eq!(
+            got,
+            BTreeMap::from([("Rates".to_string(), vec!["M.k".to_string()])])
+        );
+    }
+
+    #[test]
+    fn discovers_reaction_system_consumers_for_cli_binding() {
+        let raw = include_str!(
+            "../../../tests/conformance/data_source_reader_unresolved/fixtures/reaction_system_source_without_reader.esm"
+        );
+        let file = crate::load_string(raw).expect("loads");
+        assert_eq!(consumed_of(&file).unwrap()["Wind"], ["Chem.k"]);
     }
 
     #[test]
