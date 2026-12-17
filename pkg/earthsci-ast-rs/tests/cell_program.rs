@@ -1191,13 +1191,13 @@ fn a_makearray_region_can_read_a_runtime_array_parameter() {
     }
 }
 
-fn check_level_cells(doc: &Value) {
-    check_level_cells_with(doc, false);
+fn check_level_cells(doc: &Value) -> Vec<f64> {
+    check_level_cells_with(doc, false)
 }
 
 /// [`check_level_cells`], with array parameters as runtime inputs when
 /// `arrays`.
-fn check_level_cells_with(doc: &Value, arrays: bool) {
+fn check_level_cells_with(doc: &Value, arrays: bool) -> Vec<f64> {
     let prog = program_with(doc, arrays);
     let u = varied(prog.layout().u_len);
     let c = evaluated_case(prog, u);
@@ -1227,6 +1227,7 @@ fn check_level_cells_with(doc: &Value, arrays: bool) {
             }
         }
     }
+    c.whole
 }
 
 #[test]
@@ -1519,7 +1520,7 @@ fn a_template_reads_a_whole_array_at_the_lanes_row() {
             "operators": {"count": {"params": ["axis", "row", "y", "n"], "body": count}},
             "variables": {
                 "x": {"type": "unknown", "shape": ["lev", "bin"], "default": 1.0},
-                "w": {"type": "parameter", "shape": ["lev", "bin"], "default": 0.5},
+                "w": {"type": "parameter", "shape": ["lev", "bin"], "default": 1.0},
                 "v": {"type": "unknown", "shape": ["lev", "bin"]},
                 "kk": {"type": "unknown", "shape": ["lev", "bin"]}
             },
@@ -1533,5 +1534,10 @@ fn a_template_reads_a_whole_array_at_the_lanes_row() {
             ]
         }}
     });
-    check_level_cells(&doc);
+    // x increases with bin on each row, so the counts are 1, 2, and 3.
+    let expected: Vec<_> = [-1.0, -2.0, -3.0]
+        .into_iter()
+        .flat_map(|rate| [rate; NLEV as usize])
+        .collect();
+    assert_eq!(check_level_cells(&doc), expected);
 }

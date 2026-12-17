@@ -566,7 +566,7 @@ _cp_model(index_sets, variables, equations) = Dict{String, Any}(
             ["lev" => _CP_NLEV, "bin" => _CP_NBIN],
             Dict(
                 "x" => Dict("type" => "unknown", "shape" => ["lev", "bin"], "default" => 1.0),
-                "w" => Dict("type" => "parameter", "shape" => ["lev", "bin"], "default" => 0.5),
+                "w" => Dict("type" => "parameter", "shape" => ["lev", "bin"], "default" => 1.0),
                 "v" => Dict("type" => "unknown", "shape" => ["lev", "bin"]),
                 "kk" => Dict("type" => "unknown", "shape" => ["lev", "bin"]),
             ),
@@ -595,7 +595,8 @@ _cp_model(index_sets, variables, equations) = Dict{String, Any}(
         doc["models"]["M"]["operators"] = Dict(
             "count" => Dict("params" => Any["axis", "row", "y", "n"], "body" => count)
         )
-        _cp_check_levels(doc)
+        # x increases with bin on each row, so the counts are 1, 2, and 3.
+        @test _cp_check_levels(doc) == repeat([-1.0, -2.0, -3.0]; inner = _CP_NLEV)
     end
 
     # An array `faq` read at an integer literal along an axis that is no lane
