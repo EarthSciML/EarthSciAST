@@ -1127,6 +1127,39 @@ end
     return s
 end
 
+# `_copy_maps`' cell loops, one block each, specialized on the block's rank.
+function _copy_block_in!(src, dst, b::TileBlock, ib, internal::StateLayout, to_internal, extra, cis::CartesianIndices{N}) where {N}
+    g = Vector{Int}(undef, N)
+    for c in cis
+        ok = true
+        for d in 1:N
+            x = to_internal(b.name, d, c[d])
+            x === nothing && (ok = false; break)
+            g[d] = x
+        end
+        ok || continue
+        s = _block_slot(ib, g)
+        for a in get(extra, b.name, ())
+            s == 0 || break
+            s = _block_slot(_layout_block(internal, a), g)
+        end
+        s == 0 && continue
+        push!(src, _tile_slot(b, Tuple(c)))
+        push!(dst, s)
+    end
+    return
+end
+
+function _copy_block_out!(du_src, du_dst, b::TileBlock, ib, cis::CartesianIndices{N}) where {N}
+    for c in cis
+        s = _block_slot(ib, Tuple(c))
+        s == 0 && error("owned cell $(Tuple(c)) of '$(b.name)' is not in the program's layout")
+        push!(du_src, s)
+        push!(du_dst, _tile_slot(b, Tuple(c)))
+    end
+    return
+end
+
 # The copy maps between a layout and the internal slot space. `to_internal(name,
 # d, g)` maps a storage coordinate to its internal (global) coordinate, or
 # `nothing` for a cell the program never reads (a dead halo cell); a cell
@@ -1134,7 +1167,7 @@ end
 # pieces past a periodic seam).
 function _copy_maps(
         layout::TileLayout, internal::StateLayout, to_internal,
-        extra::AbstractDict = Dict{String, Vector{String}}()
+        extra::AbstractDict = Dict{String, Vector{String}}(); whole_domain::Bool = false
     )
     function fill_in!(src, dst, blocks)
         for b in blocks
@@ -1143,45 +1176,29 @@ function _copy_maps(
                 push!(dst, internal.scalars[b.name])
                 continue
             end
-            ib = _layout_block(internal, b.name)
-            g = Vector{Int}(undef, length(b.storage))
-            for c in CartesianIndices(Tuple(b.storage))
-                ok = true
-                for d in eachindex(g)
-                    x = to_internal(b.name, d, c[d])
-                    x === nothing && (ok = false; break)
-                    g[d] = x
-                end
-                ok || continue
-                s = _block_slot(ib, g)
-                for a in get(extra, b.name, ())
-                    s == 0 || break
-                    s = _block_slot(_layout_block(internal, a), g)
-                end
-                s == 0 && continue
-                push!(src, _tile_slot(b, Tuple(c)))
-                push!(dst, s)
-            end
+            # The cell loop is behind a function barrier: the block's rank is
+            # known only at run time, and iterating its CartesianIndices here
+            # dispatched dynamically on every cell (minutes for a domain of
+            # millions of cells).
+            _copy_block_in!(src, dst, b, _layout_block(internal, b.name), internal, to_internal, extra, CartesianIndices(Tuple(b.storage)))
         end
         return
     end
-    u_src, u_dst, a_src, a_dst = Int[], Int[], Int[], Int[]
+    # Whole-domain maps cover every slot. Tiles can skip unread storage
+    # cells, so grow their vectors as entries are appended.
+    nu, na = whole_domain ? (layout.n_u, layout.n_aux) : (0, 0)
+    u_src, u_dst = sizehint!(Int[], nu), sizehint!(Int[], nu)
+    a_src, a_dst = sizehint!(Int[], na), sizehint!(Int[], na)
     fill_in!(u_src, u_dst, layout.u)
     fill_in!(a_src, a_dst, layout.aux)
-    du_src, du_dst = Int[], Int[]
+    du_src, du_dst = sizehint!(Int[], nu), sizehint!(Int[], nu)
     for b in layout.u
         if isempty(b.sets) && isempty(b.storage)
             push!(du_src, internal.scalars[b.name])
             push!(du_dst, b.base)
             continue
         end
-        ib = _layout_block(internal, b.name)
-        for c in CartesianIndices(Tuple(b.owned))
-            s = _block_slot(ib, Tuple(c))
-            s == 0 && error("owned cell $(Tuple(c)) of '$(b.name)' is not in the program's layout")
-            push!(du_src, s)
-            push!(du_dst, _tile_slot(b, Tuple(c)))
-        end
+        _copy_block_out!(du_src, du_dst, b, _layout_block(internal, b.name), CartesianIndices(Tuple(b.owned)))
     end
     return _CopyMaps(
         _copy_runs(u_src, u_dst), _copy_runs(a_src, a_dst), _copy_runs(du_src, du_dst)
@@ -1222,7 +1239,7 @@ function _whole_program_built(
     ublocks, nu = _make_blocks(internal, shapes, unames, gbox; owned = true)
     ablocks, na = _make_blocks(internal, shapes, anames, gbox; owned = false)
     layout = TileLayout(ublocks, ablocks, nu, na)
-    maps = _copy_maps(layout, internal, (n, d, x) -> x)
+    maps = _copy_maps(layout, internal, (n, d, x) -> x; whole_domain = true)
     prog = RhsProgram(
         seed, seed.compiler, unames, anames, flat, front, f!,
         internal, shapes, layout, maps,
