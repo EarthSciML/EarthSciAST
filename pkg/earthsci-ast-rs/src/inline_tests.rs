@@ -81,6 +81,7 @@ use crate::inline_test_checks::{
 use crate::problem::{EsmProblem, ProblemOptions, esm_problem, solve};
 use crate::simulate::{Solution, SolveOptions};
 use crate::simulate_array::inline_shape_mismatch_text;
+use crate::structural::LoadTimeExtents;
 
 use crate::provider::BuildProviderFactory;
 
@@ -2457,6 +2458,23 @@ pub(crate) struct BuiltModel {
 }
 
 impl BuiltModel {
+    /// A build that never reached `esm_problem`: nothing to retry.
+    fn failed(
+        key: BuildKey,
+        ephemeral: Option<EsmFile>,
+        index_sets: Option<HashMap<String, IndexSet>>,
+        built: Built,
+    ) -> Self {
+        BuiltModel {
+            key,
+            ephemeral,
+            index_sets,
+            built,
+            retry_bindings: None,
+            retry_fields: OnceCell::new(),
+        }
+    }
+
     /// The fields a build with the pipeline on materializes for the tests that
     /// share this [`BuildKey`] — the LAST-RESORT answer
     /// ([`build_pipeline_fields`]) — computed on first demand and then reused.
@@ -2609,19 +2627,26 @@ fn bind_array_parameters(
 /// (JSON nesting order), so each cell's value is read at its own multi-index
 /// rather than by position — the two orders coincide only in rank 1.
 ///
+/// The array must fill the declared shape at the extents the build gives it:
+/// `measured` for an index set a source sizes, else the set's load-time extent
+/// ([`LoadTimeExtents`]). A shape with an axis of neither is accepted as
+/// authored, and the build reports any real mismatch.
+///
 /// A scalar entry already present for the same element WINS: it was authored
 /// per-element and is the more specific binding.
 fn expand_array_initial_conditions(
     file: &EsmFile,
+    measured: &HashMap<String, usize>,
     arrays: &HashMap<String, InlineValue>,
     u0: &mut HashMap<String, f64>,
 ) -> Result<(), String> {
-    let index_sets: HashMap<String, IndexSet> = file
-        .index_sets
-        .clone()
-        .unwrap_or_default()
-        .into_iter()
-        .collect();
+    let load_time = LoadTimeExtents::of(file);
+    let extent = |axis: &String| {
+        measured
+            .get(axis)
+            .copied()
+            .or_else(|| load_time.extent(axis))
+    };
     let mut keys: Vec<&String> = arrays.keys().collect();
     keys.sort();
     for key in keys {
@@ -2629,7 +2654,10 @@ fn expand_array_initial_conditions(
         let (shape, values) = arrays[key]
             .to_dense()
             .map_err(|e| inline_shape_mismatch_text(&subject, e))?;
-        let declared = declared_extents(file, key, &index_sets);
+        let declared: Option<Vec<usize>> = key
+            .rsplit_once('.')
+            .and_then(|(owner, local)| declared_shape(file, owner, local).flatten())
+            .and_then(|axes| axes.iter().map(extent).collect());
         if let Some(want) = declared.as_ref()
             && *want != shape
         {
@@ -2666,32 +2694,100 @@ fn expand_array_initial_conditions(
     Ok(())
 }
 
-/// The integer extents of the variable `key` names, resolved from its declared
-/// `shape` against the document's index-set registry. `None` when the variable
-/// or an axis does not resolve — the caller then accepts the array as authored
-/// and lets the build report any real mismatch.
-fn declared_extents(
+/// Measure the extents the sources in `providers` declare (esm-spec §8.9.4)
+/// and close each index set of `file` a source sizes at them: the extent of
+/// every set whose authored `size` the measured metaparameters close.
+///
+/// Measured through the build's own discovery
+/// ([`crate::prepare::discover_loader_extents`]). Each provider it sampled is
+/// handed back holding that sample, which its first `sample` returns, so the
+/// build's own discovery reads it from there rather than from the source
+/// again.
+#[cfg(not(target_arch = "wasm32"))]
+fn measure_source_extents(
     file: &EsmFile,
-    key: &str,
-    index_sets: &HashMap<String, IndexSet>,
-) -> Option<Vec<usize>> {
-    let models = file.models.as_ref()?;
-    let local = key.rsplit('.').next().unwrap_or(key);
-    let var = models
-        .iter()
-        .find_map(|(_, m)| m.variables.get(key).or_else(|| m.variables.get(local)))?;
-    let shape = var.shape.as_ref()?;
-    let mut out = Vec::with_capacity(shape.len());
-    for axis in shape {
-        let set = index_sets.get(axis)?;
-        let size = match set.kind.as_str() {
-            "interval" => usize::try_from(set.size?).ok()?,
-            "categorical" => set.members.as_ref()?.len(),
-            _ => return None,
-        };
-        out.push(size);
+    providers: &mut Vec<(String, Box<dyn crate::provider::DataProvider>)>,
+) -> Result<HashMap<String, usize>, String> {
+    if file.extent_sized_index_sets.is_empty() {
+        return Ok(HashMap::new());
     }
-    Some(out)
+    let mut extents = std::collections::BTreeMap::new();
+    let mut samples = crate::prepare::discover_loader_extents(providers, &|_| {}, &mut extents)
+        .map_err(|e| format!("data_sources extent discovery failed: {e}"))?;
+    *providers = std::mem::take(providers)
+        .into_iter()
+        .map(|(key, inner)| match samples.remove(&key) {
+            Some(sample) => {
+                let held = Box::new(Measured {
+                    inner,
+                    sample: Some(sample),
+                }) as Box<dyn crate::provider::DataProvider>;
+                (key, held)
+            }
+            None => (key, inner),
+        })
+        .collect();
+    Ok(file
+        .extent_sized_index_sets
+        .iter()
+        .filter_map(|(name, size)| {
+            let n =
+                crate::template_imports::eval_meta_expr(size, &extents, "index set size").ok()?;
+            Some((name.clone(), usize::try_from(n).ok()?))
+        })
+        .collect())
+}
+
+/// A provider whose first sample was already taken, to measure its extent
+/// ([`measure_source_extents`]): its first `sample` returns that sample.
+#[cfg(not(target_arch = "wasm32"))]
+struct Measured {
+    inner: Box<dyn crate::provider::DataProvider>,
+    sample: Option<ndarray::ArrayD<f64>>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl crate::provider::DataProvider for Measured {
+    fn sample(&mut self) -> Result<ndarray::ArrayD<f64>, crate::provider::ProviderError> {
+        match self.sample.take() {
+            Some(sample) => Ok(sample),
+            None => self.inner.sample(),
+        }
+    }
+
+    fn refresh(
+        &mut self,
+        t: f64,
+    ) -> Result<Option<ndarray::ArrayD<f64>>, crate::provider::ProviderError> {
+        self.inner.refresh(t)
+    }
+
+    fn refresh_times(&self) -> Vec<f64> {
+        self.inner.refresh_times()
+    }
+
+    fn supports_selection(&self) -> bool {
+        self.inner.supports_selection()
+    }
+
+    fn sample_with_selection(
+        &mut self,
+        selection: &[crate::provider::AxisSel],
+    ) -> Result<ndarray::ArrayD<f64>, crate::provider::ProviderError> {
+        self.inner.sample_with_selection(selection)
+    }
+
+    fn gate_spec(&self) -> Option<crate::pushdown_rewrite::ProviderGate> {
+        self.inner.gate_spec()
+    }
+
+    fn extent_metaparameter(&self) -> Option<String> {
+        self.inner.extent_metaparameter()
+    }
+
+    fn primed(&self) -> bool {
+        self.inner.primed()
+    }
 }
 
 /// Build one test's problem — the body that used to be inline in
@@ -2732,20 +2828,18 @@ pub(crate) fn build_for_run(
                 (Some(f), Some(is))
             }
             Err(e) => {
-                return BuiltModel {
+                return BuiltModel::failed(
                     key,
-                    ephemeral: None,
-                    index_sets: None,
-                    built: Built::TestError(format!(
-                        "per-test discretization injection failed: {e}"
-                    )),
-                    retry_bindings: None,
-                    retry_fields: OnceCell::new(),
-                };
+                    None,
+                    None,
+                    Built::TestError(format!("per-test discretization injection failed: {e}")),
+                );
             }
         }
     };
     let mut ephemeral = ephemeral;
+    #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
+    let mut index_sets = index_sets;
     let run_file: &EsmFile = ephemeral.as_ref().unwrap_or(file);
 
     let seeded_params = lay_under(&topts.parameter_overrides, t.parameter_overrides);
@@ -2761,6 +2855,10 @@ pub(crate) fn build_for_run(
     };
     let params = scoped(seeded_params);
     let ics = scoped(seeded_ics);
+    // What this test pins, before anything is read: a source every consumer
+    // of which is pinned is left unread (CONFORMANCE_SPEC §5.46).
+    #[cfg_attr(target_arch = "wasm32", allow(unused_variables))]
+    let pinned: HashSet<String> = params.keys().cloned().collect();
     // Split each override map by the channel that can carry it (esm-spec
     // §6.6.2). A scalar goes on the canonical SciML `p` / `u0` channel
     // unchanged; a whole column needs one that can hold it:
@@ -2785,36 +2883,88 @@ pub(crate) fn build_for_run(
     if !array_params.is_empty() {
         let mut owned = ephemeral.take().unwrap_or_else(|| file.clone());
         if let Err(e) = bind_array_parameters(&mut owned, &array_params) {
-            return BuiltModel {
+            return BuiltModel::failed(
                 key,
-                ephemeral: None,
-                index_sets: None,
-                built: Built::BuildFailed(format!("simulate failed: {e}")),
-                retry_bindings: None,
-                retry_fields: OnceCell::new(),
-            };
+                None,
+                None,
+                Built::BuildFailed(format!("simulate failed: {e}")),
+            );
         }
         ephemeral = Some(owned);
     }
-    let run_file: &EsmFile = ephemeral.as_ref().unwrap_or(file);
-    let mut u0 = scalar_ics;
-    if !array_ics.is_empty()
-        && let Err(e) = expand_array_initial_conditions(run_file, &array_ics, &mut u0)
-    {
-        return BuiltModel {
+    // The document's own `data_sources`, ingested (esm-spec §8.9). A
+    // failure here is NOT a solve failure and must not be reported as one:
+    // it means the numbers the test asserts on were never read, so every
+    // assertion of this test is an ERROR naming the source.
+    #[cfg(target_arch = "wasm32")]
+    if build_providers.is_some() {
+        return BuiltModel::failed(
             key,
             ephemeral,
             index_sets,
-            built: Built::BuildFailed(format!("simulate failed: {e}")),
-            retry_bindings: None,
-            retry_fields: OnceCell::new(),
+            Built::TestError(
+                "data-source providers need the build pipeline, which is native-only".to_string(),
+            ),
+        );
+    }
+    #[cfg(target_arch = "wasm32")]
+    let providers: Option<Vec<()>> = None;
+    #[cfg(not(target_arch = "wasm32"))]
+    // A factory with nothing to read for this test (every consumer pinned)
+    // leaves it exactly where a runner with no factory is.
+    let mut providers = match build_providers.map(|make| make(&pinned)).transpose() {
+        Ok(provs) => provs.filter(|provs| !provs.is_empty()),
+        Err(e) => return BuiltModel::failed(key, ephemeral, index_sets, Built::TestError(e)),
+    };
+    // An index set a source sizes (esm-spec §8.9.4) has the extent the source
+    // measures, not the placeholder the document was loaded with: the build
+    // gets it, and so do this test's inline arrays and `coords`.
+    #[cfg(not(target_arch = "wasm32"))]
+    let mut measured: HashMap<String, usize> = HashMap::new();
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(provs) = providers.as_mut() {
+        let run_file = ephemeral.as_ref().unwrap_or(file);
+        match measure_source_extents(run_file, provs) {
+            Ok(sizes) => measured = sizes,
+            Err(e) => return BuiltModel::failed(key, ephemeral, index_sets, Built::TestError(e)),
+        }
+        let stale = |name: &String, n: &usize| {
+            run_file
+                .index_sets
+                .as_ref()
+                .and_then(|sets| sets.get(name))
+                .is_some_and(|set| set.size != Some(*n as i64))
         };
+        if measured.iter().any(|(name, n)| stale(name, n)) {
+            let mut owned = ephemeral.take().unwrap_or_else(|| file.clone());
+            for (name, n) in &measured {
+                if let Some(set) = owned.index_sets.as_mut().and_then(|s| s.get_mut(name)) {
+                    set.size = Some(*n as i64);
+                }
+            }
+            index_sets = owned.index_sets.clone().map(|s| s.into_iter().collect());
+            ephemeral = Some(owned);
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    let measured: HashMap<String, usize> = HashMap::new();
+    let run_file: &EsmFile = ephemeral.as_ref().unwrap_or(file);
+    let mut u0 = scalar_ics;
+    if !array_ics.is_empty()
+        && let Err(e) = expand_array_initial_conditions(run_file, &measured, &array_ics, &mut u0)
+    {
+        return BuiltModel::failed(
+            key,
+            ephemeral,
+            index_sets,
+            Built::BuildFailed(format!("simulate failed: {e}")),
+        );
     }
     // Kept so the build can be REDONE with the build pipeline
     // ([`build_pipeline_fields`]); two small maps, against a build either of
     // them feeds. Only when there are no data-source providers — that branch
     // asks for the pipeline itself, just below.
-    let retry_bindings = build_providers
+    let retry_bindings = providers
         .is_none()
         .then(|| (scalar_params.clone(), u0.clone(), topts.compiler));
     // Only the native provider branch below writes to it.
@@ -2843,54 +2993,25 @@ pub(crate) fn build_for_run(
     {
         popts.strip = crate::strip::StripSet::ALGEBRAIC;
     }
-    // The document's own `data_sources`, ingested (esm-spec §8.9). A
-    // failure here is NOT a solve failure and must not be reported as one:
-    // it means the numbers the test asserts on were never read, so every
-    // assertion of this test is an ERROR naming the source.
-    #[cfg(target_arch = "wasm32")]
-    if build_providers.is_some() {
-        return BuiltModel {
-            key,
-            ephemeral,
-            index_sets,
-            built: Built::TestError(
-                "data-source providers need the build pipeline, which is native-only".to_string(),
-            ),
-            retry_bindings,
-            retry_fields: OnceCell::new(),
-        };
-    }
     #[cfg(not(target_arch = "wasm32"))]
-    if let Some(make) = build_providers {
-        match make() {
-            Ok(provs) => {
-                popts.providers = provs.into_iter().collect();
-                popts.build_pipeline = true;
-                // Keep the ingested columns an assertion of a test sharing
-                // this build may name (finding F43), and only those.
-                popts.retain_data_fields = retain_data_fields;
-                // `Always` on a document with no differential equations
-                // compiles a right-hand side that has nothing to integrate.
-                // With the build pipeline bound, that document's whole
-                // content IS its build-time observed graph, so let the
-                // backend fall out of the document (`Auto`) and read the
-                // fields the build materialized.
-                if !t.analysis {
-                    popts.rhs = crate::problem::Rhs::Auto;
-                }
-            }
-            Err(e) => {
-                return BuiltModel {
-                    key,
-                    ephemeral,
-                    index_sets,
-                    built: Built::TestError(e),
-                    retry_bindings: None,
-                    retry_fields: OnceCell::new(),
-                };
-            }
+    if let Some(provs) = providers {
+        popts.providers = provs.into_iter().collect();
+        popts.build_pipeline = true;
+        // Keep the ingested columns an assertion of a test sharing
+        // this build may name (finding F43), and only those.
+        popts.retain_data_fields = retain_data_fields;
+        // `Always` on a document with no differential equations
+        // compiles a right-hand side that has nothing to integrate.
+        // With the build pipeline bound, that document's whole
+        // content IS its build-time observed graph, so let the
+        // backend fall out of the document (`Auto`) and read the
+        // fields the build materialized.
+        if !t.analysis {
+            popts.rhs = crate::problem::Rhs::Auto;
         }
     }
+    #[cfg(target_arch = "wasm32")]
+    let _ = (providers, retain_data_fields);
     let built = match esm_problem(run_file, t.time_span, popts) {
         Ok(p) => Built::Problem(Box::new(p)),
         Err(e) => Built::BuildFailed(format!("simulate failed: {e}")),
@@ -6273,7 +6394,7 @@ mod tests {
     }
 
     fn data_fed_element_providers() -> std::sync::Arc<BuildProviderFactory<'static>> {
-        std::sync::Arc::new(|| {
+        std::sync::Arc::new(|_: &std::collections::HashSet<String>| {
             Ok(vec![(
                 "p".to_string(),
                 Box::new(ConstColumn(vec![3.0, 5.0, 7.0]))
@@ -6469,6 +6590,97 @@ mod tests {
         assert!(
             dependent.contains(&"Box.dA_dt".to_string()),
             "{dependent:?}"
+        );
+    }
+
+    /// A column whose leading axis is a source's record count: it measures
+    /// its own extent, `N_REC` (esm-spec §8.9.4).
+    struct Records(Vec<f64>);
+
+    impl crate::provider::DataProvider for Records {
+        fn sample(&mut self) -> Result<ndarray::ArrayD<f64>, crate::provider::ProviderError> {
+            ConstColumn(self.0.clone()).sample()
+        }
+
+        fn extent_metaparameter(&self) -> Option<String> {
+            Some("N_REC".to_string())
+        }
+    }
+
+    /// A `[rec]` state driven by a data-fed `[rec]` rate whose source sizes
+    /// `rec` through `N_REC`, declared with the placeholder default 2. The
+    /// test seeds the state with `ic` and samples record `at` by `coords`.
+    fn source_sized_doc(ic: serde_json::Value, at: f64, expected: f64) -> serde_json::Value {
+        json!({
+            "esm": "2.0.0",
+            "metadata": {"name": "source_sized"},
+            "metaparameters": {"N_REC": {"type": "integer", "default": 2}},
+            "index_sets": {"rec": {"kind": "interval", "size": "N_REC"}},
+            "data_sources": {"src": {"kind": "static",
+                                     "source": {"url_template": "never-read.parquet"},
+                                     "extent": {"metaparameter": "N_REC"}}},
+            "models": {"M": {
+                "variables": {
+                    "k": {"type": "parameter", "units": "1", "default": 0.0, "shape": ["rec"],
+                          "update": {"kind": "data", "source": "src",
+                                     "from": {"file_variable": "k"}}},
+                    "u": {"type": "unknown", "units": "1", "default": 0.0, "shape": ["rec"]},
+                },
+                "equations": [{"lhs": {"op": "D", "args": ["u"], "wrt": "t"},
+                    "rhs": {"op": "faq", "args": [], "output_idx": ["r"],
+                            "ranges": {"r": {"from": "rec"}},
+                            "expr": {"op": "index", "args": ["k", "r"]}}}],
+                "tests": [{
+                    "id": "measured",
+                    "initial_conditions": {"u": ic},
+                    "time_span": {"start": 0.0, "end": 1.0},
+                    "assertions": [{"variable": "u", "time": 1.0, "coords": {"rec": at},
+                                    "expected": expected, "tolerance": {"rel": 1e-8}}],
+                }],
+            }},
+        })
+    }
+
+    /// Run [`source_sized_doc`] against a source that holds three records.
+    fn run_source_sized(ic: serde_json::Value, at: f64, expected: f64) -> Vec<AssertionResult> {
+        let file = load_string(&source_sized_doc(ic, at, expected).to_string()).expect("loads");
+        run_inline_tests_with_options(
+            &file,
+            &InlineTestOptions {
+                solve: tight_opts(),
+                providers: Some(std::sync::Arc::new(|_: &HashSet<String>| {
+                    Ok(vec![(
+                        "M.k".to_string(),
+                        Box::new(Records(vec![10.0, 20.0, 30.0]))
+                            as Box<dyn crate::provider::DataProvider>,
+                    )])
+                })),
+                ..Default::default()
+            },
+        )
+    }
+
+    /// A whole-array initial condition and a `coords` sample over an axis a
+    /// source sizes are judged at the extent the source measures (3), not
+    /// at the placeholder the document was loaded with (2).
+    #[test]
+    fn a_source_sized_axis_takes_the_measured_extent() {
+        let results = run_source_sized(json!([1.0, 2.0, 3.0]), 3.0, 33.0);
+        let summary = summarize(&results);
+        assert_eq!(results.len(), 1, "{summary:?}");
+        assert!(results[0].passed, "{summary:?}");
+    }
+
+    /// ...and an array that fills only the placeholder is the mismatch.
+    #[test]
+    fn a_source_sized_initial_condition_must_fill_the_measured_extent() {
+        let results = run_source_sized(json!([1.0, 2.0]), 2.0, 22.0);
+        assert_eq!(results.len(), 1);
+        assert!(!results[0].passed, "{:?}", results[0]);
+        assert!(
+            results[0].message.contains("[2]") && results[0].message.contains("[3]"),
+            "{}",
+            results[0].message
         );
     }
 }

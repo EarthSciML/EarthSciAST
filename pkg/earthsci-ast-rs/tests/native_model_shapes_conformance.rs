@@ -94,7 +94,8 @@ fn tier_shapes_agree_on_the_build_pipeline() {
     assert!(!fixtures.is_empty());
     // No data sources: an empty provider set still routes the build through
     // the pipeline, which is the route an ingesting document's rules take.
-    let none: Arc<BuildProviderFactory<'static>> = Arc::new(|| Ok(Vec::new()));
+    let none: Arc<BuildProviderFactory<'static>> =
+        Arc::new(|_: &std::collections::HashSet<String>| Ok(Vec::new()));
     let mut bad = Vec::new();
     for fx in fixtures {
         let id = fx["id"].as_str().expect("id");
@@ -155,7 +156,7 @@ fn ingested_shapes_agree() {
         let file = earthsci_ast::load_string(&doc.to_string())
             .unwrap_or_else(|e| panic!("{id}: load: {e}"));
         let factory = |doc: Value, cache: PathBuf, overrides: HashMap<String, String>| {
-            move || {
+            move |_: &std::collections::HashSet<String>| {
                 providers_from_document(&doc, &cache, None, &overrides)
                     .map(|v| {
                         v.into_iter()

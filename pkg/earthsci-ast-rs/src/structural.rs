@@ -2050,7 +2050,7 @@ fn check_array_defaults(
 /// records which sets those are ([`EsmFile::extent_sized_index_sets`]).
 pub(crate) struct LoadTimeExtents<'a> {
     index_sets: Option<&'a indexmap::IndexMap<String, crate::types::IndexSet>>,
-    extent_sized: &'a std::collections::BTreeSet<String>,
+    extent_sized: &'a std::collections::BTreeMap<String, serde_json::Value>,
 }
 
 impl<'a> LoadTimeExtents<'a> {
@@ -2065,7 +2065,7 @@ impl<'a> LoadTimeExtents<'a> {
     pub(crate) fn extent(&self, name: &str) -> Option<usize> {
         let set = self.index_sets?.get(name)?;
         match set.kind.as_str() {
-            "interval" if !self.extent_sized.contains(name) => usize::try_from(set.size?).ok(),
+            "interval" if !self.extent_sized.contains_key(name) => usize::try_from(set.size?).ok(),
             "categorical" => set.members.as_ref().map(Vec::len),
             _ => None,
         }

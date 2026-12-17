@@ -1178,7 +1178,8 @@ pub(crate) fn run_prepare(
     let mut metaparameters = opts.problem.metaparameters.clone();
     let n_const = providers.len();
     providers.append(timed);
-    let discovered = discover_loader_extents(&mut providers, opts, &mut metaparameters);
+    let discovered =
+        discover_loader_extents(&mut providers, &|m| vlog(opts, m), &mut metaparameters);
     *timed = providers.split_off(n_const);
     let mut discovered = discovered?;
     let timed_keys: Vec<String> = timed.iter().map(|(k, _)| k.clone()).collect();
@@ -1390,9 +1391,13 @@ fn report_progress(
 /// its extent is the value-invention set's, which does not exist yet — the
 /// provider's OWN declared gate is caught here, the gate the rewrite record
 /// derives in the check after the rewrite.
-fn discover_loader_extents(
+///
+/// The inline-test runner measures through this too, before it checks a
+/// test's inline arrays against the extents (`inline_tests::build_for_run`).
+/// `log` narrates each discovered extent.
+pub(crate) fn discover_loader_extents(
     providers: &mut [(String, Box<dyn DataProvider>)],
-    opts: &BuildContext<'_>,
+    log: &dyn Fn(&str),
     metaparameters: &mut BTreeMap<String, i64>,
 ) -> Result<HashMap<String, ArrayD<f64>>, SimulateError> {
     let mut discovered: HashMap<String, ArrayD<f64>> = HashMap::new();
@@ -1430,7 +1435,7 @@ fn discover_loader_extents(
                  declare its own extent"
             )));
         }
-        vlog(opts, &format!("  [prepare] extent {mp} <- {key} = {n}"));
+        log(&format!("  [prepare] extent {mp} <- {key} = {n}"));
         discovered_by.insert(mp.clone(), (n, key.clone()));
         metaparameters.insert(mp, n);
         discovered.insert(key.clone(), a);

@@ -2910,9 +2910,11 @@ pub(crate) fn document_declares_an_extent(raw: &Value) -> bool {
 /// metaparameter name or a metaparameter expression — mentions a metaparameter
 /// some `data_sources.<k>.extent` binds (§8.9.4). Such a set's folded size is a
 /// placeholder until the build measures the data, so it has no load-time extent
-/// (esm-spec §6.3). Read before the §9.7.6 close folds the spelling away; only
-/// the document's own registry is read, not a mounted leaf's.
-pub(crate) fn extent_sized_index_sets(raw: &Value) -> BTreeSet<String> {
+/// (esm-spec §6.3). Each is mapped to its authored `size`, read before the
+/// §9.7.6 close folds the spelling away, so a runner that measures the data can
+/// close it again; only the document's own registry is read, not a mounted
+/// leaf's.
+pub(crate) fn extent_sized_index_sets(raw: &Value) -> BTreeMap<String, Value> {
     let bound: BTreeSet<&str> = raw
         .get("data_sources")
         .and_then(Value::as_object)
@@ -2921,20 +2923,21 @@ pub(crate) fn extent_sized_index_sets(raw: &Value) -> BTreeSet<String> {
         .filter_map(|src| src.get("extent")?.get("metaparameter")?.as_str())
         .collect();
     if bound.is_empty() {
-        return BTreeSet::new();
+        return BTreeMap::new();
     }
     raw.get("index_sets")
         .and_then(Value::as_object)
         .into_iter()
         .flatten()
-        .filter(|(_, decl)| {
-            decl.get("size").is_some_and(|size| {
-                let mut names = Vec::new();
-                collect_names(size, &mut names);
-                names.iter().any(|n| bound.contains(n.as_str()))
-            })
+        .filter_map(|(name, decl)| {
+            let size = decl.get("size")?;
+            let mut names = Vec::new();
+            collect_names(size, &mut names);
+            names
+                .iter()
+                .any(|n| bound.contains(n.as_str()))
+                .then(|| (name.clone(), size.clone()))
         })
-        .map(|(name, _)| name.clone())
         .collect()
 }
 

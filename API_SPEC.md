@@ -150,8 +150,9 @@ name:
   (`providers_from_document`, `DataProvider`), and Rust's binding of a
   document's `data_sources` to readers (`bind_data_sources`, returning a
   `BoundDocument`: the document re-loaded with every metaparameter a source's
-  `extent` measured closed, esm-spec §8.9.4, and a `BuildProviderFactory`; a
-  build without the `esio` feature refuses a document that consumes a source).
+  `extent` measured closed, esm-spec §8.9.4, and a `BuildProviderFactory`
+  that reads only the sources with a consumer the build does not pin; a build
+  without the `esio` feature refuses a build that would read a source).
 - **Julia's EarthSciIntegrator algorithm** — `EarthSciIntegratorAlg`, the
   `alg` that runs `run_inline_tests` on EarthSciIntegrator instead of a SciML
   ODE solver (package extension `EarthSciASTEarthSciIntegratorExt`, active
