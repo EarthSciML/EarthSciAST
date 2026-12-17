@@ -200,6 +200,10 @@ function _tpl_close(tt::_TplTable, name::String, decl::_TemplateDecl, S::Dict{St
     typed = _tpl_augment(tt, typed)
     typed = _tpl_elem_reads(tt, typed)
     if lift_arrays
+        # (Not for a skeleton, whose typed tree stays parallel to the raw
+        # body; each part's own body is closed with it.)
+        typed = _tpl_faq_elem_reads(tt, typed, IdDict{OpExpr, ASTExpr}())
+        typed = _tpl_split_top_reduction(typed)
         typed = _tpl_body_lift(tt, typed, IdDict{OpExpr, ASTExpr}())
         typed = _tpl_lift_root_ref(tt, typed)
     end
@@ -209,6 +213,115 @@ function _tpl_close(tt::_TplTable, name::String, decl::_TemplateDecl, S::Dict{St
         typed = _tpl_subst_scoped(typed, m, IdDict{OpExpr, ASTExpr}())
     end
     return _TplClosed(typed, free)
+end
+
+# A body's element reads of array `faq`s, `index(faq(o…; R, e), s…)`, read by
+# substitution, as cell_read.jl reads an array producer at the cell: the
+# element is the `faq`'s reduction over its other ranges (with its filter and
+# semiring) with each output index `o` at the coordinate the one-based
+# position `s` names (the range's start plus `s - 1`). A body is compiled as
+# one call, and an array `faq` inside it has no storage of its own; its element
+# is a scalar reduction, which a call compiles (`_tpl_call_walk!`).
+function _tpl_faq_elem_reads(tt::_TplTable, e::ASTExpr, memo::IdDict{OpExpr, ASTExpr})
+    e isa OpExpr || return e
+    r = get(memo, e, nothing)
+    r === nothing || return r
+    r = map_children(c -> _tpl_faq_elem_reads(tt, c, memo), e)
+    if r.op == "index" && _tpl_structless(r) && length(r.args) >= 2
+        el = _tpl_faq_elem(tt, r.args[1], ASTExpr[r.args[2:end]...])
+        el === nothing || (r = el)
+    end
+    memo[e] = r
+    return r
+end
+
+# An array body that also reduces, `faq(o…; R_o ∪ R_c, e)` with contracted
+# ranges `R_c`, as the array over `o…` of its elements, each the scalar
+# reduction over `R_c` (`faq(o…; R_o, faq(; R_c, e))`): the same values, in
+# the form a call compiles as an element call.
+function _tpl_split_top_reduction(b::ASTExpr)
+    (b isa OpExpr && _is_faq_op(b.op) && b.output_idx !== nothing && !isempty(b.output_idx)) || return b
+    all(x -> x isa AbstractString, b.output_idx) || return b
+    (
+        b.expr_body !== nothing && b.ranges !== nothing && b.join === nothing && b.join_gates === nothing &&
+            b.key === nothing && b.values === nothing && b.lower === nothing && b.upper === nothing &&
+            all(a -> a isa VarExpr, b.args)
+    ) || return b
+    outs = String[String(x) for x in b.output_idx]
+    all(o -> haskey(b.ranges, o), outs) || return b
+    rest = Dict{String, Any}(String(k) => v for (k, v) in b.ranges if !(String(k) in outs))
+    isempty(rest) && return b
+    for v in values(rest)
+        v isa IndexSetRef && !isempty(v.of) && return b
+        v isa AbstractVector && any(x -> x isa ASTExpr && any(in(outs), free_variables(x)), v) && return b
+    end
+    inner = reconstruct(b; output_idx = Any[], ranges = rest)
+    outer = OpExpr(
+        "faq", ASTExpr[b.args...]; output_idx = Any[outs...],
+        ranges = Dict{String, Any}(o => b.ranges[o] for o in outs), expr_body = inner
+    )
+    return outer
+end
+
+# The element of the array `faq` `f` at the one-based positions `subs`, or
+# `nothing` when `f` is not one whose element substitution reads.
+function _tpl_faq_elem(tt::_TplTable, f, subs::Vector{ASTExpr})
+    (f isa OpExpr && _is_faq_op(f.op) && f.output_idx !== nothing && length(f.output_idx) == length(subs)) ||
+        return nothing
+    all(x -> x isa AbstractString, f.output_idx) || return nothing
+    (
+        f.expr_body !== nothing && f.ranges !== nothing && f.join === nothing && f.join_gates === nothing &&
+            f.key === nothing && f.values === nothing && f.lower === nothing && f.upper === nothing
+    ) || return nothing
+    outs = String[String(x) for x in f.output_idx]
+    sets = get(tt.root_memos, :index_sets, nothing)
+    m = Dict{String, ASTExpr}()
+    for (o, sub) in zip(outs, subs)
+        rv = get(f.ranges, o, nothing)
+        lo = if rv isa IndexSetRef
+            # An interval's coordinates are its one-based positions.
+            isempty(rv.of) || return nothing
+            decl = sets === nothing ? nothing : get(sets, rv.from, nothing)
+            (decl isa IndexSet && decl.kind == "interval") || return nothing
+            1
+        elseif rv isa AbstractVector && length(rv) == 2
+            b = rv[1]
+            b isa Integer ? Int(b) : b isa IntExpr ? Int(b.value) :
+                (b isa NumExpr && isinteger(b.value)) ? Int(b.value) : return nothing
+        else
+            return nothing
+        end
+        m[o] = lo == 1 ? sub : OpExpr("+", ASTExpr[sub, IntExpr(lo - 1)])
+    end
+    rest = Dict{String, Any}(String(k) => v for (k, v) in f.ranges if !(String(k) in outs))
+    for v in values(rest)
+        # A range that depends on an output index is not read here.
+        v isa IndexSetRef && !isempty(v.of) && return nothing
+        v isa AbstractVector && any(b -> b isa ASTExpr && any(in(outs), free_variables(b)), v) && return nothing
+    end
+    if isempty(rest)
+        # No reduction: the element is the expression (a filter would make it
+        # the semiring's zero where it fails, which this does not spell).
+        f.filter === nothing || return nothing
+        return _tpl_subst_scoped(f.expr_body, m, IdDict{OpExpr, ASTExpr}())
+    end
+    # The reduction's own indices must not capture a subscript's names.
+    subfree = Set{String}()
+    for v in values(m)
+        union!(subfree, free_variables(v))
+    end
+    ranges = rest
+    if any(in(subfree), keys(rest))
+        prefix = string('\0', gensym(:elem), '\0')
+        ranges = Dict{String, Any}()
+        for (k, b) in rest
+            ranges[prefix * k] = b
+            m[k] = VarExpr(prefix * k)
+        end
+    end
+    body = _tpl_subst_scoped(f.expr_body, m, IdDict{OpExpr, ASTExpr}())
+    filt = f.filter === nothing ? nothing : _tpl_subst_scoped(f.filter, m, IdDict{OpExpr, ASTExpr}())
+    return reconstruct(f; output_idx = Any[], ranges, expr_body = body, filter = filt)
 end
 
 # A body's element reads of array-valued references, `index(ref, s...)`, as
