@@ -541,12 +541,16 @@ pub(crate) fn reachable_instances<'a>(
     roots: impl IntoIterator<Item = &'a Expr>,
     ops: &Instances,
 ) -> Result<Vec<std::sync::Arc<crate::operator_refs::CallInstance>>, CompileError> {
-    ops.reachable(roots).map_err(|e| match e {
+    ops.reachable(roots).map_err(instance_compile_error)
+}
+
+pub(super) fn instance_compile_error(error: crate::operator_refs::InstanceError) -> CompileError {
+    match error {
         crate::operator_refs::InstanceError::Unknown(_) => CompileError::UnevaluableOperatorError {
             op: crate::operator_refs::APPLY_OP.to_string(),
         },
         other => CompileError::build_err(other.to_string()),
-    })
+    }
 }
 
 /// The [`is_evaluable_op`] half of [`check_evaluable_all`], applied over the whole
@@ -3859,7 +3863,14 @@ fn overlap_cache_key(
 /// `ctx.observed_arrays` (the prepare front door and the compiled observed
 /// pipeline both evaluate observeds in dependency order). The ordering
 /// constraint the hook exists to satisfy is satisfied structurally.
-fn resolve_join_gates(join: &[JoinClause], ctx: &EvalCtx) -> Result<Vec<JoinGate>, String> {
+fn resolve_join_gates(join: &[JoinClause], ctx: &EvalCtx) -> Result<Vec<JoinGate>, Fault> {
+    let overlap_fault = |detail: String| {
+        let code = fault_code::JOIN_OVERLAP;
+        Fault {
+            code,
+            message: format!("{code}: {detail}"),
+        }
+    };
     let mut gates: Vec<JoinGate> = Vec::new();
     // An upper bound on how many DISTINCT positions each gated symbol can still
     // take, given the gates resolved so far: a gate with `m` pairs leaves at
@@ -3879,10 +3890,12 @@ fn resolve_join_gates(join: &[JoinClause], ctx: &EvalCtx) -> Result<Vec<JoinGate
             continue;
         };
         let (Some(sym_src), Some(sym_tgt)) = (&ov.sym_src, &ov.sym_tgt) else {
-            return Err("overlap join has unresolved position ranges".to_string());
+            return Err(overlap_fault(
+                "overlap join has unresolved position ranges".to_string(),
+            ));
         };
         let eps = ov.eps.unwrap_or(0.0);
-        let key = overlap_cache_key(ov, eps, ctx)?;
+        let key = overlap_cache_key(ov, eps, ctx).map_err(overlap_fault)?;
         let (nsrc, ntgt) = (key.3, key.4);
         let budget = crate::broad_phase::gate_cache_pair_budget();
         let cached = GATE_CACHE.with(|c| c.borrow_mut().get_within_budget(&key, budget));
@@ -3893,7 +3906,10 @@ fn resolve_join_gates(join: &[JoinClause], ctx: &EvalCtx) -> Result<Vec<JoinGate
                 // one, so the two are never resident at once (issue #418).
                 GATE_CACHE.with(|c| c.borrow_mut().evict_to_budget(budget));
                 crate::broad_phase::bump_gate_index_builds();
-                let built = Rc::new(build_overlap_index(&ov.src_env, &ov.tgt_env, eps, ctx)?);
+                let built = Rc::new(
+                    build_overlap_index(&ov.src_env, &ov.tgt_env, eps, ctx)
+                        .map_err(overlap_fault)?,
+                );
                 GATE_CACHE.with(|c| c.borrow_mut().insert(key, Rc::clone(&built)));
                 built
             }
@@ -3911,6 +3927,10 @@ fn resolve_join_gates(join: &[JoinClause], ctx: &EvalCtx) -> Result<Vec<JoinGate
     }
 
     if !crate::broad_phase::join_gate_enabled() {
+        // Not driven, but a declared non-integral key is refused all the same.
+        for g in join.iter().filter_map(|c| c.on_gate.as_ref()) {
+            refuse_float_declared_keys(g, ctx)?;
+        }
         return Ok(gates);
     }
 
@@ -3944,6 +3964,10 @@ fn resolve_join_gates(join: &[JoinClause], ctx: &EvalCtx) -> Result<Vec<JoinGate
         let Some(g) = &clause.on_gate else {
             continue;
         };
+        if g.sym_l == g.sym_r {
+            refuse_float_declared_keys(g, ctx)?;
+            continue;
+        }
         if g.cols_l.len() != g.cols_r.len() || g.cols_l.is_empty() {
             continue;
         }
@@ -3986,6 +4010,7 @@ fn resolve_join_gates(join: &[JoinClause], ctx: &EvalCtx) -> Result<Vec<JoinGate
             });
             continue;
         }
+        refuse_float_declared_keys(g, ctx)?;
         let Some(sides) = equality_sides(g, ctx) else {
             // The columns cannot be read as exact-equality keys here. Memoize
             // the decline, as the pre-planner path did, so it is not retried.
@@ -4036,15 +4061,20 @@ fn resolve_join_gates(join: &[JoinClause], ctx: &EvalCtx) -> Result<Vec<JoinGate
                 // it could prune. The equality is still applied -- `crate::join`
                 // lowered it into this node's `filter` -- so this costs a wider
                 // walk and never an answer.
-                // NEVER the only gate. Priced cheapest-first, so the first
-                // one through here is the most selective the node has; leaving
-                // it out would drop the walk to the full product, which is the
-                // one way this planner could make a document dramatically
-                // slower. A gate is declined only when another already drives.
-                if !gates.is_empty()
-                    && c.matches >= floor
-                    && (c.matches as u128) > space.saturating_mul(ratio)
-                {
+                //
+                // The first gate through here is the most selective the node
+                // has, and leaving it out drops the walk to the full product.
+                // It is kept unless that product is within `ratio` of its own
+                // match count AND the index would not fit the cache budget: a
+                // DENSE join (a two-valued key across two large tables) whose
+                // index would cost gigabytes and be rebuilt every evaluation,
+                // to save a walk the filter streams in bounded memory.
+                let declined = if gates.is_empty() {
+                    c.matches > budget && (c.matches as u128).saturating_mul(ratio) >= space
+                } else {
+                    c.matches >= floor && (c.matches as u128) > space.saturating_mul(ratio)
+                };
+                if declined {
                     crate::broad_phase::bump_gate_plan_declines();
                     continue;
                 }
@@ -4271,21 +4301,61 @@ fn column_fingerprint(a: &ArrayD<f64>, acc: &mut u64) {
 
 /// The `(positions, keys)` of one resolved key column: the loop-symbol values
 /// the column is defined at, and the [`crate::relational::Key`] at each.
-///
-/// A data column's values are `f64` in the dense evaluator, so they are
-/// admitted only when EXACTLY integral — §5.3 forbids float join keys because
-/// their equality is not portable across bindings, and a non-integral column is
-/// exactly that. Returning `None` declines the gate; the lowered `filter`
-/// predicate still computes the right answer, just without the driver.
 fn key_column_values(
     col: &crate::join::KeyColumn,
     ctx: &EvalCtx,
+    left: bool,
 ) -> Option<(Vec<i64>, Vec<crate::relational::Key>)> {
     use crate::join::KeyColumn;
     match col {
         KeyColumn::Const { positions, values } => Some(const_key_column(positions, values)),
-        KeyColumn::Column(name) => with_named_array(name, ctx, data_key_column)?,
+        KeyColumn::Column(name) => with_named_array(name, ctx, |a| data_key_column(a, left))?,
     }
+}
+
+/// Refuse a DECLARED data key column of `g` that holds a value that is not a
+/// finite integer (CONFORMANCE_SPEC §5.5.8, `float_join_key`). A declared
+/// column is data the build was given — a const-array factor (inline
+/// parameter data, a `const`-defined unknown, a caller array) or a forcing
+/// input. A computed observed is not one: it keys by exact binary64 equality
+/// whatever its values.
+fn refuse_float_declared_keys(g: &crate::join::OnGate, ctx: &EvalCtx) -> Result<(), Fault> {
+    for name in g.data_column_names() {
+        let declared = ctx.const_arrays.is_const(name) || ctx.forcing.borrow().contains_key(name);
+        if !declared {
+            continue;
+        }
+        if let Some(Err(message)) =
+            with_named_array(name, ctx, |a| float_declared_key(name, a.iter().copied()))
+        {
+            let code = crate::diagnostic::codes::FLOAT_JOIN_KEY;
+            return Err(Fault {
+                code,
+                message: format!("{code}: {message}"),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// The `float_join_key` refusal of declared key column `name`, at its first
+/// value that is not a finite integer (CONFORMANCE_SPEC §5.5.8). The message
+/// does not carry the code; each caller attaches it.
+pub(super) fn float_declared_key(
+    name: &str,
+    values: impl Iterator<Item = f64>,
+) -> Result<(), String> {
+    for (p, v) in values.enumerate() {
+        if !v.is_finite() || v.fract() != 0.0 {
+            return Err(format!(
+                "join key column `{name}` holds {v} at position {}, which is not a \
+                 finite integer; a declared key column must hold integer IDs \
+                 (CONFORMANCE_SPEC §5.5.8)",
+                p + 1
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The `(positions, keys)` of a build-time constant key column.
@@ -4304,16 +4374,32 @@ pub(super) fn const_key_column(
     (positions.to_vec(), keys)
 }
 
-/// The `(positions, keys)` of a 1-D data column, or `None` when it is not one
-/// or holds a value that is not EXACTLY integral (see [`key_column_values`]).
-pub(super) fn data_key_column(a: &ArrayD<f64>) -> Option<(Vec<i64>, Vec<crate::relational::Key>)> {
+/// The `(positions, keys)` of a 1-D data column under exact numeric equality.
+fn data_key_column(a: &ArrayD<f64>, left: bool) -> Option<KeyPart> {
     if a.ndim() != 1 {
         return None;
     }
-    data_key_values(a.len(), a.iter().copied())
+    use crate::relational::Key;
+    let keys = a
+        .iter()
+        .map(|&v| {
+            if v.fract() == 0.0 && v >= i64::MIN as f64 && v < -(i64::MIN as f64) {
+                return Key::Int(v as i64);
+            }
+            // The tuple separates bit patterns from integer IDs. Give NaNs
+            // disjoint encodings on the two sides so no NaN pair can match.
+            let bits = if v.is_nan() {
+                if left { f64::NAN } else { -f64::NAN }.to_bits()
+            } else {
+                v.to_bits()
+            };
+            Key::Tuple(vec![Key::Int(bits as i64)])
+        })
+        .collect();
+    Some(((1..=a.len() as i64).collect(), keys))
 }
 
-/// Share integer-key conversion with the tape's already-contiguous columns.
+/// The tape's integer fast path for already-contiguous columns.
 pub(super) fn data_key_values(len: usize, values: impl Iterator<Item = f64>) -> Option<KeyPart> {
     let mut keys = Vec::with_capacity(len);
     for v in values {
@@ -4334,9 +4420,13 @@ pub(super) fn data_key_values(len: usize, values: impl Iterator<Item = f64>) -> 
 /// left and right sides build comparable keys as long as the pairs are listed
 /// in one order —
 /// which the build-time grouping guarantees by construction.
-fn side_key_parts(cols: &[crate::join::KeyColumn], ctx: &EvalCtx) -> Option<Vec<KeyPart>> {
+fn side_key_parts(
+    cols: &[crate::join::KeyColumn],
+    ctx: &EvalCtx,
+    left: bool,
+) -> Option<Vec<KeyPart>> {
     cols.iter()
-        .map(|c| key_column_values(c, ctx))
+        .map(|c| key_column_values(c, ctx, left))
         .collect::<Option<Vec<_>>>()
 }
 
@@ -4472,8 +4562,8 @@ fn equality_cache_key(g: &crate::join::OnGate, ctx: &EvalCtx) -> Option<EqGateKe
 /// the same answer over the full product.
 fn equality_sides(g: &crate::join::OnGate, ctx: &EvalCtx) -> Option<EqSides> {
     let ((pos_l, keys_l), (pos_r, keys_r)) = composite_pair_keys(
-        side_key_parts(&g.cols_l, ctx)?,
-        side_key_parts(&g.cols_r, ctx)?,
+        side_key_parts(&g.cols_l, ctx, true)?,
+        side_key_parts(&g.cols_r, ctx, false)?,
     )?;
     Some((pos_l, keys_l, pos_r, keys_r))
 }
@@ -5079,6 +5169,16 @@ impl ArrayOpSpec<'_> {
         self.join
             .is_some_and(|j| j.iter().any(|c| c.on_gate.is_some() || c.overlap.is_some()))
     }
+
+    /// Whether a join can drive enumeration. A same-row equality adds only a
+    /// filter once its declared keys have been validated.
+    pub(super) fn has_driving_join_gate(&self) -> bool {
+        self.join.is_some_and(|j| {
+            j.iter().any(|c| {
+                c.overlap.is_some() || c.on_gate.as_ref().is_some_and(|g| g.sym_l != g.sym_r)
+            })
+        })
+    }
 }
 
 /// Extract an aggregate node's evaluation parameters. `None` when the node
@@ -5176,9 +5276,8 @@ pub(super) fn resolve_placed_join_gates(
                 })
                 .collect(),
         ),
-        Err(detail) => {
-            let code = fault_code::JOIN_OVERLAP;
-            latch_fault(code, format!("{code}: {detail}"));
+        Err(Fault { code, message }) => {
+            latch_fault(code, message);
             None
         }
     }
@@ -5767,7 +5866,8 @@ pub(super) fn eval_broadcast(node: &ExpressionNode, ctx: &mut EvalCtx) -> Value 
 }
 
 /// Evaluate a simple index expression given concrete loop variable bindings.
-/// Supports integer literals, bare variable lookups, and `a + b` / `a - b`.
+/// Supports integer literals, bare variable lookups, and sums and differences
+/// of any number of operands.
 /// Generic over the map hasher so it accepts both the build-time std-`HashMap`
 /// binds and the hot-path [`IdxMap`] (`ctx.loop_binds`).
 pub(super) fn eval_simple_index<S: std::hash::BuildHasher>(
@@ -5778,10 +5878,18 @@ pub(super) fn eval_simple_index<S: std::hash::BuildHasher>(
         Expr::Integer(n) => *n,
         Expr::Number(n) => *n as i64,
         Expr::Variable(name) => binds.get(name).copied().unwrap_or(0),
-        Expr::Operator(node) if (node.op == "+" || node.op == "-") && node.args.len() == 2 => {
-            let a = eval_simple_index(&node.args[0], binds);
-            let b = eval_simple_index(&node.args[1], binds);
-            if node.op == "+" { a + b } else { a - b }
+        // `+` and a `-` of two or more operands fold left (esm-spec §4.2).
+        Expr::Operator(node)
+            if (node.op == "+" || node.op == "-" && node.args.len() >= 2)
+                && !node.args.is_empty() =>
+        {
+            let mut it = node.args.iter().map(|a| eval_simple_index(a, binds));
+            let first = it.next().expect("non-empty");
+            if node.op == "+" {
+                it.fold(first, |acc, v| acc + v)
+            } else {
+                it.fold(first, |acc, v| acc - v)
+            }
         }
         _ => 0,
     }
@@ -5789,7 +5897,7 @@ pub(super) fn eval_simple_index<S: std::hash::BuildHasher>(
 
 /// Evaluate the integer range of an index expression given the currently
 /// active loop variable ranges. Supports: integer literals, a bare symbol
-/// bound to a loop, and `(i + k)` / `(i - k)` / `(k + i)` arithmetic.
+/// bound to a loop, and sums and differences of two or more operands.
 pub(super) fn evaluate_index_range(
     expr: &Expr,
     loop_ranges: &HashMap<String, (i64, i64)>,
@@ -5808,17 +5916,23 @@ pub(super) fn evaluate_index_range(
             }
         }
         Expr::Operator(node) => match node.op.as_str() {
+            // `+` and a `-` of two or more operands fold left (esm-spec §4.2).
             "+" | "-" => {
-                if node.args.len() != 2 {
+                if node.args.len() < 2 {
                     return (0, 0);
                 }
-                let a = evaluate_index_range(&node.args[0], loop_ranges);
-                let b = evaluate_index_range(&node.args[1], loop_ranges);
-                if node.op == "+" {
-                    (a.0 + b.0, a.1 + b.1)
-                } else {
-                    (a.0 - b.1, a.1 - b.0)
-                }
+                let mut ranges = node
+                    .args
+                    .iter()
+                    .map(|a| evaluate_index_range(a, loop_ranges));
+                let first = ranges.next().expect("two or more operands");
+                ranges.fold(first, |acc, b| {
+                    if node.op == "+" {
+                        (acc.0 + b.0, acc.1 + b.1)
+                    } else {
+                        (acc.0 - b.1, acc.1 - b.0)
+                    }
+                })
             }
             _ => (0, 0),
         },
@@ -6436,9 +6550,10 @@ mod gate_cache_budget_tests {
 ///    declines it and 125 keeps it. That pins `reach` as well as the
 ///    comparison: were the sibling's narrowing not recorded, the reachable
 ///    space would be 500× larger and neither ratio would decline anything.
-/// 3. **Never the only gate**, whatever the ratio — and the gate that survives
-///    is really built, which the build counter says and a decline count of
-///    zero does not.
+/// 3. **The only gate is kept** unless it is DENSE — its match count is over
+///    the cache budget and within `ratio` of the full product — and the gate
+///    that survives is really built, which the build counter says and a
+///    decline count of zero does not.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod gate_plan_tests {
     use crate::broad_phase::{
@@ -6452,6 +6567,20 @@ mod gate_plan_tests {
 
     fn arr1(v: &[f64]) -> ArrayD<f64> {
         ArrayD::from_shape_vec(IxDyn(&[v.len()]), v.to_vec()).unwrap()
+    }
+
+    #[test]
+    fn computed_float_join_keys_match_exactly_and_exclude_nan_pairs() {
+        let left = arr1(&[2.5, 2.5_f64.next_up(), -0.0, f64::NAN, f64::INFINITY]);
+        let right = arr1(&[2.5, 0.0, f64::NAN, f64::INFINITY]);
+        let (pos_l, keys_l) = super::data_key_column(&left, true).unwrap();
+        let (pos_r, keys_r) = super::data_key_column(&right, false).unwrap();
+        let (index, _, _) = super::index_from_sides((pos_l, keys_l, pos_r, keys_r));
+        assert_eq!(index.partners(crate::broad_phase::Side::Src, 1), &[1]);
+        assert!(index.partners(crate::broad_phase::Side::Src, 2).is_empty());
+        assert_eq!(index.partners(crate::broad_phase::Side::Src, 3), &[2]);
+        assert!(index.partners(crate::broad_phase::Side::Src, 4).is_empty());
+        assert_eq!(index.partners(crate::broad_phase::Side::Src, 5), &[4]);
     }
 
     fn ix(f: &str, i: &str) -> Value {
@@ -6755,6 +6884,106 @@ mod gate_plan_tests {
             })
             .collect();
         assert_eq!(got, want);
+    }
+}
+
+/// A lone equality gate whose index would outgrow the cache budget while
+/// pruning little is declined before its pairs are allocated, and the filter
+/// streams the product instead; a lone gate that prunes a lot is built however
+/// large it is.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod dense_gate_tests {
+    use crate::broad_phase::{
+        gate_index_builds, gate_plan_declines, reset_gate_index_builds, reset_gate_plan_declines,
+        set_gate_cache_pair_budget,
+    };
+    use crate::{ProblemOptions, esm_problem, observed_field};
+    use serde_json::{Value, json};
+
+    const ROWS: usize = 200;
+
+    /// `total` counts the `(l, r)` pairs whose COMPUTED keys are equal. Each
+    /// key is `class[row] + 0.5`, so it is non-integral and compared by exact
+    /// binary64 equality.
+    fn doc(class: &[i64]) -> Value {
+        let key = |sym: &str| {
+            json!({"op": "faq", "args": [], "output_idx": [sym],
+                   "ranges": {sym: {"from": "rows"}},
+                   "expr": {"op": "+", "args": [{"op": "index", "args": ["class", sym]}, 0.5]}})
+        };
+        json!({
+            "esm": "2.0.0",
+            "metadata": {"name": "dense_join"},
+            "index_sets": {"rows": {"kind": "interval", "size": ROWS}},
+            "models": {"M": {
+                "variables": {
+                    "class": {"type": "parameter", "units": "1", "shape": ["rows"],
+                              "default": class},
+                    "kl": {"type": "unknown", "units": "1", "shape": ["rows"]},
+                    "kr": {"type": "unknown", "units": "1", "shape": ["rows"]},
+                    "total": {"type": "unknown", "units": "1"}
+                },
+                "equations": [
+                    {"lhs": "kl", "rhs": key("l")},
+                    {"lhs": "kr", "rhs": key("r")},
+                    {"lhs": "total", "rhs": {
+                        "op": "faq", "args": [], "output_idx": [],
+                        "ranges": {"l": {"from": "rows"}, "r": {"from": "rows"}},
+                        "semiring": "sum_product",
+                        "join": [{"on": [["kl", "kr"]]}],
+                        "expr": 1.0
+                    }}
+                ]
+            }}
+        })
+    }
+
+    /// `(total, declines, index builds)` under `budget` resident pairs.
+    fn run(class: &[i64], budget: usize) -> (f64, u64, u64) {
+        let prev = set_gate_cache_pair_budget(budget);
+        reset_gate_plan_declines();
+        reset_gate_index_builds();
+        let prep = esm_problem(
+            &doc(class),
+            (0.0, 0.0),
+            ProblemOptions {
+                model_name: Some("M".into()),
+                compiler: Some(crate::Compiler::Interpreter),
+                ..Default::default()
+            },
+        )
+        .expect("prepare");
+        let total = observed_field(&prep, "total").expect("total")[[]];
+        let counts = (gate_plan_declines(), gate_index_builds());
+        set_gate_cache_pair_budget(prev);
+        (total, counts.0, counts.1)
+    }
+
+    #[test]
+    fn a_dense_lone_gate_over_budget_is_declined() {
+        // Two classes: half the product matches.
+        let class: Vec<i64> = (0..ROWS as i64).map(|i| i % 2).collect();
+        let matches = (2 * (ROWS / 2) * (ROWS / 2)) as f64;
+        let (total, declines, builds) = run(&class, 1_000);
+        assert_eq!(total, matches);
+        assert_eq!(declines, 1, "a dense index over budget must not be built");
+        assert_eq!(builds, 0);
+
+        // Within budget the same gate is built and the answer is unchanged.
+        let (total, declines, builds) = run(&class, usize::MAX);
+        assert_eq!(total, matches);
+        assert_eq!(declines, 0);
+        assert!(builds >= 1);
+    }
+
+    #[test]
+    fn a_selective_lone_gate_over_budget_is_built() {
+        // Every key distinct: ROWS matches against ROWS² tuples.
+        let class: Vec<i64> = (0..ROWS as i64).collect();
+        let (total, declines, builds) = run(&class, ROWS / 2);
+        assert_eq!(total, ROWS as f64);
+        assert_eq!(declines, 0, "a selective gate must drive however large");
+        assert!(builds >= 1);
     }
 }
 

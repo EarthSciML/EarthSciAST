@@ -691,6 +691,103 @@ fn test_inline_test_static_checks() {
     }
 }
 
+/// The load-time halves of four spec rulings, each fixture reporting exactly
+/// the (code, pointer) pairs tests/invalid/expected_errors.json pins for it:
+/// `inline_array_shape_mismatch` in each value position (esm-spec §6.3,
+/// §6.6.2), `assertion_coords_invalid` for each of its three faults (§6.6.5
+/// convention 1), and `duplicate_node_id` at every node carrying the id (§4.7).
+#[test]
+fn test_shape_coords_and_node_id_rulings() {
+    let expected =
+        common::read_json(common::repo_root().join("tests/invalid/expected_errors.json"));
+    for name in [
+        "inline_array_shape_mismatch_default",
+        "inline_array_shape_mismatch_override",
+        "inline_array_shape_mismatch_initial_condition",
+        "assertion_coords_invalid_unknown_key",
+        "assertion_coords_invalid_out_of_range",
+        "assertion_coords_invalid_unpinned_dimension",
+        "duplicate_node_id",
+        "duplicate_subsystem_node_id",
+    ] {
+        let path = common::repo_root().join(format!("tests/invalid/{name}.esm"));
+        let file = load_path(&path).unwrap_or_else(|e| panic!("{name} must load: {e}"));
+        let mut found: Vec<(String, String)> = validate(&file)
+            .structural_errors
+            .iter()
+            .map(|e| (e.code.to_string(), e.path.clone()))
+            .collect();
+        found.sort();
+        let mut want: Vec<(String, String)> = expected[format!("{name}.esm")]["structural_errors"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{name} is not pinned"))
+            .iter()
+            .map(|e| {
+                (
+                    e["code"].as_str().unwrap().to_string(),
+                    e["path"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect();
+        want.sort();
+        assert_eq!(found, want, "{name}");
+    }
+}
+
+/// esm-spec §6.3 / §8.9.4: an interval sized by a metaparameter a data
+/// source's `extent` binds has no load-time extent — its folded size is a
+/// placeholder until the build measures the data — so inline data over it is
+/// left to the build. The same document without the `extent` binding is
+/// decided at load. Only the interval the bound name sizes is deferred.
+#[test]
+fn an_extent_sized_interval_defers_the_inline_shape_check() {
+    let source = include_str!("../../../tests/invalid/inline_array_shape_mismatch_default.esm");
+    let mut doc: serde_json::Value = serde_json::from_str(source).unwrap();
+    let mismatches = |doc: &serde_json::Value| -> Vec<String> {
+        let file = load_string(&doc.to_string()).expect("loads");
+        validate(&file)
+            .structural_errors
+            .iter()
+            .filter(|e| e.code.to_string() == "inline_array_shape_mismatch")
+            .map(|e| e.path.clone())
+            .collect()
+    };
+    let source_entry = |extent: Option<&str>| {
+        let mut src = serde_json::json!({
+            "kind": "points",
+            "source": {"url_template": "file://./records.csv"}
+        });
+        if let Some(name) = extent {
+            src["extent"] = serde_json::json!({"metaparameter": name});
+        }
+        src
+    };
+
+    doc["data_sources"] = serde_json::json!({"Records": source_entry(None)});
+    assert_eq!(
+        mismatches(&doc).len(),
+        3,
+        "no extent binds NX: decided at load"
+    );
+
+    doc["data_sources"] = serde_json::json!({"Records": source_entry(Some("NX"))});
+    assert!(
+        mismatches(&doc).is_empty(),
+        "`x` is sized by NX, which an extent binds: the build decides"
+    );
+
+    // A one-axis default over a set NO extent sizes is still decided at load.
+    doc["index_sets"]["y"] = serde_json::json!({"kind": "interval", "size": 3});
+    doc["models"]["TestModel"]["variables"]["short_y"] = serde_json::json!({
+        "type": "parameter", "units": "1", "shape": ["y"], "default": [1.0, 2.0]
+    });
+    assert_eq!(
+        mismatches(&doc),
+        ["/models/TestModel/variables/short_y/default"],
+        "only the extent-sized axis is deferred"
+    );
+}
+
 #[test]
 fn inline_reference_accepts_only_unique_parameter_suffixes() {
     let source =

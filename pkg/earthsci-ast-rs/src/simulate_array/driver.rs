@@ -534,6 +534,22 @@ pub(crate) struct IcStart<'a> {
     pub(crate) exclude: &'a HashSet<String>,
 }
 
+#[cfg(feature = "solve")]
+impl IcStart<'_> {
+    /// The data-fed field `name` at the start of the run: from
+    /// [`Self::at_t0`], else from the forcing buffer `buffer` unless
+    /// excluded.
+    fn field<'b>(
+        &'b self,
+        name: &str,
+        buffer: &'b HashMap<String, ArrayD<f64>>,
+    ) -> Option<&'b ArrayD<f64>> {
+        self.at_t0
+            .and_then(|m| m.get(name))
+            .or_else(|| (!self.exclude.contains(name)).then(|| buffer.get(name))?)
+    }
+}
+
 #[cfg(all(test, feature = "solve"))]
 thread_local! {
     static FIELD_IC_RESOLUTIONS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
@@ -1164,7 +1180,6 @@ impl ArrayCompiled {
         if self.field_ics.is_empty() {
             return Ok(out);
         }
-        self.refuse_ic_state_reads()?;
         // The independent variable is the start of the run (esm-spec §11.4.2).
         let mut with_t: HashMap<String, f64>;
         let params: &HashMap<String, f64> = {
@@ -1201,15 +1216,7 @@ impl ArrayCompiled {
             self.ic_read_names()
                 .into_iter()
                 .filter_map(|name| {
-                    let value = start
-                        .at_t0
-                        .and_then(|m| m.get(&name))
-                        .or_else(|| {
-                            (!start.exclude.contains(&name))
-                                .then(|| buffer.get(&name))
-                                .flatten()
-                        })?
-                        .clone();
+                    let value = start.field(&name, &buffer)?.clone();
                     Some((name, value))
                 })
                 .collect()
@@ -1233,8 +1240,13 @@ impl ArrayCompiled {
                 .iter()
                 .map(|d| (d.name.as_str(), d))
                 .collect();
+            let roots: HashSet<String> = self
+                .field_ics
+                .iter()
+                .flat_map(|(_, rhs)| super::compile::initializer_reads(rhs, &self.operators))
+                .collect();
             let mut live: HashSet<&str> = HashSet::new();
-            let mut stack: Vec<&str> = self.ic_scope.roots.iter().map(String::as_str).collect();
+            let mut stack: Vec<&str> = roots.iter().map(String::as_str).collect();
             while let Some(name) = stack.pop() {
                 if borrowed.contains_key(name) || !live.insert(name) {
                     continue;
@@ -1415,6 +1427,7 @@ impl ArrayCompiled {
         &self,
         ic_vec: &mut [f64],
         params: &HashMap<String, f64>,
+        start: &IcStart<'_>,
         keep: &HashSet<usize>,
         plan: Option<&crate::initialization::InitPlan>,
         mut records: Option<&mut Vec<FieldIcRecord>>,
@@ -1447,29 +1460,36 @@ impl ArrayCompiled {
                      variable"
                 ))
             })?;
-            // The state as seeded so far, where a state array would bind (a
-            // scalar state binds as a scalar), and the forcing fields a state
-            // does not shadow.
+            // Only what the step reads is bound: the state as seeded so far,
+            // where a state array would bind (a scalar state binds as a
+            // scalar), and the forcing fields at the start of the run a
+            // state does not shadow.
+            let reads = self.initializer_reads(rhs);
             let mut scope: HashMap<String, ArrayD<f64>> = HashMap::new();
             let mut step_params: HashMap<String, f64> = params.clone();
-            for (name, s) in &self.var_shapes {
-                let n = s.shape.iter().copied().product::<usize>().max(1);
-                let flat = &ic_vec[s.flat_offset..s.flat_offset + n];
-                if s.shape.is_empty() {
-                    step_params.insert(name.clone(), flat[0]);
-                } else {
-                    scope.insert(name.clone(), col_major_to_arrayd(flat, &s.shape));
+            step_params.insert("t".to_string(), start.t0);
+            {
+                let buffer = self.forcing.borrow();
+                for name in &reads {
+                    if let Some(s) = self.var_shapes.get(name) {
+                        let n = s.shape.iter().copied().product::<usize>().max(1);
+                        let flat = &ic_vec[s.flat_offset..s.flat_offset + n];
+                        if s.shape.is_empty() {
+                            step_params.insert(name.clone(), flat[0]);
+                        } else {
+                            scope.insert(name.clone(), col_major_to_arrayd(flat, &s.shape));
+                        }
+                    } else if let Some(arr) = start.field(name, &buffer) {
+                        scope.insert(name.clone(), arr.clone());
+                    }
                 }
-            }
-            for (name, arr) in self.forcing.borrow().iter() {
-                scope.entry(name.clone()).or_insert_with(|| arr.clone());
             }
             // A state-free observed of the build-time scope (a shaped
             // parameter's `const` data included), or a shaped parameter the
             // forcing buffer does not hold yet, reads as a field initial
             // condition reads it.
-            for name in super::compile::free_names(rhs) {
-                self.bind_ic_scope_name(&name, &mut scope, &mut step_params, mode, 0);
+            for name in &reads {
+                self.bind_ic_scope_name(name, &mut scope, &mut step_params, mode, 0);
             }
             let params = &step_params;
             if !super::compile::is_cell_assigning_faq(rhs) {
@@ -1682,11 +1702,16 @@ impl ArrayCompiled {
         // No discrete-cadence field is in the buffer before the first refresh:
         // each stands in at its declared default.
         let discrete_read: Vec<String> = self
-            .ic_forcing_reads()
+            .ic_forcing_reads(None)
             .into_iter()
             .filter(|n| discrete_forcing.contains(n))
             .collect();
-        let reads_discrete = !discrete_read.is_empty();
+        // Only whole-field values are memoized. The initialization steps
+        // are evaluated again at startup.
+        let reads_discrete = !discrete_read.is_empty() && {
+            let names = self.ic_read_names();
+            discrete_read.iter().any(|n| names.contains(n))
+        };
         let stand_ins: HashMap<String, ArrayD<f64>> = discrete_read
             .into_iter()
             .filter_map(|n| {
@@ -1712,6 +1737,7 @@ impl ArrayCompiled {
             let _ = self.seed_initialization_equations(
                 &mut ic_vec,
                 &resolved,
+                &start,
                 &HashSet::new(),
                 None,
                 Some(&mut records),
@@ -1731,27 +1757,49 @@ impl ArrayCompiled {
         records
     }
 
-    /// Every name an evaluation of the `ic` right-hand sides may read from
-    /// the forcing: what each right-hand side names, and what each
-    /// definition of their state-free scope reads.
+    /// Every name an evaluation of the field `ic` right-hand sides may read
+    /// from the forcing ([`Self::initializer_reads`]).
     fn ic_read_names(&self) -> HashSet<String> {
-        let mut names: HashSet<String> = self
-            .field_ics
+        self.field_ics
             .iter()
-            .flat_map(|(_, rhs)| super::compile::free_names(rhs))
-            .collect();
-        for def in &self.ic_scope.defs {
-            names.extend(def.needs.iter().cloned());
-        }
-        names
+            .flat_map(|(_, rhs)| self.initializer_reads(rhs))
+            .collect()
     }
 
-    /// The forcing fields an evaluation of the `ic` right-hand sides may
-    /// read: the provider-fed fields whose value at the start of the run
-    /// it needs (esm-spec §11.4.2).
+    /// Every name evaluating the initializer `rhs` reads
+    /// ([`super::compile::initializer_reads`]), and through each state-free
+    /// observed of the build-time scope it reaches, what that one reads.
+    fn initializer_reads(&self, rhs: &Expr) -> HashSet<String> {
+        let mut out = HashSet::new();
+        let mut stack: Vec<String> = super::compile::initializer_reads(rhs, &self.operators)
+            .into_iter()
+            .collect();
+        while let Some(name) = stack.pop() {
+            if out.contains(&name) {
+                continue;
+            }
+            if let Some(def) = self.ic_scope.defs.iter().find(|d| d.name == name) {
+                stack.extend(def.needs.iter().cloned());
+            }
+            out.insert(name);
+        }
+        out
+    }
+
+    /// The forcing fields the initializers a build evaluates under `plan`
+    /// read ([`Self::init_seed_order`]; every initialization step without
+    /// one): the provider-fed fields whose value at the start of the run it
+    /// needs (esm-spec §11.4.2). An equation of an implicit part the caller
+    /// took is not evaluated, so what it reads is not asked for.
     #[cfg(feature = "solve")]
-    pub(crate) fn ic_forcing_reads(&self) -> HashSet<String> {
+    pub(crate) fn ic_forcing_reads(
+        &self,
+        plan: Option<&crate::initialization::InitPlan>,
+    ) -> HashSet<String> {
         let mut names = self.ic_read_names();
+        for k in self.init_seed_order(plan) {
+            names.extend(self.initializer_reads(&self.init_faqs[k].1));
+        }
         names.retain(|n| self.serves_forcing(n));
         names
     }
@@ -1812,7 +1860,15 @@ impl ArrayCompiled {
     /// `E_TREEWALK_JOIN_OVERLAP`. Without it `native` refused at its own
     /// gate (the factor is not foldable) while `interpreter` declined the
     /// gate and walked the full product.
-    pub(crate) fn refuse_live_overlap_factors(&self) -> Result<(), SimulateError> {
+    /// Also check declared keys in same-row comparisons for integer IDs. In
+    /// the provider path, refuse keys with nonconstant cadence.
+    pub(crate) fn validate_join_inputs<'a>(
+        &'a self,
+        discrete_forcing: &HashSet<String>,
+    ) -> Result<(), SimulateError> {
+        use crate::operator_refs::{CallInstance, reference_node};
+        use std::sync::Arc;
+
         fn rhs_body(r: &RhsRule) -> &Expr {
             match r {
                 RhsRule::Scalar { body, .. }
@@ -1820,24 +1876,148 @@ impl ArrayCompiled {
                 | RhsRule::ArrayLoop { body, .. } => body,
             }
         }
-        fn overlap_factors<'e>(e: &'e Expr, out: &mut Vec<&'e String>) {
+        fn visit_joins<'e>(
+            e: &'e Expr,
+            ops: Option<&Instances>,
+            instances: &mut IndexMap<*const CallInstance, Arc<CallInstance>>,
+            visit: &mut impl FnMut(&'e crate::types::JoinClause) -> Result<(), SimulateError>,
+        ) -> Result<(), SimulateError> {
             if let Expr::Operator(n) = e {
-                for ov in n.join.iter().flatten().filter_map(|c| c.overlap.as_ref()) {
-                    out.extend(ov.src_env.iter().chain(&ov.tgt_env));
+                for clause in n.join.iter().flatten() {
+                    visit(clause)?;
                 }
-                n.for_each_child(&mut |c| overlap_factors(c, out));
+                if let Some(ops) = ops
+                    && let Some(reference) = reference_node(n)
+                {
+                    let instance = ops
+                        .instance_of_node(n)
+                        .map_err(eval::instance_compile_error)?;
+                    // A binding is evaluated only where the resolved body reads it.
+                    let reads = instance.reads(ops);
+                    for binding in reads.params.iter().filter_map(|p| reference.binding(p)) {
+                        visit_joins(binding, Some(ops), instances, visit)?;
+                    }
+                    instances.entry(Arc::as_ptr(&instance)).or_insert(instance);
+                } else {
+                    n.try_for_each_child(&mut |c| visit_joins(c, ops, instances, visit))?;
+                }
             }
+            Ok(())
         }
+        let forcing = self.forcing.borrow();
+        let has_providers = !forcing.is_empty() || !discrete_forcing.is_empty();
+        let ops = self.operators.as_ref();
+        let registry = ops.registry();
+        let observed_deps = std::cell::OnceCell::new();
+        // One data key column of a same-row join.
+        let check_key = |name: &String| -> Result<(), SimulateError> {
+            if discrete_forcing.contains(name) {
+                return Err(crate::compile_error::CompileError::build_err(format!(
+                    "join key column `{name}` is not build-time data: its provider \
+                             refreshes during the run (CONFORMANCE_SPEC §5.5.8)"
+                ))
+                .into());
+            }
+            let declared = if let Some(values) = forcing.get(name) {
+                Some(eval::float_declared_key(name, values.iter().copied()))
+            } else if let Some(scalar) = self.broadcast_defaults.get(name) {
+                Some(eval::float_declared_key(name, scalar.iter().copied()))
+            } else if self.const_scope.is_const(name) {
+                // Inline defaults are lowered to const observeds. Check the
+                // declared values before any working-precision rounding.
+                let _precision = crate::precision::enter(crate::precision::Precision::Float64);
+                self.observed_rules
+                    .iter()
+                    .find(|rule| observed_rule_var(rule) == name)
+                    .and_then(|rule| registry.const_operand(observed_rule_body(rule)))
+                    .and_then(|node| node.value.as_ref()?.array())
+                    .map(|values| eval::float_declared_key(name, values.iter().copied()))
+            } else {
+                None
+            };
+            if let Some(result) = declared {
+                result.map_err(|err| {
+                    let code = crate::diagnostic::codes::FLOAT_JOIN_KEY;
+                    crate::compile_error::CompileError::coded_build_err(
+                        code,
+                        format!("{code}: {err}"),
+                    )
+                })?;
+            } else if has_providers
+                && observed_deps
+                    .get_or_init(|| self.observed_dependencies(discrete_forcing))
+                    .get(name)
+                    .is_some_and(|deps| deps.cadence() != crate::cadence::Cadence::Const)
+            {
+                return Err(crate::compile_error::CompileError::build_err(format!(
+                    "join key column `{name}` is not build-time data: a computed key \
+                             must have constant cadence (CONFORMANCE_SPEC §5.5.8)"
+                ))
+                .into());
+            }
+            Ok(())
+        };
+        let mut check_keys = |clause: &crate::types::JoinClause| -> Result<(), SimulateError> {
+            if let Some(gate) = &clause.on_gate
+                && gate.sym_l == gate.sym_r
+            {
+                for name in gate.data_column_names() {
+                    check_key(name)?;
+                }
+            }
+            Ok(())
+        };
         let mut factors: Vec<&String> = Vec::new();
-        for body in self
+        let mut visit = |clause: &'a crate::types::JoinClause| -> Result<(), SimulateError> {
+            if let Some(ov) = &clause.overlap {
+                factors.extend(ov.src_env.iter().chain(&ov.tgt_env));
+            }
+            if has_providers {
+                check_keys(clause)?;
+            }
+            Ok(())
+        };
+        let roots = self
             .observed_rules
             .iter()
             .map(observed_rule_body)
-            .chain(self.rhs_rules.iter().map(rhs_body))
-        {
-            overlap_factors(body, &mut factors);
+            .chain(self.rhs_rules.iter().map(rhs_body));
+        let mut instances = IndexMap::new();
+        let runtime_ops = has_providers.then_some(ops);
+        for body in roots {
+            visit_joins(body, runtime_ops, &mut instances, &mut visit)?;
         }
-        factors.extend(self.rhs_rules.iter().flat_map(RhsRule::overlap_factors));
+        for rule in &self.rhs_rules {
+            if let RhsRule::ArrayLoop {
+                overlap, filter, ..
+            } = rule
+            {
+                for clause in overlap {
+                    visit(clause)?;
+                }
+                if let Some(filter) = filter {
+                    visit_joins(filter, runtime_ops, &mut instances, &mut visit)?;
+                }
+            }
+        }
+        for name in &self.rhs_same_row_key_columns {
+            check_key(name)?;
+        }
+        let initialization = self
+            .field_ics
+            .iter()
+            .chain(&self.init_faqs)
+            .map(|(_, rhs)| rhs);
+        for body in initialization {
+            visit_joins(body, Some(ops), &mut instances, &mut check_keys)?;
+        }
+        // Each reached instance body is checked once and can add further calls.
+        let mut next = 0;
+        while let Some((_, instance)) = instances.get_index(next) {
+            let instance = Arc::clone(instance);
+            visit_joins(&instance.body, Some(ops), &mut instances, &mut check_keys)?;
+            next += 1;
+        }
         if factors.is_empty() {
             return Ok(());
         }
@@ -2113,6 +2293,7 @@ impl ArrayCompiled {
         // §11.4.3): its balance, checked before anything is evaluated, and
         // the order of its steps.
         let plan = self.check_initialization(&initial_conditions)?;
+        self.refuse_ic_state_reads()?;
         // What construction resolved, when it resolved it under these
         // parameters ([`FieldIcMemo`]).
         let bits = param_bits(param_vec);
@@ -2164,14 +2345,12 @@ impl ArrayCompiled {
             }
         }
         self.round_initial_state(&mut ic_vec);
-        // The steps read `t` as the start of the run (esm-spec §11.4.2).
-        let mut step_params = resolved_params.clone();
-        step_params.insert("t".to_string(), start.t0);
         // After the overrides, so a body reading a state reads the caller's
         // value, and around them, so the caller's value stands.
         for slot in self.seed_initialization_equations(
             &mut ic_vec,
-            &step_params,
+            &resolved_params,
+            start,
             &overridden,
             Some(&plan),
             None,
@@ -3022,7 +3201,7 @@ impl ArrayCompiled {
         use crate::dependency::{DependencySummaries, Leaf, Reads};
         let defs = self.observed_rules.iter().map(|rule| {
             let var = observed_rule_var(rule);
-            let reads = Reads::of(observed_rule_body(rule));
+            let reads = Reads::of_resolved(observed_rule_body(rule), &self.operators);
             let reads = if matches!(rule, AlgebraicRule::Recurrence { .. }) {
                 reads.without(var)
             } else {
@@ -3766,6 +3945,69 @@ mod fd_jvp_tests {
         let (jv, calls) = apply(&mut jvp, &y, &p, t, &v);
         assert_eq!(calls, 2, "the base is evaluated again");
         assert_eq!(bits(&jv), bits(&uncached(&y, &p, t, &v)));
+    }
+}
+
+#[cfg(all(test, feature = "solve"))]
+mod initializer_reads_tests {
+    use crate::load_string;
+    use crate::simulate_array::ArrayCompiled;
+    use serde_json::json;
+
+    /// An initialization step binds only the fields it reaches: `ic(u)`
+    /// reads the data-fed `F` through the observed `P`, `ic(w)` reads the
+    /// data-fed `G`, and neither binds the other's field.
+    #[test]
+    fn a_step_reads_only_the_fields_it_reaches() {
+        let data = |v: &str| {
+            json!({"type": "parameter", "shape": ["x"], "default": 1.0,
+                   "update": {"kind": "data", "source": "met", "from": {"file_variable": v}}})
+        };
+        let partial = |body| {
+            json!({"op": "faq", "args": [], "output_idx": ["i"], "ranges": {"i": [1, 2]},
+                   "expr": body})
+        };
+        let doc = json!({
+            "esm": "2.6.0", "metadata": {"name": "StepReads"},
+            "index_sets": {"x": {"kind": "interval", "size": 4}},
+            "data_sources": {"met": {"kind": "grid", "source": {"url_template": "file:///m.nc"}}},
+            "models": {"M": {
+                "variables": {
+                    "F": data("F"), "G": data("G"),
+                    "P": {"type": "unknown", "shape": ["x"]},
+                    "u": {"type": "unknown", "shape": ["x"], "default": 0},
+                    "w": {"type": "unknown", "shape": ["x"], "default": 0}
+                },
+                "equations": [
+                    {"lhs": "P", "rhs": {"op": "faq", "args": [], "output_idx": ["i"],
+                        "ranges": {"i": {"from": "x"}},
+                        "expr": {"op": "*", "args": [2, {"op": "index", "args": ["F", "i"]}]}}},
+                    {"lhs": {"op": "ic", "args": ["u"]},
+                     "rhs": partial(json!({"op": "index", "args": ["P", "i"]}))},
+                    {"lhs": {"op": "ic", "args": ["w"]},
+                     "rhs": partial(json!({"op": "index", "args": ["G", "i"]}))},
+                    {"lhs": {"op": "D", "args": ["u"], "wrt": "t"}, "rhs": 0},
+                    {"lhs": {"op": "D", "args": ["w"], "wrt": "t"}, "rhs": 0}
+                ]
+            }}
+        });
+        let file = load_string(&doc.to_string()).expect("loads");
+        let c = ArrayCompiled::from_file(&file).expect("compiles");
+        let named = |n: &str, want: &str| n == want || n.ends_with(&format!(".{want}"));
+        let reads = |target: &str| {
+            let (_, rhs) = c
+                .init_faqs
+                .iter()
+                .find(|(t, _)| named(t, target))
+                .expect("a partial initializer");
+            c.initializer_reads(rhs)
+        };
+        let has =
+            |set: &std::collections::HashSet<String>, want| set.iter().any(|n| named(n, want));
+        let u = reads("u");
+        assert!(has(&u, "P") && has(&u, "F") && !has(&u, "G"), "{u:?}");
+        let w = reads("w");
+        assert!(has(&w, "G") && !has(&w, "F") && !has(&w, "P"), "{w:?}");
     }
 }
 

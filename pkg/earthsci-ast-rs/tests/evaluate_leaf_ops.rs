@@ -173,3 +173,31 @@ fn an_op_with_no_rule_is_refused_by_name() {
 fn pre_returns_argument() {
     assert_eq!(eval(&op("Pre", vec![n(42.0)])), 42.0);
 }
+
+/// The `nary_fold_order` document of the `scalar_operator_semantics` tier
+/// holds the three-operand `-` cases (esm-spec §4.2: the left fold), asserted
+/// at zero tolerance. Its own assertions pass under both compilers here, so a
+/// regression shows up in the crate's suite and not only in the tier run.
+#[test]
+fn nary_fold_order_document_passes_on_both_compilers() {
+    let path = crate::common::repo_fixture(
+        "conformance/scalar_operator_semantics/fixtures/nary_fold_order.esm",
+    );
+    let file = earthsci_ast::load_path(&path).expect("fixture loads");
+    for compiler in [
+        earthsci_ast::Compiler::Interpreter,
+        earthsci_ast::Compiler::Native,
+    ] {
+        let results = earthsci_ast::run_inline_tests_with_options(
+            &file,
+            &earthsci_ast::InlineTestOptions {
+                compiler: Some(compiler),
+                ..Default::default()
+            },
+        );
+        assert!(!results.is_empty(), "{compiler:?}: no assertion results");
+        for r in &results {
+            assert!(r.passed, "{compiler:?}: {}", r.message);
+        }
+    }
+}

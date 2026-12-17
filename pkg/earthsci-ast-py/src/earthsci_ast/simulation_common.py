@@ -18,7 +18,12 @@ from typing import Any
 
 import numpy as np
 
-from .errors import AmbiguousOutputNameError, AmbiguousParameterError, UnknownParameterError
+from .errors import (
+    AmbiguousOutputNameError,
+    AmbiguousParameterError,
+    InlineArrayShapeMismatchError,
+    UnknownParameterError,
+)
 from .numpy_interpreter import _require_real
 from .sympy_bridge import SimulationError
 
@@ -838,12 +843,14 @@ def coerce_inline_array(
     §6.6.2).
 
     ``shape`` is the declared shape resolved to integer extents after
-    metaparameter folding, or ``None`` when the caller could not resolve it (a
-    derived index set that has not materialized) — the value is then accepted as
-    authored. A ragged array, a non-numeric leaf, or a shape mismatch is a
-    LOAD-TIME error, mirroring the ``from_file`` convention of §6.6.5 ("a
-    row-major nested JSON array exactly matching the field's shape.
-    Implementations MUST validate the shape and reject mismatches").
+    metaparameter folding, or ``None`` when the caller could not resolve it yet
+    (a derived index set that has not materialized); the caller then checks the
+    array with :func:`check_inline_array_shape` once the extent is known. A
+    ragged array, a non-numeric leaf, or a shape mismatch is
+    :class:`InlineArrayShapeMismatchError` (``inline_array_shape_mismatch``),
+    mirroring the ``from_file`` convention of §6.6.5 ("a row-major nested JSON
+    array exactly matching the field's shape. Implementations MUST validate the
+    shape and reject mismatches").
 
     ``origin`` names the position for the diagnostic (``"default"``,
     ``"parameter_overrides"``, ``"initial_conditions"``).
@@ -851,23 +858,34 @@ def coerce_inline_array(
     try:
         arr = np.asarray(value, dtype=float)
     except (TypeError, ValueError) as exc:
-        raise SimulationError(
-            f"{origin}[{name}]: inline array data must be a row-major nested JSON "
-            f"array of numbers with equal-length axes (esm-spec §6.3) ({exc})"
+        raise InlineArrayShapeMismatchError(
+            name,
+            f"{origin}: inline array data must be a row-major nested JSON array of "
+            f"numbers with equal-length axes (esm-spec §6.3) ({exc})",
         ) from exc
     if arr.dtype != np.float64 or arr.ndim == 0:
-        raise SimulationError(
-            f"{origin}[{name}]: inline array data must be a row-major nested JSON "
-            f"array of numbers with equal-length axes (esm-spec §6.3)"
+        raise InlineArrayShapeMismatchError(
+            name,
+            f"{origin}: inline array data must be a row-major nested JSON array of "
+            f"numbers with equal-length axes (esm-spec §6.3)",
         )
-    if shape is not None and tuple(arr.shape) != tuple(shape):
-        raise SimulationError(
-            f"{origin}[{name}]: inline array data has shape {tuple(arr.shape)}, which "
-            f"does not match the declared shape {tuple(shape)} (esm-spec §6.6.2 — the "
-            f"array MUST match the variable's declared shape after metaparameter "
-            f"folding)"
-        )
+    if shape is not None:
+        check_inline_array_shape(name, arr, shape, origin=origin)
     return arr
+
+
+def check_inline_array_shape(
+    name: str, arr: np.ndarray, shape: tuple[int, ...], *, origin: str
+) -> None:
+    """Refuse a coerced inline array whose shape is not the declared ``shape``
+    (integer extents) with ``inline_array_shape_mismatch`` (esm-spec §6.3)."""
+    if tuple(arr.shape) != tuple(shape):
+        raise InlineArrayShapeMismatchError(
+            name,
+            f"{origin}: inline array data has shape {tuple(arr.shape)}, which does not "
+            f"match the declared shape {tuple(shape)} (esm-spec §6.6.2 — the array MUST "
+            f"match the variable's declared shape after metaparameter folding)",
+        )
 
 
 def _resolve_override(

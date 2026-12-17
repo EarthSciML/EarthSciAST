@@ -471,7 +471,14 @@ function _substitute_shared(
     e isa OpExpr || return substitute(e, bindings)
     cached = get(memo, e, nothing)
     cached === nothing || return cached
-    r = map_children(x -> _substitute_shared(x, bindings, memo), e)
+    # A loop symbol is shadowed inside its binder, as in `substitute`; the
+    # reduced map gets its own memo, since the memo is keyed under one map.
+    r = if _binds_any(e, bindings)
+        inner = _shadowed_bindings(e, bindings)
+        isempty(inner) ? e : map_children(x -> _substitute_shared(x, inner), e)
+    else
+        map_children(x -> _substitute_shared(x, bindings, memo), e)
+    end
     memo[e] = r
     return r
 end

@@ -72,14 +72,14 @@ fn run_counting(file_json: &Value, filter: Option<&str>) -> (Vec<AssertionResult
     let file = load_string(&file_json.to_string()).expect("document loads");
     let builds = Arc::new(AtomicUsize::new(0));
     // An EMPTY provider set: this document reads no `data_sources`, and the
-    // factory is here to be counted, not to feed anything. It still puts the
-    // runner on the with-providers path, which is the path every real
-    // invocation of `esm test` takes.
+    // factory is here to be counted, not to feed anything. The runner calls
+    // it once per build, whatever it returns.
     let counter = Arc::clone(&builds);
-    let make: Arc<BuildProviderFactory<'static>> = Arc::new(move || {
-        counter.fetch_add(1, Ordering::Relaxed);
-        Ok(Vec::new())
-    });
+    let make: Arc<BuildProviderFactory<'static>> =
+        Arc::new(move |_: &std::collections::HashSet<String>| {
+            counter.fetch_add(1, Ordering::Relaxed);
+            Ok(Vec::new())
+        });
     let results = run_inline_tests_with_options(
         &file,
         &InlineTestOptions {
@@ -376,10 +376,11 @@ fn unfiltered_entry_point_runs_everything() {
     .expect("document loads");
     let builds = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&builds);
-    let make: Arc<BuildProviderFactory<'static>> = Arc::new(move || {
-        counter.fetch_add(1, Ordering::Relaxed);
-        Ok(Vec::new())
-    });
+    let make: Arc<BuildProviderFactory<'static>> =
+        Arc::new(move |_: &std::collections::HashSet<String>| {
+            counter.fetch_add(1, Ordering::Relaxed);
+            Ok(Vec::new())
+        });
     let results = run_inline_tests_with_options(
         &file,
         &InlineTestOptions {

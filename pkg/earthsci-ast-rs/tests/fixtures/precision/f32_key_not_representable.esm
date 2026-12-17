@@ -1,0 +1,92 @@
+{
+  "esm": "2.0.0",
+  "metadata": {
+    "name": "Float32KeyNotRepresentable",
+    "description": "A Float32 document whose equality keys are ten-digit category codes. 2265007010 and 2265007015 are distinct integers that binary32 cannot represent: both round to 2265007104, so narrowing them would make two different codes test equal. The keys inherit the document's binary32, so the document is refused at build with key_precision_insufficient, naming the key, rather than evaluated (esm-spec \u00a711.3.3 P8). Declaring both keys \"Float64\" is the repair."
+  },
+  "domain": {
+    "element_type": "Float32"
+  },
+  "index_sets": {
+    "one": {
+      "kind": "interval",
+      "size": 1
+    }
+  },
+  "models": {
+    "K": {
+      "variables": {
+        "sccA": {
+          "type": "parameter",
+          "units": "1",
+          "default": 2265007010.0,
+          "description": "A ten-digit code binary32 cannot hold."
+        },
+        "sccB": {
+          "type": "parameter",
+          "units": "1",
+          "default": 2265007015.0,
+          "description": "Five codes away; the same binary32 value as sccA."
+        },
+        "codesCollide": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "one"
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": "codesCollide",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "one"
+              }
+            },
+            "expr": {
+              "op": "ifelse",
+              "args": [
+                {
+                  "op": "==",
+                  "args": [
+                    "sccA",
+                    "sccB"
+                  ]
+                },
+                1.0,
+                0.0
+              ]
+            }
+          }
+        }
+      ],
+      "tests": [
+        {
+          "id": "never_evaluated",
+          "description": "Refused at build; were it evaluated in binary32 it would answer 1.",
+          "time_span": {
+            "start": 0.0,
+            "end": 0.0
+          },
+          "assertions": [
+            {
+              "variable": "codesCollide",
+              "time": 0.0,
+              "expected": 0.0,
+              "coords": {
+                "one": 1
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

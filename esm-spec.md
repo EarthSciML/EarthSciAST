@@ -915,37 +915,42 @@ declared version (§4.7).
 | Op | Arity | Example | Meaning |
 |---|---|---|---|
 | `+` | n-ary | `{"op": "+", "args": ["a", "b", "c"]}` | a + b + c |
-| `-` | unary or binary | `{"op": "-", "args": ["a"]}` | −a |
+| `-` | n-ary | `{"op": "-", "args": ["a", "b", "c"]}`, `{"op": "-", "args": ["a"]}` | (a − b) − c; one operand: −a |
 | `*` | n-ary | `{"op": "*", "args": ["k", "A", "B"]}` | k·A·B |
 | `/` | binary | `{"op": "/", "args": ["a", "b"]}` | a / b |
 | `^` | binary | `{"op": "^", "args": ["x", 2]}` | x² |
 | `pow` | binary | `{"op": "pow", "args": ["x", 2]}` | **Deprecated** (below): the word spelling of `^`, rewritten to `^` on load |
 | `neg` | unary | `{"op": "neg", "args": ["a"]}` | **Deprecated** (below): the word spelling of unary `-`, rewritten to `-` on load |
 
-**Order of an n-ary `+` and `*` (normative).** An n-ary `+` or `*` is the left fold
-of the binary operation over `args`, in the order written:
+**Order of an n-ary `+`, `-` and `*` (normative).** An n-ary `+`, `-` or `*` is the
+left fold of the binary operation over `args`, in the order written:
 `{"op": "+", "args": [a₁, a₂, a₃, …, aₙ]}` is `((a₁ + a₂) + a₃) + … + aₙ`, and `*`
-likewise. A one-operand node is its operand. Floating-point addition and
+likewise; `{"op": "-", "args": [a₁, a₂, a₃, …, aₙ]}` is `((a₁ − a₂) − a₃) − … − aₙ`,
+the first operand minus each of the others in turn. A one-operand `+` or `*` is its
+operand; a one-operand `-` is negation, not a fold. Floating-point addition and
 multiplication are not associative, so the order is part of the value: with
 `a = 1e16`, `b = -1e16`, `c = 1`, `+(a, b, c)` is `1` while `+(a, c, b)`, `+(b, c, a)`
-and `a + (b + c)` are all `0`. Every executing binding — its interpreter and its native
+and `a + (b + c)` are all `0`; and `-(a, a, c)` is `-1` while `-(a, c, a)` is `0`
+(`1e16 − 1` rounds back to `1e16`). Every executing binding — its interpreter and its native
 compiled path alike — MUST reach the bits of this fold. It may get there however it
 likes (one loop over `args`, a chain of statements that each add the next run of
 terms to an accumulator), but it MUST NOT seed the fold with an identity (`0 + a₁`
 is `+0.0` when `a₁` is `-0.0`), sum pairwise, in blocks, in parallel or in a sorted
 order, or contract a product and a sum into a fused multiply-add the fold does not
 perform. Nesting is association: `+(+(a, b), c)` and `+(a, b, c)` are one
-computation, but `+(a, +(b, c))` is another. A producer that writes a long sum
+computation, as are `-(-(a, b), c)` and `-(a, b, c)`, but `+(a, +(b, c))` and
+`-(a, -(b, c))` are others. A producer that writes a long sum
 therefore writes it as one flat node in the order it wants, never as a deep nest of
 two-operand nodes, which pins nothing more and makes the document as deep as the
 sum is long.
 
 The same rule binds every transform whose output is evaluated: loading, flattening,
 template expansion, discretization, simplification, common-subexpression sharing and
-compilation. Such a transform MUST NOT reorder or regroup the operands of a `+` or
-`*`, and MUST NOT share one computed value between two subexpressions unless they are
+compilation. Such a transform MUST NOT reorder or regroup the operands of a `+`, `-`
+or `*`, and MUST NOT share one computed value between two subexpressions unless they are
 the same tree as written. It MAY merge a FIRST operand of the same op into its parent
-(`+(+(a, b), c)` → `+(a, b, c)`), which is the same fold, and it MAY replace a leading
+(`+(+(a, b), c)` → `+(a, b, c)`, and `-(-(a, b), c)` → `-(a, b, c)` when the inner `-`
+has two or more operands), which is the same fold, and it MAY replace a leading
 run of numeric literals by their fold, computed as the evaluator would. It MUST NOT
 combine literals the fold does not combine first: `+(x, 1e16, 1)` is not
 `+(x, 1e16)` (at `x = -1e16` the first is `1`, the second `0`). Dropping a literal `0`
@@ -1072,7 +1077,7 @@ by structural recursion, and by nothing else:
 | a name carrying a defining equation `y ~ g` (an **observed** or algebraic unknown) | the resolution of `g` — the **chain rule**, applied by substituting the definition |
 | a name that does not vary with `t` (a **parameter**) | `0` |
 | a numeric **literal** | `0` |
-| `+`, unary and binary `-`, n-ary `*`, binary `/` | the operands' resolutions combined by the sum, product and quotient rules |
+| n-ary `+`, unary and n-ary `-`, n-ary `*`, binary `/` | the operands' resolutions combined by the sum, product and quotient rules |
 | anything else | **nothing** — see the refusal rule below |
 
 Two consequences are worth stating. Resolution **recurses**: a tendency may itself name another
@@ -1722,6 +1727,44 @@ not bound it: a self-read resolves only against cells the sweep has already
 published, so an ill-founded read cannot return a number — it faults (point 5
 below).
 
+**The coefficient walk (normative).** "Provably 1" is decided by one syntactic
+procedure, and every validator and every evaluator MUST decide it by exactly this
+procedure, neither a stronger nor a weaker one. The index argument is
+first put in its canonical form (`docs/content/rfcs/discretization.md` §5.4: nested
+`+` and `*` flattened, a literal `0` addend and a literal `1` factor dropped, a
+product with a literal `0` factor replaced by `0`, a double negation collapsed and a
+negated literal folded; a `-` of three or more operands is kept as written). An index
+argument whose canonical form is refused (a non-finite literal, `0/0`) is not affine.
+The walk then gives every node of the canonical form a **coefficient**, the integer
+multiple of the frame symbol `k_d` it carries, and integer **bounds** for the rest,
+which may be unknown:
+
+- an integer literal `n`, or a float literal with the integral value `n`: coefficient
+  0, bounds `[n, n]`;
+- `k_d` itself: coefficient 1, bounds `[0, 0]`;
+- any other bare name: coefficient 0, and the bounds of its range when it is an index
+  symbol in scope whose range the checker resolves to integers, else unknown (a
+  parameter's bounds are always unknown);
+- `+` over any number of operands: the sum of the operands' coefficients and of
+  their bounds;
+- `-` over one operand: the operand's coefficient and bounds negated; `-` over two or
+  more: the first operand minus each of the others, coefficients and bounds alike;
+- `*` over any number of operands, when every operand but at most one is **pinned**
+  (coefficient 0, bounds `[v, v]`): the remaining operand, or the literal `1` when
+  every operand is pinned, scaled by the product of the pinned values;
+- anything else (another op, a product with two operands that are not pinned, a
+  non-integral literal) is **not affine**. So is any coefficient or bound outside the
+  signed 64-bit integer range.
+
+The read's index argument has coefficient 1 exactly when the walk reaches its root
+with coefficient 1, and the bounds of `lag` in the table above are then the root's
+bounds negated. Hence `1·k`, `(k + k) − k`, `+(k, −1, 0)`, `−(−(k))` and `−(k, 1, 0)`
+all carry `k` with coefficient 1, while `p·k` with `p` a parameter (whatever its
+value), `−k` and `2·k` do not. The canonical form is only the input of the walk:
+the read itself is evaluated as written (§4.2). `tests/valid/recurrence_index_canonical_forms.esm`
+pins the admitted spellings, and `tests/conformance/recurrence/rejections.json`
+(`scaled_by_parameter`, `negated_frame_symbol`) the refused ones.
+
 That asymmetry is what keeps a binding's validator and its evaluator from
 disagreeing. A validator sees `ranges` before they are resolved against the
 `index_sets` registry and so proves strictly less than the evaluator does; a
@@ -1830,7 +1873,7 @@ error, not a boundary case, and every binding MUST reject it:
 | Situation | Code |
 |---|---|
 | A self-read provably at the same cell or a later one on its axis (`k`, `k+c`) | `recurrence_not_wellfounded` |
-| An index argument not affine in its frame symbol with coefficient 1 (a bare constant, `2·k`, another axis's symbol) | `recurrence_not_wellfounded` |
+| An index argument not affine in its frame symbol with coefficient 1 by the coefficient walk (a bare constant, `2·k`, `−k`, `p·k` with `p` a parameter, another axis's symbol) | `recurrence_not_wellfounded` |
 | Self-reads on two different axes, or two self-reads that disagree on the axis | `recurrence_not_wellfounded` |
 | A non-identity index at a non-recurrence axis (`index(V, k−1, j+1)`) | `recurrence_not_wellfounded` |
 | Bare `V` (not through `index`) anywhere in `V`'s own RHS | `recurrence_not_wellfounded` |
@@ -2302,7 +2345,9 @@ registry entry is visible to, and usable by, every model in the document.
 Therefore `from_faq` MUST be resolved against the expression nodes of the
 **whole document**, not of one model, and an expression-node `id` MUST be unique
 across the document rather than merely within its model. A duplicate `id`
-anywhere in a document is a load-time error; a `from_faq` naming no node in the
+anywhere in a document is the load-time error `duplicate_node_id`, reported at
+the pointer of every node that carries the duplicated `id` (so no traversal order
+decides which occurrence is the duplicate); a `from_faq` naming no node in the
 document is `unknown_faq_node`.
 
 This is a phase-6 correction. Every binding previously resolved `from_faq`
@@ -3384,9 +3429,19 @@ Optional arrayed-variable fields:
 
 Each axis of the nesting is one axis of `shape`, outermost first, so
 `data[i][j]` is the element at `(i, j)`. The array MUST match the declared
-`shape` after metaparameter folding; a wrong extent, a wrong rank, or a ragged
-array (sibling axes of different lengths) is a **load-time error**, the same
-convention `from_file` reference data follows (§6.6.5 convention 3). A
+`shape` after metaparameter folding: every array at nesting depth `k` (the
+value itself is at depth 0) holds exactly as many entries as axis `k + 1` has
+extent, and every entry at depth `rank(shape)` is a number. A wrong extent, a wrong rank, or a ragged array (sibling axes of
+different lengths) is the structural diagnostic `inline_array_shape_mismatch`,
+reported at the offending value (here the `default`), the same convention
+`from_file` reference data follows (§6.6.5 convention 3). The array is never
+truncated, padded, or broadcast to fit. **When it is decided:** `validate()`
+MUST report it whenever every axis of the declared shape has a **load-time
+extent**, which is an `interval` set whose `size` is an integer after the
+§9.7.6 close and is not sized by a metaparameter that a data source's `extent`
+binds (§8.9.4), or a `categorical` set (its member count). Any other axis — a
+`derived` or `ragged` set, or an `extent`-sized interval — has its extent only
+at build, and the build MUST then refuse the mismatch with the same code. A
 **scalar** on a shaped variable keeps its broadcast meaning — the one value
 applies to every element — so nothing about existing documents changes.
 
@@ -3494,7 +3549,11 @@ Likewise, an index symbol is local to the `faq` that binds it (§4.3). A string
 subscript of an `index` on an equation's left-hand side that names no declared
 variable or metaparameter MUST be bound by a `faq` enclosing it on that
 left-hand side, or — for the bare-index definition `index(V, k) ~ faq{k}(…)` —
-by the right-hand side's `faq` `output_idx`. A free one (`index(D(u), i) ~ …`
+by the right-hand side's `faq` `output_idx`. That `output_idx` binds its
+symbols wherever they occur in the left-hand side's subscripts, inside an
+expression subscript too: the `k` of `w[k+1] ~ faq{k}(…)` is bound, so such a
+document is valid and its build refuses it with
+`indexed_definition_unsupported_form` (below). A free one (`index(D(u), i) ~ …`
 with no `faq` binding `i`) makes the document invalid, with the structural
 diagnostic `unbound_index_symbol`; the pointwise form is written with an
 explicit `faq` on both sides.
@@ -3862,7 +3921,7 @@ An assembly that needs an assertion about the **coupled** system declares that t
 | `operator_imports` | | Ordered `TemplateImport[]` (§9.7.2 shape) registered into the enclosing component's definition scope **for this run only** — the discretization under which this test runs (§6.6.6, §9.7.10). |
 | `assertions` | ✓ | Array of scalar checks; must contain at least one. |
 
-**Shaped values.** An `initial_conditions` or `parameter_overrides` value is a **number**, or — for a variable whose `shape` is non-empty — a **row-major nested JSON array** carrying the whole field. The array MUST match the variable's declared `shape` after metaparameter folding, and a mismatch (a wrong extent, a wrong rank, a ragged array) is a **load-time error**; this is the same convention `from_file` reference data already follows (§6.6.5 convention 3). A **scalar** on a shaped variable keeps its broadcast meaning: the one value applies to every element. A validator refuses inline array data on an override targeting a variable without a non-empty `shape` with `array_override_without_shape`. The same union applies to a shaped variable's declared `default` (§6.3). A scalar override of a shaped variable is therefore a value of that variable's full shape, and MUST be honoured on whatever channel the binding uses for that shape (§6.3) — never silently dropped because the scalar override channel has no room for a field.
+**Shaped values.** An `initial_conditions` or `parameter_overrides` value is a **number**, or — for a variable whose `shape` is non-empty — a **row-major nested JSON array** carrying the whole field. The array MUST match the variable's declared `shape` after metaparameter folding, and a mismatch (a wrong extent, a wrong rank, a ragged array) is `inline_array_shape_mismatch`, reported at the override key (`…/tests/i/parameter_overrides/<key>` or `…/tests/i/initial_conditions/<key>`) and decided when §6.3 decides it for a `default`: by `validate()` when every axis of the target's shape has a load-time extent, and otherwise by the build, with the same code. This is the same convention `from_file` reference data already follows (§6.6.5 convention 3). A **scalar** on a shaped variable keeps its broadcast meaning: the one value applies to every element. A validator refuses inline array data on an override targeting a variable without a non-empty `shape` with `array_override_without_shape`. The same union applies to a shaped variable's declared `default` (§6.3). A scalar override of a shaped variable is therefore a value of that variable's full shape, and MUST be honoured on whatever channel the binding uses for that shape (§6.3) — never silently dropped because the scalar override channel has no room for a field.
 
 This is what lets a column-physics test supply its inputs. The inputs of such a component *are* columns — θ, q_v, u, v, p, dz, K profiles — and the instantaneous-derivative test shape (observed tendencies asserted at `time: 0`) needs them as `parameter_overrides` / `initial_conditions` of one shared model, per regime, not as one generated document per regime.
 
@@ -4002,7 +4061,7 @@ The check applies to a target the asserting component declares by a bare name: a
 
 `coords` keys MUST match the spatial index-set names the field is shaped over. Three conventions, established by the cross-binding parity implementations, are **pinned** (determinism requires one answer; conforming runtimes MUST implement exactly these):
 
-1. **`coords` are index-space positions.** `coords` values are positions in **index space** — 1-based, fractional allowed — along the named interval index sets, not physical coordinates. Sampling picks the **nearest grid index**, with exact half-way ties rounding **down** toward the lower index: `idx = ceil(c − 1/2)`. The resolved index MUST lie in `1..size`. (A plot's `pinned_coords` is the opposite: a **physical** coordinate, snapped by the same tie rule — §6.7.4.) `coords` may pin a strict subset of dimensions only when every remaining dimension resolves to a single sample (e.g., a 1-D component with a single dimension); otherwise the assertion is ill-defined and validators MUST reject.
+1. **`coords` are index-space positions.** `coords` values are positions in **index space** — 1-based, fractional allowed — along the named interval index sets, not physical coordinates. Sampling picks the **nearest grid index**, with exact half-way ties rounding **down** toward the lower index: `idx = ceil(c − 1/2)`. The resolved index MUST lie in `1..size`. (A plot's `pinned_coords` is the opposite: a **physical** coordinate, snapped by the same tie rule — §6.7.4.) `coords` may pin a strict subset of dimensions only when every remaining dimension resolves to a single sample (e.g., a field over `[x, y]` with `size(y) = 1` asserted with `{"x": 3}`); otherwise the assertion is ill-defined. All three requirements of this convention — every `coords` key is an index set of the field's `shape` (the requirement above the list), every resolved index lies in `1..size`, and every unpinned axis has extent 1 — are one diagnostic, `assertion_coords_invalid`, reported at the assertion's pointer (`…/tests/i/assertions/j`) for a target the `assertion_rank_mismatch` rule above checks (a variable the asserting component declares by a bare name). `validate()` MUST report an unknown key always, and an out-of-range index or an unpinned axis whenever that axis has a load-time extent (§6.3); for an axis whose extent is known only at build, the inline-test runner MUST refuse the assertion with the same code (no actual, and the assertion does not pass).
 
 2. **`integral` measure.** `integral` is the uniform-cell Riemann sum under a **unit total domain measure per axis** — i.e. `Σ field / N_cells`, identical to `mean` over interval index sets. (These reduce over **space**. An analysis's `mean` and `integral` reduce over **time**, and there `integral` is not normalized, so `mean = integral / (end − start)` — §6.7.4. Neither convention should be made to look like the other.) Authors asserting over non-unit physical domains scale the expected value accordingly until the format grows a measure concept. This is exactly the measure convention under which the relative-L2 reduction is measure-free: the per-cell measure cancels between numerator and denominator.
 
@@ -4037,7 +4096,7 @@ The dimension names share that one scope with everything else in it, so a name M
 - the resolved **scalar parameters**, under their flattened names, their owner-relative spellings and their unambiguous dotted-suffix aliases (the scope the paragraph above defines); and
 - the build-time **array** names — a materialized state-free array observed, an inline `const` array, a shaped parameter's inline column, a provider- or loader-injected input field — likewise under their flattened names and their unambiguous bare aliases.
 
-The array half is not decorative. A binding that puts build arrays in scope by name and checks only the parameter half silently rebinds an array named after a shape index set (an array `lev` over the index set `lev`) to the cell index, which is precisely the failure the parameter clause exists to prevent; and a binding that checked a *smaller* scope than the one it evaluates in would accept documents its siblings reject. Which names a build carries in each half is an implementation matter; that the clash is checked against **all** of them is not. See CONFORMANCE_SPEC §5.30.
+The array half is not decorative. A binding that puts build arrays in scope by name and checks only the parameter half silently rebinds an array named after a shape index set (an array `lev` over the index set `lev`) to the cell index, which is precisely the failure the parameter clause exists to prevent; and a binding that checked a *smaller* scope than the one it evaluates in would accept documents its siblings reject. The list is **normative**: the clash scope is exactly the parameters under the three spellings plus every variable of the four array kinds, whether or not a given binding's evaluator happens to read that kind by name, so the verdict depends on the document and its call-site inputs alone. Where a binding keeps each name is an implementation matter. See CONFORMANCE_SPEC §5.30.
 
 Worked example — 1-D heat equation `u_t = α u_xx` on `x ∈ [0, 1]` with `u(x,0) = sin(π x)` and zero-Dirichlet BCs has analytic solution `u(x,t) = exp(−α π² t) · sin(π x)`. The corresponding L2-error assertion is:
 
@@ -4643,6 +4702,16 @@ for a source whose `esio_format` is present. A binding MAY infer a reader
 for a source without one (Python infers `netcdf` from a `.nc` URL); a
 document meant to run in every binding declares it.
 
+A source is asked to be built when the caller names it in `loaders`, or, when
+the caller names no loaders, when a parameter of the document reads it (§8.5); a
+source no parameter reads has nothing to provide and is passed over unless
+named. The refusal is the build error `data_source_reader_unresolved`. Such a
+source is never skipped: its consumers would then run on their `default`
+(§6.3), which a consumer cannot tell from data, the reason §8.2.1 stops a read
+that fails. A caller that means to leave a source unread names the sources it
+does read in `loaders`; the consumers of the others are then parameters nothing
+bound (§9.6.6 `data_source_unbound`).
+
 ### 8.2 `source` — file discovery
 
 ```
@@ -4689,7 +4758,7 @@ The resolved form is what the document carries after load, so it is what `emit` 
 
 The same diagnostic, `data_source_url_unresolved`, is raised when a resolved filesystem path contains a `?` or a `#`, which would silently change the meaning of the URL the path is spliced into. Percent-encoding of the path is otherwise not performed.
 
-A source whose location cannot be resolved MUST fail with this diagnostic. It MUST NOT be skipped, and it MUST NOT be allowed to deliver an empty read or a consuming parameter's `default`, which a consumer cannot distinguish from real data.
+A source whose location cannot be resolved by the rules above MUST fail at load with this diagnostic. A resolved location whose file is absent or unreadable when the source is read is a read failure, reported by the ingest layer, not this diagnostic. Either failure MUST stop the read: it MUST NOT be skipped, and it MUST NOT deliver an empty read or a consuming parameter's `default`, which a consumer cannot distinguish from real data.
 
 ### 8.3 `temporal` — coverage and records
 
@@ -5977,8 +6046,10 @@ Bindings MUST emit the following stable diagnostic codes (cross-language uniform
 | `subsystem_index_set_rename_unsupported_mount_form` | A mount edge carries `index_set_rename` at a mount form this binding cannot apply it at (§4.7 "Mount-edge index-set renaming", "Where it applies"). Refusing is REQUIRED: mounting the leaf under its pre-rename axis names would be silently wrong. |
 | `url_substitution_unknown_name` | A mount edge's `url_substitutions` key names no bare `{name}` placeholder of any `url_template` or `mirrors` entry of the referenced document's `data_sources` (§4.7 "Binding a data source's location at the mount"). |
 | `data_source_merge_conflict` | Two mounts contribute the same `data_sources` name to one mounting document with entries that are not identical after `url_substitutions` and §8.2.1 resolution, and the mounting document does not declare that name itself (§4.7 "A mounted document's data sources"). The message names the source and both edges. |
+| `data_source_reader_unresolved` | At provider construction from the document (`providers_from_document`, §8.1.1): a source the call builds, one the caller named in `loaders` or, when it named none, one a parameter reads, declares no `metadata.esio_format`, and the binding cannot otherwise determine its reader. The message names the source. Never answered by skipping the source, which would leave its consumers on their `default`. Raised by the bindings that build providers (Julia, Python, Rust); Go and TypeScript register it. |
 | `precision_choice_conflict` | An external working precision request mixes precisions within an operator or equation or has no eligible variable to affect (§11.3.3 P4). |
 | `key_precision_unspecified` | An unspecified variable is used directly as an equality or join key (§11.3.3 P8). Refuse a binary32 evaluation request and warn during validation. |
+| `key_precision_insufficient` | A binary32 variable whose value reaches an equality or join key (an `==`/`!=` operand, through arithmetic included, or a `join.on` column) holds a build-time value binary32 cannot represent exactly (§11.3.3 P8). Refused at build, naming the variable and the value. |
 | `tolerance_below_working_precision` | The resolved relative tolerance is below 2⁻²² for a Float32 state (§11.3.2), or for binary32 state storage chosen by an external consumer (§11.3.3 P7). The diagnostic identifies the source of the tolerance; for an external choice it also names the request. |
 | `element_type_uncarried` | A declared working precision reaches a construct that cannot carry it (§4.7 "Working precision crosses a mount", §11.3.1). At load: a mounted document whose `domain.element_type` must be written onto its component (it differs from the mounting document's effective precision) where the component is, or carries, a reaction system, whose species and parameters have no per-variable `element_type`. At build: an evaluator that cannot carry a declared `element_type` at some construct. MUST name the edge or construct. Refusing is REQUIRED: evaluating the construct in another precision is the silent change of precision §11.3.1 forbids. |
 | `mount_form_unsupported` | A §4.7 `{ref}` mount appears at a mount form this binding does not implement — no current binding leaves a §4.7 mount form unimplemented, so none raises it today (§4.7 "Two mount forms, one mechanism"). Refusing is REQUIRED, at the entry's pointer (for example `/reaction_systems/<k>`): loading the entry as an empty or unresolved component would be silently wrong. Distinct from `subsystem_index_set_rename_unsupported_mount_form`, which refuses one field at a form the binding does mount. |
@@ -5997,6 +6068,7 @@ Bindings MUST emit the following stable diagnostic codes (cross-language uniform
 | `makearray_region_inverted` | A `makearray` region bound pair on the expanded, metaparameter-folded form has `stop < start − 1` (§4.3.2). The empty spelling `stop == start − 1` is legal and contributes no elements; anything further inverted is rejected — typically a §9.6.8 interior region instantiated below the scheme’s minimum extent. Bounds still carrying open metaparameter expressions — a library body on a §9.6.4-rule-5 generic load — are not checked until they fold at a binding site (§4.3.2). |
 | `invalid_broadcast_fn` | A `broadcast` node's `fn` is absent, does not name a scalar operator, or is applied to an argument count that operator's §4.2 arity does not admit (§4.3.4). `broadcast` is the one op whose OPERATOR is carried as data, so no `op`-keyed check reaches it, and an unchecked `fn` is discarded silently rather than failing. Loading MUST fail. |
 | `ragged_values_not_gathered` | A `faq` that is not a value-invention node ranges over a `kind: "ragged"` index set, but its body (`expr` / `filter`) never reads that set's `values` array (§4.3.1 "Ragged ranges"). The range binds the position `k ∈ 1..offsets[parent]`, not a member, so the body reads positions where members were meant. Reported by `validate()` in every binding at the containing expression field. Not decided for a body holding an `apply_operator` reference, nor for a set the document does not declare. |
+| `duplicate_node_id` | Two or more expression nodes in one document carry the same `id` (§4.7: `id` is unique per document, because `from_faq` resolves at document scope). A load-time error reported by `validate()` in every binding at the pointer of every node carrying the duplicated `id`, with the `id` in the details. Fixture: `tests/invalid/duplicate_node_id.esm`. |
 | `faq_bare_array_operand` | A `faq`'s `expr` or `filter` reads a variable declared with a non-empty `shape` by bare name in an elementwise position (§4.3.1 "Shaped variables inside a `faq` are read through `index`"). The node names its axes by its range symbols, so the read must be `index(v, i, …)`. Reported by `validate()` in every binding at the containing expression field, on the authored equations of every model and inline subsystem, where a definition application is opaque; refused at build by every evaluating binding on the flattened, definition-expanded system after the §9.6.11 elementwise lift, against declared and inferred shapes. A loop symbol of the node or an enclosing node shadows the declaration; an observed or recurrence definition's own variable is left to `recurrence_not_wellfounded` / `observed_cycle`, a derivative's is not. |
 | `operator_constraint_unknown_index_set` | A `where` `shape` constraint (§9.6.1) names an index set the consuming document's merged `index_sets` registry (§9.7.5) does not declare. Raised at rule registration in the consuming component — a loud typo failure, mirroring `operator_import_unknown_name`. A constrained rule that merely never fires is NOT an error. |
 
@@ -6414,9 +6486,9 @@ A top-level `metaparameters` object declares document-scoped named integers:
 
 1. **Import edge** — `operator_imports[k].bindings` closes the named metaparameters of the imported document; the imported subtree is instantiated with those values before its definitions and index sets enter the importer's scope. A binding value is a metaparameter expression (above); because the importer's own metaparameters are not yet closed at edge time (innermost-first, "Ordering within load" below), a value carrying open importer names is substituted **symbolically** into the child and **folds when the importing document closes** — the same deferred fold that leaves an open index-set size symbolic until its binding site.
 2. **Re-export** — metaparameters left unbound at an edge are inherited into the importing document's own metaparameter scope (deep-equal declarations dedupe; conflicts are `operator_import_name_conflict`), so binding once at the top of a chain reaches the grid file at the bottom.
-3. **Subsystem edge** — a §4.7 `{"ref": …}` reference MAY carry the same `bindings` field, closing the referenced document's metaparameters (e.g. a convergence wrapper instantiating a problem file at a given size, or a regridder deriving `NTGT` from the mount's `NX`/`NY`). A subsystem ref is resolved as a **complete document at the mount**, so — unlike an import edge — its binding VALUES cannot be carried symbolically: each folds **immediately** against the mounting document's already-closed metaparameter environment (the mounting document closes its own metaparameters before its refs resolve, "Ordering within load"). Consequently a subsystem-edge binding value's free names MUST already be closed in the mounting scope. What that edge close makes concrete is every structural site the leaf can close — i.e. every name the leaf DECLARES or re-exports, closed by this edge's `bindings`, then the loader-API backfill, then the leaf's own defaults. A structural site naming something the leaf has no way to bind is **not** an error at the edge: it stays symbolic and is closed by the mounting document, which is site 5's re-export rule applied to the site rather than to the name (§4.7 "Index-set merge").
+3. **Subsystem edge** — a §4.7 `{"ref": …}` reference MAY carry the same `bindings` field, closing the referenced document's metaparameters (e.g. a convergence wrapper instantiating a problem file at a given size, or a regridder deriving `NTGT` from the mount's `NX`/`NY`). A subsystem ref is resolved as a **complete document at the mount**, so — unlike an import edge — its binding VALUES cannot be carried symbolically: each folds **immediately** against the mounting document's already-closed metaparameter environment (the mounting document closes its own metaparameters before its refs resolve, "Ordering within load"). Consequently a subsystem-edge binding value's free names MUST already be closed in the mounting scope. What that edge close makes concrete is every structural site the leaf can close — i.e. every name the leaf DECLARES or re-exports, closed by this edge's `bindings`, then the loader-API backfill, then the leaf's own defaults; a name the leaf declares that is still open after all three is `metaparameter_unbound`, raised at this edge, since nothing upstream may close it. A structural site naming something the leaf has no way to bind is **not** an error at the edge: it stays symbolic and is closed by the mounting document, which is site 5's re-export rule applied to the site rather than to the name (§4.7 "Index-set merge").
 4. **Loader API** — hosts MAY bind, at load, a metaparameter the root document declares or re-exports, **or one declared by a document the root MOUNTS** (§4.7, at either mount form, transitively through the mount DAG). The second case is what a discovered `extent` (§8.9.4) needs: the axis and the metaparameter sizing it belong to the leaf that owns the logic, while the `data_sources` entry belongs to the assembly that owns the data, and those are routinely different files. A name of this second kind is CONSUMED at the root — it closes nothing in the root's own scope, because the mount edge forwards it into the leaf's close (site 3) for the names the leaf declares. Requiring the root to RESTATE such a name instead would make every assembly carry a second, identical `metaparameters` block that configures nothing.
-5. **Defaults, last** — at the **root document's** metaparameter close, after API bindings, a still-open metaparameter takes its `default`; one with no default is `metaparameter_unbound`. An edge binding need not be total: a metaparameter an edge (site 1 or site 3) leaves unbound is not an error at that edge — it re-exports upward by site 2 and is closed at some enclosing document's close, by the loader API, or here. **This site does not run on the §9.6.4-rule-5 *generic load*** — an operator-library file (§9.7.1) loaded as the root with no loader-API bindings — where the metaparameters stay open by design and an open one is not `metaparameter_unbound`, whether or not it declares a `default`. A library MAY therefore declare a metaparameter with **no** `default`: it loads and round-trips standalone with the name still open, and is closed by whoever imports it (or by an importer further up the chain, site 2). Only if it is still open at a *non-library* root document's close is it `metaparameter_unbound`.
+5. **Defaults, last** — at the **root document's** metaparameter close, after API bindings, a still-open metaparameter takes its `default`; one with no default is `metaparameter_unbound`. An edge binding need not be total: a metaparameter an edge (site 1) leaves unbound is not an error at that edge — it re-exports upward by site 2 and is closed at some enclosing document's close, by the loader API, or here. **This site does not run on the §9.6.4-rule-5 *generic load*** — an operator-library file (§9.7.1) loaded as the root with no loader-API bindings — where the metaparameters stay open by design and an open one is not `metaparameter_unbound`, whether or not it declares a `default`. A library MAY therefore declare a metaparameter with **no** `default`: it loads and round-trips standalone with the name still open, and is closed by whoever imports it (or by an importer further up the chain, site 2). Only if it is still open at a *non-library* root document's close is it `metaparameter_unbound`.
 
 **Binding an unknown name is an error.** At every binding site that names metaparameters — an import edge's `bindings` (site 1), a subsystem edge's `bindings` (site 3), or the loader API (site 4) — naming a metaparameter the target document neither declares nor re-exports raises `operator_import_unknown_name` (§9.6.6). At the loader API the target's declared set includes the names its mounted documents declare, per site 4 above; everywhere else it is the target document's own. The widening is exactly that, and no more: a name NO document in the assembly declares is still refused. The same diagnostic covers a binding VALUE whose metaparameter expression references a **free name absent from the importing document's scope** (a mount-edge typo): the failure is reported at the edge that authored the expression, not deferred to a downstream size mismatch. Bindings never invent metaparameters; a typo fails loudly instead of silently binding nothing.
 
@@ -6817,7 +6889,7 @@ For `variable_map` coupling entries, `transform` specifies how the source variab
 
 Every `variable_map` transform performs a **replacement**: the target is bound to the source, optionally scaled by `factor`. `factor` is a scaling coefficient valid only on the scaling transforms (`additive`, `multiplicative`, `conversion_factor`); a `factor` on `param_to_var` or `identity` — which have nothing to scale — or alongside an Expression transform — which spells its own arithmetic — is rejected at load. The three scaling transforms are equivalent in effect for a `variable_map` and differ only in documented intent. Genuine additive/multiplicative **term composition** (adding a source/sink term, or multiplying a tendency in place) is a `couple`/ConnectorSystem concern (§10.3), not a `variable_map`.
 
-**Expression-transform evaluation contract.** When `transform` is an Expression — always an **operator node** (the degenerate bare-reference and literal Expression spellings are not admissible in this slot: bare replacement is what the named transforms already provide, and the string space is reserved for their names) — the entry binds the target to a **derived value**: flattening (§10.7) removes the `to` parameter and introduces in its place a derived (observed) variable — same name, units, and shape — whose defining expression is the transform, so every reference to the target evaluates the expression's value exactly as an authored observed would. The expression's free variables follow the connector-equation convention (§10.3, §4.6): every variable reference MUST be a fully-scoped reference (`System.var`) resolvable in the flattened coupled system. The expression MUST reference the entry's `from` variable — it is the data-flow edge the entry declares — and MAY reference any other variable, parameter, or observed in scope of the flattened system (this is what the §8.6 regridding form relies on: the receiving component's build-once overlap weights, normalization row-sums, and sliver tolerance appear alongside the source field). The expression's value must be shaped like the target (its units are the target's declared units; validators MAY check consistency as for `identity`). Definition invocations (`apply_operator`) are legal anywhere in the transform: they resolve at load, before validation and flattening, against the definition registry of the component that owns the `to` target — the receiving component — which is where a regridding library import (§9.7) naturally lives. The receiving component's rules rewrite the transform as they rewrite its own expression positions (§9.6.3; a firing writes a reference, constraint 7), and §9.6.4 rule 3 rewrites the bodies the transform's references reach. The references stay references — at load, at emit and at flatten — and denote their expansion (§9.6.4 rule 2); only an explicit expansion utility expands them. They are the receiving component's references: its emitted `operators` block materializes the definitions they name exactly as it does for its own (§9.6.4 rule 5), and flattening scopes and renames them in lockstep with that component's registry entries (§9.6.4 rule 7) — on a registry collision a transform's reference follows the receiving component's `<ComponentPath>.<name>` rename — so the observed that replaces the `to` parameter is defined by an expression carrying the references, like any other equation of the flattened system. **One carve-out for coupling-library edges (§10.9).** When a `variable_map` edge arrives via a `coupling_import` expansion (§10.10) rather than being authored inline, its `to` owner is a role and is not known until binding, so its transform cannot resolve at load. For such an edge, resolution is deferred to the flatten-time expansion step (§10.10, `esm-libraries-spec.md` §4.7.5): immediately after role substitution, the transform's references resolve against the *bound* `to` owner's registry and stay references, owned by that component exactly as an inline edge's are. Because this is *after* the §9.6.3 fixpoint, no rule rewrites a library edge's transform, so the definitions it references MUST already be lowered (a regridding `faq`/`index` carries no rewrite-target operator); a transform whose references reach a definition that would introduce `grad` / `div` / `partial` is rejected with `coupling_library_illegal_payload`.
+**Expression-transform evaluation contract.** When `transform` is an Expression — always an **operator node** (the degenerate bare-reference and literal Expression spellings are not admissible in this slot: bare replacement is what the named transforms already provide, and the string space is reserved for their names) — the entry binds the target to a **derived value**: flattening (§10.7) removes the `to` parameter and introduces in its place a derived (observed) variable — same name, units, and shape — whose defining expression is the transform, so every reference to the target evaluates the expression's value exactly as an authored observed would. The expression's free variables follow the connector-equation convention (§10.3, §4.6): every variable reference MUST be a fully-scoped reference (`System.var`) resolvable in the flattened coupled system, with two exemptions that are never namespaced — a loop symbol the transform itself binds (§4.3 "Shadowing") and the independent variable (`domain.independent_variable`, reserved by §4.9.1.1), so `Src.F * sin(t)` is a valid transform. Any other bare name is `undefined_variable` at the transform's pointer (`/coupling/<i>/transform`): `validate()` reports it for an authored entry, and flattening refuses with the same code, which also covers an entry a `coupling_import` expands. The expression MUST reference the entry's `from` variable — it is the data-flow edge the entry declares — in the reference-preserving tree, where an `apply_operator`'s `bindings` values count as part of the expression (they are expressions of the call site, §9.6.3); otherwise flattening fails with `variable_map_transform_missing_from`. It MAY reference any other variable, parameter, or observed in scope of the flattened system (this is what the §8.6 regridding form relies on: the receiving component's build-once overlap weights, normalization row-sums, and sliver tolerance appear alongside the source field). The expression's value must be shaped like the target (its units are the target's declared units; validators MAY check consistency as for `identity`). Definition invocations (`apply_operator`) are legal anywhere in the transform: they resolve at load, before validation and flattening, against the definition registry of the component that owns the `to` target — the receiving component — which is where a regridding library import (§9.7) naturally lives. The receiving component's rules rewrite the transform as they rewrite its own expression positions (§9.6.3; a firing writes a reference, constraint 7), and §9.6.4 rule 3 rewrites the bodies the transform's references reach. The references stay references — at load, at emit and at flatten — and denote their expansion (§9.6.4 rule 2); only an explicit expansion utility expands them. They are the receiving component's references: its emitted `operators` block materializes the definitions they name exactly as it does for its own (§9.6.4 rule 5), and flattening scopes and renames them in lockstep with that component's registry entries (§9.6.4 rule 7) — on a registry collision a transform's reference follows the receiving component's `<ComponentPath>.<name>` rename — so the observed that replaces the `to` parameter is defined by an expression carrying the references, like any other equation of the flattened system. **One carve-out for coupling-library edges (§10.9).** When a `variable_map` edge arrives via a `coupling_import` expansion (§10.10) rather than being authored inline, its `to` owner is a role and is not known until binding, so its transform cannot resolve at load. For such an edge, resolution is deferred to the flatten-time expansion step (§10.10, `esm-libraries-spec.md` §4.7.5): immediately after role substitution, the transform's references resolve against the *bound* `to` owner's registry and stay references, owned by that component exactly as an inline edge's are. Because this is *after* the §9.6.3 fixpoint, no rule rewrites a library edge's transform, so the definitions it references MUST already be lowered (a regridding `faq`/`index` carries no rewrite-target operator); a transform whose references reach a definition that would introduce `grad` / `div` / `partial` is rejected with `coupling_library_illegal_payload`.
 
 ### 10.5 Coupling across grids and dimensionality
 
@@ -7286,8 +7358,10 @@ precision of THAT variable and of the arithmetic over it, overriding
 document-wide precision cannot express. Binary32 represents every integer only
 up to 2²⁴ = 16 777 216, and a relational model's keys are routinely far above
 it: a ten-digit category code is ≈ 2.26 × 10⁹, 135× beyond, so under a document-wide
-`"Float32"` `2265007010` and `2265007015` both become `2265007104` and a
-`join.on` over them merges two unrelated rows. The reference implementations
+`"Float32"` `2265007010` and `2265007015` would both round to `2265007104`, and a
+`join.on` over them would merge two unrelated rows. A binary32 key whose
+build-time values binary32 cannot all represent is therefore refused rather
+than narrowed (§11.3.3 P8, `key_precision_insufficient`). The reference implementations
 such models port are `real*4` in their floating-point QUANTITIES while their
 keys stay `INTEGER` — declaring the key columns `"Float64"` while the quantities
 follow the document is how a document says that.
@@ -7406,7 +7480,22 @@ wire spelling for unspecified precision and survives load and emit.
    warn about unspecified variables in these positions in any run, on the
    validation result's non-unit `warnings` list. A
    comparison between declared binary64 keys can supply its exact flag to
-   binary32 arithmetic under §11.3.1.
+   binary32 arithmetic under §11.3.1. A consumer MUST also refuse, at build,
+   a variable whose precision is binary32 (declared, or the document's
+   `"Float32"`) whose value reaches a key when its build-time values are not
+   all exactly representable in binary32, with `key_precision_insufficient`
+   naming the variable (the key column) and a value binary32 cannot hold.
+   Narrowing such a key would merge distinct keys silently (§11.3.1). A
+   variable's value reaches a key when it is a `join.on` column, or is read
+   anywhere in an operand of `==` or `!=` (directly, indexed, or through
+   arithmetic, so `(a + 0) == b` covers `a`), except inside a comparison or
+   logical operator nested in that operand (which hands the operand an exact
+   0/1 flag) and except a name a node in the operand binds (a loop index).
+   Variables are matched by their fully scoped name (§4.6): a same-named
+   variable of another model is a different variable. Build-time values are
+   those the build reads: inline data, parameter values and overrides,
+   `const` definitions, and caller- or source-supplied data; a variable
+   without them (a state) is outside this rule.
 9. **P9.** Every result produced by a consumer acting on a run configuration,
    including trajectories, output files, observed reads and inline-test
    verdicts, MUST carry the precision record below.

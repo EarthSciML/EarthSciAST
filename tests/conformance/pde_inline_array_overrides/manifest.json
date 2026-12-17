@@ -345,5 +345,18 @@
             ],
             "golden": "golden/slab_array_overrides_rank2.json"
         }
+    ],
+    "refusals": [
+        {
+            "id": "derived_axis_default_mismatch",
+            "path": "fixtures/derived_axis_default_mismatch.esm",
+            "model": "CompositeKeyAxis",
+            "test_id": "weights_over_derived_axis",
+            "code": "inline_array_shape_mismatch",
+            "pointer": "/models/CompositeKeyAxis/variables/weights/default",
+            "names": "weights",
+            "validate": "accepts",
+            "note": "CONFORMANCE \u00a75.28.4, build half: `weights` is shaped over a `kind: \"derived\"` index set whose extent (3) is known only when the producer is materialized at build, and its inline default has 2 entries. validate() MUST accept the document (no load-time extent); the build MUST refuse it with inline_array_shape_mismatch naming `weights`, with no actual. Reading the short column as if it fit (an out-of-range gather, a zero-padded cell, a broadcast) is the failure this case exists to catch."
+        }
     ]
 }

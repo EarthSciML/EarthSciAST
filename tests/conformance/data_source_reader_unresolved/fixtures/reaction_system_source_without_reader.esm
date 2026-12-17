@@ -1,0 +1,41 @@
+{
+  "esm": "1.0.0",
+  "metadata": {
+    "name": "ReactionSystemSourceWithoutReader",
+    "description": "Only the reaction-system parameter Chem.k reads Wind."
+  },
+  "data_sources": {
+    "Wind": {
+      "kind": "static",
+      "source": {
+        "url_template": "file:///data/wind_that_is_never_read"
+      }
+    }
+  },
+  "reaction_systems": {
+    "Chem": {
+      "species": {
+        "X": {"units": "mol", "default": 1.0}
+      },
+      "parameters": {
+        "k": {
+          "units": "1/s",
+          "default": 0.1,
+          "update": {
+            "kind": "data",
+            "source": "Wind",
+            "from": {"file_variable": "k_decay"}
+          }
+        }
+      },
+      "reactions": [
+        {
+          "id": "decay",
+          "substrates": [{"species": "X", "stoichiometry": 1}],
+          "products": null,
+          "rate": "k"
+        }
+      ]
+    }
+  }
+}

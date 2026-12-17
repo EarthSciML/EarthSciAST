@@ -31,6 +31,7 @@ from earthsci_ast.data_sources import (
     GridLoader,
     MirrorFallbackError,
     PointsLoader,
+    PointsLoaderError,
     StaticLoader,
     TimeResolutionError,
     UrlTemplateError,
@@ -440,6 +441,24 @@ class TestPointsLoader:
             parser=lambda _body: parsed,
         )
         assert result.variables["value"] == [42.0]
+
+    # esm-spec §8.2.1: a read is never delivered empty and a bound column is never
+    # dropped; inside a simulation both are MissingDataError, here they raise.
+    @pytest.mark.parametrize("body", [b"", b"   \n", b'{"results": []}', b"[]", b"value\n"])
+    def test_empty_read_is_refused(self, body):
+        with pytest.raises(PointsLoaderError, match="fake_points.*no records"):
+            PointsLoader(self._dl()).load(
+                time=dt.datetime(2024, 3, 5, 0, 0), species="o3", fetcher=lambda _url: body
+            )
+
+    def test_missing_bound_file_variable_is_refused(self):
+        bindings = {"o3_obs": DataSourceBinding(file_variable="o3")}
+        with pytest.raises(KeyError, match="'o3_obs' requires file_variable 'o3'"):
+            PointsLoader(self._dl(), bindings).load(
+                time=dt.datetime(2024, 3, 5, 0, 0),
+                species="o3",
+                fetcher=lambda _url: b'{"results": [{"value": 1.0}]}',
+            )
 
 
 # ---------------------------------------------------------------------------

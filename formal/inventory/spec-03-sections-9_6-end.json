@@ -685,7 +685,7 @@
       "phase": 4,
       "area": "rewrite",
       "note": "A subsystem-edge binding value folds immediately against the mounting document's closed metaparameters; a free name absent from that scope is template_import_unknown_name.",
-      "concern": "Defaults apply only at the root's close (site 5) and a non-root document may leave metaparameters open for its importer (site 2), so a non-root mounting document's names need not be closed when its refs resolve; the clause does not say what happens then or which diagnostic applies to a declared-but-still-open name. Editorial; lands in the follow-up PR (Q-57, 2026-12-16)."
+      "concern": "Defaults apply only at the root's close (site 5) and a non-root document may leave metaparameters open for its importer (site 2), so a non-root mounting document's names need not be closed when its refs resolve; the clause does not say what happens then or which diagnostic applies to a declared-but-still-open name. Fixed editorially 2026-12-16 (Q-57): site 3 closes a mounted document at its own edge or fails with metaparameter_unbound there; site 5 re-exports only from site 1."
     },
     {
       "id": "spec.9.7.7.rename-key-in-export-set",
@@ -957,7 +957,7 @@
       "phase": 5,
       "area": "coupling",
       "note": "Every free variable reference in an Expression transform is System.var and resolves in the flattened system.",
-      "concern": "A regridding transform is a faq whose bound index symbols (and possibly t or metaparameter names) appear as bare strings in variable-reference positions; the clause does not exempt them, and no diagnostic is named for a violation. Ruled 2026-12-16 (Q-63); lands in the follow-up PR."
+      "concern": "A regridding transform is a faq whose bound index symbols (and possibly t or metaparameter names) appear as bare strings in variable-reference positions; the clause does not exempt them, and no diagnostic is named for a violation. Ruled 2026-12-16 (Q-63): loop symbols the transform binds and the independent variable are exempt; any other bare name is undefined_variable at /coupling/<i>/transform, reported by validate() and refused at flatten."
     },
     {
       "id": "spec.10.4.transform-references-from",
@@ -967,7 +967,7 @@
       "phase": 5,
       "area": "coupling",
       "note": "An Expression transform contains at least one reference to the entry's from variable.",
-      "concern": "No diagnostic code is named, and it is unclear whether a reference reaching `from` only through an apply_expression_template binding (as in the §10.5 example) counts, i.e. whether the check runs on the reference-preserving tree or on Expand(tree). Editorial; lands in the follow-up PR (Q-62, 2026-12-16)."
+      "concern": "No diagnostic code is named, and it is unclear whether a reference reaching `from` only through an apply_expression_template binding (as in the §10.5 example) counts, i.e. whether the check runs on the reference-preserving tree or on Expand(tree). Fixed editorially 2026-12-16 (Q-62): the check runs on the reference-preserving tree, apply_operator bindings values count, and the code is variable_map_transform_missing_from."
     },
     {
       "id": "spec.10.4.library-transform-lowered",
@@ -1255,6 +1255,15 @@
       "phase": 7,
       "area": "precision",
       "note": "Binary32 evaluation of an unspecified variable used directly as an equality operand or join key is refused with key_precision_unspecified; it depends on an external evaluation request."
+    },
+    {
+      "id": "spec.11.3.3.refuse-insufficient-key",
+      "section": "11.3.3",
+      "quote": "A consumer MUST also refuse, at build,",
+      "class": "later",
+      "phase": 7,
+      "area": "precision",
+      "note": "A binary32 variable whose value reaches a key (a join.on column, or read anywhere in an == or != operand, through arithmetic included, outside a nested comparison or logical operator and outside names the operand binds), matched by fully scoped name, whose build-time values (inline data, parameter values and overrides, const definitions, supplied data) are not all exactly representable in binary32 is refused with key_precision_insufficient, naming the variable and a value."
     },
     {
       "id": "spec.11.3.3.results-carry-precision-record",

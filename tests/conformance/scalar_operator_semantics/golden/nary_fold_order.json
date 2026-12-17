@@ -74,6 +74,24 @@
       "assertion_idx": 8,
       "variable": "nested_right",
       "actual": 0.0
+    },
+    {
+      "test_id": "written_order",
+      "assertion_idx": 9,
+      "variable": "minus_cancel_first",
+      "actual": -1.0
+    },
+    {
+      "test_id": "written_order",
+      "assertion_idx": 10,
+      "variable": "minus_absorb_first",
+      "actual": 0.0
+    },
+    {
+      "test_id": "written_order",
+      "assertion_idx": 11,
+      "variable": "minus_literals",
+      "actual": 0.0
     }
   ]
 }

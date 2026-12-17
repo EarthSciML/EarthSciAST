@@ -165,7 +165,7 @@ const _OP_TABLE = _OpSpec[
         ws4 = true, stencil = true, geo = true, known = true
     ),
     _op(
-        "-"; shape = :minus, arity = 1:2, category = :arithmetic, fn = (-),
+        "-"; shape = :minus, arity = 1:typemax(Int), category = :arithmetic, fn = (-),
         ws4 = true, stencil = true, geo = true, known = true
     ),
     _op(
@@ -454,7 +454,7 @@ ladders test them (tree_walk/op_ladder.jl); within one shape, rows keep registry
 order. The order puts the right-hand side's hot arithmetic first.
 
 - `:fold`        — `+`, `*`: n-ary left fold; one operand is that operand.
-- `:minus`       — `-`: negation of one operand, difference of two.
+- `:minus`       — `-`: negation of one operand; the left fold of `-` over two or more.
 - `:negate`      — `neg`: negation (the deprecated spelling of unary `-`).
 - `:binary`      — `/`, `^`, `pow`, `atan2`: `scalar_fn(a, b)`.
 - `:compare`     — `<` … `!=`: `scalar_fn(a, b)` mapped to `1.0`/`0.0`.

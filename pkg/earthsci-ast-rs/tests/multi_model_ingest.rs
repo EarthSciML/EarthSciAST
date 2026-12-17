@@ -208,7 +208,9 @@ fn an_explicit_model_name_still_builds_that_model_alone() {
 fn every_inline_assertion_of_a_two_model_ingesting_document_passes() {
     let doc = document(json!({"Ingest": ingesting_model(), "Bystander": bystander(true)}));
     let file = load_string(&doc.to_string()).unwrap();
-    let factory = || -> Result<Providers, String> { Ok(providers(&[("Ingest.p", &[3.0, 5.0])])) };
+    let factory = |_: &std::collections::HashSet<String>| -> Result<Providers, String> {
+        Ok(providers(&[("Ingest.p", &[3.0, 5.0])]))
+    };
     let results = run_inline_tests_with_options(
         &file,
         &InlineTestOptions {

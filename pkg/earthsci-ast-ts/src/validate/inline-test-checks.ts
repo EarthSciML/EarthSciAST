@@ -8,14 +8,20 @@
  * - an `initial_conditions` / `parameter_overrides` key that matches no declared
  *   name under the §6.6.2 rules is `unknown_override_key`; skipped when the
  *   document still holds an unresolved `{ref}` mount a key could name into;
+ * - inline array data as an override value that does not match its target's
+ *   declared shape is `inline_array_shape_mismatch` (§6.6.2), decided when
+ *   every axis of that shape has a load-time extent;
  * - an assertion whose form does not match the declared rank of its target is
- *   `assertion_rank_mismatch` (§6.6.5).
+ *   `assertion_rank_mismatch` (§6.6.5), and its `coords` that do not name one
+ *   cell of that target are `assertion_coords_invalid` (§6.6.5 convention 1).
  */
 
 import { forEachChild, isExprNode } from '../expression.js'
 import { ERROR_CODES } from '../errors.js'
 import { pointerToken } from '../json-pointer.js'
+import { numericValue } from '../numeric-literal.js'
 import type { EsmFile } from '../types.js'
+import { inlineArrayShapeFault, shapeExtents } from './inline-array-shape.js'
 import { independentVariableName } from './model-checks.js'
 import type { StructuralError } from './types.js'
 
@@ -191,7 +197,58 @@ export function declaredParameterSuffixes(esmFile: EsmFile): ReadonlySet<string>
   return new Set([...counts].filter(([, count]) => count === 1).map(([suffix]) => suffix))
 }
 
-export function validateInlineTests(esmFile: EsmFile): StructuralError[] {
+const FIELD_LABEL: Record<string, string> = {
+  initial_conditions: 'Initial condition',
+  parameter_overrides: 'Override',
+}
+
+/**
+ * Why an assertion's `coords` do not name one cell of a field over `shape`
+ * (esm-spec §6.6.5 convention 1), with the axis at fault, or `undefined`. A key
+ * that is not an axis of the shape is always decided; an out-of-range position
+ * and an unpinned axis of extent > 1 only on an axis with a load-time extent.
+ */
+function coordsFault(
+  coords: JsonObject,
+  shape: readonly string[],
+  extents: ReadonlyMap<string, number>,
+): { axis: string; reason: string } | undefined {
+  const shown = `[${shape.join(', ')}]`
+  for (const axis of Object.keys(coords)) {
+    if (!shape.includes(axis)) {
+      return { axis, reason: `coords key '${axis}' is not an index set of its shape ${shown}` }
+    }
+  }
+  for (const [axis, raw] of Object.entries(coords)) {
+    const size = extents.get(axis)
+    const c = numericValue(raw)
+    if (size === undefined || c === undefined) continue
+    const index = Math.ceil(c - 0.5)
+    if (index < 1 || index > size) {
+      return {
+        axis,
+        reason: `coords ${axis} = ${c} resolves to index ${index}, outside 1..${size}`,
+      }
+    }
+  }
+  for (const axis of shape) {
+    const size = extents.get(axis)
+    if (!Object.hasOwn(coords, axis) && size !== undefined && size > 1) {
+      return { axis, reason: `coords leave axis '${axis}' (extent ${size}) unpinned` }
+    }
+  }
+  return undefined
+}
+
+/**
+ * @param extents - the index sets with a load-time extent (see
+ *   `loadTimeExtents`); a shape or `coords` check on any other axis is left to
+ *   the build and the inline-test runner.
+ */
+export function validateInlineTests(
+  esmFile: EsmFile,
+  extents: ReadonlyMap<string, number> = new Map(),
+): StructuralError[] {
   const errors: StructuralError[] = []
   const declaredNames = declaredOverrideNames(esmFile)
   const independent = independentVariableName(esmFile)
@@ -227,13 +284,25 @@ export function validateInlineTests(esmFile: EsmFile): StructuralError[] {
                   Object.hasOwn(overrides, target)
                 )
                   continue
-                if (target !== undefined && declaredNames.names.get(target)?.length === 0) {
+                const shape = target === undefined ? undefined : declaredNames.names.get(target)
+                if (shape?.length === 0) {
                   errors.push({
                     path,
                     code: ERROR_CODES.ARRAY_OVERRIDE_WITHOUT_SHAPE,
                     message: `Inline array override "${key}" in ${field} requires a non-empty shape`,
                     details: { key, field },
                   })
+                } else if (shape !== undefined) {
+                  const known = shapeExtents(shape, extents)
+                  const fault = known && inlineArrayShapeFault(value, shape, known)
+                  if (fault) {
+                    errors.push({
+                      path,
+                      code: ERROR_CODES.INLINE_ARRAY_SHAPE_MISMATCH,
+                      message: `${FIELD_LABEL[field]} '${key}': ${fault} (esm-spec §6.6.2)`,
+                      details: { variable: key, shape, extents: known },
+                    })
+                  }
                 }
               }
             }
@@ -287,6 +356,16 @@ export function validateInlineTests(esmFile: EsmFile): StructuralError[] {
               message: `Assertion on scalar variable "${bare}" carries coords or reduce`,
               details: { variable: bare, shape: [] },
             })
+          } else if (shape.length > 0 && isObject(assertion.coords)) {
+            const fault = coordsFault(assertion.coords, shape, extents)
+            if (fault) {
+              errors.push({
+                path: pointer,
+                code: ERROR_CODES.ASSERTION_COORDS_INVALID,
+                message: `Assertion on "${bare}": ${fault.reason} (esm-spec §6.6.5)`,
+                details: { variable: bare, shape, axis: fault.axis },
+              })
+            }
           }
         })
       })

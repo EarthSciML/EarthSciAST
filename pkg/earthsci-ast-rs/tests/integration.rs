@@ -83,6 +83,8 @@ mod data_output_derivation;
 mod data_output_zarr_roundtrip;
 #[path = "data_source_extent_scope.rs"]
 mod data_source_extent_scope;
+#[path = "data_source_reader_unresolved_conformance.rs"]
+mod data_source_reader_unresolved_conformance;
 #[path = "data_source_unbound_conformance.rs"]
 mod data_source_unbound_conformance;
 #[path = "data_source_url_conformance.rs"]
@@ -177,6 +179,8 @@ mod inverse_trig_conformance;
 mod join_contracted_gate_propagation;
 #[path = "join_gate_cache_budget.rs"]
 mod join_gate_cache_budget;
+#[path = "join_keys_conformance.rs"]
+mod join_keys_conformance;
 #[path = "join_namespacing.rs"]
 mod join_namespacing;
 #[path = "join_on_conjunctive_gate.rs"]

@@ -33,7 +33,7 @@
 //! [`init`], [`step`] and [`solve_to_completion`] need it. `diffsol` is behind
 //! that feature and is not an unconditional dependency.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -62,6 +62,7 @@ pub use observed::*;
 pub use remake::*;
 use report::*;
 pub use solve::*;
+pub(crate) use supplied::is_shaped_parameter;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use supplied::provider_key_error;
 use supplied::*;
@@ -1570,21 +1571,26 @@ fn build_problem(
     // every operation having rounded. Each is rounded to the precision of the
     // variable it binds: an override that spared a key column on the provider
     // path but not on the host-supplied one would be no exemption at all.
+    let mut _key_columns_guard = None;
+    let mut isolated_raw_params = None;
     if prec.is_f32() || precision::has_variable_overrides() {
+        // A binary32 key whose values binary32 cannot hold is refused before
+        // anything rounds it (esm-spec §11.3.3 P8): narrowing would merge
+        // distinct keys silently. Checked here, on the raw host values.
+        let (keys, isolated) = refuse_insufficient_keys(
+            &opts,
+            owned_file.as_ref(),
+            owned_json.as_ref(),
+            None,
+            &HashMap::new(),
+        )?;
+        isolated_raw_params = isolated.then(|| opts.p.clone());
+        _key_columns_guard = Some(precision::enter_key_columns(keys));
         for (k, v) in opts.p.iter_mut() {
             *v = precision::of_variable(k).round(*v);
         }
         for (k, v) in opts.u0.iter_mut() {
             *v = precision::of_variable(k).round(*v);
-        }
-        // `const_arrays` is a host-side build-pipeline input and does not
-        // exist on wasm32, where `ProblemOptions` carries no build half.
-        #[cfg(not(target_arch = "wasm32"))]
-        for (k, a) in opts.const_arrays.iter_mut() {
-            let kp = precision::of_variable(k);
-            if kp.is_f32() {
-                a.mapv_inplace(|x| kp.round(x));
-            }
         }
     }
 
@@ -1700,7 +1706,9 @@ fn build_problem(
             // The pipeline's observeds are evaluated where the static route
             // evaluates them: at the construction sample.
             let sample_time = opts.sample_time.unwrap_or(tspan.0);
-            let prepared = crate::prepare::run_build_pipeline(raw, sample_time, &mut opts)?;
+            let prepared =
+                crate::prepare::run_build_pipeline(raw, sample_time, &mut opts, inferred)?;
+            inferred = true;
             // The pipeline evaluates the observed graph through the reference
             // evaluator whatever the compiler, and under a strict one it
             // stopped at the first observed it had to walk per cell.
@@ -1833,9 +1841,8 @@ fn build_problem(
     }
 
     // ---- (3b) Static precision inference, for a RAW-JSON input. -----------
-    // Stage (1c) already ran when the caller handed in a typed document. A raw
-    // JSON input has no typed form until stage (3) — this is its first chance,
-    // and the pass has to happen before stage (4) lowers the equations.
+    // Stage (1c) handles typed callers, and prepare annotates the document it
+    // loads before evaluating it. Annotate raw inputs that skipped prepare here.
     if !inferred
         && precision::has_variable_overrides()
         && let Some(f) = owned_file.as_mut()
@@ -1852,9 +1859,18 @@ fn build_problem(
     // `default`, which the array compile lowers. The build pipeline above only
     // evaluates the observed graph; without this the compiled right-hand side
     // never saw the array and ran on the declared default instead.
+    #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
+    let mut raw_array_defaults = HashMap::new();
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(f) = owned_file.as_mut()
-        && supplied.bind_arrays(f, &opts.p, model_name.as_deref())
+        && supplied.bind_arrays(
+            f,
+            &opts.p,
+            model_name.as_deref(),
+            isolated_raw_params
+                .is_some()
+                .then_some(&mut raw_array_defaults),
+        )
     {
         pipeline_flat = None;
     }
@@ -1967,6 +1983,20 @@ fn build_problem(
         && !pipeline_evaluated_cone
         && let Backend::Static(_) = &backend
     {
+        let check_fallback_keys = || {
+            if let Some(raw_params) = isolated_raw_params.as_ref()
+                && pipeline_flat.is_none()
+            {
+                refuse_insufficient_keys(
+                    &opts,
+                    owned_file.as_ref(),
+                    None,
+                    Some(raw_params),
+                    &raw_array_defaults,
+                )?;
+            }
+            Ok(())
+        };
         let t0 = opts.sample_time.unwrap_or(tspan.0);
         let (fields, rows, eval_error) = static_observed_fields(
             owned_file.as_ref(),
@@ -1977,6 +2007,7 @@ fn build_problem(
             compiler,
             opts.rewrites,
             opts.observed_cone.as_deref(),
+            check_fallback_keys,
         )?;
         build.fields = fields;
         build.static_eval_error = eval_error;
@@ -2132,6 +2163,75 @@ fn build_problem(
         strip_source: None,
     };
     Ok(prob)
+}
+
+/// Refuse a binary32 equality or join key whose build-time values binary32
+/// cannot all represent (esm-spec §11.3.3 P8, `key_precision_insufficient`),
+/// and return the binary32 key variables, for the check on source data as it
+/// is rounded on ingress.
+///
+/// Runs on the raw host values. The whole-document fallback supplies
+/// raw parameter overrides and the raw arrays bound as inline defaults.
+/// A raw-JSON input is loaded here for the walk. The load stage reports any
+/// input that does not load.
+fn refuse_insufficient_keys(
+    opts: &ProblemOptions,
+    file: Option<&EsmFile>,
+    raw: Option<&JsonValue>,
+    fallback_params: Option<&HashMap<String, f64>>,
+    raw_array_defaults: &HashMap<String, &ArrayD<f64>>,
+) -> Result<(HashSet<String>, bool), SimulateError> {
+    let loaded;
+    let file = match (file, raw) {
+        (Some(f), _) => f,
+        (None, Some(raw)) => {
+            let load_opts = crate::parse::LoadOptions {
+                base_path: opts.base_path.clone(),
+                metaparameters: opts.metaparameters.clone(),
+            };
+            match crate::parse::load_document_with_options(raw, &load_opts) {
+                Ok(f) => {
+                    loaded = f;
+                    &loaded
+                }
+                Err(_) => return Ok((HashSet::new(), false)),
+            }
+        }
+        (None, None) => return Ok((HashSet::new(), false)),
+    };
+    let arrays = raw_array_defaults.iter().map(|(k, a)| (k.as_str(), *a));
+    #[cfg(not(target_arch = "wasm32"))]
+    let arrays = arrays.chain(opts.const_arrays.iter().map(|(k, a)| (k.as_str(), a)));
+    // Preparation can evaluate one model in isolation. When the right-hand
+    // side is compiled, the backend still takes the whole document.
+    let model = opts
+        .model_name
+        .as_deref()
+        .filter(|_| fallback_params.is_none());
+    #[cfg(not(target_arch = "wasm32"))]
+    let isolated_model = model.filter(|name| {
+        wants_build_pipeline(opts)
+            && match opts.rhs {
+                Rhs::Never => true,
+                Rhs::Auto => !has_differential_equations(file, Some(name)),
+                Rhs::Always => false,
+            }
+    });
+    #[cfg(target_arch = "wasm32")]
+    let isolated_model = None;
+    let host = crate::precision_infer::HostValues {
+        scalars: fallback_params.unwrap_or(&opts.p),
+        qualified_rhs: isolated_model.is_none() && !matches!(opts.rhs, Rhs::Never),
+        arrays: arrays.collect(),
+    };
+    crate::precision_infer::insufficient_keys(file, model, isolated_model, &host)
+        .map(|keys| (keys, isolated_model.is_some()))
+        .map_err(|site| {
+            SimulateError::Compile(crate::compile_error::CompileError::coded_build_err(
+                crate::diagnostic::codes::KEY_PRECISION_INSUFFICIENT,
+                site.message,
+            ))
+        })
 }
 
 /// Read `domain.element_type` off whichever form of the input the caller gave
@@ -2426,6 +2526,7 @@ fn static_observed_fields(
     compiler: Compiler,
     rewrites: CompilerRewrites,
     cone: Option<&[String]>,
+    check_fallback_keys: impl FnOnce() -> Result<(), SimulateError>,
 ) -> Result<
     (
         HashMap<String, ArrayD<f64>>,
@@ -2473,6 +2574,7 @@ fn static_observed_fields(
     {
         return nothing();
     }
+    check_fallback_keys()?;
     // An ill-formed document is not a compiler's to refuse: a name declared
     // nowhere fails the same free-variable gate the array build and the build
     // pipeline run (CONFORMANCE_SPEC §5.23), and is raised as that build

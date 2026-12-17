@@ -536,6 +536,7 @@ func loadPrepared(jsonStr string, view map[string]any, o loadOptions) (*ESMFile,
 	esmFile.Metaparameters = authoredMetaparams
 	esmFile.keyOrders = authoredOrders
 	esmFile.topLevelRefs = topLevelRefs
+	esmFile.extentSizedSets = extentSizedIndexSets(view)
 	// Mark the EMPTY component each unresolved edge decoded to, so nothing
 	// consumes it as a system until ResolveSubsystemRefs splices the leaf in.
 	markUnresolvedTopLevelMounts(&esmFile)

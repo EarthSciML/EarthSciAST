@@ -588,9 +588,13 @@ def _expr_to_sympy(
         if expr.op == "-":
             if len(sympy_args) == 1:
                 return -sympy_args[0]
-            if len(sympy_args) == 2:
-                return sympy_args[0] - sympy_args[1]
-            raise SimulationError(f"Invalid number of arguments for subtraction: {len(sympy_args)}")
+            if not sympy_args:
+                raise SimulationError("subtraction requires at least 1 argument")
+            # Two or more operands: the left fold in the order written (esm-spec §4.2).
+            result = sympy_args[0]
+            for arg in sympy_args[1:]:
+                result = result - arg
+            return result
         if expr.op == "*":
             result = 1
             for arg in sympy_args:

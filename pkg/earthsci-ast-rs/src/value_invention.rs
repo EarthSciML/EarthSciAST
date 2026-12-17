@@ -1318,9 +1318,13 @@ impl<'a> Node<'a> {
             "*" => Node::Mul(all(cse)),
             "+" => Node::Add(all(cse)),
             "-" if args.len() == 1 => Node::Neg(Box::new(arg(0, cse))),
+            // Two or more operands: the left fold of subtraction (esm-spec §4.2).
             "-" => {
-                let a = arg(0, cse);
-                Node::Sub(Box::new(a), Box::new(arg(1, cse)))
+                let mut acc = arg(0, cse);
+                for i in 1..args.len().max(2) {
+                    acc = Node::Sub(Box::new(acc), Box::new(arg(i, cse)));
+                }
+                acc
             }
             "<" | ">" | "<=" | ">=" | "==" | "!=" => {
                 let c = match op {

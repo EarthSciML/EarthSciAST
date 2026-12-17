@@ -18,8 +18,8 @@ from conftest import FIXTURES_ROOT, load_fixture
 
 from earthsci_ast import esm_problem, load_path, load_string, solve, to_json
 from earthsci_ast.reference_resolution import (
+    DUPLICATE_NODE_ID,
     E_REF_CYCLE,
-    E_REF_DUPLICATE_NODE_ID,
     E_REF_UNDECLARED_INDEX_SET,
     E_REF_UNKNOWN_FAQ_NODE,
     E_REF_UNRESOLVED_JOIN_FACTOR,
@@ -90,7 +90,7 @@ def test_duplicate_node_id_errors():
     }
     with pytest.raises(ReferenceResolutionError) as exc:
         build_reference_graph(model, "M")
-    assert exc.value.code == E_REF_DUPLICATE_NODE_ID
+    assert exc.value.code == DUPLICATE_NODE_ID
 
 
 # --- ranges[*].from resolves to an index set -------------------------------
@@ -239,6 +239,36 @@ def test_reference_cycle_is_detected():
     assert exc.value.code == E_REF_CYCLE
 
 
+def test_reference_cycle_through_subsystem_producer_is_detected():
+    # The self-dependent producer above, moved into an inline subsystem: the
+    # set -> producer edge and the producer -> set edge must both reach the
+    # graph.
+    producer = _agg(id="edge_faq", output_idx=["edge"], ranges={"e": {"from": "edges"}})
+    doc = {
+        "index_sets": {"edges": {"kind": "derived", "from_faq": "edge_faq"}},
+        "models": {"M": {"subsystems": {"Inner": {"equations": [_eqn(producer, 0)]}}}},
+    }
+    with pytest.raises(ReferenceResolutionError) as exc:
+        resolve_references(doc)
+    assert exc.value.code == E_REF_CYCLE
+
+
+def test_acyclic_subsystem_producer_resolves():
+    # A subsystem producer ranging over an unrelated set is not a cycle; its
+    # range edge is recorded under the subsystem's path.
+    producer = _agg(id="edge_faq", output_idx=["edge"], ranges={"f": {"from": "faces"}})
+    doc = {
+        "index_sets": {
+            "faces": {"kind": "interval", "size": 8},
+            "edges": {"kind": "derived", "from_faq": "edge_faq"},
+        },
+        "models": {"M": {"subsystems": {"Inner": {"equations": [_eqn(producer, 0)]}}}},
+    }
+    g = resolve_references(doc)["M"]
+    assert f"{VertexKind.INDEX_SET}:faces" in g.dependencies(f"{VertexKind.NODE}:edge_faq")
+    assert g.vertices[f"{VertexKind.NODE}:edge_faq"].path == "subsystems/Inner/equations/0/lhs"
+
+
 # --- additive: a document with no references yields an empty graph ----------
 
 
@@ -334,7 +364,7 @@ def test_duplicate_node_id_across_two_models_errors():
     }
     with pytest.raises(ReferenceResolutionError) as exc:
         resolve_references(doc)
-    assert exc.value.code == E_REF_DUPLICATE_NODE_ID
+    assert exc.value.code == DUPLICATE_NODE_ID
     assert "dup" in str(exc.value)
 
 

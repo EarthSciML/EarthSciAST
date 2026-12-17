@@ -987,16 +987,20 @@ impl ArrayCompiled {
             shapes,
             operators,
         } = normalized;
+        let mut flat_ics = flat_ics.to_vec();
         let ResolvedModel {
             model: mut model_owned,
             index_sets,
             runtime_params,
             unread_broadcasts,
+            broadcast_defaults,
             const_scope,
             any_index,
             ops,
+            derived_extents,
         } = resolve_for_compile(
             model,
+            &mut flat_ics,
             index_sets,
             &shapes,
             outside_reads,
@@ -1035,11 +1039,12 @@ impl ArrayCompiled {
         // §6.6.5) — captured before stage (6) moves the bodies out.
         let ic_scope = capture_ic_scope(
             &model_owned,
-            flat_ics,
+            &flat_ics,
             &observed_names,
             &forcing_decls,
             &slots.var_shapes,
             &eliminated,
+            &ops,
         );
 
         // Every variable's index-set axes as the build has them, which both
@@ -1063,8 +1068,15 @@ impl ArrayCompiled {
         // Classify scoped-reference / array `ic` equations (esm-spec §11.4.1)
         // out of the rule builder into `field_ics` (see [`classify_field_ics`]).
         let mut field_ics = classify_field_ics(model);
-        field_ics.extend(flat_ics.iter().cloned());
-        let field_ics = align_field_ics(field_ics, &array_axes, &ops);
+        field_ics.extend(flat_ics);
+        let mut field_ics = align_field_ics(field_ics, &array_axes, &ops);
+        // Explicit ICs are outside the solved initialization equations. Their
+        // invented bounds must be concrete before deciding which cells they set.
+        if !derived_extents.is_empty() {
+            for (_, rhs) in &mut field_ics {
+                crate::faq::resolve_expr_ranges_with_extents(rhs, index_sets, &derived_extents)?;
+            }
+        }
         // An explicit initial condition over some of its target's cells (a
         // `faq` over bounded ranges, or under a filter) assigns exactly those
         // cells, as the initialization-equation seed does; the field-`ic` path
@@ -1072,12 +1084,22 @@ impl ArrayCompiled {
         let (mut init_faqs, field_ics): (Vec<_>, Vec<_>) = field_ics
             .into_iter()
             .partition(|(t, rhs)| assigns_some_cells(rhs, slots.var_shapes.get(t)));
+        for (_, rhs) in init_faqs.iter().chain(&field_ics) {
+            crate::precision::check_expr_subscript_ranges(
+                rhs,
+                crate::precision::document(),
+                index_sets,
+                Some(&ops),
+                false,
+            )?;
+        }
         let n_explicit_faqs = init_faqs.len();
         init_faqs.extend(classify_initialization_equations(model, &array_axes, &ops)?);
 
         // (7)+(7b)+(8) Build the RHS rules, cover held-at-ic slots, and
         // validate that every state slot has a defining equation.
-        let rhs_rules = build_rhs_rules(model, &slots, &held_at_ic, &ops, &array_axes)?;
+        let (rhs_rules, rhs_same_row_key_columns) =
+            build_rhs_rules(model, &slots, &held_at_ic, &ops, &array_axes)?;
         let held_at_ic_names = held_at_ic.clone();
 
         let SlotTables {
@@ -1111,6 +1133,8 @@ impl ArrayCompiled {
             param_defaults,
             observed_rules,
             rhs_rules,
+            rhs_same_row_key_columns,
+            broadcast_defaults,
             n_states,
             declared_names,
             built_variables: BuiltVariables {
@@ -1157,6 +1181,7 @@ struct ResolvedModel {
     runtime_params: HashSet<String>,
     /// The scalar-broadcast parameters dropped as unread.
     unread_broadcasts: Vec<UnreadBroadcast>,
+    broadcast_defaults: HashMap<String, Option<f64>>,
     /// The const-array registry (CONFORMANCE_SPEC §5.5.5).
     const_scope: std::sync::Arc<ConstArrayScope>,
     /// Whether any `index` node survives, which is all shape inference needs
@@ -1165,6 +1190,7 @@ struct ResolvedModel {
     /// The operator instances the model's references name, each body
     /// resolved by the same passes as the model's expressions.
     ops: std::sync::Arc<crate::operator_refs::Instances>,
+    derived_extents: HashMap<String, i64>,
 }
 
 /// Resolve a [`NormalizedModel`]'s data-dependent structure for the compile:
@@ -1175,8 +1201,10 @@ struct ResolvedModel {
 /// range resolution erases, and value invention reads the producers the strip
 /// drops. `shapes` is the normalized model's table, whose declared axes the
 /// join lowering reads.
+#[allow(clippy::too_many_arguments)]
 fn resolve_for_compile(
     mut model: Model,
+    flat_ics: &mut [(String, Expr)],
     mut index_sets: HashMap<String, IndexSet>,
     shapes: &ShapeTable,
     outside_reads: &HashSet<String>,
@@ -1191,7 +1219,9 @@ fn resolve_for_compile(
     // is lowered under its namespaced name too; `vi_arrays` is passed so a
     // caller-supplied factor array stays authoritative over a declared
     // default.
-    let (runtime_params, unread_broadcasts, broadcast_params) = lower_inline_array_parameters(
+    let derived_axis_arrays =
+        inline_arrays_over_derived_axes(&model, &index_sets, supplied.vi_arrays);
+    let (runtime_params, unread_broadcasts, broadcast_defaults) = lower_inline_array_parameters(
         &mut model,
         &index_sets,
         supplied.vi_arrays,
@@ -1213,6 +1243,21 @@ fn resolve_for_compile(
             }
         }
     }
+    let vi_ops = crate::operator_refs::Instances::new(operators.clone());
+    let has_derived_sets = index_sets
+        .values()
+        .any(|set| set.kind == "derived" && set.from_faq.is_some());
+    // A compound subscript over small extents can still reach past 2^24 (a
+    // flat offset `layer * N + c`), so each one evaluated in binary32 has its
+    // range bounded too, in a binary64 document's binary32 equations as well
+    // (CONFORMANCE_SPEC §5.18.1). Check the expressions value invention can
+    // read now, and defer FAQ bodies whose derived ranges might be empty.
+    crate::precision::check_subscript_ranges_with_instances(
+        &model.equations,
+        &index_sets,
+        Some(&vi_ops),
+        has_derived_sets,
+    )?;
     // Build-time value invention for every derived index set (a
     // `distinct` producer, RFC §6.1): the producer's member count sizes a
     // range over the set. Runs before `strip_value_invention` drops the
@@ -1221,8 +1266,8 @@ fn resolve_for_compile(
     // only if a surviving expression ranges over its set.
     // Value invention reads a producer's references through the system's
     // registry, each instance body compiled once.
-    let vi_ops = crate::operator_refs::Instances::new(operators.clone());
     let derived = materialize_derived_extents(&model, &index_sets, supplied, &vi_ops);
+    refuse_derived_axis_mismatches(&derived_axis_arrays, &index_sets, &derived.extents)?;
     bind_member_factors(&mut model, &derived.member_factors);
     // Drop value-invention (relational) scaffolding — `distinct` producers
     // and membership sets over `kind: "derived"` index sets — plus the
@@ -1254,7 +1299,7 @@ fn resolve_for_compile(
             .into_iter()
             .filter(|(_, body)| operators.const_operand(body).is_some())
             .map(|(n, _)| n)
-            .chain(broadcast_params)
+            .chain(broadcast_defaults.keys().cloned())
             .chain(supplied.vi_arrays.into_iter().flat_map(|arrays| {
                 arrays
                     .iter()
@@ -1272,6 +1317,11 @@ fn resolve_for_compile(
     // genuine (non-loop) data column is rejected rather than mis-combined.
     let declared_shapes = shapes.declared_map(|n| model.variables.contains_key(n));
     crate::join::resolve_aggregate_joins(&mut model, &index_sets, |_| declared_shapes.clone())?;
+    // Flattened field ICs are outside the model's equation list. Their
+    // evaluators resolve ranges later, so lower the joins before either sees them.
+    for (_, rhs) in flat_ics {
+        crate::join::resolve_expr_joins(rhs, &index_sets, &declared_shapes)?;
+    }
     // Each instance body an operator reference names is resolved by the same
     // passes, once per instance: its joins, then its ranges.
     let ops = build_instances(operators, &index_sets, declared_shapes, &derived.extents);
@@ -1306,15 +1356,30 @@ fn resolve_for_compile(
     if census.faq {
         validate_oplus_spellings(&model)?;
     }
+    // Value invention can give surviving gathers a static loop bound that
+    // the pre-invention check could not see, including inside operators.
+    if has_derived_sets {
+        crate::precision::check_subscript_ranges_with_instances(
+            model
+                .equations
+                .iter()
+                .chain(model.initialization_equations.iter().flatten()),
+            &index_sets,
+            Some(&ops),
+            false,
+        )?;
+    }
 
     Ok(ResolvedModel {
         model,
         index_sets,
         runtime_params,
         unread_broadcasts,
+        broadcast_defaults,
         const_scope,
         any_index: census.index,
         ops: std::sync::Arc::new(ops),
+        derived_extents: derived.extents,
     })
 }
 
@@ -1976,9 +2041,6 @@ pub(super) struct IcScope {
     /// in dependency order: one forward pass evaluates each after everything
     /// it reads.
     pub(super) defs: Vec<IcScopeDef>,
-    /// The scope definitions an `ic` right-hand side names directly — where
-    /// the cone a provider-served field may cut short starts.
-    pub(super) roots: Vec<String>,
     /// The observeds in that cone left out of the scope at compile time, with
     /// the reason, for the diagnostic of an `ic` that reads one.
     pub(super) excluded: Vec<(String, String)>,
@@ -2064,6 +2126,10 @@ impl<'a> StateTaint<'a> {
 /// Captured HERE, before stage (6) MOVES each observed's body out of the model,
 /// and evaluated lazily by [`ArrayCompiled::resolve_field_ics`] — only when the
 /// document actually has a field `ic` to fold.
+///
+/// What each expression reads is what evaluating it reads
+/// ([`initializer_reads`]): an operator call's binding only where the
+/// operator's body reads it, as the evaluators do.
 fn capture_ic_scope(
     model: &Model,
     flat_ics: &[(String, Expr)],
@@ -2071,7 +2137,9 @@ fn capture_ic_scope(
     forcing_names: &IndexMap<String, Option<Vec<usize>>>,
     state_names: &IndexMap<String, VarShape>,
     eliminated: &HashSet<String>,
+    ops: &Instances,
 ) -> IcScope {
+    let reads_of = |e: &Expr| initializer_reads(e, ops);
     // The `ic` right-hand sides: the model's own `ic` equations (single-model
     // build) and the flattened system's `field_ics` (coupled build), keyed by
     // their target.
@@ -2079,14 +2147,14 @@ fn capture_ic_scope(
         .equations
         .iter()
         .filter_map(crate::initialization::explicit_form)
-        .map(|(target, rhs)| (target.to_string(), free_names(rhs)))
-        .chain(flat_ics.iter().map(|(t, rhs)| (t.clone(), free_names(rhs))))
+        .map(|(target, rhs)| (target.to_string(), reads_of(rhs)))
+        .chain(flat_ics.iter().map(|(t, rhs)| (t.clone(), reads_of(rhs))))
         .collect();
     let mut ic_reads: HashSet<String> = ics.iter().flat_map(|(_, r)| r.iter().cloned()).collect();
     // The initialization system's triangular steps read the scope too (they
     // read states by name on purpose, so they are not checked for that).
     for eq in model.initialization_equations.iter().flatten() {
-        ic_reads.extend(free_names(&eq.rhs));
+        ic_reads.extend(reads_of(&eq.rhs));
     }
     if ic_reads.is_empty() {
         return IcScope::default();
@@ -2096,7 +2164,7 @@ fn capture_ic_scope(
         .into_iter()
         .filter(|(name, _)| observed.contains(name.as_str()))
         .map(|(name, body)| {
-            let reads = free_names(&body);
+            let reads = reads_of(&body);
             (name, (body, reads))
         })
         .collect();
@@ -2118,7 +2186,7 @@ fn capture_ic_scope(
             _ => continue,
         };
         defs.entry(name).or_insert_with(|| {
-            let reads = free_names(&body);
+            let reads = reads_of(&body);
             (body, reads)
         });
     }
@@ -2248,10 +2316,19 @@ fn capture_ic_scope(
     excluded.sort();
     IcScope {
         defs,
-        roots,
         excluded,
         state_reads,
     }
+}
+
+/// Every name evaluating the initializer or scope definition `expr` reads,
+/// by an expression or by a join clause: an operator call's bindings only
+/// where the operator's body reads them, and the names that body reads free
+/// ([`crate::dependency::Reads::of_resolved`], the analysis the observed
+/// cadence and the join checks use).
+pub(super) fn initializer_reads(expr: &Expr, ops: &Instances) -> HashSet<String> {
+    let reads = crate::dependency::Reads::of_resolved(expr, ops);
+    reads.names.into_iter().chain(reads.join_names).collect()
 }
 
 /// Lower every SHAPED parameter whose value the document itself supplies —
@@ -2302,9 +2379,10 @@ fn capture_ic_scope(
 /// `outside_reads`, and the index sets' keyed factors) is removed from
 /// the model instead of being lowered, and returned as an
 /// [`UnreadBroadcast`] so a solve can still report it on request. A read one
-/// is lowered to a `faq` observed broadcasting the number, and its name is
-/// returned too: it is build-time data, so the caller puts it in the
-/// const-array registry (CONFORMANCE_SPEC §5.5.5).
+/// is lowered to a `faq` observed broadcasting the number. Its name and
+/// unrounded default (absent for empty arrays) are returned for const-array
+/// registration and declared join-key validation (CONFORMANCE_SPEC §5.5.5,
+/// §5.5.8).
 #[allow(clippy::type_complexity)]
 fn lower_inline_array_parameters(
     model: &mut Model,
@@ -2312,11 +2390,19 @@ fn lower_inline_array_parameters(
     external: Option<&HashMap<String, ArrayD<f64>>>,
     keep_at_runtime: bool,
     outside_reads: &HashSet<String>,
-) -> Result<(HashSet<String>, Vec<UnreadBroadcast>, Vec<String>), CompileError> {
+) -> Result<
+    (
+        HashSet<String>,
+        Vec<UnreadBroadcast>,
+        HashMap<String, Option<f64>>,
+    ),
+    CompileError,
+> {
     let mut lowered: Vec<(String, crate::ConstValue)> = Vec::new();
     let mut kept: HashSet<String> = HashSet::new();
     let mut unread: Vec<UnreadBroadcast> = Vec::new();
     let mut broadcast: Vec<(String, Vec<String>, f64)> = Vec::new();
+    let mut broadcast_defaults = HashMap::new();
     let read = model_reads(model);
     for (name, var) in &mut model.variables {
         if var.var_type != VariableType::Parameter {
@@ -2391,6 +2477,7 @@ fn lower_inline_array_parameters(
             var.var_type = VariableType::Unknown;
             var.default = None;
             broadcast.push((name.clone(), declared.to_vec(), scalar));
+            broadcast_defaults.insert(name.clone(), (!want.contains(&0)).then_some(scalar));
             continue;
         }
         let (shape, values) = inline_array_default(name, var, default, index_sets)?;
@@ -2404,7 +2491,6 @@ fn lower_inline_array_parameters(
     for u in &unread {
         model.variables.shift_remove(&u.name);
     }
-    let broadcast_names: Vec<String> = broadcast.iter().map(|(n, ..)| n.clone()).collect();
     for (name, declared, scalar) in broadcast {
         let idx: Vec<String> = (0..declared.len())
             .map(|d| format!("__broadcast_{name}_{d}"))
@@ -2449,7 +2535,7 @@ fn lower_inline_array_parameters(
             comment: None,
         });
     }
-    Ok((kept, unread, broadcast_names))
+    Ok((kept, unread, broadcast_defaults))
 }
 
 /// A shaped parameter with a scalar default that nothing the build reads
@@ -2568,8 +2654,9 @@ fn broadcast_is_read(
 ///
 /// # Errors
 ///
-/// [`CompileError::InterpreterBuildError`] when the data is ragged, the
-/// parameter declares no `shape`, or the extents disagree with it.
+/// [`CompileError::InterpreterBuildError`] when the parameter declares no
+/// `shape`; `inline_array_shape_mismatch` ([`inline_shape_mismatch`]) when the
+/// data is ragged or its rank or extents disagree with the declaration.
 fn inline_array_default(
     name: &str,
     var: &ModelVariable,
@@ -2578,7 +2665,7 @@ fn inline_array_default(
 ) -> Result<(Vec<usize>, Vec<f64>), CompileError> {
     let (shape, values) = default
         .to_dense()
-        .map_err(|e| CompileError::build_err(format!("parameter '{name}': {e} (esm-spec §6.3)")))?;
+        .map_err(|e| inline_shape_mismatch(format!("parameter '{name}'"), e))?;
     let declared = var.shape.as_deref().unwrap_or(&[]);
     if declared.is_empty() {
         return Err(CompileError::build_err(format!(
@@ -2587,23 +2674,133 @@ fn inline_array_default(
         )));
     }
     if declared.len() != shape.len() {
-        return Err(CompileError::build_err(format!(
-            "parameter '{name}': inline array data has shape {shape:?}, but the declared shape \
-             {declared:?} has {} axes (esm-spec §6.6.2 — the array MUST match the variable's \
-             declared shape after metaparameter folding)",
-            declared.len()
-        )));
+        return Err(inline_shape_mismatch(
+            format!("parameter '{name}'"),
+            format!(
+                "inline array data has shape {shape:?}, but the declared shape {declared:?} has \
+                 {} axes",
+                declared.len()
+            ),
+        ));
     }
     if let Some(want) = resolve_declared_shape(declared, index_sets)
         && want != shape
     {
-        return Err(CompileError::build_err(format!(
-            "parameter '{name}': inline array data has shape {shape:?}, which does not match \
-             the declared shape {want:?} (esm-spec §6.6.2 — the array MUST match the \
-             variable's declared shape after metaparameter folding)"
-        )));
+        return Err(shape_disagreement(
+            &format!("parameter '{name}'"),
+            &shape,
+            &want,
+        ));
     }
     Ok((shape, values))
+}
+
+/// The build's refusal of inline array data — a shaped variable's `default`,
+/// an inline test's override, a caller's array — whose rank, extents or
+/// nesting disagree with the declared `shape` after metaparameter folding:
+/// `inline_array_shape_mismatch` (esm-spec §6.3, §6.6.2; CONFORMANCE_SPEC
+/// §5.28.4). `validate()` reports it where every axis is sized at load; this
+/// is where an axis sized only at build is caught.
+fn inline_shape_mismatch(
+    subject: impl std::fmt::Display,
+    detail: impl std::fmt::Display,
+) -> CompileError {
+    CompileError::coded_build_err(
+        crate::diagnostic::codes::INLINE_ARRAY_SHAPE_MISMATCH,
+        inline_shape_mismatch_text(subject, detail),
+    )
+}
+
+/// The text of an [`inline_shape_mismatch`], code first, for a site that
+/// reports the refusal as a message rather than a [`CompileError`].
+pub(crate) fn inline_shape_mismatch_text(
+    subject: impl std::fmt::Display,
+    detail: impl std::fmt::Display,
+) -> String {
+    format!(
+        "{}: {subject}: {detail} (esm-spec §6.6.2 — the array MUST match the variable's \
+         declared shape after metaparameter folding)",
+        crate::diagnostic::codes::INLINE_ARRAY_SHAPE_MISMATCH
+    )
+}
+
+/// [`inline_shape_mismatch`] for dense data of extents `shape` where the
+/// declaration resolves to `want`.
+fn shape_disagreement(subject: &str, shape: &[usize], want: &[usize]) -> CompileError {
+    inline_shape_mismatch(
+        subject,
+        format!(
+            "inline array data has shape {shape:?}, which does not match the declared shape {want:?}"
+        ),
+    )
+}
+
+/// Each parameter whose inline array `default` is shaped over a `derived`
+/// index set: its name, declared shape and the data's extents. Such an axis
+/// has no extent until value invention sizes it, after
+/// [`lower_inline_array_parameters`] has run, so the comparison waits for
+/// [`refuse_derived_axis_mismatches`]. A caller's `vi_arrays` entry is
+/// authoritative over the default and is not checked against it; ragged data
+/// is left to the lowering, which refuses it.
+fn inline_arrays_over_derived_axes(
+    model: &Model,
+    index_sets: &HashMap<String, IndexSet>,
+    caller_arrays: Option<&HashMap<String, ArrayD<f64>>>,
+) -> Vec<(String, Vec<String>, Vec<usize>)> {
+    if !index_sets.values().any(|s| s.kind == "derived") {
+        return Vec::new();
+    }
+    model
+        .variables
+        .iter()
+        .filter(|(name, var)| {
+            var.var_type == VariableType::Parameter
+                && !caller_arrays.is_some_and(|a| a.contains_key(*name))
+        })
+        .filter_map(|(name, var)| {
+            let declared = var.shape.as_deref()?;
+            if !declared
+                .iter()
+                .any(|s| index_sets.get(s).is_some_and(|is| is.kind == "derived"))
+            {
+                return None;
+            }
+            let (shape, _) = var.default_array()?.ok()?;
+            Some((name.clone(), declared.to_vec(), shape))
+        })
+        .collect()
+}
+
+/// Refuse every [`inline_arrays_over_derived_axes`] entry whose data
+/// disagrees with its declared shape once value invention has sized the
+/// derived sets (`extents`, keyed by each set's `from_faq`).
+fn refuse_derived_axis_mismatches(
+    arrays: &[(String, Vec<String>, Vec<usize>)],
+    index_sets: &HashMap<String, IndexSet>,
+    extents: &HashMap<String, i64>,
+) -> Result<(), CompileError> {
+    for (name, declared, shape) in arrays {
+        let want: Option<Vec<usize>> = declared
+            .iter()
+            .map(|s| {
+                let is = index_sets.get(s)?;
+                match is.kind.as_str() {
+                    "derived" => usize::try_from(*extents.get(is.from_faq.as_deref()?)?).ok(),
+                    _ => resolve_declared_shape(std::slice::from_ref(s), index_sets)?.pop(),
+                }
+            })
+            .collect();
+        if let Some(want) = want
+            && want != *shape
+        {
+            return Err(shape_disagreement(
+                &format!("parameter '{name}'"),
+                shape,
+                &want,
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The value of each shaped parameter the document supplies — inline array
@@ -2975,8 +3172,9 @@ struct SlotTables {
 ///
 /// # Errors
 ///
-/// [`CompileError::InterpreterBuildError`] when a state's inline array `default`
-/// (esm-spec §6.3) is ragged or does not match its resolved grid shape.
+/// `inline_array_shape_mismatch` ([`inline_shape_mismatch`]) when a state's
+/// inline array `default` (esm-spec §6.3) is ragged or does not match its
+/// resolved grid shape.
 fn build_slot_tables(
     model: &Model,
     final_states: &[String],
@@ -3003,10 +3201,11 @@ fn build_slot_tables(
         let default = match var.and_then(|v| v.default_array()) {
             Some(Ok((dshape, values))) => {
                 if dshape != shape {
-                    return Err(CompileError::build_err(format!(
-                        "state '{name}': inline array `default` has shape {dshape:?}, which does \
-                         not match the resolved grid shape {shape:?} (esm-spec §6.6.2)"
-                    )));
+                    return Err(shape_disagreement(
+                        &format!("state '{name}'"),
+                        &dshape,
+                        &shape,
+                    ));
                 }
                 if shape.is_empty() {
                     StateDefault::Scalar(var.and_then(|v| v.default_scalar()))
@@ -3014,11 +3213,7 @@ fn build_slot_tables(
                     StateDefault::Field(values)
                 }
             }
-            Some(Err(e)) => {
-                return Err(CompileError::build_err(format!(
-                    "state '{name}': {e} (esm-spec §6.3)"
-                )));
-            }
+            Some(Err(e)) => return Err(inline_shape_mismatch(format!("state '{name}'"), e)),
             _ => StateDefault::Scalar(var.and_then(|v| v.default_scalar())),
         };
         let total = shape.iter().copied().product::<usize>().max(1);
@@ -3502,12 +3697,7 @@ fn build_observed_rules(
             {
                 check_observed_frame_extent(model, name, lhs, index_sets)?;
             }
-            observed_rules.push(AlgebraicRule::ArrayLoop {
-                var: a.var,
-                output_idx_names: a.idx_names,
-                output_ranges: a.ranges,
-                body: std::sync::Arc::new(a.body),
-            });
+            observed_rules.push(a.into_rule(&eq.rhs));
         } else {
             observed_rules.push(lower_algebraic_body(
                 name,
@@ -3544,12 +3734,7 @@ fn build_observed_rules(
                     });
                     continue;
                 }
-                observed_rules.push(AlgebraicRule::ArrayLoop {
-                    var: a.var,
-                    output_idx_names: a.idx_names,
-                    output_ranges: a.ranges,
-                    body: std::sync::Arc::new(a.body),
-                });
+                observed_rules.push(a.into_rule(&eq.rhs));
             }
             continue;
         }
@@ -3980,13 +4165,19 @@ fn build_rhs_rules(
     held_at_ic: &HashSet<String>,
     ops: &Instances,
     array_axes: &HashMap<String, Vec<String>>,
-) -> Result<Vec<RhsRule>, CompileError> {
+) -> Result<(Vec<RhsRule>, Vec<String>), CompileError> {
     let var_shapes = &slots.var_shapes;
     let mut rhs_rules: Vec<RhsRule> = Vec::new();
+    let mut same_row_key_columns = indexmap::IndexSet::new();
     let mut covered_slots = SlotCoverage::new(slots.n_states);
 
     for eq in &model.equations {
         if let Some(d) = extract_derivative_faq(&eq.lhs, &eq.rhs) {
+            for gate in d.joins.iter().filter_map(|c| c.on_gate.as_ref()) {
+                if gate.sym_l == gate.sym_r {
+                    same_row_key_columns.extend(gate.data_column_names().cloned());
+                }
+            }
             lower_faq_derivative(d, var_shapes, &mut covered_slots, &mut rhs_rules)?;
             continue;
         }
@@ -4022,13 +4213,13 @@ fn build_rhs_rules(
     cover_held_at_ic_slots(held_at_ic, var_shapes, &mut covered_slots);
     check_state_slots_covered(slots, &covered_slots)?;
 
-    Ok(rhs_rules)
+    Ok((rhs_rules, same_row_key_columns.into_iter().collect()))
 }
 
 /// Lower an array-op derivative over `(idx_names, ranges)` to one
 /// [`RhsRule::ArrayLoop`], marking the covered slots.
 fn lower_faq_derivative(
-    d: DerivArrayop,
+    d: DerivArrayop<'_>,
     var_shapes: &IndexMap<String, VarShape>,
     covered_slots: &mut SlotCoverage,
     rhs_rules: &mut Vec<RhsRule>,
@@ -4043,7 +4234,7 @@ fn lower_faq_derivative(
         contract_dims,
         reduce,
         filter,
-        overlap,
+        joins,
     } = d;
     if !var_shapes.contains_key(&var) {
         return Err(CompileError::build_err(format!(
@@ -4068,7 +4259,11 @@ fn lower_faq_derivative(
         contract_dims,
         reduce,
         filter,
-        overlap,
+        overlap: joins
+            .iter()
+            .filter(|clause| clause.overlap.is_some())
+            .cloned()
+            .collect(),
     });
     Ok(())
 }
@@ -4828,14 +5023,15 @@ fn forcing_default_values(
         let values = if let Some(scalar) = default.as_scalar() {
             vec![scalar; want.iter().product::<usize>()]
         } else {
-            let (shape, values) = default.to_dense().map_err(|e| {
-                CompileError::build_err(format!("parameter '{name}': {e} (esm-spec §6.3)"))
-            })?;
+            let (shape, values) = default
+                .to_dense()
+                .map_err(|e| inline_shape_mismatch(format!("parameter '{name}'"), e))?;
             if &shape != want {
-                return Err(CompileError::build_err(format!(
-                    "parameter '{name}': inline array data has shape {shape:?}, which does not \
-                     match the declared shape {want:?} (esm-spec §6.6.2)"
-                )));
+                return Err(shape_disagreement(
+                    &format!("parameter '{name}'"),
+                    &shape,
+                    want,
+                ));
             }
             values
         };
@@ -6314,7 +6510,7 @@ pub(super) fn extract_derivative_scalar(lhs: &Expr) -> Option<(String, Option<Ve
 /// The parsed pieces of an `aggregate(expr=D(index(var, …))) = aggregate(…)`
 /// derivative equation, as extracted by [`extract_derivative_faq`]. The
 /// fields mirror [`RhsRule::ArrayLoop`]'s.
-pub(super) struct DerivArrayop {
+pub(super) struct DerivArrayop<'a> {
     /// Target state variable name.
     var: String,
     /// Output loop index names (LHS aggregate `output_idx`).
@@ -6333,10 +6529,10 @@ pub(super) struct DerivArrayop {
     reduce: ReduceKind,
     /// Optional §5.3 filter predicate gating the contraction.
     filter: Option<Box<Expr>>,
-    overlap: Vec<crate::types::JoinClause>,
+    joins: &'a [crate::types::JoinClause],
 }
 
-pub(super) fn extract_derivative_faq(lhs: &Expr, rhs: &Expr) -> Option<DerivArrayop> {
+pub(super) fn extract_derivative_faq<'a>(lhs: &Expr, rhs: &'a Expr) -> Option<DerivArrayop<'a>> {
     let Expr::Operator(node) = lhs else {
         return None;
     };
@@ -6375,7 +6571,7 @@ pub(super) fn extract_derivative_faq(lhs: &Expr, rhs: &Expr) -> Option<DerivArra
     // RHS body: assume rhs is also faq with body, or pass through as
     // scalar-valued expr that evaluates at each tuple.
     // Also extract contracted (reduction) indices and the semiring ⊕ reducer.
-    let (rhs_body, contract_names, contract_dims, reduce, filter, overlap) = match rhs {
+    let (rhs_body, contract_names, contract_dims, reduce, filter, joins) = match rhs {
         Expr::Operator(rnode) if is_faq_op(&rnode.op) => {
             let b = rnode.expr.as_ref().map(|b| b.as_ref().clone())?;
             // Declining (rather than reporting) an out-of-enum ⊕ spelling is
@@ -6400,14 +6596,14 @@ pub(super) fn extract_derivative_faq(lhs: &Expr, rhs: &Expr) -> Option<DerivArra
             }
             // §5.3 filter rides on the RHS aggregate; carry it into the rule so
             // the contraction gates on it (otherwise it would be silently lost).
-            let overlap = rnode
-                .join
-                .iter()
-                .flatten()
-                .filter(|clause| clause.overlap.is_some())
-                .cloned()
-                .collect();
-            (b, c_names, c_dims, rop, rnode.filter.clone(), overlap)
+            (
+                b,
+                c_names,
+                c_dims,
+                rop,
+                rnode.filter.clone(),
+                rnode.join.as_deref().unwrap_or_default(),
+            )
         }
         other => (
             other.clone(),
@@ -6415,7 +6611,7 @@ pub(super) fn extract_derivative_faq(lhs: &Expr, rhs: &Expr) -> Option<DerivArra
             Vec::new(),
             ReduceKind::Sum,
             None,
-            Vec::new(),
+            &[][..],
         ),
     };
     Some(DerivArrayop {
@@ -6428,7 +6624,7 @@ pub(super) fn extract_derivative_faq(lhs: &Expr, rhs: &Expr) -> Option<DerivArra
         contract_dims,
         reduce,
         filter,
-        overlap,
+        joins,
     })
 }
 
@@ -6445,6 +6641,54 @@ pub(super) struct AlgebraicArrayop {
     pub(super) ranges: Vec<(i64, i64)>,
     /// Scalar RHS body evaluated per output tuple.
     pub(super) body: Expr,
+}
+
+impl AlgebraicArrayop {
+    fn into_rule(self, rhs: &Expr) -> AlgebraicRule {
+        if let Expr::Operator(node) = rhs
+            && is_faq_op(&node.op)
+            && node.output_idx.as_deref() == Some(self.idx_names.as_slice())
+            && node.ranges.iter().flatten().any(|(_, range)| {
+                range.ragged().is_some_and(|(_, parents)| {
+                    parents.iter().any(|parent| self.idx_names.contains(parent))
+                })
+            })
+            && self.ranges.iter().all(|&(lo, hi)| 1 <= lo && lo <= hi)
+        {
+            // The tuple-list lowering needs the output frame to bind each
+            // ragged parent. Place the resulting array at its LHS coordinates.
+            let body = if self.ranges.iter().all(|&(lo, _)| lo == 1) {
+                rhs.clone()
+            } else {
+                use crate::types::RegionBound::Int;
+                // An empty region anchors the zero-filled box at one.
+                let origin = vec![[Int(1), Int(0)]; self.ranges.len()];
+                let region = self
+                    .ranges
+                    .iter()
+                    .map(|&(lo, hi)| [Int(lo), Int(hi)])
+                    .collect();
+                Expr::operator(ExpressionNode {
+                    op: "makearray".into(),
+                    regions: Some(vec![origin, region]),
+                    values: Some(vec![Expr::Integer(0), rhs.clone()]),
+                    ..Default::default()
+                })
+            };
+            return AlgebraicRule::Scalar {
+                var: self.var,
+                body: Arc::new(body),
+                declared_shape: None,
+                data_shaped: None,
+            };
+        }
+        AlgebraicRule::ArrayLoop {
+            var: self.var,
+            output_idx_names: self.idx_names,
+            output_ranges: self.ranges,
+            body: Arc::new(self.body),
+        }
+    }
 }
 
 /// Extract an algebraic `faq(expr=index(var, idx...)) = faq(...)`
@@ -6491,12 +6735,33 @@ pub(super) fn extract_algebraic_faq(lhs: &Expr, rhs: &Expr) -> Option<AlgebraicA
         .collect();
     let rhs_body = match rhs {
         Expr::Operator(rnode) if is_faq_op(&rnode.op) => {
-            // The elementwise shortcut extracts the cell expression.
-            // Keep the whole RHS when it must apply a filter or a join.
             if rnode.filter.is_some() || rnode.join.iter().flatten().any(|c| c.overlap.is_some()) {
                 return None;
             }
-            rnode.expr.as_ref().map(|b| b.as_ref().clone())?
+            let outputs = rnode.output_idx.as_deref().unwrap_or_default();
+            if let Some(rhs_ranges) = &rnode.ranges
+                && rhs_ranges.keys().any(|sym| !outputs.contains(sym))
+            {
+                if !outputs.is_empty()
+                    && (outputs != idx_names
+                        || outputs
+                            .iter()
+                            .any(|sym| rhs_ranges.get(sym) != ranges_map.get(sym)))
+                {
+                    return None;
+                }
+                // The matched LHS frame already binds any output symbols.
+                // Keep the scalar contraction at each cell the LHS assigns.
+                let mut reduction = rnode.as_ref().clone();
+                reduction.output_idx = Some(Vec::new());
+                reduction
+                    .ranges
+                    .as_mut()?
+                    .retain(|sym, _| !outputs.contains(sym));
+                Expr::operator(reduction)
+            } else {
+                rnode.expr.as_ref().map(|b| b.as_ref().clone())?
+            }
         }
         other => other.clone(),
     };
@@ -6869,6 +7134,7 @@ mod subsystem_ragged_and_inspection_tests {
         let model = model_from_flattened(&flat);
         let resolved = resolve_for_compile(
             model,
+            &mut [],
             HashMap::new(),
             &ShapeTable::default(),
             &HashSet::new(),
@@ -7973,5 +8239,62 @@ mod updated_array_default_tests {
             Some(serde_json::from_value(json!([[1.0, 2.0], [3.0, 4.0]])).unwrap());
         let err = build_err(&model, &sets);
         assert!(err.contains("has 1 axes"), "got: {err}");
+    }
+}
+
+#[cfg(test)]
+mod same_row_key_column_tests {
+    use super::*;
+    use serde_json::json;
+
+    /// A derivative's same-row joins are validated at construction by column
+    /// NAME, so the compiled model keeps each data key column's name once —
+    /// not the clauses, whose positional (`Const`) side is as long as the
+    /// joined axis.
+    #[test]
+    fn derivative_same_row_joins_retain_each_data_column_name_once() {
+        let file: EsmFile = serde_json::from_value(json!({
+            "esm": "2.0.0",
+            "metadata": {"name": "same_row_key_columns"},
+            "index_sets": {
+                "cells": {"kind": "interval", "size": 2},
+                "rows": {"kind": "interval", "size": 3}
+            },
+            "models": {"M": {
+                "variables": {
+                    "start_id": {"type": "parameter", "shape": ["rows"], "default": [1, 2, 3]},
+                    "end_id": {"type": "parameter", "shape": ["rows"], "default": [1, 1, 3]},
+                    "total": {"type": "unknown", "shape": ["cells"], "default": 0.0}
+                },
+                "equations": [{
+                    "lhs": {"op": "faq", "args": [], "output_idx": ["i"],
+                            "ranges": {"i": {"from": "cells"}},
+                            "expr": {"op": "D", "wrt": "t",
+                                     "args": [{"op": "index", "args": ["total", "i"]}]}},
+                    "rhs": {"op": "faq", "args": [], "output_idx": ["i"],
+                            "ranges": {"i": {"from": "cells"}, "r": {"from": "rows"}},
+                            "join": [
+                                {"on": [["start_id", "r"]]},
+                                {"on": [["start_id", "end_id"]]},
+                                {"on": [["end_id", "start_id"]]}
+                            ],
+                            "expr": {"op": "*", "args": ["i", "r"]}}
+                }]
+            }}
+        }))
+        .expect("test document deserializes");
+        let index_sets: HashMap<String, IndexSet> = file
+            .index_sets
+            .clone()
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+        let model = &file.models.as_ref().unwrap()["M"];
+        let compiled = ArrayCompiled::from_model_with_arrays(model, &index_sets, None)
+            .unwrap_or_else(|e| panic!("builds: {e}"));
+        assert_eq!(
+            compiled.rhs_same_row_key_columns,
+            ["Model.start_id".to_string(), "Model.end_id".to_string()]
+        );
     }
 }

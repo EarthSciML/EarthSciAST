@@ -2464,6 +2464,33 @@ def document_declares_an_extent(raw: Any) -> bool:
     return any(_is_object(s) and _is_object(s.get("extent")) for s in sources.values())
 
 
+def extent_bound_index_sets(raw: Any) -> frozenset[str]:
+    """The document's ``index_sets`` whose authored ``size`` names a
+    metaparameter that some data source's ``extent`` binds (§8.9.4).
+
+    Such a size is the data's record count, discovered when the source is read
+    at build; the metaparameter's default is a placeholder, so the axis has no
+    load-time extent (esm-spec §6.3). Read on the AUTHORED tree: the §9.7.6
+    close folds the name away."""
+    if not document_declares_an_extent(raw):
+        return frozenset()
+    bound = {
+        s["extent"].get("metaparameter")
+        for s in raw["data_sources"].values()
+        if _is_object(s) and _is_object(s.get("extent"))
+    }
+    isets = raw.get("index_sets")
+    if not _is_object(isets):
+        return frozenset()
+    return frozenset(
+        name
+        for name, decl in isets.items()
+        if _is_object(decl)
+        and not _is_int(decl.get("size"))
+        and bound.intersection(_collect_names([], decl.get("size")))
+    )
+
+
 def check_data_source_extents(
     raw: Any, base_path: str, mount_declared: frozenset[str] | None = None
 ) -> None:

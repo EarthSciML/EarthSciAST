@@ -1604,14 +1604,15 @@ fn pd_refuse_ungatherable(
         .collect::<Vec<_>>()
         .join("; ");
     Err(PushdownRewriteError(format!(
-        "projection-pushdown desugar: the binning aggregate reads a cell-axis array \
+        "[{}] projection-pushdown desugar: the binning aggregate reads a cell-axis array \
          at a COMPUTED cell position ({detail}). The rewrite re-points the reduction \
          onto the derived support set '{setname}', which renumbers '{c_set}' — \
          support position i is grid cell member_factor[i], and no arithmetic on i \
          survives that renumbering. A gather can carry `F[c]`, and `F[c, …]`, but \
          not `F[f(c)]`. Index the array with the bare cell symbol, or move the value \
          off the '{c_set}' axis (declare it over the axis it is really indexed by, \
-         so it stays full-grid and is left alone)."
+         so it stays full-grid and is left alone).",
+        crate::diagnostic::codes::PUSHDOWN_COMPUTED_CELL_POSITION
     )))
 }
 

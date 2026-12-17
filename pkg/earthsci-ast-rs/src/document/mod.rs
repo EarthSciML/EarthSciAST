@@ -430,6 +430,21 @@ fn refusal(found: limits::Findings, format: DocumentFormat, text: &str) -> Diagn
 mod tests {
     use super::*;
 
+    /// A `-` of three or more operands has no native spelling: `a - b - c`
+    /// reads back as two binary nodes. It prints in the escape form and reads
+    /// back as the one n-ary node it was.
+    #[test]
+    fn n_ary_minus_round_trips_through_both_formats() {
+        let e = serde_json::json!({"args": ["a", "b", "c"], "op": "-"});
+        let names = ["a".to_string(), "b".to_string(), "c".to_string()];
+        for format in [DocumentFormat::Markdown, DocumentFormat::Typst] {
+            let text = print_math(&e, &names, format);
+            assert!(!text.contains("a - b"), "{format:?}: {text}");
+            let back = parse_math(&text, &names, format).expect("prints readable math");
+            assert_eq!(back, e, "{format:?}: {text}");
+        }
+    }
+
     const MD_HEAD: &str = "---\nesm: \"2.3.0\"\nname: \"fixture\"\n---\n\n::model[M]\n\n:param[$k$]{}\n\n:var[$y$]{}\n\n";
 
     #[test]

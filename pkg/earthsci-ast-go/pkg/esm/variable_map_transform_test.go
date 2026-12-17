@@ -10,6 +10,7 @@ package esm
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -375,5 +376,52 @@ func TestFlatten_ExpressionTransformDoesNotError(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("expected a variable_map rule with transform=expression, got %v", flat.Metadata.CouplingRules)
+	}
+}
+
+// TestFlatten_ExpressionTransformScoping pins the esm-spec §10.4 reference
+// rules at flatten: a bare name other than the independent variable or a loop
+// symbol the transform binds is undefined_variable, and a transform that never
+// reads `from` is variable_map_transform_missing_from, both at the transform's
+// pointer.
+func TestFlatten_ExpressionTransformScoping(t *testing.T) {
+	flattenWith := func(transform ExprNode) error {
+		file := &ESMFile{
+			Models: map[string]Model{
+				"Src":  {Variables: map[string]ModelVariable{"F": {Type: "unknown"}}},
+				"Sink": {Variables: map[string]ModelVariable{"offset": {Type: "parameter"}, "F_in": {Type: "parameter"}}},
+			},
+			Coupling: []CouplingEntry{VariableMapCoupling{
+				Type: "variable_map", From: "Src.F", To: "Sink.F_in", Transform: transform,
+			}},
+		}
+		_, err := Flatten(file)
+		return err
+	}
+	codeOf := func(err error) string {
+		var de DiagnosticError
+		if errors.As(err, &de) {
+			return de.DiagnosticCode()
+		}
+		return ""
+	}
+	sinT := ExprNode{Op: "*", Args: []any{"Src.F", ExprNode{Op: "sin", Args: []any{"t"}}}}
+	if err := flattenWith(sinT); err != nil {
+		t.Fatalf("a transform may read the independent variable bare: %v", err)
+	}
+	loop := ExprNode{Op: "faq", Args: []any{}, OutputIdx: []any{"i"},
+		Ranges: map[string]any{"i": map[string]any{"from": "x"}},
+		Expr:   ExprNode{Op: "*", Args: []any{"Src.F", "i"}}}
+	if err := flattenWith(loop); err != nil && codeOf(err) == ErrorUndefinedVariable {
+		t.Fatalf("a loop symbol the transform binds is exempt: %v", err)
+	}
+	bare := ExprNode{Op: "*", Args: []any{"Src.F", "offset"}}
+	err := flattenWith(bare)
+	if codeOf(err) != ErrorUndefinedVariable || !strings.Contains(err.Error(), "/coupling/0/transform") {
+		t.Fatalf("bare name: got %v, want undefined_variable at /coupling/0/transform", err)
+	}
+	noFrom := ExprNode{Op: "*", Args: []any{2.0, "Sink.offset"}}
+	if err := flattenWith(noFrom); codeOf(err) != CodeVariableMapTransformMissingFrom {
+		t.Fatalf("transform without from: got %v, want %s", err, CodeVariableMapTransformMissingFrom)
 	}
 }

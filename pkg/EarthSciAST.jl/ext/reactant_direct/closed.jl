@@ -121,8 +121,8 @@ function _de_subrange_raw(ctx::_DECtx, fr, nd::_E._Node, lane::Int, ::Type{T}) w
             return _de_subsum(ctx, rs)
         elseif (op === :- || op === :neg) && length(rs) == 1
             return (-rs[1][2], -rs[1][1])
-        elseif op === :- && length(rs) == 2
-            return (rs[1][1] - rs[2][2], rs[1][2] - rs[2][1])
+        elseif op === :- && length(rs) >= 2
+            return foldl((a, b) -> (a[1] - b[2], a[2] - b[1]), @view(rs[2:end]); init = rs[1])
         elseif op === :* && length(rs) == 2
             ps = (
                 rs[1][1] * rs[2][1], rs[1][1] * rs[2][2],

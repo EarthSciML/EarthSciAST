@@ -408,21 +408,64 @@ fn flatten_expression_transform_missing_from_reference_errors() {
     };
     let file = expression_transform_fixture(VariableMapTransform::Expression(node), None);
     let err = flatten(&file).expect_err("flatten must reject a transform that ignores `from`");
+    assert_eq!(err.code(), Some("variable_map_transform_missing_from"));
+    let msg = err.to_string();
+    assert!(
+        msg.contains("/coupling/0/transform") && msg.contains("Src.F") && msg.contains("Sink.F_in"),
+        "{msg}"
+    );
     match err {
-        FlattenError::VariableMapExpressionMissingFrom { from, to } => {
+        FlattenError::VariableMapExpressionMissingFrom { from, to, pointer } => {
             assert_eq!(from, "Src.F");
             assert_eq!(to, "Sink.F_in");
+            assert_eq!(pointer, "/coupling/0/transform");
         }
         other => panic!("expected VariableMapExpressionMissingFrom, got {other:?}"),
     }
-    let msg = format!(
-        "{}",
-        FlattenError::VariableMapExpressionMissingFrom {
-            from: "Src.F".to_string(),
-            to: "Sink.F_in".to_string(),
+}
+
+#[test]
+fn flatten_expression_transform_unscoped_reference_is_undefined_variable() {
+    // `offset` is bare where it means `Sink.offset`: every name a transform
+    // reads, other than its own loop symbols and the independent variable,
+    // must be fully scoped (esm-spec §10.4).
+    let node = ExpressionNode {
+        op: "*".to_string(),
+        args: vec![
+            Expr::Variable("Src.F".to_string()),
+            Expr::Variable("offset".to_string()),
+        ],
+        ..Default::default()
+    };
+    let file = expression_transform_fixture(VariableMapTransform::Expression(node), None);
+    let err = flatten(&file).expect_err("flatten must reject a bare name in a transform");
+    assert_eq!(err.code(), Some("undefined_variable"));
+    match err {
+        FlattenError::VariableMapTransformUnscopedReference { name, pointer, .. } => {
+            assert_eq!(name, "offset");
+            assert_eq!(pointer, "/coupling/0/transform");
         }
-    );
-    assert!(msg.contains("Src.F") && msg.contains("Sink.F_in"), "{msg}");
+        other => panic!("expected VariableMapTransformUnscopedReference, got {other:?}"),
+    }
+}
+
+#[test]
+fn flatten_expression_transform_admits_the_independent_variable() {
+    // `t` is the independent variable; it is never namespaced.
+    let node = ExpressionNode {
+        op: "*".to_string(),
+        args: vec![
+            Expr::Variable("Src.F".to_string()),
+            Expr::operator(ExpressionNode {
+                op: "sin".to_string(),
+                args: vec![Expr::Variable("t".to_string())],
+                ..Default::default()
+            }),
+        ],
+        ..Default::default()
+    };
+    let file = expression_transform_fixture(VariableMapTransform::Expression(node), None);
+    flatten(&file).expect("a transform may read the independent variable bare");
 }
 
 // ============================================================================

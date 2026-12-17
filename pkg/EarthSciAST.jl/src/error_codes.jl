@@ -46,6 +46,20 @@ const ERROR_CODES = (
     # `reduce` on a scalar one.
     ARRAY_OVERRIDE_WITHOUT_SHAPE = "array_override_without_shape",
     ASSERTION_RANK_MISMATCH = "assertion_rank_mismatch",
+    # esm-spec §6.6.5 convention 1: an assertion's `coords` names a key that is
+    # not an index set of the target's shape, pins a position outside `1..size`,
+    # or leaves an axis of extent > 1 unpinned. Raised by `validate()` and, for
+    # an axis sized only at build, by the inline-test runner.
+    ASSERTION_COORDS_INVALID = "assertion_coords_invalid",
+    # esm-spec §6.3 / §6.6.2: inline array data (a shaped variable's `default`,
+    # a test's `parameter_overrides` / `initial_conditions` value) that does not
+    # match the declared shape: a wrong extent, a wrong rank or a ragged array.
+    # Raised by `validate()` when every axis has a load-time extent, else by
+    # the build.
+    INLINE_ARRAY_SHAPE_MISMATCH = "inline_array_shape_mismatch",
+    # esm-spec §4.7: an expression-node `id` that two or more nodes of one
+    # document carry. Raised by `validate()` and by reference resolution.
+    DUPLICATE_NODE_ID = "duplicate_node_id",
     REFERENCE_MENTIONS_TIME = "reference_mentions_time",
     CIRCULAR_DEPENDENCY = "circular_dependency",
     CONFLICTING_DERIVATIVE = "conflicting_derivative",
@@ -97,6 +111,11 @@ const ERROR_CODES = (
     # rather than bound from the parameter's `default`, which produces a whole
     # trajectory under the label of a rate the document says comes from a file.
     DATA_SOURCE_UNBOUND = "data_source_unbound",
+    # esm-spec §8.1.1: `providers_from_document` was to build a data source --
+    # one the caller named in `loaders` or, when it named none, one a parameter
+    # reads -- that declares no `metadata.esio_format`. Refused, never skipped:
+    # a skipped source leaves its consumers on their `default`.
+    DATA_SOURCE_READER_UNRESOLVED = "data_source_reader_unresolved",
     # esm-spec §8.2.1: a `data_sources[*].source.url_template` (or a `mirrors`
     # entry) that cannot be resolved to a URL at load time -- an unexpanded
     # `${VAR}` (§8.2 does not expand environment variables into a source's
@@ -128,6 +147,9 @@ const ERROR_CODES = (
     INVALID_REFERENCE_SYNTAX = "invalid_reference_syntax",
     INVALID_STOICHIOMETRY = "invalid_stoichiometry",
     JOIN_KEY_INVALID_TYPE = "join_key_invalid_type",
+    # CONFORMANCE_SPEC §5.5.8: a declared data key column holds a value that is
+    # not a finite integer; refused at build.
+    FLOAT_JOIN_KEY = "float_join_key",
     JOIN_SIDE_AMBIGUOUS = "join_side_ambiguous",
     JOIN_SYMS_UNKNOWN_SYMBOL = "join_syms_unknown_symbol",
     NULL_REACTION = "null_reaction",
@@ -262,6 +284,9 @@ const ERROR_CODES = (
     # site, so the call-site-only rewrite cannot reach it (esm-spec §9.6.4
     # Option B / CONFORMANCE_SPEC §5.5.7).
     OPERATOR_BODY_REFERENCES_PUSHDOWN_REWRITTEN_VARIABLE = "operator_body_references_pushdown_rewritten_variable",
+    # CONFORMANCE_SPEC §5.5.7: a binning body reads a cell-axis array at a
+    # computed cell position, which the compact derived axis cannot re-point.
+    PUSHDOWN_COMPUTED_CELL_POSITION = "pushdown_computed_cell_position",
 
     # ── Document-scoped solver hints (esm-spec §2.2; solver.jl). ─────────
     SOLVER_VERSION_TOO_OLD = "solver_version_too_old",
@@ -377,6 +402,10 @@ const ERROR_CODES = (
     ELEMENT_TYPE_UNCARRIED = "element_type_uncarried",
     PRECISION_CHOICE_CONFLICT = "precision_choice_conflict",
     KEY_PRECISION_UNSPECIFIED = "key_precision_unspecified",
+    # esm-spec §11.3.3 P8: a binary32 key whose build-time values binary32
+    # cannot all represent. Julia refuses binary32 evaluation outright
+    # (`float32_unsupported`), so it never raises it.
+    KEY_PRECISION_INSUFFICIENT = "key_precision_insufficient",
     # A definition parameter its body never names (esm-spec §9.6.1): a
     # validation warning, never an error.
     OPERATOR_PARAM_UNREAD = "operator_param_unread",
@@ -611,7 +640,6 @@ const _LOCAL_ERROR_CODES = (
     "E_DIRECT_EMIT_UNSUPPORTED",
     # REF
     "E_REF_CYCLE",
-    "E_REF_DUPLICATE_NODE_ID",
     "E_REF_UNDECLARED_INDEX_SET",
     "E_REF_UNKNOWN_FAQ_NODE",
     "E_REF_UNRESOLVED_JOIN_FACTOR",
@@ -654,7 +682,6 @@ const _LOCAL_ERROR_CODES = (
     "E_TREEWALK_INTEGRAL_NO_INTVAR",
     "E_TREEWALK_INTERNAL",
     "E_TREEWALK_JOIN_AMBIGUOUS_KEY",
-    "E_TREEWALK_JOIN_FLOAT_KEY",
     "E_TREEWALK_JOIN_KEY_KIND",
     "E_TREEWALK_JOIN_KEY_TYPE",
     "E_TREEWALK_JOIN_NULL_KEY",

@@ -1,0 +1,123 @@
+{
+  "esm": "1.2.0",
+  "metadata": {
+    "name": "declared_noninteger_key",
+    "description": "A value-equality `join` whose key column `tbl_key` is a shaped parameter carrying inline data with a non-integral value (2.5). A declared data key must hold finite integers, so every evaluating binding refuses the document at build with `float_join_key`, naming the column (CONFORMANCE_SPEC \u00a75.5.8). The assertion's expected value is never reached.",
+    "authors": [
+      "EarthSciML Authors and Contributors"
+    ],
+    "tags": [
+      "join",
+      "conformance"
+    ]
+  },
+  "index_sets": {
+    "rows": {
+      "kind": "interval",
+      "size": 3
+    },
+    "keys": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "DeclaredFloatKey": {
+      "variables": {
+        "tbl_key": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "rows"
+          ],
+          "default": [
+            1.0,
+            2.5,
+            3.0
+          ]
+        },
+        "want": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "keys"
+          ]
+        },
+        "total": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "keys"
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": "want",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "keys"
+              }
+            },
+            "expr": "k"
+          }
+        },
+        {
+          "lhs": "total",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "keys"
+              },
+              "r": {
+                "from": "rows"
+              }
+            },
+            "semiring": "sum_product",
+            "join": [
+              {
+                "on": [
+                  [
+                    "want",
+                    "tbl_key"
+                  ]
+                ]
+              }
+            ],
+            "expr": 1.0
+          }
+        }
+      ],
+      "tests": [
+        {
+          "id": "values",
+          "time_span": {
+            "start": 0.0,
+            "end": 0.0
+          },
+          "assertions": [
+            {
+              "variable": "total",
+              "time": 0.0,
+              "expected": 1.0,
+              "coords": {
+                "keys": 1
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

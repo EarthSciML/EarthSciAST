@@ -817,20 +817,30 @@ func knownAffine(coef, lo, hi int64) structuralAffine {
 }
 
 // structuralAffineInSym returns the affine form of e with respect to sym, and
-// whether e is affine in sym at all.
+// whether e is affine in sym at all: the coefficient walk of esm-spec §4.3.1.1.
 //
-// It mirrors the evaluating bindings' own `affine_in_sym` exactly — the two must
-// agree on which shapes are decidable, or the validator and the evaluator would
-// disagree about which documents are legal. Only `+`, `-` and multiplication by
-// a symbol-free EXACT constant preserve affinity, so nothing else is admitted; a
-// division, a `%`, or a nested `index` leaves the position underivable and is
-// reported rather than guessed at.
+// The index argument is first put in its canonical form (RFC discretization
+// §5.4), so spellings such as `1*k`, `-(-(k))` and `+(k, -1, 0)` reach the walk
+// as the plain affine forms they denote; an argument the canonicalizer refuses
+// is not affine. The walk itself is syntactic and identical in every binding,
+// or the validator and the evaluator would disagree about which documents are
+// legal: `+` and `-` of any arity, and `*` in which every operand but at most
+// one is a pinned integer, preserve affinity; nothing else does.
 //
 // Note the asymmetry with the constant part: a variable this checker cannot
 // bound does NOT make the expression non-affine. It contributes coefficient 0
 // with an unknown constant part, so `k - n` for a parameter `n` is still affine
 // in `k` with coefficient 1 — the axis is decided, only the lag's sign is not.
 func structuralAffineInSym(e any, sym string, env map[string]symBounds) (structuralAffine, bool) {
+	canon, err := Canonicalize(e)
+	if err != nil {
+		return structuralAffine{}, false
+	}
+	return affineWalk(canon, sym, env)
+}
+
+// affineWalk is the coefficient walk over an already-canonical expression.
+func affineWalk(e any, sym string, env map[string]symBounds) (structuralAffine, bool) {
 	switch v := e.(type) {
 	case string:
 		if v == sym {
@@ -843,76 +853,150 @@ func structuralAffineInSym(e any, sym string, env map[string]symBounds) (structu
 		// registry. Affine, with an unbounded constant part.
 		return structuralAffine{coef: 0, konstOK: false}, true
 	case ExprNode:
-		return structuralAffineInNode(v, sym, env)
+		return affineWalkNode(v, sym, env)
 	case *ExprNode:
 		if v == nil {
 			return structuralAffine{}, false
 		}
-		return structuralAffineInNode(*v, sym, env)
+		return affineWalkNode(*v, sym, env)
 	}
 	if n, ok := asExactInt64(e); ok {
 		return knownAffine(0, n, n), true
 	}
 	if node, ok := asExprNode(e); ok {
-		return structuralAffineInNode(node, sym, env)
+		return affineWalkNode(node, sym, env)
 	}
 	return structuralAffine{}, false
 }
 
-func structuralAffineInNode(node ExprNode, sym string, env map[string]symBounds) (structuralAffine, bool) {
-	if len(node.Args) != 2 {
+func affineWalkNode(node ExprNode, sym string, env map[string]symBounds) (structuralAffine, bool) {
+	if len(node.Args) == 0 {
 		return structuralAffine{}, false
 	}
-	a, okA := structuralAffineInSym(node.Args[0], sym, env)
-	if !okA {
-		return structuralAffine{}, false
-	}
-	b, okB := structuralAffineInSym(node.Args[1], sym, env)
-	if !okB {
-		return structuralAffine{}, false
-	}
-	// The constant part survives only if BOTH sides bound theirs; one unknown
-	// operand makes the whole constant part unknown, while the coefficients still
-	// combine exactly.
-	both := a.konstOK && b.konstOK
-
-	switch node.Op {
-	case "+":
-		out := structuralAffine{coef: a.coef + b.coef, konstOK: both}
-		if both {
-			out.konst = symBounds{lo: a.konst.lo + b.konst.lo, hi: a.konst.hi + b.konst.hi}
-		}
-		return out, true
-	case "-":
-		out := structuralAffine{coef: a.coef - b.coef, konstOK: both}
-		if both {
-			out.konst = symBounds{lo: a.konst.lo - b.konst.hi, hi: a.konst.hi - b.konst.lo}
-		}
-		return out, true
-	case "*":
-		// Affinity survives multiplication only when ONE side is a symbol-free
-		// EXACT constant (a degenerate interval carrying no `sym`); the other side
-		// scales. `k * a` where both carry bounds is affine in neither. The left
-		// operand is tried first, as in the reference — with both sides constant
-		// either arm gives the same product.
-		var k int64
-		var other structuralAffine
-		switch {
-		case a.coef == 0 && a.konstOK && a.konst.lo == a.konst.hi:
-			k, other = a.konst.lo, b
-		case b.coef == 0 && b.konstOK && b.konst.lo == b.konst.hi:
-			k, other = b.konst.lo, a
-		default:
+	parts := make([]structuralAffine, len(node.Args))
+	for i, arg := range node.Args {
+		a, ok := affineWalk(arg, sym, env)
+		if !ok {
 			return structuralAffine{}, false
 		}
-		out := structuralAffine{coef: other.coef * k, konstOK: other.konstOK}
-		if other.konstOK {
-			p, q := other.konst.lo*k, other.konst.hi*k
+		parts[i] = a
+	}
+	switch node.Op {
+	case "+":
+		acc := parts[0]
+		for _, b := range parts[1:] {
+			var ok bool
+			if acc, ok = affineAdd(acc, b, false); !ok {
+				return structuralAffine{}, false
+			}
+		}
+		return acc, true
+	case "-":
+		if len(parts) == 1 {
+			return affineAdd(knownAffine(0, 0, 0), parts[0], true)
+		}
+		acc := parts[0]
+		for _, b := range parts[1:] {
+			var ok bool
+			if acc, ok = affineAdd(acc, b, true); !ok {
+				return structuralAffine{}, false
+			}
+		}
+		return acc, true
+	case "*":
+		// Every operand but at most one must be pinned (coefficient 0, one
+		// known value); the remaining operand, or 1, is scaled by their product.
+		scale := int64(1)
+		var free *structuralAffine
+		for i := range parts {
+			a := parts[i]
+			if a.coef == 0 && a.konstOK && a.konst.lo == a.konst.hi {
+				var ok bool
+				if scale, ok = mulInt64(scale, a.konst.lo); !ok {
+					return structuralAffine{}, false
+				}
+				continue
+			}
+			if free != nil {
+				return structuralAffine{}, false
+			}
+			free = &parts[i]
+		}
+		if free == nil {
+			return knownAffine(0, scale, scale), true
+		}
+		coef, ok := mulInt64(free.coef, scale)
+		if !ok {
+			return structuralAffine{}, false
+		}
+		out := structuralAffine{coef: coef, konstOK: free.konstOK}
+		if free.konstOK {
+			p, ok1 := mulInt64(free.konst.lo, scale)
+			q, ok2 := mulInt64(free.konst.hi, scale)
+			if !ok1 || !ok2 {
+				return structuralAffine{}, false
+			}
 			out.konst = symBounds{lo: minInt64(p, q), hi: maxInt64(p, q)}
 		}
 		return out, true
 	}
 	return structuralAffine{}, false
+}
+
+// affineAdd is a + b, or a − b when sub is set. The constant part survives only
+// when both operands bound theirs; the coefficients always combine exactly. Any
+// result outside int64 makes the expression not affine.
+func affineAdd(a, b structuralAffine, sub bool) (structuralAffine, bool) {
+	bc, blo, bhi := b.coef, b.konst.lo, b.konst.hi
+	if sub {
+		var ok1, ok2, ok3 bool
+		bc, ok1 = negInt64(b.coef)
+		blo, ok2 = negInt64(b.konst.hi)
+		bhi, ok3 = negInt64(b.konst.lo)
+		if !ok1 || (b.konstOK && (!ok2 || !ok3)) {
+			return structuralAffine{}, false
+		}
+	}
+	coef, ok := addInt64(a.coef, bc)
+	if !ok {
+		return structuralAffine{}, false
+	}
+	out := structuralAffine{coef: coef, konstOK: a.konstOK && b.konstOK}
+	if out.konstOK {
+		lo, ok1 := addInt64(a.konst.lo, blo)
+		hi, ok2 := addInt64(a.konst.hi, bhi)
+		if !ok1 || !ok2 {
+			return structuralAffine{}, false
+		}
+		out.konst = symBounds{lo: lo, hi: hi}
+	}
+	return out, true
+}
+
+func addInt64(a, b int64) (int64, bool) {
+	s := a + b
+	if (b > 0 && s < a) || (b < 0 && s > a) {
+		return 0, false
+	}
+	return s, true
+}
+
+func negInt64(a int64) (int64, bool) {
+	if a == math.MinInt64 {
+		return 0, false
+	}
+	return -a, true
+}
+
+func mulInt64(a, b int64) (int64, bool) {
+	if a == 0 || b == 0 {
+		return 0, true
+	}
+	p := a * b
+	if p/b != a || (a == -1 && b == math.MinInt64) || (b == -1 && a == math.MinInt64) {
+		return 0, false
+	}
+	return p, true
 }
 
 // asExactInt64 accepts a numeric literal that denotes an EXACT integer: an

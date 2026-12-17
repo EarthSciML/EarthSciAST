@@ -1,0 +1,66 @@
+{
+  "esm": "1.0.0",
+  "metadata": {
+    "name": "ConsumedSourceWithoutReader",
+    "description": "A data source with no `metadata.esio_format` that a parameter reads (`Forcing.k`). `providers_from_document` refuses it with `data_source_reader_unresolved`, naming `Wind`, whether the caller names it in `loaders` or names no loaders (esm-spec §8.1.1). Skipping it would leave `Forcing.k` on its default of 0.1.",
+    "authors": [
+      "Test Suite"
+    ],
+    "tags": [
+      "conformance",
+      "data_source_reader_unresolved"
+    ]
+  },
+  "data_sources": {
+    "Wind": {
+      "kind": "static",
+      "source": {
+        "url_template": "file:///data/wind_that_is_never_read"
+      }
+    }
+  },
+  "models": {
+    "Forcing": {
+      "variables": {
+        "x": {
+          "type": "unknown",
+          "units": "1",
+          "default": 1.0
+        },
+        "k": {
+          "type": "parameter",
+          "units": "1/s",
+          "default": 0.1,
+          "shape": [],
+          "update": {
+            "kind": "data",
+            "source": "Wind",
+            "from": {
+              "file_variable": "k_decay"
+            }
+          },
+          "description": "Read from the Wind source, which names no reader. Building providers for this document refuses Wind rather than leave this parameter on its default."
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "x"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              -1.0,
+              "k",
+              "x"
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

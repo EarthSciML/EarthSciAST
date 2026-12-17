@@ -185,3 +185,116 @@ end
         @test issubset(keys(reseed.const_arrays), reads)
     end
 end
+
+# A discrete provider that records the times it is sampled at.
+struct _ICSCounting
+    inner::_ICSProvider
+    times::Vector{Float64}
+end
+ICS.provider_refresh_times(p::_ICSCounting) = ICS.provider_refresh_times(p.inner)
+function ICS.provider_sample(p::_ICSCounting, t::Real; selection = nothing)
+    push!(p.times, Float64(t))
+    return ICS.provider_sample(p.inner, t)
+end
+
+# esm-libraries-spec §2.5.2: with `sample_time` off the start, only the
+# providers in an `ic`'s read cone are sampled again at `tspan[1]`.
+@testset "ic_at_start: only the providers an ic reads are sampled at the start" begin
+    M = JSON3.read(read(joinpath(_ICS_DIR, "manifest.json"), String))
+    c = only(x for x in M.cases if x.id == "data_fed_discrete_sample_time_differs")
+    counting(p) = _ICSCounting(
+        _ICSProvider(
+            String(p.key), Float64[x for x in p.refresh_times], Int[x for x in p.shape],
+            copy(p.base), Float64(p.slope)
+        ), Float64[]
+    )
+    provs = Dict{String, Any}(String(p.key) => counting(p) for p in c.providers)
+    doc = JSON3.read(read(joinpath(_ICS_DIR, String(c.fixture)), String), Dict{String, Any})
+    # `s` starts at a constant: nothing an `ic` reads reaches `q` any more.
+    for eq in doc["models"]["H"]["equations"]
+        eq["lhs"] == Dict("op" => "ic", "args" => ["s"]) && (eq["rhs"] = 1.0)
+    end
+    ICS.esm_problem(doc, (5.0, 9.0); compiler = :native, providers = provs, sample_time = 0.0)
+    @test 5.0 in provs["H.F"].times
+    @test provs["H.q"].times == [0.0]
+end
+
+# A provider whose only readable record is the one at `t = 8`.
+struct _ICSLate end
+ICS.provider_refresh_times(::_ICSLate) = [8.0]
+function ICS.provider_sample(::_ICSLate, t::Real; selection = nothing)
+    t < 8.0 && error("unreadable record")
+    return Dict{String, Any}("H.q" => [4.0])
+end
+
+# `q` fed by a provider that cannot read the start of the run (`t0 = 5`,
+# `sample_time = 8`), and `x`, `y` seeded by `equations` (with `ic(z) = 5`
+# alongside), under `strip`.
+function _ics_late_problem(equations, strip)
+    D(v) = Dict{String, Any}("lhs" => Dict("op" => "D", "args" => [v], "wrt" => "t"), "rhs" => 0)
+    doc = Dict{String, Any}(
+        "esm" => "2.6.0", "metadata" => Dict("name" => "late_provider"),
+        "data_sources" => Dict(
+            "met" => Dict("kind" => "grid", "source" => Dict("url_template" => "file:///met.nc"))
+        ),
+        "models" => Dict(
+            "H" => Dict(
+                "variables" => Dict(
+                    "q" => Dict(
+                        "type" => "parameter", "default" => 3.0,
+                        "update" => Dict(
+                            "kind" => "data", "source" => "met",
+                            "from" => Dict("file_variable" => "q")
+                        )
+                    ),
+                    "x" => Dict("type" => "unknown", "default" => 1.0),
+                    "y" => Dict("type" => "unknown", "default" => 2.0),
+                    "z" => Dict("type" => "unknown", "default" => 0.0)
+                ),
+                "equations" => Any[
+                    D("x"), D("y"), D("z"),
+                    Dict("lhs" => Dict("op" => "ic", "args" => ["z"]), "rhs" => 5),
+                    equations...,
+                ]
+            )
+        )
+    )
+    return ICS.esm_problem(
+        doc, (5.0, 9.0); compiler = :native, providers = Dict{String, Any}("H.q" => _ICSLate()),
+        sample_time = 8.0, strip = strip
+    )
+end
+
+const _ICS_X_FROM_Y = Dict(
+    "lhs" => Dict("op" => "ic", "args" => ["x"]),
+    "rhs" => Dict("op" => "+", "args" => [Dict("op" => "ic", "args" => ["y"]), "q"])
+)
+
+# esm-spec §11.4.3: the implicit part of the initialization system handed to
+# the caller (`strip = ["initialization"]`) is not evaluated, so the start of
+# the run needs no record of the `q` it reads: the unknowns start from their
+# defaults.
+@testset "ic_at_start: a stripped initialization reads no provider" begin
+    y_from_x = Dict(
+        "lhs" => Dict("op" => "ic", "args" => ["y"]),
+        "rhs" => Dict("op" => "-", "args" => [10, Dict("op" => "ic", "args" => ["x"])])
+    )
+    prob = _ics_late_problem([_ICS_X_FROM_Y, y_from_x], ["initialization"])
+    @test Dict(k => prob.u0[prob.var_map[k]] for k in ("H.x", "H.y", "H.z")) ==
+        Dict("H.x" => 1.0, "H.y" => 2.0, "H.z" => 5.0)
+    # No initialization equation at all, and no `ic` reads `q`.
+    prob = _ics_late_problem([], ())
+    @test prob.u0[prob.var_map["H.z"]] == 5.0
+end
+
+# esm-spec §11.4.2: an initialization step the build evaluates reads `q` at
+# the start of the run, so the unreadable record there is reported.
+@testset "ic_at_start: an evaluated initialization step reads its provider at the start" begin
+    err = try
+        _ics_late_problem([_ICS_X_FROM_Y], ())
+        nothing
+    catch e
+        e
+    end
+    @test err !== nothing && occursin("unreadable record", sprint(showerror, err))
+end

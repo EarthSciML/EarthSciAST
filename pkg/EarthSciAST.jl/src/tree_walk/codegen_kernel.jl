@@ -1355,7 +1355,7 @@ function _op_expr(ctx::_CGFunction, s::_OpSpec, operands::Vector{Any})
         return _cg_foldl(ctx, _op_fnsym(s), operands)
     elseif sh === :minus
         n == 1 && return :(-$(operands[1]))
-        return :($(operands[1]) - $(operands[2]))
+        return _cg_foldl(ctx, :-, operands)
     elseif sh === :negate
         return :(-$(operands[1]))
     elseif sh === :binary

@@ -90,10 +90,12 @@ const ESM = EarthSciAST
         @test ESM._index_int(op(:+, lit(2.0), lit(3.0), lit(1.0))) == 6
         @test ESM._index_int(op(:-, lit(7.0))) == -7
         @test ESM._index_int(op(:-, lit(7.0), lit(2.0))) == 5
-        # `-` is unary or binary: a third operand is refused, as the value
+        # `-` over three operands is the left fold (esm-spec §4.2): (10 - 2) - 3.
+        @test ESM._index_int(op(:-, lit(10.0), lit(2.0), lit(3.0))) == 5
+        # An operand count outside the registry arity is refused, as the value
         # ladder refuses it, never dropped.
         let err = try
-                ESM._index_int(op(:-, lit(10.0), lit(2.0), lit(3.0)))
+                ESM._index_int(op(:/, lit(12.0), lit(2.0), lit(3.0)))
             catch e
                 e
             end

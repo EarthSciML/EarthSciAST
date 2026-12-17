@@ -71,6 +71,27 @@ export function freeVariables(expr: Expr): Set<string> {
 }
 
 /**
+ * The variable references in `expr` that no enclosing node binds as a loop
+ * symbol ({@link boundLoopSymbols}): a node's binders are in scope for all of
+ * its children. Unlike {@link freeVariables}, which collects every leaf.
+ */
+export function unboundNames(expr: Expr, bound: ReadonlySet<string> = new Set()): Set<string> {
+  const out = new Set<string>()
+  const walk = (e: Expr, scope: ReadonlySet<string>): void => {
+    if (typeof e === 'string') {
+      if (!scope.has(e)) out.add(e)
+      return
+    }
+    if (!isExprNode(e)) return
+    const binders = boundLoopSymbols(e as unknown as Record<string, unknown>)
+    const inner = binders.length === 0 ? scope : new Set([...scope, ...binders])
+    forEachChild(e, (child) => walk(child, inner))
+  }
+  walk(expr, bound)
+  return out
+}
+
+/**
  * Extract free parameters from an expression within a model context
  * @param expr Expression to analyze
  * @param model Model context to determine parameter vs state variables

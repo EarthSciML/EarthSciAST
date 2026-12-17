@@ -197,9 +197,31 @@ pub enum FlattenError {
     /// `from` variable — the data-flow edge the entry declares (esm-spec
     /// §10.4).
     #[error(
-        "variable_map({from} -> {to}): expression transform does not reference the entry's 'from' variable '{from}' (esm-spec §10.4)"
+        "{code}: {pointer}: variable_map({from} -> {to}): expression transform does not reference the entry's 'from' variable '{from}' (esm-spec §10.4)",
+        code = crate::diagnostic::codes::VARIABLE_MAP_TRANSFORM_MISSING_FROM
     )]
-    VariableMapExpressionMissingFrom { from: String, to: String },
+    VariableMapExpressionMissingFrom {
+        from: String,
+        to: String,
+        /// The transform's JSON pointer, `/coupling/<i>/transform`.
+        pointer: String,
+    },
+
+    /// A `variable_map` expression transform reads a bare name that is not
+    /// a loop symbol the transform binds and not the independent variable:
+    /// every other name in a transform MUST be fully scoped (esm-spec §10.4).
+    #[error(
+        "{code}: {pointer}: variable_map({from} -> {to}): the expression transform reads '{name}', which is not fully scoped (`System.var`), not a loop symbol the transform binds, and not the independent variable (esm-spec §10.4)",
+        code = crate::diagnostic::codes::UNDEFINED_VARIABLE
+    )]
+    VariableMapTransformUnscopedReference {
+        from: String,
+        to: String,
+        /// The bare name.
+        name: String,
+        /// The transform's JSON pointer, `/coupling/<i>/transform`.
+        pointer: String,
+    },
 
     /// A `variable_map` endpoint names nothing the flattened system carries
     /// (esm-spec §4.6, §10.4).
@@ -421,6 +443,10 @@ impl FlattenError {
                 "operator_compose_ambiguous_bare_name"
             }
             FlattenError::ConflictingDerivative { .. } => codes::CONFLICTING_DERIVATIVE,
+            FlattenError::VariableMapExpressionMissingFrom { .. } => {
+                codes::VARIABLE_MAP_TRANSFORM_MISSING_FROM
+            }
+            FlattenError::VariableMapTransformUnscopedReference { .. } => codes::UNDEFINED_VARIABLE,
             FlattenError::DimensionPromotion { .. }
             | FlattenError::UnmappedDomain { .. }
             | FlattenError::UnsupportedMapping { .. }
@@ -428,7 +454,6 @@ impl FlattenError {
             | FlattenError::SliceOutOfDomain { .. }
             | FlattenError::CyclicPromotion { .. }
             | FlattenError::VariableMapFactorWithExpression { .. }
-            | FlattenError::VariableMapExpressionMissingFrom { .. }
             | FlattenError::VariableMapUnresolvedEndpoint { .. }
             | FlattenError::VariableMapCycle { .. }
             | FlattenError::VariableMapShapeConflict { .. }
@@ -2386,6 +2411,7 @@ fn apply_coupling_entries(
         _ => 2,
     };
     let mut descriptions: Vec<Option<String>> = vec![None; entries.len()];
+    let independent = crate::structural::independent_variable(file);
     for rank in 0..=2 {
         for (i, entry) in entries.iter().enumerate() {
             if kind_rank(entry) != rank {
@@ -2399,6 +2425,7 @@ fn apply_coupling_entries(
                 &mut one,
                 &mut outcome,
                 parameter_sources,
+                &independent,
             )?;
             descriptions[i] = one.into_iter().next();
         }
@@ -4373,6 +4400,55 @@ fn extract_ddt_dependent(lhs: &Expr) -> Option<String> {
 /// entry's position in the coupling sequence after `coupling_import`
 /// expansion: an expression the entry writes itself carries
 /// `{"coupling": index}` (esm-libraries-spec §4.7.5).
+/// The esm-spec §10.4 reference rules of a `variable_map` expression
+/// transform, checked on the AUTHORED node: it MUST reference the entry's
+/// `from` (an `apply_operator`'s `bindings` values are children, so a `from`
+/// passed to a definition counts), and every name it reads that is not a loop
+/// symbol it binds and not the independent variable MUST be fully scoped.
+fn check_expression_transform(
+    node: &ExpressionNode,
+    from: &str,
+    to: &str,
+    index: usize,
+    independent: &str,
+) -> Result<(), FlattenError> {
+    let pointer = || format!("/coupling/{index}/transform");
+    if !node.any_child(&mut |e| crate::expression::contains(e, from)) {
+        return Err(FlattenError::VariableMapExpressionMissingFrom {
+            from: from.to_string(),
+            to: to.to_string(),
+            pointer: pointer(),
+        });
+    }
+    match unscoped_transform_names(node, independent)
+        .into_iter()
+        .next()
+    {
+        Some(name) => Err(FlattenError::VariableMapTransformUnscopedReference {
+            from: from.to_string(),
+            to: to.to_string(),
+            name,
+            pointer: pointer(),
+        }),
+        None => Ok(()),
+    }
+}
+
+/// The names a `variable_map` expression transform reads that esm-spec §10.4
+/// does not admit: bare (not `System.var`), not a loop symbol the transform
+/// binds, and not the independent variable. Sorted and deduplicated, so
+/// `validate()` and flatten report the same first name.
+pub(crate) fn unscoped_transform_names(node: &ExpressionNode, independent: &str) -> Vec<String> {
+    let transform = Expr::operator(node.clone());
+    let mut names = std::collections::BTreeSet::new();
+    crate::binders::for_each_free_name(&transform, Binders::SCOPE, &mut |name| {
+        if !name.contains('.') && name != independent {
+            names.insert(name.to_string());
+        }
+    });
+    names.into_iter().collect()
+}
+
 fn apply_coupling_entry(
     entry: &CouplingEntry,
     index: usize,
@@ -4380,6 +4456,7 @@ fn apply_coupling_entry(
     coupling_rules_applied: &mut Vec<String>,
     outcome: &mut CouplingOutcome,
     parameter_sources: &IndexMap<String, ParameterSource>,
+    independent: &str,
 ) -> Result<(), FlattenError> {
     let merged_renames = &mut outcome.merged_variable_renames;
     match entry {
@@ -4488,12 +4565,7 @@ fn apply_coupling_entry(
                             to: to.clone(),
                         });
                     }
-                    if !node.any_child(&mut |e| crate::expression::contains(e, from)) {
-                        return Err(FlattenError::VariableMapExpressionMissingFrom {
-                            from: from.clone(),
-                            to: to.clone(),
-                        });
-                    }
+                    check_expression_transform(node, from, to, index, independent)?;
                 }
             }
             coupling_rules_applied.push(description.clone().unwrap_or_else(|| {

@@ -1,0 +1,204 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "DerivedAxisDefaultShapeMismatch",
+    "description": "Build-time half of esm-spec §6.3 inline array data (CONFORMANCE §5.28.4). `weights` is shaped over `composite_keys`, a `kind: \"derived\"` index set whose extent is the number of distinct (polProcessID, engTechID) pairs, 3, known only when the producer `key_set` is materialized at build. Its inline `default` has 2 entries. validate() cannot decide the mismatch and MUST accept the document; the build MUST refuse it with inline_array_shape_mismatch at /models/CompositeKeyAxis/variables/weights/default, never truncating, padding or broadcasting the column.",
+    "authors": [
+      "EarthSciML Authors and Contributors"
+    ]
+  },
+  "index_sets": {
+    "rows": {
+      "kind": "interval",
+      "size": 4
+    },
+    "composite_keys": {
+      "kind": "derived",
+      "from_faq": "key_set"
+    }
+  },
+  "models": {
+    "CompositeKeyAxis": {
+      "operator_imports": [
+        {
+          "ref": "esm:std/relational.esm"
+        }
+      ],
+      "variables": {
+        "polProcessID": {
+          "type": "unknown",
+          "shape": [
+            "rows"
+          ]
+        },
+        "engTechID": {
+          "type": "unknown",
+          "shape": [
+            "rows"
+          ]
+        },
+        "keyExists": {
+          "type": "unknown",
+          "shape": [
+            "composite_keys"
+          ]
+        },
+        "distinctKeyCount": {
+          "type": "unknown"
+        },
+        "weights": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "composite_keys"
+          ],
+          "default": [
+            1.0,
+            2.0
+          ],
+          "description": "Two entries for an axis the build materializes with three members."
+        },
+        "weightTotal": {
+          "type": "unknown",
+          "units": "1"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "polProcessID",
+          "rhs": {
+            "op": "const",
+            "args": [],
+            "value": [
+              101,
+              201,
+              101,
+              101
+            ]
+          }
+        },
+        {
+          "lhs": "engTechID",
+          "rhs": {
+            "op": "const",
+            "args": [],
+            "value": [
+              121,
+              121,
+              122,
+              121
+            ]
+          }
+        },
+        {
+          "_comment": "Three distinct pairs: (101,121) twice, (201,121), (101,122).",
+          "lhs": {
+            "op": "index",
+            "args": [
+              "keyExists",
+              "e"
+            ]
+          },
+          "rhs": {
+            "op": "faq",
+            "id": "key_set",
+            "args": [],
+            "semiring": "bool_and_or",
+            "distinct": true,
+            "output_idx": [
+              "e"
+            ],
+            "ranges": {
+              "n": {
+                "from": "rows"
+              }
+            },
+            "key": {
+              "op": "apply_operator",
+              "args": [],
+              "name": "pair_key",
+              "bindings": {
+                "a": {
+                  "op": "index",
+                  "args": [
+                    "polProcessID",
+                    "n"
+                  ]
+                },
+                "b": {
+                  "op": "index",
+                  "args": [
+                    "engTechID",
+                    "n"
+                  ]
+                },
+                "lo_a": 0,
+                "lo_b": 0,
+                "n_a": 1000,
+                "n_b": 1000
+              }
+            },
+            "filter": {
+              "op": "true",
+              "args": []
+            },
+            "expr": {
+              "op": "true",
+              "args": []
+            }
+          }
+        },
+        {
+          "lhs": "distinctKeyCount",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "e": {
+                "from": "composite_keys"
+              }
+            },
+            "expr": 1.0
+          }
+        },
+        {
+          "lhs": "weightTotal",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "e": {
+                "from": "composite_keys"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "weights",
+                "e"
+              ]
+            }
+          }
+        }
+      ],
+      "tests": [
+        {
+          "id": "weights_over_derived_axis",
+          "time_span": {
+            "start": 0.0,
+            "end": 1.0
+          },
+          "assertions": [
+            {
+              "variable": "weightTotal",
+              "time": 0.0,
+              "expected": 3.0
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

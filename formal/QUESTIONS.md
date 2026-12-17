@@ -110,7 +110,7 @@ with a pending question among its own clauses.
 - Phase: 2
 - Found by: inventory
 - Problem: It says normalization happens 'via the canonicalize float formatting' before comparison but not whether the comparison is then numeric or on the formatted string; a lexicographic comparison of formatted numbers is not numeric order ("10" < "9"), so the total order on float keys is unspecified.
-- Ruling: Editorial, deferred (2026-12-16): rule 1's "normalized via `canonicalize` formatting" escape hatch is stale. Its only remaining user is the §5.5.8 computed join key, which compares by binary64 `==` and is never ordered observably, so the numeric-versus-string question has no observable consequence. The rewording edits the same §5.5.1 rule 1 sentence that the Q-35 ruling changes, so it lands with Q-35 in the follow-up PR, not here.
+- Ruling: Editorial, deferred (2026-12-16): rule 1's "normalized via `canonicalize` formatting" escape hatch is stale. Its only remaining user is the §5.5.8 computed join key, which compares by binary64 `==` and is never ordered observably, so the numeric-versus-string question has no observable consequence. DONE in the join-key rulings PR: §5.5.1 rule 1 now says a computed key compares by exact binary64 `==` and a declared non-integral key is refused, pointing to §5.5.8.
 
 ## Q-15 CONFORMANCE_SPEC.md §5.5.1: join oplus assoc comm
 - Clauses: `conf.5.5.1.join-oplus-assoc-comm`
@@ -201,7 +201,7 @@ with a pending question among its own clauses.
 - Phase: 2
 - Found by: inventory
 - Problem: The row is headed '`+` `-` (n-ary)' and the constant-expression rule treats `-` over two or more operands as a left fold, but the §4.2 arithmetic table gives `-` arity 'unary or binary'; whether a three-operand `-` is legal is stated both ways.
-- Ruling: Ruled 2026-12-16: `-` is n-ary, a left fold in written order, like `+`. The §4.2 arithmetic table and the resolution row change, the "Order of an n-ary `+` and `*`" paragraph extends to `-`, Rust, Julia, Go and the Lean model add the fold, Rust's divergent-arity test inverts, and the two existing 3-operand fixtures stay valid. Spec text, binding changes and fixtures land together in a follow-up PR.
+- Ruling: Ruled 2026-12-16: `-` is n-ary, a left fold in written order, like `+`. The §4.2 arithmetic table and the resolution row change, the "Order of an n-ary `+` and `*`" paragraph extends to `-`, Rust, Julia, Go and the Lean model add the fold, Rust's divergent-arity test inverts, and the two existing 3-operand fixtures stay valid. DONE in the n-ary `-` change: esm-spec §4.2 table, order paragraph and resolution row; RFC discretization §5.4.7 keeps a `-` of three or more operands as one node; all five bindings and the Lean evaluator fold it; fixtures `nary_fold_order.esm` (three `-` cases) and `tests/conformance/canonical/n_ary_minus.json`.
 
 ## Q-28 esm-spec.md §4.9.5: evaluator fail closed
 - Clauses: `spec.4.9.5.evaluator-fail-closed`, `conf.5.23.unbound-name-is-fault`
@@ -229,21 +229,21 @@ with a pending question among its own clauses.
 - Phase: 3
 - Found by: inventory
 - Problem: The heading calls this a load-time error, but the text describes per-binding runners and language-specific build/run error types, and no diagnostic code is named although 'the CLASSIFICATION is the cross-binding contract'; when it is raised and with which code is unspecified.
-- Ruling: Ruled 2026-12-16 (one ruling with Q-45 and Q-46): one code (for example `inline_array_shape_mismatch`) at the value's pointer. `validate()` rejects the mismatch when every axis extent of the declared shape is known at load; the build rejects it with the same code otherwise. All five bindings; `tests/invalid` fixtures for default, override and initial condition, each with a wrong extent, a wrong rank and a ragged array. The §5.28.4 heading and text follow. Spec text, binding changes and fixtures land together in a follow-up PR.
+- Ruling: Ruled 2026-12-16 (one ruling with Q-45 and Q-46): one code (for example `inline_array_shape_mismatch`) at the value's pointer. `validate()` rejects the mismatch when every axis extent of the declared shape is known at load; the build rejects it with the same code otherwise. All five bindings; `tests/invalid` fixtures for default, override and initial condition, each with a wrong extent, a wrong rank and a ragged array. The §5.28.4 heading and text follow. DONE in the shape/coords/clash/node-id rulings change: `inline_array_shape_mismatch` at the value's pointer; validate() in all five bindings when every axis has a load-time extent, the Julia/Python/Rust builds with the same code otherwise; §5.28.4 heading and text rewritten; `tests/invalid/inline_array_shape_mismatch_{default,override,initial_condition}.esm` and the build-time `derived_axis_default_mismatch` refusal in `tests/conformance/pde_inline_array_overrides/`.
 
 ## Q-32 CONFORMANCE_SPEC.md §5.30: dimension name clash fault
 - Clauses: `conf.5.30.dimension-name-clash-fault`
 - Phase: 3
 - Found by: inventory
 - Problem: The clash scope is defined by what each binding's build happens to carry ('Which names a build carries in each half is an implementation matter'; Rust has no const_arrays), so whether a given document is rejected can differ between bindings; the clause cannot be stated as a function of the document alone.
-- Ruling: Ruled 2026-12-16: the CONFORMANCE §5.30 list of build-time array kinds is normative: parameters with their spellings, plus all four listed kinds of build-time array. "Implementation matter" narrows to where a binding keeps them. Bindings are extended to check every kind, with a fixture per kind. Spec text, binding changes and fixtures land together in a follow-up PR.
+- Ruling: Ruled 2026-12-16: the CONFORMANCE §5.30 list of build-time array kinds is normative: parameters with their spellings, plus all four listed kinds of build-time array. "Implementation matter" narrows to where a binding keeps them. Bindings are extended to check every kind, with a fixture per kind. DONE in the shape/coords/clash/node-id rulings change: CONFORMANCE §5.30 states the list as normative and names where each binding keeps each kind; Julia gained state-free array observeds and live forcing buffers, Rust gained inline const arrays, shaped parameters with inline data and data-fed shaped parameters, Python already covered all four; one refusal fixture per kind (`clash_*.esm`) in `tests/conformance/pde_inline_reference_dimension_names/`.
 
 ## Q-33 CONFORMANCE_SPEC.md §5.5.7: computed cell position rejected
 - Clauses: `conf.5.5.7.computed-cell-position-rejected`
 - Phase: 3
 - Found by: inventory
 - Problem: Unlike the neighbouring rejections, no diagnostic code is assigned, so the cross-binding verdict can be pinned only as 'some error', not by code.
-- Ruling: Editorial, deferred (2026-12-16): Julia, Python and Rust all raise a hard error with the same "COMPUTED cell position" message; only a code is missing. Naming one (for example `pushdown_computed_cell_position`) changes what every implementing binding emits, so the code, the §7.1 row and a `tests/conformance/pushdown/` rejection fixture land in the follow-up PR.
+- Ruling: Editorial, deferred (2026-12-16): Julia, Python and Rust all raise a hard error with the same "COMPUTED cell position" message; only a code is missing. DONE in the join-key rulings PR: `pushdown_computed_cell_position` in §7.1 and §5.5.7, emitted by Julia, Python and Rust, pinned by `tests/conformance/pushdown/fixtures/pushdown_computed_cell_position.esm`.
 
 ## Q-34 CONFORMANCE_SPEC.md §5.5.7: pushdown identity idempotent pure
 - Clauses: `conf.5.5.7.pushdown-identity-idempotent-pure`
@@ -257,14 +257,14 @@ with a pending question among its own clauses.
 - Phase: 3
 - Found by: inventory
 - Problem: Contradicts §5.5.1 rule 1 (floats forbidden in keys; NaN rejected; -0.0 normalized), and justifies itself by claiming the values are 'the same in every binding', which is false for computed values that pass through elementary functions (§5.9.2 and §5.18.1 both say libm results differ in the last ulp across bindings).
-- Ruling: Ruled 2026-12-16: keep exact binary64 `==` for computed keys, and state the limit: a key computed through a function that is not correctly rounded is outside the cross-binding guarantee. §5.5.1 rule 1 is fixed together with Q-14. Confirm that Python admits computed non-integral keys. Spec text, binding changes and fixtures land together in a follow-up PR.
+- Ruling: Ruled 2026-12-16: keep exact binary64 `==` for computed keys, and state the limit: a key computed through a function that is not correctly rounded is outside the cross-binding guarantee. §5.5.1 rule 1 is fixed together with Q-14. Confirm that Python admits computed non-integral keys. DONE in the join-key rulings PR: §5.5.8 states the limit of agreement; Python now admits computed non-integral keys (it refused them), pinned by `tests/conformance/join_keys/`.
 
 ## Q-36 CONFORMANCE_SPEC.md §5.5.8: float data not key
 - Clauses: `conf.5.5.8.float-data-not-key`
 - Phase: 3
 - Found by: inventory
 - Problem: The text then says declining the gate while the lowered predicate computes float equality is also conforming and that 'a document that can tell them apart is outside the contract', so the MUST NOT constrains no observable result and cannot be stated as a property.
-- Ruling: Ruled 2026-12-16: a declared non-integral data key is REJECTED with a named code in §7.1 (for example `float_join_key`); Rust changes from declining the gate to refusing; one shared fixture. Spec text, binding changes and fixtures land together in a follow-up PR.
+- Ruling: Ruled 2026-12-16: a declared non-integral data key is REJECTED with a named code in §7.1 (for example `float_join_key`); Rust changes from declining the gate to refusing; one shared fixture. DONE in the join-key rulings PR: `float_join_key` in §7.1, raised by Julia, Python, Rust and Lean; Rust refuses instead of declining the gate; shared fixtures in `tests/conformance/join_keys/`.
 
 ## Q-37 CONFORMANCE_SPEC.md §5.5.8: on fallback same answer
 - Clauses: `conf.5.5.8.on-fallback-same-answer`
@@ -300,7 +300,7 @@ with a pending question among its own clauses.
 - Phase: 3
 - Found by: inventory
 - Problem: 'Provably 1' names no decision procedure: whether forms such as `(k+k)-k`, `1*k`, or `p*k` with a parameter p = 1 count as coefficient 1 is unspecified, so validators of different strength can reach different verdicts — the validator/evaluator divergence the following paragraph says is never defensible.
-- Ruling: Ruled 2026-12-16: CANONICALIZE FIRST, then the shared syntactic affine procedure (flatten n-ary `+`, n-ary `-` per Q-27, fold unary `-`, `1*x` → `x`), made normative in §4.3.1.1. Every binding canonicalizes before the affine walk; the recurrence corpus pins the edge forms `p*k`, `1*k`, `(k+k)-k`, `+(k,-1,0)` and `-(-(k))`. Julia is checked. Spec text, binding changes and fixtures land together in a follow-up PR.
+- Ruling: Ruled 2026-12-16: CANONICALIZE FIRST, then the shared syntactic affine procedure (flatten n-ary `+`, n-ary `-` per Q-27, fold unary `-`, `1*x` → `x`), made normative in §4.3.1.1. Every binding canonicalizes before the affine walk; the recurrence corpus pins the edge forms `p*k`, `1*k`, `(k+k)-k`, `+(k,-1,0)` and `-(-(k))`. Julia is checked. DONE in the coefficient-walk change: esm-spec §4.3.1.1 "The coefficient walk"; all five bindings canonicalize the index with their own canonicalizer before the walk; `tests/valid/recurrence_index_canonical_forms.esm` (admitted spellings) and `rejections.json` cases `scaled_by_parameter` and `negated_frame_symbol`.
 
 ## Q-42 esm-spec.md §4.7: from faq document scope
 - Clauses: `spec.4.7.from-faq-document-scope`
@@ -314,7 +314,7 @@ with a pending question among its own clauses.
 - Phase: 3
 - Found by: inventory
 - Problem: A duplicate id is called 'a load-time error' but no diagnostic code is given, so the verdict cannot be pinned as a (code, pointer) pair like the others.
-- Ruling: Editorial, deferred (2026-12-16): every binding checked raises a hard error on a duplicate node `id`, but none emits a shared code (TypeScript has a private `E_REF_DUPLICATE_NODE_ID`). Naming one (for example `duplicate_node_id`, reported at the second occurrence) changes what bindings emit, so the code, its §9.6.6 row and a `tests/invalid` fixture land in the follow-up PR.
+- Ruling: Editorial, deferred (2026-12-16): every binding checked raises a hard error on a duplicate node `id`, but none emits a shared code (TypeScript has a private `E_REF_DUPLICATE_NODE_ID`). Naming one (for example `duplicate_node_id`, reported at the second occurrence) changes what bindings emit, so the code, its §9.6.6 row and a `tests/invalid` fixture were deferred. DONE in the shape/coords/clash/node-id rulings change: `duplicate_node_id`, reported by validate() in all five bindings at EVERY node carrying the id (so no traversal order decides which occurrence is the duplicate), replacing the private `E_REF_DUPLICATE_NODE_ID`; §4.7 sentence, §9.6.6 and §7.1 rows, `tests/invalid/duplicate_node_id.esm`.
 
 ## Q-44 esm-spec.md §6.3.1: bare index unsupported form
 - Clauses: `spec.6.3.1.bare-index-unsupported-form`
@@ -328,14 +328,14 @@ with a pending question among its own clauses.
 - Phase: 3
 - Found by: inventory
 - Problem: No diagnostic code is named for this load-time error (contrast array_default_without_shape just below), so cross-binding agreement can only be on the verdict, not the code.
-- Ruling: Ruled 2026-12-16 (one ruling with Q-31 and Q-46): one code (for example `inline_array_shape_mismatch`) at the value's pointer; `validate()` rejects when every axis extent is known at load, the build rejects with the same code otherwise. All five bindings; `tests/invalid` fixtures for default, override and initial condition × wrong extent, wrong rank, ragged. Spec text, binding changes and fixtures land together in a follow-up PR.
+- Ruling: Ruled 2026-12-16 (one ruling with Q-31 and Q-46): one code (for example `inline_array_shape_mismatch`) at the value's pointer; `validate()` rejects when every axis extent is known at load, the build rejects with the same code otherwise. All five bindings; `tests/invalid` fixtures for default, override and initial condition × wrong extent, wrong rank, ragged. DONE in the shape/coords/clash/node-id rulings change (see Q-31): §6.3 defines the match rule, the code, and load-time extent (an interval whose size folds to an integer and is not sized by a data source's `extent`, or a categorical set).
 
 ## Q-46 esm-spec.md §6.6.2: override array matches shape
 - Clauses: `spec.6.6.2.override-array-matches-shape`
 - Phase: 3
 - Found by: inventory
 - Problem: No diagnostic code is named for the mismatch, so the property can only fix the verdict.
-- Ruling: Ruled 2026-12-16: as Q-45. The override pointer is `/models/<M>/tests/<i>/parameter_overrides/<key>` (or `initial_conditions`), matching `array_override_without_shape`. Spec text, binding changes and fixtures land together in a follow-up PR.
+- Ruling: Ruled 2026-12-16: as Q-45. The override pointer is `/models/<M>/tests/<i>/parameter_overrides/<key>` (or `initial_conditions`), matching `array_override_without_shape`. DONE in the shape/coords/clash/node-id rulings change (see Q-31): §6.6.2 names the code at the override key.
 
 ## Q-47 CONFORMANCE_SPEC.md §2.2.3: substitute semantics
 - Clauses: `conf.2.2.3.substitute-semantics`
@@ -413,7 +413,7 @@ with a pending question among its own clauses.
 - Phase: 4
 - Found by: inventory
 - Problem: Defaults apply only at the root's close (site 5) and a non-root document may leave metaparameters open for its importer (site 2), so a non-root mounting document's names need not be closed when its refs resolve; the clause does not say what happens then or which diagnostic applies to a declared-but-still-open name.
-- Ruling: Editorial, deferred (2026-12-16): a mounted document closes every name it declares at its own edge (edge `bindings`, then loader-API bindings, then its own defaults), or fails with `metaparameter_unbound`; site 5's "(site 1 or site 3)" says otherwise. The proposed site-3 sentence names `metaparameter_unbound` for this case, which was confirmed by running Python and by reading Rust only; Julia, TypeScript and Go were not checked. So the site-3 and site-5 wording lands in the follow-up PR, after those three are confirmed or fixed.
+- Ruling: Editorial, deferred (2026-12-16): a mounted document closes every name it declares at its own edge (edge `bindings`, then loader-API bindings, then its own defaults), or fails with `metaparameter_unbound`; site 5's "(site 1 or site 3)" says otherwise. The proposed site-3 sentence names `metaparameter_unbound` for this case, which was confirmed by running Python and by reading Rust only; Julia, TypeScript and Go were not checked. Julia, TypeScript and Go were then run and agree (all five raise `metaparameter_unbound` at the mount). DONE in the follow-up: the site-3 sentence and site 5's "(site 1)", pinned by `tests/invalid/template_imports/metaparameter_unbound_at_mount.esm` and its positive twin `tests/valid/mount_binds_open_metaparameter.esm`.
 
 ## Q-58 esm-spec.md §9.7.7: rename template references
 - Clauses: `spec.9.7.7.rename-template-references`
@@ -426,15 +426,15 @@ with a pending question among its own clauses.
 - Clauses: `conf.2.2.3.substitute-semantics`
 - Phase: 4
 - Found by: triage of Q-47 (2026-12-16)
-- Problem: A substitution map can contain the name of a loop symbol bound inside the expression. Go's public `Substitute` starts with a nil bound-name map, so substituting `i → 10` in a `faq` that binds `i` replaces `i` in the body. Go's `namespaceEventExpr` starts with a bound-name map and respects loop binders. Julia's public `substitute` also replaces the loop reference and documents that the caller must exclude its name from the map (`expression.jl`, 945879bb7).
-- Ruling: Ruled 2026-12-16: add CONFORMANCE §2.2.3 rule 8: a name a node binds as a loop symbol is not substituted inside that node (esm-spec §4.3 "Shadowing"). Update Go's public substitution entry point, Julia, and any other binding that differs, and add one conformance case under `tests/substitution/`. Spec text, binding changes and fixtures land together in a follow-up PR.
+- Problem: A substitution map can contain the name of a loop symbol bound inside the expression. Before the ruling was implemented, Go's public `Substitute` started with a nil bound-name map, so substituting `i → 10` in a `faq` that binds `i` replaced `i` in the body. Go's `namespaceEventExpr` started with a bound-name map and respected loop binders. Julia's public `substitute` also replaced the loop reference and documented that the caller had to exclude its name from the map (`expression.jl`, 945879bb7).
+- Ruling: Ruled 2026-12-16. CONFORMANCE §2.2.3 rule 8 leaves a bound loop symbol unchanged throughout the node that binds it (esm-spec §4.3 "Shadowing"). DONE in all five bindings' public substitution paths, including Go and Julia. Every binding reads `tests/substitution/loop_binder_shadowing.json`.
 
 ## Q-59 CONFORMANCE_SPEC.md §5.36.2: bare index refused
 - Clauses: `conf.5.36.2.bare-index-refused`
 - Phase: 5
 - Found by: inventory
 - Problem: The section records but does not settle that structural validation disagrees on the offset fixture (Rust's validator calls `k` in w_offset[k+1] undeclared, Python loads it), so the required verdict for that shape is not pinned; and the exemption 'Value-invention outputs are materialized by their own engine and are outside this rule' uses a term the clause does not define.
-- Ruling: Ruled 2026-12-16: a right-hand side `faq`'s `output_idx` binds the symbol anywhere it occurs in the left-hand side's subscripts. `validate()` accepts `w_offset[k+1] ~ faq{k}(…)`, and the build refuses it with `indexed_definition_unsupported_form`. The Rust validator changes; one esm-spec §6.3.1 sentence; a pin for the fixture. Also editorial: CONFORMANCE §5.36.2's "Value-invention outputs" becomes "Value-invention outputs (a `distinct` producer)". Spec text, binding changes and fixtures land together in a follow-up PR.
+- Ruling: Ruled 2026-12-16: a right-hand side `faq`'s `output_idx` binds the symbol anywhere it occurs in the left-hand side's subscripts. `validate()` accepts `w_offset[k+1] ~ faq{k}(…)`, and the build refuses it with `indexed_definition_unsupported_form`. The Rust validator changes; one esm-spec §6.3.1 sentence; a pin for the fixture. Also editorial: CONFORMANCE §5.36.2's "Value-invention outputs" becomes "Value-invention outputs (a `distinct` producer)". DONE in the follow-up: the esm-spec §6.3.1 sentence, the CONFORMANCE §5.36.2 note replaced by the verdict, and `tests/valid/bare_index_offset_subscript.esm` pinning the offset definition as valid in every binding's validation sweep; the editorial "(a `distinct` producer)" is applied.
 
 ## Q-60 CONFORMANCE_SPEC.md §5.42: literal t every layer
 - Clauses: `conf.5.42.literal-t-every-layer`
@@ -448,21 +448,21 @@ with a pending question among its own clauses.
 - Phase: 5
 - Found by: inventory
 - Problem: Requiring byte-identical CONST-folded buffers across bindings is unachievable when a folded buffer passes through elementary functions, whose results §5.9.2 and §5.18.1 acknowledge differ in the last ulp between language math libraries.
-- Ruling: Ruled 2026-12-16: byte identity is required for const folds built only from integer operations, gathers and correctly rounded operations (`+ - * /`, `sqrt`, comparisons, `min`/`max`, `floor`/`ceil`); a fold through any other elementary function is compared under the §5.9 tolerance. An optional fixture puts `exp` in a const fold. Spec text, binding changes and fixtures land together in a follow-up PR.
+- Ruling: Ruled 2026-12-16: byte identity is required for const folds built only from integer operations, gathers and correctly rounded operations (`+ - * /`, `sqrt`, comparisons, `min`/`max`, `floor`/`ceil`); a fold through any other elementary function is compared under the §5.9 tolerance. An optional fixture puts `exp` in a const fold. DONE in the join-key rulings PR: §5.7.7(c) scopes byte identity; `tests/valid/cadence/const_exp_fold.esm` with a `tolerance` manifest entry, compared numerically by the runner and the Julia, Python and Rust cadence tests.
 
 ## Q-62 esm-spec.md §10.4: transform references from
 - Clauses: `spec.10.4.transform-references-from`
 - Phase: 5
 - Found by: inventory
 - Problem: No diagnostic code is named, and it is unclear whether a reference reaching `from` only through an apply_expression_template binding (as in the §10.5 example) counts, i.e. whether the check runs on the reference-preserving tree or on Expand(tree).
-- Ruling: Editorial, deferred (2026-12-16): all five bindings refuse a transform that does not reference `from`, at flatten, and an `apply_operator`'s `bindings` values count as part of the expression (they are expressions of the call site, §9.6.3 constraint 2). Only Julia emits a stable code (`variable_map_transform_missing_from`); naming it in the spec changes what the other four emit, so the wording and the code land in the follow-up PR.
+- Ruling: Editorial, deferred (2026-12-16): all five bindings refuse a transform that does not reference `from`, at flatten, and an `apply_operator`'s `bindings` values count as part of the expression (they are expressions of the call site, §9.6.3 constraint 2). DONE in the follow-up: §10.4 names `variable_map_transform_missing_from` (also in the esm-libraries-spec coupling diagnostics), all five bindings emit it at `/coupling/<i>/transform`, and the flatten corpus refusal `coupling/variable_map_transform_missing_from.esm` pins the code.
 
 ## Q-63 esm-spec.md §10.4: transform refs fully scoped
 - Clauses: `spec.10.4.transform-refs-fully-scoped`
 - Phase: 5
 - Found by: inventory
 - Problem: A regridding transform is a faq whose bound index symbols (and possibly t or metaparameter names) appear as bare strings in variable-reference positions; the clause does not exempt them, and no diagnostic is named for a violation.
-- Ruling: Ruled 2026-12-16: a transform may use, unscoped, the loop symbols it binds and the independent variable; every other bare name must be fully scoped. A violation is `undefined_variable` at the transform's pointer, checked at flatten, in all five bindings; one invalid fixture and one positive fixture using `t`. Spec text, binding changes and fixtures land together in a follow-up PR.
+- Ruling: Ruled 2026-12-16: a transform may use, unscoped, the loop symbols it binds and the independent variable; every other bare name must be fully scoped. A violation is `undefined_variable` at the transform's pointer, checked at flatten, in all five bindings; one invalid fixture and one positive fixture using `t`. DONE in the follow-up: §10.4 states the two exemptions and the code; all five flatten paths refuse a bare name with `undefined_variable` at `/coupling/<i>/transform`, and all five `validate()`s report it for an authored entry (Go and TypeScript already checked transforms at validate, TypeScript with another code and without the `t` exemption); `tests/invalid/variable_map_transform_unscoped_reference.esm` and `tests/valid/coupling_transform_time_dependent.esm` (also a flatten corpus case) pin it.
 
 ## Q-64 esm-spec.md §11.4: ic coordinate symbols declared
 - Clauses: `spec.11.4.ic-coordinate-symbols-declared`
@@ -525,28 +525,30 @@ with a pending question among its own clauses.
 - Phase: 5
 - Found by: inventory
 - Problem: No diagnostic code or stage is given for an out-of-range resolved index, and validators cannot always check it because index-set sizes may depend on metaparameters closed only at build.
-- Ruling: Ruled 2026-12-16 (one ruling with Q-73 and Q-74): one code (for example `assertion_coords_invalid`) at the assertion's pointer, covering an unknown `coords` key, an out-of-range index and an unpinned dimension. `validate()` reports it when the axis sizes are concrete after load; the runner refuses with the same code otherwise. All five validators and runners; three `tests/invalid` fixtures. Spec text, binding changes and fixtures land together in a follow-up PR.
+- Ruling: Ruled 2026-12-16 (one ruling with Q-73 and Q-74): one code (for example `assertion_coords_invalid`) at the assertion's pointer, covering an unknown `coords` key, an out-of-range index and an unpinned dimension. `validate()` reports it when the axis sizes are concrete after load; the runner refuses with the same code otherwise. All five validators and runners; three `tests/invalid` fixtures. DONE in the shape/coords/clash/node-id rulings change: `assertion_coords_invalid` at the assertion pointer; validate() in all five bindings reports an unknown key always and an out-of-range index or unpinned axis when that axis has a load-time extent; the Julia/Python/Rust runners (and the Lean static adapter) refuse with the same code; `tests/invalid/assertion_coords_invalid_{unknown_key,out_of_range,unpinned_dimension}.esm`.
 
 ## Q-73 esm-spec.md §6.6.5: coords keys match index sets
 - Clauses: `spec.6.6.5.coords-keys-match-index-sets`
 - Phase: 5
 - Found by: inventory
 - Problem: No diagnostic code or rejection stage (validation vs run) is given for a coords key naming a set the field is not shaped over.
-- Ruling: Ruled 2026-12-16: as Q-72. Spec text, binding changes and fixtures land together in a follow-up PR.
+- Ruling: Ruled 2026-12-16: as Q-72. DONE with Q-72.
 
 ## Q-74 esm-spec.md §6.6.5: coords partial pin
 - Clauses: `spec.6.6.5.coords-partial-pin`
 - Phase: 5
 - Found by: inventory
 - Problem: The example ('a 1-D component with a single dimension') does not fit the rule: in a 1-D field a strict subset pins nothing, and the single remaining dimension resolves to one sample only if its size is 1; no diagnostic code is named either.
-- Ruling: Ruled 2026-12-16: as Q-72, and the example is fixed (a valid one is a field over `[x, y]` with `size(y) = 1` asserted with `{"x": 3}`). Spec text, binding changes and fixtures land together in a follow-up PR.
+- Ruling: Ruled 2026-12-16: as Q-72, and the example is fixed (a valid one is a field over `[x, y]` with `size(y) = 1` asserted with `{"x": 3}`). DONE with Q-72; the example now reads a field over `[x, y]` with `size(y) = 1` asserted with `{"x": 3}`.
 
 ## Q-75 esm-spec.md §8.2.1: unresolved source fails
 - Clauses: `spec.8.2.1.unresolved-source-fails`
 - Phase: 5
 - Found by: inventory
 - Problem: 'Cannot be resolved' is defined only by the ${ and ?/# cases; it is unclear whether a resolved URL whose file is missing at read time also falls under this diagnostic and its no-default rule.
-- Ruling: Editorial, plus a maintainer confirmation (2026-12-16): `data_source_url_unresolved` is the load-time failure to resolve a location; a resolved location whose file is absent or unreadable when read is a read failure of the ingest layer. The maintainer confirmed that the rule "never skipped, never an empty read, never a consuming parameter's `default`" applies to read-time failures too, and so binds EarthSciIO. Because that sentence extends obligations, the wording is ruled here and lands in the follow-up PR.
+- Ruling: Editorial, plus a maintainer confirmation (2026-12-16): `data_source_url_unresolved` is the load-time failure to resolve a location; a resolved location whose file is absent or unreadable when read is a read failure of the ingest layer. The maintainer confirmed that the rule "never skipped, never an empty read, never a consuming parameter's `default`" applies to read-time failures too, and so binds EarthSciIO. DONE in the follow-up: the §8.2.1 wording (load-time resolution failure vs read failure of the ingest layer; either stops the read). No binding read path substitutes a default or an empty read for a missing file; EarthSciIO non-compliance is reported separately.
+- Follow-up ruling (2026-12-16), Python's direct points API: an empty payload and a bound `file_variable` the payload lacks must refuse, as they already do inside a simulation (`MissingDataError`). DONE in the follow-up: `PointsLoader.load` / `load_points` raise `PointsLoaderError` on zero records and map its bindings strictly (`KeyError`, as the grid and static loaders do). Julia and Rust have no direct points API.
+- Follow-up ruling (2026-12-16), building providers from the document: a source with no `metadata.esio_format` is refused, never skipped, when the caller names no loaders. DONE in the follow-up: new build error `data_source_reader_unresolved` (esm-spec §8.1.1 and the §9.6.6 table, CONFORMANCE_SPEC §5.46.2), registered in all five bindings and raised by Julia, Python and Rust for a source a parameter reads (no loaders named) or a named source, with the tier `tests/conformance/data_source_reader_unresolved/`. A source no parameter reads is still passed over by a call naming no loaders. Julia's inline-test runner, which builds providers when EarthSciIO is loaded, names the sources that declare a reader, so the others' consumers stay unbound as in every other runner.
 
 ## Q-76 esm-spec.md §6.7.4: field plot x spatial
 - Clauses: `spec.6.7.4.field-plot-x-spatial`
@@ -588,14 +590,14 @@ with a pending question among its own clauses.
 - Phase: 5 (was 6; plan phase 6 is out of scope, ruling 2026-12-16, and its clauses moved to phase 5)
 - Found by: inventory
 - Problem: The data_source_unbound row says the code fires only 'in a case none of the following rules answers', but the rules that follow (default builds, no default is E_TREEWALK_MISSING_DATA, unresolved key is data_source_undefined, pinned builds) appear to cover every case, so the condition under which data_source_unbound is raised is undefined.
-- Ruling: Editorial (2026-12-16): the rules the `data_source_unbound` row lists answer every case a document can state (default builds; no default is `E_TREEWALK_MISSING_DATA`; an unresolved source is `data_source_undefined`; a pin builds). The row is now marked **Reserved**: the code stays registered for a binding-internal state those rules cannot reach, and no fixture pins it. The stale doc comment in `pkg/earthsci-ast-rs/tests/data_source_unbound_conformance.rs` is fixed here. Left for the follow-up PR (a fixture change): `tests/conformance/data_source_unbound/manifest.json` case `unresolvable_source` still accepts `data_source_unbound` besides the specified `data_source_undefined`. DONE in this PR apart from the manifest.
+- Ruling: Editorial (2026-12-16): the rules the `data_source_unbound` row lists answer every case a document can state (default builds; no default is `E_TREEWALK_MISSING_DATA`; an unresolved source is `data_source_undefined`; a pin builds). The row is now marked **Reserved**: the code stays registered for a binding-internal state those rules cannot reach, and no fixture pins it. The stale doc comment in `pkg/earthsci-ast-rs/tests/data_source_unbound_conformance.rs` is fixed here. The `tests/conformance/data_source_unbound/manifest.json` case `unresolvable_source` now accepts only the specified `data_source_undefined` (follow-up PR; no binding emitted the other code). DONE.
 
 ## Q-82 CONFORMANCE_SPEC.md §5.18.1: index extent below 2 24
 - Clauses: `conf.5.18.1.index-extent-below-2-24`
 - Phase: 7
 - Found by: inventory
 - Problem: Rejecting extents above 2^24 does not ensure index arithmetic stays exact: a flat-offset subscript such as layer · N_C + c (used in §5.5.7) can exceed 2^24 with every extent below it; and the sentence is unconditional, so it reads as also rejecting such extents in Float64 documents.
-- Ruling: Ruled 2026-12-16: under Float32, refuse (`float32_unsupported`, naming the expression) any index expression whose build-time interval range reaches 2^24; keep the extent cap as the simplest case; the sentence gains "Under `"Float32"`". Rust gets a range pass and one fixture. Spec text, binding changes and fixtures land together in a follow-up PR.
+- Ruling: Ruled 2026-12-16: under Float32, refuse (`float32_unsupported`, naming the expression) any index expression whose build-time interval range reaches 2^24; keep the extent cap as the simplest case; the sentence gains "Under `"Float32"`". Rust gets a range pass and one fixture. DONE in the join-key rulings PR: §5.18.1 rewritten; Rust bounds every `index` subscript by interval arithmetic under Float32, pinned by `f32_flat_offset_subscript.esm`. Follow-up ruling 2026-12-16: the bound applies wherever a subscript is evaluated in binary32, not only under a document-wide `"Float32"`. DONE in the Float32 reach follow-up: §5.18.1 says the subscript's precision is the one §11.3.1 infers; Rust checks each equation at the precision of the variable it defines, re-armed at every marked precision boundary, pinned by `f32_per_variable_offset_subscript.esm` (a binary64 document, a `"Float32"` variable's offset subscript refused).
 
 ## Q-83 CONFORMANCE_SPEC.md §5.18.2a: no override matches document
 - Clauses: `conf.5.18.2a.no-override-matches-document`
@@ -623,14 +625,14 @@ with a pending question among its own clauses.
 - Phase: 7
 - Found by: inventory
 - Problem: Contradicts §5.18.1's table, which says 'every arithmetic, comparison and logical operator' has its operands narrowed to binary32 under "Float32"; §5.18.2a's comparison rule exempts only operands declared binary64, not a lowered join predicate over keys in a document-wide Float32 model.
-- Ruling: Ruled 2026-12-16 (with Q-87): refuse a binary32 `join.on` key column (or `==`/`!=` operand variable) whose build-time values are not all exactly representable in binary32, extending esm-spec §11.3.3 P8 (reuse `key_precision_unspecified` or add `key_precision_insufficient`), naming the column. Rust gets a build check and one fixture. Spec text, binding changes and fixtures land together in a follow-up PR.
+- Ruling: Ruled 2026-12-16 (with Q-87): refuse a binary32 `join.on` key column (or `==`/`!=` operand variable) whose build-time values are not all exactly representable in binary32, extending esm-spec §11.3.3 P8 (reuse `key_precision_unspecified` or add `key_precision_insufficient`), naming the column. Rust gets a build check and one fixture. DONE in the join-key rulings PR: esm-spec §11.3.3 P8 extended with `key_precision_insufficient` (§9.6.6, registered in all five bindings); Rust refuses at problem build, pinned by `f32_key_not_representable.esm`. Follow-up ruling 2026-12-16: match key columns by fully scoped name only, and cover a variable that reaches the comparison through arithmetic. DONE in the Float32 reach follow-up: P8 defines the reach (a `join.on` column, or any variable read in an `==`/`!=` operand outside a nested comparison or logical operator and outside names the operand binds) and the fully scoped matching; Rust resolves host keys by the build's key rule and source data by fully scoped name, pinned by `f32_key_through_arithmetic.esm` (`(sccA + 0) == sccB` refused) and `f32_key_name_in_other_model.esm` (a same-named non-key in another model builds).
 
 ## Q-87 CONFORMANCE_SPEC.md §5.5.8: same lowering same check
 - Clauses: `conf.5.5.8.same-lowering-same-check`
 - Phase: 7
 - Found by: inventory
 - Problem: 'Check the same thing' has no stated referent (mark the comparison binary64? verify it at build?), and the follow-on conformance condition ('exactly when that precision separates its key values') depends on the data, so the clause cannot be stated precisely.
-- Ruling: Ruled 2026-12-16: with Q-86. The sentence becomes: a binding that lowers `join.on` to a predicate MUST evaluate it exactly over the key values whatever precision context it is built in, and a key binary32 cannot represent is refused before evaluation (esm-spec §11.3.3). Spec text, binding changes and fixtures land together in a follow-up PR.
+- Ruling: Ruled 2026-12-16: with Q-86. The sentence becomes: a binding that lowers `join.on` to a predicate MUST evaluate it exactly over the key values whatever precision context it is built in, and a key binary32 cannot represent is refused before evaluation (esm-spec §11.3.3). DONE in the join-key rulings PR: the §5.5.8 sentence replaced with the option-1 wording, and the esm-spec §11.3.1 sentence fixed.
 
 ## Q-88 esm-spec.md §11.3.1: mixed element type
 - Clauses: `spec.11.3.1.mixed-element-type`

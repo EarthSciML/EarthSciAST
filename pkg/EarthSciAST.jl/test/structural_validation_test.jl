@@ -725,6 +725,18 @@ include("testutils.jl")  # TESTUTILS_REPO_ROOT + _require_fixture
                 "assertion_rank_mismatch_reduce_on_scalar.esm",
                 "reference_mentions_time.esm",
                 "reference_mentions_renamed_time.esm",
+                # esm-spec §6.3 / §6.6.2: inline array data that does not
+                # match its declared shape, every axis sized at load.
+                "inline_array_shape_mismatch_default.esm",
+                "inline_array_shape_mismatch_override.esm",
+                "inline_array_shape_mismatch_initial_condition.esm",
+                # esm-spec §6.6.5 convention 1.
+                "assertion_coords_invalid_unknown_key.esm",
+                "assertion_coords_invalid_out_of_range.esm",
+                "assertion_coords_invalid_unpinned_dimension.esm",
+                # esm-spec §4.7: reported at every node carrying the id.
+                "duplicate_node_id.esm",
+                "duplicate_subsystem_node_id.esm",
             )
             @testset "Inline-test static check: $fixture" begin
                 fixture_path = joinpath(TESTUTILS_REPO_ROOT, "tests", "invalid", fixture)
@@ -1070,7 +1082,8 @@ include("testutils.jl")  # TESTUTILS_REPO_ROOT + _require_fixture
         end
     end
 
-    # Ragged inline array data is a document error, reported as a ParseError.
+    # Ragged inline array data loads as authored, is reported by `validate()`
+    # as `inline_array_shape_mismatch` at the `default`, and emits verbatim.
     @testset "ragged inline array data (§6.3)" begin
         doc = """{"esm": "1.0.0", "metadata": {"name": "ragged"},
         "index_sets": {"x": {"kind": "interval", "size": 2},
@@ -1079,7 +1092,61 @@ include("testutils.jl")  # TESTUTILS_REPO_ROOT + _require_fixture
             "k": {"type": "parameter", "shape": ["x", "y"],
                   "default": [[1.0, 2.0], [3.0]]}},
             "equations": []}}}"""
-        @test_throws EarthSciAST.ParseError EarthSciAST.load_string(doc)
+        file = EarthSciAST.load_string(doc)
+        errs = filter(
+            e -> e.error_type == "inline_array_shape_mismatch",
+            EarthSciAST.validate(file).structural_errors
+        )
+        @test [e.path for e in errs] == ["/models/M/variables/k/default"]
+        @test occursin("ragged", errs[1].message)
+        @test errs[1].details["extents"] == [2, 2]
+        @test EarthSciAST.serialize_esm_file(file)["models"]["M"]["variables"]["k"]["default"] ==
+            Any[Any[1.0, 2.0], Any[3.0]]
+        # A shape with an axis sized only at build is left to the build.
+        derived = replace(doc, "\"y\": {\"kind\": \"interval\", \"size\": 2}" => "\"y\": {\"kind\": \"derived\", \"from_faq\": \"n\"}")
+        @test derived != doc
+        @test !any(
+            e -> e.error_type == "inline_array_shape_mismatch",
+            EarthSciAST.validate(EarthSciAST.load_string(derived)).structural_errors
+        )
+    end
+
+    # esm-spec §6.3: an interval a data source's `extent` sizes (§8.9.4) has
+    # its extent only at build, though its metaparameter has a default, so
+    # `validate()` leaves inline array data on it to the build.
+    @testset "extent-sized interval is not a load-time extent (§6.3)" begin
+        doc = Dict{String, Any}(
+            "esm" => "2.4.0", "metadata" => Dict("name" => "extent_sized"),
+            "metaparameters" => Dict("N_REC" => Dict("type" => "integer", "default" => 3)),
+            "index_sets" => Dict("rec" => Dict("kind" => "interval", "size" => "N_REC")),
+            "data_sources" => Dict(
+                "Records" => Dict(
+                    "kind" => "points",
+                    "source" => Dict("url_template" => "file://./records.csv"),
+                    "extent" => Dict("metaparameter" => "N_REC"),
+                ),
+            ),
+            "models" => Dict(
+                "M" => Dict(
+                    "variables" => Dict(
+                        "k" => Dict(
+                            "type" => "parameter", "units" => "1", "shape" => ["rec"],
+                            "default" => [1.0, 2.0],
+                        ),
+                    ),
+                    "equations" => Any[],
+                ),
+            ),
+        )
+        mismatches(d) = [
+            e.path for e in EarthSciAST.validate(EarthSciAST.load_string(JSON3.write(d))).structural_errors
+                if e.error_type == "inline_array_shape_mismatch"
+        ]
+        file = EarthSciAST.load_string(JSON3.write(doc))
+        @test file.extent_sized_index_sets == Set(["rec"])
+        @test isempty(mismatches(doc))
+        delete!(doc, "data_sources")
+        @test mismatches(doc) == ["/models/M/variables/k/default"]
     end
 
     # The independent variable and the §6.4 `_var` placeholder are implicitly

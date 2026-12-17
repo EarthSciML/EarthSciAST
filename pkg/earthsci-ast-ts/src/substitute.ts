@@ -69,7 +69,34 @@ export function substitute(
   // `bindings` — so structural subexpressions are no longer silently skipped.
   // Every non-child metadata field (`op`, `wrt`, `reduce`, `dim`, ...) is
   // preserved verbatim.
-  return mapChildren(expr as ExprNode, (child) => substitute(child, bindings, context))
+  //
+  // A name the node binds as a loop symbol denotes that loop index throughout
+  // its children (esm-spec §4.3 Shadowing), so its binding is dropped there
+  // (CONFORMANCE §2.2.3 rule 8). Only bare names are binders, so a dotted key
+  // such as `j.x` survives under a node that binds `j`.
+  const node = expr as ExprNode
+  const inner = withoutLoopBinders(node, bindings)
+  return mapChildren(node, (child) => substitute(child, inner, context))
+}
+
+/** The names `node` binds as loop symbols: `output_idx` entries, `ranges` keys, an integral's `var`. */
+function loopBinders(node: ExprNode): string[] {
+  const names: string[] = []
+  for (const s of node.output_idx ?? []) if (typeof s === 'string') names.push(s)
+  if (node.ranges) names.push(...Object.keys(node.ranges))
+  if (typeof node.var === 'string') names.push(node.var)
+  return names
+}
+
+/** `bindings` without the names `node` binds; the same object when it binds none of them. */
+function withoutLoopBinders(node: ExprNode, bindings: Record<string, Expr>): Record<string, Expr> {
+  const shadowed = loopBinders(node).filter((n) =>
+    Object.prototype.hasOwnProperty.call(bindings, n),
+  )
+  if (shadowed.length === 0) return bindings
+  const out: Record<string, Expr> = { ...bindings }
+  for (const n of shadowed) delete out[n]
+  return out
 }
 
 /**

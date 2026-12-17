@@ -3610,6 +3610,7 @@ def _load_data(
         check_data_source_extents,
         collect_mount_declared_metaparameters,
         document_declares_an_extent,
+        extent_bound_index_sets,
         reject_impure_template_library,
         resolve_template_machinery,
     )
@@ -3779,6 +3780,9 @@ def _load_data(
     # into the blocks: the typed registry keeps them in authored position
     # (esm-spec §9.6.4 rule 5, `_capture_component_templates`).
     _authored_templates = _authored_template_names(data)
+    # The axes an `extent` sizes at build (§8.9.4), read before the close
+    # folds their metaparameter away: no load-time extent (esm-spec §6.3).
+    _extent_bound = extent_bound_index_sets(data)
     resolved = resolve_template_machinery(
         data, base_path, metaparameters=metaparameters, mount_declared=_mount_declared
     )
@@ -3786,7 +3790,7 @@ def _load_data(
         data = resolved
 
     # Structural validation (runs on the resolved, folded form — §9.6.4)
-    _validate_structural(data, file_path=file_path)
+    _validate_structural(data, file_path=file_path, extent_bound_index_sets=_extent_bound)
 
     # Run the §9.6.3 rewrite fixpoint under Option B (esm-spec §9.6.4): `match`
     # rules fire and each firing writes a reference to its rule (§9.6.3
