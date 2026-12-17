@@ -806,6 +806,7 @@ function _lane_faq_read(
     reversed = if bounds !== nothing && length(bounds) == 2
         Any[bounds[2], -1, bounds[1]]
     elseif bounds isa AbstractVector && length(bounds) == 3 && _is_const_int_range(bounds)
+        bounds[2] < 0 && return G
         rev = reverse(_expand_int_range(bounds))
         Any[first(rev), step(rev), last(rev)]
     else

@@ -291,7 +291,7 @@ function _cp_check_levels(doc; runtime_array_parameters::Bool = false)
             end
         end
     end
-    return nothing
+    return whole
 end
 
 _cp_model(index_sets, variables, equations) = Dict{String, Any}(
@@ -596,7 +596,7 @@ _cp_model(index_sets, variables, equations) = Dict{String, Any}(
         _cp_check_levels(doc)
     end
 
-    @testset "a fixed faq element with a reverse ragged window" begin
+    @testset "a fixed faq element with a reverse window" begin
         contracted = _cp_faq(
             ["i"], merge(from("i" => "bin"), Dict("j" => Dict("from" => "members", "of" => ["i"]))),
             _cp_ix("member", "i", "j")
@@ -618,6 +618,10 @@ _cp_model(index_sets, variables, equations) = Dict{String, Any}(
             "kind" => "ragged", "of" => ["bin"], "offsets" => "count", "values" => "member"
         )
         _cp_check_levels(doc)
+
+        # Both paths must visit 3, 2, 1. The opposite order sums to 1.0.
+        contracted["ranges"] = merge(from("i" => "bin"), Dict("j" => [3, -1, 1]))
+        @test all(==(0.0), _cp_check_levels(doc))
     end
 end
 

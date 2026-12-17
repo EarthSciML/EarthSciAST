@@ -2031,7 +2031,7 @@ function _ac_table_fill!(
             _contract_nest(
                 contract_names, contract_ranges, deps, idx_env, const_registry; canonical
             ) :
-            reverse ? [collect(Int, Iterators.reverse(iters[1]))] : iters
+            _window_iters(iters, reverse)
         _foreach_aggregate_term(
             nothing, contract_names, run, agg_gates, nothing,
             zerobar, idx_env
