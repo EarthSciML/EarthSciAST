@@ -1130,8 +1130,6 @@ end
 # `_copy_maps`' cell loops, one block each, specialized on the block's rank.
 function _copy_block_in!(src, dst, b::TileBlock, ib, internal::StateLayout, to_internal, extra, cis::CartesianIndices{N}) where {N}
     g = Vector{Int}(undef, N)
-    sizehint!(src, length(src) + length(cis))
-    sizehint!(dst, length(dst) + length(cis))
     for c in cis
         ok = true
         for d in 1:N
@@ -1153,8 +1151,6 @@ function _copy_block_in!(src, dst, b::TileBlock, ib, internal::StateLayout, to_i
 end
 
 function _copy_block_out!(du_src, du_dst, b::TileBlock, ib, cis::CartesianIndices{N}) where {N}
-    sizehint!(du_src, length(du_src) + length(cis))
-    sizehint!(du_dst, length(du_dst) + length(cis))
     for c in cis
         s = _block_slot(ib, Tuple(c))
         s == 0 && error("owned cell $(Tuple(c)) of '$(b.name)' is not in the program's layout")
@@ -1171,7 +1167,7 @@ end
 # pieces past a periodic seam).
 function _copy_maps(
         layout::TileLayout, internal::StateLayout, to_internal,
-        extra::AbstractDict = Dict{String, Vector{String}}()
+        extra::AbstractDict = Dict{String, Vector{String}}(); whole_domain::Bool = false
     )
     function fill_in!(src, dst, blocks)
         for b in blocks
@@ -1188,10 +1184,14 @@ function _copy_maps(
         end
         return
     end
-    u_src, u_dst, a_src, a_dst = Int[], Int[], Int[], Int[]
+    # Whole-domain maps cover every slot. Tiles can skip unread storage
+    # cells, so grow their vectors as entries are appended.
+    nu, na = whole_domain ? (layout.n_u, layout.n_aux) : (0, 0)
+    u_src, u_dst = sizehint!(Int[], nu), sizehint!(Int[], nu)
+    a_src, a_dst = sizehint!(Int[], na), sizehint!(Int[], na)
     fill_in!(u_src, u_dst, layout.u)
     fill_in!(a_src, a_dst, layout.aux)
-    du_src, du_dst = Int[], Int[]
+    du_src, du_dst = sizehint!(Int[], nu), sizehint!(Int[], nu)
     for b in layout.u
         if isempty(b.sets) && isempty(b.storage)
             push!(du_src, internal.scalars[b.name])
@@ -1239,7 +1239,7 @@ function _whole_program_built(
     ublocks, nu = _make_blocks(internal, shapes, unames, gbox; owned = true)
     ablocks, na = _make_blocks(internal, shapes, anames, gbox; owned = false)
     layout = TileLayout(ublocks, ablocks, nu, na)
-    maps = _copy_maps(layout, internal, (n, d, x) -> x)
+    maps = _copy_maps(layout, internal, (n, d, x) -> x; whole_domain = true)
     prog = RhsProgram(
         seed, seed.compiler, unames, anames, flat, front, f!,
         internal, shapes, layout, maps,
