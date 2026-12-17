@@ -631,6 +631,23 @@ fn explicit_initial_conditions_check_gathers_over_materialized_derived_ranges() 
 }
 
 #[test]
+fn explicit_initial_conditions_use_materialized_output_bounds() {
+    use earthsci_ast::initial_state;
+    use serde_json::json;
+    let mut doc = derived_gather_doc();
+    let model = &mut doc["models"]["M"];
+    model["variables"]["total"] = json!({"type": "unknown", "shape": ["cells"], "default": 0});
+    model["equations"][1]["lhs"] = json!({"op": "ic", "args": ["total"]});
+    model["equations"][1]["rhs"]["output_idx"] = json!(["i"]);
+    model["equations"].as_array_mut().unwrap().push(json!({
+        "lhs": {"op": "D", "args": ["total"], "wrt": "t"}, "rhs": 0
+    }));
+
+    let prob = build_derived_gather(&doc).expect("the derived range initializes two cells");
+    assert_eq!(initial_state(&prob).unwrap(), [30.0, 40.0, 0.0, 0.0]);
+}
+
+#[test]
 fn solved_initialization_checks_gathers_over_materialized_derived_ranges() {
     use earthsci_ast::initial_state;
     use serde_json::json;

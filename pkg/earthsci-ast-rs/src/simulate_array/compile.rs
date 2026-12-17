@@ -1068,20 +1068,22 @@ impl ArrayCompiled {
         // out of the rule builder into `field_ics` (see [`classify_field_ics`]).
         let mut field_ics = classify_field_ics(model);
         field_ics.extend(flat_ics);
-        let field_ics = align_field_ics(field_ics, &array_axes, &ops);
+        let mut field_ics = align_field_ics(field_ics, &array_axes, &ops);
+        // Explicit ICs are outside the solved initialization equations. Their
+        // invented bounds must be concrete before deciding which cells they set.
+        if !derived_extents.is_empty() {
+            for (_, rhs) in &mut field_ics {
+                crate::faq::resolve_expr_ranges_with_extents(rhs, index_sets, &derived_extents)?;
+            }
+        }
         // An explicit initial condition over some of its target's cells (a
         // `faq` over bounded ranges, or under a filter) assigns exactly those
         // cells, as the initialization-equation seed does; the field-`ic` path
         // fills a whole field.
-        let (mut init_faqs, mut field_ics): (Vec<_>, Vec<_>) = field_ics
+        let (mut init_faqs, field_ics): (Vec<_>, Vec<_>) = field_ics
             .into_iter()
             .partition(|(t, rhs)| assigns_some_cells(rhs, slots.var_shapes.get(t)));
-        // Explicit ICs are outside the solved initialization equations.
-        // Resolve invented ranges after classifying their target cells.
-        for (_, rhs) in init_faqs.iter_mut().chain(&mut field_ics) {
-            if !derived_extents.is_empty() {
-                crate::faq::resolve_expr_ranges_with_extents(rhs, index_sets, &derived_extents)?;
-            }
+        for (_, rhs) in init_faqs.iter().chain(&field_ics) {
             crate::precision::check_expr_subscript_ranges(
                 rhs,
                 crate::precision::document(),
@@ -3682,12 +3684,7 @@ fn build_observed_rules(
             {
                 check_observed_frame_extent(model, name, lhs, index_sets)?;
             }
-            observed_rules.push(AlgebraicRule::ArrayLoop {
-                var: a.var,
-                output_idx_names: a.idx_names,
-                output_ranges: a.ranges,
-                body: std::sync::Arc::new(a.body),
-            });
+            observed_rules.push(a.into_rule(&eq.rhs));
         } else {
             observed_rules.push(lower_algebraic_body(
                 name,
@@ -3724,12 +3721,7 @@ fn build_observed_rules(
                     });
                     continue;
                 }
-                observed_rules.push(AlgebraicRule::ArrayLoop {
-                    var: a.var,
-                    output_idx_names: a.idx_names,
-                    output_ranges: a.ranges,
-                    body: std::sync::Arc::new(a.body),
-                });
+                observed_rules.push(a.into_rule(&eq.rhs));
             }
             continue;
         }
@@ -6637,6 +6629,54 @@ pub(super) struct AlgebraicArrayop {
     pub(super) ranges: Vec<(i64, i64)>,
     /// Scalar RHS body evaluated per output tuple.
     pub(super) body: Expr,
+}
+
+impl AlgebraicArrayop {
+    fn into_rule(self, rhs: &Expr) -> AlgebraicRule {
+        if let Expr::Operator(node) = rhs
+            && is_faq_op(&node.op)
+            && node.output_idx.as_deref() == Some(self.idx_names.as_slice())
+            && node.ranges.iter().flatten().any(|(_, range)| {
+                range.ragged().is_some_and(|(_, parents)| {
+                    parents.iter().any(|parent| self.idx_names.contains(parent))
+                })
+            })
+            && self.ranges.iter().all(|&(lo, hi)| 1 <= lo && lo <= hi)
+        {
+            // The tuple-list lowering needs the output frame to bind each
+            // ragged parent. Place the resulting array at its LHS coordinates.
+            let body = if self.ranges.iter().all(|&(lo, _)| lo == 1) {
+                rhs.clone()
+            } else {
+                use crate::types::RegionBound::Int;
+                // An empty region anchors the zero-filled box at one.
+                let origin = vec![[Int(1), Int(0)]; self.ranges.len()];
+                let region = self
+                    .ranges
+                    .iter()
+                    .map(|&(lo, hi)| [Int(lo), Int(hi)])
+                    .collect();
+                Expr::operator(ExpressionNode {
+                    op: "makearray".into(),
+                    regions: Some(vec![origin, region]),
+                    values: Some(vec![Expr::Integer(0), rhs.clone()]),
+                    ..Default::default()
+                })
+            };
+            return AlgebraicRule::Scalar {
+                var: self.var,
+                body: Arc::new(body),
+                declared_shape: None,
+                data_shaped: None,
+            };
+        }
+        AlgebraicRule::ArrayLoop {
+            var: self.var,
+            output_idx_names: self.idx_names,
+            output_ranges: self.ranges,
+            body: Arc::new(self.body),
+        }
+    }
 }
 
 /// Extract an algebraic `faq(expr=index(var, idx...)) = faq(...)`
