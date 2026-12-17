@@ -125,6 +125,7 @@ def test_rhs_build_writes_overrides_without_a_second_state_vector(monkeypatch) -
         assert initial["Slab.a[2,1]"] == (24.0 if supplied else 4.0)
         assert initial["Slab.a[2,2]"] == (15.0 if supplied else 5.0)
 
+
 def test_inline_array_shape_mismatch_is_a_build_error() -> None:
     """esm-spec §6.3 / §6.6.2: the array MUST match the declared shape after
     metaparameter folding. A caller's ``p`` array goes through the same check as

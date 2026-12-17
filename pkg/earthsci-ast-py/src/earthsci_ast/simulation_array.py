@@ -332,8 +332,11 @@ def _initial_condition_bindings(
                     matches = [n for n in state_names if n.endswith("." + base)]
                     name = matches[0] if len(matches) == 1 else None
                 if name is not None:
-                    yield state_layout[name], _state_field_value(
-                        name, shapes.get(name, ()), value, origin="initial_conditions"
+                    yield (
+                        state_layout[name],
+                        _state_field_value(
+                            name, shapes.get(name, ()), value, origin="initial_conditions"
+                        ),
                     )
                     continue
             if is_inline_array_value(value):
