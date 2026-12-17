@@ -88,6 +88,7 @@
 //! document that exists today — Float64 or Float32 — evaluates through the
 //! identical code path, bit for bit.
 
+use crate::operator_refs::{Instances, reference_node};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -731,8 +732,17 @@ fn key_uses(file: &crate::EsmFile, reach: KeyReach) -> (HashMap<String, KeyDecl<
         }
     }
     let mut uses = Vec::new();
+    let mut registries = HashMap::new();
     for (scope, path, expr) in expressions {
-        visit_keys(expr, reach, &mut Vec::new(), &mut |key, op| {
+        let operators =
+            (reach == KeyReach::Operand && file.component_templates.is_some()).then(|| {
+                let section = path.split('/').nth(1).unwrap_or_default();
+                let top = scope.split('.').next().unwrap_or(&scope);
+                registries
+                    .entry(format!("{section}.{top}"))
+                    .or_insert_with_key(|key| Instances::new(file.component_operators(key)))
+            });
+        let mut record = |key: &str, op: &str| {
             let local = format!("{scope}.{key}");
             let variable = if declarations.contains_key(&local) {
                 local
@@ -746,7 +756,14 @@ fn key_uses(file: &crate::EsmFile, reach: KeyReach) -> (HashMap<String, KeyDecl<
                 path: path.clone(),
                 op: op.to_string(),
             });
-        });
+        };
+        visit_keys(
+            expr,
+            reach,
+            operators.as_deref(),
+            &mut Vec::new(),
+            &mut record,
+        );
     }
     (declarations, uses)
 }
@@ -775,10 +792,15 @@ fn collect_equation_key_sites<'a>(
 fn visit_keys<'a>(
     expr: &'a Expr,
     reach: KeyReach,
+    operators: Option<&Instances>,
     bound: &mut Vec<&'a str>,
     visit: &mut impl FnMut(&str, &str),
 ) {
     let Expr::Operator(node) = expr else { return };
+    if let Some(body) = bound_key_body(node, operators) {
+        visit_keys(&body, reach, operators, &mut bound.clone(), visit);
+        return;
+    }
     let outer = bound.len();
     push_binders(node, bound);
     if matches!(node.op.as_str(), "==" | "!=") {
@@ -791,7 +813,9 @@ fn visit_keys<'a>(
                         visit(name, &node.op);
                     }
                 }
-                KeyReach::Operand => operand_reads(arg, bound, &mut |name| visit(name, &node.op)),
+                KeyReach::Operand => {
+                    operand_reads(arg, operators, bound, &mut |name| visit(name, &node.op));
+                }
             }
         }
     }
@@ -800,8 +824,13 @@ fn visit_keys<'a>(
             visit(name, "join.on");
         }
     }
-    node.for_each_child(&mut |child| visit_keys(child, reach, bound, visit));
+    node.for_each_child(&mut |child| visit_keys(child, reach, operators, bound, visit));
     bound.truncate(outer);
+}
+
+fn bound_key_body(node: &ExpressionNode, operators: Option<&Instances>) -> Option<Expr> {
+    let reference = reference_node(node)?;
+    Some(operators?.instance(&reference).ok()?.bound_body(&reference))
 }
 
 /// The names `node` binds for its children: range and output symbols, and an
@@ -831,13 +860,22 @@ fn direct_key(mut arg: &Expr) -> Option<&str> {
 }
 
 /// Every variable read in the equality operand `expr` ([`KeyReach::Operand`]).
-fn operand_reads<'a>(expr: &'a Expr, bound: &mut Vec<&'a str>, visit: &mut impl FnMut(&str)) {
+fn operand_reads<'a>(
+    expr: &'a Expr,
+    operators: Option<&Instances>,
+    bound: &mut Vec<&'a str>,
+    visit: &mut impl FnMut(&str),
+) {
     match expr {
         Expr::Variable(name) if !bound.contains(&name.as_str()) => visit(name),
         Expr::Operator(node) if !is_predicate_op(&node.op) => {
+            if let Some(body) = bound_key_body(node, operators) {
+                operand_reads(&body, operators, &mut bound.clone(), visit);
+                return;
+            }
             let outer = bound.len();
             push_binders(node, bound);
-            node.for_each_child(&mut |child| operand_reads(child, bound, visit));
+            node.for_each_child(&mut |child| operand_reads(child, operators, bound, visit));
             bound.truncate(outer);
         }
         _ => {}

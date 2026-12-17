@@ -326,6 +326,80 @@ fn a_binary32_variables_subscript_in_a_binary64_document_is_bounded() {
     }
 }
 
+fn float32_gather(subscript: serde_json::Value) -> serde_json::Value {
+    serde_json::json!({
+        "esm": "2.0.0", "metadata": {"name": "Float32Gather"},
+        "domain": {"element_type": "Float64"},
+        "index_sets": {
+            "cells": {"kind": "interval", "size": 4},
+            "samples": {"kind": "interval", "size": 2}
+        },
+        "models": {"M": {
+            "variables": {
+                "field": {"type": "parameter", "shape": ["cells"],
+                          "element_type": "Float32", "default": [10, 20, 30, 40]},
+                "gathered": {"type": "unknown", "shape": ["samples"], "element_type": "Float32"}
+            },
+            "equations": [{"lhs": "gathered", "rhs": {
+                "op": "faq", "args": [], "output_idx": ["i"], "ranges": {"i": {"from": "samples"}},
+                "expr": {"op": "index", "args": ["field", subscript]}
+            }}]
+        }}
+    })
+}
+
+#[test]
+fn a_float32_gather_accepts_large_offsets_inside_a_float64_predicate() {
+    use earthsci_ast::{ProblemOptions, Rhs, esm_problem, observed_field};
+    use serde_json::json;
+    let mut doc = float32_gather(json!({"op": "ifelse", "args": [
+        {"op": "<", "args": [{"op": "+", "args": ["i", 16777216]}, "limit"]}, 1, 2
+    ]}));
+    doc["models"]["M"]["variables"]["limit"] =
+        json!({"type": "parameter", "element_type": "Float64", "default": 16777218});
+
+    for build_pipeline in [false, true] {
+        let prob = esm_problem(
+            &doc,
+            (0.0, 0.0),
+            ProblemOptions {
+                build_pipeline,
+                rhs: if build_pipeline {
+                    Rhs::Auto
+                } else {
+                    Rhs::Always
+                },
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        if build_pipeline {
+            let gathered = observed_field(&prob, "M.gathered").unwrap();
+            assert_eq!(gathered.as_slice().unwrap(), [10.0, 20.0]);
+        }
+    }
+}
+
+#[test]
+fn the_static_build_checks_float32_subscripts_before_evaluating_observeds() {
+    use earthsci_ast::{ProblemOptions, esm_problem};
+    use serde_json::json;
+    let doc = float32_gather(json!({"op": "-", "args": [
+        {"op": "+", "args": [{"op": "+", "args": ["i", 2]}, 16777216]}, 16777216
+    ]}));
+    let err = esm_problem(
+        &doc,
+        (0.0, 0.0),
+        ProblemOptions {
+            build_pipeline: true,
+            ..Default::default()
+        },
+    )
+    .err()
+    .expect("a static gather with a rounded index must be refused");
+    assert_eq!(err.code(), Some("float32_unsupported"), "{err}");
+}
+
 /// A key that reaches `==` only through arithmetic, `(sccA + 0) == sccB`, is
 /// refused as a direct operand is (esm-spec §11.3.3 P8): binary32 rounds
 /// 2265007010 to 2265007104, which is `sccB`. `sccB` is representable, so the
@@ -344,6 +418,30 @@ fn a_key_reaching_an_equality_through_arithmetic_is_refused() {
             "{msg}"
         );
     }
+}
+
+#[test]
+fn a_key_reaching_an_equality_inside_an_operator_is_refused() {
+    use earthsci_ast::{ProblemOptions, esm_problem};
+    use serde_json::{Value, json};
+    let mut doc: Value = serde_json::from_str(include_str!(
+        "fixtures/precision/f32_key_through_arithmetic.esm"
+    ))
+    .unwrap();
+    doc["esm"] = json!("2.6.0");
+    let model = &mut doc["models"]["K"];
+    model["operators"] = json!({"matches_code": {"params": ["a", "b"], "body": {
+        "op": "==", "args": [{"op": "+", "args": ["a", 0]}, "b"]
+    }}});
+    model["equations"][0]["rhs"]["expr"]["args"][0] = json!({
+        "op": "apply_operator", "args": [], "name": "matches_code",
+        "bindings": {"a": "sccA", "b": "sccB"}
+    });
+    let err = esm_problem(&doc, (0.0, 0.0), ProblemOptions::default())
+        .err()
+        .expect("an inexact key bound to an operator comparison must be refused");
+    assert_eq!(err.code(), Some("key_precision_insufficient"), "{err}");
+    assert!(err.to_string().contains("K.sccA"), "{err}");
 }
 
 /// Key columns are matched by fully scoped name (esm-spec §11.3.3 P8). `K.scc`

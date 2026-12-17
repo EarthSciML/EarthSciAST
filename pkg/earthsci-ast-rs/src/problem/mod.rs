@@ -1706,7 +1706,9 @@ fn build_problem(
             // The pipeline's observeds are evaluated where the static route
             // evaluates them: at the construction sample.
             let sample_time = opts.sample_time.unwrap_or(tspan.0);
-            let prepared = crate::prepare::run_build_pipeline(raw, sample_time, &mut opts)?;
+            let prepared =
+                crate::prepare::run_build_pipeline(raw, sample_time, &mut opts, inferred)?;
+            inferred = true;
             // The pipeline evaluates the observed graph through the reference
             // evaluator whatever the compiler, and under a strict one it
             // stopped at the first observed it had to walk per cell.
@@ -1839,9 +1841,8 @@ fn build_problem(
     }
 
     // ---- (3b) Static precision inference, for a RAW-JSON input. -----------
-    // Stage (1c) already ran when the caller handed in a typed document. A raw
-    // JSON input has no typed form until stage (3) — this is its first chance,
-    // and the pass has to happen before stage (4) lowers the equations.
+    // Stage (1c) handles typed callers, and prepare annotates the document it
+    // loads before evaluating it. Annotate raw inputs that skipped prepare here.
     if !inferred
         && precision::has_variable_overrides()
         && let Some(f) = owned_file.as_mut()

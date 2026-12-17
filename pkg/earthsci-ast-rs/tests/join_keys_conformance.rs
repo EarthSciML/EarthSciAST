@@ -397,6 +397,45 @@ fn field_ic_ignores_a_join_in_an_unread_operator_binding() {
     }
 }
 
+#[test]
+fn field_ic_checks_a_join_forwarded_past_an_unrelated_loop_binder() {
+    let mut doc = nested_same_row_join();
+    doc["esm"] = json!("2.6.0");
+    make_field_ic(&mut doc);
+    let model = &mut doc["models"]["M"];
+    model["variables"]["start_id"]["default"] = json!([1, 2.5, 3]);
+    model["operators"] = json!({
+        "wrapper": {"params": ["row"], "body": {
+            "op": "apply_operator", "args": [], "name": "add_baseline", "bindings": {"x": "row"}
+        }},
+        "add_baseline": {"params": ["x"], "body": {"op": "+", "args": ["x", {
+            "op": "faq", "args": [], "output_idx": [], "reduce": "+",
+            "ranges": {"row": {"from": "rows"}}, "expr": 1
+        }]}}
+    });
+    let rhs = &mut model["equations"][0]["rhs"];
+    let mut joined_sum = rhs["expr"].take();
+    joined_sum["expr"] = json!("r");
+    rhs["expr"] = json!({
+        "op": "apply_operator", "args": [], "name": "wrapper", "bindings": {"row": joined_sum}
+    });
+
+    for compiler in [Compiler::Interpreter, Compiler::Native] {
+        let err = esm_problem(
+            &doc,
+            (0.0, 0.0),
+            ProblemOptions {
+                rhs: Rhs::Always,
+                compiler: Some(compiler),
+                ..Default::default()
+            },
+        )
+        .err()
+        .unwrap_or_else(|| panic!("{compiler:?}: fractional inline key was accepted"));
+        assert_eq!(err.code(), Some("float_join_key"), "{compiler:?}: {err}");
+    }
+}
+
 fn assert_fractional_provider_key_refused(doc: &Value, site: &str) {
     for compiler in [Compiler::Interpreter, Compiler::Native] {
         let err = esm_problem(

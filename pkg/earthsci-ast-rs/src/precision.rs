@@ -844,24 +844,34 @@ pub fn check_subscript_ranges(
     if !document().is_f32() && !has_variable_overrides() {
         return Ok(());
     }
-    let walk = SubscriptRanges { index_sets };
     for eq in equations {
         let prec = match lhs_form_ref(&eq.lhs) {
             LhsFormRef::Derivative(v) | LhsFormRef::Bare(v) => of_variable(v),
             LhsFormRef::Expression => document(),
         };
         for side in [&eq.lhs, &eq.rhs] {
-            if let Some(bad) = walk.first_over(side, prec, &mut Vec::new()) {
-                return Err(CompileError::Float32Unsupported {
-                    construct: format!("index expression `{bad}`"),
-                    reason: format!(
-                        "it is evaluated in binary32 and its range, over the loop ranges \
-                         known at build, reaches past 2^24 ({F32_EXACT_INT_LIMIT}), so binary32 \
-                         subscript arithmetic would round and read the wrong cell"
-                    ),
-                });
-            }
+            check_expr_subscript_ranges(side, prec, index_sets)?;
         }
+    }
+    Ok(())
+}
+
+pub(crate) fn check_expr_subscript_ranges(
+    expr: &crate::types::Expr,
+    prec: Precision,
+    index_sets: &HashMap<String, crate::types::IndexSet>,
+) -> Result<(), CompileError> {
+    if (prec.is_f32() || has_variable_overrides())
+        && let Some(bad) = (SubscriptRanges { index_sets }).first_over(expr, prec, &mut Vec::new())
+    {
+        return Err(CompileError::Float32Unsupported {
+            construct: format!("index expression `{bad}`"),
+            reason: format!(
+                "it is evaluated in binary32 and its range, over the loop ranges \
+                 known at build, reaches past 2^24 ({F32_EXACT_INT_LIMIT}), so binary32 \
+                 subscript arithmetic would round and read the wrong cell"
+            ),
+        });
     }
     Ok(())
 }
@@ -914,7 +924,7 @@ impl SubscriptRanges<'_> {
         if node.op == "index" && prec.is_f32() {
             for sub in node.args.iter().skip(1) {
                 let mut over = false;
-                range_of(sub, loops, &mut over);
+                range_of(sub, prec, loops, &mut over);
                 if over {
                     found = Some(sub);
                     break;
@@ -935,9 +945,10 @@ impl SubscriptRanges<'_> {
 
 /// The range of `e` over `loops` by interval arithmetic, or `None` when `e`
 /// reads something without a static range. Sets `over` when `e` or any of its
-/// subexpressions ranges past `2^24` in magnitude.
+/// subexpressions is evaluated in binary32 and ranges past `2^24` in magnitude.
 fn range_of(
     e: &crate::types::Expr,
+    prec: Precision,
     loops: &[(&str, Option<(f64, f64)>)],
     over: &mut bool,
 ) -> Option<(f64, f64)> {
@@ -951,8 +962,14 @@ fn range_of(
             .find(|(s, _)| *s == name)
             .and_then(|(_, r)| *r),
         Expr::Operator(node) => {
-            let args: Vec<Option<(f64, f64)>> =
-                node.args.iter().map(|a| range_of(a, loops, over)).collect();
+            if let Some(inner) = crate::precision_infer::marker_precision(node) {
+                return range_of(node.args.first()?, inner, loops, over);
+            }
+            let args: Vec<Option<(f64, f64)>> = node
+                .args
+                .iter()
+                .map(|a| range_of(a, prec, loops, over))
+                .collect();
             let all = || args.iter().copied().collect::<Option<Vec<_>>>();
             let hull = |pts: &[f64]| {
                 pts.iter()
@@ -972,7 +989,7 @@ fn range_of(
                             "-" => (a.0 - b.1, a.1 - b.0),
                             _ => hull(&[a.0 * b.0, a.0 * b.1, a.1 * b.0, a.1 * b.1]),
                         };
-                        *over |= range_over_limit(acc);
+                        *over |= prec.is_f32() && range_over_limit(acc);
                         Some(acc)
                     })
                 }
@@ -1005,7 +1022,7 @@ fn range_of(
             }
         }
     };
-    *over |= r.is_some_and(range_over_limit);
+    *over |= prec.is_f32() && r.is_some_and(range_over_limit);
     r
 }
 
@@ -1024,7 +1041,12 @@ mod tests {
         }))
         .unwrap();
         let mut over = false;
-        let range = range_of(&expr, &[("i", Some((1.0, 2.0)))], &mut over);
+        let range = range_of(
+            &expr,
+            Precision::Float32,
+            &[("i", Some((1.0, 2.0)))],
+            &mut over,
+        );
         assert_eq!(range, Some((1.0, 2.0)));
         assert!(over);
     }

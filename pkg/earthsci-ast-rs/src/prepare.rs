@@ -259,8 +259,7 @@ impl PrepareProgress<'_> {
 /// wasm host to accommodate and no reason to make native callers pay for one.
 pub type PrepareProgressFn = Arc<dyn Fn(&PrepareProgress<'_>) -> Flow + Send + Sync>;
 
-/// What one run of the pipeline reads: the Problem's options, borrowed, and
-/// the two things construction decides for it.
+/// What one run of the pipeline reads: the Problem's options and build settings.
 pub(crate) struct BuildContext<'o> {
     /// The options the Problem is being built with. The pipeline reads
     /// `model_name`, `metaparameters`, `base_path`, `pushdown_rewrite`, `p`
@@ -277,6 +276,8 @@ pub(crate) struct BuildContext<'o> {
     /// document naming the observed instead of walking it. The walk itself
     /// stops at its first cell, so the refusal costs one cell, not the field.
     pub refuse_per_cell: bool,
+    /// The typed caller already inserted precision markers before serialization.
+    pub precision_inferred: bool,
 }
 
 /// The product of [`run_build_pipeline`]: every build-time-evaluable observed of the
@@ -741,6 +742,9 @@ fn resolve_observed(
     let mut expr = def.clone();
     resolve_expr_ranges_with_extents(&mut expr, index_sets, extents)
         .map_err(|e| stage_err(format_args!("resolve ranges for {name}"), e))?;
+    let prec = crate::precision::of_variable(name);
+    crate::precision::check_expr_subscript_ranges(&expr, prec, index_sets)
+        .map_err(SimulateError::Compile)?;
     Ok(expr)
 }
 
@@ -1789,6 +1793,13 @@ impl<'o> BuildState<'o> {
         };
         let mut file = crate::parse::load_string_with_options(&text, &load_opts)
             .map_err(|e| err(format!("load rewritten document: {e}")))?;
+        if !opts.precision_inferred
+            && crate::precision::has_variable_overrides()
+            && let Some(models) = file.models.as_mut()
+        {
+            crate::precision_infer::annotate_models(models, crate::precision::document())
+                .map_err(SimulateError::Compile)?;
+        }
         let index_sets: HashMap<String, IndexSet> = file
             .index_sets
             .clone()
@@ -2482,6 +2493,9 @@ impl<'o> BuildState<'o> {
                     self.arrays.insert(name.clone(), a.clone());
                     self.fields.insert(name, a);
                 }
+                Err(e @ SimulateError::Compile(CompileError::Float32Unsupported { .. })) => {
+                    return Err(e);
+                }
                 Err(e) => {
                     // Tolerant (mirrors Python's skip_unresolved=True): the
                     // producer then fails with ITS diagnostic if it truly
@@ -3013,6 +3027,7 @@ pub(crate) fn run_build_pipeline(
     doc: &JsonValue,
     t0: f64,
     opts: &mut crate::problem::ProblemOptions,
+    precision_inferred: bool,
 ) -> Result<PreparedBuild, crate::simulate::SimulateError> {
     let const_arrays = std::mem::take(&mut opts.const_arrays);
     // The CONST providers, in key order, when the caller asked for this
@@ -3054,6 +3069,7 @@ pub(crate) fn run_build_pipeline(
         problem: opts,
         t0,
         refuse_per_cell: opts.compiler.unwrap_or_default().is_strict(),
+        precision_inferred,
     };
     let prepared = run_prepare(doc, const_arrays, providers, &mut timed, &ctx);
     opts.providers.extend(timed);
@@ -3663,6 +3679,7 @@ mod whole_document_tests {
             problem: &problem,
             t0: 0.0,
             refuse_per_cell: false,
+            precision_inferred: false,
         };
         run_prepare(d, HashMap::new(), Vec::new(), &mut Vec::new(), &opts).unwrap()
     }
