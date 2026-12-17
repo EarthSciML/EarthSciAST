@@ -1876,60 +1876,61 @@ impl ArrayCompiled {
         let has_providers = !forcing.is_empty() || !discrete_forcing.is_empty();
         let ops = self.operators.as_ref();
         let registry = ops.registry();
-        let mut observed_deps = None;
+        let observed_deps = std::cell::OnceCell::new();
+        // One data key column of a same-row join.
+        let check_key = |name: &String| -> Result<(), SimulateError> {
+            if discrete_forcing.contains(name) {
+                return Err(crate::compile_error::CompileError::build_err(format!(
+                    "join key column `{name}` is not build-time data: its provider \
+                             refreshes during the run (CONFORMANCE_SPEC §5.5.8)"
+                ))
+                .into());
+            }
+            let declared = if let Some(values) = forcing.get(name) {
+                Some(eval::float_declared_key(name, values.iter().copied()))
+            } else if let Some(scalar) = self.broadcast_defaults.get(name) {
+                Some(eval::float_declared_key(name, scalar.iter().copied()))
+            } else if self.const_scope.is_const(name) {
+                // Inline defaults are lowered to const observeds. Check the
+                // declared values before any working-precision rounding.
+                let _precision = crate::precision::enter(crate::precision::Precision::Float64);
+                self.observed_rules
+                    .iter()
+                    .find(|rule| observed_rule_var(rule) == name)
+                    .and_then(|rule| registry.const_operand(observed_rule_body(rule)))
+                    .and_then(|node| node.value.as_ref()?.array())
+                    .map(|values| eval::float_declared_key(name, values.iter().copied()))
+            } else {
+                None
+            };
+            if let Some(result) = declared {
+                result.map_err(|err| {
+                    let code = crate::diagnostic::codes::FLOAT_JOIN_KEY;
+                    crate::compile_error::CompileError::coded_build_err(
+                        code,
+                        format!("{code}: {err}"),
+                    )
+                })?;
+            } else if has_providers
+                && observed_deps
+                    .get_or_init(|| self.observed_dependencies(discrete_forcing))
+                    .get(name)
+                    .is_some_and(|deps| deps.cadence() != crate::cadence::Cadence::Const)
+            {
+                return Err(crate::compile_error::CompileError::build_err(format!(
+                    "join key column `{name}` is not build-time data: a computed key \
+                             must have constant cadence (CONFORMANCE_SPEC §5.5.8)"
+                ))
+                .into());
+            }
+            Ok(())
+        };
         let mut check_keys = |clause: &crate::types::JoinClause| -> Result<(), SimulateError> {
             if let Some(gate) = &clause.on_gate
                 && gate.sym_l == gate.sym_r
             {
-                for col in gate.cols_l.iter().chain(&gate.cols_r) {
-                    let crate::join::KeyColumn::Column(name) = col else {
-                        continue;
-                    };
-                    if discrete_forcing.contains(name) {
-                        return Err(crate::compile_error::CompileError::build_err(format!(
-                            "join key column `{name}` is not build-time data: its provider \
-                             refreshes during the run (CONFORMANCE_SPEC §5.5.8)"
-                        ))
-                        .into());
-                    }
-                    let declared = if let Some(values) = forcing.get(name) {
-                        Some(eval::float_declared_key(name, values.iter().copied()))
-                    } else if let Some(scalar) = self.broadcast_defaults.get(name) {
-                        Some(eval::float_declared_key(name, scalar.iter().copied()))
-                    } else if self.const_scope.is_const(name) {
-                        // Inline defaults are lowered to const observeds. Check the
-                        // declared values before any working-precision rounding.
-                        let _precision =
-                            crate::precision::enter(crate::precision::Precision::Float64);
-                        self.observed_rules
-                            .iter()
-                            .find(|rule| observed_rule_var(rule) == name)
-                            .and_then(|rule| registry.const_operand(observed_rule_body(rule)))
-                            .and_then(|node| node.value.as_ref()?.array())
-                            .map(|values| eval::float_declared_key(name, values.iter().copied()))
-                    } else {
-                        None
-                    };
-                    if let Some(result) = declared {
-                        result.map_err(|err| {
-                            let code = crate::diagnostic::codes::FLOAT_JOIN_KEY;
-                            crate::compile_error::CompileError::coded_build_err(
-                                code,
-                                format!("{code}: {err}"),
-                            )
-                        })?;
-                    } else if has_providers
-                        && observed_deps
-                            .get_or_insert_with(|| self.observed_dependencies(discrete_forcing))
-                            .get(name)
-                            .is_some_and(|deps| deps.cadence() != crate::cadence::Cadence::Const)
-                    {
-                        return Err(crate::compile_error::CompileError::build_err(format!(
-                            "join key column `{name}` is not build-time data: a computed key \
-                             must have constant cadence (CONFORMANCE_SPEC §5.5.8)"
-                        ))
-                        .into());
-                    }
+                for name in gate.data_column_names() {
+                    check_key(name)?;
                 }
             }
             Ok(())
@@ -1967,8 +1968,8 @@ impl ArrayCompiled {
                 }
             }
         }
-        for clause in &self.rhs_same_row_joins {
-            check_keys(clause)?;
+        for name in &self.rhs_same_row_key_columns {
+            check_key(name)?;
         }
         let initialization = self
             .field_ics

@@ -794,9 +794,10 @@ pub struct ArrayCompiled {
     observed_rules: Vec<AlgebraicRule>,
     /// Per-state RHS rules.
     rhs_rules: Vec<RhsRule>,
-    /// Same-row joins on derivative FAQ nodes split into loop rules. The
-    /// loop uses the equality filter, and construction validates the keys.
-    rhs_same_row_joins: Vec<crate::types::JoinClause>,
+    /// The data key columns of same-row joins on derivative FAQ nodes split
+    /// into loop rules, each named once. The loop applies the equality as a
+    /// filter; construction validates these columns' values.
+    rhs_same_row_key_columns: Vec<String>,
     /// Unrounded scalar defaults of lowered broadcasts, for join-key validation.
     /// Empty broadcasts have no value to check.
     broadcast_defaults: HashMap<String, Option<f64>>,

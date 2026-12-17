@@ -209,6 +209,19 @@ pub struct OnGate {
 }
 
 impl OnGate {
+    /// The names of this gate's DATA key columns, left then right. A
+    /// [`KeyColumn::Const`] carries values rather than a reference and is
+    /// skipped.
+    pub(crate) fn data_column_names(&self) -> impl Iterator<Item = &String> {
+        self.cols_l
+            .iter()
+            .chain(&self.cols_r)
+            .filter_map(|c| match c {
+                KeyColumn::Column(name) => Some(name),
+                KeyColumn::Const { .. } => None,
+            })
+    }
+
     /// This gate with every DATA-COLUMN name rewritten by `f` — the resolved
     /// mirror of the namespacing / `variable_map` renaming a flattener applies
     /// to the wire-form `on` names (CONFORMANCE_SPEC.md §5.5.6 "Join names are

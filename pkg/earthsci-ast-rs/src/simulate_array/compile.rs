@@ -1097,7 +1097,7 @@ impl ArrayCompiled {
 
         // (7)+(7b)+(8) Build the RHS rules, cover held-at-ic slots, and
         // validate that every state slot has a defining equation.
-        let (rhs_rules, rhs_same_row_joins) =
+        let (rhs_rules, rhs_same_row_key_columns) =
             build_rhs_rules(model, &slots, &held_at_ic, &ops, &array_axes)?;
         let held_at_ic_names = held_at_ic.clone();
 
@@ -1132,7 +1132,7 @@ impl ArrayCompiled {
             param_defaults,
             observed_rules,
             rhs_rules,
-            rhs_same_row_joins,
+            rhs_same_row_key_columns,
             broadcast_defaults,
             n_states,
             declared_names,
@@ -4152,20 +4152,19 @@ fn build_rhs_rules(
     held_at_ic: &HashSet<String>,
     ops: &Instances,
     array_axes: &HashMap<String, Vec<String>>,
-) -> Result<(Vec<RhsRule>, Vec<crate::types::JoinClause>), CompileError> {
+) -> Result<(Vec<RhsRule>, Vec<String>), CompileError> {
     let var_shapes = &slots.var_shapes;
     let mut rhs_rules: Vec<RhsRule> = Vec::new();
-    let mut same_row_joins = Vec::new();
+    let mut same_row_key_columns = indexmap::IndexSet::new();
     let mut covered_slots = SlotCoverage::new(slots.n_states);
 
     for eq in &model.equations {
         if let Some(d) = extract_derivative_faq(&eq.lhs, &eq.rhs) {
-            same_row_joins.extend(
-                d.joins
-                    .iter()
-                    .filter(|clause| clause.on_gate.as_ref().is_some_and(|g| g.sym_l == g.sym_r))
-                    .cloned(),
-            );
+            for gate in d.joins.iter().filter_map(|c| c.on_gate.as_ref()) {
+                if gate.sym_l == gate.sym_r {
+                    same_row_key_columns.extend(gate.data_column_names().cloned());
+                }
+            }
             lower_faq_derivative(d, var_shapes, &mut covered_slots, &mut rhs_rules)?;
             continue;
         }
@@ -4201,7 +4200,7 @@ fn build_rhs_rules(
     cover_held_at_ic_slots(held_at_ic, var_shapes, &mut covered_slots);
     check_state_slots_covered(slots, &covered_slots)?;
 
-    Ok((rhs_rules, same_row_joins))
+    Ok((rhs_rules, same_row_key_columns.into_iter().collect()))
 }
 
 /// Lower an array-op derivative over `(idx_names, ranges)` to one
@@ -8227,5 +8226,62 @@ mod updated_array_default_tests {
             Some(serde_json::from_value(json!([[1.0, 2.0], [3.0, 4.0]])).unwrap());
         let err = build_err(&model, &sets);
         assert!(err.contains("has 1 axes"), "got: {err}");
+    }
+}
+
+#[cfg(test)]
+mod same_row_key_column_tests {
+    use super::*;
+    use serde_json::json;
+
+    /// A derivative's same-row joins are validated at construction by column
+    /// NAME, so the compiled model keeps each data key column's name once —
+    /// not the clauses, whose positional (`Const`) side is as long as the
+    /// joined axis.
+    #[test]
+    fn derivative_same_row_joins_retain_each_data_column_name_once() {
+        let file: EsmFile = serde_json::from_value(json!({
+            "esm": "2.0.0",
+            "metadata": {"name": "same_row_key_columns"},
+            "index_sets": {
+                "cells": {"kind": "interval", "size": 2},
+                "rows": {"kind": "interval", "size": 3}
+            },
+            "models": {"M": {
+                "variables": {
+                    "start_id": {"type": "parameter", "shape": ["rows"], "default": [1, 2, 3]},
+                    "end_id": {"type": "parameter", "shape": ["rows"], "default": [1, 1, 3]},
+                    "total": {"type": "unknown", "shape": ["cells"], "default": 0.0}
+                },
+                "equations": [{
+                    "lhs": {"op": "faq", "args": [], "output_idx": ["i"],
+                            "ranges": {"i": {"from": "cells"}},
+                            "expr": {"op": "D", "wrt": "t",
+                                     "args": [{"op": "index", "args": ["total", "i"]}]}},
+                    "rhs": {"op": "faq", "args": [], "output_idx": ["i"],
+                            "ranges": {"i": {"from": "cells"}, "r": {"from": "rows"}},
+                            "join": [
+                                {"on": [["start_id", "r"]]},
+                                {"on": [["start_id", "end_id"]]},
+                                {"on": [["end_id", "start_id"]]}
+                            ],
+                            "expr": {"op": "*", "args": ["i", "r"]}}
+                }]
+            }}
+        }))
+        .expect("test document deserializes");
+        let index_sets: HashMap<String, IndexSet> = file
+            .index_sets
+            .clone()
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+        let model = &file.models.as_ref().unwrap()["M"];
+        let compiled = ArrayCompiled::from_model_with_arrays(model, &index_sets, None)
+            .unwrap_or_else(|e| panic!("builds: {e}"));
+        assert_eq!(
+            compiled.rhs_same_row_key_columns,
+            ["Model.start_id".to_string(), "Model.end_id".to_string()]
+        );
     }
 }

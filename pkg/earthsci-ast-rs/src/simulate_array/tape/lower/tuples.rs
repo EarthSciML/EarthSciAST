@@ -1490,10 +1490,7 @@ impl TapeBuilder<'_> {
             if gate.sym_l != gate.sym_r {
                 continue;
             }
-            for col in gate.cols_l.iter().chain(&gate.cols_r) {
-                let crate::join::KeyColumn::Column(name) = col else {
-                    continue;
-                };
+            for name in gate.data_column_names() {
                 if self.const_arrays.is_const(name)
                     && let Some((_, values)) = self.known_named(name)
                 {
