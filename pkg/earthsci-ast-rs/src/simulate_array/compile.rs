@@ -997,6 +997,7 @@ impl ArrayCompiled {
             const_scope,
             any_index,
             ops,
+            derived_extents,
         } = resolve_for_compile(
             model,
             &mut flat_ics,
@@ -1072,9 +1073,23 @@ impl ArrayCompiled {
         // `faq` over bounded ranges, or under a filter) assigns exactly those
         // cells, as the initialization-equation seed does; the field-`ic` path
         // fills a whole field.
-        let (mut init_faqs, field_ics): (Vec<_>, Vec<_>) = field_ics
+        let (mut init_faqs, mut field_ics): (Vec<_>, Vec<_>) = field_ics
             .into_iter()
             .partition(|(t, rhs)| assigns_some_cells(rhs, slots.var_shapes.get(t)));
+        // Explicit ICs are outside the solved initialization equations.
+        // Resolve invented ranges after classifying their target cells.
+        for (_, rhs) in init_faqs.iter_mut().chain(&mut field_ics) {
+            if !derived_extents.is_empty() {
+                crate::faq::resolve_expr_ranges_with_extents(rhs, index_sets, &derived_extents)?;
+            }
+            crate::precision::check_expr_subscript_ranges(
+                rhs,
+                crate::precision::document(),
+                index_sets,
+                Some(&ops),
+                false,
+            )?;
+        }
         let n_explicit_faqs = init_faqs.len();
         init_faqs.extend(classify_initialization_equations(model, &array_axes, &ops)?);
 
@@ -1172,6 +1187,7 @@ struct ResolvedModel {
     /// The operator instances the model's references name, each body
     /// resolved by the same passes as the model's expressions.
     ops: std::sync::Arc<crate::operator_refs::Instances>,
+    derived_extents: HashMap<String, i64>,
 }
 
 /// Resolve a [`NormalizedModel`]'s data-dependent structure for the compile:
@@ -1225,14 +1241,19 @@ fn resolve_for_compile(
         }
     }
     let vi_ops = crate::operator_refs::Instances::new(operators.clone());
+    let has_derived_sets = index_sets
+        .values()
+        .any(|set| set.kind == "derived" && set.from_faq.is_some());
     // A compound subscript over small extents can still reach past 2^24 (a
     // flat offset `layer * N + c`), so each one evaluated in binary32 has its
     // range bounded too, in a binary64 document's binary32 equations as well
-    // (CONFORMANCE_SPEC §5.18.1).
+    // (CONFORMANCE_SPEC §5.18.1). Check the expressions value invention can
+    // read now, and defer FAQ bodies whose derived ranges might be empty.
     crate::precision::check_subscript_ranges_with_instances(
         &model.equations,
         &index_sets,
         Some(&vi_ops),
+        has_derived_sets,
     )?;
     // Build-time value invention for every derived index set (a
     // `distinct` producer, RFC §6.1): the producer's member count sizes a
@@ -1334,7 +1355,7 @@ fn resolve_for_compile(
     }
     // Value invention can give surviving gathers a static loop bound that
     // the pre-invention check could not see, including inside operators.
-    if derived.extents.values().any(|&extent| extent > 0) {
+    if has_derived_sets {
         crate::precision::check_subscript_ranges_with_instances(
             model
                 .equations
@@ -1342,6 +1363,7 @@ fn resolve_for_compile(
                 .chain(model.initialization_equations.iter().flatten()),
             &index_sets,
             Some(&ops),
+            false,
         )?;
     }
 
@@ -1354,6 +1376,7 @@ fn resolve_for_compile(
         const_scope,
         any_index: census.index,
         ops: std::sync::Arc::new(ops),
+        derived_extents: derived.extents,
     })
 }
 
@@ -6660,12 +6683,33 @@ pub(super) fn extract_algebraic_faq(lhs: &Expr, rhs: &Expr) -> Option<AlgebraicA
         .collect();
     let rhs_body = match rhs {
         Expr::Operator(rnode) if is_faq_op(&rnode.op) => {
-            // The elementwise shortcut extracts the cell expression.
-            // Keep the whole RHS when it must apply a filter or a join.
             if rnode.filter.is_some() || rnode.join.iter().flatten().any(|c| c.overlap.is_some()) {
                 return None;
             }
-            rnode.expr.as_ref().map(|b| b.as_ref().clone())?
+            let outputs = rnode.output_idx.as_deref().unwrap_or_default();
+            if let Some(rhs_ranges) = &rnode.ranges
+                && rhs_ranges.keys().any(|sym| !outputs.contains(sym))
+            {
+                if !outputs.is_empty()
+                    && (outputs != idx_names
+                        || outputs
+                            .iter()
+                            .any(|sym| rhs_ranges.get(sym) != ranges_map.get(sym)))
+                {
+                    return None;
+                }
+                // The matched LHS frame already binds any output symbols.
+                // Keep the scalar contraction at each cell the LHS assigns.
+                let mut reduction = rnode.as_ref().clone();
+                reduction.output_idx = Some(Vec::new());
+                reduction
+                    .ranges
+                    .as_mut()?
+                    .retain(|sym, _| !outputs.contains(sym));
+                Expr::operator(reduction)
+            } else {
+                rnode.expr.as_ref().map(|b| b.as_ref().clone())?
+            }
         }
         other => other.clone(),
     };

@@ -841,13 +841,14 @@ pub fn check_subscript_ranges(
     equations: &[crate::types::Equation],
     index_sets: &HashMap<String, crate::types::IndexSet>,
 ) -> Result<(), CompileError> {
-    check_subscript_ranges_with_instances(equations, index_sets, None)
+    check_subscript_ranges_with_instances(equations, index_sets, None, false)
 }
 
 pub(crate) fn check_subscript_ranges_with_instances<'a>(
     equations: impl IntoIterator<Item = &'a crate::types::Equation>,
     index_sets: &HashMap<String, crate::types::IndexSet>,
     ops: Option<&Instances>,
+    defer_derived_ranges: bool,
 ) -> Result<(), CompileError> {
     use crate::classification::{LhsFormRef, lhs_form_ref};
     if !document().is_f32() && !has_variable_overrides() {
@@ -859,7 +860,7 @@ pub(crate) fn check_subscript_ranges_with_instances<'a>(
             LhsFormRef::Expression => document(),
         };
         for side in [&eq.lhs, &eq.rhs] {
-            check_expr_subscript_ranges(side, prec, index_sets, ops)?;
+            check_expr_subscript_ranges(side, prec, index_sets, ops, defer_derived_ranges)?;
         }
     }
     Ok(())
@@ -870,10 +871,15 @@ pub(crate) fn check_expr_subscript_ranges(
     prec: Precision,
     index_sets: &HashMap<String, crate::types::IndexSet>,
     ops: Option<&Instances>,
+    defer_derived_ranges: bool,
 ) -> Result<(), CompileError> {
     if (prec.is_f32() || has_variable_overrides())
-        && let Some(bad) =
-            (SubscriptRanges { index_sets, ops }).first_over(expr, prec, &mut Vec::new())
+        && let Some(bad) = (SubscriptRanges {
+            index_sets,
+            ops,
+            defer_derived_ranges,
+        })
+        .first_over(expr, prec, &mut Vec::new())
     {
         return Err(CompileError::Float32Unsupported {
             construct: format!("index expression `{bad}`"),
@@ -891,6 +897,7 @@ pub(crate) fn check_expr_subscript_ranges(
 struct SubscriptRanges<'a> {
     index_sets: &'a HashMap<String, crate::types::IndexSet>,
     ops: Option<&'a Instances>,
+    defer_derived_ranges: bool,
 }
 
 impl SubscriptRanges<'_> {
@@ -926,6 +933,7 @@ impl SubscriptRanges<'_> {
         prec: Precision,
         loops: &mut Vec<(&'e str, Option<(f64, f64)>)>,
     ) -> Option<crate::types::Expr> {
+        use crate::types::RangeSpec;
         let crate::types::Expr::Operator(node) = e else {
             return None;
         };
@@ -941,8 +949,17 @@ impl SubscriptRanges<'_> {
         let outer = loops.len();
         for (sym, spec) in node.ranges.iter().flatten() {
             // A resolved empty interval leaves no tuple at which to evaluate
-            // the FAQ. The literal singleton output index always has size one.
-            if matches!(spec, crate::types::RangeSpec::Interval([lo, hi]) if lo > hi)
+            // the FAQ. An unresolved derived range may become empty, so wait
+            // for value invention. The literal singleton output always has size one.
+            let skip = match spec {
+                RangeSpec::Interval([lo, hi]) => lo > hi,
+                RangeSpec::IndexSetRef { from, .. } if self.defer_derived_ranges => self
+                    .index_sets
+                    .get(from)
+                    .is_some_and(|set| set.kind == "derived" && set.from_faq.is_some()),
+                _ => false,
+            };
+            if skip
                 && crate::faq::is_faq_op(&node.op)
                 && !(sym == "1"
                     && node

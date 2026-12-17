@@ -1982,19 +1982,20 @@ fn build_problem(
         && !pipeline_evaluated_cone
         && let Backend::Static(_) = &backend
     {
-        // A preparation that produced no fields can fall back to evaluating
-        // the full document. Check its keys before that evaluation.
-        if let Some(raw_params) = isolated_raw_params.as_ref()
-            && pipeline_flat.is_none()
-        {
-            refuse_insufficient_keys(
-                &opts,
-                owned_file.as_ref(),
-                None,
-                Some(raw_params),
-                &raw_array_defaults,
-            )?;
-        }
+        let check_fallback_keys = || {
+            if let Some(raw_params) = isolated_raw_params.as_ref()
+                && pipeline_flat.is_none()
+            {
+                refuse_insufficient_keys(
+                    &opts,
+                    owned_file.as_ref(),
+                    None,
+                    Some(raw_params),
+                    &raw_array_defaults,
+                )?;
+            }
+            Ok(())
+        };
         let t0 = opts.sample_time.unwrap_or(tspan.0);
         let (fields, rows, eval_error) = static_observed_fields(
             owned_file.as_ref(),
@@ -2005,6 +2006,7 @@ fn build_problem(
             compiler,
             opts.rewrites,
             opts.observed_cone.as_deref(),
+            check_fallback_keys,
         )?;
         build.fields = fields;
         build.static_eval_error = eval_error;
@@ -2538,6 +2540,7 @@ fn static_observed_fields(
     compiler: Compiler,
     rewrites: CompilerRewrites,
     cone: Option<&[String]>,
+    check_fallback_keys: impl FnOnce() -> Result<(), SimulateError>,
 ) -> Result<
     (
         HashMap<String, ArrayD<f64>>,
@@ -2585,6 +2588,7 @@ fn static_observed_fields(
     {
         return nothing();
     }
+    check_fallback_keys()?;
     // An ill-formed document is not a compiler's to refuse: a name declared
     // nowhere fails the same free-variable gate the array build and the build
     // pipeline run (CONFORMANCE_SPEC §5.23), and is raised as that build

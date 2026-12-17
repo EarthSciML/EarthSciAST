@@ -525,6 +525,38 @@ fn rounded_gather_subscript() -> serde_json::Value {
 }
 
 #[test]
+fn algebraic_faq_preserves_an_empty_contraction() {
+    use earthsci_ast::{Compiler, ProblemOptions, esm_problem, observed_field};
+    use serde_json::json;
+    let mut doc = float32_gather(rounded_gather_subscript());
+    let eq = &mut doc["models"]["M"]["equations"][0];
+    eq["lhs"] = json!({
+        "op": "faq", "args": [], "output_idx": ["i"], "ranges": {"i": [1, 2]},
+        "expr": {"op": "index", "args": ["gathered", "i"]}
+    });
+    eq["rhs"]["ranges"] = json!({"i": [1, 2], "j": [1, 0]});
+
+    for lo in [1, 2] {
+        let eq = &mut doc["models"]["M"]["equations"][0];
+        eq["lhs"]["ranges"]["i"] = json!([lo, 2]);
+        eq["rhs"]["ranges"]["i"] = json!([lo, 2]);
+        for compiler in [Compiler::Interpreter, Compiler::Native] {
+            let prob = esm_problem(
+                &doc,
+                (0.0, 0.0),
+                ProblemOptions {
+                    compiler: Some(compiler),
+                    ..Default::default()
+                },
+            )
+            .expect("an empty contraction performs no gather");
+            let gathered = observed_field(&prob, "M.gathered").unwrap();
+            assert_eq!(gathered.as_slice().unwrap(), [0.0, 0.0]);
+        }
+    }
+}
+
+#[test]
 fn operator_gathers_are_checked_over_materialized_derived_ranges() {
     use earthsci_ast::observed_field;
     use serde_json::json;
@@ -559,12 +591,42 @@ fn an_empty_derived_range_makes_the_entire_reduction_unreachable() {
     model["equations"][1]["rhs"]["ranges"]["k"] = json!({"from": "other_members"});
     model["equations"].as_array_mut().unwrap().push(producer);
 
-    let prob = build_derived_gather(&doc).expect("the Cartesian product is empty");
-    let total = observed_field(&prob, "M.total").unwrap();
-    assert_eq!(total.as_slice().unwrap(), [0.0]);
+    for gather_axis in ["members", "rows"] {
+        let mut doc = doc.clone();
+        let equations = &mut doc["models"]["M"]["equations"];
+        equations[1]["rhs"]["ranges"]["i"]["from"] = json!(gather_axis);
+        let prob = build_derived_gather(&doc).expect("the Cartesian product is empty");
+        let total = observed_field(&prob, "M.total").unwrap();
+        assert_eq!(total.as_slice().unwrap(), [0.0]);
 
-    doc["models"]["M"]["equations"][2]["rhs"]["filter"] = json!({"op": "true", "args": []});
-    let err = build_derived_gather(&doc).expect_err("a nonempty product reaches the gather");
+        doc["models"]["M"]["equations"][2]["rhs"]["filter"] = json!({"op": "true", "args": []});
+        let err = build_derived_gather(&doc).expect_err("a nonempty product reaches the gather");
+        assert_eq!(err.code(), Some("float32_unsupported"), "{err}");
+    }
+}
+
+#[test]
+fn explicit_initial_conditions_check_gathers_over_materialized_derived_ranges() {
+    use earthsci_ast::initial_state;
+    use serde_json::json;
+    let mut doc = derived_gather_doc();
+    let model = &mut doc["models"]["M"];
+    let mut sum = model["equations"][1]["rhs"].take();
+    sum["expr"]["bindings"]["f"] = json!("f");
+    model["operators"]["sum_members"] = json!({"params": ["f"], "body": sum});
+    model["equations"][1] = json!({
+        "lhs": {"op": "ic", "args": ["total"]},
+        "rhs": {"op": "apply_operator", "args": [], "name": "sum_members",
+                "bindings": {"f": "field"}}
+    });
+    model["equations"].as_array_mut().unwrap().push(json!({
+        "lhs": {"op": "D", "args": ["total"], "wrt": "t"}, "rhs": 0
+    }));
+    let prob = build_derived_gather(&doc).expect("the exact gather can seed the state");
+    assert_eq!(initial_state(&prob).unwrap(), [70.0]);
+
+    doc["models"]["M"]["operators"]["read"]["body"]["args"][1] = rounded_gather_subscript();
+    let err = build_derived_gather(&doc).expect_err("the initializer can read the wrong cell");
     assert_eq!(err.code(), Some("float32_unsupported"), "{err}");
 }
 
@@ -746,9 +808,9 @@ fn the_whole_document_fallback_checks_the_raw_array_it_reads() {
             }
         }
     });
-    let build = |key: &str, code| {
+    let build = |doc: &serde_json::Value, key: &str, code| {
         esm_problem(
-            &doc,
+            doc,
             (0.0, 0.0),
             ProblemOptions {
                 model_name: Some("A".into()),
@@ -759,11 +821,12 @@ fn the_whole_document_fallback_checks_the_raw_array_it_reads() {
         )
     };
     for key in ["A.codes", "codes"] {
-        let prob = build(key, 2_265_007_104.0).expect("the exact key is valid");
+        let prob = build(&doc, key, 2_265_007_104.0).expect("the exact key is valid");
         let matches = observed_field(&prob, "B.matches").unwrap();
         assert_eq!(matches.as_slice().unwrap(), [1.0]);
 
-        let err = build(key, 2_265_007_010.0).expect_err("the bound array holds an inexact key");
+        let err =
+            build(&doc, key, 2_265_007_010.0).expect_err("the bound array holds an inexact key");
         assert_eq!(err.code(), Some("key_precision_insufficient"), "{err}");
         let message = err.to_string();
         assert!(
@@ -771,6 +834,15 @@ fn the_whole_document_fallback_checks_the_raw_array_it_reads() {
             "{message}"
         );
     }
+    let mut dynamic = doc;
+    let model = &mut dynamic["models"]["B"];
+    model["variables"]["x"] = json!({"type": "unknown", "default": 0});
+    model["equations"].as_array_mut().unwrap().push(json!({
+        "lhs": {"op": "D", "args": ["x"], "wrt": "t"}, "rhs": 0
+    }));
+    let prob = build(&dynamic, "A.codes", 2_265_007_010.0)
+        .expect("the static fallback cannot evaluate B when it has state");
+    assert!(observed_field(&prob, "B.matches").is_err());
 }
 
 /// Key columns are matched by fully scoped name (esm-spec §11.3.3 P8). `K.scc`

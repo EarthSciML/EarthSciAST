@@ -742,8 +742,14 @@ fn resolve_observed(
     resolve_expr_ranges_with_extents(&mut expr, &state.index_sets, extents)
         .map_err(|e| stage_err(format_args!("resolve ranges for {name}"), e))?;
     let prec = crate::precision::of_variable(name);
-    crate::precision::check_expr_subscript_ranges(&expr, prec, &state.index_sets, Some(&state.ops))
-        .map_err(SimulateError::Compile)?;
+    crate::precision::check_expr_subscript_ranges(
+        &expr,
+        prec,
+        &state.index_sets,
+        Some(&state.ops),
+        false,
+    )
+    .map_err(SimulateError::Compile)?;
     Ok(expr)
 }
 
