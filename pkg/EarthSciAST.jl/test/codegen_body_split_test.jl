@@ -34,6 +34,7 @@ using Test
 using EarthSciAST
 using ForwardDiff
 using Serialization
+using InteractiveUtils: code_llvm
 include("testutils.jl")
 const ESM = EarthSciAST
 
@@ -500,6 +501,39 @@ end
     @test ESM._cg_slot_read(v, tb, 1, 1) === 20.0
     @test ESM._cg_slot_read(v, tb, -1, 2) === 0.0
     @test ESM._cg_slot_read(v, tb, -1, 3) === 10.0
+end
+
+# Geometry locals (`_cg_geo!`) read their tab without a bounds check, even
+# where the statement sits outside every `@inbounds`, as a scalar program's
+# hoisted geometry does. A check per local is a branch per local, and LLVM's
+# loop-invariant code motion walks the resulting chain of blocks recursively:
+# tens of thousands of them overflowed an 8 MiB stack while compiling.
+@testset "geometry locals compile without bounds checks" begin
+    n = 200
+    ctx = ESM._CGFunction(typemax(Int))
+    syms = [ESM._cg_geo!(ctx, 1000 + k) for k in 1:n]
+    acc = Any[:(local _cgs = 0)]
+    append!(acc, Any[:(_cgs += $s) for s in syms])
+    loop = :(
+        for _cgi in eachindex(du)
+            du[_cgi] = _cgs + u[_cgi]
+        end
+    )
+    f, fns = ESM._cg_finish(ctx, (:du, :u, :p, :t, :tabs), ctx.nest.sink..., acc..., loop)
+    tabs = ESM._cg_tabpack(ctx, fns)
+    du = zeros(3)
+    u = [1.0, 2.0, 3.0]
+    f(du, u, Float64[], 0.0, tabs)
+    @test du == sum(1000 .+ (1:n)) .+ u
+    T = Tuple{typeof(f), typeof(du), typeof(u), Vector{Float64}, Float64, typeof(tabs)}
+    ir = sprint(
+        io -> code_llvm(io, ESM.RuntimeGeneratedFunctions.generated_callfunc, T; debuginfo = :none)
+    )
+    # Before: one `throw_boundserror` call per geometry local.
+    @test count("throw_boundserror", ir) < 10
+    # Row fission still sees a geometry local's tab position.
+    r = ctx.nest.sink[1].args[1].args[2]
+    @test ESM._cg_uninbounds(r).args[2] == 1
 end
 
 # A cell whose common subexpressions together pass the cap (each alone fits)
