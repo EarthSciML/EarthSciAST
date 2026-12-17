@@ -1195,9 +1195,10 @@ impl ArrayCompiled {
         //
         // Only the fields the evaluation reads are taken, each from
         // `start.at_t0` first, then from the buffer unless excluded.
+        let roots = self.field_ic_roots();
         let mut borrowed: HashMap<String, ArrayD<f64>> = {
             let buffer = self.forcing.borrow();
-            self.ic_read_names()
+            self.ic_scope_reads(roots.clone())
                 .into_iter()
                 .filter_map(|name| {
                     let value = start
@@ -1233,7 +1234,7 @@ impl ArrayCompiled {
                 .map(|d| (d.name.as_str(), d))
                 .collect();
             let mut live: HashSet<&str> = HashSet::new();
-            let mut stack: Vec<&str> = self.ic_scope.roots.iter().map(String::as_str).collect();
+            let mut stack: Vec<&str> = roots.iter().map(String::as_str).collect();
             while let Some(name) = stack.pop() {
                 if borrowed.contains_key(name) || !live.insert(name) {
                     continue;
@@ -1358,7 +1359,7 @@ impl ArrayCompiled {
                 }
                 out.insert(
                     slot,
-                    value.map_err(|e| explain_ic_scope_miss(e, rhs, &skipped))?,
+                    value.map_err(|e| explain_ic_scope_miss(e, rhs, &skipped, &self.operators))?,
                 );
             }
             if let Some(sink) = records.as_deref_mut() {
@@ -1475,7 +1476,7 @@ impl ArrayCompiled {
             // parameter's `const` data included), or a shaped parameter the
             // forcing buffer does not hold yet, reads as a field initial
             // condition reads it.
-            for name in super::compile::free_names(rhs) {
+            for name in crate::dependency::Reads::of_resolved(rhs, &self.operators).names {
                 self.bind_ic_scope_name(&name, &mut scope, &mut step_params, mode, 0);
             }
             let params = &step_params;
@@ -1689,7 +1690,7 @@ impl ArrayCompiled {
         // No discrete-cadence field is in the buffer before the first refresh:
         // each stands in at its declared default.
         let discrete_read: Vec<String> = self
-            .ic_forcing_reads()
+            .ic_forcing_reads(None)
             .into_iter()
             .filter(|n| discrete_forcing.contains(n))
             .collect();
@@ -1744,30 +1745,42 @@ impl ArrayCompiled {
         records
     }
 
-    /// Every name an evaluation of the `ic` right-hand sides may read from
-    /// the forcing: what each right-hand side names, and what each
-    /// definition of their state-free scope reads.
-    fn ic_read_names(&self) -> HashSet<String> {
-        let mut names: HashSet<String> = self
-            .field_ics
+    fn field_ic_roots(&self) -> HashSet<String> {
+        self.field_ics
             .iter()
-            .flat_map(|(_, rhs)| super::compile::free_names(rhs))
-            .collect();
-        for def in &self.ic_scope.defs {
-            names.extend(def.needs.iter().cloned());
+            .flat_map(|(_, rhs)| crate::dependency::Reads::of_resolved(rhs, &self.operators).names)
+            .collect()
+    }
+
+    /// Close the reads over the reachable state-free observeds. A definition
+    /// follows its dependencies in `defs`, so walk it in reverse.
+    fn ic_scope_reads(&self, mut names: HashSet<String>) -> HashSet<String> {
+        for def in self.ic_scope.defs.iter().rev() {
+            if names.contains(&def.name) {
+                names.extend(def.needs.iter().cloned());
+            }
         }
         names
+    }
+
+    fn ic_read_names(&self) -> HashSet<String> {
+        self.ic_scope_reads(self.field_ic_roots())
     }
 
     /// The forcing fields an evaluation of the initializers may
     /// read: the provider-fed fields whose value at the start of the run
     /// it needs (esm-spec §11.4.2).
     #[cfg(feature = "solve")]
-    pub(crate) fn ic_forcing_reads(&self) -> HashSet<String> {
-        let mut names = self.ic_read_names();
-        for (_, rhs) in &self.init_faqs {
-            names.extend(super::compile::free_names(rhs));
+    pub(crate) fn ic_forcing_reads(
+        &self,
+        plan: Option<&crate::initialization::InitPlan>,
+    ) -> HashSet<String> {
+        let mut names = self.field_ic_roots();
+        for k in self.init_seed_order(plan) {
+            let (_, rhs) = &self.init_faqs[k];
+            names.extend(crate::dependency::Reads::of_resolved(rhs, &self.operators).names);
         }
+        let mut names = self.ic_scope_reads(names);
         names.retain(|n| self.serves_forcing(n));
         names
     }
@@ -3486,12 +3499,16 @@ fn explain_ic_scope_miss(
     err: SimulateError,
     rhs: &Expr,
     skipped: &HashMap<&str, String>,
+    ops: &crate::operator_refs::Instances,
 ) -> SimulateError {
     let SimulateError::InvalidFieldInitialCondition { name, mut details } = err else {
         return err;
     };
     if !skipped.is_empty() {
-        let mut reads: Vec<String> = super::compile::free_names(rhs).into_iter().collect();
+        let mut reads: Vec<String> = crate::dependency::Reads::of_resolved(rhs, ops)
+            .names
+            .into_iter()
+            .collect();
         reads.sort();
         for read in reads {
             if let Some(why) = skipped.get(read.as_str()) {

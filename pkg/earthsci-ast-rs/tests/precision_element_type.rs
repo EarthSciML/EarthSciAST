@@ -675,6 +675,27 @@ fn partial_initial_conditions_cannot_read_state_in_the_direct_array_solver() {
         )
         .expect_err("a partial initial condition cannot read a state");
     assert_eq!(err.code(), Some("ic_reads_state"), "{err}");
+
+    let model = &mut doc["models"]["M"];
+    model["operators"]["constant"] = json!({"params": ["unused"], "body": 7});
+    let binding = model["equations"][1]["rhs"]["expr"].take();
+    model["equations"][1]["rhs"]["expr"] = json!({
+        "op": "apply_operator", "args": [], "name": "constant", "bindings": {"unused": binding}
+    });
+    let file = load_string(&doc.to_string()).unwrap();
+    let sol = ArrayCompiled::from_file(&file)
+        .unwrap()
+        .solve(
+            (0.0, 0.0),
+            &Default::default(),
+            &Default::default(),
+            &SolveOptions::default(),
+        )
+        .expect("the operator never reads its binding");
+    for (i, expected) in [7.0, 7.0, 0.0, 0.0].into_iter().enumerate() {
+        let name = format!("total[{}]", i + 1);
+        assert_eq!(sol.get(&name).unwrap()[0], expected);
+    }
 }
 
 #[test]
@@ -944,6 +965,87 @@ fn a_same_named_variable_of_another_model_is_not_a_key() {
             "{model:?} {key}: {e}"
         );
     }
+}
+
+#[test]
+fn float32_key_overrides_follow_build_routing() {
+    use earthsci_ast::{ProblemOptions, esm_problem, observed_field};
+    use serde_json::json;
+
+    let mut doc = json!({
+        "esm": "2.0.0", "metadata": {"name": "KeyOverrideRouting"},
+        "domain": {"element_type": "Float32"},
+        "models": {
+            "K": {
+                "variables": {
+                    "sccA": {"type": "parameter", "default": 0},
+                    "matches": {"type": "unknown"}
+                },
+                "equations": [{"lhs": "matches", "rhs": {
+                    "op": "ifelse", "args": [{"op": "==", "args": ["sccA", 2265007104_i64]}, 1, 0]
+                }}]
+            },
+            "Q": {
+                "variables": {"sccA": {"type": "unknown"}},
+                "equations": [{"lhs": "sccA", "rhs": 0}]
+            }
+        }
+    });
+    for build_pipeline in [false, true] {
+        let build = |p: &[(&str, f64)]| {
+            esm_problem(
+                &doc,
+                (0.0, 0.0),
+                ProblemOptions {
+                    p: p.iter().map(|(k, v)| (k.to_string(), *v)).collect(),
+                    build_pipeline,
+                    ..Default::default()
+                },
+            )
+        };
+        let inexact = 2_265_007_010.0;
+        let exact = 2_265_007_104.0;
+        let err = build(&[("sccA", inexact)]).expect_err("the bare override supplies K.sccA");
+        assert_eq!(err.code(), Some("key_precision_insufficient"), "{err}");
+        let prob = build(&[("sccA", inexact), ("K.sccA", exact)])
+            .expect("the qualified override wins in the whole document");
+        assert_eq!(
+            observed_field(&prob, "K.matches")
+                .unwrap()
+                .as_slice()
+                .unwrap(),
+            [1.0]
+        );
+    }
+
+    doc["index_sets"] = json!({"rows": {"kind": "interval", "size": 1}});
+    let model = &mut doc["models"]["K"];
+    model["variables"]["sccA"]["shape"] = json!(["rows"]);
+    model["variables"]["x"] = json!({"type": "unknown", "default": 0});
+    model["equations"][0]["rhs"]["args"][0]["args"][0] =
+        json!({"op": "index", "args": ["sccA", 1]});
+    model["equations"].as_array_mut().unwrap().push(json!({
+        "lhs": {"op": "D", "args": ["x"], "wrt": "t"}, "rhs": "matches"
+    }));
+    let build = |arrays: &[(&str, f64)]| {
+        esm_problem(
+            &doc,
+            (0.0, 1.0),
+            ProblemOptions {
+                const_arrays: arrays
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), ndarray::arr1(&[*v]).into_dyn()))
+                    .collect(),
+                ..Default::default()
+            },
+        )
+    };
+    let err = build(&[("sccA", 2_265_007_010.0)]).expect_err("the bare array supplies K.sccA");
+    assert_eq!(err.code(), Some("key_precision_insufficient"), "{err}");
+    let prob = build(&[("sccA", 2_265_007_010.0), ("K.sccA", 2_265_007_104.0)])
+        .expect("the inline array binding uses the qualified override");
+    let sol = earthsci_ast::solve(&prob, &SolveOptions::default()).unwrap();
+    assert!((sol.get("K.x").unwrap().last().unwrap() - 1.0).abs() < 1e-6);
 }
 
 /// One document, two element types: the quantities round per operation in

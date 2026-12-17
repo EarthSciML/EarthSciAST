@@ -255,8 +255,9 @@ pub fn initial_state(prob: &EsmProblem) -> Result<Vec<f64>, SimulateError> {
     #[cfg(not(target_arch = "wasm32"))]
     let (discrete_forcing, at_t0) = match (&prob.refresh, &*prob.backend) {
         (Some(exec), Backend::Array(compiled)) if !prob.discrete_forcing.is_empty() => {
+            let plan = compiled.check_initialization(&prob.u0)?;
             let read: std::collections::HashSet<String> = compiled
-                .ic_forcing_reads()
+                .ic_forcing_reads(Some(&plan))
                 .into_iter()
                 .filter(|n| prob.discrete_forcing.contains(n))
                 .collect();

@@ -512,10 +512,7 @@ fn scalar_params(
     let mut names: Vec<String> = model
         .variables
         .iter()
-        .filter(|(_, v)| {
-            v.var_type == VariableType::Parameter
-                && v.shape.as_ref().map(|s| s.is_empty()).unwrap_or(true)
-        })
+        .filter(|(_, v)| v.is_scalar_parameter())
         .map(|(k, _)| k.clone())
         .collect();
     names.sort();

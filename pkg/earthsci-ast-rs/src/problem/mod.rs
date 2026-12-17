@@ -2199,22 +2199,55 @@ fn refuse_insufficient_keys(
         (None, None) => return Ok((HashSet::new(), false)),
     };
     let params = fallback_params.unwrap_or(&opts.p);
-    let host = |key: &str| -> Option<Vec<f64>> {
-        if let Some(v) = params.get(key) {
-            return Some(vec![*v]);
-        }
-        if let Some(a) = raw_array_defaults.get(key) {
+    #[cfg(not(target_arch = "wasm32"))]
+    let direct_arrays = !opts.const_arrays.is_empty()
+        && arrays_go_directly_to_rhs(opts, raw, &shaped_parameter_keys(raw, Some(file)));
+    let array_values = |name: &str, key: Option<&str>| -> Option<Vec<f64>> {
+        if let Some(a) = raw_array_defaults.get(name) {
             return Some(a.iter().copied().collect());
         }
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some(a) = opts.const_arrays.get(key) {
-            return Some(a.iter().copied().collect());
+        {
+            if direct_arrays {
+                let (owner, bare) = name.split_once('.')?;
+                let in_scope = |owner: &str| opts.model_name.as_deref().is_none_or(|m| m == owner);
+                if !in_scope(owner) {
+                    return None;
+                }
+                let models = file.models.as_ref()?;
+                let var = models.get(owner)?.variables.get(bare)?;
+                if !is_shaped_parameter(var)
+                    || params.contains_key(name)
+                    || params.contains_key(bare)
+                {
+                    return None;
+                }
+                let unique = models
+                    .iter()
+                    .filter(|(owner, m)| {
+                        in_scope(owner) && m.variables.get(bare).is_some_and(is_shaped_parameter)
+                    })
+                    .take(2)
+                    .count()
+                    == 1;
+                let (_, a) = inline_array_override(&opts.const_arrays, name, bare, unique)?;
+                if is_externally_fed(var) && names_key(&opts.providers, name) {
+                    return None;
+                }
+                return Some(a.iter().copied().collect());
+            }
+            if let Some(a) = key.and_then(|key| opts.const_arrays.get(key)) {
+                return Some(a.iter().copied().collect());
+            }
         }
+        #[cfg(target_arch = "wasm32")]
+        let _ = key;
         None
     };
-    let host_keys = params.keys().chain(raw_array_defaults.keys());
+    #[cfg(target_arch = "wasm32")]
+    let array_keys = std::iter::empty();
     #[cfg(not(target_arch = "wasm32"))]
-    let host_keys = host_keys.chain(opts.const_arrays.keys());
+    let array_keys = opts.const_arrays.keys().map(String::as_str);
     // Preparation can evaluate one model in isolation. When the right-hand
     // side is compiled, the backend still takes the whole document.
     let model = opts
@@ -2222,8 +2255,19 @@ fn refuse_insufficient_keys(
         .as_deref()
         .filter(|_| fallback_params.is_none());
     #[cfg(not(target_arch = "wasm32"))]
+    let prepares = fallback_params.is_none() && !direct_arrays && wants_build_pipeline(opts);
+    #[cfg(not(target_arch = "wasm32"))]
+    let model = if prepares {
+        model.or_else(|| {
+            let models = file.models.as_ref()?;
+            (models.len() == 1).then(|| models.keys().next().expect("one model").as_str())
+        })
+    } else {
+        model
+    };
+    #[cfg(not(target_arch = "wasm32"))]
     let isolated_model = model.filter(|name| {
-        wants_build_pipeline(opts)
+        prepares
             && match opts.rhs {
                 Rhs::Never => true,
                 Rhs::Auto => !has_differential_equations(file, Some(name)),
@@ -2236,8 +2280,9 @@ fn refuse_insufficient_keys(
         file,
         model,
         isolated_model,
-        host_keys.map(String::as_str),
-        host,
+        params,
+        array_keys,
+        array_values,
     )
     .map(|keys| (keys, isolated_model.is_some()))
     .map_err(|site| {

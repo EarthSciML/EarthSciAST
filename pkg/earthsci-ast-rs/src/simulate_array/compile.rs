@@ -1044,6 +1044,7 @@ impl ArrayCompiled {
             &forcing_decls,
             &slots.var_shapes,
             &eliminated,
+            &ops,
         );
 
         // Every variable's index-set axes as the build has them, which both
@@ -2040,9 +2041,6 @@ pub(super) struct IcScope {
     /// in dependency order: one forward pass evaluates each after everything
     /// it reads.
     pub(super) defs: Vec<IcScopeDef>,
-    /// The scope definitions an `ic` right-hand side names directly — where
-    /// the cone a provider-served field may cut short starts.
-    pub(super) roots: Vec<String>,
     /// The observeds in that cone left out of the scope at compile time, with
     /// the reason, for the diagnostic of an `ic` that reads one.
     pub(super) excluded: Vec<(String, String)>,
@@ -2135,7 +2133,9 @@ fn capture_ic_scope(
     forcing_names: &IndexMap<String, Option<Vec<usize>>>,
     state_names: &IndexMap<String, VarShape>,
     eliminated: &HashSet<String>,
+    ops: &crate::operator_refs::Instances,
 ) -> IcScope {
+    let reads = |expr: &Expr| crate::dependency::Reads::of_resolved(expr, ops).names;
     // The `ic` right-hand sides: the model's own `ic` equations (single-model
     // build) and the flattened system's `field_ics` (coupled build), keyed by
     // their target.
@@ -2143,14 +2143,14 @@ fn capture_ic_scope(
         .equations
         .iter()
         .filter_map(crate::initialization::explicit_form)
-        .map(|(target, rhs)| (target.to_string(), free_names(rhs)))
-        .chain(flat_ics.iter().map(|(t, rhs)| (t.clone(), free_names(rhs))))
+        .map(|(target, rhs)| (target.to_string(), reads(rhs)))
+        .chain(flat_ics.iter().map(|(t, rhs)| (t.clone(), reads(rhs))))
         .collect();
     let mut ic_reads: HashSet<String> = ics.iter().flat_map(|(_, r)| r.iter().cloned()).collect();
     // The initialization system's triangular steps read the scope too (they
     // read states by name on purpose, so they are not checked for that).
     for eq in model.initialization_equations.iter().flatten() {
-        ic_reads.extend(free_names(&eq.rhs));
+        ic_reads.extend(reads(&eq.rhs));
     }
     if ic_reads.is_empty() {
         return IcScope::default();
@@ -2160,8 +2160,8 @@ fn capture_ic_scope(
         .into_iter()
         .filter(|(name, _)| observed.contains(name.as_str()))
         .map(|(name, body)| {
-            let reads = free_names(&body);
-            (name, (body, reads))
+            let names = reads(&body);
+            (name, (body, names))
         })
         .collect();
     // An unknown an algebraic equation defines, with no `D` (one this build
@@ -2182,8 +2182,8 @@ fn capture_ic_scope(
             _ => continue,
         };
         defs.entry(name).or_insert_with(|| {
-            let reads = free_names(&body);
-            (body, reads)
+            let names = reads(&body);
+            (body, names)
         });
     }
     let is_state = |n: &str| state_names.contains_key(n);
@@ -2312,7 +2312,6 @@ fn capture_ic_scope(
     excluded.sort();
     IcScope {
         defs,
-        roots,
         excluded,
         state_reads,
     }

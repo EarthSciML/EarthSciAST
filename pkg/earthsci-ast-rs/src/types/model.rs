@@ -559,6 +559,10 @@ impl Default for ModelVariable {
 }
 
 impl ModelVariable {
+    pub(crate) fn is_scalar_parameter(&self) -> bool {
+        self.var_type == VariableType::Parameter && self.shape.as_ref().is_none_or(Vec::is_empty)
+    }
+
     /// This variable's SCALAR `default`, or `None` when it has none or carries
     /// inline array data instead (esm-spec §6.3).
     ///

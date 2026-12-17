@@ -10,6 +10,32 @@ pub(super) fn is_shaped_parameter(var: &crate::types::ModelVariable) -> bool {
         && var.shape.as_ref().is_some_and(|s| !s.is_empty())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn inline_array_override<'a>(
+    arrays: &'a HashMap<String, ArrayD<f64>>,
+    qualified: &str,
+    bare: &str,
+    unique: bool,
+) -> Option<(&'a String, &'a ArrayD<f64>)> {
+    arrays
+        .get_key_value(qualified)
+        .or_else(|| unique.then(|| arrays.get_key_value(bare)).flatten())
+}
+
+/// A caller array that only the RHS build needs goes directly to the inline
+/// bindings, without starting the build pipeline.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn arrays_go_directly_to_rhs(
+    opts: &ProblemOptions,
+    raw: Option<&JsonValue>,
+    shaped: &std::collections::HashSet<String>,
+) -> bool {
+    raw.is_some_and(declares_derivative)
+        && !opts.build_pipeline
+        && !opts.pushdown_rewrite
+        && opts.const_arrays.keys().all(|k| shaped.contains(k))
+}
+
 /// Whether every `update` rule of `var` takes its value from outside the model
 /// — a data source (`from`) or a registered handler — which is what makes the
 /// array runtime serve it from the forcing buffer.
@@ -220,11 +246,7 @@ impl SuppliedData {
             out.const_keys.sort();
             if !opts.const_arrays.is_empty() {
                 let shaped = shaped_parameter_keys(raw, file);
-                let only_trigger = raw.is_some_and(declares_derivative)
-                    && !opts.build_pipeline
-                    && !opts.pushdown_rewrite
-                    && opts.const_arrays.keys().all(|k| shaped.contains(k));
-                if only_trigger {
+                if arrays_go_directly_to_rhs(opts, raw, &shaped) {
                     out.arrays = std::mem::take(&mut opts.const_arrays);
                 } else {
                     for (k, a) in &opts.const_arrays {
@@ -299,13 +321,8 @@ impl SuppliedData {
                     continue;
                 }
                 let qualified = format!("{mname}.{v}");
-                let arr = self.arrays.get_key_value(&qualified).or_else(|| {
-                    if owners.get(v) == Some(&1) {
-                        self.arrays.get_key_value(v)
-                    } else {
-                        None
-                    }
-                });
+                let arr =
+                    inline_array_override(&self.arrays, &qualified, v, owners.get(v) == Some(&1));
                 let Some((key, arr)) = arr else { continue };
                 if p.contains_key(&qualified) || p.contains_key(v) {
                     continue;

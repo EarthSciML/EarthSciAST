@@ -506,12 +506,9 @@ pub(crate) fn unspecified_keys(file: &crate::EsmFile) -> Vec<KeySite> {
 /// variables this returns, by their fully scoped names only: a same-named
 /// variable of another model is a different variable.
 ///
-/// A host key (one of `host_keys`, its values read through `host`)
-/// designates the variable it names by the rule the build reads it by: a
-/// model's names as [`crate::simulate::KeyPolicy::EveryName`] reaches them
-/// when `model` is built alone, else esm-spec §6.6.2 over the document's
-/// fully scoped names. A key that designates no one variable is not read
-/// here; the build reports it.
+/// Scalar overrides share the scalar parameter scope. `array_values` receives
+/// the fully scoped name and the array key selected by the build's namespace
+/// policy, if any. It can also supply a previously bound inline array.
 ///
 /// # Errors
 ///
@@ -520,11 +517,22 @@ pub(crate) fn insufficient_keys<'k>(
     file: &crate::EsmFile,
     model: Option<&str>,
     isolated_model: Option<&str>,
-    host_keys: impl IntoIterator<Item = &'k str>,
-    host: impl Fn(&str) -> Option<Vec<f64>>,
+    params: &HashMap<String, f64>,
+    array_keys: impl IntoIterator<Item = &'k str>,
+    array_values: impl Fn(&str, Option<&str>) -> Option<Vec<f64>>,
 ) -> Result<HashSet<String>, KeySite> {
     let (declarations, uses) = key_uses(file, KeyReach::Operand, isolated_model);
-    let host_key_of = designated_host_keys(declarations.keys(), model, host_keys);
+    let scalar_keys = designated_host_keys(
+        declarations
+            .iter()
+            .filter(|(_, decl)| decl.scalar_parameter)
+            .map(|(name, _)| name),
+        declarations.keys(),
+        model,
+        params.keys().map(String::as_str),
+    );
+    let array_keys =
+        designated_host_keys(declarations.keys(), declarations.keys(), model, array_keys);
     let mut seen = HashSet::new();
     for u in uses {
         if !crate::precision::of_variable(&u.variable).is_f32() || seen.contains(&u.variable) {
@@ -534,9 +542,10 @@ pub(crate) fn insufficient_keys<'k>(
         let Some(decl) = declarations.get(&u.variable) else {
             continue;
         };
-        let values = host_key_of
+        let values = scalar_keys
             .get(&u.variable)
-            .and_then(|k| host(k))
+            .map(|k| vec![params[*k]])
+            .or_else(|| array_values(&u.variable, array_keys.get(&u.variable).copied()))
             .or_else(|| decl.literal_values());
         let Some(bad) = values
             .into_iter()
@@ -565,6 +574,7 @@ pub(crate) fn insufficient_keys<'k>(
 /// (see [`insufficient_keys`]).
 fn designated_host_keys<'n, 'k>(
     names: impl Iterator<Item = &'n String>,
+    scope: impl Iterator<Item = &'n String>,
     model: Option<&str>,
     host_keys: impl IntoIterator<Item = &'k str>,
 ) -> HashMap<String, &'k str> {
@@ -593,7 +603,7 @@ fn designated_host_keys<'n, 'k>(
             KeyResolver::new(
                 KeyPolicy::Spec,
                 full.iter().copied(),
-                namespace_scope(full.iter().copied(), []),
+                namespace_scope(scope.map(String::as_str), []),
             )
             .canonical(host_keys)
         }
@@ -603,6 +613,7 @@ fn designated_host_keys<'n, 'k>(
 
 /// What [`key_uses`] knows of one declared name.
 struct KeyDecl<'a> {
+    scalar_parameter: bool,
     /// No `element_type` on the declaration.
     unspecified: bool,
     /// The declared inline `default`, if any.
@@ -681,6 +692,7 @@ fn key_uses<'a>(
                 declarations.insert(
                     format!("{}.{name}", component.path),
                     KeyDecl {
+                        scalar_parameter: var.is_scalar_parameter(),
                         unspecified: var.element_type.is_none(),
                         default: var.default.as_ref(),
                         definition,
@@ -721,6 +733,7 @@ fn key_uses<'a>(
                 declarations.insert(
                     format!("{}.{name}", component.path),
                     KeyDecl {
+                        scalar_parameter: system.parameters.contains_key(name),
                         unspecified: true,
                         default: None,
                         definition: None,
