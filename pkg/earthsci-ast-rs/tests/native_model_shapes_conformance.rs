@@ -156,7 +156,7 @@ fn ingested_shapes_agree() {
         let file = earthsci_ast::load_string(&doc.to_string())
             .unwrap_or_else(|e| panic!("{id}: load: {e}"));
         let factory = |doc: Value, cache: PathBuf, overrides: HashMap<String, String>| {
-            move || {
+            move |_: &std::collections::HashSet<String>| {
                 providers_from_document(&doc, &cache, None, &overrides)
                     .map(|v| {
                         v.into_iter()
