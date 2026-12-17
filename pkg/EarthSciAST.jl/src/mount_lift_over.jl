@@ -434,6 +434,12 @@ function _lift_substitute(e, substitution)
     for key in (_MOUNT_LIFT_VALUE_KEYS..., "values")
         haskey(e, key) && (out[key] = _lift_substitute(e[key], inner))
     end
+    ranges = _lift_ranges(e)
+    if any(r -> r isa AbstractVector, values(ranges))
+        out["ranges"] = OrderedDict{String, Any}(
+            k => (r isa AbstractVector ? _lift_substitute(r, inner) : r) for (k, r) in pairs(ranges)
+        )
+    end
     return out
 end
 
@@ -649,10 +655,12 @@ function _mount_lift_equation!(eq, expanded_rhs, path, shapes, index_sets, axes,
     faq = rhs
     if kind == "indexed" && _is_apply_node(rhs)
         faq = expanded_rhs
-        # Only keep a call that can be gathered as a FAQ. A forwarding
-        # definition may have an array result without a FAQ body of its own.
+        # Keep joins on the expanded FAQ, where all of their ranges are bound.
+        # A forwarding definition also needs expansion if it has no FAQ body.
         decl = refs.registry[rhs["name"]]
-        _lift_op(_raw_get(decl, "body", nothing)) == "faq" || (rhs = faq)
+        if !isempty(_raw_get(faq, "join", ())) || _lift_op(_raw_get(decl, "body", nothing)) != "faq"
+            rhs = faq
+        end
     end
     used = _mount_lift_names!(Set{String}(), lhs)
     _mount_lift_names!(used, rhs)
@@ -769,6 +777,9 @@ function _lift_free_names(refs::_LiftRefs, name::String)
             for k in (_MOUNT_LIFT_VALUE_KEYS..., "values")
                 haskey(e, k) && walk(e[k], inner)
             end
+            for range in values(_lift_ranges(e))
+                range isa AbstractVector && walk(range, inner)
+            end
         end
         return
     end
@@ -778,14 +789,18 @@ function _lift_free_names(refs::_LiftRefs, name::String)
 end
 
 # A call of `name` that passes the caller names `dyn` explicitly: a twin whose
-# parameters are `name`'s followed by `dyn`, its body `name`'s with every call
-# in it that reads one of them closed the same way.
+# parameters are `name`'s followed by fresh formals for `dyn`. Substitute
+# only free reads, including those passed on to another closing call.
 function _lift_close_reference(refs::_LiftRefs, node, name::String, dyn::Vector{String})
     key = (:close, name, dyn)
-    cname = get(refs.twins, key, nothing)
+    cname, formals = get(refs.twins, key, (nothing, String[]))
     if cname === nothing
         decl = refs.registry[name]
-        body = _lift_substitute(_raw_get(decl, "body", nothing), Dict{String, Any}(d => d for d in dyn))
+        params = _lift_params(decl)
+        body = _raw_get(decl, "body", nothing)
+        used = _mount_lift_names!(union(_lift_free_names(refs, name), params), body)
+        formals = _fresh_loops(used, length(dyn))
+        body = _lift_substitute(body, Dict{String, Any}(zip(dyn, formals)))
         base = name * "__close"
         cname = base
         n = 1
@@ -793,16 +808,16 @@ function _lift_close_reference(refs::_LiftRefs, node, name::String, dyn::Vector{
             n += 1
             cname = base * string(n)
         end
-        closed = OrderedDict{String, Any}("params" => Any[_lift_params(decl)..., dyn...], "body" => body)
+        closed = OrderedDict{String, Any}("params" => Any[params..., formals...], "body" => body)
         refs.registry[cname] = closed
         refs.added[cname] = closed
-        refs.twins[key] = cname
+        refs.twins[key] = (cname, formals)
     end
     out = copy(node)
     out["name"] = cname
     b = OrderedDict{String, Any}(string(k) => v for (k, v) in pairs(_raw_get(node, "bindings", OrderedDict())))
-    for d in dyn
-        b[d] = d
+    for (d, p) in zip(dyn, formals)
+        b[p] = d
     end
     out["bindings"] = b
     return out

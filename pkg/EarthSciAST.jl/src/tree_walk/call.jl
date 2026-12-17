@@ -1474,7 +1474,7 @@ function _elem_call(tt::_TplTable, call::OpExpr, subs::AbstractVector; positions
     end
     nb = call.bindings === nothing ? Dict{String, ASTExpr}() : copy(call.bindings)
     for (o, s) in zip(outs, subs)
-        nb[_TPL_OUT * o] = positions ? _faq_coordinate(ranges, o, s) : s
+        nb[_TPL_OUT * o] = positions ? _faq_coordinate(ranges, o, s; normalize_stride = true) : s
     end
     return reconstruct(call; bindings = nb)
 end

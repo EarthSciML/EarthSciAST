@@ -288,7 +288,7 @@ function _tpl_faq_elem(tt::_TplTable, f, subs::Vector{ASTExpr})
             all(b -> b isa Integer || b isa IntExpr || (b isa NumExpr && isinteger(b.value)), rv[1:(end - 1)]) ||
                 return nothing
         end
-        m[o] = _faq_coordinate(f.ranges, o, sub)
+        m[o] = _faq_coordinate(f.ranges, o, sub; normalize_stride = true)
     end
     rest = Dict{String, Any}(String(k) => v for (k, v) in f.ranges if !(String(k) in outs))
     for v in values(rest)

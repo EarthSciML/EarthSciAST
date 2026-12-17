@@ -318,10 +318,13 @@ _liftref_faq(expr) = merge(
     _liftref_op("faq"), Dict("output_idx" => ["k"], "ranges" => Dict("k" => Dict("from" => "lev")), "expr" => expr)
 )
 
-function _liftref_mount(operators, variables, equations)
+function _liftref_mount(
+        operators, variables, equations;
+        index_sets = Dict("lev" => Dict("kind" => "interval", "size" => 3))
+    )
     column = Dict(
         "esm" => "2.4.0", "metadata" => Dict("name" => "Column"),
-        "index_sets" => Dict("lev" => Dict("kind" => "interval", "size" => 3)),
+        "index_sets" => index_sets,
         "models" => Dict("Col" => Dict("operators" => operators, "variables" => variables, "equations" => equations))
     )
     host = Dict(
@@ -354,6 +357,26 @@ end
         @test _liftref_calls(rhs) == 1
         @test _liftref_rates(doc, :native) == repeat([10, 20, 30]; inner = 2)
     end
+    @testset "indexed definition with a joined FAQ" begin
+        axes = Dict(axis => Dict("kind" => "interval", "size" => 3) for axis in ("row", "col"))
+        profile = merge(
+            _liftref_op("faq"), Dict(
+                "output_idx" => ["i", "j"],
+                "ranges" => Dict("i" => Dict("from" => "row"), "j" => Dict("from" => "col")),
+                "join" => [Dict("on" => [["i", "j"]])], "expr" => 1.0,
+            )
+        )
+        doc = _liftref_mount(
+            Dict("profile" => Dict("params" => [], "body" => profile)),
+            Dict("out" => Dict("type" => "unknown"), "u" => merge(state, Dict("shape" => ["row", "col"]))),
+            [
+                Dict("lhs" => _liftref_op("index", "out", "i", "j"), "rhs" => _liftref_call("profile")),
+                Dict("lhs" => rate, "rhs" => "out"),
+            ]; index_sets = axes
+        )
+        @test reshape(_liftref_rates(doc, :native), 2, 3, 3) ==
+            [Float64(i == j) for x in 1:2, i in 1:3, j in 1:3]
+    end
     @testset "index into an array alias" begin
         doc = _liftref_mount(
             Dict("alias" => Dict("params" => ["a"], "body" => "a")),
@@ -375,5 +398,16 @@ end
             ]
         )
         @test _liftref_rates(doc, :native) == repeat([31, 32, 33]; inner = 2)
+    end
+    @testset "closing a caller loop preserves a nested reduction index" begin
+        reduction = merge(
+            _liftref_op("faq"), Dict("output_idx" => [], "ranges" => Dict("k" => [1, 2]), "reduce" => "+", "expr" => "k")
+        )
+        doc = _liftref_mount(
+            Dict("helper" => Dict("params" => [], "body" => _liftref_op("+", "k", reduction))),
+            Dict("k" => q, "u" => state),
+            [Dict("lhs" => rate, "rhs" => _liftref_faq(_liftref_call("helper")))]
+        )
+        @test _liftref_rates(doc, :native) == repeat([4, 5, 6]; inner = 2)
     end
 end

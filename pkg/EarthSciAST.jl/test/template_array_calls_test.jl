@@ -634,6 +634,22 @@ end
         @test rates(operators, grid(ix(ref("profile"), "i"))) == expected
         @test rates(operators, ref("profile")) == expected
     end
+    @testset "strided FAQ reads round runtime positions before converting to coordinates" begin
+        profile = faq(["j"], Dict("j" => [1, 2, 3]), ix("q", "j"))
+        profile["args"] = ["q"]
+        position = _ta_op("+", "t", 1.4)
+        operators = Dict(
+            "profile" => definition(profile),
+            "sample" => definition(ix(ref("profile"), position)),
+            "inline_sample" => definition(ix(profile, position)),
+        )
+        expected = fill(10.0, 3)
+        @test rates(operators, grid(ix(profile, position))) == expected
+        @test rates(operators, grid(ix(ref("profile"), position))) == expected
+        @test rates(operators, grid(ref("sample"))) == expected
+        @test rates(operators, grid(ref("inline_sample"))) == expected
+        @test rates(operators, grid(ix(ref("profile"), _ta_op("min", "i", 2)))) == [10, 30, 30]
+    end
     @testset "a nested reduction cannot capture the subscript" begin
         total = faq(String[], Dict("i" => [1, 2]), _ta_op("+", "j", "i"))
         profile = faq(["j"], Dict("j" => [1, 3]), total)

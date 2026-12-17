@@ -13,8 +13,11 @@ _faq_bound(x::ASTExpr) = x
 # Translate a one-based array position into the loop value that produced it.
 # A FAQ range [lo, step, hi] emits its first element at position 1 regardless
 # of lo or the sign of step. Keep the common one-based unit-step read intact.
-function _faq_coordinate(ranges, name, position::ASTExpr)
+function _faq_coordinate(ranges, name, position::ASTExpr; normalize_stride::Bool = false)
     lo, stride = _faq_axis(ranges, name)
+    if normalize_stride && stride != 1 && _subscript_is_runtime(position, _EMPTY_BOUND_SYMS, _EMPTY_CONST_ARRAYS)
+        position = _rounded_subscript(position; integer_compatible = true)
+    end
     if lo isa Integer && stride isa Integer
         lo == 1 && stride == 1 && return position
         position isa IntExpr && return IntExpr(lo + (position.value - 1) * stride)
@@ -509,12 +512,20 @@ function _producer_runtime_subscript(e::ASTExpr, rc::_ResolveCtx)
     return _subscript_is_runtime(e, local_names, rc.const_arrays)
 end
 
-# The integer a run-time subscript names (`_runtime_sub`), written for a value
-# a region holds: `floor(e + 1/2)`. A region starts at 1 or later, so the
-# value is at least 1/2, where this is the nearest integer with halves away
-# from zero, exactly (`e + 1/2` is exact there for any subscript an array can
-# reach).
-_rounded_subscript(e::ASTExpr) = OpExpr("floor", ASTExpr[OpExpr("+", ASTExpr[e, NumExpr(0.5)])])
+# The integer an in-range run-time subscript names (`_runtime_sub`), with
+# positive half ties rounded up. Early lowering can use the equivalent
+# floor((2e + 1) / 2) so a later loop or call can still supply e as a
+# build-time integer to the integer evaluator.
+function _rounded_subscript(e::ASTExpr; integer_compatible::Bool = false)
+    arg = if integer_compatible
+        doubled = OpExpr("*", ASTExpr[IntExpr(2), e])
+        numerator = OpExpr("+", ASTExpr[doubled, IntExpr(1)])
+        OpExpr("/", ASTExpr[numerator, IntExpr(2)])
+    else
+        OpExpr("+", ASTExpr[e, NumExpr(0.5)])
+    end
+    return OpExpr("floor", ASTExpr[arg])
+end
 
 # A subscript whose value is the same in integer and in floating-point
 # arithmetic: integers and names under `+`, `-`, `*`, `min` and `max`, an
