@@ -2136,7 +2136,20 @@ impl<'a> Emitter<'a> {
             BinCode::Mul => self.wrap(a.mul_(b), "mul"),
             BinCode::Div => self.wrap(a.div_(b), "div"),
             BinCode::Pow => self.wrap(a.pow(b), "pow"),
-            BinCode::Atan2 => self.wrap(a.atan2(b), "atan2"),
+            BinCode::Atan2 => {
+                // XLA can fold the denominator to 1 after emission (e.g. a
+                // fixed read from a constant array), then rewrite atan2 to
+                // the broken CPU atan kernel described in `Self::atan`.
+                // Doubling both operands only at b == 1 preserves the angle.
+                // If doubling a overflows, the angle already rounds to ±π/2.
+                let one = self.splat_like(b, 1.0)?;
+                let two = self.splat_like(b, 2.0)?;
+                let is_one = self.wrap(b.eq(&one), "atan2: denominator == 1")?;
+                let doubled = self.wrap(a.add_(a), "atan2: double numerator")?;
+                let numerator = self.wrap(is_one.select(&doubled, a), "atan2: numerator")?;
+                let denominator = self.wrap(is_one.select(&two, b), "atan2: denominator")?;
+                self.wrap(numerator.atan2(&denominator), "atan2")
+            }
             // A NaN operand makes the result NaN (esm-spec §4.2), as the
             // interpreter's `faq::nan_min` / `nan_max` kernels do. XLA's own
             // Min/Max are not relied on for that: the select pins it.
@@ -2567,16 +2580,8 @@ impl<'a> Emitter<'a> {
                     BinCode::Pow => self.uniform_operand(b).and_then(super::xla_pow::plan),
                     _ => None,
                 };
-                // `atan2(y, 1)` is `atan(y)`, and must not reach XLA as an
-                // `atan2` by the constant 1 (see [`Self::atan`]).
-                let atan_of_a = *op == BinCode::Atan2
-                    && self
-                        .uniform_operand(b)
-                        .is_some_and(|c| c.to_bits() == 1.0f64.to_bits());
                 let v = if let Some(p) = planned {
                     self.wrap(super::xla_pow::emit(&av, p), "pow by a constant")?
-                } else if atan_of_a {
-                    self.atan(&av)?
                 } else {
                     let bv = self.to_shape(&bv, &dims)?;
                     self.bin(*op, &av, &bv)?
