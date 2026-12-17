@@ -10,10 +10,10 @@
 //!
 //! The reader is EarthSciIO, behind the opt-in `esio` feature (a dependency
 //! tree no library consumer should have to build). A build without it still
-//! detects a consumed source and refuses: the two builds differ in what they
-//! can read, never in whether they say so.
+//! detects a source it would read and refuses: the two builds differ in what
+//! they can read, never in whether they say so.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -57,6 +57,13 @@ fn bound(file: EsmFile, providers: Option<Arc<BuildProviderFactory<'static>>>) -
 /// inline-test runner as `InlineTestOptions::providers`. A document that
 /// consumes no source comes back unchanged, with no factory and no cost.
 ///
+/// **Pinned consumers.** The factory reads only the sources with a consumer
+/// the build does not pin (the factory's argument, [`BuildProviderFactory`]).
+/// A source every consumer of which is pinned is left unread, and it is not
+/// refused for having no reader: the pins bind its consumers, which is how an
+/// inline test that supplies its own values runs offline (CONFORMANCE_SPEC
+/// §5.46).
+///
 /// **The ordering rule.** esm-spec §8.9.4 puts the sampling of a source that
 /// measures its own extent BEFORE the document's metaparameters are closed
 /// (§9.7.6 site 4). An index set declared `size: "N_REC"` is folded to an
@@ -71,16 +78,17 @@ fn bound(file: EsmFile, providers: Option<Arc<BuildProviderFactory<'static>>>) -
 /// refused.
 ///
 /// **Best effort sampling.** A source that cannot be constructed or sampled
-/// during the extent pass is not reported here: the factory reports it, with
-/// the source named, to the build that needed the data. Only a disagreement
-/// between extents and a failed `reload` are errors of this pass.
+/// during the extent pass, or sources that disagree on an extent, are not
+/// reported here: the build that needs the data measures the extents again
+/// and reports the failure, with the source named. Only a failed `reload` is
+/// an error of this pass.
 ///
 /// `cache_root` is EarthSciIO's content-addressed cache directory.
 ///
-/// **Without the `esio` feature** there is no reader, so a document that
-/// consumes a source is refused, naming the source, the parameters that read
-/// it, and the feature: running it would evaluate every data-fed parameter at
-/// its `default`.
+/// **Without the `esio` feature** there is no reader, so the factory refuses
+/// a build that would read a source, naming the source, the parameters that
+/// read it, and the feature: running it would evaluate every data-fed
+/// parameter at its `default`.
 pub fn bind_data_sources(
     file: EsmFile,
     cache_root: &Path,
@@ -105,30 +113,40 @@ fn consumed_of(file: &EsmFile) -> Result<BTreeMap<String, Vec<String>>, Provider
 
 #[cfg(not(feature = "esio"))]
 fn bind_consumed(
-    _file: EsmFile,
+    file: EsmFile,
     consumed: BTreeMap<String, Vec<String>>,
     _cache_root: &Path,
     _reload: impl FnOnce(&BTreeMap<String, i64>) -> Result<EsmFile, EsmError>,
 ) -> Result<BoundDocument, ProviderError> {
-    Err(MessageError(format!(
-        "cannot ingest data_sources: earthsci-ast was built WITHOUT the `esio` \
-         feature, so it links no data reader, but the document declares {} that {} \
-         read: {}. Rebuild with the `esio` feature (for the `esm` tool, \
-         `cargo build --release --features esio`; see pkg/earthsci-ast-rs/Cargo.toml). \
-         Running anyway would evaluate every data-fed parameter at its `default` \
-         and report the result as the document's answer.",
-        if consumed.len() == 1 {
-            "a source"
-        } else {
-            "sources"
-        },
-        if consumed.len() == 1 {
-            "it"
-        } else {
-            "its parameters"
-        },
-        consumed_summary(&consumed)
-    )))
+    let make = move |pinned: &HashSet<String>| {
+        let read = unpinned(&consumed, pinned);
+        if read.is_empty() {
+            #[cfg(not(target_arch = "wasm32"))]
+            return Ok(Vec::new());
+            #[cfg(target_arch = "wasm32")]
+            return Ok(());
+        }
+        Err(format!(
+            "cannot ingest data_sources: earthsci-ast was built WITHOUT the `esio` \
+             feature, so it links no data reader, but the document declares {} that {} \
+             read: {}. Rebuild with the `esio` feature (for the `esm` tool, \
+             `cargo build --release --features esio`; see pkg/earthsci-ast-rs/Cargo.toml). \
+             Running anyway would evaluate every data-fed parameter at its `default` \
+             and report the result as the document's answer.",
+            if read.len() == 1 {
+                "a source"
+            } else {
+                "sources"
+            },
+            if read.len() == 1 {
+                "it"
+            } else {
+                "its parameters"
+            },
+            consumed_summary(&read)
+        ))
+    };
+    Ok(bound(file, Some(Arc::new(make))))
 }
 
 #[cfg(feature = "esio")]
@@ -139,33 +157,11 @@ fn bind_consumed(
     reload: impl FnOnce(&BTreeMap<String, i64>) -> Result<EsmFile, EsmError>,
 ) -> Result<BoundDocument, ProviderError> {
     let make = esio_factory(&file, consumed, cache_root)?;
-    let Ok(provs) = make() else {
-        return Ok(bound(file, Some(make)));
-    };
-
     let mut extents: BTreeMap<String, i64> = BTreeMap::new();
-    for (key, mut prov) in provs {
-        let Some(mp) = prov.extent_metaparameter() else {
-            continue;
-        };
-        let Ok(arr) = prov.sample() else {
-            return Ok(bound(file, Some(make)));
-        };
-        // The LEADING axis is the record count: a record-table provider serves
-        // one column, rank-1 over its rows.
-        let n = arr.shape().first().copied().unwrap_or(0) as i64;
-        if let Some(prev) = extents.insert(mp.clone(), n)
-            && prev != n
-        {
-            return Err(MessageError(format!(
-                "the data sources binding metaparameter '{mp}' disagree on its extent: \
-                 one measures {prev} records and '{key}' measures {n}. Every source \
-                 declaring the same `extent` metaparameter must measure the same number \
-                 of records — that agreement is what keeps a table's columns aligned."
-            )));
-        }
-    }
-    if extents.is_empty() {
+    let measured = make(&HashSet::new()).ok().and_then(|mut provs| {
+        crate::prepare::discover_loader_extents(&mut provs, &|_| {}, &mut extents).ok()
+    });
+    if measured.is_none() || extents.is_empty() {
         return Ok(bound(file, Some(make)));
     }
     let reloaded = reload(&extents).map_err(|e| {
@@ -183,6 +179,19 @@ fn bind_consumed(
     Ok(bound(reloaded, Some(make)))
 }
 
+/// The sources of `consumed` a build pinning the parameters `pinned` must
+/// read: those with at least one consumer it does not pin.
+fn unpinned(
+    consumed: &BTreeMap<String, Vec<String>>,
+    pinned: &HashSet<String>,
+) -> BTreeMap<String, Vec<String>> {
+    consumed
+        .iter()
+        .filter(|(_, readers)| readers.iter().any(|r| !pinned.contains(r)))
+        .map(|(src, readers)| (src.clone(), readers.clone()))
+        .collect()
+}
+
 /// The EarthSciIO provider factory for `file`'s `consumed` sources.
 #[cfg(feature = "esio")]
 fn esio_factory(
@@ -193,12 +202,14 @@ fn esio_factory(
     let doc = serde_json::to_value(file)
         .map_err(|e| MessageError(format!("serializing the document for data_sources: {e}")))?;
     let cache_root = cache_root.to_path_buf();
-    let summary = consumed_summary(&consumed);
-    let names: Vec<String> = consumed.into_keys().collect();
-    Ok(Arc::new(move || {
-        // NAMED: exactly the sources this build consumes, each of which
+    Ok(Arc::new(move |pinned: &HashSet<String>| {
+        let read = unpinned(&consumed, pinned);
+        if read.is_empty() {
+            return Ok(Vec::new());
+        }
+        // NAMED: exactly the sources this build reads, each of which
         // `providers_from_document` refuses if it names no reader.
-        let selected: Vec<&str> = names.iter().map(String::as_str).collect();
+        let selected: Vec<&str> = read.keys().map(String::as_str).collect();
         crate::esio_provider::providers_from_document(
             &doc,
             &cache_root,
@@ -211,7 +222,13 @@ fn esio_factory(
                 .map(|(k, p)| (k, Box::new(p) as Box<dyn crate::provider::DataProvider>))
                 .collect()
         })
-        .map_err(|e| format!("data_sources ingest failed for {summary}: {}", e.0))
+        .map_err(|e| {
+            format!(
+                "data_sources ingest failed for {}: {}",
+                consumed_summary(&read),
+                e.0
+            )
+        })
     }))
 }
 
@@ -337,6 +354,53 @@ mod tests {
         );
         let file = crate::load_string(raw).expect("loads");
         assert_eq!(consumed_of(&file).unwrap()["Wind"], ["Chem.k"]);
+    }
+
+    /// An inline test that pins every consumer of a source runs without
+    /// reading it, even though the source names no reader; a test of the
+    /// same document that leaves the consumer unpinned still needs it, and is
+    /// refused naming the source (CONFORMANCE_SPEC §5.46). This is the
+    /// `esm test` composition: bind, then run the inline tests through the
+    /// bound factory.
+    #[test]
+    fn a_source_whose_consumers_are_all_pinned_is_left_unread() {
+        let mut doc: Value = serde_json::from_str(include_str!(
+            "../../../tests/conformance/data_source_reader_unresolved/fixtures/reaction_system_source_without_reader.esm"
+        ))
+        .expect("fixture parses");
+        let x_at_1 = |k: f64| {
+            json!({"variable": "X", "time": 1.0, "expected": (-k).exp(),
+                                     "tolerance": {"rel": 1e-4}})
+        };
+        doc["reaction_systems"]["Chem"]["tests"] = json!([
+            {"id": "pinned", "parameter_overrides": {"k": 0.25},
+             "time_span": {"start": 0.0, "end": 1.0}, "assertions": [x_at_1(0.25)]},
+            {"id": "unpinned",
+             "time_span": {"start": 0.0, "end": 1.0}, "assertions": [x_at_1(0.1)]},
+        ]);
+        let file = crate::load_string(&doc.to_string()).expect("loads");
+        let cache = tempfile::tempdir().expect("tempdir");
+        let bound = bind_data_sources(file, cache.path(), |_| {
+            panic!("no source measures an extent")
+        })
+        .expect("binding defers the refusal to the build that reads the source");
+        let results = crate::run_inline_tests_with_options(
+            &bound.file,
+            &crate::InlineTestOptions {
+                providers: bound.providers,
+                ..Default::default()
+            },
+        );
+        let verdict = |id: &str| {
+            results
+                .iter()
+                .find(|r| r.test_id == id)
+                .unwrap_or_else(|| panic!("no result for {id}: {results:?}"))
+        };
+        assert!(verdict("pinned").passed, "{:?}", verdict("pinned"));
+        let unpinned = verdict("unpinned");
+        assert!(!unpinned.passed, "{unpinned:?}");
+        assert!(unpinned.message.contains("Wind"), "{}", unpinned.message);
     }
 
     #[test]

@@ -808,6 +808,7 @@ conformance path changes.
 | `diffsol` a hard dependency | behind the `solve` feature | `packaging` |
 | conformance-adapter binaries in a default build | behind the non-default `conformance-adapters` feature | `packaging` |
 | `from_faq` / node `id` uniqueness | see [Part II](#part-ii--the-document-format-changed) | `format` |
+| `BuildProviderFactory` was `Fn() -> Result<…>` | `Fn(&HashSet<String>) -> Result<…>`: the argument names the parameters the build pins through `p` (an inline test's `parameter_overrides`), and a factory need not read a source whose every consumer is pinned; a factory that reads everything ignores it. Without the `esio` feature, `bind_data_sources` no longer refuses up front: its factory refuses a build that would read a source | `semantics` |
 
 ### Module paths: the crate is encapsulated now (H-3)
 

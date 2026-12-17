@@ -174,12 +174,14 @@ pub struct EsmFile {
     /// The index sets whose authored `size` names a metaparameter a data
     /// source's `extent` binds (esm-spec §8.9.4), recorded at load from the
     /// document's own registry before the §9.7.6 close folds that spelling into
-    /// a placeholder integer. Such a set has no load-time extent (§6.3), so
-    /// `validate` leaves inline data and `coords` over it to the build.
+    /// a placeholder integer, each mapped to that authored `size`. Such a set
+    /// has no load-time extent (§6.3), so `validate` leaves inline data and
+    /// `coords` over it to the build, and the inline-test runner closes the
+    /// authored `size` again at the extents its providers measure.
     ///
     /// NOT a wire field: `#[serde(skip)]` keeps it out of both directions.
     #[serde(default, skip)]
-    pub extent_sized_index_sets: std::collections::BTreeSet<String>,
+    pub extent_sized_index_sets: std::collections::BTreeMap<String, serde_json::Value>,
 }
 
 /// The empty document: every optional section absent, `esm` set to
