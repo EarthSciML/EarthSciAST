@@ -3107,7 +3107,7 @@ pub(crate) fn resolve_template_machinery_scoped(
         mount_declared,
         mounted_leaf,
     )
-    .map(Some)
+    .map(|(resolved, _)| Some(resolved))
 }
 
 /// [`resolve_template_machinery_scoped`] on a document the caller gives up:
@@ -3119,7 +3119,7 @@ pub(crate) fn resolve_template_machinery_scoped_owned(
     metaparameters: &BTreeMap<String, i64>,
     mount_declared: &BTreeSet<String>,
     mounted_leaf: bool,
-) -> Result<(), ExpressionTemplateError> {
+) -> Result<BTreeMap<String, i64>, ExpressionTemplateError> {
     if !has_import_machinery(value) {
         if let Some(resolved) = resolve_template_machinery_scoped(
             value,
@@ -3130,13 +3130,13 @@ pub(crate) fn resolve_template_machinery_scoped_owned(
         )? {
             *value = resolved;
         }
-        return Ok(());
+        return Ok(BTreeMap::new());
     }
     let doc_meta = collect_metaparam_decls(value, "document")?;
     let Value::Object(root) = std::mem::take(value) else {
         unreachable!("has_import_machinery implies an object");
     };
-    *value = resolve_machinery_owned(
+    let (resolved, values) = resolve_machinery_owned(
         root,
         doc_meta,
         base_path,
@@ -3144,7 +3144,8 @@ pub(crate) fn resolve_template_machinery_scoped_owned(
         mount_declared,
         mounted_leaf,
     )?;
-    Ok(())
+    *value = resolved;
+    Ok(values)
 }
 
 /// The §9.7 resolution of a document with import machinery, consuming its
@@ -3156,7 +3157,7 @@ fn resolve_machinery_owned(
     metaparameters: &BTreeMap<String, i64>,
     mount_declared: &BTreeSet<String>,
     mounted_leaf: bool,
-) -> Result<Value, ExpressionTemplateError> {
+) -> Result<(Value, BTreeMap<String, i64>), ExpressionTemplateError> {
     let mut stack: Vec<String> = Vec::new();
 
     // Snapshot the §9.7.1 DECLARATIONS exactly as authored, before any phase
@@ -3258,7 +3259,7 @@ fn resolve_machinery_owned(
     if !doc_isets.is_empty() {
         root.insert("index_sets".to_string(), Value::Object(doc_isets));
     }
-    Ok(Value::Object(root))
+    Ok((Value::Object(root), values))
 }
 
 /// Phase 1 of [`resolve_template_machinery`]: resolve the ROOT document's own

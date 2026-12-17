@@ -175,6 +175,9 @@ fn load_value(json_value: Value, options: &LoadOptions) -> Result<EsmFile, EsmEr
         serde_json::from_value(json_value).map_err(EsmError::JsonParse)?
     };
     esm_file.component_templates = facts.component_templates;
+    if !extent_sized_index_sets.is_empty() {
+        esm_file.extent_metaparameters = facts.closed_metaparameters;
+    }
     esm_file.extent_sized_index_sets = extent_sized_index_sets;
 
     // The reference rules a load refuses on that read the typed document: a
@@ -368,6 +371,7 @@ struct LoadFacts {
     authored: AuthoredFacts,
     /// The metaparameter names every document this one mounts declares.
     mount_declared: std::collections::BTreeSet<String>,
+    closed_metaparameters: std::collections::BTreeMap<String, i64>,
     /// The mounts' `index_sets`, merged once the root has closed.
     staged_index_sets: serde_json::Map<String, Value>,
     /// Whether mount resolution marked template expansions.
@@ -648,14 +652,16 @@ fn pass_scope_injections(doc: &mut Doc<'_>) -> Result<(), PassError> {
 fn pass_template_machinery(doc: &mut Doc<'_>) -> Result<(), PassError> {
     doc.facts.authored_templates =
         crate::lower_expression_templates::authored_template_names(&doc.value);
-    crate::template_imports::resolve_template_machinery_scoped_owned(
-        &mut doc.value,
-        &doc.base,
-        &doc.options.metaparameters,
-        &doc.facts.mount_declared,
-        false,
-    )
-    .map_err(PassError::Schema)
+    doc.facts.closed_metaparameters =
+        crate::template_imports::resolve_template_machinery_scoped_owned(
+            &mut doc.value,
+            &doc.base,
+            &doc.options.metaparameters,
+            &doc.facts.mount_declared,
+            false,
+        )
+        .map_err(PassError::Schema)?;
+    Ok(())
 }
 
 /// esm-spec §4.7 "Index-set merge", the deferred half: the root has now closed

@@ -2202,10 +2202,6 @@ fn refuse_insufficient_keys(
     let arrays = raw_array_defaults.iter().map(|(k, a)| (k.as_str(), *a));
     #[cfg(not(target_arch = "wasm32"))]
     let arrays = arrays.chain(opts.const_arrays.iter().map(|(k, a)| (k.as_str(), a)));
-    let host = crate::precision_infer::HostValues {
-        scalars: fallback_params.unwrap_or(&opts.p),
-        arrays: arrays.collect(),
-    };
     // Preparation can evaluate one model in isolation. When the right-hand
     // side is compiled, the backend still takes the whole document.
     let model = opts
@@ -2223,6 +2219,11 @@ fn refuse_insufficient_keys(
     });
     #[cfg(target_arch = "wasm32")]
     let isolated_model = None;
+    let host = crate::precision_infer::HostValues {
+        scalars: fallback_params.unwrap_or(&opts.p),
+        qualified_rhs: isolated_model.is_none() && !matches!(opts.rhs, Rhs::Never),
+        arrays: arrays.collect(),
+    };
     crate::precision_infer::insufficient_keys(file, model, isolated_model, &host)
         .map(|keys| (keys, isolated_model.is_some()))
         .map_err(|site| {

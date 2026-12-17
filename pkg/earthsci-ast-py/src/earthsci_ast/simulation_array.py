@@ -15,7 +15,7 @@ from __future__ import annotations
 import logging as _logging
 import math
 import time as _time
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable
 
@@ -290,56 +290,28 @@ def _grid_coords_from_spatial(spatial: dict[str, Any]) -> dict[str, np.ndarray]:
     return coords
 
 
-def _write_state_field(
-    y0: np.ndarray,
-    name: str,
-    sl: slice,
-    shape: tuple[int, ...],
-    value: Any,
-    *,
-    origin: str,
-) -> None:
-    """Write one whole-state value into its ``y0`` block: a scalar broadcasts to
-    every element, INLINE ARRAY DATA (a row-major nested JSON array, esm-spec
-    §6.3 / §6.6.2) is validated against the state's grid ``shape`` and written
-    element-by-element.
-
-    The flat state vector enumerates this binding's array cells ROW-major
-    (:func:`_linear_pos`: last index fastest), which is the order the authored
-    nested array already reads in, so the validated array flattens straight into
-    the block. (Julia and Rust lay their state vectors out column-major and
-    transpose at the same seam; the per-cell VALUES are identical, which is all
-    the cross-binding assertions compare.)
-    """
+def _state_field_value(
+    name: str, shape: tuple[int, ...], value: Any, *, origin: str
+) -> float | np.ndarray:
+    """Resolve a whole-state binding to a broadcast scalar or a row-major flat array."""
     if not is_inline_array_value(value):
-        y0[sl] = float(value)
-        return
+        return float(value)
     arr = coerce_inline_array(name, value, tuple(shape) if shape else None, origin=origin)
     if not shape:
         raise SimulationError(
             f"{origin}[{name}]: inline array data was supplied for a 0-D state; only a "
             f"SHAPED unknown takes a nested array (esm-spec §6.6.2)"
         )
-    y0[sl] = np.asarray(arr, dtype=float).reshape(-1)
+    return np.asarray(arr, dtype=float).reshape(-1)
 
 
-def _apply_initial_conditions(
-    y0: np.ndarray,
+def _initial_condition_bindings(
     state_layout: dict[str, slice],
     shapes: dict[str, tuple[int, ...]],
     state_names: list[str],
     initial_conditions: dict[str, Any],
-) -> set[int]:
-    """Write initial-value overrides into ``y0``, returning the flat positions
-    they wrote.
-
-    Keys may be bare (``"u[1]"``) or namespaced (``"Chem.u[1]"``); scalar state
-    variables use a bare name without brackets. A whole-state key may carry a
-    scalar (broadcast to every element, as before) or INLINE ARRAY DATA — a
-    row-major nested JSON array matching the state's declared shape (esm-spec
-    §6.6.2), which is what lets a column test supply a whole profile.
-    """
-    written: set[int] = set()
+) -> Iterator[tuple[int | slice, float | np.ndarray]]:
+    """Resolve each caller override to a flat position or a whole-state slice."""
     for key, value in initial_conditions.items():
         resolved = (
             None
@@ -360,16 +332,9 @@ def _apply_initial_conditions(
                     matches = [n for n in state_names if n.endswith("." + base)]
                     name = matches[0] if len(matches) == 1 else None
                 if name is not None:
-                    _write_state_field(
-                        y0,
-                        name,
-                        state_layout[name],
-                        shapes.get(name, ()),
-                        value,
-                        origin="initial_conditions",
+                    yield state_layout[name], _state_field_value(
+                        name, shapes.get(name, ()), value, origin="initial_conditions"
                     )
-                    sl = state_layout[name]
-                    written.update(range(sl.start, sl.stop))
                     continue
             if is_inline_array_value(value):
                 raise SimulationError(
@@ -378,9 +343,7 @@ def _apply_initial_conditions(
                 )
             continue
         _, flat_pos = resolved
-        y0[flat_pos] = float(value)
-        written.add(flat_pos)
-    return written
+        yield flat_pos, float(value)
 
 
 def _aligned_ic_rhs(
@@ -3663,8 +3626,8 @@ def _build_numpy_rhs(
         if is_inline_array_value(default):
             # A SHAPED unknown's declared `default` may be a row-major nested JSON
             # array (esm-spec §6.3) — the whole initial profile, not a broadcast.
-            _write_state_field(
-                y0, name, state_layout[name], shapes.get(name, ()), default, origin="default"
+            y0[state_layout[name]] = _state_field_value(
+                name, shapes.get(name, ()), default, origin="default"
             )
         elif isinstance(default, (int, float)) and not isinstance(default, bool):
             sl = state_layout[name]
@@ -3672,29 +3635,33 @@ def _build_numpy_rhs(
         else:
             y0[state_layout[name]] = np.nan
             no_default.append(name)
-    # The supplied values, staged apart: they are written over the folds below,
-    # and their positions are knowns of the initialization system's plan.
-    supplied_y0 = np.full(total_size, np.nan)
-    overridden = _apply_initial_conditions(
-        supplied_y0, state_layout, shapes, state_names, initial_conditions
+    supplied: Iterable[tuple[int | slice, float | np.ndarray]] = _initial_condition_bindings(
+        state_layout, shapes, state_names, initial_conditions
     )
-    # The initialization system (esm-spec §11.4.3), planned over positions
-    # only, so the start of the run reads the data of the steps it evaluates
-    # and of nothing the implicit part handed to the caller reads.
-    init_planned = _plan_initialization_system(
-        flat,
-        shapes=shapes,
-        state_layout=state_layout,
-        field_ic_eqs=[*field_ic_eqs, *scalar_ic_eqs],
-        overridden=overridden,
-        defaulted={
-            p
-            for n in state_names
-            if n not in no_default
-            for p in range(state_layout[n].start, state_layout[n].stop)
-        },
-        var_axes=var_axes,
-    )
+    init_planned = None
+    if flat.initialization_equations:
+        # Plan over positions before sampling the providers used by its steps.
+        supplied = list(supplied)
+        overridden: set[int] = set()
+        for target, _ in supplied:
+            if isinstance(target, slice):
+                overridden.update(range(target.start, target.stop))
+            else:
+                overridden.add(target)
+        init_planned = _plan_initialization_system(
+            flat,
+            shapes=shapes,
+            state_layout=state_layout,
+            field_ic_eqs=[*field_ic_eqs, *scalar_ic_eqs],
+            overridden=overridden,
+            defaulted={
+                p
+                for n in state_names
+                if n not in no_default
+                for p in range(state_layout[n].start, state_layout[n].stop)
+            },
+            var_axes=var_axes,
+        )
     init_steps = init_planned[0].steps if init_planned else []
     # Scoped-reference / array ``ic`` fold (esm-spec §11.4.1): now that each array
     # state's grid shape is known, fold every deferred field-ic into per-element
@@ -3760,8 +3727,8 @@ def _build_numpy_rhs(
         input_arrays=ic_scope_arrays,
         observed_values=ic_observed_scalars,
     )
-    supplied_at = sorted(overridden)
-    y0[supplied_at] = supplied_y0[supplied_at]
+    for target, value in supplied:
+        y0[target] = value
     # The initialization system (esm-spec §11.4.3): after the explicit initial
     # conditions, the defaults and the supplied values, its triangular part by
     # substitution in dependency order; its truly implicit part refused, or

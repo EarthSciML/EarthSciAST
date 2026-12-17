@@ -182,6 +182,11 @@ pub struct EsmFile {
     /// NOT a wire field: `#[serde(skip)]` keeps it out of both directions.
     #[serde(default, skip)]
     pub extent_sized_index_sets: std::collections::BTreeMap<String, serde_json::Value>,
+
+    /// Closed root bindings used to re-evaluate source-sized axes after sampling.
+    #[doc(hidden)]
+    #[serde(default, skip)]
+    pub extent_metaparameters: std::collections::BTreeMap<String, i64>,
 }
 
 /// The empty document: every optional section absent, `esm` set to
@@ -210,6 +215,7 @@ impl Default for EsmFile {
             coupling_import_base: None,
             document_base: None,
             extent_sized_index_sets: Default::default(),
+            extent_metaparameters: Default::default(),
         }
     }
 }

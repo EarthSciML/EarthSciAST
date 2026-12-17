@@ -20,7 +20,7 @@ components.
 Python binds an array-valued parameter through the interpreter's
 ``input_arrays`` channel (``simulation_array._build_numpy_rhs``), writes an
 array-valued initial condition cell-by-cell into ``y0``
-(``_write_state_field``), and materializes the state-free observeds an ``ic``
+(``_state_field_value``), and materializes the state-free observeds an ``ic``
 reads (``_buildtime_observed_arrays``); this suite pins all three against the
 reference binding.
 """
@@ -104,6 +104,26 @@ def test_rank2_inline_array_is_read_row_major() -> None:
             cell = f"Slab.a[{i + 1},{j + 1}]"
             assert result.y[idx[cell]][0] == pytest.approx(float(declared[i][j]))
 
+
+def test_rhs_build_writes_overrides_without_a_second_state_vector(monkeypatch) -> None:
+    from earthsci_ast.parse import load_path
+    from earthsci_ast.problem import esm_problem
+
+    esm = load_path(str(_ROOT / "fixtures" / "slab_array_overrides_rank2.esm"))
+    full = np.full
+
+    def check_full(shape, value, *args, **kwargs):
+        assert not (shape == 12 and np.isscalar(value) and np.isnan(value))
+        return full(shape, value, *args, **kwargs)
+
+    monkeypatch.setattr(np, "full", check_full)
+    u0 = {"Slab.a": [[11.0, 12.0, 13.0], [14.0, 15.0, 16.0]], "Slab.a[2,1]": 24.0}
+    for supplied in ({}, u0):
+        prob = esm_problem(esm, (0.0, 1.0), u0=supplied)
+        assert prob.build is not None
+        initial = dict(zip(prob.build.elem_names, prob.build.y0))
+        assert initial["Slab.a[2,1]"] == (24.0 if supplied else 4.0)
+        assert initial["Slab.a[2,2]"] == (15.0 if supplied else 5.0)
 
 def test_inline_array_shape_mismatch_is_a_build_error() -> None:
     """esm-spec §6.3 / §6.6.2: the array MUST match the declared shape after

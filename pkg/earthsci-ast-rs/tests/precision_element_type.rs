@@ -981,6 +981,40 @@ fn a_same_named_variable_of_another_model_is_not_a_key() {
 }
 
 #[test]
+fn the_dynamic_rhs_checks_the_qualified_scalar_override() {
+    use earthsci_ast::{ProblemOptions, esm_problem};
+    use serde_json::json;
+
+    let doc = json!({
+        "esm": "2.0.0", "metadata": {"name": "DynamicKeyOverride"},
+        "domain": {"element_type": "Float32"},
+        "models": {"M": {
+            "variables": {
+                "code": {"type": "parameter", "default": 0},
+                "x": {"type": "unknown", "default": 0}
+            },
+            "equations": [{"lhs": {"op": "D", "args": ["x"], "wrt": "t"}, "rhs": {
+                "op": "ifelse", "args": [{"op": "==", "args": ["code", 2265007104_i64]}, 1, 0]
+            }}]
+        }}
+    });
+    for model_name in [None, Some("M".into())] {
+        let result = esm_problem(
+            &doc,
+            (0.0, 1.0),
+            ProblemOptions {
+                model_name,
+                build_pipeline: true,
+                p: [("code".into(), 0.0), ("M.code".into(), 2_265_007_010.0)].into(),
+                ..Default::default()
+            },
+        );
+        let err = result.expect_err("the RHS reads the inexact qualified override");
+        assert_eq!(err.code(), Some("key_precision_insufficient"), "{err}");
+    }
+}
+
+#[test]
 fn float32_key_overrides_follow_build_routing() {
     use earthsci_ast::{ProblemOptions, esm_problem, observed_field};
     use serde_json::json;

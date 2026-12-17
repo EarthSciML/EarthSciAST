@@ -89,7 +89,7 @@
 //! identical code path, bit for bit.
 
 use crate::operator_refs::{Instances, reference_node};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::compile_error::CompileError;
@@ -492,6 +492,8 @@ pub(crate) fn unspecified_keys(file: &crate::EsmFile) -> Vec<KeySite> {
 pub(crate) struct HostValues<'h> {
     /// Scalar overrides (`ProblemOptions.p`), which reach scalar parameters.
     pub scalars: &'h HashMap<String, f64>,
+    /// The compiled RHS also reads scalars using qualified precedence.
+    pub qualified_rhs: bool,
     /// Arrays (`const_arrays`, and arrays already bound as inline defaults),
     /// which reach shaped parameters. The first entry for a key wins.
     pub arrays: Vec<(&'h str, &'h ndarray::ArrayD<f64>)>,
@@ -529,6 +531,17 @@ pub(crate) fn insufficient_keys(
 ) -> Result<HashSet<String>, KeySite> {
     let (declarations, uses) = key_uses(file, KeyReach::Operand, isolated_model);
     let host_of = host_values_by_variable(&declarations, model, host);
+    let qualified_scalars: HashMap<_, _> = if host.qualified_rhs && model.is_some() {
+        route(
+            &declarations,
+            None,
+            HostInput::Scalar,
+            host.scalars.keys().map(String::as_str),
+        )
+        .collect()
+    } else {
+        HashMap::new()
+    };
     let mut seen = HashSet::new();
     for u in uses {
         if !crate::precision::of_variable(&u.variable).is_f32() || seen.contains(&u.variable) {
@@ -538,15 +551,18 @@ pub(crate) fn insufficient_keys(
         let Some(decl) = declarations.get(&u.variable) else {
             continue;
         };
-        let values = host_of
-            .get(&u.variable)
-            .cloned()
-            .or_else(|| decl.literal_values());
-        let Some(bad) = values
-            .into_iter()
-            .flatten()
-            .find(|v| v.is_finite() && f64::from(*v as f32) != *v)
-        else {
+        let inexact = |v: &f64| v.is_finite() && f64::from(*v as f32) != *v;
+        let Some(bad) = (match host_of.get(&u.variable) {
+            Some(HostValue::Scalar(value)) => Some(*value).filter(inexact),
+            Some(HostValue::Array(array)) => array.iter().copied().find(inexact),
+            None => decl.literal_values().into_iter().flatten().find(inexact),
+        })
+        .or_else(|| {
+            qualified_scalars
+                .get(&u.variable)
+                .map(|key| host.scalars[*key])
+                .filter(inexact)
+        }) else {
             continue;
         };
         return Err(KeySite {
@@ -569,34 +585,39 @@ pub(crate) fn insufficient_keys(
 /// the build gives it.
 ///
 /// Routed as the build routes them: a scalar override among the scalar
-/// parameters ([`crate::prepare::is_scalar_parameter`]), an array among the
+/// parameters ([`crate::simulate::is_scalar_parameter`]), an array among the
 /// shaped ones ([`crate::problem::is_shaped_parameter`]), each by the
-/// resolver of the build's spelling ([`crate::prepare::Spelling::resolver`]):
+/// resolver of the build's spelling ([`crate::simulate::Spelling::resolver`]):
 /// `model`'s names when it is built alone, else the whole document's. So a
 /// same-named variable that no host value can reach neither hides a key's
 /// override nor takes it, and an exact key shadows a suffix key for the same
 /// variable. A key set the resolver refuses is refused by the build too, and
 /// is not read here.
-fn host_values_by_variable(
+fn host_values_by_variable<'h>(
     declarations: &HashMap<String, KeyDecl<'_>>,
     model: Option<&str>,
-    host: &HostValues<'_>,
-) -> HashMap<String, Vec<f64>> {
+    host: &HostValues<'h>,
+) -> HashMap<String, HostValue<'h>> {
     let mut arrays: HashMap<&str, &ndarray::ArrayD<f64>> = HashMap::new();
     for (k, a) in &host.arrays {
         arrays.entry(*k).or_insert(*a);
     }
     let scalar_keys = host.scalars.keys().map(String::as_str);
     let scalars = route(declarations, model, HostInput::Scalar, scalar_keys)
-        .map(|(name, key)| (name, vec![host.scalars[key]]));
+        .map(|(name, key)| (name, HostValue::Scalar(host.scalars[key])));
     let arrays = route(
         declarations,
         model,
         HostInput::Array,
         arrays.keys().copied(),
     )
-    .map(|(name, key)| (name, arrays[key].iter().copied().collect()));
+    .map(|(name, key)| (name, HostValue::Array(arrays[key])));
     scalars.chain(arrays).collect()
+}
+
+enum HostValue<'h> {
+    Scalar(f64),
+    Array(&'h ndarray::ArrayD<f64>),
 }
 
 /// `keys` routed onto the declarations `input` can supply, as
@@ -608,7 +629,7 @@ fn route<'k>(
     input: HostInput,
     keys: impl IntoIterator<Item = &'k str>,
 ) -> impl Iterator<Item = (String, &'k str)> {
-    use crate::prepare::Spelling;
+    use crate::simulate::Spelling;
     let (spelling, prefix) = match model {
         Some(m) => (Spelling::ModelLocal(m.to_string()), format!("{m}.")),
         None => (Spelling::Qualified, String::new()),
@@ -642,7 +663,7 @@ enum HostInput {
 
 impl HostInput {
     fn of(var: &crate::types::ModelVariable) -> Option<Self> {
-        if crate::prepare::is_scalar_parameter(var) {
+        if crate::simulate::is_scalar_parameter(var) {
             Some(HostInput::Scalar)
         } else if crate::problem::is_shaped_parameter(var) {
             Some(HostInput::Array)
@@ -818,7 +839,7 @@ fn key_uses<'a>(
                         KeyOperators::new(Instances::new(file.component_operators(key)))
                     })
             });
-        let mut record = |key: &str, op: &str| {
+        let mut record = |key: &str, op: &str, _: &[&str]| {
             let local = format!("{scope}.{key}");
             let variable = if declarations.contains_key(&local) {
                 local
@@ -876,8 +897,8 @@ struct KeyOperators {
 struct KeySummary {
     /// Kept so the address the summary is cached under is never reused.
     _instance: Arc<crate::operator_refs::CallInstance>,
-    keys: Vec<(String, String)>,
-    reads: Vec<String>,
+    keys: BTreeMap<(String, String), BTreeSet<String>>,
+    reads: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl KeyOperators {
@@ -904,20 +925,23 @@ impl KeyOperators {
         if let Some(s) = self.summaries.borrow().get(&addr) {
             return Some((reference, instance, Arc::clone(s)));
         }
-        let mut keys = Vec::new();
+        let mut keys = BTreeMap::new();
         visit_keys(
             &instance.body,
             KeyReach::Operand,
             Some(self),
             &mut Vec::new(),
-            &mut |name, op| keys.push((name.to_string(), op.to_string())),
+            &mut |name, op, bound| capture(&mut keys, (name.to_string(), op.to_string()), bound),
         );
-        let mut reads = Vec::new();
-        operand_reads(&instance.body, Some(self), &mut Vec::new(), &mut |name| {
-            reads.push(name.to_string());
-        });
-        dedup(&mut keys);
-        dedup(&mut reads);
+        let mut reads = BTreeMap::new();
+        operand_reads(
+            &instance.body,
+            Some(self),
+            &mut Vec::new(),
+            &mut |name, bound| {
+                capture(&mut reads, name.to_string(), bound);
+            },
+        );
         let summary = Arc::new(KeySummary {
             _instance: Arc::clone(&instance),
             keys,
@@ -930,9 +954,12 @@ impl KeyOperators {
     }
 }
 
-fn dedup<T: Ord>(v: &mut Vec<T>) {
-    v.sort_unstable();
-    v.dedup();
+/// A binding's read is captured only by symbols in scope at every use.
+fn capture<K: Ord>(sites: &mut BTreeMap<K, BTreeSet<String>>, key: K, bound: &[&str]) {
+    sites
+        .entry(key)
+        .and_modify(|captured| captured.retain(|b| bound.contains(&b.as_str())))
+        .or_insert_with(|| bound.iter().map(|b| b.to_string()).collect());
 }
 
 /// The binding `reference` gives the parameter `name` of `instance` as the
@@ -954,31 +981,45 @@ fn binding_of<'n>(
 /// arithmetic operand yields a value instead.
 ///
 /// A reference to an operator of `operators` uses as keys what its body does
-/// ([`KeySummary::keys`]), a parameter's binding read in the scope of the
-/// reference; each binding the body reads is also walked for keys of its own.
-/// A name a binding reads is resolved at the reference even where the body
-/// would bind it as a loop symbol, which can only add a key, never drop one.
+/// ([`KeySummary::keys`]), a parameter's binding read with the loop symbols
+/// that capture it at those sites. Each binding the body reads is also walked
+/// for keys of its own.
 fn visit_keys<'a>(
     expr: &'a Expr,
     reach: KeyReach,
     operators: Option<&KeyOperators>,
     bound: &mut Vec<&'a str>,
-    visit: &mut dyn FnMut(&str, &str),
+    visit: &mut dyn FnMut(&str, &str, &[&str]),
 ) {
     let Expr::Operator(node) = expr else { return };
     if let Some(ops) = operators
         && let Some((reference, instance, summary)) = ops.follow(node)
     {
-        for (name, op) in &summary.keys {
+        for ((name, op), captures) in &summary.keys {
             match binding_of(&reference, &instance, name) {
-                Some(b) => operand_reads(b, operators, bound, &mut |n| visit(n, op)),
-                None if !bound.contains(&name.as_str()) => visit(name, op),
+                Some(b) => {
+                    let mut scope = bound
+                        .iter()
+                        .copied()
+                        .chain(captures.iter().map(String::as_str))
+                        .collect();
+                    operand_reads(b, operators, &mut scope, &mut |n, bound| {
+                        visit(n, op, bound)
+                    });
+                }
+                None if !bound.contains(&name.as_str()) => visit(name, op, bound),
                 None => {}
             }
         }
-        for p in &instance.reads(&ops.instances).params {
+        let (reads, captures) = instance.reads_with_captures(&ops.instances);
+        for p in &reads.params {
             if let Some(b) = binding_of(&reference, &instance, p) {
-                visit_keys(b, reach, operators, bound, visit);
+                let mut scope = bound
+                    .iter()
+                    .copied()
+                    .chain(captures.get(p).into_iter().flatten().map(String::as_str))
+                    .collect();
+                visit_keys(b, reach, operators, &mut scope, visit);
             }
         }
         return;
@@ -992,18 +1033,20 @@ fn visit_keys<'a>(
                     if let Some(name) = direct_key(arg)
                         && !bound.contains(&name)
                     {
-                        visit(name, &node.op);
+                        visit(name, &node.op, bound);
                     }
                 }
                 KeyReach::Operand => {
-                    operand_reads(arg, operators, bound, &mut |name| visit(name, &node.op));
+                    operand_reads(arg, operators, bound, &mut |name, bound| {
+                        visit(name, &node.op, bound)
+                    });
                 }
             }
         }
     }
     for clause in node.join.iter().flatten() {
         for name in clause.on.iter().flatten() {
-            visit(name, "join.on");
+            visit(name, "join.on", bound);
         }
     }
     node.for_each_child(&mut |child| visit_keys(child, reach, operators, bound, visit));
@@ -1042,18 +1085,25 @@ fn operand_reads<'a>(
     expr: &'a Expr,
     operators: Option<&KeyOperators>,
     bound: &mut Vec<&'a str>,
-    visit: &mut dyn FnMut(&str),
+    visit: &mut dyn FnMut(&str, &[&str]),
 ) {
     match expr {
-        Expr::Variable(name) if !bound.contains(&name.as_str()) => visit(name),
+        Expr::Variable(name) if !bound.contains(&name.as_str()) => visit(name, bound),
         Expr::Operator(node) if !is_predicate_op(&node.op) => {
             if let Some(ops) = operators
                 && let Some((reference, instance, summary)) = ops.follow(node)
             {
-                for name in &summary.reads {
+                for (name, captures) in &summary.reads {
                     match binding_of(&reference, &instance, name) {
-                        Some(b) => operand_reads(b, operators, bound, visit),
-                        None if !bound.contains(&name.as_str()) => visit(name),
+                        Some(b) => {
+                            let mut scope = bound
+                                .iter()
+                                .copied()
+                                .chain(captures.iter().map(String::as_str))
+                                .collect();
+                            operand_reads(b, operators, &mut scope, visit);
+                        }
+                        None if !bound.contains(&name.as_str()) => visit(name, bound),
                         None => {}
                     }
                 }
@@ -1497,6 +1547,76 @@ mod tests {
         keys.sort_unstable();
         keys.dedup();
         assert_eq!(keys, ["K.inner", "K.outer"]);
+    }
+
+    #[test]
+    fn an_operator_key_binding_can_read_a_captured_loop_index() {
+        use serde_json::json;
+        let mut doc = json!({
+            "esm": "2.6.0", "metadata": {"name": "CapturedKey"},
+            "domain": {"element_type": "Float32"},
+            "models": {"M": {
+                "variables": {
+                    "j": {"type": "parameter", "default": 2265007010_i64},
+                    "out": {"type": "unknown"}
+                },
+                "operators": {"count": {"params": ["x"], "body": {
+                    "op": "faq", "args": [], "output_idx": [], "ranges": {"j": [1, 2]},
+                    "expr": {"op": "ifelse", "args": [{"op": "==", "args": ["x", 1]}, 1, 0]}
+                }}},
+                "equations": [{"lhs": "out", "rhs": {
+                    "op": "apply_operator", "args": [], "name": "count", "bindings": {"x": "j"}
+                }}]
+            }}
+        });
+        let check = |doc: &serde_json::Value| {
+            let file = crate::parse::load_document(doc).expect("loads");
+            let _precision = crate::precision::enter_env(Precision::Float32, Default::default());
+            insufficient_keys(
+                &file,
+                None,
+                None,
+                &HostValues {
+                    scalars: &HashMap::new(),
+                    qualified_rhs: false,
+                    arrays: vec![],
+                },
+            )
+        };
+        assert!(
+            check(&doc)
+                .unwrap_or_else(|err| panic!("{}", err.message))
+                .is_empty()
+        );
+
+        let body = &mut doc["models"]["M"]["operators"]["count"]["body"];
+        *body = json!({"op": "+", "args": [body.clone(),
+            {"op": "ifelse", "args": [{"op": "==", "args": ["x", 1]}, 1, 0]}
+        ]});
+        assert!(check(&doc).unwrap_err().message.contains("M.j"));
+    }
+
+    #[test]
+    fn host_array_routing_borrows_even_a_strided_array() {
+        let array = ndarray::arr1(&[1.0, 2.0, 3.0])
+            .slice_move(ndarray::s![..;-1])
+            .into_dyn();
+        let declarations = HashMap::from([(
+            "M.codes".to_string(),
+            KeyDecl {
+                unspecified: true,
+                input: Some(HostInput::Array),
+                default: None,
+                definition: None,
+            },
+        )]);
+        let host = HostValues {
+            scalars: &HashMap::new(),
+            qualified_rhs: false,
+            arrays: vec![("codes", &array)],
+        };
+        let routed = host_values_by_variable(&declarations, None, &host);
+        assert!(matches!(routed["M.codes"], HostValue::Array(a) if std::ptr::eq(a, &array)));
     }
 
     #[test]

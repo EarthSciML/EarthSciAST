@@ -430,7 +430,7 @@ fn fixed_units_json(raw: &Value) -> Option<Value> {
 }
 
 /// The loop symbols in scope at every read of each instance parameter.
-type ParamBinders = HashMap<String, BTreeSet<String>>;
+pub(crate) type ParamBinders = HashMap<String, BTreeSet<String>>;
 
 /// Walk a body for [`DefinitionReads`]. `bound` holds the loop symbols in
 /// scope (the body's own, and those of the bodies a binding is read in).
@@ -1269,7 +1269,7 @@ impl CallInstance {
         &self.reads_with_captures(ops).0
     }
 
-    fn reads_with_captures(&self, ops: &Instances) -> &(DefinitionReads, ParamBinders) {
+    pub(crate) fn reads_with_captures(&self, ops: &Instances) -> &(DefinitionReads, ParamBinders) {
         self.reads.get_or_init(|| {
             let params = self
                 .definition

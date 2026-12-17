@@ -2727,12 +2727,15 @@ fn measure_source_extents(
             None => (key, inner),
         })
         .collect();
+    let mut metaparameters = file.extent_metaparameters.clone();
+    metaparameters.extend(extents);
     Ok(file
         .extent_sized_index_sets
         .iter()
         .filter_map(|(name, size)| {
             let n =
-                crate::template_imports::eval_meta_expr(size, &extents, "index set size").ok()?;
+                crate::template_imports::eval_meta_expr(size, &metaparameters, "index set size")
+                    .ok()?;
             Some((name.clone(), usize::try_from(n).ok()?))
         })
         .collect())
@@ -6643,7 +6646,11 @@ mod tests {
 
     /// Run [`source_sized_doc`] against a source that holds three records.
     fn run_source_sized(ic: serde_json::Value, at: f64, expected: f64) -> Vec<AssertionResult> {
-        let file = load_string(&source_sized_doc(ic, at, expected).to_string()).expect("loads");
+        run_source_sized_document(&source_sized_doc(ic, at, expected).to_string())
+    }
+
+    fn run_source_sized_document(doc: &str) -> Vec<AssertionResult> {
+        let file = load_string(doc).expect("loads");
         run_inline_tests_with_options(
             &file,
             &InlineTestOptions {
@@ -6669,6 +6676,22 @@ mod tests {
         let summary = summarize(&results);
         assert_eq!(results.len(), 1, "{summary:?}");
         assert!(results[0].passed, "{summary:?}");
+    }
+
+    #[test]
+    fn a_source_sized_axis_uses_other_metaparameter_defaults() {
+        let mut doc = source_sized_doc(json!([1.0, 2.0, 3.0, 4.0]), 4.0, 4.0);
+        doc["metaparameters"]["HALO"] = json!({"type": "integer", "default": 1});
+        doc["index_sets"]["padded"] = json!({
+            "kind": "interval", "size": {"op": "+", "args": ["N_REC", "HALO"]}
+        });
+        let model = &mut doc["models"]["M"];
+        model["variables"]["u"]["shape"] = json!(["padded"]);
+        model["equations"][0]["rhs"] = json!(0);
+        model["tests"][0]["assertions"][0]["coords"] = json!({"padded": 4.0});
+        let results = run_source_sized_document(&doc.to_string());
+        assert_eq!(results.len(), 1, "{results:?}");
+        assert!(results[0].passed, "{results:?}");
     }
 
     /// ...and an array that fills only the placeholder is the mismatch.

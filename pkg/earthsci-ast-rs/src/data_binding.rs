@@ -362,6 +362,7 @@ mod tests {
     /// refused naming the source (CONFORMANCE_SPEC §5.46). This is the
     /// `esm test` composition: bind, then run the inline tests through the
     /// bound factory.
+    #[cfg(all(feature = "solve", not(target_arch = "wasm32")))]
     #[test]
     fn a_source_whose_consumers_are_all_pinned_is_left_unread() {
         let mut doc: Value = serde_json::from_str(include_str!(

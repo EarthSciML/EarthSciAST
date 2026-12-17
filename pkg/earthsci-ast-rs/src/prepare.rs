@@ -87,7 +87,7 @@ use crate::provider::DataProvider;
 use crate::pushdown_rewrite::{
     GateAxis, ProviderGate, desugar_pushdown, pushdown_coupling_pairs, pushdown_provider_gates,
 };
-use crate::simulate::{KeyMatch, KeyPolicy, KeyResolver, SimulateError, namespace_scope};
+use crate::simulate::{KeyMatch, KeyResolver, SimulateError, Spelling, is_scalar_parameter};
 use crate::simulate_array::{
     ArrMap, BuildInput, BuiltVariables, ConstArrayScope, MemberFactorColumn, NormalizedModel,
     StandaloneScope, Value as EvalValue, member_factor_columns, run_value_invention_in_scope,
@@ -445,45 +445,6 @@ fn observed_defs(model: &Model) -> HashMap<String, Expr> {
         .into_iter()
         .filter(|(_, def)| !crate::value_invention::is_value_invention_expr(def))
         .collect()
-}
-
-/// How the build spells the names of the model it builds, and so how a key
-/// from outside the document reaches one of them.
-///
-/// Provider keys, gate targets, supplied arrays and scalar overrides all come
-/// spelled `"<ModelPath>.<var>"` or bare, while the built model spells its
-/// names one of two ways, and each way has its rule ([`KeyPolicy`]): a model
-/// built alone reaches every name a key spells, the whole document follows
-/// esm-spec §6.6.2.
-#[derive(Clone, Debug)]
-pub(crate) enum Spelling {
-    /// One model built alone, the selected or the only one: its names are
-    /// model-local (`x`, a mounted `Sub.x`).
-    ModelLocal(String),
-    /// The whole document, flattened: every name is `Model.var`.
-    Qualified,
-}
-
-impl Spelling {
-    /// A resolver over `names` by this spelling's rule, a rule-2 key's
-    /// leading segments checked against the namespaces of `scope`.
-    pub(crate) fn resolver<'a>(
-        &self,
-        names: impl IntoIterator<Item = &'a str>,
-        scope: impl IntoIterator<Item = &'a str>,
-    ) -> KeyResolver {
-        let policy = match self {
-            Spelling::ModelLocal(m) => KeyPolicy::EveryName { model: m.clone() },
-            Spelling::Qualified => KeyPolicy::Spec,
-        };
-        KeyResolver::new(policy, names, namespace_scope(scope, []))
-    }
-}
-
-/// Whether a scalar override (a `p` entry) can give `var` its value: a
-/// parameter with no shape, or an empty one.
-pub(crate) fn is_scalar_parameter(var: &crate::types::ModelVariable) -> bool {
-    var.var_type == VariableType::Parameter && var.shape.as_ref().is_none_or(|s| s.is_empty())
 }
 
 /// Every declared 0-D parameter's default (overridden by `overrides`, each key
