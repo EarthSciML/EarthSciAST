@@ -268,6 +268,28 @@ impl LaneProgram {
         self.inner.default_set.slots()
     }
 
+    /// The tape census of one call of [`Self::eval_into`] (see
+    /// `RhsProgram::tape_census`): the lane program and, when it hoists
+    /// reads, the gather a plain call runs first. It counts the program as
+    /// built, for all [`Self::capacity`] lanes, which a call evaluates
+    /// whatever the number of lanes it is given.
+    pub fn tape_census(&self) -> crate::simulate_array::tape::TapeCensus {
+        use crate::simulate_array::tape::tape_census;
+        let inner = &*self.inner;
+        let mut census = tape_census(&inner.prog, false);
+        if inner.n_inputs > 0 {
+            let gather = {
+                let state = match inner.shared.state.lock() {
+                    Ok(g) => g,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                Arc::clone(&state.ctx.prog)
+            };
+            census.add_scaled(&tape_census(&gather, false), 1);
+        }
+        census
+    }
+
     fn gather_bufs(&self) -> GatherBufs {
         let inner = &*self.inner;
         GatherBufs {

@@ -395,6 +395,8 @@ mod subsystem_loader_conformance;
 mod subsystem_mount_build;
 #[path = "subsystem_mount_join_names.rs"]
 mod subsystem_mount_join_names;
+#[path = "tape_census.rs"]
+mod tape_census;
 #[path = "tape_exec.rs"]
 mod tape_exec;
 #[path = "tape_fallback_reporting.rs"]

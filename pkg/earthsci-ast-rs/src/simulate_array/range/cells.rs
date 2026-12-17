@@ -201,6 +201,13 @@ impl CellProgram {
         self.lanes.capacity()
     }
 
+    /// The tape census of one batch of [`Self::eval_cells_into`]: its lane
+    /// program's ([`LaneProgram::tape_census`]). A call evaluates its cells
+    /// [`Self::capacity`] at a time.
+    pub fn tape_census(&self) -> crate::simulate_array::tape::TapeCensus {
+        self.lanes.tape_census()
+    }
+
     /// Buffers for [`Self::eval_cells_into`].
     pub fn new_workspace(&self) -> CellWorkspace {
         let lay = self.lanes.layout();
