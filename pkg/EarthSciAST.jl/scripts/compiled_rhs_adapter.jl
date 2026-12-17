@@ -85,7 +85,7 @@ const ENGINE = flag_value(ARGS, "--engine", "interpreter")
 const ADAPTER_ENV = if ENGINE == "compiled"
     get(ENV, "ESM_COMPILED_RHS_REACTANT_ENV", joinpath(@__DIR__, "compiled_rhs_reactant_env"))
 else
-    joinpath(@__DIR__, "pde_sim_adapter")
+    get(ENV, "ESM_JULIA_CONFORMANCE_ENV", joinpath(@__DIR__, "pde_sim_adapter"))
 end
 activate_adapter_env(ADAPTER_ENV)
 

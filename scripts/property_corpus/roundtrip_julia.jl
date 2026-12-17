@@ -12,7 +12,7 @@ using Pkg
 
 project_root = dirname(dirname(dirname(@__FILE__)))
 julia_pkg = joinpath(project_root, "pkg", "EarthSciAST.jl")
-Pkg.activate(julia_pkg; io = devnull)
+Pkg.activate(get(ENV, "ESM_JULIA_CONFORMANCE_ENV", julia_pkg); io = devnull)
 
 using EarthSciAST
 using JSON3

@@ -42,6 +42,28 @@ class RustWorkflows(unittest.TestCase):
                 self.assertIn("id", build)
                 self.assertIn(f"steps.{build['id']}.outcome == 'success'", save["if"])
 
+    def test_xla_producers_reuse_test_binaries(self):
+        workflow = yaml.safe_load((WORKFLOWS / "xla-backends.yml").read_text())
+        job = workflow["jobs"]["rust-xla"]
+        steps = job["steps"]
+        build = self.step(steps, "Run Rust tests (lib + integration)")
+        compiled = self.step(steps, "compiled_rhs tier — Rust compiled producer")
+        agreement = self.step(steps, "compiler_agreement tier — xla")
+        self.assertIn("--features conformance-adapters,xla --lib --tests", build["run"])
+        self.assertLess(steps.index(build), steps.index(compiled))
+        self.assertLess(steps.index(build), steps.index(agreement))
+        self.assertEqual(
+            job["env"]["ESM_RUST_CONFORMANCE_BIN_DIR"],
+            "${{ github.workspace }}/pkg/earthsci-ast-rs/target/debug",
+        )
+        self.assertEqual(
+            compiled["env"]["EARTHSCI_COMPILED_RHS_ADAPTER_RUST"],
+            "'${{ env.ESM_RUST_CONFORMANCE_BIN_DIR }}/earthsci-compiled-rhs-adapter-rust'",
+        )
+        self.assertEqual(
+            agreement["run"], "./scripts/test-conformance.sh --compiler-agreement-only xla"
+        )
+
     def test_adapter_jobs_share_lockfile_keyed_cargo_downloads(self):
         standard = job_steps("conformance-testing", "standard-conformance-testing")
         formal = job_steps("formal", "lean")
