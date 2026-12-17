@@ -419,8 +419,7 @@ fn the_static_build_checks_float32_subscripts_before_evaluating_observeds() {
             ..Default::default()
         },
     )
-    .err()
-    .expect("a static gather with a rounded index must be refused");
+    .expect_err("a static gather with a rounded index must be refused");
     assert_eq!(err.code(), Some("float32_unsupported"), "{err}");
 }
 
@@ -750,8 +749,7 @@ fn a_key_reaching_an_equality_inside_an_operator_is_refused() {
     use earthsci_ast::{ProblemOptions, esm_problem};
     let doc = operator_key_doc();
     let err = esm_problem(&doc, (0.0, 0.0), ProblemOptions::default())
-        .err()
-        .expect("an inexact key bound to an operator comparison must be refused");
+        .expect_err("an inexact key bound to an operator comparison must be refused");
     assert_eq!(err.code(), Some("key_precision_insufficient"), "{err}");
     assert!(err.to_string().contains("K.sccA"), "{err}");
 }
