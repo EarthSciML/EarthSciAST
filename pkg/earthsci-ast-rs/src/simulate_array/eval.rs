@@ -541,12 +541,16 @@ pub(crate) fn reachable_instances<'a>(
     roots: impl IntoIterator<Item = &'a Expr>,
     ops: &Instances,
 ) -> Result<Vec<std::sync::Arc<crate::operator_refs::CallInstance>>, CompileError> {
-    ops.reachable(roots).map_err(|e| match e {
+    ops.reachable(roots).map_err(instance_compile_error)
+}
+
+pub(super) fn instance_compile_error(error: crate::operator_refs::InstanceError) -> CompileError {
+    match error {
         crate::operator_refs::InstanceError::Unknown(_) => CompileError::UnevaluableOperatorError {
             op: crate::operator_refs::APPLY_OP.to_string(),
         },
         other => CompileError::build_err(other.to_string()),
-    })
+    }
 }
 
 /// The [`is_evaluable_op`] half of [`check_evaluable_all`], applied over the whole

@@ -797,6 +797,9 @@ pub struct ArrayCompiled {
     /// Same-row joins on derivative FAQ nodes split into loop rules. The
     /// loop uses the equality filter, and construction validates the keys.
     rhs_same_row_joins: Vec<crate::types::JoinClause>,
+    /// Unrounded scalar defaults of lowered broadcasts, for join-key validation.
+    /// Empty broadcasts have no value to check.
+    broadcast_defaults: HashMap<String, Option<f64>>,
     /// Number of flat state slots.
     n_states: usize,
     /// External refreshable forcing-array channel (PR-1, ess-14f.7): the live

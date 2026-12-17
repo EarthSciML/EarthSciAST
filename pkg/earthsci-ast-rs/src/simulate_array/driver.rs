@@ -1818,6 +1818,9 @@ impl ArrayCompiled {
         &'a self,
         discrete_forcing: &HashSet<String>,
     ) -> Result<(), SimulateError> {
+        use crate::operator_refs::{CallInstance, reference_node};
+        use std::sync::Arc;
+
         fn rhs_body(r: &RhsRule) -> &Expr {
             match r {
                 RhsRule::Scalar { body, .. }
@@ -1827,19 +1830,36 @@ impl ArrayCompiled {
         }
         fn visit_joins<'e>(
             e: &'e Expr,
+            ops: Option<&Instances>,
+            instances: &mut IndexMap<*const CallInstance, Arc<CallInstance>>,
             visit: &mut impl FnMut(&'e crate::types::JoinClause) -> Result<(), SimulateError>,
         ) -> Result<(), SimulateError> {
             if let Expr::Operator(n) = e {
                 for clause in n.join.iter().flatten() {
                     visit(clause)?;
                 }
-                n.try_for_each_child(&mut |c| visit_joins(c, visit))?;
+                if let Some(ops) = ops
+                    && let Some(reference) = reference_node(n)
+                {
+                    let instance = ops
+                        .instance_of_node(n)
+                        .map_err(eval::instance_compile_error)?;
+                    // A binding is evaluated only where the resolved body reads it.
+                    let reads = instance.reads(ops);
+                    for binding in reads.params.iter().filter_map(|p| reference.binding(p)) {
+                        visit_joins(binding, Some(ops), instances, visit)?;
+                    }
+                    instances.entry(Arc::as_ptr(&instance)).or_insert(instance);
+                } else {
+                    n.try_for_each_child(&mut |c| visit_joins(c, ops, instances, visit))?;
+                }
             }
             Ok(())
         }
         let forcing = self.forcing.borrow();
         let has_providers = !forcing.is_empty() || !discrete_forcing.is_empty();
-        let registry = self.operators.registry();
+        let ops = self.operators.as_ref();
+        let registry = ops.registry();
         let mut observed_deps = None;
         let mut check_keys = |clause: &crate::types::JoinClause| -> Result<(), SimulateError> {
             if let Some(gate) = &clause.on_gate
@@ -1856,8 +1876,11 @@ impl ArrayCompiled {
                         ))
                         .into());
                     }
-                    let fixed = forcing.get(name);
-                    let inline = if fixed.is_none() && self.const_scope.is_const(name) {
+                    let declared = if let Some(values) = forcing.get(name) {
+                        Some(eval::float_declared_key(name, values.iter().copied()))
+                    } else if let Some(scalar) = self.broadcast_defaults.get(name) {
+                        Some(eval::float_declared_key(name, scalar.iter().copied()))
+                    } else if self.const_scope.is_const(name) {
                         // Inline defaults are lowered to const observeds. Check the
                         // declared values before any working-precision rounding.
                         let _precision =
@@ -1867,11 +1890,12 @@ impl ArrayCompiled {
                             .find(|rule| observed_rule_var(rule) == name)
                             .and_then(|rule| registry.const_operand(observed_rule_body(rule)))
                             .and_then(|node| node.value.as_ref()?.array())
+                            .map(|values| eval::float_declared_key(name, values.iter().copied()))
                     } else {
                         None
                     };
-                    if let Some(values) = fixed.or(inline.as_deref()) {
-                        eval::float_declared_key(name, values.iter().copied()).map_err(|err| {
+                    if let Some(result) = declared {
+                        result.map_err(|err| {
                             let code = crate::diagnostic::codes::FLOAT_JOIN_KEY;
                             crate::compile_error::CompileError::coded_build_err(
                                 code,
@@ -1909,8 +1933,10 @@ impl ArrayCompiled {
             .iter()
             .map(observed_rule_body)
             .chain(self.rhs_rules.iter().map(rhs_body));
-        for body in roots.clone() {
-            visit_joins(body, &mut visit)?;
+        let mut instances = IndexMap::new();
+        let runtime_ops = has_providers.then_some(ops);
+        for body in roots {
+            visit_joins(body, runtime_ops, &mut instances, &mut visit)?;
         }
         for rule in &self.rhs_rules {
             if let RhsRule::ArrayLoop {
@@ -1921,7 +1947,7 @@ impl ArrayCompiled {
                     visit(clause)?;
                 }
                 if let Some(filter) = filter {
-                    visit_joins(filter, &mut visit)?;
+                    visit_joins(filter, runtime_ops, &mut instances, &mut visit)?;
                 }
             }
         }
@@ -1933,23 +1959,15 @@ impl ArrayCompiled {
             .iter()
             .chain(&self.init_faqs)
             .map(|(_, rhs)| rhs);
-        for body in initialization.clone() {
-            visit_joins(body, &mut check_keys)?;
+        for body in initialization {
+            visit_joins(body, Some(ops), &mut instances, &mut check_keys)?;
         }
-        if !registry.is_empty() {
-            let filters = self.rhs_rules.iter().filter_map(|rule| match rule {
-                RhsRule::ArrayLoop { filter, .. } => filter.as_deref(),
-                _ => None,
-            });
-            let runtime = has_providers
-                .then_some(roots.chain(filters))
-                .into_iter()
-                .flatten();
-            for instance in
-                eval::reachable_instances(runtime.chain(initialization), &self.operators)?
-            {
-                visit_joins(&instance.body, &mut check_keys)?;
-            }
+        // Each reached instance body is checked once and can add further calls.
+        let mut next = 0;
+        while let Some((_, instance)) = instances.get_index(next) {
+            let instance = Arc::clone(instance);
+            visit_joins(&instance.body, Some(ops), &mut instances, &mut check_keys)?;
+            next += 1;
         }
         if factors.is_empty() {
             return Ok(());
