@@ -779,24 +779,45 @@ func buildReferenceGraph(model map[string]any, modelName string, docIndexSets ma
 		})
 	}
 
-	// The model's declared variable registry. A `join` `on` key column may name a
-	// declared component-local variable — a value-invention bin buffer written by
-	// an earlier equation — one of the three binder classes esm-spec §4.9.5 makes
-	// an `on` column polymorphic over. See joinBinderClass.
-	variables, _ := rawObject(model["variables"])
-
-	// Pass 2 — walk every expression node: assign a stable address, register
-	// aggregate / id-bearing nodes, and add the within-node reference edges
-	// (ranges[*].from, join.on). Builds id -> address for from_faq.
+	// Pass 2 — walk every expression node of the model and of its inline
+	// subsystems (the places collectDocumentNodeIDs searches for a from_faq
+	// producer): assign a stable address, register aggregate / id-bearing
+	// nodes, and add the within-node reference edges (ranges[*].from,
+	// join.on). Builds id -> address for from_faq. A node's outgoing edges
+	// must be in the graph wherever pass 3 can point a derived index set at
+	// it, or a producer that ranges over its own derived set would escape
+	// cycle detection.
+	//
+	// Each component's declared variable registry scopes its own `join` `on`
+	// key columns: a column may name a component-local variable — a
+	// value-invention bin buffer written by an earlier equation — one of the
+	// three binder classes esm-spec §4.9.5 makes an `on` column polymorphic
+	// over. See joinBinderClass.
 	idToAddr := map[string]nodeAddr{}
-	for _, root := range referenceWalkRoots {
-		v, has := model[root]
-		if !has {
-			continue
+	var walkComponent func(component map[string]any, prefix string) error
+	walkComponent = func(component map[string]any, prefix string) error {
+		variables, _ := rawObject(component["variables"])
+		for _, root := range referenceWalkRoots {
+			v, has := component[root]
+			if !has {
+				continue
+			}
+			if err := walkReferences(g, v, prefix+root, modelName, indexSets, variables, idToAddr); err != nil {
+				return err
+			}
 		}
-		if err := walkReferences(g, v, root, modelName, indexSets, variables, idToAddr); err != nil {
-			return nil, err
+		subs, _ := rawObject(component["subsystems"])
+		for _, name := range sortedRawKeys(subs) {
+			if sub, ok := rawObject(subs[name]); ok {
+				if err := walkComponent(sub, prefix+"subsystems/"+name+"/"); err != nil {
+					return err
+				}
+			}
 		}
+		return nil
+	}
+	if err := walkComponent(model, ""); err != nil {
+		return nil, err
 	}
 
 	// Pass 3 — derived index sets resolve their from_faq to a node by id, at
