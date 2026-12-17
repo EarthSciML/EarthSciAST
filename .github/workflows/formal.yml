@@ -337,17 +337,22 @@ jobs:
           ~/.cargo/registry/cache
         key: ${{ runner.os }}-cargo-adapters-${{ hashFiles('pkg/earthsci-ast-rs/Cargo.lock') }}
 
-    - name: Cache Julia differential dependencies
-      uses: actions/cache@v6
+    # The depot includes package images for the checked-out EarthSciAST. An
+    # immutable cache keyed only by Project.toml keeps restoring old images
+    # after a source-only change, even after the new images have been built.
+    - name: Restore Julia differential depot
+      id: julia-diff-cache
+      uses: actions/cache/restore@v6
       with:
-        path: |
+        path: &julia-diff-depot |
           ~/.julia/artifacts
           ~/.julia/packages
           ~/.julia/registries
           ~/.julia/compiled
           ~/.julia/scratchspaces
-        key: ${{ runner.os }}-formal-julia-v2-${{ steps.setup-julia.outputs.julia-version }}-${{ hashFiles('pkg/EarthSciAST.jl/Project.toml', 'pkg/EarthSciAST.jl/scripts/pde_sim_adapter/Project.toml') }}
+        key: ${{ runner.os }}-formal-julia-v2-${{ steps.setup-julia.outputs.julia-version }}-${{ hashFiles('pkg/EarthSciAST.jl/Project.toml', 'pkg/EarthSciAST.jl/scripts/pde_sim_adapter/Project.toml') }}-${{ hashFiles('pkg/EarthSciAST.jl/src/**', 'pkg/EarthSciAST.jl/ext/**', 'pkg/EarthSciAST.jl/data/**') }}
         restore-keys: |
+          ${{ runner.os }}-formal-julia-v2-${{ steps.setup-julia.outputs.julia-version }}-${{ hashFiles('pkg/EarthSciAST.jl/Project.toml', 'pkg/EarthSciAST.jl/scripts/pde_sim_adapter/Project.toml') }}
           ${{ runner.os }}-formal-julia-v2-${{ steps.setup-julia.outputs.julia-version }}-
 
     - name: Install Python differential dependencies
@@ -373,6 +378,13 @@ jobs:
           Pkg.develop(path=abspath("pkg/EarthSciAST.jl"))
           Pkg.precompile()'
         echo "JULIA_PROJECT=$project" >> "$GITHUB_ENV"
+
+    - name: Save Julia differential depot
+      if: github.ref == 'refs/heads/main' && steps.julia-diff-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        path: *julia-diff-depot
+        key: ${{ steps.julia-diff-cache.outputs.cache-primary-key }}
 
     - name: Build Rust differential adapter
       run: |

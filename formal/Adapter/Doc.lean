@@ -296,35 +296,65 @@ def readDoc (path : String) (strictNumbers : Bool := false) : IO Json := do
     | .ok doc => pure doc
     | .error e => throw (IO.userError s!"{path}: {e}")
 
-def main (mode : String) (args : List String) : IO UInt32 := do
-  let [path] := args | IO.eprintln s!"usage: esm-lean {mode} <file>"; return 2
+private def canonFile (path : String) : IO String := do
+  let d ← readDoc path
+  return render (Source.InitMigration.migrateOrKeep (spellRules false d)) ++ "\n"
+
+private def command (mode path : String) : IO (UInt32 × String) := do
   match mode with
-  | "canon" =>
-    let d ← readDoc path
-    IO.println (render (Source.InitMigration.migrateOrKeep (spellRules false d)))
-    return 0
+  | "canon" => return (0, ← canonFile path)
   | "print-md" =>
     let d ← readDoc path
     unless Source.canonDoc d do
-      IO.eprintln s!"{path}: not a document in canonical form (a JSON object)"; return 1
-    IO.print (Source.Md.printMd (Source.InitMigration.migrateOrKeep d))
-    return 0
+      return (1, s!"{path}: not a document in canonical form (a JSON object)")
+    return (0, Source.Md.printMd (Source.InitMigration.migrateOrKeep d))
   | "parse-md" =>
     let text ← IO.FS.readFile path
     match Source.Md.parseMd text with
-    | some d => IO.println (render d); return 0
-    | none => IO.eprintln s!"{path}: not an ESM Markdown document"; return 1
+    | some d => return (0, render d ++ "\n")
+    | none => return (1, s!"{path}: not an ESM Markdown document")
   | "print-typ" =>
     let d ← readDoc path
     unless Source.canonDoc d do
-      IO.eprintln s!"{path}: not a document in canonical form (a JSON object)"; return 1
-    IO.print (Source.Typ.printTyp (Source.InitMigration.migrateOrKeep d))
-    return 0
+      return (1, s!"{path}: not a document in canonical form (a JSON object)")
+    return (0, Source.Typ.printTyp (Source.InitMigration.migrateOrKeep d))
   | "parse-typ" =>
     let text ← IO.FS.readFile path
     match Source.Typ.parseTyp text with
-    | some d => IO.println (render d); return 0
-    | none => IO.eprintln s!"{path}: not an ESM Typst document"; return 1
-  | _ => IO.eprintln s!"unknown mode {mode}"; return 2
+    | some d => return (0, render d ++ "\n")
+    | none => return (1, s!"{path}: not an ESM Typst document")
+  | _ => return (2, s!"unknown mode {mode}")
+
+def main (mode : String) (args : List String) : IO UInt32 := do
+  let [path] := args | IO.eprintln s!"usage: esm-lean {mode} <file>"; return 2
+  let (rc, output) ← command mode path
+  if rc == 0 then IO.print output else IO.eprintln output
+  return rc
+
+/-- Run both document format round trips in one process, using the same commands
+and comparing the same canonical bytes as separate invocations. -/
+def roundTrip (args : List String) : IO UInt32 := do
+  let [source, stem] := args
+    | IO.eprintln "usage: esm-lean doc-round-trip <doc.esm> <output-stem>"; return 2
+  let canon ← canonFile source
+  let canonPath := stem ++ ".canon.json"
+  IO.FS.writeFile canonPath canon
+  let mut failed := false
+  for fmt in ["md", "typ"] do
+    let (rc, printed) ← command s!"print-{fmt}" canonPath
+    if rc != 0 then
+      IO.eprintln s!"print-{fmt}: {printed}"
+      failed := true
+      continue
+    let path := stem ++ "." ++ fmt
+    IO.FS.writeFile path printed
+    let (rc, parsed) ← command s!"parse-{fmt}" path
+    if rc != 0 then
+      IO.eprintln s!"parse-{fmt}: {parsed}"
+      failed := true
+    else if parsed != canon then
+      IO.eprintln s!"round trip {fmt}: read back a different document"
+      failed := true
+  return if failed then 1 else 0
 
 end Adapter.Doc
