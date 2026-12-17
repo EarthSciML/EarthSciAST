@@ -90,8 +90,10 @@ function _apply_mount_lift(component, raw_axes, leaf_sets, host_sets, env, where
         end
     end
 
-    for (path, eq) in equations
-        _mount_lift_equation!(eq, path, shapes, leaf_sets, axes, axis_size, where; refs)
+    task_local_storage(_LIFT_REFS_KEY, refs) do
+        for (path, eq) in equations
+            _mount_lift_equation!(eq, path, shapes, leaf_sets, axes, axis_size, where; refs)
+        end
     end
     if refs !== nothing && !isempty(refs.added)
         ops = lifted["operators"]
@@ -405,6 +407,17 @@ function _lift_substitute(e, substitution)
     e isa AbstractString && return get(substitution, e, e)
     e isa AbstractVector && return Any[_lift_substitute(a, substitution) for a in e]
     e isa AbstractDict || return e
+    if _is_apply_node(e)
+        # A definition that reads a substituted loop by its free name (its
+        # caller's loop, dynamically scoped) is called through a twin that
+        # takes that loop as a parameter, so the substitution reaches it.
+        refs = get(task_local_storage(), _LIFT_REFS_KEY, nothing)
+        name = string(_raw_get(e, "name", ""))
+        if refs !== nothing && haskey(refs.registry, name)
+            dyn = sort!(collect(intersect(_lift_free_names(refs, name), keys(substitution))))
+            isempty(dyn) || (e = _lift_close_reference(refs, e, name, dyn))
+        end
+    end
     out = copy(e)
     if _is_apply_node(e)
         b = _raw_get(e, "bindings", nothing)
@@ -699,6 +712,78 @@ struct _LiftRefs
     twins::Dict{Any, Any}
     nlift::Int
     where::String
+    free::Dict{String, Set{String}}
+end
+_LiftRefs(registry, added, twins, nlift, where) = _LiftRefs(registry, added, twins, nlift, where, Dict{String, Set{String}}())
+
+const _LIFT_REFS_KEY = :earthsciast_mount_lift_refs
+
+# The names the body of `name` reads from its caller: neither a parameter nor
+# bound in the body, including those the definitions it calls read and it
+# does not bind.
+function _lift_free_names(refs::_LiftRefs, name::String)
+    cached = get(refs.free, name, nothing)
+    cached === nothing || return cached
+    refs.free[name] = Set{String}()     # the definition graph is acyclic (§9.7.3)
+    decl = refs.registry[name]
+    out = Set{String}()
+    function walk(e, bound)
+        if e isa AbstractString
+            e in bound || push!(out, e)
+        elseif e isa AbstractVector
+            foreach(a -> walk(a, bound), e)
+        elseif e isa AbstractDict
+            if _is_apply_node(e)
+                foreach(v -> walk(v, bound), values(_raw_get(e, "bindings", OrderedDict())))
+                m = string(_raw_get(e, "name", ""))
+                if haskey(refs.registry, m)
+                    for f in _lift_free_names(refs, m)
+                        f in bound || push!(out, f)
+                    end
+                end
+                return
+            end
+            inner = _lift_bound(e, bound)
+            for k in (_MOUNT_LIFT_VALUE_KEYS..., "values")
+                haskey(e, k) && walk(e[k], inner)
+            end
+        end
+        return
+    end
+    walk(_raw_get(decl, "body", nothing), Set{String}(_lift_params(decl)))
+    refs.free[name] = out
+    return out
+end
+
+# A call of `name` that passes the caller names `dyn` explicitly: a twin whose
+# parameters are `name`'s followed by `dyn`, its body `name`'s with every call
+# in it that reads one of them closed the same way.
+function _lift_close_reference(refs::_LiftRefs, node, name::String, dyn::Vector{String})
+    key = (:close, name, dyn)
+    cname = get(refs.twins, key, nothing)
+    if cname === nothing
+        decl = refs.registry[name]
+        body = _lift_substitute(_raw_get(decl, "body", nothing), Dict{String, Any}(d => d for d in dyn))
+        base = name * "__close"
+        cname = base
+        n = 1
+        while haskey(refs.registry, cname) || haskey(refs.added, cname)
+            n += 1
+            cname = base * string(n)
+        end
+        closed = OrderedDict{String, Any}("params" => Any[_lift_params(decl)..., dyn...], "body" => body)
+        refs.registry[cname] = closed
+        refs.added[cname] = closed
+        refs.twins[key] = cname
+    end
+    out = copy(node)
+    out["name"] = cname
+    b = OrderedDict{String, Any}(string(k) => v for (k, v) in pairs(_raw_get(node, "bindings", OrderedDict())))
+    for d in dyn
+        b[d] = d
+    end
+    out["bindings"] = b
+    return out
 end
 
 _lift_params(decl) = String[string(p) for p in _raw_get(decl, "params", Any[])]

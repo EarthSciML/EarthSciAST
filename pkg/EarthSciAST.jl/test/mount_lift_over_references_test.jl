@@ -80,6 +80,30 @@ const _LIFTREF_COLUMN = Dict{String, Any}(
                         )
                     )
                 ),
+                # Reads its caller's loop `kn` by free name (dynamic scope).
+                "above" => Dict(
+                    "params" => ["f"],
+                    "body" => Dict("op" => "index", "args" => ["f", Dict("op" => "min", "args" => ["kn", "NLEV"])])
+                ),
+                "spacing" => Dict(
+                    "params" => ["zc"],
+                    "body" => Dict(
+                        "op" => "makearray", "args" => [],
+                        "regions" => [[[1, 1]], [[2, "NLEV"]]],
+                        "values" => [
+                            0.0,
+                            Dict(
+                                "op" => "faq", "args" => [], "output_idx" => ["kn"], "ranges" => Dict("kn" => [2, "NLEV"]),
+                                "expr" => Dict(
+                                    "op" => "-", "args" => [
+                                        Dict("op" => "apply_operator", "args" => [], "name" => "above", "bindings" => Dict("f" => "zc")),
+                                        Dict("op" => "index", "args" => ["zc", Dict("op" => "-", "args" => ["kn", 1])]),
+                                    ]
+                                )
+                            ),
+                        ]
+                    )
+                ),
                 "arrive" => Dict(
                     "params" => ["W", "m"],
                     "body" => Dict(
@@ -104,6 +128,7 @@ const _LIFTREF_COLUMN = Dict{String, Any}(
                 "tq" => Dict("type" => "unknown", "units" => "1", "shape" => ["lev"]),
                 "v" => Dict("type" => "unknown", "units" => "1", "shape" => ["lev"]),
                 "h" => Dict("type" => "unknown", "units" => "1", "shape" => ["lev"]),
+                "sp" => Dict("type" => "unknown", "units" => "1", "shape" => ["lev"]),
             ),
             "equations" => [
                 Dict(
@@ -122,6 +147,11 @@ const _LIFTREF_COLUMN = Dict{String, Any}(
                     "lhs" => "v", "rhs" => Dict(
                         "op" => "faq", "args" => [], "output_idx" => ["k"], "ranges" => Dict("k" => Dict("from" => "lev")),
                         "expr" => Dict("op" => "apply_operator", "args" => [], "name" => "arrive", "bindings" => Dict("W" => "W", "m" => "k"))
+                    )
+                ),
+                Dict(
+                    "lhs" => "sp", "rhs" => Dict(
+                        "op" => "*", "args" => [2.0, Dict("op" => "apply_operator", "args" => [], "name" => "spacing", "bindings" => Dict("zc" => "q"))]
                     )
                 ),
                 # §9.6.11: applied elementwise.
@@ -149,11 +179,13 @@ function _liftref_host(column_file)
                     "St" => Dict("type" => "unknown", "units" => "1", "shape" => ["x", "lev"], "default" => 0.0),
                     "Sv" => Dict("type" => "unknown", "units" => "1", "shape" => ["x", "lev"], "default" => 0.0),
                     "Sh" => Dict("type" => "unknown", "units" => "1", "shape" => ["x", "lev"], "default" => 0.0),
+                    "Ss" => Dict("type" => "unknown", "units" => "1", "shape" => ["x", "lev"], "default" => 0.0),
                 ),
                 "equations" => [
                     Dict("lhs" => Dict("op" => "D", "args" => ["St"], "wrt" => "t"), "rhs" => "Col.tq"),
                     Dict("lhs" => Dict("op" => "D", "args" => ["Sv"], "wrt" => "t"), "rhs" => "Col.v"),
                     Dict("lhs" => Dict("op" => "D", "args" => ["Sh"], "wrt" => "t"), "rhs" => "Col.h"),
+                    Dict("lhs" => Dict("op" => "D", "args" => ["Ss"], "wrt" => "t"), "rhs" => "Col.sp"),
                 ],
             ),
         ),
@@ -194,6 +226,10 @@ _liftref_calls(x) = x isa AbstractDict ? (get(x, "op", nothing) == "apply_operat
         @test haskey(ops, "arrive__lift")
         @test haskey(ops, "fall__liftcol")
         @test !any(k -> startswith(k, "face__"), keys(ops))
+        # `above` reads `spacing`'s loop `kn` by its free name: its call in
+        # `spacing`'s twin passes the loop explicitly.
+        @test haskey(ops, "spacing__lift")
+        @test any(k -> startswith(k, "above__close"), keys(ops))
         eqs = Dict(string(eq["lhs"]) => eq["rhs"] for eq in col["equations"] if eq["lhs"] isa AbstractString)
         @test _liftref_calls(eqs["tq"]) == 1
         @test _liftref_calls(eqs["v"]) == 1
@@ -207,7 +243,7 @@ _liftref_calls(x) = x isa AbstractDict ? (get(x, "op", nothing) == "apply_operat
             @testset "$compiler" begin
                 a = _liftref_rates(kept, compiler)
                 b = _liftref_rates(expanded, compiler)
-                @test length(a) == 18
+                @test length(a) == 24
                 @test all(isfinite, a)
                 @test a == b
             end
