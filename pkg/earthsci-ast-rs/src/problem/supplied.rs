@@ -153,7 +153,7 @@ pub(super) fn refuse_missing_initial_values(
 /// The nested [`crate::types::InlineValue`] an array denotes, row-major — the
 /// spelling a shaped parameter's inline `default` takes (esm-spec §6.3).
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn inline_value_of(a: &ArrayD<f64>) -> crate::types::InlineValue {
+fn inline_value_of(a: &ArrayD<f64>, prec: precision::Precision) -> crate::types::InlineValue {
     use crate::types::InlineValue;
     fn nest(shape: &[usize], values: &[f64]) -> InlineValue {
         let Some((&axis, rest)) = shape.split_first() else {
@@ -166,7 +166,7 @@ pub(super) fn inline_value_of(a: &ArrayD<f64>) -> crate::types::InlineValue {
                 .collect(),
         )
     }
-    let values: Vec<f64> = a.iter().copied().collect();
+    let values: Vec<f64> = a.iter().map(|&x| prec.round(x)).collect();
     if a.ndim() == 0 {
         return InlineValue::Scalar(values[0]);
     }
@@ -178,7 +178,7 @@ pub(super) fn inline_value_of(a: &ArrayD<f64>) -> crate::types::InlineValue {
 /// `const_arrays` and `providers`.
 #[derive(Default)]
 pub(super) struct SuppliedData {
-    /// Each `const_arrays` entry whose key names a shaped parameter of the
+    /// Each raw `const_arrays` entry whose key names a shaped parameter of the
     /// document, as `Model.param` or as the bare `param`.
     #[cfg(not(target_arch = "wasm32"))]
     arrays: HashMap<String, ArrayD<f64>>,
@@ -233,6 +233,12 @@ impl SuppliedData {
                         }
                     }
                 }
+                for (key, array) in &mut opts.const_arrays {
+                    let prec = precision::of_variable(key);
+                    if prec.is_f32() {
+                        array.mapv_inplace(|x| prec.round(x));
+                    }
+                }
             }
             // The providers the build pipeline will consume.
             if pipeline_takes_providers(opts) {
@@ -256,13 +262,15 @@ impl SuppliedData {
     /// the parameter's inline `default`, or, for a parameter fed from outside,
     /// a constant snapshot in the forcing buffer (served by
     /// [`Self::refuse_missing_array`]). Answers whether it changed a
-    /// declaration of `file`.
+    /// declaration of `file`. `raw_defaults` records the inline bindings by
+    /// fully scoped name for the fallback's key check.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn bind_arrays(
-        &self,
+    pub(super) fn bind_arrays<'a>(
+        &'a self,
         file: &mut EsmFile,
         p: &HashMap<String, f64>,
         selected: Option<&str>,
+        mut raw_defaults: Option<&mut HashMap<String, &'a ArrayD<f64>>>,
     ) -> bool {
         let mut bound = false;
         if self.arrays.is_empty() {
@@ -291,26 +299,32 @@ impl SuppliedData {
                     continue;
                 }
                 let qualified = format!("{mname}.{v}");
-                let arr = self.arrays.get(&qualified).or_else(|| {
+                let arr = self.arrays.get_key_value(&qualified).or_else(|| {
                     if owners.get(v) == Some(&1) {
-                        self.arrays.get(v)
+                        self.arrays.get_key_value(v)
                     } else {
                         None
                     }
                 });
-                let Some(arr) = arr else { continue };
+                let Some((key, arr)) = arr else { continue };
                 if p.contains_key(&qualified) || p.contains_key(v) {
                     continue;
                 }
+                let prec = precision::of_variable(key);
                 if is_externally_fed(var) {
                     if !names_key(&self.provider_keys, &qualified) {
-                        self.forcing_arrays
-                            .borrow_mut()
-                            .insert(qualified, arr.clone());
+                        let mut arr = arr.clone();
+                        if prec.is_f32() {
+                            arr.mapv_inplace(|x| prec.round(x));
+                        }
+                        self.forcing_arrays.borrow_mut().insert(qualified, arr);
                     }
                     continue;
                 }
-                var.default = Some(inline_value_of(arr));
+                var.default = Some(inline_value_of(arr, prec));
+                if let Some(defaults) = raw_defaults.as_deref_mut() {
+                    defaults.insert(qualified, arr);
+                }
                 bound = true;
             }
         }

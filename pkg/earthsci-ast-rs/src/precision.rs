@@ -844,8 +844,8 @@ pub fn check_subscript_ranges(
     check_subscript_ranges_with_instances(equations, index_sets, None)
 }
 
-pub(crate) fn check_subscript_ranges_with_instances(
-    equations: &[crate::types::Equation],
+pub(crate) fn check_subscript_ranges_with_instances<'a>(
+    equations: impl IntoIterator<Item = &'a crate::types::Equation>,
     index_sets: &HashMap<String, crate::types::IndexSet>,
     ops: Option<&Instances>,
 ) -> Result<(), CompileError> {
@@ -940,6 +940,19 @@ impl SubscriptRanges<'_> {
         }
         let outer = loops.len();
         for (sym, spec) in node.ranges.iter().flatten() {
+            // A resolved empty interval leaves no tuple at which to evaluate
+            // the FAQ. The literal singleton output index always has size one.
+            if matches!(spec, crate::types::RangeSpec::Interval([lo, hi]) if lo > hi)
+                && crate::faq::is_faq_op(&node.op)
+                && !(sym == "1"
+                    && node
+                        .output_idx
+                        .as_ref()
+                        .is_some_and(|out| out.contains(sym)))
+            {
+                loops.truncate(outer);
+                return None;
+            }
             loops.push((sym.as_str(), self.loop_range(spec)));
         }
         let mut found = None;

@@ -1576,8 +1576,13 @@ fn build_problem(
         // A binary32 key whose values binary32 cannot hold is refused before
         // anything rounds it (esm-spec §11.3.3 P8): narrowing would merge
         // distinct keys silently. Checked here, on the raw host values.
-        let (keys, isolated) =
-            refuse_insufficient_keys(&opts, owned_file.as_ref(), owned_json.as_ref(), None)?;
+        let (keys, isolated) = refuse_insufficient_keys(
+            &opts,
+            owned_file.as_ref(),
+            owned_json.as_ref(),
+            None,
+            &HashMap::new(),
+        )?;
         isolated_raw_params = isolated.then(|| opts.p.clone());
         _key_columns_guard = Some(precision::enter_key_columns(keys));
         for (k, v) in opts.p.iter_mut() {
@@ -1585,15 +1590,6 @@ fn build_problem(
         }
         for (k, v) in opts.u0.iter_mut() {
             *v = precision::of_variable(k).round(*v);
-        }
-        // `const_arrays` is a host-side build-pipeline input and does not
-        // exist on wasm32, where `ProblemOptions` carries no build half.
-        #[cfg(not(target_arch = "wasm32"))]
-        for (k, a) in opts.const_arrays.iter_mut() {
-            let kp = precision::of_variable(k);
-            if kp.is_f32() {
-                a.mapv_inplace(|x| kp.round(x));
-            }
         }
     }
 
@@ -1862,9 +1858,18 @@ fn build_problem(
     // `default`, which the array compile lowers. The build pipeline above only
     // evaluates the observed graph; without this the compiled right-hand side
     // never saw the array and ran on the declared default instead.
+    #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
+    let mut raw_array_defaults = HashMap::new();
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(f) = owned_file.as_mut()
-        && supplied.bind_arrays(f, &opts.p, model_name.as_deref())
+        && supplied.bind_arrays(
+            f,
+            &opts.p,
+            model_name.as_deref(),
+            isolated_raw_params
+                .is_some()
+                .then_some(&mut raw_array_defaults),
+        )
     {
         pipeline_flat = None;
     }
@@ -1982,7 +1987,13 @@ fn build_problem(
         if let Some(raw_params) = isolated_raw_params.as_ref()
             && pipeline_flat.is_none()
         {
-            refuse_insufficient_keys(&opts, owned_file.as_ref(), None, Some(raw_params))?;
+            refuse_insufficient_keys(
+                &opts,
+                owned_file.as_ref(),
+                None,
+                Some(raw_params),
+                &raw_array_defaults,
+            )?;
         }
         let t0 = opts.sample_time.unwrap_or(tspan.0);
         let (fields, rows, eval_error) = static_observed_fields(
@@ -2157,7 +2168,7 @@ fn build_problem(
 /// is rounded on ingress.
 ///
 /// Runs on the raw host values. The whole-document fallback supplies
-/// `fallback_params` from before ingress rounded the parameter overrides.
+/// raw parameter overrides and the raw arrays bound as inline defaults.
 /// A raw-JSON input is loaded here for the walk. The load stage reports any
 /// input that does not load.
 fn refuse_insufficient_keys(
@@ -2165,6 +2176,7 @@ fn refuse_insufficient_keys(
     file: Option<&EsmFile>,
     raw: Option<&JsonValue>,
     fallback_params: Option<&HashMap<String, f64>>,
+    raw_array_defaults: &HashMap<String, &ArrayD<f64>>,
 ) -> Result<(HashSet<String>, bool), SimulateError> {
     let loaded;
     let file = match (file, raw) {
@@ -2189,13 +2201,16 @@ fn refuse_insufficient_keys(
         if let Some(v) = params.get(key) {
             return Some(vec![*v]);
         }
+        if let Some(a) = raw_array_defaults.get(key) {
+            return Some(a.iter().copied().collect());
+        }
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(a) = opts.const_arrays.get(key) {
             return Some(a.iter().copied().collect());
         }
         None
     };
-    let host_keys = params.keys();
+    let host_keys = params.keys().chain(raw_array_defaults.keys());
     #[cfg(not(target_arch = "wasm32"))]
     let host_keys = host_keys.chain(opts.const_arrays.keys());
     // Preparation can evaluate one model in isolation. When the right-hand

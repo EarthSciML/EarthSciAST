@@ -468,11 +468,9 @@ fn the_static_build_checks_gathers_where_an_operator_reads_them() {
     }
 }
 
-#[test]
-fn operator_gathers_are_checked_over_materialized_derived_ranges() {
-    use earthsci_ast::{Compiler, ProblemOptions, esm_problem, observed_field};
+fn derived_gather_doc() -> serde_json::Value {
     use serde_json::json;
-    let mut doc = json!({
+    json!({
         "esm": "2.6.0", "metadata": {"name": "DerivedGather"},
         "domain": {"element_type": "Float32"},
         "index_sets": {
@@ -502,34 +500,101 @@ fn operator_gathers_are_checked_over_materialized_derived_ranges() {
                 }}
             ]
         }}
-    });
-    let build = |doc: &serde_json::Value| {
-        esm_problem(
-            doc,
-            (0.0, 0.0),
-            ProblemOptions {
-                compiler: Some(Compiler::Interpreter),
-                build_pipeline: false,
-                ..Default::default()
-            },
-        )
-    };
-    let prob = build(&doc).expect("the exact gather can read both derived members");
-    let total = observed_field(&prob, "M.total").unwrap();
-    assert_eq!(total.as_slice().unwrap(), [70.0]);
+    })
+}
 
-    doc["models"]["M"]["operators"]["read"]["body"]["args"][1] = json!({
+fn build_derived_gather(
+    doc: &serde_json::Value,
+) -> Result<earthsci_ast::EsmProblem, earthsci_ast::SimulateError> {
+    earthsci_ast::esm_problem(
+        doc,
+        (0.0, 0.0),
+        earthsci_ast::ProblemOptions {
+            compiler: Some(earthsci_ast::Compiler::Interpreter),
+            ..Default::default()
+        },
+    )
+}
+
+fn rounded_gather_subscript() -> serde_json::Value {
+    serde_json::json!({
         "op": "-", "args": [
             {"op": "+", "args": [{"op": "+", "args": ["i", 2]}, 16777216]}, 16777216
         ]
-    });
-    let err = build(&doc).expect_err("binary32 can round cell 3 to cell 4");
+    })
+}
+
+#[test]
+fn operator_gathers_are_checked_over_materialized_derived_ranges() {
+    use earthsci_ast::observed_field;
+    use serde_json::json;
+    let mut doc = derived_gather_doc();
+    let prob = build_derived_gather(&doc).expect("the exact gather can read both derived members");
+    let total = observed_field(&prob, "M.total").unwrap();
+    assert_eq!(total.as_slice().unwrap(), [70.0]);
+
+    doc["models"]["M"]["operators"]["read"]["body"]["args"][1] = rounded_gather_subscript();
+    let err = build_derived_gather(&doc).expect_err("binary32 can round cell 3 to cell 4");
     assert_eq!(err.code(), Some("float32_unsupported"), "{err}");
 
     doc["models"]["M"]["equations"][0]["rhs"]["filter"] = json!({"op": "false", "args": []});
-    let prob = build(&doc).expect("an empty derived range performs no gather");
+    let prob = build_derived_gather(&doc).expect("an empty derived range performs no gather");
     let total = observed_field(&prob, "M.total").unwrap();
     assert_eq!(total.as_slice().unwrap(), [0.0]);
+}
+
+#[test]
+fn an_empty_derived_range_makes_the_entire_reduction_unreachable() {
+    use earthsci_ast::observed_field;
+    use serde_json::json;
+    let mut doc = derived_gather_doc();
+    doc["index_sets"]["other_members"] = json!({"kind": "derived", "from_faq": "other_set"});
+    let model = &mut doc["models"]["M"];
+    model["operators"]["read"]["body"]["args"][1] = rounded_gather_subscript();
+    model["variables"]["other"] = json!({"type": "unknown", "shape": ["other_members"]});
+    let mut producer = model["equations"][0].clone();
+    producer["lhs"]["args"][0] = json!("other");
+    producer["rhs"]["id"] = json!("other_set");
+    producer["rhs"]["filter"] = json!({"op": "false", "args": []});
+    model["equations"][1]["rhs"]["ranges"]["k"] = json!({"from": "other_members"});
+    model["equations"].as_array_mut().unwrap().push(producer);
+
+    let prob = build_derived_gather(&doc).expect("the Cartesian product is empty");
+    let total = observed_field(&prob, "M.total").unwrap();
+    assert_eq!(total.as_slice().unwrap(), [0.0]);
+
+    doc["models"]["M"]["equations"][2]["rhs"]["filter"] = json!({"op": "true", "args": []});
+    let err = build_derived_gather(&doc).expect_err("a nonempty product reaches the gather");
+    assert_eq!(err.code(), Some("float32_unsupported"), "{err}");
+}
+
+#[test]
+fn solved_initialization_checks_gathers_over_materialized_derived_ranges() {
+    use earthsci_ast::initial_state;
+    use serde_json::json;
+    let mut doc = derived_gather_doc();
+    let model = &mut doc["models"]["M"];
+    model["variables"]["offset"] = json!({"type": "unknown", "default": 0});
+    let sum = model["equations"][1]["rhs"].take();
+    model["equations"].as_array_mut().unwrap().extend([
+        json!({"lhs": {"op": "D", "args": ["total"], "wrt": "t"}, "rhs": 0}),
+        json!({"lhs": {"op": "D", "args": ["offset"], "wrt": "t"}, "rhs": 0}),
+    ]);
+    model["equations"][1] = json!({
+        "lhs": {"op": "ic", "args": ["total"]},
+        "rhs": {"op": "+", "args": [{"op": "ic", "args": ["offset"]}, sum]}
+    });
+    let prob = build_derived_gather(&doc).expect("the exact gather can seed the state");
+    let slot = prob
+        .state_variable_names()
+        .iter()
+        .position(|name| name == "M.total")
+        .unwrap();
+    assert_eq!(initial_state(&prob).unwrap()[slot], 70.0);
+
+    doc["models"]["M"]["operators"]["read"]["body"]["args"][1] = rounded_gather_subscript();
+    let err = build_derived_gather(&doc).expect_err("the initializer can read the wrong cell");
+    assert_eq!(err.code(), Some("float32_unsupported"), "{err}");
 }
 
 /// A key that reaches `==` only through arithmetic, `(sccA + 0) == sccB`, is
@@ -655,6 +720,57 @@ fn the_whole_document_fallback_checks_the_raw_parameter_override() {
         message.contains("A.code") && message.contains("2265007010"),
         "{message}"
     );
+}
+
+#[test]
+fn the_whole_document_fallback_checks_the_raw_array_it_reads() {
+    use earthsci_ast::{ProblemOptions, esm_problem, observed_field};
+    use ndarray::arr1;
+    use serde_json::json;
+    let doc = json!({
+        "esm": "2.0.0", "metadata": {"name": "FallbackArrayKey"},
+        "domain": {"element_type": "Float32"},
+        "index_sets": {"rows": {"kind": "interval", "size": 1}},
+        "models": {
+            "A": {"variables": {"codes": {
+                "type": "parameter", "shape": ["rows"], "default": [0]
+            }}, "equations": []},
+            "B": {
+                "variables": {"codes": {"type": "parameter", "shape": ["rows"], "default": [0]},
+                              "matches": {"type": "unknown"}},
+                "equations": [{"lhs": "matches", "rhs": {
+                    "op": "ifelse", "args": [{"op": "==", "args": [
+                        {"op": "index", "args": ["A.codes", 1]}, 2265007104_i64
+                    ]}, 1, 0]
+                }}]
+            }
+        }
+    });
+    let build = |key: &str, code| {
+        esm_problem(
+            &doc,
+            (0.0, 0.0),
+            ProblemOptions {
+                model_name: Some("A".into()),
+                build_pipeline: true,
+                const_arrays: [(key.into(), arr1(&[code]).into_dyn())].into(),
+                ..Default::default()
+            },
+        )
+    };
+    for key in ["A.codes", "codes"] {
+        let prob = build(key, 2_265_007_104.0).expect("the exact key is valid");
+        let matches = observed_field(&prob, "B.matches").unwrap();
+        assert_eq!(matches.as_slice().unwrap(), [1.0]);
+
+        let err = build(key, 2_265_007_010.0).expect_err("the bound array holds an inexact key");
+        assert_eq!(err.code(), Some("key_precision_insufficient"), "{err}");
+        let message = err.to_string();
+        assert!(
+            message.contains("A.codes") && message.contains("2265007010"),
+            "{message}"
+        );
+    }
 }
 
 /// Key columns are matched by fully scoped name (esm-spec §11.3.3 P8). `K.scc`

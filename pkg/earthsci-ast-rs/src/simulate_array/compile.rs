@@ -1336,7 +1336,10 @@ fn resolve_for_compile(
     // the pre-invention check could not see, including inside operators.
     if derived.extents.values().any(|&extent| extent > 0) {
         crate::precision::check_subscript_ranges_with_instances(
-            &model.equations,
+            model
+                .equations
+                .iter()
+                .chain(model.initialization_equations.iter().flatten()),
             &index_sets,
             Some(&ops),
         )?;
