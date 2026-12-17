@@ -58,7 +58,7 @@ function _apply_mount_lift(component, raw_axes, leaf_sets, host_sets, env, where
     lifted = _to_ordered(component)::OrderedDict{String, Any}
     _, equations = _mount_lift_shapes(lifted)
     registry = _component_templates(lifted)
-    refs = isempty(registry) ? nothing : _LiftRefs(registry, OrderedDict{String, Any}(), Dict{Any, Any}(), length(axes), where)
+    refs = isempty(registry) ? nothing : _LiftRefs(registry, OrderedDict{String, Any}(), Dict{Any, Any}(), length(axes), where, axes)
     sizes = Dict{String, Any}()
     axis_size(axis) = get!(() -> _mount_lift_axis_size(host_sets, axis, env), sizes, axis)
 
@@ -239,15 +239,16 @@ struct _MountLiftCell
     refs::Any                   # `_LiftRefs`, or nothing: references are then refused
     params::Set{String}         # inside a lifted twin's body: its array parameters read at the cell
     value_params::Set{String}   # scalar formals are distinct from caller loops
+    ctx::Any                    # inside a lifted twin's body: its `_LiftBodyCtx`; nothing in an equation
 end
 
 function _mount_lift_cell(
         shapes, path, lift_loops, own_loops, own_axes, where, index_sets, output_faq = nothing;
-        refs = nothing, params = Set{String}(), value_params = Set{String}()
+        refs = nothing, params = Set{String}(), value_params = Set{String}(), ctx = nothing
     )
     return _MountLiftCell(
         shapes, path, lift_loops, own_loops, Dict{String, String}(zip(own_axes, own_loops)),
-        where, index_sets, output_faq, refs, params, value_params
+        where, index_sets, output_faq, refs, params, value_params, ctx
     )
 end
 
@@ -259,6 +260,9 @@ function _lift_var(cell, name, bound)
 end
 
 function _lift_gather(cell, name, key)
+    # A per-column scalar parameter of an all-columns twin, passed as an array
+    # over the lift axes (`_lift_all_node`).
+    cell.ctx !== nothing && key in cell.ctx.colparams && return _lift_index(name, cell.lift_loops)
     key in cell.params && _mount_lift_fail(cell.where, "cannot read the array parameter '$name' elementwise in a lifted definition")
     indices = copy(cell.lift_loops)
     for axis in cell.shapes[key]
@@ -320,6 +324,20 @@ function _lift_expr_node(cell, node, bound, memo)
         isempty(args) && return node
         base = first(args)
         indices = Any[_lift_at_cell(cell, i, bound, memo) for i in @view(args[2:end])]
+        if _is_apply_node(base) && cell.refs !== nothing && cell.ctx !== nothing
+            # An element of an array-valued reference inside a twin's body: a
+            # column whose arguments do not depend on the reading element is
+            # a parameter of the twin, bound by its caller to the reference
+            # lifted over every column (`_lift_reference_all`), so it is
+            # evaluated once per right-hand side rather than once per element
+            # that reads it.
+            hv = _lift_reference_all(cell, base, bound, memo)
+            if hv !== nothing
+                out = copy(node)
+                out["args"] = Any[hv, cell.lift_loops..., indices...]
+                return out
+            end
+        end
         if _is_apply_node(base) && cell.refs !== nothing
             # Retain the call if it can return the cell's column. Otherwise
             # read the expansion with the same rules as an authored base.
@@ -335,6 +353,14 @@ function _lift_expr_node(cell, node, bound, memo)
             indices = vcat(cell.lift_loops, indices)
         elseif _lift_reads_component(cell, base, bound)
             if _lift_op(base) == "faq" && !isempty(indices) && length(_lift_output_slots(base)) == length(indices)
+                # An array written in a twin's body and read by element: the
+                # same, when it does not depend on the reading element.
+                hv = cell.ctx === nothing ? nothing : _lift_anon_array(cell, base, bound, memo)
+                if hv !== nothing
+                    out = copy(node)
+                    out["args"] = Any[hv, cell.lift_loops..., indices...]
+                    return out
+                end
                 base = _lift_indexed_faq(cell, base, bound)
             else
                 _mount_lift_fail(cell.where, "cannot read an `index` into a component expression per cell")
@@ -626,7 +652,7 @@ function _lift_whole_makearray(cell, node, own_axes, lifted_ranges, axis_size, u
                 _mount_lift_fail(cell.where, "whole `makearray` region FAQ must have one output loop per result axis")
             region_cell = _mount_lift_cell(
                 cell.shapes, cell.path, cell.lift_loops, outputs, own_axes, cell.where, cell.index_sets, filling;
-                refs = cell.refs, params = cell.params
+                refs = cell.refs, params = cell.params, ctx = cell.ctx
             )
             return _lift_prepend_faq(region_cell, filling, lifted_ranges)
         end
@@ -634,7 +660,7 @@ function _lift_whole_makearray(cell, node, own_axes, lifted_ranges, axis_size, u
             _mount_lift_fail(cell.where, "a scalar `makearray` region value requires a single cell along each original axis")
         scalar_cell = _mount_lift_cell(
             cell.shapes, cell.path, cell.lift_loops, String[], String[], cell.where, cell.index_sets;
-            refs = cell.refs, params = cell.params
+            refs = cell.refs, params = cell.params, ctx = cell.ctx
         )
         ranges = merge(lifted_ranges, OrderedDict{String, Any}(zip(cell.own_loops, region)))
         return _lift_faq(
@@ -743,8 +769,28 @@ struct _LiftRefs
     nlift::Int
     where::String
     free::Dict{String, Set{String}}
+    axes::Vector{String}                 # the lift axes, in order
+    hoisted::Dict{String, Vector{Any}}   # twin => its column parameters (`_LiftBodyCtx.items`)
+    twinq::Dict{String, Vector{String}}  # twin => the names its body reads the lift coordinates by
+    anon::IdDict{Any, String}            # an array written in a body => its definition ("" if none)
 end
-_LiftRefs(registry, added, twins, nlift, where) = _LiftRefs(registry, added, twins, nlift, where, Dict{String, Set{String}}())
+_LiftRefs(registry, added, twins, nlift, where, axes = String[]) = _LiftRefs(
+    registry, added, twins, nlift, where, Dict{String, Set{String}}(), collect(String, axes),
+    Dict{String, Vector{Any}}(), Dict{String, Vector{String}}(), IdDict{Any, String}()
+)
+
+# The body of a twin being lifted: its parameters, those of them that are
+# scalars (`scalars`) and those that are per-column scalars passed as arrays
+# over the lift axes (`colparams`), and the column parameters it gains
+# (`items`, each `(parameter, definition, bindings)`, the bindings lifted at
+# the body's cell, in its parameters' names).
+struct _LiftBodyCtx
+    params::Set{String}
+    scalars::Set{String}
+    colparams::Set{String}
+    items::Vector{Any}
+    used::Set{String}
+end
 
 const _LIFT_REFS_KEY = :earthsciast_mount_lift_refs
 
@@ -975,9 +1021,11 @@ function _lift_reference_call(cell, node, bound, memo, whole::Bool = false)
         qs = _fresh_loops(used, refs.nlift)
         union!(used, qs)
         es = _fresh_loops(used, length(own_axes))
+        bbound = Set{String}(setdiff(params, lifted_arr))
+        bctx = _LiftBodyCtx(Set{String}(params), bbound, Set{String}(), Any[], union(used, es))
         bcell = _mount_lift_cell(
             cell.shapes, cell.path, qs, es, own_axes, cell.where, cell.index_sets;
-            refs, params = Set{String}(lifted_arr), value_params = Set{String}(setdiff(params, lifted_arr))
+            refs, params = Set{String}(lifted_arr), value_params = Set{String}(setdiff(params, lifted_arr)), ctx = bctx
         )
         newbody = whole ? _lift_whole_body(bcell, body, Set{String}()) : _lift_at_cell(bcell, body)
         base = name * (whole ? "__liftcol" : "__lift")
@@ -987,7 +1035,15 @@ function _lift_reference_call(cell, node, bound, memo, whole::Bool = false)
             n += 1
             tname = base * string(n)
         end
-        refs.added[tname] = OrderedDict{String, Any}("params" => Any[params..., qs..., es...], "body" => newbody)
+        # A parameter the lifted body no longer reads (an array read only
+        # through a column parameter) is dropped, so no caller passes it.
+        kept = _lift_drop_unread!(newbody, params)
+        refs.added[tname] = OrderedDict{String, Any}(
+            "params" => Any[kept..., qs..., es..., (first(it) for it in bctx.items)...],
+            "body" => newbody
+        )
+        refs.hoisted[tname] = bctx.items
+        refs.twinq[tname] = qs
         refs.twins[key] = (tname, qs, es)
     end
     for (q, l) in zip(qs, cell.lift_loops)
@@ -996,5 +1052,323 @@ function _lift_reference_call(cell, node, bound, memo, whole::Bool = false)
     for (e, l) in zip(es, cell.own_loops)
         nb[e] = _lift_position(cell, l)
     end
+    _lift_resolve_hoisted!(cell, tname, nb, bound) ||
+        _mount_lift_fail(cell.where, "cannot pass the columns '$tname' reads to it at this cell")
+    _lift_prune_bindings!(refs, tname, nb)
     return OrderedDict{String, Any}("op" => "apply_operator", "args" => Any[], "name" => tname, "bindings" => nb)
+end
+
+# ---- Columns evaluated once per right-hand side -----------------------------------
+# An array-valued reference read by element inside a twin's body, whose
+# arguments do not depend on the element reading it, is the same column for
+# every element of that cell. Read per element (the `__liftcol` twin), the
+# column is recomputed by each read, and a column built from other columns
+# (the jh2010 mass at faces sums arrival layers, each of which reads the fall
+# distance, itself a departure search) costs a power of the column length per
+# element. Instead the twin takes the column as an ARRAY PARAMETER: its body
+# reads `index(p, <lift coordinates>..., s...)`, and each caller binds `p` to
+# the reference lifted over every column, `<name>__liftall(...)`, whose result
+# carries the lift axes ahead of its own. A caller that is itself a twin's body
+# passes the column on as a parameter of its own the same way, so the binding
+# reaches the mounting equation, where the build evaluates a computed array
+# bound to an array parameter once per right-hand side into a buffer
+# (call.jl `_hoist_array_arguments`). The reference stays a reference
+# throughout: the all-columns twin is its body lifted over the columns, and
+# the element it returns is the element the cell's twin returned.
+#
+# An array written in a body and read by element (`index(faq(m; e), s)`) is
+# treated the same way, as the array-valued definition it denotes (a
+# definition of its own, `__arr<k>`, over the body's parameters it reads).
+
+# The names `e` (an expression lifted at a cell) reads, less those bound in it.
+function _lift_strings!(out, e, bound = Set{String}())
+    if e isa AbstractString
+        e in bound || push!(out, String(e))
+    elseif e isa AbstractVector
+        foreach(a -> _lift_strings!(out, a, bound), e)
+    elseif e isa AbstractDict
+        if _is_apply_node(e)
+            foreach(v -> _lift_strings!(out, v, bound), values(_raw_get(e, "bindings", OrderedDict())))
+            return out
+        end
+        inner = _lift_bound(e, bound)
+        for k in (_MOUNT_LIFT_VALUE_KEYS..., "values")
+            haskey(e, k) && _lift_strings!(out, e[k], inner)
+        end
+    end
+    return out
+end
+
+# A scalar binding `lv` (lifted at `cell`) of an all-columns twin: `(:scalar,
+# lv)` when it is the same for every column, `(:col, a)` when it varies with
+# the column (`a` the array over the lift axes it reads), `(:bad, nothing)`
+# when it depends on the element or on a loop of the body.
+function _lift_column_value(cell, lv, bound)
+    scal = cell.ctx === nothing ? Set{String}() : cell.ctx.scalars
+    names = _lift_strings!(Set{String}(), lv)
+    for n in names
+        n in cell.own_loops && return (:bad, nothing)
+        n in bound && !(n in scal) && return (:bad, nothing)
+    end
+    any(n -> n in cell.lift_loops, names) || return (:scalar, lv)
+    if _lift_op(lv) == "index"
+        args = lv["args"]
+        if length(args) == length(cell.lift_loops) + 1 && first(args) isa AbstractString &&
+                args[2:end] == cell.lift_loops && _lift_var(cell, first(args), bound) !== nothing
+            return (:col, first(args))
+        end
+    end
+    used = _mount_lift_names!(Set{String}(), lv)
+    union!(used, cell.lift_loops)
+    os = _fresh_loops(used, length(cell.lift_loops))
+    refs = cell.refs::_LiftRefs
+    body = _lift_substitute(lv, Dict{String, Any}(zip(cell.lift_loops, os)))
+    return (:col, _lift_faq(body, Any[os...], OrderedDict{String, Any}(o => _lift_range(a) for (o, a) in zip(os, refs.axes))))
+end
+
+# The free names of the raw expression `e` (as `_lift_free_names` reads a body).
+function _lift_raw_free(refs::_LiftRefs, e, bound = Set{String}(), out = Set{String}())
+    if e isa AbstractString
+        e in bound || push!(out, String(e))
+    elseif e isa AbstractVector
+        foreach(a -> _lift_raw_free(refs, a, bound, out), e)
+    elseif e isa AbstractDict
+        if _is_apply_node(e)
+            foreach(v -> _lift_raw_free(refs, v, bound, out), values(_raw_get(e, "bindings", OrderedDict())))
+            m = string(_raw_get(e, "name", ""))
+            if haskey(refs.registry, m)
+                for f in _lift_free_names(refs, m)
+                    f in bound || push!(out, f)
+                end
+            end
+            return out
+        end
+        inner = _lift_bound(e, bound)
+        for k in (_MOUNT_LIFT_VALUE_KEYS..., "values")
+            haskey(e, k) && _lift_raw_free(refs, e[k], inner, out)
+        end
+    end
+    return out
+end
+
+function _lift_unique_name(refs::_LiftRefs, base)
+    name = base
+    n = 1
+    while haskey(refs.registry, name) || haskey(refs.added, name)
+        n += 1
+        name = base * string(n)
+    end
+    return name
+end
+
+# The reference `node` read by element in a twin's body, as a column parameter
+# of that twin (or nothing when its arguments depend on the element).
+function _lift_reference_all(cell, node, bound, memo)
+    refs = cell.refs::_LiftRefs
+    name = string(_raw_get(node, "name", ""))
+    haskey(refs.registry, name) || return nothing
+    decl = refs.registry[name]
+    arr = _lift_array_params(refs, name)
+    b = _raw_get(node, "bindings", OrderedDict())
+    lb = OrderedDict{String, Any}()
+    for p in _lift_params(decl)
+        v = _raw_get(b, p, p)
+        if p in arr
+            v isa AbstractString || return nothing
+            lb[p] = String(v)
+        else
+            lb[p] = try
+                _lift_at_cell(cell, v, bound, memo)
+            catch e
+                (e isa SubsystemRefError && e.code == ERROR_CODES.LIFT_OVER_UNSUPPORTED) || rethrow()
+                return nothing
+            end
+        end
+    end
+    return _lift_all_value(cell, name, lb, bound)
+end
+
+# An array written in a twin's body and read by element, as a column
+# parameter (or nothing).
+function _lift_anon_array(cell, base, bound, memo)
+    refs = cell.refs::_LiftRefs
+    ctx = cell.ctx::_LiftBodyCtx
+    syn = get(refs.anon, base, nothing)
+    if syn === nothing
+        free = _lift_raw_free(refs, base)
+        ps = sort!([f for f in free if f in ctx.params])
+        ok = all(f -> f in ctx.params || _mount_lift_resolve(cell.shapes, cell.path, f) !== nothing, free)
+        syn = ok ? _lift_unique_name(refs, "__arr") : ""
+        ok && (refs.registry[syn] = OrderedDict{String, Any}("params" => Any[ps...], "body" => base))
+        refs.anon[base] = syn
+    end
+    isempty(syn) && return nothing
+    ps = _lift_params(refs.registry[syn])
+    node = OrderedDict{String, Any}(
+        "op" => "apply_operator", "args" => Any[], "name" => syn,
+        "bindings" => OrderedDict{String, Any}(p => p for p in ps)
+    )
+    return _lift_reference_all(cell, node, bound, memo)
+end
+
+# `name` with the bindings `lb` (lifted at `cell`) as a column: the
+# all-columns call, or, inside a twin's body, the column parameter of that
+# twin bound to it (`_LiftBodyCtx.items`).
+function _lift_all_value(cell, name, lb, bound)
+    ctx = cell.ctx
+    # Inside a twin's body the column is a parameter: its own columns are
+    # bound where the twin is called (`_lift_resolve_hoisted!`).
+    node = _lift_all_node(cell, name, lb, bound; resolve = ctx === nothing)
+    node === nothing && return nothing
+    ctx === nothing && return node
+    for (hp, n2, l2) in ctx.items
+        n2 == name && isequal(l2, lb) && return hp
+    end
+    k = length(ctx.items) + 1
+    hp = "__col$k"
+    while hp in ctx.used
+        k += 1
+        hp = "__col$k"
+    end
+    push!(ctx.used, hp)
+    push!(ctx.items, (hp, name, lb))
+    return hp
+end
+
+# The call of `name`'s all-columns twin with the bindings `lb` lifted at
+# `cell`, or nothing when they depend on the element or a body loop.
+function _lift_all_node(cell, name, lb, bound; resolve::Bool = true)
+    refs = cell.refs::_LiftRefs
+    decl = refs.registry[name]
+    body = _raw_get(decl, "body", nothing)
+    (_lift_op(body) == "faq" && !isempty(_lift_outputs(body)) &&
+        length(_lift_outputs(body)) == length(_lift_output_slots(body))) || return nothing
+    for f in _lift_free_names(refs, name)
+        _mount_lift_resolve(cell.shapes, cell.path, f) === nothing && return nothing
+    end
+    params = _lift_params(decl)
+    arr = _lift_array_params(refs, name)
+    lifted_arr = String[]
+    colp = OrderedDict{String, Any}()
+    nb = OrderedDict{String, Any}()
+    for p in params
+        v = get(lb, p, p)
+        if p in arr
+            v isa AbstractString || return nothing
+            if _lift_var(cell, v, bound) !== nothing
+                push!(lifted_arr, p)
+            elseif v in bound || v in cell.lift_loops || v in cell.own_loops || _lift_reads_component(cell, v, bound)
+                return nothing
+            end
+            nb[p] = v
+        else
+            kind, val = _lift_column_value(cell, v, bound)
+            kind === :bad && return nothing
+            kind === :col ? (colp[p] = val) : (nb[p] = val)
+        end
+    end
+    cols = sort!(collect(keys(colp)))
+    key = (:all, name, sort(lifted_arr), cols, cell.path)
+    tname = get(refs.twins, key, nothing)
+    if tname === nothing
+        used = _mount_lift_names!(Set{String}(), body)
+        union!(used, params)
+        qs = _fresh_loops(used, refs.nlift)
+        union!(used, qs)
+        sc = Set{String}(p for p in params if !(p in arr) && !haskey(colp, p))
+        bctx = _LiftBodyCtx(Set{String}(params), sc, Set{String}(cols), Any[], used)
+        bcell = _mount_lift_cell(
+            cell.shapes, cell.path, qs, String[], String[], cell.where, cell.index_sets;
+            refs, params = Set{String}(vcat(lifted_arr, cols)), value_params = sc, ctx = bctx
+        )
+        wb = try
+            _lift_whole_body(bcell, body, Set{String}())
+        catch e
+            (e isa SubsystemRefError && e.code == ERROR_CODES.LIFT_OVER_UNSUPPORTED) || rethrow()
+            refs.twins[key] = ""
+            return nothing
+        end
+        out = copy(wb)
+        out["output_idx"] = Any[qs..., _lift_output_slots(wb)...]
+        ranges = OrderedDict{String, Any}(q => _lift_range(a) for (q, a) in zip(qs, refs.axes))
+        for (k, r) in pairs(_lift_ranges(wb))
+            ranges[string(k)] = r
+        end
+        out["ranges"] = ranges
+        tname = _lift_unique_name(refs, name * "__liftall")
+        kept = _lift_drop_unread!(out, params)
+        refs.added[tname] = OrderedDict{String, Any}(
+            "params" => Any[kept..., (first(it) for it in bctx.items)...], "body" => out
+        )
+        refs.hoisted[tname] = bctx.items
+        refs.twinq[tname] = qs
+        refs.twins[key] = tname
+    end
+    isempty(tname) && return nothing
+    for (p, v) in colp
+        nb[p] = v
+    end
+    resolve && (_lift_resolve_hoisted!(cell, tname, nb, bound) || return nothing)
+    _lift_prune_bindings!(refs, tname, nb)
+    return OrderedDict{String, Any}("op" => "apply_operator", "args" => Any[], "name" => tname, "bindings" => nb)
+end
+
+# Bind, at a call of the twin `tname` with bindings `nb` at `cell`, each
+# column parameter the twin's body gained: the column its body named, with the
+# twin's parameters read as this call binds them.
+function _lift_resolve_hoisted!(cell, tname, nb, bound)
+    refs = cell.refs::_LiftRefs
+    items = get(refs.hoisted, tname, nothing)
+    (items === nothing || isempty(items)) && return true
+    sub = Dict{String, Any}(k => v for (k, v) in nb)
+    for (q, l) in zip(refs.twinq[tname], cell.lift_loops)
+        sub[q] = l
+    end
+    for (hp, rname, tlb) in items
+        slb = OrderedDict{String, Any}(k => _lift_substitute(v, sub) for (k, v) in tlb)
+        val = _lift_all_value(cell, rname, slb, bound)
+        val === nothing && return false
+        nb[hp] = val
+    end
+    return true
+end
+
+# Drop the bindings of parameters the twin `tname` no longer declares.
+function _lift_prune_bindings!(refs::_LiftRefs, tname, nb)
+    decl = get(refs.added, tname, nothing)
+    decl === nothing && return nb
+    keep = Set{String}(_lift_params(decl))
+    for k in collect(keys(nb))
+        k in keep || delete!(nb, k)
+    end
+    return nb
+end
+
+# The parameters `params` the lifted body `body` reads (a `faq`'s input list
+# aside); a parameter it does not read is also dropped from those lists.
+function _lift_drop_unread!(body, params)
+    reads = Set{String}()
+    function names(e)
+        if e isa AbstractString
+            push!(reads, String(e))
+        elseif e isa AbstractVector
+            foreach(names, e)
+        elseif e isa AbstractDict
+            for (k, v) in e
+                (k == "args" && _lift_op(e) == "faq") && continue
+                names(v)
+            end
+        end
+    end
+    names(body)
+    kept = String[p for p in params if p in reads]
+    drop = setdiff(Set{String}(params), kept)
+    isempty(drop) && return kept
+    _visit_json(body) do _, n
+        if _is_object(n) && _lift_op(n) == "faq" && haskey(n, "args")
+            n["args"] = Any[a for a in n["args"] if !(a isa AbstractString && a in drop)]
+        end
+        return true
+    end
+    return kept
 end

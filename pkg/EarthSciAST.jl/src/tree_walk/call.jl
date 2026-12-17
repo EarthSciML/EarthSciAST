@@ -1509,6 +1509,28 @@ function _tpl_whole_view(tt::_TplTable, call::OpExpr)
     return reconstruct(body; output_idx = Any[oi...], ranges = ranges, expr_body = el, args = args)
 end
 
+# A binding of an array parameter that is a whole-array reference (an
+# array-valued body read whole), which the build passes through a buffer.
+_tpl_buffered_call_binding(tt::_TplTable, v) =
+    v isa OpExpr && _tpl_is_call(v) && !_tpl_is_elem(v) && _tpl_view_rank(tt, v) > 0
+_tpl_has_buffered_call_binding(tt::_TplTable, e::OpExpr) =
+    e.bindings !== nothing && _tpl_call_info(tt, e.name) !== nothing &&
+    any(k -> _tpl_buffered_call_binding(tt, e.bindings[k]), _tpl_array_param_keys(tt, e))
+
+# The call `e` with each whole-array reference bound to an array parameter
+# kept a call (recursively: its own such bindings too), and every other
+# binding prepared by `_tpl_whole_views`.
+function _tpl_keep_buffered_calls(tt::_TplTable, e::OpExpr, memo)
+    e.bindings === nothing && return e
+    keep = _tpl_call_info(tt, e.name) === nothing ? Set{String}() :
+        Set{String}(k for k in _tpl_array_param_keys(tt, e) if _tpl_buffered_call_binding(tt, e.bindings[k]))
+    nb = Dict{String, ASTExpr}()
+    for (k, v) in e.bindings
+        nb[k] = k in keep ? _tpl_keep_buffered_calls(tt, v::OpExpr, memo) : _tpl_whole_views(tt, v, memo)
+    end
+    return reconstruct(e; bindings = nb)
+end
+
 # `e` with every element read of an array-valued reference an element call
 # and every whole-array use its view. Applied once at the build entry.
 function _tpl_whole_views(tt::_TplTable, e::ASTExpr, memo::IdDict{OpExpr, ASTExpr} = IdDict{OpExpr, ASTExpr}())
@@ -1522,6 +1544,13 @@ function _tpl_whole_views(tt::_TplTable, e::ASTExpr, memo::IdDict{OpExpr, ASTExp
         a1 = map_children(c -> _tpl_whole_views(tt, c, memo), e.args[1]::OpExpr)
         subs = ASTExpr[_tpl_whole_views(tt, a, memo) for a in e.args[2:end]]
         r = _tpl_with_lanes(tt, _elem_call(tt, a1, subs; positions = true))
+    elseif _tpl_is_call(e) && _tpl_has_buffered_call_binding(tt, e)
+        # A whole-array reference bound to an array parameter stays a call:
+        # `_hoist_array_arguments` evaluates it once per right-hand side into
+        # a buffer of its own (through its view) and binds the buffer, rather
+        # than the call reading its view lazily, element by element, at every
+        # read. Its own bindings are prepared as any expression is.
+        r = _tpl_with_lanes(tt, _tpl_keep_buffered_calls(tt, e, memo))
     else
         r = map_children(c -> _tpl_whole_views(tt, c, memo), e)
         if _tpl_view_rank(tt, r) > 0

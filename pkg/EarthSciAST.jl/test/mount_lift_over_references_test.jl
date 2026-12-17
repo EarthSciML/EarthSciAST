@@ -275,7 +275,11 @@ _liftref_calls(x) = x isa AbstractDict ? (get(x, "op", nothing) == "apply_operat
         # which reads only its arguments, is called as it stands.
         @test haskey(ops, "flux__lift")
         @test haskey(ops, "arrive__lift")
-        @test haskey(ops, "fall__liftcol")
+        # `fall`, an array read by element in `arrive`'s twin with arguments
+        # that do not depend on the element, is a column parameter of that
+        # twin, bound at the equation to `fall` lifted over every column.
+        @test haskey(ops, "fall__liftall")
+        @test any(p -> startswith(string(p), "__col"), ops["arrive__lift"]["params"])
         @test !any(k -> startswith(k, "face__"), keys(ops))
         # `above` reads `spacing`'s loop `kn` by its free name: its call in
         # `spacing`'s twin passes the loop explicitly.
@@ -284,15 +288,19 @@ _liftref_calls(x) = x isa AbstractDict ? (get(x, "op", nothing) == "apply_operat
         # `both`'s twin reads elements of the column twins of `scan` (a
         # filtered max-plus scan) and `cum` (an array body that reduces).
         @test haskey(ops, "both__lift")
-        @test haskey(ops, "scan__liftcol")
-        @test haskey(ops, "cum__liftcol")
+        # The same for `scan` and `cum`, and for the array `scan` writes in
+        # its body and reads by element (a definition of its own, `__arr`).
+        @test haskey(ops, "scan__liftall")
+        @test haskey(ops, "cum__liftall")
+        @test haskey(ops, "__arr__liftall")
         eqs = Dict(string(eq["lhs"]) => eq["rhs"] for eq in col["equations"] if eq["lhs"] isa AbstractString)
         @test _liftref_calls(eqs["tq"]) == 1
-        @test _liftref_calls(eqs["v"]) == 1
+        @test _liftref_calls(eqs["v"]) == 2   # `arrive`'s twin, and the column it is passed
         @test _liftref_calls(eqs["h"]) == 1
-        # The twin of `flux` still calls `face`, and `arrive`'s twin `fall`'s.
+        # The twin of `flux` still calls `face`; `arrive`'s twin reads its
+        # column parameter.
         @test _liftref_calls(ops["flux__lift"]["body"]) == 1
-        @test _liftref_calls(ops["arrive__lift"]["body"]) == 1
+        @test _liftref_calls(ops["arrive__lift"]["body"]) == 0
         @test _liftref_calls(serialize_esm_file(expanded)["models"]["Col"]) == 0
 
         for compiler in (:native, :interpreter)
