@@ -989,14 +989,18 @@ pub fn flatten_with_options(
     // §4.7.5 expansion sub-step: expand `coupling_import` edges before the
     // coupling-rule step. Only clone the file when an import is actually
     // present, so the common (no-import) path is untouched.
-    if crate::coupling_imports::has_coupling_import(file) {
+    let mut flat = if crate::coupling_imports::has_coupling_import(file) {
         let expanded = crate::coupling_imports::expand_coupling_imports(file, options)?;
         let mut cloned = file.clone();
         cloned.coupling = expanded;
-        flatten_impl(&cloned)
+        flatten_impl(&cloned)?
     } else {
-        flatten_impl(file)
-    }
+        flatten_impl(file)?
+    };
+    // The power-lowering document pass (esm-libraries-spec §2.5.14), when a
+    // build that runs it is open on this thread (`crate::power_lowering`).
+    crate::power_lowering::apply_in_scope(&mut flat);
+    Ok(flat)
 }
 
 /// The core flattening algorithm, operating over an already-`coupling_import`-

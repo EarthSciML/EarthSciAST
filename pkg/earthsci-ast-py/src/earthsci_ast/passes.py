@@ -40,7 +40,8 @@ class PassInfo:
 @dataclass(frozen=True)
 class PassRecord:
     """What one pass did in one build: whether it ran and how often it fired
-    (for ``projection_pushdown``, 1 when the desugar matched). ``backend`` is
+    (for ``projection_pushdown``, 1 when the desugar matched; for
+    ``power_lowering``, the powers rewritten). ``backend`` is
     the backend a backend pass ran for, ``None`` for a document pass."""
 
     name: str
@@ -59,6 +60,16 @@ _PASSES: tuple[PassInfo, ...] = (
         "nothing",
         "the projection-pushdown desugar of a binning `faq` over loaded records "
         "(CONFORMANCE_SPEC §5.5.7); `pushdown_rewrite` is the same switch",
+    ),
+    PassInfo(
+        "power_lowering",
+        "document",
+        (),
+        True,
+        "last_bits",
+        "a power whose exponent is a literal multiple of one half between -4 and 4 "
+        "becomes multiplications, a division and a square root (esm-libraries-spec "
+        '§2.5.14, "Power lowering")',
     ),
 )
 

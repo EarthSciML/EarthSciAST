@@ -1284,6 +1284,9 @@ pub fn esm_problem<'a>(
 ) -> Result<EsmProblem, SimulateError> {
     let input = input.into();
     let set = std::mem::take(&mut opts.strip);
+    // Every system this build flattens takes the power-lowering document pass
+    // under the build's switches (esm-libraries-spec §2.5.14).
+    let _document_passes = crate::power_lowering::Scope::enter(opts.passes);
     if set.is_empty() {
         return build_problem(input, tspan, opts, set);
     }
@@ -1492,6 +1495,7 @@ fn build_problem(
     let mut owned_json: Option<JsonValue> = None;
     let mut owned_file: Option<EsmFile> = None;
     let mut flat_only: Option<&FlattenedSystem> = None;
+    let mut lowered_flat: Option<FlattenedSystem> = None;
     // `owned_json` is exactly what the parser made of the file's text, so it
     // nests within the parser's recursion limit (see stage (3)).
     #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
@@ -1533,7 +1537,14 @@ fn build_problem(
         }
         ProblemInput::Json(v) => owned_json = Some(v.clone()),
         ProblemInput::File(f) => owned_file = Some(f.clone()),
-        ProblemInput::Flattened(f) => flat_only = Some(f),
+        // A system handed in already flattened takes the power-lowering pass
+        // as a flattened document does (esm-libraries-spec §2.5.14), on a copy.
+        ProblemInput::Flattened(f) => {
+            flat_only = Some(match crate::power_lowering::lowered_copy(f) {
+                Some(lowered) => &*lowered_flat.insert(lowered),
+                None => f,
+            })
+        }
     }
 
     // ---- (1b) The working precision, and the guard that arms it. ----------
@@ -2068,6 +2079,13 @@ fn build_problem(
         tspan.0,
     )?;
     compiler_report.rules.splice(0..0, route_rows);
+    if opts.passes.on(crate::passes::Pass::PowerLowering) {
+        // The most powers the pass rewrote in one system this build flattened.
+        document_passes.note(
+            crate::passes::Pass::PowerLowering,
+            crate::power_lowering::last_fired(),
+        );
+    }
     compiler_report
         .passes
         .splice(0..0, document_passes.document_records());

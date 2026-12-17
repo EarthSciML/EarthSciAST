@@ -77,6 +77,12 @@ fn the_report_lists_document_passes_then_the_tape_passes() {
         assert!(r.ran, "{} runs by default", r.name);
     }
     assert!(report.pass("count_fold").unwrap().fired > 0);
+    // Power lowering runs by default; the fixture has no power it rewrites.
+    let pl = report.pass("power_lowering").unwrap();
+    assert_eq!(
+        (pl.level, pl.backend, pl.ran, pl.fired),
+        (PassLevel::Document, None, true, 0)
+    );
 }
 
 #[test]
@@ -88,7 +94,7 @@ fn the_interpreter_reports_only_the_document_passes() {
         .iter()
         .map(|r| r.name)
         .collect();
-    assert_eq!(names, ["projection_pushdown"]);
+    assert_eq!(names, ["projection_pushdown", "power_lowering"]);
 }
 
 #[test]

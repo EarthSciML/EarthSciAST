@@ -43,12 +43,20 @@ def test_registry():
 
 def test_report_names_every_document_pass():
     prob = esm_problem(_doc(), (0.0, 1.0))
-    (record,) = prob.compiler_report.passes
-    assert (record.name, record.level, record.backend, record.ran) == (
+    pushdown, power = prob.compiler_report.passes
+    assert (pushdown.name, pushdown.level, pushdown.backend, pushdown.ran) == (
         "projection_pushdown",
         "document",
         None,
         False,
+    )
+    # Power lowering is on by default; the document has no power to rewrite.
+    assert (power.name, power.level, power.backend, power.ran, power.fired) == (
+        "power_lowering",
+        "document",
+        None,
+        True,
+        0,
     )
 
 

@@ -283,6 +283,8 @@ mod pipeline_flatten_rewrites;
 mod pointwise_lift_values;
 #[path = "portable_native_interpreter.rs"]
 mod portable_native_interpreter;
+#[path = "power_lowering_conformance.rs"]
+mod power_lowering_conformance;
 #[path = "ppm_template_chain.rs"]
 mod ppm_template_chain;
 #[path = "precision_element_type.rs"]

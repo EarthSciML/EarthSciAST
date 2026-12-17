@@ -129,7 +129,8 @@ const _OP_BACKEND = [p.name for p in optimization_passes() if p.level === :backe
     end
 
     ref = esm_problem(doc, span; u0 = u0, compiler = :interpreter)
-    @test isempty(compiler_report(ref).passes[2:end])  # the interpreter runs no backend pass
+    # The interpreter runs the document passes and no backend pass.
+    @test [r.name for r in compiler_report(ref).passes] == ["projection_pushdown", "power_lowering"]
     base = esm_problem(doc, span; u0 = u0)
     dref, dbase = _op_du(ref), _op_du(base)
     @test _op_same(dbase, dref)
@@ -137,9 +138,12 @@ const _OP_BACKEND = [p.name for p in optimization_passes() if p.level === :backe
     @testset "the default build reports every pass" begin
         rep = compiler_report(base)
         @test [r.name for r in rep.passes] ==
-            ["projection_pushdown"; [p.name for p in optimization_passes() if p.level === :backend && :native in p.backends]]
+            ["projection_pushdown"; "power_lowering"; [p.name for p in optimization_passes() if p.level === :backend && :native in p.backends]]
         pd = _op_record(base, "projection_pushdown")
         @test pd.level === :document && pd.backend === nothing && !pd.ran
+        # Power lowering runs by default; this model has no power it rewrites.
+        pl = _op_record(base, "power_lowering")
+        @test pl.level === :document && pl.backend === nothing && pl.ran && pl.fired == 0
         for name in _OP_BACKEND
             r = _op_record(base, name)
             @test r.level === :backend && r.backend === :native

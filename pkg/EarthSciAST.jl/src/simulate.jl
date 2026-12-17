@@ -1620,6 +1620,7 @@ function _esm_problem(
         input; metaparameters = metaparams, base_path = req.base_path,
         supplied_names = supplied, strip_taken = strip_taken, model_name = req.model_name
     )
+    prep.lowered_powers === nothing || (document_passes["power_lowering"] = prep.lowered_powers)
     # The state spellings an `operator_compose` renaming match DELETED (issue
     # #230). A caller holding `"Sink.O3"` after the merge folded it into
     # `Chem.O3` addresses a state that has moved, and nothing rewrites the

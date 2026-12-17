@@ -1123,6 +1123,14 @@ document pass `projection_pushdown` is not built there, so switching it on
 is refused at construction. Tier record: `optimization_passes`, `PassInfo` and
 `PassRecord` are exported by Julia, Python and Rust (three of the five).
 
+The document pass `power_lowering` (esm-libraries-spec §2.5.14, "Power
+lowering") has two functions of its own, in the same three bindings:
+`lower_powers(doc) -> (rewritten, fired)` is the rewrite over a document's
+JSON (a new document and the number of powers rewritten; the conformance
+corpus `tests/conformance/power_lowering/` pins it), and
+`lowers_exponent(c) -> bool` says whether the pass rewrites a power whose
+exponent is the literal `c`.
+
 #### `observed_field` on a document with no state variables
 
 A document that declares no differential equations — `system_kind: nonlinear`,
@@ -2646,6 +2654,8 @@ reading that as a gap.
 | `free_parameters` | function | – | `freeParameters` | `free_parameters` | `free_parameters` | – |
 | `is_coupling_library_doc` | function | – | `isCouplingLibraryDoc` | `is_coupling_library_doc` | `is_coupling_library_doc` | – |
 | `lower_enums_mut` | function | – | – | `lower_enums_mut` | `lower_enums_mut` | `LowerEnumsMut` |
+| `lower_powers` | function | `lower_powers` | – | `lower_powers` | `lower_powers` | – |
+| `lowers_exponent` | function | `lowers_exponent` | – | `lowers_exponent` | `lowers_exponent` | – |
 | `map_variable` | function | `map_variable` | `mapVariable` | – | – | `MapVariable` |
 | `max_template_expansion_depth` | constant | – | `MAX_TEMPLATE_EXPANSION_DEPTH` | `MAX_TEMPLATE_EXPANSION_DEPTH` | – | `MaxTemplateExpansionDepth` |
 | `merge` | function | – | `merge` | `merge` / `merge_esm_files` | – | `Merge` |

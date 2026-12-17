@@ -475,6 +475,9 @@ pub fn compile_kernels(
         });
     }
     let _precision = prob.precision.enter();
+    // A system flattened here takes the document passes the Problem's build
+    // ran (esm-libraries-spec §2.5.14).
+    let _document_passes = crate::power_lowering::Scope::of_problem(prob);
     let flat = match (prob.program_source.as_ref(), prob.strip_source.as_deref()) {
         (Some(source), _) => Arc::clone(&source.flat),
         (None, Some(file)) => {

@@ -773,10 +773,96 @@ passes ran. `docs/content/rfcs/optimization-passes.md` is the design note.
 | Document pass | Default | May change | What it does |
 |---|---|---|---|
 | `projection_pushdown` | off | nothing | the projection-pushdown desugar of a binning `faq` over loaded records (`CONFORMANCE_SPEC.md` §5.5.7); `pushdown_rewrite` is the same switch |
+| `power_lowering` | on | last bits | a power whose exponent is a literal multiple of one half between −4 and 4 becomes multiplications, a division and a square root ("Power lowering", below) |
 
-A future document pass that changes last bits (lowering an integer power to
-repeated multiplication, for example) is added to this table with `last bits`
-in its third column and a default every binding applies.
+**Power lowering (normative).** The pass rewrites every `^` node whose exponent
+(`args[1]`) is a numeric literal `c` (a JSON number, integer or not) with `2c`
+an integer and `1 ≤ |2c| ≤ 8`: `c` is one of ±1/2, ±1, ±3/2, …, ±4. Every
+other power stays as written and is evaluated as `^` is: one whose exponent is
+a name, an `index`, a `const` node, a constant expression such as `1/3`, or any
+other expression, and one whose literal exponent is outside the set (`0.25`,
+`5`). With `x` the base as written, `m = |c|`, `n = ⌊m⌋`, `r = x` when `c > 0`
+and `r = {"op": "/", "args": [1, x]}` when `c < 0`, and `P` the n-ary product
+`{"op": "*", "args": [r, …, r]}` of `n` copies of `r` (`r` itself when
+`n = 1`), the node is replaced by:
+
+| exponent | replacement |
+|---|---|
+| `c` an integer, `c > 0` | `P` |
+| `c` an integer, `c < 0` | `P` (of `r = 1/x`) |
+| `c = n + 1/2`, `n ≥ 1` | `abs(P * sqrt(x))`: `{"op": "abs", "args": [{"op": "*", "args": [P, {"op": "sqrt", "args": [x]}]}]}` |
+| `c = 1/2` | `abs(sqrt(x))` |
+| `c = −(n + 1/2)`, `n ≥ 1` | `abs(P / sqrt(x))`, `P` of `r = 1/x` |
+| `c = −1/2` | `abs(1 / sqrt(x))` |
+
+So `x^2` is `x * x`, `x^3` is `*(x, x, x)` (the left fold `(x · x) · x`),
+`x^-2` is `(1/x) * (1/x)`, `x^1.5` is `abs(x * sqrt(x))` and `x^-1.5` is
+`abs((1/x) / sqrt(x))`. A `^` node inside the base or the exponent is rewritten
+first. The replacement carries no field besides `op` and `args`.
+
+- **The same bits everywhere.** Multiplication, division, `sqrt` and `abs` are
+  correctly rounded IEEE 754 operations and an n-ary `*` is its left fold
+  (esm-spec §4.2), so every backend of every binding computes the same bits for
+  the rewritten tree. Against `pow` the result moves in the last bits: for
+  bases whose result is a normal number, by at most `2 + ceil(|c|)` units in
+  the last place, which every binding's tests check against its own `pow` (the
+  largest measured is two for a positive exponent and five for `c = -4` and
+  `c = -3.5`, where `1/x` is rounded once and that rounding is raised to the
+  power `n`). Where a result is subnormal it may differ by more, as any
+  sequence of roundings does there.
+- **The base is repeated as written.** The expression language has no way to
+  name a value inside an expression, so `x` appears up to five times. An
+  operator reference in `x` stays a reference. A binding keeps the copies one
+  tree in memory, and a backend evaluates it once where it shares equal
+  sub-trees: the Rust tape's value numbering does, inside a conditional
+  branch too; the Julia native compiler's common-subexpression slots share a
+  sub-tree only when one of its occurrences is evaluated outside a lazily
+  evaluated branch.
+- **Special values.** The rewritten tree gives `pow`'s value (C99 Annex F) at
+  every special base, with one exception: for a half-integer exponent at the
+  base −∞ it gives NaN, where `pow` gives +∞ (`c > 0`) or +0 (`c < 0`). The
+  products of an integer power reproduce `pow` at ±0, ±∞ and NaN by themselves
+  (the reciprocal is taken first, so `x^-2` at `−0` is `(−∞) · (−∞) = +∞`).
+  For a half-integer power `sqrt` is NaN at a negative base, as `pow` is, and
+  `abs` turns the `−0` that `sqrt(−0)` gives into `pow`'s `+0` (and the `−∞`
+  that `1/sqrt(−0)` gives into `pow`'s `+∞`). Keeping `pow`'s value at −∞ as
+  well would need a comparison and a select at every such power, for a base
+  that only an overflow already reported can produce; the pass does not pay
+  for it. The sign of a NaN is not part of a value.
+- **Ranges.** Every partial product `|x|^k`, `k ≤ m`, lies between 1 and the
+  result, so none overflows or underflows where the result does not. The
+  reciprocal of a negative integer power is taken of the base, not of the
+  product, because `1/x` is subnormal only for `|x| > 2^1022`, where the result
+  is subnormal or zero itself.
+- **Where it applies.** The pass rewrites the flattened system (§4.7) a build
+  compiles: every expression it holds — equations, initialization equations
+  and field initial conditions, guesses, event conditions and affects, update
+  rules and bounds — and the body of every operator definition in its template
+  registry, once per definition. A binding applies it to every flattened
+  system a build makes and to every program it builds later from the Problem,
+  so a range-restricted program evaluates the same tree. A system handed to
+  `esm_problem` already flattened is rewritten too. A document's own text, the
+  document a Problem returns, the constructs `strip` removes (reported as the
+  document wrote them) and a flattened system made outside a build are not
+  rewritten. Derived documents (a Jacobian written by differentiating the
+  document as written) are rewritten when a Problem is built from them, so the
+  powers their derivatives contain are lowered by the same rule.
+- **Fired** counts the powers rewritten in the system the right-hand side
+  compiles.
+
+The XLA emitters keep their own rewrite of a power whose exponent is a constant
+known at build time (Rust `simulate_array/tape/xla_pow.rs`, which spells an
+integer power by repeated squaring): with this pass on, the only such powers
+left are those the pass does not rewrite (an exponent read from a parameter, a
+quarter power), and every power the pass rewrote reaches the emitter as the
+same tree the other backends evaluate. XLA computes that tree's bits, except
+that its algebraic simplifier turns a division by a square root into a
+multiplication by a reciprocal square root, which is not correctly rounded: at
+a negative half-integer exponent an XLA lane differs from the others by up to
+two units in the last place.
+
+Fixtures: `tests/conformance/power_lowering/` (the rewrite as a document to
+document function, `lower_powers`, and its count).
 
 **No pass introduces data-dependent control flow or data-dependent array
 shapes** into a program a backend runs on an accelerator. A backend pass that

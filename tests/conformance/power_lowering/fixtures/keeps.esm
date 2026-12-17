@@ -1,0 +1,108 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "authors": [
+      "EarthSciML Authors and Contributors"
+    ],
+    "description": "Powers the power-lowering pass leaves to `^` (esm-libraries-spec \u00a72.5.14, \"Power lowering\"): a quarter, a large integer, zero, an exponent computed or read. The document comes back unchanged.",
+    "license": "MIT",
+    "name": "PowerLoweringKeeps",
+    "tags": [
+      "conformance",
+      "power_lowering"
+    ]
+  },
+  "models": {
+    "Keeps": {
+      "equations": [
+        {
+          "lhs": "y",
+          "rhs": {
+            "args": [
+              {
+                "args": [
+                  "x",
+                  0.25
+                ],
+                "op": "^"
+              },
+              {
+                "args": [
+                  "x",
+                  5
+                ],
+                "op": "^"
+              },
+              {
+                "args": [
+                  "x",
+                  0
+                ],
+                "op": "^"
+              },
+              {
+                "args": [
+                  "x",
+                  -4.5
+                ],
+                "op": "^"
+              },
+              {
+                "args": [
+                  "x",
+                  "n"
+                ],
+                "op": "^"
+              },
+              {
+                "args": [
+                  "x",
+                  {
+                    "args": [
+                      1,
+                      3
+                    ],
+                    "op": "/"
+                  }
+                ],
+                "op": "^"
+              },
+              {
+                "args": [
+                  "x",
+                  {
+                    "args": [
+                      2
+                    ],
+                    "op": "-"
+                  }
+                ],
+                "op": "^"
+              }
+            ],
+            "op": "+"
+          }
+        }
+      ],
+      "variables": {
+        "n": {
+          "default": 2.0,
+          "description": "An exponent read from a parameter.",
+          "type": "parameter",
+          "units": "1"
+        },
+        "x": {
+          "default": 2.0,
+          "description": "The base.",
+          "type": "parameter",
+          "units": "1"
+        },
+        "y": {
+          "description": "Powers the pass keeps.",
+          "type": "unknown",
+          "units": "1"
+        }
+      }
+    }
+  }
+}

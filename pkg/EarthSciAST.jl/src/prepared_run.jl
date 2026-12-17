@@ -42,13 +42,18 @@ struct PreparedRun
     solver::Union{Nothing, Solver}
     coupling_reads::Set{String}
     file::Union{Nothing, EsmFile}
+    # How many powers the power-lowering document pass rewrote in `flat`
+    # (power_lowering.jl); `nothing` when the pass has not run on it.
+    lowered_powers::Union{Nothing, Int}
 end
 
+PreparedRun(flat, coordinates, solver, coupling_reads, file) =
+    PreparedRun(flat, coordinates, solver, coupling_reads, file, nothing)
 PreparedRun(flat::FlattenedSystem) = PreparedRun(flat, nothing, nothing, Set{String}(), nothing)
 
 # `prep` with its flattened system replaced.
 _with_flat(prep::PreparedRun, flat::FlattenedSystem) =
-    PreparedRun(flat, prep.coordinates, prep.solver, prep.coupling_reads, prep.file)
+    PreparedRun(flat, prep.coordinates, prep.solver, prep.coupling_reads, prep.file, prep.lowered_powers)
 
 # The states an `operator_compose` renaming match DELETED, mapped onto the
 # survivors they were folded into (esm-libraries-spec §4.7.1 step 4).
@@ -138,7 +143,9 @@ function _prepare_run(
     end
     _refuse_reserved_liftings(prep.flat)
     refuse_flat(prep.flat)
-    return prep
+    # The power-lowering document pass (esm-libraries-spec §2.5.14), on the
+    # flattened system every build route compiles.
+    return _lower_powers_prepared(prep)
 end
 
 # A path loaded for a run, with the run's metaparameters.

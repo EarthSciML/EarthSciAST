@@ -97,6 +97,7 @@ pub struct PassInfo {
 #[repr(u8)]
 pub(crate) enum Pass {
     ProjectionPushdown = 0,
+    PowerLowering,
     ValueNumbering,
     CountFold,
     ConstDedup,
@@ -111,8 +112,9 @@ pub(crate) enum Pass {
 
 impl Pass {
     /// Every pass, in [`PASSES`] order.
-    pub(crate) const ALL: [Pass; 11] = [
+    pub(crate) const ALL: [Pass; 12] = [
         Pass::ProjectionPushdown,
+        Pass::PowerLowering,
         Pass::ValueNumbering,
         Pass::CountFold,
         Pass::ConstDedup,
@@ -147,7 +149,7 @@ const BOTH: &[&str] = &["tape", "xla"];
 /// Every pass of this binding, in the order a build runs them: the document
 /// passes first (esm-libraries-spec §2.5.14 fixes their names, order and
 /// defaults for every binding), then the tape's backend passes.
-pub const PASSES: [PassInfo; 11] = [
+pub const PASSES: [PassInfo; 12] = [
     PassInfo {
         name: "projection_pushdown",
         level: PassLevel::Document,
@@ -156,6 +158,16 @@ pub const PASSES: [PassInfo; 11] = [
         may_change: PassEffect::Nothing,
         summary: "the projection-pushdown desugar of a binning `faq` over loaded records \
                   (CONFORMANCE_SPEC §5.5.7); `pushdown_rewrite` is the same switch",
+    },
+    PassInfo {
+        name: "power_lowering",
+        level: PassLevel::Document,
+        backends: &[],
+        default_on: true,
+        may_change: PassEffect::LastBits,
+        summary: "a power whose exponent is a literal multiple of one half between -4 and 4 \
+                  becomes multiplications, a division and a square root (esm-libraries-spec \
+                  §2.5.14, \"Power lowering\")",
     },
     PassInfo {
         name: "value_numbering",
@@ -458,10 +470,10 @@ pub struct PassRecord {
     pub backend: Option<&'static str>,
     /// Whether the pass ran. A pass that ran may have found nothing to do.
     pub ran: bool,
-    /// How often it changed something: a document pass, the models it
-    /// rewrote; a backend pass, the sub-trees, instructions, slots or calls it
-    /// rewrote (each pass's own unit, named in its module). `0` when it did
-    /// not run.
+    /// How often it changed something: `projection_pushdown`, the models it
+    /// rewrote; `power_lowering`, the powers it rewrote; a backend pass, the
+    /// sub-trees, instructions, slots or calls it rewrote (each pass's own
+    /// unit, named in its module). `0` when it did not run.
     pub fired: u64,
 }
 
