@@ -159,6 +159,16 @@ function _de_walk(ctx::_DECtx, fr::_DEFrame, nd::_E._Node)::_DEVal
     return v
 end
 
+# Host comparisons in a Float32 fragment must round their operands just as
+# the emitted comparisons do. Logical combinations of these flags are exact.
+function _de_host_guard32(nd::_E._Node)::Bool
+    nd.kind === _E._NK_OP || return false
+    if haskey(_DE_COMPARE, nd.op)
+        return all(ch -> isempty(ch.children) || _de_integral_subscript(ch), nd.children)
+    end
+    return nd.op in (:and, :or, :not) && all(_de_host_guard32, nd.children)
+end
+
 function _de_walk_node(ctx::_DECtx, fr::_DEFrame, nd::_E._Node)::_DEVal
     folded = _de_try_fold(ctx, nd)
     folded === nothing || return folded
@@ -186,7 +196,7 @@ function _de_walk_node(ctx::_DECtx, fr::_DEFrame, nd::_E._Node)::_DEVal
         _de_is_cgather(nd) && return _de_cgather(ctx, fr, nd)
         if nd.op === :ifelse && length(nd.children) == 3 && _de_static(ctx, nd.children[1])
             cond, yes, no = nd.children
-            if ctx.precision === Float64 || (haskey(_DE_COMPARE, cond.op) && all(ch -> isempty(ch.children) || _de_integral_subscript(ch), cond.children))
+            if ctx.precision === Float64 || _de_host_guard32(cond)
                 return _de_walk(ctx, fr, _de_hostval(ctx, cond, ctx.precision) != 0 ? yes : no)
             end
         end

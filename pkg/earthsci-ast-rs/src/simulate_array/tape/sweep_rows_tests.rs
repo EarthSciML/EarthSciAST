@@ -83,13 +83,13 @@ fn rows_vs_scalar(compiled: &ArrayCompiled, seeds: u64, lo: f64, hi: f64) -> Row
     stats
 }
 
-fn c3() -> Value {
+pub(super) fn c3() -> Value {
     json!({"op": "const", "args": [], "value": [0.5, -1.25, 2.0]})
 }
 
 /// `D(u[i]) = -0.01 * r[i, n]` for a recurrence `r` over `i ∈ 1..ni`,
 /// `j ∈ 1..n` (the recurrence axis) defined by `body`.
-fn lane_doc(ni: i64, n: i64, body: Value) -> Value {
+pub(super) fn lane_doc(ni: i64, n: i64, body: Value) -> Value {
     json!({
         "esm": "2.0.0",
         "metadata": {"name": "sweep_rows"},
@@ -114,11 +114,11 @@ fn lane_doc(ni: i64, n: i64, body: Value) -> Value {
     })
 }
 
-fn r_at(i: Value, j: Value) -> Value {
+pub(super) fn r_at(i: Value, j: Value) -> Value {
     ix("r", vec![i, j])
 }
 
-fn prev() -> Value {
+pub(super) fn prev() -> Value {
     r_at(json!("i"), op("-", vec![json!("j"), json!(1)]))
 }
 
@@ -490,7 +490,7 @@ fn rows_three_axis_frame() {
     assert_eq!(st.demotions, 0, "{st:?}");
 }
 
-fn three_axis_doc(ni: usize, nj: usize, nk: usize, body: Value) -> Value {
+pub(super) fn three_axis_doc(ni: usize, nj: usize, nk: usize, body: Value) -> Value {
     json!({
         "esm": "2.0.0",
         "metadata": {"name": "sweep_rows_3d"},

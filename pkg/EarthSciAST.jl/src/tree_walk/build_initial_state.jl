@@ -487,6 +487,17 @@ end
 # `ic`-equation value (scalar or per-cell field), then the variable's declared
 # scalar default (an array cell falls back to its parent variable's default).
 # `fold_fields!(set)` hands the field-`ic` values to `set(slot, value)`.
+# A block's inline default, cell by cell, behind a function barrier: the
+# block's rank and the array's type are known only at run time, and the loop
+# dispatched dynamically on every cell otherwise.
+function _copy_inline_default!(u0::Vector{Float64}, d::AbstractArray, cis::CartesianIndices, k::Int)
+    @inbounds for I in cis
+        u0[k] = Float64(d[I])
+        k += 1
+    end
+    return u0
+end
+
 function _build_u0(
         model::Model, layout::StateLayout,
         initial_conditions::AbstractDict,
@@ -533,11 +544,7 @@ function _build_u0(
             inside = eltype(d) <: Real && ndims(d) == length(b.lo) &&
                 all(dd -> b.lo[dd] >= 1 && b.hi[dd] <= size(d, dd), eachindex(b.lo))
             if inside
-                k = b.base
-                for I in CartesianIndices(_block_ranges(b))
-                    u0[k] = Float64(d[I])
-                    k += 1
-                end
+                _copy_inline_default!(u0, d, CartesianIndices(_block_ranges(b)), b.base)
             else
                 push!(deferred, b)
             end

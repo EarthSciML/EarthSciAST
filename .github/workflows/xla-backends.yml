@@ -142,8 +142,8 @@ jobs:
   # compiled producer.
   #
   # Where the time goes: nearly all of it is compiling the crate graph with the
-  # `xla` feature on and linking the test binaries. The tier step's `cargo run`
-  # uses the same features as the test build. The 144 MB extension download
+  # `xla` feature on and linking the test binaries. Both tiers reuse the
+  # adapters built for the integration tests. The 144 MB extension download
   # happens once per cache key. The
   # 90-minute budget is sized for a cold cache on a hosted runner, which is
   # slower than the development machine these steps were rehearsed on; it is a
@@ -168,6 +168,7 @@ jobs:
     env:
       CARGO_INCREMENTAL: '0'
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      ESM_RUST_CONFORMANCE_BIN_DIR: ${{ github.workspace }}/pkg/earthsci-ast-rs/target/debug
     steps:
       - uses: actions/checkout@v7
 
@@ -258,7 +259,7 @@ jobs:
       - name: compiled_rhs tier — Rust compiled producer
         id: producer
         env:
-          EARTHSCI_COMPILED_RHS_ADAPTER_RUST: cargo run --quiet --manifest-path pkg/earthsci-ast-rs/Cargo.toml --features conformance-adapters,xla --bin earthsci-compiled-rhs-adapter-rust --
+          EARTHSCI_COMPILED_RHS_ADAPTER_RUST: "'${{ env.ESM_RUST_CONFORMANCE_BIN_DIR }}/earthsci-compiled-rhs-adapter-rust'"
         run: |
           mkdir -p conformance-results/compiled_rhs
           python3 scripts/run-compiled-rhs-conformance.py \
@@ -305,20 +306,10 @@ jobs:
       # toolchain is absent, with a warning, rather than failing — which is
       # exactly what `bindings_optional` means. Julia's `xla` stays optional.
       #
-      # XLA_EXTENSION_DIR has to be in this step's environment, not only the
-      # build's: the runner adds the `xla` cargo feature to the adapter for
-      # `--compiler xla` only when it is set, and builds WITHOUT the feature
-      # otherwise, which would make this gate report `unavailable` (RED). The
-      # export step above wrote it to $GITHUB_ENV, so every later step in this
-      # job already has it; restating it here keeps that dependency visible on
-      # the step that needs it.
-      #
       # No extra assert step, unlike the compiled_rhs producer above: rust is
       # `bindings_required` for `xla`, so the runner's own exit code is already
       # non-zero on an `unavailable`.
       - name: compiler_agreement tier — xla
-        env:
-          XLA_EXTENSION_DIR: ${{ env.XLA_EXTENSION_DIR }}
         run: ./scripts/test-conformance.sh --compiler-agreement-only xla
 
       - name: Upload the compiler_agreement reports

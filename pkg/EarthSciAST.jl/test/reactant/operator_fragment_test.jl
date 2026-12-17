@@ -402,20 +402,31 @@ end
         integer = gather_sum(seconds, _ix("K", row))
         mixed = gather_sum(seconds, _op("index", "B", row, _op("ifelse", _op(">", "u", 0), 1, 2)))
         guarded = gather_sum(seconds, _op("ifelse", _op("<", "k", epoch), _ix("K", _op("+", 13, _op("-", "k", epoch - 1))), 0))
+        compound_guard = _op("and", _op(">=", "k", epoch - 13), _op("<", "k", epoch))
+        guarded_mixed = gather_sum(
+            seconds, _op(
+                "ifelse", compound_guard,
+                _op("index", "B", _op("+", 13, _op("-", "k", epoch - 1)), _op("ifelse", _op(">", "u", 0), 1, 2)),
+                0
+            )
+        )
         data = collect(1.0:13.0)
         doc = Dict(
             "esm" => "2.4.0", "metadata" => Dict("name" => "Counted gather"),
             "index_sets" => Dict("row" => Dict("kind" => "interval", "size" => 13), "col" => Dict("kind" => "interval", "size" => 2)),
-            "models" => Dict("M" => Dict(
-                "variables" => Dict(
-                    "u" => Dict("type" => "unknown", "default" => 1.0),
-                    "B" => Dict("type" => "parameter", "default" => [[v, v + 20] for v in data], "shape" => ["row", "col"]),
-                    "K" => Dict("type" => "parameter", "default" => data, "shape" => ["row"])
-                ),
-                "equations" => [Dict("lhs" => merge(_op("D", "u"), Dict("wrt" => "t")), "rhs" => fractional)]
-            ))
+            "models" => Dict(
+                "M" => Dict(
+                    "variables" => Dict(
+                        "u" => Dict("type" => "unknown", "default" => 1.0),
+                        "B" => Dict("type" => "parameter", "default" => [[v, v + 20] for v in data], "shape" => ["row", "col"]),
+                        "K" => Dict("type" => "parameter", "default" => data, "shape" => ["row"])
+                    ),
+                    "equations" => [Dict("lhs" => merge(_op("D", "u"), Dict("wrt" => "t")), "rhs" => fractional)]
+                )
+            )
         )
-        for (rhs, expected) in ((fractional, sum(2:13)), (integer, sum(1:12)), (mixed, sum(1:12)), (guarded, 0)), live in (false, true)
+        cases = ((fractional, sum(2:13)), (integer, sum(1:12)), (mixed, sum(1:12)), (guarded, 0), (guarded_mixed, 0))
+        for (rhs, expected) in cases, live in (false, true)
             doc["models"]["M"]["equations"][1]["rhs"] = rhs
             prob = esm_problem(doc, (0.0, 1.0); runtime_array_parameters = live)
             prog = rhs_program(prob)

@@ -1191,13 +1191,13 @@ fn a_makearray_region_can_read_a_runtime_array_parameter() {
     }
 }
 
-fn check_level_cells(doc: &Value) {
-    check_level_cells_with(doc, false);
+fn check_level_cells(doc: &Value) -> Vec<f64> {
+    check_level_cells_with(doc, false)
 }
 
 /// [`check_level_cells`], with array parameters as runtime inputs when
 /// `arrays`.
-fn check_level_cells_with(doc: &Value, arrays: bool) {
+fn check_level_cells_with(doc: &Value, arrays: bool) -> Vec<f64> {
     let prog = program_with(doc, arrays);
     let u = varied(prog.layout().u_len);
     let c = evaluated_case(prog, u);
@@ -1227,6 +1227,7 @@ fn check_level_cells_with(doc: &Value, arrays: bool) {
             }
         }
     }
+    c.whole
 }
 
 #[test]
@@ -1369,4 +1370,174 @@ fn a_recurrence_reading_a_neighbouring_lane_is_refused() {
         .expect_err("a recurrence reading a neighbouring lane is refused")
         .to_string();
     assert!(err.contains("lane"), "unexpected error: {err}");
+}
+
+/// A state-free observed may read other cells of a lane set, another
+/// state-free observed's included (a vertical flux divergence of parameters on
+/// the level interfaces, as EqWeFiC's `alpha_p`): its whole-domain value is
+/// read at each lane's cell. Julia's
+/// cell_program_test.jl runs the same document.
+#[test]
+fn a_state_free_observed_reads_other_levels() {
+    let k = json!({"k": {"from": "lev"}});
+    let up = |v: &str| json!({"op": "index", "args": [v, {"op": "+", "args": ["k", 1]}]});
+    let doc = json!({
+        "esm": "2.6.0",
+        "metadata": {"name": "cell_program_levels"},
+        "index_sets": {
+            "lev": {"kind": "interval", "size": NLEV},
+            "lev_nodes": {"kind": "interval", "size": NLEV + 1}
+        },
+        "models": {"M": {
+            "variables": {
+                "ze": {"type": "parameter", "shape": ["lev_nodes"], "default": [0.0, 1.0, 2.5, 4.0, 6.5, 9.0]},
+                "F": {"type": "parameter", "shape": ["lev_nodes"], "default": [3.0, 2.0, 2.5, 1.0, 0.5, 0.25]},
+                "dz": {"type": "unknown", "shape": ["lev"]},
+                "flux": {"type": "unknown", "shape": ["lev"]},
+                "x": {"type": "unknown", "shape": ["lev"], "default": 1.0}
+            },
+            "equations": [
+                {"lhs": "dz", "rhs": faq(&["k"], k.clone(), json!({"op": "-", "args": [up("ze"), ix("ze", &["k"])]}))},
+                {"lhs": "flux", "rhs": faq(&["k"], k.clone(), json!({"op": "/", "args": [
+                    {"op": "-", "args": [up("F"), ix("F", &["k"])]},
+                    // The thickness of the level below.
+                    {"op": "index", "args": ["dz", {"op": "max", "args": [{"op": "-", "args": ["k", 1]}, 1]}]}
+                ]}))},
+                deq("x", &["k"], k, json!({"op": "*", "args": [ix("flux", &["k"]), ix("x", &["k"])]}))
+            ]
+        }}
+    });
+    check_level_cells(&doc);
+}
+
+/// An observed with no shape defined by an array `faq` over intervals (the
+/// planner's Jacobian fields), one of whose axes the body reads along no index
+/// set (the Jacobian's column, `e`): it is computed per lane, that axis left
+/// anonymous. Julia's cell_program_test.jl runs the same document.
+#[test]
+fn an_unshaped_observed_with_an_anonymous_column_axis() {
+    let mut doc = json!({
+        "esm": "2.6.0",
+        "metadata": {"name": "cell_program_levels"},
+        "index_sets": {
+            "lev": {"kind": "interval", "size": NLEV},
+            "bin": {"kind": "interval", "size": NBIN}
+        },
+        "models": {"M": {
+            "variables": {
+                "x": {"type": "unknown", "shape": ["lev", "bin"], "default": 1.0},
+                "w": {"type": "parameter", "shape": ["lev", "bin"], "default": 2.0},
+                "jac": {"type": "unknown"}
+            },
+            "equations": [
+                {"lhs": "jac", "rhs": faq(&["r1", "r2", "e"], json!({"r1": [1, NLEV], "r2": [1, NBIN], "e": [1, 4]}),
+                    json!({"op": "*", "args": ["e", ix("w", &["r1", "r2"]), ix("x", &["r1", "r2"])]}))},
+                deq("x", &["k", "b"], json!({"k": {"from": "lev"}, "b": {"from": "bin"}}),
+                    json!({"op": "-", "args": [{"op": "index", "args": ["jac", "k", "b", 3]}]}))
+            ]
+        }}
+    });
+    check_level_cells(&doc);
+
+    // The same, the state read through a template reference's bindings (as
+    // the planner writes `zsr_water.d_a` with `a = Kelvin.aw[k, b]`), and read
+    // by an observed whose name sorts before it.
+    let model = &mut doc["models"]["M"];
+    model["operators"] = json!({"scaled": {"params": ["a", "c"],
+        "body": {"op": "*", "args": ["a", "c"]}}});
+    model["equations"][0]["rhs"]["expr"]["args"][2] = json!({"op": "apply_operator", "args": [],
+        "name": "scaled", "bindings": {"a": ix("x", &["r1", "r2"]), "c": 1.5}});
+    model["variables"]["ajac"] = json!({"type": "unknown"});
+    model["equations"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"lhs": "ajac", "rhs": faq(
+        &["q1", "q2", "q3"], json!({"q1": [1, NLEV], "q2": [1, NBIN], "q3": [1, 4]}),
+        json!({"op": "*", "args": [2.0, {"op": "index", "args": ["jac", "q1", "q2", "q3"]}]}))}));
+    model["equations"][1]["rhs"]["expr"]["args"][0] =
+        json!({"op": "index", "args": ["ajac", "k", "b", 3]});
+    check_level_cells(&doc);
+}
+
+/// An array `faq` read at an integer literal along an axis that is no lane
+/// set is its body at that element. Julia's cell_program_test.jl runs the
+/// same document.
+#[test]
+fn an_array_faq_read_at_a_fixed_element() {
+    let kb = json!({"k": {"from": "lev"}, "b": {"from": "bin"}});
+    let inner = faq(
+        &["o1", "o2"],
+        json!({"o1": {"from": "lev"}, "o2": {"from": "bin"}}),
+        json!({"op": "*", "args": [2.0, ix("x", &["o1", "o2"])]}),
+    );
+    let mut doc = json!({
+        "esm": "2.6.0",
+        "metadata": {"name": "cell_program_levels"},
+        "index_sets": {
+            "lev": {"kind": "interval", "size": NLEV},
+            "bin": {"kind": "interval", "size": NBIN}
+        },
+        "models": {"M": {
+            "variables": {"x": {"type": "unknown", "shape": ["lev", "bin"], "default": 1.0}},
+            "equations": [
+                deq("x", &["k", "b"], kb, json!({"op": "-", "args": [{"op": "index", "args": [inner, "k", 2]}]}))
+            ]
+        }}
+    });
+    check_level_cells(&doc);
+
+    // The outer FAQ's second output index is already bound to 2 when the
+    // inner FAQ uses it as a subscript.
+    let rate = &mut doc["models"]["M"]["equations"][0]["rhs"]["expr"]["args"][0];
+    rate["args"][0] = faq(
+        &["lev_idx", "bin_idx"],
+        json!({"lev_idx": {"from": "lev"}, "bin_idx": {"from": "bin"}}),
+        json!({"op": "+", "args": [1, {"op": "index", "args": [rate["args"][0], "lev_idx", "bin_idx"]}]}),
+    );
+    check_level_cells(&doc);
+}
+
+/// A template reads an array passed whole at the lane's row, inside a
+/// reduction whose `args` name its operand (as EqWeFiC's
+/// `bracket_index_in_row` reads a cell's section volumes). Julia's
+/// cell_program_test.jl runs the same document.
+#[test]
+fn a_template_reads_a_whole_array_at_the_lanes_row() {
+    let count = json!({"op": "faq", "args": ["axis"], "output_idx": [],
+    "ranges": {"j": [1, "n"]}, "reduce": "+",
+    "expr": {"op": "ifelse", "args": [
+        {"op": "<=", "args": [ix("axis", &["row", "j"]), "y"]}, 1, 0
+    ]}});
+    let kb = json!({"k": {"from": "lev"}, "b": {"from": "bin"}});
+    let doc = json!({
+        "esm": "2.6.0",
+        "metadata": {"name": "cell_program_levels"},
+        "index_sets": {
+            "lev": {"kind": "interval", "size": NLEV},
+            "bin": {"kind": "interval", "size": NBIN}
+        },
+        "models": {"M": {
+            "operators": {"count": {"params": ["axis", "row", "y", "n"], "body": count}},
+            "variables": {
+                "x": {"type": "unknown", "shape": ["lev", "bin"], "default": 1.0},
+                "w": {"type": "parameter", "shape": ["lev", "bin"], "default": 1.0},
+                "v": {"type": "unknown", "shape": ["lev", "bin"]},
+                "kk": {"type": "unknown", "shape": ["lev", "bin"]}
+            },
+            "equations": [
+                {"lhs": "v", "rhs": faq(&["k", "b"], kb.clone(),
+                    json!({"op": "*", "args": [ix("w", &["k", "b"]), ix("x", &["k", "b"])]}))},
+                {"lhs": "kk", "rhs": faq(&["l", "i"], json!({"l": {"from": "lev"}, "i": {"from": "bin"}}),
+                    json!({"op": "apply_operator", "args": [], "name": "count",
+                        "bindings": {"axis": "v", "row": "l", "y": ix("x", &["l", "i"]), "n": NBIN}}))},
+                deq("x", &["k", "b"], kb, json!({"op": "-", "args": [ix("kk", &["k", "b"])]}))
+            ]
+        }}
+    });
+    // x increases with bin on each row, so the counts are 1, 2, and 3.
+    let expected: Vec<_> = [-1.0, -2.0, -3.0]
+        .into_iter()
+        .flat_map(|rate| [rate; NLEV as usize])
+        .collect();
+    assert_eq!(check_level_cells(&doc), expected);
 }

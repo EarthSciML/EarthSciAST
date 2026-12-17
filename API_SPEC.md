@@ -1872,11 +1872,13 @@ keep their global 1-based values.
   evaluated from `cells`: coordinate expressions, level gates, and affine reads
   of forcing, array parameters, const arrays and state-free observeds.
   State-free observeds keep their whole-domain build-time values and are
-  gathered per lane, or computed per lane, bitwise equal. A read that leaves
-  the cell (pointwise) or the column (column) is refused with
-  `compiler_refused_rule`, naming the rule and saying "lane", except in an
-  observed of `t` (not of a state), which is computed over the whole domain
-  instead (see "A time per lane"). A shape-less elementwise observed reads
+  gathered per lane, or computed per lane, bitwise equal; one that reads
+  another cell of a lane set (a flux divergence of parameters on a column's
+  interfaces) is computed over the whole domain and gathered. A read that
+  leaves the cell (pointwise) or the column (column) is refused with
+  `compiler_refused_rule`, naming the rule and saying "lane", except in a
+  state-free observed, as above, or in an observed of `t` (not of a state),
+  which is computed over the whole domain instead (see "A time per lane"). A shape-less elementwise observed reads
   each operand by index-set name (esm-spec §4.3.4) in a lane as in the
   whole-domain program, whatever order the operands list their sets in.
 - **Array `faq` reads.** An array `faq` read at loop subscripts (a whole-array
@@ -1885,7 +1887,11 @@ keep their global 1-based values.
   the lane's cell, and a range that is not an output index stays a contraction.
   Each output axis must run over exactly what reads it: the whole lane set
   (`from` that set with no `of`, or `[1, n]`), the range of a non-lane loop
-  variable that starts at 1, or a `makearray` region's own bounds. A value that
+  variable that starts at 1, or a `makearray` region's own bounds. An integer
+  literal subscript (outside a `makearray` region value) reads that element of
+  an output axis that runs from 1 over it, the body with the index bound to the
+  literal (an elementwise observed a build inlines, read at one element,
+  `index(faq{…}, k, 2)`). A value that
   does not fit, a computed subscript, a nested binder that would capture a
   renamed index, and an array `faq` carrying a `key`, a `join`, `distinct`, or
   an `args` list holding anything but the names of its operand arrays are

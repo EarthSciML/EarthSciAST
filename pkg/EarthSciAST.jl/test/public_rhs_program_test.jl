@@ -114,6 +114,24 @@ function _prt_tcaches(f)
     return out
 end
 
+@testset "copy map build allocations for many state blocks" begin
+    names = ["tracer$i" for i in 1:48]
+    ranges = [1:8, 1:8, 1:8]
+    internal = PRT.StateLayout(String[], [n => (first.(ranges), last.(ranges)) for n in names])
+    shapes = Dict(n => ["x", "y", "z"] for n in names)
+    blocks, nslots = PRT._make_blocks(internal, shapes, names, _ -> (ranges, ranges); owned = true)
+    layout = PRT.TileLayout(blocks, PRT.TileBlock[], nslots, 0)
+    to_internal = (_, _, x) -> x
+
+    # Leave room for vector growth and per-block bookkeeping. Repeatedly
+    # resizing the four index vectors can allocate tens of times their payload.
+    for whole_domain in (false, true)
+        PRT._copy_maps(layout, internal, to_internal; whole_domain)
+        bytes = @allocated PRT._copy_maps(layout, internal, to_internal; whole_domain)
+        @test bytes < 8 * (4 * nslots * sizeof(Int))
+    end
+end
+
 @testset "public_rhs_program" begin
     nx, ny = 8, 5
     prob = _prt_problem(nx, ny)

@@ -16,8 +16,8 @@
       "class": "semantic",
       "phase": 4,
       "area": "rewrite",
-      "note": "substitute is single-pass (no re-substitution of replacements), recurses into every args child, preserves operator metadata, passes unbound names through, and is the identity under an empty map.",
-      "concern": "Rule 3 lists a faq's `expr` among sidecar fields 'carried through unchanged', but `expr` is the faq's body expression; read literally, substitution never reaches variables inside a faq body, which contradicts rule 2's 'descends into every args child' intent and is likely not meant."
+      "note": "substitute is single-pass (no re-substitution of replacements), recurses into every Expression-valued child including operator-call binding values, preserves operator metadata, passes unbound names through, and is the identity under an empty map.",
+      "concern": "Rule 3 lists a faq's `expr` among sidecar fields 'carried through unchanged', but `expr` is the faq's body expression; read literally, substitution never reaches variables inside a faq body, which contradicts rule 2's 'descends into every args child' intent and is likely not meant. Fixed editorially 2026-12-16 (Q-47). Python's raw operator-call bindings need follow-up under Q-47. Loop-symbol capture is ruled under Q-117 and lands in a follow-up PR."
     },
     {
       "id": "conf.2.2.3.substitute-empty-args",
@@ -45,7 +45,7 @@
       "phase": 2,
       "area": "determinism",
       "note": "A float in a key is normalized (-0.0 to 0.0, NaN rejected) before ordering, so keys differing only in zero sign compare equal and NaN keys are an error.",
-      "concern": "It says normalization happens 'via the canonicalize float formatting' before comparison but not whether the comparison is then numeric or on the formatted string; a lexicographic comparison of formatted numbers is not numeric order (\"10\" < \"9\"), so the total order on float keys is unspecified."
+      "concern": "It says normalization happens 'via the canonicalize float formatting' before comparison but not whether the comparison is then numeric or on the formatted string; a lexicographic comparison of formatted numbers is not numeric order (\"10\" < \"9\"), so the total order on float keys is unspecified. Editorial; lands in the follow-up PR (Q-14, 2026-12-16)."
     },
     {
       "id": "conf.5.5.1.distinct-not-insertion-order",
@@ -73,7 +73,7 @@
       "phase": 2,
       "area": "semiring",
       "note": "Every registry ⊕ used to merge duplicate keys is associative and commutative on its declared domain (stated over exact reals/booleans; floating point is handled by the sequential-order rule).",
-      "concern": "The parenthetical claims every registry ⊕ (sum, product, ...) is associative and commutative 'so input and parallel order cannot change the result'; IEEE-754 floating-point + and × are not associative, which is why the next sentence has to require a fixed sequential order — the claim is false for floats as stated."
+      "concern": "The parenthetical claims every registry ⊕ (sum, product, ...) is associative and commutative 'so input and parallel order cannot change the result'; IEEE-754 floating-point + and × are not associative, which is why the next sentence has to require a fixed sequential order — the claim is false for floats as stated. Fixed editorially 2026-12-16 (Q-15)."
     },
     {
       "id": "conf.5.5.1.float-bucket-sequential",
@@ -136,7 +136,7 @@
       "phase": 2,
       "area": "round_trip",
       "note": "Parsing maps a JSON number to an integer literal iff its value is integral and Int64-representable, and to a float literal otherwise, regardless of position in the document.",
-      "concern": "Narrowing integral floats to integer literals is called value-preserving only on the strength of '/' being true division; nothing says + - * ^ on integer literals are evaluated without Int64 overflow, so an author's 1e18 * 1e18 (narrowed to integers) could overflow where the float form would not."
+      "concern": "Narrowing integral floats to integer literals is called value-preserving only on the strength of '/' being true division; nothing says + - * ^ on integer literals are evaluated without Int64 overflow, so an author's 1e18 * 1e18 (narrowed to integers) could overflow where the float form would not. Settled by current text (Q-16, 2026-12-16)."
     },
     {
       "id": "conf.5.5.3.1.int-ratio-canonical-form",
@@ -265,11 +265,11 @@
     {
       "id": "conf.5.5.6.three-shapes-driven",
       "section": "5.5.6",
-      "quote": "The three shapes above MUST be driven — that is what the MUST NOT above forbids sidestepping",
+      "quote": "The three shapes above MUST be driven, except that a binding MAY fall back to the full product when both gated axes are contracted and there is an additional contracted axis.",
       "class": "out_of_scope",
       "area": "arrays",
       "note": "Enumeration driving is a performance requirement; the result-equivalence it must preserve is captured by the identity-fill and same-answer clauses.",
-      "concern": "The permitted fallback example ('a faq with additional contracted axes beside two contracted gated ones') is inside the first mandatory shape ('both gated symbols contracted ⇒ drive from the sorted candidate PAIRS, then take the cartesian product with any ungated ranges'); and driving pairs first then ungated ranges is not the full product's relative order when an ungated axis precedes the gated ones, so the 'same relative order' claim fails for that shape."
+      "concern": "Driving pairs first can change the fold order when an ungated axis precedes a gated one. The driver preserves the full product's order, and the fallback for additional contracted axes is explicit (Q-93)."
     },
     {
       "id": "conf.5.5.6.envelope-factors-build-time",
@@ -331,12 +331,12 @@
     {
       "id": "conf.5.5.7.pushdown-identity-idempotent-pure",
       "section": "5.5.7",
-      "quote": "It MUST leave a document it does not recognise byte-identical, and it MUST be idempotent and pure",
+      "quote": "It MUST return a document it does not recognise unchanged (equal as parsed JSON, so its canonical emission is byte-identical), and it MUST be idempotent and pure",
       "class": "semantic",
       "phase": 3,
       "area": "arrays",
       "note": "desugar_pushdown is the identity on unrecognised documents, idempotent (f(f(d)) = f(d)), and does not mutate its input.",
-      "concern": "'Byte-identical' is undefined for an in-memory document transform unless a serialization is fixed, and the section header says the pushdown corpus is 'compared as parsed JSON'; it is unclear whether the requirement is byte equality of some canonical emission or structural (parsed-JSON) equality."
+      "concern": "'Byte-identical' is undefined for an in-memory document transform unless a serialization is fixed, and the section header says the pushdown corpus is 'compared as parsed JSON'; it is unclear whether the requirement is byte equality of some canonical emission or structural (parsed-JSON) equality. Fixed editorially 2026-12-16 (Q-34)."
     },
     {
       "id": "conf.5.5.7.two-predicate-shapes",
@@ -418,7 +418,7 @@
       "phase": 3,
       "area": "diagnostics",
       "note": "A cell-axis array read at a computed cell position in a recognised binning body makes the desugar fail rather than decline or rewrite.",
-      "concern": "Unlike the neighbouring rejections, no diagnostic code is assigned, so the cross-binding verdict can be pinned only as 'some error', not by code."
+      "concern": "Unlike the neighbouring rejections, no diagnostic code is assigned, so the cross-binding verdict can be pinned only as 'some error', not by code. Editorial; lands in the follow-up PR (Q-33, 2026-12-16)."
     },
     {
       "id": "conf.5.5.7.mirrored-gate-only",
@@ -513,12 +513,12 @@
     {
       "id": "conf.5.5.8.three-candidates-rejected",
       "section": "5.5.8",
-      "quote": "`|C| >= 3` — a binding MUST **reject** the document, naming the candidates.",
+      "quote": "`|C| >= 3` and the clause carries no `syms` — a binding MUST **reject** the document (`join_side_ambiguous`), naming the candidates.",
       "class": "semantic",
       "phase": 3,
       "area": "diagnostics",
       "note": "A data-column key whose axis is drawn by three or more of the node's ranges, with no syms, is rejected.",
-      "concern": "Stated unconditionally, but a few lines later `syms` is 'REQUIRED for the |C| >= 3 case' and overrides the default, so the rejection must apply only when no `syms` is present; the table under 'two refusals' says so, this bullet does not."
+      "concern": "Stated unconditionally, but a few lines later `syms` is 'REQUIRED for the |C| >= 3 case' and overrides the default, so the rejection must apply only when no `syms` is present; the table under 'two refusals' says so, this bullet does not. Fixed editorially 2026-12-16 (Q-38)."
     },
     {
       "id": "conf.5.5.8.syms-name-ranges",
@@ -581,7 +581,7 @@
       "phase": 3,
       "area": "arrays",
       "note": "Evaluating an on-gated faq by full product plus equality test is bit-identical to the driven evaluation.",
-      "concern": "The match set is ordered 'by the canonical key first … then by left position', and the first driving shape drives 'from the sorted candidate PAIRS'; if pairs are walked in key order rather than position order, a floating-point ⊕ accumulates in a different order from the full product, so bit-identity holds only if the driver re-sorts by position, which the text implies but does not state."
+      "concern": "The match set is ordered 'by the canonical key first … then by left position', and the first driving shape drives 'from the sorted candidate PAIRS'; if pairs are walked in key order rather than position order, a floating-point ⊕ accumulates in a different order from the full product, so bit-identity holds only if the driver re-sorts by position, which the text implies but does not state. Misreading by the inventory pass (Q-37, 2026-12-16)."
     },
     {
       "id": "conf.5.5.8.non-consulting-paths-apply-equality",
@@ -634,7 +634,7 @@
       "phase": 7,
       "area": "precision",
       "note": "The lowered join-key equality is evaluated on unnarrowed key values regardless of element_type, so the predicate and the gate test the same equality.",
-      "concern": "Contradicts §5.18.1's table, which says 'every arithmetic, comparison and logical operator' has its operands narrowed to binary32 under \"Float32\"; §5.18.2a's comparison rule exempts only operands declared binary64, not a lowered join predicate over keys in a document-wide Float32 model."
+      "concern": "Contradicts §5.18.1's table, which says 'every arithmetic, comparison and logical operator' has its operands narrowed to binary32 under \"Float32\"; §5.18.2a's comparison rule exempts only operands declared binary64, not a lowered join predicate over keys in a document-wide Float32 model. Ruled 2026-12-16 (Q-86); lands in the follow-up PR."
     },
     {
       "id": "conf.5.5.8.same-lowering-same-check",
@@ -644,7 +644,7 @@
       "phase": 7,
       "area": "precision",
       "note": "A binding lowering join pairs into filter predicates marks them exact (binary64) independent of the precision pass.",
-      "concern": "'Check the same thing' has no stated referent (mark the comparison binary64? verify it at build?), and the follow-on conformance condition ('exactly when that precision separates its key values') depends on the data, so the clause cannot be stated precisely."
+      "concern": "'Check the same thing' has no stated referent (mark the comparison binary64? verify it at build?), and the follow-on conformance condition ('exactly when that precision separates its key values') depends on the data, so the clause cannot be stated precisely. Ruled 2026-12-16 (Q-87); lands in the follow-up PR."
     },
     {
       "id": "conf.5.5.8.float-data-not-key",
@@ -654,7 +654,7 @@
       "phase": 3,
       "area": "arrays",
       "note": "A declared data column with a non-integral float value is not used as a gate key (either rejected or the gate declined).",
-      "concern": "The text then says declining the gate while the lowered predicate computes float equality is also conforming and that 'a document that can tell them apart is outside the contract', so the MUST NOT constrains no observable result and cannot be stated as a property."
+      "concern": "The text then says declining the gate while the lowered predicate computes float equality is also conforming and that 'a document that can tell them apart is outside the contract', so the MUST NOT constrains no observable result and cannot be stated as a property. Ruled 2026-12-16 (Q-36); lands in the follow-up PR."
     },
     {
       "id": "conf.5.5.8.computed-key-exact-equality",
@@ -664,7 +664,7 @@
       "phase": 3,
       "area": "arrays",
       "note": "Computed key columns match by IEEE binary64 ==: +0 matches -0, ±Inf match only themselves, NaN matches nothing.",
-      "concern": "Contradicts §5.5.1 rule 1 (floats forbidden in keys; NaN rejected; -0.0 normalized), and justifies itself by claiming the values are 'the same in every binding', which is false for computed values that pass through elementary functions (§5.9.2 and §5.18.1 both say libm results differ in the last ulp across bindings)."
+      "concern": "Contradicts §5.5.1 rule 1 (floats forbidden in keys; NaN rejected; -0.0 normalized), and justifies itself by claiming the values are 'the same in every binding', which is false for computed values that pass through elementary functions (§5.9.2 and §5.18.1 both say libm results differ in the last ulp across bindings). Ruled 2026-12-16 (Q-35); lands in the follow-up PR."
     },
     {
       "id": "conf.5.6.identities-not-in-file",
@@ -674,7 +674,7 @@
       "phase": 2,
       "area": "semiring",
       "note": "Each semiring's ⊕, ⊗, 0̄ and 1̄ are determined by the closed registry alone; no document field can change them.",
-      "concern": "Does not say whether a document that does write an identity is invalid (rejected) or the field is ignored, so the verdict on such a document is unspecified."
+      "concern": "Does not say whether a document that does write an identity is invalid (rejected) or the field is ignored, so the verdict on such a document is unspecified. Settled by current text (Q-17, 2026-12-16)."
     },
     {
       "id": "conf.5.6.3.empty-reduction-registry-identity",
@@ -756,7 +756,7 @@
       "phase": 5,
       "area": "other",
       "note": "Each node's cadence class, the set of materialization points, emptiness of hot tree and handler, and CONST-folded buffer contents are functions of the document.",
-      "concern": "Requiring byte-identical CONST-folded buffers across bindings is unachievable when a folded buffer passes through elementary functions, whose results §5.9.2 and §5.18.1 acknowledge differ in the last ulp between language math libraries."
+      "concern": "Requiring byte-identical CONST-folded buffers across bindings is unachievable when a folded buffer passes through elementary functions, whose results §5.9.2 and §5.18.1 acknowledge differ in the last ulp between language math libraries. Ruled 2026-12-16 (Q-61); lands in the follow-up PR."
     },
     {
       "id": "conf.5.8.2.sliver-not-fail",
@@ -791,7 +791,7 @@
       "phase": 3,
       "area": "determinism",
       "note": "Regridding broad-phase bin keys are integers; no floating-point coordinate comparison decides candidacy.",
-      "concern": "Says 'No FP comparison in the broad phase', but §5.5.6 defines the overlap gate's broad phase as a floating-point closed AABB comparison of envelope factors; the two broad phases are different constructs but the text does not say this rule is limited to the bin-Skolem regridding join."
+      "concern": "Says 'No FP comparison in the broad phase', but §5.5.6 defines the overlap gate's broad phase as a floating-point closed AABB comparison of envelope factors; the two broad phases are different constructs but the text does not say this rule is limited to the bin-Skolem regridding join. Fixed editorially 2026-12-16 (Q-39)."
     },
     {
       "id": "conf.5.8.6.permuted-variant-collapses",
@@ -868,7 +868,7 @@
       "phase": 7,
       "area": "precision",
       "note": "Under binary32, a document declaring an index-set extent above 2^24 is rejected.",
-      "concern": "Rejecting extents above 2^24 does not ensure index arithmetic stays exact: a flat-offset subscript such as layer · N_C + c (used in §5.5.7) can exceed 2^24 with every extent below it; and the sentence is unconditional, so it reads as also rejecting such extents in Float64 documents."
+      "concern": "Rejecting extents above 2^24 does not ensure index arithmetic stays exact: a flat-offset subscript such as layer · N_C + c (used in §5.5.7) can exceed 2^24 with every extent below it; and the sentence is unconditional, so it reads as also rejecting such extents in Float64 documents. Ruled 2026-12-16 (Q-82); lands in the follow-up PR."
     },
     {
       "id": "conf.5.18.2.refuse-unhonoured-clause",
@@ -891,17 +891,17 @@
     {
       "id": "conf.5.18.2a.no-override-matches-document",
       "section": "5.18.2a",
-      "quote": "and a document in which no variable declares one MUST behave exactly as §5.18.1 describes — bit for bit, on the same code path",
+      "quote": "and a document in which no variable declares one MUST behave exactly as §5.18.1 describes, bit for bit.",
       "class": "semantic",
       "phase": 7,
       "area": "precision",
       "note": "Per-variable precision inference with no variable overrides yields the document precision at every node, so results equal the document-wide semantics.",
-      "concern": "'On the same code path' is an implementation constraint with no observable meaning; only the bit-for-bit part can be stated as a property."
+      "concern": "'On the same code path' is an implementation constraint with no observable meaning; only the bit-for-bit part can be stated as a property. Fixed editorially 2026-12-16 (Q-83)."
     },
     {
       "id": "conf.5.18.2a.mixed-element-type-refused",
       "section": "5.18.2a",
-      "quote": "or an equation whose right-hand side disagrees with its left-hand side, MUST be an error naming BOTH variables and both types (`mixed_element_type`). A binding MUST NOT resolve the mix by a usual-arithmetic-conversions rule",
+      "quote": "or an equation whose right-hand side disagrees with its left-hand side, MUST be an error (`mixed_element_type`) naming the operator (or the equation), BOTH element types, and for each type one variable that supplies it. If an equation side uses the document default because no variable supplies its precision, identifying that side and its element type suffices. A binding MUST NOT resolve the mix by a usual-arithmetic-conversions rule",
       "class": "semantic",
       "phase": 7,
       "area": "precision",
@@ -960,7 +960,7 @@
       "phase": 7,
       "area": "precision",
       "note": "An evaluator without binary32 support refuses a binary32 variable with float32_unsupported rather than evaluating it in binary64.",
-      "concern": "Says Julia and Python refuse such variables, but §5.18.4 says 'Julia, Python, Go and TypeScript ignore element_type'; the two statements of the bindings' current behaviour contradict each other (and §5.18.2b point 1 binds Go/TS to write and preserve the field, which 'ignore' also contradicts)."
+      "concern": "Says Julia and Python refuse such variables, but §5.18.4 says 'Julia, Python, Go and TypeScript ignore element_type'; the two statements of the bindings' current behaviour contradict each other (and §5.18.2b point 1 binds Go/TS to write and preserve the field, which 'ignore' also contradicts). Fixed editorially 2026-12-16 (Q-84)."
     },
     {
       "id": "conf.5.18.4.mixed-fixture-not-build",

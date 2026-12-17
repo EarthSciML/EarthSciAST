@@ -1573,10 +1573,29 @@ impl Rewriter<'_> {
         let ranges = f.ranges.clone().unwrap_or_default();
         let mut binds = Vec::with_capacity(outs.len());
         for (o, s) in outs.iter().zip(subs) {
+            let range = ranges.get(o).and_then(|r| self.range_bounds(r));
+            // A literal, including an enclosing FAQ's fixed output index,
+            // reads that element of an output axis that runs from 1.
+            let fixed = match s {
+                Expr::Variable(x) => sc.alias(x).and_then(literal_index),
+                _ => literal_index(s),
+            };
+            if let Some(c) = fixed {
+                match range {
+                    Some((1, hi)) if (1..=hi).contains(&c) => {
+                        binds.push((o.clone(), OutBind::At(Expr::Integer(c))));
+                        continue;
+                    }
+                    _ => {
+                        return self.refuse(format_args!(
+                            "reads an array faq at the element {c} outside its axis `{o}`"
+                        ));
+                    }
+                }
+            }
             let Expr::Variable(x) = s else {
                 return self.refuse("reads an array faq off the lane's own cell");
             };
-            let range = ranges.get(o).and_then(|r| self.range_bounds(r));
             if let Some(set) = sc.lane_set(x) {
                 if !ranges.get(o).is_some_and(|r| self.whole_lane_range(r, set)) {
                     return self.refuse(format_args!(
@@ -1708,6 +1727,14 @@ impl Rewriter<'_> {
             }
             _ => None,
         }
+    }
+}
+
+/// The integer an array subscript names as an integer literal, if it is one.
+fn literal_index(e: &Expr) -> Option<i64> {
+    match e {
+        Expr::Integer(c) => Some(*c),
+        _ => None,
     }
 }
 

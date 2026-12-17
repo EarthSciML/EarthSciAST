@@ -92,6 +92,15 @@
 //! largest magnitude) is what that lowering is measured against, and it was
 //! written for exactly this kind of summation-order difference.
 //!
+//! ## Recurrence sweeps
+//!
+//! An [`Instr::Sweep`] is an XLA `While` loop over its recurrence axis, its
+//! scalar body emitted once per step over a row of lanes (every cell of the
+//! axes no causal self-read can cross within a step), with branches as
+//! masked selects and the first fault in sweep order carried to a host check
+//! (`xla_sweep`). A program without host checks refuses a sweep that can
+//! fault, as it refuses any other fault.
+//!
 //! ## When the tape grows
 //!
 //! The instruction match ends in a catch-all arm that REFUSES with a message
@@ -110,10 +119,12 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use xla::{ArrayElement, ElementType, PrimitiveType, XlaBuilder, XlaComputation, XlaOp};
 
-/// Why a recurrence sweep ([`Instr::Sweep`]) is refused: the emitter lowers
-/// neither the ordered per-cell loop nor a channel for the causal self-read's
-/// fail-closed fault, and CONFORMANCE_SPEC §5.19.3b wants a route that cannot
-/// agree to decline loudly rather than return a number.
+// Recurrence sweeps as `While` loops.
+#[path = "xla_sweep.rs"]
+mod sweep;
+#[cfg(test)]
+pub(crate) use sweep::force_no_unroll;
+
 /// The window length from which an [`Instr::Count`] over compile-time keys
 /// is lowered as a bisection ([`Emitter::count_search`]) rather than as one
 /// comparison per key.
@@ -127,11 +138,6 @@ const COUNT_SEARCH_MIN: usize = 64;
 /// axis is longer than 32, and a longer window counted in chunks of 32 costs
 /// about what its keys would at 32 each.
 const COUNT_LINEAR_CHUNK: usize = 32;
-
-const RECURRENCE_REFUSAL: &str = "a causal self-reference (recurrence, esm-spec §4.3.1.1) is a \
-     sequential sweep whose self-read fails closed at run time; this emitter lowers neither \
-     the ordered per-cell loop nor a channel for that fault, so the model is refused \
-     (CONFORMANCE_SPEC §5.19.3b)";
 
 /// A model the emitter refuses to lower.
 ///
@@ -527,10 +533,15 @@ impl FragmentCheck {
     /// for a check that has no device form (a fault scan), which such a
     /// caller has to refuse.
     pub fn fault(&self) -> Option<Result<XlaOp, XlaEmitError>> {
-        let FaultCheckKind::Gather(spec) = &self.check.what else {
-            return None;
-        };
         let err = |e: xla::Error| XlaEmitError::new("<check>", format!("{e}"));
+        let (kind, shape) = match &self.check.what {
+            FaultCheckKind::Gather(spec) => (&spec.kind, spec.src_shape.as_slice()),
+            FaultCheckKind::ScalarRead { spec, shape } => (&spec.kind, shape.as_slice()),
+            FaultCheckKind::Sweep(check) => {
+                return Some(check.device_fault(&self.values).map_err(err));
+            }
+            FaultCheckKind::Scan { .. } => return None,
+        };
         Some((|| {
             use crate::value_invention::BoundaryKind;
             let b = match self.values.first() {
@@ -541,11 +552,11 @@ impl FragmentCheck {
                 .c0(0i32)
                 .and_then(|x| x.convert(PrimitiveType::Pred))
                 .map_err(err)?;
-            let ScalarReadKind::ConstArray { policy, .. } = &spec.kind else {
+            let ScalarReadKind::ConstArray { policy, .. } = kind else {
                 // Out of range reads the zero ghost: never a fault.
                 return Ok(any);
             };
-            for (d, &n) in spec.src_shape.iter().enumerate() {
+            for (d, &n) in shape.iter().enumerate() {
                 let resolves = matches!(policy[d], BoundaryKind::Periodic | BoundaryKind::Clamp);
                 if resolves && n >= 1 {
                     continue;
@@ -1007,8 +1018,41 @@ impl RuntimeCheck {
     }
 
     /// The fault the tape would latch first among the values `out` (this
+    /// check's slice of the output), as the tape latches it. A recurrence
+    /// sweep's check can also find that the compiled walk itself failed
+    /// ([`CheckLatch::Runtime`]).
+    pub(crate) fn latch_of(&self, out: &[f64]) -> Option<CheckLatch> {
+        match &self.what {
+            FaultCheckKind::Sweep(check) => check.first(out).map(|f| match f {
+                sweep::SweepFault::Ordered(rule, key, msg) => CheckLatch::Ordered((rule, key, msg)),
+                sweep::SweepFault::Plain(msg) => CheckLatch::Plain(msg),
+                sweep::SweepFault::Runtime(msg) => CheckLatch::Runtime(msg),
+            }),
+            FaultCheckKind::ScalarRead { spec, shape } => {
+                let raw: Vec<_> = out.iter().map(|&v| subscript_of(v)).collect();
+                match spec.resolve(&raw, shape, &[], &[]) {
+                    ScalarReadAt::Fault(msg) => Some(CheckLatch::Plain(msg)),
+                    _ => None,
+                }
+            }
+            _ => self.ordered_fault(out).map(CheckLatch::Ordered),
+        }
+    }
+
+    /// The fault the tape would latch first among the values `out` (this
     /// check's slice of the output), with its position in evaluation order.
+    /// Faults without a position carry rule ordinal `u32::MAX` and an empty
+    /// key. [`Self::latch_of`] preserves their latch kind.
     pub(crate) fn first_fault(&self, out: &[f64]) -> Option<CheckedFault> {
+        self.latch_of(out).map(|l| match l {
+            CheckLatch::Ordered(f) => f,
+            CheckLatch::Plain(msg) | CheckLatch::Runtime(msg) => {
+                (u32::MAX, FaultOrderKey::new(), msg)
+            }
+        })
+    }
+
+    fn ordered_fault(&self, out: &[f64]) -> Option<CheckedFault> {
         let mut vals: Vec<&[f64]> = Vec::with_capacity(self.lens.len());
         let mut at = 0;
         for &n in &self.lens {
@@ -1036,8 +1080,23 @@ impl RuntimeCheck {
                     }
                 })
                 .map(|(key, msg)| (spec.rule, key, msg)),
+            FaultCheckKind::Sweep(_) | FaultCheckKind::ScalarRead { .. } => {
+                unreachable!("handled by latch_of")
+            }
         }
     }
+}
+
+/// How a fault a [`RuntimeCheck`] found is latched.
+pub(crate) enum CheckLatch {
+    /// At its position in its rule (`latch_ordered_fault`).
+    Ordered(CheckedFault),
+    /// Without a position (`latch_gather_fault`), as a recurrence sweep's
+    /// unavailable self-read or const-array read latches.
+    Plain(String),
+    /// Not a fault of the model: the compiled program itself failed, and its
+    /// result must not be used.
+    Runtime(String),
 }
 
 /// `check` as the host-side check that reads its values back, and those
@@ -1187,6 +1246,11 @@ enum FaultCheckKind {
     /// A faulting computed-subscript gather: `vals` are its subscripts over
     /// its box.
     Gather(Box<DataGatherSpec>),
+    /// A const-array read hoisted out of a sweep. Its subscripts are scalar.
+    ScalarRead {
+        spec: Box<ScalarReadSpec>,
+        shape: Vec<usize>,
+    },
     /// A [`Instr::FaultScan`]: `vals` are the values of `ops`, every operand
     /// its candidates read, resolved as [`FaultScanSpec::first`] reads them.
     Scan {
@@ -1194,6 +1258,8 @@ enum FaultCheckKind {
         faults: Vec<String>,
         ops: Vec<Operand>,
     },
+    /// A recurrence sweep's first fault ([`sweep::SweepCheck`]).
+    Sweep(Box<sweep::SweepCheck>),
 }
 
 type FaultChecks = Rc<RefCell<Vec<FaultCheck>>>;
@@ -1521,6 +1587,9 @@ struct Emitter<'a> {
     /// Every instruction defining each slot, by slot ([`Instr::for_each_def`]),
     /// built on the first [`Self::uniform_value`] query.
     defs_by_slot: OnceCell<Vec<Vec<u32>>>,
+    /// Set while a recurrence body is emitted over a row of lanes
+    /// ([`sweep::LaneCtx`]).
+    lane: Option<Box<sweep::LaneCtx>>,
 }
 
 /// The model's flat state layout: every state variable's block, ordered by
@@ -1750,6 +1819,7 @@ impl<'a> Emitter<'a> {
             outputs: Vec::new(),
             uniform_hoisted: HashMap::new(),
             defs_by_slot: OnceCell::new(),
+            lane: None,
         })
     }
 
@@ -1996,10 +2066,13 @@ impl<'a> Emitter<'a> {
             Operand::Time => Ok(self.t.clone()),
             Operand::Param(ix) => {
                 let i = *ix as i64;
+                // A function called from a recurrence body takes one value
+                // per lane: its parameters are `[n, lanes...]`.
+                let rest: Vec<i64> = self.dims(&self.p)?[1..].iter().map(|&d| d as i64).collect();
                 self.wrap(
                     self.p
                         .slice_in_dim(i, i + 1, 1, 0)
-                        .and_then(|s| s.reshape(&[])),
+                        .and_then(|s| s.reshape(&rest)),
                     &format!("parameter {ix}"),
                 )
             }
@@ -2019,8 +2092,29 @@ impl<'a> Emitter<'a> {
         }
     }
 
+    fn forcing_at(&self, forcing: u32, out: SlotId) -> R<XlaOp> {
+        let fr = &self.prog.forcings[forcing as usize];
+        let off = self.forcing_offsets[forcing as usize]
+            .ok_or_else(|| self.err("forcing load with no place in `f`"))?;
+        let n = super::exec::forcing_len(fr);
+        let f = self
+            .forcing_param
+            .as_ref()
+            .ok_or_else(|| self.err("forcing load in a program without `f`"))?;
+        let flat = self.wrap(
+            f.slice_in_dim(off as i64, (off + n) as i64, 1, 0),
+            "forcing: slice",
+        )?;
+        let d: Vec<i64> = self.out_dims(out).iter().map(|&x| x as i64).collect();
+        self.wrap(flat.reshape(&d), "forcing: reshape")
+    }
+
     /// The output box of a slot, as a `dims` slice (empty for a scalar).
     fn out_dims(&self, slot: SlotId) -> Vec<usize> {
+        // A scalar a recurrence body defines is one value per lane.
+        if let Some(d) = self.lane_dims_of(slot) {
+            return d;
+        }
         let d = &self.prog.tables.slots[slot as usize];
         if d.scalar {
             Vec::new()
@@ -2260,6 +2354,11 @@ impl<'a> Emitter<'a> {
                     self.cur_rule = info.name.clone();
                 }
             }
+            if self.lane.is_some() {
+                // A recurrence body, over a row of lanes (`sweep`).
+                pc = self.lane_step(pc, end)?;
+                continue;
+            }
             if let Instr::JmpIfZero {
                 cond,
                 n_true,
@@ -2280,8 +2379,17 @@ impl<'a> Emitter<'a> {
                 pc = f_end;
                 continue;
             }
-            if let Instr::Sweep { .. } = &self.prog.instrs[pc] {
-                return Err(self.err(RECURRENCE_REFUSAL));
+            if let Instr::Sweep { spec } = &self.prog.instrs[pc] {
+                let next = pc + 1 + self.prog.tables.sweeps[*spec as usize].body_len as usize;
+                if next > end {
+                    return Err(self.err(format!(
+                        "a recurrence sweep at {pc} spans past the end of its section \
+                         ({next} > {end})"
+                    )));
+                }
+                self.emit_sweep(pc)?;
+                pc = next;
+                continue;
             }
             if !self.prog.instrs[pc]
                 .out()
@@ -2348,30 +2456,43 @@ impl<'a> Emitter<'a> {
         }
         self.blocks = blocks_before;
 
+        // The slots an instruction of either arm defines, nested branches
+        // included. Every other slot is untouched by both arms and keeps its
+        // value: an `XlaOp` has no identity to compare (a clone is a new
+        // handle), so merging by comparing the arms' values would select
+        // between a slot's value and itself, once per slot per branch.
+        let tables = self.prog.slot_tables();
+        let mut touched = vec![false; after_t.len()];
+        for ins in &self.prog.instrs[t0..f1] {
+            ins.for_each_def(&tables, |sl| {
+                if let Some(x) = touched.get_mut(sl as usize) {
+                    *x = true;
+                }
+            });
+        }
         let mut merged = Vec::with_capacity(after_t.len());
         for i in 0..after_t.len() {
+            if !touched[i] {
+                merged.push(after_t[i].clone());
+                continue;
+            }
             let v = match (&after_t[i], &after_f[i]) {
                 (Some(tv), Some(fv)) => {
-                    if before[i].is_some() && std::ptr::eq(tv, fv) {
-                        // Untouched by both arms.
-                        Some(tv.clone())
-                    } else {
-                        let dims = self.dims(tv)?;
-                        let fd = self.dims(fv)?;
-                        if dims != fd {
-                            return Err(self.err(format!(
-                                "JmpIfZero phi slot {i} has shape {dims:?} on one arm and \
-                                 {fd:?} on the other"
-                            )));
-                        }
-                        let pred = if dims.is_empty() {
-                            pred0.clone()
-                        } else {
-                            let d: Vec<i64> = dims.iter().map(|&x| x as i64).collect();
-                            self.wrap(pred0.broadcast(&d), "JmpIfZero: broadcast cond")?
-                        };
-                        Some(self.wrap(pred.select(tv, fv), "JmpIfZero: select")?)
+                    let dims = self.dims(tv)?;
+                    let fd = self.dims(fv)?;
+                    if dims != fd {
+                        return Err(self.err(format!(
+                            "JmpIfZero phi slot {i} has shape {dims:?} on one arm and \
+                             {fd:?} on the other"
+                        )));
                     }
+                    let pred = if dims.is_empty() {
+                        pred0.clone()
+                    } else {
+                        let d: Vec<i64> = dims.iter().map(|&x| x as i64).collect();
+                        self.wrap(pred0.broadcast(&d), "JmpIfZero: broadcast cond")?
+                    };
+                    Some(self.wrap(pred.select(tv, fv), "JmpIfZero: select")?)
                 }
                 // Defined on one arm only: it can only be read inside that
                 // arm (the tape joins its branches on a shared phi slot), so
@@ -2503,9 +2624,9 @@ impl<'a> Emitter<'a> {
                 out,
             } => {
                 let spec = &self.prog.tables.regions[*region as usize];
-                let basev = self.slots[*base as usize]
-                    .clone()
-                    .ok_or_else(|| self.err("Region base slot is undefined"))?;
+                let basev = self
+                    .operand(&Operand::Slot(*base))
+                    .map_err(|_| self.err("Region base slot is undefined"))?;
                 let sv = self.operand(src)?;
                 let upd = self.to_shape(&sv, &spec.shape)?;
                 let starts: Vec<XlaOp> = spec
@@ -2570,21 +2691,7 @@ impl<'a> Emitter<'a> {
                 self.define(*out, v);
             }
             Instr::LoadForcing { forcing, out } => {
-                let fr = &self.prog.forcings[*forcing as usize];
-                let off = self.forcing_offsets[*forcing as usize]
-                    .ok_or_else(|| self.err("forcing load with no place in `f`"))?;
-                let n = super::exec::forcing_len(fr);
-                let f = self
-                    .forcing_param
-                    .clone()
-                    .ok_or_else(|| self.err("forcing load in a program without `f`"))?;
-                let flat = self.wrap(
-                    f.slice_in_dim(off as i64, (off + n) as i64, 1, 0),
-                    "forcing: slice",
-                )?;
-                let dims = self.out_dims(*out);
-                let d: Vec<i64> = dims.iter().map(|&x| x as i64).collect();
-                let v = self.wrap(flat.reshape(&d), "forcing: reshape")?;
+                let v = self.forcing_at(*forcing, *out)?;
                 self.define(*out, v);
             }
             // `reverse` fixes a fold order, and XLA's `reduce` pins none (module
@@ -2784,7 +2891,7 @@ impl<'a> Emitter<'a> {
                 spec,
                 out,
             } => {
-                let v = self.emit_index_gather(src, idx, *spec)?;
+                let v = self.emit_index_gather(src, idx, *spec, *out)?;
                 self.define(*out, v);
             }
             Instr::Reshape { src, out } => {
@@ -2857,7 +2964,9 @@ impl<'a> Emitter<'a> {
             Instr::JmpIfZero { .. } => {
                 return Err(self.err("JmpIfZero reached emit_one (handled by emit_range)"));
             }
-            Instr::Sweep { .. } => return Err(self.err(RECURRENCE_REFUSAL)),
+            Instr::Sweep { .. } => {
+                return Err(self.err("Instr::Sweep reached emit_one (handled by emit_range)"));
+            }
             Instr::DataGather {
                 src,
                 spec,
@@ -2889,14 +2998,40 @@ impl<'a> Emitter<'a> {
                 let v = self.emit_data_gather(src, *spec, *out)?;
                 self.define(*out, v);
             }
-            Instr::ScalarRead { .. } => {
-                // Only a recurrence body holds one, and the sweep is refused
-                // before its body is reached; this arm keeps the refusal named
-                // should another construct start using it.
-                return Err(self.err(
-                    "a run-time-subscript read (`ScalarRead`) can raise a fail-closed \
-                     fault, which a compiled program cannot report",
-                ));
+            Instr::ScalarRead { src, spec, out } => {
+                let sp = &self.prog.tables.scalar_reads[*spec as usize];
+                if matches!(sp.kind, ScalarReadKind::SelfRead { .. }) {
+                    return Err(self.err("a causal `ScalarRead` outside its recurrence sweep"));
+                }
+                let s = self.src(src)?;
+                let shape = self.dims(&s)?;
+                let subs = sp
+                    .subs
+                    .iter()
+                    .map(|o| self.operand(o))
+                    .collect::<R<Vec<_>>>()?;
+                let (v, fault) = self.runtime_gather(&s, &shape, &subs, &sp.kind, &[])?;
+                if fault.is_some() {
+                    let Some(checks) = self
+                        .fault_checks
+                        .as_ref()
+                        .filter(|_| self.branch_depth == 0)
+                    else {
+                        return Err(self.err(
+                            "a run-time-subscript read (`ScalarRead`) can raise a \
+                            fail-closed fault, which a compiled program cannot report",
+                        ));
+                    };
+                    checks.borrow_mut().push(FaultCheck {
+                        rule: self.cur_rule.clone(),
+                        what: FaultCheckKind::ScalarRead {
+                            spec: Box::new(sp.clone()),
+                            shape,
+                        },
+                        vals: subs,
+                    });
+                }
+                self.define(*out, v);
             }
             Instr::Fused { .. } => {
                 return Err(self.err(
@@ -3008,6 +3143,7 @@ impl<'a> Emitter<'a> {
             outputs: Vec::new(),
             uniform_hoisted: HashMap::new(),
             defs_by_slot: OnceCell::new(),
+            lane: None,
         };
         if let Some(h) = hoisted {
             sub.define_hoisted(&h)?;
@@ -3225,7 +3361,7 @@ impl<'a> Emitter<'a> {
     /// an out-of-range position as the zero ghost), each output element's
     /// row-major source offset is built in `s64`, and one `take` over the
     /// flattened source reads them.
-    fn emit_index_gather(&self, src: &SrcRef, idx: &Operand, spec: u32) -> R<XlaOp> {
+    fn emit_index_gather(&self, src: &SrcRef, idx: &Operand, spec: u32, out: SlotId) -> R<XlaOp> {
         let spec = &self.prog.tables.index_gathers[spec as usize];
         let s = self.src(src)?;
         let have = self.dims(&s)?;
@@ -3235,7 +3371,14 @@ impl<'a> Emitter<'a> {
                 &spec.src_shape[..]
             )));
         }
-        let dims: Vec<usize> = spec.shape.to_vec();
+        // A scalar gather has only data and fixed axes. Inside a sweep
+        // callee its scalar subscript and result each have one value per lane.
+        let dims = self
+            .lane_dims_of(out)
+            .unwrap_or_else(|| spec.shape.to_vec());
+        if spec.src_shape.contains(&0) {
+            return self.zeros(&dims);
+        }
         let d64: Vec<i64> = dims.iter().map(|&x| x as i64).collect();
         let total: i64 = spec.src_shape.iter().product::<usize>() as i64;
         let flat = self.wrap(s.reshape(&[total]), "indexed gather: flatten source")?;
@@ -3312,7 +3455,6 @@ impl<'a> Emitter<'a> {
     /// offset built in `s64`, and one `take` over the flattened source. Every
     /// step is integer selection, so the element read is the oracle's.
     fn emit_data_gather(&self, src: &SrcRef, spec: u32, out: SlotId) -> R<XlaOp> {
-        use crate::value_invention::BoundaryKind;
         let spec = &self.prog.tables.data_gathers[spec as usize];
         let s = self.src(src)?;
         let have = self.dims(&s)?;
@@ -3324,44 +3466,85 @@ impl<'a> Emitter<'a> {
             )));
         }
         let dims = self.out_dims(out);
-        let total: i64 = spec.src_shape.iter().product::<usize>() as i64;
+        let subs = spec
+            .subs
+            .iter()
+            .map(|o| self.operand(o).and_then(|v| self.to_shape(&v, &dims)))
+            .collect::<R<Vec<XlaOp>>>()?;
+        // A faulting gather is checked on the host (or refused) by its caller.
+        let (v, _fault) = self.runtime_gather(&s, &spec.src_shape, &subs, &spec.kind, &dims)?;
+        Ok(v)
+    }
+
+    /// `subscript_of(v)` over `dims`, as `s64`: round half away from zero,
+    /// NaN reads as 0, and a value outside the `s64` range saturates.
+    fn subscript_s64(&self, v: &XlaOp, dims: &[usize]) -> R<XlaOp> {
+        let splat_i = |x: i64| -> R<XlaOp> {
+            let c = self.ci(x)?;
+            self.to_shape(&c, dims)
+        };
+        let r = self.wrap(v.round(), "data gather: round")?;
+        // `f as i64`: NaN -> 0, and saturation outside the s64 range.
+        let nan = self.wrap(r.ne(&r), "data gather: isnan")?;
+        let zero = self.splat(0.0, dims)?;
+        let r = self.wrap(nan.select(&zero, &r), "data gather: NaN reads as 0")?;
+        // 2^63 and -2^63, exactly; the largest f64 below 2^63 converts
+        // exactly too.
+        let (hi_f, lo_f) = (
+            self.splat(i64::MAX as f64, dims)?,
+            self.splat(i64::MIN as f64, dims)?,
+        );
+        let too_hi = self.wrap(r.ge(&hi_f), "data gather: saturate high")?;
+        let too_lo = self.wrap(r.lt(&lo_f), "data gather: saturate low")?;
+        let safe = self.wrap(
+            r.min(&self.splat((i64::MAX - 1023) as f64, dims)?)
+                .and_then(|x| x.max(&lo_f)),
+            "data gather: pin",
+        )?;
+        let ri = self.wrap(safe.convert(PrimitiveType::S64), "data gather: convert")?;
+        let (imax, imin) = (splat_i(i64::MAX)?, splat_i(i64::MIN)?);
+        self.wrap(
+            too_hi
+                .select(&imax, &ri)
+                .and_then(|x| too_lo.select(&imin, &x)),
+            "data gather: saturate",
+        )
+    }
+
+    /// A read of `s` (of box `src_shape`) at run-time subscripts `subs`
+    /// (`f64`, each over `dims`), resolved as `index_into` resolves them for
+    /// `kind`: out of range reads the zero ghost, or follows the const
+    /// array's boundary policy. Also returns, for a const array with an axis
+    /// that can fault (`error`, or an empty extent), where the read faults
+    /// (`PRED` over `dims`); the value there is meaningless.
+    fn runtime_gather(
+        &self,
+        s: &XlaOp,
+        src_shape: &[usize],
+        subs: &[XlaOp],
+        kind: &ScalarReadKind,
+        dims: &[usize],
+    ) -> R<(XlaOp, Option<XlaOp>)> {
+        use crate::value_invention::BoundaryKind;
+        if subs.len() != src_shape.len() {
+            return Err(self.err(format!(
+                "a run-time-subscript read gives {} subscripts for a source of rank {}",
+                subs.len(),
+                src_shape.len()
+            )));
+        }
+        let total: i64 = src_shape.iter().product::<usize>() as i64;
         let flat = self.wrap(s.reshape(&[total]), "data gather: flatten source")?;
         let splat_i = |v: i64| -> R<XlaOp> {
             let c = self.ci(v)?;
-            self.to_shape(&c, &dims)
+            self.to_shape(&c, dims)
         };
-        let strides = rm_strides(&spec.src_shape);
+        let strides = rm_strides(src_shape);
         let mut off = splat_i(0)?;
         let mut ghost: Option<XlaOp> = None;
-        for (d, &n) in spec.src_shape.iter().enumerate() {
-            let v = self.operand(&spec.subs[d])?;
-            let v = self.to_shape(&v, &dims)?;
-            let r = self.wrap(v.round(), "data gather: round")?;
-            // `f as i64`: NaN -> 0, and saturation outside the s64 range.
-            let nan = self.wrap(r.ne(&r), "data gather: isnan")?;
-            let zero = self.splat(0.0, &dims)?;
-            let r = self.wrap(nan.select(&zero, &r), "data gather: NaN reads as 0")?;
-            // 2^63 and -2^63, exactly; the largest f64 below 2^63 converts
-            // exactly too.
-            let (hi_f, lo_f) = (
-                self.splat(i64::MAX as f64, &dims)?,
-                self.splat(i64::MIN as f64, &dims)?,
-            );
-            let too_hi = self.wrap(r.ge(&hi_f), "data gather: saturate high")?;
-            let too_lo = self.wrap(r.lt(&lo_f), "data gather: saturate low")?;
-            let safe = self.wrap(
-                r.min(&self.splat((i64::MAX - 1023) as f64, &dims)?)
-                    .and_then(|x| x.max(&lo_f)),
-                "data gather: pin",
-            )?;
-            let ri = self.wrap(safe.convert(PrimitiveType::S64), "data gather: convert")?;
-            let (imax, imin) = (splat_i(i64::MAX)?, splat_i(i64::MIN)?);
-            let ri = self.wrap(
-                too_hi
-                    .select(&imax, &ri)
-                    .and_then(|x| too_lo.select(&imin, &x)),
-                "data gather: saturate",
-            )?;
+        let mut fault: Option<XlaOp> = None;
+        for (d, &n) in src_shape.iter().enumerate() {
+            let ri = self.subscript_s64(&subs[d], dims)?;
             let n_i = n as i64;
             let (one, nv) = (splat_i(1)?, splat_i(n_i)?);
             let inside = self.wrap(
@@ -3376,7 +3559,7 @@ impl<'a> Emitter<'a> {
                     .and_then(|p| p.min(&last_i)),
                 "data gather: position",
             )?;
-            let policy = match &spec.kind {
+            let policy = match kind {
                 ScalarReadKind::ConstArray { policy, .. } => Some(policy[d]),
                 _ => None,
             };
@@ -3399,8 +3582,12 @@ impl<'a> Emitter<'a> {
                     "data gather: clamp",
                 )?,
                 Some(_) => {
-                    // An `error` axis: the spec cannot fault (checked above),
-                    // so no element reaches it; `at` reads position 0 there.
+                    // An `error` axis (or an empty one): out of range faults.
+                    let out_of = self.wrap(inside.not(), "data gather: error axis")?;
+                    fault = Some(match fault {
+                        None => out_of,
+                        Some(f) => self.wrap(f.or(&out_of), "data gather: fault")?,
+                    });
                     self.wrap(inside.select(&in_pos, &zero_i), "data gather: error axis")?
                 }
                 None => {
@@ -3418,20 +3605,24 @@ impl<'a> Emitter<'a> {
                 "data gather: offset",
             )?;
         }
-        let g = if dims.is_empty() {
+        let g = if total == 0 {
+            // Nothing to read: every element is the ghost or a fault.
+            self.splat(0.0, dims)?
+        } else if dims.is_empty() {
             let o1 = self.wrap(off.reshape(&[1]), "data gather: scalar index")?;
             let g1 = self.wrap(flat.take(&o1, 0), "data gather: take")?;
             self.wrap(g1.reshape(&[]), "data gather: scalar result")?
         } else {
             self.wrap(flat.take(&off, 0), "data gather: take")?
         };
-        match ghost {
-            None => Ok(g),
+        let v = match ghost {
+            None => g,
             Some(gh) => {
-                let zero = self.splat(0.0, &dims)?;
-                self.wrap(gh.select(&zero, &g), "data gather: zero ghost")
+                let zero = self.splat(0.0, dims)?;
+                self.wrap(gh.select(&zero, &g), "data gather: zero ghost")?
             }
-        }
+        };
+        Ok((v, fault))
     }
 
     // -- gather ------------------------------------------------------------

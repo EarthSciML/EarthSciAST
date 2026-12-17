@@ -599,16 +599,33 @@ end
 
 # Capture-avoiding substitution of variable leaves through every expression
 # field, template bindings included (the binder rule of `_sub_preserving`).
-function _tpl_subst_scoped(e::ASTExpr, m::Dict{String, ASTExpr}, memo::IdDict{OpExpr, ASTExpr})
+function _tpl_subst_scoped(
+        e::ASTExpr, m::Dict{String, ASTExpr}, memo::IdDict{OpExpr, ASTExpr};
+        protect_reductions::Bool = false
+    )
     e isa VarExpr && return get(m, e.name, e)
     e isa OpExpr || return e
     r = get(memo, e, nothing)
     r === nothing || return r
     if _binds_any(e, m)
         inner = _shadowed_bindings(e, m)
-        r = isempty(inner) ? e : _tpl_subst_scoped(e, inner, IdDict{OpExpr, ASTExpr}())
+        r = isempty(inner) ? e : _tpl_subst_scoped(e, inner, IdDict{OpExpr, ASTExpr}(); protect_reductions)
+    elseif protect_reductions && _tpl_scalar_reduction(e) &&
+            any(x -> any(in(keys(e.ranges)), free_variables(x)), values(m))
+        # An array element's reduction must not capture a reader's subscript.
+        # Give all indices the same fresh prefix to keep their iteration order.
+        prefix = string('\0', gensym(:faq), '\0')
+        inner = copy(m)
+        ranges = Dict{String, Any}()
+        for (k, b) in e.ranges
+            name = prefix * k
+            ranges[name] = b
+            inner[k] = VarExpr(name)
+        end
+        body = _tpl_subst_scoped(e.expr_body, inner, IdDict{OpExpr, ASTExpr}(); protect_reductions)
+        r = reconstruct(e; ranges, expr_body = body)
     else
-        r = map_children(c -> _tpl_subst_scoped(c, m, memo), e)
+        r = map_children(c -> _tpl_subst_scoped(c, m, memo; protect_reductions), e)
     end
     memo[e] = r
     return r
@@ -1680,7 +1697,7 @@ end
 
 # A `faq` with no output index whose only structure is its ranges (each a
 # literal `[lo, hi]` or a whole index set), its body and its reduction.
-function _tpl_scalar_reduction(v::OpExpr, tt::Union{Nothing, _TplTable})
+function _tpl_scalar_reduction(v::OpExpr)
     _is_faq_op(v.op) && v.expr_body !== nothing && isempty(v.args) || return false
     (v.output_idx === nothing || isempty(v.output_idx)) || return false
     (v.join === nothing && v.join_gates === nothing && v.filter === nothing && v.key === nothing && v.values === nothing) ||
@@ -1688,8 +1705,15 @@ function _tpl_scalar_reduction(v::OpExpr, tt::Union{Nothing, _TplTable})
     v.int_var === nothing && v.lower === nothing && v.upper === nothing || return false
     v.ranges === nothing && return false
     return all(values(v.ranges)) do r
-        (r isa IndexSetRef && tt !== nothing && _tpl_iset_extent(tt, r) !== nothing) ||
+        r isa IndexSetRef ||
             (r isa AbstractVector && length(r) == 2 && all(x -> x isa Integer && !(x isa Bool), r))
+    end
+end
+
+# Only dense ranges can be compiled into a lazy template binding.
+function _tpl_scalar_reduction(v::OpExpr, tt::Union{Nothing, _TplTable})
+    return _tpl_scalar_reduction(v) && all(values(v.ranges)) do r
+        !(r isa IndexSetRef) || (tt !== nothing && _tpl_iset_extent(tt, r) !== nothing)
     end
 end
 

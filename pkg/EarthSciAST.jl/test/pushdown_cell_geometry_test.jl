@@ -8,13 +8,9 @@
 # member_factor[i]. Every array the body reads through it must be renumbered
 # with it — not only the four envelope bounds of the containment predicate.
 #
-# Polygon allocation is the shape that makes the difference visible. Its weight
-# is `overlap_area_planar(cell_ring, c, 5, rec_ring, r, 5) / cell_area[c]`
-# (lib/geometry.esm), so the body reads a rank-3 [cells, vertex, xy] ring stack
-# and a rank-1 area, and
-# neither is an envelope factor. Gathering only the envelopes leaves both
-# pointing at the full grid while the axis is compact: full-grid values read at
-# support positions, wrong numbers, no diagnostic anywhere.
+# The allocation weight reads a rank-3 [cells, vertex, xy] stack through a
+# template binding and a rank-1 area through an index. Both are separate from
+# the envelope factors, so both must follow the compact support axis.
 
 using Test
 include("testutils.jl")
@@ -29,19 +25,20 @@ _param(shape) = Dict{String, Any}(
 
 _ring(x0, y0, x1, y1) = [[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]]
 
-# A 2×2 grid of unit cells over [0,2]².
+# A 2×2 grid with a wider second column.
 const CW = [0.0, 1.0, 0.0, 1.0]
 const CS = [0.0, 0.0, 1.0, 1.0]
-const CE = [1.0, 2.0, 1.0, 2.0]
+const CE = [1.0, 3.0, 1.0, 3.0]
 const CN = [1.0, 1.0, 2.0, 2.0]
+const AREA = [1.0, 2.0, 1.0, 2.0]
 # Record 1 straddles cells 1 and 2; record 2 sits inside cell 4; record 3 is off
 # the grid entirely, so it contributes to no cell and joins no support member.
 const RECS = [(0.5, 0.25, 1.5, 0.75), (1.2, 1.2, 1.8, 1.8), (5.0, 5.0, 6.0, 6.0)]
 const EMIS = [10.0, 4.0, 7.0]
 const SR = [1.0 0.5; 2.0 0.25; 3.0 0.125; 4.0 0.0625]
-# Cells 1 and 2 each take a quarter of record 1's 0.5 area; cell 4 takes all of
-# record 2's 0.36; cell 3 is met by nothing.
-const EXPECT_E = [10.0 * 0.25, 10.0 * 0.25, 0.0, 4.0 * 0.36]
+# Record 1 overlaps each of cells 1 and 2 by 0.25. Record 2 overlaps cell 4
+# by 0.36. Dividing by the areas makes a stale read of area[3] visible too.
+const EXPECT_E = [10.0 * 0.25, 10.0 * 0.25 / 2, 0.0, 4.0 * 0.36 / 2]
 
 _env_overlap() = jop(
     "and",
@@ -51,19 +48,34 @@ _env_overlap() = jop(
     jop("<=", jidx("rec_ymin", "r"), jidx("src_N", "c"))
 )
 
-# The overlap area of `cell_ring[c]` and `rec_ring[r]` (5 vertex slots each,
-# the last the closing duplicate).
+const OVERLAP = "overlap_area_planar"
+
 _overlap() = Dict{String, Any}(
-    "op" => "apply_operator", "args" => Any[], "name" => "overlap_area_planar",
+    "op" => "apply_operator", "args" => Any[], "name" => OVERLAP,
     "bindings" => Dict{String, Any}(
         "ring_a" => "cell_ring", "cell_a" => "c", "nv_a" => 5,
         "ring_b" => "rec_ring", "cell_b" => "r", "nv_b" => 5
     )
 )
 
+# The numeric fixture consists of axis-aligned rectangles. Use their opposite
+# corners in a small template with the same bindings as the library operator.
+# The two-axis reduction keeps the weight in the build-time setup path.
+function _rectangle_overlap()
+    lower = jop("max", jidx("ring_a", "cell_a", 1, "d"), jidx("ring_b", "cell_b", 1, "d"))
+    upper = jop("min", jidx("ring_a", "cell_a", 3, "d"), jidx("ring_b", "cell_b", 3, "d"))
+    return Dict(
+        "params" => ["ring_a", "cell_a", "nv_a", "ring_b", "cell_b", "nv_b"],
+        "body" => jop(
+            "faq"; expr = jop("max", 0.0, jop("-", upper, lower)),
+            ranges = Dict("d" => [1, 2]), output_idx = Any[], reduce = "*"
+        )
+    )
+end
+
 # The polygon-allocation document: an envelope broad phase, an overlap area for
 # the narrow phase, and a data-fed SR array for the mat-vec.
-function _doc()
+function _doc(; rectangle_overlap = false)
     v = Dict{String, Any}()
     for n in ("src_W", "src_S", "src_E", "src_N", "cell_area")
         v[n] = _param(["src_cells"])
@@ -123,6 +135,14 @@ function _doc()
             )
         ),
     ]
+    model = Dict{String, Any}("variables" => v, "equations" => eqs)
+    if rectangle_overlap
+        model["operators"] = Dict(OVERLAP => _rectangle_overlap())
+    else
+        model["operator_imports"] = Any[
+            Dict{String, Any}("ref" => "esm:std/geometry.esm", "only" => [OVERLAP]),
+        ]
+    end
     return Dict{String, Any}(
         "esm" => "2.0.0",
         "metadata" => Dict{String, Any}("name" => "pushdown_cell_geometry"),
@@ -138,15 +158,7 @@ function _doc()
             "ring_vertex" => Dict("kind" => "interval", "size" => 5),
             "xy" => Dict("kind" => "interval", "size" => 2)
         ),
-        "models" => Dict{String, Any}(
-            "Binned" =>
-                Dict{String, Any}(
-                "operator_imports" => Any[
-                    Dict{String, Any}("ref" => "esm:std/geometry.esm", "only" => Any["overlap_area_planar"]),
-                ],
-                "variables" => v, "equations" => eqs
-            )
-        )
+        "models" => Dict("Binned" => model)
     )
 end
 
@@ -303,9 +315,10 @@ end
 end
 
 @testset "pushdown: rewritten polygon allocation matches the dense evaluation" begin
+    doc = _doc(; rectangle_overlap = true)
     ca = Dict{String, Any}(
         "src_W" => CW, "src_S" => CS, "src_E" => CE, "src_N" => CN,
-        "cell_area" => fill(1.0, 4),
+        "cell_area" => AREA,
         "cell_ring" => cat(
             [
                 permutedims(hcat(_ring(CW[c], CS[c], CE[c], CN[c])...))
@@ -329,8 +342,7 @@ end
 
     # --- dense reference: no rewrite, SR an ordinary const array -------------
     dense_ca = merge(ca, Dict{String, Any}("SR_PM25" => SR, "Binned.SR_PM25" => SR))
-    dense_insp = EA.BuildInspection()
-    dense = EA.esm_problem(_doc(), (0.0, 1.0); const_arrays = dense_ca, inspect = dense_insp)
+    dense = EA.esm_problem(doc, (0.0, 1.0); const_arrays = dense_ca)
     E_dense = _field(dense, "E_PM25")
     conc_dense = _field(dense, "conc_PM25")
     # The dense arm is itself checked against a hand oracle, so a shared bug in
@@ -342,7 +354,7 @@ end
     g = MockGatedPoly(SR, Any[])
     insp = EA.BuildInspection()
     prep = EA.esm_problem(
-        _doc(), (0.0, 1.0); const_arrays = ca,
+        doc, (0.0, 1.0); const_arrays = ca,
         providers = Dict{String, Any}("Binned.SR_PM25" => g),
         inspect = insp, pushdown_rewrite = true
     )

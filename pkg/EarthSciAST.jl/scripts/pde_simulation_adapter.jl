@@ -25,7 +25,7 @@
 # The adapter project (scripts/pde_sim_adapter/Project.toml) pins EarthSciAST
 # (developed from ../..), OrdinaryDiffEqTsit5 and JSON3.
 include(joinpath(@__DIR__, "adapter_support.jl"))
-activate_adapter_env(joinpath(@__DIR__, "pde_sim_adapter"))
+activate_adapter_env(get(ENV, "ESM_JULIA_CONFORMANCE_ENV", joinpath(@__DIR__, "pde_sim_adapter")))
 
 using EarthSciAST
 using JSON3

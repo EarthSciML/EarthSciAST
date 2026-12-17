@@ -1066,7 +1066,10 @@ function _call_subst_arrays(e::ASTExpr, m::Dict{String, Tuple{Vector{String}, AS
                 "an array expression of rank $(length(outs)) is read at $(length(subs)) subscripts"
             )
         )
-        r = _tpl_subst_scoped(el, Dict{String, ASTExpr}(outs[d] => subs[d] for d in eachindex(outs)), IdDict{OpExpr, ASTExpr}())
+        r = _tpl_subst_scoped(
+            el, Dict{String, ASTExpr}(outs[d] => subs[d] for d in eachindex(outs)),
+            IdDict{OpExpr, ASTExpr}(); protect_reductions = true
+        )
     else
         r = map_children(c -> _call_subst_arrays(c, m, memo), e)
     end

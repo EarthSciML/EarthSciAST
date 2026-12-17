@@ -725,23 +725,35 @@ end
         @test fresh != before
         @test isapprox(Array(xla(ur, pr, tr, dev)), fresh; rtol = 1.0e-12)
 
-        # A subscript that also reads a state (`F[k + m]`) is no counter
-        # subscript: the build refuses it, so emission never meets a gather
-        # whose subscript is a traced value.
-        bad = deepcopy(doc)
-        mvars = bad["models"]["M"]["variables"]
+        # The host can read F[k + m] and check its bounds at run time. The
+        # direct emitter must report that it cannot use the traced subscript.
+        shifted = deepcopy(doc)
+        mvars = shifted["models"]["M"]["variables"]
         mvars["m"] = _de_state(default = 0.0)
-        push!(bad["models"]["M"]["equations"], Dict{String, Any}("lhs" => _de_Dt("m"), "rhs" => 0.0))
-        bad["models"]["M"]["equations"][1]["rhs"]["expr"] =
+        push!(shifted["models"]["M"]["equations"], Dict{String, Any}("lhs" => _de_Dt("m"), "rhs" => 0.0))
+        shifted["models"]["M"]["equations"][1]["rhs"]["expr"] =
             _de_o("*", _de_ix("F", _de_o("+", "k", "m")), "k")
+        fi_shift!, u_shift, p_shift, _, map_shift = EarthSciAST.Internal.build(shifted; param_arrays = pa)
+        @test _de_ip(fi_shift!, u_shift, p_shift, 0.0)[map_shift["M.s"]] ≈ only(fresh) rtol = 1.0e-12
+        outside = copy(u_shift)
+        outside[map_shift["M.m"]] = 1.0
+        @test_throws "E_TREEWALK_PGATHER_OOB" _de_ip(fi_shift!, outside, p_shift, 0.0)
+
+        fo_shift, _, _, _, _ = EarthSciAST.Internal.build(shifted; form = :oop, param_arrays = pa)
+        d_shift = EXT_DE.direct_rhs_with_buffers(fo_shift)
+        dev_shift = map(RX_DE.ConcreteRArray, ESM_DE.forcing_buffers(fo_shift))
+        ur_shift = RX_DE.ConcreteRArray(copy(u_shift))
+        pr_shift = _de_dev(p_shift)
         err = try
-            EarthSciAST.Internal.build(bad; form = :oop, param_arrays = Dict("M.F" => copy(F)))
+            RX_DE.@compile sync = true d_shift(ur_shift, pr_shift, tr, dev_shift)
             nothing
         catch e
             e
         end
-        @test err isa EarthSciAST.TreeWalkError
-        @test err.code != "E_TREEWALK_TRACED_SUBSCRIPT"
+        de = _de_unwrap(err)
+        @test de isa ESM_DE.DirectEmitError
+        @test de.code == ESM_DE.E_DIRECT_EMIT_UNSUPPORTED
+        @test occursin("computed subscript", de.construct)
     end
 
     @testset "template calls (full-rank transport fixture)" begin

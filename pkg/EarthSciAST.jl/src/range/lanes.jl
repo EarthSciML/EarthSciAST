@@ -201,9 +201,11 @@ mutable struct _LaneSpec <: _RangeSpec
     # The parameters of the template body being rewritten (`_lane_call`):
     # `nothing` in the equations themselves.
     frame::Union{Nothing, _LaneFrame}
+    # Variables declared without a shape, before the program's shape promotion.
+    unshaped::Set{String}
 end
-_LaneSpec(args::Vararg{Any, 15}) = _LaneSpec(args..., Set{String}(), nothing)
-_LaneSpec(args::Vararg{Any, 16}) = _LaneSpec(args..., nothing)
+_LaneSpec(args::Vararg{Any, 15}) = _LaneSpec(args..., Set{String}())
+_LaneSpec(args::Vararg{Any, 16}) = _LaneSpec(args..., nothing, Set{String}())
 
 # Thrown by the lane rewrite of the observed `name` of `t`, which has no lane
 # form: `names` is it and every observed of `t` it reads, which the build
@@ -505,10 +507,18 @@ function _lane_rewrite(spec::_LaneSpec, ctx, e::ASTExpr, sc::_LaneScope, rule::S
             ranges[String(k)] = r
         end
         body = _LaneScope(sc.lanevars, sc.first, columns, ranges)
-        return _map_children_scoped(
+        # An `args` list of operand names (esm-spec §4.3.1) carries no
+        # meaning of its own (`_lane_faq_fields_ok`): it is kept as written,
+        # not read as a whole-array reference. A template's operand passed
+        # whole (`bracket_index_in_row`'s `axis`) is read by the body at the
+        # lane's cell.
+        names = !isempty(o.args) && all(a -> a isa VarExpr, o.args)
+        r = _map_children_scoped(
             x -> _lane_rewrite(spec, ctx, x, sc, rule),
-            x -> _lane_rewrite(spec, ctx, x, body, rule), o, (:args, :ranges)
+            x -> _lane_rewrite(spec, ctx, x, body, rule),
+            names ? reconstruct(o; args = ASTExpr[]) : o, (:args, :ranges)
         )
+        return names ? reconstruct(r; args = o.args) : r
     end
     return map_children(x -> _lane_rewrite(spec, ctx, x, sc, rule), o)
 end
@@ -749,10 +759,22 @@ function _lane_faq_read(
     renames = Dict{String, ASTExpr}()
     names = Set{String}()
     for (d, (o, s)) in enumerate(zip(outs, subs))
-        s isa VarExpr || _lane_refuse(rule, "an array faq is read at a computed subscript")
-        sn = (s::VarExpr).name
         r = get(F.ranges, o, nothing)
         r === nothing && _lane_refuse(rule, "an array faq's output index '$o' has no range")
+        # An integer literal reads that element of an output axis that runs
+        # from 1 (the build inlines an elementwise observed read at a fixed
+        # element, `index(faq{…}, k, 2)`): the body with the index bound to it.
+        c = region === nothing ? _lane_int(s) : nothing
+        if c !== nothing
+            rb = _lane_range_bounds(spec, r)
+            (rb !== nothing && rb[1] == 1 && 1 <= c <= rb[2]) || _lane_refuse(
+                rule, "an array faq is read at the element $c outside its axis '$o'"
+            )
+            renames[o] = IntExpr(c)
+            continue
+        end
+        s isa VarExpr || _lane_refuse(rule, "an array faq is read at a computed subscript")
+        sn = (s::VarExpr).name
         set = get(sc.lanevars, sn, nothing)
         rb = _lane_range_bounds(spec, r)
         # Along a lane set: that set by name, or the interval over it.
@@ -778,13 +800,27 @@ function _lane_faq_read(
     contracted = Dict{String, Any}(String(k) => v for (k, v) in F.ranges if !(String(k) in outs))
     any(k -> k in names, keys(contracted)) &&
         _lane_refuse(rule, "an array faq's contraction rebinds a subscript")
-    body = _lane_rename(F.expr_body, renames, rule)
     if isempty(contracted) && F.filter === nothing
-        return _lane_rewrite(spec, ctx, body, sc, rule)
+        return _lane_rewrite(spec, ctx, _lane_rename(F.expr_body, renames, rule), sc, rule)
     end
-    filt = F.filter === nothing ? nothing : _lane_rename(F.filter, renames, rule)
-    G = reconstruct(F; output_idx = Any[], ranges = contracted, expr_body = body, filter = filt)
-    return _lane_rewrite(spec, ctx, G, sc, rule)
+    # The filter identifies a reverse window while the output indices are
+    # still bound. Encode its fold order in the range after the scope rewrite.
+    reverse_window = F.filter !== nothing && _reverse_window(F.filter, collect(keys(contracted)), outs)
+    G = reconstruct(F; output_idx = Any[], ranges = contracted)
+    G = _lane_rewrite(spec, ctx, _lane_rename(G, renames, rule), sc, rule)
+    reverse_window || return G
+    j, r = only((G::OpExpr).ranges)
+    bounds = r isa AbstractVector ? r : _lane_range_bounds(spec, r)
+    reversed = if bounds !== nothing && length(bounds) == 2
+        Any[bounds[2], -1, bounds[1]]
+    elseif bounds isa AbstractVector && length(bounds) == 3 && _is_const_int_range(bounds)
+        bounds[2] < 0 && return G
+        rev = reverse(_expand_int_range(bounds))
+        Any[first(rev), step(rev), last(rev)]
+    else
+        _lane_refuse(rule, "a reverse faq window has a contraction range that cannot be reversed")
+    end
+    return reconstruct(G; ranges = Dict{String, Any}(j => reversed))
 end
 
 # `e` with each output index renamed to its subscript, capture-avoiding: a
@@ -1068,7 +1104,9 @@ function _range_restrict_parts(
     end
     # Every array observed on a lane set is evaluated per lane, a state-free one
     # included: its lane value is its value at the lane's cell, the same
-    # expression of the same global indices.
+    # expression of the same global indices. A state-free one with no lane form
+    # (it reads another cell of a lane set) is computed over the whole domain
+    # instead and read at each lane's cell (`spec.whole`, below).
     for (n, _) in defs
         v = get(model.variables, n, nothing)
         (v !== nothing && _is_array_shape(v.shape) && !(n in spec.whole)) || continue
@@ -1152,9 +1190,12 @@ function _range_restrict_parts(
                 # An observed of `t` (not of a state) with no lane form is
                 # computed over the whole domain instead, with every observed
                 # of `t` it reads, as Rust does.
+                # A state-free observed (of neither a state nor `t`) is the
+                # same: its whole-domain value is read at each lane's cell, as
+                # Rust gathers it.
                 (
                     err isa TreeWalkError && err.code == ERROR_CODES.COMPILER_REFUSED_RULE &&
-                        spec.tbuf !== nothing && n in spec.tnames && !statedep(n)
+                        spec.tbuf !== nothing && !statedep(n)
                 ) || rethrow()
                 names = String[]
                 stack = String[n]
@@ -1559,11 +1600,15 @@ function _lane_instance(
     )
     index_bufs = Dict{String, Vector{Float64}}(s => zeros(chunk) for s in S)
     tbuf = form === :oop ? nothing : zeros(chunk)
+    unshaped = Set{String}(
+        n for part in (op.flat.state_variables, op.flat.observed_variables)
+            for (n, v) in part if v.shape === nothing
+    )
     spec = _LaneSpec(
         kind, S, chunk, shapes, index_bufs, _LaneGather[],
         Set{String}(), Dict{String, Vector{String}}(), Dict{String, Int}(),
         _program_sets(op), form === :oop, tbuf, Set{String}(), String[], Set{String}(),
-        copy(whole)
+        copy(whole), nothing, unshaped
     )
     # The lane-index buffers are live forcing buffers of the build.
     file, model_name, recorded = front
@@ -1996,18 +2041,20 @@ _range_promote_model(spec, model, index_sets = nothing) = model
 
 An observed declared with no shape whose one definition is an array `faq` over
 intervals `[1, n]` (the planner's derivative observeds, `_dt_x`) takes, at
-shape promotion, an anonymous interval index set per axis (`x__r`), which no
-lane set is, so a lane build would evaluate it whole (and refuse it when it
-reads the state). In a lane build each such axis takes instead the one index
+shape promotion, an anonymous interval index set (`x__r`) for each axis
+whose output index does not name a matching set. In a lane build each such
+anonymous axis takes instead the one index
 set of the axis's extent the `faq` body reads its output index along as a
-subscript of a variable whose axes are known; when every axis has one, they
-become the observed's shape and its `faq`'s ranges, so one along a lane set
-is computed per lane (and, when it depends on `t`, at each lane's own time)
-like a declared array observed. The extents are unchanged, so the values
-are: a lane equals the whole-domain program at its cell bit for bit.
-An axis the body reads along no such set (an offset subscript alone, a bare
-loop index), or along two, stays anonymous, as in Rust; so does every axis of
-an observed with two definitions, which the validator reports.
+subscript of a variable whose axes are known; those sets become the
+observed's shape and its `faq`'s ranges, so one along a lane set is computed
+per lane (and, when it depends on `t`, at each lane's own time) like a
+declared array observed. The extents are unchanged, so the values are: a lane
+equals the whole-domain program at its cell bit for bit. An axis the body
+reads along no such set (an offset subscript alone, a bare loop index, the
+planner's Jacobian column index), or along two, keeps its anonymous set, as
+in Rust, without keeping the other axes from their names; an observed none of
+whose axes has a name is left as it is, and so is every axis of an observed
+with two definitions, which the validator reports.
 """
 function _range_name_faq_axes(spec::_LaneSpec, model, index_sets)
     named(s) = haskey(spec.ext, s)
@@ -2028,23 +2075,34 @@ function _range_name_faq_axes(spec::_LaneSpec, model, index_sets)
         eq.lhs isa VarExpr || continue
         n = (eq.lhs::VarExpr).name
         v = get(model.variables, n, nothing)
-        (v === nothing || !_promoted_shape(n, v.shape)) && continue
+        (v === nothing || !(v.shape === nothing || n in spec.unshaped)) && continue
         haskey(defs, n) && push!(twice, n)
         defs[n] = k
     end
-    names = sort!([n for n in keys(defs) if !(n in twice)])
+    names = Set{String}(n for n in keys(defs) if !(n in twice))
     found = Dict{String, Tuple{Vector{String}, OpExpr}}()
-    grew = true
-    while grew
-        grew = false
-        for n in names
-            haskey(axes, n) && continue
-            r = _range_faq_output_sets(spec, model.equations[defs[n]].rhs, axes, extent)
-            r === nothing && continue
-            axes[n] = r[1]
-            found[n] = r
-            grew = true
+    # In dependency order, as Rust's observed rules are: an observed's axes
+    # are named once those of every observed it reads are.
+    order = String[]
+    seen = Set{String}()
+    function visit(n)
+        n in seen && return
+        push!(seen, n)
+        for r in sort!(collect(_referenced_var_names(model.equations[defs[n]].rhs)))
+            r in names && visit(r)
         end
+        push!(order, n)
+        return
+    end
+    foreach(visit, sort!(collect(names)))
+    for n in order
+        haskey(axes, n) && continue
+        r = _range_faq_output_sets(
+            spec, model.equations[defs[n]].rhs, axes, extent, model.variables[n].shape
+        )
+        r === nothing && continue
+        axes[n] = r[1]
+        found[n] = r
     end
     isempty(found) && return model
     vars = copy(model.variables)
@@ -2057,16 +2115,14 @@ function _range_name_faq_axes(spec::_LaneSpec, model, index_sets)
     return reconstruct(model; variables = vars, equations = eqs)
 end
 
-# Whether `shape` is no declared shape: none, or the anonymous index sets
-# (`name__r`) shape promotion names an inline-range `faq`'s axes with.
-_promoted_shape(name, shape) =
-    shape === nothing || all(s -> startswith(String(s), name * "__"), shape)
-
 # The index set of each output axis of the array `faq` `body` and the `faq`
 # ranging over them, or `nothing` when `body` is no array `faq`, repeats an
-# output index (a diagonal, not an array of that rank), or an axis has no
-# such set (`_range_name_faq_axes`).
-function _range_faq_output_sets(spec::_LaneSpec, body, axes, extent)
+# output index (a diagonal, not an array of that rank), or no axis has such a
+# set (`_range_name_faq_axes`). An axis with none keeps its anonymous set of
+# the promoted shape `promoted` (`x__r`) and its range, as Rust's
+# `faq_output_sets` leaves it anonymous without obscuring the named axes; with
+# no promoted shape, any such axis gives `nothing`.
+function _range_faq_output_sets(spec::_LaneSpec, body, axes, extent, promoted = nothing)
     (body isa OpExpr && _is_faq_op((body::OpExpr).op)) || return nothing
     F = body::OpExpr
     outs = _output_idx_strings(F)
@@ -2076,7 +2132,7 @@ function _range_faq_output_sets(spec::_LaneSpec, body, axes, extent)
     rd = _ranges_dict(F)
     sets = String[]
     newr = Dict{String, Any}(rd)
-    for o in outs
+    for (d, o) in enumerate(outs)
         r = get(rd, o, nothing)
         r === nothing && return nothing
         set = _lane_range_set(r)
@@ -2089,11 +2145,23 @@ function _range_faq_output_sets(spec::_LaneSpec, body, axes, extent)
             nothing
         end
         hi === nothing && return nothing
+        axis = promoted !== nothing && length(promoted) == length(outs) ? promoted[d] : nothing
+        if axis !== nothing && get(spec.ext, axis, nothing) == hi
+            push!(sets, axis)
+            newr[o] = IndexSetRef(axis)
+            continue
+        end
         read = filter!(s -> extent(s) == hi, _range_subscript_sets!(Set{String}(), F.expr_body, o, axes))
-        length(read) == 1 || return nothing
-        push!(sets, only(read))
-        newr[o] = IndexSetRef(only(read))
+        if length(read) == 1
+            push!(sets, only(read))
+            newr[o] = IndexSetRef(only(read))
+        elseif axis !== nothing
+            push!(sets, axis)
+        else
+            return nothing
+        end
     end
+    any(s -> haskey(spec.ext, s), sets) || return nothing
     return sets, reconstruct(F; ranges = newr)
 end
 
@@ -2138,13 +2206,9 @@ function _range_subscript_sets!(out::Set{String}, e, o::String, axes)
                 _range_array_axis_sets!(out, E.args[1], d, rank, axes)
         end
     end
-    for c in E.args
-        _range_subscript_sets!(out, c, o, axes)
-    end
-    for c in (E.lower, E.upper, E.expr_body, E.filter)
-        c === nothing || _range_subscript_sets!(out, c, o, axes)
-    end
-    E.values === nothing || foreach(c -> _range_subscript_sets!(out, c, o, axes), E.values)
+    # Every expression field, a template reference's bindings included (a
+    # planner's Jacobian field reads a state through one).
+    foreach_child(c -> _range_subscript_sets!(out, c, o, axes), E)
     return out
 end
 

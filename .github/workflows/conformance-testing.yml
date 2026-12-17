@@ -575,6 +575,10 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-${{ matrix.rust }}-
 
+      - name: Check browser WASM lockfile
+        if: matrix.rust == 'stable'
+        run: cargo metadata --locked --format-version 1 --filter-platform wasm32-unknown-unknown --manifest-path wasm/Cargo.toml > /dev/null
+
       # Exercise the default features here. The workspace tests below link
       # the CLI and invoke it through CARGO_BIN_EXE_esm.
       - name: Check default Rust library and CLI features
@@ -684,14 +688,16 @@ jobs:
           python3 ../../tests/conformance/scaling/check.py scaling-rust.json \
             --hosted --require pr
 
-      # Check the Criterion target (#218). `--benches` also selects the
-      # library and binary benchmark harnesses, which have no benchmarks.
-      # Keep the workspace feature resolution used by the tests, including
-      # ESIO on stable and beta, and report benchmark failures even if a test
-      # fails first.
+      # Check the Criterion target (#218). Stable's rustdoc reuses checked
+      # metadata. Beta reuses the linked-test graph and only builds the bench.
       - name: Check Criterion benchmark target
         if: ${{ !cancelled() && matrix.rust != '1.89.0' }}
-        run: cargo check --bench benchmarks --workspace --features "$FEATURES,$FEATURES_ESIO"
+        run: |
+          if [ "${{ matrix.rust }}" = "stable" ]; then
+            cargo check --bench benchmarks --workspace --features "$FEATURES,$FEATURES_ESIO"
+          else
+            cargo test --locked --no-run --bench benchmarks --workspace --features "$FEATURES,$FEATURES_ESIO"
+          fi
 
       - name: Generate Rust documentation
         if: matrix.rust == 'stable'
@@ -810,6 +816,8 @@ jobs:
     env:
       JULIA_CPU_TARGET: generic
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      # The standard Julia producers share one solver and binding resolution.
+      ESM_JULIA_CONFORMANCE_ENV: ${{ github.workspace }}/pkg/EarthSciAST.jl/scripts/compiler_agreement_env
     steps:
       - uses: actions/checkout@v7
 
@@ -861,7 +869,7 @@ jobs:
         id: julia-cache-key
         env:
           JULIA_VERSION_RESOLVED: ${{ steps.setup-julia.outputs.julia-version }}
-          DEPS: ${{ hashFiles('pkg/EarthSciAST.jl/Project.toml', 'pkg/EarthSciAST.jl/scripts/compiler_agreement_env/Project.toml', 'pkg/EarthSciAST.jl/scripts/pde_sim_adapter/Project.toml') }}
+          DEPS: ${{ hashFiles('pkg/EarthSciAST.jl/Project.toml', 'pkg/EarthSciAST.jl/scripts/compiler_agreement_env/Project.toml') }}
         run: |
           prefix="ast-standard-julia-v1-$RUNNER_OS-$RUNNER_ARCH-$JULIA_VERSION_RESOLVED"
           echo "prefix=$prefix" >> "$GITHUB_OUTPUT"
@@ -883,7 +891,7 @@ jobs:
       - name: Install Julia dependencies
         working-directory: pkg/EarthSciAST.jl
         run: |
-          julia --project=. -e 'using Pkg; Pkg.instantiate()'
+          julia -e 'include("scripts/adapter_support.jl"); activate_adapter_env(ENV["ESM_JULIA_CONFORMANCE_ENV"])'
 
       - name: Install TypeScript dependencies and build
         working-directory: pkg/earthsci-ast-ts
