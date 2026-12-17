@@ -595,6 +595,30 @@ _cp_model(index_sets, variables, equations) = Dict{String, Any}(
         )
         _cp_check_levels(doc)
     end
+
+    @testset "a fixed faq element with a reverse ragged window" begin
+        contracted = _cp_faq(
+            ["i"], merge(from("i" => "bin"), Dict("j" => Dict("from" => "members", "of" => ["i"]))),
+            _cp_ix("member", "i", "j")
+        )
+        contracted["filter"] = jop(">=", "j", "i")
+        doc = _cp_model(
+            ["lev" => _CP_NLEV, "bin" => _CP_NBIN],
+            Dict(
+                "x" => Dict("type" => "unknown", "shape" => ["lev"], "default" => 1.0),
+                "count" => Dict("type" => "parameter", "shape" => ["bin"], "default" => [3, 1, 1]),
+                "member" => Dict(
+                    "type" => "parameter", "shape" => ["bin", "bin"],
+                    "default" => [[1.0e16, -1.0e16, 1.0], [1.0, 1.0, 1.0], [1.0, 1.0, 1.0]]
+                )
+            ),
+            [_cp_deq("x", ["k"], from("k" => "lev"), jop("*", _cp_ix("x", "k"), _cp_ix(contracted, 1)))]
+        )
+        doc["index_sets"]["members"] = Dict(
+            "kind" => "ragged", "of" => ["bin"], "offsets" => "count", "values" => "member"
+        )
+        _cp_check_levels(doc)
+    end
 end
 
 # The set an array `faq`'s output axis runs along, as a lane program reads it:

@@ -795,8 +795,23 @@ function _lane_faq_read(
     if isempty(contracted) && F.filter === nothing
         return _lane_rewrite(spec, ctx, _lane_rename(F.expr_body, renames, rule), sc, rule)
     end
+    # The filter identifies a reverse window while the output indices are
+    # still bound. Encode its fold order in the range after the scope rewrite.
+    reverse_window = F.filter !== nothing && _reverse_window(F.filter, collect(keys(contracted)), outs)
     G = reconstruct(F; output_idx = Any[], ranges = contracted)
-    return _lane_rewrite(spec, ctx, _lane_rename(G, renames, rule), sc, rule)
+    G = _lane_rewrite(spec, ctx, _lane_rename(G, renames, rule), sc, rule)
+    reverse_window || return G
+    j, r = only((G::OpExpr).ranges)
+    bounds = r isa AbstractVector ? r : _lane_range_bounds(spec, r)
+    reversed = if bounds !== nothing && length(bounds) == 2
+        Any[bounds[2], -1, bounds[1]]
+    elseif bounds isa AbstractVector && length(bounds) == 3 && _is_const_int_range(bounds)
+        rev = reverse(_expand_int_range(bounds))
+        Any[first(rev), step(rev), last(rev)]
+    else
+        _lane_refuse(rule, "a reverse faq window has a contraction range that cannot be reversed")
+    end
+    return reconstruct(G; ranges = Dict{String, Any}(j => reversed))
 end
 
 # `e` with each output index renamed to its subscript, capture-avoiding: a
