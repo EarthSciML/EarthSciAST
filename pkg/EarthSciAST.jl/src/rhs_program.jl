@@ -983,19 +983,21 @@ function _program_build(
     pa = Dict{String, Any}(String(k) => v for (k, v) in seed.param_arrays)
     cap = _WsCapture()
     f!, u0, p, _ts, var_map = _with_ws_capture(cap) do
-        _with_range_spec(_CaptureSpec(front, memo)) do
-            _build_run(
-                file; compiler = seed.compiler, form = :inplace,
-                model_name = seed.model_name, parameter_overrides = seed.overrides,
-                const_arrays = seed.const_arrays, param_arrays = pa,
-                gated_providers = seed.gated_providers, sample_time = seed.sample_time,
-                runtime_array_parameters = seed.runtime_array_parameters,
-                live_fed_parameters = true,
-                ic_t0 = seed.ic_t0,
-                ic_data = seed.ic_data,
-                products = products, param_classes = param_classes,
-                caller_u0 = caller_u0
-            )
+        _with_range_spec(_CaptureSpec(front, memo)) do;
+            _with_pass_switches(seed.passes) do
+                _build_run(
+                    file; compiler = seed.compiler, form = :inplace,
+                    model_name = seed.model_name, parameter_overrides = seed.overrides,
+                    const_arrays = seed.const_arrays, param_arrays = pa,
+                    gated_providers = seed.gated_providers, sample_time = seed.sample_time,
+                    runtime_array_parameters = seed.runtime_array_parameters,
+                    live_fed_parameters = true,
+                    ic_t0 = seed.ic_t0,
+                    ic_data = seed.ic_data,
+                    products = products, param_classes = param_classes,
+                    caller_u0 = caller_u0
+                )
+            end
         end
     end
     return f!, var_map, front[], u0, p, pa, cap, memo

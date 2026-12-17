@@ -403,6 +403,13 @@ function _front_door(
         kwargs...
     )::_FrontDoor
     opts = BuildOptions(; kwargs...)
+    # The caller's optimization-pass switches (passes.jl) fixed into the plan the
+    # options carry, so a later re-lowering of this build's recorded options (a
+    # range-restricted program) builds under them too.
+    if opts.compiler isa Symbol
+        plan = _plan_for(opts.compiler)
+        plan == _compiler_plan(opts.compiler) || (opts.compiler = plan)
+    end
     _refuse_float32(file, model_name)
     file = _time_spelled_t(file)
 

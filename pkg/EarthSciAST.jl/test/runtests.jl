@@ -101,6 +101,7 @@ const GROUPS = [
         "build_once_spatial_field_conformance_test.jl",
         "wildfire_simulation_test.jl",
         "compiler_selection_test.jl",
+        "optimization_passes_test.jl",
         "range_restricted_rhs_test.jl",
         "conformance_range_restricted_rhs_test.jl",
         "cell_program_test.jl",

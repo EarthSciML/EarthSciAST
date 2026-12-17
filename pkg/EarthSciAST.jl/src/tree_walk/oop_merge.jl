@@ -914,7 +914,8 @@ function _merge_acc_kernel_classes(
         kernels::AbstractVector{_AccKernel};
         keep_affine::Bool = false
     )
-    (_oop_merge_disabled() || length(kernels) <= 1) && return (kernels, nothing)
+    _oop_merge_disabled() && return (kernels, nothing)
+    length(kernels) <= 1 && (_pass_fired!("class_merge", 0); return (kernels, nothing))
     # A tile that shares its code keeps every box kernel: it may own none of a
     # box's cells, and a class of such boxes would have no cell
     # to list, which no merged kernel represents.
@@ -959,6 +960,7 @@ function _merge_acc_kernel_classes(
         m2, p2, _ = _merge_oop_acc_kernels(merged, mplans, :classmerge_recheck)
         length(m2) > 1 && _merge_oop_x_kernels(m2, p2, :classmerge_recheck)
     end
+    _pass_fired!("class_merge", length(kernels) - length(merged))
     base = rdiag
     basex = rxdiag
     n_failed = rdiag.n_failed + (rxdiag === nothing ? 0 : rxdiag.n_failed)

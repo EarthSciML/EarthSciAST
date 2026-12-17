@@ -1105,9 +1105,12 @@ end
 # scalar equations) collapses to one prelude slot (xcse.jl). In place only: a
 # compiled backend emits the prelude itself and never reads the cache.
 _share_invariants!(::_OutOfPlace, rhs_list, prelude, cache, kernels) = _XCSE_NONE_DIAG
-_share_invariants!(::_InPlace, rhs_list, prelude, cache, kernels) =
-    _xcse_disabled() ? _XCSE_NONE_DIAG :
-    _share_kernel_invariants!(rhs_list, prelude, cache, kernels)
+function _share_invariants!(::_InPlace, rhs_list, prelude, cache, kernels)
+    _xcse_disabled() && return _XCSE_NONE_DIAG
+    diag = _share_kernel_invariants!(rhs_list, prelude, cache, kernels)
+    _pass_fired!("cross_kernel_sharing", diag.n_xcse_slots)
+    return diag
+end
 
 _scalar_section(::_OutOfPlace, args...) = nothing
 function _scalar_section(
@@ -1471,6 +1474,7 @@ function _build_evaluator_impl_inner(
     if !_intern_disabled()
         ictx = _InternCtx()
         model = _intern_model(model, ictx)
+        _pass_fired!("interning", ictx.merged[])
     end
     # ---- Nested reductions lifted to internal observeds (hoist.jl) ----
     # Only where array observeds are factored: the interpreter inlines them, so

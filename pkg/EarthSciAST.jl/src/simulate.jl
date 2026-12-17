@@ -800,6 +800,8 @@ struct _ProgramSeed
     # right-hand sides read (esm-spec §11.4.2).
     ic_t0::Float64
     ic_data::Dict{String, Any}
+    # The Problem's optimization-pass switches, which its programs build under.
+    passes::Dict{String, Bool}
 end
 
 # A Problem's own build products, plus what the Problem keeps across reads of
@@ -1266,7 +1268,14 @@ Keywords (API_SPEC §5.8):
   buffer either way.
 * `pushdown_rewrite::Bool = false` — apply [`desugar_pushdown`](@ref) to the
   authored document before flattening; a provider routed onto a rewritten array
-  is then fetched pre-sliced to its support set.
+  is then fetched pre-sliced to its support set. The same switch as the
+  `projection_pushdown` pass of `passes`.
+* `passes = nothing` — switch optimization passes on or off for this build
+  (esm-libraries-spec §2.5.14): a dictionary or named tuple of `name => Bool`,
+  a vector of pairs, or the text `"count_fold=off,class_merge=off"`. A pass not
+  named runs at its default; an unknown name raises `invalid_argument`.
+  [`optimization_passes`](@ref) lists the passes, and
+  `compiler_report(prob).passes` says which ran and how often each fired.
 
 Julia extension-seam keywords (allowed by §2.5.2; not stable API): `const_arrays`,
 `param_arrays` (forwarded to the build), `inspect` (a fresh
@@ -1315,6 +1324,7 @@ function esm_problem(
         inspect::Union{Nothing, BuildInspection} = nothing,
         materialize_out::Union{Nothing, DiscreteMaterializer} = nothing,
         pushdown_rewrite::Bool = false,
+        passes = nothing,
         program_build::Bool = false,
         seed_ic! = nothing,
         sinks = (),
@@ -1329,6 +1339,8 @@ function esm_problem(
     # caller wait through a load and a flatten to hear one would be a worse
     # diagnostic for no gain.
     _check_compiler(compiler)
+    switches = _pass_switches(passes)
+    pushdown_rewrite = _resolve_pushdown_switch(pushdown_rewrite, switches)
     span = (Float64(tspan[1]), Float64(tspan[2]))
     req = _ProblemRequest(
         span, p, u0, providers, model_name === nothing ? nothing : String(model_name),
@@ -1336,16 +1348,35 @@ function esm_problem(
         sample_time === nothing ? span[1] : Float64(sample_time),
         runtime_array_parameters, const_arrays, param_arrays, inspect, materialize_out,
         pushdown_rewrite, program_build, seed_ic!, sinks, snapshot, pre_write,
-        checkpoint_predicates, checkpoint_sinks, terminate_on_checkpoint
+        checkpoint_predicates, checkpoint_sinks, terminate_on_checkpoint, switches
     )
-    classes = _strip_classes(strip)
-    isempty(classes) || return _stripped_problem(input, req, classes)
-    _refuse_program_build_request(req)
-    # `:mtk` builds a ModelingToolkit `System` rather than this package's own
-    # evaluator (EarthSciASTMTKExt). The plan above has already answered
-    # `compiler_unavailable` if ModelingToolkit is not loaded.
-    compiler === :mtk && return _mtk_problem(input, req)
-    return _esm_problem(input, req)
+    # Every build this call starts applies the pass switches to its plan.
+    return _with_pass_switches(switches) do
+        classes = _strip_classes(strip)
+        isempty(classes) || return _stripped_problem(input, req, classes)
+        _refuse_program_build_request(req)
+        # `:mtk` builds a ModelingToolkit `System` rather than this package's own
+        # evaluator (EarthSciASTMTKExt). The plan above has already answered
+        # `compiler_unavailable` if ModelingToolkit is not loaded.
+        compiler === :mtk && return _mtk_problem(input, req)
+        return _esm_problem(input, req)
+    end
+end
+
+# `pushdown_rewrite` and the `projection_pushdown` pass are one switch, on when
+# either turns it on; naming the pass off while `pushdown_rewrite` asks for it
+# is a contradiction, refused.
+function _resolve_pushdown_switch(pushdown_rewrite::Bool, switches::AbstractDict)
+    named = get(switches, "projection_pushdown", nothing)
+    pushdown_rewrite && named === false && throw(
+        _pass_switch_error(
+            "`pushdown_rewrite = true` turns the projection_pushdown pass on and " *
+                "`passes` turns it off; they are one switch, so say it once"
+        )
+    )
+    on = pushdown_rewrite || _pass_on(switches, "projection_pushdown")
+    switches["projection_pushdown"] = on
+    return on
 end
 
 # What an `esm_problem` call asked for: its keywords, with the span and the
@@ -1374,6 +1405,8 @@ struct _ProblemRequest
     checkpoint_predicates::Any
     checkpoint_sinks::Any
     terminate_on_checkpoint::Bool
+    # The optimization-pass switches (passes.jl), validated.
+    passes::Dict{String, Bool}
 end
 
 function _refuse_program_build_request(req::_ProblemRequest)
@@ -1554,8 +1587,11 @@ function _esm_problem(
     # here puts the provenance record in hand BEFORE the provider
     # classification below needs it.
     pd_coupling = Pair{String, String}[]
+    # What each document pass did (esm-libraries-spec §2.5.14).
+    document_passes = Dict{String, Int}()
     if req.pushdown_rewrite
         input, matched = _pushdown_input(input, req.model_name, metaparams, req.base_path)
+        document_passes["projection_pushdown"] = Int(matched)
         if matched
             for (k, gate) in _pushdown_provider_gates(input, providers)
                 # A discovered extent and a record-derived gate are mutually
@@ -1667,7 +1703,8 @@ function _esm_problem(
     # the document this build compiled, without loading it again.
     seed = compiler in (:native, :interpreter) ? _ProgramSeed(
             prep, compiler, nothing, overrides, merged_const, merged_param,
-            gated_providers, t_sample, req.runtime_array_parameters, span[1], ic_data
+            gated_providers, t_sample, req.runtime_array_parameters, span[1], ic_data,
+            req.passes
         ) : nothing
     # `:xla` is built OUT OF PLACE — the compiled tree-walk intermediate
     # representation is what the direct StableHLO emitter lowers — and the
@@ -1705,6 +1742,7 @@ function _esm_problem(
             )
         end
     finally
+        prepend!(products.compiler_report.passes, _document_pass_records(document_passes))
         req.inspect === nothing || _publish_inspection!(req.inspect, products)
     end
     # One forcing epoch per Problem: the one its right-hand side reads. A

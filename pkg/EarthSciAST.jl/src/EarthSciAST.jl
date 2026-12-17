@@ -58,6 +58,9 @@ include("load_errors.jl")
 # the strict-`native` refusal. Pure data plus task-local accessors; the types
 # it raises (`SimulateError`, `TreeWalkError`) are resolved at call time, so it
 # sits here, ahead of every tier that reads a plan.
+# Named, switchable optimization passes (esm-libraries-spec §2.5.14): the
+# registry, the switches and the per-build records the compiler report carries.
+include("passes.jl")
 include("compiler.jl")
 # Core data model + validation
 include("types.jl")
@@ -369,6 +372,8 @@ export
     final_state, observed_field,
     compiler, compiler_report, CompilerReport, CompilerRuleRecord,
     tier_histogram, COMPILER_VOCABULARY,
+    # Named, switchable optimization passes (esm-libraries-spec §2.5.14).
+    optimization_passes, PassInfo, PassRecord,
     # Inline tests (esm-spec §6.6)
     AssertionStatus, AssertionResult, PASS, FAIL, ERROR, SKIP,
     esm_root, esm_path,
