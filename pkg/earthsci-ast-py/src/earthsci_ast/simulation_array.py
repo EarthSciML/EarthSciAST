@@ -414,9 +414,8 @@ def _write_cells(y0: np.ndarray, cells: list[int], value: Any, rule: str) -> Non
         )
 
 
-def _apply_initialization_system(
+def _plan_initialization_system(
     flat: FlattenedSystem,
-    y0: np.ndarray,
     *,
     shapes: dict[str, tuple[int, ...]],
     state_layout: dict[str, slice],
@@ -424,25 +423,17 @@ def _apply_initialization_system(
     overridden: set[int],
     defaulted: set[int],
     var_axes: dict[str, tuple[str, ...]],
-    scope_arrays: dict[str, np.ndarray],
-    param_values: dict[str, float],
-    observed_scalars: dict[str, float],
-    t0: float,
-    const_array_boundaries: Mapping[str, Sequence[str]] | None = None,
-) -> dict[str, Any] | None:
-    """Plan and apply the initialization system (esm-spec §11.4.3) on the
-    initial state ``y0``, which already holds the defaults, the explicit
-    initial conditions and the supplied values (``overridden``).
+) -> tuple[Any, set[int]] | None:
+    """Plan the initialization system (esm-spec §11.4.3) over the state
+    layout: ``(plan, supplied_algebraic)``, or ``None`` when there is none.
 
-    The knowns are the cells the explicit initial conditions set, the supplied
-    values of ODE states, and the defaults (``defaulted``, the cells that hold
-    a declared one) of ODE states no equation in solved form determines; a
-    supplied value of an algebraic unknown is only its starting point. Each
-    triangular step is evaluated in the start-of-run scope with every state's
-    name bound to its starting value so far (``ic(w)`` read as ``w``) and
-    written over the cells it sets. Returns the stripped ``initialization``
-    member when ``strip`` took the implicit part, else ``None``. Both the
-    array and the scalar pathway run it."""
+    The knowns are the cells the explicit initial conditions ``field_ic_eqs``
+    set, the supplied values of ODE states (``overridden``), and the defaults
+    (``defaulted``, the cells that hold a declared one) of ODE states no
+    equation in solved form determines; a supplied value of an algebraic
+    unknown (``supplied_algebraic``) is only its starting point. The plan
+    depends on positions only, so a build makes it before reading any data:
+    its steps are what the start of the run evaluates (:func:`ic_start_reads`)."""
     from . import init_system as _init
     from .strip import STRIP_TAKEN
 
@@ -489,6 +480,37 @@ def _apply_initialization_system(
         var_axes=var_axes,
         strip="initialization" in taken,
     )
+    return plan, supplied_algebraic
+
+
+def _apply_initialization_system(
+    flat: FlattenedSystem,
+    y0: np.ndarray,
+    planned: tuple[Any, set[int]] | None,
+    *,
+    shapes: dict[str, tuple[int, ...]],
+    state_layout: dict[str, slice],
+    var_axes: dict[str, tuple[str, ...]],
+    scope_arrays: dict[str, np.ndarray],
+    param_values: dict[str, float],
+    observed_scalars: dict[str, float],
+    t0: float,
+    const_array_boundaries: Mapping[str, Sequence[str]] | None = None,
+) -> dict[str, Any] | None:
+    """Apply the initialization system ``planned`` by
+    :func:`_plan_initialization_system` on the initial state ``y0``, which
+    already holds the defaults, the explicit initial conditions and the
+    supplied values. Each triangular step is evaluated in the start-of-run
+    scope with every state's name bound to its starting value so far
+    (``ic(w)`` read as ``w``) and written over the cells it sets. Returns the
+    stripped ``initialization`` member when ``strip`` took the implicit part,
+    else ``None``. Both the array and the scalar pathway run it."""
+    from . import init_system as _init
+
+    if planned is None:
+        return None
+    plan, supplied_algebraic = planned
+    index_sets = flat.index_sets or {}
 
     def evaluate(expr: Expr, frame: tuple[str, ...] | None = None) -> np.ndarray:
         params = dict(param_values)
@@ -1733,30 +1755,39 @@ def refuse_ic_reads_state(
     refuse_trajectory_reads(flat.initialization_equations, definitions, unknowns, bound)
 
 
-def initialization_reads(flat: FlattenedSystem) -> list[tuple[str, Expr]]:
+def initialization_reads(
+    flat: FlattenedSystem, steps: Sequence[tuple[str, Expr, Any]] | None = None
+) -> list[tuple[str, Expr]]:
     """What the equations of the initialization system read outside ``ic``,
     as ``(label, expression)`` pairs: each side with its ``ic`` subtrees
     zeroed (esm-spec §11.4.2). A bare observed, a parameter, data or ``t`` an
     equation reads there is evaluated in the start-of-run scope, exactly as
-    for an explicit initial condition's right-hand side."""
+    for an explicit initial condition's right-hand side. Given the ``steps``
+    of a plan, only the values those steps evaluate."""
     from .init_system import outside_ic
 
+    sides = (
+        [side for eq in flat.initialization_equations or [] for side in (eq.lhs, eq.rhs)]
+        if steps is None
+        else [value for _target, value, _cells in steps]
+    )
     out: list[tuple[str, Expr]] = []
-    for eq in flat.initialization_equations or []:
-        for side in (eq.lhs, eq.rhs):
-            body = outside_ic(side)
-            if isinstance(body, (str, ExprNode)):
-                out.append(("the initialization system", body))
+    for side in sides:
+        body = outside_ic(side)
+        if isinstance(body, (str, ExprNode)):
+            out.append(("the initialization system", body))
     return out
 
 
-def ic_start_reads(flat: FlattenedSystem) -> set[str]:
-    """Every name an initialization equation of ``flat`` reads, directly or
-    through the observeds it reads (esm-spec §11.4.2): the cone whose data an
-    evaluation at the start of the run needs. Index symbols and other
-    non-variable strings ride along; a caller intersects with the names it
-    holds."""
-    pairs = [*flat.field_ics, *initialization_reads(flat)]
+def ic_start_reads(flat: FlattenedSystem, steps: Sequence[tuple[str, Expr, Any]]) -> set[str]:
+    """Every name the explicit initial conditions of ``flat`` and the
+    initialization ``steps`` a build evaluates read, directly or through the
+    observeds they read (esm-spec §11.4.2): the cone whose data an evaluation
+    at the start of the run needs. An equation of the implicit part handed to
+    the caller is not evaluated, so what it reads is not asked for. Index
+    symbols and other non-variable strings ride along; a caller intersects
+    with the names it holds."""
+    pairs = [*flat.field_ics, *((target, value) for target, value, _cells in steps)]
     if not pairs:
         return set()
     definitions, _states = _ic_observed_definitions(flat)
@@ -3167,7 +3198,7 @@ def _build_numpy_rhs(
     sample_time: float = 0.0,
     build_only: bool = False,
     start_time: float | None = None,
-    ic_loader_arrays: dict[str, np.ndarray] | None = None,
+    ic_start_samples: Callable[[set[str]], dict[str, np.ndarray]] | None = None,
     refreshable_inputs: frozenset[str] = frozenset(),
     const_array_boundaries: Mapping[str, Sequence[str]] | None = None,
 ) -> _NumpyRhsBuild:
@@ -3192,8 +3223,10 @@ def _build_numpy_rhs(
     ``ic`` right-hand side is evaluated at (esm-spec §11.4.2): ``t`` is bound to
     it and data is read at it. ``None`` takes ``sample_time``. A caller whose
     ``loader_arrays`` hold data sampled at some other instant (construction's
-    ``sample_time``) passes the ``t0`` samples as ``ic_loader_arrays``, which
-    overlay ``loader_arrays`` for the ``ic`` evaluation only.
+    ``sample_time``) passes ``ic_start_samples``, which samples the names it is
+    given at ``t0``; the build asks it for what the explicit initial conditions
+    and the initialization steps it evaluates read (:func:`ic_start_reads`),
+    and those samples overlay ``loader_arrays`` for the ``ic`` evaluation only.
 
     ``refreshable_inputs`` names the loader arrays which can be replaced at a
     cadence boundary. They use ordinary array gathers even within a segment.
@@ -3639,6 +3672,30 @@ def _build_numpy_rhs(
         else:
             y0[state_layout[name]] = np.nan
             no_default.append(name)
+    # The supplied values, staged apart: they are written over the folds below,
+    # and their positions are knowns of the initialization system's plan.
+    supplied_y0 = np.full(total_size, np.nan)
+    overridden = _apply_initial_conditions(
+        supplied_y0, state_layout, shapes, state_names, initial_conditions
+    )
+    # The initialization system (esm-spec §11.4.3), planned over positions
+    # only, so the start of the run reads the data of the steps it evaluates
+    # and of nothing the implicit part handed to the caller reads.
+    init_planned = _plan_initialization_system(
+        flat,
+        shapes=shapes,
+        state_layout=state_layout,
+        field_ic_eqs=[*field_ic_eqs, *scalar_ic_eqs],
+        overridden=overridden,
+        defaulted={
+            p
+            for n in state_names
+            if n not in no_default
+            for p in range(state_layout[n].start, state_layout[n].stop)
+        },
+        var_axes=var_axes,
+    )
+    init_steps = init_planned[0].steps if init_planned else []
     # Scoped-reference / array ``ic`` fold (esm-spec §11.4.1): now that each array
     # state's grid shape is known, fold every deferred field-ic into per-element
     # initial values. The RHS may be a LOADED FIELD (a ``loader_arrays`` entry —
@@ -3662,10 +3719,10 @@ def _build_numpy_rhs(
         if name in const_array_boundaries
     }
     ic_data = dict(loader_arrays)
-    if ic_loader_arrays:
-        ic_data.update(ic_loader_arrays)
+    if ic_start_samples is not None:
+        ic_data.update(ic_start_samples(ic_start_reads(flat, init_steps)))
     ic_observed_arrays, ic_observed_scalars = _buildtime_observed_arrays(
-        [*field_ic_eqs, *scalar_ic_eqs, *initialization_reads(flat)],
+        [*field_ic_eqs, *scalar_ic_eqs, *initialization_reads(flat, init_steps)],
         ordered_observed,
         state_names,
         param_values,
@@ -3703,9 +3760,8 @@ def _build_numpy_rhs(
         input_arrays=ic_scope_arrays,
         observed_values=ic_observed_scalars,
     )
-    overridden = _apply_initial_conditions(
-        y0, state_layout, shapes, state_names, initial_conditions
-    )
+    supplied_at = sorted(overridden)
+    y0[supplied_at] = supplied_y0[supplied_at]
     # The initialization system (esm-spec §11.4.3): after the explicit initial
     # conditions, the defaults and the supplied values, its triangular part by
     # substitution in dependency order; its truly implicit part refused, or
@@ -3713,16 +3769,9 @@ def _build_numpy_rhs(
     init_stripped = _apply_initialization_system(
         flat,
         y0,
+        init_planned,
         shapes=shapes,
         state_layout=state_layout,
-        field_ic_eqs=[*field_ic_eqs, *scalar_ic_eqs],
-        overridden=overridden,
-        defaulted={
-            p
-            for n in state_names
-            if n not in no_default
-            for p in range(state_layout[n].start, state_layout[n].stop)
-        },
         var_axes=var_axes,
         scope_arrays=ic_scope_arrays,
         param_values=param_values,
