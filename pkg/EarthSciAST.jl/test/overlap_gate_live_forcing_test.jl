@@ -523,14 +523,9 @@ end
     @test EA._def_tier(EA._live_gather_node(ref, [st, lit]), Int8[], 1, cache, const_blocks) === EA._TIER_DYNAMIC
 end
 
-# Which subscripts a live gather takes under a symbolic resolve: loop counters
-# (a bound symbol or a contraction loop variable), literals, `+ - *`, `max` /
-# `min` (a clamp into the source grid, `F[28 + max(k, 2)]`) and a quotient
-# under `floor` or `ceil` (a flattened loader field's cell-to-row reindex,
-# #665) give a `_NK_LIVE_GATHER`; a bare quotient, and a subscript that reads a state, a parameter, `t` or an
-# array is refused as it was before the live gather existed, so it never
-# reaches a run-time (or traced) read of a non-counter value.
-@testset "live gather: only loop-counter subscripts" begin
+# Symbolic resolve keeps computed forcing subscripts for run-time evaluation,
+# including reads of state, parameters, time, and arrays.
+@testset "live gather: resolve run-time subscripts" begin
     pg = Dict{String, Any}("F" => EA._PGatherArray([1.0, 2.0, 3.0], [3]))
     avi = Dict{String, Tuple{Vector{Int}, Vector{Int}}}()
     vm = Dict{String, Int}("m" => 1)
@@ -545,35 +540,32 @@ end
             O("+", O("floor", O("/", O("-", V("k"), I(1)), I(2))), I(1)),
             O("ceil", O("/", V(lv), I(2))),
             O("+", I(28), O("max", V("k"), I(2))), O("min", V(lv), O("+", V("k"), I(1)), I(3)),
-        )
-        r = res(sub)
-        @test r isa EA.OpExpr && r.value isa EA._LiveGatherRef
-    end
-    for sub in (
             O("+", V("k"), V("m")), O("+", V("k"), V("off")), O("+", V("k"), V("t")),
             O("index", V("conn"), V("k")), O("/", V("k"), I(1)),
-            # `mod` is no esm operator; the scalar compiler would refuse it.
-            O("+", O("mod", V("k"), I(3)), I(1)),
             O("max", V("k"), V("m")), O("min", V("k"), V("t")),
             O("floor", O("/", V("k"), V("m"))), O("floor", V("t")),
-            # A quotient anywhere but directly under `floor`/`ceil`, and a
-            # non-integer literal: the traced evaluator works in integers and
-            # would read a different row than the walk (`floor(2 * (k / 3))`
-            # is 1 at k = 2, `2 * div(2, 3)` is 0).
             O("floor", O("*", I(2), O("/", V("k"), I(3)))),
             O("floor", O("+", O("/", V("k"), I(2)), O("/", V("k"), I(3)))),
-            O("floor", O("mod", O("/", V("k"), I(2)), I(3))),
             O("floor", O("*", V("k"), O("/", I(1), I(2)))),
             O("floor", O("/", O("/", V("k"), I(2)), I(3))),
             O("floor", O("*", V("k"), N(0.5))),
         )
+        r = res(sub)
+        @test r isa EA.OpExpr && r.value isa EA._LiveGatherRef
+    end
+
+    # Scalar compilation still rejects the unlowered `mod` operator.
+    for sub in (
+            O("+", O("mod", V("k"), I(3)), I(1)),
+            O("floor", O("mod", O("/", V("k"), I(2)), I(3))),
+        )
         err = try
-            res(sub)
+            EA._compile(res(sub), Dict("k" => 1), Set{Symbol}())
             nothing
         catch e
             e
         end
-        @test err isa EA.TreeWalkError
+        @test err isa EA.TreeWalkError && err.code == EA.ERROR_CODES.UNLOWERED_OPERATOR
     end
 end
 
