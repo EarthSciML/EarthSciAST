@@ -2179,6 +2179,52 @@ impl<'a> Emitter<'a> {
         self.wrap(a_nan.select(a, &r), "min/max: a NaN")
     }
 
+    /// `atan(x)`, as `2·atan2(x, 1 + sqrt(1 + x²))` (the half-angle identity),
+    /// never as `atan2(x, 1)`.
+    ///
+    /// XLA:CPU in `xla_extension` 0.11.0 rewrites an `atan2` whose second
+    /// operand is the constant 1 into its own vectorized `atan`, and at the
+    /// default 256-bit vector width that kernel returns wrong values for most
+    /// lanes (`atan(1)` comes back 0 or 0.64 depending on the element's
+    /// position, `atan(-0)` as -1.0039, `atan(inf)` as -1.0039; with the
+    /// lanes reading memory the kernel never wrote, a large program's result
+    /// even changes from run to run). 0.10.0 lowered the same `atan2` through
+    /// the scalar libm call and was exact; `--xla_cpu_prefer_vector_width=128`
+    /// or `--xla_backend_optimization_level=0` also avoid it. An `atan2`
+    /// whose second operand is not that constant is not rewritten and is
+    /// correct, so this spells `atan` through one: the half-angle identity
+    /// `atan(x) = 2·atan2(x, 1 + sqrt(1 + x²))`, whose second operand is at
+    /// least 2 and is exact in every special case — `±0` stays `±0`,
+    /// `±inf` gives `atan2(±inf, inf)·2 = ±π/2`, NaN stays NaN. Above
+    /// `|x| = 1` the root is taken as `|x|·sqrt(1 + (1/x)²)`, so `x²` never
+    /// overflows (it would above about 1.3e154, sending the second operand to
+    /// infinity and the result to 0). Within a few ulp of `f64::atan`: the
+    /// emitter's `transcendental` tolerance class.
+    fn atan(&self, a: &XlaOp) -> R<XlaOp> {
+        let one = self.splat_like(a, 1.0)?;
+        let two = self.splat_like(a, 2.0)?;
+        let ax = self.wrap(a.abs(), "atan: |x|")?;
+        let big = self.wrap(ax.gt(&one), "atan: |x| > 1")?;
+        let small_root = self.wrap(
+            a.mul_(a)
+                .and_then(|x2| x2.add_(&one))
+                .and_then(|s| s.sqrt()),
+            "atan: sqrt(1 + x^2)",
+        )?;
+        let big_root = self.wrap(
+            one.div_(a)
+                .and_then(|r| r.mul_(&r))
+                .and_then(|r2| r2.add_(&one))
+                .and_then(|s| s.sqrt())
+                .and_then(|s| s.mul_(&ax)),
+            "atan: |x| sqrt(1 + 1/x^2)",
+        )?;
+        let root = self.wrap(big.select(&big_root, &small_root), "atan: root")?;
+        let den = self.wrap(root.add_(&one), "atan: 1 + root")?;
+        let half = self.wrap(a.atan2(&den), "atan: half angle")?;
+        self.wrap(half.mul_(&two), "atan: 2·half")
+    }
+
     /// `unary_kernel_of(op)` in XLA. XLA's op set has no `tan`, `asin`,
     /// `acos`, `atan`, `log10` or the hyperbolics other than `tanh`, so those
     /// are synthesized from the ops it does have. Each identity is chosen to
@@ -2238,7 +2284,7 @@ impl<'a> Emitter<'a> {
                 let s = self.wrap(r.sqrt(), "acos: sqrt")?;
                 self.wrap(s.atan2(a), "acos: atan2")
             }
-            UnCode::Atan => self.wrap(a.atan2(&one), "atan"),
+            UnCode::Atan => self.atan(a),
             UnCode::Sinh => {
                 // |x| <= 0.5: (expm1(x) + expm1(x)/(expm1(x)+1))/2, which has
                 // no cancellation as x -> 0. Outside: (exp(x) - exp(-x))/2,
@@ -2521,8 +2567,16 @@ impl<'a> Emitter<'a> {
                     BinCode::Pow => self.uniform_operand(b).and_then(super::xla_pow::plan),
                     _ => None,
                 };
+                // `atan2(y, 1)` is `atan(y)`, and must not reach XLA as an
+                // `atan2` by the constant 1 (see [`Self::atan`]).
+                let atan_of_a = *op == BinCode::Atan2
+                    && self
+                        .uniform_operand(b)
+                        .is_some_and(|c| c.to_bits() == 1.0f64.to_bits());
                 let v = if let Some(p) = planned {
                     self.wrap(super::xla_pow::emit(&av, p), "pow by a constant")?
+                } else if atan_of_a {
+                    self.atan(&av)?
                 } else {
                     let bv = self.to_shape(&bv, &dims)?;
                     self.bin(*op, &av, &bv)?
