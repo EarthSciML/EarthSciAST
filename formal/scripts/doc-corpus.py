@@ -72,10 +72,11 @@ def run(binary, mode, *paths):
 def check_one(binary, src, out_dir, typst):
     """The failures of one document, as (kind, message) pairs."""
     stem = out_dir / doc_id(src)
-    rc, _, err = run(binary, "doc-round-trip", src, stem)
+    rc, stdout, err = run(binary, "doc-round-trip", src, stem)
+    fails = []
     if rc != 0:
-        return [("round trip", f"{src}: {err}")]
-    if typst:
+        fails.append(("round trip", f"{src}: {err}"))
+    if typst and (rc == 0 or (rc == 1 and stdout == b"typst-round-trip-ok\n")):
         p = subprocess.run(
             [
                 typst,
@@ -91,8 +92,8 @@ def check_one(binary, src, out_dir, typst):
             text=True,
         )
         if p.returncode != 0:
-            return [("typst compile", f"{src}: {p.stderr.strip()[:600]}")]
-    return []
+            fails.append(("typst compile", f"{src}: {p.stderr.strip()[:600]}"))
+    return fails
 
 
 def main():

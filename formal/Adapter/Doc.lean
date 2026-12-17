@@ -332,7 +332,8 @@ def main (mode : String) (args : List String) : IO UInt32 := do
   return rc
 
 /-- Run both document format round trips in one process, using the same commands
-and comparing the same canonical bytes as separate invocations. -/
+and comparing the same canonical bytes as separate invocations. If only Markdown
+fails, report Typst's success on stdout so the caller can still compile it. -/
 def roundTrip (args : List String) : IO UInt32 := do
   let [source, stem] := args
     | IO.eprintln "usage: esm-lean doc-round-trip <doc.esm> <output-stem>"; return 2
@@ -355,6 +356,8 @@ def roundTrip (args : List String) : IO UInt32 := do
     else if parsed != canon then
       IO.eprintln s!"round trip {fmt}: read back a different document"
       failed := true
+    else if fmt == "typ" && failed then
+      IO.println "typst-round-trip-ok"
   return if failed then 1 else 0
 
 end Adapter.Doc
