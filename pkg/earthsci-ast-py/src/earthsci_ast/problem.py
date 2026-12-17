@@ -88,6 +88,7 @@ from .numpy_interpreter import (
     UnreachableSpatialOperatorError,
 )
 from .parse import load_document, load_path, wire_old_spellings
+from .passes import document_pass_records, pass_switches, resolve_pushdown_switch
 from .pushdown_rewrite import (
     _inject_pushdown_aliases,
     _pushdown_coupling_pairs,
@@ -472,6 +473,7 @@ def esm_problem(
     pushdown_rewrite: bool = False,
     compiler: str | None = None,
     strip: Iterable[str] = (),
+    passes: Mapping[str, bool] | str | None = None,
 ) -> EsmProblem:
     """Build a document into a runnable :class:`EsmProblem` (esm-libraries-spec §2.5.2).
 
@@ -546,6 +548,7 @@ def esm_problem(
         observability is an extension seam, not stable API (API_SPEC §5.8).
     pushdown_rewrite:
         Opt into the projection-pushdown desugar on the raw authored document.
+        The same switch as the ``projection_pushdown`` pass of ``passes``.
     compiler:
         WHICH strategy builds the right-hand side, over §5.8's closed
         vocabulary — ``"native"``, ``"interpreter"``, ``"xla"``, ``"mtk"``,
@@ -592,6 +595,13 @@ def esm_problem(
         :func:`~earthsci_ast.strip.stripped`; :func:`solve` and :func:`init`
         refuse a Problem anything was removed from. ``"native"`` and
         ``"interpreter"`` only; the input must be a path, a ``dict`` or an ``EsmFile``.
+    passes:
+        Switch optimization passes on or off for this build (esm-libraries-spec
+        §2.5.14): a mapping of pass name to bool, or the text
+        ``"projection_pushdown=on"``. This binding implements the document
+        passes (:func:`~earthsci_ast.passes.optimization_passes`) and no backend
+        pass; an unknown name is refused. ``prob.compiler_report.passes`` says
+        which ran.
 
     Raises
     ------
@@ -612,6 +622,7 @@ def esm_problem(
         registry code on ``.code``.
     """
     chosen_compiler = resolve_compiler(compiler)
+    pushdown_rewrite = resolve_pushdown_switch(pushdown_rewrite, pass_switches(passes))
     classes = _strip.strip_classes(strip)
     if classes:
         return _strip_and_build(
@@ -777,6 +788,8 @@ def _esm_problem_under(
     pd_gates: dict[str, dict] = {}
     pd_coupling: list[tuple[str, str]] = []
     raw = None
+    # What each document pass did; a pass that does not run is reported so.
+    policy.report.passes = document_pass_records({})
 
     # ---- extent discovery: a loader that measures its OWN record count ------
     # FIRST, ahead of the rewrite, because a discovered extent CLOSES a
@@ -814,6 +827,9 @@ def _esm_problem_under(
             if resolved is not None:
                 raw = resolved
         rewritten = desugar_pushdown(raw, model_name=model_name)
+        policy.report.passes = document_pass_records(
+            {"projection_pushdown": int(rewritten is not raw)}
+        )
         if rewritten is not raw:  # the pattern matched
             pd_gates = _pushdown_provider_gates(rewritten, providers)
             pd_coupling = _pushdown_coupling_pairs(rewritten)
