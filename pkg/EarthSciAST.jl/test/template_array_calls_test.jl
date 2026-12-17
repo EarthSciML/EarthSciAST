@@ -595,3 +595,56 @@ end
     prob.f!(du, prob.u0, prob.p, 0.0)
     @test du == [37.0, 38.0, 39.0]
 end
+
+@testset "template FAQ element reads" begin
+    faq(outs, ranges, expr) = Dict{String, Any}(
+        "op" => "faq", "args" => [], "output_idx" => outs, "ranges" => ranges, "expr" => expr
+    )
+    ix(a, s) = _ta_op("index", a, s)
+    ref(name) = _ta_ref(name, Dict())
+    definition(body) = Dict("params" => [], "body" => body)
+    grid(expr) = faq(["i"], Dict("i" => Dict("from" => "cells")), expr)
+    function rates(operators, rhs)
+        doc = Dict(
+            "esm" => "2.5.0", "metadata" => Dict("name" => "template_faq_elements"),
+            "index_sets" => Dict("cells" => Dict("kind" => "interval", "size" => 3)),
+            "models" => Dict(
+                "M" => Dict(
+                    "operators" => operators,
+                    "variables" => Dict(
+                        "q" => Dict("type" => "parameter", "shape" => ["cells"], "default" => [10.0, 20.0, 30.0]),
+                        "u" => Dict("type" => "unknown", "shape" => ["cells"], "default" => 0.0),
+                    ),
+                    "equations" => [Dict("lhs" => Dict("op" => "D", "args" => ["u"], "wrt" => "t"), "rhs" => rhs)]
+                )
+            )
+        )
+        prob = esm_problem(doc, (0.0, 1.0); compiler = :native)
+        du = similar(prob.u0)
+        prob.f!(du, prob.u0, prob.p, 0.0)
+        return du
+    end
+
+    @testset "indexed calls use positions and whole views use coordinates" begin
+        profile = faq(["j"], Dict("j" => [0, 2], "m" => [1, 2]), _ta_op("*", "m", ix("q", _ta_op("+", "j", 1))))
+        profile["args"] = ["q"]
+        operators = Dict("profile" => definition(profile), "sample" => definition(ix(ref("profile"), "i")))
+        expected = [30, 60, 90]
+        @test rates(operators, grid(ref("sample"))) == expected
+        @test rates(operators, grid(ix(ref("profile"), "i"))) == expected
+        @test rates(operators, ref("profile")) == expected
+    end
+    @testset "a nested reduction cannot capture the subscript" begin
+        total = faq(String[], Dict("i" => [1, 2]), _ta_op("+", "j", "i"))
+        profile = faq(["j"], Dict("j" => [1, 3]), total)
+        @test rates(Dict("sample" => definition(ix(profile, "i"))), grid(ref("sample"))) == [5, 7, 9]
+        @test rates(Dict("sample" => definition(grid(ix(profile, "i")))), ref("sample")) == [5, 7, 9]
+    end
+    @testset "a filtered element with no contracted ranges uses the semiring identity" begin
+        profile = faq(["j"], Dict("j" => Dict("from" => "cells")), ix("q", "j"))
+        profile["args"] = ["q"]
+        profile["filter"] = _ta_op(">=", "j", 2)
+        profile["semiring"] = "max_sum"
+        @test rates(Dict("sample" => definition(ix(profile, "i"))), grid(ref("sample"))) == [-Inf, 20, 30]
+    end
+end

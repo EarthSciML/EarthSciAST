@@ -309,3 +309,71 @@ _liftref_calls(x) = x isa AbstractDict ? (get(x, "op", nothing) == "apply_operat
         @test serialize_esm_file(load_string(JSON3.write(emitted))) == emitted
     end
 end
+
+_liftref_op(op, args...) = Dict{String, Any}("op" => op, "args" => Any[args...])
+_liftref_call(name; bindings...) = merge(
+    _liftref_op("apply_operator"), Dict("name" => name, "bindings" => Dict(string(k) => v for (k, v) in bindings))
+)
+_liftref_faq(expr) = merge(
+    _liftref_op("faq"), Dict("output_idx" => ["k"], "ranges" => Dict("k" => Dict("from" => "lev")), "expr" => expr)
+)
+
+function _liftref_mount(operators, variables, equations)
+    column = Dict(
+        "esm" => "2.4.0", "metadata" => Dict("name" => "Column"),
+        "index_sets" => Dict("lev" => Dict("kind" => "interval", "size" => 3)),
+        "models" => Dict("Col" => Dict("operators" => operators, "variables" => variables, "equations" => equations))
+    )
+    host = Dict(
+        "esm" => "2.4.0", "metadata" => Dict("name" => "Host"),
+        "index_sets" => Dict("x" => Dict("kind" => "interval", "size" => 2)),
+        "models" => Dict("Col" => Dict("ref" => "column.esm", "lift_over" => ["x"]))
+    )
+    return mktempdir() do dir
+        write(joinpath(dir, "column.esm"), JSON3.write(column))
+        write(joinpath(dir, "host.esm"), JSON3.write(host))
+        load_path(joinpath(dir, "host.esm"))
+    end
+end
+
+@testset "lifted calls respect indexed definitions and caller scope" begin
+    q = Dict("type" => "parameter", "shape" => ["lev"], "default" => [10.0, 20.0, 30.0])
+    state = Dict("type" => "unknown", "shape" => ["lev"], "default" => 0.0)
+    rate = Dict("op" => "D", "args" => ["u"], "wrt" => "t")
+    @testset "indexed definition with a referenced FAQ" begin
+        doc = _liftref_mount(
+            Dict("profile" => Dict("params" => [], "body" => _liftref_faq(_liftref_op("index", "q", "k")))),
+            Dict("q" => q, "out" => Dict("type" => "unknown"), "u" => state),
+            [
+                Dict("lhs" => _liftref_op("index", "out", "k"), "rhs" => _liftref_call("profile")),
+                Dict("lhs" => rate, "rhs" => "out"),
+            ]
+        )
+        rhs = first(serialize_esm_file(doc)["models"]["Col"]["equations"])["rhs"]
+        @test rhs["ranges"]["k"] == Dict("from" => "lev")
+        @test _liftref_calls(rhs) == 1
+        @test _liftref_rates(doc, :native) == repeat([10, 20, 30]; inner = 2)
+    end
+    @testset "index into an array alias" begin
+        doc = _liftref_mount(
+            Dict("alias" => Dict("params" => ["a"], "body" => "a")),
+            Dict("q" => q, "u" => Dict("type" => "unknown", "default" => 0.0)),
+            [Dict("lhs" => rate, "rhs" => _liftref_op("index", _liftref_call("alias"; a = "q"), 1))]
+        )
+        @test _liftref_rates(doc, :native) == [10, 10]
+    end
+    @testset "free name at calls with and without a shadowing loop" begin
+        doc = _liftref_mount(
+            Dict("level" => Dict("params" => [], "body" => _liftref_op("+", "k", _liftref_op("index", "q", 1)))),
+            Dict(
+                "q" => q, "k" => Dict("type" => "parameter", "default" => 10.0),
+                "other" => Dict("type" => "unknown"), "u" => state
+            ),
+            [
+                Dict("lhs" => "other", "rhs" => _liftref_call("level")),
+                Dict("lhs" => rate, "rhs" => _liftref_faq(_liftref_op("+", _liftref_call("level"), "other"))),
+            ]
+        )
+        @test _liftref_rates(doc, :native) == repeat([31, 32, 33]; inner = 2)
+    end
+end

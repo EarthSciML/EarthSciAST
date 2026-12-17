@@ -1455,8 +1455,9 @@ end
 
 _tpl_is_elem(e::OpExpr) = e.bindings !== nothing && any(k -> startswith(k, _TPL_OUT), keys(e.bindings))
 
-# The element of the array-valued reference `call` at `subs`.
-function _elem_call(tt::_TplTable, call::OpExpr, subs::AbstractVector)
+# The element of the array-valued reference `call` at `subs`. An explicit
+# index supplies array positions. A view supplies its loop coordinates.
+function _elem_call(tt::_TplTable, call::OpExpr, subs::AbstractVector; positions::Bool = false)
     outs = (_tpl_call_info(tt, call.name)::_TplCallInfo).outs
     length(outs) == length(subs) || throw(
         TreeWalkError(
@@ -1464,9 +1465,16 @@ function _elem_call(tt::_TplTable, call::OpExpr, subs::AbstractVector)
             "template '$(call.name)' is an array of rank $(length(outs)) read with $(length(subs)) subscripts"
         )
     )
+    ranges = if positions
+        body = _tpl_def(tt, call.name).closed.body::OpExpr
+        bindings = _tpl_sentinel_map(call)
+        _map_child_ranges(b -> substitute(b, bindings), _ranges_dict(body))
+    else
+        nothing
+    end
     nb = call.bindings === nothing ? Dict{String, ASTExpr}() : copy(call.bindings)
     for (o, s) in zip(outs, subs)
-        nb[_TPL_OUT * o] = s
+        nb[_TPL_OUT * o] = positions ? _faq_coordinate(ranges, o, s) : s
     end
     return reconstruct(call; bindings = nb)
 end
@@ -1512,7 +1520,8 @@ function _tpl_whole_views(tt::_TplTable, e::ASTExpr, memo::IdDict{OpExpr, ASTExp
     elseif e.op == "index" && _tpl_structless(e) && length(e.args) >= 2 &&
             _tpl_view_rank(tt, e.args[1]) == length(e.args) - 1
         a1 = map_children(c -> _tpl_whole_views(tt, c, memo), e.args[1]::OpExpr)
-        r = _tpl_with_lanes(tt, _elem_call(tt, a1, ASTExpr[_tpl_whole_views(tt, a, memo) for a in e.args[2:end]]))
+        subs = ASTExpr[_tpl_whole_views(tt, a, memo) for a in e.args[2:end]]
+        r = _tpl_with_lanes(tt, _elem_call(tt, a1, subs; positions = true))
     else
         r = map_children(c -> _tpl_whole_views(tt, c, memo), e)
         if _tpl_view_rank(tt, r) > 0
