@@ -724,7 +724,9 @@ this is the surface it implies.
 
 ```
 esm_problem(input, tspan, *, p, u0, providers, model_name,
-            metaparameters, base_path, sample_time, compiler) -> Problem
+            metaparameters, base_path, sample_time, compiler,
+            passes) -> Problem
+optimization_passes() -> the binding's passes, in order
 solve(prob, *, alg, abstol, reltol, saveat, callback, maxiters) -> Solution
 remake(prob, *, p, u0, tspan) -> Problem
 init(prob, *, alg, ...) -> Integrator
@@ -1092,6 +1094,34 @@ the tolerance it actually needs.
 same `BuildInspection` through `prepare`; Python `(prep, name)`; Rust a method on
 `Prepared` taking only `name`. It is `(prob, name)` in all three, with build
 observability moved to a construction-time seam.
+
+#### `passes`: switching optimization passes
+
+`esm-libraries-spec.md` §2.5.14 is normative. `esm_problem` takes `passes`, a
+map from pass name to on or off; a pass not named runs at its default, an
+unknown name is refused (Julia: `SimulateError` with code `invalid_argument`;
+Python: `ValueError`; Rust: `UnknownPass` / `PassSwitchError` when the
+switches are made, so an unknown name never reaches `ProblemOptions`), and
+`pushdown_rewrite = true` together with `projection_pushdown` named off is
+refused as a contradiction (the two are one switch). The switches apply to the build and to every program built from
+the Problem (`rhs_program`, `restrict`, `lanes`).
+
+| | Julia | Python | Rust |
+|---|---|---|---|
+| argument | `passes = Dict("count_fold" => false)` (also a named tuple, a vector of pairs, or the text `"count_fold=off"`) | `passes={"projection_pushdown": True}` (also the text form) | `ProblemOptions.passes: PassSwitches` (`PassSwitches::new().with("fuse", false)?`, or `PassSwitches::parse("fuse=off")`); the `esm` command line takes `--passes fuse=off` |
+| registry | `optimization_passes()` → `PassInfo`s | `optimization_passes()` → `PassInfo`s | `optimization_passes()` → `&[PassInfo]` |
+| report | `compiler_report(prob).passes` → `PassRecord`s | `prob.compiler_report.passes` → `PassRecord`s | `prob.compiler_report().passes()` → `&[PassRecord]` |
+| backend passes | native compiler (`:native`; the out-of-place form `:xla` lowers for the passes listed for it) | none | tape executor (`tape`) and XLA emitter (`xla`) |
+
+A `PassInfo` carries `name`, `level` (`document` or `backend`), `backends` (the
+backends a backend pass exists for), `default_on`, `may_change` (`nothing` or
+`last_bits`) and `summary`. A `PassRecord` carries `name`, `level`, `backend`
+(the backend it ran for; none for a document pass), `ran` and `fired`. Each
+binding's backend passes, and what `fired` counts for each, are listed with
+its `optimization_passes` docstring. Rust takes switches on `wasm32` too; the
+document pass `projection_pushdown` is not built there, so switching it on
+is refused at construction. Tier record: `optimization_passes`, `PassInfo` and
+`PassRecord` are exported by Julia, Python and Rust (three of the five).
 
 #### `observed_field` on a document with no state variables
 
@@ -2620,8 +2650,11 @@ reading that as a gap.
 | `max_template_expansion_depth` | constant | – | `MAX_TEMPLATE_EXPANSION_DEPTH` | `MAX_TEMPLATE_EXPANSION_DEPTH` | – | `MaxTemplateExpansionDepth` |
 | `merge` | function | – | `merge` | `merge` / `merge_esm_files` | – | `Merge` |
 | `observed_field` | function | `observed_field` | – | `observed_field` | `observed_field` | – |
+| `optimization_passes` | function | `optimization_passes` | – | `optimization_passes` | `optimization_passes` | – |
 | `parameter` | type | `Parameter` | – | `Parameter` | – | `Parameter` |
 | `parse_unit` | function | – | `parseUnit` | – | `parse_unit` | `ParseUnit` |
+| `pass_info` | type | `PassInfo` | – | `PassInfo` | `PassInfo` | – |
+| `pass_record` | type | `PassRecord` | – | `PassRecord` | `PassRecord` | – |
 | `reference` | type | `Reference` | – | `Reference` | – | `Reference` |
 | `rhs_program` | function | `rhs_program` | – | `rhs_program` | `rhs_program` | – |
 | `schema_validation_error` | error | `SchemaValidationError` | `SchemaValidationError` | `SchemaValidationError` | – | – |
