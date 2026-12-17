@@ -381,6 +381,30 @@ fn a_float32_gather_accepts_large_offsets_inside_a_float64_predicate() {
 }
 
 #[test]
+fn a_float64_gather_checks_float32_subexpressions() {
+    use earthsci_ast::{ProblemOptions, esm_problem};
+    use serde_json::json;
+    let mut doc = float32_gather(json!({"op": "ifelse", "args": [
+        {"op": "<=", "args": [{"op": "+", "args": ["i", 16777216]}, "limit"]}, 1, 2
+    ]}));
+    let vars = &mut doc["models"]["M"]["variables"];
+    vars["field"]["element_type"] = json!("Float64");
+    vars["gathered"]["element_type"] = json!("Float64");
+    vars["limit"] = json!({"type": "parameter", "element_type": "Float32", "default": 16777216});
+
+    let err = esm_problem(
+        &doc,
+        (0.0, 0.0),
+        ProblemOptions {
+            build_pipeline: true,
+            ..Default::default()
+        },
+    )
+    .expect_err("the Float32 predicate can pick the wrong cell");
+    assert_eq!(err.code(), Some("float32_unsupported"), "{err}");
+}
+
+#[test]
 fn the_static_build_checks_float32_subscripts_before_evaluating_observeds() {
     use earthsci_ast::{ProblemOptions, esm_problem};
     use serde_json::json;
@@ -398,6 +422,50 @@ fn the_static_build_checks_float32_subscripts_before_evaluating_observeds() {
     .err()
     .expect("a static gather with a rounded index must be refused");
     assert_eq!(err.code(), Some("float32_unsupported"), "{err}");
+}
+
+#[test]
+fn the_static_build_checks_gathers_where_an_operator_reads_them() {
+    use earthsci_ast::{ProblemOptions, esm_problem, observed_field};
+    use serde_json::json;
+    let bad_subscript = json!({"op": "-", "args": [
+        {"op": "+", "args": [{"op": "+", "args": ["i", 2]}, 16777216]}, 16777216
+    ]});
+    let mut doc = float32_gather(bad_subscript.clone());
+    doc["esm"] = json!("2.6.0");
+    let model = &mut doc["models"]["M"];
+    let gather = &mut model["equations"][0]["rhs"]["expr"];
+    *gather = json!({"op": "apply_operator", "args": [], "name": "read", "bindings": {
+        "unused": gather.clone(), "f": "field", "i": "i"
+    }});
+    model["operators"]["read"] = json!({"params": ["unused", "f", "i"], "body": 7});
+    let build = |doc: &serde_json::Value, build_pipeline| {
+        esm_problem(
+            doc,
+            (0.0, 0.0),
+            ProblemOptions {
+                build_pipeline,
+                ..Default::default()
+            },
+        )
+    };
+    for build_pipeline in [false, true] {
+        let prob = build(&doc, build_pipeline).unwrap();
+        let field = observed_field(&prob, "M.gathered").unwrap();
+        assert_eq!(field.as_slice().unwrap(), [7.0, 7.0]);
+    }
+
+    for body in [
+        json!("unused"),
+        json!({"op": "index", "args": ["f", bad_subscript]}),
+    ] {
+        doc["models"]["M"]["operators"]["read"]["body"] = body;
+        for build_pipeline in [false, true] {
+            let err =
+                build(&doc, build_pipeline).expect_err("a live gather must be checked at its read");
+            assert_eq!(err.code(), Some("float32_unsupported"), "{err}");
+        }
+    }
 }
 
 /// A key that reaches `==` only through arithmetic, `(sccA + 0) == sccB`, is
@@ -420,9 +488,7 @@ fn a_key_reaching_an_equality_through_arithmetic_is_refused() {
     }
 }
 
-#[test]
-fn a_key_reaching_an_equality_inside_an_operator_is_refused() {
-    use earthsci_ast::{ProblemOptions, esm_problem};
+fn operator_key_doc() -> serde_json::Value {
     use serde_json::{Value, json};
     let mut doc: Value = serde_json::from_str(include_str!(
         "fixtures/precision/f32_key_through_arithmetic.esm"
@@ -437,11 +503,52 @@ fn a_key_reaching_an_equality_inside_an_operator_is_refused() {
         "op": "apply_operator", "args": [], "name": "matches_code",
         "bindings": {"a": "sccA", "b": "sccB"}
     });
+    doc
+}
+
+#[test]
+fn a_key_reaching_an_equality_inside_an_operator_is_refused() {
+    use earthsci_ast::{ProblemOptions, esm_problem};
+    let doc = operator_key_doc();
     let err = esm_problem(&doc, (0.0, 0.0), ProblemOptions::default())
         .err()
         .expect("an inexact key bound to an operator comparison must be refused");
     assert_eq!(err.code(), Some("key_precision_insufficient"), "{err}");
     assert!(err.to_string().contains("K.sccA"), "{err}");
+}
+
+#[test]
+fn operator_keys_are_checked_only_in_the_selected_model() {
+    use earthsci_ast::{ProblemOptions, esm_problem, observed_field};
+    use serde_json::json;
+    let mut doc = operator_key_doc();
+    doc["models"]["A"] = json!({
+        "variables": {"result": {"type": "unknown"}},
+        "equations": [{"lhs": "result", "rhs": 7}]
+    });
+    let build = |doc: &serde_json::Value, model_name: Option<&str>| {
+        esm_problem(
+            doc,
+            (0.0, 0.0),
+            ProblemOptions {
+                model_name: model_name.map(str::to_string),
+                build_pipeline: true,
+                ..Default::default()
+            },
+        )
+    };
+    let prob = build(&doc, Some("A")).unwrap();
+    let result = observed_field(&prob, "A.result").unwrap();
+    assert_eq!(result.as_slice().unwrap(), [7.0]);
+    for selected in [Some("K"), None] {
+        let err = build(&doc, selected).expect_err("K's key must still be checked when K is built");
+        assert_eq!(err.code(), Some("key_precision_insufficient"), "{err}");
+    }
+    doc["models"]["A"] = json!({
+        "variables": {"p": {"type": "parameter", "default": 7}}, "equations": []
+    });
+    let err = build(&doc, Some("A")).expect_err("the full-document fallback reads K's key");
+    assert_eq!(err.code(), Some("key_precision_insufficient"), "{err}");
 }
 
 /// Key columns are matched by fully scoped name (esm-spec §11.3.3 P8). `K.scc`

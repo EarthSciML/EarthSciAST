@@ -1224,11 +1224,16 @@ fn resolve_for_compile(
             }
         }
     }
+    let vi_ops = crate::operator_refs::Instances::new(operators.clone());
     // A compound subscript over small extents can still reach past 2^24 (a
     // flat offset `layer * N + c`), so each one evaluated in binary32 has its
     // range bounded too, in a binary64 document's binary32 equations as well
     // (CONFORMANCE_SPEC §5.18.1).
-    crate::precision::check_subscript_ranges(&model.equations, &index_sets)?;
+    crate::precision::check_subscript_ranges_with_instances(
+        &model.equations,
+        &index_sets,
+        Some(&vi_ops),
+    )?;
     // Build-time value invention for every derived index set (a
     // `distinct` producer, RFC §6.1): the producer's member count sizes a
     // range over the set. Runs before `strip_value_invention` drops the
@@ -1237,7 +1242,6 @@ fn resolve_for_compile(
     // only if a surviving expression ranges over its set.
     // Value invention reads a producer's references through the system's
     // registry, each instance body compiled once.
-    let vi_ops = crate::operator_refs::Instances::new(operators.clone());
     let derived = materialize_derived_extents(&model, &index_sets, supplied, &vi_ops);
     refuse_derived_axis_mismatches(&derived_axis_arrays, &index_sets, &derived.extents)?;
     bind_member_factors(&mut model, &derived.member_factors);

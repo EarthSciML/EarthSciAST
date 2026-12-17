@@ -1571,11 +1571,14 @@ fn build_problem(
     // variable it binds: an override that spared a key column on the provider
     // path but not on the host-supplied one would be no exemption at all.
     let mut _key_columns_guard = None;
+    let mut isolated_key_check = false;
     if prec.is_f32() || precision::has_variable_overrides() {
         // A binary32 key whose values binary32 cannot hold is refused before
         // anything rounds it (esm-spec §11.3.3 P8): narrowing would merge
         // distinct keys silently. Checked here, on the raw host values.
-        let keys = refuse_insufficient_keys(&opts, owned_file.as_ref(), owned_json.as_ref())?;
+        let (keys, isolated) =
+            refuse_insufficient_keys(&opts, owned_file.as_ref(), owned_json.as_ref(), true)?;
+        isolated_key_check = isolated;
         _key_columns_guard = Some(precision::enter_key_columns(keys));
         for (k, v) in opts.p.iter_mut() {
             *v = precision::of_variable(k).round(*v);
@@ -1974,6 +1977,11 @@ fn build_problem(
         && !pipeline_evaluated_cone
         && let Backend::Static(_) = &backend
     {
+        // A preparation that produced no fields can fall back to evaluating
+        // the full document. Check its keys before that evaluation.
+        if isolated_key_check && pipeline_flat.is_none() {
+            refuse_insufficient_keys(&opts, owned_file.as_ref(), None, false)?;
+        }
         let t0 = opts.sample_time.unwrap_or(tspan.0);
         let (fields, rows, eval_error) = static_observed_fields(
             owned_file.as_ref(),
@@ -2153,7 +2161,8 @@ fn refuse_insufficient_keys(
     opts: &ProblemOptions,
     file: Option<&EsmFile>,
     raw: Option<&JsonValue>,
-) -> Result<HashSet<String>, SimulateError> {
+    allow_isolation: bool,
+) -> Result<(HashSet<String>, bool), SimulateError> {
     let loaded;
     let file = match (file, raw) {
         (Some(f), _) => f,
@@ -2167,10 +2176,10 @@ fn refuse_insufficient_keys(
                     loaded = f;
                     &loaded
                 }
-                Err(_) => return Ok(HashSet::new()),
+                Err(_) => return Ok((HashSet::new(), false)),
             }
         }
-        (None, None) => return Ok(HashSet::new()),
+        (None, None) => return Ok((HashSet::new(), false)),
     };
     let host = |key: &str| -> Option<Vec<f64>> {
         if let Some(v) = opts.p.get(key) {
@@ -2185,12 +2194,28 @@ fn refuse_insufficient_keys(
     let host_keys = opts.p.keys();
     #[cfg(not(target_arch = "wasm32"))]
     let host_keys = host_keys.chain(opts.const_arrays.keys());
+    // Preparation can evaluate one model in isolation. When the right-hand
+    // side is compiled, the backend still takes the whole document.
+    #[cfg(not(target_arch = "wasm32"))]
+    let isolated_model = opts.model_name.as_deref().filter(|name| {
+        wants_build_pipeline(opts)
+            && match opts.rhs {
+                Rhs::Never => true,
+                Rhs::Auto => !has_differential_equations(file, Some(name)),
+                Rhs::Always => false,
+            }
+    });
+    #[cfg(target_arch = "wasm32")]
+    let isolated_model = None;
+    let isolated_model = isolated_model.filter(|_| allow_isolation);
     crate::precision_infer::insufficient_keys(
         file,
         opts.model_name.as_deref(),
+        isolated_model,
         host_keys.map(String::as_str),
         host,
     )
+    .map(|keys| (keys, isolated_model.is_some()))
     .map_err(|site| {
         SimulateError::Compile(crate::compile_error::CompileError::coded_build_err(
             crate::diagnostic::codes::KEY_PRECISION_INSUFFICIENT,

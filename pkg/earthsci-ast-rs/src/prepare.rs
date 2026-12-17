@@ -734,16 +734,15 @@ fn shape_like_interpreter(a: ArrayD<f64>, scalar_shape: &[usize]) -> ArrayD<f64>
 /// An observed's definition with every range resolved against the index sets
 /// and the materialized extents: the form [`eval_observed`] evaluates.
 fn resolve_observed(
+    state: &BuildState<'_>,
     name: &str,
-    def: &Expr,
-    index_sets: &HashMap<String, IndexSet>,
     extents: &HashMap<String, i64>,
 ) -> Result<Expr, SimulateError> {
-    let mut expr = def.clone();
-    resolve_expr_ranges_with_extents(&mut expr, index_sets, extents)
+    let mut expr = state.defs[name].clone();
+    resolve_expr_ranges_with_extents(&mut expr, &state.index_sets, extents)
         .map_err(|e| stage_err(format_args!("resolve ranges for {name}"), e))?;
     let prec = crate::precision::of_variable(name);
-    crate::precision::check_expr_subscript_ranges(&expr, prec, index_sets)
+    crate::precision::check_expr_subscript_ranges(&expr, prec, &state.index_sets, Some(&state.ops))
         .map_err(SimulateError::Compile)?;
     Ok(expr)
 }
@@ -2459,17 +2458,16 @@ impl<'o> BuildState<'o> {
         let n_coords = coords.len();
         for (i, name) in coords.into_iter().enumerate() {
             self.report(PreparePhase::Coordinates, i, Some(n_coords), name.as_str())?;
-            match resolve_observed(&name, &self.defs[&name], &self.index_sets, &no_extents)
-                .and_then(|expr| {
-                    eval_observed(
-                        &name,
-                        &expr,
-                        &self.scope(&no_extents),
-                        self.fill_shape(&name).as_deref(),
-                        &self.scalar_shape(&name),
-                        self.opts.refuse_per_cell,
-                    )
-                }) {
+            match resolve_observed(self, &name, &no_extents).and_then(|expr| {
+                eval_observed(
+                    &name,
+                    &expr,
+                    &self.scope(&no_extents),
+                    self.fill_shape(&name).as_deref(),
+                    &self.scalar_shape(&name),
+                    self.opts.refuse_per_cell,
+                )
+            }) {
                 Ok(Evaluated::Refused(why)) => {
                     self.record(PipelineRule {
                         name,
@@ -2834,7 +2832,7 @@ impl<'o> BuildState<'o> {
             let t = std::time::Instant::now();
             // Resolved once, for the row-dedup attempt and the evaluation as
             // written alike.
-            let expr = resolve_observed(name, &self.defs[name], &self.index_sets, &self.extents)?;
+            let expr = resolve_observed(self, name, &self.extents)?;
             // A rule that reads its driving row only through key columns is
             // evaluated once per distinct key signature (crate::row_dedup).
             if let Some((a, route)) = self.eval_observed_dedup(name, &expr)? {

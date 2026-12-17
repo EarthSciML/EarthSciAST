@@ -475,7 +475,7 @@ pub(crate) fn unspecified_keys(file: &crate::EsmFile) -> Vec<KeySite> {
     ) {
         return Vec::new();
     }
-    let (declarations, uses) = key_uses(file, KeyReach::Direct);
+    let (declarations, uses) = key_uses(file, KeyReach::Direct, None);
     uses.into_iter()
         .filter(|u| declarations.get(&u.variable).is_some_and(|d| d.unspecified))
         .map(|u| KeySite {
@@ -519,10 +519,11 @@ pub(crate) fn unspecified_keys(file: &crate::EsmFile) -> Vec<KeySite> {
 pub(crate) fn insufficient_keys<'k>(
     file: &crate::EsmFile,
     model: Option<&str>,
+    isolated_model: Option<&str>,
     host_keys: impl IntoIterator<Item = &'k str>,
     host: impl Fn(&str) -> Option<Vec<f64>>,
 ) -> Result<HashSet<String>, KeySite> {
-    let (declarations, uses) = key_uses(file, KeyReach::Operand);
+    let (declarations, uses) = key_uses(file, KeyReach::Operand, isolated_model);
     let host_key_of = designated_host_keys(declarations.keys(), model, host_keys);
     let mut seen = HashSet::new();
     for u in uses {
@@ -657,11 +658,19 @@ enum KeyReach {
 }
 
 /// Every declared name of `file` keyed by its full (component-path) name, and
-/// every use of one as a key, as `reach` counts it.
-fn key_uses(file: &crate::EsmFile, reach: KeyReach) -> (HashMap<String, KeyDecl<'_>>, Vec<KeyUse>) {
+/// every use of one as a key, as `reach` counts it. When building a model
+/// alone, visit only that model and its subsystem tree.
+fn key_uses<'a>(
+    file: &'a crate::EsmFile,
+    reach: KeyReach,
+    isolated_model: Option<&str>,
+) -> (HashMap<String, KeyDecl<'a>>, Vec<KeyUse>) {
     let mut declarations = HashMap::new();
     let mut expressions = Vec::new();
     for (name, model) in file.models.iter().flatten() {
+        if isolated_model.is_some_and(|selected| selected != name) {
+            continue;
+        }
         let pointer = format!("/models/{}", name.replace('~', "~0").replace('/', "~1"));
         for component in component_tree(model, name, &pointer, TreeOrder::Declared) {
             let model = component.component;
@@ -696,7 +705,12 @@ fn key_uses(file: &crate::EsmFile, reach: KeyReach) -> (HashMap<String, KeyDecl<
             }
         }
     }
-    for (name, system) in file.reaction_systems.iter().flatten() {
+    for (name, system) in file
+        .reaction_systems
+        .iter()
+        .filter(|_| isolated_model.is_none())
+        .flatten()
+    {
         let pointer = format!(
             "/reaction_systems/{}",
             name.replace('~', "~0").replace('/', "~1")

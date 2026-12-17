@@ -73,6 +73,7 @@ use serde::Serialize;
 use std::sync::Arc;
 
 use crate::compile_error::CompileError;
+use crate::operator_refs::{Instances, reference};
 
 /// The minimum relative tolerance supported for a Float32 state (esm-spec §11.3.2).
 pub(crate) const FLOAT32_RELTOL_FLOOR: f64 = 2.0 * f32::EPSILON as f64;
@@ -840,6 +841,14 @@ pub fn check_subscript_ranges(
     equations: &[crate::types::Equation],
     index_sets: &HashMap<String, crate::types::IndexSet>,
 ) -> Result<(), CompileError> {
+    check_subscript_ranges_with_instances(equations, index_sets, None)
+}
+
+pub(crate) fn check_subscript_ranges_with_instances(
+    equations: &[crate::types::Equation],
+    index_sets: &HashMap<String, crate::types::IndexSet>,
+    ops: Option<&Instances>,
+) -> Result<(), CompileError> {
     use crate::classification::{LhsFormRef, lhs_form_ref};
     if !document().is_f32() && !has_variable_overrides() {
         return Ok(());
@@ -850,7 +859,7 @@ pub fn check_subscript_ranges(
             LhsFormRef::Expression => document(),
         };
         for side in [&eq.lhs, &eq.rhs] {
-            check_expr_subscript_ranges(side, prec, index_sets)?;
+            check_expr_subscript_ranges(side, prec, index_sets, ops)?;
         }
     }
     Ok(())
@@ -860,9 +869,11 @@ pub(crate) fn check_expr_subscript_ranges(
     expr: &crate::types::Expr,
     prec: Precision,
     index_sets: &HashMap<String, crate::types::IndexSet>,
+    ops: Option<&Instances>,
 ) -> Result<(), CompileError> {
     if (prec.is_f32() || has_variable_overrides())
-        && let Some(bad) = (SubscriptRanges { index_sets }).first_over(expr, prec, &mut Vec::new())
+        && let Some(bad) =
+            (SubscriptRanges { index_sets, ops }).first_over(expr, prec, &mut Vec::new())
     {
         return Err(CompileError::Float32Unsupported {
             construct: format!("index expression `{bad}`"),
@@ -879,6 +890,7 @@ pub(crate) fn check_expr_subscript_ranges(
 /// The walk of [`check_subscript_ranges`].
 struct SubscriptRanges<'a> {
     index_sets: &'a HashMap<String, crate::types::IndexSet>,
+    ops: Option<&'a Instances>,
 }
 
 impl SubscriptRanges<'_> {
@@ -902,8 +914,8 @@ impl SubscriptRanges<'_> {
         }
     }
 
-    /// The first `index` subscript at or below `e`, evaluated in binary32,
-    /// with a subexpression whose range exceeds `2^24` in magnitude. `prec`
+    /// The first `index` subscript at or below `e` with a subexpression
+    /// evaluated in binary32 whose range exceeds `2^24` in magnitude. `prec`
     /// is the precision `e` is evaluated in; `loops` holds the enclosing loop
     /// symbols' ranges, innermost last.
     fn first_over<'e>(
@@ -911,22 +923,30 @@ impl SubscriptRanges<'_> {
         e: &'e crate::types::Expr,
         prec: Precision,
         loops: &mut Vec<(&'e str, Option<(f64, f64)>)>,
-    ) -> Option<&'e crate::types::Expr> {
+    ) -> Option<crate::types::Expr> {
         let crate::types::Expr::Operator(node) = e else {
             return None;
         };
         let prec = crate::precision_infer::marker_precision(node).unwrap_or(prec);
+        if let Some(ops) = self.ops
+            && let Some(call) = reference(e)
+        {
+            // Substitute at the body's reads so unused bindings are skipped
+            // and live ones inherit the precision and loops at their reads.
+            let body = ops.instance(&call).ok()?.bound_body(&call);
+            return self.first_over(&body, prec, &mut loops.clone());
+        }
         let outer = loops.len();
         for (sym, spec) in node.ranges.iter().flatten() {
             loops.push((sym.as_str(), self.loop_range(spec)));
         }
         let mut found = None;
-        if node.op == "index" && prec.is_f32() {
+        if node.op == "index" {
             for sub in node.args.iter().skip(1) {
                 let mut over = false;
-                range_of(sub, prec, loops, &mut over);
+                range_of(sub, prec, loops, self.ops, &mut over);
                 if over {
-                    found = Some(sub);
+                    found = Some(sub.clone());
                     break;
                 }
             }
@@ -950,6 +970,7 @@ fn range_of(
     e: &crate::types::Expr,
     prec: Precision,
     loops: &[(&str, Option<(f64, f64)>)],
+    ops: Option<&Instances>,
     over: &mut bool,
 ) -> Option<(f64, f64)> {
     use crate::types::Expr;
@@ -963,12 +984,18 @@ fn range_of(
             .and_then(|(_, r)| *r),
         Expr::Operator(node) => {
             if let Some(inner) = crate::precision_infer::marker_precision(node) {
-                return range_of(node.args.first()?, inner, loops, over);
+                return range_of(node.args.first()?, inner, loops, ops, over);
+            }
+            if let Some(ops) = ops
+                && let Some(call) = reference(e)
+            {
+                let body = ops.instance(&call).ok()?.bound_body(&call);
+                return range_of(&body, prec, loops, Some(ops), over);
             }
             let args: Vec<Option<(f64, f64)>> = node
                 .args
                 .iter()
-                .map(|a| range_of(a, prec, loops, over))
+                .map(|a| range_of(a, prec, loops, ops, over))
                 .collect();
             let all = || args.iter().copied().collect::<Option<Vec<_>>>();
             let hull = |pts: &[f64]| {
@@ -1045,6 +1072,7 @@ mod tests {
             &expr,
             Precision::Float32,
             &[("i", Some((1.0, 2.0)))],
+            None,
             &mut over,
         );
         assert_eq!(range, Some((1.0, 2.0)));
