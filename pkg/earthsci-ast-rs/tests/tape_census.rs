@@ -38,8 +38,12 @@ fn doc() -> Value {
 }
 
 fn program() -> RhsProgram {
+    build(&doc())
+}
+
+fn build(doc: &Value) -> RhsProgram {
     let prob = esm_problem(
-        &doc(),
+        doc,
         (0.0, 1.0),
         ProblemOptions {
             compiler: Some(Compiler::Native),
@@ -48,6 +52,60 @@ fn program() -> RhsProgram {
     )
     .expect("builds");
     rhs_program(&prob).expect("program")
+}
+
+#[test]
+fn bounds_include_a_shared_true_arm() {
+    let mut d = doc();
+    let shared = json!({"op": "exp", "args": [{"op": "index", "args": ["x", "k"]}]});
+    let equations = d["models"]["M"]["equations"].as_array_mut().unwrap();
+    for (eq, var) in equations.iter_mut().zip(["x", "y"]) {
+        eq["rhs"] = json!({
+            "op": "faq", "args": [], "output_idx": ["k"], "ranges": {"k": {"from": "lev"}},
+            "expr": {"op": "ifelse", "args": [
+                {"op": ">", "args": [{"op": "index", "args": [var, "k"]}, 0.5]},
+                shared, 0.0
+            ]}
+        });
+    }
+    let c = build(&d).tape_census().unwrap();
+    assert_eq!(c.exp, NLEV as u64, "both selects share the exponential");
+    assert_eq!(c.discarded_min, 0);
+    assert_eq!(c.discarded_max, c.exp);
+    let rhs = &mut d["models"]["M"]["equations"][0]["rhs"]["expr"];
+    *rhs = json!({"op": "+", "args": [rhs.take(), shared]});
+    let c = build(&d).tape_census().unwrap();
+    assert_eq!(
+        c.discarded_max, 0,
+        "a direct use always needs the exponential"
+    );
+}
+
+#[test]
+fn scalar_jump_outputs_keep_both_arms_live() {
+    let d = json!({
+        "esm": "2.0.0", "metadata": {"name": "scalar branches", "authors": ["test"]},
+        "models": {"M": {
+            "variables": {
+                "x": {"type": "unknown", "default": 1.0},
+                "y": {"type": "unknown", "default": 2.0}
+            },
+            "equations": [
+                {"lhs": {"op": "D", "args": ["x"], "wrt": "t"}, "rhs": {
+                    "op": "ifelse", "args": [
+                        {"op": ">", "args": ["x", 0.0]},
+                        {"op": "+", "args": [{"op": "*", "args": [{"op": "exp", "args": ["x"]}, "y"]}, "x"]},
+                        {"op": "log", "args": ["y"]}
+                    ]
+                }},
+                {"lhs": {"op": "D", "args": ["y"], "wrt": "t"}, "rhs": 0.0}
+            ]
+        }}
+    });
+    let c = build(&d).tape_census().unwrap();
+    assert_eq!(c.jumps, 1);
+    assert_eq!(c.behind_jumps, 4);
+    assert_eq!(c.unused, 0);
 }
 
 fn eval(prog: &RhsProgram, u: &[f64]) -> Vec<f64> {

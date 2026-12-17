@@ -22,9 +22,9 @@
 //! (`u`, each column-major over its shape), the read-only blocks (`aux`), the
 //! scalar parameters (`parameters`) and the forcing slots' buffers
 //! (`forcing`, including the runtime array parameters), and optionally the
-//! cell sets (`cell_sets`) when `--sets` is not given. Whatever it leaves
-//! out takes the document's own default; the program's blocks without a
-//! value are listed. A width above the number of cells of the cell sets
+//! cell sets (`cell_sets`) when `--sets` is not given. Omitted states use
+//! initialized values and omitted parameters and forcing use defaults.
+//! The program lists missing blocks. A width above the number of cells of the cell sets
 //! lists the cells again from the first (the column repeated): a lane's
 //! value depends only on its own cell, and a cell listed twice is evaluated
 //! twice.
@@ -32,9 +32,11 @@
 use earthsci_ast::simulate_array::ArrayCompiled;
 use earthsci_ast::simulate_array::tape::TapeCensus;
 use earthsci_ast::{
-    CompileError, Compiler, ForcingSet, LaneKind, ProblemInput, ProblemOptions, RhsProgram,
-    SimulateError, TileBlock, esm_problem, flatten, rhs_program,
+    CompileError, Compiler, EsmProblem, ForcingSet, LaneKind, ProblemInput, ProblemOptions,
+    RhsProgram, SimulateError, TileBlock, esm_problem, flatten, rhs_program,
 };
+#[cfg(feature = "solve")]
+use earthsci_ast::{Remake, initial_state, remake};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -103,27 +105,81 @@ fn parse_args() -> Result<Args, String> {
 /// The document's program, as a runtime builds it: `native`, its shaped
 /// parameters as runtime slots. A state the document gives no starting
 /// value is started from zero, since the benchmark sets the state itself.
-fn build(path: &Path, runtime_array_parameters: bool) -> Result<RhsProgram, String> {
+fn build(
+    path: &Path,
+    runtime_array_parameters: bool,
+    state: &Value,
+) -> Result<(EsmProblem, RhsProgram), String> {
     let mut u0: HashMap<String, f64> = HashMap::new();
+    let mut p = HashMap::new();
+    let mut state_names = None;
     loop {
         let opts = ProblemOptions {
             compiler: Some(Compiler::Native),
             runtime_array_parameters,
             u0: u0.clone(),
+            p: p.clone(),
             ..Default::default()
         };
         match esm_problem(ProblemInput::Path(path), (0.0, 1.0), opts) {
-            Ok(prob) => return rhs_program(&prob).map_err(|e| format!("rhs_program: {e}")),
-            Err(SimulateError::Compile(CompileError::MissingInitialValue { .. }))
-                if u0.is_empty() =>
-            {
-                let file = earthsci_ast::load_path_with_options(path, &BTreeMap::new())
-                    .map_err(|e| format!("load: {e:?}"))?;
-                let flat = flatten(&file).map_err(|e| format!("flatten: {e:?}"))?;
-                let compiled =
-                    ArrayCompiled::from_flattened(&flat).map_err(|e| format!("compile: {e:?}"))?;
-                for name in compiled.state_variable_names() {
-                    u0.insert(name.clone(), 0.0);
+            Ok(prob) => {
+                let prog = rhs_program(&prob).map_err(|e| format!("rhs_program: {e}"))?;
+                return Ok((prob, prog));
+            }
+            Err(
+                ref e @ SimulateError::Compile(CompileError::MissingData { ref parameter, .. }),
+            ) => {
+                match state["parameters"][parameter].as_f64() {
+                    Some(value) if !p.contains_key(parameter) => p.insert(parameter.clone(), value),
+                    _ => return Err(format!("esm_problem: {e}")),
+                };
+            }
+            Err(
+                ref e @ SimulateError::Compile(CompileError::MissingInitialValue {
+                    ref slot, ..
+                }),
+            ) => {
+                if state_names.is_none() {
+                    let file = earthsci_ast::load_path_with_options(path, &BTreeMap::new())
+                        .map_err(|e| format!("load: {e:?}"))?;
+                    let flat = flatten(&file).map_err(|e| format!("flatten: {e:?}"))?;
+                    let compiled = ArrayCompiled::from_flattened(&flat)
+                        .map_err(|e| format!("compile: {e:?}"))?;
+                    let names = compiled.state_variable_names();
+                    let mut lengths = HashMap::new();
+                    for name in names {
+                        *lengths.entry(name.split('[').next().unwrap()).or_insert(0) += 1;
+                    }
+                    // With a complete snapshot no synthetic seed is used by
+                    // the timed call. Keep a single retry for this case.
+                    if u0.is_empty()
+                        && !lengths.is_empty()
+                        && lengths.iter().all(|(&name, &len)| {
+                            state["u"]
+                                .get(name)
+                                .is_some_and(|v| numbers(v).len() == len)
+                        })
+                    {
+                        u0.extend(names.iter().map(|name| (name.clone(), 0.0)));
+                        continue;
+                    }
+                    state_names = Some(names.to_vec());
+                }
+                let names = state_names.as_ref().unwrap();
+                let bases = names.iter().map(|n| n.split('[').next().unwrap());
+                let qualified = bases.clone().any(|base| base == slot);
+                let old_len = u0.len();
+                for (name, base) in names.iter().zip(bases) {
+                    // A single-model problem can report the model-local name.
+                    if base == slot
+                        || (!qualified
+                            && base.split_once('.').is_some_and(|(_, local)| local == slot))
+                    {
+                        u0.insert(name.clone(), 0.0);
+                    }
+                }
+                if u0.len() == old_len {
+                    return Err(format!("esm_problem: {e}"));
                 }
             }
             Err(e) => return Err(format!("esm_problem: {e}")),
@@ -150,10 +206,26 @@ struct Inputs {
     missing: Vec<String>,
 }
 
-fn inputs(prog: &RhsProgram, state: &Value) -> Result<Inputs, String> {
+fn inputs(prob: &EsmProblem, prog: &RhsProgram, state: &Value) -> Result<Inputs, String> {
     let mut missing = Vec::new();
     let (mut u, mut aux) = prog.default_state();
-    let fill = |dst: &mut [f64], blocks: &[TileBlock], key: &str, missing: &mut Vec<String>| {
+    let mut parameters = HashMap::new();
+    for slot in prog.parameters() {
+        if let Some(x) = state["parameters"][&slot.name].as_f64() {
+            parameters.insert(slot.name.clone(), x);
+        } else {
+            missing.push(format!("parameters.{}", slot.name));
+        }
+    }
+    let p = prog
+        .parameter_vector(&parameters)
+        .map_err(|e| format!("parameters: {e}"))?;
+    let layout = prog.layout();
+    #[cfg(feature = "solve")]
+    let mut initialized = None;
+    #[cfg(not(feature = "solve"))]
+    let _ = prob;
+    for (dst, blocks, key) in [(&mut u, &layout.u, "u"), (&mut aux, &layout.aux, "aux")] {
         for b in blocks {
             match state[key].get(&b.name) {
                 Some(v) => {
@@ -167,25 +239,46 @@ fn inputs(prog: &RhsProgram, state: &Value) -> Result<Inputs, String> {
                             xs.len(),
                             b.len()
                         ));
+                    } else {
+                        dst[b.base..b.base + xs.len()].copy_from_slice(&xs);
                         continue;
                     }
-                    dst[b.base..b.base + xs.len()].copy_from_slice(&xs);
                 }
                 None if !b.is_empty() => missing.push(format!("{key}.{}", b.name)),
-                None => {}
+                None => continue,
             }
-        }
-    };
-    let layout = prog.layout();
-    fill(&mut u, &layout.u, "u", &mut missing);
-    fill(&mut aux, &layout.aux, "aux", &mut missing);
-    let mut p = prog
-        .parameter_vector(&HashMap::new())
-        .map_err(|e| format!("parameters: {e}"))?;
-    for (i, slot) in prog.parameters().iter().enumerate() {
-        match state["parameters"].get(&slot.name).and_then(Value::as_f64) {
-            Some(x) => p[i] = x,
-            None => missing.push(format!("parameters.{}", slot.name)),
+            #[cfg(feature = "solve")]
+            if !b.is_empty() {
+                if initialized.is_none() {
+                    parameters.retain(|k, v| prob.p().get(k) != Some(v));
+                    let rebound;
+                    let start = if parameters.is_empty() {
+                        prob
+                    } else {
+                        rebound = remake(
+                            prob,
+                            &Remake {
+                                p: parameters.clone(),
+                                ..Default::default()
+                            },
+                        )
+                        .map_err(|e| format!("initial state parameters: {e}"))?;
+                        &rebound
+                    };
+                    let values = initial_state(start).map_err(|e| format!("initial state: {e}"))?;
+                    let mut offsets = HashMap::new();
+                    for (i, name) in prob.state_variable_names().into_iter().enumerate() {
+                        let base = name.split('[').next().unwrap();
+                        if !offsets.contains_key(base) {
+                            offsets.insert(base.to_string(), i);
+                        }
+                    }
+                    initialized = Some((values, offsets));
+                }
+                let (values, offsets) = initialized.as_ref().unwrap();
+                let offset = offsets[&b.name];
+                dst[b.base..b.base + b.len()].copy_from_slice(&values[offset..offset + b.len()]);
+            }
         }
     }
     let defaults = prog.default_forcing();
@@ -213,9 +306,13 @@ fn inputs(prog: &RhsProgram, state: &Value) -> Result<Inputs, String> {
 /// The cell sets: those given (by `--sets`, or the state file's
 /// `cell_sets`), or the index sets every state block of the program carries,
 /// in the order of the first block.
-fn cell_sets(prog: &RhsProgram, given: &Option<Vec<String>>) -> Result<Vec<String>, String> {
+fn cell_sets(
+    prog: &RhsProgram,
+    given: Option<Vec<String>>,
+    required: bool,
+) -> Result<Vec<String>, String> {
     if let Some(s) = given {
-        return Ok(s.clone());
+        return Ok(s);
     }
     let blocks: Vec<&TileBlock> = prog.layout().u.iter().filter(|b| !b.is_empty()).collect();
     let first = blocks.first().ok_or("the program has no state")?;
@@ -225,7 +322,7 @@ fn cell_sets(prog: &RhsProgram, given: &Option<Vec<String>>) -> Result<Vec<Strin
         .filter(|s| blocks.iter().all(|b| b.sets.contains(s)))
         .cloned()
         .collect();
-    if sets.is_empty() {
+    if sets.is_empty() && required {
         return Err("no index set is on every state; name the cell sets with --sets".into());
     }
     Ok(sets)
@@ -281,7 +378,8 @@ fn lane_inputs(
             let wb = whole
                 .block(&lb.name)
                 .ok_or_else(|| format!("the lane block {} has no whole-domain block", lb.name))?;
-            for (l, cell) in cells.chunks_exact(d).enumerate().take(cap) {
+            for l in 0..cap {
+                let cell = &cells[l * d..(l + 1) * d];
                 // The block's slot at the cell, then its column over the
                 // other axes, first axis fastest.
                 let mut column = vec![wb.base];
@@ -422,6 +520,7 @@ fn census_json(c: &TapeCensus, width: usize) -> Value {
         "unused": c.unused,
         "jumps": c.jumps,
         "behind_jumps": c.behind_jumps,
+        "value_dependent_count": c.value_dependent_count,
         "primed_arithmetic": c.primed_arithmetic,
     })
 }
@@ -442,23 +541,37 @@ fn main() -> Result<(), String> {
         }
         return Ok(());
     }
-    let a = parse_args()?;
-    let t0 = Instant::now();
-    let prog = build(&a.doc, a.runtime_array_parameters)?;
-    let build_s = t0.elapsed().as_secs_f64();
+    benchmark(parse_args()?)
+}
+
+fn benchmark(a: Args) -> Result<(), String> {
     let state: Value = serde_json::from_str(
         &std::fs::read_to_string(&a.state).map_err(|e| format!("{}: {e}", a.state.display()))?,
     )
     .map_err(|e| format!("{}: {e}", a.state.display()))?;
-    let inp = inputs(&prog, &state)?;
-    let given = a.sets.clone().or_else(|| {
+    let t0 = Instant::now();
+    let (prob, prog) = build(&a.doc, a.runtime_array_parameters, &state)?;
+    let build_s = t0.elapsed().as_secs_f64();
+    let inp = inputs(&prob, &prog, &state)?;
+    let given = a.sets.or_else(|| {
         state["cell_sets"].as_array().map(|v| {
             v.iter()
                 .filter_map(|s| s.as_str().map(str::to_string))
                 .collect()
         })
     });
-    let sets = cell_sets(&prog, &given)?;
+    let run_cells = a.entries.iter().any(|e| e == "cells");
+    let run_lanes = a.entries.iter().any(|e| e == "lanes");
+    let scalar = prog.layout().u.iter().all(|b| b.storage.is_empty());
+    let sets = if scalar && !(run_cells || run_lanes) {
+        Vec::new()
+    } else {
+        cell_sets(
+            &prog,
+            given,
+            run_cells || (run_lanes && !(scalar && a.lane_kind == "cells")),
+        )?
+    };
     let (_, domain) = cells_of(&prog, &sets, 1)?;
     eprintln!(
         "{}: built in {build_s:.2} s; {} state elements, {} parameters, {} forcing slots; \
@@ -470,7 +583,7 @@ fn main() -> Result<(), String> {
     );
     if !inp.missing.is_empty() {
         eprintln!(
-            "  not in the state file (document defaults used): {}",
+            "  not in the state file (initialized values or defaults used): {}",
             inp.missing.join(", ")
         );
     }
@@ -547,9 +660,9 @@ fn main() -> Result<(), String> {
         let extra = json!({"column_tile_capacity": prog.column_tile_capacity()});
         report("whole", domain, t, prog.tape_census(), extra);
     }
-    for &width in &a.widths {
+    for &width in a.widths.iter().filter(|_| run_cells || run_lanes) {
         let (cells, _) = cells_of(&prog, &sets, width)?;
-        if a.entries.iter().any(|e| e == "cells") {
+        if run_cells {
             match prog.cell_program(&sets, width) {
                 Ok(cp) => {
                     let mut ws = cp.new_workspace();
@@ -571,7 +684,7 @@ fn main() -> Result<(), String> {
                 Err(e) => eprintln!("  no cell program at width {width}: {e}"),
             }
         }
-        if a.entries.iter().any(|e| e == "lanes") {
+        if run_lanes {
             let kind = match a.lane_kind.as_str() {
                 "cells" => LaneKind::Cells { sets: sets.clone() },
                 _ => LaneKind::Columns { sets: sets.clone() },
@@ -623,4 +736,87 @@ fn main() -> Result<(), String> {
             .map_err(|e| format!("{}: {e}", path.display()))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn decay() -> Value {
+        serde_json::from_str(include_str!(
+            "../../../docs/api/examples/fixtures/decay.esm"
+        ))
+        .unwrap()
+    }
+
+    fn write(dir: &tempfile::TempDir, name: &str, value: &Value) -> PathBuf {
+        let path = dir.path().join(name);
+        std::fs::write(&path, value.to_string()).unwrap();
+        path
+    }
+
+    #[test]
+    fn scalar_whole_and_lanes() {
+        let dir = tempfile::tempdir().unwrap();
+        let doc = write(&dir, "decay.esm", &decay());
+        let out = dir.path().join("out.json");
+        for (entry, state, width) in [
+            ("whole", json!({}), 1),
+            ("whole", json!({"cell_sets": ["unrelated"]}), 1),
+            ("lanes", json!({"cell_sets": []}), 4),
+            ("lanes", json!({}), 4),
+        ] {
+            benchmark(Args {
+                doc: doc.clone(),
+                state: write(&dir, "state.json", &state),
+                widths: vec![4],
+                entries: vec![entry.into()],
+                sets: None,
+                lane_kind: "cells".into(),
+                min_time: 0.0,
+                json: Some(out.clone()),
+                runtime_array_parameters: true,
+            })
+            .unwrap();
+            let result: Value = serde_json::from_slice(&std::fs::read(&out).unwrap()).unwrap();
+            assert_eq!(result["rows"][0]["entry"], entry);
+            assert_eq!(result["rows"][0]["width"], width);
+        }
+    }
+
+    #[test]
+    fn snapshot_binds_a_required_parameter() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut d = decay();
+        d["models"]["Decay"]["variables"]["lambda"]
+            .as_object_mut()
+            .unwrap()
+            .remove("default");
+        let doc = write(&dir, "decay.esm", &d);
+        let state = json!({"parameters": {"Decay.lambda": 0.2, "Other.parameter": 9.0}});
+        let (prob, prog) = build(&doc, true, &state).unwrap();
+        assert_eq!(inputs(&prob, &prog, &state).unwrap().p, [0.2]);
+    }
+
+    #[cfg(feature = "solve")]
+    #[test]
+    fn snapshot_overlays_the_initialized_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut d = decay();
+        let model = &mut d["models"]["Decay"];
+        model["variables"]["N"]
+            .as_object_mut()
+            .unwrap()
+            .remove("default");
+        model["variables"]["unseeded"] = json!({"type": "unknown", "units": "1"});
+        model["equations"].as_array_mut().unwrap().extend([
+            json!({"lhs": {"op": "ic", "args": ["N"]}, "rhs": 42.0}),
+            json!({"lhs": {"op": "D", "args": ["unseeded"], "wrt": "t"}, "rhs": 0.0}),
+        ]);
+        let doc = write(&dir, "decay.esm", &d);
+        let (prob, prog) = build(&doc, true, &json!({})).unwrap();
+        assert_eq!(inputs(&prob, &prog, &json!({})).unwrap().u, [42.0, 0.0]);
+        let state = json!({"u": {"Decay.N": [7.0]}});
+        assert_eq!(inputs(&prob, &prog, &state).unwrap().u, [7.0, 0.0]);
+    }
 }

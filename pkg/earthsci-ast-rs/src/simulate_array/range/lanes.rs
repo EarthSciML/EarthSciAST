@@ -276,7 +276,7 @@ impl LaneProgram {
     pub fn tape_census(&self) -> crate::simulate_array::tape::TapeCensus {
         use crate::simulate_array::tape::tape_census;
         let inner = &*self.inner;
-        let mut census = tape_census(&inner.prog, false);
+        let mut census = tape_census(&inner.prog);
         if inner.n_inputs > 0 {
             let gather = {
                 let state = match inner.shared.state.lock() {
@@ -285,7 +285,7 @@ impl LaneProgram {
                 };
                 Arc::clone(&state.ctx.prog)
             };
-            census.add_scaled(&tape_census(&gather, false), 1);
+            census.add_scaled(&tape_census(&gather), 1);
         }
         census
     }

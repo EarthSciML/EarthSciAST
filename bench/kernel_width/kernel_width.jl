@@ -11,7 +11,8 @@
 #
 #     julia --project=<env with EarthSciAST> kernel_width.jl <document.esm> <state.json> \
 #         [--widths 1,8,59,512] [--entries whole,cells,lanes] [--sets lev] \
-#         [--lane-kind columns|cells] [--chunk N] [--min-time 1.0] [--json out.json]
+#         [--lane-kind columns|cells] [--chunk N] [--min-time 1.0] [--json out.json] \
+#         [--no-runtime-array-parameters]
 #
 # `--chunk N` builds the cell and lane programs with `chunk = N` at every width
 # (a call evaluates its cells N at a time, a short batch padded to N); without
@@ -27,13 +28,16 @@ function parse_args(args)
     o = Dict{String, Any}(
         "widths" => [1, 8, 59, 512], "entries" => ["whole", "cells", "lanes"],
         "sets" => nothing, "lane-kind" => "columns", "chunk" => nothing,
-        "min-time" => 1.0, "json" => nothing,
+        "min-time" => 1.0, "json" => nothing, "runtime-array-parameters" => true,
     )
     pos = String[]
     i = 1
     while i <= length(args)
         a = args[i]
-        if startswith(a, "--")
+        if a == "--no-runtime-array-parameters"
+            o["runtime-array-parameters"] = false
+            i += 1
+        elseif startswith(a, "--")
             k = a[3:end]
             v = args[i + 1]
             i += 2
@@ -61,7 +65,7 @@ end
 # The document's program as a runtime builds it: native, its shaped parameters
 # as runtime slots. An unknown without a starting value starts from zero: the
 # benchmark sets the state itself.
-function build(path)
+function build(path, runtime_array_parameters)
     flat = ESA.flatten(ESA.load_path(path))
     filled = Set{String}()
     while true
@@ -69,7 +73,7 @@ function build(path)
         prob = try
             ESA.esm_problem(
                 flat, (0.0, 1.0); compiler = :native, program_build = true,
-                runtime_array_parameters = true, u0 = u0
+                runtime_array_parameters = runtime_array_parameters, u0 = u0
             )
         catch e
             new = setdiff(unset_names(e), filled)
@@ -254,7 +258,7 @@ end
 function main(args)
     doc, statefile, o = parse_args(args)
     t0 = time()
-    prob, prog = build(doc)
+    prob, prog = build(doc, o["runtime-array-parameters"])
     build_s = time() - t0
     state = JSON.parsefile(statefile)
     inp = inputs(prob, prog, state)
@@ -347,4 +351,6 @@ function main(args)
     return
 end
 
-main(ARGS)
+if abspath(PROGRAM_FILE) == @__FILE__
+    main(ARGS)
+end

@@ -144,17 +144,35 @@ def arithmetic_seconds(census, ns, pow_fast=False):
     return sum(n * op_cost(op, cost) for op, n in census["operations"].items()) * 1e-9
 
 
-TRANSCENDENTAL = {"Pow", "Exp", "Ln", "Log10"}
+# These operations can call the system libm covered by the DSO profile.
+LIBM_OPS = {
+    "Pow",
+    "Exp",
+    "Ln",
+    "Log10",
+    "Sin",
+    "Cos",
+    "Tan",
+    "Asin",
+    "Acos",
+    "Atan",
+    "Atan2",
+    "Sinh",
+    "Cosh",
+    "Tanh",
+    "Asinh",
+    "Acosh",
+    "Atanh",
+}
 
 
 def cheap_seconds(census, ns):
-    """The census's arithmetic other than `pow`, `exp` and `log`, at the
-    calibrated costs."""
+    """The calibrated cost of operations outside the libm profile."""
     return (
         sum(
             n * op_cost(op, ns)
             for op, n in census["operations"].items()
-            if op.split(":")[-1] not in TRANSCENDENTAL
+            if op.split(":")[-1] not in LIBM_OPS
         )
         * 1e-9
     )
@@ -174,6 +192,14 @@ def libm_share(perf, doc, entry, width):
         if m and m.group(2).startswith("libm"):
             share += float(m.group(1)) / 100
     return share
+
+
+def attribution_limit(census):
+    if census.get("behind_jumps"):
+        return "jump-dependent"
+    if census.get("value_dependent_count"):
+        return "value-dependent Count"
+    return None
 
 
 def verdict(fixed, arith_lo, arith_hi):
@@ -268,9 +294,10 @@ def rust_tables(rs, ns, docs, widths, perf=None):
     lines.append(
         "Fit of `t(w) = a + b w` over the widths measured. Shares of a call's time at widths 1, 59 and 512: "
         "fixed cost / arithmetic / the rest (the interpretation per element), and the largest. "
-        "With a sampling profile, the arithmetic is the samples in the C maths library (`pow`, `exp`, `log`; measured) "
+        "With a sampling profile, the arithmetic is the samples in the C maths library (measured) "
         "plus the other operations of the census at their calibrated cost (inferred); without one, the census at the "
-        "calibrated cost, between every `pow` taking the tape's shortcut for exponents 0 and 1 and none taking it.\n"
+        "calibrated cost, between every `pow` taking the tape's shortcut for exponents 0 and 1 and none taking it. "
+        "The split is unavailable when the census includes skipped jump arms or a value-dependent Count.\n"
     )
     lines.append(
         "| Document | entry | fixed cost `a` (µs) | per cell `b` (µs) | fixed cost per instruction (ns) | "
@@ -290,13 +317,20 @@ def rust_tables(rs, ns, docs, widths, perf=None):
             a, b = f
             byw = {x["width"]: x for x in r["rows"] if x["entry"] == entry}
             c1 = byw[min(byw)]["census"]
-            ar_cell = arithmetic_seconds(c1, ns) / min(byw)
-            ar_cell_lo = arithmetic_seconds(c1, ns, pow_fast=True) / min(byw)
+            ar_cell_range = "–"
+            if not attribution_limit(c1):
+                ar_cell = arithmetic_seconds(c1, ns) / min(byw)
+                ar_cell_lo = arithmetic_seconds(c1, ns, pow_fast=True) / min(byw)
+                ar_cell_range = f"{us(ar_cell_lo * 1e6)}–{us(ar_cell * 1e6)}"
             cells_txt = []
             for w in (1, 59, 512):
                 x = byw.get(w)
                 if x is None:
                     cells_txt.append("–")
+                    continue
+                limit = attribution_limit(x["census"])
+                if limit:
+                    cells_txt.append(limit)
                     continue
                 t = x["seconds_per_call"]
                 fixed = max(a, 0.0) / t
@@ -323,7 +357,7 @@ def rust_tables(rs, ns, docs, widths, perf=None):
             per_instr = max(a, 0.0) / max(c1["dispatches"], 1) * 1e9
             lines.append(
                 f"| {doc} | {entry} | {us(a * 1e6)} | {b * 1e6:.3f} | {per_instr:.0f} | "
-                f"{us(ar_cell_lo * 1e6)}–{us(ar_cell * 1e6)} | " + " | ".join(cells_txt) + " |"
+                f"{ar_cell_range} | " + " | ".join(cells_txt) + " |"
             )
     lines.append("")
     return lines, verdicts

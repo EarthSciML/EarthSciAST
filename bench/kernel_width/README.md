@@ -49,8 +49,8 @@ python3 bench/kernel_width/report.py --rust <rust dir> --julia "chunk = width=<j
 ```
 
 `--perf <dir>` adds a sampling profile's share of the C maths library
-(`pow`, `exp`, `log`) to the split of each call (below). On Linux, per
-document, entry point and width:
+to the split of each call (below). Collect it on Linux for each document,
+entry point and width:
 
 ```sh
 perf record -F 2000 -D 6000 -o perf.data -- \
@@ -79,6 +79,8 @@ perf report -q -i perf.data --sort dso --stdio > <dir>/<document>.cells.59.dso
 A width above the number of cells of the cell sets lists the cells again
 from the first: the column repeated. A cell's value depends only on its own
 cell, so the repeated cells cost what new cells would.
+For a scalar Rust model, the whole-domain width is one. Use
+`--entries lanes --lane-kind cells` to benchmark batches of scalar inputs.
 
 Every call runs on the calling thread. Each row is the median of batches of
 at least 20 ms after three calls to warm up.
@@ -88,9 +90,10 @@ at least 20 ms after three calls to warm up.
 JSON with `t`, `u` (state blocks of the program layout by name, each
 column-major over its shape), `aux` (the read-only blocks), `parameters`
 (scalar parameters by name), `forcing` (forcing slots' buffers by name,
-array parameters included) and optionally `cell_sets`. Anything it leaves
-out keeps the document's default; the blocks without a value are listed
-when the benchmark starts.
+array parameters included) and optionally `cell_sets`. Omitted state blocks
+use the document's initialized state, including initial condition equations.
+Omitted parameters and forcing slots use their default values. The benchmark
+lists missing blocks and slots at startup.
 
 The state files of the chemistry column's derived documents come from a
 replay of the column's integrator run with a short patch (not part of this
@@ -124,13 +127,16 @@ never asked costs nothing more.
 - `discarded_min`, `discarded_max`: the bounds of the element operations a
   call computes and then throws away, the work of a select's branch not
   taken. The tape computes both branches of every select; which one a cell
-  keeps depends on its values, which the census does not see, so it gives
-  the least and the most over all choices. The `JmpIfZero` short circuits
-  of scalar conditionals do skip work (`behind_jumps` counts what they
-  guard);
+  keeps depends on its values, which the census does not see. The upper
+  bound includes shared work that can be discarded by multiple selects.
+  Scalar conditionals lowered to `JmpIfZero` execute one arm.
+  `behind_jumps` counts the arithmetic in both arms;
 - `unused`: element operations whose results nothing reads;
-- `primed_arithmetic`: the element operations of the sections that run only
-  when the parameters change, which a call usually skips.
+- `primed_arithmetic`: setup arithmetic, including the sections a called
+  function primes once per context.
+- `value_dependent_count`: a long lookup window whose order is checked at
+  runtime. The census counts its query comparisons at the scan cost. For
+  statically sorted long windows it counts the bisection comparisons.
 
 ### Rust: calibration
 
@@ -159,5 +165,6 @@ and outputs, buffer loads and stores, gathers, the loops of each
 instruction). The arithmetic is the census at the calibrated costs, an
 estimate; the cost of `pow` depends on its exponents, which the census
 does not see, so without a profile it is a range. With a profile, the
-time in the C maths library is measured and only the other operations are
-estimated.
+time in the C maths library is measured and calibration covers operations
+outside that profile. The report omits the split when the census contains
+jump-dependent arithmetic or a value-dependent Count.

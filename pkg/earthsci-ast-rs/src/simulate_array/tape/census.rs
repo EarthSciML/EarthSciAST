@@ -26,7 +26,8 @@
 //!   do). Which branch an element discards depends on the values, which the
 //!   census does not read, so it reports two bounds: `discarded_min` takes,
 //!   at every select, the branch whose discarded side is smallest, and
-//!   `discarded_max` the largest. The work an element discards at the
+//!   `discarded_max` the largest, including potentially discarded work
+//!   shared across regions. The work an element discards at the
 //!   values of a call lies between the two when each branch's cone is
 //!   computed element by element alongside the select (a cone that reaches
 //!   through a reduction or a gather is counted whole on its side).
@@ -73,7 +74,7 @@ pub struct TapeCensus {
     /// Element operations of arithmetic discarded by the selects, at the
     /// smallest choice of branches.
     pub discarded_min: u64,
-    /// The same at the largest choice of branches.
+    /// An upper bound including shared work that may be discarded.
     pub discarded_max: u64,
     /// Element operations of arithmetic whose result reaches no output of
     /// the call.
@@ -82,9 +83,11 @@ pub struct TapeCensus {
     pub jumps: u64,
     /// Element operations of arithmetic inside jump regions, both branches.
     pub behind_jumps: u64,
-    /// Element operations of arithmetic in the sections a call re-runs only
-    /// when the parameters or the forcing set change (not part of the
-    /// counts above).
+    /// Whether a long Count window's order, and thus its cost, is known
+    /// only at runtime. Its query comparisons are counted at the scan cost.
+    pub value_dependent_count: bool,
+    /// Setup arithmetic, including called function sections primed once per
+    /// context. Excluded from the steady-state counts above.
     pub primed_arithmetic: u64,
 }
 
@@ -112,6 +115,7 @@ impl TapeCensus {
         self.unused += other.unused * k;
         self.jumps += other.jumps * k;
         self.behind_jumps += other.behind_jumps * k;
+        self.value_dependent_count |= k != 0 && other.value_dependent_count;
         self.primed_arithmetic += other.primed_arithmetic * k;
     }
 }
@@ -168,12 +172,13 @@ impl Graph {
     /// `(discarded_min, discarded_max, under_select, unused)`.
     fn discarded(&self) -> (u64, u64, u64, u64) {
         const DEAD: u32 = u32::MAX;
-        // Regions: 0 is the root (work every element needs); every other is
+        // Regions: 0 is the root (work with no exclusive branch); every other is
         // one branch of one select, inside the region of the select itself.
         let mut parent: Vec<u32> = vec![0];
         let mut depth: Vec<u32> = vec![0];
         let n = self.nodes.len();
         let mut region = vec![DEAD; n];
+        let mut needed_in_region = vec![false; n];
         let mut branches = vec![(0u32, 0u32); n];
         let lca = |mut a: u32, mut b: u32, parent: &[u32], depth: &[u32]| {
             while depth[a as usize] > depth[b as usize] {
@@ -207,6 +212,18 @@ impl Graph {
                 };
             }
             region[x] = r;
+            // A plain use in the same region, or the select operand that
+            // opened this region, can make this value necessary here.
+            needed_in_region[x] = self.nodes[x].sink
+                || self.uses[x].iter().any(|&(user, side)| {
+                    let user = user as usize;
+                    needed_in_region[user]
+                        && r == match side {
+                            Side::Plain => region[user],
+                            Side::True => branches[user].0,
+                            Side::False => branches[user].1,
+                        }
+                });
             if r != DEAD && self.nodes[x].select {
                 let d = depth[r as usize] + 1;
                 parent.push(r);
@@ -232,6 +249,11 @@ impl Graph {
             weight[r as usize] += self.nodes[x].arithmetic;
             inner[r as usize].0 += self.nodes[x].inner_min;
             inner[r as usize].1 += self.nodes[x].inner_max;
+            // Shared work is charged in its common region. It may all be
+            // discarded there when it has no use guaranteed by that region.
+            if !needed_in_region[x] {
+                inner[r as usize].1 += self.nodes[x].arithmetic - self.nodes[x].inner_max;
+            }
         }
         for r in (1..n_regions).rev() {
             let p = parent[r] as usize;
@@ -283,9 +305,8 @@ fn un_name(op: UnCode) -> String {
 }
 
 /// The census of one call of `prog`: the instructions of its
-/// right-hand-side part when `whole` is false, or all of them (a called
-/// function's body) when it is true.
-pub(crate) fn census(prog: &TapeProgram, whole: bool) -> TapeCensus {
+/// right-hand-side part, with priming accounted for separately.
+pub(crate) fn census(prog: &TapeProgram) -> TapeCensus {
     let mut c = Counter {
         prog,
         census: TapeCensus::default(),
@@ -294,23 +315,15 @@ pub(crate) fn census(prog: &TapeProgram, whole: bool) -> TapeCensus {
         functions: Default::default(),
     };
     let prime_end = (prog.n_const + prog.n_segment) as usize;
-    let range = if whole {
-        0..prog.instrs.len()
-    } else {
-        prime_end..(prime_end + prog.n_rhs as usize).min(prog.instrs.len())
-    };
-    if !whole {
-        let mut primed = Counter {
-            prog,
-            census: TapeCensus::default(),
-            graph: Graph::default(),
-            def: vec![None; prog.tables.slots.len()],
-            functions: Default::default(),
-        };
-        primed.walk(0..prime_end, 1, 0);
-        c.census.primed_arithmetic = primed.census.arithmetic;
+    let end = (prime_end + prog.n_rhs as usize).min(prog.instrs.len());
+    if prime_end != 0 {
+        c.walk(0..prime_end, 1, 0);
+        let primed = std::mem::take(&mut c.census);
+        c.census.primed_arithmetic = primed.arithmetic + primed.primed_arithmetic;
+        c.graph = Graph::default();
+        c.def.fill(None);
     }
-    c.walk(range, 1, 0);
+    c.walk(prime_end..end, 1, 0);
     let (lo, hi, under, unused) = c.graph.discarded();
     c.census.discarded_min = lo;
     c.census.discarded_max = hi;
@@ -405,14 +418,8 @@ impl Counter<'_> {
     fn walk(&mut self, range: std::ops::Range<usize>, times: u64, jump_depth: usize) {
         let prog = self.prog;
         let mut pc = range.start;
-        // The ends of the jump regions open at `pc`.
-        let mut jumps: Vec<usize> = Vec::new();
         while pc < range.end {
-            while jumps.last() == Some(&pc) {
-                jumps.pop();
-            }
-            let behind = jump_depth + jumps.len() > 0;
-            let before = self.census.arithmetic;
+            let before = (self.census.arithmetic, self.census.behind_jumps);
             let instr = &prog.instrs[pc];
             self.census.dispatches += times;
             *self
@@ -429,7 +436,7 @@ impl Counter<'_> {
                         self.define(c, head);
                     }
                     let end = (pc + 1 + sw.body_len as usize).min(range.end);
-                    self.walk(pc + 1..end, times * cells, jump_depth + jumps.len());
+                    self.walk(pc + 1..end, times * cells, jump_depth);
                     let result = self.operand(&sw.result);
                     self.plain(&[result], 0, Some(sw.out), false);
                     // The body's walk counts its own work behind jumps.
@@ -444,12 +451,43 @@ impl Counter<'_> {
                     self.census.jumps += times;
                     let c = self.operand(cond);
                     self.plain(&[c], 0, None, true);
-                    jumps.push(pc + 1 + (*n_true + *n_false) as usize);
+                    let mid = pc + 1 + *n_true as usize;
+                    let end = mid + *n_false as usize;
+                    // Save the incoming definition of each slot either arm writes.
+                    let mut defs = BTreeMap::new();
+                    let tables = prog.slot_tables();
+                    for arm_instr in &prog.instrs[pc + 1..end] {
+                        arm_instr.for_each_def(&tables, |s| {
+                            defs.entry(s)
+                                .or_insert_with(|| self.def[s as usize].clone());
+                        });
+                    }
+                    self.walk(pc + 1..mid, times, jump_depth + 1);
+                    for (&s, incoming) in &mut defs {
+                        std::mem::swap(&mut self.def[s as usize], incoming);
+                    }
+                    self.walk(mid..end, times, jump_depth + 1);
+                    for (s, true_arm) in defs {
+                        let reaching = &mut self.def[s as usize];
+                        if true_arm != *reaching
+                            && let Some(true_arm) = true_arm
+                        {
+                            let reaching = reaching.get_or_insert_with(SmallVec::new);
+                            for def in true_arm {
+                                if !reaching.contains(&def) {
+                                    reaching.push(def);
+                                }
+                            }
+                        }
+                    }
+                    pc = end;
+                    continue;
                 }
                 _ => self.instr(instr, times),
             }
-            if behind {
-                self.census.behind_jumps += self.census.arithmetic - before;
+            if jump_depth > 0 {
+                // A call's work may already include its own jump regions.
+                self.census.behind_jumps = before.1 + self.census.arithmetic - before.0;
             }
             pc += 1;
         }
@@ -518,9 +556,26 @@ impl Counter<'_> {
                 self.plain(&reads, n, Some(*out), false);
             }
             Instr::Count {
-                n, x, axis, out, ..
+                n,
+                sorted,
+                x,
+                axis,
+                out,
+                ..
             } => {
-                let k = self.elems(*out) * u64::from(*n).max(1) * times;
+                let steps = if *n as usize > super::exec::COUNT_SCAN_MAX {
+                    if *sorted {
+                        // Each bisection step rounds the remaining size up
+                        // as it halves it, then compares the last entry.
+                        u32::BITS - (*n - 1).leading_zeros() + 1
+                    } else {
+                        self.census.value_dependent_count = true;
+                        *n
+                    }
+                } else {
+                    *n
+                };
+                let k = self.elems(*out) * u64::from(steps) * times;
                 self.arith("Count".into(), k);
                 let (x, a) = (self.operand(x), self.src(axis));
                 self.plain(&[x, a], k, Some(*out), false);
@@ -532,7 +587,11 @@ impl Counter<'_> {
                 let body = self
                     .functions
                     .entry(spec.func)
-                    .or_insert_with(|| census(&prog.funcs[spec.func as usize], true))
+                    .or_insert_with(|| {
+                        let body = census(&prog.funcs[spec.func as usize]);
+                        self.census.primed_arithmetic += body.primed_arithmetic;
+                        body
+                    })
                     .clone();
                 // The function's own counts, but not its discarded bounds or
                 // unused work, which the graph below accounts.
@@ -541,6 +600,7 @@ impl Counter<'_> {
                 counted.discarded_max = 0;
                 counted.under_select = 0;
                 counted.unused = 0;
+                counted.primed_arithmetic = 0;
                 self.census.add_scaled(&counted, times);
                 let mut reads: Vec<SmallVec<[u32; 1]>> =
                     spec.arrays.iter().map(|s| self.src(s)).collect();
@@ -734,9 +794,7 @@ impl Counter<'_> {
     }
 
     fn fused(&mut self, fs: &FusedSpec, times: u64) {
-        let mut runs = 0u64;
-        fs.schedule.for_each_run(|r| runs += u64::from(r.len));
-        let n = runs.max(1) * times;
+        let n = fs.n_elems() as u64 * times;
         if let Some(p) = &fs.pre {
             let k = (p.rows * p.n_inner) as u64 * times;
             self.arith(format!("Reduce:{}", bin_name(p.op)), k);
@@ -812,5 +870,49 @@ impl Counter<'_> {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::simulate_array::tape::test_support::{compile, superop_cfg};
+    use serde_json::json;
+
+    #[test]
+    fn census_counts_function_priming_once() {
+        let model = compile(json!({
+            "esm": "2.0.0", "metadata": {"name": "primed function", "authors": ["test"]},
+            "models": {"M": {
+                "variables": {"x": {"type": "unknown", "default": 1.0}},
+                "operators": {
+                    "lookup": {"params": ["x"], "body": {
+                        "op": "index", "args": [
+                            {"op": "faq", "args": [], "output_idx": ["i"], "ranges": {"i": [1, 4]},
+                             "expr": {"op": "exp", "args": ["i"]}},
+                            "x"
+                        ]
+                    }}
+                },
+                "equations": [{"lhs": {"op": "D", "args": ["x"], "wrt": "t"},
+                    "rhs": {"op": "+", "args": [
+                        {"op": "apply_operator", "name": "lookup", "bindings": {"x": "x"}, "args": []},
+                        {"op": "apply_operator", "name": "lookup", "args": [],
+                         "bindings": {"x": {"op": "+", "args": ["x", 1]}}}
+                    ]}
+                }]
+            }}
+        }));
+        let (tape, _) = model.build_tape_opts(&Default::default(), Some(superop_cfg()));
+        let tape = tape.unwrap();
+        assert_eq!(
+            tape.funcs.len(),
+            1,
+            "both call sites share one function context"
+        );
+        let c = census(&tape);
+        assert_eq!(c.instructions["Call"], 2);
+        assert_eq!(c.primed_arithmetic, 4);
+        assert_eq!(c.exp, 0);
     }
 }
