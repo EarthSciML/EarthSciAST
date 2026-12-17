@@ -18,7 +18,7 @@ pub(crate) fn run_simulate(
     model: Option<String>,
     format: Option<SimulateFormat>,
     compiler: Option<String>,
-    no_count_fold: bool,
+    passes: Option<String>,
     backend: Option<String>,
     integrator: crate::backend::IntegratorOptions,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -35,6 +35,11 @@ pub(crate) fn run_simulate(
     let compiler = match compiler.as_deref() {
         None => None,
         Some(name) => Some(earthsci_ast::Compiler::parse_named(name).map_err(fail)?),
+    };
+    // An unknown pass name, likewise, says nothing about the document.
+    let pass_switches = match passes.as_deref() {
+        None => earthsci_ast::PassSwitches::DEFAULT,
+        Some(text) => earthsci_ast::PassSwitches::parse(text).map_err(|e| fail(e.to_string()))?,
     };
     let content = read_input(&file)?;
     let esm_file = load_at(&file, &content)?;
@@ -76,8 +81,6 @@ pub(crate) fn run_simulate(
     })
     .map_err(|e| fail(e.0))?;
     let ingesting = providers.is_some();
-    let mut rewrites = earthsci_ast::simulate_array::tape::CompilerRewrites::default();
-    rewrites.count_fold = !no_count_fold;
     let build = |pipeline: bool,
                  compiler: Option<earthsci_ast::Compiler>|
      -> Result<earthsci_ast::EsmProblem, Box<dyn std::error::Error>> {
@@ -90,7 +93,7 @@ pub(crate) fn run_simulate(
             // gives it the static backend and the single evaluation below.
             rhs: earthsci_ast::Rhs::Auto,
             compiler,
-            rewrites,
+            passes: pass_switches,
             model_name: model.clone(),
             build_pipeline: pipeline,
             // A data-fed parameter named by `--observed` is written from its
@@ -144,7 +147,7 @@ pub(crate) fn run_simulate(
         if choice == Some("integrator") {
             let ignored: Vec<&str> = [
                 (!observed.is_empty(), "--observed"),
-                (no_count_fold, "--no-count-fold"),
+                (passes.is_some(), "--passes"),
             ]
             .into_iter()
             .filter_map(|(given, flag)| given.then_some(flag))

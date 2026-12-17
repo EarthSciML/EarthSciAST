@@ -369,7 +369,7 @@ mod integrator {
     /// The integrator builds its own right-hand side, so an option that
     /// steers only `earthsci-ast`'s is refused rather than silently ignored.
     #[test]
-    fn count_fold_is_refused_by_the_integrator() {
+    fn passes_are_refused_by_the_integrator() {
         let dir = tempfile::tempdir().unwrap();
         let doc = document(dir.path());
         let out = esm(&[
@@ -377,11 +377,12 @@ mod integrator {
             doc.to_str().unwrap(),
             "--backend",
             "integrator",
-            "--no-count-fold",
+            "--passes",
+            "count_fold=off",
         ]);
         assert!(!out.status.success());
         let err = stderr(&out);
-        assert!(err.contains("--no-count-fold"), "{err}");
+        assert!(err.contains("--passes"), "{err}");
         assert!(err.contains("integrator backend builds its own"), "{err}");
     }
 

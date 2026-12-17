@@ -9,7 +9,7 @@ spelling's trajectory is bit-identical to the unfused const composition's.
 Spellings per N:
 
     compose_const_fused      the composition, bracket counted (the default)
-    compose_const_unfused    the same, --no-count-fold (the general fold)
+    compose_const_unfused    the same, --passes count_fold=off (the general fold)
     compose_runtime_fused    the composition over a parameter-built axis
     compose_runtime_unfused  the same, unfused
 
@@ -68,7 +68,7 @@ def main(argv=None):
     for n in sizes:
         generate.main(["--n", str(n), "--out", a.work])
         doc = lambda sp: os.path.join(a.work, generate.filename(sp, n))  # noqa: E731
-        off = ["--no-count-fold"]
+        off = ["--passes", "count_fold=off"]
         configs = [
             ("compose_const_fused", a.esm, doc("const_compose"), []),
             ("compose_const_unfused", a.esm, doc("const_compose"), off),

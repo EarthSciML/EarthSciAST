@@ -285,6 +285,9 @@ pub(crate) struct BuildContext<'o> {
 pub struct PreparedBuild {
     /// The (possibly rewritten) raw document.
     pub doc: JsonValue,
+    /// Whether the projection-pushdown pass rewrote the document
+    /// (`crate::passes`).
+    pub(crate) pushdown_fired: bool,
     /// The prepared model's name, or `None` when the build is the whole
     /// document: several models and none selected, built as one
     /// dot-namespaced system whose names (`Model.var`) are already qualified.
@@ -1165,6 +1168,11 @@ pub(crate) fn run_prepare(
     let provider_keys: Vec<String> = providers.iter().map(|(k, _)| k.clone()).collect();
     let mut rw = apply_pushdown_rewrite(doc, opts, &provider_keys)?;
     check_discovered_gate_conflict(&discovered, &rw.pd_gates)?;
+    let fired = matches!(rw.rewritten, std::borrow::Cow::Owned(_));
+    let finish = |st: BuildState<'_>, doc: JsonValue| PreparedBuild {
+        pushdown_fired: fired,
+        ..st.finish(doc)
+    };
 
     let mut st = BuildState::load_document(rw.rewritten.as_ref(), opts, metaparameters)?;
     if st.has_state() {
@@ -1204,18 +1212,18 @@ pub(crate) fn run_prepare(
     st.collect_observed_defs()?;
     st.eval_buildtime_coordinates()?;
     if st.refused.is_some() {
-        return Ok(st.finish(rw.rewritten.into_owned()));
+        return Ok(finish(st, rw.rewritten.into_owned()));
     }
     st.invent_values()?;
     st.feed_member_factors()?;
     st.prune_to_observed_cone();
     st.eval_observeds_before_fetch(&gated, &rw.pd_coupling)?;
     if st.refused.is_some() {
-        return Ok(st.finish(rw.rewritten.into_owned()));
+        return Ok(finish(st, rw.rewritten.into_owned()));
     }
     st.fetch_gated_providers(gated, &rw.pd_coupling)?;
     st.eval_observed_graph()?;
-    Ok(st.finish(rw.rewritten.into_owned()))
+    Ok(finish(st, rw.rewritten.into_owned()))
 }
 
 /// A TIME-VARYING provider as the CONST provider of the record in effect at
@@ -2950,6 +2958,7 @@ impl<'o> BuildState<'o> {
         };
         PreparedBuild {
             doc,
+            pushdown_fired: false,
             model_name: match self.spelling {
                 Spelling::ModelLocal(m) => Some(m),
                 Spelling::Qualified => None,

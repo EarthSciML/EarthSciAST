@@ -75,8 +75,9 @@
 //!
 //! ## Fusion
 //!
-//! The emitter is built over the UNFUSED tape: [`emit_rhs`] calls
-//! `build_tape_opts(.., None)`, so [`Instr::Fused`] never reaches the match.
+//! The emitter is built over the UNFUSED tape: [`emit_rhs`] builds the tape
+//! for the `xla` backend, for which the fusion pass does not exist
+//! (`crate::passes`), so [`Instr::Fused`] never reaches the match.
 //! A fused group is a scalar micro-program over a register file — precisely
 //! the shape XLA's own fusion wants to choose for itself.
 //!
@@ -678,11 +679,19 @@ impl XlaFragment {
                  the tape itself is disabled for such documents",
             ));
         }
-        // `None` = the fusion pass off. The emitter is defined over the
-        // unfused instruction set; see the module docs. Aligned: the
-        // program's boxes are axis-reversed whenever the pass applies, so the
-        // state and `du` blocks need no transpose (module docs).
-        let (prog, _report) = compiled.build_tape_layout(discrete_forcing, None, true);
+        // The tape for the `xla` backend: the passes that exist only for the
+        // tape executor (fusion, rerolling, narrowing, pruning) do not run,
+        // because the emitter is defined over the unfused instruction set;
+        // see the module docs and `crate::passes`. Aligned: the program's
+        // boxes are axis-reversed whenever the `state_layout` pass applies,
+        // so the state and `du` blocks need no transpose (module docs).
+        let (prog, report) = compiled.build_tape_backend(
+            discrete_forcing,
+            "xla",
+            super::fuse::SuperopCfg::from_env(),
+            true,
+        );
+        let _ = compiled.xla_passes.set(report.passes);
         match prog {
             Ok(prog) => Self::from_program(prog, compiled, checked),
             Err(declined) => {

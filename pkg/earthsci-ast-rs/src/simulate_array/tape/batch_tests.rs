@@ -34,7 +34,7 @@ fn batches(prog: &TapeProgram) -> (usize, usize) {
 /// `n` fields `u1..un` over `l in [1, 6]` (or scalars when `cells` is
 /// false), each read through its own reference to `linear` (or `bilinear`
 /// at `(u, w)`), and each relaxing toward its lookup.
-fn many_lookups(n: usize, cells: bool, bilinear: bool) -> Value {
+pub(super) fn many_lookups(n: usize, cells: bool, bilinear: bool) -> Value {
     let l = json!({"l": [1, 6]});
     let at = |v: &str| {
         if cells {

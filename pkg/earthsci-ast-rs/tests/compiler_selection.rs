@@ -836,7 +836,7 @@ fn xla_reports_observeds_from_the_tape_the_emitter_was_built_from() {
     }
 }
 
-/// `ProblemOptions::rewrites` reaches the build: the counted bracket of the
+/// `ProblemOptions::passes` reaches the build: the counted bracket of the
 /// `bench/interp_bracket` composition is one count with the rewrite on and
 /// the general fold with it off, and the two right-hand sides agree bit for
 /// bit.
@@ -844,14 +844,15 @@ fn xla_reports_observeds_from_the_tape_the_emitter_was_built_from() {
 fn the_count_rewrite_is_a_problem_option() {
     let path = fixture("bench/interp_bracket/interp_bracket_const_compose_N59.esm");
     let build = |count_fold: bool| {
-        let mut rewrites = earthsci_ast::simulate_array::tape::CompilerRewrites::default();
-        rewrites.count_fold = count_fold;
+        let passes = earthsci_ast::PassSwitches::new()
+            .with("count_fold", count_fold)
+            .expect("a pass of this binding");
         esm_problem(
             path.as_path(),
             (0.0, 1.0),
             ProblemOptions {
                 compiler: Some(Compiler::Native),
-                rewrites,
+                passes,
                 rhs: Rhs::Always,
                 ..Default::default()
             },

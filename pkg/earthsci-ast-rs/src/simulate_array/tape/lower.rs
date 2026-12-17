@@ -44,6 +44,7 @@ use super::super::driver::{
 };
 use super::super::*;
 use super::ir::*;
+use crate::passes::{Pass, PassCounts, PassSwitches};
 use crate::precision::Precision;
 use crate::simulate_array::eval::const_oob_message;
 use crate::types::ExpressionNode;
@@ -1064,10 +1065,13 @@ pub(crate) struct TapeBuilder<'m> {
     /// build-time data — a gather's subscripts, a join's key columns, a
     /// ragged bound — never to fold a value the program computes.
     known: FxHashMap<SlotId, Known>,
-    /// Whether the counted bracket is recognised
-    /// ([`Self::try_lower_indicator_count`]): the model's
-    /// [`crate::problem::CompilerRewrites::count_fold`].
-    count_fold: bool,
+    /// The optimization passes this build runs: value numbering
+    /// ([`Self::vn_get`]) and the counted bracket
+    /// ([`Self::try_lower_indicator_count`]) are read here, the passes over
+    /// the lowered program by [`calls::finish_program`].
+    passes: PassSwitches,
+    /// How many counted brackets this builder lowered to a count.
+    count_folds: usize,
     /// Slots every element of which is known to lie in `[lo, hi]` (never
     /// NaN): a count, and what clamps and integer shifts make of one. Read
     /// only to prove a const-array gather's subscripts in range
@@ -1484,7 +1488,8 @@ impl<'m> TapeBuilder<'m> {
             rule: RuleState::default(),
             fault: FaultTrack::default(),
             known: FxHashMap::default(),
-            count_fold: true,
+            passes: PassSwitches::DEFAULT,
+            count_folds: 0,
             ranges: FxHashMap::default(),
             argument_ranges: FxHashMap::default(),
             range_defs: HashSet::new(),
@@ -2243,6 +2248,9 @@ impl<'m> TapeBuilder<'m> {
     }
 
     fn vn_get(&mut self, key: VnKey, bx: &LBox) -> Option<LV> {
+        if !self.passes.on(Pass::ValueNumbering) {
+            return None;
+        }
         // A box lowering opens its own frame (`push_scope`); reaching one
         // with the whole-body frame innermost would number nothing.
         debug_assert!(
@@ -2347,21 +2355,24 @@ impl<'m> TapeBuilder<'m> {
     ) -> LResult<LV> {
         let key = VnKey::ConstLit(Arc::as_ptr(lit) as usize, crate::precision::active());
         let shared_key = (BoxKey::of(&LBox::new(&[], DimI::new(), DimU::new())), key);
-        if let Some(lv) = self.hoist.get(&shared_key) {
+        let numbering = self.passes.on(Pass::ValueNumbering);
+        if numbering && let Some(lv) = self.hoist.get(&shared_key) {
             self.vn_hoist_hits += 1;
             return Ok(lv.clone());
         }
-        if let Some(lv) = self
-            .rule
-            .scope_frames
-            .iter()
-            .rev()
-            .find_map(|f| f.map.get(&key).cloned())
+        if numbering
+            && let Some(lv) = self
+                .rule
+                .scope_frames
+                .iter()
+                .rev()
+                .find_map(|f| f.map.get(&key).cloned())
         {
             self.vn_scope_hits += 1;
             return Ok(lv);
         }
-        if let Some(bx) = bx
+        if numbering
+            && let Some(bx) = bx
             && let Some(lv) = self.hoist.get(&(BoxKey::of(bx), key)).cloned()
         {
             self.vn_hoist_hits += 1;
@@ -4379,22 +4390,31 @@ fn baked_join_key_params(compiled: &ArrayCompiled) -> FxHashMap<String, f64> {
         .collect()
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn build_tape_program(
     compiled: &ArrayCompiled,
     const_names: &HashSet<String>,
     seg_invariant_names: &HashSet<String>,
     forcing: &ForcingInputs<'_>,
-    // Step 4: run the kernel-fusion post-pass with the given superop
-    // configuration (`None` = the unfused program, bitwise-identical
-    // results — the arm `build_tape_opts` gives the fused-vs-unfused tests).
-    fuse: Option<super::fuse::SuperopCfg>,
+    // The backend the program is for (`"tape"` or `"xla"`): a pass that does
+    // not exist for it does not run, whatever `compiled.passes` says.
+    backend: &'static str,
+    // The fusion pass's superop configuration.
+    cfg: super::fuse::SuperopCfg,
     // Store the program axis-reversed where the state layout gains from it
-    // (`super::layout`); off for the XLA emitter, which reads logical boxes.
+    // (`super::layout`), when the `state_layout` pass is on; off for tests
+    // that compare the two layouts.
     align_layout: bool,
     // A tile build's state domains and observed need boxes (API_SPEC §5.8);
     // `None` for the whole-domain program.
     tile: Option<&TileLowering>,
 ) -> (Result<TapeProgram, DeclinedTape>, (usize, usize)) {
+    let mut passes = compiled.passes;
+    for p in Pass::ALL {
+        if p.info().level == crate::passes::PassLevel::Backend && !p.serves(backend) {
+            passes.set_pass(p, false);
+        }
+    }
     let rhs_rules: &[RhsRule] = &compiled.rhs_rules;
     let observed_rules: &[AlgebraicRule] = &compiled.observed_rules;
     let var_shapes = &compiled.var_shapes;
@@ -4418,7 +4438,7 @@ pub(super) fn build_tape_program(
     b.tile = tile;
     b.faq_subscripts_are_global = tile.is_some_and(|tile| tile.faq_subscripts_are_global);
     b.baked_params = baked_join_key_params(compiled);
-    b.count_fold = compiled.rewrites.count_fold;
+    b.passes = passes;
     b.ops = Some(&*compiled.operators);
 
     // ---- observed rules, in dependency order -------------------------------
@@ -4522,10 +4542,12 @@ pub(super) fn build_tape_program(
 
     // ---- a declined rule leaves no program ---------------------------------
     let vn_hits = b.vn_hits();
+    b.note_lowering_passes();
     if b.declined.iter().any(Option::is_some) {
         let declined = DeclinedTape {
             rules: std::mem::take(&mut b.rules),
             reasons: std::mem::take(&mut b.declined),
+            pass_counts: Box::new(b.funcs.borrow().lowering),
         };
         return (Err(declined), vn_hits);
     }
@@ -4535,7 +4557,7 @@ pub(super) fn build_tape_program(
 
     // ---- flatten + fusion + liveness + coloring ----------------------------
     let rules_for_refusal: Vec<RuleInfo> = b.rules.clone();
-    match b.finish(exports, fuse, align_layout) {
+    match b.finish(exports, passes, cfg, align_layout) {
         Ok(prog) => (Ok(prog), vn_hits),
         Err(why) => {
             // A function the program calls cannot be laid out like it: the
@@ -4549,6 +4571,7 @@ pub(super) fn build_tape_program(
                 Err(DeclinedTape {
                     rules: rules_for_refusal,
                     reasons,
+                    pass_counts: Box::new(PassCounts::default()),
                 }),
                 vn_hits,
             )

@@ -247,6 +247,8 @@ mod operator_compose_merge_conformance;
 mod operator_param_unread_conformance;
 #[path = "operator_validation.rs"]
 mod operator_validation;
+#[path = "optimization_passes.rs"]
+mod optimization_passes;
 #[path = "out_of_line_templates_conformance.rs"]
 mod out_of_line_templates_conformance;
 #[path = "output_derivation_conformance.rs"]

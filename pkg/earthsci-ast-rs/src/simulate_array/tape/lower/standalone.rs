@@ -248,8 +248,23 @@ impl TapeBuilder<'_> {
         self.end_rule();
         let exports = self.compute_exports(std::slice::from_ref(rule), true);
         self.materialize_deferred();
-        self.finish(exports, None, false)
-            .expect("a standalone tape calls no function")
+        // A standalone tape is evaluated once, at construction, by the
+        // executor's plain path: the passes that only prepare fused groups
+        // and lane programs are of no use to it, so it runs the passes the
+        // `xla` backend runs, at their defaults.
+        let mut passes = crate::passes::PassSwitches::DEFAULT;
+        for p in Pass::ALL {
+            if p.info().level == crate::passes::PassLevel::Backend && !p.serves("xla") {
+                passes.set_pass(p, false);
+            }
+        }
+        self.finish(
+            exports,
+            passes,
+            super::super::fuse::SuperopCfg::from_env(),
+            false,
+        )
+        .expect("a standalone tape calls no function")
     }
 
     /// The build-time value of each observed of `names` as an array (a
