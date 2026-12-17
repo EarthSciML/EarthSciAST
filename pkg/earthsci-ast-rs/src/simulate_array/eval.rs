@@ -4061,15 +4061,20 @@ fn resolve_join_gates(join: &[JoinClause], ctx: &EvalCtx) -> Result<Vec<JoinGate
                 // it could prune. The equality is still applied -- `crate::join`
                 // lowered it into this node's `filter` -- so this costs a wider
                 // walk and never an answer.
-                // NEVER the only gate. Priced cheapest-first, so the first
-                // one through here is the most selective the node has; leaving
-                // it out would drop the walk to the full product, which is the
-                // one way this planner could make a document dramatically
-                // slower. A gate is declined only when another already drives.
-                if !gates.is_empty()
-                    && c.matches >= floor
-                    && (c.matches as u128) > space.saturating_mul(ratio)
-                {
+                //
+                // The first gate through here is the most selective the node
+                // has, and leaving it out drops the walk to the full product.
+                // It is kept unless that product is within `ratio` of its own
+                // match count AND the index would not fit the cache budget: a
+                // DENSE join (a two-valued key across two large tables) whose
+                // index would cost gigabytes and be rebuilt every evaluation,
+                // to save a walk the filter streams in bounded memory.
+                let declined = if gates.is_empty() {
+                    c.matches > budget && (c.matches as u128).saturating_mul(ratio) >= space
+                } else {
+                    c.matches >= floor && (c.matches as u128) > space.saturating_mul(ratio)
+                };
+                if declined {
                     crate::broad_phase::bump_gate_plan_declines();
                     continue;
                 }
@@ -4315,11 +4320,7 @@ fn key_column_values(
 /// input. A computed observed is not one: it keys by exact binary64 equality
 /// whatever its values.
 fn refuse_float_declared_keys(g: &crate::join::OnGate, ctx: &EvalCtx) -> Result<(), Fault> {
-    use crate::join::KeyColumn;
-    for c in g.cols_l.iter().chain(&g.cols_r) {
-        let KeyColumn::Column(name) = c else {
-            continue;
-        };
+    for name in g.data_column_names() {
         let declared = ctx.const_arrays.is_const(name) || ctx.forcing.borrow().contains_key(name);
         if !declared {
             continue;
@@ -6549,9 +6550,10 @@ mod gate_cache_budget_tests {
 ///    declines it and 125 keeps it. That pins `reach` as well as the
 ///    comparison: were the sibling's narrowing not recorded, the reachable
 ///    space would be 500× larger and neither ratio would decline anything.
-/// 3. **Never the only gate**, whatever the ratio — and the gate that survives
-///    is really built, which the build counter says and a decline count of
-///    zero does not.
+/// 3. **The only gate is kept** unless it is DENSE — its match count is over
+///    the cache budget and within `ratio` of the full product — and the gate
+///    that survives is really built, which the build counter says and a
+///    decline count of zero does not.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod gate_plan_tests {
     use crate::broad_phase::{
@@ -6882,6 +6884,106 @@ mod gate_plan_tests {
             })
             .collect();
         assert_eq!(got, want);
+    }
+}
+
+/// A lone equality gate whose index would outgrow the cache budget while
+/// pruning little is declined before its pairs are allocated, and the filter
+/// streams the product instead; a lone gate that prunes a lot is built however
+/// large it is.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod dense_gate_tests {
+    use crate::broad_phase::{
+        gate_index_builds, gate_plan_declines, reset_gate_index_builds, reset_gate_plan_declines,
+        set_gate_cache_pair_budget,
+    };
+    use crate::{ProblemOptions, esm_problem, observed_field};
+    use serde_json::{Value, json};
+
+    const ROWS: usize = 200;
+
+    /// `total` counts the `(l, r)` pairs whose COMPUTED keys are equal. Each
+    /// key is `class[row] + 0.5`, so it is non-integral and compared by exact
+    /// binary64 equality.
+    fn doc(class: &[i64]) -> Value {
+        let key = |sym: &str| {
+            json!({"op": "faq", "args": [], "output_idx": [sym],
+                   "ranges": {sym: {"from": "rows"}},
+                   "expr": {"op": "+", "args": [{"op": "index", "args": ["class", sym]}, 0.5]}})
+        };
+        json!({
+            "esm": "2.0.0",
+            "metadata": {"name": "dense_join"},
+            "index_sets": {"rows": {"kind": "interval", "size": ROWS}},
+            "models": {"M": {
+                "variables": {
+                    "class": {"type": "parameter", "units": "1", "shape": ["rows"],
+                              "default": class},
+                    "kl": {"type": "unknown", "units": "1", "shape": ["rows"]},
+                    "kr": {"type": "unknown", "units": "1", "shape": ["rows"]},
+                    "total": {"type": "unknown", "units": "1"}
+                },
+                "equations": [
+                    {"lhs": "kl", "rhs": key("l")},
+                    {"lhs": "kr", "rhs": key("r")},
+                    {"lhs": "total", "rhs": {
+                        "op": "faq", "args": [], "output_idx": [],
+                        "ranges": {"l": {"from": "rows"}, "r": {"from": "rows"}},
+                        "semiring": "sum_product",
+                        "join": [{"on": [["kl", "kr"]]}],
+                        "expr": 1.0
+                    }}
+                ]
+            }}
+        })
+    }
+
+    /// `(total, declines, index builds)` under `budget` resident pairs.
+    fn run(class: &[i64], budget: usize) -> (f64, u64, u64) {
+        let prev = set_gate_cache_pair_budget(budget);
+        reset_gate_plan_declines();
+        reset_gate_index_builds();
+        let prep = esm_problem(
+            &doc(class),
+            (0.0, 0.0),
+            ProblemOptions {
+                model_name: Some("M".into()),
+                compiler: Some(crate::Compiler::Interpreter),
+                ..Default::default()
+            },
+        )
+        .expect("prepare");
+        let total = observed_field(&prep, "total").expect("total")[[]];
+        let counts = (gate_plan_declines(), gate_index_builds());
+        set_gate_cache_pair_budget(prev);
+        (total, counts.0, counts.1)
+    }
+
+    #[test]
+    fn a_dense_lone_gate_over_budget_is_declined() {
+        // Two classes: half the product matches.
+        let class: Vec<i64> = (0..ROWS as i64).map(|i| i % 2).collect();
+        let matches = (2 * (ROWS / 2) * (ROWS / 2)) as f64;
+        let (total, declines, builds) = run(&class, 1_000);
+        assert_eq!(total, matches);
+        assert_eq!(declines, 1, "a dense index over budget must not be built");
+        assert_eq!(builds, 0);
+
+        // Within budget the same gate is built and the answer is unchanged.
+        let (total, declines, builds) = run(&class, usize::MAX);
+        assert_eq!(total, matches);
+        assert_eq!(declines, 0);
+        assert!(builds >= 1);
+    }
+
+    #[test]
+    fn a_selective_lone_gate_over_budget_is_built() {
+        // Every key distinct: ROWS matches against ROWS² tuples.
+        let class: Vec<i64> = (0..ROWS as i64).collect();
+        let (total, declines, builds) = run(&class, ROWS / 2);
+        assert_eq!(total, ROWS as f64);
+        assert_eq!(declines, 0, "a selective gate must drive however large");
+        assert!(builds >= 1);
     }
 }
 
