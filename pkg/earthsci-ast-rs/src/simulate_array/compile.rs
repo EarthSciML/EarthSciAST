@@ -993,6 +993,7 @@ impl ArrayCompiled {
             index_sets,
             runtime_params,
             unread_broadcasts,
+            broadcast_defaults,
             const_scope,
             any_index,
             ops,
@@ -1115,6 +1116,7 @@ impl ArrayCompiled {
             observed_rules,
             rhs_rules,
             rhs_same_row_joins,
+            broadcast_defaults,
             n_states,
             declared_names,
             built_variables: BuiltVariables {
@@ -1161,6 +1163,7 @@ struct ResolvedModel {
     runtime_params: HashSet<String>,
     /// The scalar-broadcast parameters dropped as unread.
     unread_broadcasts: Vec<UnreadBroadcast>,
+    broadcast_defaults: HashMap<String, Option<f64>>,
     /// The const-array registry (CONFORMANCE_SPEC §5.5.5).
     const_scope: std::sync::Arc<ConstArrayScope>,
     /// Whether any `index` node survives, which is all shape inference needs
@@ -1199,7 +1202,7 @@ fn resolve_for_compile(
     // default.
     let derived_axis_arrays =
         inline_arrays_over_derived_axes(&model, &index_sets, supplied.vi_arrays);
-    let (runtime_params, unread_broadcasts, broadcast_params) = lower_inline_array_parameters(
+    let (runtime_params, unread_broadcasts, broadcast_defaults) = lower_inline_array_parameters(
         &mut model,
         &index_sets,
         supplied.vi_arrays,
@@ -1267,7 +1270,7 @@ fn resolve_for_compile(
             .into_iter()
             .filter(|(_, body)| operators.const_operand(body).is_some())
             .map(|(n, _)| n)
-            .chain(broadcast_params)
+            .chain(broadcast_defaults.keys().cloned())
             .chain(supplied.vi_arrays.into_iter().flat_map(|arrays| {
                 arrays
                     .iter()
@@ -1330,6 +1333,7 @@ fn resolve_for_compile(
         index_sets,
         runtime_params,
         unread_broadcasts,
+        broadcast_defaults,
         const_scope,
         any_index: census.index,
         ops: std::sync::Arc::new(ops),
@@ -2320,9 +2324,10 @@ fn capture_ic_scope(
 /// `outside_reads`, and the index sets' keyed factors) is removed from
 /// the model instead of being lowered, and returned as an
 /// [`UnreadBroadcast`] so a solve can still report it on request. A read one
-/// is lowered to a `faq` observed broadcasting the number, and its name is
-/// returned too: it is build-time data, so the caller puts it in the
-/// const-array registry (CONFORMANCE_SPEC §5.5.5).
+/// is lowered to a `faq` observed broadcasting the number. Its name and
+/// unrounded default (absent for empty arrays) are returned for const-array
+/// registration and declared join-key validation (CONFORMANCE_SPEC §5.5.5,
+/// §5.5.8).
 #[allow(clippy::type_complexity)]
 fn lower_inline_array_parameters(
     model: &mut Model,
@@ -2330,11 +2335,19 @@ fn lower_inline_array_parameters(
     external: Option<&HashMap<String, ArrayD<f64>>>,
     keep_at_runtime: bool,
     outside_reads: &HashSet<String>,
-) -> Result<(HashSet<String>, Vec<UnreadBroadcast>, Vec<String>), CompileError> {
+) -> Result<
+    (
+        HashSet<String>,
+        Vec<UnreadBroadcast>,
+        HashMap<String, Option<f64>>,
+    ),
+    CompileError,
+> {
     let mut lowered: Vec<(String, crate::ConstValue)> = Vec::new();
     let mut kept: HashSet<String> = HashSet::new();
     let mut unread: Vec<UnreadBroadcast> = Vec::new();
     let mut broadcast: Vec<(String, Vec<String>, f64)> = Vec::new();
+    let mut broadcast_defaults = HashMap::new();
     let read = model_reads(model);
     for (name, var) in &mut model.variables {
         if var.var_type != VariableType::Parameter {
@@ -2409,6 +2422,7 @@ fn lower_inline_array_parameters(
             var.var_type = VariableType::Unknown;
             var.default = None;
             broadcast.push((name.clone(), declared.to_vec(), scalar));
+            broadcast_defaults.insert(name.clone(), (!want.contains(&0)).then_some(scalar));
             continue;
         }
         let (shape, values) = inline_array_default(name, var, default, index_sets)?;
@@ -2422,7 +2436,6 @@ fn lower_inline_array_parameters(
     for u in &unread {
         model.variables.shift_remove(&u.name);
     }
-    let broadcast_names: Vec<String> = broadcast.iter().map(|(n, ..)| n.clone()).collect();
     for (name, declared, scalar) in broadcast {
         let idx: Vec<String> = (0..declared.len())
             .map(|d| format!("__broadcast_{name}_{d}"))
@@ -2467,7 +2480,7 @@ fn lower_inline_array_parameters(
             comment: None,
         });
     }
-    Ok((kept, unread, broadcast_names))
+    Ok((kept, unread, broadcast_defaults))
 }
 
 /// A shaped parameter with a scalar default that nothing the build reads

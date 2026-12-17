@@ -343,6 +343,61 @@ fn derivative_faq_and_field_ic_refuse_fractional_inline_join_keys() {
     }
 }
 
+#[test]
+fn derivative_faq_refuses_a_fractional_broadcast_join_key() {
+    let mut doc = nested_same_row_join();
+    let model = &mut doc["models"]["M"];
+    model["variables"]["start_id"]["default"] = json!(2.5);
+    model["variables"]["total"]["default"] = json!(0);
+    promote_derivative_join(&mut model["equations"][0]);
+
+    for compiler in [Compiler::Interpreter, Compiler::Native] {
+        let err = esm_problem(
+            &doc,
+            (0.0, 0.0),
+            ProblemOptions {
+                rhs: Rhs::Always,
+                compiler: Some(compiler),
+                ..Default::default()
+            },
+        )
+        .err()
+        .unwrap_or_else(|| panic!("{compiler:?}: fractional broadcast key was accepted"));
+        assert_eq!(err.code(), Some("float_join_key"), "{compiler:?}: {err}");
+        assert!(err.to_string().contains("start_id"), "{compiler:?}: {err}");
+    }
+}
+
+#[test]
+fn field_ic_ignores_a_join_in_an_unread_operator_binding() {
+    let mut doc = nested_same_row_join();
+    doc["esm"] = json!("2.6.0");
+    make_field_ic(&mut doc);
+    let model = &mut doc["models"]["M"];
+    model["variables"]["start_id"]["default"] = json!([1, 2.5, 3]);
+    model["operators"] = json!({"seven": {"params": ["unused"], "body": 7}});
+    let rhs = &mut model["equations"][0]["rhs"];
+    let mut reduce = rhs["expr"].take();
+    reduce["expr"] = json!("r");
+    rhs["expr"] = json!({
+        "op": "apply_operator", "args": [], "name": "seven", "bindings": {"unused": reduce}
+    });
+
+    for compiler in [Compiler::Interpreter, Compiler::Native] {
+        let prob = esm_problem(
+            &doc,
+            (0.0, 0.0),
+            ProblemOptions {
+                rhs: Rhs::Always,
+                compiler: Some(compiler),
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("{compiler:?}: {e}"));
+        assert_eq!(earthsci_ast::initial_state(&prob).unwrap(), [7.0, 7.0]);
+    }
+}
+
 fn assert_fractional_provider_key_refused(doc: &Value, site: &str) {
     for compiler in [Compiler::Interpreter, Compiler::Native] {
         let err = esm_problem(
