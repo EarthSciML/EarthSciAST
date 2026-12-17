@@ -441,6 +441,129 @@ _cp_model(index_sets, variables, equations) = Dict{String, Any}(
         prog = rhs_program(esm_problem(recurrence_doc(below), (0.0, 1.0)))
         @test_throws Exception cell_program(prog, ["lev"]; chunk = 4)
     end
+
+    # A state-free observed may read other cells of a lane set, another
+    # state-free observed's included (a vertical flux divergence of parameters
+    # on the level interfaces, as EqWeFiC's `alpha_p`): computed over the whole
+    # domain and read at each lane's cell, as Rust gathers it.
+    @testset "a state-free observed reads other levels" begin
+        nodes = _CP_NLEV + 1
+        doc = _cp_model(
+            ["lev" => _CP_NLEV, "lev_nodes" => nodes],
+            Dict(
+                "ze" => Dict("type" => "parameter", "shape" => ["lev_nodes"], "default" => Any[0.0, 1.0, 2.5, 4.0, 6.5, 9.0]),
+                "F" => Dict("type" => "parameter", "shape" => ["lev_nodes"], "default" => Any[3.0, 2.0, 2.5, 1.0, 0.5, 0.25]),
+                "dz" => Dict("type" => "unknown", "shape" => ["lev"]),
+                "flux" => Dict("type" => "unknown", "shape" => ["lev"]),
+                "x" => Dict("type" => "unknown", "shape" => ["lev"], "default" => 1.0),
+            ),
+            Any[
+                Dict(
+                    "lhs" => "dz", "rhs" => _cp_faq(
+                        ["k"], from("k" => "lev"),
+                        Dict("op" => "-", "args" => Any[_cp_ix("ze", Dict("op" => "+", "args" => Any["k", 1])), _cp_ix("ze", "k")])
+                    )
+                ),
+                Dict(
+                    "lhs" => "flux", "rhs" => _cp_faq(
+                        ["k"], from("k" => "lev"),
+                        Dict(
+                            "op" => "/", "args" => Any[
+                                Dict("op" => "-", "args" => Any[_cp_ix("F", Dict("op" => "+", "args" => Any["k", 1])), _cp_ix("F", "k")]),
+                                # The thickness of the level below.
+                                _cp_ix("dz", Dict("op" => "max", "args" => Any[Dict("op" => "-", "args" => Any["k", 1]), 1])),
+                            ]
+                        )
+                    )
+                ),
+                _cp_deq("x", ["k"], from("k" => "lev"), Dict("op" => "*", "args" => Any[_cp_ix("flux", "k"), _cp_ix("x", "k")])),
+            ]
+        )
+        _cp_check_levels(doc)
+    end
+
+    # An observed with no shape defined by an array `faq` over intervals (the
+    # planner's Jacobian fields), one of whose axes the body reads along no
+    # index set (the Jacobian's column, `e`): its other axes are named, so it
+    # is computed per lane, as Rust's `faq_output_sets` leaves that axis
+    # anonymous.
+    @testset "an unshaped observed with an anonymous axis" begin
+        ncol = 4
+        doc = _cp_model(
+            ["lev" => _CP_NLEV, "bin" => _CP_NBIN],
+            Dict(
+                "x" => Dict("type" => "unknown", "shape" => ["lev", "bin"], "default" => 1.0),
+                "w" => Dict("type" => "parameter", "shape" => ["lev", "bin"], "default" => 2.0),
+                "jac" => Dict("type" => "unknown"),
+            ),
+            Any[
+                Dict(
+                    "lhs" => "jac", "rhs" => _cp_faq(
+                        ["r1", "r2", "e"], Dict("r1" => Any[1, _CP_NLEV], "r2" => Any[1, _CP_NBIN], "e" => Any[1, ncol]),
+                        Dict("op" => "*", "args" => Any["e", _cp_ix("w", "r1", "r2"), _cp_ix("x", "r1", "r2")])
+                    )
+                ),
+                _cp_deq(
+                    "x", ["k", "b"], from("k" => "lev", "b" => "bin"),
+                    Dict("op" => "-", "args" => Any[_cp_ix("jac", "k", "b", 3)])
+                ),
+            ]
+        )
+        _cp_check_levels(doc)
+
+        # The same, the state read through a template reference's bindings
+        # (as the planner writes `zsr_water.d_a` with `a = Kelvin.aw[k, b]`),
+        # and read by an observed whose name sorts before it, whose axes are
+        # named only once `jac`'s are.
+        model = doc["models"]["M"]
+        model["operators"] = Dict(
+            "scaled" => Dict(
+                "params" => Any["a", "c"],
+                "body" => Dict("op" => "*", "args" => Any["a", "c"]),
+            )
+        )
+        model["equations"][1]["rhs"]["expr"]["args"][3] = Dict(
+            "op" => "apply_operator", "args" => Any[], "name" => "scaled",
+            "bindings" => Dict("a" => _cp_ix("x", "r1", "r2"), "c" => 1.5)
+        )
+        model["variables"]["ajac"] = Dict("type" => "unknown")
+        push!(
+            model["equations"], Dict(
+                "lhs" => "ajac", "rhs" => _cp_faq(
+                    ["q1", "q2", "q3"], Dict("q1" => Any[1, _CP_NLEV], "q2" => Any[1, _CP_NBIN], "q3" => Any[1, ncol]),
+                    Dict("op" => "*", "args" => Any[2.0, _cp_ix("jac", "q1", "q2", "q3")])
+                )
+            )
+        )
+        model["equations"][2]["rhs"]["expr"]["args"][1] = _cp_ix("ajac", "k", "b", 3)
+        _cp_check_levels(doc)
+    end
+
+    # An array `faq` read at an integer literal along an axis that is no lane
+    # set (an elementwise observed the build inlines, read at one element) is
+    # its body at that element.
+    @testset "an array faq read at a fixed element" begin
+        doc = _cp_model(
+            ["lev" => _CP_NLEV, "bin" => _CP_NBIN],
+            Dict("x" => Dict("type" => "unknown", "shape" => ["lev", "bin"], "default" => 1.0)),
+            Any[
+                _cp_deq(
+                    "x", ["k", "b"], from("k" => "lev", "b" => "bin"),
+                    Dict(
+                        "op" => "-", "args" => Any[
+                            _cp_ix(
+                                _cp_faq(
+                                    ["o1", "o2"], from("o1" => "lev", "o2" => "bin"),
+                                    Dict("op" => "*", "args" => Any[2.0, _cp_ix("x", "o1", "o2")])
+                                ), "k", 2,
+                            ),
+                        ]
+                    )
+                ),
+            ]
+        )
+        _cp_check_levels(doc)
+    end
 end
 
 # The set an array `faq`'s output axis runs along, as a lane program reads it:
