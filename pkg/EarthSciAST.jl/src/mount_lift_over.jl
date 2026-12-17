@@ -496,6 +496,16 @@ function _lift_uncaptured_faq(node, used)
         ranges[get(renamed, name, name)] = range
     end
     out["ranges"] = ranges
+    join = _raw_get(node, "join", nothing)
+    if join !== nothing
+        out["join"] = map(join) do clause
+            rewritten = copy(clause)
+            for key in ("on", "syms")
+                haskey(clause, key) && (rewritten[key] = _lift_substitute(clause[key], renamed))
+            end
+            return rewritten
+        end
+    end
     for key in ("args", _MOUNT_LIFT_FAQ_KEYS...)
         haskey(node, key) && (out[key] = _lift_substitute(node[key], renamed))
     end
@@ -779,14 +789,12 @@ _LiftRefs(registry, added, twins, nlift, where, axes = String[]) = _LiftRefs(
     Dict{String, Vector{Any}}(), Dict{String, Vector{String}}(), IdDict{Any, String}()
 )
 
-# The body of a twin being lifted: its parameters, those of them that are
-# scalars (`scalars`) and those that are per-column scalars passed as arrays
-# over the lift axes (`colparams`), and the column parameters it gains
+# The body of a twin being lifted: its parameters, the per-column scalars
+# passed as arrays over the lift axes (`colparams`), and the column parameters it gains
 # (`items`, each `(parameter, definition, bindings)`, the bindings lifted at
 # the body's cell, in its parameters' names).
 struct _LiftBodyCtx
     params::Set{String}
-    scalars::Set{String}
     colparams::Set{String}
     items::Vector{Any}
     used::Set{String}
@@ -1021,8 +1029,7 @@ function _lift_reference_call(cell, node, bound, memo, whole::Bool = false)
         qs = _fresh_loops(used, refs.nlift)
         union!(used, qs)
         es = _fresh_loops(used, length(own_axes))
-        bbound = Set{String}(setdiff(params, lifted_arr))
-        bctx = _LiftBodyCtx(Set{String}(params), bbound, Set{String}(), Any[], union(used, es))
+        bctx = _LiftBodyCtx(Set{String}(params), Set{String}(), Any[], union(used, es))
         bcell = _mount_lift_cell(
             cell.shapes, cell.path, qs, es, own_axes, cell.where, cell.index_sets;
             refs, params = Set{String}(lifted_arr), value_params = Set{String}(setdiff(params, lifted_arr)), ctx = bctx
@@ -1104,12 +1111,11 @@ end
 # the column (`a` the array over the lift axes it reads), `(:bad, nothing)`
 # when it depends on the element or on a loop of the body.
 function _lift_column_value(cell, lv, bound)
-    scal = cell.ctx === nothing ? Set{String}() : cell.ctx.scalars
     names = _lift_strings!(Set{String}(), lv)
-    for n in names
-        n in cell.own_loops && return (:bad, nothing)
-        n in bound && !(n in scal) && return (:bad, nothing)
-    end
+    (isdisjoint(names, cell.own_loops) && isdisjoint(names, bound)) || return (:bad, nothing)
+    # Leave a read of an already-hoisted column in this twin. Its parameter
+    # is local to the twin and cannot be used in a sibling column binding.
+    cell.ctx !== nothing && any(it -> first(it) in names, cell.ctx.items) && return (:bad, nothing)
     any(n -> n in cell.lift_loops, names) || return (:scalar, lv)
     if _lift_op(lv) == "index"
         args = lv["args"]
@@ -1243,8 +1249,22 @@ function _lift_all_node(cell, name, lb, bound; resolve::Bool = true)
     body = _raw_get(decl, "body", nothing)
     (_lift_op(body) == "faq" && !isempty(_lift_outputs(body)) &&
         length(_lift_outputs(body)) == length(_lift_output_slots(body))) || return nothing
+    # Column buffers accept named axes or dense positional axes starting at 1.
+    # Other coordinate ranges still work through the ordinary element call.
+    for o in _lift_outputs(body)
+        r = get(_lift_ranges(body), o, nothing)
+        if r isa AbstractVector
+            (length(r) == 2 && first(r) == 1 && last(r) isa Real && isinteger(last(r))) || return nothing
+        else
+            axis = _raw_get(r, "from", nothing)
+            (axis !== nothing && isempty(_raw_get(r, "of", ()))) || return nothing
+            set = _raw_get(cell.index_sets, axis, nothing)
+            kind = set isa IndexSet ? set.kind : _raw_get(set, "kind", nothing)
+            kind in ("interval", "derived") || return nothing
+        end
+    end
     for f in _lift_free_names(refs, name)
-        _mount_lift_resolve(cell.shapes, cell.path, f) === nothing && return nothing
+        (f in bound || _mount_lift_resolve(cell.shapes, cell.path, f) === nothing) && return nothing
     end
     params = _lift_params(decl)
     arr = _lift_array_params(refs, name)
@@ -1276,7 +1296,7 @@ function _lift_all_node(cell, name, lb, bound; resolve::Bool = true)
         qs = _fresh_loops(used, refs.nlift)
         union!(used, qs)
         sc = Set{String}(p for p in params if !(p in arr) && !haskey(colp, p))
-        bctx = _LiftBodyCtx(Set{String}(params), sc, Set{String}(cols), Any[], used)
+        bctx = _LiftBodyCtx(Set{String}(params), Set{String}(cols), Any[], used)
         bcell = _mount_lift_cell(
             cell.shapes, cell.path, qs, String[], String[], cell.where, cell.index_sets;
             refs, params = Set{String}(vcat(lifted_arr, cols)), value_params = sc, ctx = bctx

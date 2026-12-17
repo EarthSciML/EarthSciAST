@@ -194,6 +194,33 @@ end
         @test [at("v[$i]") for i in 1:4] == [1.5, 1.5, 3.0, -6.0]
         @test [at("w[$i]") for i in 1:4] == [48.0, 24.0, 12.0, 6.0]
         @test all(iszero, (at("a[$i]") for i in 1:4))
+
+        u = copy(prob.u0)
+        u[slot("a[4]")] = 10.0
+        prob.f!(du, u, prob.p, 0.0)
+        @test [at("w[$i]") for i in 1:4] == [60.0, 24.0, 12.0, 6.0]
+    end
+end
+
+@testset "a computed array argument reads its caller's FAQ loop" begin
+    doc = _taa_doc(
+        """{"u": {"type": "unknown", "shape": ["c"], "default": 0.0}}""",
+        """[{"lhs": {"op": "D", "args": ["u"], "wrt": "t"},
+             "rhs": {"op": "faq", "args": [], "output_idx": ["i"],
+                     "ranges": {"i": {"from": "c"}},
+                     "expr": {"op": "apply_operator", "name": "first_cell", "args": [],
+                              "bindings": {"a": {"op": "apply_operator", "name": "profile", "args": [],
+                                                  "bindings": {"scale": "i"}}}}}}]""";
+        templates = """{"first_cell": {"params": ["a"], "body": {"op": "index", "args": ["a", 1]}},
+                         "profile": {"params": ["scale"], "body": {"op": "faq", "args": [],
+                            "output_idx": ["j"], "ranges": {"j": {"from": "c"}},
+                            "expr": {"op": "*", "args": ["scale", "j"]}}}}"""
+    )
+    for compiler in (:interpreter, :native)
+        prob = EarthSciAST.esm_problem(EarthSciAST.load_string(doc), (0.0, 1.0); compiler)
+        du = similar(prob.u0)
+        prob.f!(du, prob.u0, prob.p, 0.0)
+        @test du == [1.0, 2.0, 3.0]
     end
 end
 

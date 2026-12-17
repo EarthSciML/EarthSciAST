@@ -365,25 +365,40 @@ end
         @test _liftref_calls(rhs) == 1
         @test _liftref_rates(doc, :native) == repeat([10, 20, 30]; inner = 2)
     end
-    @testset "indexed definition with a joined FAQ" begin
+    @testset "indexed definition with a joined FAQ (shadowed = $shadowed)" for shadowed in (false, true)
         axes = Dict(axis => Dict("kind" => "interval", "size" => 3) for axis in ("row", "col"))
+        reduction = merge(
+            _liftref_op("faq", "u"), Dict(
+                "output_idx" => [], "ranges" => Dict("i" => [1, 2]),
+                "expr" => _liftref_op("*", "i", _liftref_op("index", "u", "i", "j")),
+            )
+        )
+        clause = Dict{String, Any}("on" => [["i", "j"]])
+        shadowed && (clause["syms"] = ["i", "j"])
         profile = merge(
             _liftref_op("faq"), Dict(
                 "output_idx" => ["i", "j"],
                 "ranges" => Dict("i" => Dict("from" => "row"), "j" => Dict("from" => "col")),
-                "join" => [Dict("on" => [["i", "j"]])], "expr" => 1.0,
+                "join" => [clause], "expr" => (shadowed ? reduction : 1.0),
             )
         )
         doc = _liftref_mount(
             Dict("profile" => Dict("params" => [], "body" => profile)),
-            Dict("out" => Dict("type" => "unknown"), "u" => merge(state, Dict("shape" => ["row", "col"]))),
+            Dict("out" => Dict("type" => "unknown"), "u" => merge(state, Dict("shape" => ["row", "col"], "default" => 1.0))),
             [
                 Dict("lhs" => _liftref_op("index", "out", "i", "j"), "rhs" => _liftref_call("profile")),
                 Dict("lhs" => rate, "rhs" => "out"),
             ]; index_sets = axes
         )
+        if shadowed
+            rhs = first(serialize_esm_file(doc)["models"]["Col"]["equations"])["rhs"]
+            keys = rhs["output_idx"][2:end]
+            @test first(keys) != "i"
+            @test only(rhs["join"]) == Dict("on" => [keys], "syms" => keys)
+        end
+        expected = shadowed ? 3.0 : 1.0
         @test reshape(_liftref_rates(doc, :native), 2, 3, 3) ==
-            [Float64(i == j) for x in 1:2, i in 1:3, j in 1:3]
+            [expected * (i == j) for x in 1:2, i in 1:3, j in 1:3]
     end
     @testset "index into an array alias" begin
         doc = _liftref_mount(
@@ -417,5 +432,67 @@ end
             [Dict("lhs" => rate, "rhs" => _liftref_faq(_liftref_call("helper")))]
         )
         @test _liftref_rates(doc, :native) == repeat([4, 5, 6]; inner = 2)
+    end
+    @testset "element positions of offset and strided profiles" begin
+        for (bounds, coordinate) in (([0, 2], _liftref_op("+", "j", 1)), ([1, 2, 5], _liftref_op("/", _liftref_op("+", "j", 1), 2)))
+            profile = merge(
+                _liftref_op("faq", "a"), Dict(
+                    "output_idx" => ["j"], "ranges" => Dict("j" => bounds),
+                    "expr" => _liftref_op("index", "a", coordinate),
+                )
+            )
+            doc = _liftref_mount(
+                Dict(
+                    "profile" => Dict("params" => ["a"], "body" => profile),
+                    "sample" => Dict(
+                        "params" => ["a", "pos"],
+                        "body" => _liftref_op("index", _liftref_call("profile"; a = "a"), "pos")
+                    ),
+                ),
+                Dict("q" => q, "u" => state),
+                [Dict("lhs" => rate, "rhs" => _liftref_faq(_liftref_call("sample"; a = "q", pos = "k")))]
+            )
+            @test _liftref_rates(doc, :native) == repeat([10, 20, 30]; inner = 2)
+        end
+    end
+    @testset "a column profile reads its caller's shadowing loop" begin
+        profile = _liftref_faq(1)
+        profile["output_idx"] = ["j"]
+        profile["ranges"] = Dict("j" => Dict("from" => "lev"))
+        profile["expr"] = _liftref_op("+", _liftref_op("index", "a", "j"), "k")
+        reduction = merge(
+            _liftref_op("faq"), Dict(
+                "output_idx" => [], "ranges" => Dict("k" => [1, 2]),
+                "expr" => _liftref_op("index", _liftref_call("profile"; a = "a"), 1),
+            )
+        )
+        doc = _liftref_mount(
+            Dict(
+                "profile" => Dict("params" => ["a"], "body" => profile),
+                "sample" => Dict("params" => ["a"], "body" => reduction),
+            ),
+            Dict("q" => q, "k" => Dict("type" => "parameter", "default" => 7.0), "u" => Dict("type" => "unknown", "default" => 0.0)),
+            [Dict("lhs" => rate, "rhs" => _liftref_call("sample"; a = "q"))]
+        )
+        @test _liftref_rates(doc, :native) == [23, 23]
+    end
+    @testset "a profile offset reads a hoisted column" begin
+        doc = _liftref_mount(
+            Dict(
+                "base" => Dict("params" => ["a"], "body" => _liftref_faq(_liftref_op("*", 2, _liftref_op("index", "a", "k")))),
+                "adjusted" => Dict(
+                    "params" => ["a", "offset"], "body" => _liftref_faq(_liftref_op("+", _liftref_op("index", "a", "k"), "offset"))
+                ),
+                "sample" => Dict(
+                    "params" => ["a", "pos"], "body" => _liftref_op(
+                        "index", _liftref_call("adjusted"; a = "a", offset = _liftref_op("index", _liftref_call("base"; a = "a"), 1)), "pos"
+                    )
+                ),
+            ),
+            Dict("q" => q, "u" => state),
+            [Dict("lhs" => rate, "rhs" => _liftref_faq(_liftref_call("sample"; a = "q", pos = "k")))]
+        )
+        @test haskey(serialize_esm_file(doc)["models"]["Col"]["operators"], "base__liftall")
+        @test _liftref_rates(doc, :native) == repeat([30, 40, 50]; inner = 2)
     end
 end
