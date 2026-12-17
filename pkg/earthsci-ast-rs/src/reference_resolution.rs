@@ -846,29 +846,59 @@ fn build_reference_graph_impl(
         }
     }
 
-    // The model's declared variable registry. A `join` `on` key column may name
-    // a declared component-local variable — a value-invention bin buffer written
-    // by an earlier equation — one of the three binder classes esm-spec §4.9.5
-    // makes an `on` column polymorphic over. See `join_binder_class`.
-    let variables = model.get("variables").and_then(|v| v.as_object());
-
-    // Pass 2 — walk every expression node: assign a stable address, register
-    // aggregate / id-bearing nodes, and add the within-node reference edges
-    // (ranges[*].from, join.on). Builds id -> address for from_faq.
-    let mut id_to_addr: IndexMap<String, DocNode> = IndexMap::new();
-    for root in WALK_ROOTS {
-        if let Some(v) = model.get(root) {
-            walk(
-                v,
-                root,
-                model_name,
-                index_sets,
-                variables,
-                &mut graph,
-                &mut id_to_addr,
-            )?;
+    // Pass 2 — walk every expression node of the model and of its inline
+    // subsystems (the places `collect_document_node_ids` searches for a
+    // `from_faq` producer): assign a stable address, register aggregate /
+    // id-bearing nodes, and add the within-node reference edges
+    // (ranges[*].from, join.on). Builds id -> address for from_faq. A node's
+    // outgoing edges must be in the graph wherever pass 3 can point a
+    // derived index set at it, or a producer that ranges over its own
+    // derived set would escape cycle detection.
+    //
+    // Each component's declared variable registry scopes its own `join` `on`
+    // key columns: a column may name a component-local variable — a
+    // value-invention bin buffer written by an earlier equation — one of the
+    // three binder classes esm-spec §4.9.5 makes an `on` column polymorphic
+    // over. See `join_binder_class`.
+    fn walk_component(
+        component: &Value,
+        prefix: &str,
+        model_name: &str,
+        index_sets: Option<&Map<String, Value>>,
+        graph: &mut ReferenceGraph,
+        id_to_addr: &mut IndexMap<String, DocNode>,
+    ) -> Result<(), ReferenceResolutionError> {
+        let variables = component.get("variables").and_then(|v| v.as_object());
+        for root in WALK_ROOTS {
+            if let Some(v) = component.get(root) {
+                walk(
+                    v,
+                    &format!("{prefix}{root}"),
+                    model_name,
+                    index_sets,
+                    variables,
+                    graph,
+                    id_to_addr,
+                )?;
+            }
         }
+        if let Some(subs) = component.get("subsystems").and_then(Value::as_object) {
+            for (key, sub) in subs {
+                let prefix = format!("{prefix}subsystems/{key}/");
+                walk_component(sub, &prefix, model_name, index_sets, graph, id_to_addr)?;
+            }
+        }
+        Ok(())
     }
+    let mut id_to_addr: IndexMap<String, DocNode> = IndexMap::new();
+    walk_component(
+        model,
+        "",
+        model_name,
+        index_sets,
+        &mut graph,
+        &mut id_to_addr,
+    )?;
 
     // Pass 3 — derived index sets resolve their from_faq to a node by id, at
     // DOCUMENT scope (esm-spec.md §9.7.5): the producing node may live in any
@@ -1219,6 +1249,53 @@ mod tests {
             err,
             ReferenceResolutionError::ReferenceCycle { .. }
         ));
+    }
+
+    #[test]
+    fn reference_cycle_through_subsystem_producer_is_detected() {
+        // The self-dependent producer of `reference_cycle_is_detected`, moved
+        // into an inline subsystem: the set -> producer edge and the
+        // producer -> set edge must both reach the graph.
+        let producer = agg(json!({"id": "edge_faq", "output_idx": ["edge"],
+                                  "ranges": {"e": {"from": "edges"}}}));
+        let doc = json!({
+            "index_sets": {"edges": {"kind": "derived", "from_faq": "edge_faq"}},
+            "models": {"M": {"subsystems": {"Inner": {
+                "equations": [{"lhs": producer, "rhs": 0}]
+            }}}}
+        });
+        let err = resolve_references(&doc).unwrap_err();
+        assert!(matches!(
+            err,
+            ReferenceResolutionError::ReferenceCycle { .. }
+        ));
+    }
+
+    #[test]
+    fn acyclic_subsystem_producer_resolves() {
+        // A subsystem producer ranging over an unrelated set is not a cycle;
+        // its range edge is recorded under the subsystem's path.
+        let producer = agg(json!({"id": "edge_faq", "output_idx": ["edge"],
+                                  "ranges": {"f": {"from": "faces"}}}));
+        let doc = json!({
+            "index_sets": {
+                "faces": {"kind": "interval", "size": 8},
+                "edges": {"kind": "derived", "from_faq": "edge_faq"}
+            },
+            "models": {"M": {"subsystems": {"Inner": {
+                "equations": [{"lhs": producer, "rhs": 0}]
+            }}}}
+        });
+        let graphs = resolve_references(&doc).unwrap();
+        let g = &graphs["M"];
+        assert!(
+            g.dependencies("node:edge_faq")
+                .contains(&"index_set:faces".to_string())
+        );
+        assert_eq!(
+            g.vertices["node:edge_faq"].path.as_deref(),
+            Some("subsystems/Inner/equations/0/lhs")
+        );
     }
 
     // additive: no references -> empty graph --------------------------------
