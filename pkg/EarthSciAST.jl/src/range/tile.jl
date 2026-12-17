@@ -315,7 +315,10 @@ function _need_context(
     _refuse_cut_recurrences(spec, obs_defs, shapes)
     params = Dict{String, Int}()
     for (k, v) in parts.param_scope
-        (v isa Real && isfinite(v) && isinteger(v)) && (params[String(k)] = Int(v))
+        # An integer value a range bound can take (not a number concentration
+        # of 2e19, which is no `Int`).
+        n = v isa Real ? _as_int64(v) : nothing
+        n === nothing || (params[String(k)] = n)
     end
     arrays = Set{String}(String(k) for k in keys(const_arrays))
     union!(arrays, (String(k) for k in keys(param_arrays)))

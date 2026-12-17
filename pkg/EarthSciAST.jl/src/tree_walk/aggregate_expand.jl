@@ -67,8 +67,13 @@ end
 
 # The contracted iterators in the order the filter `filt` visits them.
 _window_iters(iters, filt, contract_names, out_names) =
-    _reverse_window(filt, contract_names, out_names) ?
-    [collect(Int, Iterators.reverse(iters[1]))] : iters
+    _window_iters(iters, _reverse_window(filt, contract_names, out_names))
+
+function _window_iters(iters, reverse::Bool)
+    reverse || return iters
+    r = only(iters)
+    return !isempty(r) && first(r) < last(r) ? [collect(Int, Iterators.reverse(r))] : iters
+end
 
 function _foreach_aggregate_term(
         emit!::F, body::_AggBody,

@@ -862,8 +862,10 @@ function _call_inl_mode(tt::_TplTable, info::_TplCallInfo, def::_TplDef, p::Stri
     return (rb || _inl_has_index(v)) ? :marked : :plain
 end
 
-# Does the binding read an array or hold a template call (compiled in marked)?
-_inl_has_index(v::ASTExpr) = v isa OpExpr && (v.op == "index" || _tpl_is_call(v) || any(_inl_has_index, v.args))
+# Does the binding read an array, hold a template call or bind names of its own
+# (a scalar reduction), so that it is compiled in marked?
+_inl_has_index(v::ASTExpr) = v isa OpExpr &&
+    (v.op == "index" || _tpl_is_call(v) || _is_faq_op(v.op) || any(_inl_has_index, v.args))
 
 # A marked binding (`_call_mark_inlined`) is `__inlb(m)`: in `m` the caller
 # values are `__inleaf(value)` nodes, the arrays `__arrarg` markers, and a bare
@@ -873,6 +875,8 @@ _inl_is_marked(v::ASTExpr) = v isa OpExpr && v.op == "__inlb"
 # `v` (an operator or a template call) with its operands (`_operands` order:
 # a call's bindings by name) mapped by `f(x, i)`.
 function _inl_map_operands(f, v::OpExpr)
+    # A scalar reduction's one operand is its body.
+    _is_faq_op(v.op) && v.expr_body !== nothing && return reconstruct(v; expr_body = f(v.expr_body, 1))
     if _tpl_is_call(v)
         v.bindings === nothing && return v
         nb = Dict{String, ASTExpr}()
@@ -916,6 +920,7 @@ function _inl_mleaves!(out, v::ASTExpr, op::String)
     v isa OpExpr || return out
     v.op == op && (push!(out, v); return out)
     (v.op == "__inleaf" || v.op == "__arrarg") && return out
+    _is_faq_op(v.op) && v.expr_body !== nothing && return _inl_mleaves!(out, v.expr_body, op)
     foreach(x -> _inl_mleaves!(out, x, op), _operands(v))
     return out
 end
@@ -936,6 +941,10 @@ function _inl_mkey(v::ASTExpr)
     if _tpl_is_call(v)
         b = v.bindings === nothing ? Dict{String, ASTExpr}() : v.bindings
         return string("(call ", v.name, " ", join((string(repr(k), "=", _inl_mkey(b[k])) for k in sort!(collect(keys(b)))), " "), ")")
+    end
+    if _is_faq_op(v.op) && v.expr_body !== nothing
+        rg = join((string(k, "=", r) for (k, r) in sort!(collect(v.ranges); by = first)), ",")
+        return string("(", v.op, " ", v.reduce, " ", v.semiring, " ", rg, " ", _inl_mkey(v.expr_body), ")")
     end
     return string("(", v.op, " ", join((_inl_mkey(x) for x in v.args), " "), ")")
 end
@@ -1057,7 +1066,10 @@ function _call_subst_arrays(e::ASTExpr, m::Dict{String, Tuple{Vector{String}, AS
                 "an array expression of rank $(length(outs)) is read at $(length(subs)) subscripts"
             )
         )
-        r = _tpl_subst_scoped(el, Dict{String, ASTExpr}(outs[d] => subs[d] for d in eachindex(outs)), IdDict{OpExpr, ASTExpr}())
+        r = _tpl_subst_scoped(
+            el, Dict{String, ASTExpr}(outs[d] => subs[d] for d in eachindex(outs)),
+            IdDict{OpExpr, ASTExpr}(); protect_reductions = true
+        )
     else
         r = map_children(c -> _call_subst_arrays(c, m, memo), e)
     end
@@ -1130,6 +1142,17 @@ function _inl_mark(leaf, arr, v::ASTExpr, B::Set{String}, tt::_TplTable, parent 
                 _inl_mark(leaf, arr, x, B, tt) : x
         end
         return reconstruct(v; bindings = nb)
+    end
+    if _is_faq_op(v.op) && v.expr_body !== nothing
+        # A scalar reduction: its indices stay names, read where it is
+        # evaluated in the instance, and a whole index set is the dense range
+        # it denotes, as in a body (`_call_iset_ranges`).
+        rg = empty(v.ranges)
+        for (k, r) in v.ranges
+            n = r isa IndexSetRef ? _tpl_iset_extent(tt, r) : nothing
+            rg[k] = n === nothing ? r : Any[1, n]
+        end
+        return reconstruct(v; ranges = rg, expr_body = _inl_mark(leaf, arr, v.expr_body, union(B, keys(v.ranges)), tt))
     end
     if v.op == "index" && (
             v.args[1] isa VarExpr ||

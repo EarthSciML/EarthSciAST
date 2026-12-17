@@ -608,6 +608,98 @@ end
     @test du == -replacement .* u
 end
 
+@testset "runtime array parameter read at a scalar parameter's value" begin
+    # `index(K, k)` with `k` a scalar parameter: a run-time subscript of the
+    # live buffer, as of a const array (EarthSciIntegrator D218 runs).
+    n = 4
+    for compiler in (:interpreter, :native)
+        doc = _prt_ap_doc(n)
+        vars = doc["models"]["M"]["variables"]
+        vars["k"] = Dict("type" => "parameter", "default" => 3.0)
+        vars["s"] = Dict("type" => "unknown", "default" => 0.0)
+        push!(doc["models"]["M"]["equations"], Dict("lhs" => jD("s"), "rhs" => jidx("K", "k")))
+        flat = flatten(load_document(doc))
+        baked = esm_problem(flat, (0.0, 1.0); compiler = compiler, program_build = true)
+        live = esm_problem(
+            flat, (0.0, 1.0); compiler = compiler, program_build = true, runtime_array_parameters = true
+        )
+        prog = rhs_program(live)
+        @test forcing_slots(prog) == [ForcingSlot("M.K", [n], :array_parameter)]
+        fs = default_forcing_set(prog)
+        ws = rhs_workspace(prog)
+        u = copy(live.u0)
+        du, expected = fill(NaN, length(u)), fill(NaN, length(u))
+        p = parameter_vector(prog)
+        baked.f!(expected, baked.u0, baked.p, 0.0)
+        rhs!(du, prog, ws, u, Float64[], p, 0.0, fs)
+        is = live.var_map["M.s"]
+        @test du[is] == expected[baked.var_map["M.s"]] == 0.1 * 3
+        K2 = [2.0, 3.0, 5.0, 7.0]
+        rhs!(du, prog, ws, u, Float64[], p, 0.0, replace_forcing(fs, 1, K2))
+        @test du[is] == 5.0
+        ik = findfirst(==("M.k"), [x.name for x in parameters(prog)])
+        p[ik] = 4.0
+        rhs!(du, prog, ws, u, Float64[], p, 0.0, replace_forcing(fs, 1, K2))
+        @test du[is] == 7.0
+    end
+    # In whole-array equations: a subscript an observed computes from another
+    # live array at a scalar parameter's value (`T[row, i]` with `row =
+    # R[k]`), and one an observed array computes from the state.
+    for compiler in (:interpreter, :native)
+        doc = _prt_ap_doc(n)
+        doc["index_sets"]["r"] = Dict("kind" => "interval", "size" => 3)
+        vars = doc["models"]["M"]["variables"]
+        vars["k"] = Dict("type" => "parameter", "default" => 2.0)
+        vars["R"] = Dict("type" => "parameter", "shape" => ["r"], "default" => [3.0, 1.0, 2.0])
+        vars["T"] = Dict(
+            "type" => "parameter", "shape" => ["r", "x"],
+            "default" => [[Float64(10 * j + i) for i in 1:n] for j in 1:3]
+        )
+        vars["row"] = Dict("type" => "unknown")
+        vars["v"] = Dict("type" => "unknown", "shape" => ["x"], "default" => zeros(n))
+        vars["code"] = Dict("type" => "unknown", "shape" => ["x"])
+        vars["w"] = Dict("type" => "unknown", "shape" => ["x"], "default" => zeros(n))
+        eqs = doc["models"]["M"]["equations"]
+        push!(eqs, Dict("lhs" => "row", "rhs" => jidx("R", "k")))
+        # `R[code[i]]`: a subscript an observed array computes from the state.
+        cell(e) = Dict("op" => "faq", "args" => Any[], "expr" => e, "output_idx" => ["i"], "ranges" => Dict("i" => [1, n]))
+        push!(eqs, Dict("lhs" => "code", "rhs" => cell(jop("ifelse", jop(">", jidx("u", "i"), 2.5), 3, 1))))
+        push!(eqs, Dict("lhs" => cell(jD(jidx("w", "i"))), "rhs" => cell(jidx("R", jidx("code", "i")))))
+        push!(
+            eqs, Dict(
+                "lhs" => Dict("op" => "faq", "args" => Any[], "expr" => Dict("op" => "D", "args" => Any[jidx("v", "i")], "wrt" => "t"), "output_idx" => ["i"], "ranges" => Dict("i" => [1, n])),
+                "rhs" => Dict("op" => "faq", "args" => Any[], "expr" => jidx("T", "row", "i"), "output_idx" => ["i"], "ranges" => Dict("i" => [1, n])),
+            )
+        )
+        flat = flatten(load_document(doc))
+        baked = esm_problem(flat, (0.0, 1.0); compiler = compiler, program_build = true)
+        live = esm_problem(
+            flat, (0.0, 1.0); compiler = compiler, program_build = true, runtime_array_parameters = true
+        )
+        prog = rhs_program(live)
+        fs = default_forcing_set(prog)
+        names = [x.name for x in forcing_slots(prog)]
+        @test Set(names) == Set(["M.K", "M.R", "M.T"])
+        u, ub = copy(live.u0), copy(baked.u0)
+        for i in 1:n
+            u[live.var_map["M.u[$i]"]] = ub[baked.var_map["M.u[$i]"]] = i
+        end
+        du, expected = fill(NaN, length(u)), fill(NaN, length(u))
+        p = parameter_vector(prog)
+        baked.f!(expected, ub, baked.p, 0.0)
+        rhs!(du, prog, rhs_workspace(prog), u, Float64[], p, 0.0, fs)
+        iv = [live.var_map["M.v[$i]"] for i in 1:n]
+        iw = [live.var_map["M.w[$i]"] for i in 1:n]
+        @test du[iv] == expected[[baked.var_map["M.v[$i]"] for i in 1:n]] == [10.0 + i for i in 1:n]
+        @test du[iw] == expected[[baked.var_map["M.w[$i]"] for i in 1:n]] == [3.0, 3.0, 2.0, 2.0]
+        # R = [1, 3, 2] now: row 3 of T, and R[1] = 1 where code is 1.
+        fs2 = replace_forcing(fs, findfirst(==("M.R"), names), [1.0, 3.0, 2.0])
+        rhs!(du, prog, rhs_workspace(prog), u, Float64[], p, 0.0, fs2)
+        @test du[iv] == [30.0 + i for i in 1:n]
+        @test du[iw] == [1.0, 1.0, 2.0, 2.0]
+    end
+end
+
 @testset "permuted runtime array aliases preserve axes in whole-array readers" begin
     for ny in (2, 3), compiler in (:interpreter, :native)
         doc = _prt_ap_doc(2; array_aliases = true)

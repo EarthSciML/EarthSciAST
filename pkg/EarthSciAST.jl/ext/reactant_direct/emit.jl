@@ -232,13 +232,20 @@ function _de_leaf(ctx::_DECtx, fr::_DEScalarFrame, nd::_E._Node)::_DEVal
         # captured host array — see `_de_buffer`).
         return _de_buffer_read(ctx, nd.payload::Vector{Float64}, nd.idx)
     elseif k === _E._NK_LIVE_GATHER
-        # The same live read at an offset the subscripts give: they are loop
-        # counters and literals, concrete here (a contraction loop is unrolled
-        # at emission), so the offset is resolved on host as the walker does.
+        # Contraction counters are concrete during emission. The shared
+        # builder also accepts subscripts that need values from the device.
         cg = nd.payload::_E._ConstGatherArray
-        off = _E._const_gather_offset(
-            cg, length(nd.children), d -> _de_index_int(ctx, nd.children[d])
-        )
+        off = try
+            _E._const_gather_offset(
+                cg, length(nd.children), d -> _de_index_int(ctx, nd.children[d])
+            )
+        catch err
+            err isa _E.TreeWalkError && err.code == "E_TREEWALK_TRACED_SUBSCRIPT" || rethrow()
+            _de_refuse(
+                ctx, "a read of the forcing array `$(cg.name)` at a computed subscript",
+                "the live forcing subscript must resolve to a host integer during direct emission."
+            )
+        end
         return _de_buffer_read(ctx, cg.flat, off)
     end
     return _de_refuse(

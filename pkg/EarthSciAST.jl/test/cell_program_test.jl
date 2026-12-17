@@ -291,7 +291,7 @@ function _cp_check_levels(doc; runtime_array_parameters::Bool = false)
             end
         end
     end
-    return nothing
+    return whole
 end
 
 _cp_model(index_sets, variables, equations) = Dict{String, Any}(
@@ -441,6 +441,239 @@ _cp_model(index_sets, variables, equations) = Dict{String, Any}(
         prog = rhs_program(esm_problem(recurrence_doc(below), (0.0, 1.0)))
         @test_throws Exception cell_program(prog, ["lev"]; chunk = 4)
     end
+
+    # A state-free observed may read other cells of a lane set, another
+    # state-free observed's included (a vertical flux divergence of parameters
+    # on the level interfaces, as EqWeFiC's `alpha_p`): computed over the whole
+    # domain and read at each lane's cell, as Rust gathers it.
+    @testset "a state-free observed reads other levels" begin
+        nodes = _CP_NLEV + 1
+        doc = _cp_model(
+            ["lev" => _CP_NLEV, "lev_nodes" => nodes],
+            Dict(
+                "ze" => Dict("type" => "parameter", "shape" => ["lev_nodes"], "default" => Any[0.0, 1.0, 2.5, 4.0, 6.5, 9.0]),
+                "F" => Dict("type" => "parameter", "shape" => ["lev_nodes"], "default" => Any[3.0, 2.0, 2.5, 1.0, 0.5, 0.25]),
+                "dz" => Dict("type" => "unknown", "shape" => ["lev"]),
+                "flux" => Dict("type" => "unknown", "shape" => ["lev"]),
+                "x" => Dict("type" => "unknown", "shape" => ["lev"], "default" => 1.0),
+            ),
+            Any[
+                Dict(
+                    "lhs" => "dz", "rhs" => _cp_faq(
+                        ["k"], from("k" => "lev"),
+                        Dict("op" => "-", "args" => Any[_cp_ix("ze", Dict("op" => "+", "args" => Any["k", 1])), _cp_ix("ze", "k")])
+                    )
+                ),
+                Dict(
+                    "lhs" => "flux", "rhs" => _cp_faq(
+                        ["k"], from("k" => "lev"),
+                        Dict(
+                            "op" => "/", "args" => Any[
+                                Dict("op" => "-", "args" => Any[_cp_ix("F", Dict("op" => "+", "args" => Any["k", 1])), _cp_ix("F", "k")]),
+                                # The thickness of the level below.
+                                _cp_ix("dz", Dict("op" => "max", "args" => Any[Dict("op" => "-", "args" => Any["k", 1]), 1])),
+                            ]
+                        )
+                    )
+                ),
+                _cp_deq("x", ["k"], from("k" => "lev"), Dict("op" => "*", "args" => Any[_cp_ix("flux", "k"), _cp_ix("x", "k")])),
+            ]
+        )
+        _cp_check_levels(doc)
+    end
+
+    # An observed with no shape defined by an array `faq` over intervals (the
+    # planner's Jacobian fields), one of whose axes the body reads along no
+    # index set (the Jacobian's column, `e`): its other axes are named, so it
+    # is computed per lane, as Rust's `faq_output_sets` leaves that axis
+    # anonymous.
+    @testset "an unshaped observed with an anonymous axis" begin
+        ncol = 4
+        doc = _cp_model(
+            ["lev" => _CP_NLEV, "bin" => _CP_NBIN],
+            Dict(
+                "x" => Dict("type" => "unknown", "shape" => ["lev", "bin"], "default" => 1.0),
+                "w" => Dict("type" => "parameter", "shape" => ["lev", "bin"], "default" => 2.0),
+                "jac" => Dict("type" => "unknown"),
+            ),
+            Any[
+                Dict(
+                    "lhs" => "jac", "rhs" => _cp_faq(
+                        ["r1", "r2", "e"], Dict("r1" => Any[1, _CP_NLEV], "r2" => Any[1, _CP_NBIN], "e" => Any[1, ncol]),
+                        Dict("op" => "*", "args" => Any["e", _cp_ix("w", "r1", "r2"), _cp_ix("x", "r1", "r2")])
+                    )
+                ),
+                _cp_deq(
+                    "x", ["k", "b"], from("k" => "lev", "b" => "bin"),
+                    Dict("op" => "-", "args" => Any[_cp_ix("jac", "k", "b", 3)])
+                ),
+            ]
+        )
+        _cp_check_levels(doc)
+
+        # The same, the state read through a template reference's bindings
+        # (as the planner writes `zsr_water.d_a` with `a = Kelvin.aw[k, b]`),
+        # and read by an observed whose name sorts before it, whose axes are
+        # named only once `jac`'s are.
+        model = doc["models"]["M"]
+        model["operators"] = Dict(
+            "scaled" => Dict(
+                "params" => Any["a", "c"],
+                "body" => Dict("op" => "*", "args" => Any["a", "c"]),
+            )
+        )
+        model["equations"][1]["rhs"]["expr"]["args"][3] = Dict(
+            "op" => "apply_operator", "args" => Any[], "name" => "scaled",
+            "bindings" => Dict("a" => _cp_ix("x", "r1", "r2"), "c" => 1.5)
+        )
+        model["variables"]["ajac"] = Dict("type" => "unknown")
+        push!(
+            model["equations"], Dict(
+                "lhs" => "ajac", "rhs" => _cp_faq(
+                    ["q1", "q2", "q3"], Dict("q1" => Any[1, _CP_NLEV], "q2" => Any[1, _CP_NBIN], "q3" => Any[1, ncol]),
+                    Dict("op" => "*", "args" => Any[2.0, _cp_ix("jac", "q1", "q2", "q3")])
+                )
+            )
+        )
+        model["equations"][2]["rhs"]["expr"]["args"][1] = _cp_ix("ajac", "k", "b", 3)
+        _cp_check_levels(doc)
+
+        # With the inline output named "bin", shape promotion already knows
+        # that axis. The lane build still needs to infer "lev" for r1.
+        jac = model["equations"][1]["rhs"]
+        jac["output_idx"][2] = "bin"
+        jac["ranges"]["bin"] = pop!(jac["ranges"], "r2")
+        jac["expr"]["args"][2] = _cp_ix("w", "r1", "bin")
+        jac["expr"]["args"][3]["bindings"]["a"] = _cp_ix("x", "r1", "bin")
+        _cp_check_levels(doc)
+    end
+
+    # A template reads an array passed whole at the lane's row, inside a
+    # reduction whose `args` name its operand (as EqWeFiC's
+    # `bracket_index_in_row` reads a cell's section volumes): the operand
+    # names carry no meaning, so the lane reads the row at its cell.
+    @testset "a template reads a whole array at the lane's row" begin
+        count = Dict(
+            "op" => "faq", "args" => Any["axis"], "output_idx" => Any[],
+            "ranges" => Dict("j" => Any[1, "n"]), "reduce" => "+",
+            "expr" => Dict(
+                "op" => "ifelse", "args" => Any[
+                    Dict("op" => "<=", "args" => Any[_cp_ix("axis", "row", "j"), "y"]), 1, 0,
+                ]
+            )
+        )
+        doc = _cp_model(
+            ["lev" => _CP_NLEV, "bin" => _CP_NBIN],
+            Dict(
+                "x" => Dict("type" => "unknown", "shape" => ["lev", "bin"], "default" => 1.0),
+                "w" => Dict("type" => "parameter", "shape" => ["lev", "bin"], "default" => 1.0),
+                "v" => Dict("type" => "unknown", "shape" => ["lev", "bin"]),
+                "kk" => Dict("type" => "unknown", "shape" => ["lev", "bin"]),
+            ),
+            Any[
+                Dict(
+                    "lhs" => "v", "rhs" => _cp_faq(
+                        ["k", "b"], from("k" => "lev", "b" => "bin"),
+                        Dict("op" => "*", "args" => Any[_cp_ix("w", "k", "b"), _cp_ix("x", "k", "b")])
+                    )
+                ),
+                Dict(
+                    "lhs" => "kk", "rhs" => _cp_faq(
+                        ["l", "i"], from("l" => "lev", "i" => "bin"),
+                        Dict(
+                            "op" => "apply_operator", "args" => Any[], "name" => "count",
+                            "bindings" => Dict("axis" => "v", "row" => "l", "y" => _cp_ix("x", "l", "i"), "n" => _CP_NBIN)
+                        )
+                    )
+                ),
+                _cp_deq(
+                    "x", ["k", "b"], from("k" => "lev", "b" => "bin"),
+                    Dict("op" => "-", "args" => Any[_cp_ix("kk", "k", "b")])
+                ),
+            ]
+        )
+        doc["models"]["M"]["operators"] = Dict(
+            "count" => Dict("params" => Any["axis", "row", "y", "n"], "body" => count)
+        )
+        # x increases with bin on each row, so the counts are 1, 2, and 3.
+        @test _cp_check_levels(doc) == repeat([-1.0, -2.0, -3.0]; inner = _CP_NLEV)
+    end
+
+    # An array `faq` read at an integer literal along an axis that is no lane
+    # set (an elementwise observed the build inlines, read at one element) is
+    # its body at that element.
+    @testset "an array faq read at a fixed element" begin
+        doc = _cp_model(
+            ["lev" => _CP_NLEV, "bin" => _CP_NBIN],
+            Dict("x" => Dict("type" => "unknown", "shape" => ["lev", "bin"], "default" => 1.0)),
+            Any[
+                _cp_deq(
+                    "x", ["k", "b"], from("k" => "lev", "b" => "bin"),
+                    Dict(
+                        "op" => "-", "args" => Any[
+                            _cp_ix(
+                                _cp_faq(
+                                    ["o1", "o2"], from("o1" => "lev", "o2" => "bin"),
+                                    Dict("op" => "*", "args" => Any[2.0, _cp_ix("x", "o1", "o2")])
+                                ), "k", 2,
+                            ),
+                        ]
+                    )
+                ),
+            ]
+        )
+        _cp_check_levels(doc)
+    end
+
+    @testset "a fixed faq element with a ragged contraction" begin
+        contracted = _cp_faq(
+            ["o1", "o2"],
+            merge(from("o1" => "lev", "o2" => "bin"), Dict("j" => Dict("from" => "members", "of" => ["o2"]))),
+            Dict("op" => "*", "args" => Any[_cp_ix("x", "o1", "j"), _cp_ix("member", "o2", "j")])
+        )
+        contracted["reduce"] = "+"
+        doc = _cp_model(
+            ["lev" => _CP_NLEV, "bin" => _CP_NBIN],
+            Dict(
+                "x" => Dict("type" => "unknown", "shape" => ["lev", "bin"], "default" => 1.0),
+                "count" => Dict("type" => "parameter", "shape" => ["bin"], "default" => [1, 2, 3]),
+                "member" => Dict("type" => "parameter", "shape" => ["bin", "bin"], "default" => 1.0)
+            ),
+            [_cp_deq("x", ["k", "b"], from("k" => "lev", "b" => "bin"), _cp_ix(contracted, "k", 2))]
+        )
+        doc["index_sets"]["members"] = Dict(
+            "kind" => "ragged", "of" => ["bin"], "offsets" => "count", "values" => "member"
+        )
+        _cp_check_levels(doc)
+    end
+
+    @testset "a fixed faq element with a reverse window" begin
+        contracted = _cp_faq(
+            ["i"], merge(from("i" => "bin"), Dict("j" => Dict("from" => "members", "of" => ["i"]))),
+            _cp_ix("member", "i", "j")
+        )
+        contracted["filter"] = jop(">=", "j", "i")
+        doc = _cp_model(
+            ["lev" => _CP_NLEV, "bin" => _CP_NBIN],
+            Dict(
+                "x" => Dict("type" => "unknown", "shape" => ["lev"], "default" => 1.0),
+                "count" => Dict("type" => "parameter", "shape" => ["bin"], "default" => [3, 1, 1]),
+                "member" => Dict(
+                    "type" => "parameter", "shape" => ["bin", "bin"],
+                    "default" => [[1.0e16, -1.0e16, 1.0], [1.0, 1.0, 1.0], [1.0, 1.0, 1.0]]
+                )
+            ),
+            [_cp_deq("x", ["k"], from("k" => "lev"), jop("*", _cp_ix("x", "k"), _cp_ix(contracted, 1)))]
+        )
+        doc["index_sets"]["members"] = Dict(
+            "kind" => "ragged", "of" => ["bin"], "offsets" => "count", "values" => "member"
+        )
+        _cp_check_levels(doc)
+
+        # Both paths must visit 3, 2, 1. The opposite order sums to 1.0.
+        contracted["ranges"] = merge(from("i" => "bin"), Dict("j" => [3, -1, 1]))
+        @test all(==(0.0), _cp_check_levels(doc))
+    end
 end
 
 # The set an array `faq`'s output axis runs along, as a lane program reads it:
@@ -461,4 +694,32 @@ end
     )
     @test sets(Dict{String, Any}("from" => "lev")) == Set(["lev"])
     @test sets(Dict{String, Any}("from" => "lev", "of" => String[])) == Set(["bin"])
+end
+
+# A scalar parameter whose value is integral but no `Int` (a number
+# concentration of 2e19 per kg) is no range bound: the lane build skips it
+# rather than failing to convert it (an `InexactError` before).
+@testset "cell_program with an integral scalar parameter beyond Int" begin
+    doc = _cp_doc(_cp_e_rate())
+    m = doc["models"]["M"]
+    m["variables"]["big"] = Dict("type" => "parameter", "units" => "1", "default" => 2.078702378710519e19)
+    m["equations"][4] = _cp_deq(
+        "n", ["k", "b", "i"], Dict("k" => Dict("from" => "lev"), "b" => Dict("from" => "bin"), "i" => Dict("from" => "ion")),
+        Dict("op" => "*", "args" => Any[-1.0e-20, "big", _cp_ix("n", "k", "b", "i"), _cp_ix("dz", "k")])
+    )
+    prob = esm_problem(doc, (0.0, 1.0))
+    prog = rhs_program(prob)
+    L = tile_layout(prog)
+    u = [0.1 + ((k * 7919) % 101) / 101 for k in 0:(L.n_u - 1)]
+    aux = zeros(L.n_aux)
+    fs = default_forcing_set(prog)
+    whole = fill(NaN, L.n_u)
+    rhs!(whole, prog, rhs_workspace(prog), u, aux, prob.p, 0.0, fs)
+    cp = cell_program(prog, ["lev", "bin"]; chunk = 2)
+    cells = [(3, 2), (1, 1), (5, 3)]
+    du = fill(NaN, L.n_u)
+    rhs!(du, cp, rhs_workspace(cp), u, aux, prob.p, 0.0, fs, Int32[c[d] for d in 1:2, c in cells])
+    for c in cells, s in _cp_slots_on(L, c)
+        @test _cp_bits(du[s]) == _cp_bits(whole[s])
+    end
 end
