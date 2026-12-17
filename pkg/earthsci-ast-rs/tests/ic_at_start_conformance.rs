@@ -366,8 +366,10 @@ fn late_provider_problem(
             "equations": eqs
         }}
     });
-    let providers: HashMap<String, Box<dyn DataProvider>> =
-        HashMap::from([("H.q".to_string(), Box::new(LateOnly) as Box<dyn DataProvider>)]);
+    let providers: HashMap<String, Box<dyn DataProvider>> = HashMap::from([(
+        "H.q".to_string(),
+        Box::new(LateOnly) as Box<dyn DataProvider>,
+    )]);
     esm_problem(
         &doc,
         (5.0, 9.0),

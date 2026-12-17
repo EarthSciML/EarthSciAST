@@ -2139,7 +2139,7 @@ fn capture_ic_scope(
     eliminated: &HashSet<String>,
     ops: &Instances,
 ) -> IcScope {
-    let free_names = |e: &Expr| initializer_reads(e, ops);
+    let reads_of = |e: &Expr| initializer_reads(e, ops);
     // The `ic` right-hand sides: the model's own `ic` equations (single-model
     // build) and the flattened system's `field_ics` (coupled build), keyed by
     // their target.
@@ -2147,14 +2147,14 @@ fn capture_ic_scope(
         .equations
         .iter()
         .filter_map(crate::initialization::explicit_form)
-        .map(|(target, rhs)| (target.to_string(), free_names(rhs)))
-        .chain(flat_ics.iter().map(|(t, rhs)| (t.clone(), free_names(rhs))))
+        .map(|(target, rhs)| (target.to_string(), reads_of(rhs)))
+        .chain(flat_ics.iter().map(|(t, rhs)| (t.clone(), reads_of(rhs))))
         .collect();
     let mut ic_reads: HashSet<String> = ics.iter().flat_map(|(_, r)| r.iter().cloned()).collect();
     // The initialization system's triangular steps read the scope too (they
     // read states by name on purpose, so they are not checked for that).
     for eq in model.initialization_equations.iter().flatten() {
-        ic_reads.extend(free_names(&eq.rhs));
+        ic_reads.extend(reads_of(&eq.rhs));
     }
     if ic_reads.is_empty() {
         return IcScope::default();
@@ -2164,7 +2164,7 @@ fn capture_ic_scope(
         .into_iter()
         .filter(|(name, _)| observed.contains(name.as_str()))
         .map(|(name, body)| {
-            let reads = free_names(&body);
+            let reads = reads_of(&body);
             (name, (body, reads))
         })
         .collect();
@@ -2186,7 +2186,7 @@ fn capture_ic_scope(
             _ => continue,
         };
         defs.entry(name).or_insert_with(|| {
-            let reads = free_names(&body);
+            let reads = reads_of(&body);
             (body, reads)
         });
     }

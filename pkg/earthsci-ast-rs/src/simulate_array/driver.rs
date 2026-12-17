@@ -1775,8 +1775,11 @@ impl ArrayCompiled {
             .into_iter()
             .collect();
         while let Some(name) = stack.pop() {
+            if out.contains(&name) {
+                continue;
+            }
             if let Some(def) = self.ic_scope.defs.iter().find(|d| d.name == name) {
-                stack.extend(def.needs.iter().filter(|n| !out.contains(*n)).cloned());
+                stack.extend(def.needs.iter().cloned());
             }
             out.insert(name);
         }
@@ -3941,6 +3944,69 @@ mod fd_jvp_tests {
         let (jv, calls) = apply(&mut jvp, &y, &p, t, &v);
         assert_eq!(calls, 2, "the base is evaluated again");
         assert_eq!(bits(&jv), bits(&uncached(&y, &p, t, &v)));
+    }
+}
+
+#[cfg(all(test, feature = "solve"))]
+mod initializer_reads_tests {
+    use crate::load_string;
+    use crate::simulate_array::ArrayCompiled;
+    use serde_json::json;
+
+    /// An initialization step binds only the fields it reaches: `ic(u)`
+    /// reads the data-fed `F` through the observed `P`, `ic(w)` reads the
+    /// data-fed `G`, and neither binds the other's field.
+    #[test]
+    fn a_step_reads_only_the_fields_it_reaches() {
+        let data = |v: &str| {
+            json!({"type": "parameter", "shape": ["x"], "default": 1.0,
+                   "update": {"kind": "data", "source": "met", "from": {"file_variable": v}}})
+        };
+        let partial = |body| {
+            json!({"op": "faq", "args": [], "output_idx": ["i"], "ranges": {"i": [1, 2]},
+                   "expr": body})
+        };
+        let doc = json!({
+            "esm": "2.6.0", "metadata": {"name": "StepReads"},
+            "index_sets": {"x": {"kind": "interval", "size": 4}},
+            "data_sources": {"met": {"kind": "grid", "source": {"url_template": "file:///m.nc"}}},
+            "models": {"M": {
+                "variables": {
+                    "F": data("F"), "G": data("G"),
+                    "P": {"type": "unknown", "shape": ["x"]},
+                    "u": {"type": "unknown", "shape": ["x"], "default": 0},
+                    "w": {"type": "unknown", "shape": ["x"], "default": 0}
+                },
+                "equations": [
+                    {"lhs": "P", "rhs": {"op": "faq", "args": [], "output_idx": ["i"],
+                        "ranges": {"i": {"from": "x"}},
+                        "expr": {"op": "*", "args": [2, {"op": "index", "args": ["F", "i"]}]}}},
+                    {"lhs": {"op": "ic", "args": ["u"]},
+                     "rhs": partial(json!({"op": "index", "args": ["P", "i"]}))},
+                    {"lhs": {"op": "ic", "args": ["w"]},
+                     "rhs": partial(json!({"op": "index", "args": ["G", "i"]}))},
+                    {"lhs": {"op": "D", "args": ["u"], "wrt": "t"}, "rhs": 0},
+                    {"lhs": {"op": "D", "args": ["w"], "wrt": "t"}, "rhs": 0}
+                ]
+            }}
+        });
+        let file = load_string(&doc.to_string()).expect("loads");
+        let c = ArrayCompiled::from_file(&file).expect("compiles");
+        let named = |n: &str, want: &str| n == want || n.ends_with(&format!(".{want}"));
+        let reads = |target: &str| {
+            let (_, rhs) = c
+                .init_faqs
+                .iter()
+                .find(|(t, _)| named(t, target))
+                .expect("a partial initializer");
+            c.initializer_reads(rhs)
+        };
+        let has =
+            |set: &std::collections::HashSet<String>, want| set.iter().any(|n| named(n, want));
+        let u = reads("u");
+        assert!(has(&u, "P") && has(&u, "F") && !has(&u, "G"), "{u:?}");
+        let w = reads("w");
+        assert!(has(&w, "G") && !has(&w, "F") && !has(&w, "P"), "{w:?}");
     }
 }
 
