@@ -159,6 +159,16 @@ function _de_walk(ctx::_DECtx, fr::_DEFrame, nd::_E._Node)::_DEVal
     return v
 end
 
+# Host comparisons in a Float32 fragment must round their operands just as
+# the emitted comparisons do. Logical combinations of these flags are exact.
+function _de_host_guard32(nd::_E._Node)::Bool
+    nd.kind === _E._NK_OP || return false
+    if haskey(_DE_COMPARE, nd.op)
+        return all(ch -> isempty(ch.children) || _de_integral_subscript(ch), nd.children)
+    end
+    return nd.op in (:and, :or, :not) && all(_de_host_guard32, nd.children)
+end
+
 function _de_walk_node(ctx::_DECtx, fr::_DEFrame, nd::_E._Node)::_DEVal
     folded = _de_try_fold(ctx, nd)
     folded === nothing || return folded
@@ -183,9 +193,13 @@ function _de_walk_node(ctx::_DECtx, fr::_DEFrame, nd::_E._Node)::_DEVal
             cnt === nothing ||
                 return _de_emit_count(ctx, cnt, _de_walk(ctx, fr, cnt.query))
         end
-        _de_is_cgather(nd) && return _de_cgather(
-            ctx, nd, ch -> _de_walk(ctx, fr, ch), x -> _de_cached_term(fr, x)
-        )
+        _de_is_cgather(nd) && return _de_cgather(ctx, fr, nd)
+        if nd.op === :ifelse && length(nd.children) == 3 && _de_static(ctx, nd.children[1])
+            cond, yes, no = nd.children
+            if ctx.precision === Float64 || _de_host_guard32(cond)
+                return _de_walk(ctx, fr, _de_hostval(ctx, cond, ctx.precision) != 0 ? yes : no)
+            end
+        end
         exact = _de_exact_compare(ctx, nd)
         exact === nothing || return exact
         if (nd.op === :^ || nd.op === :pow) && length(nd.children) == 2 &&
@@ -195,6 +209,8 @@ function _de_walk_node(ctx::_DECtx, fr::_DEFrame, nd::_E._Node)::_DEVal
         end
         c = _DEVal[_de_walk(ctx, fr, ch) for ch in nd.children]
         return _de_op(ctx, nd, c)
+    elseif k === _E._NK_LIVE_GATHER
+        return _de_live_gather(ctx, fr, nd)
     elseif k === _E._NK_CALL
         # A template call: a `func.call` of the target's function, or under
         # `calls = :inline` its body with the arguments in place (calls.jl).
@@ -219,7 +235,7 @@ function _de_leaf(ctx::_DECtx, fr::_DEScalarFrame, nd::_E._Node)::_DEVal
         return _de_const(ctx, Float64(_de_counter(ctx, nd.payload::Base.RefValue{Int})))
     elseif k === _E._NK_CONST_GATHER
         # `_de_try_fold` has already taken every host-static read.
-        return _de_cgather(ctx, nd, ch -> _de_walk(ctx, fr, ch), _ -> nothing)
+        return _de_cgather(ctx, fr, nd)
     elseif k === _E._NK_STATE_GATHER
         sg = nd.payload::_E._StateGather
         slot = _E._state_gather_slot(
@@ -231,22 +247,6 @@ function _de_leaf(ctx::_DECtx, fr::_DEScalarFrame, nd::_E._Node)::_DEVal
         # Live forcing, read from the `buffers` ARGUMENT (never from the build's
         # captured host array — see `_de_buffer`).
         return _de_buffer_read(ctx, nd.payload::Vector{Float64}, nd.idx)
-    elseif k === _E._NK_LIVE_GATHER
-        # Contraction counters are concrete during emission. The shared
-        # builder also accepts subscripts that need values from the device.
-        cg = nd.payload::_E._ConstGatherArray
-        off = try
-            _E._const_gather_offset(
-                cg, length(nd.children), d -> _de_index_int(ctx, nd.children[d])
-            )
-        catch err
-            err isa _E.TreeWalkError && err.code == "E_TREEWALK_TRACED_SUBSCRIPT" || rethrow()
-            _de_refuse(
-                ctx, "a read of the forcing array `$(cg.name)` at a computed subscript",
-                "the live forcing subscript must resolve to a host integer during direct emission."
-            )
-        end
-        return _de_buffer_read(ctx, cg.flat, off)
     end
     return _de_refuse(
         ctx, "the scalar-spine node kind $(_de_kindname(k))",
@@ -387,7 +387,7 @@ function _de_leaf(ctx::_DECtx, fr::_DEKernelFrame, nd::_E._Node)::_DEVal
     elseif k === _E._NK_CONST_GATHER
         # A const array a template call passes, read in its inlined body; a
         # host-static read has folded above.
-        return _de_cgather(ctx, nd, ch -> _de_walk(ctx, fr, ch), _ -> nothing)
+        return _de_cgather(ctx, fr, nd)
     elseif k === _E._NK_LOOPVAR
         return _de_const(ctx, Float64(_de_counter(ctx, nd.payload::Base.RefValue{Int})))
     end

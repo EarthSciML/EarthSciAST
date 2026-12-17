@@ -68,7 +68,7 @@ function _struct_sig_token(n::_Node)
         return k
     elseif k === _NK_PARAM
         return (k, n.sym)
-    elseif k === _NK_PARAM_GATHER || k === _NK_CONST_GATHER
+    elseif k === _NK_PARAM_GATHER || k === _NK_CONST_GATHER || k === _NK_LIVE_GATHER
         # Cells reading the SAME captured array (`payload` object) merge into one
         # table read; different arrays ⇒ separate kernels.
         return (k, objectid(n.payload))
@@ -81,15 +81,11 @@ function _struct_sig_token(n::_Node)
     elseif k === _NK_CALL
         # A template call: cells calling the same target merge argument-wise.
         return (k, objectid(n.payload))
-    elseif k === _NK_CONTRACTION_LOOP || k === _NK_LOOPVAR || k === _NK_RAGGED_LOOP ||
-            k === _NK_LIVE_GATHER
+    elseif k === _NK_CONTRACTION_LOOP || k === _NK_LOOPVAR || k === _NK_RAGGED_LOOP
         # A run-time contraction loop or a ragged loop is confined to scalar
         # contexts: a cell holding one is walked by the scalar walker
-        # (`_acc_scalar_only`) and never reaches the array-equation merge. A
-        # live gather merges as an operator node (`_acc_merge_nodes`) but is
-        # never grouped with another cell's. Should a loop arrive, it is keyed by
-        # object identity so distinct loops never share a group, and
-        # `_acc_merge_nodes` then refuses it by name (`_unknown_kind`).
+        # (`_acc_scalar_only`) and never reaches the array-equation merge. Key
+        # any such node by identity so distinct loops never share a group.
         return (:loop, objectid(n))
     end
     return _unknown_kind(n, "the per-cell merge signature")
@@ -105,8 +101,8 @@ end
 #   PARAM_GATHER all-equal → ARR_FIXED (live); varying → ARR_TBL_BOX (live)
 #   CONTRACTION children merged element-wise (the structural id pins the width)
 #   OP        children merged
-#   CONST_GATHER / LIVE_GATHER  children merged, as an operator node with no
-#             operator carrying the gather (same array, by the structural id)
+#   CONST_GATHER  children merged into an operator node carrying the table
+#   LIVE_GATHER   children merged, retaining the live buffer read
 # The ordinal tables use box-local addressing `s1=1, off=1` — the outs runner
 # threads the cell ordinal through `midx[1]`.
 #
@@ -169,13 +165,11 @@ function _acc_merge_nodes_uncached(
             children = ch
         )
     elseif k === _NK_OP || k === _NK_CONST_GATHER || k === _NK_LIVE_GATHER
-        # An operator's children merge element-wise. A table read at a computed
-        # subscript (`_NK_CONST_GATHER`, `_NK_LIVE_GATHER`) is carried on the
-        # access spine as an operator node with no operator holding the
-        # `_ConstGatherArray`, the encoding the direct emitter reads as a table
-        # read (`_de_is_cgather`, ext/reactant_direct/closed.jl).
+        # A const gather's access-spine encoding is an empty operator with the
+        # table payload (`_de_is_cgather`, ext/reactant_direct/closed.jl).
         ch = _merge_children(nodes, len, acc, memo)
-        return _mknode(kind = _NK_OP, op = n1.op, payload = n1.payload, children = ch)
+        kind = k === _NK_CONST_GATHER ? _NK_OP : k
+        return _mknode(; kind, op = n1.op, payload = n1.payload, children = ch)
     elseif k === _NK_CALL
         ch = _merge_children(nodes, len, acc, memo)
         return _mknode(kind = _NK_CALL, op = n1.op, payload = n1.payload, children = ch)

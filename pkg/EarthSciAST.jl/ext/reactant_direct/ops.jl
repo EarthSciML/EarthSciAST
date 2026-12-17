@@ -326,10 +326,8 @@ _de_foldable_op(op::Symbol) = haskey(_DE_OPS, op)
 # in EMITTED OPS: a `Σ_k` whose body is index arithmetic over frozen data folds
 # to `range` host multiply-adds and, after interning, a handful of constants.
 #
-# It is also strictly MORE faithful than emitting the ops would be: the value is
-# computed in Float64 by `_scalar_op`, which the same generator as `_eval_node_op`
-# builds (`_op_ladder`), so a folded subtree agrees with the interpreter bit for
-# bit, where `stablehlo.power` and friends would not.
+# Host folds reuse the interpreter's operator ladder (`_op_ladder`). Fractional
+# gather subscripts use the fragment's working precision before rounding.
 #
 # `_de_static` is memoized per node (structural, so a loop body asked once per
 # `k` pays the walk once); `_de_hostval` is re-evaluated per `k`, because a
@@ -368,7 +366,7 @@ function _de_static_uncached(ctx::_DECtx, nd::_E._Node)::Bool
     return false
 end
 
-function _de_hostval(ctx::_DECtx, nd::_E._Node)::Float64
+function _de_hostval(ctx::_DECtx, nd::_E._Node, ::Type{T} = Float64)::T where {T}
     k = nd.kind
     if k === _E._NK_LITERAL
         return nd.literal
@@ -379,40 +377,48 @@ function _de_hostval(ctx::_DECtx, nd::_E._Node)::Float64
     elseif k === _E._NK_CONST_GATHER
         cg = nd.payload::_E._ConstGatherArray
         off = _E._const_gather_offset(
-            cg, length(nd.children), d -> _de_index_int(ctx, nd.children[d])
+            cg, length(nd.children), d -> _de_host_subscript(ctx, nd.children[d])
         )
-        return Float64(cg.flat[off])
+        return cg.flat[off]
     elseif k === _E._NK_CONTRACTION
-        terms = Float64[_de_hostval(ctx, ch) for ch in nd.children]
-        return _de_host_fold(ctx, nd.op, nd.literal, terms)
+        terms = T[_de_hostval(ctx, ch, T) for ch in nd.children]
+        return _de_host_fold(ctx, nd.op, T(nd.literal), terms)
     elseif k === _E._NK_CONTRACTION_LOOP
         spec = nd.payload::_E._ContractLoop
         body = nd.children[1]
-        terms = Float64[]
+        terms = T[]
         for kk in spec.lo:spec.step:spec.hi
             _de_set_counter!(ctx, spec.ref, kk)
-            push!(terms, _de_hostval(ctx, body))
+            push!(terms, _de_hostval(ctx, body, T))
         end
-        return _de_host_fold(ctx, nd.op, nd.literal, terms)
+        return _de_host_fold(ctx, nd.op, T(nd.literal), terms)
     end
-    # `_NK_OP`: the host ladder, generated as the interpreter's (`_op_ladder`),
-    # so a folded subtree is bit-identical to what `f!` computes for it.
-    c = Any[_de_hostval(ctx, ch) for ch in nd.children]
-    return _de_host_op(ctx, nd.op, c)
+    # Keep guarded gathers lazy when resolving a host subscript.
+    if nd.op === :ifelse
+        branch = _de_hostval(ctx, nd.children[1], T) != 0 ? 2 : 3
+        return _de_hostval(ctx, nd.children[branch], T)
+    elseif nd.op === :and
+        return all(ch -> _de_hostval(ctx, ch, T) != 0, nd.children)
+    elseif nd.op === :or
+        return any(ch -> _de_hostval(ctx, ch, T) != 0, nd.children)
+    end
+    c = Any[_de_hostval(ctx, ch, T) for ch in nd.children]
+    return _de_host_op(ctx, nd.op, c, T)
 end
 
 # The host twins of `_de_fold_terms` and `_de_chain`. Under `tree_fold` they
 # group as `_de_balanced_fold` does, so a subtree folded on the host and the
 # same subtree emitted (where another target cannot fold it) round alike.
-function _de_host_fold(ctx::_DECtx, op::Symbol, zbar::Float64, terms::Vector{Float64})::Float64
+function _de_host_fold(ctx::_DECtx, op::Symbol, zbar::T, terms::Vector{T})::T where {T}
     f = _de_semiring_jl(ctx, op)
     ctx.tree_fold && return _de_host_balanced(f, [zbar; terms], 1, length(terms) + 1)
     return foldl(f, terms; init = zbar)
 end
 
-function _de_host_op(ctx::_DECtx, op::Symbol, c::Vector{Any})::Float64
+function _de_host_op(ctx::_DECtx, op::Symbol, c::Vector{Any}, ::Type{T} = Float64)::T where {T}
     if ctx.tree_fold && length(c) > 2 && op in (:+, :*, :max, :min)
-        return _de_host_balanced((a, b) -> _E._scalar_op(op, Any[a, b]), c, 1, length(c))
+        # `_scalar_op` returns Float64, so restore T before the next operation.
+        return _de_host_balanced((a, b) -> T(_E._scalar_op(op, Any[a, b])), c, 1, length(c))
     end
     return _E._scalar_op(op, c)
 end

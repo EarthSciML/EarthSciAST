@@ -910,6 +910,8 @@ function _cg_emit(ctx::_CGFunction, kc::_CGKernCtx, nd::_Node)
         return _cg_emit_call(ctx, kc, nd)
     elseif k === _NK_OP
         return _cg_emit_op(ctx, kc, nd)
+    elseif k === _NK_LIVE_GATHER
+        return _cg_const_gather(ctx, kc, nd)
     end
     return _decline(:unknown_kind, string(k))
 end

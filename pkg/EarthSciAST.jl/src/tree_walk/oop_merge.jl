@@ -635,7 +635,7 @@ function _oop_x_sig(
     elseif k === _NK_CACHED                    # foreign scratch survived resolve
         why[] = :foreign_cached
         r = hash(:Cf, UInt(0x44dd))
-    elseif k === _NK_OP || k === _NK_CONTRACTION || k === _NK_CALL
+    elseif k === _NK_OP || k === _NK_CONTRACTION || k === _NK_CALL || k === _NK_LIVE_GATHER
         pl = n.payload
         paytok = if pl === nothing
             0x00
@@ -644,7 +644,7 @@ function _oop_x_sig(
         end
         r = hash(
             (
-                k === _NK_OP ? :O : k === _NK_CALL ? :F : :K, n.op, paytok,
+                k, n.op, paytok,
                 k === _NK_CONTRACTION ? reinterpret(UInt64, n.literal) : UInt64(0),
                 length(n.children),
             ), UInt(0x8811)
@@ -795,7 +795,7 @@ function _oop_x_merge_group(kernels, plans, js::Vector{Int})
                 all(i -> nodes[i].kind === k && nodes[i].sym === r.sym, 1:m) ||
                     error("round-2: param/time mismatch in a class")
                 _Node(k, r.op, r.literal, r.idx, r.sym, r.payload, _Node[])
-            elseif k === _NK_OP || k === _NK_CONTRACTION || k === _NK_CALL
+            elseif k === _NK_OP || k === _NK_CONTRACTION || k === _NK_CALL || k === _NK_LIVE_GATHER
                 nch = length(r.children)
                 all(
                     i -> nodes[i].kind === k && nodes[i].op === r.op &&
