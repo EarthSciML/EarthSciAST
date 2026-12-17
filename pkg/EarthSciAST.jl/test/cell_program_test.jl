@@ -548,6 +548,56 @@ _cp_model(index_sets, variables, equations) = Dict{String, Any}(
         _cp_check_levels(doc)
     end
 
+    # A template reads an array passed whole at the lane's row, inside a
+    # reduction whose `args` name its operand (as EqWeFiC's
+    # `bracket_index_in_row` reads a cell's section volumes): the operand
+    # names carry no meaning, so the lane reads the row at its cell.
+    @testset "a template reads a whole array at the lane's row" begin
+        count = Dict(
+            "op" => "faq", "args" => Any["axis"], "output_idx" => Any[],
+            "ranges" => Dict("j" => Any[1, "n"]), "reduce" => "+",
+            "expr" => Dict(
+                "op" => "ifelse", "args" => Any[
+                    Dict("op" => "<=", "args" => Any[_cp_ix("axis", "row", "j"), "y"]), 1, 0,
+                ]
+            )
+        )
+        doc = _cp_model(
+            ["lev" => _CP_NLEV, "bin" => _CP_NBIN],
+            Dict(
+                "x" => Dict("type" => "unknown", "shape" => ["lev", "bin"], "default" => 1.0),
+                "w" => Dict("type" => "parameter", "shape" => ["lev", "bin"], "default" => 0.5),
+                "v" => Dict("type" => "unknown", "shape" => ["lev", "bin"]),
+                "kk" => Dict("type" => "unknown", "shape" => ["lev", "bin"]),
+            ),
+            Any[
+                Dict(
+                    "lhs" => "v", "rhs" => _cp_faq(
+                        ["k", "b"], from("k" => "lev", "b" => "bin"),
+                        Dict("op" => "*", "args" => Any[_cp_ix("w", "k", "b"), _cp_ix("x", "k", "b")])
+                    )
+                ),
+                Dict(
+                    "lhs" => "kk", "rhs" => _cp_faq(
+                        ["l", "i"], from("l" => "lev", "i" => "bin"),
+                        Dict(
+                            "op" => "apply_operator", "args" => Any[], "name" => "count",
+                            "bindings" => Dict("axis" => "v", "row" => "l", "y" => _cp_ix("x", "l", "i"), "n" => _CP_NBIN)
+                        )
+                    )
+                ),
+                _cp_deq(
+                    "x", ["k", "b"], from("k" => "lev", "b" => "bin"),
+                    Dict("op" => "-", "args" => Any[_cp_ix("kk", "k", "b")])
+                ),
+            ]
+        )
+        doc["models"]["M"]["operators"] = Dict(
+            "count" => Dict("params" => Any["axis", "row", "y", "n"], "body" => count)
+        )
+        _cp_check_levels(doc)
+    end
+
     # An array `faq` read at an integer literal along an axis that is no lane
     # set (an elementwise observed the build inlines, read at one element) is
     # its body at that element.

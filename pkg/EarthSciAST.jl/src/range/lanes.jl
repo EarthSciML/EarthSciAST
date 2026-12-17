@@ -507,10 +507,18 @@ function _lane_rewrite(spec::_LaneSpec, ctx, e::ASTExpr, sc::_LaneScope, rule::S
             ranges[String(k)] = r
         end
         body = _LaneScope(sc.lanevars, sc.first, columns, ranges)
-        return _map_children_scoped(
+        # An `args` list of operand names (esm-spec §4.3.1) carries no
+        # meaning of its own (`_lane_faq_fields_ok`): it is kept as written,
+        # not read as a whole-array reference. A template's operand passed
+        # whole (`bracket_index_in_row`'s `axis`) is read by the body at the
+        # lane's cell.
+        names = !isempty(o.args) && all(a -> a isa VarExpr, o.args)
+        r = _map_children_scoped(
             x -> _lane_rewrite(spec, ctx, x, sc, rule),
-            x -> _lane_rewrite(spec, ctx, x, body, rule), o, (:args, :ranges)
+            x -> _lane_rewrite(spec, ctx, x, body, rule),
+            names ? reconstruct(o; args = ASTExpr[]) : o, (:args, :ranges)
         )
+        return names ? reconstruct(r; args = o.args) : r
     end
     return map_children(x -> _lane_rewrite(spec, ctx, x, sc, rule), o)
 end

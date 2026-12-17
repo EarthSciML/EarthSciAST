@@ -1495,3 +1495,43 @@ fn an_array_faq_read_at_a_fixed_element() {
     );
     check_level_cells(&doc);
 }
+
+/// A template reads an array passed whole at the lane's row, inside a
+/// reduction whose `args` name its operand (as EqWeFiC's
+/// `bracket_index_in_row` reads a cell's section volumes). Julia's
+/// cell_program_test.jl runs the same document.
+#[test]
+fn a_template_reads_a_whole_array_at_the_lanes_row() {
+    let count = json!({"op": "faq", "args": ["axis"], "output_idx": [],
+    "ranges": {"j": [1, "n"]}, "reduce": "+",
+    "expr": {"op": "ifelse", "args": [
+        {"op": "<=", "args": [ix("axis", &["row", "j"]), "y"]}, 1, 0
+    ]}});
+    let kb = json!({"k": {"from": "lev"}, "b": {"from": "bin"}});
+    let doc = json!({
+        "esm": "2.6.0",
+        "metadata": {"name": "cell_program_levels"},
+        "index_sets": {
+            "lev": {"kind": "interval", "size": NLEV},
+            "bin": {"kind": "interval", "size": NBIN}
+        },
+        "models": {"M": {
+            "operators": {"count": {"params": ["axis", "row", "y", "n"], "body": count}},
+            "variables": {
+                "x": {"type": "unknown", "shape": ["lev", "bin"], "default": 1.0},
+                "w": {"type": "parameter", "shape": ["lev", "bin"], "default": 0.5},
+                "v": {"type": "unknown", "shape": ["lev", "bin"]},
+                "kk": {"type": "unknown", "shape": ["lev", "bin"]}
+            },
+            "equations": [
+                {"lhs": "v", "rhs": faq(&["k", "b"], kb.clone(),
+                    json!({"op": "*", "args": [ix("w", &["k", "b"]), ix("x", &["k", "b"])]}))},
+                {"lhs": "kk", "rhs": faq(&["l", "i"], json!({"l": {"from": "lev"}, "i": {"from": "bin"}}),
+                    json!({"op": "apply_operator", "args": [], "name": "count",
+                        "bindings": {"axis": "v", "row": "l", "y": ix("x", &["l", "i"]), "n": NBIN}}))},
+                deq("x", &["k", "b"], kb, json!({"op": "-", "args": [ix("kk", &["k", "b"])]}))
+            ]
+        }}
+    });
+    check_level_cells(&doc);
+}
