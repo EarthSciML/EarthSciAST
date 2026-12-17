@@ -154,15 +154,24 @@ else
             using Test
             module ConcurrentBuildChecks end
             module CadenceRefreshChecks end
+            module ThreadedAllocationChecks end
             @testset "two-thread build checks" begin
                 Base.include(ConcurrentBuildChecks, ARGS[1])
                 unset = [k => nothing for k in keys(ENV) if startswith(k, "ESS_")]
                 withenv(unset..., "ESS_CR_CHILD" => "1", "ESS_THREADS_MIN_WORK" => "8") do
                     Base.include(CadenceRefreshChecks, ARGS[2])
                 end
+                if VERSION >= v"1.12"
+                    withenv(unset..., "ESS_TWALLOC_CHILD" => "1") do
+                        Base.include(ThreadedAllocationChecks, ARGS[3])
+                    end
+                end
             end
             """
-            ["-e", child, @__FILE__, joinpath(@__DIR__, "cadence_refresh_test.jl")]
+            [
+                "-e", child, @__FILE__, joinpath(@__DIR__, "cadence_refresh_test.jl"),
+                joinpath(@__DIR__, "tree_walk_allocation_test.jl"),
+            ]
         else
             [@__FILE__]
         end
