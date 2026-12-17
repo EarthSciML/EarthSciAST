@@ -462,6 +462,75 @@ fn initial_state_samples_only_the_providers_an_ic_reads() {
     assert_eq!(asks["H.q"].get(), q, "no ic reads q");
 }
 
+#[test]
+fn stripped_initialization_leaves_provider_reads_to_the_caller() {
+    use earthsci_ast::{StripSet, stripped};
+    use serde_json::json;
+
+    struct LaterRecord;
+    impl DataProvider for LaterRecord {
+        fn sample(&mut self) -> Result<ArrayD<f64>, ProviderError> {
+            Ok(ndarray::arr0(8.0).into_dyn())
+        }
+        fn refresh(&mut self, t: f64) -> Result<Option<ArrayD<f64>>, ProviderError> {
+            if t < 8.0 {
+                return Err(ProviderError::new("the earlier record is unreadable"));
+            }
+            self.sample().map(Some)
+        }
+        fn refresh_times(&self) -> Vec<f64> {
+            vec![5.0, 8.0]
+        }
+    }
+
+    let mut doc = json!({
+        "esm": "2.6.0", "metadata": {"name": "StrippedInitialization"},
+        "data_sources": {"met": {"kind": "grid", "source": {"url_template": "file:///met.nc"}}},
+        "models": {"M": {
+            "variables": {
+                "x": {"type": "unknown", "default": 2},
+                "y": {"type": "unknown", "default": 3},
+                "rate": {"type": "unknown"},
+                "q": {"type": "parameter", "default": 0, "update": {
+                    "kind": "data", "source": "met", "from": {"file_variable": "q"}
+                }}
+            },
+            "equations": [
+                {"lhs": {"op": "D", "args": ["x"], "wrt": "t"}, "rhs": "q"},
+                {"lhs": {"op": "D", "args": ["y"], "wrt": "t"}, "rhs": 0},
+                {"lhs": "rate", "rhs": "q"},
+                {"lhs": {"op": "ic", "args": ["x"]},
+                 "rhs": {"op": "+", "args": [{"op": "ic", "args": ["y"]}, "rate"]}},
+                {"lhs": {"op": "ic", "args": ["y"]},
+                 "rhs": {"op": "-", "args": [10, {"op": "ic", "args": ["x"]}]}}
+            ]
+        }}
+    });
+    let build = |doc: &Value| {
+        esm_problem(
+            doc,
+            (5.0, 9.0),
+            ProblemOptions {
+                strip: StripSet::INITIALIZATION,
+                providers: [("M.q".into(), Box::new(LaterRecord) as Box<dyn DataProvider>)].into(),
+                sample_time: Some(8.0),
+                ..Default::default()
+            },
+        )
+    };
+    let prob = build(&doc).expect("the caller owns the equations that need q at startup");
+    let init = stripped(&prob).initialization();
+    assert_eq!(init.x0, [Some(2.0), Some(3.0)]);
+    assert_eq!(init.residuals.len(), 2);
+
+    doc["models"]["M"]["equations"][4]["rhs"] = json!(3);
+    let err = build(&doc).expect_err("the selected step reads q through rate");
+    assert!(
+        err.to_string().contains("the earlier record is unreadable"),
+        "{err}"
+    );
+}
+
 /// An unknown an algebraic `faq` equation defines (no `D`) is an observed
 /// (esm-spec §6.3.1): an `ic` reading it is evaluated, not refused.
 #[test]
