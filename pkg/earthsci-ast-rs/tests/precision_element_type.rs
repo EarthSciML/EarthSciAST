@@ -646,35 +646,69 @@ fn explicit_initial_conditions_use_materialized_output_bounds() {
     assert_eq!(initial_state(&prob).unwrap(), [30.0, 40.0, 0.0, 0.0]);
 }
 
-#[test]
-fn partial_initial_conditions_cannot_read_state_in_the_direct_array_solver() {
-    use earthsci_ast::{load_string, simulate_array::ArrayCompiled};
+/// The derived-gather document with `total` over `cells` initialized on the
+/// `members` cells by `cell` (an expression of the output index `i`), and a
+/// second state `v` it may name.
+fn partial_ic_doc(cell: serde_json::Value) -> serde_json::Value {
     use serde_json::json;
     let mut doc = derived_gather_doc();
     let model = &mut doc["models"]["M"];
     model["variables"]["total"] = json!({"type": "unknown", "shape": ["cells"], "default": 0});
     model["variables"]["v"] = json!({"type": "unknown", "shape": ["cells"], "default": 1});
+    model["operators"]["seven"] = json!({"params": ["unused"], "body": 7});
     model["equations"][1] = json!({
         "lhs": {"op": "ic", "args": ["total"]},
         "rhs": {"op": "faq", "args": [], "output_idx": ["i"], "ranges": {"i": {"from": "members"}},
-                "expr": {"op": "index", "args": ["v", "i"]}}
+                "expr": cell}
     });
     model["equations"].as_array_mut().unwrap().extend([
         json!({"lhs": {"op": "D", "args": ["total"], "wrt": "t"}, "rhs": 0}),
         json!({"lhs": {"op": "D", "args": ["v"], "wrt": "t"}, "rhs": 0}),
     ]);
+    doc
+}
 
+fn solve_direct(
+    doc: &serde_json::Value,
+) -> Result<earthsci_ast::Solution, earthsci_ast::SimulateError> {
+    use earthsci_ast::{load_string, simulate_array::ArrayCompiled};
     let file = load_string(&doc.to_string()).unwrap();
-    let compiled = ArrayCompiled::from_file(&file).unwrap();
-    let err = compiled
-        .solve(
-            (0.0, 0.0),
-            &Default::default(),
-            &Default::default(),
-            &SolveOptions::default(),
-        )
-        .expect_err("a partial initial condition cannot read a state");
+    ArrayCompiled::from_file(&file).unwrap().solve(
+        (0.0, 0.0),
+        &Default::default(),
+        &Default::default(),
+        &SolveOptions::default(),
+    )
+}
+
+#[test]
+fn partial_initial_conditions_cannot_read_state_in_the_direct_array_solver() {
+    use serde_json::json;
+    let doc = partial_ic_doc(json!({"op": "index", "args": ["v", "i"]}));
+    let err = solve_direct(&doc).expect_err("a partial initial condition cannot read a state");
     assert_eq!(err.code(), Some("ic_reads_state"), "{err}");
+}
+
+/// A state named only in a binding the operator's body never reads is no read
+/// of it: the call is `7`.
+#[test]
+fn partial_initial_conditions_may_bind_a_state_to_an_unread_operator_parameter() {
+    use earthsci_ast::initial_state;
+    use serde_json::json;
+    let doc = partial_ic_doc(json!({
+        "op": "apply_operator", "args": [], "name": "seven",
+        "bindings": {"unused": {"op": "index", "args": ["v", "i"]}}
+    }));
+    solve_direct(&doc).expect("the call reads no state");
+    let prob = build_derived_gather(&doc).expect("the call reads no state");
+    let names = prob.state_variable_names();
+    let total: Vec<f64> = names
+        .iter()
+        .zip(initial_state(&prob).unwrap())
+        .filter(|(n, _)| n.starts_with("M.total"))
+        .map(|(_, x)| x)
+        .collect();
+    assert_eq!(total, [7.0, 7.0, 0.0, 0.0]);
 }
 
 #[test]

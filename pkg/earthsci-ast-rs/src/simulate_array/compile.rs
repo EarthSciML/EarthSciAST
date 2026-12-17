@@ -1044,6 +1044,7 @@ impl ArrayCompiled {
             &forcing_decls,
             &slots.var_shapes,
             &eliminated,
+            &ops,
         );
 
         // Every variable's index-set axes as the build has them, which both
@@ -2040,9 +2041,6 @@ pub(super) struct IcScope {
     /// in dependency order: one forward pass evaluates each after everything
     /// it reads.
     pub(super) defs: Vec<IcScopeDef>,
-    /// The scope definitions an `ic` right-hand side names directly — where
-    /// the cone a provider-served field may cut short starts.
-    pub(super) roots: Vec<String>,
     /// The observeds in that cone left out of the scope at compile time, with
     /// the reason, for the diagnostic of an `ic` that reads one.
     pub(super) excluded: Vec<(String, String)>,
@@ -2128,6 +2126,10 @@ impl<'a> StateTaint<'a> {
 /// Captured HERE, before stage (6) MOVES each observed's body out of the model,
 /// and evaluated lazily by [`ArrayCompiled::resolve_field_ics`] — only when the
 /// document actually has a field `ic` to fold.
+///
+/// What each expression reads is what evaluating it reads
+/// ([`initializer_reads`]): an operator call's binding only where the
+/// operator's body reads it, as the evaluators do.
 fn capture_ic_scope(
     model: &Model,
     flat_ics: &[(String, Expr)],
@@ -2135,7 +2137,9 @@ fn capture_ic_scope(
     forcing_names: &IndexMap<String, Option<Vec<usize>>>,
     state_names: &IndexMap<String, VarShape>,
     eliminated: &HashSet<String>,
+    ops: &Instances,
 ) -> IcScope {
+    let free_names = |e: &Expr| initializer_reads(e, ops);
     // The `ic` right-hand sides: the model's own `ic` equations (single-model
     // build) and the flattened system's `field_ics` (coupled build), keyed by
     // their target.
@@ -2312,10 +2316,19 @@ fn capture_ic_scope(
     excluded.sort();
     IcScope {
         defs,
-        roots,
         excluded,
         state_reads,
     }
+}
+
+/// Every name evaluating the initializer or scope definition `expr` reads,
+/// by an expression or by a join clause: an operator call's bindings only
+/// where the operator's body reads them, and the names that body reads free
+/// ([`crate::dependency::Reads::of_resolved`], the analysis the observed
+/// cadence and the join checks use).
+pub(super) fn initializer_reads(expr: &Expr, ops: &Instances) -> HashSet<String> {
+    let reads = crate::dependency::Reads::of_resolved(expr, ops);
+    reads.names.into_iter().chain(reads.join_names).collect()
 }
 
 /// Lower every SHAPED parameter whose value the document itself supplies —
