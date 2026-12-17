@@ -1,0 +1,918 @@
+//! The tape census: a read-only count of the work one call of a tape
+//! program does, taken from its instruction stream.
+//!
+//! Nothing here runs a program or changes one. The census reads the
+//! instructions of the section a call runs (the CONTINUOUS section's
+//! right-hand-side part, [`TapeProgram::n_rhs`] instructions after the CONST
+//! and SEGMENT sections, which a call re-runs only when the parameters or
+//! the forcing set change) and counts, per call:
+//!
+//! - the instructions dispatched, by kind (a recurrence sweep's body once
+//!   per cell of the sweep, a called function's instructions once per call),
+//!   and the micro-operations of fused groups and lane instructions, by kind,
+//!   once per dispatch of their group;
+//! - the element operations: one per element an arithmetic kernel computes
+//!   (a binary or unary kernel, a negation, a select, one step of a fold or
+//!   a scan, two for a merged pair of binary kernels), by operation, and
+//!   separately the elements data-movement instructions write (gathers,
+//!   copies, fills, the writes of the derivative);
+//! - how many of those element operations are calls of `pow`, `exp` and
+//!   `log` (`log` counts natural and base-10 logarithms);
+//! - the element operations that sit under a select (`ifelse` over arrays):
+//!   both operands of a select are computed for every element, and one of
+//!   them is discarded there. An operation belongs to the branch of a select
+//!   when every path from it to the call's outputs passes through that
+//!   operand of that select (its exclusive cone, which nests as the selects
+//!   do). Which branch an element discards depends on the values, which the
+//!   census does not read, so it reports two bounds: `discarded_min` takes,
+//!   at every select, the branch whose discarded side is smallest, and
+//!   `discarded_max` the largest, including potentially discarded work
+//!   shared across regions. The work an element discards at the
+//!   values of a call lies between the two when each branch's cone is
+//!   computed element by element alongside the select (a cone that reaches
+//!   through a reduction or a gather is counted whole on its side).
+//!
+//! A scalar `ifelse` the tape lowers to a jump ([`Instr::JmpIfZero`]) runs
+//! only its taken branch: the census counts both branches' instructions, and
+//! reports the element operations inside jump regions as `behind_jumps`, so
+//! the reader can tell how much of the count may not run.
+
+use super::super::{BinCode, UnCode};
+use super::ir::*;
+use smallvec::SmallVec;
+use std::collections::BTreeMap;
+
+/// The work one call of a compiled program does, counted from its
+/// instruction stream (see the module documentation of
+/// `simulate_array::tape::census`). All counts are per call.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TapeCensus {
+    /// Instructions dispatched, in all.
+    pub dispatches: u64,
+    /// Instructions dispatched, by kind.
+    pub instructions: BTreeMap<String, u64>,
+    /// Micro-operations of fused groups and lane instructions, by kind,
+    /// counted once per dispatch of their group (not per element).
+    pub micro_ops: BTreeMap<String, u64>,
+    /// Element operations of arithmetic, by operation.
+    pub operations: BTreeMap<String, u64>,
+    /// Element operations of arithmetic, in all.
+    pub arithmetic: u64,
+    /// Elements written by data-movement instructions (gathers, copies,
+    /// fills, loads of inputs, writes of the derivative).
+    pub moves: u64,
+    /// Element calls of `pow`.
+    pub pow: u64,
+    /// Element calls of `exp`.
+    pub exp: u64,
+    /// Element calls of `log` (natural or base 10).
+    pub log: u64,
+    /// Element selects.
+    pub selects: u64,
+    /// Element operations of arithmetic in some branch of a select.
+    pub under_select: u64,
+    /// Element operations of arithmetic discarded by the selects, at the
+    /// smallest choice of branches.
+    pub discarded_min: u64,
+    /// An upper bound including shared work that may be discarded.
+    pub discarded_max: u64,
+    /// Element operations of arithmetic whose result reaches no output of
+    /// the call.
+    pub unused: u64,
+    /// Scalar jumps dispatched ([`Instr::JmpIfZero`]).
+    pub jumps: u64,
+    /// Element operations of arithmetic inside jump regions, both branches.
+    pub behind_jumps: u64,
+    /// Whether a long Count window's order, and thus its cost, is known
+    /// only at runtime. Its query comparisons are counted at the scan cost.
+    pub value_dependent_count: bool,
+    /// Setup arithmetic, including called function sections primed once per
+    /// context. Excluded from the steady-state counts above.
+    pub primed_arithmetic: u64,
+}
+
+impl TapeCensus {
+    /// Adds `k` times `other` to this census.
+    pub fn add_scaled(&mut self, other: &TapeCensus, k: u64) {
+        fn add_map(a: &mut BTreeMap<String, u64>, b: &BTreeMap<String, u64>, k: u64) {
+            for (name, n) in b {
+                *a.entry(name.clone()).or_insert(0) += n * k;
+            }
+        }
+        self.dispatches += other.dispatches * k;
+        add_map(&mut self.instructions, &other.instructions, k);
+        add_map(&mut self.micro_ops, &other.micro_ops, k);
+        add_map(&mut self.operations, &other.operations, k);
+        self.arithmetic += other.arithmetic * k;
+        self.moves += other.moves * k;
+        self.pow += other.pow * k;
+        self.exp += other.exp * k;
+        self.log += other.log * k;
+        self.selects += other.selects * k;
+        self.under_select += other.under_select * k;
+        self.discarded_min += other.discarded_min * k;
+        self.discarded_max += other.discarded_max * k;
+        self.unused += other.unused * k;
+        self.jumps += other.jumps * k;
+        self.behind_jumps += other.behind_jumps * k;
+        self.value_dependent_count |= k != 0 && other.value_dependent_count;
+        self.primed_arithmetic += other.primed_arithmetic * k;
+    }
+}
+
+/// Which operand of its user a value is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Side {
+    /// Any operand but a select's branches (a select's condition included).
+    Plain,
+    /// The operand a select takes where its condition is true.
+    True,
+    /// The operand a select takes where its condition is false.
+    False,
+}
+
+/// One node of the data-flow graph of a call: an instruction, or a
+/// micro-operation of a fused group or a lane instruction.
+#[derive(Default)]
+struct Node {
+    /// Element operations of arithmetic it computes.
+    arithmetic: u64,
+    /// The bounds of what a called function discards inside itself.
+    inner_min: u64,
+    inner_max: u64,
+    /// Whether it is an output of the call (a write of the derivative, an
+    /// export, a fault check, a jump's condition).
+    sink: bool,
+    /// Whether it is a select (whose branch operands open two regions).
+    select: bool,
+}
+
+/// The data-flow graph of one call, in program order.
+#[derive(Default)]
+struct Graph {
+    nodes: Vec<Node>,
+    /// Per node, its users and which of their operands it is.
+    uses: Vec<Vec<(u32, Side)>>,
+}
+
+impl Graph {
+    fn node(&mut self, n: Node) -> u32 {
+        self.nodes.push(n);
+        self.uses.push(Vec::new());
+        (self.nodes.len() - 1) as u32
+    }
+
+    fn read(&mut self, producers: &[u32], user: u32, side: Side) {
+        for &p in producers {
+            self.uses[p as usize].push((user, side));
+        }
+    }
+
+    /// The bounds of the discarded work and the work under any select:
+    /// `(discarded_min, discarded_max, under_select, unused)`.
+    fn discarded(&self) -> (u64, u64, u64, u64) {
+        const DEAD: u32 = u32::MAX;
+        // Regions: 0 is the root (work with no exclusive branch); every other is
+        // one branch of one select, inside the region of the select itself.
+        let mut parent: Vec<u32> = vec![0];
+        let mut depth: Vec<u32> = vec![0];
+        let n = self.nodes.len();
+        let mut region = vec![DEAD; n];
+        let mut needed_in_region = vec![false; n];
+        let mut branches = vec![(0u32, 0u32); n];
+        let lca = |mut a: u32, mut b: u32, parent: &[u32], depth: &[u32]| {
+            while depth[a as usize] > depth[b as usize] {
+                a = parent[a as usize];
+            }
+            while depth[b as usize] > depth[a as usize] {
+                b = parent[b as usize];
+            }
+            while a != b {
+                a = parent[a as usize];
+                b = parent[b as usize];
+            }
+            a
+        };
+        for x in (0..n).rev() {
+            let mut r = if self.nodes[x].sink { 0 } else { DEAD };
+            for &(user, side) in &self.uses[x] {
+                let ru = region[user as usize];
+                if ru == DEAD {
+                    continue;
+                }
+                let re = match side {
+                    Side::Plain => ru,
+                    Side::True => branches[user as usize].0,
+                    Side::False => branches[user as usize].1,
+                };
+                r = if r == DEAD {
+                    re
+                } else {
+                    lca(r, re, &parent, &depth)
+                };
+            }
+            region[x] = r;
+            // A plain use in the same region, or the select operand that
+            // opened this region, can make this value necessary here.
+            needed_in_region[x] = self.nodes[x].sink
+                || self.uses[x].iter().any(|&(user, side)| {
+                    let user = user as usize;
+                    needed_in_region[user]
+                        && r == match side {
+                            Side::Plain => region[user],
+                            Side::True => branches[user].0,
+                            Side::False => branches[user].1,
+                        }
+                });
+            if r != DEAD && self.nodes[x].select {
+                let d = depth[r as usize] + 1;
+                parent.push(r);
+                depth.push(d);
+                parent.push(r);
+                depth.push(d);
+                let a = (parent.len() - 2) as u32;
+                branches[x] = (a, a + 1);
+            }
+        }
+        let n_regions = parent.len();
+        // Each region's work, its own and its subregions' (a subregion is
+        // made after its parent, so has a larger number).
+        let mut weight = vec![0u64; n_regions];
+        let mut inner = vec![(0u64, 0u64); n_regions];
+        let mut unused = 0u64;
+        for x in 0..n {
+            let r = region[x];
+            if r == DEAD {
+                unused += self.nodes[x].arithmetic;
+                continue;
+            }
+            weight[r as usize] += self.nodes[x].arithmetic;
+            inner[r as usize].0 += self.nodes[x].inner_min;
+            inner[r as usize].1 += self.nodes[x].inner_max;
+            // Shared work is charged in its common region. It may all be
+            // discarded there when it has no use guaranteed by that region.
+            if !needed_in_region[x] {
+                inner[r as usize].1 += self.nodes[x].arithmetic - self.nodes[x].inner_max;
+            }
+        }
+        for r in (1..n_regions).rev() {
+            let p = parent[r] as usize;
+            weight[p] += weight[r];
+        }
+        let under_select = weight[0]
+            - self
+                .nodes
+                .iter()
+                .zip(&region)
+                .filter(|(_, r)| **r == 0)
+                .map(|(nd, _)| nd.arithmetic)
+                .sum::<u64>();
+        // The selects directly in each region.
+        let mut selects_in: Vec<Vec<u32>> = vec![Vec::new(); n_regions];
+        for x in 0..n {
+            if region[x] != DEAD && self.nodes[x].select {
+                selects_in[region[x] as usize].push(x as u32);
+            }
+        }
+        // Bottom up: what a region discards when it runs, at the smallest
+        // and the largest choice of branches.
+        let mut low = vec![0u64; n_regions];
+        let mut high = vec![0u64; n_regions];
+        for r in (0..n_regions).rev() {
+            let (mut lo, mut hi) = inner[r];
+            for &s in &selects_in[r] {
+                let (a, b) = branches[s as usize];
+                let (a, b) = (a as usize, b as usize);
+                // Taking the true branch discards the false one whole.
+                let take_a = (weight[b] + low[a], weight[b] + high[a]);
+                let take_b = (weight[a] + low[b], weight[a] + high[b]);
+                lo += take_a.0.min(take_b.0);
+                hi += take_a.1.max(take_b.1);
+            }
+            low[r] = lo;
+            high[r] = hi;
+        }
+        (low[0], high[0], under_select, unused)
+    }
+}
+
+fn bin_name(op: BinCode) -> String {
+    format!("{op:?}")
+}
+
+fn un_name(op: UnCode) -> String {
+    format!("{op:?}")
+}
+
+/// The census of one call of `prog`: the instructions of its
+/// right-hand-side part, with priming accounted for separately.
+pub(crate) fn census(prog: &TapeProgram) -> TapeCensus {
+    let mut c = Counter {
+        prog,
+        census: TapeCensus::default(),
+        graph: Graph::default(),
+        def: vec![None; prog.tables.slots.len()],
+        functions: Default::default(),
+    };
+    let prime_end = (prog.n_const + prog.n_segment) as usize;
+    let end = (prime_end + prog.n_rhs as usize).min(prog.instrs.len());
+    if prime_end != 0 {
+        c.walk(0..prime_end, 1, 0);
+        let primed = std::mem::take(&mut c.census);
+        c.census.primed_arithmetic = primed.arithmetic + primed.primed_arithmetic;
+        c.graph = Graph::default();
+        c.def.fill(None);
+    }
+    c.walk(prime_end..end, 1, 0);
+    let (lo, hi, under, unused) = c.graph.discarded();
+    c.census.discarded_min = lo;
+    c.census.discarded_max = hi;
+    c.census.under_select = under;
+    c.census.unused = unused;
+    c.census
+}
+
+struct Counter<'a> {
+    prog: &'a TapeProgram,
+    census: TapeCensus,
+    graph: Graph,
+    /// Per slot, the nodes whose values it holds now.
+    def: Vec<Option<SmallVec<[u32; 1]>>>,
+    /// The census of each called function, by its index.
+    functions: std::collections::HashMap<u32, TapeCensus>,
+}
+
+impl Counter<'_> {
+    fn slot(&self, s: SlotId) -> SmallVec<[u32; 1]> {
+        self.def
+            .get(s as usize)
+            .and_then(|d| d.clone())
+            .unwrap_or_default()
+    }
+
+    fn operand(&self, o: &Operand) -> SmallVec<[u32; 1]> {
+        match o {
+            Operand::Slot(s) => self.slot(*s),
+            _ => SmallVec::new(),
+        }
+    }
+
+    fn src(&self, s: &SrcRef) -> SmallVec<[u32; 1]> {
+        match s {
+            SrcRef::Slot(s) => self.slot(*s),
+            SrcRef::State(_) => SmallVec::new(),
+        }
+    }
+
+    fn elems(&self, s: SlotId) -> u64 {
+        self.prog
+            .tables
+            .slots
+            .get(s as usize)
+            .map_or(1, |d| d.elems() as u64)
+    }
+
+    fn define(&mut self, s: SlotId, node: u32) {
+        if let Some(d) = self.def.get_mut(s as usize) {
+            *d = Some(smallvec::smallvec![node]);
+        }
+    }
+
+    fn arith(&mut self, name: String, n: u64) {
+        match name.as_str() {
+            "Pow" => self.census.pow += n,
+            "Exp" => self.census.exp += n,
+            "Ln" | "Log10" => self.census.log += n,
+            "Select" => self.census.selects += n,
+            _ => {}
+        }
+        self.census.arithmetic += n;
+        *self.census.operations.entry(name).or_insert(0) += n;
+    }
+
+    /// A node computing `arith` element operations that reads `reads` and
+    /// defines `out`.
+    fn plain(
+        &mut self,
+        reads: &[SmallVec<[u32; 1]>],
+        arithmetic: u64,
+        out: Option<SlotId>,
+        sink: bool,
+    ) -> u32 {
+        let id = self.graph.node(Node {
+            arithmetic,
+            sink,
+            ..Node::default()
+        });
+        for r in reads {
+            self.graph.read(r, id, Side::Plain);
+        }
+        if let Some(o) = out {
+            self.define(o, id);
+        }
+        id
+    }
+
+    /// Walks `range`, each instruction `times` times per call; `jump_depth`
+    /// is how many jump regions enclose it.
+    fn walk(&mut self, range: std::ops::Range<usize>, times: u64, jump_depth: usize) {
+        let prog = self.prog;
+        let mut pc = range.start;
+        while pc < range.end {
+            let before = (self.census.arithmetic, self.census.behind_jumps);
+            let instr = &prog.instrs[pc];
+            self.census.dispatches += times;
+            *self
+                .census
+                .instructions
+                .entry(instr.opcode().to_string())
+                .or_insert(0) += times;
+            match instr {
+                Instr::Sweep { spec } => {
+                    let sw = &prog.tables.sweeps[*spec as usize];
+                    let cells = sw.n_cells() as u64;
+                    let head = self.plain(&[], 0, Some(sw.out), false);
+                    for &c in &sw.coords {
+                        self.define(c, head);
+                    }
+                    let end = (pc + 1 + sw.body_len as usize).min(range.end);
+                    self.walk(pc + 1..end, times * cells, jump_depth);
+                    let result = self.operand(&sw.result);
+                    self.plain(&[result], 0, Some(sw.out), false);
+                    // The body's walk counts its own work behind jumps.
+                    pc = end;
+                    continue;
+                }
+                Instr::JmpIfZero {
+                    cond,
+                    n_true,
+                    n_false,
+                } => {
+                    self.census.jumps += times;
+                    let c = self.operand(cond);
+                    self.plain(&[c], 0, None, true);
+                    let mid = pc + 1 + *n_true as usize;
+                    let end = mid + *n_false as usize;
+                    // Save the incoming definition of each slot either arm writes.
+                    let mut defs = BTreeMap::new();
+                    let tables = prog.slot_tables();
+                    for arm_instr in &prog.instrs[pc + 1..end] {
+                        arm_instr.for_each_def(&tables, |s| {
+                            defs.entry(s)
+                                .or_insert_with(|| self.def[s as usize].clone());
+                        });
+                    }
+                    self.walk(pc + 1..mid, times, jump_depth + 1);
+                    for (&s, incoming) in &mut defs {
+                        std::mem::swap(&mut self.def[s as usize], incoming);
+                    }
+                    self.walk(mid..end, times, jump_depth + 1);
+                    for (s, true_arm) in defs {
+                        let reaching = &mut self.def[s as usize];
+                        if true_arm != *reaching
+                            && let Some(true_arm) = true_arm
+                        {
+                            let reaching = reaching.get_or_insert_with(SmallVec::new);
+                            for def in true_arm {
+                                if !reaching.contains(&def) {
+                                    reaching.push(def);
+                                }
+                            }
+                        }
+                    }
+                    pc = end;
+                    continue;
+                }
+                _ => self.instr(instr, times),
+            }
+            if jump_depth > 0 {
+                // A call's work may already include its own jump regions.
+                self.census.behind_jumps = before.1 + self.census.arithmetic - before.0;
+            }
+            pc += 1;
+        }
+    }
+
+    fn instr(&mut self, instr: &Instr, times: u64) {
+        let prog = self.prog;
+        match instr {
+            Instr::Bin { op, a, b, out } => {
+                let n = self.elems(*out) * times;
+                self.arith(bin_name(*op), n);
+                let (a, b) = (self.operand(a), self.operand(b));
+                self.plain(&[a, b], n, Some(*out), false);
+            }
+            Instr::Un { op, a, out } => {
+                let n = self.elems(*out) * times;
+                self.arith(un_name(*op), n);
+                let a = self.operand(a);
+                self.plain(&[a], n, Some(*out), false);
+            }
+            Instr::Neg { a, out } => {
+                let n = self.elems(*out) * times;
+                self.arith("Neg".into(), n);
+                let a = self.operand(a);
+                self.plain(&[a], n, Some(*out), false);
+            }
+            Instr::Select { cond, a, b, out } => {
+                let n = self.elems(*out) * times;
+                self.arith("Select".into(), n);
+                let (c, a, b) = (self.operand(cond), self.operand(a), self.operand(b));
+                self.select(&c, &a, &b, n, *out);
+            }
+            Instr::Reduce {
+                op,
+                src,
+                src_shape,
+                out,
+                ..
+            } => {
+                let n = src_shape.iter().product::<usize>().max(1) as u64 * times;
+                self.arith(format!("Reduce:{}", bin_name(*op)), n);
+                let s = self.src(src);
+                self.plain(&[s], n, Some(*out), false);
+            }
+            Instr::Scan {
+                op,
+                src,
+                src_shape,
+                out,
+                ..
+            } => {
+                let n = src_shape.iter().product::<usize>().max(1) as u64 * times;
+                self.arith(format!("Scan:{}", bin_name(*op)), n);
+                let s = self.src(src);
+                self.plain(&[s], n, Some(*out), false);
+            }
+            Instr::SegReduce {
+                op, src, mask, out, ..
+            } => {
+                let n = self.elems(*src) * times;
+                self.arith(format!("SegReduce:{}", bin_name(*op)), n);
+                let mut reads = vec![self.slot(*src)];
+                if let Some(m) = mask {
+                    reads.push(self.slot(*m));
+                }
+                self.plain(&reads, n, Some(*out), false);
+            }
+            Instr::Count {
+                n,
+                sorted,
+                x,
+                axis,
+                out,
+                ..
+            } => {
+                let steps = if *n as usize > super::exec::COUNT_SCAN_MAX {
+                    if *sorted {
+                        // Each bisection step rounds the remaining size up
+                        // as it halves it, then compares the last entry.
+                        u32::BITS - (*n - 1).leading_zeros() + 1
+                    } else {
+                        self.census.value_dependent_count = true;
+                        *n
+                    }
+                } else {
+                    *n
+                };
+                let k = self.elems(*out) * u64::from(steps) * times;
+                self.arith("Count".into(), k);
+                let (x, a) = (self.operand(x), self.src(axis));
+                self.plain(&[x, a], k, Some(*out), false);
+            }
+            Instr::Fused { spec } => self.fused(&prog.fused[*spec as usize], times),
+            Instr::Lanes { spec } => self.lanes(&prog.lanes[*spec as usize], times),
+            Instr::Call { call, out } => {
+                let spec = &prog.tables.calls[*call as usize];
+                let body = self
+                    .functions
+                    .entry(spec.func)
+                    .or_insert_with(|| {
+                        let body = census(&prog.funcs[spec.func as usize]);
+                        self.census.primed_arithmetic += body.primed_arithmetic;
+                        body
+                    })
+                    .clone();
+                // The function's own counts, but not its discarded bounds or
+                // unused work, which the graph below accounts.
+                let mut counted = body.clone();
+                counted.discarded_min = 0;
+                counted.discarded_max = 0;
+                counted.under_select = 0;
+                counted.unused = 0;
+                counted.primed_arithmetic = 0;
+                self.census.add_scaled(&counted, times);
+                let mut reads: Vec<SmallVec<[u32; 1]>> =
+                    spec.arrays.iter().map(|s| self.src(s)).collect();
+                reads.extend(spec.scalars.iter().map(|o| self.operand(o)));
+                let id = self.graph.node(Node {
+                    arithmetic: body.arithmetic * times,
+                    inner_min: body.discarded_min * times,
+                    inner_max: body.discarded_max * times,
+                    ..Node::default()
+                });
+                for r in &reads {
+                    self.graph.read(r, id, Side::Plain);
+                }
+                self.define(*out, id);
+            }
+            Instr::DyWrite { write } => {
+                let w = &prog.tables.dy_writes[*write as usize];
+                self.census.moves += self.elems(w.slot) * times;
+                let s = self.slot(w.slot);
+                self.plain(&[s], 0, None, true);
+            }
+            Instr::Export { slot, .. } => {
+                let s = self.slot(*slot);
+                self.plain(&[s], 0, None, true);
+            }
+            other => {
+                // Data movement, loads and fault checks: what they write is
+                // moved, what they read is read.
+                let mut reads: Vec<SmallVec<[u32; 1]>> = Vec::new();
+                let t = prog.slot_tables();
+                other.for_each_read(&t, |s| reads.push(self.slot(s)));
+                let mut outs: SmallVec<[SlotId; 2]> = SmallVec::new();
+                other.for_each_def(&t, |s| outs.push(s));
+                let sink = matches!(other.effect(), Effect::Faults) && outs.is_empty();
+                for &o in &outs {
+                    self.census.moves += self.elems(o) * times;
+                }
+                let id = self.plain(&reads, 0, None, sink || outs.is_empty());
+                for o in outs {
+                    self.define(o, id);
+                }
+            }
+        }
+    }
+
+    fn select(&mut self, cond: &[u32], a: &[u32], b: &[u32], arithmetic: u64, out: SlotId) -> u32 {
+        let id = self.graph.node(Node {
+            arithmetic,
+            select: true,
+            ..Node::default()
+        });
+        self.graph.read(cond, id, Side::Plain);
+        self.graph.read(a, id, Side::True);
+        self.graph.read(b, id, Side::False);
+        self.define(out, id);
+        id
+    }
+
+    /// The micro-operations of a fused group or a lane instruction, each on
+    /// `n` elements: per register, the node holding its value.
+    #[allow(clippy::too_many_arguments)]
+    fn micro(
+        &mut self,
+        micro: &[MicroOp],
+        n: u64,
+        input: &dyn Fn(&Self, GroupIx) -> SmallVec<[u32; 1]>,
+        scalar: &dyn Fn(&Self, GroupIx) -> SmallVec<[u32; 1]>,
+        regs: &mut Vec<SmallVec<[u32; 1]>>,
+        times: u64,
+    ) {
+        let get = |me: &Self, regs: &Vec<SmallVec<[u32; 1]>>, r: &MRef| match *r {
+            MRef::Reg(i) => regs.get(i as usize).cloned().unwrap_or_default(),
+            MRef::In(i) => input(me, i),
+            MRef::Scal(i) => scalar(me, i),
+        };
+        let set = |regs: &mut Vec<SmallVec<[u32; 1]>>, i: GroupIx, id: u32| {
+            if regs.len() <= i as usize {
+                regs.resize(i as usize + 1, SmallVec::new());
+            }
+            regs[i as usize] = smallvec::smallvec![id];
+        };
+        for m in micro {
+            let kind = match m {
+                MicroOp::Bin { .. } => "Bin",
+                MicroOp::Un { .. } => "Un",
+                MicroOp::Neg { .. } => "Neg",
+                MicroOp::Select { .. } => "Select",
+                MicroOp::Mov { .. } => "Mov",
+                MicroOp::Bin2 { .. } => "Bin2",
+                MicroOp::Scan { .. } => "Scan",
+                MicroOp::Load { .. } => "Load",
+            };
+            *self.census.micro_ops.entry(kind.to_string()).or_insert(0) += times;
+            match m {
+                MicroOp::Bin { op, a, b, out } => {
+                    self.arith(bin_name(*op), n);
+                    let (a, b) = (get(self, regs, a), get(self, regs, b));
+                    let id = self.graph.node(Node {
+                        arithmetic: n,
+                        ..Node::default()
+                    });
+                    self.graph.read(&a, id, Side::Plain);
+                    self.graph.read(&b, id, Side::Plain);
+                    set(regs, *out, id);
+                }
+                MicroOp::Un { op, a, out } => {
+                    self.arith(un_name(*op), n);
+                    let a = get(self, regs, a);
+                    let id = self.graph.node(Node {
+                        arithmetic: n,
+                        ..Node::default()
+                    });
+                    self.graph.read(&a, id, Side::Plain);
+                    set(regs, *out, id);
+                }
+                MicroOp::Neg { a, out } => {
+                    self.arith("Neg".into(), n);
+                    let a = get(self, regs, a);
+                    let id = self.graph.node(Node {
+                        arithmetic: n,
+                        ..Node::default()
+                    });
+                    self.graph.read(&a, id, Side::Plain);
+                    set(regs, *out, id);
+                }
+                MicroOp::Select { cond, a, b, out } => {
+                    self.arith("Select".into(), n);
+                    let (c, a, b) = (
+                        get(self, regs, cond),
+                        get(self, regs, a),
+                        get(self, regs, b),
+                    );
+                    let id = self.graph.node(Node {
+                        arithmetic: n,
+                        select: true,
+                        ..Node::default()
+                    });
+                    self.graph.read(&c, id, Side::Plain);
+                    self.graph.read(&a, id, Side::True);
+                    self.graph.read(&b, id, Side::False);
+                    set(regs, *out, id);
+                }
+                MicroOp::Mov { a, out } => {
+                    self.census.moves += n;
+                    let a = get(self, regs, a);
+                    let id = self.graph.node(Node::default());
+                    self.graph.read(&a, id, Side::Plain);
+                    set(regs, *out, id);
+                }
+                MicroOp::Bin2 {
+                    op1,
+                    a,
+                    b,
+                    op2,
+                    c,
+                    out,
+                    ..
+                } => {
+                    self.arith(bin_name(*op1), n);
+                    self.arith(bin_name(*op2), n);
+                    let (a, b, c) = (get(self, regs, a), get(self, regs, b), get(self, regs, c));
+                    let id = self.graph.node(Node {
+                        arithmetic: 2 * n,
+                        ..Node::default()
+                    });
+                    for r in [a, b, c] {
+                        self.graph.read(&r, id, Side::Plain);
+                    }
+                    set(regs, *out, id);
+                }
+                MicroOp::Scan { op, a, out, .. } => {
+                    self.arith(format!("Scan:{}", bin_name(*op)), n);
+                    let a = get(self, regs, a);
+                    let id = self.graph.node(Node {
+                        arithmetic: n,
+                        ..Node::default()
+                    });
+                    self.graph.read(&a, id, Side::Plain);
+                    set(regs, *out, id);
+                }
+                MicroOp::Load { a, src, out } => {
+                    self.census.moves += n;
+                    let (a, s) = (get(self, regs, a), input(self, *src));
+                    let id = self.graph.node(Node::default());
+                    self.graph.read(&a, id, Side::Plain);
+                    self.graph.read(&s, id, Side::Plain);
+                    set(regs, *out, id);
+                }
+            }
+        }
+    }
+
+    fn fused(&mut self, fs: &FusedSpec, times: u64) {
+        let n = fs.n_elems() as u64 * times;
+        if let Some(p) = &fs.pre {
+            let k = (p.rows * p.n_inner) as u64 * times;
+            self.arith(format!("Reduce:{}", bin_name(p.op)), k);
+            let s = self.src(&p.src);
+            self.plain(&[s], k, Some(p.out), false);
+        }
+        let inputs: Vec<SmallVec<[u32; 1]>> = fs.inputs.iter().map(|i| self.src(&i.src)).collect();
+        let scalars: Vec<SmallVec<[u32; 1]>> = fs.scalars.iter().map(|o| self.operand(o)).collect();
+        let mut regs: Vec<SmallVec<[u32; 1]>> = Vec::new();
+        self.micro(
+            &fs.micro,
+            n,
+            &|_, i| inputs.get(i as usize).cloned().unwrap_or_default(),
+            &|_, i| scalars.get(i as usize).cloned().unwrap_or_default(),
+            &mut regs,
+            times,
+        );
+        let reg = |i: GroupIx| regs.get(i as usize).cloned().unwrap_or_default();
+        for &(r, slot) in &fs.outputs {
+            let v = reg(r);
+            self.plain(&[v], 0, Some(slot), false);
+        }
+        if let Some(red) = &fs.reduce {
+            self.arith(format!("Reduce:{}", bin_name(red.op)), n);
+            let v = reg(red.reg);
+            self.plain(&[v], n, Some(red.out), false);
+        }
+    }
+
+    fn lanes(&mut self, ls: &LaneSpec, times: u64) {
+        let lanes = u64::from(ls.lanes).max(1);
+        let n = lanes * times;
+        let inputs: Vec<SmallVec<[u32; 1]>> = ls
+            .inputs
+            .iter()
+            .map(|inp| {
+                let mut v: SmallVec<[u32; 1]> = SmallVec::new();
+                if inp.kind == LaneKind::Slot {
+                    for l in 0..ls.lanes as usize {
+                        for p in self.slot(inp.ix.at(l)) {
+                            if !v.contains(&p) {
+                                v.push(p);
+                            }
+                        }
+                    }
+                }
+                v
+            })
+            .collect();
+        let scalars: Vec<SmallVec<[u32; 1]>> = ls.scalars.iter().map(|o| self.operand(o)).collect();
+        let mut regs: Vec<SmallVec<[u32; 1]>> = Vec::new();
+        self.micro(
+            &ls.micro,
+            n,
+            &|_, i| inputs.get(i as usize).cloned().unwrap_or_default(),
+            &|_, i| scalars.get(i as usize).cloned().unwrap_or_default(),
+            &mut regs,
+            times,
+        );
+        for w in &ls.writes {
+            let v = match w.src {
+                MRef::Reg(i) => regs.get(i as usize).cloned().unwrap_or_default(),
+                MRef::In(i) => inputs.get(i as usize).cloned().unwrap_or_default(),
+                MRef::Scal(i) => scalars.get(i as usize).cloned().unwrap_or_default(),
+            };
+            match &w.dst {
+                LaneDst::Dy(_) => {
+                    self.census.moves += n;
+                    self.plain(&[v], 0, None, true);
+                }
+                LaneDst::Slot(s) => {
+                    self.plain(&[v], 0, Some(*s), false);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::simulate_array::tape::test_support::{compile, superop_cfg};
+    use serde_json::json;
+
+    #[test]
+    fn census_counts_function_priming_once() {
+        let model = compile(json!({
+            "esm": "2.0.0", "metadata": {"name": "primed function", "authors": ["test"]},
+            "models": {"M": {
+                "variables": {"x": {"type": "unknown", "default": 1.0}},
+                "operators": {
+                    "lookup": {"params": ["x"], "body": {
+                        "op": "index", "args": [
+                            {"op": "faq", "args": [], "output_idx": ["i"], "ranges": {"i": [1, 4]},
+                             "expr": {"op": "exp", "args": ["i"]}},
+                            "x"
+                        ]
+                    }}
+                },
+                "equations": [{"lhs": {"op": "D", "args": ["x"], "wrt": "t"},
+                    "rhs": {"op": "+", "args": [
+                        {"op": "apply_operator", "name": "lookup", "bindings": {"x": "x"}, "args": []},
+                        {"op": "apply_operator", "name": "lookup", "args": [],
+                         "bindings": {"x": {"op": "+", "args": ["x", 1]}}}
+                    ]}
+                }]
+            }}
+        }));
+        let (tape, _) = model.build_tape_opts(&Default::default(), Some(superop_cfg()));
+        let tape = tape.unwrap();
+        assert_eq!(
+            tape.funcs.len(),
+            1,
+            "both call sites share one function context"
+        );
+        let c = census(&tape);
+        assert_eq!(c.instructions["Call"], 2);
+        assert_eq!(c.primed_arithmetic, 4);
+        assert_eq!(c.exp, 0);
+    }
+}

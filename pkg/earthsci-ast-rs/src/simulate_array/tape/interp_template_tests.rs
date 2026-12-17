@@ -63,6 +63,29 @@ fn interp_templates_nan_query() {
     }
 }
 
+#[test]
+fn census_counts_long_lookup_windows() {
+    use super::test_support::{compile, superop_cfg};
+
+    // Include a non-power-of-two window to exercise the rounded-up depth.
+    let n = 257;
+    let table = konst(json!(vec![1.0; n]));
+    let axis = konst(json!((0..n).collect::<Vec<_>>()));
+    for (axis, sorted, comparisons) in [(axis, true, 10), (json!("u"), false, n as u64)] {
+        let body = apply(
+            "linear",
+            json!({"table": table, "axis": axis, "x": "s", "n": n}),
+        );
+        let model = compile(scalar_lookup_doc(n as i64, body));
+        let (tape, _) = model.build_tape_opts(&Default::default(), Some(superop_cfg()));
+        let tape = tape.unwrap();
+        assert_eq!(counts(&tape), vec![(CountRel::Le, sorted)]);
+        let c = super::tape_census(&tape);
+        assert_eq!(c.operations["Count"], comparisons);
+        assert_eq!(c.value_dependent_count, !sorted);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // The scalar lookup's instructions in the executor's scalar loop: loads,
 // one-element gathers, counts and the `ifelse` jumps run there, and every
