@@ -599,16 +599,33 @@ end
 
 # Capture-avoiding substitution of variable leaves through every expression
 # field, template bindings included (the binder rule of `_sub_preserving`).
-function _tpl_subst_scoped(e::ASTExpr, m::Dict{String, ASTExpr}, memo::IdDict{OpExpr, ASTExpr})
+function _tpl_subst_scoped(
+        e::ASTExpr, m::Dict{String, ASTExpr}, memo::IdDict{OpExpr, ASTExpr};
+        protect_reductions::Bool = false
+    )
     e isa VarExpr && return get(m, e.name, e)
     e isa OpExpr || return e
     r = get(memo, e, nothing)
     r === nothing || return r
     if _binds_any(e, m)
         inner = _shadowed_bindings(e, m)
-        r = isempty(inner) ? e : _tpl_subst_scoped(e, inner, IdDict{OpExpr, ASTExpr}())
+        r = isempty(inner) ? e : _tpl_subst_scoped(e, inner, IdDict{OpExpr, ASTExpr}(); protect_reductions)
+    elseif protect_reductions && _tpl_scalar_reduction(e) &&
+            any(x -> any(in(keys(e.ranges)), free_variables(x)), values(m))
+        # An array element's reduction must not capture a reader's subscript.
+        # Give all indices the same fresh prefix to keep their iteration order.
+        prefix = string('\0', gensym(:faq), '\0')
+        inner = copy(m)
+        ranges = Dict{String, Any}()
+        for (k, b) in e.ranges
+            name = prefix * k
+            ranges[name] = b
+            inner[k] = VarExpr(name)
+        end
+        body = _tpl_subst_scoped(e.expr_body, inner, IdDict{OpExpr, ASTExpr}(); protect_reductions)
+        r = reconstruct(e; ranges, expr_body = body)
     else
-        r = map_children(c -> _tpl_subst_scoped(c, m, memo), e)
+        r = map_children(c -> _tpl_subst_scoped(c, m, memo; protect_reductions), e)
     end
     memo[e] = r
     return r

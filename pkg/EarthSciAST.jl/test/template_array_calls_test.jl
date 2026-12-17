@@ -555,3 +555,43 @@ end
         @test du_of(_ta_reduction_binding_document(; expanded = false); kw...) == want
     end
 end
+
+@testset "a reduction in an array argument keeps its own index" begin
+    ix(a, i) = _ta_op("index", a, i)
+    faq(outs, ranges, expr) = Dict(
+        "op" => "faq", "args" => Any[], "output_idx" => outs,
+        "ranges" => ranges, "expr" => expr
+    )
+    function red(expr)
+        r = faq(String[], Dict("j" => [1, 3]), expr)
+        r["reduce"] = "+"
+        return r
+    end
+    grid(i, expr) = faq([i], Dict(i => Dict("from" => "cells")), expr)
+    doc = Dict(
+        "esm" => "2.6.0", "metadata" => Dict("name" => "array_argument_reduction"),
+        "index_sets" => Dict("cells" => Dict("kind" => "interval", "size" => 3)),
+        "models" => Dict(
+            "M" => Dict(
+                "operators" => Dict(
+                    "add_total" => Dict(
+                        "params" => ["a"], "body" => grid("q", _ta_op("+", "q", red(ix("a", "j"))))
+                    )
+                ),
+                "variables" => Dict(
+                    "x" => Dict("type" => "unknown", "shape" => ["cells"], "default" => [1.0, 2.0, 3.0])
+                ),
+                "equations" => [
+                    Dict(
+                        "lhs" => Dict("op" => "D", "args" => ["x"], "wrt" => "t"),
+                        "rhs" => _ta_ref("add_total", Dict("a" => grid("i", red(_ta_op("*", "j", ix("x", "i"))))))
+                    ),
+                ]
+            )
+        )
+    )
+    prob = esm_problem(doc, (0.0, 1.0); compiler = :native)
+    du = similar(prob.u0)
+    prob.f!(du, prob.u0, prob.p, 0.0)
+    @test du == [37.0, 38.0, 39.0]
+end

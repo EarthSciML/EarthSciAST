@@ -1469,7 +1469,7 @@ fn an_array_faq_read_at_a_fixed_element() {
         json!({"o1": {"from": "lev"}, "o2": {"from": "bin"}}),
         json!({"op": "*", "args": [2.0, ix("x", &["o1", "o2"])]}),
     );
-    let doc = json!({
+    let mut doc = json!({
         "esm": "2.6.0",
         "metadata": {"name": "cell_program_levels"},
         "index_sets": {
@@ -1483,5 +1483,15 @@ fn an_array_faq_read_at_a_fixed_element() {
             ]
         }}
     });
+    check_level_cells(&doc);
+
+    // The outer FAQ's second output index is already bound to 2 when the
+    // inner FAQ uses it as a subscript.
+    let rate = &mut doc["models"]["M"]["equations"][0]["rhs"]["expr"]["args"][0];
+    rate["args"][0] = faq(
+        &["lev_idx", "bin_idx"],
+        json!({"lev_idx": {"from": "lev"}, "bin_idx": {"from": "bin"}}),
+        json!({"op": "+", "args": [1, {"op": "index", "args": [rate["args"][0], "lev_idx", "bin_idx"]}]}),
+    );
     check_level_cells(&doc);
 }

@@ -1574,9 +1574,13 @@ impl Rewriter<'_> {
         let mut binds = Vec::with_capacity(outs.len());
         for (o, s) in outs.iter().zip(subs) {
             let range = ranges.get(o).and_then(|r| self.range_bounds(r));
-            // An integer literal reads that element of an output axis that
-            // runs from 1: the body with the index bound to it.
-            if let Some(c) = literal_index(s) {
+            // A literal, including an enclosing FAQ's fixed output index,
+            // reads that element of an output axis that runs from 1.
+            let fixed = match s {
+                Expr::Variable(x) => sc.alias(x).and_then(literal_index),
+                _ => literal_index(s),
+            };
+            if let Some(c) = fixed {
                 match range {
                     Some((1, hi)) if (1..=hi).contains(&c) => {
                         binds.push((o.clone(), OutBind::At(Expr::Integer(c))));

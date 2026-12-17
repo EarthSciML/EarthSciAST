@@ -201,9 +201,11 @@ mutable struct _LaneSpec <: _RangeSpec
     # The parameters of the template body being rewritten (`_lane_call`):
     # `nothing` in the equations themselves.
     frame::Union{Nothing, _LaneFrame}
+    # Variables declared without a shape, before the program's shape promotion.
+    unshaped::Set{String}
 end
-_LaneSpec(args::Vararg{Any, 15}) = _LaneSpec(args..., Set{String}(), nothing)
-_LaneSpec(args::Vararg{Any, 16}) = _LaneSpec(args..., nothing)
+_LaneSpec(args::Vararg{Any, 15}) = _LaneSpec(args..., Set{String}())
+_LaneSpec(args::Vararg{Any, 16}) = _LaneSpec(args..., nothing, Set{String}())
 
 # Thrown by the lane rewrite of the observed `name` of `t`, which has no lane
 # form: `names` is it and every observed of `t` it reads, which the build
@@ -790,13 +792,11 @@ function _lane_faq_read(
     contracted = Dict{String, Any}(String(k) => v for (k, v) in F.ranges if !(String(k) in outs))
     any(k -> k in names, keys(contracted)) &&
         _lane_refuse(rule, "an array faq's contraction rebinds a subscript")
-    body = _lane_rename(F.expr_body, renames, rule)
     if isempty(contracted) && F.filter === nothing
-        return _lane_rewrite(spec, ctx, body, sc, rule)
+        return _lane_rewrite(spec, ctx, _lane_rename(F.expr_body, renames, rule), sc, rule)
     end
-    filt = F.filter === nothing ? nothing : _lane_rename(F.filter, renames, rule)
-    G = reconstruct(F; output_idx = Any[], ranges = contracted, expr_body = body, filter = filt)
-    return _lane_rewrite(spec, ctx, G, sc, rule)
+    G = reconstruct(F; output_idx = Any[], ranges = contracted)
+    return _lane_rewrite(spec, ctx, _lane_rename(G, renames, rule), sc, rule)
 end
 
 # `e` with each output index renamed to its subscript, capture-avoiding: a
@@ -1576,11 +1576,15 @@ function _lane_instance(
     )
     index_bufs = Dict{String, Vector{Float64}}(s => zeros(chunk) for s in S)
     tbuf = form === :oop ? nothing : zeros(chunk)
+    unshaped = Set{String}(
+        n for part in (op.flat.state_variables, op.flat.observed_variables)
+            for (n, v) in part if v.shape === nothing
+    )
     spec = _LaneSpec(
         kind, S, chunk, shapes, index_bufs, _LaneGather[],
         Set{String}(), Dict{String, Vector{String}}(), Dict{String, Int}(),
         _program_sets(op), form === :oop, tbuf, Set{String}(), String[], Set{String}(),
-        copy(whole)
+        copy(whole), nothing, unshaped
     )
     # The lane-index buffers are live forcing buffers of the build.
     file, model_name, recorded = front
@@ -2013,9 +2017,9 @@ _range_promote_model(spec, model, index_sets = nothing) = model
 
 An observed declared with no shape whose one definition is an array `faq` over
 intervals `[1, n]` (the planner's derivative observeds, `_dt_x`) takes, at
-shape promotion, an anonymous interval index set per axis (`x__r`), which no
-lane set is, so a lane build would evaluate it whole (and refuse it when it
-reads the state). In a lane build each such axis takes instead the one index
+shape promotion, an anonymous interval index set (`x__r`) for each axis
+whose output index does not name a matching set. In a lane build each such
+anonymous axis takes instead the one index
 set of the axis's extent the `faq` body reads its output index along as a
 subscript of a variable whose axes are known; those sets become the
 observed's shape and its `faq`'s ranges, so one along a lane set is computed
@@ -2047,7 +2051,7 @@ function _range_name_faq_axes(spec::_LaneSpec, model, index_sets)
         eq.lhs isa VarExpr || continue
         n = (eq.lhs::VarExpr).name
         v = get(model.variables, n, nothing)
-        (v === nothing || !_promoted_shape(n, v.shape)) && continue
+        (v === nothing || !(v.shape === nothing || n in spec.unshaped)) && continue
         haskey(defs, n) && push!(twice, n)
         defs[n] = k
     end
@@ -2087,11 +2091,6 @@ function _range_name_faq_axes(spec::_LaneSpec, model, index_sets)
     return reconstruct(model; variables = vars, equations = eqs)
 end
 
-# Whether `shape` is no declared shape: none, or the anonymous index sets
-# (`name__r`) shape promotion names an inline-range `faq`'s axes with.
-_promoted_shape(name, shape) =
-    shape === nothing || all(s -> startswith(String(s), name * "__"), shape)
-
 # The index set of each output axis of the array `faq` `body` and the `faq`
 # ranging over them, or `nothing` when `body` is no array `faq`, repeats an
 # output index (a diagonal, not an array of that rank), or no axis has such a
@@ -2109,7 +2108,7 @@ function _range_faq_output_sets(spec::_LaneSpec, body, axes, extent, promoted = 
     rd = _ranges_dict(F)
     sets = String[]
     newr = Dict{String, Any}(rd)
-    for o in outs
+    for (d, o) in enumerate(outs)
         r = get(rd, o, nothing)
         r === nothing && return nothing
         set = _lane_range_set(r)
@@ -2122,12 +2121,18 @@ function _range_faq_output_sets(spec::_LaneSpec, body, axes, extent, promoted = 
             nothing
         end
         hi === nothing && return nothing
+        axis = promoted !== nothing && length(promoted) == length(outs) ? promoted[d] : nothing
+        if axis !== nothing && get(spec.ext, axis, nothing) == hi
+            push!(sets, axis)
+            newr[o] = IndexSetRef(axis)
+            continue
+        end
         read = filter!(s -> extent(s) == hi, _range_subscript_sets!(Set{String}(), F.expr_body, o, axes))
         if length(read) == 1
             push!(sets, only(read))
             newr[o] = IndexSetRef(only(read))
-        elseif promoted !== nothing && length(promoted) == length(outs)
-            push!(sets, String(promoted[length(sets) + 1]))
+        elseif axis !== nothing
+            push!(sets, axis)
         else
             return nothing
         end

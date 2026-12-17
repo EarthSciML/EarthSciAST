@@ -537,6 +537,15 @@ _cp_model(index_sets, variables, equations) = Dict{String, Any}(
         )
         model["equations"][2]["rhs"]["expr"]["args"][1] = _cp_ix("ajac", "k", "b", 3)
         _cp_check_levels(doc)
+
+        # With the inline output named "bin", shape promotion already knows
+        # that axis. The lane build still needs to infer "lev" for r1.
+        jac = model["equations"][1]["rhs"]
+        jac["output_idx"][2] = "bin"
+        jac["ranges"]["bin"] = pop!(jac["ranges"], "r2")
+        jac["expr"]["args"][2] = _cp_ix("w", "r1", "bin")
+        jac["expr"]["args"][3]["bindings"]["a"] = _cp_ix("x", "r1", "bin")
+        _cp_check_levels(doc)
     end
 
     # An array `faq` read at an integer literal along an axis that is no lane
@@ -561,6 +570,28 @@ _cp_model(index_sets, variables, equations) = Dict{String, Any}(
                     )
                 ),
             ]
+        )
+        _cp_check_levels(doc)
+    end
+
+    @testset "a fixed faq element with a ragged contraction" begin
+        contracted = _cp_faq(
+            ["o1", "o2"],
+            merge(from("o1" => "lev", "o2" => "bin"), Dict("j" => Dict("from" => "members", "of" => ["o2"]))),
+            Dict("op" => "*", "args" => Any[_cp_ix("x", "o1", "j"), _cp_ix("member", "o2", "j")])
+        )
+        contracted["reduce"] = "+"
+        doc = _cp_model(
+            ["lev" => _CP_NLEV, "bin" => _CP_NBIN],
+            Dict(
+                "x" => Dict("type" => "unknown", "shape" => ["lev", "bin"], "default" => 1.0),
+                "count" => Dict("type" => "parameter", "shape" => ["bin"], "default" => [1, 2, 3]),
+                "member" => Dict("type" => "parameter", "shape" => ["bin", "bin"], "default" => 1.0)
+            ),
+            [_cp_deq("x", ["k", "b"], from("k" => "lev", "b" => "bin"), _cp_ix(contracted, "k", 2))]
+        )
+        doc["index_sets"]["members"] = Dict(
+            "kind" => "ragged", "of" => ["bin"], "offsets" => "count", "values" => "member"
         )
         _cp_check_levels(doc)
     end
