@@ -21,7 +21,9 @@ class TestStructuralValidation:
 
     def test_transform_loop_binding_is_local_to_its_faq(self):
         doc = json.loads(
-            (FIXTURES_ROOT / "invalid" / "variable_map_transform_unscoped_reference.esm").read_text()
+            (
+                FIXTURES_ROOT / "invalid" / "variable_map_transform_unscoped_reference.esm"
+            ).read_text()
         )
         doc["esm"] = "2.4.0"
         aggregate = {

@@ -323,7 +323,9 @@ def _document_id_nodes(document: dict):
         subsystems = model.get("subsystems")
         if isinstance(subsystems, dict):
             for name, sub in subsystems.items():
-                yield from walk_model(sub, f"{prefix}/subsystems/{_pointer_token(name)}", model_name)
+                yield from walk_model(
+                    sub, f"{prefix}/subsystems/{_pointer_token(name)}", model_name
+                )
 
     for model_name, model in models.items():
         yield from walk_model(model, f"models/{_pointer_token(model_name)}", model_name)

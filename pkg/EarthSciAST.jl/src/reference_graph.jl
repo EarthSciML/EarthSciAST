@@ -488,6 +488,7 @@ function _foreach_document_node_id(f, document::AbstractDict)
         for name in _str_keys(subs)
             walk_model(_as_dict(_raw_get(subs, name)), "$(prefix)/subsystems/$(_pointer_token(name))")
         end
+        return
     end
     for name in _str_keys(models)
         walk_model(_as_dict(_raw_get(models, name)), "models/$(_pointer_token(name))")
