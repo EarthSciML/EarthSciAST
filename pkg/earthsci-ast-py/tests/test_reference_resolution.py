@@ -239,6 +239,36 @@ def test_reference_cycle_is_detected():
     assert exc.value.code == E_REF_CYCLE
 
 
+def test_reference_cycle_through_subsystem_producer_is_detected():
+    # The self-dependent producer above, moved into an inline subsystem: the
+    # set -> producer edge and the producer -> set edge must both reach the
+    # graph.
+    producer = _agg(id="edge_faq", output_idx=["edge"], ranges={"e": {"from": "edges"}})
+    doc = {
+        "index_sets": {"edges": {"kind": "derived", "from_faq": "edge_faq"}},
+        "models": {"M": {"subsystems": {"Inner": {"equations": [_eqn(producer, 0)]}}}},
+    }
+    with pytest.raises(ReferenceResolutionError) as exc:
+        resolve_references(doc)
+    assert exc.value.code == E_REF_CYCLE
+
+
+def test_acyclic_subsystem_producer_resolves():
+    # A subsystem producer ranging over an unrelated set is not a cycle; its
+    # range edge is recorded under the subsystem's path.
+    producer = _agg(id="edge_faq", output_idx=["edge"], ranges={"f": {"from": "faces"}})
+    doc = {
+        "index_sets": {
+            "faces": {"kind": "interval", "size": 8},
+            "edges": {"kind": "derived", "from_faq": "edge_faq"},
+        },
+        "models": {"M": {"subsystems": {"Inner": {"equations": [_eqn(producer, 0)]}}}},
+    }
+    g = resolve_references(doc)["M"]
+    assert f"{VertexKind.INDEX_SET}:faces" in g.dependencies(f"{VertexKind.NODE}:edge_faq")
+    assert g.vertices[f"{VertexKind.NODE}:edge_faq"].path == "subsystems/Inner/equations/0/lhs"
+
+
 # --- additive: a document with no references yields an empty graph ----------
 
 
