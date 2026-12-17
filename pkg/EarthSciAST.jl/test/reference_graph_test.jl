@@ -298,6 +298,55 @@ eqn(lhs, rhs) = Dict{String, Any}("lhs" => lhs, "rhs" => rhs)
         @test err.code == ESS.E_REF_CYCLE
     end
 
+    @testset "reference cycle through a subsystem producer is detected" begin
+        # The self-dependent producer of (4), moved into an inline subsystem:
+        # the set -> producer edge and the producer -> set edge must both
+        # reach the graph.
+        producer = agg(
+            id = "edge_faq", output_idx = ["edge"],
+            ranges = Dict("e" => Dict("from" => "edges"))
+        )
+        doc = Dict{String, Any}(
+            "index_sets" => Dict("edges" => Dict("kind" => "derived", "from_faq" => "edge_faq")),
+            "models" => Dict(
+                "M" => Dict(
+                    "subsystems" => Dict("Inner" => Dict("equations" => [eqn(producer, 0)]))
+                )
+            )
+        )
+        err = try
+            resolve_references(doc)
+            nothing
+        catch e
+            e
+        end
+        @test err isa ReferenceResolutionError
+        @test err.code == ESS.E_REF_CYCLE
+    end
+
+    @testset "acyclic subsystem producer resolves" begin
+        # A subsystem producer ranging over an unrelated set is not a cycle;
+        # its range edge is recorded under the subsystem's path.
+        producer = agg(
+            id = "edge_faq", output_idx = ["edge"],
+            ranges = Dict("f" => Dict("from" => "faces"))
+        )
+        doc = Dict{String, Any}(
+            "index_sets" => Dict(
+                "faces" => Dict("kind" => "interval", "size" => 8),
+                "edges" => Dict("kind" => "derived", "from_faq" => "edge_faq")
+            ),
+            "models" => Dict(
+                "M" => Dict(
+                    "subsystems" => Dict("Inner" => Dict("equations" => [eqn(producer, 0)]))
+                )
+            )
+        )
+        g = resolve_references(doc)["M"]
+        @test "index_set:faces" in ESS.dependencies(g, "node:edge_faq")
+        @test g.vertices["node:edge_faq"].path == "subsystems/Inner/equations/0/lhs"
+    end
+
     @testset "additive: no references -> empty graph" begin
         model = Dict{String, Any}(
             "variables" => Dict("u" => Dict("type" => "unknown")),

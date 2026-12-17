@@ -608,20 +608,37 @@ function _build_reference_graph(
         end
     end
 
-    # Pass 2 — walk every expression node: assign a stable address, register
-    # aggregate / id-bearing nodes, add within-node reference edges
-    # (ranges[*].from, join.on), and build id -> address for from_faq.
-    # The model's declared variable registry. A `join` `on` key column may name a
-    # declared component-local variable — a value-invention bin buffer written by
-    # an earlier equation — one of the three binder classes esm-spec §4.9.5 makes
-    # an `on` column polymorphic over. See `_join_binder_class`.
-    variables = _as_dict(_raw_get(model, "variables"))
-
+    # Pass 2 — walk every expression node of the model and of its inline
+    # subsystems (the places `_collect_document_node_ids` searches for a
+    # `from_faq` producer): assign a stable address, register aggregate /
+    # id-bearing nodes, add within-node reference edges (ranges[*].from,
+    # join.on), and build id -> address for from_faq. A node's outgoing edges
+    # must be in the graph wherever pass 3 can point a derived index set at it,
+    # or a producer that ranges over its own derived set would escape cycle
+    # detection.
+    #
+    # Each component's declared variable registry scopes its own `join` `on`
+    # key columns: a column may name a component-local variable — a
+    # value-invention bin buffer written by an earlier equation — one of the
+    # three binder classes esm-spec §4.9.5 makes an `on` column polymorphic
+    # over. See `_join_binder_class`.
     id_to_addr = OrderedDict{String, _RefNode}()
-    for root in _WALK_ROOTS
-        v = _raw_get(model, root)
-        v === nothing || _walk!(g, v, root, model_name, index_sets, variables, id_to_addr)
+    function walk_component(component, prefix)
+        variables = _as_dict(_raw_get(component, "variables"))
+        for root in _WALK_ROOTS
+            v = _raw_get(component, root)
+            v === nothing ||
+                _walk!(g, v, prefix * root, model_name, index_sets, variables, id_to_addr)
+        end
+        subs = _as_dict(_raw_get(component, "subsystems"))
+        subs === nothing && return
+        for name in _str_keys(subs)
+            sub = _as_dict(_raw_get(subs, name))
+            sub === nothing || walk_component(sub, "$(prefix)subsystems/$(name)/")
+        end
+        return
     end
+    walk_component(model, "")
 
     # Pass 3 — derived index sets resolve their from_faq to a node by id, at
     # DOCUMENT scope (esm-spec.md §9.7.5): the producing node may live in any
