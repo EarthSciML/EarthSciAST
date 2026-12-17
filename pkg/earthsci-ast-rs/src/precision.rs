@@ -898,6 +898,8 @@ impl SubscriptRanges<'_> {
     fn loop_range(&self, spec: &crate::types::RangeSpec) -> Option<(f64, f64)> {
         use crate::types::RangeSpec;
         match spec {
+            // Value invention can resolve an empty set to [1, 0].
+            RangeSpec::Interval([lo, hi]) if lo > hi => None,
             RangeSpec::Interval([lo, hi]) | RangeSpec::Strided([lo, hi, _]) => {
                 Some((*lo as f64, *hi as f64))
             }

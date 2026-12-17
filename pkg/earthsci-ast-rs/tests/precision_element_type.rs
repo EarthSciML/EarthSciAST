@@ -468,6 +468,70 @@ fn the_static_build_checks_gathers_where_an_operator_reads_them() {
     }
 }
 
+#[test]
+fn operator_gathers_are_checked_over_materialized_derived_ranges() {
+    use earthsci_ast::{Compiler, ProblemOptions, esm_problem, observed_field};
+    use serde_json::json;
+    let mut doc = json!({
+        "esm": "2.6.0", "metadata": {"name": "DerivedGather"},
+        "domain": {"element_type": "Float32"},
+        "index_sets": {
+            "cells": {"kind": "interval", "size": 4},
+            "rows": {"kind": "interval", "size": 2},
+            "members": {"kind": "derived", "from_faq": "member_set"}
+        },
+        "models": {"M": {
+            "variables": {
+                "field": {"type": "parameter", "shape": ["cells"], "default": [10, 20, 30, 40]},
+                "present": {"type": "unknown", "shape": ["members"]},
+                "total": {"type": "unknown"}
+            },
+            "operators": {"read": {"params": ["f", "i"], "body": {
+                "op": "index", "args": ["f", {"op": "+", "args": ["i", 2]}]
+            }}},
+            "equations": [
+                {"lhs": {"op": "index", "args": ["present", "e"]}, "rhs": {
+                    "op": "faq", "id": "member_set", "args": [], "distinct": true,
+                    "semiring": "bool_and_or", "output_idx": ["e"], "ranges": {"j": {"from": "rows"}},
+                    "key": "j", "expr": {"op": "true", "args": []}
+                }},
+                {"lhs": "total", "rhs": {
+                    "op": "faq", "args": [], "output_idx": [], "ranges": {"i": {"from": "members"}},
+                    "expr": {"op": "apply_operator", "args": [], "name": "read",
+                             "bindings": {"f": "field", "i": "i"}}
+                }}
+            ]
+        }}
+    });
+    let build = |doc: &serde_json::Value| {
+        esm_problem(
+            doc,
+            (0.0, 0.0),
+            ProblemOptions {
+                compiler: Some(Compiler::Interpreter),
+                build_pipeline: false,
+                ..Default::default()
+            },
+        )
+    };
+    let prob = build(&doc).expect("the exact gather can read both derived members");
+    let total = observed_field(&prob, "M.total").unwrap();
+    assert_eq!(total.as_slice().unwrap(), [70.0]);
+
+    doc["models"]["M"]["operators"]["read"]["body"]["args"][1] = json!({
+        "op": "-", "args": [
+            {"op": "+", "args": [{"op": "+", "args": ["i", 2]}, 16777216]}, 16777216
+        ]
+    });
+    let err = build(&doc).expect_err("binary32 can round cell 3 to cell 4");
+    assert_eq!(err.code(), Some("float32_unsupported"), "{err}");
+
+    doc["models"]["M"]["equations"][0]["rhs"]["filter"] = json!({"op": "false", "args": []});
+    let prob = build(&doc).expect("an empty derived range performs no gather");
+    let total = observed_field(&prob, "M.total").unwrap();
+    assert_eq!(total.as_slice().unwrap(), [0.0]);
+}
+
 /// A key that reaches `==` only through arithmetic, `(sccA + 0) == sccB`, is
 /// refused as a direct operand is (esm-spec §11.3.3 P8): binary32 rounds
 /// 2265007010 to 2265007104, which is `sccB`. `sccB` is representable, so the
@@ -549,6 +613,48 @@ fn operator_keys_are_checked_only_in_the_selected_model() {
     });
     let err = build(&doc, Some("A")).expect_err("the full-document fallback reads K's key");
     assert_eq!(err.code(), Some("key_precision_insufficient"), "{err}");
+}
+
+#[test]
+fn the_whole_document_fallback_checks_the_raw_parameter_override() {
+    use earthsci_ast::{ProblemOptions, esm_problem, observed_field};
+    use serde_json::json;
+    let doc = json!({
+        "esm": "2.0.0", "metadata": {"name": "FallbackKey"},
+        "domain": {"element_type": "Float32"},
+        "models": {
+            "A": {"variables": {"code": {"type": "parameter", "default": 0}}, "equations": []},
+            "B": {
+                "variables": {"matches": {"type": "unknown"}},
+                "equations": [{"lhs": "matches", "rhs": {
+                    "op": "ifelse", "args": [{"op": "==", "args": ["A.code", 2265007104_i64]}, 1, 0]
+                }}]
+            }
+        }
+    });
+    let build = |code| {
+        esm_problem(
+            &doc,
+            (0.0, 0.0),
+            ProblemOptions {
+                model_name: Some("A".into()),
+                build_pipeline: true,
+                p: [("A.code".into(), code)].into(),
+                ..Default::default()
+            },
+        )
+    };
+    let prob = build(2_265_007_104.0).expect("an exactly representable override is valid");
+    let matches = observed_field(&prob, "B.matches").unwrap();
+    assert_eq!(matches.as_slice().unwrap(), [1.0]);
+
+    let err = build(2_265_007_010.0).expect_err("the fallback reads the inexact override");
+    assert_eq!(err.code(), Some("key_precision_insufficient"), "{err}");
+    let message = err.to_string();
+    assert!(
+        message.contains("A.code") && message.contains("2265007010"),
+        "{message}"
+    );
 }
 
 /// Key columns are matched by fully scoped name (esm-spec §11.3.3 P8). `K.scc`

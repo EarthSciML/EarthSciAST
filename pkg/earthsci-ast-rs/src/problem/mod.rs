@@ -1571,14 +1571,14 @@ fn build_problem(
     // variable it binds: an override that spared a key column on the provider
     // path but not on the host-supplied one would be no exemption at all.
     let mut _key_columns_guard = None;
-    let mut isolated_key_check = false;
+    let mut isolated_raw_params = None;
     if prec.is_f32() || precision::has_variable_overrides() {
         // A binary32 key whose values binary32 cannot hold is refused before
         // anything rounds it (esm-spec §11.3.3 P8): narrowing would merge
         // distinct keys silently. Checked here, on the raw host values.
         let (keys, isolated) =
-            refuse_insufficient_keys(&opts, owned_file.as_ref(), owned_json.as_ref(), true)?;
-        isolated_key_check = isolated;
+            refuse_insufficient_keys(&opts, owned_file.as_ref(), owned_json.as_ref(), None)?;
+        isolated_raw_params = isolated.then(|| opts.p.clone());
         _key_columns_guard = Some(precision::enter_key_columns(keys));
         for (k, v) in opts.p.iter_mut() {
             *v = precision::of_variable(k).round(*v);
@@ -1979,8 +1979,10 @@ fn build_problem(
     {
         // A preparation that produced no fields can fall back to evaluating
         // the full document. Check its keys before that evaluation.
-        if isolated_key_check && pipeline_flat.is_none() {
-            refuse_insufficient_keys(&opts, owned_file.as_ref(), None, false)?;
+        if let Some(raw_params) = isolated_raw_params.as_ref()
+            && pipeline_flat.is_none()
+        {
+            refuse_insufficient_keys(&opts, owned_file.as_ref(), None, Some(raw_params))?;
         }
         let t0 = opts.sample_time.unwrap_or(tspan.0);
         let (fields, rows, eval_error) = static_observed_fields(
@@ -2154,14 +2156,15 @@ fn build_problem(
 /// and return the binary32 key variables, for the check on source data as it
 /// is rounded on ingress.
 ///
-/// Runs on the RAW host values, before ingress rounds them. A raw-JSON input
-/// has no typed form yet, so it is loaded here for the walk; one that does not
-/// load is left to the load stage, which reports why.
+/// Runs on the raw host values. The whole-document fallback supplies
+/// `fallback_params` from before ingress rounded the parameter overrides.
+/// A raw-JSON input is loaded here for the walk. The load stage reports any
+/// input that does not load.
 fn refuse_insufficient_keys(
     opts: &ProblemOptions,
     file: Option<&EsmFile>,
     raw: Option<&JsonValue>,
-    allow_isolation: bool,
+    fallback_params: Option<&HashMap<String, f64>>,
 ) -> Result<(HashSet<String>, bool), SimulateError> {
     let loaded;
     let file = match (file, raw) {
@@ -2181,8 +2184,9 @@ fn refuse_insufficient_keys(
         }
         (None, None) => return Ok((HashSet::new(), false)),
     };
+    let params = fallback_params.unwrap_or(&opts.p);
     let host = |key: &str| -> Option<Vec<f64>> {
-        if let Some(v) = opts.p.get(key) {
+        if let Some(v) = params.get(key) {
             return Some(vec![*v]);
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -2191,13 +2195,17 @@ fn refuse_insufficient_keys(
         }
         None
     };
-    let host_keys = opts.p.keys();
+    let host_keys = params.keys();
     #[cfg(not(target_arch = "wasm32"))]
     let host_keys = host_keys.chain(opts.const_arrays.keys());
     // Preparation can evaluate one model in isolation. When the right-hand
     // side is compiled, the backend still takes the whole document.
+    let model = opts
+        .model_name
+        .as_deref()
+        .filter(|_| fallback_params.is_none());
     #[cfg(not(target_arch = "wasm32"))]
-    let isolated_model = opts.model_name.as_deref().filter(|name| {
+    let isolated_model = model.filter(|name| {
         wants_build_pipeline(opts)
             && match opts.rhs {
                 Rhs::Never => true,
@@ -2207,10 +2215,9 @@ fn refuse_insufficient_keys(
     });
     #[cfg(target_arch = "wasm32")]
     let isolated_model = None;
-    let isolated_model = isolated_model.filter(|_| allow_isolation);
     crate::precision_infer::insufficient_keys(
         file,
-        opts.model_name.as_deref(),
+        model,
         isolated_model,
         host_keys.map(String::as_str),
         host,

@@ -1332,6 +1332,15 @@ fn resolve_for_compile(
     if census.faq {
         validate_oplus_spellings(&model)?;
     }
+    // Value invention can give surviving gathers a static loop bound that
+    // the pre-invention check could not see, including inside operators.
+    if derived.extents.values().any(|&extent| extent > 0) {
+        crate::precision::check_subscript_ranges_with_instances(
+            &model.equations,
+            &index_sets,
+            Some(&ops),
+        )?;
+    }
 
     Ok(ResolvedModel {
         model,
