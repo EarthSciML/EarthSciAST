@@ -370,12 +370,20 @@ end
     # injection must surface them under the flattened spelling).
     ca = Dict{String, Any}("src_W" => W, "src_S" => Sv, "src_E" => Ev, "src_N" => Nv)
 
+    coupled = deepcopy(doc)
+    coupled["models"]["Consumer"] = Dict{String, Any}(
+        "variables" => Dict("SR_PrimaryPM25" => variables["SR_PrimaryPM25"]),
+        "equations" => Any[]
+    )
+    other_sr = fullSR["PrimaryPM25"][1, :, :] .+ 100.0
+    coupled_providers = merge(providers, Dict("Consumer.SR_PrimaryPM25" => ConstProvider(other_sr)))
     insp = EA.BuildInspection()
     prep = EA.esm_problem(
-        doc, (0.0, 1.0); providers = providers, const_arrays = ca,
+        coupled, (0.0, 1.0); providers = coupled_providers, const_arrays = ca,
         inspect = insp, pushdown_rewrite = true
     )
     @test prep isa EA.EsmProblem
+    @test insp.const_arrays["Consumer.SR_PrimaryPM25"] == other_sr
 
     # ---- the gated mocks were fetched pre-sliced, never wholesale -----------
     for v in LVARS
@@ -389,13 +397,60 @@ end
     end
 
     # ---- results through the prepared document's own graph ------------------
-    @test EA.observed_field(prep, "E_VOC") ≈ oracle_E(is_VOC)
+    @test EA.observed_field(prep, "ISRM.E_VOC") ≈ oracle_E(is_VOC)
     @test EA.observed_field(prep, "ISRM.E_PM25") ≈ oracle_E(is_PM25)
-    @test EA.observed_field(prep, "conc_SOA") ≈ oracle_conc("SOA")
-    @test EA.observed_field(prep, "TotalPM25") ≈ oracle_TotalPM25
-    @test EA.observed_field(prep, "deathsK") ≈ oracle_deaths(RR_K)
-    @test EA.observed_field(prep, "deathsL") ≈ oracle_deaths(RR_L)
+    @test EA.observed_field(prep, "ISRM.conc_SOA") ≈ oracle_conc("SOA")
+    @test EA.observed_field(prep, "ISRM.TotalPM25") ≈ oracle_TotalPM25
+    @test EA.observed_field(prep, "ISRM.deathsK") ≈ oracle_deaths(RR_K)
+    @test EA.observed_field(prep, "ISRM.deathsL") ≈ oracle_deaths(RR_L)
     @test_throws EA.SimulateError EA.observed_field(prep, "no_such_observed")
+
+    @testset "relative coupling import with $(exported) export" for exported in ("scalar", "array")
+        array_export = exported == "array"
+        assembly = deepcopy(doc)
+        assembly["models"]["Consumer"] = Dict{String, Any}(
+            "variables" => Dict(
+                "input" => (array_export ? param(["src_cells"]) : scal(0.0)),
+                "seen" => Dict("type" => "unknown")
+            ),
+            "equations" => [Dict("lhs" => "seen", "rhs" => (array_export ? jidx("input", 4) : "input"))]
+        )
+        assembly["coupling"] = [
+            Dict(
+                "type" => "coupling_import", "ref" => "./wiring.esm",
+                "bind" => Dict("Source" => "ISRM", "Sink" => "Consumer")
+            ),
+        ]
+        wiring = Dict(
+            "esm" => "2.0.0", "metadata" => Dict("name" => "Wiring"),
+            "coupling_roles" => Dict("Source" => Dict(), "Sink" => Dict()),
+            "coupling" => [
+                Dict(
+                    "type" => "variable_map", "from" => (array_export ? "Source.E_PM25" : "Source.rr_K"),
+                    "to" => "Sink.input", "transform" => "identity"
+                ),
+            ]
+        )
+        file_providers = copy(providers)
+        if array_export
+            for v in LVARS
+                file_providers["ISRM.SR_$v"] = ConstProvider(fullSR[v][1, :, :])
+            end
+        end
+        mktempdir() do dir
+            path = joinpath(dir, "run.esm")
+            write(path, JSON3.write(assembly))
+            write(joinpath(dir, "wiring.esm"), JSON3.write(wiring))
+            prob = EA.esm_problem(
+                path, (0.0, 1.0); providers = file_providers, const_arrays = ca,
+                passes = "projection_pushdown=on"
+            )
+            record = only(r for r in EA.compiler_report(prob).passes if r.name == "projection_pushdown")
+            @test record.ran && record.fired == (array_export ? 0 : 1)
+            # Compact index 4 would refer to cell 9, where emissions are nonzero.
+            @test EA.observed_field(prob, "Consumer.seen") == (array_export ? 0.0 : RR_K)
+        end
+    end
 
     # ---- the SAME run, with the binning bodies factored through a template --
     # esm-spec §9.6.4 Option B preserves `apply_expression_template` references

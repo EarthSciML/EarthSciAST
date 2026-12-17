@@ -1034,14 +1034,14 @@ _doc_equation_count(file::EsmFile) =
 
 # A whole-document build can rewrite one matching model because the document
 # records a single pushdown gate. Keep the selection rule in sync with Rust.
-function _desugar_pushdown_for_build(raw, model_name)
+function _desugar_pushdown_for_build(raw, model_name, base_path)
     models = get(raw, "models", nothing)
     if model_name !== nothing || !(models isa AbstractDict) || length(models) <= 1
-        return desugar_pushdown(raw; model_name)
+        return desugar_pushdown(raw; model_name, base_path)
     end
     matches = Pair{String, AbstractDict}[]
     for name in sort!(collect(keys(models)))
-        rewritten = desugar_pushdown(raw; model_name = name)
+        rewritten = desugar_pushdown(raw; model_name = name, base_path)
         rewritten === raw || push!(matches, name => rewritten)
     end
     isempty(matches) && return raw
@@ -1057,7 +1057,7 @@ end
 
 # The pushdown prepass's input (`esm_problem(...; pushdown_rewrite = true)`):
 # the rewritten document when the pattern matched, else the loaded file, and
-# whether it matched.
+# whether it matched, and the base for reloading it.
 function _pushdown_input(input, model_name, metaparams, base_path)
     pfile = input isa EsmFile ? input :
         input isa AbstractString ? _load_run_path(String(input), metaparams) :
@@ -1073,8 +1073,9 @@ function _pushdown_input(input, model_name, metaparams, base_path)
             )
         )
     raw = serialize_esm_file(pfile)
-    rewritten = _desugar_pushdown_for_build(raw, model_name)
-    return rewritten !== raw ? (rewritten, true) : (pfile, false)
+    base_path = something(pfile.coupling_import_base, pfile.document_base, base_path)
+    rewritten = _desugar_pushdown_for_build(raw, model_name, base_path)
+    return rewritten !== raw ? (rewritten, true, base_path) : (pfile, false, base_path)
 end
 
 # --------------------------------------------------------------------------- #
@@ -1612,8 +1613,9 @@ function _esm_problem(
     pd_coupling = Pair{String, String}[]
     # What each document pass did (esm-libraries-spec §2.5.14).
     document_passes = Dict{String, Int}()
+    base_path = req.base_path
     if req.pushdown_rewrite
-        input, matched = _pushdown_input(input, req.model_name, metaparams, req.base_path)
+        input, matched, base_path = _pushdown_input(input, req.model_name, metaparams, base_path)
         document_passes["projection_pushdown"] = Int(matched)
         if matched
             for (k, gate) in _pushdown_provider_gates(input, providers)
@@ -1640,7 +1642,7 @@ function _esm_problem(
             if d !== nothing for k in keys(d)
     )
     prep = _prepare_run(
-        input; metaparameters = metaparams, base_path = req.base_path,
+        input; metaparameters = metaparams, base_path = base_path,
         supplied_names = supplied, strip_taken = strip_taken, model_name = req.model_name
     )
     # The state spellings an `operator_compose` renaming match DELETED (issue

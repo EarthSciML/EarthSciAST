@@ -1500,7 +1500,13 @@ def _pd_apply(esm: dict, mname: str, plan: dict, templates: dict | None = None) 
     return d
 
 
-def desugar_pushdown(esm: dict, model_name: str | None = None) -> dict:
+def desugar_pushdown(
+    esm: dict,
+    model_name: str | None = None,
+    *,
+    base_path: str | os.PathLike[str] | None = None,
+    metaparameters: dict[str, int] | None = None,
+) -> dict:
     """Recognise the projection-pushdown pattern in ``esm``'s named model and,
     when it matches, return a NEW document with the four constructs desugared
     in (a ``kind:"derived"`` index set, a ``distinct:true`` overlap-gated
@@ -1535,6 +1541,33 @@ def desugar_pushdown(esm: dict, model_name: str | None = None) -> dict:
         warnings.warn(_pd_diagnostic_message(d), UserWarning, stacklevel=2)
     if plan is None:
         return esm
+    coupling = src.get("coupling")
+    if isinstance(coupling, list) and coupling:
+        from .coupling_imports import _rewrite_entry_in_place, expand_coupling_imports
+
+        if any(isinstance(e, dict) and e.get("type") == "coupling_import" for e in coupling):
+            from .parse import load_document
+            from .serialize import _serialize_coupling_entry
+
+            file = load_document(src, base_path=base_path, metaparameters=metaparameters)
+            coupling = [_serialize_coupling_entry(e) for e in expand_coupling_imports(file)]
+        compact = {f"{mname}.{v}" for v in plan["A_names"]}
+        compact.update(f"{mname}.{spec[0]}" for spec in plan["E_specs"])
+        refs: set[str] = set()
+
+        def visit(ref):
+            refs.add(ref)
+            return ref
+
+        for entry in coupling:
+            if not isinstance(entry, dict):
+                continue
+            # Compose can match variables by name without an explicit endpoint.
+            if entry.get("type") == "operator_compose" and mname in (entry.get("systems") or []):
+                return esm
+            _rewrite_entry_in_place(copy.deepcopy(entry), visit, visit)
+        if not compact.isdisjoint(refs):
+            return esm
     return _pd_apply(src, mname, plan, templates)
 
 
@@ -1644,13 +1677,12 @@ def _pushdown_coupling_pairs(doc: dict) -> list[tuple[str, str]]:
     return out
 
 
-def _pushdown_gated_rank(doc: dict, applies: list[str]) -> int:
-    """Rank of the (rewritten) gated model arrays — the fallback native rank
-    when a loader declares no axes template (2 for the ISRM shape; read from
-    the document rather than hard-coded)."""
+def _pushdown_gated_arrays(doc: dict, applies: list[str], gset: str) -> dict[str, int]:
+    """Qualified names and ranks of arrays compacted onto the generated set."""
+    arrays = {}
     models = doc.get("models")
     if isinstance(models, dict):
-        for m in models.values():
+        for mname, m in models.items():
             if not isinstance(m, dict):
                 continue
             mv = m.get("variables")
@@ -1660,9 +1692,9 @@ def _pushdown_gated_rank(doc: dict, applies: list[str]) -> int:
                 v = mv.get(a)
                 if isinstance(v, dict):
                     shp = v.get("shape")
-                    if isinstance(shp, list) and shp:
-                        return len(shp)
-    return 2
+                    if isinstance(shp, list) and shp and shp[0] == gset:
+                        arrays[f"{mname}.{a}"] = len(shp)
+    return arrays
 
 
 def _pushdown_gate_axes(doc: dict, loader: str, gset: str, gaxis: int, mrank: int) -> list[Any]:
@@ -1714,7 +1746,7 @@ def _pushdown_gate_axes(doc: dict, loader: str, gset: str, gaxis: int, mrank: in
 
 
 def _pushdown_data_fed_parameters(doc: dict):
-    """``(data_sources key, flattened parameter name, local name, file_variable)``
+    """``(data_sources key, flattened parameter name)``
     for every parameter in the document whose ``update`` reads a source
     (esm-spec §8.5). The flattened name is the parameter's namespaced path --
     what keys its provider. Sorted, so the derived gate map is identical across
@@ -1737,14 +1769,7 @@ def _pushdown_data_fed_parameters(doc: dict):
                 if not isinstance(source, str) or not isinstance(binding, dict):
                     continue
                 key = f"{prefix}.{vname}" if prefix else str(vname)
-                out.append(
-                    (
-                        source,
-                        key,
-                        str(vname),
-                        str(binding.get("file_variable", vname)),
-                    )
-                )
+                out.append((source, key))
         for sname, sub_model in (model.get("subsystems") or {}).items():
             visit(sub_model, f"{prefix}.{sname}" if prefix else str(sname))
 
@@ -1757,16 +1782,15 @@ def _pushdown_provider_gates(doc: dict, providers: Any) -> dict[str, dict]:
     """Provider-key ⇒ engine gate, derived from ``doc``'s rewrite record
     (``metadata.x_esd.pushdown.gated_select``).
 
-    A provider is GATED when its key names a data-fed parameter
-    (``"<Source>"`` or ``"<Source>.<parameter>"``) that is one of the record's
-    ``applies_to`` model arrays. From 1.0.0 the routing is the PARAMETER's own
+    A provider is GATED when it feeds a parameter whose rewritten shape uses
+    the record's support set. From 1.0.0 the routing is the PARAMETER's own
     ``update`` -- there is no coupling edge from a source -- so the pairs come
     from the model variables rather than from ``coupling``. The gate's
     per-NATIVE-axis ``axes`` come from the source's own
     ``metadata.x_esd.gated_select.axes`` template when it declares one (with
     the record's GENERATED set name substituted), else from the model array's
     rank with ``gated_by`` at the record's ``gated_axis``. ``applies_to``
-    carries the LOADER-variable tails. Empty when ``doc`` carries no record,
+    carries the qualified model parameter names. Empty when ``doc`` carries no record,
     no coupling routes a provider onto a gated array, or ``providers`` is
     ``None``."""
     gates: dict[str, dict] = {}
@@ -1784,34 +1808,20 @@ def _pushdown_provider_gates(doc: dict, providers: Any) -> dict[str, dict]:
     if not applies or not gset:
         return gates
 
-    # "<Source>.<parameter>" => the gated model array's LOCAL name. A data-fed
-    # parameter IS the loaded field from 1.0.0, so this reads the parameters'
-    # `update` blocks; the 0.x coupling `variable_map` pairs are still consulted
-    # for a document that routes an array through one.
-    # A provider key is `"<Source>.<parameter>"`, and the gate's `applies_to`
-    # names the MODEL ARRAY the fetched slab binds to -- the consuming parameter.
-    # In 0.x that array was reached through a coupling `param_to_var`, so the
-    # name was the loader variable's and the alias walk found the model array by
-    # tail; from 1.0.0 the parameter IS the loaded field, so it is named
-    # directly.
-    # provider key -> (data_sources key, the gated model array's LOCAL name).
-    # The SOURCE is carried explicitly: a provider is keyed by the consuming
-    # parameter, whose prefix names its MODEL, so it can no longer be recovered
-    # by splitting the key.
+    arrays = _pushdown_gated_arrays(doc, applies, gset)
+    # provider key -> (data_sources key, qualified model parameter).
     fed: dict[str, tuple[str, str]] = {}
-    for source_key, key, param, _file_variable in _pushdown_data_fed_parameters(doc):
-        if param in applies:
-            fed[key] = (source_key, param)
+    for source_key, key in _pushdown_data_fed_parameters(doc):
+        if key in arrays:
+            fed[key] = (source_key, key)
     for frm, to in _pushdown_coupling_pairs(doc):
         if "." not in frm:
             continue
-        tail = to.rsplit(".", 1)[-1]
-        if tail in applies:
-            fed.setdefault(frm, (frm.split(".", 1)[0], tail))
+        if to in arrays:
+            fed.setdefault(frm, (frm.split(".", 1)[0], to))
     if not fed:
         return gates
 
-    mrank = _pushdown_gated_rank(doc, applies)
     for k0 in providers:
         k = str(k0)
         if k in fed:  # a provider for ONE data-fed parameter
@@ -1822,8 +1832,8 @@ def _pushdown_provider_gates(doc: dict, providers: Any) -> dict[str, dict]:
             lvars = sorted({p for src, p in fed.values() if src == k})
             if not lvars:
                 continue
-        axes = _pushdown_gate_axes(doc, loader, gset, gaxis, mrank)
-        gates[k] = {"axes": axes, "applies_to": list(lvars)}
+        axes = _pushdown_gate_axes(doc, loader, gset, gaxis, arrays[lvars[0]])
+        gates[k] = {"axes": axes, "applies_to": lvars}
     return gates
 
 
