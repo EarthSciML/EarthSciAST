@@ -679,7 +679,8 @@ fn oversized_batched_call_scratch_falls_back_to_scalar() {
         ),
     ] {
         let compiled = compile(table_sweep_doc(lanes, 2, len, apply(name, args)));
-        let prog = Arc::new(taped(compiled.build_tape_opts(&HashSet::new(), None)).0);
+        let prog =
+            Arc::new(taped(compiled.build_tape_opts(&HashSet::new(), Some(superop_cfg()))).0);
         assert!(prog.funcs.iter().any(|f| f.slab.total_elems >= len));
         if name == "pair" {
             assert!(prog.funcs.iter().any(|f| f.call_batches.contains(&2)));
@@ -706,7 +707,7 @@ fn rows_budget_nested_calls_in_a_branch_per_parent_frame() {
         ]),
     });
     let compiled = compile(doc);
-    let prog = Arc::new(taped(compiled.build_tape_opts(&HashSet::new(), None)).0);
+    let prog = Arc::new(taped(compiled.build_tape_opts(&HashSet::new(), Some(superop_cfg()))).0);
     assert!(prog.funcs.iter().any(|f| f.call_batches.contains(&2)));
     assert!(
         prog.funcs
