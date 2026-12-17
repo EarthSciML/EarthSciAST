@@ -1164,7 +1164,6 @@ impl ArrayCompiled {
         if self.field_ics.is_empty() {
             return Ok(out);
         }
-        self.refuse_ic_state_reads()?;
         // The independent variable is the start of the run (esm-spec §11.4.2).
         let mut with_t: HashMap<String, f64>;
         let params: &HashMap<String, f64> = {
@@ -1415,6 +1414,7 @@ impl ArrayCompiled {
         &self,
         ic_vec: &mut [f64],
         params: &HashMap<String, f64>,
+        start: &IcStart<'_>,
         keep: &HashSet<usize>,
         plan: Option<&crate::initialization::InitPlan>,
         mut records: Option<&mut Vec<FieldIcRecord>>,
@@ -1452,6 +1452,7 @@ impl ArrayCompiled {
             // does not shadow.
             let mut scope: HashMap<String, ArrayD<f64>> = HashMap::new();
             let mut step_params: HashMap<String, f64> = params.clone();
+            step_params.insert("t".to_string(), start.t0);
             for (name, s) in &self.var_shapes {
                 let n = s.shape.iter().copied().product::<usize>().max(1);
                 let flat = &ic_vec[s.flat_offset..s.flat_offset + n];
@@ -1461,7 +1462,13 @@ impl ArrayCompiled {
                     scope.insert(name.clone(), col_major_to_arrayd(flat, &s.shape));
                 }
             }
-            for (name, arr) in self.forcing.borrow().iter() {
+            // Prefer the startup snapshot to records left in the live buffer.
+            for (name, arr) in start.at_t0.into_iter().flatten().chain(
+                self.forcing
+                    .borrow()
+                    .iter()
+                    .filter(|(name, _)| !start.exclude.contains(*name)),
+            ) {
                 scope.entry(name.clone()).or_insert_with(|| arr.clone());
             }
             // A state-free observed of the build-time scope (a shaped
@@ -1686,7 +1693,12 @@ impl ArrayCompiled {
             .into_iter()
             .filter(|n| discrete_forcing.contains(n))
             .collect();
-        let reads_discrete = !discrete_read.is_empty();
+        // Only whole-field values are memoized. The initialization steps
+        // are evaluated again at startup.
+        let reads_discrete = !discrete_read.is_empty() && {
+            let names = self.ic_read_names();
+            discrete_read.iter().any(|n| names.contains(n))
+        };
         let stand_ins: HashMap<String, ArrayD<f64>> = discrete_read
             .into_iter()
             .filter_map(|n| {
@@ -1712,6 +1724,7 @@ impl ArrayCompiled {
             let _ = self.seed_initialization_equations(
                 &mut ic_vec,
                 &resolved,
+                &start,
                 &HashSet::new(),
                 None,
                 Some(&mut records),
@@ -1746,12 +1759,15 @@ impl ArrayCompiled {
         names
     }
 
-    /// The forcing fields an evaluation of the `ic` right-hand sides may
+    /// The forcing fields an evaluation of the initializers may
     /// read: the provider-fed fields whose value at the start of the run
     /// it needs (esm-spec §11.4.2).
     #[cfg(feature = "solve")]
     pub(crate) fn ic_forcing_reads(&self) -> HashSet<String> {
         let mut names = self.ic_read_names();
+        for (_, rhs) in &self.init_faqs {
+            names.extend(super::compile::free_names(rhs));
+        }
         names.retain(|n| self.serves_forcing(n));
         names
     }
@@ -2244,6 +2260,7 @@ impl ArrayCompiled {
         // §11.4.3): its balance, checked before anything is evaluated, and
         // the order of its steps.
         let plan = self.check_initialization(&initial_conditions)?;
+        self.refuse_ic_state_reads()?;
         // What construction resolved, when it resolved it under these
         // parameters ([`FieldIcMemo`]).
         let bits = param_bits(param_vec);
@@ -2295,14 +2312,12 @@ impl ArrayCompiled {
             }
         }
         self.round_initial_state(&mut ic_vec);
-        // The steps read `t` as the start of the run (esm-spec §11.4.2).
-        let mut step_params = resolved_params.clone();
-        step_params.insert("t".to_string(), start.t0);
         // After the overrides, so a body reading a state reads the caller's
         // value, and around them, so the caller's value stands.
         for slot in self.seed_initialization_equations(
             &mut ic_vec,
-            &step_params,
+            &resolved_params,
+            start,
             &overridden,
             Some(&plan),
             None,

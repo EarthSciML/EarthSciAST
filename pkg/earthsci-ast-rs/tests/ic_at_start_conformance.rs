@@ -270,6 +270,55 @@ fn initial_state_reads_an_unchanged_record() {
     expect_start("unchanged record", &prob, &u0, &c);
 }
 
+#[test]
+fn a_partial_ic_reads_the_provider_record_at_the_start() {
+    use serde_json::json;
+    let mut c = case("data_fed_discrete_sample_time_differs");
+    c["sample_time"] = json!(8.0);
+    c["providers"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|p| p["key"] == "H.F");
+    let (prob, _) = build_stateful(&c, (5.0, 9.0), |doc| {
+        doc["esm"] = json!("2.6.0");
+        doc["index_sets"]["cells"] = json!({"kind": "interval", "size": 4});
+        doc["index_sets"]["rows"] = json!({"kind": "interval", "size": 2});
+        doc["index_sets"]["members"] = json!({"kind": "derived", "from_faq": "member_set"});
+        let model = &mut doc["models"]["H"];
+        let field = model["variables"]["F"].take();
+        model["variables"] = json!({
+            "F": field,
+            "present": {"type": "unknown", "shape": ["members"]},
+            "u": {"type": "unknown", "shape": ["cells"], "default": 0}
+        });
+        model["equations"] = json!([
+            {"lhs": {"op": "index", "args": ["present", "e"]}, "rhs": {
+                "op": "faq", "id": "member_set", "args": [], "distinct": true,
+                "semiring": "bool_and_or", "output_idx": ["e"], "ranges": {"j": {"from": "rows"}},
+                "key": "j", "expr": {"op": "true", "args": []}
+            }},
+            {"lhs": {"op": "ic", "args": ["u"]}, "rhs": {
+                "op": "faq", "args": [], "output_idx": ["i"], "ranges": {"i": {"from": "members"}},
+                "expr": {"op": "index", "args": ["F", 1, "i"]}
+            }},
+            {"lhs": {"op": "D", "args": ["u"], "wrt": "t"}, "rhs": 0}
+        ]);
+    });
+    let u0 = initial_state(&prob).unwrap();
+    let sol = solve(
+        &prob,
+        &SolveOptions {
+            saveat: Some(vec![5.0]),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let at_start: Vec<_> = sol.state[..u0.len()].iter().map(|row| row[0]).collect();
+    assert_eq!(at_start, [120.0, 220.0, 0.0, 0.0]);
+    assert_eq!(u0, at_start);
+    assert_eq!(initial_state(&prob).unwrap(), at_start);
+}
+
 /// `initial_state` between two solves leaves the providers able to give the
 /// second solve the record in effect at its start, not the first solve's last.
 #[test]

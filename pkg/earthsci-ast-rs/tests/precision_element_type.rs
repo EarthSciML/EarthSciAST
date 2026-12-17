@@ -648,6 +648,37 @@ fn explicit_initial_conditions_use_materialized_output_bounds() {
 }
 
 #[test]
+fn partial_initial_conditions_cannot_read_state_in_the_direct_array_solver() {
+    use earthsci_ast::{load_string, simulate_array::ArrayCompiled};
+    use serde_json::json;
+    let mut doc = derived_gather_doc();
+    let model = &mut doc["models"]["M"];
+    model["variables"]["total"] = json!({"type": "unknown", "shape": ["cells"], "default": 0});
+    model["variables"]["v"] = json!({"type": "unknown", "shape": ["cells"], "default": 1});
+    model["equations"][1] = json!({
+        "lhs": {"op": "ic", "args": ["total"]},
+        "rhs": {"op": "faq", "args": [], "output_idx": ["i"], "ranges": {"i": {"from": "members"}},
+                "expr": {"op": "index", "args": ["v", "i"]}}
+    });
+    model["equations"].as_array_mut().unwrap().extend([
+        json!({"lhs": {"op": "D", "args": ["total"], "wrt": "t"}, "rhs": 0}),
+        json!({"lhs": {"op": "D", "args": ["v"], "wrt": "t"}, "rhs": 0}),
+    ]);
+
+    let file = load_string(&doc.to_string()).unwrap();
+    let compiled = ArrayCompiled::from_file(&file).unwrap();
+    let err = compiled
+        .solve(
+            (0.0, 0.0),
+            &Default::default(),
+            &Default::default(),
+            &SolveOptions::default(),
+        )
+        .expect_err("a partial initial condition cannot read a state");
+    assert_eq!(err.code(), Some("ic_reads_state"), "{err}");
+}
+
+#[test]
 fn solved_initialization_checks_gathers_over_materialized_derived_ranges() {
     use earthsci_ast::initial_state;
     use serde_json::json;
