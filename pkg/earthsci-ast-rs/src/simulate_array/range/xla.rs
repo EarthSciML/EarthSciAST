@@ -33,8 +33,8 @@
 //! `Send + Sync`); a workspace holds only its host buffers.
 
 use super::super::ArrayCompiled;
-use super::super::eval::latch_ordered_fault;
-use super::super::tape::xla_emit::{self, RuntimeCheck};
+use super::super::eval::{latch_gather_fault, latch_ordered_fault};
+use super::super::tape::xla_emit::{self, CheckLatch, RuntimeCheck};
 use super::super::tape::{ForcingRef, forcing_len, load_forcing_slot};
 use super::model::ProgramModel;
 use crate::compile_error::CompileError;
@@ -345,8 +345,13 @@ impl XlaRhs {
         // smaller evaluation-order key wins.
         for check in &self.checks {
             let n = check.len();
-            if let Some((rule, key, msg)) = check.first_fault(&ws.out[at..at + n]) {
-                latch_ordered_fault(rule, &key, || msg);
+            match check.latch_of(&ws.out[at..at + n]) {
+                None => {}
+                Some(CheckLatch::Ordered((rule, key, msg))) => {
+                    latch_ordered_fault(rule, &key, || msg)
+                }
+                Some(CheckLatch::Plain(msg)) => latch_gather_fault(msg),
+                Some(CheckLatch::Runtime(msg)) => return Err(msg),
             }
             at += n;
         }
