@@ -1,0 +1,219 @@
+using Test
+using EarthSciAST
+using EarthSciAST: serialize_esm_file, expand_document
+using JSON3
+
+# esm-spec §4.7 item 3: a mounted component lifted with `lift_over` denotes
+# the lift of its definition references' expansions. The lift keeps each
+# reference as a reference (a definition that reads a column gets a lifted
+# twin taking the cell), so the lifted document keeps the definition graph,
+# and it must denote exactly what lifting the expansion denotes.
+
+const _LIFTREF_COLUMN = Dict{String, Any}(
+    "esm" => "2.4.0",
+    "metadata" => Dict("name" => "lift_ref_column"),
+    "metaparameters" => Dict("NLEV" => Dict("type" => "integer", "default" => 3)),
+    "index_sets" => Dict("lev" => Dict("kind" => "interval", "size" => "NLEV")),
+    "models" => Dict(
+        "Col" => Dict(
+            "operators" => Dict(
+                # A value-only definition: called as it stands.
+                "face" => Dict(
+                    "params" => ["a", "b"],
+                    "body" => Dict("op" => "*", "args" => [0.5, Dict("op" => "+", "args" => ["a", "b"])])
+                ),
+                # An array-valued body with array parameters and a free read
+                # of `dz`, read positionally where it is used.
+                "flux" => Dict(
+                    "params" => ["q", "W"],
+                    "body" => Dict(
+                        "op" => "makearray", "args" => [],
+                        "regions" => [[[1, 1]], [[2, "NLEV"]]],
+                        "values" => [
+                            Dict(
+                                "op" => "faq", "args" => [], "output_idx" => ["k"], "ranges" => Dict("k" => [1, 1]),
+                                "expr" => Dict(
+                                    "op" => "/", "args" => [
+                                        Dict(
+                                            "op" => "*", "args" => [
+                                                Dict("op" => "index", "args" => ["q", "k"]),
+                                                Dict("op" => "index", "args" => ["W", "k"]),
+                                            ]
+                                        ),
+                                        Dict("op" => "index", "args" => ["dz", "k"]),
+                                    ]
+                                )
+                            ),
+                            Dict(
+                                "op" => "faq", "args" => [], "output_idx" => ["k"], "ranges" => Dict("k" => [2, "NLEV"]),
+                                "expr" => Dict(
+                                    "op" => "/", "args" => [
+                                        Dict(
+                                            "op" => "*", "args" => [
+                                                Dict(
+                                                    "op" => "apply_operator", "args" => [], "name" => "face",
+                                                    "bindings" => Dict(
+                                                        "a" => Dict("op" => "index", "args" => ["q", "k"]),
+                                                        "b" => Dict("op" => "index", "args" => ["q", Dict("op" => "-", "args" => ["k", 1])]),
+                                                    )
+                                                ),
+                                                Dict("op" => "index", "args" => ["W", "k"]),
+                                            ]
+                                        ),
+                                        Dict("op" => "index", "args" => ["dz", "k"]),
+                                    ]
+                                )
+                            ),
+                        ]
+                    )
+                ),
+                # An array-valued body read through `index` by another body.
+                "fall" => Dict(
+                    "params" => ["W"],
+                    "body" => Dict(
+                        "op" => "faq", "args" => ["W"], "output_idx" => ["j"], "ranges" => Dict("j" => [1, "NLEV"]),
+                        "expr" => Dict(
+                            "op" => "+", "args" => [
+                                Dict("op" => "*", "args" => [2.0, Dict("op" => "index", "args" => ["W", "j"])]),
+                                Dict("op" => "index", "args" => ["dz", "j"]),
+                            ]
+                        )
+                    )
+                ),
+                "arrive" => Dict(
+                    "params" => ["W", "m"],
+                    "body" => Dict(
+                        "op" => "+", "args" => [
+                            Dict(
+                                "op" => "index", "args" => [
+                                    Dict("op" => "apply_operator", "args" => [], "name" => "fall", "bindings" => Dict("W" => "W")),
+                                    "m",
+                                ]
+                            ),
+                            "T0",
+                        ]
+                    )
+                ),
+            ),
+            "variables" => Dict(
+                "q" => Dict("type" => "parameter", "units" => "1", "shape" => ["lev"], "default" => 1.0),
+                "W" => Dict("type" => "parameter", "units" => "1", "shape" => ["lev"], "default" => 1.0),
+                "dz" => Dict("type" => "parameter", "units" => "1", "shape" => ["lev"], "default" => 1.0),
+                "rho" => Dict("type" => "parameter", "units" => "1", "shape" => ["lev"], "default" => 1.0),
+                "T0" => Dict("type" => "parameter", "units" => "1", "default" => 0.25),
+                "tq" => Dict("type" => "unknown", "units" => "1", "shape" => ["lev"]),
+                "v" => Dict("type" => "unknown", "units" => "1", "shape" => ["lev"]),
+                "h" => Dict("type" => "unknown", "units" => "1", "shape" => ["lev"]),
+            ),
+            "equations" => [
+                Dict(
+                    "lhs" => "tq", "rhs" => Dict(
+                        "op" => "/", "args" => [
+                            Dict(
+                                "op" => "-", "args" => [
+                                    Dict("op" => "apply_operator", "args" => [], "name" => "flux", "bindings" => Dict("q" => "q", "W" => "W")),
+                                ]
+                            ),
+                            "rho",
+                        ]
+                    )
+                ),
+                Dict(
+                    "lhs" => "v", "rhs" => Dict(
+                        "op" => "faq", "args" => [], "output_idx" => ["k"], "ranges" => Dict("k" => Dict("from" => "lev")),
+                        "expr" => Dict("op" => "apply_operator", "args" => [], "name" => "arrive", "bindings" => Dict("W" => "W", "m" => "k"))
+                    )
+                ),
+                # §9.6.11: applied elementwise.
+                Dict("lhs" => "h", "rhs" => Dict("op" => "apply_operator", "args" => [], "name" => "face", "bindings" => Dict("a" => "q", "b" => "W"))),
+            ],
+        )
+    ),
+)
+
+function _liftref_host(column_file)
+    vals(f) = [[f(i, k) for k in 1:3] for i in 1:2]
+    return Dict{String, Any}(
+        "esm" => "2.4.0",
+        "metadata" => Dict("name" => "lift_ref_host"),
+        "metaparameters" => Dict("NX" => Dict("type" => "integer", "default" => 2), "NLEV" => Dict("type" => "integer", "default" => 3)),
+        "index_sets" => Dict("x" => Dict("kind" => "interval", "size" => "NX"), "lev" => Dict("kind" => "interval", "size" => "NLEV")),
+        "models" => Dict(
+            "Col" => Dict("ref" => column_file, "bindings" => Dict("NLEV" => "NLEV"), "lift_over" => ["x"]),
+            "Host" => Dict(
+                "variables" => Dict(
+                    "Q" => Dict("type" => "parameter", "units" => "1", "shape" => ["x", "lev"], "default" => vals((i, k) -> 0.5 * i + k^2)),
+                    "WW" => Dict("type" => "parameter", "units" => "1", "shape" => ["x", "lev"], "default" => vals((i, k) -> -(1.0 + 0.3 * k * i))),
+                    "DZ" => Dict("type" => "parameter", "units" => "1", "shape" => ["x", "lev"], "default" => vals((i, k) -> 100.0 + 7.0 * k + i)),
+                    "R" => Dict("type" => "parameter", "units" => "1", "shape" => ["x", "lev"], "default" => vals((i, k) -> 1.2 - 0.1 * k + 0.05 * i)),
+                    "St" => Dict("type" => "unknown", "units" => "1", "shape" => ["x", "lev"], "default" => 0.0),
+                    "Sv" => Dict("type" => "unknown", "units" => "1", "shape" => ["x", "lev"], "default" => 0.0),
+                    "Sh" => Dict("type" => "unknown", "units" => "1", "shape" => ["x", "lev"], "default" => 0.0),
+                ),
+                "equations" => [
+                    Dict("lhs" => Dict("op" => "D", "args" => ["St"], "wrt" => "t"), "rhs" => "Col.tq"),
+                    Dict("lhs" => Dict("op" => "D", "args" => ["Sv"], "wrt" => "t"), "rhs" => "Col.v"),
+                    Dict("lhs" => Dict("op" => "D", "args" => ["Sh"], "wrt" => "t"), "rhs" => "Col.h"),
+                ],
+            ),
+        ),
+        "coupling" => [
+            Dict("type" => "variable_map", "from" => "Host.Q", "to" => "Col.q", "transform" => "param_to_var"),
+            Dict("type" => "variable_map", "from" => "Host.WW", "to" => "Col.W", "transform" => "param_to_var"),
+            Dict("type" => "variable_map", "from" => "Host.DZ", "to" => "Col.dz", "transform" => "param_to_var"),
+            Dict("type" => "variable_map", "from" => "Host.R", "to" => "Col.rho", "transform" => "param_to_var"),
+        ],
+    )
+end
+
+function _liftref_rates(doc, compiler)
+    prob = esm_problem(doc, (0.0, 1.0); compiler)
+    du = similar(prob.u0)
+    prob.f!(du, prob.u0, prob.p, 0.0)
+    return du
+end
+
+# Counts of `apply_operator` nodes under `x`.
+_liftref_calls(x) = x isa AbstractDict ? (get(x, "op", nothing) == "apply_operator") + sum(_liftref_calls, values(x); init = 0) :
+    x isa AbstractVector ? sum(_liftref_calls, x; init = 0) : 0
+
+@testset "lift_over keeps definition references (esm-spec §4.7, §9.6.4)" begin
+    mktempdir() do dir
+        write(joinpath(dir, "column.esm"), JSON3.write(_LIFTREF_COLUMN))
+        write(joinpath(dir, "expanded-column.esm"), JSON3.write(expand_document(_LIFTREF_COLUMN)))
+        write(joinpath(dir, "host.esm"), JSON3.write(_liftref_host("column.esm")))
+        write(joinpath(dir, "expanded-host.esm"), JSON3.write(_liftref_host("expanded-column.esm")))
+        kept = load_path(joinpath(dir, "host.esm"))
+        expanded = load_path(joinpath(dir, "expanded-host.esm"))
+
+        col = serialize_esm_file(kept)["models"]["Col"]
+        ops = col["operators"]
+        # Each definition that reads a column has a lifted twin; `face`,
+        # which reads only its arguments, is called as it stands.
+        @test haskey(ops, "flux__lift")
+        @test haskey(ops, "arrive__lift")
+        @test haskey(ops, "fall__liftcol")
+        @test !any(k -> startswith(k, "face__"), keys(ops))
+        eqs = Dict(string(eq["lhs"]) => eq["rhs"] for eq in col["equations"] if eq["lhs"] isa AbstractString)
+        @test _liftref_calls(eqs["tq"]) == 1
+        @test _liftref_calls(eqs["v"]) == 1
+        @test _liftref_calls(eqs["h"]) == 1
+        # The twin of `flux` still calls `face`, and `arrive`'s twin `fall`'s.
+        @test _liftref_calls(ops["flux__lift"]["body"]) == 1
+        @test _liftref_calls(ops["arrive__lift"]["body"]) == 1
+        @test _liftref_calls(serialize_esm_file(expanded)["models"]["Col"]) == 0
+
+        for compiler in (:native, :interpreter)
+            @testset "$compiler" begin
+                a = _liftref_rates(kept, compiler)
+                b = _liftref_rates(expanded, compiler)
+                @test length(a) == 18
+                @test all(isfinite, a)
+                @test a == b
+            end
+        end
+        # The emitted lifted document round-trips.
+        emitted = serialize_esm_file(kept)
+        @test serialize_esm_file(load_string(JSON3.write(emitted))) == emitted
+    end
+end
