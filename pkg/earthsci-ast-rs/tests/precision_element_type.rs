@@ -946,6 +946,69 @@ fn a_same_named_variable_of_another_model_is_not_a_key() {
     }
 }
 
+/// A host value is checked at the variable the build routes it to (esm-spec
+/// §11.3.3 P8). `K.sccA` is a scalar key and `Q.sccA` an observed of the same
+/// bare name: a scalar override reaches only parameters, so bare `sccA` is
+/// `K.sccA`'s value and not ambiguous. An exact `K.sccA` beside it wins, and
+/// the shadowed bare value is never read.
+#[test]
+fn a_scalar_key_override_is_checked_where_the_build_routes_it() {
+    use earthsci_ast::{ProblemOptions, esm_problem, observed_field};
+    use serde_json::json;
+    let doc = json!({
+        "esm": "2.0.0", "metadata": {"name": "RoutedScalarKey"},
+        "domain": {"element_type": "Float32"},
+        "models": {
+            "K": {
+                "variables": {"sccA": {"type": "parameter", "default": 7},
+                              "matches": {"type": "unknown"}},
+                "equations": [{"lhs": "matches", "rhs": {
+                    "op": "ifelse", "args": [{"op": "==", "args": ["sccA", 2265007104_i64]}, 1, 0]
+                }}]
+            },
+            "Q": {
+                "variables": {"sccA": {"type": "unknown"}},
+                "equations": [{"lhs": "sccA", "rhs": 1}]
+            }
+        }
+    });
+    let build = |p: &[(&str, f64)]| {
+        esm_problem(
+            &doc,
+            (0.0, 0.0),
+            ProblemOptions {
+                p: p.iter().map(|(k, v)| ((*k).to_string(), *v)).collect(),
+                ..Default::default()
+            },
+        )
+    };
+    let (exact, inexact) = (2_265_007_104.0, 2_265_007_010.0);
+    for p in [
+        vec![("sccA", exact)],
+        vec![("K.sccA", exact), ("sccA", inexact)],
+    ] {
+        let prob = build(&p).unwrap_or_else(|e| panic!("{p:?} reads an exact key: {e}"));
+        let matches = observed_field(&prob, "K.matches").unwrap();
+        assert_eq!(matches.as_slice().unwrap(), [1.0], "{p:?}");
+    }
+    for p in [
+        vec![("sccA", inexact)],
+        vec![("K.sccA", inexact), ("sccA", exact)],
+    ] {
+        let err = build(&p).expect_err("the routed override is an inexact key");
+        assert_eq!(
+            err.code(),
+            Some("key_precision_insufficient"),
+            "{p:?}: {err}"
+        );
+        let message = err.to_string();
+        assert!(
+            message.contains("K.sccA") && message.contains("2265007010"),
+            "{p:?}: {message}"
+        );
+    }
+}
+
 /// One document, two element types: the quantities round per operation in
 /// binary32 while the keys stay exact through ingress, through
 /// `floor(scc/1000)*1000`, and through an equality that binary32 would make two

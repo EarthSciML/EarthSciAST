@@ -5,7 +5,7 @@
 use super::*;
 
 /// Whether `var` is a parameter with a non-empty declared `shape`.
-pub(super) fn is_shaped_parameter(var: &crate::types::ModelVariable) -> bool {
+pub(crate) fn is_shaped_parameter(var: &crate::types::ModelVariable) -> bool {
     var.var_type == crate::types::VariableType::Parameter
         && var.shape.as_ref().is_some_and(|s| !s.is_empty())
 }

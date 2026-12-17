@@ -488,6 +488,15 @@ pub(crate) fn unspecified_keys(file: &crate::EsmFile) -> Vec<KeySite> {
         .collect()
 }
 
+/// The raw values a host supplies for a build's inputs, before any rounding.
+pub(crate) struct HostValues<'h> {
+    /// Scalar overrides (`ProblemOptions.p`), which reach scalar parameters.
+    pub scalars: &'h HashMap<String, f64>,
+    /// Arrays (`const_arrays`, and arrays already bound as inline defaults),
+    /// which reach shaped parameters. The first entry for a key wins.
+    pub arrays: Vec<(&'h str, &'h ndarray::ArrayD<f64>)>,
+}
+
 /// Refuse a binary32 key whose build-time values binary32 cannot all represent
 /// (esm-spec §11.3.3 P8, `key_precision_insufficient`).
 ///
@@ -498,33 +507,28 @@ pub(crate) fn unspecified_keys(file: &crate::EsmFile) -> Vec<KeySite> {
 ///
 /// Reads the precision environment the caller armed
 /// ([`crate::precision::of_variable`]). A key's build-time values here are
-/// what the host supplies for it (a caller parameter or array, which wins),
-/// else its declared inline `default`, else the literal of a `const` equation
-/// defining it. A key with none of these (a state) is outside the rule. Data a
-/// source supplies later is checked where it is rounded on ingress
+/// what the host supplies for it (`host`, which wins), else its declared
+/// inline `default`, else the literal of a `const` equation defining it. A
+/// key with none of these (a state) is outside the rule. Data a source
+/// supplies later is checked where it is rounded on ingress
 /// ([`crate::precision::refuse_inexact_key`]), against the binary32 key
 /// variables this returns, by their fully scoped names only: a same-named
 /// variable of another model is a different variable.
 ///
-/// A host key (one of `host_keys`, its values read through `host`)
-/// designates the variable it names by the rule the build reads it by: a
-/// model's names as [`crate::simulate::KeyPolicy::EveryName`] reaches them
-/// when `model` is built alone, else esm-spec §6.6.2 over the document's
-/// fully scoped names. A key that designates no one variable is not read
-/// here; the build reports it.
+/// A host value is checked at the variable the build gives it to
+/// ([`host_values_by_variable`]).
 ///
 /// # Errors
 ///
 /// The first key binary32 cannot represent.
-pub(crate) fn insufficient_keys<'k>(
+pub(crate) fn insufficient_keys(
     file: &crate::EsmFile,
     model: Option<&str>,
     isolated_model: Option<&str>,
-    host_keys: impl IntoIterator<Item = &'k str>,
-    host: impl Fn(&str) -> Option<Vec<f64>>,
+    host: &HostValues<'_>,
 ) -> Result<HashSet<String>, KeySite> {
     let (declarations, uses) = key_uses(file, KeyReach::Operand, isolated_model);
-    let host_key_of = designated_host_keys(declarations.keys(), model, host_keys);
+    let host_of = host_values_by_variable(&declarations, model, host);
     let mut seen = HashSet::new();
     for u in uses {
         if !crate::precision::of_variable(&u.variable).is_f32() || seen.contains(&u.variable) {
@@ -534,9 +538,9 @@ pub(crate) fn insufficient_keys<'k>(
         let Some(decl) = declarations.get(&u.variable) else {
             continue;
         };
-        let values = host_key_of
+        let values = host_of
             .get(&u.variable)
-            .and_then(|k| host(k))
+            .cloned()
             .or_else(|| decl.literal_values());
         let Some(bad) = values
             .into_iter()
@@ -561,50 +565,99 @@ pub(crate) fn insufficient_keys<'k>(
     Ok(seen)
 }
 
-/// Each fully scoped name of `names` mapped to the host key that supplies it
-/// (see [`insufficient_keys`]).
-fn designated_host_keys<'n, 'k>(
-    names: impl Iterator<Item = &'n String>,
+/// Each fully scoped name of `declarations` mapped to the raw host values
+/// the build gives it.
+///
+/// Routed as the build routes them: a scalar override among the scalar
+/// parameters ([`crate::prepare::is_scalar_parameter`]), an array among the
+/// shaped ones ([`crate::problem::is_shaped_parameter`]), each by the
+/// resolver of the build's spelling ([`crate::prepare::Spelling::resolver`]):
+/// `model`'s names when it is built alone, else the whole document's. So a
+/// same-named variable that no host value can reach neither hides a key's
+/// override nor takes it, and an exact key shadows a suffix key for the same
+/// variable. A key set the resolver refuses is refused by the build too, and
+/// is not read here.
+fn host_values_by_variable(
+    declarations: &HashMap<String, KeyDecl<'_>>,
     model: Option<&str>,
-    host_keys: impl IntoIterator<Item = &'k str>,
-) -> HashMap<String, &'k str> {
-    use crate::simulate::{KeyPolicy, KeyResolver, namespace_scope};
-    let resolved = match model {
-        Some(m) => {
-            let prefix = format!("{m}.");
-            let local: Vec<&str> = names.filter_map(|n| n.strip_prefix(&prefix)).collect();
-            KeyResolver::new(
-                KeyPolicy::EveryName {
-                    model: m.to_string(),
-                },
-                local.iter().copied(),
-                HashSet::new(),
-            )
-            .canonical(host_keys)
-            .map(|found| {
-                found
-                    .into_iter()
-                    .map(|(n, k)| (format!("{prefix}{n}"), k))
-                    .collect()
-            })
-        }
-        None => {
-            let full: Vec<&str> = names.map(String::as_str).collect();
-            KeyResolver::new(
-                KeyPolicy::Spec,
-                full.iter().copied(),
-                namespace_scope(full.iter().copied(), []),
-            )
-            .canonical(host_keys)
-        }
+    host: &HostValues<'_>,
+) -> HashMap<String, Vec<f64>> {
+    let mut arrays: HashMap<&str, &ndarray::ArrayD<f64>> = HashMap::new();
+    for (k, a) in &host.arrays {
+        arrays.entry(*k).or_insert(*a);
+    }
+    let scalar_keys = host.scalars.keys().map(String::as_str);
+    let scalars = route(declarations, model, HostInput::Scalar, scalar_keys)
+        .map(|(name, key)| (name, vec![host.scalars[key]]));
+    let arrays = route(
+        declarations,
+        model,
+        HostInput::Array,
+        arrays.keys().copied(),
+    )
+    .map(|(name, key)| (name, arrays[key].iter().copied().collect()));
+    scalars.chain(arrays).collect()
+}
+
+/// `keys` routed onto the declarations `input` can supply, as
+/// [`host_values_by_variable`] routes them: each fully scoped name with the
+/// key that supplies it.
+fn route<'k>(
+    declarations: &HashMap<String, KeyDecl<'_>>,
+    model: Option<&str>,
+    input: HostInput,
+    keys: impl IntoIterator<Item = &'k str>,
+) -> impl Iterator<Item = (String, &'k str)> {
+    use crate::prepare::Spelling;
+    let (spelling, prefix) = match model {
+        Some(m) => (Spelling::ModelLocal(m.to_string()), format!("{m}.")),
+        None => (Spelling::Qualified, String::new()),
     };
-    resolved.unwrap_or_default()
+    let local = |n: &String| n.strip_prefix(prefix.as_str()).map(str::to_string);
+    let scope: Vec<String> = declarations.keys().filter_map(local).collect();
+    let names: Vec<String> = declarations
+        .iter()
+        .filter(|(_, d)| d.input == Some(input))
+        .filter_map(|(n, _)| local(n))
+        .collect();
+    spelling
+        .resolver(
+            names.iter().map(String::as_str),
+            scope.iter().map(String::as_str),
+        )
+        .canonical(keys)
+        .unwrap_or_default()
+        .into_iter()
+        .map(move |(name, key)| (format!("{prefix}{name}"), key))
+}
+
+/// Which host input can give a declared variable its value.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HostInput {
+    /// A scalar override.
+    Scalar,
+    /// A supplied array.
+    Array,
+}
+
+impl HostInput {
+    fn of(var: &crate::types::ModelVariable) -> Option<Self> {
+        if crate::prepare::is_scalar_parameter(var) {
+            Some(HostInput::Scalar)
+        } else if crate::problem::is_shaped_parameter(var) {
+            Some(HostInput::Array)
+        } else {
+            None
+        }
+    }
 }
 
 /// What [`key_uses`] knows of one declared name.
 struct KeyDecl<'a> {
     /// No `element_type` on the declaration.
     unspecified: bool,
+    /// The host input that can supply it, if any.
+    input: Option<HostInput>,
     /// The declared inline `default`, if any.
     default: Option<&'a crate::types::InlineValue>,
     /// The right-hand side of the equation defining it, if any.
@@ -682,6 +735,7 @@ fn key_uses<'a>(
                     format!("{}.{name}", component.path),
                     KeyDecl {
                         unspecified: var.element_type.is_none(),
+                        input: HostInput::of(var),
                         default: var.default.as_ref(),
                         definition,
                     },
@@ -717,11 +771,17 @@ fn key_uses<'a>(
         );
         for component in component_tree(system, name, &pointer, TreeOrder::Declared) {
             let system = component.component;
-            for name in system.species.keys().chain(system.parameters.keys()) {
+            for (name, input) in system.species.keys().map(|n| (n, None)).chain(
+                system
+                    .parameters
+                    .keys()
+                    .map(|n| (n, Some(HostInput::Scalar))),
+            ) {
                 declarations.insert(
                     format!("{}.{name}", component.path),
                     KeyDecl {
                         unspecified: true,
+                        input,
                         default: None,
                         definition: None,
                     },
@@ -746,15 +806,17 @@ fn key_uses<'a>(
         }
     }
     let mut uses = Vec::new();
-    let mut registries = HashMap::new();
+    let mut registries: HashMap<String, KeyOperators> = HashMap::new();
     for (scope, path, expr) in expressions {
         let operators =
             (reach == KeyReach::Operand && file.component_templates.is_some()).then(|| {
                 let section = path.split('/').nth(1).unwrap_or_default();
                 let top = scope.split('.').next().unwrap_or(&scope);
-                registries
+                &*registries
                     .entry(format!("{section}.{top}"))
-                    .or_insert_with_key(|key| Instances::new(file.component_operators(key)))
+                    .or_insert_with_key(|key| {
+                        KeyOperators::new(Instances::new(file.component_operators(key)))
+                    })
             });
         let mut record = |key: &str, op: &str| {
             let local = format!("{scope}.{key}");
@@ -771,13 +833,7 @@ fn key_uses<'a>(
                 op: op.to_string(),
             });
         };
-        visit_keys(
-            expr,
-            reach,
-            operators.as_deref(),
-            &mut Vec::new(),
-            &mut record,
-        );
+        visit_keys(expr, reach, operators, &mut Vec::new(), &mut record);
     }
     (declarations, uses)
 }
@@ -800,19 +856,131 @@ fn collect_equation_key_sites<'a>(
     }
 }
 
+/// A component's operator instances, with what each instance body does with
+/// keys summarized once ([`KeySummary`]).
+///
+/// A reference is followed through its summary and its bindings, each binding
+/// walked once however often the body reads its parameter. Walking the body
+/// with the bindings substituted instead re-walks a binding at every read,
+/// which compounds through nested references: an interpolation whose query
+/// is itself an interpolation multiplies the reads of every level.
+struct KeyOperators {
+    instances: Instances,
+    summaries: std::cell::RefCell<HashMap<usize, Arc<KeySummary>>>,
+}
+
+/// What one instance body does with keys, its parameters left unbound: the
+/// names it uses as keys, each with the operator using it, and the names its
+/// value reads ([`operand_reads`]). A parameter among them stands for what
+/// its binding reads at the reference.
+struct KeySummary {
+    /// Kept so the address the summary is cached under is never reused.
+    _instance: Arc<crate::operator_refs::CallInstance>,
+    keys: Vec<(String, String)>,
+    reads: Vec<String>,
+}
+
+impl KeyOperators {
+    fn new(instances: Instances) -> Self {
+        KeyOperators {
+            instances,
+            summaries: Default::default(),
+        }
+    }
+
+    /// The reference `node` makes, its instance, and that instance's summary;
+    /// `None` when `node` is no reference or names no instance.
+    fn follow<'n>(
+        &self,
+        node: &'n ExpressionNode,
+    ) -> Option<(
+        crate::operator_refs::Reference<'n>,
+        Arc<crate::operator_refs::CallInstance>,
+        Arc<KeySummary>,
+    )> {
+        let reference = reference_node(node)?;
+        let instance = self.instances.instance(&reference).ok()?;
+        let addr = Arc::as_ptr(&instance) as usize;
+        if let Some(s) = self.summaries.borrow().get(&addr) {
+            return Some((reference, instance, Arc::clone(s)));
+        }
+        let mut keys = Vec::new();
+        visit_keys(
+            &instance.body,
+            KeyReach::Operand,
+            Some(self),
+            &mut Vec::new(),
+            &mut |name, op| keys.push((name.to_string(), op.to_string())),
+        );
+        let mut reads = Vec::new();
+        operand_reads(&instance.body, Some(self), &mut Vec::new(), &mut |name| {
+            reads.push(name.to_string());
+        });
+        dedup(&mut keys);
+        dedup(&mut reads);
+        let summary = Arc::new(KeySummary {
+            _instance: Arc::clone(&instance),
+            keys,
+            reads,
+        });
+        self.summaries
+            .borrow_mut()
+            .insert(addr, Arc::clone(&summary));
+        Some((reference, instance, summary))
+    }
+}
+
+fn dedup<T: Ord>(v: &mut Vec<T>) {
+    v.sort_unstable();
+    v.dedup();
+}
+
+/// The binding `reference` gives the parameter `name` of `instance` as the
+/// body reads it: `None` for a name the body reads free, and for an instance
+/// parameter, whose literal is already part of the instance body.
+fn binding_of<'n>(
+    reference: &crate::operator_refs::Reference<'n>,
+    instance: &crate::operator_refs::CallInstance,
+    name: &str,
+) -> Option<&'n Expr> {
+    if !instance.is_param(name) || instance.instance_params.iter().any(|p| p == name) {
+        return None;
+    }
+    reference.binding(name)
+}
+
 /// Visit the variables used as keys, as `reach` counts them. Under
 /// [`KeyReach::Direct`] an indexed read carries its array's identity and an
 /// arithmetic operand yields a value instead.
+///
+/// A reference to an operator of `operators` uses as keys what its body does
+/// ([`KeySummary::keys`]), a parameter's binding read in the scope of the
+/// reference; each binding the body reads is also walked for keys of its own.
+/// A name a binding reads is resolved at the reference even where the body
+/// would bind it as a loop symbol, which can only add a key, never drop one.
 fn visit_keys<'a>(
     expr: &'a Expr,
     reach: KeyReach,
-    operators: Option<&Instances>,
+    operators: Option<&KeyOperators>,
     bound: &mut Vec<&'a str>,
-    visit: &mut impl FnMut(&str, &str),
+    visit: &mut dyn FnMut(&str, &str),
 ) {
     let Expr::Operator(node) = expr else { return };
-    if let Some(body) = bound_key_body(node, operators) {
-        visit_keys(&body, reach, operators, &mut bound.clone(), visit);
+    if let Some(ops) = operators
+        && let Some((reference, instance, summary)) = ops.follow(node)
+    {
+        for (name, op) in &summary.keys {
+            match binding_of(&reference, &instance, name) {
+                Some(b) => operand_reads(b, operators, bound, &mut |n| visit(n, op)),
+                None if !bound.contains(&name.as_str()) => visit(name, op),
+                None => {}
+            }
+        }
+        for p in &instance.reads(&ops.instances).params {
+            if let Some(b) = binding_of(&reference, &instance, p) {
+                visit_keys(b, reach, operators, bound, visit);
+            }
+        }
         return;
     }
     let outer = bound.len();
@@ -842,11 +1010,6 @@ fn visit_keys<'a>(
     bound.truncate(outer);
 }
 
-fn bound_key_body(node: &ExpressionNode, operators: Option<&Instances>) -> Option<Expr> {
-    let reference = reference_node(node)?;
-    Some(operators?.instance(&reference).ok()?.bound_body(&reference))
-}
-
 /// The names `node` binds for its children: range and output symbols, and an
 /// integration variable.
 fn push_binders<'a>(node: &'a ExpressionNode, bound: &mut Vec<&'a str>) {
@@ -873,18 +1036,27 @@ fn direct_key(mut arg: &Expr) -> Option<&str> {
     }
 }
 
-/// Every variable read in the equality operand `expr` ([`KeyReach::Operand`]).
+/// Every variable read in the equality operand `expr` ([`KeyReach::Operand`]),
+/// through a reference as [`visit_keys`] follows one.
 fn operand_reads<'a>(
     expr: &'a Expr,
-    operators: Option<&Instances>,
+    operators: Option<&KeyOperators>,
     bound: &mut Vec<&'a str>,
-    visit: &mut impl FnMut(&str),
+    visit: &mut dyn FnMut(&str),
 ) {
     match expr {
         Expr::Variable(name) if !bound.contains(&name.as_str()) => visit(name),
         Expr::Operator(node) if !is_predicate_op(&node.op) => {
-            if let Some(body) = bound_key_body(node, operators) {
-                operand_reads(&body, operators, &mut bound.clone(), visit);
+            if let Some(ops) = operators
+                && let Some((reference, instance, summary)) = ops.follow(node)
+            {
+                for name in &summary.reads {
+                    match binding_of(&reference, &instance, name) {
+                        Some(b) => operand_reads(b, operators, bound, visit),
+                        None if !bound.contains(&name.as_str()) => visit(name),
+                        None => {}
+                    }
+                }
                 return;
             }
             let outer = bound.len();
@@ -1284,6 +1456,47 @@ mod tests {
         let msg = format!("{err}");
         assert!(msg.contains("B.q"), "{msg}");
         assert!(msg.contains("key"), "{msg}");
+    }
+
+    /// Key discovery follows each operator reference once per binding, not
+    /// once per read of its parameter. `fan` reads `x` thirty times, so six
+    /// nested references expand to 30⁶ reads of the innermost binding; the
+    /// keys there are still found, and found without that walk.
+    #[test]
+    fn nested_operator_references_are_walked_once_per_binding() {
+        use serde_json::{Value, json};
+        fn nested(depth: usize, inner: Value) -> Value {
+            (0..depth).fold(inner, |x, _| {
+                json!({"op": "apply_operator", "args": [], "name": "fan",
+                       "bindings": {"x": x}})
+            })
+        }
+        let flag = |key: Value| {
+            json!({"op": "ifelse", "args": [
+            {"op": "==", "args": [key, 5]}, 1, 0]})
+        };
+        let doc = json!({
+            "esm": "2.6.0", "metadata": {"name": "NestedKeys"},
+            "models": {"K": {
+                "variables": {
+                    "outer": {"type": "parameter", "default": 5},
+                    "inner": {"type": "parameter", "default": 5},
+                    "a": {"type": "unknown"}, "b": {"type": "unknown"}
+                },
+                "operators": {"fan": {"params": ["x"], "body":
+                    {"op": "+", "args": vec!["x"; 30]}}},
+                "equations": [
+                    {"lhs": "a", "rhs": flag(nested(6, json!("outer")))},
+                    {"lhs": "b", "rhs": nested(6, flag(json!("inner")))}
+                ]
+            }}
+        });
+        let file = crate::parse::load_document(&doc).expect("loads");
+        let (_, uses) = key_uses(&file, KeyReach::Operand, None);
+        let mut keys: Vec<&str> = uses.iter().map(|u| u.variable.as_str()).collect();
+        keys.sort_unstable();
+        keys.dedup();
+        assert_eq!(keys, ["K.inner", "K.outer"]);
     }
 
     #[test]
