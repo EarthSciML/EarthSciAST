@@ -266,7 +266,7 @@ function _de_cg_linear(subs, dims, strides, wraps)
     lin = 1
     for d in eachindex(subs)
         s, n = subs[d], dims[d]
-        s = s isa Int ? s : _rx_int(s)
+        s = s isa TracedRArray ? _rx_int(s) : s
         if wraps[d] === :periodic
             s = mod.(s .- 1, n) .+ 1
         elseif wraps[d] === :clamp
