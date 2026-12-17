@@ -440,15 +440,13 @@ function buildReferenceGraphImpl(
     graph.ensureVertex({ key: indexSetKey(name), kind: VertexKind.INDEX_SET, name })
   }
 
-  // The model's declared variable registry. A `join` `on` key column may name a
-  // declared component-local variable — a value-invention bin buffer written by
-  // an earlier equation — one of the three binder classes esm-spec §4.9.5 makes
-  // an `on` column polymorphic over. See `joinBinderClass` below.
-  const variables: RawObject = isObject(raw.variables) ? raw.variables : {}
-
-  // Pass 2 — walk every expression node; assign a stable address, register
-  // aggregate / id-bearing nodes, and add the within-node reference edges
-  // (ranges[*].from, join.on). Also build id -> address for from_faq.
+  // Pass 2 — walk every expression node of the model and of its inline
+  // subsystems (the places `collectDocumentNodeIds` searches for a `from_faq`
+  // producer); assign a stable address, register aggregate / id-bearing nodes,
+  // and add the within-node reference edges (ranges[*].from, join.on). Also
+  // build id -> address for from_faq. A node's outgoing edges must be in the
+  // graph wherever pass 3 can point a derived index set at it, or a producer
+  // that ranges over its own derived set would escape cycle detection.
   const localNodes = new Map<string, DocNode>()
 
   const registerNode = (node: RawObject, path: string): string | null => {
@@ -507,7 +505,7 @@ function buildReferenceGraphImpl(
    * Nothing here widens the check to "accept any string": a name in none of the
    * four registries is still a typo and is still reported.
    */
-  const joinBinderClass = (node: RawObject, name: unknown): string | null => {
+  const joinBinderClass = (node: RawObject, name: unknown, variables: RawObject): string | null => {
     if (typeof name !== 'string' || name === '') return null
     // 1. node-local binders (these shadow a same-named variable)
     if (isObject(node.ranges) && name in node.ranges) return 'range'
@@ -520,15 +518,21 @@ function buildReferenceGraphImpl(
     if (Array.isArray(args)) {
       for (const a of args) if (a === name) return 'arg'
     }
-    // 3. the model's variable registry — where a bin buffer lives
+    // 3. the enclosing component's variable registry — where a bin buffer lives
     if (name in variables) return 'variable'
     // 4. the document-scoped index-set registry
     if (name in sets) return 'index_set'
     return null
   }
 
-  const checkJoinName = (node: RawObject, name: unknown, key: string, path: string): void => {
-    if (joinBinderClass(node, name) === null) {
+  const checkJoinName = (
+    node: RawObject,
+    name: unknown,
+    variables: RawObject,
+    key: string,
+    path: string,
+  ): void => {
+    if (joinBinderClass(node, name, variables) === null) {
       throw new ReferenceResolutionError(
         E_REF_UNRESOLVED_JOIN_FACTOR,
         `join factor '${typeof name === 'string' ? name : ''}' of node ${key} names no ` +
@@ -538,7 +542,12 @@ function buildReferenceGraphImpl(
     }
   }
 
-  const processNodeRefs = (node: RawObject, key: string, path: string): void => {
+  const processNodeRefs = (
+    node: RawObject,
+    variables: RawObject,
+    key: string,
+    path: string,
+  ): void => {
     // ranges[*].from -> index set
     const ranges = node.ranges
     if (isObject(ranges)) {
@@ -566,7 +575,7 @@ function buildReferenceGraphImpl(
         for (const pair of on) {
           if (!Array.isArray(pair) || pair.length === 0) continue
           const ref = pair[0] as string
-          checkJoinName(node, ref, key, path)
+          checkJoinName(node, ref, variables, key, path)
           // BOTH key columns are references (esm-spec §4.9.5). Only the LEFT one
           // carries the graph edge: the JOIN_FACTOR edge kind records the node's
           // own key-column dependency, and the right column is frequently a
@@ -580,7 +589,7 @@ function buildReferenceGraphImpl(
           // (tests/invalid/faq/join_on_key_not_string.esm pins it there)
           // and is not re-diagnosed as a reference error.
           if (pair.length > 1 && typeof pair[1] === 'string') {
-            checkJoinName(node, pair[1], key, path)
+            checkJoinName(node, pair[1], variables, key, path)
           }
           graph.ensureVertex({ key: factorKey(ref), kind: VertexKind.FACTOR, name: ref })
           graph.addEdge(key, factorKey(ref), EdgeKind.JOIN_FACTOR)
@@ -591,25 +600,36 @@ function buildReferenceGraphImpl(
 
   // Two-step walk: register ALL nodes first (so every id is known before any
   // reference is resolved), then resolve within-node refs.
-  const pending: Array<[RawObject, string, string]> = []
+  const pending: Array<[RawObject, RawObject, string, string]> = []
 
-  const walk = (value: unknown, path: string): void => {
+  const walk = (value: unknown, path: string, variables: RawObject): void => {
     if (isObject(value)) {
       if (isNode(value)) {
         const key = registerNode(value, path)
-        if (key !== null) pending.push([value, key, path])
+        if (key !== null) pending.push([value, variables, key, path])
       }
-      for (const [k, v] of Object.entries(value)) walk(v, `${path}/${k}`)
+      for (const [k, v] of Object.entries(value)) walk(v, `${path}/${k}`, variables)
     } else if (Array.isArray(value)) {
-      value.forEach((v, i) => walk(v, `${path}/${i}`))
+      value.forEach((v, i) => walk(v, `${path}/${i}`, variables))
     }
   }
 
-  for (const rootKey of WALK_ROOTS) {
-    walk(raw[rootKey], rootKey)
+  // Each component's declared variable registry scopes its own `join` `on` key
+  // columns: a column may name a component-local variable — a value-invention
+  // bin buffer written by an earlier equation — one of the three binder classes
+  // esm-spec §4.9.5 makes an `on` column polymorphic over. See `joinBinderClass`.
+  const walkComponent = (component: RawObject, prefix: string): void => {
+    const variables: RawObject = isObject(component.variables) ? component.variables : {}
+    for (const rootKey of WALK_ROOTS) walk(component[rootKey], `${prefix}${rootKey}`, variables)
+    if (isObject(component.subsystems)) {
+      for (const [name, sub] of Object.entries(component.subsystems)) {
+        if (isObject(sub)) walkComponent(sub, `${prefix}subsystems/${name}/`)
+      }
+    }
   }
+  walkComponent(raw, '')
 
-  for (const [node, key, path] of pending) processNodeRefs(node, key, path)
+  for (const [node, variables, key, path] of pending) processNodeRefs(node, variables, key, path)
 
   // Pass 3 — derived index sets resolve their from_faq to a node by id, at
   // DOCUMENT scope (esm-spec.md §9.7.5): the producing node may live in any

@@ -235,6 +235,52 @@ describe('buildReferenceGraph', () => {
     )
   })
 
+  // A from_faq producer for the derived set `edges`, inside an inline
+  // subsystem, ranging over `rangeSet`.
+  const subsystemProducerDoc = (rangeSet: string) => ({
+    index_sets: {
+      faces: { kind: 'interval', size: 8 },
+      edges: { kind: 'derived', from_faq: 'edge_faq' },
+    },
+    models: {
+      M: {
+        subsystems: {
+          Inner: {
+            equations: [
+              {
+                lhs: {
+                  op: 'faq',
+                  id: 'edge_faq',
+                  args: [],
+                  output_idx: ['edge'],
+                  ranges: { e: { from: rangeSet } },
+                },
+                rhs: 0,
+              },
+            ],
+          },
+        },
+      },
+    },
+  })
+
+  it('detects a reference cycle through a subsystem producer', () => {
+    // The set -> producer edge and the producer -> set edge must both reach
+    // the graph when the producer lives in an inline subsystem.
+    expect(() => resolveReferences(subsystemProducerDoc('edges'))).toThrow(
+      expect.objectContaining({ code: E_REF_CYCLE }) as unknown as Error,
+    )
+  })
+
+  it('resolves an acyclic subsystem producer', () => {
+    // Not a cycle; the range edge is recorded under the subsystem's path.
+    const g = resolveReferences(subsystemProducerDoc('faces')).get('M')!
+    expect(g.dependencies(`${VertexKind.NODE}:edge_faq`)).toContain(`${VertexKind.INDEX_SET}:faces`)
+    expect(g.vertices.get(`${VertexKind.NODE}:edge_faq`)?.path).toBe(
+      'subsystems/Inner/equations/0/lhs',
+    )
+  })
+
   describe('the index_sets registry is a TRAILING argument (API_SPEC.md §8 item 17)', () => {
     const doc = {
       index_sets: { cells: { kind: 'categorical', members: [1, 2] } },
