@@ -1032,6 +1032,29 @@ forcing_buffer_index(prob::EsmProblem)::Dict{String, Int} =
 _doc_equation_count(file::EsmFile) =
     file.models === nothing ? 0 : sum(m -> length(m.equations), values(file.models); init = 0)
 
+# A whole-document build can rewrite one matching model because the document
+# records a single pushdown gate. Keep the selection rule in sync with Rust.
+function _desugar_pushdown_for_build(raw, model_name)
+    models = get(raw, "models", nothing)
+    if model_name !== nothing || !(models isa AbstractDict) || length(models) <= 1
+        return desugar_pushdown(raw; model_name)
+    end
+    matches = Pair{String, AbstractDict}[]
+    for name in sort!(collect(keys(models)))
+        rewritten = desugar_pushdown(raw; model_name = name)
+        rewritten === raw || push!(matches, name => rewritten)
+    end
+    isempty(matches) && return raw
+    length(matches) == 1 && return only(matches).second
+    throw(
+        SimulateError(
+            "the projection-pushdown rewrite matches models $(join(first.(matches), ", ")); " *
+                "a document records one pushdown gate, so build each of them on its own (pass model_name)",
+            ERROR_CODES.INVALID_ARGUMENT
+        )
+    )
+end
+
 # The pushdown prepass's input (`esm_problem(...; pushdown_rewrite = true)`):
 # the rewritten document when the pattern matched, else the loaded file, and
 # whether it matched.
@@ -1050,7 +1073,7 @@ function _pushdown_input(input, model_name, metaparams, base_path)
             )
         )
     raw = serialize_esm_file(pfile)
-    rewritten = desugar_pushdown(raw; model_name = model_name)
+    rewritten = _desugar_pushdown_for_build(raw, model_name)
     return rewritten !== raw ? (rewritten, true) : (pfile, false)
 end
 

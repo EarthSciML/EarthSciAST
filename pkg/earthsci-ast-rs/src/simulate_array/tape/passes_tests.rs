@@ -6,6 +6,7 @@
 //! measured against a build in which its pass did something.
 
 use super::super::ArrayCompiled;
+use super::ir::Cadence;
 use super::test_support::{AbOptions, Scratches, ab_harness, compile, no_params, superop_cfg};
 use crate::passes::{PassLevel, PassRecord, PassSwitches, optimization_passes};
 use serde_json::{Value, json};
@@ -98,6 +99,28 @@ fn the_report_lists_each_backend_pass_of_its_backend_in_order() {
             assert!(r.ran, "{backend}: {} runs by default", r.name);
         }
     }
+}
+
+#[test]
+fn call_batching_is_only_built_for_the_tape_executor() {
+    let compiled = compile(super::batch_tests::many_lookups(4, true, false));
+    let native = records(&compiled, true);
+    assert!(record(&native, "call_batching").unwrap().fired > 0);
+    let (prog, report) = compiled.build_tape_opts(&HashSet::new(), None);
+    assert!(prog.unwrap().call_batches.is_empty());
+    assert!(record(&report.passes, "call_batching").is_none());
+}
+
+#[test]
+fn callable_operator_bodies_are_not_counted_as_pruned() {
+    let compiled = compile(super::batch_tests::many_lookups(1, true, false));
+    let (prog, report) = compiled.build_tape(&HashSet::new());
+    let prog = prog.unwrap();
+    assert!(!prog.funcs.is_empty());
+    let output_only = prog.section_range(Cadence::Continuous).len() - prog.n_rhs as usize;
+    let prune = record(&report.passes, "prune").unwrap();
+    assert!(prune.ran);
+    assert_eq!(prune.fired, output_only as u64);
 }
 
 #[test]

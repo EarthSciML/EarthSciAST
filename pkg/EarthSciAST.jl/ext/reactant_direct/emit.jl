@@ -142,7 +142,7 @@ _de_cached(::_DECtx, fr::_DEKernelFrame, nd::_E._Node) =
     nd.payload === fr.K.cse.scratch ? fr.cell[nd.idx] : fr.inv[nd.idx]
 
 function _de_count(ctx::_DECtx, fr::_DEFrame, nd::_E._Node)
-    ctx.precision === Float64 || return nothing
+    ctx.opts.count_fold && ctx.precision === Float64 || return nothing
     return _de_count_unrolled(
         nd, x -> _de_keyval(ctx, fr, x), (a, b) -> _de_same(fr, a, b),
         x -> _de_resolve(fr, x)
@@ -257,7 +257,7 @@ end
 _de_kindname(k::UInt8) = _E._node_kind_name(k)
 
 function _de_contraction_loop(ctx::_DECtx, fr::_DEFrame, nd::_E._Node)::_DEVal
-    cnt = ctx.precision === Float64 ? _de_count_loop(ctx, nd) : nothing
+    cnt = ctx.opts.count_fold && ctx.precision === Float64 ? _de_count_loop(ctx, nd) : nothing
     cnt === nothing ||
         return _de_emit_count(ctx, cnt, _de_walk(ctx, fr, cnt.query))
     if fr isa _DEScalarFrame

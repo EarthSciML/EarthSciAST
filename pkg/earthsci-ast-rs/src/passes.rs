@@ -186,7 +186,8 @@ pub const PASSES: [PassInfo; 11] = [
     PassInfo {
         name: "scan_reads",
         level: PassLevel::Backend,
-        backends: BOTH,
+        // XLA can reassociate the reduction that supplies the last row.
+        backends: TAPE,
         default_on: true,
         may_change: PassEffect::Nothing,
         summary: "reads of a scan `makearray` that the scan itself answers become reads of \
@@ -239,7 +240,7 @@ pub const PASSES: [PassInfo; 11] = [
     PassInfo {
         name: "call_batching",
         level: PassLevel::Backend,
-        backends: BOTH,
+        backends: TAPE,
         default_on: true,
         may_change: PassEffect::Nothing,
         summary: "independent calls of one operator definition run as one batched execution",

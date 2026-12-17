@@ -378,13 +378,13 @@ pub(super) fn finish_program(
             super::super::prune::split_output_only(prog);
         }
     }
-    if passes.on(Pass::Prune) {
-        let sec = prog.section_range(Cadence::Continuous).len();
-        counts.note(Pass::Prune, sec - prog.n_rhs as usize);
-    }
     if prog.is_function {
         // A function's result is its export: every instruction runs.
         prog.n_rhs = prog.section_range(Cadence::Continuous).len() as u32;
+    }
+    if passes.on(Pass::Prune) {
+        let sec = prog.section_range(Cadence::Continuous).len();
+        counts.note(Pass::Prune, sec - prog.n_rhs as usize);
     }
     if passes.on(Pass::CallBatching) {
         super::super::batch::batch_calls(prog, funcs_fault);

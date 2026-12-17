@@ -147,6 +147,36 @@ _cx_du(prob, u, t) = (
 )
 
 @testset "compiler = :xla — the Problem (§5.8)" begin
+    @testset "count_fold controls StableHLO emission" begin
+        function count_expr(n)
+            axis = Dict("op" => "const", "args" => Any[], "value" => collect(1:n))
+            return Dict{String, Any}(
+                "op" => "faq", "args" => Any[], "output_idx" => Any[], "reduce" => "+",
+                "ranges" => Dict("k" => [1, n]),
+                "expr" => _cx_o("ifelse", _cx_o("<=", _cx_ix(axis, "k"), "q"), 1, 0)
+            )
+        end
+        # The short fold unrolls; the long fold is a counted loop.
+        rhs = _cx_o("+", count_expr(5), count_expr(40))
+        doc = Dict{String, Any}(
+            "esm" => "2.0.0", "metadata" => Dict("name" => "XlaCount"),
+            "models" => Dict(
+                "M" => Dict(
+                    "variables" => Dict("q" => Dict("type" => "unknown", "default" => 3.5)),
+                    "equations" => [Dict("lhs" => _cx_Dt("q"), "rhs" => rhs)]
+                )
+            )
+        )
+        for (switch, on) in (("on", true), ("off", false))
+            prob = esm_problem(doc, (0.0, 1.0); compiler = :xla, passes = "count_fold=$switch")
+            rep = compiler_report(prob)
+            pass = only(r for r in rep.passes if r.name == "count_fold")
+            emitted = get(rep.tally, :xla_count_fold, 0)
+            @test emitted == (on ? 2 : 0)
+            @test pass.ran === on && pass.fired == emitted
+            @test _cx_du(prob, prob.u0, 0.0) == [6.0]
+        end
+    end
 
     @testset "a Problem whose right-hand side is the compiled program: $(basename(f))" for f in
         (CX_ARRAY, CX_SCALAR)

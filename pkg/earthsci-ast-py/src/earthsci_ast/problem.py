@@ -253,6 +253,24 @@ def _raw_document(input_: Any) -> tuple[dict | None, str | None]:
     return None, None
 
 
+def _desugar_pushdown_for_build(raw: dict, model_name: str | None) -> dict:
+    """Apply the same single-gate model selection as the Rust build."""
+    models = raw.get("models")
+    if model_name is not None or not isinstance(models, dict) or len(models) <= 1:
+        return desugar_pushdown(raw, model_name=model_name)
+    matches = {}
+    for name in sorted(models):
+        rewritten = desugar_pushdown(raw, model_name=name)
+        if rewritten is not raw:
+            matches[name] = rewritten
+    if len(matches) > 1:
+        raise SimulationError(
+            f"the projection-pushdown rewrite matches models {', '.join(matches)}; "
+            "a document records one pushdown gate, so build each of them on its own (pass model_name)"
+        )
+    return next(iter(matches.values()), raw)
+
+
 def _has_template_import_edge(raw: Any) -> bool:
     """Does ``raw`` carry an esm-spec §9.7.2 import EDGE — at the top level of a
     library file, or inside a component?
@@ -826,7 +844,7 @@ def _esm_problem_under(
             )
             if resolved is not None:
                 raw = resolved
-        rewritten = desugar_pushdown(raw, model_name=model_name)
+        rewritten = _desugar_pushdown_for_build(raw, model_name)
         policy.report.passes = document_pass_records(
             {"projection_pushdown": int(rewritten is not raw)}
         )

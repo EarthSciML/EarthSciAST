@@ -130,13 +130,13 @@ every other compiler reports the `tape` backend's. In Julia the backend is
 | `value_numbering` | tape, xla | always on |
 | `count_fold` | tape, xla | `CompilerRewrites::count_fold`, `--no-count-fold` |
 | `const_dedup` | tape, xla | always on |
-| `scan_reads` | tape, xla | always on |
+| `scan_reads` | tape | always on |
 | `state_layout` | tape, xla | always on where the compiled model asked for it |
 | `reroll` | tape | always on for a fused build |
 | `narrow` | tape | always on for a fused build |
 | `prune` | tape | always on for a fused build |
 | `fuse` | tape | on for a fused build (`build_tape_layout(Some(cfg), …)`) |
-| `call_batching` | tape, xla | always on |
+| `call_batching` | tape | always on |
 
 `CompilerRewrites` is gone; `ProblemOptions.passes` replaces it.
 
