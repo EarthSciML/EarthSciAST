@@ -85,8 +85,9 @@ preserves both axes of a one-cell const array and returns positive zero.
 that reverses its operand's declared axes and returns `3` for the saved cell.
 
 Pass `--fixture` more than once to replay several documents with one set of
-adapters. Formal CI replays the resolved cases in the `scalar` and `shaped`
-directories before the generated sweeps.
+adapters. Add `--shaped-cases N` to run a scalar sweep and then an N-case shaped
+sweep with the same adapters. Formal CI uses this mode to replay the resolved
+cases in the `scalar` and `shaped` directories before both generated sweeps.
 
 `tests/differential/shaped/lazy_cell_gather.esm` reads the first cell of a
 conditional broadcast and returns `7`. `lazy_cell_gather_parameter_index.esm`
