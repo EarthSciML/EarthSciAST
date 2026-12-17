@@ -319,6 +319,106 @@ fn a_partial_ic_reads_the_provider_record_at_the_start() {
     assert_eq!(initial_state(&prob).unwrap(), at_start);
 }
 
+/// A provider whose only readable record is the one at `t = 8`: asking it for
+/// the record in effect earlier fails.
+struct LateOnly;
+
+impl DataProvider for LateOnly {
+    fn sample(&mut self) -> Result<ArrayD<f64>, ProviderError> {
+        Ok(ArrayD::from_elem(ndarray::IxDyn(&[]), 4.0))
+    }
+    fn refresh(&mut self, t: f64) -> Result<Option<ArrayD<f64>>, ProviderError> {
+        if t < 8.0 {
+            return Err(ProviderError::new("unreadable record"));
+        }
+        self.sample().map(Some)
+    }
+    fn refresh_times(&self) -> Vec<f64> {
+        vec![8.0]
+    }
+}
+
+/// `q` with a provider that cannot read the start of the run, and `x`, `y`
+/// seeded by `equations` (with `ic(z) = 5` alongside), under `strip`.
+fn late_provider_problem(
+    equations: Value,
+    strip: &[&str],
+) -> Result<earthsci_ast::EsmProblem, earthsci_ast::SimulateError> {
+    use serde_json::json;
+    let mut eqs = vec![
+        json!({"lhs": {"op": "D", "args": ["x"], "wrt": "t"}, "rhs": 0}),
+        json!({"lhs": {"op": "D", "args": ["y"], "wrt": "t"}, "rhs": 0}),
+        json!({"lhs": {"op": "D", "args": ["z"], "wrt": "t"}, "rhs": 0}),
+        json!({"lhs": {"op": "ic", "args": ["z"]}, "rhs": 5}),
+    ];
+    eqs.extend(equations.as_array().unwrap().iter().cloned());
+    let doc = json!({
+        "esm": "2.6.0", "metadata": {"name": "late_provider"},
+        "data_sources": {"met": {"kind": "grid", "source": {"url_template": "file:///met.nc"}}},
+        "models": {"H": {
+            "variables": {
+                "q": {"type": "parameter", "default": 3.0,
+                      "update": {"kind": "data", "source": "met", "from": {"file_variable": "q"}}},
+                "x": {"type": "unknown", "default": 1.0},
+                "y": {"type": "unknown", "default": 2.0},
+                "z": {"type": "unknown", "default": 0.0}
+            },
+            "equations": eqs
+        }}
+    });
+    let providers: HashMap<String, Box<dyn DataProvider>> = HashMap::from([(
+        "H.q".to_string(),
+        Box::new(LateOnly) as Box<dyn DataProvider>,
+    )]);
+    esm_problem(
+        &doc,
+        (5.0, 9.0),
+        ProblemOptions {
+            compiler: Some(Compiler::Native),
+            providers,
+            sample_time: Some(8.0),
+            strip: earthsci_ast::StripSet::from_names(strip.iter().copied())
+                .expect("strip classes"),
+            ..Default::default()
+        },
+    )
+}
+
+/// The implicit part of the initialization system, handed to the caller
+/// (`strip = ["initialization"]`), is not evaluated, so the start of the run
+/// needs no record of `q` it reads: the unknowns start from their defaults.
+#[test]
+fn a_stripped_initialization_reads_no_provider_for_the_callers_equations() {
+    use serde_json::json;
+    let equations = json!([
+        {"lhs": {"op": "ic", "args": ["x"]},
+         "rhs": {"op": "+", "args": [{"op": "ic", "args": ["y"]}, "q"]}},
+        {"lhs": {"op": "ic", "args": ["y"]},
+         "rhs": {"op": "-", "args": [10, {"op": "ic", "args": ["x"]}]}}
+    ]);
+    let prob = late_provider_problem(equations, &["initialization"]).expect("builds");
+    let names = prob.state_variable_names();
+    let u0 = initial_state(&prob).expect("the caller's equations need no record of q");
+    let got: HashMap<&str, f64> = names.iter().map(String::as_str).zip(u0).collect();
+    assert_eq!(got["H.x"], 1.0);
+    assert_eq!(got["H.y"], 2.0);
+    assert_eq!(got["H.z"], 5.0);
+}
+
+/// An initialization step the build evaluates still reads `q` at the start of
+/// the run, so the unreadable record there is reported.
+#[test]
+fn an_evaluated_initialization_step_reads_its_provider_at_the_start() {
+    use serde_json::json;
+    let equations = json!([
+        {"lhs": {"op": "ic", "args": ["x"]},
+         "rhs": {"op": "+", "args": [{"op": "ic", "args": ["y"]}, "q"]}}
+    ]);
+    let prob = late_provider_problem(equations, &[]).expect("builds");
+    let err = initial_state(&prob).expect_err("the step reads q at t0 = 5");
+    assert!(err.to_string().contains("unreadable record"), "{err}");
+}
+
 /// `initial_state` between two solves leaves the providers able to give the
 /// second solve the record in effect at its start, not the first solve's last.
 #[test]

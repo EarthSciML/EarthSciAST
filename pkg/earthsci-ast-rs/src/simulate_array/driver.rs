@@ -534,6 +534,22 @@ pub(crate) struct IcStart<'a> {
     pub(crate) exclude: &'a HashSet<String>,
 }
 
+#[cfg(feature = "solve")]
+impl IcStart<'_> {
+    /// The data-fed field `name` at the start of the run: from
+    /// [`Self::at_t0`], else from the forcing buffer `buffer` unless
+    /// excluded.
+    fn field<'b>(
+        &'b self,
+        name: &str,
+        buffer: &'b HashMap<String, ArrayD<f64>>,
+    ) -> Option<&'b ArrayD<f64>> {
+        self.at_t0
+            .and_then(|m| m.get(name))
+            .or_else(|| (!self.exclude.contains(name)).then(|| buffer.get(name))?)
+    }
+}
+
 #[cfg(all(test, feature = "solve"))]
 thread_local! {
     static FIELD_IC_RESOLUTIONS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
@@ -1200,15 +1216,7 @@ impl ArrayCompiled {
             self.ic_read_names()
                 .into_iter()
                 .filter_map(|name| {
-                    let value = start
-                        .at_t0
-                        .and_then(|m| m.get(&name))
-                        .or_else(|| {
-                            (!start.exclude.contains(&name))
-                                .then(|| buffer.get(&name))
-                                .flatten()
-                        })?
-                        .clone();
+                    let value = start.field(&name, &buffer)?.clone();
                     Some((name, value))
                 })
                 .collect()
@@ -1232,8 +1240,13 @@ impl ArrayCompiled {
                 .iter()
                 .map(|d| (d.name.as_str(), d))
                 .collect();
+            let roots: HashSet<String> = self
+                .field_ics
+                .iter()
+                .flat_map(|(_, rhs)| super::compile::initializer_reads(rhs, &self.operators))
+                .collect();
             let mut live: HashSet<&str> = HashSet::new();
-            let mut stack: Vec<&str> = self.ic_scope.roots.iter().map(String::as_str).collect();
+            let mut stack: Vec<&str> = roots.iter().map(String::as_str).collect();
             while let Some(name) = stack.pop() {
                 if borrowed.contains_key(name) || !live.insert(name) {
                     continue;
@@ -1447,36 +1460,36 @@ impl ArrayCompiled {
                      variable"
                 ))
             })?;
-            // The state as seeded so far, where a state array would bind (a
-            // scalar state binds as a scalar), and the forcing fields a state
-            // does not shadow.
+            // Only what the step reads is bound: the state as seeded so far,
+            // where a state array would bind (a scalar state binds as a
+            // scalar), and the forcing fields at the start of the run a
+            // state does not shadow.
+            let reads = self.initializer_reads(rhs);
             let mut scope: HashMap<String, ArrayD<f64>> = HashMap::new();
             let mut step_params: HashMap<String, f64> = params.clone();
             step_params.insert("t".to_string(), start.t0);
-            for (name, s) in &self.var_shapes {
-                let n = s.shape.iter().copied().product::<usize>().max(1);
-                let flat = &ic_vec[s.flat_offset..s.flat_offset + n];
-                if s.shape.is_empty() {
-                    step_params.insert(name.clone(), flat[0]);
-                } else {
-                    scope.insert(name.clone(), col_major_to_arrayd(flat, &s.shape));
+            {
+                let buffer = self.forcing.borrow();
+                for name in &reads {
+                    if let Some(s) = self.var_shapes.get(name) {
+                        let n = s.shape.iter().copied().product::<usize>().max(1);
+                        let flat = &ic_vec[s.flat_offset..s.flat_offset + n];
+                        if s.shape.is_empty() {
+                            step_params.insert(name.clone(), flat[0]);
+                        } else {
+                            scope.insert(name.clone(), col_major_to_arrayd(flat, &s.shape));
+                        }
+                    } else if let Some(arr) = start.field(name, &buffer) {
+                        scope.insert(name.clone(), arr.clone());
+                    }
                 }
-            }
-            // Prefer the startup snapshot to records left in the live buffer.
-            for (name, arr) in start.at_t0.into_iter().flatten().chain(
-                self.forcing
-                    .borrow()
-                    .iter()
-                    .filter(|(name, _)| !start.exclude.contains(*name)),
-            ) {
-                scope.entry(name.clone()).or_insert_with(|| arr.clone());
             }
             // A state-free observed of the build-time scope (a shaped
             // parameter's `const` data included), or a shaped parameter the
             // forcing buffer does not hold yet, reads as a field initial
             // condition reads it.
-            for name in super::compile::free_names(rhs) {
-                self.bind_ic_scope_name(&name, &mut scope, &mut step_params, mode, 0);
+            for name in &reads {
+                self.bind_ic_scope_name(name, &mut scope, &mut step_params, mode, 0);
             }
             let params = &step_params;
             if !super::compile::is_cell_assigning_faq(rhs) {
@@ -1689,7 +1702,7 @@ impl ArrayCompiled {
         // No discrete-cadence field is in the buffer before the first refresh:
         // each stands in at its declared default.
         let discrete_read: Vec<String> = self
-            .ic_forcing_reads()
+            .ic_forcing_reads(None)
             .into_iter()
             .filter(|n| discrete_forcing.contains(n))
             .collect();
@@ -1744,29 +1757,48 @@ impl ArrayCompiled {
         records
     }
 
-    /// Every name an evaluation of the `ic` right-hand sides may read from
-    /// the forcing: what each right-hand side names, and what each
-    /// definition of their state-free scope reads.
+    /// Every name an evaluation of the field `ic` right-hand sides may read
+    /// from the forcing ([`Self::initializer_reads`]).
     fn ic_read_names(&self) -> HashSet<String> {
-        let mut names: HashSet<String> = self
-            .field_ics
+        self.field_ics
             .iter()
-            .flat_map(|(_, rhs)| super::compile::free_names(rhs))
-            .collect();
-        for def in &self.ic_scope.defs {
-            names.extend(def.needs.iter().cloned());
-        }
-        names
+            .flat_map(|(_, rhs)| self.initializer_reads(rhs))
+            .collect()
     }
 
-    /// The forcing fields an evaluation of the initializers may
-    /// read: the provider-fed fields whose value at the start of the run
-    /// it needs (esm-spec §11.4.2).
+    /// Every name evaluating the initializer `rhs` reads
+    /// ([`super::compile::initializer_reads`]), and through each state-free
+    /// observed of the build-time scope it reaches, what that one reads.
+    fn initializer_reads(&self, rhs: &Expr) -> HashSet<String> {
+        let mut out = HashSet::new();
+        let mut stack: Vec<String> = super::compile::initializer_reads(rhs, &self.operators)
+            .into_iter()
+            .collect();
+        while let Some(name) = stack.pop() {
+            if out.contains(&name) {
+                continue;
+            }
+            if let Some(def) = self.ic_scope.defs.iter().find(|d| d.name == name) {
+                stack.extend(def.needs.iter().cloned());
+            }
+            out.insert(name);
+        }
+        out
+    }
+
+    /// The forcing fields the initializers a build evaluates under `plan`
+    /// read ([`Self::init_seed_order`]; every initialization step without
+    /// one): the provider-fed fields whose value at the start of the run it
+    /// needs (esm-spec §11.4.2). An equation of an implicit part the caller
+    /// took is not evaluated, so what it reads is not asked for.
     #[cfg(feature = "solve")]
-    pub(crate) fn ic_forcing_reads(&self) -> HashSet<String> {
+    pub(crate) fn ic_forcing_reads(
+        &self,
+        plan: Option<&crate::initialization::InitPlan>,
+    ) -> HashSet<String> {
         let mut names = self.ic_read_names();
-        for (_, rhs) in &self.init_faqs {
-            names.extend(super::compile::free_names(rhs));
+        for k in self.init_seed_order(plan) {
+            names.extend(self.initializer_reads(&self.init_faqs[k].1));
         }
         names.retain(|n| self.serves_forcing(n));
         names
@@ -3913,6 +3945,69 @@ mod fd_jvp_tests {
         let (jv, calls) = apply(&mut jvp, &y, &p, t, &v);
         assert_eq!(calls, 2, "the base is evaluated again");
         assert_eq!(bits(&jv), bits(&uncached(&y, &p, t, &v)));
+    }
+}
+
+#[cfg(all(test, feature = "solve"))]
+mod initializer_reads_tests {
+    use crate::load_string;
+    use crate::simulate_array::ArrayCompiled;
+    use serde_json::json;
+
+    /// An initialization step binds only the fields it reaches: `ic(u)`
+    /// reads the data-fed `F` through the observed `P`, `ic(w)` reads the
+    /// data-fed `G`, and neither binds the other's field.
+    #[test]
+    fn a_step_reads_only_the_fields_it_reaches() {
+        let data = |v: &str| {
+            json!({"type": "parameter", "shape": ["x"], "default": 1.0,
+                   "update": {"kind": "data", "source": "met", "from": {"file_variable": v}}})
+        };
+        let partial = |body| {
+            json!({"op": "faq", "args": [], "output_idx": ["i"], "ranges": {"i": [1, 2]},
+                   "expr": body})
+        };
+        let doc = json!({
+            "esm": "2.6.0", "metadata": {"name": "StepReads"},
+            "index_sets": {"x": {"kind": "interval", "size": 4}},
+            "data_sources": {"met": {"kind": "grid", "source": {"url_template": "file:///m.nc"}}},
+            "models": {"M": {
+                "variables": {
+                    "F": data("F"), "G": data("G"),
+                    "P": {"type": "unknown", "shape": ["x"]},
+                    "u": {"type": "unknown", "shape": ["x"], "default": 0},
+                    "w": {"type": "unknown", "shape": ["x"], "default": 0}
+                },
+                "equations": [
+                    {"lhs": "P", "rhs": {"op": "faq", "args": [], "output_idx": ["i"],
+                        "ranges": {"i": {"from": "x"}},
+                        "expr": {"op": "*", "args": [2, {"op": "index", "args": ["F", "i"]}]}}},
+                    {"lhs": {"op": "ic", "args": ["u"]},
+                     "rhs": partial(json!({"op": "index", "args": ["P", "i"]}))},
+                    {"lhs": {"op": "ic", "args": ["w"]},
+                     "rhs": partial(json!({"op": "index", "args": ["G", "i"]}))},
+                    {"lhs": {"op": "D", "args": ["u"], "wrt": "t"}, "rhs": 0},
+                    {"lhs": {"op": "D", "args": ["w"], "wrt": "t"}, "rhs": 0}
+                ]
+            }}
+        });
+        let file = load_string(&doc.to_string()).expect("loads");
+        let c = ArrayCompiled::from_file(&file).expect("compiles");
+        let named = |n: &str, want: &str| n == want || n.ends_with(&format!(".{want}"));
+        let reads = |target: &str| {
+            let (_, rhs) = c
+                .init_faqs
+                .iter()
+                .find(|(t, _)| named(t, target))
+                .expect("a partial initializer");
+            c.initializer_reads(rhs)
+        };
+        let has =
+            |set: &std::collections::HashSet<String>, want| set.iter().any(|n| named(n, want));
+        let u = reads("u");
+        assert!(has(&u, "P") && has(&u, "F") && !has(&u, "G"), "{u:?}");
+        let w = reads("w");
+        assert!(has(&w, "G") && !has(&w, "F") && !has(&w, "P"), "{w:?}");
     }
 }
 
