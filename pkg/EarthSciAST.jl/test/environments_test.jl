@@ -105,10 +105,10 @@ end
     corpus = joinpath(_ENV_REPO_ROOT, "tests", "property_corpus")
     fixture = "expr_const_integral_floats.json"
     child = """
-        push!(LOAD_PATH, dirname(Base.active_project()))
-        include(popfirst!(ARGS))
-        @assert Base.active_project() == joinpath(ENV["ESM_JULIA_CONFORMANCE_ENV"], "Project.toml")
-        """
+    push!(LOAD_PATH, dirname(Base.active_project()))
+    include(popfirst!(ARGS))
+    @assert Base.active_project() == joinpath(ENV["ESM_JULIA_CONFORMANCE_ENV"], "Project.toml")
+    """
     mktempdir() do env
         # The child can load the installed test dependencies through LOAD_PATH.
         write(joinpath(env, "Project.toml"), "[deps]\n")
