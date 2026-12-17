@@ -456,7 +456,7 @@ fn observed_defs(model: &Model) -> HashMap<String, Expr> {
 /// built alone reaches every name a key spells, the whole document follows
 /// esm-spec §6.6.2.
 #[derive(Clone, Debug)]
-enum Spelling {
+pub(crate) enum Spelling {
     /// One model built alone, the selected or the only one: its names are
     /// model-local (`x`, a mounted `Sub.x`).
     ModelLocal(String),
@@ -467,7 +467,7 @@ enum Spelling {
 impl Spelling {
     /// A resolver over `names` by this spelling's rule, a rule-2 key's
     /// leading segments checked against the namespaces of `scope`.
-    fn resolver<'a>(
+    pub(crate) fn resolver<'a>(
         &self,
         names: impl IntoIterator<Item = &'a str>,
         scope: impl IntoIterator<Item = &'a str>,
@@ -478,6 +478,12 @@ impl Spelling {
         };
         KeyResolver::new(policy, names, namespace_scope(scope, []))
     }
+}
+
+/// Whether a scalar override (a `p` entry) can give `var` its value: a
+/// parameter with no shape, or an empty one.
+pub(crate) fn is_scalar_parameter(var: &crate::types::ModelVariable) -> bool {
+    var.var_type == VariableType::Parameter && var.shape.as_ref().is_none_or(|s| s.is_empty())
 }
 
 /// Every declared 0-D parameter's default (overridden by `overrides`, each key
@@ -512,10 +518,7 @@ fn scalar_params(
     let mut names: Vec<String> = model
         .variables
         .iter()
-        .filter(|(_, v)| {
-            v.var_type == VariableType::Parameter
-                && v.shape.as_ref().map(|s| s.is_empty()).unwrap_or(true)
-        })
+        .filter(|(_, v)| is_scalar_parameter(v))
         .map(|(k, _)| k.clone())
         .collect();
     names.sort();

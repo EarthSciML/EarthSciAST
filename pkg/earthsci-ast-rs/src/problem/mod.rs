@@ -62,6 +62,7 @@ pub use observed::*;
 pub use remake::*;
 use report::*;
 pub use solve::*;
+pub(crate) use supplied::is_shaped_parameter;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use supplied::provider_key_error;
 use supplied::*;
@@ -2198,23 +2199,13 @@ fn refuse_insufficient_keys(
         }
         (None, None) => return Ok((HashSet::new(), false)),
     };
-    let params = fallback_params.unwrap_or(&opts.p);
-    let host = |key: &str| -> Option<Vec<f64>> {
-        if let Some(v) = params.get(key) {
-            return Some(vec![*v]);
-        }
-        if let Some(a) = raw_array_defaults.get(key) {
-            return Some(a.iter().copied().collect());
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(a) = opts.const_arrays.get(key) {
-            return Some(a.iter().copied().collect());
-        }
-        None
-    };
-    let host_keys = params.keys().chain(raw_array_defaults.keys());
+    let arrays = raw_array_defaults.iter().map(|(k, a)| (k.as_str(), *a));
     #[cfg(not(target_arch = "wasm32"))]
-    let host_keys = host_keys.chain(opts.const_arrays.keys());
+    let arrays = arrays.chain(opts.const_arrays.iter().map(|(k, a)| (k.as_str(), a)));
+    let host = crate::precision_infer::HostValues {
+        scalars: fallback_params.unwrap_or(&opts.p),
+        arrays: arrays.collect(),
+    };
     // Preparation can evaluate one model in isolation. When the right-hand
     // side is compiled, the backend still takes the whole document.
     let model = opts
@@ -2232,20 +2223,14 @@ fn refuse_insufficient_keys(
     });
     #[cfg(target_arch = "wasm32")]
     let isolated_model = None;
-    crate::precision_infer::insufficient_keys(
-        file,
-        model,
-        isolated_model,
-        host_keys.map(String::as_str),
-        host,
-    )
-    .map(|keys| (keys, isolated_model.is_some()))
-    .map_err(|site| {
-        SimulateError::Compile(crate::compile_error::CompileError::coded_build_err(
-            crate::diagnostic::codes::KEY_PRECISION_INSUFFICIENT,
-            site.message,
-        ))
-    })
+    crate::precision_infer::insufficient_keys(file, model, isolated_model, &host)
+        .map(|keys| (keys, isolated_model.is_some()))
+        .map_err(|site| {
+            SimulateError::Compile(crate::compile_error::CompileError::coded_build_err(
+                crate::diagnostic::codes::KEY_PRECISION_INSUFFICIENT,
+                site.message,
+            ))
+        })
 }
 
 /// Read `domain.element_type` off whichever form of the input the caller gave
