@@ -84,7 +84,17 @@ pub fn lowers_exponent(c: f64) -> bool {
 
 /// Build the rewritten tree of `x ^ c` for `form` from a node constructor
 /// `op(name, operands)` and the literal one.
-fn build<E: Clone>(x: &E, f: Form, op: &impl Fn(&str, Vec<E>) -> E, one: &impl Fn() -> E) -> E {
+fn build<E: Clone>(
+    x: &E,
+    f: Form,
+    op: &impl Fn(&str, Vec<E>) -> E,
+    one: &impl Fn() -> E,
+    is_const_array: impl FnOnce(&E) -> bool,
+) -> E {
+    if f.n == 1 && !f.reciprocal && !f.half && is_const_array(x) {
+        // Keep a computed array so a gather retains its bounds policy.
+        return op("+", vec![x.clone()]);
+    }
     let r = if f.reciprocal {
         op("/", vec![one(), x.clone()])
     } else {
@@ -167,7 +177,10 @@ pub(crate) fn lower_expr(e: &Expr, fired: &mut usize) -> Expr {
         && (!repeats_base(f) || !has_id(&node.args[0]))
     {
         *fired += 1;
-        return build(base, f, &typed_op, &|| Expr::Integer(1));
+        return build(base, f, &typed_op, &|| Expr::Integer(1), |x| {
+            matches!(x, Expr::Operator(node) if node.op == "const"
+                && node.value.as_ref().is_some_and(|value| value.is_array()))
+        });
     }
     Expr::operator(mapped)
 }
@@ -217,7 +230,10 @@ fn lower_json(v: &Value, fired: &mut usize) -> Value {
                 *fired += 1;
                 let op =
                     |name: &str, args: Vec<Value>| serde_json::json!({"op": name, "args": args});
-                return build(base, f, &op, &|| Value::from(1));
+                return build(base, f, &op, &|| Value::from(1), |x| {
+                    x.get("op").and_then(Value::as_str) == Some("const")
+                        && x.get("value").is_some_and(Value::is_array)
+                });
             }
             Value::Object(mapped)
         }

@@ -11,6 +11,13 @@
       "tags": ["core", "power_lowering", "every_exponent", "nested", "operator_body", "faq", "ifelse"]
     },
     {
+      "id": "power_lowering/array_gather",
+      "input": "conformance/power_lowering/fixtures/array_gather.esm",
+      "golden": "conformance/power_lowering/golden/array_gather.lowered.json",
+      "fired": 1,
+      "tags": ["core", "power_lowering", "array_gather"]
+    },
+    {
       "id": "power_lowering/keeps",
       "input": "conformance/power_lowering/fixtures/keeps.esm",
       "fires": false,

@@ -25,7 +25,9 @@ spelled as a float), every exponent it keeps (`0.25`, `4.5`, `-4.5`, `5`, `0`,
 a quotient, a negation, a parameter, an array read, a `const` node), a
 computed base, powers nested in a base and in an exponent, a power in an
 operator call's bindings and in the operator's body, in an `faq` body and
-under an `ifelse`. `keeps.esm` holds only powers the pass keeps.
+under an `ifelse`. `array_gather.esm` indexes an inline constant array raised
+to the first power at an out-of-bounds subscript. `keeps.esm` holds only powers
+the pass keeps.
 
 Runners: Rust `pkg/earthsci-ast-rs/tests/power_lowering_conformance.rs`,
 Julia `pkg/EarthSciAST.jl/test/conformance_power_lowering_test.jl`, Python

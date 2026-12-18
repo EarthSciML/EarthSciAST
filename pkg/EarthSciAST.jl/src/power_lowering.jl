@@ -49,9 +49,18 @@ whose exponent is the literal `c`.
 """
 lowers_exponent(c::Real) = _power_form(c) !== nothing
 
+_power_const_array(x) = false
+_power_const_array(x::OpExpr) = x.op == "const" && x.value isa AbstractVector
+_power_const_array(x::AbstractDict) =
+    get(x, "op", nothing) == "const" && get(x, "value", nothing) isa AbstractVector
+
 # The rewritten tree of `x ^ c` for `form`, from a node constructor
 # `op(name, operands)` and the literal one.
 function _lowered_power(x, form, op::F, one::O) where {F, O}
+    if form.n == 1 && !form.reciprocal && !form.half && _power_const_array(x)
+        # Keep a computed array so a gather retains its bounds policy.
+        return op("+", Any[x])
+    end
     r = form.reciprocal ? op("/", Any[one(), x]) : x
     integer_part = form.n == 0 ? nothing : form.n == 1 ? r : op("*", Any[r for _ in 1:form.n])
     form.half || return integer_part

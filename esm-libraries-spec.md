@@ -791,6 +791,7 @@ and `r = {"op": "/", "args": [1, x]}` when `c < 0`, and `P` the n-ary product
 
 | exponent | replacement |
 |---|---|
+| `c = 1` and `x` is an inline `const` array | `{"op": "+", "args": [x]}` |
 | `c` an integer, `c > 0` | `P` |
 | `c` an integer, `c < 0` | `P` (of `r = 1/x`) |
 | `c = n + 1/2`, `n ≥ 1` | `abs(P * sqrt(x))`: `{"op": "abs", "args": [{"op": "*", "args": [P, {"op": "sqrt", "args": [x]}]}]}` |
@@ -801,7 +802,9 @@ and `r = {"op": "/", "args": [1, x]}` when `c < 0`, and `P` the n-ary product
 So `x^2` is `x * x`, `x^3` is `*(x, x, x)` (the left fold `(x · x) · x`),
 `x^-2` is `(1/x) * (1/x)`, `x^1.5` is `abs(x * sqrt(x))` and `x^-1.5` is
 `abs((1/x) / sqrt(x))`. A `^` node inside the base or the exponent is rewritten
-first. New operator nodes carry only `op` and `args`.
+first. Unary `+` keeps an inline constant array computed so indexing the
+result retains its gather bounds policy. New operator nodes carry only `op`
+and `args`.
 
 - **The same bits everywhere.** Multiplication, division, `sqrt` and `abs` are
   correctly rounded IEEE 754 operations and an n-ary `*` is its left fold

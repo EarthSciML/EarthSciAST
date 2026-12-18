@@ -86,10 +86,9 @@ def _document(rhs):
 
 @pytest.mark.parametrize(("index", "expected"), [(2, 5.0), (3, 0.0)])
 def test_power_of_one_preserves_computed_array_ghost(index, expected):
-    table = {"op": "const", "args": [], "value": [5, 5]}
-    power = {"op": "^", "args": [table, 1]}
-    doc = _document({"op": "index", "args": [power, "i"]})
-    doc["models"]["M"]["variables"]["i"] = {"type": "parameter", "default": index}
+    fixture = _MANIFEST.parent / "fixtures" / "array_gather.esm"
+    doc = json.loads(fixture.read_text())
+    doc["models"]["M"]["variables"]["i"]["default"] = index
 
     lowered, fired = lower_powers(doc)
     assert fired == 1

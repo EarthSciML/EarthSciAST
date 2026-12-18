@@ -1,0 +1,52 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "PowerOfOneArrayGather"
+  },
+  "models": {
+    "M": {
+      "equations": [
+        {
+          "lhs": {
+            "args": [
+              "x"
+            ],
+            "op": "D",
+            "wrt": "t"
+          },
+          "rhs": {
+            "args": [
+              {
+                "args": [
+                  {
+                    "args": [],
+                    "op": "const",
+                    "value": [
+                      5,
+                      5
+                    ]
+                  }
+                ],
+                "op": "+"
+              },
+              "i"
+            ],
+            "op": "index"
+          }
+        }
+      ],
+      "variables": {
+        "i": {
+          "default": 3,
+          "type": "parameter",
+          "units": "1"
+        },
+        "x": {
+          "default": 1.0,
+          "type": "unknown",
+          "units": "1"
+        }
+      }
+    }
+  }
+}
