@@ -325,6 +325,7 @@ function _ws_children!(x::Union{_WsCache, _AccScratch}, w)
     haskey(w.seen, x.f64) || (w.seen[x.f64] = nothing)
     w.kinds[x.f64] = :scratch
     x isa _WsCache && _ws_walk!(x.epoch, x, w)
+    x isa _ObsExtVec && x.lepoch !== nothing && _ws_walk!(x.lepoch, x, w)
     return nothing
 end
 _ws_children!(x::_ACMask, w) = _ws_walk!(x.f, x, w)
@@ -358,9 +359,7 @@ function _ws_fresh(x::_CSECache, c)
 end
 function _ws_fresh(x::_ObsExtVec, c)
     y = _ObsExtVec(
-        _inst(x.f64, c), nothing, _CSE_INVALID, _CSE_INVALID, _CSE_INVALID,
-        NaN, UInt64(0), _CSE_INVALID, _CSE_INVALID, UInt64(0),
-        _inst(x.epoch, c), nothing, _CSE_INVALID, UInt64(0), _CSE_INVALID, UInt64(0)
+        _inst(x.f64, c), _inst(x.epoch, c), x.lepoch === nothing ? nothing : _inst(x.lepoch, c)
     )
     push!(c.caches, y)
     return c.memo[x] = y
@@ -427,6 +426,8 @@ function _ws_invalidate!(x::_WsCache)
     if x isa _ObsExtVec
         x.fp64 = _CSE_INVALID
         x.fpalt = _CSE_INVALID
+        x.lp64 = _CSE_INVALID
+        x.lpalt = _CSE_INVALID
     end
     return nothing
 end
@@ -457,6 +458,8 @@ struct _WsFactory
     # A lane program's run-time geometry tables that a call sets to its active
     # lanes (range/lanes.jl): each workspace holds its own copy.
     geo::Vector{Vector{Int}}
+    # A lane program's lane epoch (range/lanes.jl), or `nothing`.
+    lepoch::Union{Nothing, _ForcingEpoch}
 end
 
 # What a program shares with every workspace of it (and what identifies the
@@ -562,7 +565,8 @@ function _ws_factory(
         template, n::Int, cap::_WsCapture, slots::Vector{ForcingSlot},
         slot_bufs::Vector{<:AbstractArray},
         lane_bufs::Vector{Vector{Float64}} = Vector{Float64}[],
-        geo_bufs::Vector{Vector{Int}} = Vector{Int}[]
+        geo_bufs::Vector{Vector{Int}} = Vector{Int}[],
+        lepoch::Union{Nothing, _ForcingEpoch} = nothing
     )
     aliases = IdDict{Any, Any}()
     guard = Tuple{UInt, UInt, String}[]
@@ -609,7 +613,7 @@ function _ws_factory(
     end
     return _WsFactory(
         template, w.kinds, spine, Int[length(b) for b in slot_bufs], read,
-        Int[length(b) for b in lane_bufs], n, geo_bufs
+        Int[length(b) for b in lane_bufs], n, geo_bufs, lepoch
     )
 end
 
@@ -715,6 +719,9 @@ mutable struct RhsWorkspace{F}
     # (`_lane_geometry!`, range/lanes.jl).
     const gbufs::Vector{Vector{Int}}
     glanes::Int
+    # A lane program's lane epoch, bumped when the cells its lanes hold change
+    # (`_lane_cells_moved!`, range/lanes.jl); `nothing` when no value reads it.
+    const lepoch::Union{Nothing, _ForcingEpoch}
 end
 
 # A workspace of the program sharing `shared`.
@@ -725,9 +732,10 @@ function _instantiate(shared::_RhsShared)
     gbufs = Vector{Int}[copy(g) for g in fac.geo]
     c = _InstCtx(fac, IdDict{Any, Any}(), fbufs, lbufs, gbufs, _ForcingEpoch[], Any[])
     f = _inst(fac.template, c)
+    le = fac.lepoch === nothing ? nothing : get(c.memo, fac.lepoch, nothing)
     return RhsWorkspace(
         shared, f, zeros(fac.n), zeros(fac.n), fbufs, copy(fac.slot_read),
-        lbufs, c.epochs, c.caches, UInt64(0), gbufs, 0
+        lbufs, c.epochs, c.caches, UInt64(0), gbufs, 0, le
     )
 end
 
@@ -1072,13 +1080,14 @@ end
 _derived_shared(
     parent::_RhsShared, f!, n::Int, cap::_WsCapture, pa,
     lane_bufs::Vector{Vector{Float64}} = Vector{Float64}[],
-    geo_bufs::Vector{Vector{Int}} = Vector{Int}[]
+    geo_bufs::Vector{Vector{Int}} = Vector{Int}[],
+    lepoch::Union{Nothing, _ForcingEpoch} = nothing
 ) =
     _RhsShared(
     parent.params, parent.slots, parent.default,
     _ws_factory(
         f!, n, cap, parent.slots, _slot_buffers(parent.slots, pa),
-        lane_bufs, geo_bufs
+        lane_bufs, geo_bufs, lepoch
     )
 )
 

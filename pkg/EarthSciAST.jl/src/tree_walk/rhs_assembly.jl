@@ -172,28 +172,35 @@ end
 # cadence_stamp.jl) they also run whenever `t` moved, as the time ones do.
 # `time_levels` hold the time-cadence ones, which read only the tiers above and
 # each other; they run next, and only when `(p, t, the build's forcing epoch)`
-# moved, so the columns of a Jacobian, all at one `t`, fill them once. `levels`
-# run on every call.
-struct _RhsObserved{L, CL, FL, TL}
+# moved, so the columns of a Jacobian, all at one `t`, fill them once.
+# `lane_levels`, in a lane program only, hold the lane-cadence ones, which read
+# the lanes' cells (their indices and the inputs gathered at them) but neither
+# `t` nor the state; they run next, and only when `p`, the forcing epoch or the
+# cells the lanes hold moved (the lane epoch, range/lanes.jl), so a relaxation
+# that evaluates the same cells again and again fills them once. `levels` run
+# on every call.
+struct _RhsObserved{L, CL, FL, TL, LL}
     ext::_ObsExtVec
     n_states::Int
     levels::L
     const_levels::CL
     forcing_levels::FL
     time_levels::TL
+    lane_levels::LL
 end
 
 # `nothing` when nothing is materialized.
 function _rhs_observed(
         n_total::Int, n_states::Int, levels::Tuple, const_levels::Tuple = (),
         forcing_levels::Tuple = (), time_levels::Tuple = (),
-        epoch::_ForcingEpoch = _new_forcing_epoch()
+        epoch::_ForcingEpoch = _new_forcing_epoch(), lane_levels::Tuple = (),
+        lepoch::Union{Nothing, _ForcingEpoch} = nothing
     )
     isempty(levels) && isempty(const_levels) && isempty(forcing_levels) &&
-        isempty(time_levels) && return nothing
+        isempty(time_levels) && isempty(lane_levels) && return nothing
     return _RhsObserved(
-        _ObsExtVec(n_total - n_states, epoch), n_states, levels, const_levels,
-        forcing_levels, time_levels
+        _ObsExtVec(n_total - n_states, epoch, isempty(lane_levels) ? nothing : lepoch),
+        n_states, levels, const_levels, forcing_levels, time_levels, lane_levels
     )
 end
 
@@ -222,6 +229,12 @@ function (f::_Rhs)(du, u, p, t)
             _fill_obs_levels!(obs.const_levels, duv, uv, p, t, T)
             _obsext_mark_const!(ext, T, p)
         end
+        # Under unannounced writers a new `t` refills the lane tier too, as
+        # it does the forcing tier.
+        lstale = !isempty(obs.lane_levels) && (
+            _obsext_lane_stale(ext, T, p) ||
+                (!ext.epoch.announced && _obsext_t_stale(ext, T, p, t))
+        )
         if !isempty(obs.forcing_levels) || !isempty(obs.time_levels)
             tstale = _obsext_t_stale(ext, T, p, t)
             # Unless every writer of the build's buffers announces its writes,
@@ -236,6 +249,13 @@ function (f::_Rhs)(du, u, p, t)
                 _fill_obs_levels!(obs.time_levels, duv, uv, p, t, T)
                 _obsext_mark_t!(ext, T, p, t)
             end
+        end
+        # The lane tier, after the tiers it reads.
+        if lstale
+            _fill_obs_levels!(obs.lane_levels, duv, uv, p, t, T)
+            _obsext_mark_lane!(ext, T, p)
+            isempty(obs.forcing_levels) && isempty(obs.time_levels) &&
+                !ext.epoch.announced && _obsext_mark_t!(ext, T, p, t)
         end
         _fill_obs_levels!(obs.levels, duv, uv, p, t, T)
         _run_stage!(f.state, du, uv, p, t, T)

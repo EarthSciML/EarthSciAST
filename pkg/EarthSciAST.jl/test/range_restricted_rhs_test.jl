@@ -2075,9 +2075,11 @@ _rrt_gather_allocated(li, lp, p, fs, cells, n) =
     @test bits.(du[1:n]) == bits.(ref2)
     @test bits.(ref2) != bits.(ref)
     # The lane form of the array observed Exy is materialized once per lane
-    # into a buffer its readers gather (a dynamic fill level), not spliced
-    # into each reader.
-    @test lp.f!.observed !== nothing && !isempty(lp.f!.observed.levels)
+    # into a buffer its readers gather (a fill level run on every call, or the
+    # lane tier's, filled when the lanes' cells move), not spliced into each
+    # reader.
+    @test lp.f!.observed !== nothing &&
+        !(isempty(lp.f!.observed.levels) && isempty(lp.f!.observed.lane_levels))
     # A cell outside its lane set's range is refused.
     bad = copy(cells)
     bad[2, 3] = 6

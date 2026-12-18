@@ -123,6 +123,10 @@ struct LaneProgram{F}
     gathers::Vector{_LaneGather}
     gather_slots::Vector{Int}        # per gather, its source's forcing slot (0: const)
     gplans::Vector{_LaneGatherPlan}  # per gather, its compiled subscripts
+    # The gathers that read the same position at every cell, in order of
+    # their first (`_lane_gather_groups`): a call computes the position once
+    # per group and lane.
+    ggroups::Vector{Vector{Int}}
     gflat::Vector{Vector{Float64}}   # per gather of const data, that data (else empty)
     exts::Vector{Int}                # per lane set, its extent
     ucopy::Vector{_LaneCopy}
@@ -219,12 +223,15 @@ mutable struct _LaneSpec <: _RangeSpec
     percall::Vector{Union{Nothing, StateLayout}}
     lanemaps::IdDict{StateLayout, Vector{Int32}}
     geos::Vector{Tuple{Vector{Int}, Vector{NTuple{3, Int}}}}
+    # Bumped by a call whose lanes hold other cells than the last call's
+    # (`_lane_cells_moved!`): the lane cadence tier's epoch (range_hooks.jl).
+    lepoch::_ForcingEpoch
 end
 _LaneSpec(args::Vararg{Any, 15}) = _LaneSpec(args..., Set{String}())
 _LaneSpec(args::Vararg{Any, 16}) = _LaneSpec(args..., nothing, Set{String}())
 _LaneSpec(args::Vararg{Any, 18}) = _LaneSpec(
     args..., Union{Nothing, StateLayout}[], IdDict{StateLayout, Vector{Int32}}(),
-    Tuple{Vector{Int}, Vector{NTuple{3, Int}}}[]
+    Tuple{Vector{Int}, Vector{NTuple{3, Int}}}[], _new_forcing_epoch()
 )
 
 # Thrown by the lane rewrite of the observed `name` of `t`, which has no lane
@@ -256,6 +263,13 @@ function _range_lane_inputs(spec::_LaneSpec)
     spec.tbuf === nothing || push!(names, "__lane_t")
     return names
 end
+function _range_lane_cell_inputs(spec::_LaneSpec)
+    spec.fragment && return ()
+    names = String["__lane_" * s for s in spec.sets]
+    append!(names, "__lane_in_$k" for k in eachindex(spec.gathers))
+    return names
+end
+_range_lane_epoch(spec::_LaneSpec) = spec.fragment ? nothing : spec.lepoch
 # By address: a gather of a pre-gathered input with columns reads it through a
 # reshape, which shares its memory.
 _range_is_lane_buffer(spec::_LaneSpec, buf) =
@@ -1159,6 +1173,31 @@ function _lane_gather_plan(g::_LaneGather, S::Vector{String}, ext, params::Dict{
     return _LaneGatherPlan(subs, copy(g.dims), strides, policy)
 end
 
+# The pre-gathers whose subscripts (affine or tabled), extents and boundary
+# policies agree, so that each reads the same position of its source at every
+# cell: groups of gather numbers, each ascending, in order of their first. A
+# gather with a subscript evaluated per lane is a group of its own.
+function _lane_gather_groups(gplans::Vector{_LaneGatherPlan})
+    key(gp) = (
+        [(s.rows, s.exts, s.affine, s.tabled, s.c0, s.coef, s.table) for s in gp.subs],
+        gp.dims, gp.policy,
+    )
+    groups = Vector{Int}[]
+    at = Dict{Any, Int}()
+    for (k, gp) in enumerate(gplans)
+        if all(s -> s.affine || s.tabled, gp.subs)
+            g = get!(at, key(gp)) do
+                push!(groups, Int[])
+                length(groups)
+            end
+            push!(groups[g], k)
+        else
+            push!(groups, Int[k])
+        end
+    end
+    return groups
+end
+
 # Const data as the flat `Float64` vector a pre-gather reads by linear
 # position (its own memory when it is one already).
 _lane_flat(a::Array{Float64}) = vec(a)
@@ -1664,10 +1703,11 @@ function _lanes(
     ]
     return LaneProgram(
         op, S, chunk, inst.f!, internal, layout, inst.index_bufs,
-        inst.gathers, gslots, gplans, gflat, Int[ext[s] for s in S], uplan, aplan, inst.params,
+        inst.gathers, gslots, gplans, _lane_gather_groups(gplans), gflat,
+        Int[ext[s] for s in S], uplan, aplan, inst.params,
         _derived_shared(
             op.shared, inst.f!, length(internal), inst.cap,
-            inst.pa, lane_bufs, Vector{Int}[g for (g, _) in inst.geos]
+            inst.pa, lane_bufs, Vector{Int}[g for (g, _) in inst.geos], inst.lepoch
         ), inst.tbuf, inst.tshared, false, inst.passes,
         Vector{NTuple{3, Int}}[e for (_, e) in inst.geos]
     )
@@ -1698,7 +1738,8 @@ function _scalar_lanes(op::RhsProgram, chunk::Int, writes, aux_names)
     layout = LaneLayout(ub, ab, String[], length(ub), length(ab))
     return LaneProgram(
         op, String[], chunk, op.f!, op.internal, layout, Vector{Float64}[],
-        _LaneGather[], Int[], _LaneGatherPlan[], Vector{Float64}[], Int[], uplan, aplan,
+        _LaneGather[], Int[], _LaneGatherPlan[], Vector{Int}[], Vector{Float64}[], Int[],
+        uplan, aplan,
         Dict{String, Int}(), op.shared, nothing, String[], true, op.passes,
         Vector{NTuple{3, Int}}[]
     )
@@ -1796,7 +1837,7 @@ function _lane_instance(
         f!, internal, index_bufs = Vector{Float64}[index_bufs[s] for s in S],
         gathers = spec.gathers, params = spec.params, cap, pa, tbuf, tshared = spec.tshared,
         passes = vcat(_document_records(op.passes), passes),
-        geos = spec.geos,
+        geos = spec.geos, lepoch = spec.lepoch,
     )
 end
 
@@ -1828,26 +1869,41 @@ lane_inputs(lp::LaneProgram, L::Integer) =
     Base.RefValue{Union{Nothing, ForcingSet}}(nothing), lp.shared
 )
 
-# Pre-gathered input `k` at the cell of lane `l` of `cells`, stored into
-# `buf[c]`: read from the call's forcing buffer, or from const data.
-@inline function _lane_gather!(
-        buf::Vector{Float64}, c::Int, lp::LaneProgram, k::Int, fs::ForcingSet,
-        cells::AbstractMatrix, l::Int
-    )
+# The data pre-gathered input `k` reads: the call's forcing buffer, or const
+# data.
+@inline function _lane_gather_src(lp::LaneProgram, k::Int, fs::ForcingSet)
     slot = @inbounds lp.gather_slots[k]
-    src = slot == 0 ? (@inbounds lp.gflat[k]) : (@inbounds fs.bufs[slot])
-    @inbounds buf[c] = _lane_gather_value(lp, k, src, cells, l)
+    return slot == 0 ? (@inbounds lp.gflat[k]) : (@inbounds fs.bufs[slot])
+end
+
+# Every pre-gathered input of lanes `c = 1..w`, lane `c` at the cell of lane
+# `s0 + min(c, m)` of `cells`, stored into `bufs[off + k][d0 + c]`: per group of
+# gathers that read the same position (`_lane_gather_groups`), the position
+# once, then each gather's value there. The first gather of a group is the
+# first of the group in gather order, so a subscript that throws raises the
+# error the gather-by-gather order raises.
+function _lane_gather_chunk!(
+        bufs::Vector{Vector{Float64}}, off::Int, lp::LaneProgram, fs::ForcingSet,
+        cells::AbstractMatrix, s0::Int, m::Int, w::Int, d0::Int = 0
+    )
+    @inbounds for grp in lp.ggroups
+        k1 = grp[1]
+        for c in 1:w
+            pos = _lane_gather_pos(lp, k1, cells, s0 + min(c, m))
+            for k in grp
+                bufs[off + k][d0 + c] = pos == 0 ? 0.0 : _lane_gather_src(lp, k, fs)[pos]
+            end
+        end
+    end
     return nothing
 end
 
-# The value of pre-gathered input `k` (read from `src`, linear over its
-# source's shape) at the cell of lane `l` of `cells`, whose indices are in
-# their sets' ranges (`_lane_check_cells`). The subscripts are evaluated in
-# order: one that throws raises its error, and the first that resolves
-# outside its axis makes the read 0.0.
-function _lane_gather_value(
-        lp::LaneProgram, k::Int, src::Vector{Float64}, cells::AbstractMatrix, l::Int
-    )
+# The linear position (from 1) in its source, linear over the source's shape,
+# that pre-gathered input `k` reads at the cell of lane `l` of `cells`, whose
+# indices are in their sets' ranges (`_lane_check_cells`); 0 where the read is
+# 0.0. The subscripts are evaluated in order: one that throws raises its
+# error, and the first that resolves outside its axis makes the read 0.0.
+function _lane_gather_pos(lp::LaneProgram, k::Int, cells::AbstractMatrix, l::Int)
     gp = @inbounds lp.gplans[k]
     lin = 0
     @inbounds for d in eachindex(gp.subs)
@@ -1870,10 +1926,10 @@ function _lane_gather_value(
             i = Int(s.table[e + 1])
             i < 0 && _lane_subscript_throw(lp, k, d, cells, l)
         end
-        i == 0 && return 0.0
+        i == 0 && return 0
         lin += (i - 1) * gp.strides[d]
     end
-    return @inbounds src[lin + 1]
+    return lin + 1
 end
 
 # Subscript `d` of pre-gathered input `k` at the cell of lane `l`, evaluated
@@ -1953,9 +2009,7 @@ function gather_lane_inputs!(
         for k in eachindex(li.index)
             li.index[k][l] = Float64(cells[k, src])
         end
-        for k in eachindex(lp.gathers)
-            _lane_gather!(li.gathered[k], l, lp, k, fs, cells, src)
-        end
+        _lane_gather_chunk!(li.gathered, 0, lp, fs, cells, src - 1, 1, 1, l - 1)
     end
     li.fs[] = fs
     return li
@@ -1998,6 +2052,14 @@ end
 # padding lanes, from the inputs an earlier chunk left there, and nothing
 # reads what it computes for them.
 @inline _lane_width(lp::LaneProgram, ws::RhsWorkspace, m::Int) = ws.glanes == 0 ? lp.C : m
+
+# When a chunk's lanes hold other cells than the workspace's last chunk (or
+# another number of them), the values of the lane cadence tier, which read the
+# lanes' cells, are filled again (rhs_assembly.jl): bump the lane epoch.
+@inline function _lane_cells_moved!(ws::RhsWorkspace, moved::Bool)
+    moved && ws.lepoch !== nothing && _bump_epoch!(ws.lepoch)
+    return nothing
+end
 
 # Set the workspace's geometry tables to `w` active lanes (range_hooks.jl,
 # "The active lanes of a lane program's call").
@@ -2080,20 +2142,18 @@ function _lane_rhs!(du, lp::LaneProgram, ws::RhsWorkspace, u, aux, p, tof::F, fs
     for s0 in 0:C:(n - 1)
         m = min(C, n - s0)
         w = _lane_width(lp, ws, m)
+        moved = w != ws.glanes
         for c in 1:w
             l = s0 + min(c, m)
             for k in 1:ni
-                lb[k][c] = Float64(cells[k, l])
+                v = Float64(cells[k, l])
+                moved |= lb[k][c] != v
+                lb[k][c] = v
             end
             tb === nothing || (tb[c] = c <= m ? tof(l) : tof(1))
         end
-        # Gather by gather, each over the chunk's lanes.
-        for k in eachindex(lp.gathers)
-            buf = lb[ni + k]
-            for c in 1:w
-                _lane_gather!(buf, c, lp, k, fs, cells, s0 + min(c, m))
-            end
-        end
+        _lane_cells_moved!(ws, moved)
+        _lane_gather_chunk!(lb, ni, lp, fs, cells, s0, m, w)
         _lane_chunk!(du, lp, ws, u, aux, p, tof(s0 + 1), L, s0, m, w)
     end
     return du
@@ -2134,16 +2194,20 @@ function _lane_gathered_rhs!(
     for s0 in 0:C:(n - 1)
         m = min(C, n - s0)
         w = _lane_width(lp, ws, m)
+        moved = w != ws.glanes
         for c in 1:w
             l = s0 + min(c, m)
             for k in 1:ni
-                lb[k][c] = li.index[k][l]
+                v = li.index[k][l]
+                moved |= lb[k][c] != v
+                lb[k][c] = v
             end
             for k in eachindex(lp.gathers)
                 lb[ni + k][c] = li.gathered[k][l]
             end
             tb === nothing || (tb[c] = c <= m ? tof(l) : tof(1))
         end
+        _lane_cells_moved!(ws, moved)
         _lane_chunk!(du, lp, ws, u, aux, p, tof(s0 + 1), L, s0, m, w)
     end
     return du

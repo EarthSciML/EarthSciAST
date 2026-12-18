@@ -96,8 +96,11 @@ end
 # `stampalt` the `p` its const-cadence observeds were filled for, and
 # `tp*`/`tt*`/`te*` the `(p, t, forcing epoch)` its time-cadence observeds were
 # filled for (`_pstamp`, cadence_stamp.jl), and `fp*`/`fe*` the `(p, forcing
-# epoch)` its forcing-cadence observeds were filled for. A freshly allocated
-# `alt` holds no valid block, so allocating one invalidates all of its stamps.
+# epoch)` its forcing-cadence observeds were filled for. A lane program's
+# `lepoch` counts the changes of the cells its lanes hold (range/lanes.jl), and
+# `lp*`/`lf*`/`ll*` are the `(p, forcing epoch, lane epoch)` its lane-cadence
+# observeds were filled for. A freshly allocated `alt` holds no valid block, so
+# allocating one invalidates all of its stamps.
 mutable struct _ObsExtVec
     f64::Vector{Float64}
     alt::Any
@@ -115,12 +118,24 @@ mutable struct _ObsExtVec
     fe64::UInt64
     fpalt::Any
     fealt::UInt64
+    lepoch::Union{Nothing, _ForcingEpoch}
+    lp64::Any
+    lf64::UInt64
+    ll64::UInt64
+    lpalt::Any
+    lfalt::UInt64
+    llalt::UInt64
 end
-_ObsExtVec(n::Int, epoch::_ForcingEpoch = _new_forcing_epoch()) =
+_ObsExtVec(
+    n::Int, epoch::_ForcingEpoch = _new_forcing_epoch(),
+    lepoch::Union{Nothing, _ForcingEpoch} = nothing
+) = _ObsExtVec(_zeros_f64(n), epoch, lepoch)
+_ObsExtVec(f64::Vector{Float64}, epoch::_ForcingEpoch, lepoch::Union{Nothing, _ForcingEpoch}) =
     _ObsExtVec(
-    _zeros_f64(n), nothing, _CSE_INVALID, _CSE_INVALID,
+    f64, nothing, _CSE_INVALID, _CSE_INVALID,
     _CSE_INVALID, NaN, UInt64(0), _CSE_INVALID, _CSE_INVALID, UInt64(0),
-    epoch, nothing, _CSE_INVALID, UInt64(0), _CSE_INVALID, UInt64(0)
+    epoch, nothing, _CSE_INVALID, UInt64(0), _CSE_INVALID, UInt64(0),
+    lepoch, _CSE_INVALID, UInt64(0), UInt64(0), _CSE_INVALID, UInt64(0), UInt64(0)
 )
 # The state part of the call's slot space: `u` itself when it is a `Vector{T}`,
 # else `u` converted into the stash, as the copy into one extended vector did.
@@ -143,6 +158,7 @@ end
     s.stampalt = _CSE_INVALID
     s.tpalt = _CSE_INVALID
     s.fpalt = _CSE_INVALID
+    s.lpalt = _CSE_INVALID
     return nb
 end
 @inline _obsext_const_stale(s::_ObsExtVec, ::Type{Float64}, p) =
@@ -170,6 +186,29 @@ end
 @inline function _obsext_mark_forcing!(s::_ObsExtVec, ::Type{T}, p) where {T}
     _pstamp_same(s.fpalt, p) || (s.fpalt = _pstamp_reuse(s.fpalt, p))
     s.fealt = _epoch_value(s.epoch)
+    return nothing
+end
+
+# The lane tier's test and mark: the forcing tier's, and the lane epoch.
+@inline _lane_epoch_value(s::_ObsExtVec) = s.lepoch === nothing ? UInt64(0) : _epoch_value(s.lepoch)
+@inline _obsext_lane_stale(s::_ObsExtVec, ::Type{Float64}, p) = !(
+    s.lf64 === _epoch_value(s.epoch) && s.ll64 === _lane_epoch_value(s) &&
+        _pstamp_same(s.lp64, p)
+)
+@inline _obsext_lane_stale(s::_ObsExtVec, ::Type{T}, p) where {T} = !(
+    s.lfalt === _epoch_value(s.epoch) && s.llalt === _lane_epoch_value(s) &&
+        _pstamp_same(s.lpalt, p)
+)
+@inline function _obsext_mark_lane!(s::_ObsExtVec, ::Type{Float64}, p)
+    _pstamp_same(s.lp64, p) || (s.lp64 = _pstamp_reuse(s.lp64, p))
+    s.lf64 = _epoch_value(s.epoch)
+    s.ll64 = _lane_epoch_value(s)
+    return nothing
+end
+@inline function _obsext_mark_lane!(s::_ObsExtVec, ::Type{T}, p) where {T}
+    _pstamp_same(s.lpalt, p) || (s.lpalt = _pstamp_reuse(s.lpalt, p))
+    s.lfalt = _epoch_value(s.epoch)
+    s.llalt = _lane_epoch_value(s)
     return nothing
 end
 

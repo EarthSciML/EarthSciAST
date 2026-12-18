@@ -45,6 +45,13 @@ _range_fill_equations(::_AnySpec, name, def, dims, box) =
 # fill levels) and whether a gather's buffer is one of them
 # (`_range_is_lane_buffer`, for the scalar prelude).
 _range_lane_inputs(::_AnySpec) = ()
+# Of those, the ones a call refills only when the cells its lanes hold change
+# (a lane's indices and the inputs gathered at its cell, not its time), and the
+# epoch a call bumps when they do: the values that read them but neither `t`
+# nor the state are the lane cadence tier (rhs_assembly.jl). `()` and `nothing`
+# outside a lane build.
+_range_lane_cell_inputs(::_AnySpec) = ()
+_range_lane_epoch(::_AnySpec) = nothing
 _range_is_lane_buffer(::_AnySpec, buf) = false
 
 # The document and build options (`BuildOptions`) the front door
