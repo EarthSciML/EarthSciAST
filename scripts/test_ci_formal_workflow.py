@@ -15,6 +15,14 @@ MTIME_SCRIPT = Path("scripts/set-julia-precompile-mtimes.py")
 
 
 class FormalWorkflow(unittest.TestCase):
+    def test_julia_precompile_mtime_helper_triggers_formal(self):
+        workflow = yaml.safe_load((WORKFLOWS / "formal.yml").read_text())
+        # PyYAML reads the unquoted `on` key as a boolean.
+        triggers = workflow[True]
+        for event in ("push", "pull_request"):
+            with self.subTest(event=event):
+                self.assertIn(MTIME_SCRIPT.as_posix(), triggers[event]["paths"])
+
     def test_julia_precompile_input_mtimes_follow_content(self):
         steps = yaml.safe_load((WORKFLOWS / "formal.yml").read_text())["jobs"]["lean"]["steps"]
         set_mtimes = next(

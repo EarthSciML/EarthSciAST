@@ -1,16 +1,19 @@
-"""Test the Rust CI workflow definitions with PyYAML installed.
+"""Test the Rust CI workflow definitions with Cargo and PyYAML installed.
 
 python3 scripts/test_ci_rust_workflows.py
 """
 
 from __future__ import annotations
 
+import json
+import subprocess
 import unittest
 from pathlib import Path
 
 import yaml
 
-WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
+ROOT = Path(__file__).resolve().parents[1]
+WORKFLOWS = ROOT / ".github" / "workflows"
 
 
 def job_steps(workflow, job):
@@ -98,6 +101,15 @@ class RustWorkflows(unittest.TestCase):
         steps = job_steps("conformance-testing", "rust-tests")
         scaling = self.step(steps, "Scaling tier (PR gates, PR sizes)")
         self.assertIn("--features conformance-adapters", scaling["run"])
+
+    def test_combined_wasm_suite_enables_js_field_access(self):
+        manifest = ROOT / "pkg/earthsci-ast-rs/wasm/Cargo.toml"
+        metadata = subprocess.check_output(
+            ["cargo", "metadata", "--no-deps", "--format-version=1", "--manifest-path", manifest]
+        )
+        features = json.loads(metadata)["packages"][0]["features"]
+        self.assertIn("wasm", features.get("default", []))
+        self.assertIn("earthsci-ast/wasm", features["wasm"])
 
     def test_wasm_integration_tests_compile_without_standalone_checks(self):
         steps = job_steps("conformance-testing", "rust-tests")
