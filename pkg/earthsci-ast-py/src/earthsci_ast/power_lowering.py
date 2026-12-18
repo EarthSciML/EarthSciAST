@@ -55,7 +55,16 @@ def lowers_exponent(c: float) -> bool:
     return _form(c) is not None
 
 
+def _is_const_array(x: Any) -> bool:
+    if isinstance(x, ExprNode):
+        return x.op == "const" and isinstance(x.value, (list, tuple))
+    return isinstance(x, dict) and x.get("op") == "const" and isinstance(x.get("value"), list)
+
+
 def _build(x: Any, form: tuple[bool, int, bool], op, one) -> Any:
+    if form == (False, 1, False) and _is_const_array(x):
+        # Keep a computed array: a bare const gather bounds-checks its indices.
+        return op("+", [x])
     reciprocal, n, half = form
     r = op("/", [one(), x]) if reciprocal else x
     integer_part = None if n == 0 else r if n == 1 else op("*", [r] * n)

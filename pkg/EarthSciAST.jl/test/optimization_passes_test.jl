@@ -361,7 +361,10 @@ _opp_record(records, name) = only(r for r in records if r.name == name)
 end
 
 @testset "programs built from a Problem build under its pass switches" begin
-    native = ["projection_pushdown"; [p.name for p in optimization_passes() if p.level === :backend && :native in p.backends]]
+    native = [
+        p.name for p in optimization_passes()
+            if p.level === :document || (p.level === :backend && :native in p.backends)
+    ]
     reference = _opp_outputs(nothing)
     for (what, records, _) in reference
         @testset "$what reports every pass" begin

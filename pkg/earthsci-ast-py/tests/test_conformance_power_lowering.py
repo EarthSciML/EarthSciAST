@@ -84,6 +84,25 @@ def _document(rhs):
     }
 
 
+@pytest.mark.parametrize(("index", "expected"), [(2, 5.0), (3, 0.0)])
+def test_power_of_one_preserves_computed_array_ghost(index, expected):
+    table = {"op": "const", "args": [], "value": [5, 5]}
+    power = {"op": "^", "args": [table, 1]}
+    doc = _document({"op": "index", "args": [power, "i"]})
+    doc["models"]["M"]["variables"]["i"] = {"type": "parameter", "default": index}
+
+    lowered, fired = lower_powers(doc)
+    assert fired == 1
+    for source, passes in (
+        (doc, "power_lowering=off"),
+        (doc, None),
+        (lowered, "power_lowering=off"),
+    ):
+        prob = esm.esm_problem(source, (0.0, 1.0), compiler="interpreter", passes=passes)
+        rhs, state, _ = _rhs_of(prob)
+        assert rhs(0.0, state)[0] == expected
+
+
 @pytest.mark.parametrize("c", [c / 2 for c in range(-8, 9) if c != 0])
 def test_rewritten_form_within_bound(c):
     doc = _document({"op": "^", "args": ["x", c]})
