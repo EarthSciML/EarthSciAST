@@ -111,6 +111,10 @@ function _prepare_run(
         input = _select_problem_component(source, String(model_name))
     end
     if input isa EsmFile
+        # Validation also resolves coupling imports, before flattening.
+        if input.coupling_import_base === nothing
+            input = _record_coupling_import_base(input, base_path)
+        end
         _refuse_unsupported_major_version(input.esm)
         _refuse_reserved_declaration_names(input)
         _refuse_unregistered_callback_reads(input)
@@ -120,7 +124,7 @@ function _prepare_run(
         coupling_reads = Set{String}(
             c.from for c in input.coupling if c isa CouplingVariableMap
         )
-        flat = flatten(input)
+        flat = flatten(input; base_path)
         prep = PreparedRun(flat, input.coordinates, input.solver, coupling_reads, input)
     elseif input isa PreparedRun
         prep = input
