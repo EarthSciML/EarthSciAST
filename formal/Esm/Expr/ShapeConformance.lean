@@ -281,28 +281,32 @@ section Eval
 
 variable [Scalar α] [Lits α] [Elem α]
 
-/-- A `makearray` with an inverted region is rejected before any region
-value is read, whatever the values and the environment. -/
-theorem eval_makearray_inverted (env : Env α) (regions : List (List (Int × Int))) (args : List Ast)
-    (inverted : regions.any ArrayData.invertedRegion = true) :
-    eval (.array (.makearray regions) args) env = .error (.typeError "makearray_region_inverted") := by
-  simp [eval, inverted, bind, Except.bind, throw, throwThe, MonadExceptOf.throw]
+/-- A `makearray` whose regions carry a load refusal is rejected with it
+before any region value is read, whatever the values and the environment.
+The first defective region decides (`ArrayData.regionDefect`). -/
+theorem eval_makearray_region_defect (env : Env α) (regions : List (List (Int × Int)))
+    (args : List Ast) (code : String) (defect : ArrayData.regionDefect regions = some code) :
+    eval (.array (.makearray regions) args) env = .error (.typeError code) := by
+  simp [eval, defect, bind, Except.bind, throw, throwThe, MonadExceptOf.throw]
 
-/-- The per-cell evaluator rejects an inverted region at every coordinate. -/
-theorem evalCell_makearray_inverted (env : Env α) (regions : List (List (Int × Int)))
-    (args : List Ast) (ix : List Nat) (inverted : regions.any ArrayData.invertedRegion = true) :
-    evalCell (.array (.makearray regions) args) env ix =
-      .error (.typeError "makearray_region_inverted") := by
-  simp [evalCell, inverted, bind, Except.bind, throw, throwThe, MonadExceptOf.throw]
+/-- The per-cell evaluator rejects the same regions at every coordinate. -/
+theorem evalCell_makearray_region_defect (env : Env α) (regions : List (List (Int × Int)))
+    (args : List Ast) (ix : List Nat) (code : String)
+    (defect : ArrayData.regionDefect regions = some code) :
+    evalCell (.array (.makearray regions) args) env ix = .error (.typeError code) := by
+  simp [evalCell, defect, bind, Except.bind, throw, throwThe, MonadExceptOf.throw]
 
-/-- A non-empty region starting below position 1 is rejected before any
-region value is read, whatever the values and the environment. -/
-theorem eval_makearray_out_of_range (env : Env α) (regions : List (List (Int × Int)))
-    (args : List Ast) (notInverted : regions.any ArrayData.invertedRegion = false)
-    (outside : regions.any ArrayData.outOfRangeRegion = true) :
-    eval (.array (.makearray regions) args) env =
-      .error (.typeError "makearray_region_out_of_range") := by
-  simp [eval, notInverted, outside, bind, Except.bind, throw, throwThe, MonadExceptOf.throw]
+/-- The first defective region decides the code; within one region an
+inverted pair is reported before a start below 1. -/
+theorem regionDefect_cons (region : List (Int × Int)) (rest : List (List (Int × Int))) :
+    ArrayData.regionDefect (region :: rest) =
+      if ArrayData.invertedRegion region then some "makearray_region_inverted"
+      else if ArrayData.outOfRangeRegion region then some "makearray_region_out_of_range"
+      else ArrayData.regionDefect rest := by
+  unfold ArrayData.regionDefect
+  by_cases inv : ArrayData.invertedRegion region = true <;>
+    by_cases out : ArrayData.outOfRangeRegion region = true <;>
+    simp [inv, out]
 
 /-- Region values matter only for non-empty regions. -/
 theorem evalRegions_ignores_empty (env : Env α) (regions : List (List (Int × Int)))

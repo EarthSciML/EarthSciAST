@@ -464,6 +464,15 @@
       "note": "After metaparameter folding, a non-empty makearray region with start < 1 on some axis is rejected with makearray_region_out_of_range, at the same place and stage as makearray_region_inverted; an inverted pair keeps its own code and an empty region is not checked."
     },
     {
+      "id": "spec.4.3.2.makearray-region-defect-order",
+      "section": "4.3.2",
+      "quote": "When a `makearray` has more than one such region, the code reported MUST be that of the first one in `regions` order",
+      "class": "semantic",
+      "phase": 3,
+      "area": "arrays",
+      "note": "Among several defective makearray regions the first in regions order decides the code; within one region an inverted pair is reported before a start below 1."
+    },
+    {
       "id": "spec.4.3.2.makearray-extent",
       "section": "4.3.2",
       "quote": "on each axis it MUST run from position 1 to the largest `stop` on that axis among the **non-empty** regions",

@@ -81,28 +81,28 @@
       "theorem": "Esm.Expr.makearray_inverted"
     },
     {
-      "id": "P-makearray-inverted-faults-before-values",
-      "clauses": ["spec.4.3.2.makearray-region-inverted"],
-      "statement": "A makearray with an inverted region fails with makearray_region_inverted in every environment, before any region value is evaluated, so a value that would itself fault cannot mask it.",
-      "lean_statement": "∀ {α : Type} [Esm.Closed.Scalar α] [Esm.Expr.Lits α] [Esm.Expr.Elem α] (env : Esm.Expr.Env α) (regions : List (List (Int × Int))) (args : List Esm.Expr.Ast), regions.any Esm.Expr.ArrayData.invertedRegion = true → Esm.Expr.eval (.array (.makearray regions) args) env = .error (.typeError \"makearray_region_inverted\")",
+      "id": "P-makearray-region-defect-faults-before-values",
+      "clauses": ["spec.4.3.2.makearray-region-inverted", "spec.4.3.2.makearray-region-out-of-range"],
+      "statement": "A makearray whose regions carry a load refusal (an inverted region, or a non-empty region starting below position 1) fails with that code in every environment, before any region value is evaluated, so a value that would itself fault cannot mask it.",
+      "lean_statement": "∀ {α : Type} [Esm.Closed.Scalar α] [Esm.Expr.Lits α] [Esm.Expr.Elem α] (env : Esm.Expr.Env α) (regions : List (List (Int × Int))) (args : List Esm.Expr.Ast) (code : String), Esm.Expr.ArrayData.regionDefect regions = some code → Esm.Expr.eval (.array (.makearray regions) args) env = .error (.typeError code)",
       "status": "proven",
-      "theorem": "Esm.Expr.eval_makearray_inverted"
+      "theorem": "Esm.Expr.eval_makearray_region_defect"
     },
     {
-      "id": "P-makearray-inverted-faults-per-cell",
-      "clauses": ["spec.4.3.2.makearray-region-inverted"],
-      "statement": "The per-cell evaluator rejects a makearray with an inverted region at every coordinate, as whole-array evaluation does.",
-      "lean_statement": "∀ {α : Type} [Esm.Closed.Scalar α] [Esm.Expr.Lits α] [Esm.Expr.Elem α] (env : Esm.Expr.Env α) (regions : List (List (Int × Int))) (args : List Esm.Expr.Ast) (ix : List Nat), regions.any Esm.Expr.ArrayData.invertedRegion = true → Esm.Expr.evalCell (.array (.makearray regions) args) env ix = .error (.typeError \"makearray_region_inverted\")",
+      "id": "P-makearray-region-defect-faults-per-cell",
+      "clauses": ["spec.4.3.2.makearray-region-inverted", "spec.4.3.2.makearray-region-out-of-range"],
+      "statement": "The per-cell evaluator rejects a makearray whose regions carry a load refusal at every coordinate, with the same code as whole-array evaluation.",
+      "lean_statement": "∀ {α : Type} [Esm.Closed.Scalar α] [Esm.Expr.Lits α] [Esm.Expr.Elem α] (env : Esm.Expr.Env α) (regions : List (List (Int × Int))) (args : List Esm.Expr.Ast) (ix : List Nat) (code : String), Esm.Expr.ArrayData.regionDefect regions = some code → Esm.Expr.evalCell (.array (.makearray regions) args) env ix = .error (.typeError code)",
       "status": "proven",
-      "theorem": "Esm.Expr.evalCell_makearray_inverted"
+      "theorem": "Esm.Expr.evalCell_makearray_region_defect"
     },
     {
-      "id": "P-makearray-out-of-range-faults-before-values",
-      "clauses": ["spec.4.3.2.makearray-region-out-of-range"],
-      "statement": "A makearray with no inverted region but a non-empty region starting below position 1 fails with makearray_region_out_of_range in every environment, before any region value is evaluated.",
-      "lean_statement": "∀ {α : Type} [Esm.Closed.Scalar α] [Esm.Expr.Lits α] [Esm.Expr.Elem α] (env : Esm.Expr.Env α) (regions : List (List (Int × Int))) (args : List Esm.Expr.Ast), regions.any Esm.Expr.ArrayData.invertedRegion = false → regions.any Esm.Expr.ArrayData.outOfRangeRegion = true → Esm.Expr.eval (.array (.makearray regions) args) env = .error (.typeError \"makearray_region_out_of_range\")",
+      "id": "P-makearray-region-defect-first-region",
+      "clauses": ["spec.4.3.2.makearray-region-defect-order"],
+      "statement": "The reported refusal is the first defective region's, in regions order; within one region an inverted pair is reported before a start below 1.",
+      "lean_statement": "∀ (region : List (Int × Int)) (rest : List (List (Int × Int))), Esm.Expr.ArrayData.regionDefect (region :: rest) = if Esm.Expr.ArrayData.invertedRegion region then some \"makearray_region_inverted\" else if Esm.Expr.ArrayData.outOfRangeRegion region then some \"makearray_region_out_of_range\" else Esm.Expr.ArrayData.regionDefect rest",
       "status": "proven",
-      "theorem": "Esm.Expr.eval_makearray_out_of_range"
+      "theorem": "Esm.Expr.regionDefect_cons"
     },
     {
       "id": "P-makearray-empty-region-value-unread",

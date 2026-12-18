@@ -1270,8 +1270,7 @@ def eval : Ast → Env α → Except EvalError (Val α)
     | none => .error (.unbound s)
   | .const c, _ => constVal c
   | .array (.makearray regions) args, env => do
-    if regions.any ArrayData.invertedRegion then throw (.typeError "makearray_region_inverted")
-    if regions.any ArrayData.outOfRangeRegion then throw (.typeError "makearray_region_out_of_range")
+    if let some code := ArrayData.regionDefect regions then throw (.typeError code)
     evalShape (.makearray regions) (← evalRegions regions args env) env
   | .array (.broadcast fn) args, env => do
     unless broadcastArity fn args.length do throw (.typeError "invalid_broadcast_fn")
@@ -1479,8 +1478,7 @@ def evalCell : Ast → Env α → List Nat → Except EvalError (Val α)
     | .strict o => applyCell o (← evalCellList args env ix)
     | .other s => throw (.unsupported s)
   | .array (.makearray regions) args, env, ix => do
-    if regions.any ArrayData.invertedRegion then throw (.typeError "makearray_region_inverted")
-    if regions.any ArrayData.outOfRangeRegion then throw (.typeError "makearray_region_out_of_range")
+    if let some code := ArrayData.regionDefect regions then throw (.typeError code)
     projectCell (← evalShape (.makearray regions) (← evalRegions regions args env) env) ix
   | .array op args, env, ix => do
     projectCell (← evalShape op (← evalList args env) env) ix

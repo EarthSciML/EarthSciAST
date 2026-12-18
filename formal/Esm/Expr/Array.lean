@@ -130,6 +130,15 @@ def invertedRegion (region : List (Int × Int)) : Bool :=
 def outOfRangeRegion (region : List (Int × Int)) : Bool :=
   !emptyRegion region && region.any fun (lo, _) => lo < 1
 
+/-- The load refusal a `makearray`'s regions carry, if any (§4.3.2): the
+first defective region in `regions` order decides, and within one region an
+inverted pair is reported before a start below 1. -/
+def regionDefect (regions : List (List (Int × Int))) : Option String :=
+  regions.findSome? fun r =>
+    if invertedRegion r then some "makearray_region_inverted"
+    else if outOfRangeRegion r then some "makearray_region_out_of_range"
+    else none
+
 def extent (bound : Int × Int) : Nat :=
   (bound.2 - bound.1 + 1).toNat
 
