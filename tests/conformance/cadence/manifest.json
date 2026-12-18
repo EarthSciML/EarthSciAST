@@ -435,6 +435,56 @@
         "inputs": {},
         "expected": {}
       }
+    },
+    {
+      "id": "const_exp_fold",
+      "fixture": "tests/valid/cadence/const_exp_fold.esm",
+      "model": "ConstExpDecay",
+      "doc": "The CONST observed exp_rate[i] = exp(rate[i]) materializes at build and feeds the CONTINUOUS decay. The built field is pinned under a relative tolerance of 1e-15 for libm rounding differences (CONFORMANCE_SPEC.md §5.7.7(c)).",
+      "class_summary": {
+        "const": 2,
+        "discrete": 0,
+        "continuous": 4
+      },
+      "hot_tree_empty": false,
+      "event_handler_empty": true,
+      "materialization_points": [
+        {
+          "label": "read_exp_rate",
+          "kind": "expr_edge",
+          "threshold": "const->continuous",
+          "provenance": "compile",
+          "doc": "The continuous product reads the constant exp_rate field."
+        },
+        {
+          "label": "exp_rate",
+          "kind": "output_buffer",
+          "threshold": "const->artifact",
+          "provenance": "compile",
+          "doc": "The build materializes exp(rate[i]) as an observed field."
+        }
+      ],
+      "const_fold": {
+        "inputs": {},
+        "expected": {
+          "exp_rate": {
+            "field": "exp_rate",
+            "shape": [
+              3
+            ],
+            "value": [
+              0.36787944117144233,
+              1.6487212707001282,
+              9.974182454814718
+            ],
+            "serialized": "[0.36787944117144233,1.6487212707001282,9.974182454814718]",
+            "tolerance": {
+              "rtol": 1e-15,
+              "atol": 0.0
+            }
+          }
+        }
+      }
     }
   ]
 }

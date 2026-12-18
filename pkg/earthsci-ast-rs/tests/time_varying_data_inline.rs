@@ -135,7 +135,7 @@ fn run(doc: &Value, pair: bool) -> Vec<AssertionResult> {
 fn run_file(file: &EsmFile, key: &'static str, pair: bool) -> Vec<AssertionResult> {
     run_with(
         file,
-        Arc::new(move || {
+        Arc::new(move |_: &std::collections::HashSet<String>| {
             Ok(vec![(
                 key.to_string(),
                 Box::new(Records { pair, last: None }) as Box<dyn DataProvider>,
@@ -409,7 +409,7 @@ fn a_gated_time_varying_source_is_sliced_to_its_gate() {
     let file = load_string(&doc.to_string()).expect("document loads");
     let results = run_with(
         &file,
-        Arc::new(|| {
+        Arc::new(|_: &std::collections::HashSet<String>| {
             let mut p = Hourly::new(
                 (1..=3)
                     .map(|k| [10.0, 20.0, 30.0, 40.0].map(|v| v * k as f64).to_vec())
@@ -507,7 +507,7 @@ fn a_provider_key_pins_only_the_parameter_it_designates() {
     let file = load_string(&doc.to_string()).expect("document loads");
     let results = run_with(
         &file,
-        Arc::new(|| {
+        Arc::new(|_: &std::collections::HashSet<String>| {
             Ok(vec![
                 (
                     "A.Q".to_string(),

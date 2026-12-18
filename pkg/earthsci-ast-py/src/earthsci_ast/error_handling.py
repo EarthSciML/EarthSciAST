@@ -131,6 +131,18 @@ class ErrorCode(Enum):
     # (esm-spec §6.3). Inline array data is a SHAPED variable's value, so with no
     # shape there is nothing for the array to fill.
     ARRAY_DEFAULT_WITHOUT_SHAPE = "array_default_without_shape"
+    # Inline array data (a shaped variable's `default`, a test's override or
+    # initial condition) whose nesting disagrees with the declared shape after
+    # metaparameter folding: a wrong extent, a wrong rank or a ragged array
+    # (esm-spec §6.3, §6.6.2). validate() reports it when every axis has a
+    # load-time extent; the build refuses it otherwise.
+    INLINE_ARRAY_SHAPE_MISMATCH = "inline_array_shape_mismatch"
+    # esm-spec §6.6.5 convention 1: an assertion's `coords` names a key outside
+    # the target's shape, a position that resolves outside 1..size, or leaves an
+    # axis of extent > 1 unpinned.
+    ASSERTION_COORDS_INVALID = "assertion_coords_invalid"
+    # esm-spec §4.7: two expression nodes of one document share an `id`.
+    DUPLICATE_NODE_ID = "duplicate_node_id"
     MISSING_REQUIRED_FIELD = "missing_required_field"
     UNIT_MISMATCH = "unit_mismatch"
     # Codes emitted by earthsci_ast.validation (previously ad-hoc string
@@ -348,6 +360,11 @@ MOUNT_FORM_UNSUPPORTED = "mount_form_unsupported"
 ELEMENT_TYPE_UNCARRIED = "element_type_uncarried"
 PRECISION_CHOICE_CONFLICT = "precision_choice_conflict"
 KEY_PRECISION_UNSPECIFIED = "key_precision_unspecified"
+# A binary32 equality or join key whose build-time values binary32 cannot all
+# represent (esm-spec §11.3.3 P8). This binding refuses binary32 evaluation with
+# `float32_unsupported` first, so it never raises it; the constant exists
+# because the code table is cross-language uniform.
+KEY_PRECISION_INSUFFICIENT = "key_precision_insufficient"
 # A warning: a parameter of a match-less definition that its body never names
 # (esm-spec §9.6.1 "A parameter the body never names"), so its binding is dead.
 OPERATOR_PARAM_UNREAD = "operator_param_unread"
@@ -502,6 +519,13 @@ CALLBACK_UNREGISTERED = "callback_unregistered"
 #: its default produces a whole trajectory that looks like an answer.
 DATA_SOURCE_UNBOUND = "data_source_unbound"
 
+#: ``providers_from_document`` was to build a data source -- one the caller
+#: named in ``loaders`` or, when it named none, one a parameter reads -- that
+#: declares no ``metadata.esio_format`` (esm-spec §8.1.1, §9.6.6). Raised as
+#: ``earthsci_ast.errors.DataSourceReaderUnresolvedError``; never answered by
+#: skipping the source, which would leave its consumers on their ``default``.
+DATA_SOURCE_READER_UNRESOLVED = "data_source_reader_unresolved"
+
 
 # ===========================================================================
 # Compiler selection (API_SPEC.md §5.8, esm-libraries-spec.md §2.5.10,
@@ -655,6 +679,9 @@ COUPLE_MULTIPLICATIVE_NO_TENDENCY = "couple_multiplicative_no_tendency"
 OPERATOR_COMPOSE_NO_MERGE = "operator_compose_no_merge"
 OPERATOR_COMPOSE_REQUIRE_MATCH_UNMATCHED = "operator_compose_require_match_unmatched"
 OPERATOR_COMPOSE_AMBIGUOUS_BARE_NAME = "operator_compose_ambiguous_bare_name"
+#: A ``variable_map`` expression transform that does not reference the entry's
+#: ``from`` variable (esm-spec §10.4), refused at flatten.
+VARIABLE_MAP_TRANSFORM_MISSING_FROM = "variable_map_transform_missing_from"
 
 #: The projection-pushdown rewrite met a join it does not recognise
 #: (:mod:`earthsci_ast.pushdown_rewrite`).
@@ -683,6 +710,13 @@ UNDEFINED_INDEX_SET = "undefined_index_set"
 JOIN_KEY_INVALID_TYPE = "join_key_invalid_type"
 JOIN_SYMS_UNKNOWN_SYMBOL = "join_syms_unknown_symbol"
 JOIN_SIDE_AMBIGUOUS = "join_side_ambiguous"
+# A declared data column used as a `join.on` key holds a non-integral or
+# non-finite value (CONFORMANCE_SPEC §5.5.8), refused at build.
+FLOAT_JOIN_KEY = "float_join_key"
+# The projection-pushdown desugar met a cell-axis array read at a computed cell
+# position, which the compact derived axis cannot re-point (CONFORMANCE_SPEC
+# §5.5.7).
+PUSHDOWN_COMPUTED_CELL_POSITION = "pushdown_computed_cell_position"
 #: A unit-analysis finding that is neither a dimensional mismatch nor an
 #: unparseable unit.
 ANALYSIS = "analysis"

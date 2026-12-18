@@ -180,10 +180,11 @@ function _build_partition_and_materialize(
         # below (`_materialize_geometry_setup`, the `ic` evaluation) record the
         # names they resolve, which is what makes a parameter STRUCTURAL.
         param_reads::Union{Nothing, Set{String}} = nothing,
-        # The start of the run and the data-fed parameters' values there,
-        # which the `ic` right-hand sides read (esm-spec §11.4.2).
+        # The start of the run and the sampler of the data-fed parameters'
+        # values there (`_start_sampler`), which the `ic` right-hand sides
+        # read (esm-spec §11.4.2).
         ic_t0::Float64 = 0.0,
-        ic_data::AbstractDict = Dict{String, Any}()
+        ic_sample = nothing
     )
     # ---- Partition variables ----
     param_names, observed_names, state_var_names, supplied_scalars = _partition_variables(
@@ -388,7 +389,7 @@ function _build_partition_and_materialize(
             param_arrays = param_arrays, index_sets = index_sets,
             derived_extents = derived_extents, factor_scope = factor_scope, vi_vars = vi_vars
         )
-        (plan, _ic_evaluate(plan, ic_t0, ic_data)...)
+        (plan, _ic_evaluate(plan, ic_t0, ic_sample)...)
     end
 
     # The resolved seeds back on their equations, one for one (every pass
@@ -675,7 +676,8 @@ function _build_compile_evaluator(
         products::Union{Nothing, BuildProducts}, materialize_out::Union{Nothing, DiscreteMaterializer},
         form::_BuildForm,
         caller_u0 = nothing,
-        ic_t0::Float64 = 0.0
+        ic_t0::Float64 = 0.0,
+        ic_sample = nothing
     )
     u0 = layout.u0
     p = layout.p
@@ -752,14 +754,17 @@ function _build_compile_evaluator(
         )
         products === nothing || (products.ic_stripped = ic_stripped)
         caller_slots = _apply_caller_u0!(u0, layout.var_map, ic_seeds, caller_u0)
-        # An explicit `ic` among the seeds (`_ic_partial_faq`) reads the
-        # observeds of the start-of-run scope by name (`_ic_seed_scope`).
+        # The seeds read the data-fed values at the start of the run
+        # (`_ic_start_data_scope`); an explicit `ic` among them
+        # (`_ic_partial_faq`) also reads the observeds of the start-of-run
+        # scope by name (`_ic_seed_scope`).
+        seed_scope = _ic_start_data_scope(state_scope, ic_seeds, ic_sample)
         explicit_ics = Base.IdSet{Equation}(e.seed for e in parts.ic_system.eqs if e.explicit)
         seeded = _seed_faq_init_u0!(
-            u0, ic_seeds, initial_conditions, state_scope, p;
+            u0, ic_seeds, initial_conditions, seed_scope, p;
             skip_slots = caller_slots, t0 = ic_t0, ic_seeds = explicit_ics,
-            ic_scope = isempty(explicit_ics) ? state_scope :
-                _ic_seed_scope(state_scope, parts.ic_plan, parts.ic_start)
+            ic_scope = isempty(explicit_ics) ? seed_scope :
+                _ic_seed_scope(seed_scope, parts.ic_plan, parts.ic_start)
         )
         # The stripped implicit part's unknowns hold their starting points.
         ic_stripped === nothing || products === nothing ||
@@ -1330,12 +1335,14 @@ function _build_evaluator_impl_inner(
         # takes the start of `tspan` (`_pick_tspan`). `esm_problem` passes
         # its own `tspan[1]`, which `sample_time` does not change.
         _ic_t0::Union{Nothing, Real} = nothing,
-        # Internal: each data-fed parameter's value AT `_ic_t0`, keyed as
-        # `param_arrays` is, for the ones whose live buffer holds another
-        # instant (`sample_time` ≠ `t0`). An `ic` right-hand side reads
-        # these; the forcing buffers are not touched (esm-libraries-spec
-        # §2.5.2).
-        _ic_data::AbstractDict = Dict{String, Any}(),
+        # Internal: the data-fed parameters AT `_ic_t0` (`_start_sampler`),
+        # when their live buffers hold another instant (`sample_time` ≠
+        # `t0`): handed the names the start-of-run evaluation reads — the
+        # explicit initial conditions and the initialization equations the
+        # build evaluates — it returns their values there, keyed as
+        # `param_arrays` is. The forcing buffers are not touched
+        # (esm-libraries-spec §2.5.2).
+        _ic_sample::Union{Nothing, Function} = nothing,
         # What to return in the RHS slot (tree_walk/oop.jl):
         # `:inplace` → the zero-alloc, eltype-generic evaluator
         # `f!(du, u, p, t)`; `:oop` → the compiled IR a compiled
@@ -1513,6 +1520,7 @@ function _build_evaluator_impl_inner(
             if is.kind == "derived" && is.from_faq !== nothing &&
             haskey(_vi_extents, is.from_faq)
         )
+    _check_inline_defaults(model, index_sets; derived_extents = vi_set_extents)
     const_arrays = _register_inline_array_parameters(
         model, const_arrays,
         parameter_overrides, index_sets;
@@ -1545,7 +1553,7 @@ function _build_evaluator_impl_inner(
         vi_extents = _vi_extents, vi_maps = _vi_maps,
         param_reads = param_reads,
         ic_t0 = _ic_t0 === nothing ? _pick_tspan(tspan)[1] : Float64(_ic_t0),
-        ic_data = _ic_data
+        ic_sample = _ic_sample
     )
     # A range-restricted program (src/range/tile.jl) clips the equation
     # stream to the cells its owned box needs, before any cell is laid out.
@@ -1621,7 +1629,8 @@ function _build_evaluator_impl_inner(
         initial_conditions = initial_conditions, tspan = tspan, products = products,
         materialize_out = materialize_out, form = build_form,
         caller_u0 = _caller_u0,
-        ic_t0 = _ic_t0 === nothing ? _pick_tspan(tspan)[1] : Float64(_ic_t0)
+        ic_t0 = _ic_t0 === nothing ? _pick_tspan(tspan)[1] : Float64(_ic_t0),
+        ic_sample = _ic_sample
     )
 end
 

@@ -76,22 +76,25 @@ private def evalResult {α : Type} (result : Except EvalError α) : Except Strin
   | .error (.unsupported reason) => unsupported reason
   | .error err => .error (Templates.errorString (.eval err))
 
-private def conformShape (name : String) (shape : Option (List String)) (sizes : List (String × Nat))
-    (value : Val Float) :
+/-- Check `value` against `name`'s declared shape, broadcasting a scalar. `code`
+names the refusal: `inline_array_shape_mismatch` for a parameter's inline array
+data (esm-spec §6.3, §6.6.2), `array_shape_mismatch` for a computed value. -/
+private def conformShape (code name : String) (shape : Option (List String))
+    (sizes : List (String × Nat)) (value : Val Float) :
     Except String (Val Float) := do
   let some shape := shape | return value
   let dims ← dimensions shape sizes
   match value.arrayData with
   | some (actual, _) =>
     unless actual == dims do
-      throw s!"array_shape_mismatch: {name} expected {dims}, got {actual}"
+      throw s!"{code}: {name} expected {dims}, got {actual}"
     return value
   | none =>
     match value with
     | .num _ | .inf _ =>
       if dims.isEmpty then return value
       return .shaped dims (List.replicate (dims.foldl (· * ·) 1) value)
-    | _ => throw s!"array_shape_mismatch: {name} is not rectangular"
+    | _ => throw s!"{code}: {name} is not rectangular"
 
 private abbrev Shapes := List (String × List String)
 
@@ -304,15 +307,17 @@ private def environment (model : Model) (atTime : Float) (overrides : Json) :
     let constantArrays := model.equations.filterMap fun (name, rhs) => match rhs with
       | .ok (.const (.arr arr)) => (constVal (.arr arr)).toOption.map (name, ·)
       | _ => none
-    let data ← (parameters ++ constantArrays).filterMapM fun (name, value) => do
+    let inline := parameters.map (fun (name, value) => ("inline_array_shape_mismatch", name, value))
+    let constant := constantArrays.map (fun (name, value) => ("array_shape_mismatch", name, value))
+    let data ← (inline ++ constant).filterMapM fun (code, name, value) => do
       let shape := model.shapes.lookup name
       if (dimensions (shape.getD []) model.sizes).isOk then
-        return some (name, ← conformShape name shape model.sizes value)
+        return some (name, ← conformShape code name shape model.sizes value)
       else return none
     model.invention.materialize (data ++ indexEnv) (model.independent :: model.differentialStates)
   let sizes := newSizes ++ model.sizes
   let parameters ← parameters.mapM fun (name, value) => do
-    return (name, ← conformShape name (model.shapes.lookup name) sizes value)
+    return (name, ← conformShape "inline_array_shape_mismatch" name (model.shapes.lookup name) sizes value)
   let inexactColumns := model.inexactConstantColumns ++ parameterInputs.filterMap fun (name, json) =>
     if hasInexactJoinInteger json then some name else none
   let precisionFlags := inexactColumns.map fun name => (joinColumnPrecisionKey name, Val.num 0.0)
@@ -356,7 +361,7 @@ private partial def resolve (model : Model) (visiting : List String) (env : Env 
       throw (Templates.errorString (.eval (.unbound dep)))
   | _ =>
     let value ← evalResult result
-    let value ← conformShape name (model.shapes.lookup name) model.sizes value
+    let value ← conformShape "array_shape_mismatch" name (model.shapes.lookup name) model.sizes value
     return (value, (name, value) :: env)
 
 def Model.value (model : Model) (name : String) (atTime : Float) (overrides : Json) :
@@ -394,18 +399,19 @@ private def coordinateSubscripts (model : Model) (name : String) (coords : Json)
     unsupported s!"coordinate sampling for {name} requires interval axes"
   let coords ← coords.getObj?
   for (axis, _) in coords.toArray do
-    unless shape.contains axis do throw s!"unknown coordinate axis {axis} for {name}"
+    unless shape.contains axis do
+      throw s!"assertion_coords_invalid: unknown coordinate axis {axis} for {name}"
   let sizes ← dimensions shape model.sizes
   (shape.zip sizes).mapM fun (axis, size) => do
     match coords.get? axis with
     | none =>
-      unless size == 1 do throw s!"coordinate {axis} is unpinned for {name}"
+      unless size == 1 do throw s!"assertion_coords_invalid: coordinate {axis} is unpinned for {name}"
       return 1
     | some value =>
       let position ← number value
       let index ← evalResult (asInt (Float.ceil (position - 0.5)))
       unless 1 ≤ index ∧ index ≤ Int.ofNat size do
-        throw s!"coordinate {axis} outside 1..{size} for {name}"
+        throw s!"assertion_coords_invalid: coordinate {axis} outside 1..{size} for {name}"
       return index
 
 private def reduceField (name op : String) (field : Val Float) : Except String Float := do

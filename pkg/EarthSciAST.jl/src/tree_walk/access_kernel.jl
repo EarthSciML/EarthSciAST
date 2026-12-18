@@ -374,6 +374,13 @@ function _eval_acc(
         return _cse_read(pl::_CSECache, nd.idx, T)
     elseif k === _NK_OP
         return _eval_acc_op(nd, u, p, t, oln, midx, K, T)
+    elseif k === _NK_LIVE_GATHER
+        cg = nd.payload::_ConstGatherArray
+        off = _const_gather_offset(
+            cg, length(nd.children),
+            d -> _runtime_sub(_eval_acc(nd.children[d], u, p, t, oln, midx, K, T))
+        )
+        return @inbounds cg.flat[off]
     elseif k === _NK_CALL
         # A template call: its arguments in this kernel's cell context, its
         # body (a pure function of them) by the scalar walker.

@@ -81,16 +81,24 @@ pub type ProviderError = crate::error::MessageError;
 /// from the second. `Err` carries a message naming what could not be
 /// constructed. [`crate::bind_data_sources`] returns one for a document's
 /// `data_sources`, and `InlineTestOptions::providers` takes one.
+///
+/// The argument names the parameters the build PINS through its `p` channel,
+/// spelled as the build keys them (an inline test's `parameter_overrides`,
+/// esm-spec §6.6.2). A pinned parameter is bound, so a factory need not read a
+/// source whose every consumer is pinned (CONFORMANCE_SPEC §5.46): that is how
+/// a test that supplies its own value for a data-fed parameter runs offline.
+/// A factory may ignore it.
 #[cfg(not(target_arch = "wasm32"))]
-pub type BuildProviderFactory<'a> =
-    dyn Fn() -> Result<Vec<(String, Box<dyn DataProvider>)>, String> + 'a;
+pub type BuildProviderFactory<'a> = dyn Fn(&std::collections::HashSet<String>) -> Result<Vec<(String, Box<dyn DataProvider>)>, String>
+    + 'a;
 
 /// The wasm32 build has no build pipeline (`crate::prepare` is native-only), so
 /// there is no provider contract to satisfy: a factory passed to the inline-test
 /// runner is refused, and every assertion of a test that needs one is recorded
 /// as an ERROR.
 #[cfg(target_arch = "wasm32")]
-pub type BuildProviderFactory<'a> = dyn Fn() -> Result<(), String> + 'a;
+pub type BuildProviderFactory<'a> =
+    dyn Fn(&std::collections::HashSet<String>) -> Result<(), String> + 'a;
 
 fn err(msg: impl Into<String>) -> ProviderError {
     // Construct via the underlying newtype: a `pub type` alias to a tuple struct
@@ -365,6 +373,7 @@ struct Feed {
     declared: Option<Vec<usize>>,
     cadence: Cadence,
     precision: crate::precision::Precision,
+    is_key: bool,
     provider: Box<dyn DataProvider>,
     /// The provider's `refresh_times()`, sorted and deduplicated, read once
     /// when the feed is bound.
@@ -399,6 +408,7 @@ impl Feed {
             declared,
             cadence,
             precision: crate::precision::Precision::Float64,
+            is_key: false,
             provider,
             anchors,
             detached: None,
@@ -410,6 +420,10 @@ impl Feed {
     fn checked(&self, mut a: ArrayD<f64>) -> Result<ArrayD<f64>, ProviderError> {
         check_provider_shape(&self.label, &a, self.declared.as_deref())?;
         if self.precision.is_f32() {
+            if self.is_key {
+                crate::precision::check_f32_key_values(&self.target, a.iter().copied())
+                    .map_err(err)?;
+            }
             a.mapv_inplace(|value| self.precision.round(value));
         }
         Ok(a)
@@ -657,6 +671,7 @@ impl RefreshExecutor {
     pub(crate) fn set_precision(&mut self, env: &crate::precision::Env) {
         for feed in &mut self.feeds {
             feed.precision = env.variable(&feed.target);
+            feed.is_key = crate::precision::is_key_column(&feed.target);
         }
     }
 

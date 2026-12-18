@@ -1381,45 +1381,33 @@ mod prepare_impl {
         fn visit<'a>(
             model: &'a serde_json::Value,
             prefix: &str,
+            table: &str,
             out: &mut HashMap<String, Vec<ParamBinding<'a>>>,
         ) {
-            let vars = model.get("variables");
+            let vars = model.get(table);
             for vname in sorted_keys(vars) {
                 let vdef = &vars.expect("sorted_keys is empty without an object")[vname];
-                if vdef.get("type").and_then(serde_json::Value::as_str) != Some("parameter") {
+                if table == "variables"
+                    && vdef.get("type").and_then(serde_json::Value::as_str) != Some("parameter")
+                {
                     continue;
                 }
-                let update = vdef.get("update");
-                let rules: Vec<&serde_json::Value> = match update {
-                    Some(serde_json::Value::Array(a)) => a.iter().collect(),
-                    Some(v) => vec![v],
-                    None => Vec::new(),
+                let Some((source, binding)) = crate::data_binding::first_data_binding(vdef) else {
+                    continue;
                 };
-                for rule in rules {
-                    if rule.get("kind").and_then(serde_json::Value::as_str) != Some("data") {
-                        continue;
-                    }
-                    let (Some(binding), Some(source)) = (
-                        rule.get("from").filter(|f| f.is_object()),
-                        rule.get("source").and_then(serde_json::Value::as_str),
-                    ) else {
-                        continue;
-                    };
-                    let key = if prefix.is_empty() {
-                        vname.to_string()
-                    } else {
-                        format!("{prefix}.{vname}")
-                    };
-                    out.entry(source.to_string())
-                        .or_default()
-                        .push(ParamBinding {
-                            key,
-                            local: vname.to_string(),
-                            from: binding,
-                            shape: vdef.get("shape").filter(|v| !v.is_null()),
-                        });
-                    break; // the FIRST data rule of an `update` (esm-spec §5.4)
-                }
+                let key = if prefix.is_empty() {
+                    vname.to_string()
+                } else {
+                    format!("{prefix}.{vname}")
+                };
+                out.entry(source.to_string())
+                    .or_default()
+                    .push(ParamBinding {
+                        key,
+                        local: vname.to_string(),
+                        from: binding,
+                        shape: vdef.get("shape").filter(|v| !v.is_null()),
+                    });
             }
             let subs = model.get("subsystems");
             for sname in sorted_keys(subs) {
@@ -1429,18 +1417,16 @@ mod prepare_impl {
                 } else {
                     format!("{prefix}.{sname}")
                 };
-                visit(sub, &next, out);
+                visit(sub, &next, table, out);
             }
         }
 
         let mut out: HashMap<String, Vec<ParamBinding<'_>>> = HashMap::new();
-        let models = doc.get("models");
-        for mname in sorted_keys(models) {
-            visit(
-                &models.expect("sorted_keys is empty without an object")[mname],
-                mname,
-                &mut out,
-            );
+        for (section, table) in [("models", "variables"), ("reaction_systems", "parameters")] {
+            let components = doc.get(section);
+            for name in sorted_keys(components) {
+                visit(&components.unwrap()[name], name, table, &mut out);
+            }
         }
         for entries in out.values_mut() {
             entries.sort_by(|a, b| a.key.cmp(&b.key));
@@ -1502,10 +1488,11 @@ mod prepare_impl {
     /// loader's providers share one [`Cache`] (a per-loader subdir under
     /// `cache_root`) so a store's metadata objects are fetched once.
     ///
-    /// `loaders` restricts to the named loaders (each MUST be constructible —
-    /// a missing `metadata.esio_format` errors); an unrestricted sweep skips
-    /// format-less loaders. `url_overrides` maps a loader name to a
-    /// replacement URL (e.g. a local `file://` mirror).
+    /// `loaders` names the loaders to build; `None` builds every loader a
+    /// parameter reads. A loader built either way that declares no
+    /// `metadata.esio_format` is refused with `data_source_reader_unresolved`
+    /// (esm-spec §8.1.1), never skipped. `url_overrides` maps a loader name to
+    /// a replacement URL (e.g. a local `file://` mirror).
     pub fn providers_from_document(
         doc: &serde_json::Value,
         cache_root: &std::path::Path,
@@ -1784,26 +1771,31 @@ mod prepare_impl {
                 }
                 other => other.cloned(),
             };
+            // A sweep builds the sources a parameter reads; a named source is
+            // built (and checked) whether or not one does. A source no
+            // parameter reads has nothing to provide, which is not an error: a
+            // document may carry a source only some of its models consume.
+            let consumers = bindings.get(lname.as_str()).filter(|c| !c.is_empty());
+            if loaders.is_none() && consumers.is_none() {
+                continue;
+            }
+            // A source built without a reader is refused, never skipped
+            // (esm-spec §8.1.1): its consumers would run on their `default`.
             let has_format = ld
                 .get("metadata")
                 .and_then(|m| m.get("esio_format"))
                 .and_then(|v| v.as_str())
                 .is_some();
             if !has_format {
-                if loaders.is_none() {
-                    continue;
-                }
                 return Err(perr(format!(
-                    "providers_from_document: data_sources.{lname} declares no \
-                     metadata.esio_format — cannot construct a provider for it"
+                    "{}: data_sources.{lname} declares no metadata.esio_format, so no \
+                     reader can be built for it. Declare its format, or name the sources \
+                     to build in `loaders` to leave this one unread (esm-spec §8.1.1)",
+                    crate::diagnostic::codes::DATA_SOURCE_READER_UNRESOLVED
                 )));
             }
-            let consumers = match bindings.get(lname.as_str()) {
-                Some(c) if !c.is_empty() => c,
-                // A source no parameter reads has nothing to provide. Not an
-                // error: a document may carry a source only some of its models
-                // consume.
-                _ => continue,
+            let Some(consumers) = consumers else {
+                continue;
             };
             let cache = Arc::new(
                 Cache::builder()

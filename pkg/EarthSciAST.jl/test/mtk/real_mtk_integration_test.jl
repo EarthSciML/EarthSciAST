@@ -301,7 +301,6 @@ import Symbolics
             lower(OpExpr("atan", A[VarExpr("y")])), atan(y)
         )
         for bad in (
-                OpExpr("-", A[VarExpr("y"), VarExpr("x"), NumExpr(1.0)]),
                 OpExpr("/", A[VarExpr("y"), VarExpr("x"), NumExpr(1.0)]),
                 OpExpr("^", A[VarExpr("y")]),
                 OpExpr("sin", A[VarExpr("y"), VarExpr("x")]),

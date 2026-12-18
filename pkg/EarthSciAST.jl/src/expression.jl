@@ -529,7 +529,11 @@ Replace every variable named in `bindings` with its replacement expression,
 throughout `expr` (including faq bodies, filter predicates, integral bounds and
 every other sub-expression a node carries). A variable not in `bindings` is
 left unchanged. Substitution is single-pass: a replacement is inserted as is
-and never substituted again. Returns a new expression; `expr` is not modified.
+and never substituted again. A name a node binds as a loop symbol (an
+`output_idx` entry, a `ranges` key, an integral's integration variable) is not
+substituted anywhere inside that node, where it denotes the loop index
+(CONFORMANCE §2.2.3 rule 8); a dotted name is never shadowed. Returns a new
+expression; `expr` is not modified.
 
 # Examples
 ```julia
@@ -560,18 +564,18 @@ end
 # integral bounds, makearray values, value-invention `key` expressions, and
 # expression-valued dense `ranges` bounds. `map_children` routes through
 # `reconstruct`, preserving all non-expression fields (semiring, output_idx,
-# id, join, …) that earlier hand-listed rebuilds
-# silently dropped. Bound locals (index vars, `int_var`) are short local symbols
-# never present in `bindings` (namespaced globals / parameter names), so
-# recursing cannot capture them.
+# id, join, …).
 #
-# THAT IS A PRECONDITION ON THE CALLER, not a property of the AST. The
-# tree-walk's `_sub_preserving` (below) substitutes INDEX names —
-# precisely the symbols binders bind — so it cannot assume this and does
-# capture-avoiding descent instead. Do not carry this paragraph over to a
-# binding map whose keys are loop variables.
-substitute(expr::OpExpr, bindings::AbstractDict{<:AbstractString, <:ASTExpr})::ASTExpr =
-    map_children(x -> substitute(x, bindings), expr)
+# A name the node binds as a loop symbol (an `output_idx` entry, a `ranges` key,
+# an integral's `int_var`) denotes that loop index everywhere inside the node
+# (esm-spec §4.3 "Shadowing"), so its binding is dropped for the node's children
+# (CONFORMANCE §2.2.3 rule 8). Only bare names are shadowed: a dotted key such as
+# `j.x` still applies inside a node binding `j`.
+function substitute(expr::OpExpr, bindings::AbstractDict{<:AbstractString, <:ASTExpr})::ASTExpr
+    inner = _binds_any(expr, bindings) ? _shadowed_bindings(expr, bindings) : bindings
+    isempty(inner) && return expr
+    return map_children(x -> substitute(x, inner), expr)
+end
 
 # ========================================
 # 2. Free Variable Analysis
@@ -999,7 +1003,7 @@ end
 # carrying none of the three binder fields — every plain math op, which is the
 # overwhelming majority of a per-cell substitution — answers `false` after three
 # `=== nothing` checks and no name vector is built.
-function _binds_any(expr::OpExpr, bindings::Dict{String, ASTExpr})
+function _binds_any(expr::OpExpr, bindings::AbstractDict{<:AbstractString, <:ASTExpr})
     isempty(bindings) && return false
     iv = expr.int_var
     if iv !== nothing && haskey(bindings, iv::String)
@@ -1026,7 +1030,7 @@ end
 # `bindings` minus the names `expr` binds — the substitution map that may enter
 # `expr`'s scope. Off the hot path (only reached when `_binds_any` fires), so it
 # reuses `_bound_symbols` directly.
-function _shadowed_bindings(expr::OpExpr, bindings::Dict{String, ASTExpr})
+function _shadowed_bindings(expr::OpExpr, bindings::AbstractDict{<:AbstractString, <:ASTExpr})
     bound = Set{String}(_bound_symbols(expr))
     out = Dict{String, ASTExpr}()
     for (n, v) in bindings

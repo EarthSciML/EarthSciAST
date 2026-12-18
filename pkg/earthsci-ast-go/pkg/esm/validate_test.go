@@ -1062,3 +1062,34 @@ func TestArrayDefaultWithoutShapeIsRejected(t *testing.T) {
 		"/models/Decay/subsystems/Inner/variables/x/default": "unknown",
 	}, found, "got %+v", result.StructuralErrors)
 }
+
+// TestInlineArrayShapeMismatchNeedsLoadTimeExtents pins when validate() decides
+// `inline_array_shape_mismatch` (esm-spec §6.3): an interval sized by a
+// metaparameter a data source's `extent` binds folds to that metaparameter's
+// default, but its real extent is the record count delivered at build, so a
+// 2-entry default on it is the build's to refuse. With no `extent` binding the
+// same document is refused here.
+func TestInlineArrayShapeMismatchNeedsLoadTimeExtents(t *testing.T) {
+	const document = `{"esm": "2.4.0", "metadata": {"name": "ExtentSized", "authors": ["a"]},
+		"metaparameters": {"N_REC": {"type": "integer", "default": 3}},
+		"index_sets": {"rec": {"kind": "interval", "size": "N_REC"}},
+		%s
+		"models": {"M": {"variables": {"w": {"type": "parameter", "units": "1",
+			"shape": ["rec"], "default": [1.0, 2.0]}}, "equations": []}}}`
+	const source = `"data_sources": {"S": {"kind": "points",
+		"source": {"url_template": "file://./records.csv"},
+		"extent": {"metaparameter": "N_REC"}}},`
+	mismatches := func(doc string) []string {
+		file, err := LoadString(doc)
+		require.NoError(t, err)
+		var paths []string
+		for _, se := range ValidateStructuralWithCodes(file).StructuralErrors {
+			if se.Code == ErrorInlineArrayShapeMismatch {
+				paths = append(paths, se.Path)
+			}
+		}
+		return paths
+	}
+	assert.Empty(t, mismatches(strings.Replace(document, "%s", source, 1)))
+	assert.Equal(t, []string{"/models/M/variables/w/default"}, mismatches(strings.Replace(document, "%s", "", 1)))
+}

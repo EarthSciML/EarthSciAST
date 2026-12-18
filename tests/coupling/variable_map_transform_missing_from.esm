@@ -1,0 +1,72 @@
+{
+  "esm": "1.0.0",
+  "metadata": {
+    "name": "variable_map_transform_missing_from",
+    "description": "A variable_map expression transform that does not read the entry's `from` variable: Sink.F_in := 2 * Sink.scale, with from = Src.F. The transform is the data-flow edge the entry declares, so it MUST reference `from` (esm-spec \u00a710.4) and flatten refuses it with variable_map_transform_missing_from. It lives in tests/coupling/ and not in tests/invalid/ because validate() accepts it: the check runs at flatten.",
+    "authors": [
+      "esm coupling conformance"
+    ]
+  },
+  "models": {
+    "Src": {
+      "variables": {
+        "F": {
+          "type": "unknown",
+          "units": "1",
+          "description": "Source field: the constant 4."
+        }
+      },
+      "equations": [
+        {
+          "lhs": "F",
+          "rhs": 4.0
+        }
+      ]
+    },
+    "Sink": {
+      "variables": {
+        "u": {
+          "type": "unknown",
+          "units": "1",
+          "default": 0.0
+        },
+        "scale": {
+          "type": "parameter",
+          "units": "1",
+          "default": 0.5
+        },
+        "F_in": {
+          "type": "parameter",
+          "units": "1",
+          "description": "Receiving target: becomes an observed bound to the transform at flatten."
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "u"
+            ],
+            "wrt": "t"
+          },
+          "rhs": "F_in"
+        }
+      ]
+    }
+  },
+  "coupling": [
+    {
+      "type": "variable_map",
+      "from": "Src.F",
+      "to": "Sink.F_in",
+      "transform": {
+        "op": "*",
+        "args": [
+          2,
+          "Sink.scale"
+        ]
+      }
+    }
+  ]
+}

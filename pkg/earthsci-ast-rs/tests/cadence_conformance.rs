@@ -9,7 +9,9 @@
 //! byte-identical CONST-folded buffers.
 
 use earthsci_ast::extension::cadence::model_with_loaders;
-use earthsci_ast::{compute_fold, partition_model};
+use earthsci_ast::{
+    ProblemOptions, compute_fold, esm_problem, fold_buffer_matches, observed_field, partition_model,
+};
 use serde_json::{Value, json};
 
 use crate::common;
@@ -84,17 +86,36 @@ fn rust_partition_matches_golden() {
             );
         }
 
-        // (c) CONST-folded buffers serialise byte-for-byte to the golden.
+        // (c) CONST-folded buffers serialise byte-for-byte to the golden, or within
+        // the entry's `tolerance`.
         if let Some(cf) = fx.get("const_fold") {
             let inputs = cf.get("inputs").cloned().unwrap_or_else(|| json!({}));
             if let Some(expected) = cf.get("expected").and_then(|v| v.as_object()) {
                 for (label, spec) in expected {
-                    let got = compute_fold(label, spec, &inputs)
-                        .unwrap_or_else(|e| panic!("[{id}] fold {label}: {e}"));
-                    assert_eq!(
-                        got,
-                        spec["serialized"].as_str().expect("golden serialized"),
-                        "[{id}] CONST-fold buffer {label:?}"
+                    let got = if let Some(field) = spec["field"].as_str() {
+                        let prob = esm_problem(
+                            &doc,
+                            (0.0, 1.0),
+                            ProblemOptions {
+                                build_pipeline: true,
+                                ..Default::default()
+                            },
+                        )
+                        .unwrap();
+                        let values: Vec<f64> = observed_field(&prob, field)
+                            .unwrap()
+                            .iter()
+                            .copied()
+                            .collect();
+                        serde_json::to_string(&values).unwrap()
+                    } else {
+                        compute_fold(label, spec, &inputs)
+                            .unwrap_or_else(|e| panic!("[{id}] fold {label}: {e}"))
+                    };
+                    assert!(
+                        fold_buffer_matches(&got, spec),
+                        "[{id}] CONST-fold buffer {label:?}: got {got}, golden {}",
+                        spec["serialized"]
                     );
                 }
             }

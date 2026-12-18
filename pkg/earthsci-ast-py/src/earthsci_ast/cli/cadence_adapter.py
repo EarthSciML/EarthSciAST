@@ -13,10 +13,9 @@ This package installs no console script for it -- ``esm`` (Rust) is the only
 command-line tool the project ships -- so the env override above is the
 supported invocation, and it is what ``scripts/test-conformance.sh`` sets.
 
-For each fixture it runs the real partition pass over the (value-free) ESM model
-to derive the class summary and the materialization-point set, and folds the
-``const`` buffers from the manifest's document-literal inputs through the real
-relational engine. Output per fixture: ``class_summary`` (annotated nodes by
+For each fixture it partitions the ESM model and reads any specified constant
+observed field from the built problem. Topology buffers use the manifest's inputs
+with the relational engine. Output per fixture: ``class_summary`` (annotated nodes by
 derived class), ``materialization_points`` (the threshold multiset), and
 ``const_fold_buffers`` (each buffer's canonical byte form). Keep this thin — the
 contract lives in :mod:`earthsci_ast.cadence`, not here.
@@ -36,6 +35,7 @@ from earthsci_ast.cadence import (
     partition,
 )
 from earthsci_ast.cli._adapter_main import adapter_main
+from earthsci_ast.problem import esm_problem
 
 
 def _load_model(repo_root: Path, fixture_rel: str, model_name: str) -> dict[str, Any]:
@@ -57,7 +57,12 @@ def _compute_fixture(fixture: dict[str, Any], repo_root: Path) -> dict[str, Any]
     inputs = const_fold.get("inputs", {})
     buffers: dict[str, str] = {}
     for label, spec in (const_fold.get("expected") or {}).items():
-        buffers[label] = canonical_serialize(compute_fold(label, spec, inputs))
+        if "field" in spec:
+            problem = esm_problem(repo_root / fixture["fixture"], (0.0, 1.0))
+            value = problem.observed_field(spec["field"]).tolist()
+        else:
+            value = compute_fold(label, spec, inputs)
+        buffers[label] = canonical_serialize(value)
 
     materialization_points: list[dict[str, Any]] = [
         {"threshold": mp.threshold} for mp in result.materialization_points

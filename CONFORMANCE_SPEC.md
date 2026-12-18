@@ -157,6 +157,17 @@ All implementations MUST implement `substitute` with the following behavior:
    implementations (Rust, Julia) use closed expression types where `null`
    is not representable, so this case does not apply and no conformance
    test is required.
+8. **A loop symbol is not substituted inside the node that binds it.** A name
+   a node binds as a loop symbol (an `output_idx` entry, a `ranges` key, a
+   `var` such as an `integral`'s, whatever the node's `op`) denotes that loop
+   index everywhere inside the node
+   (esm-spec §4.3 "Shadowing"), so a binding for that name is not applied
+   anywhere in the node's Expression-valued children (`args`, `expr`,
+   `filter`, `key`, range bounds, `lower`, `upper`, nested nodes). The same
+   binding still applies outside the node, and a nested node shadows only the
+   names it binds itself. Only a bare name is shadowed: a dotted key such as
+   `j.x` is substituted inside a node that binds `j`. The binder names themselves (`output_idx` entries, `ranges`
+   keys, `var`) are never rewritten (rule 3).
 
 These semantics are exercised by:
 - Python: `pkg/earthsci-ast-py/tests/test_substitute.py`
@@ -165,6 +176,9 @@ These semantics are exercised by:
   (the `edge cases and error handling` section)
 - Julia: `pkg/EarthSciAST.jl/test/expression_test.jl`
   (`@testset "substitute edge cases"`)
+
+Rule 8 is pinned by the shared corpus `tests/substitution/loop_binder_shadowing.json`,
+which every binding's substitution tests read.
 
 #### 2.2.4 Graph Generation Tests (`tests/conformance/graph/`)
 
@@ -614,9 +628,12 @@ on hash-table iteration order or a language-native hash value.
    collation. (For valid UTF-8 the two orders coincide; e.g. `"B"` (U+0042) <
    `"Z"` (U+005A) < `"a"` (U+0061) — a case-insensitive locale would interleave
    them, which is forbidden.) **Floats are forbidden in keys** — keep keys
-   integer / categorical IDs. If a float is genuinely unavoidable it MUST be
-   normalized (`-0.0`→`0.0`, `NaN` rejected) via the existing `canonicalize`
-   float formatting before comparison, never compared as a raw native float.
+   integer / categorical IDs. The one exception is a computed `join.on` key
+   column (§5.5.8), which compares by exact IEEE-754 binary64 `==` (`+0`
+   equals `-0`, `NaN` equals nothing) within the cross-binding limit §5.5.8
+   states; a declared data key column that is not exactly integral is
+   refused (`float_join_key`, §5.5.8). A key MUST NOT be compared through its
+   formatted text.
 
 2. **`distinct`** = sort by the total order, then drop **adjacent** duplicates.
    The output order **is** the sorted order. It MUST NOT be first-seen /
@@ -1281,8 +1298,10 @@ Two reads are deliberately NOT gathered, and MUST NOT be:
 A cell-axis array read at a COMPUTED cell position — `index(F, c + 1)`, or any
 subscript that mentions the cell symbol without being it — cannot be re-pointed:
 the compact axis is a renumbering, and no arithmetic on a support position
-survives it. A binding MUST reject such a document with a hard error naming the
-array and the subscript. Declining silently is not permitted, and neither is
+survives it. A binding MUST reject such a document with a hard error,
+`pushdown_computed_cell_position` (§7.1), naming the array and the subscript
+(fixture: `tests/conformance/pushdown/fixtures/pushdown_computed_cell_position.esm`,
+whose manifest entry carries `"error"`). Declining silently is not permitted, and neither is
 emitting the rewrite anyway: the first hides an ungated whole-array fetch, the
 second produces wrong numbers.
 
@@ -1658,37 +1677,45 @@ is built (`join.rs::equality_predicate` →
 `precision_infer::mark_exact_key_comparison`), which is unconditional and does
 not depend on the annotation pass having run.
 
-A binding that implements the same lowering MUST check the same thing, and a
-binding that evaluates the whole document in one precision only is conforming
-here exactly when that precision separates its key values.
+A binding that lowers `join.on` to a predicate MUST evaluate that predicate
+exactly over the key values, whatever precision context it is built in. A key
+binary32 cannot represent is refused before evaluation (esm-spec §11.3.3 P8,
+`key_precision_insufficient`).
 
-**Float keys stay forbidden in declared data.** A DECLARED data column — data
-supplied to the build: an ingested column, a caller-provided factor, a shaped
-parameter carrying inline data, or a `const`-defined unknown — reaching a
-binding as floating-point storage is admissible **only** where every value is
-exactly integral, and is then an integer ID column. Anything else is a float key, whose equality is not portable
-across bindings (§5.5.1 rule 1): a binding MUST NOT treat it as a key. Rejecting
-the document with a named error is the recommended behaviour and is what the
-Python reference does. The Rust reference instead declines the GATE and lets the
-lowered equality predicate compute float equality on the same values — the
-arithmetic the (already out-of-contract) document asked for, rather than a
-silently different answer. Either is conforming; a document that can tell them
-apart is outside the contract by construction.
+**A non-integral declared key is refused (normative).** A DECLARED data column
+— data supplied to the build: an ingested column, a caller-provided factor, a
+shaped parameter carrying inline data, or a `const`-defined unknown — reaching
+a binding as floating-point storage is admissible **only** where every value it
+holds at a position the node's range reads is finite and exactly integral, and
+is then an integer ID column. Anything else is a float key, whose equality is
+not portable across bindings (§5.5.1 rule 1). A binding MUST reject such a
+document at build with `float_join_key` (§7.1), naming the column, the position
+and the value. Declining the gate and letting the lowered predicate compare the
+floats is not conforming: it answers a document every other binding refuses.
+Cross-binding conformance: `tests/conformance/join_keys/` (README there).
 
 **A computed key column compares by exact numeric equality (normative).** The
 integral-only rule above is about DATA, whose float storage may be an
 accident of a file format. It does not apply to a const-cadence computed
 observed used as a key column (the fourth case of the build-time-constant list
-above): its values are what the document's own arithmetic produced, the same in
-every binding, so a binding MUST admit it as a key whatever its values and
-compare them by exact IEEE-754 binary64 equality — the `==` the lowered
-equality predicate computes. A value matches exactly the values equal to it:
+above): its values are what the document's own arithmetic produced, so a
+binding MUST admit it as a key whatever its values and compare them by exact
+IEEE-754 binary64 equality — the `==` the lowered equality predicate computes. A value matches exactly the values equal to it:
 a non-integral value matches only an identical one, `+Inf` matches only `+Inf`
 (and `-Inf` only `-Inf`), `+0` and `-0` match each other, and `NaN` matches
 nothing. Such a value is neither an error nor a reason to decline the gate; the
 gate still drives over it. The motivating case is a relational port's
 `min` over a filtered set that admits no rows, which is `+Inf` (the `min`
 identity, §5.6.1) and must simply match no row of the other side.
+
+**The limit of that agreement.** A computed column holds the same values in
+every binding when its arithmetic is built only from integer operations,
+gathers and correctly rounded operations (`+ - * /`, `sqrt`, comparisons,
+`min`/`max`, `floor`/`ceil`). A key computed through any other elementary
+function (`exp`, `log`, `sin`, …) may differ in the last ulp from one binding to
+another (§5.18.1), so `round(1e6 * sin(x))` or `exp(log(k))` can match a row in
+one binding and miss it in another. Each binding still compares its own values
+exactly; which rows such a key matches is outside the cross-binding contract.
 
 ### 5.6 Closed Semiring Registry (normative)
 
@@ -2091,14 +2118,24 @@ tree and per-event handler), and (c) the **byte-identical `CONST`-folded
 buffers** (ties to §5.5 — the same canonical-JSON discipline). The §5.2
 tolerances do not apply.
 
-Three fixtures under `tests/valid/cadence/`, each carrying an `expect_cadence`
-assertion on every meaningful node, fix the contract:
+Byte identity in (c) applies to a fold built only from integer operations,
+gathers and correctly rounded operations (`+ - * /`, `sqrt`, comparisons,
+`min`/`max`, `floor`/`ceil`), whose result is the same bits in every binding. A
+fold that passes through any other elementary function (`exp`, `log`, `sin`, …)
+is compared under the §5.9 numeric tolerance instead, because a binding's libm
+may round it differently in the last ulp (§5.18.1); its manifest entry carries
+that tolerance (`tolerance`, with `rtol` and `atol`). (a) and (b) stay exact for
+every node.
+
+These fixtures under `tests/valid/cadence/`, among others, each carrying an
+`expect_cadence` assertion on every meaningful node, fix the contract:
 
 | Fixture | Profile | Exercises |
 |---|---|---|
 | `mixed_stencil.esm` | all three classes, both thresholds | the gather split `index(u, index(nbr,i,k))`; `CONST` topology fold (`nbr_idx`, `coeff`) + `DISCRETE` per-event materialization (`Kdiff`) + `CONTINUOUS` hot contraction |
 | `pure_topology.esm` | all `CONST`, **empty hot tree** | the edge-enumeration FAQ folds entirely into the artifact — nothing per-step (reuses the §5.5 `edge_enumeration` golden) |
 | `pure_pointwise.esm` | all `CONTINUOUS`, **empty handler**, no materialization | the analytic continuous-`t` forcing `sin(omega·t)` stays `CONTINUOUS`; `CONST` scalars inline as literals, not buffers |
+| `const_exp_fold.esm` | `CONST` fold through `exp` + `CONTINUOUS` hot path | a `CONST` buffer computed through `exp`, compared under its manifest `tolerance` rather than byte for byte (the elementary-function case above) |
 
 The golden lives in `tests/conformance/cadence/manifest.json` (per fixture: the
 class summary, the materialization-point set, and the `CONST`-fold inputs +
@@ -3050,9 +3087,22 @@ What must round:
 What must NOT round: **index expressions' integer semantics**. Loop-index
 bindings and axis ramps are exact integers used as subscripts. Because the
 expression language has no integer type they share the value kernels, so index
-*arithmetic* is exact only while every index stays below `2^24`; a binding MUST
-reject a declared index-set extent above that rather than let a subscript round
-silently.
+*arithmetic* is exact only while every value it produces stays within `2^24` in
+magnitude. A binding MUST therefore refuse
+(`float32_unsupported`, naming the expression) any index expression evaluated
+in binary32 — an `index` subscript, or any of its subexpressions — whose range,
+computed statically by interval arithmetic over the loop ranges known at build,
+exceeds `2^24` in magnitude, rather than let a subscript round silently. A
+subscript is evaluated in the precision esm-spec §11.3.1 infers for it: under
+`"Float32"` everywhere outside a binary64 subtree, and in a binary64 document
+inside the equation of a variable declared `"Float32"` (fixture
+`f32_per_variable_offset_subscript.esm`). Under `"Float32"`, a declared
+index-set extent above `2^24` is the simplest such case and is refused the same
+way, naming the index set. A subscript whose range depends on a value not known
+at build (a state, a parameter) is not bounded by this rule. Example: the flat
+offset `index(F, layer * 200000 + c)` over `layer ∈ 1..100`, `c ∈ 1..200000`
+has every extent far below `2^24` and is refused (its range reaches
+20 200 000); fixture `f32_flat_offset_subscript.esm` (§5.18.4).
 
 Elementary functions (`exp`, `log`, `sqrt`, `sin`, …) are evaluated by the
 **binary32** entry points, not by the binary64 function rounded afterwards. The
@@ -3223,6 +3273,22 @@ tolerance for a sharper reason than the one-ulp case:
 inside** the default 1 × 10⁻⁶ relative tolerance, so a tolerance-based assertion
 cannot see this class of corruption at all. A key set must be compared exactly.
 
+Two more documents in the same directory MUST NOT build:
+`f32_key_not_representable.esm`, a `"Float32"` document whose binary32 `==`
+key operands hold `2265007010` and `2265007015` (five apart, one binary32
+value), refused with `key_precision_insufficient` naming the key (esm-spec
+§11.3.3 P8); and `f32_flat_offset_subscript.esm`, whose flat-offset subscript over small
+extents reaches past `2^24`, refused with `float32_unsupported` naming the
+expression (§5.18.1). Two more cover the reach of those rules:
+`f32_per_variable_offset_subscript.esm`, the same subscript in a binary64
+document inside the equation of a variable declared `"Float32"`, refused the
+same way; and `f32_key_through_arithmetic.esm`, whose key reaches `==` only
+through arithmetic (`(sccA + 0) == sccB`), refused with
+`key_precision_insufficient`. By contrast `f32_key_name_in_other_model.esm`
+builds and passes its test: a key and a non-key variable of another model
+share a bare name, and the non-key's unrepresentable values are not a key's
+(P8 matches a key by its fully scoped name).
+
 `bindings_required` is `["rust"]` today. Julia and Python refuse a build that
 needs binary32 evaluation (`float32_unsupported`, §5.18.2b point 3); Go and
 TypeScript do not evaluate but carry and re-emit the field (§5.18.2b point 1).
@@ -3269,7 +3335,9 @@ witness at zero tolerance. A request introducing a mix or reaching only
 declared variables fails with `precision_choice_conflict`. An unspecified
 variable used as an equality or join key fails with
 `key_precision_unspecified`, and every binding's `validate` reports it as a
-`warnings` entry (never on `unit_warnings`) for any run: the shared fixture is
+`warnings` entry (never on `unit_warnings`) for any run (a binary32 key whose
+build-time values binary32 cannot all represent is refused at build with
+`key_precision_insufficient`, esm-spec §11.3.3 P8): the shared fixture is
 `tests/conformance/precision_source/key_comparison.esm`, its expectations in
 `expected.json` beside it. With both keys declared binary64, their exact
 comparison may feed the binary32 group. Consumer-level tolerance, conversions
@@ -4640,15 +4708,37 @@ off-diagonal cell instead. Each per-binding runner additionally pins the order
 directly, off the runner path, by reading the declared array and the seeded
 state cell-by-cell.
 
-#### 5.28.4 Shape mismatch is a load-time error
+#### 5.28.4 Shape mismatch: `inline_array_shape_mismatch`, at load where decidable
 
-An array whose extents, rank, or nesting disagree with the declared `shape` MUST
-be rejected — never truncated, padded, or broadcast — mirroring convention 3 of
-§6.6.5 for `from_file` data. Each per-binding runner drives a deliberately
-2-element column at a `lev`-shaped (=4) parameter and requires the diagnostic to
-name the mismatch. The error type is language-idiomatic (`TreeWalkError`,
-`SimulationError`, `CompileError`); the CLASSIFICATION is the cross-binding
-contract.
+An array whose extents, rank, or nesting disagree with the declared `shape`
+MUST be rejected — never truncated, padded, or broadcast — mirroring convention
+3 of §6.6.5 for `from_file` data. The rejection is ONE code,
+`inline_array_shape_mismatch`, at the value's pointer: the `default`
+(`/models/M/variables/p/default`) or the override key
+(`/models/M/tests/i/parameter_overrides/p`, `…/initial_conditions/u`).
+**When** it is reported depends only on the declared shape (esm-spec §6.3):
+
+- **every axis has a load-time extent** (an `interval` whose `size` folds to
+  an integer at the §9.7.6 close and is not sized by a data source's
+  `extent`, or a `categorical` set) — `validate()` reports it, in all five
+  bindings. Fixtures: `tests/invalid/inline_array_shape_mismatch_default.esm`,
+  `…_override.esm`, `…_initial_condition.esm`, which between them put a wrong
+  extent, a wrong rank and a ragged array in each of the three value positions,
+  on an axis sized by a metaparameter and a categorical one.
+- **otherwise** (a `derived` or `ragged` set, an `extent`-sized interval) —
+  `validate()` accepts the document, and the build refuses it with the same
+  code. The same build check also covers a call-site array (`p`) of the wrong
+  shape, which no document carries.
+
+Each per-binding runner pins the build half twice: the deliberately 2-element
+column at a `lev`-shaped (=4) parameter of `column_array_overrides.esm`, and
+the shared `refusals` case of this tier's manifest,
+`fixtures/derived_axis_default_mismatch.esm` — a 2-entry `default` on a
+parameter over a `derived` set the build materializes with 3 members, which
+`validate()` MUST accept and the build MUST refuse with
+`inline_array_shape_mismatch` naming the parameter. The error type is
+language-idiomatic (`TreeWalkError`, `SimulationError`, `CompileError`); the
+code is the cross-binding contract.
 
 #### 5.28.5 Gate
 
@@ -4662,6 +4752,8 @@ the committed goldens: **Julia** —
 `bindings_required` is `["julia", "python", "rust"]`; TypeScript and Go are
 `scope_excluded` (rewrite-only ports with no `makearray` lowering, simulator, or
 inline PDE-test runner), though both accept and round-trip the widened schema.
+
+The same three runner files drive the manifest's `refusals` (§5.28.4).
 
 Each binding routes the value through whatever channel it already uses for
 build-time constant arrays rather than through its scalar parameter vector — a
@@ -4816,17 +4908,25 @@ unaffected, as is a gather that rebinds it as its own loop symbol.
    in neither half).
 
 The array half is what keeps the three on one rule, and checking only the
-parameter half was a live divergence (issue #226). Julia hands its cellwise
+parameter half was a live divergence (issue #226): Julia hands its cellwise
 evaluator the build's `const_arrays`, so a const array named after a shape index
 set — an array `lev` over the index set `lev` — is a name the reference could
-already read there, and the wrap rebound it to the cell index in silence; Python
-and Rust have no const-array-by-name channel in this position and merely
-wrapped. Erroring in Julia alone would have reintroduced the divergence #202
-closed, so the rule is the same in all three and each supplies what its
-inspection carries: Julia `const_arrays` + `setup_arrays`, Python the same two,
-Rust `setup_arrays` (its `BuildInspection` has no `const_arrays` field). Which
-names a build carries in each half is an implementation matter; that the clash
-is checked against **all** of them is the contract.
+already read there, and the wrap rebound it to the cell index in silence.
+
+**The list of array kinds is normative.** The clash scope is exactly the
+parameters (with the three spellings above) plus EVERY variable of the four
+array kinds — a materialized state-free array observed, an inline `const`
+array, a shaped parameter's inline column, a provider- or loader-injected input
+field — whether or not the binding's own evaluator reads that kind by name in
+this position. The verdict is then a function of the document and its call-site
+inputs, the same in every binding. What remains an implementation matter is
+only WHERE a binding keeps each kind (Julia `const_arrays`, `setup_arrays`, its
+live forcing buffers and the state-free array observeds it derives from
+`observed_exprs`; Python `const_arrays` + `setup_arrays`; Rust `setup_arrays`
+plus the run document's inline `const` arrays, shaped parameters with inline
+array data and shaped data-fed parameters, which it otherwise keeps only in its
+forcing buffer); a binding whose inspection does not carry a kind
+MUST add its names to the array half before calling `bind_dimension_names`.
 
 #### 5.30.1 Gate
 
@@ -4850,6 +4950,13 @@ rewrite-only ports with no inline-test runner and are `scope_excluded`.
 The two clauses above that a document cannot express as a passing fixture — a
 `wrt` that must not trigger the wrap, and the scope clash that must be a fault —
 are gated per binding on `bind_dimension_names` directly, one test each.
+The scope clash is ALSO gated end to end, one shared fixture per array kind,
+by the manifest's `refusals`: `fixtures/clash_state_free_array_observed.esm`,
+`clash_const_array.esm`, `clash_shaped_parameter_column.esm` and
+`clash_injected_input_field.esm` (whose data-fed `lev` the runner test supplies
+through the binding's injected-data channel). In each, `index(lev, lev)` is
+asserted on a field over `lev`, and every required binding MUST refuse the
+assertion — it does not pass and has no actual — with an error naming `lev`.
 
 The `wrt` clause: **Julia** `test/inline_tests_test.jl`
 (`bind_dimension_names` wraps only a free mention), **Python**
@@ -4870,8 +4977,8 @@ Its ARRAY half is gated beside it, one test each — **Julia**
 **Rust** `inline_tests::tests::bind_dimension_names_rejects_a_dimension_a_build_array_binds`
 — each pinning the flattened name, its unambiguous bare alias, that an AMBIGUOUS
 bare tail is in neither half, and that a non-mention and a rebinding gather are
-untouched. Neither clause is expressible as a passing shared fixture: the fixture
-would have to be a document every binding REJECTS.
+untouched. Neither clause is expressible as a passing shared fixture; the `refusals`
+above are documents every binding rejects.
 
 ### 5.31 Override Keys: the Longest Dotted Suffix, Its Guard, and Key Collisions (normative)
 
@@ -5661,8 +5768,9 @@ every assertion reports **no actual** and is not passed, and the message carries
 the code and **names the offending variable**. A best-effort answer is not
 allowed, because each wrong answer here is plausible: filling the array from a
 scalar RHS, or writing `V[k+1]`'s shifted window as though it were the whole
-array, produces a number that looks like a result. Value-invention outputs are
-materialized by their own engine and are outside this rule.
+array, produces a number that looks like a result. Value-invention outputs (a
+`distinct` producer) are materialized by their own engine and are outside this
+rule.
 
 **Gate.** The category holds three more fixtures, driven by the same three
 per-binding runners:
@@ -5712,10 +5820,11 @@ shared flatten corpus compares across all five bindings and where
 Each matches a subscript spelled as authored (`k`) or as flatten namespaces a
 free symbol (`M.k`), since a `faq` binder is not namespaced.
 
-Structural validation does not agree on the offset fixture: Rust's validator
-reports the `k` in `w_offset[k+1]` as an undeclared variable, while Python's
-loads the document. The runners do not validate, so the gate is unaffected. The
-disagreement is recorded here and not settled.
+The offset fixture is VALID: the right-hand `faq`'s `output_idx` binds the `k`
+in `w_offset[k+1]` (esm-spec §6.3.1), so structural validation accepts the
+document and the build refuses it with `indexed_definition_unsupported_form`.
+`tests/valid/bare_index_offset_subscript.esm`, the same definition with no
+inline test, pins that verdict in every binding's validation sweep.
 
 For either indexed spelling, a statically sized dense frame starting at 1 must
 have the same extents as the declared array it defines. The bare-index form
@@ -7086,6 +7195,28 @@ asserts the refusal under BOTH compilers, asserts that the message names the
 parameter, and runs the cases that build. Go and TypeScript do not simulate and only
 register the code.
 
+#### 5.46.2 A source with no reader is refused, not left unbound
+
+Building providers from the document (`providers_from_document`) is not a way
+to leave a parameter unbound. A source the call builds, one the caller named in
+`loaders` or, when it named none, one a parameter reads, is refused with
+`data_source_reader_unresolved` when it names no reader in
+`metadata.esio_format` and the binding cannot otherwise determine one. The
+refusal names the source (esm-spec §8.1.1). Skipping it would leave its
+consumers on their `default` by the rule above without the caller having chosen
+it. A caller that does choose it names the sources it reads in `loaders`; an
+inline-test runner that builds providers when EarthSciIO is loaded does exactly
+that, so a document's inline tests answer the same with EarthSciIO as without.
+
+Gate: `tests/conformance/data_source_reader_unresolved/`, consumed by
+`pkg/EarthSciAST.jl/test/data_source_reader_unresolved_conformance_test.jl`,
+`pkg/earthsci-ast-py/tests/test_data_source_reader_unresolved_conformance.py`
+and `pkg/earthsci-ast-rs/tests/data_source_reader_unresolved_conformance.rs`.
+The fixtures give no format hint. The gate covers sources read by model and
+reaction-system parameters, a source explicitly named in `loaders`, and an
+unread source passed over when no loaders are named. No case reads a file.
+Go and TypeScript build no providers and only register the code.
+
 ### 5.47 `solver.external` Location Resolution (normative)
 
 esm-spec §2.2.6 fixes WHERE a document's `solver.external` points. All
@@ -8126,15 +8257,20 @@ ever emitted it, and the code had zero real coverage.
 | `unknown_override_key` | Structural | An inline test's `initial_conditions` or `parameter_overrides` key that matches no declared name under esm-spec §6.6.2 rules 1-3. Names are qualified by component and inline subsystem, and a trailing element suffix (`u[1]`) is removed from the key first. Pointer: the key, e.g. `/models/M/tests/0/parameter_overrides/rx`. Only the unknown case is a validation error; ambiguous and colliding keys stay runtime diagnostics (§5.15). A document with an unresolved `{ref}` mount skips the check. Fixtures: `tests/invalid/unknown_override_key_*.esm`. |
 | `array_override_without_shape` | Structural | An inline test supplies an array in `initial_conditions` or `parameter_overrides` for a target without a non-empty `shape` (esm-spec §6.6.2). Pointer: the override key. Fixture: `tests/invalid/array_override_without_shape.esm`. |
 | `assertion_rank_mismatch` | Structural | An assertion whose form does not match the declared rank of the variable it names (esm-spec §6.6.5): pointwise on a variable declared with a non-empty `shape` (unless the target is an element name such as `u[1]`), or `coords` / `reduce` on a variable declared without one. Checked for targets the asserting component declares by a bare name. Pointer: the assertion, e.g. `/models/M/tests/0/assertions/0`. Fixtures: `tests/invalid/assertion_rank_mismatch_*.esm`. |
+| `assertion_coords_invalid` | Structural | An assertion's `coords` (esm-spec §6.6.5 convention 1) names a key that is not an index set of the target's declared `shape`, pins a position whose resolved index `ceil(c − 1/2)` lies outside `1..size`, or leaves an axis of extent > 1 unpinned. Checked for the targets `assertion_rank_mismatch` checks. `validate()` reports an unknown key always and the other two whenever the axis has a load-time extent; for an axis sized only at build the inline-test runner refuses the assertion with the same code. Pointer: the assertion, e.g. `/models/M/tests/0/assertions/1`. Fixtures: `tests/invalid/assertion_coords_invalid_*.esm`. |
+| `inline_array_shape_mismatch` | Structural | Inline array data — a shaped variable's `default`, or a test's `parameter_overrides` / `initial_conditions` value — that does not match the declared `shape` after metaparameter folding: a wrong extent, a wrong rank, or a ragged array (esm-spec §6.3, §6.6.2). `validate()` reports it whenever every axis of the shape has a load-time extent; otherwise the build refuses it with the same code (§5.28.4). Pointer: the value, e.g. `/models/M/variables/p/default`, `/models/M/tests/0/parameter_overrides/p`. Fixtures: `tests/invalid/inline_array_shape_mismatch_*.esm`; build half `tests/conformance/pde_inline_array_overrides/` (`refusals`). |
 | `reference_mentions_time` | Structural | An inline analytic assertion reference reads the document's independent variable free (`domain.independent_variable`, default `t`, esm-spec §6.6.5). Declared assertion target dimensions are in scope, including a dimension whose name matches the independent variable. Pointer: the assertion's `reference` field. Fixtures: `tests/invalid/reference_mentions_time.esm` and `tests/invalid/reference_mentions_renamed_time.esm`. |
 | `reserved_variable_name` | Structural | A declaration spelled with a globally-scoped name — the document's independent variable (`domain.independent_variable`, default `"t"`) or the §6.4 `_var` placeholder (esm-spec §4.9.1.1). Both are in scope in every model and resolve BY NAME, so the declaration is unreachable and every reader silently gets the implicit symbol instead. Covers all three declaration maps: `models[M].variables` (recursing into every INLINE subsystem, at any depth), `reaction_systems[S].species`, `reaction_systems[S].parameters`. Pointer: the offending key, e.g. `/models/M/variables/t`, `/models/M/subsystems/S/variables/t`. Hard error in EVERY binding — the pre-fix behaviour was a validated document whose equations silently read the simulation clock. The reserved set FOLLOWS the document, exactly as `reserved_index_symbol` does; a binding that hard-codes the literal `"t"` fails `tests/valid/independent_variable_renamed.esm`. |
 | `array_default_without_shape` | Structural | Inline array data as the `default` of a variable that declares no `shape` — omitted, `null` or empty (esm-spec §6.3). Inline array data is a shaped variable's value, so with no shape there is nothing for it to fill and no scalar reading of it. Covers both declared types and the `variables` of every INLINE subsystem, at any depth. Pointer: the offending `default`, e.g. `/models/M/variables/k/default`, `/models/M/subsystems/S/variables/x/default`. Hard error in every binding, and a structural check rather than a schema constraint because whether an array is legal depends on the sibling `shape` field. Fixture: `tests/invalid/array_default_without_shape.esm`. |
+| `duplicate_node_id` | Structural | Two or more expression nodes in one document carry the same `id` (esm-spec §4.7). Reported at the pointer of EVERY node carrying the duplicated `id`, so no traversal order decides which one is the duplicate; the `id` is in the details. Fixture: `tests/invalid/duplicate_node_id.esm`. |
 | `variable_bound_shape_mismatch` | Structural | A variable's `lb` or `ub` references a variable whose declared shape is neither scalar nor the bounded variable's declared shape (esm-spec §6.3.2 rule 2). Shapes compare by ordered index-set name, so equal extents over different index sets still mismatch. Pointer: the offending bound, e.g. `/models/M/variables/x/ub`. Fixtures: `tests/invalid/variable_bound_shape_mismatch.esm`, `tests/invalid/variable_bound_shape_mismatch_axes.esm`. |
 | `variable_bound_circular` | Structural | A variable's `lb` or `ub` refers to the variable itself, or to an observed whose definition depends on it, transitively through observed definitions (esm-spec §6.3.2 rule 3). Pointer: the offending bound. Fixtures: `tests/invalid/variable_bound_circular_self.esm`, `tests/invalid/variable_bound_circular_observed.esm`. |
 | `variable_bounds_inverted` | Structural | Both bounds of a variable are numbers and `lb > ub` (esm-spec §6.3.2 rule 4); `lb == ub` is legal. Pointer: the variable, e.g. `/models/M/variables/x`. Fixture: `tests/invalid/variable_bounds_inverted.esm`. An unresolved bound reference is `undefined_variable` at the bound (`tests/invalid/variable_bound_unresolved.esm`). |
 | `variable_bounds_version_too_old` | Structural | A file declaring `esm` below 2.1.0 carries `lb` or `ub` on a variable (esm-spec §6.3.2). Rejected at load, before schema validation, at the first such field; each file is held to its own declared version. Fixture: `tests/invalid/variable_bounds_version_too_old.esm`. |
 | `special_function_version_too_old` | Structural | A file declaring `esm` below 2.6.0 has an expression node whose `op` is `gamma`, `loggamma`, `erf` or `erfc` (esm-spec §4.2 "Version gate"). Rejected at load, at the first such node in pre-order; each file is held to its own declared version, and saving raises the version to 2.6.0. Fixture: `tests/invalid/special_function_version_too_old.esm` (`resolver_only`). |
 | `enum_duplicate_value` | Load | Two symbols of ONE `enums` entry map to the same integer (esm-spec §9.3, §5.26.5). Raised on the block itself, whether or not an `enum` op names either symbol; `0` is a value like any other. Values MAY coincide across different enums. Hard error in every binding. Fixtures: `tests/invalid/enum_duplicate_value.esm`, `tests/invalid/enum_duplicate_zero_value.esm` (`resolver_only`). |
+| `float_join_key` | Build | A DECLARED data column used as a `join.on` key (an ingested column, a caller-provided factor, a shaped parameter carrying inline data, or a `const`-defined unknown) holds a value that is not finite and exactly integral at a position the node's range reads (§5.5.8, §5.5.1 rule 1). Raised at build by every evaluating binding, naming the column, the position and the value; never a declined gate. A computed key column is exempt (§5.5.8). Fixtures: `tests/conformance/join_keys/`. |
+| `pushdown_computed_cell_position` | Build | The projection-pushdown desugar found a binning `faq` that reads a cell-axis array at a computed cell position (`index(F, c + 1)`, or any subscript that mentions the cell symbol without being it), which the compact derived axis cannot re-point (§5.5.7). Hard error naming the array and the subscript. Fixture: `tests/conformance/pushdown/fixtures/pushdown_computed_cell_position.esm`. |
 | `E_NO_DAE_SUPPORT` | DAE | A model's equations contain algebraic equations alongside differential ones, and DAE support is disabled in the binding (RFC §12). The error message must name at least one algebraic-equation path and the enabling knob. |
 | `E_TREEWALK_RECUR_UNAVAILABLE` | Runtime | A causal self-read (esm-spec §4.3.1.1) named a position outside the recurrence axis, or a cell the sweep has not published yet. Fail-closed: never the §5.5.5 zero ghost, and never a bare NaN (a `max(x, 0)` in the body would launder one). See §5.19.4. |
 | `E_TREEWALK_UNBOUND_NAME` | Runtime | An expression referenced a name bound in NO resolution scope — not the independent variable, a loop binder, a state, an observed, a parameter or a forcing channel. Fail-closed: never a NaN sentinel, which `max(x, floor)` or any comparison launders by DROPPING the operand rather than propagating it. The general case of the previous row. See §5.23. |

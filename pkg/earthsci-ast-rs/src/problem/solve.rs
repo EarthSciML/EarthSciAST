@@ -255,8 +255,13 @@ pub fn initial_state(prob: &EsmProblem) -> Result<Vec<f64>, SimulateError> {
     #[cfg(not(target_arch = "wasm32"))]
     let (discrete_forcing, at_t0) = match (&prob.refresh, &*prob.backend) {
         (Some(exec), Backend::Array(compiled)) if !prob.discrete_forcing.is_empty() => {
+            // Only the initializers the initialization plan evaluates read
+            // the providers. A plan that does not build is the initial
+            // state's own error, reported by it below.
             let read: std::collections::HashSet<String> = compiled
-                .ic_forcing_reads()
+                .check_initialization(&prob.u0)
+                .map(|plan| compiled.ic_forcing_reads(Some(&plan)))
+                .unwrap_or_default()
                 .into_iter()
                 .filter(|n| prob.discrete_forcing.contains(n))
                 .collect();

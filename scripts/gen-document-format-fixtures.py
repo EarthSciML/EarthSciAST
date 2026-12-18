@@ -442,6 +442,18 @@ def operators(g):
     )
     E("negative_literal", "A negative literal.", -1)
     E(
+        "minus_three_operands",
+        "A `-` of three operands, the left fold (a - b) - c, prints in the escape form so it "
+        "reads back as one node.",
+        op("-", "a", "b", "c"),
+    )
+    E(
+        "minus_nested_left",
+        "A two-operand `-` whose first operand is a two-operand `-` prints as a - b - c and "
+        "reads back nested.",
+        op("-", op("-", "a", "b"), "c"),
+    )
+    E(
         "numbers",
         "Integers, decimals, and scientific notation as one literal.",
         op("+", op("*", 0.25, "x"), op("*", "k", 1.8e-12), 100000, 1e20),

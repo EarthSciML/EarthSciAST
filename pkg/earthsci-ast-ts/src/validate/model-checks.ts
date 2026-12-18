@@ -30,6 +30,7 @@ import {
   isInlineModel,
 } from './expr-utils.js'
 import { isAffineTempUnit } from './unit-format.js'
+import { inlineArrayShapeFault, shapeExtents } from './inline-array-shape.js'
 import { forEachExpressionScope } from '../traverse.js'
 import { documentDeclaredNames } from './coupling-checks.js'
 import { observedDefinitions } from '../classification.js'
@@ -251,27 +252,45 @@ export function validateReservedModelNames(
 }
 
 /**
- * `array_default_without_shape`: inline array data as the `default` of a
- * variable that declares no `shape` (spec §6.3), recursing into every INLINE
- * subsystem.
+ * The inline array data a variable's `default` may carry (esm-spec §6.3),
+ * recursing into every INLINE subsystem:
  *
- * Inline array data is a SHAPED variable's value — its nesting is matched
- * against the declared shape — so with no shape (omitted, null or empty) there
- * is nothing for the array to fill and no scalar reading of it.
+ * - `array_default_without_shape`: on a variable that declares no `shape`
+ *   (omitted, null or empty). Inline array data is a SHAPED variable's value —
+ *   its nesting is matched against the declared shape — so with no shape there
+ *   is nothing for the array to fill and no scalar reading of it.
+ * - `inline_array_shape_mismatch`: on a shaped variable whose every axis has a
+ *   load-time extent (`extents`), an array that does not match that shape. A
+ *   shape with an axis sized only at build is the build's to refuse.
  */
-export function validateArrayDefaultsHaveShape(
+export function validateArrayDefaults(
   model: Model,
   modelPath: string,
   owner: string,
+  extents: ReadonlyMap<string, number>,
 ): StructuralError[] {
   const errors: StructuralError[] = []
   const variables = model.variables ?? {}
   for (const name of Object.keys(variables).sort()) {
     const variable = variables[name]
     if (!variable || !Array.isArray(variable.default)) continue
-    if (Array.isArray(variable.shape) && variable.shape.length > 0) continue
+    const path = `${modelPath}/variables/${name}/default`
+    if (Array.isArray(variable.shape) && variable.shape.length > 0) {
+      const shape = variable.shape
+      const known = shapeExtents(shape, extents)
+      const fault = known && inlineArrayShapeFault(variable.default, shape, known)
+      if (fault) {
+        errors.push({
+          path,
+          code: ERROR_CODES.INLINE_ARRAY_SHAPE_MISMATCH,
+          message: `Variable '${name}': ${fault} (esm-spec §6.3)`,
+          details: { variable: name, shape, extents: known },
+        })
+      }
+      continue
+    }
     errors.push({
-      path: `${modelPath}/variables/${name}/default`,
+      path,
       code: ERROR_CODES.ARRAY_DEFAULT_WITHOUT_SHAPE,
       message:
         `${owner} variable '${name}' has inline array data as its default but declares ` +
@@ -284,10 +303,11 @@ export function validateArrayDefaultsHaveShape(
     const subsystem = subsystems[name]
     if (!subsystem || !isInlineModel(subsystem)) continue
     errors.push(
-      ...validateArrayDefaultsHaveShape(
+      ...validateArrayDefaults(
         subsystem,
         `${modelPath}/subsystems/${name}`,
         `Model '${name}'`,
+        extents,
       ),
     )
   }

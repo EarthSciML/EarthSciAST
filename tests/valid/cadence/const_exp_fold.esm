@@ -1,0 +1,159 @@
+{
+  "esm": "1.1.0",
+  "metadata": {
+    "name": "const_exp_fold",
+    "description": "Cadence-partition fixture (CONFORMANCE_SPEC.md \u00a75.7.7). The CONST observed exp_rate[i] = exp(rate[i]) materializes at build and feeds the CONTINUOUS decay D(u[i])/dt = -(exp_rate[i] * u[i]). The manifest pins the observed field under a numeric tolerance for libm rounding differences.",
+    "authors": [
+      "EarthSciML Authors and Contributors"
+    ],
+    "tags": [
+      "cadence-partition",
+      "materialization-point",
+      "conformance",
+      "schema"
+    ]
+  },
+  "index_sets": {
+    "cells": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "ConstExpDecay": {
+      "variables": {
+        "u": {
+          "type": "unknown",
+          "shape": [
+            "cells"
+          ],
+          "description": "Decaying tracer \u2014 CONTINUOUS cadence.",
+          "default": 1.0
+        },
+        "rate": {
+          "type": "parameter",
+          "shape": [
+            "cells"
+          ],
+          "description": "Log decay rate per cell \u2014 a document-literal arrayed parameter, CONST cadence.",
+          "default": [
+            -1.0,
+            0.5,
+            2.3
+          ]
+        },
+        "exp_rate": {
+          "type": "unknown",
+          "shape": [
+            "cells"
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": ["i"],
+            "ranges": {"i": {"from": "cells"}},
+            "expr": {"op": "index", "args": ["exp_rate", "i"]}
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "cells"
+              }
+            },
+            "expr": {
+              "op": "exp",
+              "expect_cadence": "const",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "rate",
+                    "i"
+                  ],
+                  "expect_cadence": "const"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "_comment": "The build-time exp_rate observed feeds the continuous decay.",
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "u",
+                    "i"
+                  ]
+                }
+              ],
+              "wrt": "t"
+            },
+            "ranges": {
+              "i": {
+                "from": "cells"
+              }
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "expect_cadence": "continuous",
+            "ranges": {
+              "i": {
+                "from": "cells"
+              }
+            },
+            "expr": {
+              "op": "-",
+              "expect_cadence": "continuous",
+              "args": [
+                {
+                  "op": "*",
+                  "expect_cadence": "continuous",
+                  "args": [
+                    {
+                      "op": "index",
+                      "args": [
+                        "exp_rate",
+                        "i"
+                      ]
+                    },
+                    {
+                      "op": "index",
+                      "args": [
+                        "u",
+                        "i"
+                      ],
+                      "expect_cadence": "continuous"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ]
+    }
+  }
+}

@@ -154,44 +154,111 @@ function _check_reserved_model_names_here!(
 end
 
 """
-    _check_array_defaults_have_shape!(errors, model, path, owner)
+    _check_array_defaults!(errors, file, model, path, owner)
 
-`array_default_without_shape` for every variable of `model`, and of its
-subsystems, whose `default` is inline ARRAY data but which declares no `shape`
-(omitted or empty) — esm-spec §6.3. Inline array data is a shaped variable's
-value: its nesting is matched against the declared shape, so with no shape there
-is nothing for it to fill. Variables are walked in sorted order, as every binding
-can produce.
+The two checks on a `default` that is inline ARRAY data (esm-spec §6.3), for
+every variable of `model` and of its subsystems, in sorted order as every
+binding can produce: on a variable that declares no `shape` (omitted or empty)
+it is `array_default_without_shape`, since inline array data is a shaped
+variable's value and with no shape there is nothing for it to fill; on a shaped
+variable whose every axis has a load-time extent ([`_load_time_extents`](@ref))
+data that does not match the shape is `inline_array_shape_mismatch`. A shape
+with an axis sized only at build is left to the build, which refuses the same
+mismatch with the same code.
 """
-function _check_array_defaults_have_shape!(
-        errors::Vector{StructuralError}, model::Model, path::String, owner::AbstractString
+function _check_array_defaults!(
+        errors::Vector{StructuralError}, file::EsmFile, model::Model, path::String,
+        owner::AbstractString
     )
     _foreach_component(model, path; sorted = true) do m, p, k
-        _check_array_defaults_have_shape_here!(errors, m, p, k === nothing ? owner : "Model '$k'")
+        _check_array_defaults_here!(errors, file, m, p, k === nothing ? owner : "Model '$k'")
     end
     return errors
 end
 
-function _check_array_defaults_have_shape_here!(
-        errors::Vector{StructuralError}, model::Model,
+function _check_array_defaults_here!(
+        errors::Vector{StructuralError}, file::EsmFile, model::Model,
         path::String, owner::AbstractString
     )
     for name in sort!(collect(keys(model.variables)))
         var = model.variables[name]
         is_inline_array(var.default) || continue
-        (var.shape === nothing || isempty(var.shape)) || continue
-        _report!(
-            errors, ERROR_CODES.ARRAY_DEFAULT_WITHOUT_SHAPE,
-            _pointer(path, "variables", name, "default"),
-            "$owner variable '$name' has inline array data as its default but declares " *
-                "no shape; inline array data is a shaped variable's value (esm-spec §6.3)",
-            Dict{String, Any}(
-                "variable" => name,
-                "variable_type" => _variable_type_word(var.type)
+        at = _pointer(path, "variables", name, "default")
+        if var.shape === nothing || isempty(var.shape)
+            _report!(
+                errors, ERROR_CODES.ARRAY_DEFAULT_WITHOUT_SHAPE, at,
+                "$owner variable '$name' has inline array data as its default but declares " *
+                    "no shape; inline array data is a shaped variable's value (esm-spec §6.3)",
+                Dict{String, Any}(
+                    "variable" => name,
+                    "variable_type" => _variable_type_word(var.type)
+                )
             )
-        )
+        else
+            _report_inline_shape_mismatch!(
+                errors, file, at, "Variable '$name'", name, var.shape, var.default, "§6.3"
+            )
+        end
     end
     return errors
+end
+
+"""
+    _load_time_extent(file, name) -> Union{Int, Nothing}
+
+The extent index set `name` has at load (esm-spec §6.3): an `interval`'s
+folded `size`, or a `categorical` set's member count. `nothing` for a set whose
+extent only the build knows — `derived`, `ragged`, undeclared, or an interval
+a data source's `extent` sizes (§8.9.4).
+
+The loader records which intervals a data source's `extent` sizes before it
+folds their sizes (`EsmFile.extent_sized_index_sets`).
+"""
+function _load_time_extent(file::EsmFile, name)
+    is = get(file.index_sets, String(name), nothing)
+    is === nothing && return nothing
+    if is.kind == "interval"
+        (is.size === nothing || String(name) in file.extent_sized_index_sets) && return nothing
+        return is.size
+    elseif is.kind == "categorical"
+        return is.members === nothing ? nothing : length(is.members)
+    end
+    return nothing
+end
+
+"""
+    _load_time_extents(file, shape) -> Union{Vector{Int}, Nothing}
+
+Each axis of `shape` at its [`_load_time_extent`](@ref), or `nothing` when
+some axis has none.
+"""
+function _load_time_extents(file::EsmFile, shape)
+    exts = Int[]
+    for s in shape
+        e = _load_time_extent(file, s)
+        e === nothing && return nothing
+        push!(exts, e)
+    end
+    return exts
+end
+
+# `inline_array_shape_mismatch` at `path` for the inline array data `value` on
+# the variable `variable` declared over `shape`, when every axis has a
+# load-time extent and the data does not match it (`_inline_shape_fault`).
+# `subject` opens the message (`Variable 'k'`, `Override 'k'`); `section` is
+# the spec section it cites.
+function _report_inline_shape_mismatch!(
+        errors, file::EsmFile, path, subject, variable, shape, value, section
+    )
+    exts = _load_time_extents(file, shape)
+    exts === nothing && return errors
+    fault = _inline_shape_fault(value, shape, exts)
+    fault === nothing && return errors
+    return _report!(
+        errors, ERROR_CODES.INLINE_ARRAY_SHAPE_MISMATCH, path,
+        "$subject: inline array data $fault (esm-spec $section)",
+        Dict{String, Any}("variable" => variable, "shape" => collect(String, shape), "extents" => exts)
+    )
 end
 
 """

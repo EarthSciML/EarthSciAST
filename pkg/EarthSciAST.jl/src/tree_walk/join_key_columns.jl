@@ -363,7 +363,7 @@ function _join_key_sym_pos_vals(
     )
     haskey(vi_maps.maps, key) && return (sym, positions, raw)
     raw isa _ComputedKeys && return (sym, positions, raw.vals)
-    return (sym, positions, Any[_validated_key_datum(v, key) for v in raw])
+    return (sym, positions, Any[_validated_key_datum(v, key, p) for (v, p) in zip(raw, positions)])
 end
 
 # The values of a COMPUTED key column (`_const_cadence_column_values`). A

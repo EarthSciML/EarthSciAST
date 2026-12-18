@@ -727,11 +727,13 @@ function _lower_and_coerce(
     file = task_local_storage(_PARSE_EXPR_MEMO_KEY, IdDict{Any, ASTExpr}()) do
         coerce_esm_file(expanded; document_base = _solver_external_base(_base_string(base)))
     end
-    return _with_declarations(
+    file = _with_declarations(
         file, raw_templates, raw_metaparams;
         component_templates = comp_tpls, esm = esm_stamp,
         coordinates = raw_coordinates
     )
+    extent_sized = _extent_sized_index_sets(raw_data)
+    return isempty(extent_sized) ? file : reconstruct(file; extent_sized_index_sets = extent_sized)
 end
 
 # A deep, plain-`Dict` copy of a top-level declaration block, or `nothing`.

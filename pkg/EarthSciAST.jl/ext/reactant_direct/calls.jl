@@ -152,7 +152,7 @@ function _de_call(ctx::_DECtx, fr::_DEFrame, nd::_E._Node)::_DEVal
     # then part of the function's key, as the inlined body's subscripts are
     # checked against the caller's argument intervals.
     ranges = Union{Nothing, NTuple{2, Float64}}[
-        info.subscripted ? _de_subrange(ctx, ch, x -> _de_cached_term(fr, x)) : nothing
+        info.subscripted ? _de_subrange(ctx, fr, ch) : nothing
             for ch in nd.children
     ]
     T = ctx.precision
@@ -256,7 +256,7 @@ function _de_arg_gather(ctx::_DECtx, fr::_DEFrame, nd::_E._Node)::_DEVal
         )
     end
     g = _E._mknode(kind = _E._NK_LIVE_GATHER, payload = a.data::_E._ConstGatherArray, children = nd.children)
-    return _de_cgather(ctx, g, ch -> _de_walk(ctx, fr, ch), x -> _de_cached_term(fr, x); src)
+    return _de_cgather(ctx, fr, g; src)
 end
 
 # A state array read at rounded traced subscripts: the element at

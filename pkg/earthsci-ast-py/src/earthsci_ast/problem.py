@@ -107,7 +107,6 @@ from .simulation_array import (
     _saveat_times,
     _simulate_with_numpy,
     classify_second_whole_definition,
-    ic_start_reads,
     probe_output_time_observeds,
     refuse_ic_reads_state,
     rule_label,
@@ -1025,7 +1024,7 @@ def _esm_problem_under(
     # gets the materialize-once providers the `ic`s read sampled again at
     # tspan[0] for its `ic` evaluation only; the Problem's forcing keeps the
     # `sample_time` samples.
-    ic_arrays = _ic_start_samples(
+    ic_sampler = _ic_start_samples(
         flat, providers, merged, {*discrete_providers, *gated}, tspan[0], t0
     )
 
@@ -1097,7 +1096,7 @@ def _esm_problem_under(
             sample_time=t0,
             build_only=True,
             start_time=tspan[0],
-            ic_loader_arrays=ic_arrays,
+            ic_start_samples=ic_sampler,
             const_array_boundaries=const_array_boundaries,
         )
         if inspect is not None:
@@ -1116,7 +1115,7 @@ def _esm_problem_under(
             sample_time=t0,
             build_only=True,
             start_time=tspan[0],
-            ic_loader_arrays=ic_arrays,
+            ic_start_samples=ic_sampler,
             const_array_boundaries=const_array_boundaries,
         )
         if inspect is not None:
@@ -1302,25 +1301,29 @@ def _ic_start_samples(
     skip: set[str],
     start: float,
     sample_time: float,
-) -> dict[str, np.ndarray] | None:
-    """The materialize-once providers an ``ic`` right-hand side reads, directly
-    or through observeds, sampled at the run's ``start`` (esm-spec §11.4.2,
-    esm-libraries-spec §2.5.2), keyed as ``const_arrays`` holds their
-    ``sample_time`` samples; ``None`` when ``start`` is ``sample_time``, where
-    those samples already are the start's. A provider no ``ic`` reads is not
-    sampled again, and neither is one in ``skip`` (the discrete and gated ones,
-    which the construction sample does not hold)."""
+) -> Callable[[set[str]], dict[str, np.ndarray]] | None:
+    """A sampler of the materialize-once providers at the run's ``start``
+    (esm-spec §11.4.2, esm-libraries-spec §2.5.2): given the names the build's
+    start-of-run evaluation reads (:func:`ic_start_reads`), it samples the
+    providers among them, keyed as ``const_arrays`` holds their
+    ``sample_time`` samples. ``None`` when ``start`` is ``sample_time``, where
+    those samples already are the start's. A provider nothing there reads is
+    not sampled again, and neither is one in ``skip`` (the discrete and gated
+    ones, which the construction sample does not hold)."""
     if start == sample_time or not providers:
         return None
-    once = {str(k): v for k, v in providers.items() if str(k) not in skip}
-    read = ic_start_reads(flat)
-    if not read:
-        return None
-    return {
-        k: np.asarray(_provider_sample_field(prov, start), dtype=float)
-        for k, prov in _canonicalize_provider_keys(flat, once).items()
-        if k in const_arrays and k in read
-    }
+    once = _canonicalize_provider_keys(
+        flat, {str(k): v for k, v in providers.items() if str(k) not in skip}
+    )
+
+    def sample(read: set[str]) -> dict[str, np.ndarray]:
+        return {
+            k: np.asarray(_provider_sample_field(prov, start), dtype=float)
+            for k, prov in once.items()
+            if k in const_arrays and k in read
+        }
+
+    return sample
 
 
 def _canonicalize_provider_keys(flat: FlattenedSystem, providers: dict[str, Any]) -> dict[str, Any]:
@@ -2635,7 +2638,7 @@ def remake(
                 build_only=True,
                 start_time=new_tspan[0],
                 const_array_boundaries=prob.const_array_boundaries,
-                ic_loader_arrays=_ic_start_samples(
+                ic_start_samples=_ic_start_samples(
                     prob.flat,
                     prob.providers,
                     prob.const_arrays,

@@ -1,0 +1,77 @@
+{
+  "esm": "1.0.0",
+  "metadata": {
+    "name": "coupling_transform_time_dependent",
+    "description": "A variable_map expression transform that reads the independent variable bare: Sink.F_in := Src.F * sin(t) (esm-spec \u00a710.4). The independent variable is never namespaced, so it is exempt from the rule that every other bare name in a transform is fully scoped; the document validates and flattens, and the observed that replaces Sink.F_in is defined by the transform verbatim.",
+    "authors": [
+      "esm coupling conformance"
+    ]
+  },
+  "models": {
+    "Src": {
+      "variables": {
+        "F": {
+          "type": "unknown",
+          "units": "1",
+          "description": "Source field: the constant 4."
+        }
+      },
+      "equations": [
+        {
+          "lhs": "F",
+          "rhs": 4.0
+        }
+      ]
+    },
+    "Sink": {
+      "variables": {
+        "u": {
+          "type": "unknown",
+          "units": "1",
+          "default": 0.0
+        },
+        "scale": {
+          "type": "parameter",
+          "units": "1",
+          "default": 0.5
+        },
+        "F_in": {
+          "type": "parameter",
+          "units": "1",
+          "description": "Receiving target: becomes an observed bound to the transform at flatten."
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "u"
+            ],
+            "wrt": "t"
+          },
+          "rhs": "F_in"
+        }
+      ]
+    }
+  },
+  "coupling": [
+    {
+      "type": "variable_map",
+      "from": "Src.F",
+      "to": "Sink.F_in",
+      "transform": {
+        "op": "*",
+        "args": [
+          "Src.F",
+          {
+            "op": "sin",
+            "args": [
+              "t"
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

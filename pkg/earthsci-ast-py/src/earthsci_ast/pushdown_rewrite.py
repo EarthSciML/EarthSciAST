@@ -43,7 +43,10 @@ import warnings
 from typing import Any
 
 from .classification import observed_definitions
-from .error_handling import OPERATOR_BODY_REFERENCES_PUSHDOWN_REWRITTEN_VARIABLE
+from .error_handling import (
+    OPERATOR_BODY_REFERENCES_PUSHDOWN_REWRITTEN_VARIABLE,
+    PUSHDOWN_COMPUTED_CELL_POSITION,
+)
 from .json_walk import APPLY_OP, ExpressionTemplateError, walk_dict_exprs
 
 __all__ = [
@@ -58,6 +61,13 @@ __all__ = [
 class PushdownRewriteError(Exception):
     """A malformed gate/record encountered while deriving provider gates
     (mirrors the Julia ``RefreshError`` sites in pushdown_rewrite.jl)."""
+
+
+class PushdownComputedCellPositionError(PushdownRewriteError):
+    """``pushdown_computed_cell_position``: a binning body reads a cell-axis
+    array at a computed cell position (CONFORMANCE_SPEC §5.5.7)."""
+
+    code = PUSHDOWN_COMPUTED_CELL_POSITION
 
 
 # --------------------------------------------------------------------------- #
@@ -1201,8 +1211,9 @@ def _pd_refuse_ungatherable(bad: dict, C: str, setname: str) -> None:
     if not bad:
         return
     detail = "; ".join(f"'{f}' at [{s}]" for f, s in sorted(bad.items()))
-    raise PushdownRewriteError(
-        "projection-pushdown desugar: the binning aggregate reads a cell-axis array "
+    raise PushdownComputedCellPositionError(
+        f"{PUSHDOWN_COMPUTED_CELL_POSITION}: projection-pushdown desugar: the binning "
+        "aggregate reads a cell-axis array "
         f"at a COMPUTED cell position ({detail}). The rewrite re-points the reduction "
         f"onto the derived support set '{setname}', which renumbers '{C}' — support "
         "position i is grid cell member_factor[i], and no arithmetic on i survives "

@@ -22,6 +22,62 @@ use std::collections::HashMap;
 
 use crate::common;
 
+#[test]
+fn an_algebraic_faq_contracts_ragged_neighbors() {
+    use earthsci_ast::{Compiler, ProblemOptions, Rhs, esm_problem};
+    use serde_json::json;
+
+    for (lo, expected) in [(1, [5.0, 7.0, 0.0]), (2, [0.0, 7.0, 0.0])] {
+        let faq = |ranges, expr| {
+            json!({
+                "op": "faq", "args": [], "output_idx": ["i"], "ranges": ranges, "expr": expr
+            })
+        };
+        let doc = json!({
+            "esm": "2.0.0", "metadata": {"name": "ragged_algebraic"},
+            "index_sets": {
+                "cells": {"kind": "interval", "size": 3},
+                "slots": {"kind": "interval", "size": 2},
+                "neighbors": {"kind": "ragged", "of": ["cells"], "offsets": "count", "values": "member"}
+            },
+            "models": {"M": {
+                "variables": {
+                    "u": {"type": "unknown", "shape": ["cells"], "default": 0},
+                    "total": {"type": "unknown", "shape": ["cells"]},
+                    "count": {"type": "parameter", "shape": ["cells"], "default": [1, 2, 0]},
+                    "member": {"type": "parameter", "shape": ["cells", "slots"],
+                               "default": [[2, 0], [1, 2], [0, 0]]}
+                },
+                "equations": [
+                    {"lhs": faq(json!({"i": [lo, 3]}), json!({"op": "index", "args": ["total", "i"]})),
+                     "rhs": faq(json!({"i": [lo, 3], "j": {"from": "neighbors", "of": ["i"]}}),
+                                json!({"op": "index", "args": ["u", {"op": "index", "args": ["member", "i", "j"]}]}))},
+                    {"lhs": faq(json!({"i": [1, 3]}), json!({"op": "D", "wrt": "t", "args": [{"op": "index", "args": ["u", "i"]}]})),
+                     "rhs": faq(json!({"i": [1, 3]}), json!({"op": "index", "args": ["total", "i"]}))}
+                ]
+            }}
+        });
+        for compiler in [Compiler::Interpreter, Compiler::Native] {
+            let prob = esm_problem(
+                &doc,
+                (0.0, 1.0),
+                ProblemOptions {
+                    compiler: Some(compiler),
+                    rhs: Rhs::Always,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{compiler}, first output cell {lo}: {e}"));
+            let mut rhs = prob.debug_solve_rhs().expect("an array right-hand side");
+            assert_eq!(
+                rhs.eval(&[2.0, 5.0, 11.0], 0.0),
+                &expected,
+                "{compiler}, first output cell {lo}"
+            );
+        }
+    }
+}
+
 /// Build a one-variable contraction model. `agg` is the RHS aggregation
 /// attribute(s) with a trailing comma (e.g. `"reduce": "+",` or
 /// `"semiring": "max_sum",`); `op` is the node tag; `body` is the scalar body

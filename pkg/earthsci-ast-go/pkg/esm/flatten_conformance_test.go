@@ -2,6 +2,7 @@ package esm
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -33,6 +34,7 @@ type flattenCorpus struct {
 	Refusals []struct {
 		Fixture string `json:"fixture"`
 		Error   string `json:"error"`
+		Code    string `json:"code"`
 		Reason  string `json:"reason"`
 	} `json:"refusals"`
 }
@@ -525,6 +527,13 @@ func TestFlattenConformance(t *testing.T) {
 			if !refusalErrorMatches(err, refusal.Error) {
 				t.Fatalf("%s: flatten refused with %T (%v), corpus expects a %s",
 					refusal.Fixture, err, err, refusal.Error)
+			}
+			if refusal.Code != "" {
+				var de DiagnosticError
+				if !errors.As(err, &de) || de.DiagnosticCode() != refusal.Code {
+					t.Fatalf("%s: flatten refused with %v, corpus pins the code %s",
+						refusal.Fixture, err, refusal.Code)
+				}
 			}
 		})
 	}

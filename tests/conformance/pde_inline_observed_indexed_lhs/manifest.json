@@ -322,7 +322,7 @@
       "assertion_count": 2,
       "diagnostic": "indexed_definition_unsupported_form",
       "names_variable": "w_offset",
-      "note": "A bare-index definition with a NON-IDENTITY subscript (`w_offset[k+1] ~ faq{k}(2*k)`): it writes a shifted window, not the whole array. Before §5.36.2, Rust answered 6 for w_offset[3], the unshifted right side."
+      "note": "A bare-index definition with a NON-IDENTITY subscript (`w_offset[k+1] ~ faq{k}(2*k)`): it writes a shifted window, not the whole array. Before §5.36.2, Rust answered 6 for w_offset[3], the unshifted right side. The document is structurally VALID (the right-hand output_idx binds `k` inside `k+1`, esm-spec 6.3.1); tests/valid/bare_index_offset_subscript.esm pins that verdict."
     },
     {
       "id": "refuse_nested_index",

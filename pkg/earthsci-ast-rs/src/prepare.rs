@@ -88,7 +88,7 @@ use crate::pushdown_rewrite::{
     GateAxis, ProviderGate, desugar_pushdown_with_options, pushdown_coupling_pairs,
     pushdown_provider_gates,
 };
-use crate::simulate::{KeyMatch, KeyPolicy, KeyResolver, SimulateError, namespace_scope};
+use crate::simulate::{KeyMatch, KeyResolver, SimulateError, Spelling, is_scalar_parameter};
 use crate::simulate_array::{
     ArrMap, BuildInput, BuiltVariables, ConstArrayScope, MemberFactorColumn, NormalizedModel,
     StandaloneScope, Value as EvalValue, member_factor_columns, run_value_invention_in_scope,
@@ -260,8 +260,7 @@ impl PrepareProgress<'_> {
 /// wasm host to accommodate and no reason to make native callers pay for one.
 pub type PrepareProgressFn = Arc<dyn Fn(&PrepareProgress<'_>) -> Flow + Send + Sync>;
 
-/// What one run of the pipeline reads: the Problem's options, borrowed, and
-/// the two things construction decides for it.
+/// What one run of the pipeline reads: the Problem's options and build settings.
 pub(crate) struct BuildContext<'o> {
     /// The options the Problem is being built with. The pipeline reads
     /// `model_name`, `metaparameters`, `base_path`, `pushdown_rewrite`, `p`
@@ -278,6 +277,8 @@ pub(crate) struct BuildContext<'o> {
     /// document naming the observed instead of walking it. The walk itself
     /// stops at its first cell, so the refusal costs one cell, not the field.
     pub refuse_per_cell: bool,
+    /// The typed caller already inserted precision markers before serialization.
+    pub precision_inferred: bool,
 }
 
 /// The product of [`run_build_pipeline`]: every build-time-evaluable observed of the
@@ -450,39 +451,6 @@ fn observed_defs(model: &Model) -> HashMap<String, Expr> {
         .collect()
 }
 
-/// How the build spells the names of the model it builds, and so how a key
-/// from outside the document reaches one of them.
-///
-/// Provider keys, gate targets, supplied arrays and scalar overrides all come
-/// spelled `"<ModelPath>.<var>"` or bare, while the built model spells its
-/// names one of two ways, and each way has its rule ([`KeyPolicy`]): a model
-/// built alone reaches every name a key spells, the whole document follows
-/// esm-spec §6.6.2.
-#[derive(Clone, Debug)]
-enum Spelling {
-    /// One model built alone, the selected or the only one: its names are
-    /// model-local (`x`, a mounted `Sub.x`).
-    ModelLocal(String),
-    /// The whole document, flattened: every name is `Model.var`.
-    Qualified,
-}
-
-impl Spelling {
-    /// A resolver over `names` by this spelling's rule, a rule-2 key's
-    /// leading segments checked against the namespaces of `scope`.
-    fn resolver<'a>(
-        &self,
-        names: impl IntoIterator<Item = &'a str>,
-        scope: impl IntoIterator<Item = &'a str>,
-    ) -> KeyResolver {
-        let policy = match self {
-            Spelling::ModelLocal(m) => KeyPolicy::EveryName { model: m.clone() },
-            Spelling::Qualified => KeyPolicy::Spec,
-        };
-        KeyResolver::new(policy, names, namespace_scope(scope, []))
-    }
-}
-
 /// Every declared 0-D parameter's default (overridden by `overrides`, each key
 /// read by the spelling's rule, [`Spelling::resolver`]) — the scalar evaluation scope, sorted
 /// by name. A parameter with no `default` is in it only when an override
@@ -515,10 +483,7 @@ fn scalar_params(
     let mut names: Vec<String> = model
         .variables
         .iter()
-        .filter(|(_, v)| {
-            v.var_type == VariableType::Parameter
-                && v.shape.as_ref().map(|s| s.is_empty()).unwrap_or(true)
-        })
+        .filter(|(_, v)| is_scalar_parameter(v))
         .map(|(k, _)| k.clone())
         .collect();
     names.sort();
@@ -570,12 +535,23 @@ fn scalar_params(
 /// provider sample, a gated fetch. NOT to a member-id factor (invented integer
 /// ids, which binary32 would corrupt above 2^24) and not to an
 /// evaluator-produced field (already binary32, so it would be a no-op sweep).
-fn round_external(key: &str, mut a: ArrayD<f64>) -> ArrayD<f64> {
-    let prec = crate::precision::of_variable(key);
+///
+/// A binary32 KEY column whose data binary32 cannot hold is refused instead
+/// (`key_precision_insufficient`, esm-spec §11.3.3 P8). `scoped` is the fully
+/// scoped name of the variable the data fills ([`BuildState::scoped_name`]),
+/// the one spelling a key column is matched by.
+fn round_external(scoped: &str, mut a: ArrayD<f64>) -> Result<ArrayD<f64>, SimulateError> {
+    let prec = crate::precision::of_variable(scoped);
     if prec.is_f32() {
+        crate::precision::refuse_inexact_key(scoped, a.iter().copied()).map_err(|m| {
+            SimulateError::Compile(crate::compile_error::CompileError::coded_build_err(
+                crate::diagnostic::codes::KEY_PRECISION_INSUFFICIENT,
+                m,
+            ))
+        })?;
         a.mapv_inplace(|x| prec.round(x));
     }
-    a
+    Ok(a)
 }
 
 fn inject_aliases(arrays: &mut ArrMap, coupling: &[(String, String)]) {
@@ -726,14 +702,22 @@ fn shape_like_interpreter(a: ArrayD<f64>, scalar_shape: &[usize]) -> ArrayD<f64>
 /// An observed's definition with every range resolved against the index sets
 /// and the materialized extents: the form [`eval_observed`] evaluates.
 fn resolve_observed(
+    state: &BuildState<'_>,
     name: &str,
-    def: &Expr,
-    index_sets: &HashMap<String, IndexSet>,
     extents: &HashMap<String, i64>,
 ) -> Result<Expr, SimulateError> {
-    let mut expr = def.clone();
-    resolve_expr_ranges_with_extents(&mut expr, index_sets, extents)
+    let mut expr = state.defs[name].clone();
+    resolve_expr_ranges_with_extents(&mut expr, &state.index_sets, extents)
         .map_err(|e| stage_err(format_args!("resolve ranges for {name}"), e))?;
+    let prec = crate::precision::of_variable(name);
+    crate::precision::check_expr_subscript_ranges(
+        &expr,
+        prec,
+        &state.index_sets,
+        Some(&state.ops),
+        false,
+    )
+    .map_err(SimulateError::Compile)?;
     Ok(expr)
 }
 
@@ -1159,7 +1143,8 @@ pub(crate) fn run_prepare(
     let mut metaparameters = opts.problem.metaparameters.clone();
     let n_const = providers.len();
     providers.append(timed);
-    let discovered = discover_loader_extents(&mut providers, opts, &mut metaparameters);
+    let discovered =
+        discover_loader_extents(&mut providers, &|m| vlog(opts, m), &mut metaparameters);
     *timed = providers.split_off(n_const);
     let mut discovered = discovered?;
     let timed_keys: Vec<String> = timed.iter().map(|(k, _)| k.clone()).collect();
@@ -1376,9 +1361,13 @@ fn report_progress(
 /// its extent is the value-invention set's, which does not exist yet — the
 /// provider's OWN declared gate is caught here, the gate the rewrite record
 /// derives in the check after the rewrite.
-fn discover_loader_extents(
+///
+/// The inline-test runner measures through this too, before it checks a
+/// test's inline arrays against the extents (`inline_tests::build_for_run`).
+/// `log` narrates each discovered extent.
+pub(crate) fn discover_loader_extents(
     providers: &mut [(String, Box<dyn DataProvider>)],
-    opts: &BuildContext<'_>,
+    log: &dyn Fn(&str),
     metaparameters: &mut BTreeMap<String, i64>,
 ) -> Result<HashMap<String, ArrayD<f64>>, SimulateError> {
     let mut discovered: HashMap<String, ArrayD<f64>> = HashMap::new();
@@ -1416,7 +1405,7 @@ fn discover_loader_extents(
                  declare its own extent"
             )));
         }
-        vlog(opts, &format!("  [prepare] extent {mp} <- {key} = {n}"));
+        log(&format!("  [prepare] extent {mp} <- {key} = {n}"));
         discovered_by.insert(mp.clone(), (n, key.clone()));
         metaparameters.insert(mp, n);
         discovered.insert(key.clone(), a);
@@ -1795,6 +1784,13 @@ impl<'o> BuildState<'o> {
         };
         let mut file = crate::parse::load_string_with_options(&text, &load_opts)
             .map_err(|e| err(format!("load rewritten document: {e}")))?;
+        if !opts.precision_inferred
+            && crate::precision::has_variable_overrides()
+            && let Some(models) = file.models.as_mut()
+        {
+            crate::precision_infer::annotate_models(models, crate::precision::document())
+                .map_err(SimulateError::Compile)?;
+        }
         let index_sets: HashMap<String, IndexSet> = file
             .index_sets
             .clone()
@@ -2011,7 +2007,7 @@ impl<'o> BuildState<'o> {
             let Some(name) = routes[&k].clone() else {
                 continue;
             };
-            let rounded = round_external(&name, a);
+            let rounded = round_external(&self.scoped_name(&name), a)?;
             self.arrays.insert(name, rounded);
         }
         let mut gated: Vec<GatedProvider> = Vec::new();
@@ -2030,7 +2026,8 @@ impl<'o> BuildState<'o> {
                     continue;
                 };
                 self.check_provider_shape(&k, &name, &a)?;
-                self.arrays.insert(name.clone(), round_external(&name, a));
+                let rounded = round_external(&self.scoped_name(&name), a)?;
+                self.arrays.insert(name, rounded);
             } else if let Some(gate) = pd_gates.get(&k) {
                 // Record-derived gate (the rewrite's own metadata.x_esd.pushdown):
                 // defer — value-invention must derive the gating set's members
@@ -2048,7 +2045,8 @@ impl<'o> BuildState<'o> {
                     a.shape()
                 ));
                 self.check_provider_shape(&k, &name, &a)?;
-                self.arrays.insert(name.clone(), round_external(&name, a));
+                let rounded = round_external(&self.scoped_name(&name), a)?;
+                self.arrays.insert(name, rounded);
             }
         }
         self.report(
@@ -2144,6 +2142,21 @@ impl<'o> BuildState<'o> {
             out.insert(k.to_string(), name);
         }
         Ok(out)
+    }
+
+    /// The fully scoped name (`Model.var`, `Model.Sub.var`) of the variable the
+    /// evaluation namespace holds under `name`. The whole-document build's
+    /// names already are; a model built alone holds its model-local name, or
+    /// the key as the caller spelled it. A name no declared variable answers
+    /// to is returned as it is.
+    fn scoped_name(&self, name: &str) -> String {
+        match &self.spelling {
+            Spelling::Qualified => name.to_string(),
+            Spelling::ModelLocal(model) => match self.keys.strongest(name) {
+                Ok(Some(local)) => format!("{model}.{local}"),
+                _ => name.to_string(),
+            },
+        }
     }
 
     /// The name the evaluation namespace holds a declared variable `name`
@@ -2437,17 +2450,16 @@ impl<'o> BuildState<'o> {
         let n_coords = coords.len();
         for (i, name) in coords.into_iter().enumerate() {
             self.report(PreparePhase::Coordinates, i, Some(n_coords), name.as_str())?;
-            match resolve_observed(&name, &self.defs[&name], &self.index_sets, &no_extents)
-                .and_then(|expr| {
-                    eval_observed(
-                        &name,
-                        &expr,
-                        &self.scope(&no_extents),
-                        self.fill_shape(&name).as_deref(),
-                        &self.scalar_shape(&name),
-                        self.opts.refuse_per_cell,
-                    )
-                }) {
+            match resolve_observed(self, &name, &no_extents).and_then(|expr| {
+                eval_observed(
+                    &name,
+                    &expr,
+                    &self.scope(&no_extents),
+                    self.fill_shape(&name).as_deref(),
+                    &self.scalar_shape(&name),
+                    self.opts.refuse_per_cell,
+                )
+            }) {
                 Ok(Evaluated::Refused(why)) => {
                     self.record(PipelineRule {
                         name,
@@ -2470,6 +2482,9 @@ impl<'o> BuildState<'o> {
                     }
                     self.arrays.insert(name.clone(), a.clone());
                     self.fields.insert(name, a);
+                }
+                Err(e @ SimulateError::Compile(CompileError::Float32Unsupported { .. })) => {
+                    return Err(e);
                 }
                 Err(e) => {
                     // Tolerant (mirrors Python's skip_unresolved=True): the
@@ -2660,8 +2675,8 @@ impl<'o> BuildState<'o> {
                 "  [prepare] gated fetch {key} -> {target} {:?}",
                 arr.shape()
             ));
-            self.arrays
-                .insert(target.clone(), round_external(&target, arr));
+            let rounded = round_external(&self.scoped_name(&target), arr)?;
+            self.arrays.insert(target.clone(), rounded);
             self.const_scope.add_fixed_name(target);
         }
         self.bind_const_boundaries();
@@ -2809,7 +2824,7 @@ impl<'o> BuildState<'o> {
             let t = std::time::Instant::now();
             // Resolved once, for the row-dedup attempt and the evaluation as
             // written alike.
-            let expr = resolve_observed(name, &self.defs[name], &self.index_sets, &self.extents)?;
+            let expr = resolve_observed(self, name, &self.extents)?;
             // A rule that reads its driving row only through key columns is
             // evaluated once per distinct key signature (crate::row_dedup).
             if let Some((a, route)) = self.eval_observed_dedup(name, &expr)? {
@@ -3003,6 +3018,7 @@ pub(crate) fn run_build_pipeline(
     doc: &JsonValue,
     t0: f64,
     opts: &mut crate::problem::ProblemOptions,
+    precision_inferred: bool,
 ) -> Result<PreparedBuild, crate::simulate::SimulateError> {
     let const_arrays = std::mem::take(&mut opts.const_arrays);
     // The CONST providers, in key order, when the caller asked for this
@@ -3044,6 +3060,7 @@ pub(crate) fn run_build_pipeline(
         problem: opts,
         t0,
         refuse_per_cell: opts.compiler.unwrap_or_default().is_strict(),
+        precision_inferred,
     };
     let prepared = run_prepare(doc, const_arrays, providers, &mut timed, &ctx);
     opts.providers.extend(timed);
@@ -3653,6 +3670,7 @@ mod whole_document_tests {
             problem: &problem,
             t0: 0.0,
             refuse_per_cell: false,
+            precision_inferred: false,
         };
         run_prepare(d, HashMap::new(), Vec::new(), &mut Vec::new(), &opts).unwrap()
     }

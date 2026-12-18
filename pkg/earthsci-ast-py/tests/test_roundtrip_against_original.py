@@ -16,10 +16,9 @@ This module closes that hole with the comparison the others cannot make.
 Two tests, deliberately different in shape:
 
 ``test_save_load_reproduces_the_original``
-    Full equality against the source document, for every fixture free of a
-    load-time transform the spec REQUIRES. The transforming fixtures are NAMED
-    with their reason (never glob-matched), so a new drop cannot hide by
-    resembling one of them.
+    Full equality against the source document or its expected resolved form.
+    Other transforming fixtures are NAMED with their reason (never
+    glob-matched), so a new drop cannot hide by resembling one of them.
 
 ``test_no_fixture_loses_a_restored_field``
     Runs over ALL 94 fixtures, including the transforming ones, and asserts only
@@ -35,7 +34,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from conftest import VALID_DIR
+from conftest import VALID_DIR, load_fixture
 
 import earthsci_ast as ea
 from earthsci_ast.parse import rewrite_old_spellings
@@ -286,28 +285,30 @@ def _dropped_keys(original: Any, reemitted: Any, path: str = "") -> Iterator[tup
 
 @pytest.mark.parametrize("fixture", _corpus(), ids=_rel)
 def test_save_load_reproduces_the_original(fixture: Path) -> None:
-    """``save(load(F))`` equals ``F`` — unless F is a NAMED transforming fixture,
-    in which case it must still differ (a stale exclusion is a failure too).
+    """Compare emitted JSON with the expected document in current ESM spellings.
 
-    F is compared as a load reads it: the esm-2.3 spellings a fixture may write
-    (``expression_templates``, ``apply_expression_template``, a spatial ``D``)
-    are read as the esm-2.4.0 ones (esm-spec §9.6.12, §4.2), which save
-    writes. That renaming is the whole of the transform; anything else that
-    differs is still a drop."""
-    original = json.loads(fixture.read_text(encoding="utf-8"))
-    rewrite_old_spellings(original)
+    Fixtures listed in TRANSFORMING_FIXTURES must still differ from their
+    source, so a stale entry also fails the test.
+    """
+    name = _rel(fixture)
+    expected = load_fixture(fixture)
+    if name == "mount_binds_open_metaparameter.esm":
+        # Loading consumes the ref and edge bindings and inlines the model (esm-spec §4.7).
+        subsystems = expected["models"]["Root"]["subsystems"]
+        leaf = load_fixture(fixture.parent / subsystems["C"]["ref"])
+        subsystems["C"] = leaf["models"]["M"]
+    rewrite_old_spellings(expected)
     reemitted = _reemit(fixture)
-    reason = TRANSFORMING_FIXTURES.get(_rel(fixture))
+    reason = TRANSFORMING_FIXTURES.get(name)
 
     if reason is None:
-        assert reemitted == original, (
-            f"{_rel(fixture)}: re-emit differs from the source document. Either a "
-            f"field is being dropped/invented, or a NEW spec-required load-time "
-            f"transform needs an entry in TRANSFORMING_FIXTURES stating what it is."
+        assert reemitted == expected, (
+            f"{name}: re-emit differs from the expected document. Check for fields "
+            "being dropped or invented, or for a spec-required load-time transform."
         )
     else:
-        assert reemitted != original, (
-            f"{_rel(fixture)} now round-trips exactly, but is excluded as: {reason}. "
+        assert reemitted != expected, (
+            f"{name} now round-trips exactly, but is excluded as: {reason}. "
             f"Remove its TRANSFORMING_FIXTURES entry."
         )
 

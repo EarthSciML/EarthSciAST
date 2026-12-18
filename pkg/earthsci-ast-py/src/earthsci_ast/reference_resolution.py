@@ -37,6 +37,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from .error_handling import ErrorCode
 from .errors import EarthSciAstError
 from .esm_types import AGGREGATE_OPS
 
@@ -57,8 +58,10 @@ __all__ = [
 E_REF_UNDECLARED_INDEX_SET = "E_REF_UNDECLARED_INDEX_SET"
 #: a ``kind:"derived"`` index set's ``from_faq`` names no node id in the document.
 E_REF_UNKNOWN_FAQ_NODE = "E_REF_UNKNOWN_FAQ_NODE"
-#: two expression nodes in the same document share an explicit ``id``.
-E_REF_DUPLICATE_NODE_ID = "E_REF_DUPLICATE_NODE_ID"
+#: two expression nodes in the same document share an explicit ``id``: the
+#: public §7.1 code ``duplicate_node_id`` (esm-spec §4.7), which ``validate()``
+#: also reports at every node carrying the id.
+DUPLICATE_NODE_ID = ErrorCode.DUPLICATE_NODE_ID.value
 #: a ``join.on`` factor reference names nothing in the node's scope.
 E_REF_UNRESOLVED_JOIN_FACTOR = "E_REF_UNRESOLVED_JOIN_FACTOR"
 #: a directed cycle exists among the reference edges.
@@ -68,9 +71,9 @@ E_REF_CYCLE = "E_REF_CYCLE"
 class ReferenceResolutionError(EarthSciAstError):
     """A reference could not be resolved, or the reference graph has a cycle.
 
-    Carries a stable ``code`` (one of the ``E_REF_*`` constants) so callers and
-    the cross-binding conformance suite can assert on the failure mode, and a
-    human-readable ``message``. For a cycle, ``cycle`` holds the offending path.
+    Carries a stable ``code`` (``duplicate_node_id`` or one of the ``E_REF_*``
+    constants) so callers and the cross-binding conformance suite can assert on
+    the failure mode, and a human-readable ``message``. For a cycle, ``cycle`` holds the offending path.
     """
 
     def __init__(self, code: str, message: str, cycle: list[str] | None = None):
@@ -296,6 +299,50 @@ def _walk_id_bearing_nodes(value, path: str, out: list[tuple[dict, str]]) -> Non
             _walk_id_bearing_nodes(v, f"{path}/{i}", out)
 
 
+def _document_id_nodes(document: dict):
+    """Yield ``(id, path, node, model_name)`` for every expression node that
+    carries an explicit ``id``, over every model's :data:`_WALK_ROOTS`.
+    ``path`` is the node's document path without the leading ``/``
+    (``models/A/equations/0/rhs``)."""
+    from .structural_checks import _pointer_token
+
+    models = document.get("models") or {}
+    if not isinstance(models, dict):
+        return
+
+    def walk_model(model, prefix, model_name):
+        if not isinstance(model, dict):
+            return
+        for root in _WALK_ROOTS:
+            found: list[tuple[dict, str]] = []
+            _walk_id_bearing_nodes(model.get(root), root, found)
+            for node, path in found:
+                nid = node.get("id")
+                if isinstance(nid, str) and nid:
+                    yield nid, f"{prefix}/{path}", node, model_name
+        subsystems = model.get("subsystems")
+        if isinstance(subsystems, dict):
+            for name, sub in subsystems.items():
+                yield from walk_model(
+                    sub, f"{prefix}/subsystems/{_pointer_token(name)}", model_name
+                )
+
+    for model_name, model in models.items():
+        yield from walk_model(model, f"models/{_pointer_token(model_name)}", model_name)
+
+
+def duplicate_node_ids(document: dict) -> dict[str, list[str]]:
+    """Every expression-node ``id`` carried by more than one node of
+    ``document``, mapped to the document paths of ALL its nodes in walk order
+    (esm-spec §4.7). The walk is the one :func:`resolve_references` collects ids
+    with, so ``validate()`` and the reference graph agree on what is a
+    duplicate."""
+    paths: dict[str, list[str]] = {}
+    for nid, path, _node, _model in _document_id_nodes(document):
+        paths.setdefault(nid, []).append(path)
+    return {nid: found for nid, found in paths.items() if len(found) > 1}
+
+
 def _collect_document_node_ids(document: dict) -> dict[str, _DocNode]:
     """Every explicit expression-node ``id`` in ``document``, keyed by id.
 
@@ -306,31 +353,18 @@ def _collect_document_node_ids(document: dict) -> dict[str, _DocNode]:
 
     Because ids from different models share one namespace, uniqueness is a
     **document**-wide requirement: a duplicate ``id`` anywhere in the document
-    is ``E_REF_DUPLICATE_NODE_ID``.
+    is ``duplicate_node_id`` (esm-spec §4.7).
     """
     nodes: dict[str, _DocNode] = {}
-    models = document.get("models") or {}
-    if not isinstance(models, dict):
-        return nodes
-    for model_name, model in models.items():
-        if not isinstance(model, dict):
-            continue
-        for root in _WALK_ROOTS:
-            found: list[tuple[dict, str]] = []
-            _walk_id_bearing_nodes(model.get(root), root, found)
-            for node, path in found:
-                nid = node.get("id")
-                if not isinstance(nid, str) or not nid:
-                    continue
-                qualified = f"models/{model_name}/{path}"
-                first = nodes.get(nid)
-                if first is not None:
-                    raise ReferenceResolutionError(
-                        E_REF_DUPLICATE_NODE_ID,
-                        f"duplicate expression-node id '{nid}' in document "
-                        f"(at {qualified} and {first.path})",
-                    )
-                nodes[nid] = _DocNode(addr=nid, path=qualified, op=node.get("op"), model=model_name)
+    for nid, qualified, node, model_name in _document_id_nodes(document):
+        first = nodes.get(nid)
+        if first is not None:
+            raise ReferenceResolutionError(
+                DUPLICATE_NODE_ID,
+                f"duplicate expression-node id '{nid}' in document "
+                f"(at {qualified} and {first.path})",
+            )
+        nodes[nid] = _DocNode(addr=nid, path=qualified, op=node.get("op"), model=model_name)
     return nodes
 
 
@@ -388,17 +422,14 @@ def _build_reference_graph(
             ReferenceVertex(key=_index_set_key(name), kind=VertexKind.INDEX_SET, name=name)
         )
 
-    # The model's declared variable registry. A `join` `on` key column may name
-    # a declared component-local variable — a value-invention bin buffer written
-    # by an earlier equation — which is one of the three binder classes
-    # esm-spec §4.9.5 makes an `on` column polymorphic over. See
-    # `join_binder_class` below.
-    model_variables = model.get("variables")
-    variables: dict = model_variables if isinstance(model_variables, dict) else {}
-
-    # Pass 2 — walk every expression node; assign a stable address, register
-    # aggregate / id-bearing nodes, and add the within-node reference edges
-    # (ranges[*].from, join.on). Also build id -> node for from_faq.
+    # Pass 2 — walk every expression node of the model and of its inline
+    # subsystems (the places `_collect_document_node_ids` searches for a
+    # `from_faq` producer); assign a stable address, register aggregate /
+    # id-bearing nodes, and add the within-node reference edges
+    # (ranges[*].from, join.on). Also build id -> node for from_faq. A node's
+    # outgoing edges must be in the graph wherever pass 3 can point a derived
+    # index set at it, or a producer that ranges over its own derived set
+    # would escape cycle detection.
     local_nodes: dict[str, _DocNode] = {}
 
     def register_node(node: dict, path: str) -> str | None:
@@ -415,7 +446,7 @@ def _build_reference_graph(
         if nid is not None:
             if nid in local_nodes:
                 raise ReferenceResolutionError(
-                    E_REF_DUPLICATE_NODE_ID,
+                    DUPLICATE_NODE_ID,
                     f"duplicate expression-node id '{nid}' in model "
                     f"'{model_name}' (at {path} and {local_nodes[nid].path})",
                 )
@@ -425,7 +456,7 @@ def _build_reference_graph(
         )
         return key
 
-    def join_binder_class(node: dict, name: object) -> str | None:
+    def join_binder_class(node: dict, name: object, variables: dict) -> str | None:
         """Which binder class a ``join`` name resolves to, or ``None``.
 
         An ``on`` key column is POLYMORPHIC (esm-spec §4.9.5): it may name a
@@ -463,7 +494,8 @@ def _build_reference_graph(
         for a in node.get("args") or []:
             if a == name:
                 return "arg"
-        # 3. the model's variable registry — where a bin buffer lives
+        # 3. the enclosing component's variable registry — where a bin buffer
+        #    lives
         if name in variables:
             return "variable"
         # 4. the document-scoped index-set registry
@@ -471,8 +503,8 @@ def _build_reference_graph(
             return "index_set"
         return None
 
-    def check_join_name(node: dict, name: object, key: str, path: str) -> None:
-        if join_binder_class(node, name) is None:
+    def check_join_name(node: dict, name: object, variables: dict, key: str, path: str) -> None:
+        if join_binder_class(node, name, variables) is None:
             raise ReferenceResolutionError(
                 E_REF_UNRESOLVED_JOIN_FACTOR,
                 f"join factor '{name if isinstance(name, str) else ''}' of node {key} "
@@ -481,7 +513,7 @@ def _build_reference_graph(
                 f"(model '{model_name}', at {path})",
             )
 
-    def process_node_refs(node: dict, key: str, path: str) -> None:
+    def process_node_refs(node: dict, variables: dict, key: str, path: str) -> None:
         # ranges[*].from -> index set
         ranges = node.get("ranges")
         if isinstance(ranges, dict):
@@ -506,7 +538,7 @@ def _build_reference_graph(
                     if not isinstance(pair, (list, tuple)) or not pair:
                         continue
                     ref = pair[0]
-                    check_join_name(node, ref, key, path)
+                    check_join_name(node, ref, variables, key, path)
                     # BOTH key columns are references (esm-spec §4.9.5). Only the
                     # LEFT one carries the graph edge: the JOIN_FACTOR edge kind
                     # records the node's own key-column dependency, and the right
@@ -521,7 +553,7 @@ def _build_reference_graph(
                     # (tests/invalid/faq/join_on_key_not_string.esm pins it
                     # there) and is not re-diagnosed as a reference error.
                     if len(pair) > 1 and isinstance(pair[1], str):
-                        check_join_name(node, pair[1], key, path)
+                        check_join_name(node, pair[1], variables, key, path)
                     graph._ensure_vertex(
                         ReferenceVertex(key=_factor_key(ref), kind=VertexKind.FACTOR, name=ref)
                     )
@@ -529,25 +561,33 @@ def _build_reference_graph(
 
     # Two-step walk: register all nodes first (so every id is known before any
     # reference is resolved), then resolve within-node refs.
-    pending: list[tuple[dict, str, str]] = []  # (node, key, path)
+    pending: list[tuple[dict, dict, str, str]] = []  # (node, variables, key, path)
 
-    def walk(value, path: str) -> None:
-        if isinstance(value, dict):
-            if _is_node(value):
-                key = register_node(value, path)
+    def walk_component(component: dict, prefix: str) -> None:
+        # Each component's declared variable registry scopes its own `join`
+        # `on` key columns: a column may name a component-local variable — a
+        # value-invention bin buffer written by an earlier equation — one of
+        # the three binder classes esm-spec §4.9.5 makes an `on` column
+        # polymorphic over. See `join_binder_class`.
+        declared = component.get("variables")
+        variables: dict = declared if isinstance(declared, dict) else {}
+        for root_key in _WALK_ROOTS:
+            found: list[tuple[dict, str]] = []
+            _walk_id_bearing_nodes(component.get(root_key), f"{prefix}{root_key}", found)
+            for node, path in found:
+                key = register_node(node, path)
                 if key is not None:
-                    pending.append((value, key, path))
-            for k, v in value.items():
-                walk(v, f"{path}/{k}")
-        elif isinstance(value, list):
-            for i, v in enumerate(value):
-                walk(v, f"{path}/{i}")
+                    pending.append((node, variables, key, path))
+        subsystems = component.get("subsystems")
+        if isinstance(subsystems, dict):
+            for name, sub in subsystems.items():
+                if isinstance(sub, dict):
+                    walk_component(sub, f"{prefix}subsystems/{name}/")
 
-    for root_key in _WALK_ROOTS:
-        walk(model.get(root_key), root_key)
+    walk_component(model, "")
 
-    for node, key, path in pending:
-        process_node_refs(node, key, path)
+    for node, variables, key, path in pending:
+        process_node_refs(node, variables, key, path)
 
     # Pass 3 — derived index sets resolve their from_faq to a node by id, at
     # DOCUMENT scope (esm-spec.md §9.7.5): the producing node may live in any

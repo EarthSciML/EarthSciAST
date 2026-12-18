@@ -295,7 +295,7 @@ _recur_findings(file) = [e for e in ESM_R.validate_recurrence_semantics(file)]
     # ── The SHARED rejection corpus ────────────────────────────────────────
     #
     # `tests/conformance/recurrence/rejections.json` drives every binding with
-    # the same eight malformed documents. A per-binding unit test is not enough
+    # the same malformed documents. A per-binding unit test is not enough
     # for this: the candidacy-vs-verdict gate (§5.19.5) fails NOTHING in a
     # binding's own tests, which is exactly how five bindings drift apart on a
     # single `if`. The corpus pins the `(code, path)` pair and deliberately NOT
@@ -313,7 +313,7 @@ _recur_findings(file) = [e for e in ESM_R.validate_recurrence_semantics(file)]
             @test manifest.pinned.code === true
             @test manifest.pinned.path === true
             @test manifest.pinned.message === false
-            @test length(manifest.cases) == 14
+            @test length(manifest.cases) == 16
             for case in manifest.cases
                 @testset "$(case.id)" begin
                     res = validate_text(JSON3.write(case.document))

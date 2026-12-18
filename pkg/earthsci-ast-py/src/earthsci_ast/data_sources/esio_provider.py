@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from ..errors import DataSourceReaderUnresolvedError
 from ..pushdown_rewrite import parse_select_axes
 from .variables import apply_unit_conversion, parse_unit_conversion
 
@@ -1033,18 +1034,18 @@ def _document_bindings(doc: dict) -> dict[str, list[tuple[str, str, dict]]]:
     all read `Grid`'s `W`), and two models may declare the same parameter name
     against one source.
 
-    Parameters are collected across every model and nested subsystem, walked in
-    sorted order, so the constructed provider set -- and therefore the
-    diagnostics -- are deterministic.
+    Parameters are collected across models, reaction systems and their
+    subsystems. The resulting bindings are sorted by flattened name.
     """
     out: dict[str, list[tuple[str, str, dict]]] = {}
 
-    def visit(model: Any, prefix: str) -> None:
+    def visit(model: Any, prefix: str, table: str) -> None:
         if not isinstance(model, dict):
             return
-        for vname in sorted((model.get("variables") or {}).keys()):
-            vdef = (model.get("variables") or {})[vname]
-            if not isinstance(vdef, dict) or vdef.get("type") != "parameter":
+        for vname, vdef in (model.get(table) or {}).items():
+            if not isinstance(vdef, dict) or (
+                table == "variables" and vdef.get("type") != "parameter"
+            ):
                 continue
             update = vdef.get("update")
             rules = update if isinstance(update, list) else [update]
@@ -1058,12 +1059,12 @@ def _document_bindings(doc: dict) -> dict[str, list[tuple[str, str, dict]]]:
                 key = f"{prefix}.{vname}" if prefix else str(vname)
                 out.setdefault(source, []).append((key, str(vname), binding))
                 break  # the FIRST data rule of an `update` (esm-spec §5.4)
-        for sname in sorted((model.get("subsystems") or {}).keys()):
-            sub = (model.get("subsystems") or {})[sname]
-            visit(sub, f"{prefix}.{sname}" if prefix else str(sname))
+        for sname, sub in (model.get("subsystems") or {}).items():
+            visit(sub, f"{prefix}.{sname}" if prefix else str(sname), table)
 
-    for mname in sorted((doc.get("models") or {}).keys()):
-        visit((doc.get("models") or {})[mname], str(mname))
+    for section, table in (("models", "variables"), ("reaction_systems", "parameters")):
+        for mname, model in (doc.get(section) or {}).items():
+            visit(model, str(mname), table)
     for entries in out.values():
         entries.sort(key=lambda kv: kv[0])
     return out
@@ -1155,8 +1156,10 @@ def providers_from_document(
     store's metadata objects are fetched once.
 
     ``doc`` is a raw document dict or a path to one. ``loaders`` restricts to the
-    named sources (each MUST be constructible — a missing ``metadata.esio_format``
-    raises); an unrestricted sweep skips format-less sources. ``url_overrides``
+    named sources; without it, the sources some parameter reads are built. A
+    source built either way that declares no ``metadata.esio_format`` raises
+    :class:`~earthsci_ast.errors.DataSourceReaderUnresolvedError`
+    (``data_source_reader_unresolved``, esm-spec §8.1.1). ``url_overrides``
     maps a source name to a replacement URL template (e.g. a local ``file://``
     mirror of the canonical source; its mirrors are then dropped).
 
@@ -1205,8 +1208,6 @@ def providers_from_document(
     import json
     import os as _os
 
-    import earthsciio as esio
-
     from ..structural_checks import written_records_per_sample
 
     if isinstance(doc, (str, bytes)):
@@ -1215,7 +1216,6 @@ def providers_from_document(
     dss = doc.get("data_sources") if isinstance(doc, dict) else None
     if not isinstance(dss, dict):
         raise ValueError("providers_from_document: the document declares no data_sources")
-    esio.register_format_readers()
     window = _normalize_window(window)
     origin = _document_time_origin(doc)
     if origin is None:
@@ -1231,32 +1231,39 @@ def providers_from_document(
     overrides = url_overrides or {}
     bindings = _document_bindings(doc)
     out: dict[str, Any] = {}
-    # Deterministic construction (and therefore deterministic diagnostics) —
-    # the Rust peer sorts its provider list for the same reason.
+    selected = []
+    # Select readers before importing EarthSciIO, in deterministic source order.
     for lname in sorted(map(str, dss)):
         ld = dss[lname]
         if want is not None and lname not in want:
             continue
         if not isinstance(ld, dict):
             continue
+        consumers = bindings.get(lname) or []
+        # A sweep builds the sources a parameter reads; a named source is built
+        # whether or not one does. Either is refused without a reader, never
+        # skipped (esm-spec §8.1.1).
+        if want is None and not consumers:
+            continue
         md = ld.get("metadata")
-        fmt = md.get("esio_format") if isinstance(md, dict) else None
-        if fmt is None:
-            if want is None:
-                continue
-            raise ValueError(
-                f"providers_from_document: data_sources.{lname} declares no "
-                f"metadata.esio_format — cannot construct a provider for it"
-            )
+        if not (isinstance(md, dict) and md.get("esio_format")):
+            raise DataSourceReaderUnresolvedError(lname)
         url_override = None
         if lname in overrides:
             url_override = overrides[lname]
             if url_override == "":
                 raise ValueError(f'providers_from_document: url_overrides["{lname}"] is empty')
+        if consumers:
+            selected.append((lname, ld, consumers, url_override))
+
+    if not selected:
+        return out
+
+    import earthsciio as esio
+
+    esio.register_format_readers()
+    for lname, ld, consumers, url_override in selected:
         source_subs = dict((substitutions or {}).get(lname) or {})
-        consumers = bindings.get(lname) or []
-        if not consumers:
-            continue
         cache = esio.Cache(root=_os.path.join(str(cache_root), lname))
 
         # ---- the source's DECLARED decode semantics (esm-spec §8.9) --------
