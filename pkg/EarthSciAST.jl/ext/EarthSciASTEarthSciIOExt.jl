@@ -1122,6 +1122,12 @@ function _with_reader(lname::String, ld::AbstractDict)
     return merge(ld, Dict{String, Any}("metadata" => inferred))
 end
 
+function _declared_extent(ld::AbstractDict)
+    ext = get(ld, "extent", nothing)
+    mp = ext isa AbstractDict ? get(ext, "metaparameter", nothing) : nothing
+    return mp isa AbstractString ? String(mp) : nothing
+end
+
 # The ingest of source `lname`, whose reader `_with_reader` has settled.
 function _source_ingest(
         raw, lname::String, ld::AbstractDict;
@@ -1142,9 +1148,6 @@ function _source_ingest(
         )
         url_override = String(url_override)
     end
-    ext = get(ld, "extent", nothing)
-    extent_mp = ext isa AbstractDict && get(ext, "metaparameter", nothing) isa AbstractString ?
-        String(ext["metaparameter"]) : nothing
     rf = get(ld, "record_filter", nothing)
     require_finite = String[]
     if rf isa AbstractDict && get(rf, "require_finite", nothing) isa AbstractVector
@@ -1159,7 +1162,7 @@ function _source_ingest(
             String(k) => string(v) for (k, v) in get(substitutions, lname, Dict{String, String}())
         ),
         _parse_declared_select(raw, "data_sources.$lname", ld),
-        extent_mp, require_finite, time_varying,
+        _declared_extent(ld), require_finite, time_varying,
         (tv isa AbstractString && !isempty(tv)) ? String(tv) : "time"
     )
 end
@@ -1296,12 +1299,20 @@ function _source_providers!(
 
     table = nothing
     if is_table
-        # A `require_finite` column no parameter reads is still needed to
-        # compute the mask, as is a codes map that drops records for the source.
-        table_columns = skip_consumer === nothing ? columns : filter(
-            c -> haskey(rps_of, c.name) || (c.codes !== nothing && c.codes.unmapped === :drop),
-            columns
-        )
+        table_columns = columns
+        if skip_consumer !== nothing
+            table_columns = filter(
+                c -> haskey(rps_of, c.name) || (c.codes !== nothing && c.codes.unmapped === :drop),
+                columns
+            )
+            # Keep a pinned decoder when the finite filter would otherwise
+            # see raw text. A decoder already in the table takes precedence.
+            for name in src.require_finite
+                any(c -> c.file_variable == name, table_columns) && continue
+                decoder = findfirst(c -> c.file_variable == name && c.codes !== nothing, columns)
+                decoder === nothing || push!(table_columns, columns[decoder])
+            end
+        end
         file_vars = sort!(unique(vcat(String[c.file_variable for c in table_columns], src.require_finite)))
         table = RecordTable(
             src.name, _esio_provider(src, file_vars, run_window), table_columns, src.require_finite
@@ -1347,7 +1358,8 @@ function providers_from_document(
         substitutions::AbstractDict = Dict{String, Any}(),
         window = nothing,
         records_per_sample::AbstractDict = Dict{String, Int}(),
-        _skip_consumer = nothing
+        _skip_consumer = nothing,
+        _extent_providers = nothing
     )
     raw = _doc_raw(doc)
     dss = get(raw, "data_sources", nothing)
@@ -1362,6 +1374,7 @@ function providers_from_document(
     consumers = _consumers_by_source(raw)
 
     out = Dict{String, Any}()
+    pending_extents = _extent_providers === nothing ? nothing : Dict{String, Tuple{String, AbstractDict}}()
     for lname in sort!(String[String(k) for k in keys(dss)])
         want !== nothing && !(lname in want) && continue
         ld = dss[lname]
@@ -1372,9 +1385,29 @@ function providers_from_document(
         want === nothing && isempty(binds) && continue
         ld = _with_reader(lname, ld)
         isempty(binds) && continue
-        _skip_consumer !== nothing && all(b -> _skip_consumer(b.key), binds) && continue
+        if _skip_consumer !== nothing && all(b -> _skip_consumer(b.key), binds)
+            if pending_extents !== nothing
+                mp = _declared_extent(ld)
+                mp === nothing || get!(pending_extents, mp, (lname, ld))
+            end
+            continue
+        end
         src = _source_ingest(raw, lname, ld; cache_root, url_overrides, substitutions)
         _source_providers!(out, raw, src, binds, records_per_sample, origin, run_window, _skip_consumer)
+    end
+    if pending_extents !== nothing && !isempty(pending_extents)
+        # Active providers already discover their extents. Only read an
+        # all-pinned source when its extent still needs a sample.
+        for p in values(out)
+            delete!(pending_extents, p.extent_mp)
+        end
+        for (lname, ld) in values(pending_extents)
+            binds = consumers[lname]
+            src = _source_ingest(raw, lname, ld; cache_root, url_overrides, substitutions)
+            _source_providers!(
+                _extent_providers, raw, src, binds, records_per_sample, origin, run_window, !=(first(binds).key)
+            )
+        end
     end
     return out
 end

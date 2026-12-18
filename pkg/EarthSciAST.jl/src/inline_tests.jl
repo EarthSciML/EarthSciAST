@@ -1263,7 +1263,7 @@ function _prepare_tests_document(file::EsmFile)
     end
 end
 
-function _test_providers(target::EsmFile, time_span, cache_root, scoped_p, scope)
+function _test_providers(target::EsmFile, time_span, cache_root, scoped_p, scope, extent_providers)
     target.data_sources === nothing && return nothing
     cache_root === nothing && return nothing
     origin = time_origin(target)
@@ -1289,11 +1289,13 @@ function _test_providers(target::EsmFile, time_span, cache_root, scoped_p, scope
     isempty(loaders) && return nothing
     pins = _overrides_or_empty(scoped_p)
     renames = scope === nothing ? nothing : last(scope)
-    # Whole-parameter overrides take the place of data, including any sample
-    # the problem builder would read to discover a provider's extent.
+    # Whole-parameter overrides supply the values. The source may still size
+    # the grid when no active provider can discover its extent.
     skip_consumer = isempty(pins) ? nothing :
         key -> haskey(pins, renames === nothing ? key : get(renames, key, key))
-    return providers_from_document(target; cache_root, window, loaders, _skip_consumer = skip_consumer)
+    return providers_from_document(
+        target; cache_root, window, loaders, _skip_consumer = skip_consumer, _extent_providers = extent_providers
+    )
 end
 
 # A typed document has no open metaparameters. Check the discovered samples
@@ -1370,8 +1372,17 @@ function _engine_setup(
         needs_scope = !isempty(something(p, ())) || !isempty(something(u0, ()))
         scope = needs_scope ? _test_name_scope(target === e.file ? e.prep : target) : nothing
         scoped_p = _scope_to_component(p, e.mname, scope)
-        providers = _test_providers(e.file, t.time_span, e.provider_cache, scoped_p, scope)
-        if providers !== nothing && !isempty(providers) && e.input isa AbstractString
+        extent_providers = e.input isa AbstractString && !isempty(something(scoped_p, ())) ?
+            Dict{String, Any}() : nothing
+        providers = _test_providers(e.file, t.time_span, e.provider_cache, scoped_p, scope, extent_providers)
+        metaparameters = Dict{String, Int}()
+        if extent_providers !== nothing && !isempty(extent_providers)
+            metaparameters, _ = _discover_loader_extents(
+                extent_providers, _describe_providers(extent_providers), metaparameters, Float64(t.time_span.start)
+            )
+        end
+        has_data = !isempty(metaparameters) || !isempty(something(providers, ()))
+        if has_data && e.input isa AbstractString
             # Let the problem loader bind discovered extents on the original
             # source, including the raw document with per-test imports.
             input = isempty(t.expression_template_imports) ? e.input :
@@ -1411,10 +1422,10 @@ function _engine_setup(
         prob = esm_problem(
             input, (t.time_span.start, t.time_span.stop);
             p = _overrides_or_empty(scoped_p), u0 = scoped_u0,
-            compiler = e.compiler, providers, base_path = e.resolved_base, strip
+            compiler = e.compiler, providers, metaparameters, base_path = e.resolved_base, strip
         )
         # The problem's prepared file carries any provider-discovered extents.
-        eval_file = prob.build.seed === nothing || providers === nothing || isempty(providers) ?
+        eval_file = prob.build.seed === nothing || !has_data ?
             target : something(prob.build.seed.prep.file, target)
         # A document with NOTHING TO INTEGRATE is EVALUATED, not solved.
         #

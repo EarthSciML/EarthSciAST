@@ -173,6 +173,29 @@ end
         end
     end
 
+    @testset "a pinned coded column still feeds the shared finite filter" begin
+        mktempdir() do dir
+            doc = _lis_document(dir)
+            push!(doc["data_sources"]["EGU_Emis"]["record_filter"]["require_finite"], "POLID")
+            _lis_binding(doc, "Ingest.pollutant")["codes"]["unmapped"] = 0.0
+            providers = EA_LIS.providers_from_document(
+                doc; cache_root = joinpath(dir, "cache"), _skip_consumer = ==("Ingest.pollutant")
+            )
+            @test !haskey(providers, "Ingest.pollutant")
+            @test _lis_sample(providers, "Ingest.annual") == [100.0, 50.0, 7.0, 3.0]
+
+            # When another consumer decodes POLID, the pinned parameter's
+            # stricter map must not reject the otherwise valid CO record.
+            variables = doc["models"]["Ingest"]["variables"]
+            variables["pollutant_copy"] = deepcopy(variables["pollutant"])
+            _lis_binding(doc, "Ingest.pollutant")["codes"]["unmapped"] = "error"
+            providers = EA_LIS.providers_from_document(
+                doc; cache_root = joinpath(dir, "cache"), _skip_consumer = ==("Ingest.pollutant")
+            )
+            @test _lis_sample(providers, "Ingest.annual") == [100.0, 50.0, 7.0, 3.0]
+        end
+    end
+
     @testset "every parameter fed by a filtered source declares the same extent" begin
         mktempdir() do dir
             doc = _lis_document(dir)
@@ -454,6 +477,34 @@ end
         rows = run_inline_tests(input; compiler)
         @test length(rows) == 5
         @test all(r -> r.passed, rows)
+    end
+end
+
+@testset "pinning the only consumer preserves its source extent" begin
+    mktempdir() do dir
+        fixture = joinpath(
+            TESTUTILS_REPO_ROOT, "tests", "conformance", "native_model_shapes",
+            "ingest", "assert_ingested_parameter.esm"
+        )
+        doc = JSON.parsefile(fixture)
+        csv = joinpath(dir, "rows.csv")
+        write(csv, "val\n1\n4\n9\n")
+        source = doc["data_sources"]["rows_table"]
+        source["source"]["url_template"] = "file://" * csv
+        source["reader_options"] = Dict("numeric_columns" => ["val"])
+        delete!(source, "metadata")
+        test = only(doc["models"]["AssertIngestedParameter"]["tests"])
+        test["parameter_overrides"] = Dict("m_val" => 2.0)
+        test["assertions"] = [
+            Dict("variable" => "v_total", "time" => 0.0, "expected" => 6.0),
+            Dict("variable" => "m_val", "time" => 0.0, "coords" => Dict("rows" => 3), "expected" => 2.0),
+        ]
+        path = joinpath(dir, "pinned_extent.esm")
+        write(path, JSON.json(doc))
+
+        results = run_inline_tests(path)
+        @test all(r -> r.passed, results)
+        @test [r.actual for r in results] == [6.0, 2.0]
     end
 end
 
