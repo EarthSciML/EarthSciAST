@@ -2,11 +2,23 @@
 
 import sys
 import unittest
+from collections import Counter
 from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import call, patch
 
-from scalar import ROOT, Mismatch, adapter, ask, compare, run
+from scalar import (
+    ROOT,
+    AdapterRejection,
+    Mismatch,
+    adapter,
+    ask,
+    compare,
+    document,
+    node,
+    run,
+    within_steps,
+)
 
 
 class AdapterDeadline(unittest.TestCase):
@@ -77,7 +89,7 @@ class DifferentialFailures(unittest.TestCase):
         compare.assert_called_once()
 
     def test_comparison_disagreement_remains_a_hypothesis_failure(self):
-        def disagree(document, _participants, _timeout):
+        def disagree(document, *_):
             raise Mismatch(document, {"lean": "0", "python": "1"})
 
         with patch("scalar.compare", side_effect=disagree) as compare:
@@ -87,13 +99,79 @@ class DifferentialFailures(unittest.TestCase):
         self.assertEqual(error.exception.sweep_kind, "scalar")
 
     def test_later_assertion_disagreement_is_reported(self):
-        fixture = {"models": {"Probe": {"tests": [{"id": "probe", "assertions": [{}, {}]}]}}}
+        assertions = [{"variable": "first"}, {"variable": "second"}]
+        test = {"id": "probe", "assertions": assertions}
+        fixture = {"models": {"Probe": {"equations": [], "tests": [test]}}}
         adjacent = (0x3FF0000000000000, 0x3FF0000000000001)
         for lean, binding in ((0, 2**63), adjacent):
             with self.subTest(lean=lean, binding=binding):
                 with patch("scalar.ask", side_effect=[(0, lean), (0, binding)]):
                     with self.assertRaisesRegex(Mismatch, "assertion=probe/2"):
                         compare(fixture, {"lean": object(), "python": object()}, 1)
+
+
+ONE = 0x3FF0000000000000
+
+
+class ElementaryFunctions(unittest.TestCase):
+    fixture = document(node("-", node("exp", "a"), "b"), (1.0, 2.0, 3.0))
+    participants = {"lean": object(), "python": object()}
+
+    def test_each_application_defines_a_variable(self):
+        equations = self.fixture["models"]["Probe"]["equations"]
+        self.assertEqual(
+            equations,
+            [
+                {"lhs": "lib_1", "rhs": node("exp", "a")},
+                {"lhs": "result", "rhs": node("-", "lib_1", "b")},
+            ],
+        )
+
+    def test_steps_in_binary64_order(self):
+        largest = 0x7FEFFFFFFFFFFFFF
+        self.assertTrue(within_steps(ONE, ONE - 1, 1))
+        self.assertFalse(within_steps(ONE, ONE + 2, 1))
+        self.assertTrue(within_steps(1, 2**63 | 1, 2))
+        self.assertTrue(within_steps(largest, 0x7FF0000000000000, 1))
+        self.assertTrue(within_steps(0, 2**63, 1))
+        self.assertFalse(within_steps(0, 2**63, 0))
+        self.assertFalse(within_steps(0x7FF8000000000000, ONE, 1))
+
+    def test_exact_operations_use_the_participant_function_results(self):
+        # Lean re-evaluates `result` from Python's `exp` value. The pinned
+        # reference is exact, so a further step in `result` is a disagreement.
+        lean, python, pinned = (ONE, 7), (ONE + 1, 9), (ONE, 9)
+        with patch("scalar.ask", side_effect=[lean, python, pinned]) as ask:
+            compare(self.fixture, self.participants, 1)
+        request = ask.call_args.args[1]
+        rhs = request["document"]["models"]["Probe"]["equations"][1]["rhs"]
+        self.assertEqual(rhs, node("-", 1.0000000000000002, "b"))
+        with patch("scalar.ask", side_effect=[lean, (ONE + 1, 10), pinned]):
+            with self.assertRaisesRegex(Mismatch, "assertion=probe/2"):
+                compare(self.fixture, self.participants, 1)
+
+    def test_function_results_beyond_the_bound_disagree(self):
+        lean = (ONE, 7)
+        with patch("scalar.ask", side_effect=[lean, (ONE + 2, 7), lean]):
+            with self.assertRaisesRegex(Mismatch, "assertion=probe/1"):
+                compare(self.fixture, self.participants, 1)
+
+    def test_errors_are_declined_only_beside_a_nonfinite_function_result(self):
+        infinity = 0x7FF0000000000000
+        refusal = AdapterRejection("0.0 cannot be raised to a negative power")
+        stats = Counter()
+        with patch("scalar.ask", side_effect=[(infinity, infinity), refusal]):
+            compare(self.fixture, self.participants, 1, stats)
+        self.assertEqual(stats, {"python declined": 1})
+        with patch("scalar.ask", side_effect=[(ONE, 7), refusal]):
+            with self.assertRaisesRegex(Mismatch, "python=error"):
+                compare(self.fixture, self.participants, 1)
+
+    def test_unhoisted_functions_are_refused(self):
+        fixture = document("a", (1.0, 2.0, 3.0))
+        fixture["models"]["Probe"]["equations"][0]["rhs"] = node("+", node("sin", "a"), 1)
+        with self.assertRaisesRegex(ValueError, "own variable"):
+            compare(fixture, self.participants, 1)
 
 
 if __name__ == "__main__":

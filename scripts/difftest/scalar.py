@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from hypothesis import given, seed, settings, strategies as st
-from shaped_cases import KINDS, fixture as shaped_fixture
+from shaped_cases import KINDS, fixture as shaped_fixture, input_values as array_inputs
 
 ROOT = Path(__file__).resolve().parents[2]
 MODEL = "Probe"
@@ -42,11 +42,26 @@ EDGES = (
 VALUES = st.one_of(
     st.sampled_from(EDGES),
     st.integers(-32, 32).map(float),
+    # Arguments for which the elementary functions are finite and inexact.
+    st.floats(-40.0, 40.0).map(lambda value: 0.0 if value == 0.0 else value),
     st.floats(allow_nan=False, allow_infinity=False, width=64).map(
         lambda value: 0.0 if value == 0.0 else value
     ),
 )
 COMPARISONS = ("<", "<=", ">", ">=", "==", "!=")
+# PROVISIONAL, formal/QUESTIONS.md Q-118. The spec says only that results of
+# the elementary functions other than `sqrt` "may differ in the last ulp"
+# between bindings (CONFORMANCE_SPEC.md §5.5.8, §5.7.7, §5.18.1). Read as
+# faithful rounding (each binding's result is one of the two doubles around
+# the real value), two bindings differ by at most one step in binary64 order.
+LIBM_STEPS = 1
+# The elementary functions the Lean model evaluates through the platform math
+# library (`Elem Float` in formal/Esm/Expr/Core.lean), with the number of
+# binary64 steps by which two bindings' results may differ. `sqrt` is
+# correctly rounded. Each application gets its own variable (`hoist`).
+LIBM_UNARY = ("exp", "log", "log10", "sin", "cos", "tan")
+FUNCTIONS = {"sqrt": 0} | dict.fromkeys((*LIBM_UNARY, "^", "pow", "atan2"), LIBM_STEPS)
+EXPONENTS = st.sampled_from((-3, -2, -1, 0.5, 2, 3, 4))
 
 
 def node(op: str, *args: Any) -> dict:
@@ -56,7 +71,12 @@ def node(op: str, *args: Any) -> dict:
 def extend(terms: st.SearchStrategy) -> st.SearchStrategy:
     conditions = st.builds(node, st.sampled_from(COMPARISONS), terms, terms)
     return st.one_of(
+        # `sign` waits for formal/QUESTIONS.md Q-120 (negative zero and NaN).
         st.builds(node, st.sampled_from(("-", "abs", "floor", "ceil")), terms),
+        st.builds(node, st.sampled_from(("sqrt", *LIBM_UNARY)), terms),
+        st.builds(node, st.sampled_from(("sqrt", *LIBM_UNARY)), terms),
+        st.builds(node, st.sampled_from(("atan2", "^")), terms, terms),
+        st.builds(node, st.just("^"), terms, EXPONENTS),
         st.builds(node, st.sampled_from(("-", "/")), terms, terms),
         st.tuples(
             st.sampled_from(("+", "*", "min", "max")), st.lists(terms, min_size=2, max_size=5)
@@ -68,8 +88,22 @@ def extend(terms: st.SearchStrategy) -> st.SearchStrategy:
     )
 
 
+def hoist(expr: Any, definitions: list[tuple[str, dict]]) -> Any:
+    """Give each application of `FUNCTIONS` its own variable."""
+    if not isinstance(expr, dict):
+        return expr
+    expr = expr | {"args": [hoist(arg, definitions) for arg in expr["args"]]}
+    if expr["op"] not in FUNCTIONS:
+        return expr
+    name = f"lib_{len(definitions) + 1}"
+    definitions.append((name, expr))
+    return name
+
+
 def document(expr: Any, values: tuple[float, ...]) -> dict:
-    referenced = {term for term in walk(expr) if isinstance(term, str)}
+    definitions: list[tuple[str, Any]] = []
+    definitions.append(("result", hoist(expr, definitions)))
+    referenced = {term for _, rhs in definitions for term in walk(rhs) if isinstance(term, str)}
     return {
         "esm": "2.4.0",
         "metadata": {"name": "ScalarProbe", "description": "Generated scalar differential fixture"},
@@ -86,14 +120,19 @@ def document(expr: Any, values: tuple[float, ...]) -> dict:
                         for name, value in input_values(values)
                         if name in referenced
                     },
-                    "result": {"type": "unknown", "units": "1", "description": "Scalar result"},
+                    **{
+                        name: {"type": "unknown", "units": "1", "description": name}
+                        for name, _ in definitions
+                    },
                 },
-                "equations": [{"lhs": "result", "rhs": expr}],
+                "equations": [{"lhs": name, "rhs": rhs} for name, rhs in definitions],
                 "tests": [
                     {
                         "id": REQUEST["test_id"],
                         "time_span": {"start": 0, "end": 1},
-                        "assertions": [{"variable": "result", "time": 0, "expected": 0}],
+                        "assertions": [
+                            {"variable": name, "time": 0, "expected": 0} for name, _ in definitions
+                        ],
                     }
                 ],
             }
@@ -193,6 +232,85 @@ def agree(reference: int, result: int) -> bool:
     )
 
 
+def ordinal(bits: int) -> int:
+    """Position in the binary64 order, with both zeros at 0."""
+    return bits if bits < 2**63 else -(bits - 2**63)
+
+
+def within_steps(reference: int, result: int, steps: int) -> bool:
+    # Equal bits and two NaNs agree, and a NaN against a number never does.
+    # Otherwise count the steps between the two results, with the largest
+    # double one step from infinity.
+    if agree(reference, result):
+        return True
+    x, y = bits_to_float(reference), bits_to_float(result)
+    if math.isnan(x) or math.isnan(y):
+        return False
+    if x == 0.0 and y == 0.0:
+        # PROVISIONAL, formal/QUESTIONS.md Q-119: Julia's `(-0)^2147483647`
+        # is +0 where C's `pow` gives -0. The spec does not say which signed
+        # zero these functions return, so only a correctly rounded one must
+        # match.
+        return steps > 0
+    return abs(ordinal(reference) - ordinal(result)) <= steps
+
+
+def literal(bits: int) -> Any:
+    """An expression whose value is exactly these binary64 bits."""
+    value = bits_to_float(bits)
+    if math.isnan(value):
+        return node("/", 0, 0)
+    if math.isinf(value):
+        return node("/", 1 if value > 0 else -1, 0)
+    if value == 0.0:
+        return node("-", 0) if math.copysign(1.0, value) < 0 else 0
+    return value
+
+
+def substitute(expr: Any, values: dict[str, Any]) -> Any:
+    if isinstance(expr, str):
+        return values.get(expr, expr)
+    if isinstance(expr, dict):
+        return {key: substitute(arg, values) for key, arg in expr.items()}
+    if isinstance(expr, list):
+        return [substitute(arg, values) for arg in expr]
+    return expr
+
+
+def function_variables(fixture: dict) -> dict[str, int]:
+    """Variables defined by one of `FUNCTIONS`, with the steps they may differ by.
+
+    The comparison is sound only when each application has its own variable
+    and its operands are computed exactly, so any other placement is refused.
+    """
+    steps = {}
+    for equation in fixture["models"][MODEL]["equations"]:
+        rhs = equation["rhs"]
+        top = rhs.get("op") if isinstance(rhs, dict) else None
+        if top in FUNCTIONS:
+            steps[equation["lhs"]] = FUNCTIONS[top]
+        for term in walk(rhs["args"] if top in FUNCTIONS else rhs):
+            if isinstance(term, dict) and FUNCTIONS.keys() & {term.get("op"), term.get("fn")}:
+                raise ValueError(
+                    f"{equation['lhs']}: an elementary function must define its own variable"
+                )
+    return steps
+
+
+def pinned(fixture: dict, values: dict[str, int]) -> dict:
+    """The fixture with each elementary-function variable read as `values`.
+
+    Each such variable keeps its own equation, so Lean evaluates the function
+    at the participant's operands.
+    """
+    literals = {name: literal(bits) for name, bits in values.items()}
+    model = fixture["models"][MODEL]
+    equations = [
+        equation | {"rhs": substitute(equation["rhs"], literals)} for equation in model["equations"]
+    ]
+    return fixture | {"models": {MODEL: model | {"equations": equations}}}
+
+
 def walk(expr: Any) -> Iterator[Any]:
     yield expr
     if isinstance(expr, dict):
@@ -225,15 +343,30 @@ class Mismatch(Exception):
 
 
 def compare(
-    fixture: dict, participants: dict[str, subprocess.Popen], timeout: float
+    fixture: dict,
+    participants: dict[str, subprocess.Popen],
+    timeout: float,
+    stats: Counter[str] | None = None,
 ) -> tuple[float, ...]:
-    requests = [
-        {"test_id": test["id"], "assertion_idx": index}
+    """Compare every participant with Lean and return Lean's values.
+
+    Exact operations agree bit for bit. Where a participant's result of an
+    elementary function differs from Lean's, Lean re-evaluates the document
+    with that participant's function results as inputs. Each function result
+    must then lie within its `FUNCTIONS` steps of Lean's value of the function
+    at the participant's operands, and every other value must agree bit for
+    bit. `stats` counts those re-evaluations and the declined documents.
+    """
+    stats = Counter() if stats is None else stats
+    functions = function_variables(fixture)
+    assertions = [
+        (test["id"], index, assertion["variable"])
         for test in fixture["models"][MODEL]["tests"]
-        for index in range(1, len(test["assertions"]) + 1)
+        for index, assertion in enumerate(test["assertions"], 1)
     ]
-    if not requests:
+    if not assertions:
         raise ValueError("differential fixture requires at least one inline assertion")
+    requests = [{"test_id": test_id, "assertion_idx": index} for test_id, index, _ in assertions]
     request = {"document": fixture, "requests": requests}
     responses = {}
     errors = {}
@@ -242,25 +375,59 @@ def compare(
             responses[name] = ask(proc, request, timeout)
         except AdapterRejection as exc:
             errors[name] = f"error: {exc}"
-    reference = () if "lean" in errors else responses["lean"]
+    lean = () if "lean" in errors else responses["lean"]
+    steps = [functions.get(variable) for _, _, variable in assertions]
+    if any(n is not None and not math.isfinite(bits_to_float(b)) for n, b in zip(steps, lean)):
+        # PROVISIONAL, formal/QUESTIONS.md Q-119: a pole, an overflow or an
+        # argument outside the real domain. Python and Julia raise for some of
+        # these, and the spec does not say whether they may.
+        for name in errors.keys() - {"lean"}:
+            stats[f"{name} declined"] += 1
+            del errors[name]
+
+    def matches(name: str, index: int) -> bool:
+        reference, value = references.get(name, lean)[index], responses[name][index]
+        if steps[index] is None:
+            return agree(reference, value)
+        return within_steps(reference, value, steps[index])
+
+    references = {}
+    for name, values in responses.items() if lean else ():
+        if all(n is None or agree(b, v) for n, b, v in zip(steps, lean, values, strict=True)):
+            continue
+        inputs = {
+            variable: value
+            for (_, _, variable), value in zip(assertions, values, strict=True)
+            if variable in functions
+        }
+        try:
+            references[name] = ask(
+                participants["lean"],
+                {"document": pinned(fixture, inputs), "requests": requests},
+                timeout,
+            )
+        except AdapterRejection as exc:
+            errors[f"lean with {name} inputs"] = f"error: {exc}"
+        stats[f"{name} re-evaluated"] += 1
     difference = next(
-        (
-            index
-            for index, bits in enumerate(reference)
-            if any(not agree(bits, values[index]) for values in responses.values())
-        ),
+        (index for index in range(len(lean)) for name in responses if not matches(name, index)),
         None,
     )
     if errors or difference is not None:
         index = difference if difference is not None else 0
-        outcomes = {
-            name: f"{bits_to_float(values[index])!r} (0x{values[index]:016x})"
-            for name, values in responses.items()
+
+        def show(bits: int) -> str:
+            return f"{bits_to_float(bits)!r} (0x{bits:016x})"
+
+        outcomes = {name: show(values[index]) for name, values in responses.items()}
+        outcomes |= {
+            f"lean with {name} inputs": show(reference[index])
+            for name, reference in references.items()
+            if reference[index] != lean[index]
         }
-        selected = requests[index]
-        assertion = f"{selected['test_id']}/{selected['assertion_idx']}"
-        raise Mismatch(fixture, {"assertion": assertion} | outcomes | errors)
-    return tuple(map(bits_to_float, reference))
+        test_id, assertion_idx, _ = assertions[index]
+        raise Mismatch(fixture, {"assertion": f"{test_id}/{assertion_idx}"} | outcomes | errors)
+    return tuple(map(bits_to_float, lean))
 
 
 def run_sweep(
@@ -268,6 +435,7 @@ def run_sweep(
 ) -> None:
     op_counts: Counter[str] = Counter()
     edge_counts: Counter[str] = Counter()
+    function_stats: Counter[str] = Counter()
     cases = 0
     disagreements = 0
     shrinking = not args.observer
@@ -287,7 +455,7 @@ def run_sweep(
         if runner_error is not None:
             return
         try:
-            result = compare(fixture, participants, args.timeout)
+            result = compare(fixture, participants, args.timeout, function_stats)
         except Mismatch:
             if shrinking:
                 raise
@@ -310,6 +478,7 @@ def run_sweep(
             }
         )
         observed = [var["default"] for var in model["variables"].values() if "default" in var]
+        observed.extend(array_inputs(fixture))
         observed.extend(result)
         edge_counts.update({kind for value in observed if (kind := edge(value)) is not None})
 
@@ -343,6 +512,8 @@ def run_sweep(
         )
         print("Operators", dict(sorted(op_counts.items())), flush=True)
         print("Edges", dict(sorted(edge_counts.items())), flush=True)
+        if function_stats:
+            print("Elementary functions", dict(sorted(function_stats.items())), flush=True)
         if disagreements:
             # Replay the same seed with failures enabled so Hypothesis can
             # shrink one discrepancy after coverage for the sweep is reported.

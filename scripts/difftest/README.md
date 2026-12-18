@@ -13,27 +13,94 @@ same AST evaluator as `static-assertions`, and Python calls its public inline
 test runner using the native compiler. The optional Julia and Rust participants
 also use their native compilers. The driver compares actual results
 and ignores the inline assertion's placeholder expectation. Arithmetic,
-comparisons, logical operations, extrema and conditionals use bit comparison.
-Two NaNs agree for propagation checks, with any sign or payload.
+comparisons, logical operations, extrema, conditionals and `sqrt` use bit
+comparison. Two NaNs agree for propagation checks, with any sign or payload.
 
 The scalar generator varies tree shape, arity, and parameters. Its inputs include
-subnormals, zero, and values near integer and binary64 boundaries. Unary
+subnormals, zero, values near integer and binary64 boundaries, and moderate
+values at which the elementary functions are finite and inexact. Unary
 negation constructs negative zero from integer zero, so the result survives
 the canonical number rule that normalizes integral-valued input floats.
 Arithmetic can produce infinities and NaNs from finite inputs. The sweep
 reports operation and edge coverage. Agreement here covers
-the generated static slice. Angle conversion, libm tolerances, and validator
-diagnostics have separate test surfaces.
+the generated static slice. Angle conversion and validator diagnostics have
+separate test surfaces.
+
+## Elementary functions
+
+The generator also draws `exp`, `log`, `log10`, `sin`, `cos`, `tan`, `atan2`,
+`^` (with computed or small literal exponents) and `sqrt`, the functions the
+Lean evaluator computes with the platform math library. Only `sqrt` is
+correctly rounded. The others may differ in the last ulp between bindings
+(CONFORMANCE_SPEC.md §5.5.8, §5.7.7, §5.18.1), so they cannot be compared bit
+for bit. A bound on the final result does not work either: one step in `exp`
+feeding `exp(a) - b` can change the result by any relative amount.
+
+Each application therefore defines its own variable (`lib_1 = exp(a)`,
+`result = lib_1 - b`), and every variable is an assertion. The comparison runs
+in two parts:
+
+1. If a participant's values of these variables equal Lean's, every value must
+   equal Lean's bit for bit.
+2. Otherwise Lean evaluates the document again with that participant's values
+   substituted for each reference to a function variable. Each function variable
+   keeps its own equation, so Lean computes the function at the participant's
+   operands. The participant's function results must then be within the
+   allowed number of binary64 steps of those values. Every other variable must
+   agree bit for bit with Lean's re-evaluation.
+
+The exact operations are thus checked bit for bit on the participant's own
+function results, however badly conditioned they are. Only the function
+results get a tolerance. The driver refuses a document that places a
+function anywhere else.
+
+The allowed number of steps is `0` for `sqrt` and `LIBM_STEPS` (one) for the
+others. The spec gives no per-function accuracy for binary64, and the Lean
+model gives no number either. Its `Bin64` instance rounds the real function
+once, which is an idealisation, and the executable evaluator calls glibc. One
+step is what faithful rounding implies. If both results are one of the two
+doubles around the real value, they are at most one step apart. That bound is
+provisional until `formal/QUESTIONS.md` Q-118 is ruled. A NaN against a
+number never counts as a step. Zeros of different sign match for the
+functions other than `sqrt`, provisionally under Q-119, because Julia's
+`(-0)^2147483647` is `+0` where C's `pow` gives `-0`.
+
+The spec also does not say what these functions return at a pole, on
+overflow or outside their real domain (Q-119). Lean and Rust return the
+IEEE 754 values. Python and Julia raise for some of them, and the TypeScript
+and Go evaluators raise outside the domain of `log` and `sqrt`. Keeping every
+generated operand in its domain would remove most of the trees that exercise
+infinities and NaNs, so no such restriction is applied at generation time.
+Instead, a participant's error is accepted when Lean's value of some
+function variable is NaN or infinite. A returned value is still compared.
+The sweep reports these as `declined`, and reports `re-evaluated` for each
+document Lean evaluated again with a participant's function results.
+
+`sign` is not drawn while Q-120 asks what `sign(-0)` and `sign(NaN)` are.
 
 Pass `--shaped` to generate documents with static arrays. The shaped sweep
 allocates cases across seven families and compares every cell of the result.
-It covers filtered `faq` reductions, indirect gathers, transpose, reshape,
-concat, scalar broadcast, and overlapping `makearray` regions. Cases vary
-interval extents from one to four and use small integer inputs. Transpose is
-tested as a bare array definition, including singleton axes. The reshape and
-concat cases start at extent two and observe each transformed cell through a
-literal gather. The shaped results compare exactly in binary64, including the
-sign of zero.
+It covers filtered `faq` reductions with `+`, `*`, `min` and `max`, indirect
+gathers, transpose, reshape, concat, scalar broadcast of `+`, `-`, `*`, `min`
+and `max`, and overlapping `makearray` regions. Cases vary interval extents
+from one to four. Transpose is tested as a bare array definition, including
+singleton axes. The reshape and concat cases start at extent two and observe
+each transformed cell through a literal gather. The shaped results compare
+exactly in binary64, including the sign of zero.
+
+Array cells are small integers or edge values: NaN, both infinities, negative
+zero, the smallest subnormals and normals of both signs, and the largest
+double. JSON cannot spell the first four, so an array holding one of them is
+the `broadcast` of `/` over a numerator array and a denominator array
+(`0/0`, `±1/0`, `0/-1`). The filters (`>`, `<=`, `!=`) and reductions see these
+cells, so NaN is excluded by some filters and admitted by `!=`. Transposes,
+reshapes and concatenations carry them through. The indirect gather reads only
+the finite edge values, because Julia refuses a computed subscript into an
+array defined element-wise (`index reached _compile unresolved`), whatever its
+values. Lean, Python and Rust return the gathered cell. For the same reason a
+one-cell bare transpose reads only those values: Julia refuses a bare
+transpose of a one-cell array defined element-wise (`the result is rank 0 but
+got 2 subscripts`).
 
 Each participant stays alive for the sweep. Use `--adapter NAME=COMMAND` to
 add a participant. `--timeout` bounds each complete request and response.
@@ -78,6 +145,19 @@ The 1,200-case sweep with seed 20261026 shrank one disagreement to
 `min(+0, -0)`. The model returned positive zero and Python returned negative
 zero. The Lean model now returns negative zero for both operand orders.
 Replay `tests/differential/scalar/negative_zero_min.esm` to check those bits.
+
+The nightly-size shaped sweeps found that Python's array `min` and `max`
+returned either zero for a `-0`/`+0` tie: element-wise in `broadcast`, and as a
+`faq` reduction, which kept the first zero. Lean, Julia and Rust follow IEEE
+754-2019 `minimum` and `maximum`, which esm-spec §4.2 names and which order
+`-0` below `+0`. Python now does too. The replays are
+`tests/differential/shaped/broadcast_min_signed_zero.esm`,
+`faq_min_signed_zero.esm` and `faq_max_signed_zero.esm`.
+
+`tests/differential/scalar/tan_large_argument.esm` subtracts glibc's value
+of `tan(1e22)` from `tan(1e22)`. Julia's value is one step away, so its replay
+takes the re-evaluation path. `pow_zero_negative_exponent.esm` computes
+`0^-1`, which Python declines (Q-119).
 
 The 1×1 bare transpose in `tests/differential/shaped/bare_transpose_1x1.esm`
 preserves both axes of a one-cell const array and returns positive zero.
