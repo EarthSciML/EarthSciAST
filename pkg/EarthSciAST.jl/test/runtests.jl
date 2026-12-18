@@ -79,6 +79,7 @@ const GROUPS = [
         "subsystem_ref_test.jl",
         "mount_index_set_rename_test.jl",
         "mount_lift_over_test.jl",
+        "mount_lift_over_references_test.jl",
         "toplevel_mount_edge_pipeline_test.jl",
         "native_subsystem_walk_test.jl",
         "resolve_subsystem_refs_wrapper_test.jl",
@@ -336,7 +337,7 @@ _selected(group::Symbol) = isempty(_SELECTED) || String(group) in _SELECTED
 function _run_file(path::String)
     name = Symbol("Test_", replace(splitext(basename(path))[1], r"[^A-Za-z0-9_]" => "_"))
     m = Core.eval(Main, Expr(:module, true, name, Expr(:block)))
-    if basename(path) in ("cadence_refresh_test.jl", "concurrent_build_test.jl")
+    if basename(path) in ("cadence_refresh_test.jl", "concurrent_build_test.jl", "tree_walk_allocation_test.jl")
         Core.eval(m, :(const _BATCH_TWO_THREAD_TESTS = true))
     end
     return Base.include(m, path)

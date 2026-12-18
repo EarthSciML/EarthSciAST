@@ -89,7 +89,7 @@ unsafe fn gather_resolved(
 /// Windows of at most this many entries are counted entry by entry even
 /// when they are sorted: a branch-free scan of a short window is cheaper than
 /// the bisection's chain of dependent, unpredictable steps.
-pub(super) const COUNT_SCAN_MAX: usize = 128;
+pub(in crate::simulate_array::tape) const COUNT_SCAN_MAX: usize = 128;
 
 /// The number of entries of `win` for which `p` holds, as an `f64`.
 #[inline(always)]
