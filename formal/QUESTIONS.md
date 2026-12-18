@@ -175,6 +175,30 @@ with a pending question among its own clauses.
 - Problem: Zero annihilation preserves the type and sign of the zero. A product such as `{"op":"*","args":[0,-0.0]}` has two zero operands with different type and sign. The rule does not choose which representation to emit.
 - Ruling: Preserve the first literal zero in left-to-right order after recursively canonicalizing and flattening the operands, matching the bindings. When the zeros have different kinds or signs their permutation can change the canonical bytes.
 
+## Q-119 CONFORMANCE_SPEC.md §5.5.8, §5.7.7, §5.18.1: how far two bindings' elementary functions may differ
+- Clauses: `conf.5.7.7.cadence-agreement`
+- Phase: 2
+- Found by: seeded differential testing of `exp`, `log`, `log10`, `^`, `sin`, `cos`, `tan` and `atan2` (`scripts/difftest/`)
+- Problem: The spec says a result of these functions "may differ in the last ulp from one binding to another" (§5.5.8, §5.7.7) and, for binary32, that a platform libm "can legitimately differ from another's by one ulp" (§5.18.1). It states no per-function accuracy for binary64: not whether each binding must be faithful (within one ulp of the real value) or correctly rounded, nor whether "one ulp" bounds the difference between two bindings or each binding's distance from the real value (which allows two ulps between bindings). `^` with an integral exponent, `tan` near a pole and `sin` at a large argument are where libraries differ most. The Lean model gives no number either: at `Bin64` each function is the real function rounded once (an idealisation), and the executable `Float` instance calls the platform libm (`Elem` in `Esm/Expr/Core.lean`). The differential driver needs a bound to compare against, and the cross-binding tolerance in §5.7.7 is the §5.9 `rtol`/`atol`, which is far looser than a last-ulp statement.
+- Provisional: `scripts/difftest/scalar.py` (`LIBM_STEPS`) allows one step in binary64 order between a participant and Lean's value of the same function at the same operands, which is what faithful rounding in every binding implies. The sweeps of 2026-12-17 (Python, Julia, Rust against glibc through Lean) saw only one-step differences (for example Julia's `tan(1e22)`).
+- Pending ruling.
+
+## Q-120 esm-spec.md §4.2: poles, overflow and arguments outside the domain of `exp`, `log`, `log10`, `^`, `sqrt` and the circular functions
+- Clauses: `conf.5.7.7.cadence-agreement`
+- Phase: 2
+- Found by: seeded differential testing (`scripts/difftest/`)
+- Problem: §4.2 makes out-of-domain behaviour binding-defined for `asin`, `acos`, `atan`, the inverse hyperbolic functions and the poles of `gamma`/`loggamma`, but says nothing for the functions the evaluators share. The bindings disagree. Lean's evaluator and Rust follow IEEE 754 and C: `0^-1` is `+∞`, `(-0)^-1` is `-∞`, `10^400` is `+∞`, `log(0)` is `-∞`, `log(-1)`, `sqrt(-1)` and `sin(∞)` are NaN, and `(-∞)^0.5` is `+∞`. Python's native compiler raises for `0^y` with negative `y` ("0.0 cannot be raised to a negative power"), for an overflowing `^` ("Numerical result out of range") and for a negative base with a fractional exponent (complex result). Julia raises `DomainError` for `log`, `log10` and `sqrt` of a negative number, for `sin`, `cos` and `tan` of an infinity and for a negative base with a fractional exponent. The Lean model is not consistent with itself: at `Num` and `Bin64`, `realPow` makes `0^y` with negative `y` and every negative base with a non-integral exponent NaN, so `(-∞)^0.5` is NaN there but `+∞` in the executable `Float` evaluator. The sign of a zero result is unstated too: IEEE 754 and C give `(-0)^y = -0` for an odd integer `y > 0`, and Lean, Python and Rust return `-0` for `(-0)^2147483647`, but Julia's `^` returns `+0` (it does return `-0` for `(-0)^3`).
+- Provisional: the differential driver does not compare a document in which Lean's value of any of these functions is NaN or infinite when a participant returns an error for it; returned values are still compared. It counts such documents as "declined" in the sweep summary. It also accepts a zero of either sign from these functions (not from `sqrt`, which is correctly rounded).
+- Pending ruling: IEEE 754 values for all of them, binding-defined as for the inverse functions, or a diagnostic.
+
+## Q-121 esm-spec.md §4.2: `sign` of negative zero and of NaN
+- Clauses: `conf.5.7.7.cadence-agreement`
+- Phase: 2
+- Found by: seeded differential testing (`scripts/difftest/`)
+- Problem: §4.8.3 says `sign` is `-1`, `0` or `+1`, and §4.2 says nothing more. For `sign(-0)` Lean and Julia return `-0.0`, while Python (NumPy `sign`) and Rust return `+0.0`. For `sign(NaN)` Lean, Julia and Python return NaN and Rust returns `+0.0` (`simulate_array/scalar_ops.rs` falls through both comparisons). §4.2's "NaN propagates" sentence sits in the `min`/`max` paragraph, so whether it binds `sign` is unclear.
+- Provisional: the scalar generator does not draw `sign`.
+- Pending ruling.
+
 ## Q-24 esm-spec.md §4.2: structural d unary
 - Clauses: `spec.4.2.structural-d-unary`
 - Phase: 2
@@ -449,30 +473,6 @@ with a pending question among its own clauses.
 - Found by: inventory
 - Problem: Requiring byte-identical CONST-folded buffers across bindings is unachievable when a folded buffer passes through elementary functions, whose results §5.9.2 and §5.18.1 acknowledge differ in the last ulp between language math libraries.
 - Ruling: Ruled 2026-12-16: byte identity is required for const folds built only from integer operations, gathers and correctly rounded operations (`+ - * /`, `sqrt`, comparisons, `min`/`max`, `floor`/`ceil`); a fold through any other elementary function is compared under the §5.9 tolerance. An optional fixture puts `exp` in a const fold. DONE in the join-key rulings PR: §5.7.7(c) scopes byte identity; `tests/valid/cadence/const_exp_fold.esm` with a `tolerance` manifest entry, compared numerically by the runner and the Julia, Python and Rust cadence tests.
-
-## Q-118 CONFORMANCE_SPEC.md §5.5.8, §5.7.7, §5.18.1: how far two bindings' elementary functions may differ
-- Clauses: `conf.5.7.7.cadence-agreement`
-- Phase: 5
-- Found by: seeded differential testing of `exp`, `log`, `log10`, `^`, `sin`, `cos`, `tan` and `atan2` (`scripts/difftest/`)
-- Problem: The spec says a result of these functions "may differ in the last ulp from one binding to another" (§5.5.8, §5.7.7) and, for binary32, that a platform libm "can legitimately differ from another's by one ulp" (§5.18.1). It states no per-function accuracy for binary64: not whether each binding must be faithful (within one ulp of the real value) or correctly rounded, nor whether "one ulp" bounds the difference between two bindings or each binding's distance from the real value (which allows two ulps between bindings). `^` with an integral exponent, `tan` near a pole and `sin` at a large argument are where libraries differ most. The Lean model gives no number either: at `Bin64` each function is the real function rounded once (an idealisation), and the executable `Float` instance calls the platform libm (`Elem` in `Esm/Expr/Core.lean`). The differential driver needs a bound to compare against, and the cross-binding tolerance in §5.7.7 is the §5.9 `rtol`/`atol`, which is far looser than a last-ulp statement.
-- Provisional: `scripts/difftest/scalar.py` (`LIBM_STEPS`) allows one step in binary64 order between a participant and Lean's value of the same function at the same operands, which is what faithful rounding in every binding implies. The sweeps of 2026-12-17 (Python, Julia, Rust against glibc through Lean) saw only one-step differences (for example Julia's `tan(1e22)`).
-- Pending ruling.
-
-## Q-119 esm-spec.md §4.2: poles, overflow and arguments outside the domain of `exp`, `log`, `log10`, `^`, `sqrt` and the circular functions
-- Clauses: `conf.5.7.7.cadence-agreement`
-- Phase: 5
-- Found by: seeded differential testing (`scripts/difftest/`)
-- Problem: §4.2 makes out-of-domain behaviour binding-defined for `asin`, `acos`, `atan`, the inverse hyperbolic functions and the poles of `gamma`/`loggamma`, but says nothing for the functions the evaluators share. The bindings disagree. Lean's evaluator and Rust follow IEEE 754 and C: `0^-1` is `+∞`, `(-0)^-1` is `-∞`, `10^400` is `+∞`, `log(0)` is `-∞`, `log(-1)`, `sqrt(-1)` and `sin(∞)` are NaN, and `(-∞)^0.5` is `+∞`. Python's native compiler raises for `0^y` with negative `y` ("0.0 cannot be raised to a negative power"), for an overflowing `^` ("Numerical result out of range") and for a negative base with a fractional exponent (complex result). Julia raises `DomainError` for `log`, `log10` and `sqrt` of a negative number, for `sin`, `cos` and `tan` of an infinity and for a negative base with a fractional exponent. The Lean model is not consistent with itself: at `Num` and `Bin64`, `realPow` makes `0^y` with negative `y` and every negative base with a non-integral exponent NaN, so `(-∞)^0.5` is NaN there but `+∞` in the executable `Float` evaluator. The sign of a zero result is unstated too: IEEE 754 and C give `(-0)^y = -0` for an odd integer `y > 0`, and Lean, Python and Rust return `-0` for `(-0)^2147483647`, but Julia's `^` returns `+0` (it does return `-0` for `(-0)^3`).
-- Provisional: the differential driver does not compare a document in which Lean's value of any of these functions is NaN or infinite when a participant returns an error for it; returned values are still compared. It counts such documents as "declined" in the sweep summary. It also accepts a zero of either sign from these functions (not from `sqrt`, which is correctly rounded).
-- Pending ruling: IEEE 754 values for all of them, binding-defined as for the inverse functions, or a diagnostic.
-
-## Q-120 esm-spec.md §4.2: `sign` of negative zero and of NaN
-- Clauses: `conf.5.7.7.cadence-agreement`
-- Phase: 5
-- Found by: seeded differential testing (`scripts/difftest/`)
-- Problem: §4.8.3 says `sign` is `-1`, `0` or `+1`, and §4.2 says nothing more. For `sign(-0)` Lean and Julia return `-0.0`, while Python (NumPy `sign`) and Rust return `+0.0`. For `sign(NaN)` Lean, Julia and Python return NaN and Rust returns `+0.0` (`simulate_array/scalar_ops.rs` falls through both comparisons). §4.2's "NaN propagates" sentence sits in the `min`/`max` paragraph, so whether it binds `sign` is unclear.
-- Provisional: the scalar generator does not draw `sign`.
-- Pending ruling.
 
 ## Q-62 esm-spec.md §10.4: transform references from
 - Clauses: `spec.10.4.transform-references-from`

@@ -49,7 +49,7 @@ VALUES = st.one_of(
     ),
 )
 COMPARISONS = ("<", "<=", ">", ">=", "==", "!=")
-# PROVISIONAL, formal/QUESTIONS.md Q-118. The spec says only that results of
+# PROVISIONAL, formal/QUESTIONS.md Q-119. The spec says only that results of
 # the elementary functions other than `sqrt` "may differ in the last ulp"
 # between bindings (CONFORMANCE_SPEC.md §5.5.8, §5.7.7, §5.18.1). Read as
 # faithful rounding (each binding's result is one of the two doubles around
@@ -71,7 +71,7 @@ def node(op: str, *args: Any) -> dict:
 def extend(terms: st.SearchStrategy) -> st.SearchStrategy:
     conditions = st.builds(node, st.sampled_from(COMPARISONS), terms, terms)
     return st.one_of(
-        # `sign` waits for formal/QUESTIONS.md Q-120 (negative zero and NaN).
+        # `sign` waits for formal/QUESTIONS.md Q-121 (negative zero and NaN).
         st.builds(node, st.sampled_from(("-", "abs", "floor", "ceil")), terms),
         st.builds(node, st.sampled_from(("sqrt", *LIBM_UNARY)), terms),
         st.builds(node, st.sampled_from(("sqrt", *LIBM_UNARY)), terms),
@@ -247,7 +247,7 @@ def within_steps(reference: int, result: int, steps: int) -> bool:
     if math.isnan(x) or math.isnan(y):
         return False
     if x == 0.0 and y == 0.0:
-        # PROVISIONAL, formal/QUESTIONS.md Q-119: Julia's `(-0)^2147483647`
+        # PROVISIONAL, formal/QUESTIONS.md Q-120: Julia's `(-0)^2147483647`
         # is +0 where C's `pow` gives -0. The spec does not say which signed
         # zero these functions return, so only a correctly rounded one must
         # match.
@@ -378,7 +378,7 @@ def compare(
     lean = () if "lean" in errors else responses["lean"]
     steps = [functions.get(variable) for _, _, variable in assertions]
     if any(n is not None and not math.isfinite(bits_to_float(b)) for n, b in zip(steps, lean)):
-        # PROVISIONAL, formal/QUESTIONS.md Q-119: a pole, an overflow or an
+        # PROVISIONAL, formal/QUESTIONS.md Q-120: a pole, an overflow or an
         # argument outside the real domain. Python and Julia raise for some of
         # these, and the spec does not say whether they may.
         for name in errors.keys() - {"lean"}:

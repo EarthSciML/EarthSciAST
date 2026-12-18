@@ -60,13 +60,13 @@ model gives no number either. Its `Bin64` instance rounds the real function
 once, which is an idealisation, and the executable evaluator calls glibc. One
 step is what faithful rounding implies. If both results are one of the two
 doubles around the real value, they are at most one step apart. That bound is
-provisional until `formal/QUESTIONS.md` Q-118 is ruled. A NaN against a
+provisional until `formal/QUESTIONS.md` Q-119 is ruled. A NaN against a
 number never counts as a step. Zeros of different sign match for the
-functions other than `sqrt`, provisionally under Q-119, because Julia's
+functions other than `sqrt`, provisionally under Q-120, because Julia's
 `(-0)^2147483647` is `+0` where C's `pow` gives `-0`.
 
 The spec also does not say what these functions return at a pole, on
-overflow or outside their real domain (Q-119). Lean and Rust return the
+overflow or outside their real domain (Q-120). Lean and Rust return the
 IEEE 754 values. Python and Julia raise for some of them, and the TypeScript
 and Go evaluators raise outside the domain of `log` and `sqrt`. Keeping every
 generated operand in its domain would remove most of the trees that exercise
@@ -76,7 +76,7 @@ function variable is NaN or infinite. A returned value is still compared.
 The sweep reports these as `declined`, and reports `re-evaluated` for each
 document Lean evaluated again with a participant's function results.
 
-`sign` is not drawn while Q-120 asks what `sign(-0)` and `sign(NaN)` are.
+`sign` is not drawn while Q-121 asks what `sign(-0)` and `sign(NaN)` are.
 
 Pass `--shaped` to generate documents with static arrays. The shaped sweep
 allocates cases across seven families and compares every cell of the result.
@@ -157,7 +157,7 @@ returned either zero for a `-0`/`+0` tie: element-wise in `broadcast`, and as a
 `tests/differential/scalar/tan_large_argument.esm` subtracts glibc's value
 of `tan(1e22)` from `tan(1e22)`. Julia's value is one step away, so its replay
 takes the re-evaluation path. `pow_zero_negative_exponent.esm` computes
-`0^-1`, which Python declines (Q-119).
+`0^-1`, which Python declines (Q-120).
 
 The 1×1 bare transpose in `tests/differential/shaped/bare_transpose_1x1.esm`
 preserves both axes of a one-cell const array and returns positive zero.
