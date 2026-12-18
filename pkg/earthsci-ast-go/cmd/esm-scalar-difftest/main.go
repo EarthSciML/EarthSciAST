@@ -2,10 +2,10 @@
 // differential tests (scripts/difftest/README.md).
 //
 // Go has no simulator. A static scalar observation is the value of an
-// observed unknown at the start of a run, so this adapter answers it with the
+// observed unknown at the assertion time, so this adapter answers it with the
 // binding's public scalar evaluator: it evaluates the variable's defining
-// equation (ObservedDefinition) with parameter defaults, the test's parameter
-// overrides, and the values of other observed unknowns it reads.
+// equation (ObservedDefinition) with the sample time, parameter defaults, the
+// test's parameter overrides, and the values of other observed unknowns it reads.
 //
 // Each stdin line is a JSON object with `document` and `requests`. Each
 // stdout line holds `values` in request order, as decimal strings of the
@@ -40,7 +40,7 @@ type response struct {
 	Error  string   `json:"error,omitempty"`
 }
 
-// probe holds one test's inputs and memoizes the observed values it reads.
+// probe holds one assertion's inputs and memoizes the observed values it reads.
 type probe struct {
 	model     *esm.Model
 	overrides map[string]any
@@ -112,6 +112,10 @@ func answer(line []byte) ([]string, error) {
 	if !ok {
 		return nil, fmt.Errorf("document has no %s model", modelName)
 	}
+	independent := esm.DefaultIndepVar
+	if file.Domain != nil && file.Domain.IndependentVariable != nil {
+		independent = *file.Domain.IndependentVariable
+	}
 	values := make([]string, 0, len(req.Requests))
 	for _, r := range req.Requests {
 		var test *esm.Test
@@ -127,7 +131,12 @@ func answer(line []byte) ([]string, error) {
 		if len(assertion.Coords) > 0 || assertion.Reduce != "" {
 			return nil, errors.New("shaped observations are not evaluated by the Go binding")
 		}
-		p := &probe{&model, test.ParameterOverrides, map[string]float64{}, map[string]bool{}}
+		p := &probe{
+			model:     &model,
+			overrides: test.ParameterOverrides,
+			values:    map[string]float64{independent: assertion.Time},
+			visiting:  map[string]bool{},
+		}
 		var v float64
 		if assertion.Variable != "" {
 			v, err = p.value(assertion.Variable)

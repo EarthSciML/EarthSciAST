@@ -1,9 +1,9 @@
 // JSON Lines adapter for the TypeScript binding's scalar evaluator.
 //
 // TypeScript has no simulator. A static scalar observation is the value of an
-// observed unknown at the start of a run, so this adapter evaluates the
-// variable's defining equation with `evaluateExpression`, binding parameter
-// defaults, the test's parameter overrides, and other observed unknowns it
+// observed unknown at the assertion time, so this adapter evaluates the
+// variable's defining equation with `evaluateExpression`, binding the sample
+// time, parameter defaults, the test's overrides, and other observed unknowns it
 // reads. Shaped observations are refused with an error: the driver runs this
 // participant in the scalar sweep only. Build the package with `npm run build`.
 import path from 'node:path'
@@ -18,9 +18,10 @@ const { evaluateExpression, loadDocument, observedDefinitions } = await import(
 const MODEL = 'Probe'
 const bits = new DataView(new ArrayBuffer(8))
 
-function probe(model, overrides) {
+function probe(model, overrides, independent, time) {
   const definitions = observedDefinitions(model)
   const values = new Map()
+  values.set(independent, time)
   const visiting = new Set()
   const bindings = { get: value }
 
@@ -62,8 +63,10 @@ function probe(model, overrides) {
 
 function answer(line) {
   const request = JSON.parse(line)
-  const model = loadDocument(request.document).models?.[MODEL]
+  const document = loadDocument(request.document)
+  const model = document.models?.[MODEL]
   if (model === undefined) throw new Error(`document has no ${MODEL} model`)
+  const independent = document.domain?.independent_variable ?? 't'
   return request.requests.map(({ test_id: testId, assertion_idx: index }) => {
     const test = model.tests?.find((candidate) => candidate.id === testId)
     const assertion = test?.assertions?.[index - 1]
@@ -73,7 +76,7 @@ function answer(line) {
     if (assertion.coords !== undefined || assertion.reduce !== undefined) {
       throw new Error('shaped observations are not evaluated by the TypeScript binding')
     }
-    const { value, evaluate } = probe(model, test.parameter_overrides)
+    const { value, evaluate } = probe(model, test.parameter_overrides, independent, assertion.time)
     const result =
       assertion.variable !== undefined
         ? value(assertion.variable)
