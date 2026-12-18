@@ -151,6 +151,9 @@ struct Node {
     /// sweep, jump region or fused group: its position in the program, where
     /// [`select_census`] finds what its condition held.
     select_pc: Option<u32>,
+    /// Output of a top-level elementwise instruction. Only equal-shaped
+    /// slots on both ends of a dependency preserve its element mapping.
+    elementwise_out: Option<SlotId>,
 }
 
 /// The region of a node whose value reaches no output of the call.
@@ -446,9 +449,8 @@ pub struct BranchUse {
     pub costly: [u64; 3],
     /// The share of the branch's elements whose value reached the call's
     /// outputs: their own select and every enclosing one took the operand
-    /// they lie in. Element by element where a select has the shape of the
-    /// select enclosing it, else the product of the shares. `None` when a
-    /// select on the way was not observed.
+    /// they lie in. `None` when a condition was not observed or an
+    /// elementwise dependency from the work to its selects cannot be traced.
     pub live: Option<f64>,
 }
 
@@ -482,7 +484,7 @@ impl SelectCensus {
             .sum()
     }
 
-    /// Element operations in branches of selects that were not observed.
+    /// Element operations in branches whose live share is unknown.
     pub fn unobserved(&self) -> u64 {
         self.branches
             .iter()
@@ -502,13 +504,33 @@ pub(crate) fn select_census(prog: &TapeProgram, seen: &[CondSeen]) -> SelectCens
         costly: [census.pow, census.exp, census.log],
         ..SelectCensus::default()
     };
+    // Follow the uses back from the selects. Even equal-sized arrays may have
+    // a non-elementwise dependency (a scan or a gather, for instance).
+    let mut mapped = vec![true; graph.nodes.len()];
+    for (x, nd) in graph.nodes.iter().enumerate().rev() {
+        let r = regions.region[x];
+        if r == 0 || r == DEAD {
+            continue;
+        }
+        mapped[x] = regions.needed_in_region[x]
+            && nd.elementwise_out.is_some_and(|slot| {
+                let shape = &prog.tables.slots[slot as usize].shape;
+                graph.uses[x].iter().all(|&(user, _)| {
+                    let user = user as usize;
+                    regions.region[user] == DEAD
+                        || (mapped[user]
+                            && graph.nodes[user]
+                                .elementwise_out
+                                .is_some_and(|out| prog.tables.slots[out as usize].shape == *shape))
+                })
+            });
+    }
     // Selects, numbered as their regions open.
     let mut select_of_node: std::collections::HashMap<u32, usize> = Default::default();
     let n_regions = regions.parent.len();
     // Per region, its live elements (when known element by element) and
     // live share.
     let mut mask: Vec<Option<(Vec<usize>, Vec<bool>)>> = vec![None; n_regions];
-    let mut live: Vec<Option<f64>> = vec![Some(1.0); n_regions];
     let share = |m: &[bool]| {
         if m.is_empty() {
             1.0
@@ -530,8 +552,8 @@ pub(crate) fn select_census(prog: &TapeProgram, seen: &[CondSeen]) -> SelectCens
         });
         let p = regions.parent[r] as usize;
         let cond = nd.select_pc.and_then(|pc| by_pc.get(&pc));
-        let (m, l) = match (cond, live[p]) {
-            (Some(c), Some(lp)) => {
+        let (m, l) = match cond.filter(|_| mapped[node as usize]) {
+            Some(c) => {
                 let own: Vec<bool> = c.taken_true.iter().map(|&t| t == when_true).collect();
                 match &mask[p] {
                     Some((shape, pm)) if *shape == c.shape => {
@@ -543,13 +565,12 @@ pub(crate) fn select_census(prog: &TapeProgram, seen: &[CondSeen]) -> SelectCens
                         let l = share(&own);
                         (Some((c.shape.clone(), own)), Some(l))
                     }
-                    _ => (None, Some(share(&own) * lp)),
+                    _ => (None, None),
                 }
             }
-            _ => (None, None),
+            None => (None, None),
         };
         mask[r] = m;
-        live[r] = l;
         out.branches.push(BranchUse {
             select,
             when_true,
@@ -570,6 +591,9 @@ pub(crate) fn select_census(prog: &TapeProgram, seen: &[CondSeen]) -> SelectCens
         }
         let b = &mut out.branches[r as usize - 1];
         b.arithmetic += nd.arithmetic;
+        if nd.arithmetic != 0 && !mapped[x] {
+            b.live = None;
+        }
         for (a, c) in b.costly.iter_mut().zip(nd.costly) {
             *a += c;
         }
@@ -907,6 +931,18 @@ impl Counter<'_> {
                 for o in outs {
                     self.define(o, id);
                 }
+            }
+        }
+        if self.observable {
+            match instr {
+                Instr::Bin { out, .. }
+                | Instr::Un { out, .. }
+                | Instr::Neg { out, .. }
+                | Instr::Copy { out, .. }
+                | Instr::Select { out, .. } => {
+                    self.graph.nodes.last_mut().unwrap().elementwise_out = Some(*out);
+                }
+                _ => {}
             }
         }
     }

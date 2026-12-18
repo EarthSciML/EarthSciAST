@@ -309,3 +309,88 @@ fn select_census_counts_the_branches_each_cell_throws_away() {
     assert_eq!(c.discarded(), 0.0);
     assert!(c.unobserved() > 0);
 }
+
+#[test]
+fn select_census_does_not_apply_a_level_mask_through_a_reduction() {
+    let d = json!({
+        "esm": "2.0.0",
+        "metadata": {"name": "select over a column reduction", "authors": ["test"]},
+        "index_sets": {
+            "lev": {"kind": "interval", "size": 3},
+            "col": {"kind": "interval", "size": 2}
+        },
+        "models": {"M": {
+            "variables": {
+                "x": {"type": "unknown", "units": "1", "shape": ["lev", "col"], "default": 1.0}
+            },
+            "equations": [{
+                "lhs": {"op": "faq", "args": [], "output_idx": ["k", "c"],
+                    "ranges": {"k": {"from": "lev"}, "c": {"from": "col"}},
+                    "expr": {"op": "D", "wrt": "t", "args": [{"op": "index", "args": ["x", "k", "c"]}]}},
+                "rhs": {"op": "faq", "args": [], "output_idx": ["k", "c"],
+                    "ranges": {"k": {"from": "lev"}, "c": {"from": "col"}},
+                    "expr": {"op": "ifelse", "args": [
+                        {"op": ">", "args": [{"op": "index", "args": ["x", "k", "c"]}, 0.0]},
+                        {"op": "faq", "args": [], "output_idx": [], "reduce": "+",
+                            "ranges": {"j": {"from": "lev"}},
+                            "expr": {"op": "exp", "args": [{"op": "index", "args": ["x", "j", "c"]}]}},
+                        0.0
+                    ]}}
+            }]
+        }}
+    });
+    let prog = build_passes(&d, "fuse=off,reroll=off,taken_branch=off");
+    let cp = prog.cell_program(&["col".into()], 1).unwrap();
+    let u = [1.0, -1.0, -2.0, 0.0, 0.0, 0.0];
+    let p = prog.parameter_vector(&Default::default()).unwrap();
+    let mut du = [0.0; 6];
+    let c = cp
+        .select_census(
+            &u,
+            &[],
+            &p,
+            0.0,
+            &prog.default_forcing(),
+            &[1],
+            &mut du,
+            &mut cp.new_workspace(),
+        )
+        .unwrap();
+    let branch = c.branches.iter().find(|b| b.costly[1] > 0).unwrap();
+    assert_eq!(branch.costly[1], 3);
+    assert_eq!(c.selects[branch.select].taken_true, Some(1));
+    assert_eq!(branch.live, None);
+    assert_eq!(c.discarded(), 0.0);
+}
+
+#[test]
+fn select_census_requires_one_full_batch() {
+    let prog = build_passes(&doc(), "fuse=off,reroll=off,taken_branch=off");
+    let cp = prog.cell_program(&["lev".into()], 8).unwrap();
+    let u = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0];
+    let p = prog.parameter_vector(&Default::default()).unwrap();
+    let forcing = prog.default_forcing();
+    let mut du = [0.0; 12];
+    let mut ws = cp.new_workspace();
+    for cells in [[1, 2], [2, 1]] {
+        let err = cp
+            .select_census(&u, &[], &p, 0.0, &forcing, &cells, &mut du, &mut ws)
+            .unwrap_err();
+        assert!(err.to_string().contains("one full batch"));
+    }
+    assert_eq!(du, [0.0; 12]);
+    let c = cp
+        .select_census(
+            &u,
+            &[],
+            &p,
+            0.0,
+            &forcing,
+            &[1, 2, 1, 2, 1, 2, 1, 2],
+            &mut du,
+            &mut ws,
+        )
+        .unwrap();
+    assert_eq!(c.selects[0].elements, 8);
+    assert_eq!(c.selects[0].taken_true, Some(4));
+}
