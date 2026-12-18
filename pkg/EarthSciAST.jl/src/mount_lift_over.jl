@@ -92,6 +92,7 @@ function _apply_mount_lift(component, raw_axes, leaf_sets, host_sets, env, where
         end
     end
     if refs !== nothing && !isempty(refs.added)
+        _lift_prune_twins!(lifted, refs)
         ops = lifted["operators"]
         for (k, v) in refs.added
             ops[k] = v
@@ -1375,7 +1376,7 @@ function _lift_prune_bindings!(refs::_LiftRefs, tname, nb)
 end
 
 # The parameters `params` the lifted body `body` reads (a `faq`'s input list
-# aside); a parameter it does not read is also dropped from those lists.
+# aside); a name it does not read is also dropped from those lists.
 function _lift_drop_unread!(body, params)
     reads = Set{String}()
     function names(e)
@@ -1392,13 +1393,54 @@ function _lift_drop_unread!(body, params)
     end
     names(body)
     kept = String[p for p in params if p in reads]
-    drop = setdiff(Set{String}(params), kept)
-    isempty(drop) && return kept
+    # A `faq`'s input list names only what the body reads: an input the
+    # lifted body no longer reads (an array now read through a column
+    # parameter) would otherwise be taken for a free read of the component.
     _visit_json(body) do _, n
         if _is_object(n) && _lift_op(n) == "faq" && haskey(n, "args")
-            n["args"] = Any[a for a in n["args"] if !(a isa AbstractString && a in drop)]
+            args = n["args"]
+            any(a -> a isa AbstractString && !(a in reads), args) &&
+                (n["args"] = Any[a for a in args if !(a isa AbstractString && !(a in reads))])
         end
         return true
     end
     return kept
+end
+
+# Drop, to a fixed point, every parameter of an added twin its body does not
+# read, and its binding at every call of the twin (in the equations and in
+# the twins' bodies). A body can stop reading a parameter once a reference in
+# it takes a column instead (an array read only by the column), and a call
+# that still passed the array would pass it bare.
+function _lift_prune_twins!(lifted, refs::_LiftRefs)
+    while true
+        changed = false
+        for (_, decl) in refs.added
+            ps = _lift_params(decl)
+            kept = _lift_drop_unread!(decl["body"], ps)
+            length(kept) == length(ps) && continue
+            decl["params"] = Any[kept...]
+            changed = true
+        end
+        changed || return nothing
+        prune = function (_, n)
+            if _is_apply_node(n)
+                decl = get(refs.added, string(_raw_get(n, "name", "")), nothing)
+                if decl !== nothing && haskey(n, "bindings")
+                    keep = Set{String}(_lift_params(decl))
+                    b = n["bindings"]
+                    for k in collect(keys(b))
+                        string(k) in keep || delete!(b, k)
+                    end
+                end
+            end
+            return true
+        end
+        for (_, decl) in refs.added
+            _visit_json(prune, decl["body"])
+        end
+        _mount_lift_systems(lifted) do system, _
+            _visit_json(prune, get(system, "equations", Any[]))
+        end
+    end
 end

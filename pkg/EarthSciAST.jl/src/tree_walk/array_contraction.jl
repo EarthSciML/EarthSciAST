@@ -937,7 +937,7 @@ function _cg_const_gather(ctx::_CGFunction, kc, nd::_Node)
         # did not throw: a region of its own (`_cg_lazy_operand`).
         sub = if cs === nothing
             se = d == 1 ? _cg_emit(ctx, kc, children[d]) : _cg_emit_region(ctx, kc, children[d])
-            inside ? :(unsafe_trunc(Int, $se)) : :(_runtime_sub($se))
+            span !== nothing ? :(unsafe_trunc(Int, $se)) : :(_runtime_sub($se))
         else
             cs[1]
         end
@@ -970,16 +970,66 @@ _cg_span_counter(kc::_CGCallCtx, ref) =
     haskey(kc.loops, ref) ? get(kc.spans, ref, nothing) : nothing
 _cg_span_counter(kc::_CGScalarCtx, ref) =
     haskey(kc.loops, ref) ? get(kc.spans, ref, nothing) : nothing
+# A kernel's per-cell value that is a subscript: a constant whose table
+# holds only integers (`_AK_CONST_BOX`), or the cell's own index on an axis
+# of its box (`_AK_LOOP_IDX`). Both are the kernel's own unless tiles share
+# code, where they are data of the tile.
+_cg_span_access(kc, nd::_Node) = nothing
+function _cg_span_access(kc::_CGKernCtx, nd::_Node)
+    sb = kc.subst
+    (sb !== nothing && haskey(sb, nd.idx)) && return nothing
+    a = kc.K.acc[nd.idx]
+    _range_shared_code(_range_spec_now()) && return nothing
+    a.kind === _AK_CONST_BOX && return _cg_table_int_span(a.arr)
+    if a.kind === _AK_LOOP_IDX
+        # The box's own index along `dim` (`_cg_mi`): its range, or the 1 a
+        # dimension past the box's rank reads.
+        cs = kc.K.cells
+        (_is_outs(cs) || _is_cellless(cs)) && return nothing
+        d = a.dim
+        d > length(cs.strides) && return (1, 1)
+        r = cs.ranges[d]
+        return isempty(r) ? nothing : (first(r), last(r))
+    end
+    return nothing
+end
+function _cg_table_int_span(arr)
+    arr isa AbstractVector{Float64} || return nothing
+    lo, hi = typemax(Int), typemin(Int)
+    for v in arr
+        (isinteger(v) && abs(v) <= _CG_SPAN_MAX) || return nothing
+        lo = min(lo, Int(v)); hi = max(hi, Int(v))
+    end
+    return lo <= hi ? (lo, hi) : nothing
+end
+
+# A call's argument, when the range of the call's result is worked out at a
+# site (`_NK_CALL` below): the integers that site passes there.
+_cg_span_arg(kc, nd::_Node) = nothing
+_cg_span_arg(kc::_CGCallCtx, nd::_Node) =
+    1 <= nd.idx <= length(kc.argspans) ? kc.argspans[nd.idx] : nothing
 
 function _cg_int_span(kc, nd::_Node, inner = nothing)
     k = nd.kind
     sp = if k === _NK_LITERAL
         v = _cg_span_literal(kc, nd)
+        v === nothing && return _cg_span_hole(kc, nd)
         (v isa Float64 && isinteger(v) && abs(v) <= _CG_SPAN_MAX) || return nothing
         (Int(v), Int(v))
     elseif k === _NK_LOOPVAR
         s = inner === nothing ? nothing : get(inner, nd.payload, nothing)
         s === nothing ? _cg_span_counter(kc, nd.payload) : s
+    elseif k === _NK_ARG
+        _cg_span_arg(kc, nd)
+    elseif k === _NK_ACCESS
+        _cg_span_access(kc, nd)
+    elseif k === _NK_CALL
+        # A call returning a subscript (a clamped neighbour index): its body's
+        # range at the ranges of the arguments this site passes.
+        site = nd.payload::_CallSite
+        spans = Any[_cg_int_span(kc, c, inner) for c in nd.children]
+        all(isnothing, spans) ? nothing :
+            _cg_int_span(_CGCallCtx(Symbol[], Symbol[], spans), site.target.body)
     elseif k === _NK_CONTRACTION
         sd = (isinteger(nd.literal) && abs(nd.literal) <= _CG_SPAN_MAX) ?
             (Int(nd.literal), Int(nd.literal)) : nothing
