@@ -296,7 +296,7 @@ func unaryMath(fn func(float64) float64) arithOp {
 func powApply(a []float64) (float64, error) { return math.Pow(a[0], a[1]), nil }
 
 // logApply is the natural logarithm, shared by the `log` and `ln` spellings.
-func logApply(a []float64) (float64, error) { return math.Log(a[0]), nil }
+func logApply(a []float64) (float64, error) { return libmLog(a[0]), nil }
 
 // arithOpTable is the single source of truth for the scalar-evaluable /
 // foldable operator set (esm-spec §4.2) AND for the arity of every SCALAR
@@ -350,9 +350,9 @@ var arithOpTable = map[string]arithOp{
 	"^":     {2, 2, powApply},
 	"pow":   {2, 2, powApply}, // deprecated §4.2 word spelling of ^; the loader rewrites it
 	"**":    {2, 2, powApply}, // evaluator leniency for ^; not a format operator
-	"exp":   unaryMath(math.Exp),
+	"exp":   unaryMath(libmExp),
 	"log":   {1, 1, logApply},
-	"log10": unaryMath(math.Log10),
+	"log10": unaryMath(libmLog10),
 	"sqrt":  unaryMath(math.Sqrt),
 	"abs":   unaryMath(math.Abs),
 	"sin":   unaryMath(math.Sin),
@@ -361,7 +361,7 @@ var arithOpTable = map[string]arithOp{
 	"asin":  unaryMath(math.Asin),
 	"acos":  unaryMath(math.Acos),
 	"atan":  unaryMath(math.Atan),
-	"atan2": {2, 2, func(a []float64) (float64, error) { return math.Atan2(a[0], a[1]), nil }},
+	"atan2": {2, 2, func(a []float64) (float64, error) { return libmAtan2(a[0], a[1]), nil }},
 	"sinh":  unaryMath(math.Sinh),
 	"cosh":  unaryMath(math.Cosh),
 	"tanh":  unaryMath(math.Tanh),
