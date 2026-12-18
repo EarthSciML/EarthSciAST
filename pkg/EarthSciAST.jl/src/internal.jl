@@ -140,7 +140,7 @@ function build(
         # The projection-pushdown rewrite reads the authored model, so it runs
         # before flattening, as in `esm_problem`.
         if pushdown_rewrite
-            document, _, base_path = EarthSciAST._pushdown_input(
+            document, _ = EarthSciAST._pushdown_input(
                 document, nothing, metaparameters, String(base_path)
             )
         end

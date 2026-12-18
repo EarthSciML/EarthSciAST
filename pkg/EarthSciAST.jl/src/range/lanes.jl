@@ -139,6 +139,10 @@ struct LaneProgram{F}
     # whole 0-d model, evaluated by the operator's own program at the lane's
     # state and time.
     scalar::Bool
+    # What each optimization pass did for this program (API_SPEC §5.8): the
+    # Problem's document passes, then the backend passes of the lane build
+    # (the operator's own, for lanes over no index set).
+    passes::Vector{PassRecord}
 end
 
 """
@@ -948,8 +952,8 @@ function _lane_affine(e::ASTExpr, vars::Dict{String, Int}, env::Dict{String, Int
         return foldl(add, parts)
     elseif (o.op == "-" || o.op == "neg") && length(parts) == 1
         return scale(parts[1], -1)
-    elseif o.op == "-" && length(parts) == 2
-        return add(parts[1], scale(parts[2], -1))
+    elseif o.op == "-" && length(parts) >= 2
+        return foldl((p, q) -> add(p, scale(q, -1)), @view(parts[2:end]); init = parts[1])
     elseif o.op == "*" && !isempty(parts)
         varying = [p for p in parts if !isempty(p[2])]
         length(varying) <= 1 || return nothing
@@ -1514,7 +1518,7 @@ function _lanes(
         _derived_shared(
             op.shared, inst.f!, length(internal), inst.cap,
             inst.pa, lane_bufs
-        ), inst.tbuf, inst.tshared, false
+        ), inst.tbuf, inst.tshared, false, inst.passes
     )
 end
 
@@ -1544,7 +1548,7 @@ function _scalar_lanes(op::RhsProgram, chunk::Int, writes, aux_names)
     return LaneProgram(
         op, String[], chunk, op.f!, op.internal, layout, Vector{Float64}[],
         _LaneGather[], Int[], _LaneGatherPlan[], Vector{Float64}[], Int[], uplan, aplan,
-        Dict{String, Int}(), op.shared, nothing, String[], true
+        Dict{String, Int}(), op.shared, nothing, String[], true, op.passes
     )
 end
 
@@ -1612,7 +1616,7 @@ function _lane_instance(
     )
     # The lane-index buffers are live forcing buffers of the build.
     file, model_name, recorded = front
-    opts = _relower_options(recorded)
+    opts = _relower_options(recorded, _problem_plan(op))
     opts.form = form
     pa = Dict{String, Any}(
         String(k) => v for (k, v) in something(opts.param_arrays, Dict{String, Any}())
@@ -1623,9 +1627,9 @@ function _lane_instance(
     tbuf === nothing || (pa["__lane_t"] = tbuf)
     opts.param_arrays = pa
     cap = _WsCapture()
-    built = try
-        _with_ws_capture(cap) do
-            _with_compiler_plan(_plan(op.compiler)) do
+    built, passes = try
+        _capturing_passes() do
+            _with_ws_capture(cap) do
                 _with_range_spec(spec) do
                     _build_selected(file, model_name, opts)
                 end
@@ -1639,6 +1643,7 @@ function _lane_instance(
     return (;
         f!, internal, index_bufs = Vector{Float64}[index_bufs[s] for s in S],
         gathers = spec.gathers, params = spec.params, cap, pa, tbuf, tshared = spec.tshared,
+        passes = vcat(_document_records(op.passes), passes),
     )
 end
 
@@ -1651,6 +1656,8 @@ for lane `l` of an `L`-lane batch is at slot `(offset_v + e - 1)·L + l`.
 lane_layout(lp::LaneProgram) = lp.layout
 
 parameters(lp::LaneProgram) = lp.shared.params
+
+pass_records(lp::LaneProgram) = lp.passes
 
 rhs_workspace(lp::LaneProgram) = _instantiate(lp.shared)
 

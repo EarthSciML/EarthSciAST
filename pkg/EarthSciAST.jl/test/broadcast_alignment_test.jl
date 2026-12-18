@@ -522,7 +522,9 @@ _bc_oracle(name, body) = _bc_model(
         end
         @test E._broadcast_fn_problem("-", 1) === nothing
         @test E._broadcast_fn_problem("-", 2) === nothing
-        @test E._broadcast_fn_problem("-", 3).kind === :arity
+        # `-` is n-ary (esm-spec §4.2): three operands are its left fold.
+        @test E._broadcast_fn_problem("-", 3) === nothing
+        @test E._broadcast_fn_problem("/", 3).kind === :arity
         @test E._broadcast_fn_problem(nothing, 1).kind === :missing
         @test E._broadcast_fn_problem("", 1).kind === :missing
         @test E._broadcast_fn_problem("zzz", 1).kind === :unknown

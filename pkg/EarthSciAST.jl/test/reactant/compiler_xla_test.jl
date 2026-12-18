@@ -167,7 +167,7 @@ _cx_du(prob, u, t) = (
                 )
             )
         )
-        for (switch, on) in (("on", true), ("off", false))
+        comparisons = map((("on", true), ("off", false))) do (switch, on)
             prob = esm_problem(doc, (0.0, 1.0); compiler = :xla, passes = "count_fold=$switch")
             rep = compiler_report(prob)
             pass = only(r for r in rep.passes if r.name == "count_fold")
@@ -186,7 +186,17 @@ _cx_du(prob, u, t) = (
             @test !any(r -> r.name == "taken_branch", compiler_report(px).passes)
             @test get(compiler_report(px).tally, :xla_count_fold, 0) == emitted
             @test _cx_du(px, px.u0, 0.0) == [6.0]
+
+            native = esm_problem(doc, (0.0, 1.0); compiler = :native, passes = "count_fold=$switch")
+            frag = emit_fragment(operator_ir(native))
+            u, empty = ConcreteRArray(native.u0), ConcreteRArray(Float64[])
+            t = ConcreteRNumber(0.0)
+            run = Reactant.@compile frag(u, empty, empty, t, ())
+            @test Array(run(u, empty, empty, t, ())) == [6.0]
+            hlo = Reactant.@code_hlo optimize = false frag(u, empty, empty, t, ())
+            count("stablehlo.compare", repr(hlo))
         end
+        @test comparisons[1] < comparisons[2]
     end
 
     @testset "a Problem whose right-hand side is the compiled program: $(basename(f))" for f in

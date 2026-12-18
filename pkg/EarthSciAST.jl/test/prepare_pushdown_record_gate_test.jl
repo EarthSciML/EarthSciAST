@@ -405,15 +405,36 @@ end
     @test EA.observed_field(prep, "ISRM.deathsL") ≈ oracle_deaths(RR_L)
     @test_throws EA.SimulateError EA.observed_field(prep, "no_such_observed")
 
-    @testset "relative coupling import with $(exported) export" for exported in ("scalar", "array")
-        array_export = exported == "array"
+    @testset "disconnected coupling import is outside the selected graph" begin
         assembly = deepcopy(doc)
+        for name in ("Source", "Sink")
+            assembly["models"][name] = Dict("variables" => Dict(), "equations" => [])
+        end
+        assembly["coupling"] = [
+            Dict(
+                "type" => "coupling_import", "ref" => "./missing-wiring.esm",
+                "bind" => Dict("A" => "Source", "B" => "Sink")
+            ),
+        ]
+        prob = EA.esm_problem(
+            assembly, (0.0, 1.0); model_name = "ISRM", providers, const_arrays = ca,
+            passes = "projection_pushdown=on"
+        )
+        record = only(r for r in EA.compiler_report(prob).passes if r.name == "projection_pushdown")
+        @test record.ran && record.fired == 1
+        @test EA.observed_field(prob, "ISRM.TotalPM25") ≈ oracle_TotalPM25
+    end
+
+    @testset "full-grid reads and relative coupling imports ($exported)" for exported in ("scalar", "array", "scoped", "unanchored")
+        array_export = exported in ("array", "scoped")
+        assembly = deepcopy(doc)
+        input_name = exported == "scoped" ? "ISRM.E_PM25" : "input"
         assembly["models"]["Consumer"] = Dict{String, Any}(
             "variables" => Dict(
                 "input" => (array_export ? param(["src_cells"]) : scal(0.0)),
                 "seen" => Dict("type" => "unknown")
             ),
-            "equations" => [Dict("lhs" => "seen", "rhs" => (array_export ? jidx("input", 4) : "input"))]
+            "equations" => [Dict("lhs" => "seen", "rhs" => (array_export ? jidx(input_name, 4) : "input"))]
         )
         assembly["coupling"] = [
             Dict(
@@ -421,6 +442,10 @@ end
                 "bind" => Dict("Source" => "ISRM", "Sink" => "Consumer")
             ),
         ]
+        if exported == "scoped"
+            delete!(assembly, "coupling")
+            delete!(assembly["models"]["Consumer"]["variables"], "input")
+        end
         wiring = Dict(
             "esm" => "2.0.0", "metadata" => Dict("name" => "Wiring"),
             "coupling_roles" => Dict("Source" => Dict(), "Sink" => Dict()),
@@ -441,15 +466,57 @@ end
             path = joinpath(dir, "run.esm")
             write(path, JSON3.write(assembly))
             write(joinpath(dir, "wiring.esm"), JSON3.write(wiring))
-            prob = EA.esm_problem(
-                path, (0.0, 1.0); providers = file_providers, const_arrays = ca,
+            build(input) = EA.esm_problem(
+                input, (0.0, 1.0); providers = file_providers, const_arrays = ca,
                 passes = "projection_pushdown=on"
             )
+            prob = if exported == "unanchored"
+                file = EA.load_document(assembly)
+                cd(() -> build(file), dir)
+            else
+                build(path)
+            end
             record = only(r for r in EA.compiler_report(prob).passes if r.name == "projection_pushdown")
             @test record.ran && record.fired == (array_export ? 0 : 1)
             # Compact index 4 would refer to cell 9, where emissions are nonzero.
             @test EA.observed_field(prob, "Consumer.seen") == (array_export ? 0.0 : RR_K)
         end
+    end
+
+    @testset "full-grid positions in a $site" for site in ("same-model read", "operator", "filter")
+        assembly = deepcopy(doc)
+        model = assembly["models"]["ISRM"]
+        if site == "filter"
+            eq = only(e for e in model["equations"] if e["lhs"] == "conc_PrimaryPM25")
+            eq["rhs"]["filter"] = jop(">", "s", 4)
+        else
+            model["variables"]["cell4"] = Dict("type" => "unknown")
+            rhs = if site == "operator"
+                operators = get!(model, "operators", Dict{String, Any}())
+                operators["emissions_at"] = Dict("params" => ["cell"], "body" => jidx("E_PM25", "cell"))
+                Dict("op" => "apply_operator", "args" => [], "name" => "emissions_at", "bindings" => Dict("cell" => 4))
+            else
+                jidx("E_PM25", 4)
+            end
+            push!(model["equations"], Dict("lhs" => "cell4", "rhs" => rhs))
+        end
+        file_providers = copy(providers)
+        for v in LVARS
+            file_providers["ISRM.SR_$v"] = ConstProvider(fullSR[v][1, :, :])
+        end
+        results = map((false, true)) do enabled
+            prob = EA.esm_problem(
+                assembly, (0.0, 1.0); providers = file_providers, const_arrays = ca,
+                passes = (; projection_pushdown = enabled)
+            )
+            record = only(r for r in EA.compiler_report(prob).passes if r.name == "projection_pushdown")
+            @test record.ran == enabled && record.fired == 0
+            field = site == "filter" ? "conc_PrimaryPM25" : "cell4"
+            EA.observed_field(prob, "ISRM.$field")
+        end
+        # Compact index 4 would read cell 9 or drop it from the filtered sum.
+        @test results[1] == results[2]
+        @test site == "filter" ? all(>(0), results[1]) : results[1] == 0.0
     end
 
     # ---- the SAME run, with the binning bodies factored through a template --

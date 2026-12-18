@@ -65,20 +65,67 @@ function desugar_pushdown(esm::AbstractDict; model_name = nothing, base_path = p
         @warn _pd_diagnostic_message(d)
     end
     an.plan === nothing && return esm
+    local_names = Set(an.plan.A_names)
+    union!(local_names, (b.name for b in an.plan.forward))
+    # Make captured reads visible at call sites for eligibility only.
+    reads = try
+        _tpl_augmented_file(an.file)
+    catch err
+        err isa ExpressionTemplateError || rethrow()
+        return esm
+    end
+    _pd_local_grid_read(reads.models[an.mname], an.plan, local_names) && return esm
+    # Scoped reads and coupling endpoints still use the original grid.
+    compact = Set("$(an.mname).$v" for v in local_names)
+    refs = Set{String}()
+    foreach_expression(reads) do expr, _, site
+        site === :test_reference || _referenced_var_names(expr, refs)
+    end
+    isdisjoint(compact, refs) || return esm
     if !isempty(an.file.coupling)
-        # Coupling expressions and endpoints still use the original grid.
-        compact = Set("$(an.mname).$v" for v in an.plan.A_names)
-        union!(compact, ("$(an.mname).$(b.name)" for b in an.plan.forward))
         for entry in expand_coupling_imports(an.file; base_path)
             # Compose can match variables by name without an explicit endpoint.
             entry isa CouplingOperatorCompose && an.mname in entry.systems && return esm
-            refs = Set{String}()
+            empty!(refs)
             visit(ref) = (push!(refs, ref); ref)
             _rewrite_entry!(_to_ordered(serialize_coupling_entry(entry)), visit, visit)
             isdisjoint(compact, refs) || return esm
         end
     end
     return _pd_apply(doc, an.mname, an.plan, an.registry)
+end
+
+function _pd_local_grid_read(model, plan, compact)
+    definitions = Dict{String, Int}()
+    for (i, eq) in enumerate(model.equations)
+        eq.lhs isa VarExpr && get!(definitions, eq.lhs.name, i)
+    end
+    writes = Set(
+        _pointer("/equations", definitions[b.name], "lhs") for b in plan.forward
+            if haskey(definitions, b.name)
+    )
+    reductions = Dict(
+        _pointer("/equations", definitions[name], "rhs") => (s, a, e)
+            for (name, s, a, e) in plan.conc_specs if haskey(definitions, name)
+    )
+    exposed = false
+    foreach_expression(model; subsystems = false) do expr, path, site
+        (exposed || site === :test_reference || path in writes) && return
+        reduced = get(reductions, path, nothing)
+        if reduced !== nothing
+            s, a, e = reduced
+            # The matched product follows the new axis. Its filter and other
+            # expressions still use their authored indices.
+            if expr.filter !== nothing && s in free_variables(expr.filter)
+                exposed = true
+                return
+            end
+            args = filter(arg -> !(arg isa VarExpr && arg.name in (a, e)), expr.args)
+            expr = reconstruct(expr; expr_body = nothing, args)
+        end
+        exposed = !isdisjoint(compact, free_variables(expr))
+    end
+    return exposed
 end
 
 """
@@ -736,8 +783,8 @@ struct _PdPlan
     C::String
     rcv_set::String
     R::String
-    # (consumer, its reduction symbol over `C`)
-    conc_specs::Vector{Tuple{String, String}}
+    # (consumer, its reduction symbol over `C`, provider factor, binned factor)
+    conc_specs::Vector{NTuple{4, String}}
     # The provider-backed arrays to gate.
     A_names::Vector{String}
     forward::Vector{_PdBinning}
@@ -788,7 +835,7 @@ end
 function _pd_detect(model::Model, obs_defs::AbstractDict, index_sets::AbstractDict; tt = nothing)
     vars = model.variables
     diags = Dict{String, Any}[]
-    conc_specs = Tuple{String, String}[]        # (conc name, reduction symbol)
+    conc_specs = NTuple{4, String}[]             # (conc name, reduction symbol, A, E)
     A_names = String[]                          # provider-backed arrays to gate
     forward = _PdBinning[]
     # EVERY array any binning body reads on the cell axis, name => declared
@@ -839,7 +886,7 @@ function _pd_detect(model::Model, obs_defs::AbstractDict, index_sets::AbstractDi
         else
             (c_set == C && r_set == rcv_set) || continue          # narrow: one cell set
         end
-        push!(conc_specs, (cname, s_sym))
+        push!(conc_specs, (cname, s_sym, Aname, Ename))
         Aname in A_names || push!(A_names, Aname)
         if !any(b -> b.name == Ename, forward)
             push!(forward, _PdBinning(Ename, bind.c_sym, bind.src_env, bind.tgt_env))
@@ -1300,16 +1347,16 @@ function _pd_refuse_ungatherable(
     )
     isempty(bad) && return nothing
     detail = join(("'$(F)' at [$(bad[F])]" for F in sort(collect(keys(bad)))), "; ")
-    error(
-        "projection-pushdown desugar: the binning aggregate reads a cell-axis " *
-            "array at a COMPUTED cell position ($(detail)). The rewrite re-points the " *
-            "reduction onto the derived support set '$(setname)', which renumbers " *
-            "'$(C)' — support position i is grid cell member_factor[i], and no " *
-            "arithmetic on i survives that renumbering. A gather can carry `F[c]`, " *
-            "and `F[c, …]`, but not `F[f(c)]`. Index the array with the bare cell " *
-            "symbol, or move the value off the '$(C)' axis (declare it over the axis " *
-            "it is really indexed by, so it stays full-grid and is left alone)."
-    )
+    code = ERROR_CODES.PUSHDOWN_COMPUTED_CELL_POSITION
+    msg = "$(code): projection-pushdown desugar: the binning aggregate reads a cell-axis " *
+        "array at a COMPUTED cell position ($(detail)). The rewrite re-points the " *
+        "reduction onto the derived support set '$(setname)', which renumbers " *
+        "'$(C)' — support position i is grid cell member_factor[i], and no " *
+        "arithmetic on i survives that renumbering. A gather can carry `F[c]`, " *
+        "and `F[c, …]`, but not `F[f(c)]`. Index the array with the bare cell " *
+        "symbol, or move the value off the '$(C)' axis (declare it over the axis " *
+        "it is really indexed by, so it stays full-grid and is left alone)."
+    throw(RefreshError(msg, code))
 end
 
 # The names the rewrite generates for cell set `C`.
@@ -1369,7 +1416,7 @@ function _pd_apply(esm, mname::AbstractString, plan::_PdPlan, reg = nothing)
     end
     _pd_rewrite_forward!(mv, eqs, defs, plan, names, rectmap, reg)
     _pd_gate_mirrors!(eqs, defs, plan)
-    for (cname, ssym) in plan.conc_specs
+    for (cname, ssym, _, _) in plan.conc_specs
         _pd_defining_rhs(eqs, defs, cname)["ranges"][ssym]["from"] = names.support_set
     end
     # `defs` holds positions in `eqs`, so the producer goes in last.

@@ -25,8 +25,9 @@ from dataclasses import replace
 from typing import Any, Callable
 
 from .esm_types import EXPR_CHILD_SPEC, Expr, ExprNode
+from .json_walk import iter_child_values
 
-__all__ = ["iter_children", "any_child", "map_children", "walk"]
+__all__ = ["iter_children", "iter_free_names", "any_child", "map_children", "walk"]
 
 # The child-bearing ExprNode fields and their codec kinds, in canonical visit
 # order — read from the SINGLE ExprNode field declaration (``EXPR_CHILD_SPEC`` in
@@ -55,18 +56,39 @@ def iter_children(node: ExprNode) -> Iterator[Expr]:
             yield from child
 
 
-def mentions_free(expr: Expr, name: str) -> bool:
-    """Whether ``name`` occurs FREE in ``expr``: as a variable reference not
-    bound by an enclosing ``faq`` / ``makearray`` loop
-    symbol (``output_idx``, a ``ranges`` key) or an ``integral``'s integration
-    variable. A node that binds ``name`` shadows it for its whole subtree."""
+def iter_free_names(expr: Expr | dict[str, Any]) -> Iterator[str]:
+    """Yield every variable reference in ``expr`` that no enclosing node binds,
+    once per occurrence. The binders are a ``faq`` / ``makearray`` loop symbol
+    (``output_idx``, a ``ranges`` key) and an ``integral``'s integration
+    variable; a node that binds a name shadows it for its whole subtree.
+    Raw expressions are accepted for structural validation before parsing."""
+    yield from _free_names(expr, frozenset())
+
+
+def _free_names(expr: Expr | dict[str, Any], bound: frozenset[str]) -> Iterator[str]:
     if isinstance(expr, str):
-        return expr == name
-    if not isinstance(expr, ExprNode):
-        return False
-    if name in (expr.output_idx or []) or name in (expr.ranges or {}) or expr.var == name:
-        return False
-    return any(mentions_free(child, name) for child in iter_children(expr))
+        if expr not in bound:
+            yield expr
+        return
+    if isinstance(expr, dict) and "op" in expr and expr["op"] != "enum":
+        output_idx, ranges, var = expr.get("output_idx"), expr.get("ranges"), expr.get("var")
+        children = (child for _, child in iter_child_values(expr))
+    elif isinstance(expr, ExprNode) and expr.op != "enum":
+        output_idx, ranges, var = expr.output_idx, expr.ranges, expr.var
+        children = iter_children(expr)
+    else:
+        return
+    binds = [*(output_idx or []), *(ranges or {})]
+    if var is not None:
+        binds.append(var)
+    inner = bound.union(b for b in binds if isinstance(b, str)) if binds else bound
+    for child in children:
+        yield from _free_names(child, inner)
+
+
+def mentions_free(expr: Expr, name: str) -> bool:
+    """Whether ``name`` occurs FREE in ``expr`` (see :func:`iter_free_names`)."""
+    return any(n == name for n in iter_free_names(expr))
 
 
 def any_child(node: ExprNode, predicate: Callable[[Expr], bool]) -> bool:

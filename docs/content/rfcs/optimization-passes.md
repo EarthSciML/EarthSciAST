@@ -99,11 +99,17 @@ named tuple, a vector of pairs or the same text; Python a mapping or the text.
 An unknown name is always refused: a misspelled switch would otherwise measure
 nothing.
 
-Switches reach every program built from the Problem: in Rust they are stored
-on the compiled model and every tape built from it (including tile and lane
-programs) reads them; in Julia they are part of the build context and
-fixed into the plan each build records, so a range-restricted program built
-later re-lowers under them.
+Switches reach every program built from the Problem, however long after it:
+in Rust they are stored on the Problem and on every program (`RhsProgram`
+keeps them, and a selection, a tile, a lane or cell program, a kernel set and
+an `xla` program from `rhs_program_compiled` are compiled with them); in Julia
+the Problem keeps them, and every later build or evaluation of it (a program,
+a re-lowered tile or lane program, an operator's program, an observed read, an
+initial state seeded again) runs under `_problem_plan`, the compiler's plan with
+the Problem's switches applied. A Julia test fails when a source file takes the
+default plan of a computed compiler, so a new site cannot miss the switches.
+Julia and Python check a set of switches without building (`pass_switches`);
+Rust's `PassSwitches::parse` is the same check.
 
 Because the switch is an argument, a caller that builds documents for a plan
 (EarthSciIntegrator) can pass the same switches to every document it builds,
@@ -121,6 +127,14 @@ In Rust, a Problem built with `compiler = xla` reports the document passes and
 the backend passes of the `xla` backend (the program the emitter consumed);
 every other compiler reports the `tape` backend's. In Julia the backend is
 `native`.
+
+A program built from a Problem carries its own records in the same form: the
+Problem's document passes, then the backend passes of the backend that built
+that program, as they ran for its build (Rust `passes()` on each program type,
+Julia `pass_records`). An `xla` program cut from a `native` Problem reports the
+XLA lowering's records, not the tape's. A program whose build runs several
+tapes or builds (a lane program's lane and gather tapes) reports a pass as ran
+when it ran in any of them, with the firings summed.
 
 ## 3. Which existing transformations became passes
 
@@ -174,7 +188,8 @@ on that the compiler's plan has off, so `:interpreter` stays the reference.
 - **Rust row deduplication** (`ESS_ROW_DEDUP`) is an evaluation choice of the
   build pipeline; it stays as it is.
 - **Standalone tapes** that construction builds for its own evaluations run at
-  the default passes; they are not part of a Problem's program.
+  the default passes; they are not part of a Problem's program. Each is run
+  once for a value and dropped; none is handed to a caller.
 
 ## 4. Planned passes
 

@@ -11,7 +11,14 @@
 #     build and the interpreter), and the report says the pass did not run;
 #   * the report names, per pass, its level, the backend it ran for and how
 #     often it fired; a range-restricted program of the Problem is built under
-#     the Problem's switches.
+#     the Problem's switches;
+#   * every program built from a Problem (`rhs_program`, `select`, `restrict`,
+#     `lanes`, `cell_program`) builds under the Problem's switches and reports
+#     its own pass records (`pass_records`): a pass off at the Problem did not
+#     run for any of them, and each evaluates to the bits of the default build;
+#   * `pass_switches` checks switches without building;
+#   * no source file takes the default plan of a computed compiler, which would
+#     build without the Problem's switches (`_problem_plan`).
 # The pass `taken_branch` has a test file of its own (taken_branch_test.jl).
 
 using Test
@@ -185,4 +192,207 @@ const _OP_BACKEND = [p.name for p in optimization_passes() if p.level === :backe
         @test !_op_record(prob, "count_fold").ran
         @test _op_same(_op_du(prob), dbase)
     end
+
+    @testset "pass_switches checks switches without building" begin
+        @test pass_switches("count_fold=off, interning=on") ==
+            Dict("count_fold" => false, "interning" => true)
+        @test pass_switches((; class_merge = false)) == Dict("class_merge" => false)
+        @test pass_switches(nothing) == Dict{String, Bool}()
+        err = try
+            pass_switches("no_such_pass=off")
+            nothing
+        catch e
+            e
+        end
+        @test err isa SimulateError && err.code == "invalid_argument"
+        @test_throws SimulateError pass_switches("count_fold=maybe")
+        @test_throws SimulateError pass_switches(Dict("count_fold" => 1))
+    end
+end
+
+# ---- programs built from a Problem ------------------------------------------
+# Columns of `lev` × `bin` cells with an operator reference whose body reads a
+# whole array at the cell, a level-dependent parameter, a per-cell observed
+# and an indicator count over a constant axis (count_fold). The Rust binding's
+# tests/optimization_passes.rs runs the same checks on its programs.
+
+_opp_ix(v, subs...) = Dict("op" => "index", "args" => Any[v, subs...])
+_opp_faq(out, ranges, expr) = Dict(
+    "op" => "faq", "args" => Any[], "output_idx" => Any[out...], "ranges" => ranges,
+    "expr" => expr
+)
+_opp_deq(var, out, ranges, rhs) = Dict(
+    "lhs" => _opp_faq(out, ranges, Dict("op" => "D", "args" => Any[_opp_ix(var, out...)], "wrt" => "t")),
+    "rhs" => _opp_faq(out, ranges, rhs)
+)
+
+function _opp_doc()
+    kb = Dict("k" => Dict("from" => "lev"), "b" => Dict("from" => "bin"))
+    kbi = Dict("k" => Dict("from" => "lev"), "b" => Dict("from" => "bin"), "i" => Dict("from" => "ion"))
+    pair_body = Dict(
+        "op" => "faq", "args" => Any[], "output_idx" => Any[],
+        "ranges" => Dict("i" => Dict("from" => "ion")), "reduce" => "+",
+        "expr" => jop("*", _opp_ix("w", "i"), _opp_ix("n", "k", "b", "i"))
+    )
+    pair = Dict(
+        "op" => "apply_operator", "args" => Any[], "name" => "pair",
+        "bindings" => Dict("n" => "n", "k" => "k", "b" => "b", "w" => "w")
+    )
+    # How many levels lie below `aw` at the cell: an indicator sum.
+    below = Dict(
+        "op" => "faq", "args" => Any[], "output_idx" => Any[], "reduce" => "+",
+        "ranges" => Dict("j" => Dict("from" => "lev")),
+        "expr" => jop("ifelse", jop("<=", jop("*", 0.2, "j"), _opp_ix("aw", "k", "b")), 1, 0)
+    )
+    var(shape; kw...) = Dict{String, Any}("type" => "unknown", "units" => "1", "shape" => shape, (String(k) => v for (k, v) in kw)...)
+    rate = jop("exp", jop("*", jop("cos", jop("*", 0.1, "t")), 0.25))
+    return Dict{String, Any}(
+        "esm" => "2.0.0",
+        "metadata" => Dict("name" => "program_passes", "authors" => ["test"]),
+        "index_sets" => Dict(
+            "lev" => Dict("kind" => "interval", "size" => 4),
+            "bin" => Dict("kind" => "interval", "size" => 3),
+            "ion" => Dict("kind" => "interval", "size" => 2)
+        ),
+        "models" => Dict(
+            "M" => Dict(
+                "operators" => Dict("pair" => Dict("params" => Any["n", "k", "b", "w"], "body" => pair_body)),
+                "variables" => Dict(
+                    "n" => var(["lev", "bin", "ion"]; default = 1.0),
+                    "aw" => var(["lev", "bin"]; default = 0.7),
+                    "elec" => var(["lev", "bin"]),
+                    "poor" => var(["lev", "bin"]),
+                    "dz" => Dict(
+                        "type" => "parameter", "units" => "1", "shape" => ["lev"],
+                        "default" => [1.0, 1.5, 2.25, 3.0]
+                    ),
+                    "w" => Dict(
+                        "type" => "parameter", "units" => "1", "shape" => ["ion"],
+                        "default" => [0.5, 3.0]
+                    )
+                ),
+                "equations" => Any[
+                    Dict("lhs" => "elec", "rhs" => _opp_faq(["k", "b"], kb, pair)),
+                    Dict("lhs" => "poor", "rhs" => _opp_faq(["k", "b"], kb, jop("ifelse", jop(">", _opp_ix("aw", "k", "b"), 0.5), 1.0, 0.0))),
+                    _opp_deq(
+                        "n", ["k", "b", "i"], kbi,
+                        jop("*", -0.1, rate, _opp_ix("n", "k", "b", "i"), _opp_ix("dz", "k"))
+                    ),
+                    _opp_deq(
+                        "aw", ["k", "b"], kb,
+                        jop(
+                            "-", jop("*", _opp_ix("elec", "k", "b"), _opp_ix("dz", "k"), rate, below),
+                            jop("*", _opp_ix("aw", "k", "b"), _opp_ix("poor", "k", "b"))
+                        )
+                    ),
+                ]
+            )
+        )
+    )
+end
+
+_opp_bits(v) = reinterpret(UInt64, Float64.(v))
+_opp_varied(n) = [0.1 + ((k * 7919) % 101) / 101 for k in 0:(n - 1)]
+
+# Each program built from a Problem under `passes`, by name: its pass records
+# and the bits it evaluates to on fixed inputs.
+function _opp_outputs(passes)
+    prob = esm_problem(_opp_doc(), (0.0, 1.0); passes = passes)
+    prog = rhs_program(prob)
+    L = tile_layout(prog)
+    u = _opp_varied(L.n_u)
+    aux = zeros(L.n_aux)
+    fs = default_forcing_set(prog)
+    out = Any[("problem", pass_records(prob), UInt64[])]
+
+    du = fill(NaN, L.n_u)
+    rhs!(du, prog, rhs_workspace(prog), u, aux, prob.p, 0.3, fs)
+    push!(out, ("rhs_program", pass_records(prog), _opp_bits(du)))
+
+    sel = select(prog)
+    SL = tile_layout(sel)
+    du = fill(NaN, SL.n_u)
+    rhs!(du, sel, rhs_workspace(sel), _opp_varied(SL.n_u), zeros(SL.n_aux), prob.p, 0.3, default_forcing_set(sel))
+    push!(out, ("select", pass_records(sel), _opp_bits(du)))
+
+    tile = restrict(
+        prog, Decomposition(axes = ["lev" => (period = nothing,)]);
+        owned = ("lev" => 2:3,), storage = ("lev" => 2:3,)
+    )
+    TL = tile_layout(tile)
+    du = fill(NaN, TL.n_u)
+    rhs!(du, tile, rhs_workspace(tile), _opp_varied(TL.n_u), zeros(TL.n_aux), prob.p, 0.3, default_forcing_set(tile))
+    push!(out, ("restrict", pass_records(tile), _opp_bits(du)))
+
+    cells = Int32[2 4 1; 1 3 2]
+    lp = lanes(prog, :columns, ["lev", "bin"]; chunk = 4)
+    LL = lane_layout(lp)
+    # One batch of `size(cells, 2)` lanes, all of them evaluated.
+    du = fill(NaN, LL.n_u * 3)
+    rhs!(du, lp, rhs_workspace(lp), _opp_varied(LL.n_u * 3), zeros(LL.n_aux * 3), prob.p, 0.3, default_forcing_set(lp), cells, 3)
+    push!(out, ("lanes", pass_records(lp), _opp_bits(du)))
+
+    cp = cell_program(prog, ["lev", "bin"]; chunk = 2)
+    du = fill(NaN, L.n_u)
+    rhs!(du, cp, rhs_workspace(cp), u, aux, prob.p, 0.3, fs, cells)
+    push!(out, ("cell_program", pass_records(cp), _opp_bits(du)))
+    return out
+end
+
+_opp_record(records, name) = only(r for r in records if r.name == name)
+
+@testset "relowering inside another Problem keeps the program's plan" begin
+    doc = _opp_doc()
+    prog = rhs_program(esm_problem(doc, (0.0, 1.0)))
+    function seed!(_u0, _map)
+        tile = restrict(
+            prog, Decomposition(axes = ["lev" => (period = nothing,)]);
+            owned = ("lev" => 2:3,), storage = ("lev" => 2:3,)
+        )
+        lane = lanes(prog, :columns, ["lev", "bin"]; chunk = 4)
+        @test _opp_record(pass_records(tile), "count_fold").ran
+        @test _opp_record(pass_records(lane), "count_fold").ran
+    end
+    esm_problem(doc, (0.0, 1.0); passes = "count_fold=off", seed_ic! = seed!)
+end
+
+@testset "programs built from a Problem build under its pass switches" begin
+    native = ["projection_pushdown"; [p.name for p in optimization_passes() if p.level === :backend && :native in p.backends]]
+    reference = _opp_outputs(nothing)
+    for (what, records, _) in reference
+        @testset "$what reports every pass" begin
+            @test [r.name for r in records] == native
+            @test all(r -> r.backend === :native, filter(r -> r.level === :backend, records))
+            @test _opp_record(records, "count_fold").ran
+        end
+    end
+    @testset "$name off" for name in _OP_BACKEND
+        off = _opp_outputs(Dict(name => false))
+        for ((what, records, bits), (_, _, want)) in zip(off, reference)
+            r = _opp_record(records, name)
+            @test !r.ran && r.fired == 0
+            @test bits == want
+        end
+    end
+end
+
+# A plan computed from a variable compiler is a Problem's plan, and must carry
+# the Problem's switches: it comes from `_problem_plan` (or `_switched_plan`
+# while the Problem is being built), never from the default `_plan`. A literal
+# compiler (`_plan(:interpreter)` for a test's oracle, `_plan(:xla)` naming the
+# compiler a refusal is about) is not a Problem's.
+@testset "no source file takes the default plan of a computed compiler" begin
+    root = pkgdir(EarthSciAST)
+    offenders = String[]
+    for dir in (joinpath(root, "src"), joinpath(root, "ext")), (d, _, files) in walkdir(dir), f in files
+        endswith(f, ".jl") || continue
+        path = joinpath(d, f)
+        path == joinpath(root, "src", "compiler.jl") && continue
+        for (k, line) in enumerate(eachline(path))
+            code = first(split(line, '#'; limit = 2))
+            occursin(r"(?<![\w.])(?:_E\.|EarthSciAST\.)?_plan\((?!:)", code) &&
+                push!(offenders, "$(relpath(path, root)):$k")
+        end
+    end
+    @test isempty(offenders)
 end

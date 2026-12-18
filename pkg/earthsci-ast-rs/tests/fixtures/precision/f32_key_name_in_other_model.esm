@@ -1,0 +1,199 @@
+{
+  "esm": "2.0.0",
+  "metadata": {
+    "name": "Float32KeyNameInOtherModel",
+    "description": "A Float32 document with two models that each declare `scc` and `codes`. In K they are keys (operands of ==); in Q they are ordinary quantities. A caller may supply Q's scc and codes with values binary32 cannot represent (2265007010): they are quantities and round like any other. esm-spec \u00a711.3.3 P8 matches a key by its fully scoped name, so K.scc being a key says nothing about Q.scc, and the document builds. The same values supplied for K's keys are refused with key_precision_insufficient. The inline test checks K's comparison over its own representable keys."
+  },
+  "domain": {
+    "element_type": "Float32"
+  },
+  "index_sets": {
+    "one": {
+      "kind": "interval",
+      "size": 1
+    }
+  },
+  "models": {
+    "K": {
+      "variables": {
+        "scc": {
+          "type": "parameter",
+          "units": "1",
+          "default": 7.0,
+          "description": "A key, compared with ==."
+        },
+        "target": {
+          "type": "parameter",
+          "units": "1",
+          "default": 7.0,
+          "description": "The key scc is compared with."
+        },
+        "codes": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "one"
+          ],
+          "default": [
+            7.0
+          ],
+          "description": "An array key, compared with == element by element."
+        },
+        "matches": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "one"
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": "matches",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "one"
+              }
+            },
+            "expr": {
+              "op": "ifelse",
+              "args": [
+                {
+                  "op": "and",
+                  "args": [
+                    {
+                      "op": "==",
+                      "args": [
+                        "scc",
+                        "target"
+                      ]
+                    },
+                    {
+                      "op": "==",
+                      "args": [
+                        {
+                          "op": "index",
+                          "args": [
+                            "codes",
+                            "i"
+                          ]
+                        },
+                        "target"
+                      ]
+                    }
+                  ]
+                },
+                1.0,
+                0.0
+              ]
+            }
+          }
+        }
+      ],
+      "tests": [
+        {
+          "id": "keys_match",
+          "description": "Both of K's keys equal the target.",
+          "time_span": {
+            "start": 0.0,
+            "end": 0.0
+          },
+          "assertions": [
+            {
+              "variable": "matches",
+              "time": 0.0,
+              "expected": 1.0,
+              "coords": {
+                "one": 1
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "Q": {
+      "variables": {
+        "scc": {
+          "type": "parameter",
+          "units": "1",
+          "default": 1.0,
+          "description": "Same bare name as K.scc; not a key here."
+        },
+        "codes": {
+          "type": "parameter",
+          "units": "1",
+          "shape": [
+            "one"
+          ],
+          "default": [
+            1.0
+          ],
+          "description": "Same bare name as K.codes; not a key here."
+        },
+        "scaled": {
+          "type": "unknown",
+          "units": "1",
+          "shape": [
+            "one"
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": "scaled",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "one"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                "scc",
+                {
+                  "op": "index",
+                  "args": [
+                    "codes",
+                    "i"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "tests": [
+        {
+          "id": "product",
+          "description": "An ordinary quantity.",
+          "time_span": {
+            "start": 0.0,
+            "end": 0.0
+          },
+          "assertions": [
+            {
+              "variable": "scaled",
+              "time": 0.0,
+              "expected": 1.0,
+              "coords": {
+                "one": 1
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

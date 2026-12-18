@@ -59,7 +59,7 @@ import {
   validateRelationalNodesInContinuous,
   validateReservedDeclarationNames,
   validateReservedModelNames,
-  validateArrayDefaultsHaveShape,
+  validateArrayDefaults,
   validateLhsRules,
 } from './model-checks.js'
 import {
@@ -69,6 +69,8 @@ import {
 } from './array-checks.js'
 import { validateObservedCycles } from './observed-checks.js'
 import { validateInlineTests } from './inline-test-checks.js'
+import { loadTimeExtents } from './inline-array-shape.js'
+import { duplicateNodeIds } from '../reference-resolution.js'
 import { validateRecurrenceEquations } from '../recurrence.js'
 import {
   validateReactionConsistency,
@@ -162,9 +164,24 @@ function promoteUnitWarningsToErrors(warnings: UnitWarning[]): StructuralError[]
 /**
  * Main structural validation function. Runs every structural (post-schema)
  * validator over a loaded ESM file and returns the aggregated errors.
+ *
+ * `authored` is the document as written: it still holds each index set's
+ * `size` expression, which the load folds away, so it decides which extents
+ * are known at load (esm-spec §6.3).
  */
-function performStructuralValidation(esmFile: EsmFile): StructuralError[] {
+function performStructuralValidation(esmFile: EsmFile, authored: object): StructuralError[] {
   const errors: StructuralError[] = []
+  const extents = loadTimeExtents(esmFile, authored)
+
+  // esm-spec §4.7: an expression-node `id` is unique per document.
+  for (const { id, path } of duplicateNodeIds(esmFile)) {
+    errors.push({
+      path,
+      code: ERROR_CODES.DUPLICATE_NODE_ID,
+      message: `Expression-node id '${id}' is not unique in the document (esm-spec §4.7)`,
+      details: { id },
+    })
+  }
 
   // Collect systems that participate in coupling — these may reference
   // variables from other systems, so equation balance and reference
@@ -236,8 +253,9 @@ function performStructuralValidation(esmFile: EsmFile): StructuralError[] {
       // subsystem is the shape #200 was reported in.
       errors.push(...validateReservedModelNames(model, modelPath, `Model '${modelName}'`, esmFile))
       // esm-spec §6.3: inline array data is a shaped variable's value, so on a
-      // variable with no `shape` it has nothing to fill.
-      errors.push(...validateArrayDefaultsHaveShape(model, modelPath, `Model '${modelName}'`))
+      // variable with no `shape` it has nothing to fill, and on a shaped one it
+      // must match that shape.
+      errors.push(...validateArrayDefaults(model, modelPath, `Model '${modelName}'`, extents))
       // esm-spec §6.3.1: what an equation's left-hand side may name.
       errors.push(...validateLhsRules(model, modelPath, modelName, esmFile))
 
@@ -419,8 +437,8 @@ function performStructuralValidation(esmFile: EsmFile): StructuralError[] {
   errors.push(...validateTemporalResolution(esmFile))
 
   // esm-spec §6.6.2, §6.6.3, §6.6.5: an inline test's assertion targets, override
-  // keys and assertion ranks.
-  errors.push(...validateInlineTests(esmFile))
+  // keys, assertion ranks and coords, and the shape of inline array overrides.
+  errors.push(...validateInlineTests(esmFile, extents))
 
   return errors
 }
@@ -658,7 +676,7 @@ function validateAny(data: string | object, options: ValidateOptions = {}): Vali
         }
 
         // Perform structural validation
-        structural_errors.push(...performStructuralValidation(esmFile))
+        structural_errors.push(...performStructuralValidation(esmFile, parsedData))
 
         // Promote unit incompatibility warnings to structural errors
         structural_errors.push(...promoteUnitWarningsToErrors(unit_warnings))

@@ -19,8 +19,8 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use ndarray::{ArrayD, IxDyn};
-use serde_json::Value;
+use ndarray::{ArrayD, Axis, IxDyn};
+use serde_json::{Value, json};
 
 use earthsci_ast::{AxisSel, DataProvider};
 use earthsci_ast::{ProblemOptions, esm_problem, observed_field};
@@ -623,7 +623,8 @@ fn prepare_pushdown_l1_single_member_support_set() {
 #[allow(clippy::type_complexity)]
 fn l1_build(
     doc: &Value,
-    compiler: earthsci_ast::Compiler,
+    mut options: ProblemOptions,
+    source_has_layer: bool,
 ) -> (
     Result<earthsci_ast::EsmProblem, earthsci_ast::SimulateError>,
     Vec<FetchLog>,
@@ -696,6 +697,11 @@ fn l1_build(
                 + (ix[1] + 1) as f64 * 10.0
                 + (ix[2] + 1) as f64
         });
+        let full = if source_has_layer {
+            full
+        } else {
+            full.index_axis_move(Axis(0), 0)
+        };
         let calls = Rc::new(RefCell::new(Vec::new()));
         logs.push(calls.clone());
         providers.push((
@@ -712,26 +718,213 @@ fn l1_build(
     .into_iter()
     .map(|(k, v)| (k.to_string(), arr1(v)))
     .collect();
-    let built = esm_problem(
-        doc,
-        (0.0, 0.0),
-        ProblemOptions {
-            compiler: Some(compiler),
-            model_name: Some("ISRM".to_string()),
-            pushdown_rewrite: true,
-            const_arrays: ca,
-            providers: providers.into_iter().collect(),
-            build_pipeline: true,
-            ..Default::default()
-        },
-    );
+    options.const_arrays = ca;
+    options.providers = providers.into_iter().collect();
+    options.build_pipeline = true;
+    let built = esm_problem(doc, (0.0, 0.0), options);
     (built, logs)
+}
+
+fn l1_options(compiler: earthsci_ast::Compiler) -> ProblemOptions {
+    ProblemOptions {
+        compiler: Some(compiler),
+        model_name: Some("ISRM".to_string()),
+        pushdown_rewrite: true,
+        ..Default::default()
+    }
 }
 
 fn l1_doc() -> Value {
     let fixture = common::repo_fixture("conformance/pushdown/fixtures/pushdown_l1.esm");
     serde_json::from_str(&std::fs::read_to_string(&fixture).expect("read pushdown_l1.esm"))
         .expect("parse pushdown_l1.esm")
+}
+
+#[test]
+fn prepare_pushdown_l1_preserves_exported_full_grid_indices() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("wiring.esm"), json!({
+        "esm": "2.0.0", "metadata": {"name": "Wiring"},
+        "coupling_roles": {"Source": {}, "Sink": {}},
+        "coupling": [{"type": "variable_map", "from": "Source.E_PM25", "to": "Sink.input", "transform": "identity"}]
+    }).to_string()).unwrap();
+
+    for mode in [
+        "coupling",
+        "import",
+        "scoped equation",
+        "same-model equation",
+        "operator call",
+    ] {
+        let mut doc = l1_doc();
+        doc["data_sources"]["MockSR"]["metadata"]["x_esd"]["gated_select"]["axes"]
+            .as_array_mut()
+            .unwrap()
+            .remove(0);
+        let diagnostic = if matches!(mode, "same-model equation" | "operator call") {
+            let model = &mut doc["models"]["ISRM"];
+            let read = if mode == "operator call" {
+                model["operators"]["emissions_at"] = json!({
+                    "params": ["cell"], "body": {"op": "index", "args": ["E_PM25", "cell"]}
+                });
+                json!({"op": "apply_operator", "args": [], "name": "emissions_at", "bindings": {"cell": 4}})
+            } else {
+                json!({"op": "index", "args": ["E_PM25", 4]})
+            };
+            model["variables"]["cell4"] = json!({"type": "unknown"});
+            model["equations"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"lhs": "cell4", "rhs": read}));
+            "ISRM.cell4"
+        } else {
+            let source = if mode == "scoped equation" {
+                "ISRM.E_PM25"
+            } else {
+                "input"
+            };
+            doc["models"]["Consumer"] = json!({
+                "variables": {"seen": {"type": "unknown"}},
+                "equations": [{"lhs": "seen", "rhs": {"op": "index", "args": [source, 4]}}]
+            });
+            "Consumer.seen"
+        };
+        if matches!(mode, "coupling" | "import") {
+            doc["models"]["Consumer"]["variables"]["input"] =
+                json!({"type": "parameter", "shape": ["src_cells"]});
+            doc["coupling"] = if mode == "import" {
+                json!([{"type": "coupling_import", "ref": "./wiring.esm", "bind": {"Source": "ISRM", "Sink": "Consumer"}}])
+            } else {
+                json!([{"type": "variable_map", "from": "ISRM.E_PM25", "to": "Consumer.input", "transform": "identity"}])
+            };
+        }
+        let (prob, _) = l1_build(
+            &doc,
+            ProblemOptions {
+                compiler: Some(earthsci_ast::Compiler::Interpreter),
+                base_path: Some(dir.path().to_owned()),
+                pushdown_rewrite: true,
+                ..Default::default()
+            },
+            false,
+        );
+        let prob = prob.unwrap_or_else(|e| panic!("{mode}: {e}"));
+        let record = prob.compiler_report().pass("projection_pushdown").unwrap();
+        // Compact index 4 would read cell 9, where emissions are nonzero.
+        assert_eq!(
+            observed_field(&prob, diagnostic).unwrap()[IxDyn(&[])],
+            0.0,
+            "{mode}"
+        );
+        assert!(record.ran && record.fired == 0, "{mode}: {record:?}");
+    }
+}
+
+#[test]
+fn prepare_pushdown_l1_preserves_contracted_indices_in_filters() {
+    let mut doc = l1_doc();
+    doc["data_sources"]["MockSR"]["metadata"]["x_esd"]["gated_select"]["axes"]
+        .as_array_mut()
+        .unwrap()
+        .remove(0);
+    let eq = doc["models"]["ISRM"]["equations"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|eq| eq["lhs"] == "conc_PrimaryPM25")
+        .unwrap();
+    eq["rhs"]["filter"] = json!({"op": ">", "args": ["s", 4]});
+    let build = |enabled| {
+        l1_build(
+            &doc,
+            ProblemOptions {
+                pushdown_rewrite: enabled,
+                ..l1_options(earthsci_ast::Compiler::Interpreter)
+            },
+            false,
+        )
+        .0
+        .unwrap()
+    };
+    let baseline = observed_field(&build(false), "ISRM.conc_PrimaryPM25").unwrap();
+    assert!(baseline.iter().all(|&value| value > 0.0));
+    let prob = build(true);
+    assert_eq!(
+        observed_field(&prob, "ISRM.conc_PrimaryPM25").unwrap(),
+        baseline
+    );
+    assert_eq!(
+        prob.compiler_report()
+            .pass("projection_pushdown")
+            .unwrap()
+            .fired,
+        0
+    );
+}
+
+#[test]
+fn prepare_pushdown_l1_preserves_full_grid_indices_in_reaction_rates() {
+    let mut doc = l1_doc();
+    // The provider build selects its sole model when there is only one.
+    doc["models"]["Bystander"] = json!({"variables": {}, "equations": []});
+    doc["data_sources"]["MockSR"]["metadata"]["x_esd"]["gated_select"]["axes"]
+        .as_array_mut()
+        .unwrap()
+        .remove(0);
+    doc["reaction_systems"]["Chem"] = json!({
+        "species": {
+            "A": {"units": "mol", "default": 1.0},
+            "B": {"units": "mol", "default": 0.0}
+        },
+        "parameters": {},
+        "reactions": [{
+            "id": "conversion",
+            "substrates": [{"species": "A", "stoichiometry": 1}],
+            "products": [{"species": "B", "stoichiometry": 1}],
+            "rate": {"op": "index", "args": ["ISRM.E_PM25", 4]}
+        }]
+    });
+    for enabled in [false, true] {
+        let (prob, _) = l1_build(
+            &doc,
+            ProblemOptions {
+                compiler: Some(earthsci_ast::Compiler::Interpreter),
+                passes: format!("projection_pushdown={}", if enabled { "on" } else { "off" })
+                    .parse()
+                    .unwrap(),
+                ..Default::default()
+            },
+            false,
+        );
+        let prob = prob.unwrap();
+        let record = prob.compiler_report().pass("projection_pushdown").unwrap();
+        assert_eq!(prob.state_variable_names(), ["Chem.A", "Chem.B"]);
+        // Compact index 4 would drive conversion with cell 9's emissions.
+        assert_eq!(
+            prob.debug_solve_rhs().unwrap().eval(&[1.0, 0.0], 0.0),
+            [0.0, 0.0]
+        );
+        assert_eq!((record.ran, record.fired), (enabled, 0));
+    }
+    let (selected, logs) = l1_build(&doc, l1_options(earthsci_ast::Compiler::Interpreter), false);
+    let selected = selected.unwrap();
+    assert!(selected.state_variable_names().is_empty());
+    let record = selected
+        .compiler_report()
+        .pass("projection_pushdown")
+        .unwrap();
+    assert_eq!((record.ran, record.fired), (true, 1));
+    for calls in logs {
+        let calls = calls.borrow();
+        assert!(
+            matches!(
+                calls.as_slice(),
+                [Fetch::Selection(axes)]
+                    if *axes == [AxisSel::Indices(vec![0, 1, 3, 8]), AxisSel::All]
+            ),
+            "{calls:?}"
+        );
+    }
 }
 
 /// The rewritten document's join-gated binning aggregates (`E_*`) and the
@@ -741,9 +934,9 @@ fn l1_doc() -> Value {
 #[test]
 fn prepare_pushdown_l1_builds_under_native_bit_identical_to_the_interpreter() {
     let doc = l1_doc();
-    let (native, _) = l1_build(&doc, earthsci_ast::Compiler::Native);
+    let (native, _) = l1_build(&doc, l1_options(earthsci_ast::Compiler::Native), true);
     let native = native.expect("native builds the L1 document");
-    let (interp, _) = l1_build(&doc, earthsci_ast::Compiler::Interpreter);
+    let (interp, _) = l1_build(&doc, l1_options(earthsci_ast::Compiler::Interpreter), true);
     let interp = interp.expect("interpreter");
     for name in [
         "E_VOC",
@@ -806,7 +999,7 @@ fn a_native_refusal_unrelated_to_the_gated_data_comes_before_the_gated_fetch() {
             {"op": "index", "args": ["probe_tbl", "e"]},
             {"op": "index", "args": [inner, 2]}]}}}));
 
-    let (native, logs) = l1_build(&doc, earthsci_ast::Compiler::Native);
+    let (native, logs) = l1_build(&doc, l1_options(earthsci_ast::Compiler::Native), true);
     match native {
         Err(earthsci_ast::SimulateError::Compile(
             earthsci_ast::CompileError::CompilerRefusedRule {
@@ -833,7 +1026,7 @@ fn a_native_refusal_unrelated_to_the_gated_data_comes_before_the_gated_fetch() {
     }
 
     // The interpreter builds it, fetching each gated slab once.
-    let (interp, logs) = l1_build(&doc, earthsci_ast::Compiler::Interpreter);
+    let (interp, logs) = l1_build(&doc, l1_options(earthsci_ast::Compiler::Interpreter), true);
     interp.expect("the interpreter builds it");
     for calls in &logs {
         assert_eq!(calls.borrow().len(), 1);

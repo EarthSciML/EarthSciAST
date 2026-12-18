@@ -344,6 +344,196 @@
       }
     },
     {
+      "id": "scaled_by_parameter",
+      "expected_code": "recurrence_not_wellfounded",
+      "expected_path": "/models/R/equations/0/rhs",
+      "why": "index(s, p*k - 1) with p a parameter whose default is 1. The coefficient walk of esm-spec 4.3.1.1 reads the canonical form of the index and never a parameter's value: a factor scales the frame symbol only when the walk pins it to one integer (a literal, or a symbol whose enclosing range has one position), and a parameter has no bounds, so p*k has no provable coefficient whatever p is set to.",
+      "document": {
+        "esm": "1.1.0",
+        "metadata": {
+          "name": "R",
+          "description": "rejection case",
+          "authors": [
+            "EarthSciML Authors and Contributors"
+          ]
+        },
+        "index_sets": {
+          "steps": {
+            "kind": "interval",
+            "size": 4
+          }
+        },
+        "models": {
+          "R": {
+            "tolerance": {
+              "rel": 1e-12
+            },
+            "variables": {
+              "s": {
+                "type": "unknown",
+                "shape": [
+                  "steps"
+                ],
+                "units": "1"
+              },
+              "p": {
+                "type": "parameter",
+                "units": "1",
+                "default": 1.0
+              }
+            },
+            "equations": [
+              {
+                "lhs": "s",
+                "rhs": {
+                  "op": "faq",
+                  "args": [],
+                  "output_idx": [
+                    "k"
+                  ],
+                  "ranges": {
+                    "k": {
+                      "from": "steps"
+                    }
+                  },
+                  "expr": {
+                    "op": "ifelse",
+                    "args": [
+                      {
+                        "op": "<=",
+                        "args": [
+                          "k",
+                          1
+                        ]
+                      },
+                      1.0,
+                      {
+                        "op": "*",
+                        "args": [
+                          2.0,
+                          {
+                            "op": "index",
+                            "args": [
+                              "s",
+                              {
+                                "op": "-",
+                                "args": [
+                                  {
+                                    "op": "*",
+                                    "args": [
+                                      "p",
+                                      "k"
+                                    ]
+                                  },
+                                  1
+                                ]
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "negated_frame_symbol",
+      "expected_code": "recurrence_not_wellfounded",
+      "expected_path": "/models/R/equations/0/rhs",
+      "why": "index(s, -k + 5): the unary `-` negates the frame symbol, so its coefficient is -1. The read walks the axis backwards, which no ascending sweep can satisfy, and a binding that drops the sign (or skips unary `-` in the walk) would wrongly admit it.",
+      "document": {
+        "esm": "1.1.0",
+        "metadata": {
+          "name": "R",
+          "description": "rejection case",
+          "authors": [
+            "EarthSciML Authors and Contributors"
+          ]
+        },
+        "index_sets": {
+          "steps": {
+            "kind": "interval",
+            "size": 4
+          }
+        },
+        "models": {
+          "R": {
+            "tolerance": {
+              "rel": 1e-12
+            },
+            "variables": {
+              "s": {
+                "type": "unknown",
+                "shape": [
+                  "steps"
+                ],
+                "units": "1"
+              }
+            },
+            "equations": [
+              {
+                "lhs": "s",
+                "rhs": {
+                  "op": "faq",
+                  "args": [],
+                  "output_idx": [
+                    "k"
+                  ],
+                  "ranges": {
+                    "k": {
+                      "from": "steps"
+                    }
+                  },
+                  "expr": {
+                    "op": "ifelse",
+                    "args": [
+                      {
+                        "op": "<=",
+                        "args": [
+                          "k",
+                          1
+                        ]
+                      },
+                      1.0,
+                      {
+                        "op": "*",
+                        "args": [
+                          2.0,
+                          {
+                            "op": "index",
+                            "args": [
+                              "s",
+                              {
+                                "op": "+",
+                                "args": [
+                                  {
+                                    "op": "-",
+                                    "args": [
+                                      "k"
+                                    ]
+                                  },
+                                  5
+                                ]
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
       "id": "offset_on_two_axes",
       "expected_code": "recurrence_not_wellfounded",
       "expected_path": "/models/R2/equations/0/rhs",

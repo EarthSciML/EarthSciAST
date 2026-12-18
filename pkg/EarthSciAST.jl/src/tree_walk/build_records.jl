@@ -26,7 +26,8 @@ struct _IcPlan
     # The scalar parameters, at their values for this build.
     params::Dict{String, Float64}
     # The build's arrays the cone reads, and the data-fed parameters it reads
-    # at their construction-time value (the ones `ic_data` does not replace).
+    # at their construction-time value (a start sampler, `_ic_evaluate`, is
+    # asked for their values at another start).
     arrays::Dict{String, Any}
     live::Dict{String, Any}
     scalar_live::Set{String}
@@ -352,7 +353,7 @@ and:
 * `unvalued_slots` — the state slots nothing in the document gave a starting
   value; the build writes 0.0 there as a placeholder and `esm_problem` refuses
   any the caller's `u0` does not cover (esm-spec §11.4).
-* `ic_reseed` — `(t0, data) -> u0`, the initial state at another start of the
+* `ic_reseed` — `(t0, sample) -> u0`, the initial state at another start of the
   run (esm-spec §11.4.2), or `nothing` when it does not depend on the start.
 * `observed_ctx` — what the compiled observed program (`observed_program.jl`)
   compiles an output-time read against.

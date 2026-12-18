@@ -1689,7 +1689,7 @@ function _tpl_inlinable(v::ASTExpr, tt::Union{Nothing, _TplTable} = nothing)
     # whole index sets, of such an expression: its own indices stay names in
     # the instance (call.jl `_inl_mark`), where it is evaluated as a body's
     # reduction is.
-    _tpl_scalar_reduction(v) && return _tpl_inlinable(v.expr_body, tt)
+    _tpl_scalar_reduction(v, tt) && return _tpl_inlinable(v.expr_body, tt)
     (v.op in _TPL_CALL_OPS && v.op != "const" && _tpl_structless(v)) || return false
     isempty(_bound_symbols(v)) || return false
     return all(a -> _tpl_inlinable(a, tt), v.args)
@@ -1707,6 +1707,13 @@ function _tpl_scalar_reduction(v::OpExpr)
     return all(values(v.ranges)) do r
         r isa IndexSetRef ||
             (r isa AbstractVector && length(r) == 2 && all(x -> x isa Integer && !(x isa Bool), r))
+    end
+end
+
+# Only dense ranges can be compiled into a lazy template binding.
+function _tpl_scalar_reduction(v::OpExpr, tt::Union{Nothing, _TplTable})
+    return _tpl_scalar_reduction(v) && all(values(v.ranges)) do r
+        !(r isa IndexSetRef) || (tt !== nothing && _tpl_iset_extent(tt, r) !== nothing)
     end
 end
 

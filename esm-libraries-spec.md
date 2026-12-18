@@ -801,6 +801,18 @@ the pass's level, the backend it ran for (none for a document pass), whether it
 ran, and how often it changed something. Two runs are comparable at the bit
 level when their reports name the same document passes as run.
 
+**Every program built from a Problem is built under its switches and reports
+its own passes.** A program built after the Problem (a range-restricted, lane
+or cell program, an operator's program, a program compiled for another
+backend) takes the Problem's switches, never the defaults, and so does every
+later evaluation of the Problem (an observed read, an initial state seeded
+again). Such a program carries records of the same form as the Problem's
+report: the Problem's document passes, then the backend passes of the backend
+that built that program (the backend of the program the caller runs, not the
+Problem's), as they ran for that program's build. A binding also lets a caller
+check a set of switches without building anything, with the refusal a build
+would raise.
+
 A transformation that is not optional — one whose absence would leave the
 program unable to run, such as laying out storage — is not a pass. A tuning
 threshold (§2.5.10) is not a pass either: it bounds a pass, it does not switch
@@ -959,6 +971,7 @@ text.
 | `undefined_system` | Coupling entry references a nonexistent model, reaction system, or operator |
 | `undefined_operator` | `operator_apply` references a nonexistent operator |
 | `couple_multiplicative_no_tendency` | A `couple` connector equation applies the `multiplicative` transform to a `to` target that has no `D(to)` equation in the flattened system — a parameter, an observed, an algebraic unknown, or an undefined name. There is no tendency to multiply (§4.7.2, esm-spec §10.3) |
+| `variable_map_transform_missing_from` | A `variable_map` Expression `transform` does not reference the entry's `from` variable, in the reference-preserving tree (an `apply_operator`'s `bindings` values count). Raised at flatten (esm-spec §10.4) |
 | `operator_compose_no_merge` | An `operator_compose` entry whose `require_match` is ABSENT merged ZERO of the equations `systems[1]` authored, so the entry is indistinguishable from one that is not there: the operator integrates a private decoupled system from its own defaults and the other system receives no contribution. Names the unmatched dependent variables. An operator that contributes only states of its own declares `require_match: false` and is then permitted (§4.7.1 step 5) |
 | `operator_compose_partial_merge` | **WARNING.** An `operator_compose` entry merged SOME but not all of the equations `systems[1]` authored. Names the unmatched dependent variables. A warning and not an error because — unlike a zero merge — it is indistinguishable from an operator that legitimately contributes states of its own ALONGSIDE the ones it does merge (§4.7.1 step 5) |
 | `operator_compose_require_match_unmatched` | An `operator_compose` entry declares `require_match: true` — its `systems[1]` equations are contributions and must land — and at least one of them matched no equation of `systems[0]`. A PARTIAL match raises too; there is no "some is enough" reading (§4.7.1 step 5) |

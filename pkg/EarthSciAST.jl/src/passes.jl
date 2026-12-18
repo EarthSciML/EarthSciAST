@@ -139,6 +139,25 @@ struct PassRecord
     fired::Int
 end
 
+"""
+    pass_switches(passes) -> Dict{String, Bool}
+
+Check a set of optimization-pass switches without building anything, and
+return them as `esm_problem(…; passes)` takes them: a validated `name => on`
+map. `passes` is a dictionary or named tuple of booleans, a vector of pairs, the
+text form `"fuse=off,narrow=on"` (`on`/`off`, `true`/`false`, `1`/`0`), or
+`nothing` (no switch). An unknown name, or a switch that is not on or off, is a
+`SimulateError` with code `invalid_argument`, the refusal `esm_problem` raises
+for the same switches.
+
+```julia
+pass_switches("count_fold=off")            # Dict("count_fold" => false)
+pass_switches((; interning = false))       # Dict("interning" => false)
+pass_switches("no_such_pass=off")          # throws SimulateError (invalid_argument)
+```
+"""
+pass_switches(passes) = _pass_switches(passes)
+
 # `passes` as a build takes it: a validated `name => on` map. Accepts a
 # dictionary or named tuple of booleans, a vector of pairs, or the text form
 # `"fuse=off,narrow=on"` (`on`/`off`, `true`/`false`, `1`/`0`). An unknown name
@@ -205,6 +224,42 @@ _with_pass_switches(f, switches::AbstractDict) =
     isempty(switches) ? f() : task_local_storage(f, _PASS_SWITCHES_KEY, switches)
 
 _pass_switches_now()::Dict{String, Bool} = get(task_local_storage(), _PASS_SWITCHES_KEY, _NO_SWITCHES)
+
+# Run `f` and return `(f(), records)`: `records` are the backend-pass records of
+# the builds `f` ran (`_build_evaluator_impl` notes each), merged into one list
+# in pass order. A pass ran when it ran in any of them, and its firings add up.
+# A program built after its Problem (a lane, cell or tile program) reports these.
+const _PASS_CAPTURE_KEY = :earthsci_pass_capture
+
+function _capturing_passes(f)
+    sink = Vector{PassRecord}[]
+    r = task_local_storage(f, _PASS_CAPTURE_KEY, sink)
+    return r, _merge_pass_records(sink)
+end
+
+function _note_build_passes(rec)
+    sink = get(task_local_storage(), _PASS_CAPTURE_KEY, nothing)
+    sink === nothing || push!(sink, _backend_pass_records(rec))
+    return nothing
+end
+
+function _merge_pass_records(lists)
+    out = PassRecord[]
+    for list in lists, r in list
+        i = findfirst(x -> x.name == r.name && x.backend === r.backend, out)
+        if i === nothing
+            push!(out, r)
+        else
+            o = out[i]
+            out[i] = PassRecord(o.name, o.level, o.backend, o.ran || r.ran, o.fired + r.fired)
+        end
+    end
+    order = Dict(p.name => k for (k, p) in enumerate(_PASSES))
+    return sort!(out; by = r -> order[r.name])
+end
+
+# The document-pass records among `records`.
+_document_records(records) = PassRecord[r for r in records if r.level === :document]
 
 # Note that the backend pass `name` ran in the open build and changed something
 # `n` times (`n = 0`: ran, found nothing).

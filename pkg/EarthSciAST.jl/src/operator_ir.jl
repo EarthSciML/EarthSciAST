@@ -70,7 +70,8 @@ _kernel_output_eltype(T) = T in (Float16, Float32, Float64)
 """Host-side tree-walk IR and input layouts for [`emit_fragment`](@ref).
 `W` is the working precision, `Float32` or `Float64`. `binary64_keys` names
 the declared-Float64 parameters a binary32 operator reads only as `==`/`!=`
-operands; their comparisons run in binary64 (esm-spec §11.3.3 P8)."""
+operands; their comparisons run in binary64 (esm-spec §11.3.3 P8).
+`count_fold` carries the program's effective switch into emission."""
 struct OperatorIR{F, L, M, T, E, K, W}
     f::F
     layout::L
@@ -82,9 +83,12 @@ struct OperatorIR{F, L, M, T, E, K, W}
     kernel::K
     working_eltype::Type{W}
     binary64_keys::Vector{String}
+    count_fold::Bool
 end
 OperatorIR(f, layout, maps, target, extra, params, forcing, kernel = nothing) =
     OperatorIR(f, layout, maps, target, extra, params, forcing, kernel, Float64, String[])
+OperatorIR(f, layout, maps, target, extra, params, forcing, kernel, T, keys) =
+    OperatorIR(f, layout, maps, target, extra, params, forcing, kernel, T, keys, true)
 
 # The working precision of `prog` under `unspecified_eltype = requested`, and
 # its binary64 comparison keys (`OperatorIR.binary64_keys`).
@@ -229,11 +233,9 @@ end
 
 function _operator_build(prog::RhsProgram)
     file, name, recorded = prog.front
-    opts = _relower_options(recorded)
+    opts = _relower_options(recorded, _problem_plan(prog))
     opts.form = :oop
-    f, _, _, _, _ = _with_compiler_plan(_plan(prog.compiler)) do
-        _build_selected(file, name, opts)
-    end
+    f, _, _, _, _ = _build_selected(file, name, opts)
     return f
 end
 
@@ -274,8 +276,9 @@ end
 function _rhs_operator_ir(prog::RhsProgram, target, T::DataType, keys::Vector{String}; shared_aux, slots)
     params = parameter_names(prog)
     slots = copy(slots)
+    count_fold = _problem_plan(prog).count_fold
     if target isa Whole
-        return OperatorIR(_operator_build(prog), prog.layout, prog.maps, target, nothing, params, slots, nothing, T, keys)
+        return OperatorIR(_operator_build(prog), prog.layout, prog.maps, target, nothing, params, slots, nothing, T, keys, count_fold)
     elseif target isa Tile
         if target.class === nothing
             tile = _restrict(prog, target.decomposition; target.owned, target.storage, form = :oop)
@@ -289,13 +292,13 @@ function _rhs_operator_ir(prog::RhsProgram, target, T::DataType, keys::Vector{St
             windows = target.class.windows[Tuple(tile.origin)]
         end
         info = (; tile.reach, windows, tile.coordinates)
-        return OperatorIR(tile.f!, tile.layout, tile.maps, target, info, params, slots, nothing, T, keys)
+        return OperatorIR(tile.f!, tile.layout, tile.maps, target, info, params, slots, nothing, T, keys, count_fold)
     elseif target isa Lanes
         lane = _lanes(prog, target.kind, target.sets, target.capacity; form = :oop, shared_aux)
         maps = _lane_operator_maps(lane, target.capacity)
         return OperatorIR(
             lane.f!, lane.layout, maps, target, (lane.gathers, _lane_state_index(prog, lane.layout)),
-            params, slots, nothing, T, keys
+            params, slots, nothing, T, keys, count_fold
         )
     end
     throw(ArgumentError("target must be Whole, Tile or Lanes"))

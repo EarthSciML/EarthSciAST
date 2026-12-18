@@ -578,11 +578,16 @@ fn lhs_scatter_positions(
                 coeff[j] = coeff[j].checked_add(sign)?;
                 Some(0)
             }
-            Expr::Operator(node) if (node.op == "+" || node.op == "-") && node.args.len() == 2 => {
-                let a = affine(&node.args[0], names, coeff, sign)?;
-                let s2 = if node.op == "+" { sign } else { -sign };
-                let b = affine(&node.args[1], names, coeff, s2)?;
-                a.checked_add(b)
+            Expr::Operator(node)
+                if (node.op == "+" || node.op == "-" && node.args.len() >= 2)
+                    && !node.args.is_empty() =>
+            {
+                let rest_sign = if node.op == "+" { sign } else { -sign };
+                let mut c = affine(&node.args[0], names, coeff, sign)?;
+                for a in &node.args[1..] {
+                    c = c.checked_add(affine(a, names, coeff, rest_sign)?)?;
+                }
+                Some(c)
             }
             _ => None,
         }
@@ -779,9 +784,13 @@ fn int_range(e: &Expr, bx: &LBox, refine: &[(&str, (f64, f64))]) -> Option<(f64,
                     Some(acc)
                 }
                 ("-", 1) => arg(0).map(|r| (-r.1, -r.0)),
-                ("-", 2) => {
-                    let (a, b) = (arg(0)?, arg(1)?);
-                    exact((a.0 - b.1, a.1 - b.0))
+                ("-", n) if n >= 2 => {
+                    let mut acc = arg(0)?;
+                    for i in 1..n {
+                        let b = arg(i)?;
+                        acc = exact((acc.0 - b.1, acc.1 - b.0))?;
+                    }
+                    Some(acc)
                 }
                 ("min" | "max", n) if n >= 1 => {
                     let mut acc = arg(0)?;

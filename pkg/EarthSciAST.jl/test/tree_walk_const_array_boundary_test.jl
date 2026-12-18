@@ -216,6 +216,16 @@ const ESM = EarthSciAST
         @test oob_code(() -> resf(_op("ifelse", _op(">", _v("p"), _n(0)), fo, _n(0)))) === nothing
         @test oob_code(() -> resf(fo)) == "E_TREEWALK_PGATHER_OOB"
 
+        pg2 = Dict{String, Any}("F" => ESM._PGatherArray(collect(1.0:4.0), [2, 2]))
+        for row in (_v("k"), _i(1))
+            read = _idx("F", row, _i(3))
+            branch = _op("ifelse", _op(">", _v("p"), _n(0)), read, _n(0))
+            memo = ESM._BuildMemo()
+            reslive(e) = ESM._resolve_indices(e, avi, vm, Dict{String, Any}(), pg2, memo)
+            @test oob_code(() -> reslive(branch)) === nothing
+            @test oob_code(() -> reslive(read)) == "E_TREEWALK_PGATHER_OOB"
+        end
+
         # Through a build: the unguarded read fails the build under both
         # compilers, whichever order the two sites are met in.
         N = 2

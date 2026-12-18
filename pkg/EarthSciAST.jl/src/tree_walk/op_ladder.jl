@@ -63,7 +63,11 @@ function _op_arm_body(s::_OpSpec, x, nargs)
     elseif sh === :minus
         return quote
             $nargs == 1 && return -$(x(1))
-            return $(x(1)) - $(x(2))
+            acc = $(x(1))
+            @inbounds for i in 2:$nargs
+                acc = acc - $(x(:i))
+            end
+            return acc
         end
     elseif sh === :negate
         return :(return -$(x(1)))

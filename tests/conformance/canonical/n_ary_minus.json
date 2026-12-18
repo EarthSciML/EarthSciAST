@@ -1,0 +1,109 @@
+{
+  "id": "n_ary_minus",
+  "description": "A `-` of three or more operands (esm-spec §4.2: the left fold `(a − b) − c − …`; RFC §5.4.7). The canonical form keeps it as ONE node with its operands canonicalized and in the order written: it is not flattened in either direction (`-(-(a, b), c)` and `-(a, -(b, c))` keep their nesting, and neither becomes `-(a, b, c)`), it is not rewritten as nested two-operand nodes, and the binary identity rules (`-(x, 0)` → `x`, the literal-zero minuend fold) do not apply to it: a literal `0` subtrahend and an all-literal node are kept as written. Inside the node each operand canonicalizes as usual (a sum sorts, `*(1, z)` is `z`, a double negation collapses). `max` only carries the cases: it is structure-preserving.",
+  "input": {
+    "op": "max",
+    "args": [
+      {
+        "op": "-",
+        "args": [
+          "a",
+          "b",
+          "c"
+        ]
+      },
+      {
+        "op": "-",
+        "args": [
+          {
+            "op": "-",
+            "args": [
+              "a",
+              "b"
+            ]
+          },
+          "c"
+        ]
+      },
+      {
+        "op": "-",
+        "args": [
+          "a",
+          {
+            "op": "-",
+            "args": [
+              "b",
+              "c"
+            ]
+          }
+        ]
+      },
+      {
+        "op": "-",
+        "args": [
+          {
+            "op": "+",
+            "args": [
+              "y",
+              "x"
+            ]
+          },
+          0,
+          {
+            "op": "*",
+            "args": [
+              1,
+              "z"
+            ]
+          }
+        ]
+      },
+      {
+        "op": "-",
+        "args": [
+          0,
+          5,
+          "x"
+        ]
+      },
+      {
+        "op": "-",
+        "args": [
+          1,
+          2,
+          3
+        ]
+      },
+      {
+        "op": "-",
+        "args": [
+          {
+            "op": "-",
+            "args": [
+              "x"
+            ]
+          },
+          "y",
+          {
+            "op": "-",
+            "args": [
+              {
+                "op": "-",
+                "args": [
+                  "z"
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "expected": "{\"args\":[{\"args\":[\"a\",\"b\",\"c\"],\"op\":\"-\"},{\"args\":[{\"args\":[\"a\",\"b\"],\"op\":\"-\"},\"c\"],\"op\":\"-\"},{\"args\":[\"a\",{\"args\":[\"b\",\"c\"],\"op\":\"-\"}],\"op\":\"-\"},{\"args\":[{\"args\":[\"x\",\"y\"],\"op\":\"+\"},0,\"z\"],\"op\":\"-\"},{\"args\":[0,5,\"x\"],\"op\":\"-\"},{\"args\":[1,2,3],\"op\":\"-\"},{\"args\":[{\"args\":[\"x\"],\"op\":\"-\"},\"y\",\"z\"],\"op\":\"-\"}],\"op\":\"max\"}",
+  "tags": [
+    "negation",
+    "n_ary_minus",
+    "nonleaf",
+    "ordering"
+  ]
+}

@@ -2,7 +2,7 @@
   "esm": "1.2.0",
   "metadata": {
     "name": "N-ary fold order",
-    "description": "esm-spec §4.2, \"Order of an n-ary + and *\": an n-ary + or * is the left fold of its operands in the order written. Every operand is a parameter whose name sorts in a different order than the operands are written, and the values make the result depend on the order: 1e16 - 1e16 + 1 is 1 only when the cancellation comes first, 0.1 + 0.2 + 0.3 and 0.1 * 3 * 0.3 each differ by an ulp from every other grouping, and a literal folded out of turn loses the 1. The two nested sums are one canonical expression with different values, so a binding that shares one computed value between them (or evaluates a sorted, flattened form) fails one of them, as observeds and as the right-hand sides of two states. The tolerance is zero.",
+    "description": "esm-spec §4.2, \"Order of an n-ary +, - and *\": an n-ary +, - or * is the left fold of its operands in the order written. Every operand is a parameter whose name sorts in a different order than the operands are written, and the values make the result depend on the order: 1e16 - 1e16 + 1 is 1 only when the cancellation comes first, 0.1 + 0.2 + 0.3 and 0.1 * 3 * 0.3 each differ by an ulp from every other grouping, and a literal folded out of turn loses the 1. The two nested sums are one canonical expression with different values, so a binding that shares one computed value between them (or evaluates a sorted, flattened form) fails one of them, as observeds and as the right-hand sides of two states. The tolerance is zero. The three `-` cases are the same fold over subtraction: (1e16 - 1e16) - 1 is -1, (1e16 - 1) - 1e16 is 0 because 1e16 - 1 rounds back to 1e16, and either answer moves (to 0, -1 or 2e16) if the subtrahends are reordered or the node is read right to left.",
     "authors": [
       "EarthSciML Authors and Contributors"
     ],
@@ -103,6 +103,18 @@
           "type": "unknown",
           "units": "1",
           "default": 0.0
+        },
+        "minus_cancel_first": {
+          "type": "unknown",
+          "units": "1"
+        },
+        "minus_absorb_first": {
+          "type": "unknown",
+          "units": "1"
+        },
+        "minus_literals": {
+          "type": "unknown",
+          "units": "1"
         }
       },
       "equations": [
@@ -169,6 +181,39 @@
               "b_nbig",
               1e+16,
               1.0
+            ]
+          }
+        },
+        {
+          "lhs": "minus_cancel_first",
+          "rhs": {
+            "op": "-",
+            "args": [
+              "c_big",
+              "c_big",
+              "a_one"
+            ]
+          }
+        },
+        {
+          "lhs": "minus_absorb_first",
+          "rhs": {
+            "op": "-",
+            "args": [
+              "c_big",
+              "a_one",
+              "c_big"
+            ]
+          }
+        },
+        {
+          "lhs": "minus_literals",
+          "rhs": {
+            "op": "-",
+            "args": [
+              1e+16,
+              1.0,
+              1e+16
             ]
           }
         },
@@ -299,6 +344,21 @@
             },
             {
               "variable": "nested_right",
+              "time": 0.0,
+              "expected": 0.0
+            },
+            {
+              "variable": "minus_cancel_first",
+              "time": 0.0,
+              "expected": -1.0
+            },
+            {
+              "variable": "minus_absorb_first",
+              "time": 0.0,
+              "expected": 0.0
+            },
+            {
+              "variable": "minus_literals",
               "time": 0.0,
               "expected": 0.0
             }

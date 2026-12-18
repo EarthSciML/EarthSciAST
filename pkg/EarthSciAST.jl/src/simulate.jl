@@ -290,6 +290,31 @@ function _ic_cell_resolution(sp::_IcSpace, bases::NameTable, parsed)
     return KeyResolution(_cell_key(r.name, idx), r.how, String[])
 end
 
+# esm-spec §6.6.2: an inline array initial condition MUST match its state's
+# shape, here the extents of the state's cells (a cell outside `1..extent`, a
+# ghost cell, is one no array can hold); a mismatch (a wrong extent or rank, a
+# ragged array) is `inline_array_shape_mismatch`, the code `validate()` and the
+# build give it (`_inline_shape_fault`), never a truncation or a partial fill.
+function _refuse_inline_ic_mismatch(sp::_IcSpace, key, resolved, value)
+    exts = Int[]
+    inside = Ref(true)
+    _ic_foreach_cell(sp, resolved) do idxs, _
+        isempty(exts) && append!(exts, zeros(Int, length(idxs)))
+        exts .= max.(exts, idxs)
+        any(<(1), idxs) && (inside[] = false)
+    end
+    fault = _inline_shape_fault(value, string.(eachindex(exts)), exts)
+    fault === nothing && inside[] && return nothing
+    throw(
+        SimulateError(
+            "esm_problem: initial_conditions['$key'] for '$resolved': inline array data " *
+                "$(something(fault, "does not cover the cells of the state")) (esm-spec §6.6.2: " *
+                "the array MUST match the variable's declared shape after metaparameter folding)",
+            ERROR_CODES.INLINE_ARRAY_SHAPE_MISMATCH
+        )
+    )
+end
+
 function _apply_initial_conditions!(
         u0::Vector{Float64}, var_map::AbstractDict,
         ics::AbstractDict
@@ -382,16 +407,8 @@ function _apply_initial_conditions!(
             continue
         end
         if is_inline_array(value)
+            _refuse_inline_ic_mismatch(sp, key, resolved, value)
             _ic_foreach_cell(sp, resolved) do idxs, idx
-                checkbounds(Bool, value, idxs...) || throw(
-                    SimulateError(
-                        "esm_problem: initial_conditions['$key'] has shape $(size(value)), " *
-                            "which does not cover cell $(Tuple(idxs)) of '$resolved' " *
-                            "(esm-spec §6.6.2 — the array MUST match the variable's declared " *
-                            "shape after metaparameter folding)",
-                        ERROR_CODES.ARRAY_SHAPE_MISMATCH
-                    )
-                )
                 u0[idx] = Float64(value[idxs...])
             end
         else
@@ -796,12 +813,16 @@ struct _ProgramSeed
     gated_providers::Dict{String, _GatedProvider}
     sample_time::Float64
     runtime_array_parameters::Bool
-    # The start of the run and the data-fed values there, which the `ic`
-    # right-hand sides read (esm-spec §11.4.2).
+    # The start of the run, and the sampler of the data-fed values there
+    # (`_start_sampler`; `nothing` when the buffers hold the start's), which
+    # the start-of-run evaluation reads (esm-spec §11.4.2).
     ic_t0::Float64
-    ic_data::Dict{String, Any}
+    ic_sample::Union{Nothing, Function}
     # The Problem's optimization-pass switches, which its programs build under.
     passes::Dict{String, Bool}
+    # What the document passes did for the Problem, which every program of it
+    # reports ahead of its own backend passes.
+    document_passes::Vector{PassRecord}
 end
 
 # A Problem's own build products, plus what the Problem keeps across reads of
@@ -818,11 +839,29 @@ struct _ProblemBuild
     seed::Union{Nothing, _ProgramSeed}
     program::Base.RefValue{Any}
     program_lock::ReentrantLock
+    # The optimization-pass switches the Problem was built under
+    # (`esm_problem(…; passes)`), which every later evaluation of it runs
+    # under (`_problem_plan`). Every Problem is built inside
+    # `_with_pass_switches`, so they are read from there.
+    passes::Dict{String, Bool}
 end
 _ProblemBuild(products::BuildProducts, seed = nothing, program = nothing) = _ProblemBuild(
     products, Dict{String, _ObservedMemo}(), ReentrantLock(), seed,
-    Ref{Any}(program), ReentrantLock()
+    Ref{Any}(program), ReentrantLock(), copy(_pass_switches_now())
 )
+
+"""
+    _problem_plan(x) -> CompilerPlan
+
+The plan every evaluation and every program of a Problem runs under: its
+compiler's plan with its optimization-pass switches applied. `x` is the
+Problem, or anything built from it that knows its Problem (a program, a tile).
+A program built after the Problem (a lane, cell or tile program, an operator's
+program, an observed read, an initial-state re-seed) takes its plan from here,
+never from the compiler's default plan, so it builds under the Problem's
+switches.
+"""
+_problem_plan(seed::_ProgramSeed) = _switched_plan(seed.compiler, seed.passes)
 
 """
     EsmProblem
@@ -927,6 +966,8 @@ EsmProblem(;
     buffer_time, dirty, output_meta, run_file, param_classes, build, callback, tstops,
     save_everystep, sinks, lifecycle_sinks, symcache, merged_renames, ic_restart, stripped
 )
+
+_problem_plan(prob::EsmProblem) = _switched_plan(compiler(prob), prob.build.passes)
 
 # `prob` with the fields named in `changes` replaced.
 function _with(prob::EsmProblem; changes...)
@@ -1056,8 +1097,7 @@ function _desugar_pushdown_for_build(raw, model_name, base_path)
 end
 
 # The pushdown prepass's input (`esm_problem(...; pushdown_rewrite = true)`):
-# the rewritten document when the pattern matched, else the loaded file, and
-# whether it matched, and the base for reloading it.
+# the file to prepare and the rewritten document when the pattern matched.
 function _pushdown_input(input, model_name, metaparams, base_path)
     pfile = input isa EsmFile ? input :
         input isa AbstractString ? _load_run_path(String(input), metaparams) :
@@ -1072,10 +1112,18 @@ function _pushdown_input(input, model_name, metaparams, base_path)
                 ERROR_CODES.INVALID_ARGUMENT
             )
         )
+    if model_name !== nothing && model_name != _RUN_MODEL
+        pfile = _select_problem_component(pfile, String(model_name))
+    end
     raw = serialize_esm_file(pfile)
-    base_path = something(pfile.coupling_import_base, pfile.document_base, base_path)
-    rewritten = _desugar_pushdown_for_build(raw, model_name, base_path)
-    return rewritten !== raw ? (rewritten, true, base_path) : (pfile, false, base_path)
+    coupling_base = something(pfile.coupling_import_base, base_path)
+    rewritten = _desugar_pushdown_for_build(raw, model_name, coupling_base)
+    rewritten === raw && return pfile, nothing
+    file = load_document(rewritten; base_path = coupling_base, metaparameters = metaparams)
+    file = reconstruct(
+        file; document_base = pfile.document_base, coupling_import_base = pfile.coupling_import_base
+    )
+    return file, rewritten
 end
 
 # --------------------------------------------------------------------------- #
@@ -1615,10 +1663,10 @@ function _esm_problem(
     document_passes = Dict{String, Int}()
     base_path = req.base_path
     if req.pushdown_rewrite
-        input, matched, base_path = _pushdown_input(input, req.model_name, metaparams, base_path)
-        document_passes["projection_pushdown"] = Int(matched)
-        if matched
-            for (k, gate) in _pushdown_provider_gates(input, providers)
+        input, rewritten = _pushdown_input(input, req.model_name, metaparams, base_path)
+        document_passes["projection_pushdown"] = Int(rewritten !== nothing)
+        if rewritten !== nothing
+            for (k, gate) in _pushdown_provider_gates(rewritten, providers)
                 # A discovered extent and a record-derived gate are mutually
                 # exclusive: a gated slab's extent belongs to the gating set,
                 # which value invention has not materialized yet. (The
@@ -1634,7 +1682,7 @@ function _esm_problem(
                 )
                 traits[k] = _with_gate(traits[k], _GateSpec(gate, k))
             end
-            pd_coupling = _pushdown_coupling_pairs(input)
+            pd_coupling = _pushdown_coupling_pairs(rewritten)
         end
     end
     supplied = Set{String}(
@@ -1643,7 +1691,8 @@ function _esm_problem(
     )
     prep = _prepare_run(
         input; metaparameters = metaparams, base_path = base_path,
-        supplied_names = supplied, strip_taken = strip_taken, model_name = req.model_name
+        supplied_names = supplied, strip_taken = strip_taken,
+        model_name = req.pushdown_rewrite ? nothing : req.model_name
     )
     # The state spellings an `operator_compose` renaming match DELETED (issue
     # #230). A caller holding `"Sink.O3"` after the merge folded it into
@@ -1684,10 +1733,14 @@ function _esm_problem(
     u0 = u0 === nothing || isempty(merged_renames) ? u0 :
         (u0 isa AbstractDict ? _resolve_merged_renames(merged_renames, u0) : u0)
 
-    merged_const, merged_param, discrete_providers, ic_data, gated_providers =
-        _sample_providers(
+    merged_const, merged_param, discrete_providers, gated_providers = _sample_providers(
         req, traits, discovered, provider_targets, provider_shadowed, provider_shapes
     )
+    # The start-of-run evaluation reads each discrete provider it reads at the
+    # run's start, whatever `sample_time` the forcing holds (esm-libraries-spec
+    # §2.5.2); the build asks for the ones its plan reads.
+    ic_sample = t_sample == span[1] ? nothing :
+        _start_sampler(discrete_providers, provider_shapes, span[1])
     # Every whole-bound array is in hand: an unshaped parameter fed array data
     # takes the data's shape now, before anything reads the run document.
     prep = _with_data_shapes(prep, merged_const, merged_param)
@@ -1728,8 +1781,8 @@ function _esm_problem(
     # the document this build compiled, without loading it again.
     seed = compiler in (:native, :interpreter) ? _ProgramSeed(
             prep, compiler, nothing, overrides, merged_const, merged_param,
-            gated_providers, t_sample, req.runtime_array_parameters, span[1], ic_data,
-            req.passes
+            gated_providers, t_sample, req.runtime_array_parameters, span[1], ic_sample,
+            req.passes, _document_pass_records(document_passes)
         ) : nothing
     # `:xla` is built OUT OF PLACE — the compiled tree-walk intermediate
     # representation is what the direct StableHLO emitter lowers — and the
@@ -1762,7 +1815,7 @@ function _esm_problem(
                 runtime_array_parameters = req.runtime_array_parameters,
                 gated_providers = gated_providers,
                 sample_time = t_sample,
-                ic_t0 = span[1], ic_data = ic_data, caller_u0 = u0,
+                ic_t0 = span[1], ic_sample = ic_sample, caller_u0 = u0,
                 seed_ic! = req.seed_ic!
             )
         end
@@ -1799,7 +1852,7 @@ function _esm_problem(
         # problem's state directly when there are no caller values to apply.
         u0_built
     else
-        _with_compiler_plan(_plan(compiler)) do
+        _with_compiler_plan(_switched_plan(compiler, req.passes)) do
             _seed_u0(u0_built, var_map, u0, req.seed_ic!)
         end
     end
@@ -1812,7 +1865,7 @@ function _esm_problem(
     # provider sampled at the new start, then the caller's `u0` and hook.
     ic_restart = _ic_restart(
         products.ic_reseed, discrete_providers, provider_shapes, var_map, u0, req.seed_ic!,
-        compiler
+        _switched_plan(compiler, req.passes)
     )
 
     cbs = _problem_callbacks(
@@ -1844,11 +1897,10 @@ end
 # providers are deferred: fetched pre-sliced after value invention
 # (`_build_run`).
 #
-# Returns `(merged_const, merged_param, discrete_providers, ic_data,
-# gated_providers)`: the caller's `const_arrays` and `param_arrays` with the
-# providers' data added, the discrete providers by the buffer they refresh, the
-# data-fed values at the run's start where they differ from the sample time,
-# and the deferred gated providers with their gates.
+# Returns `(merged_const, merged_param, discrete_providers, gated_providers)`:
+# the caller's `const_arrays` and `param_arrays` with the providers' data
+# added, the discrete providers by the buffer they refresh, and the deferred
+# gated providers with their gates.
 function _sample_providers(
         req::_ProblemRequest, traits::AbstractDict{String, _ProviderTraits}, discovered,
         provider_targets, provider_shadowed, provider_shapes
@@ -1857,10 +1909,9 @@ function _sample_providers(
     merged_const = Dict{String, Any}(String(k) => v for (k, v) in req.const_arrays)
     merged_param = Dict{String, Any}(String(k) => v for (k, v) in req.param_arrays)
     discrete_providers = Dict{String, Any}()
-    ic_data = Dict{String, Any}()
     gated_providers = Dict{String, _GatedProvider}()
     req.providers === nothing &&
-        return merged_const, merged_param, discrete_providers, ic_data, gated_providers
+        return merged_const, merged_param, discrete_providers, gated_providers
     sample(prov, t, k, tk) = forcing_from_sample(
         provider_sample(prov, t), k; shape = get(provider_shapes, tk, nothing)
     )
@@ -1896,16 +1947,31 @@ function _sample_providers(
             # buffer in place at each cadence tick.
             merged_param[tk] = sample(prov, t_sample, k, tk)
             discrete_providers[tk] = prov
-            # An `ic` right-hand side reads the record at the run's start,
-            # whatever `sample_time` the forcing holds (esm-libraries-spec
-            # §2.5.2); sampled again only when the two differ.
-            t_sample == req.span[1] || (ic_data[tk] = sample(prov, req.span[1], k, tk))
         end
     end
     _rekey_discrete_providers!(
         discrete_providers, filter(((k, n),) -> k != n, provider_targets)
     )
-    return merged_const, merged_param, discrete_providers, ic_data, gated_providers
+    return merged_const, merged_param, discrete_providers, gated_providers
+end
+
+# The discrete providers at the start `t0`, sampled on demand: given the names
+# a start-of-run evaluation reads, each discrete provider among them sampled
+# there (once, however many evaluations ask), keyed by the buffer it
+# refreshes. A provider nothing there reads is not sampled
+# (esm-libraries-spec §2.5.2).
+function _start_sampler(discrete_providers, provider_shapes, t0::Float64)
+    providers = copy(discrete_providers)
+    taken = Dict{String, Any}()
+    guard = ReentrantLock()    # a Problem's program builds may run on two tasks
+    at_start(k) = lock(guard) do
+        get!(taken, k) do
+            forcing_from_sample(
+                provider_sample(providers[k], t0), k; shape = get(provider_shapes, k, nothing)
+            )
+        end
+    end
+    return names -> Dict{String, Any}(k => at_start(k) for k in names if haskey(providers, k))
 end
 
 # The problem's callback set (§2.5.4), composed at construction because a
@@ -1974,17 +2040,15 @@ end
 # (`EsmProblem.ic_restart`): `seed(t0, overrides)`, where `overrides` are the
 # `u0` overrides `remake` has applied since, each on top of the last. `nothing`
 # when the build's initial state does not depend on the start.
-function _ic_restart(reseed, discrete_providers, provider_shapes, var_map, u0, seed_ic!, compiler)
+function _ic_restart(
+        reseed, discrete_providers, provider_shapes, var_map, u0, seed_ic!, plan::CompilerPlan
+    )
     reseed === nothing && return nothing
     providers = copy(discrete_providers)
     seed = function (t0::Float64, overrides = ())
-        data = Dict{String, Any}(
-            k => forcing_from_sample(
-                provider_sample(prov, t0), k; shape = get(provider_shapes, k, nothing)
-            ) for (k, prov) in providers
-        )
-        return _with_compiler_plan(_plan(compiler)) do
-            out = _seed_u0(reseed(t0, data), var_map, u0, seed_ic!)
+        sample = _start_sampler(providers, provider_shapes, t0)
+        return _with_compiler_plan(plan) do
+            out = _seed_u0(reseed(t0, sample), var_map, u0, seed_ic!)
             for o in overrides
                 out = _seed_u0(out, var_map, o, nothing)
             end

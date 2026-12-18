@@ -103,14 +103,29 @@ pub(crate) fn validate_coupling(
                 // The Expression form of a `transform` does real arithmetic over
                 // scoped references, and nothing checked its symbols (§4.9.5).
                 if let Some(node) = transform.as_expression() {
+                    let transform_path = format!("{coupling_path}/transform");
                     validate_coupling_expression(
                         &crate::Expr::operator(node.clone()),
                         &HashSet::new(),
                         system_refs,
-                        &format!("{coupling_path}/transform"),
+                        &transform_path,
                         "variable_map",
                         errors,
                     );
+                    // esm-spec §10.4: a bare name the transform does not bind,
+                    // other than the independent variable, is undefined; flatten
+                    // refuses it with the same code.
+                    let independent = crate::structural::independent_variable(esm_file);
+                    for name in crate::flatten::unscoped_transform_names(node, &independent) {
+                        errors.push(StructuralError {
+                            path: transform_path.clone(),
+                            code: StructuralErrorCode::UndefinedVariable,
+                            message: format!(
+                                "variable_map({from} -> {to}): '{name}' in the transform is not fully scoped (`System.var`), not a loop symbol the transform binds, and not the independent variable '{independent}' (esm-spec §10.4)"
+                            ),
+                            details: serde_json::json!({ "variable": name }),
+                        });
+                    }
                 }
             }
             crate::CouplingEntry::OperatorApply { operator, .. } => {

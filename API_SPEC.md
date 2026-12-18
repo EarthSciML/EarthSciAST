@@ -150,8 +150,9 @@ name:
   (`providers_from_document`, `DataProvider`), and Rust's binding of a
   document's `data_sources` to readers (`bind_data_sources`, returning a
   `BoundDocument`: the document re-loaded with every metaparameter a source's
-  `extent` measured closed, esm-spec §8.9.4, and a `BuildProviderFactory`; a
-  build without the `esio` feature refuses a document that consumes a source).
+  `extent` measured closed, esm-spec §8.9.4, and a `BuildProviderFactory`
+  that reads only the sources with a consumer the build does not pin; a build
+  without the `esio` feature refuses a build that would read a source).
 - **Julia's EarthSciIntegrator algorithm** — `EarthSciIntegratorAlg`, the
   `alg` that runs `run_inline_tests` on EarthSciIntegrator instead of a SciML
   ODE solver (package extension `EarthSciASTEarthSciIntegratorExt`, active
@@ -679,8 +680,13 @@ Julia, Python, TypeScript and Rust. Julia, Python, TypeScript and Go also name
 `CoupleMultiplicativeNoTendencyError`. A refusal no named type covers is a
 `FlattenError` with a code in Julia (the unexported `FlattenRefusal`:
 `nothing_to_flatten`, `unsupported_construct`,
-`variable_map_transform_missing_from`); Python raises a bare `FlattenError` or
-`ValueError` there.
+`variable_map_transform_missing_from`, `undefined_variable`); Python raises a
+bare `FlattenError` or `ValueError` there, except for the two esm-spec §10.4
+transform refusals, which every binding raises with their code
+(`variable_map_transform_missing_from`, `undefined_variable`): Python as an
+unexported `FlattenError` subclass carrying `code`, Rust through
+`FlattenError::code()`, TypeScript as a `FlattenError` with `code`, and Go as
+an error satisfying `DiagnosticError`.
 
 The options are reachable five different ways today: keywords (Julia),
 positional (Python), an options object (TypeScript), and **a separate function**
@@ -1104,24 +1110,54 @@ Python: `ValueError`; Rust: `UnknownPass` / `PassSwitchError` when the
 switches are made, so an unknown name never reaches `ProblemOptions`), and
 `pushdown_rewrite = true` together with `projection_pushdown` named off is
 refused as a contradiction (the two are one switch). The switches apply to the build and to every program built from
-the Problem (`rhs_program`, `restrict`, `lanes`).
+the Problem, however long after it: `rhs_program` and every program cut from
+that (`select`, `restrict`/`tile`, `lanes`, `cell_program`, Rust's
+`compile_kernels` and `rhs_program_compiled`), and every later evaluation of
+the Problem (an `observed_field` read, an initial state seeded again at a new
+start). Each binding that accepts switches also checks them without building:
+Julia `pass_switches(passes)` and Python `pass_switches(passes)` return the
+validated `name => on` map, or raise the refusal `esm_problem` raises for the
+same switches; Rust's `PassSwitches::parse` and `PassSwitches::with` are that
+check.
 
 | | Julia | Python | Rust |
 |---|---|---|---|
 | argument | `passes = Dict("count_fold" => false)` (also a named tuple, a vector of pairs, or the text `"count_fold=off"`) | `passes={"projection_pushdown": True}` (also the text form) | `ProblemOptions.passes: PassSwitches` (`PassSwitches::new().with("fuse", false)?`, or `PassSwitches::parse("fuse=off")`); the `esm` command line takes `--passes fuse=off` |
 | registry | `optimization_passes()` → `PassInfo`s | `optimization_passes()` → `PassInfo`s | `optimization_passes()` → `&[PassInfo]` |
+| check | `pass_switches(passes)` → `Dict{String, Bool}` | `pass_switches(passes)` → `dict[str, bool]` | `PassSwitches::parse(text)`, `PassSwitches::with(name, on)` → `Result` |
 | report | `compiler_report(prob).passes` → `PassRecord`s | `prob.compiler_report.passes` → `PassRecord`s | `prob.compiler_report().passes()` → `&[PassRecord]` |
+| report of a program built from the Problem | `pass_records(x)` → `PassRecord`s, `x` an `RhsProgram`, `TileProgram`, `LaneProgram` or `CellProgram` (or the Problem) | none (Python builds no program: its program calls answer `compiler_unavailable`, "Range-restricted right-hand sides: selection, tiles and lanes" below) | `passes()` → `&[PassRecord]` on `RhsProgram`, `TileProgram`, `LaneProgram`, `CellProgram` and `Kernel`; shown by their `Debug` |
 | backend passes | native compiler (`:native`; the out-of-place form `:xla` lowers for the passes listed for it) | none | tape executor (`tape`) and XLA emitter (`xla`) |
 
 A `PassInfo` carries `name`, `level` (`document` or `backend`), `backends` (the
 backends a backend pass exists for), `default_on`, `may_change` (`nothing` or
 `last_bits`) and `summary`. A `PassRecord` carries `name`, `level`, `backend`
-(the backend it ran for; none for a document pass), `ran` and `fired`. Each
-binding's backend passes, and what `fired` counts for each, are listed with
+(the backend it ran for; none for a document pass), `ran` and `fired`.
+
+A program built from a Problem carries its own records, in the same form and
+order as the Problem's report: the Problem's document-pass records, then one
+record per backend pass of the backend that built THAT program, saying whether
+the pass ran for its build and how often it fired there. The backend is the one
+that built the program the caller runs: a Rust program built with `xla`
+(`rhs_program_compiled(prob, Compiler::Xla)` from a `native` Problem) reports
+the XLA lowering's passes (`backend = "xla"`), never the tape's, and so does
+the report of a Problem built with `xla`. A program whose build runs more than one tape (a
+Rust lane or cell program runs a lane tape and a gather tape; a Julia program
+whose build runs nested builds) reports a pass as ran when it ran in any of
+them, its firings summed. A Julia lane program over no index set evaluates the
+operator's own program, and reports that program's records. Once Rust's
+`RhsProgram::new_workspace()` chooses automatic column tiling,
+`RhsProgram::passes()` reports the combined lane and gather tape records.
+`RhsProgram::whole_domain_passes()` reports the fallback tape's records.
+Under the interpreter a program has no backend records. Each binding's
+backend passes, and what `fired` counts for each, are listed with
 its `optimization_passes` docstring. Rust takes switches on `wasm32` too; the
 document pass `projection_pushdown` is not built there, so switching it on
 is refused at construction. Tier record: `optimization_passes`, `PassInfo` and
-`PassRecord` are exported by Julia, Python and Rust (three of the five).
+`PassRecord` are exported by Julia, Python and Rust (three of the five);
+`pass_switches` by Julia and Python (Rust's check is the `PassSwitches` type);
+`pass_records` by Julia alone (Rust's is the `passes` method of each program
+type).
 
 #### `observed_field` on a document with no state variables
 
@@ -2756,6 +2792,7 @@ reading that as a gap.
 | `parse_error` | error | `ParseError` | `ParseError` | – | – | – |
 | `parse_unit_conversion` | function | `parse_unit_conversion` | – | `parse_unit_conversion` | – | – |
 | `partition` | type | – | – | `Partition` | `Partition` | – |
+| `pass_switches` | function | `pass_switches` | – | `pass_switches` | – | – |
 | `plan_dimension_coordinates` | function | `plan_dimension_coordinates` | – | – | `plan_dimension_coordinates` | – |
 | `plot` | type | – | – | – | `Plot` | `Plot` |
 | `plot_axis` | type | – | – | – | `PlotAxis` | `PlotAxis` |

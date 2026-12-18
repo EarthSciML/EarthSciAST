@@ -914,6 +914,8 @@ function _cg_emit(ctx::_CGFunction, kc::_CGKernCtx, nd::_Node)
         return _cg_emit_call(ctx, kc, nd)
     elseif k === _NK_OP
         return _cg_emit_op(ctx, kc, nd)
+    elseif k === _NK_LIVE_GATHER
+        return _cg_const_gather(ctx, kc, nd)
     end
     return _decline(:unknown_kind, string(k))
 end
@@ -1365,7 +1367,7 @@ function _op_expr(ctx::_CGFunction, s::_OpSpec, operands::Vector{Any})
         return _cg_foldl(ctx, _op_fnsym(s), operands)
     elseif sh === :minus
         n == 1 && return :(-$(operands[1]))
-        return :($(operands[1]) - $(operands[2]))
+        return _cg_foldl(ctx, :-, operands)
     elseif sh === :negate
         return :(-$(operands[1]))
     elseif sh === :binary

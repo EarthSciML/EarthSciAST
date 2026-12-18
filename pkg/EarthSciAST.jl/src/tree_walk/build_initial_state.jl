@@ -256,9 +256,12 @@ function _ic_plan(
     )
 end
 
-# The `ic` right-hand sides of `plan` evaluated at the start `t0`, with the
-# data-fed values `data` there: `(scope, scalar ic values, field ics)`.
-function _ic_evaluate(plan::_IcPlan, t0::Float64, data::AbstractDict)
+# The `ic` right-hand sides of `plan` evaluated at the start `t0`:
+# `(scope, scalar ic values, field ics)`. `sample` gives the data-fed values
+# there of the names it is handed (`_start_sampler`), and is handed the ones
+# the plan reads; `nothing` when the live buffers already hold the start's.
+function _ic_evaluate(plan::_IcPlan, t0::Float64, sample)
+    data = sample === nothing ? Dict{String, Any}() : sample(keys(plan.live))
     scalars = copy(plan.params)
     scalars[_IC_T0_NAME] = t0
     arrays = Dict{String, Any}()
@@ -701,6 +704,27 @@ function _ic_seed_scope(cs::_CompileScope, plan::_IcPlan, s::_IcStart)
     return _CompileScope(cs.array_var_info, cs.var_map, registry, cs.pgather, cs.param_index)
 end
 
+# `cs` with each data-fed buffer the initialization `seeds` read holding its
+# value at the start of the run, from `sample` (`_start_sampler`): a seed is
+# evaluated in the start-of-run scope (esm-spec §11.4.2), so it reads a
+# provider's record there, not the `sample_time` record the forcing holds. An
+# equation a strip handed to the caller is not among the seeds, so what it
+# alone reads is not sampled. `cs` itself when `sample` is `nothing` (the
+# buffers hold the start's) or the seeds read no data-fed buffer.
+function _ic_start_data_scope(cs::_CompileScope, seeds::Vector{Equation}, sample)
+    sample === nothing && return cs
+    reads = Set{String}()
+    for eq in seeds
+        union!(reads, _referenced_var_names(eq.rhs))
+    end
+    fed = sample(String[n for n in reads if haskey(cs.pgather, n)])
+    isempty(fed) && return cs
+    return _CompileScope(
+        cs.array_var_info, cs.var_map, cs.const_registry,
+        merge(cs.pgather, _build_pgather(fed)), cs.param_index
+    )
+end
+
 # Each `faq`-valued initialization equation (esm-spec §6.2) evaluated into the
 # cells of `u0` it sets, against the state-only scope `state_cs`. A seed in
 # `ic_seeds` (an explicit `ic` this seed evaluates) compiles against
@@ -904,8 +928,8 @@ function _IcReseed(plan::_IcPlan, u0, layout, initial_conditions, array_cells, c
     )
 end
 
-function (r::_IcReseed)(t0::Float64, data::AbstractDict)
-    s, eqi, fics = _ic_evaluate(r.plan, t0, data)
+function (r::_IcReseed)(t0::Float64, sample)
+    s, eqi, fics = _ic_evaluate(r.plan, t0, sample)
     u0 = copy(r.u0)
     for (name, slot) in r.scalar_slots
         u0[slot] = eqi[name]

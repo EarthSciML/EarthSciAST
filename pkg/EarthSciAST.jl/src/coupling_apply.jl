@@ -1105,10 +1105,11 @@ function _apply_variable_map!(
         observeds::Union{OrderedDict{String, ModelVariable}, Nothing} = nothing,
         index::Int,
         shapeless::AbstractSet{String} = Set{String}(),
-        replaced::Dict{String, Tuple{String, ASTExpr}}
+        replaced::Dict{String, Tuple{String, ASTExpr}},
+        independent::AbstractString = "t"
     )
     if entry.transform isa ASTExpr
-        _apply_expression_transform!(pool, params, observeds, entry, index)
+        _apply_expression_transform!(pool, params, observeds, entry, index, independent)
         return nothing
     end
     if entry.from == entry.to && (entry.factor === nothing || entry.factor == 1.0)
@@ -1152,20 +1153,37 @@ function _apply_expression_transform!(
         params::OrderedDict{String, ModelVariable},
         observeds::Union{OrderedDict{String, ModelVariable}, Nothing},
         entry::CouplingVariableMap,
-        index::Int
+        index::Int,
+        independent::AbstractString = "t"
     )
     from = entry.from
     to = entry.to
     transform = entry.transform::ASTExpr
+    pointer = "/coupling/$(index)/transform"
     # `contains` (expression.jl) walks EVERY expression-bearing field —
-    # aggregate bodies, filter predicates, bounds — so
-    # the reference check is not blind to nested aggregate transforms.
+    # aggregate bodies, filter predicates, bounds, an `apply_operator`'s
+    # `bindings` — so the reference check is not blind to nested transforms.
     if !contains(transform, from)
         throw(
             FlattenRefusal(
                 ERROR_CODES.VARIABLE_MAP_TRANSFORM_MISSING_FROM,
-                "variable_map($(from) -> $(to)): expression transform does not " *
-                    "reference the entry's 'from' variable '$(from)' (esm-spec §10.4)"
+                "$(pointer): variable_map($(from) -> $(to)): expression transform " *
+                    "does not reference the entry's 'from' variable '$(from)' (esm-spec §10.4)"
+            )
+        )
+    end
+    # Every other name the transform reads MUST be fully scoped: only the loop
+    # symbols it binds (which `free_variables` subtracts) and the independent
+    # variable are exempt (esm-spec §10.4).
+    for name in sort!(collect(free_variables(transform)))
+        (occursin('.', name) || name == independent) && continue
+        throw(
+            FlattenRefusal(
+                ERROR_CODES.UNDEFINED_VARIABLE,
+                "$(pointer): variable_map($(from) -> $(to)): the expression transform " *
+                    "reads '$(name)', which is not fully scoped (`System.var`), not a " *
+                    "loop symbol the transform binds, and not the independent variable " *
+                    "'$(independent)' (esm-spec §10.4)"
             )
         )
     end

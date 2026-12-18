@@ -529,7 +529,6 @@ end
         op(o, a...) = Dict("op" => o, "args" => Any[a...])
         for (rhs, needle) in (
                 (op("neg", op("/", "y", 2.0, 3.0)), "/ expects 2 args, got 3"),
-                (op("-", "y", 2.0, "z"), "- expects 1 or 2 args"),
                 (op("^", "y", 2.0, "z"), "^ expects 2 args, got 3"),
                 (op("atan2", "y", 2.0, "z"), "atan2 expects 2 args, got 3"),
             )

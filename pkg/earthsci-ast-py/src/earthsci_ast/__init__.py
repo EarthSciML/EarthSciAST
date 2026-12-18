@@ -383,7 +383,7 @@ try:
         solve_all,
         step,
     )
-    from .passes import PassInfo, PassRecord, optimization_passes  # noqa: F401
+    from .passes import PassInfo, PassRecord, optimization_passes, pass_switches  # noqa: F401
     from .pushdown_rewrite import desugar_pushdown, pushdown_diagnostics  # noqa: F401
     from .range_restricted import (  # noqa: F401 — re-exported via __all__ below
         cell_program,
@@ -770,6 +770,7 @@ if _has_problem:
             "pushdown_diagnostics",
             # Named, switchable optimization passes (esm-libraries-spec §2.5.14).
             "optimization_passes",
+            "pass_switches",
             "PassInfo",
             "PassRecord",
             # Choosing the compiler (API_SPEC §5.8, esm-libraries-spec §2.5.10).
