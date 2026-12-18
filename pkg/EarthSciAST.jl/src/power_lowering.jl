@@ -55,11 +55,11 @@ _power_const_array(x::AbstractDict) =
     get(x, "op", nothing) == "const" && get(x, "value", nothing) isa AbstractVector
 
 # The rewritten tree of `x ^ c` for `form`, from a node constructor
-# `op(name, operands)` and the literal one.
-function _lowered_power(x, form, op::F, one::O) where {F, O}
+# `op(name, operands)`, the literal one, and a scalar const node for one.
+function _lowered_power(x, form, op::F, one::O, const_one::C) where {F, O, C}
     if form.n == 1 && !form.reciprocal && !form.half && _power_const_array(x)
-        # Keep a computed array so a gather retains its bounds policy.
-        return op("+", Any[x])
+        # Canonicalization retains the const node as a product operand.
+        return op("*", Any[x, const_one()])
     end
     r = form.reciprocal ? op("/", Any[one(), x]) : x
     integer_part = form.n == 0 ? nothing : form.n == 1 ? r : op("*", Any[r for _ in 1:form.n])
@@ -107,7 +107,8 @@ function _lower_powers_expr(e::OpExpr, memo::IdDict{Any, ASTExpr}, fired::Ref{In
         form = c === nothing ? nothing : _power_form(c)
         if form !== nothing && (!_repeats_power_base(form) || !_has_power_base_id(e.args[1]))
             fired[] += 1
-            out = _lowered_power(mapped.args[1], form, _typed_power_op, () -> IntExpr(1))
+            const_one = () -> OpExpr("const", ASTExpr[]; value = 1)
+            out = _lowered_power(mapped.args[1], form, _typed_power_op, () -> IntExpr(1), const_one)
         end
     end
     memo[e] = out
@@ -141,7 +142,8 @@ function _lower_powers_json(v::AbstractDict, fired::Ref{Int})
                 # Each operand a copy of its own, so no two places of the
                 # document share one mutable object.
                 op = (name, a) -> OrderedDict{String, Any}("op" => name, "args" => Any[deepcopy(x) for x in a])
-                return _lowered_power(args[1], form, op, () -> 1)
+                const_one = () -> OrderedDict{String, Any}("op" => "const", "args" => Any[], "value" => 1)
+                return _lowered_power(args[1], form, op, () -> 1, const_one)
             end
         end
     end

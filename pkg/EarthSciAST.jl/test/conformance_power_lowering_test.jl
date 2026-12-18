@@ -70,6 +70,33 @@ _power_doc(rhs) = Dict(
         end
     end
 
+    @testset "power of one preserves computed-array ghosts" begin
+        path = joinpath(dirname(_MANIFEST_PATH), "fixtures", "array_gather.esm")
+        doc = JSON.parsefile(path)
+        lowered, _ = lower_powers(doc)
+        rhs = lowered["models"]["M"]["equations"][1]["rhs"]
+        canonical = deepcopy(lowered)
+        canonical["models"]["M"]["equations"][1]["rhs"] =
+            JSON.parse(canonical_json(EA.expression_from_json(rhs)))
+        for (source, passes) in (
+                (doc, nothing), (doc, "power_lowering=off"),
+                (lowered, "power_lowering=off"), (canonical, "power_lowering=off"),
+            )
+            prob = esm_problem(source, (0.0, 1.0); passes)
+            du = similar(prob.u0)
+            for (i, expected) in ((2.0, 5.0), (3.0, 0.0), (0.0, 0.0), (2.5, 0.0))
+                p = EA.remake_parameters(prob, Dict("M.i" => i))
+                prob.f!(du, prob.u0, p, 0.0)
+                @test only(du) === expected
+            end
+        end
+        canonical["models"]["M"]["equations"][1]["rhs"]["args"][2] = 3
+        prob = esm_problem(canonical, (0.0, 1.0))
+        du = similar(prob.u0)
+        prob.f!(du, prob.u0, prob.p, 0.0)
+        @test only(du) === 0.0
+    end
+
     @testset "the exponents rewritten" begin
         @test [c / 2 for c in -10:10 if lowers_exponent(c / 2)] == [c / 2 for c in -8:8 if c != 0]
         for c in (0, 0.25, 4.5, -4.5, 5, 1 / 3, Inf, NaN, true)

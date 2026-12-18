@@ -61,10 +61,10 @@ def _is_const_array(x: Any) -> bool:
     return isinstance(x, dict) and x.get("op") == "const" and isinstance(x.get("value"), list)
 
 
-def _build(x: Any, form: tuple[bool, int, bool], op, one) -> Any:
+def _build(x: Any, form: tuple[bool, int, bool], op, one, const_one) -> Any:
     if form == (False, 1, False) and _is_const_array(x):
-        # Keep a computed array: a bare const gather bounds-checks its indices.
-        return op("+", [x])
+        # Canonicalization retains the const node as a product operand.
+        return op("*", [x, const_one()])
     reciprocal, n, half = form
     r = op("/", [one(), x]) if reciprocal else x
     integer_part = None if n == 0 else r if n == 1 else op("*", [r] * n)
@@ -123,7 +123,7 @@ def _lower_expr(e: Any, memo: dict, fired: list[int]) -> Any:
             share = _repeats_base(form) and isinstance(base, ExprNode)
             if share:
                 base = replace(base, shared_operand=True)
-            out = _build(base, form, _typed_op, lambda: 1)
+            out = _build(base, form, _typed_op, lambda: 1, lambda: ExprNode(op="const", value=1))
             if share:
                 out.share_operands = True
             if mapped.template_origin is not None:
@@ -169,6 +169,7 @@ def _lower_json(v: Any, fired: list[int]) -> Any:
                 form,
                 lambda name, a: {"op": name, "args": [copy.deepcopy(x) for x in a]},
                 lambda: 1,
+                lambda: {"op": "const", "args": [], "value": 1},
             )
     return mapped
 
