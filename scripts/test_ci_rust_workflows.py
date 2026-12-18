@@ -94,6 +94,11 @@ class RustWorkflows(unittest.TestCase):
             save["with"]["key"], "${{ steps." + restores[0]["id"] + ".outputs.cache-primary-key }}"
         )
 
+    def test_rust_scaling_gate_enables_constructor_validation(self):
+        steps = job_steps("conformance-testing", "rust-tests")
+        scaling = self.step(steps, "Scaling tier (PR gates, PR sizes)")
+        self.assertIn("--features conformance-adapters", scaling["run"])
+
     def test_wasm_integration_tests_compile_without_standalone_checks(self):
         steps = job_steps("conformance-testing", "rust-tests")
         suite = self.step(steps, "Run WASM test suite")
