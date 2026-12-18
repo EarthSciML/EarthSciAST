@@ -87,3 +87,13 @@ def test_pushdown_rewrite_and_the_pass_off_contradict():
         esm_problem(
             _doc(), (0.0, 1.0), pushdown_rewrite=True, passes={"projection_pushdown": False}
         )
+
+
+def test_a_non_object_document_keeps_the_loader_diagnostic(tmp_path):
+    # With the pushdown pass on, a document that is not a JSON object reaches
+    # the loader, which reports it, rather than failing in the model lookup.
+    path = tmp_path / "array.esm"
+    path.write_text("[]")
+    with pytest.raises(Exception) as err:
+        esm_problem(str(path), (0.0, 1.0), passes={"projection_pushdown": True})
+    assert not isinstance(err.value, AttributeError)

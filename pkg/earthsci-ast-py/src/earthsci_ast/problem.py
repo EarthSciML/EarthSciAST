@@ -254,7 +254,8 @@ def _raw_document(input_: Any) -> tuple[dict | None, str | None]:
 
 def _desugar_pushdown_for_build(raw: dict, model_name: str | None) -> dict:
     """Apply the same single-gate model selection as the Rust build."""
-    models = raw.get("models")
+    # A document that is not an object goes on to the loader's own diagnostic.
+    models = raw.get("models") if isinstance(raw, dict) else None
     if model_name is not None or not isinstance(models, dict) or len(models) <= 1:
         return desugar_pushdown(raw, model_name=model_name)
     matches = {}

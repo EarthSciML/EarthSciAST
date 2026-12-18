@@ -1076,7 +1076,8 @@ _doc_equation_count(file::EsmFile) =
 # A whole-document build can rewrite one matching model because the document
 # records a single pushdown gate. Keep the selection rule in sync with Rust.
 function _desugar_pushdown_for_build(raw, model_name)
-    models = get(raw, "models", nothing)
+    # A document that is not an object goes on to the loader's own diagnostic.
+    models = raw isa AbstractDict ? get(raw, "models", nothing) : nothing
     if model_name !== nothing || !(models isa AbstractDict) || length(models) <= 1
         return desugar_pushdown(raw; model_name)
     end

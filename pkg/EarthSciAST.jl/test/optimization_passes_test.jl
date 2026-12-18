@@ -384,3 +384,20 @@ end
     end
     @test isempty(offenders)
 end
+
+@testset "a non-object document keeps the loader's diagnostic" begin
+    # With the pushdown pass on, a document that is not a JSON object reaches
+    # the loader, which reports it, rather than failing in the model lookup.
+    mktempdir() do dir
+        path = joinpath(dir, "array.esm")
+        write(path, "[]")
+        err = try
+            esm_problem(path, (0.0, 1.0); passes = "projection_pushdown=on")
+            nothing
+        catch e
+            e
+        end
+        @test err !== nothing
+        @test !(err isa MethodError)
+    end
+end
