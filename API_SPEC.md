@@ -2874,6 +2874,7 @@ allowed to differ.
 | Rust inline-analysis runner | Rust | `run_inline_analyses`, `InlineAnalysisOptions` and the result types (`AnalysisReport`, `AnalysisResult`, `AnalysisError`, `AnalysisRun`, `RunStatus`, `SweepAxes`, `SweepAxis`, `PlotResult`, `PlotData`, `PlotSeriesData`, `HeatmapAxis`, `HeatmapValue`, `FieldSlice`, `FieldSnapshot`): running the inline analyses (esm-spec §6.7) through an `ExternalSolve`. The results' JSON is the spec's output contract; the entry point's name is shared with Julia, and the Rust types and options are this crate's. |
 | Runtime I/O | Julia, Python, Rust | Providers, refresh callbacks, sinks, checkpoints. The concrete implementations live in EarthSciIO; these are the protocol the host binds to. |
 | Go diagnostic codes | Go | The `Code*` / `Error*` / `Role*` / `SystemKind*` constants. Their *values* are conformance-pinned by the shared fixture corpus; their Go *identifiers* are not. |
+| Go scalar variable lookup | Go | `EvaluateWithLookup` lets callers resolve variable bindings on demand during scalar evaluation. |
 | TypeScript analysis | TypeScript | The complexity/CSE/differentiation toolkit under `src/analysis/`. A TypeScript-only authoring aid. |
 
 Go carries the largest extension surface, most of it the diagnostic-code
