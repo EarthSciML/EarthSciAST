@@ -892,6 +892,12 @@ first step. The shared cases in `tests/conformance/initial_state/`
 adds `initial_state` runs them as they stand; the name becomes `stable` once it
 does.
 
+Rust also exports the extension-tier `initial_state_with_snapshot(prob, snapshot)`
+for replay. The snapshot maps flattened state block names to complete blocks
+in column-major order. The initializer keeps the supplied blocks and runs the
+Problem's initialization plan for omitted blocks. Remaining equations can read
+the supplied values. The result uses the same order as `initial_state`.
+
 #### `compiler`: which strategy builds the right-hand side
 
 `compiler` names the strategy a Problem's right-hand side is built with. Each

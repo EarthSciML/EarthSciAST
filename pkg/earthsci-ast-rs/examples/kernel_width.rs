@@ -52,7 +52,7 @@ use earthsci_ast::{
     ProblemOptions, RhsProgram, SimulateError, TileBlock, esm_problem, flatten, rhs_program,
 };
 #[cfg(feature = "solve")]
-use earthsci_ast::{Remake, initial_state, remake};
+use earthsci_ast::{Remake, initial_state_with_snapshot, remake};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -250,7 +250,7 @@ fn inputs(prob: &EsmProblem, prog: &RhsProgram, state: &Value) -> Result<Inputs,
         .map_err(|e| format!("parameters: {e}"))?;
     let layout = prog.layout();
     #[cfg(feature = "solve")]
-    let mut initialized = None;
+    let mut omitted = Vec::new();
     #[cfg(not(feature = "solve"))]
     let _ = prob;
     for (dst, blocks, key) in [(&mut u, &layout.u, "u"), (&mut aux, &layout.aux, "aux")] {
@@ -277,36 +277,47 @@ fn inputs(prob: &EsmProblem, prog: &RhsProgram, state: &Value) -> Result<Inputs,
             }
             #[cfg(feature = "solve")]
             if !b.is_empty() {
-                if initialized.is_none() {
-                    parameters.retain(|k, v| prob.p().get(k) != Some(v));
-                    let rebound;
-                    let start = if parameters.is_empty() {
-                        prob
-                    } else {
-                        rebound = remake(
-                            prob,
-                            &Remake {
-                                p: parameters.clone(),
-                                ..Default::default()
-                            },
-                        )
-                        .map_err(|e| format!("initial state parameters: {e}"))?;
-                        &rebound
-                    };
-                    let values = initial_state(start).map_err(|e| format!("initial state: {e}"))?;
-                    let mut offsets = HashMap::new();
-                    for (i, name) in prob.state_variable_names().into_iter().enumerate() {
-                        let base = name.split('[').next().unwrap();
-                        if !offsets.contains_key(base) {
-                            offsets.insert(base.to_string(), i);
-                        }
-                    }
-                    initialized = Some((values, offsets));
-                }
-                let (values, offsets) = initialized.as_ref().unwrap();
-                let offset = offsets[&b.name];
-                dst[b.base..b.base + b.len()].copy_from_slice(&values[offset..offset + b.len()]);
+                omitted.push((key, b));
             }
+        }
+    }
+    #[cfg(feature = "solve")]
+    if !omitted.is_empty() {
+        let mut snapshot = HashMap::new();
+        for (src, blocks) in [(&u, &layout.u), (&aux, &layout.aux)] {
+            for b in blocks.iter().filter(|b| !b.is_empty()) {
+                snapshot.insert(b.name.as_str(), &src[b.base..b.base + b.len()]);
+            }
+        }
+        for (_, b) in &omitted {
+            snapshot.remove(b.name.as_str());
+        }
+        parameters.retain(|k, v| prob.p().get(k) != Some(v));
+        let rebound;
+        let start = if parameters.is_empty() {
+            prob
+        } else {
+            rebound = remake(
+                prob,
+                &Remake {
+                    p: parameters,
+                    ..Default::default()
+                },
+            )
+            .map_err(|e| format!("initial state parameters: {e}"))?;
+            &rebound
+        };
+        let values = initial_state_with_snapshot(start, &snapshot)
+            .map_err(|e| format!("initial state: {e}"))?;
+        let names = prob.state_variable_names();
+        let mut offsets = HashMap::new();
+        for (i, name) in names.iter().enumerate() {
+            offsets.entry(name.split('[').next().unwrap()).or_insert(i);
+        }
+        for (key, b) in omitted {
+            let dst = if key == "u" { &mut u } else { &mut aux };
+            let offset = offsets[b.name.as_str()];
+            dst[b.base..b.base + b.len()].copy_from_slice(&values[offset..offset + b.len()]);
         }
     }
     let defaults = prog.default_forcing();
@@ -1162,5 +1173,46 @@ mod tests {
         assert_eq!(inputs(&prob, &prog, &json!({})).unwrap().u, [42.0, 0.0]);
         let state = json!({"u": {"Decay.N": [7.0]}});
         assert_eq!(inputs(&prob, &prog, &state).unwrap().u, [7.0, 0.0]);
+    }
+
+    #[cfg(feature = "solve")]
+    #[test]
+    fn partial_snapshot_initializes_only_omitted_blocks() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut d = decay();
+        let model = &mut d["models"]["Decay"];
+        model["variables"]["p"] = json!({"type": "parameter", "default": 1});
+        model["variables"]["y"] = json!({"type": "unknown", "default": 2.0});
+        model["variables"]["z"] = json!({"type": "unknown"});
+        model["variables"]["w"] = json!({"type": "unknown"});
+        let ic = |name| json!({"op": "ic", "args": [name]});
+        let table = json!({"op": "const", "args": [], "value": [10.0, 20.0]});
+        model["equations"].as_array_mut().unwrap().extend([
+            json!({"lhs": ic("N"), "rhs": {"op": "index", "args": [table, "p"]}}),
+            json!({"lhs": ic("z"), "rhs": {"op": "+", "args": [ic("y"), 1.0]}}),
+            json!({"lhs": ic("w"), "rhs": {"op": "+", "args": [ic("N"), 1.0]}}),
+        ]);
+        for name in ["w", "y", "z"] {
+            model["equations"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"lhs": {"op": "D", "args": [name], "wrt": "t"}, "rhs": "p"}));
+        }
+        let doc = write(&dir, "partial.esm", &d);
+        let mut state =
+            json!({"parameters": {"Decay.p": 3.0}, "u": {"Decay.N": [7.0], "Decay.z": [9.0]}});
+        let (prob, prog) = build(&doc, true, &state).unwrap();
+        let inp = inputs(&prob, &prog, &state).unwrap();
+        for (name, want) in [
+            ("Decay.N", 7.0),
+            ("Decay.w", 8.0),
+            ("Decay.y", 2.0),
+            ("Decay.z", 9.0),
+        ] {
+            let block = prog.layout().block(name).unwrap();
+            assert_eq!(inp.u[block.base], want, "{name}");
+        }
+        state["u"].as_object_mut().unwrap().remove("Decay.N");
+        assert!(inputs(&prob, &prog, &state).is_err());
     }
 }

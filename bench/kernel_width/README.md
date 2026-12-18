@@ -91,7 +91,7 @@ JSON with `t`, `u` (state blocks of the program layout by name, each
 column-major over its shape), `aux` (the read-only blocks), `parameters`
 (scalar parameters by name), `forcing` (forcing slots' buffers by name,
 array parameters included) and optionally `cell_sets`. Omitted state blocks
-use the document's initialized state, including initial condition equations.
+use the document's initial conditions, which can read the supplied state blocks.
 Omitted parameters and forcing slots use their default values. The benchmark
 lists missing blocks and slots at startup.
 
