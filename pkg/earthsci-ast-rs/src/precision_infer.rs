@@ -568,12 +568,12 @@ pub(crate) fn insufficient_keys(
         return Err(KeySite {
             message: format!(
                 "key_precision_insufficient: {} is binary32 and holds {bad}, which binary32 \
-                 cannot represent (it would round to {}), in {} at {}; declare it \
-                 \"Float64\" (esm-spec §11.3.3 P8)",
+                 cannot represent (it would round to {}), in {} at {}; {} (esm-spec §11.3.3 P8)",
                 u.variable,
                 f64::from(bad as f32),
                 u.op,
-                u.path
+                u.path,
+                crate::precision::key_precision_remedy(&u.variable)
             ),
             path: u.path,
         });
