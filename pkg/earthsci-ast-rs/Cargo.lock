@@ -981,7 +981,7 @@ dependencies = [
 
 [[package]]
 name = "earthsci-ast"
-version = "0.21.0"
+version = "0.21.1"
 dependencies = [
  "criterion",
  "diffsol",
@@ -1017,10 +1017,10 @@ dependencies = [
 
 [[package]]
 name = "earthsci-ast-cli"
-version = "0.21.0"
+version = "0.21.1"
 dependencies = [
  "clap",
- "earthsci-ast 0.21.0",
+ "earthsci-ast 0.21.1",
  "earthsci-integrator",
  "earthsci-integrator-planner",
  "indexmap",
