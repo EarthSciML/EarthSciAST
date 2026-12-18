@@ -1471,7 +1471,10 @@ precision on the calling thread for the duration of the evaluation.
 6. **No allocation.** After warm-up, a call allocates nothing, including a
    call that re-runs the constant or segment section because `p` or the forcing
    set changed (Rust: the counting-allocator test; Julia ≥ 1.12: `@allocated`
-   is zero).
+   is zero). Julia's lane and cell gathers have an exception for non-affine subscripts
+   whose lookup table would exceed 1,048,576 entries. Both direct evaluation and
+   `gather_lane_inputs!` evaluate those subscripts at gather time and can allocate.
+   Evaluating with pre-gathered inputs does not repeat that work.
 7. **Errors.** A fail-closed fault (esm-spec §4.3.3 and the faults of
    `CONFORMANCE_SPEC.md` §5.5.5 and §5.23) is returned as `RhsError::Fault {
    code, message }` in Rust, with the code the fault carries today (for example
@@ -1988,7 +1991,7 @@ keep their global 1-based values.
   pre-gathered evaluation reads them in place of the gathers. Its results are
   bitwise those of the plain call.
 - **A time per lane.** A call may give one time per lane, `ts` (at least `n`
-  and at most `L` entries; a padding lane takes `ts[1]`): Rust
+  and at most `L` entries, with Rust padding taking `ts[1]`): Rust
   `LaneProgram::eval_times_into` and `eval_gathered_times_into`, Julia `rhs!`
   with `ts::AbstractVector` in place of `t` (plain and pre-gathered). Then
   `du_L[v, l] == G_k(…, t = ts[l])[v, cells[:, l]]` bitwise, whatever the other
@@ -2003,7 +2006,8 @@ keep their global 1-based values.
   the one-time call is unchanged, and a call whose lanes `1..n` have different
   times is an error naming those observeds (Rust `RhsError::MixedTimes`,
   Julia `ArgumentError`).
-- **Cost.** A call does work proportional to its lanes, never to the domain.
+- **Cost.** Lane work is proportional to the active lanes, or to the padded
+  chunk widths when a Julia section has fixed bounds.
   Each observed of a state or of `t` that has a lane form is computed per
   lane, in a call at one time too; only one with no lane form (and the
   observeds of `t` it reads) is evaluated over the domain, once per call.
@@ -2014,9 +2018,11 @@ keep their global 1-based values.
   equal to the whole-domain value at the lane's cell. The two are equivalent.
   So the first call on a workspace, or the first after a new parameter vector
   or forcing set, may do domain-sized work for these observeds; every other
-  call does not.
+  call does not recompute those domain-wide observeds.
 - **Capacity.** Julia loops over lanes with a run-time count, so one build
-  serves every `L` (`L = size(cells, 2)`). Rust slot boxes are static, so a lane
+  serves every `L` (`L = size(cells, 2)`). If a section must evaluate the
+  entire internal chunk, the remaining slots copy the chunk's first active lane,
+  including its time. Rust slot boxes are static, so a lane
   program is built per capacity (re-lowering only, no document rebuild) and `L`
   is the capacity. A call passes `n ≤ L`; lanes `n+1..L` are computed and
   unspecified.
@@ -2874,6 +2880,7 @@ allowed to differ.
 | Rust inline-analysis runner | Rust | `run_inline_analyses`, `InlineAnalysisOptions` and the result types (`AnalysisReport`, `AnalysisResult`, `AnalysisError`, `AnalysisRun`, `RunStatus`, `SweepAxes`, `SweepAxis`, `PlotResult`, `PlotData`, `PlotSeriesData`, `HeatmapAxis`, `HeatmapValue`, `FieldSlice`, `FieldSnapshot`): running the inline analyses (esm-spec §6.7) through an `ExternalSolve`. The results' JSON is the spec's output contract; the entry point's name is shared with Julia, and the Rust types and options are this crate's. |
 | Runtime I/O | Julia, Python, Rust | Providers, refresh callbacks, sinks, checkpoints. The concrete implementations live in EarthSciIO; these are the protocol the host binds to. |
 | Go diagnostic codes | Go | The `Code*` / `Error*` / `Role*` / `SystemKind*` constants. Their *values* are conformance-pinned by the shared fixture corpus; their Go *identifiers* are not. |
+| Go scalar variable lookup | Go | `EvaluateWithLookup` lets callers resolve variable bindings on demand during scalar evaluation. |
 | TypeScript analysis | TypeScript | The complexity/CSE/differentiation toolkit under `src/analysis/`. A TypeScript-only authoring aid. |
 
 Go carries the largest extension surface, most of it the diagnostic-code

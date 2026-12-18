@@ -106,12 +106,13 @@ pub(crate) enum Pass {
     Narrow,
     Prune,
     Fuse,
+    TakenBranch,
     CallBatching,
 }
 
 impl Pass {
     /// Every pass, in [`PASSES`] order.
-    pub(crate) const ALL: [Pass; 11] = [
+    pub(crate) const ALL: [Pass; 12] = [
         Pass::ProjectionPushdown,
         Pass::ValueNumbering,
         Pass::CountFold,
@@ -122,6 +123,7 @@ impl Pass {
         Pass::Narrow,
         Pass::Prune,
         Pass::Fuse,
+        Pass::TakenBranch,
         Pass::CallBatching,
     ];
 
@@ -147,7 +149,7 @@ const BOTH: &[&str] = &["tape", "xla"];
 /// Every pass of this binding, in the order a build runs them: the document
 /// passes first (esm-libraries-spec §2.5.14 fixes their names, order and
 /// defaults for every binding), then the tape's backend passes.
-pub const PASSES: [PassInfo; 11] = [
+pub const PASSES: [PassInfo; 12] = [
     PassInfo {
         name: "projection_pushdown",
         level: PassLevel::Document,
@@ -236,6 +238,22 @@ pub const PASSES: [PassInfo; 11] = [
         may_change: PassEffect::Nothing,
         summary: "elementwise instructions over one box run as one fused group, with \
                   build-time broadcasts moved next to their readers",
+    },
+    PassInfo {
+        name: "taken_branch",
+        level: PassLevel::Backend,
+        // A run-time decision of a central processor's executor: an
+        // accelerator program keeps every select (EarthSciIntegrator#293).
+        // Off by default: on the chemistry column the cells of a chunk
+        // rarely agree on a select's side, so the condition checks cost
+        // more than the spans they skip; it is kept to be switched on and
+        // measured.
+        backends: TAPE,
+        default_on: false,
+        may_change: PassEffect::Nothing,
+        summary: "inside a fused group, the operations only one operand of a select reads \
+                  run as one span, which a chunk of elements skips when none of its \
+                  elements takes that operand (needs `fuse`)",
     },
     PassInfo {
         name: "call_batching",

@@ -409,54 +409,54 @@
       "section": "5.30",
       "quote": "Before evaluation, a binding MUST bind the field's dimension names in the reference.",
       "class": "semantic",
-      "phase": 3,
+      "phase": 5,
       "area": "arrays",
-      "note": "An inline reference that mentions a dimension name free evaluates as a faq over the field's shape with each dimension name bound to the cell's 1-based position; a reference mentioning none is unchanged."
+      "note": "An inline reference that mentions a dimension name free evaluates as a faq over the field's shape with each dimension name bound to the cell's 1-based position; a reference mentioning none is unchanged. It scopes the inline-test `reference` field (§6.6), which phase 5 covers; moved from phase 3 by the phase-3 audit (2026-12-17)."
     },
     {
       "id": "conf.5.30.capture-aware-no-double-wrap",
       "section": "5.30",
       "quote": "mentions it bound, not free, and MUST NOT be wrapped a second time.",
       "class": "semantic",
-      "phase": 3,
+      "phase": 5,
       "area": "arrays",
-      "note": "A dimension name rebound by an enclosing faq/makearray loop symbol or integral variable is not a free mention and does not trigger the wrap."
+      "note": "A dimension name rebound by an enclosing faq/makearray loop symbol or integral variable is not a free mention and does not trigger the wrap. It scopes the inline-test `reference` field (§6.6), which phase 5 covers; moved from phase 3 by the phase-3 audit (2026-12-17)."
     },
     {
       "id": "conf.5.30.wrt-not-free-mention",
       "section": "5.30",
       "quote": "`deriv(u, wrt: \"x\")` inside a reference MUST NOT by itself trigger the wrap.",
       "class": "semantic",
-      "phase": 3,
+      "phase": 5,
       "area": "arrays",
-      "note": "A node's wrt target is not a free mention of the name for the dimension-name wrap."
+      "note": "A node's wrt target is not a free mention of the name for the dimension-name wrap. It scopes the inline-test `reference` field (§6.6), which phase 5 covers; moved from phase 3 by the phase-3 audit (2026-12-17)."
     },
     {
       "id": "conf.5.30.dimension-name-clash-fault",
       "section": "5.30",
       "quote": "MUST reject it with an error naming the clashing name, rather than silently choosing either meaning.",
       "class": "semantic",
-      "phase": 3,
+      "phase": 5,
       "area": "diagnostics",
-      "note": "A reference that mentions free a name that is both a dimension of the asserted field and bound in the build-time scope (parameters with their three spellings, and every variable of the four build-time array kinds with their bare aliases) is rejected with an error naming it."
+      "note": "A reference that mentions free a name that is both a dimension of the asserted field and bound in the build-time scope (parameters with their three spellings, and every variable of the four build-time array kinds with their bare aliases) is rejected with an error naming it. It scopes the inline-test `reference` field (§6.6), which phase 5 covers; moved from phase 3 by the phase-3 audit (2026-12-17)."
     },
     {
       "id": "conf.5.30.clash-scope-every-array-kind",
       "section": "5.30",
       "quote": "a binding whose inspection does not carry a kind\nMUST add its names to the array half before calling `bind_dimension_names`.",
       "class": "semantic",
-      "phase": 3,
+      "phase": 5,
       "area": "diagnostics",
-      "note": "The clash scope's array half is every variable of the four kinds (materialized state-free array observed, inline const array, shaped parameter's inline column, injected input field), independent of what a binding's evaluator reads by name."
+      "note": "The clash scope's array half is every variable of the four kinds (materialized state-free array observed, inline const array, shaped parameter's inline column, injected input field), independent of what a binding's evaluator reads by name. It scopes the inline-test `reference` field (§6.6), which phase 5 covers; moved from phase 3 by the phase-3 audit (2026-12-17)."
     },
     {
       "id": "conf.5.30.1.clash-refusal-fixtures",
       "section": "5.30.1",
       "quote": "every required binding MUST refuse the\nassertion",
       "class": "semantic",
-      "phase": 3,
+      "phase": 5,
       "area": "diagnostics",
-      "note": "Each of the four per-kind clash fixtures is refused at its assertion: no pass, no actual, and an error naming the clashing name."
+      "note": "Each of the four per-kind clash fixtures is refused at its assertion: no pass, no actual, and an error naming the clashing name. It scopes the inline-test `reference` field (§6.6), which phase 5 covers; moved from phase 3 by the phase-3 audit (2026-12-17)."
     },
     {
       "id": "conf.5.31.dropped-prefix-validated",

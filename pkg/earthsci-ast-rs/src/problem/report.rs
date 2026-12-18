@@ -34,8 +34,8 @@ pub(super) fn build_compiler_report(
 ) -> Result<CompilerReport, SimulateError> {
     let compiled = match backend {
         // No compiled model. A state-free document's observed graph was
-        // evaluated — and gated — by `static_observed_fields`, whose rows the
-        // caller adds.
+        // evaluated — and gated — by `static_observed_fields`, whose rule and
+        // pass records the caller adds.
         Backend::Static(_) => return Ok(CompilerReport::empty(compiler)),
         Backend::Array(c) => c,
     };

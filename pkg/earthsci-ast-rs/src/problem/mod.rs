@@ -1644,6 +1644,7 @@ fn build_problem(
     // of that rule set (API_SPEC §5.8, "Every Problem reports what ran").
     #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
     let mut route_rows: Vec<CompilerRuleReport> = Vec::new();
+    let mut static_passes = Vec::new();
     // Whether the build pipeline evaluated `observed_cone`'s cone: its fields
     // are then the answer even when the cone held no observed.
     #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
@@ -2004,7 +2005,7 @@ fn build_problem(
             Ok(())
         };
         let t0 = opts.sample_time.unwrap_or(tspan.0);
-        let (fields, rows, eval_error) = static_observed_fields(
+        let (fields, report, eval_error) = static_observed_fields(
             owned_file.as_ref(),
             flat_only.or(pipeline_flat.as_deref()),
             &opts.p,
@@ -2017,7 +2018,8 @@ fn build_problem(
         )?;
         build.fields = fields;
         build.static_eval_error = eval_error;
-        route_rows.extend(rows);
+        route_rows.extend(report.rules);
+        static_passes = report.passes;
     }
 
     // ---- (5) Bind and CONST-materialize the run-time providers. -----------
@@ -2104,6 +2106,7 @@ fn build_problem(
         tspan.0,
     )?;
     compiler_report.rules.splice(0..0, route_rows);
+    compiler_report.passes.extend(static_passes);
     compiler_report
         .passes
         .splice(0..0, document_passes.document_records());
@@ -2582,15 +2585,8 @@ fn static_observed_fields(
     passes: PassSwitches,
     cone: Option<&[String]>,
     check_fallback_keys: impl FnOnce() -> Result<(), SimulateError>,
-) -> Result<
-    (
-        HashMap<String, ArrayD<f64>>,
-        Vec<CompilerRuleReport>,
-        Option<String>,
-    ),
-    SimulateError,
-> {
-    let nothing = || Ok((HashMap::new(), Vec::new(), None));
+) -> Result<(HashMap<String, ArrayD<f64>>, CompilerReport, Option<String>), SimulateError> {
+    let nothing = || Ok((HashMap::new(), CompilerReport::empty(compiler), None));
     let owned_flat;
     let flat = match (flat_only, file) {
         (Some(f), _) => f,
@@ -2689,7 +2685,7 @@ fn static_observed_fields(
         // A value that is only not yet available (a parameter with no
         // default, a field a provider fills later) leaves the Problem with no
         // fields rather than refusing it.
-        Err(e) => return Ok((HashMap::new(), report.rules, Some(e.to_string()))),
+        Err(e) => return Ok((HashMap::new(), report, Some(e.to_string()))),
     };
     let fields = values
         .into_iter()
@@ -2708,7 +2704,7 @@ fn static_observed_fields(
             declared.map(|_| (name, arr))
         })
         .collect();
-    Ok((fields, report.rules, None))
+    Ok((fields, report, None))
 }
 
 #[allow(clippy::too_many_arguments)]

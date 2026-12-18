@@ -57,6 +57,7 @@
  *   - rewrite_rule_nonterminating
  *   - operator_constraint_unknown_index_set   (§9.6.1 `where` registration)
  *   - makearray_region_inverted               (§9.6.4 expanded-form validator)
+ *   - makearray_region_out_of_range           (§9.6.4 expanded-form validator)
  *
  * plus the esm-spec §9.7 template-library / metaparameter codes (§9.6.6,
  * raised from `template-imports.ts` and `ref-loading.ts`):
@@ -1939,7 +1940,9 @@ function hasExpressionTemplatesBlock(root: Record<string, unknown>): boolean {
  * skipped — pre-substitution bounds may legally carry metaparameter names
  * there; only concrete integer pairs are checked (a fully-folded document tree
  * carries nothing else in bound position). Throws `EsmMachineryError`
- * with code `makearray_region_inverted`.
+ * with code `makearray_region_inverted`, or `makearray_region_out_of_range`
+ * for a non-empty region whose start is below 1 on some axis (positions are
+ * 1-based).
  *
  * Visits each unique node once (`seen`, keyed on object identity — the
  * expanded form is a shared DAG; see `substitute`). The first, pre-order-earliest
@@ -1968,6 +1971,9 @@ function visitMakearrayRegions(tree: unknown, path: string, seen: Set<object>): 
       for (let ri = 0; ri < regions.length; ri++) {
         const region = regions[ri]
         if (!Array.isArray(region)) continue
+        // Every pair folded to integers: the region is known empty or
+        // non-empty. A still-open bound is checked once it folds.
+        const folded: [number, number][] = []
         for (let di = 0; di < region.length; di++) {
           const bounds = region[di]
           if (!Array.isArray(bounds) || bounds.length !== 2) continue
@@ -1978,6 +1984,16 @@ function visitMakearrayRegions(tree: unknown, path: string, seen: Set<object>): 
             throw new EsmMachineryError(
               ERROR_CODES.MAKEARRAY_REGION_INVERTED,
               `${path}: makearray regions[${ri}] dimension ${di} bound pair [${lo}, ${hi}] is inverted (stop < start - 1). An empty bound is spelled [start, start-1] and contributes no elements (esm-spec §4.3.2); a further-inverted pair is an authoring error — e.g. an interior stencil region [2, N-1] instantiated at N below the scheme's minimum extent (§9.6.8).`,
+            )
+          }
+          folded.push([lo, hi])
+        }
+        if (folded.length !== region.length || folded.some(([lo, hi]) => hi < lo)) continue
+        for (const [di, [lo, hi]] of folded.entries()) {
+          if (lo < 1) {
+            throw new EsmMachineryError(
+              ERROR_CODES.MAKEARRAY_REGION_OUT_OF_RANGE,
+              `${path}: makearray regions[${ri}] dimension ${di} bound pair [${lo}, ${hi}] starts below 1. Region positions are absolute and 1-based, so a non-empty region must start at 1 or later (esm-spec §4.3.2).`,
             )
           }
         }

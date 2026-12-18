@@ -2,7 +2,7 @@
  "category": "array_expression_forms",
  "runner": "inline_tests",
  "version": "1.0",
- "description": "Cross-binding conformance for array expression and equation forms that are relabellings of cells: `index` over a `reshape`, `transpose` or `concat` (esm-spec §4.3.5), which is an element of the operand at other subscripts; a bare transpose assigned to a shaped observed; a positional `broadcast` of anonymous operands of different shapes (§4.3.4); and an arrayed definition `faq{i}(index(v, i)) ~ rhs` of an observed whose shape was never declared (§6.3.1), which defines the whole of `v` over the frame. Each document carries its own §6.6 `tests` block, so the authored expectation travels with the maths; the goldens are the Julia `interpreter`'s actuals for the same assertions.",
+ "description": "Cross-binding conformance for array expression and equation forms that are relabellings of cells: `index` over a `reshape`, `transpose` or `concat` (esm-spec §4.3.5), which is an element of the operand at other subscripts; a bare transpose assigned to a shaped observed; a positional `broadcast` of anonymous operands of different shapes (§4.3.4); and an arrayed definition `faq{i}(index(v, i)) ~ rhs` of an observed whose shape was never declared (§6.3.1), which defines the whole of `v` over the frame. The `makearray_extent` fixture pins the §4.3.2 extent of an assembled `makearray`: `1 … max stop` over the non-empty regions. Each document carries its own §6.6 `tests` block, so the authored expectation travels with the maths; the goldens are the Julia `interpreter`'s actuals for the same assertions.",
  "reference_binding": "julia",
  "reference_compiler": "interpreter",
  "bindings_required": [
@@ -389,6 +389,60 @@
     "rank-2"
    ],
    "note": "An asymmetric bare transpose checks every cell in the reversed declared axes.",
+   "required": {
+    "julia": [
+     "interpreter",
+     "native"
+    ],
+    "python": [
+     "interpreter",
+     "native"
+    ],
+    "rust": [
+     "interpreter",
+     "native"
+    ]
+   },
+   "named_exclusions": []
+  },
+  {
+   "id": "makearray_extent",
+   "path": "fixtures/makearray_extent.esm",
+   "model": "Probe",
+   "golden": "golden/makearray_extent.json",
+   "tags": [
+    "static",
+    "makearray",
+    "esm-spec-4.3.2"
+   ],
+   "note": "The makearray extent rule: 1 … max stop over the non-empty regions.",
+   "required": {
+    "julia": [
+     "interpreter",
+     "native"
+    ],
+    "python": [
+     "interpreter",
+     "native"
+    ],
+    "rust": [
+     "interpreter",
+     "native"
+    ]
+   },
+   "named_exclusions": []
+  },
+  {
+   "id": "makearray_past_extent",
+   "path": "fixtures/makearray_past_extent.esm",
+   "model": "Probe",
+   "golden": "golden/makearray_past_extent.json",
+   "tags": [
+    "static",
+    "makearray",
+    "esm-spec-4.3.3"
+   ],
+   "note": "A complete gather of a makearray outside its extent reads the zero ghost, 0 (esm-spec §4.3.3).",
    "required": {
     "julia": [
      "interpreter",

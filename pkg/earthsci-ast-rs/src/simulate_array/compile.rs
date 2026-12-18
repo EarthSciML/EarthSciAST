@@ -133,7 +133,8 @@ pub(super) fn expr_has_array_op(expr: &Expr) -> bool {
 /// [`CompileError::UnloweredOperatorError`] for a rewrite-target op (a spatial
 /// `D`, `integral`, a user op, or a misspelling); [`CompileError::InvalidOperatorArity`]
 /// for a core op with the wrong argument count;
-/// [`CompileError::MakearrayRegionInvalid`] for a ragged or inverted `makearray`;
+/// [`CompileError::MakearrayRegionInvalid`] for a ragged, inverted or
+/// out-of-range `makearray`;
 /// [`CompileError::InvalidBroadcastFn`] for a `broadcast` whose `fn` is absent
 /// or names no scalar operator.
 pub(super) fn check_no_spatial_ops(expr: &Expr) -> Result<(), CompileError> {
@@ -145,7 +146,9 @@ pub(super) fn check_no_spatial_ops(expr: &Expr) -> Result<(), CompileError> {
         OpError::Arity { op, got, expected } => {
             CompileError::InvalidOperatorArity { op, got, expected }
         }
-        OpError::MakearrayRegion { reason } => CompileError::MakearrayRegionInvalid { reason },
+        OpError::MakearrayRegion { code, reason } => {
+            CompileError::MakearrayRegionInvalid { code, reason }
+        }
         OpError::BroadcastFn { reason, .. } => CompileError::InvalidBroadcastFn { reason },
     })
 }
@@ -230,36 +233,6 @@ pub(super) fn apply_ragged_factor_scope(
     index_sets: &mut HashMap<String, IndexSet>,
     variables: &IndexMap<String, ModelVariable>,
 ) -> Result<(), CompileError> {
-    let scope_one = |fname: &str, set_name: &str| -> Result<Option<String>, CompileError> {
-        if variables.contains_key(fname) {
-            return Ok(None); // exact name is in scope; keep as authored
-        }
-        let suffix = format!(".{fname}");
-        let cands: Vec<&String> = variables.keys().filter(|n| n.ends_with(&suffix)).collect();
-        if cands.is_empty() {
-            return Ok(None); // leave bare; a genuinely unbound read surfaces later
-        }
-        let mindepth = cands
-            .iter()
-            .map(|c| c.matches('.').count())
-            .min()
-            .expect("non-empty");
-        let best: Vec<&&String> = cands
-            .iter()
-            .filter(|c| c.matches('.').count() == mindepth)
-            .collect();
-        if best.len() > 1 {
-            let mut names: Vec<String> = best.iter().map(|s| (**s).clone()).collect();
-            names.sort();
-            return Err(CompileError::build_err(format!(
-                "ragged index set '{set_name}': keyed factor '{fname}' is ambiguous in the \
-                     model scope — {} candidates at namespace depth {mindepth}: {}",
-                names.len(),
-                names.join(", ")
-            )));
-        }
-        Ok(Some((*best[0]).clone()))
-    };
     let set_names: Vec<String> = index_sets
         .iter()
         .filter(|(_, s)| s.kind == "ragged")
@@ -271,17 +244,48 @@ pub(super) fn apply_ragged_factor_scope(
             (s.offsets.clone(), s.values.clone())
         };
         if let Some(f) = off
-            && let Some(scoped) = scope_one(&f, &name)?
+            && let Some(scoped) = scoped_ragged_factor(&f, &name, variables)?
         {
             index_sets.get_mut(&name).expect("present").offsets = Some(scoped);
         }
         if let Some(f) = vals
-            && let Some(scoped) = scope_one(&f, &name)?
+            && let Some(scoped) = scoped_ragged_factor(&f, &name, variables)?
         {
             index_sets.get_mut(&name).expect("present").values = Some(scoped);
         }
     }
     Ok(())
+}
+
+/// A ragged factor's qualified name when it needs a scope rewrite.
+pub(super) fn scoped_ragged_factor<V>(
+    fname: &str,
+    set_name: &str,
+    variables: &IndexMap<String, V>,
+) -> Result<Option<String>, CompileError> {
+    if variables.contains_key(fname) {
+        return Ok(None);
+    }
+    let suffix = format!(".{fname}");
+    let cands: Vec<&String> = variables.keys().filter(|n| n.ends_with(&suffix)).collect();
+    let Some(mindepth) = cands.iter().map(|c| c.matches('.').count()).min() else {
+        return Ok(None);
+    };
+    let mut best: Vec<&String> = cands
+        .into_iter()
+        .filter(|c| c.matches('.').count() == mindepth)
+        .collect();
+    if best.len() > 1 {
+        best.sort_unstable();
+        let names: Vec<&str> = best.iter().map(|n| n.as_str()).collect();
+        return Err(CompileError::build_err(format!(
+            "ragged index set '{set_name}': keyed factor '{fname}' is ambiguous in the \
+                 model scope — {} candidates at namespace depth {mindepth}: {}",
+            names.len(),
+            names.join(", ")
+        )));
+    }
+    Ok(Some(best[0].clone()))
 }
 
 /// The shape rewrites every build makes, from a flattened system or an
@@ -4569,7 +4573,10 @@ pub(crate) fn eval_buildtime_field_in_scope(
         index_sets,
         params,
         scope,
-        super::eval::BuildEval::Fast { strict: false },
+        super::eval::BuildEval::Fast {
+            strict: false,
+            passes: crate::passes::PassSwitches::DEFAULT,
+        },
         ops,
     )
     .map(super::eval::Routed::into_value)
@@ -5426,17 +5433,9 @@ fn bind_member_factors(model: &mut Model, columns: &[MemberFactorColumn]) {
         ..
     } in columns
     {
-        let name = if model.variables.contains_key(mf) {
-            Some(mf.clone())
-        } else {
-            let suffix = format!(".{mf}");
-            let mut hits = model.variables.keys().filter(|k| k.ends_with(&suffix));
-            match (hits.next(), hits.next()) {
-                (Some(k), None) => Some(k.clone()),
-                _ => None,
-            }
+        let Some(name) = member_factor_name(mf, &model.variables).cloned() else {
+            continue;
         };
-        let Some(name) = name else { continue };
         let var = model.variables.get_mut(&name).expect("found above");
         if var.var_type != VariableType::Parameter || var.update.is_some() {
             continue;
@@ -5444,6 +5443,22 @@ fn bind_member_factors(model: &mut Model, columns: &[MemberFactorColumn]) {
         var.var_type = VariableType::Unknown;
         var.default = None;
         rewrite_equation_to_const(model, &name, values);
+    }
+}
+
+/// The declaration that can receive a generated member column.
+pub(super) fn member_factor_name<'a, V>(
+    factor: &str,
+    variables: &'a IndexMap<String, V>,
+) -> Option<&'a String> {
+    if let Some((name, _)) = variables.get_key_value(factor) {
+        return Some(name);
+    }
+    let suffix = format!(".{factor}");
+    let mut hits = variables.keys().filter(|k| k.ends_with(&suffix));
+    match (hits.next(), hits.next()) {
+        (Some(name), None) => Some(name),
+        _ => None,
     }
 }
 
@@ -6662,8 +6677,8 @@ impl AlgebraicArrayop {
                 rhs.clone()
             } else {
                 use crate::types::RegionBound::Int;
-                // An empty region anchors the zero-filled box at one.
-                let origin = vec![[Int(1), Int(0)]; self.ranges.len()];
+                // A makearray's positions are absolute (esm-spec §4.3.2): the
+                // one region sits at its coordinates over a zero fill from 1.
                 let region = self
                     .ranges
                     .iter()
@@ -6671,8 +6686,8 @@ impl AlgebraicArrayop {
                     .collect();
                 Expr::operator(ExpressionNode {
                     op: "makearray".into(),
-                    regions: Some(vec![origin, region]),
-                    values: Some(vec![Expr::Integer(0), rhs.clone()]),
+                    regions: Some(vec![region]),
+                    values: Some(vec![rhs.clone()]),
                     ..Default::default()
                 })
             };

@@ -358,6 +358,8 @@ function _hoist_split_qualifies(m::OpExpr, dims::Vector{Int})
     nd = length(dims)
     for reg in regs
         length(reg) == nd || return false
+        # An empty region covers nothing and sizes nothing (esm-spec §4.3.2).
+        _makearray_region_empty(reg) && continue
         for d in 1:nd
             b = reg[d]
             (length(b) == 2 && b[1] isa Integer && b[2] isa Integer) || return false
@@ -377,6 +379,7 @@ function _hoist_regions_cover(regs, dims::Vector{Int})
     for d in 1:nd
         s = Set{Int}(1)
         for reg in regs
+            _makearray_region_empty(reg) && continue
             lo, hi = Int(reg[d][1]), Int(reg[d][2])
             hi >= lo || continue
             push!(s, lo)
@@ -385,7 +388,10 @@ function _hoist_regions_cover(regs, dims::Vector{Int})
         starts[d] = sort!(collect(s))
     end
     for corner in Iterators.product(starts...)
-        _anyof(reg -> _allof(d -> reg[d][1] <= corner[d] <= reg[d][2], 1:nd), regs) ||
+        _anyof(
+            reg -> !_makearray_region_empty(reg) &&
+                _allof(d -> reg[d][1] <= corner[d] <= reg[d][2], 1:nd), regs
+        ) ||
             return false
     end
     return true

@@ -1075,15 +1075,15 @@ _doc_equation_count(file::EsmFile) =
 
 # A whole-document build can rewrite one matching model because the document
 # records a single pushdown gate. Keep the selection rule in sync with Rust.
-function _desugar_pushdown_for_build(raw, model_name)
+function _desugar_pushdown_for_build(raw, model_name, base_path)
     # A document that is not an object goes on to the loader's own diagnostic.
     models = raw isa AbstractDict ? get(raw, "models", nothing) : nothing
     if model_name !== nothing || !(models isa AbstractDict) || length(models) <= 1
-        return desugar_pushdown(raw; model_name)
+        return desugar_pushdown(raw; model_name, base_path)
     end
     matches = Pair{String, AbstractDict}[]
     for name in sort!(collect(keys(models)))
-        rewritten = desugar_pushdown(raw; model_name = name)
+        rewritten = desugar_pushdown(raw; model_name = name, base_path)
         rewritten === raw || push!(matches, name => rewritten)
     end
     isempty(matches) && return raw
@@ -1117,9 +1117,9 @@ function _pushdown_input(input, model_name, metaparams, base_path)
         pfile = _select_problem_component(pfile, String(model_name))
     end
     raw = serialize_esm_file(pfile)
-    rewritten = _desugar_pushdown_for_build(raw, model_name)
-    rewritten === raw && return pfile, nothing
     coupling_base = something(pfile.coupling_import_base, base_path)
+    rewritten = _desugar_pushdown_for_build(raw, model_name, coupling_base)
+    rewritten === raw && return pfile, nothing
     file = load_document(rewritten; base_path = coupling_base, metaparameters = metaparams)
     file = reconstruct(
         file; document_base = pfile.document_base, coupling_import_base = pfile.coupling_import_base

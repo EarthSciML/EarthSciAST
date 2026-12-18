@@ -1494,7 +1494,13 @@ function _try_codegen_array_contraction(
     av = _cg_name(ctx, "a")
     bv = _cg_name(ctx, "b")
     tv = _cg_name(ctx, "ab")
-    ncells = _cg_geo!(ctx, length(outs))
+    # In a lane build, a call runs the cells of its active lanes when the
+    # first cells are those lanes' (`_cg_lane_entry`); a gated fold's mask,
+    # refilled only when `p` moves, keeps every cell.
+    q = maskloop === nothing ? _range_lane_prefix(_range_spec_now(), outs) : 0
+    ncells = _cg_geo!(
+        ctx, length(outs), (outs, :n); lane = q > 0 ? (_CG_LANE_COUNT, q) : nothing
+    )
     # On a two-buffer slot space, `du` as the buffer every output cell is in.
     oside = isempty(outs) ? :x : _cg_slot_side(nst, extrema(outs)...)
     dstore = oside === :x ? :du : :(_cg_dview(du, Val($(QuoteNode(oside)))))
@@ -1569,6 +1575,8 @@ function _try_codegen_array_contraction(
         mask = _ACMask(mf, _CSE_INVALID, 0)
     end
     tabpack = _cg_tabpack(ctx, fns)
+    q == 0 && _range_lane_padding!(_range_spec_now(), outs)
+    _cg_lane_done!(ctx)
     # Output slots are globally unique — each was claimed in `covered` at build,
     # which throws on a second claim — so the cell axis chunks like the kernel
     # section's, and for the same reason: every ⊕-fold is inside one cell.

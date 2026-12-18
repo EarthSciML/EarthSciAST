@@ -46,8 +46,10 @@
 //!   hands the arithmetic a flag, not a key.
 //! * An **equation** stores at its left-hand side's precision; a right-hand
 //!   side that disagrees is the same error. There is no implicit narrowing at
-//!   the store either — the author says which precision a mixed step lands in
-//!   by declaring the variable it lands in.
+//!   the store either, and no conversion operator: a model that needs a
+//!   binary64 quantity in its arithmetic is built at `"Float64"`, and a
+//!   binary64 variable lives in a binary32 model only as a key that
+//!   comparisons alone read.
 //!
 //! Precision is then carried in two places, at the two granularities it
 //! actually varies at:
@@ -568,12 +570,12 @@ pub(crate) fn insufficient_keys(
         return Err(KeySite {
             message: format!(
                 "key_precision_insufficient: {} is binary32 and holds {bad}, which binary32 \
-                 cannot represent (it would round to {}), in {} at {}; declare it \
-                 \"Float64\" (esm-spec §11.3.3 P8)",
+                 cannot represent (it would round to {}), in {} at {}; {} (esm-spec §11.3.3 P8)",
                 u.variable,
                 f64::from(bad as f32),
                 u.op,
-                u.path
+                u.path,
+                crate::precision::PRECISION_REMEDY
             ),
             path: u.path,
         });
@@ -1446,11 +1448,18 @@ mod tests {
     #[test]
     fn storing_across_element_types_is_refused() {
         let mut m = model(
-            &[("q", None), ("key", Some("Float64"))],
+            &[("q", Some("Float32")), ("key", Some("Float64"))],
             vec![eq("q", op("+", vec![v("key"), Expr::Integer(1)]))],
         );
-        let err = annotate_model(&mut m, Precision::Float32).unwrap_err();
-        assert!(format!("{err}").contains("equation"), "{err}");
+        let err = annotate_model(&mut m, Precision::Float64).unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("equation"), "{msg}");
+        assert!(msg.contains("operands and the destination"), "{msg}");
+        assert!(msg.contains("explicit variable declarations"), "{msg}");
+        assert!(
+            msg.contains("comparison needs matching operand types"),
+            "{msg}"
+        );
     }
 
     #[test]

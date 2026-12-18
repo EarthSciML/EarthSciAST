@@ -27,21 +27,25 @@ const _EMPTY_FACTOR_SCOPE = Dict{String, String}()
 # name. Map each bare factor name to its in-scope variable: an exact-name
 # variable wins (and needs no entry); otherwise the dot-suffix match at the
 # SHALLOWEST namespace depth (the model's own re-exposed alias, not the mounted
-# subsystem's original) — unique at that depth, else left bare so the unbound-
-# name error surfaces. Empty for documents without ragged index sets.
+# subsystem's original). An identity entry records a tie, for which the
+# caller can supply the array under the original name.
 function _ragged_factor_scope(index_sets::AbstractDict, variables::AbstractDict)
     factor_scope = Dict{String, String}()
     for (_, iset) in index_sets
         (iset isa IndexSet && iset.kind == "ragged") || continue
-        for f in (iset.offsets, iset.values)
+        for (i, f) in pairs((iset.offsets, iset.values))
             f === nothing && continue
             fname = String(f)
             (haskey(factor_scope, fname) || haskey(variables, fname)) && continue
+            if iset._bare_factors[i]
+                factor_scope[fname] = fname
+                continue
+            end
             cands = String[n for n in keys(variables) if endswith(n, "." * fname)]
             isempty(cands) && continue
             mindepth = minimum(count(==('.'), c) for c in cands)
             best = String[c for c in cands if count(==('.'), c) == mindepth]
-            length(best) == 1 && (factor_scope[fname] = best[1])
+            factor_scope[fname] = length(best) == 1 ? only(best) : fname
         end
     end
     return factor_scope

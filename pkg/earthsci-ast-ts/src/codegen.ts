@@ -205,18 +205,19 @@ export function compileExpression(expr: Expr, options: EvaluateOptions = {}): Co
  * `compileExpression(expr)(bindings)` but avoids allocating a closure
  * for one-shot callers (`simplify`'s constant-folding path,
  * fixed-point observed-variable resolution, unit-conversion
- * folding).
+ * folding). Bindings are read through `get` only when evaluation reaches a
+ * variable reference.
  */
 export function evaluateExpression(
   expr: Expr,
-  bindings: Map<string, number>,
+  bindings: Pick<Map<string, number>, 'get'>,
   options: EvaluateOptions = {},
 ): number {
   assertEvaluable(expr, options)
   return evalExprNode(expr, bindings)
 }
 
-function evalExprNode(expr: Expr, bindings: Map<string, number>): number {
+function evalExprNode(expr: Expr, bindings: Pick<Map<string, number>, 'get'>): number {
   if (typeof expr === 'number') {
     return expr
   } else if (isNumericLiteral(expr)) {
@@ -288,7 +289,6 @@ function evalExprNode(expr: Expr, bindings: Map<string, number>): number {
     // propagates:
     //
     //     ifelse(x > 0, log(x), 0)   at x = -1   ->  threw "log argument must be positive"
-    //     ifelse(x != 0, 1/x, 0)     at x = 0    ->  threw "Division by zero"
     //     or(1, <unbound>)                       ->  threw "Unbound variable"
     //
     // all of which must instead yield the guarded value. (Julia's `_eval_node_op`

@@ -180,8 +180,9 @@ def _op_aggregate(child: st.SearchStrategy):
 
 
 def _op_makearray(child: st.SearchStrategy):
+    # Region positions are 1-based (esm-spec §4.3.2): every start is at least 1.
     region_strategy = st.lists(
-        st.lists(_small_int, min_size=2, max_size=2),
+        st.tuples(st.integers(min_value=1, max_value=9), _small_int).map(list),
         min_size=1,
         max_size=3,
     )

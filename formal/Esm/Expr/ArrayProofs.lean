@@ -19,6 +19,10 @@ theorem broadcast_unary (apply : β → Except ε β) (err : ε) (data : ArrayDa
   funext ix
   cases h : data.broadcastAt ix <;> simp [broadcastCell, h]
 
+/-- A scalar operand supplies its one cell at every broadcast coordinate. -/
+theorem broadcastAt_scalar (cell : β) (ix : List Nat) : (scalar cell).broadcastAt ix = some cell :=
+  rfl
+
 theorem trailingSlice_dims (data : ArrayData β) (prefixRank prefixOffset : Nat) :
     (data.trailingSlice prefixRank prefixOffset).dims = data.dims.drop prefixRank := rfl
 

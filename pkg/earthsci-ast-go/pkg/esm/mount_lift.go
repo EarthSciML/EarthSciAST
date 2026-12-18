@@ -974,6 +974,7 @@ func (c mountLiftCell) nestedMakearray(node map[string]any, bound map[string]boo
 			return nil, c.unsupported("cannot read a nested makearray of rank %d at a result of rank %d", len(dims), len(c.own))
 		}
 		starts := make([]int64, len(dims))
+		empty := false
 		var test any
 		for d, extent := range dims {
 			pair, _ := extent.([]any)
@@ -986,12 +987,16 @@ func (c mountLiftCell) nestedMakearray(node map[string]any, bound map[string]boo
 				return nil, c.unsupported("a nested makearray region has a non-integer bound after folding")
 			}
 			starts[d] = low
+			empty = empty || high < low
 			member := liftOp("and", liftOp(">=", coordinates[d], low), liftOp("<=", coordinates[d], high))
 			if test == nil {
 				test = member
 			} else {
 				test = liftOp("and", test, member)
 			}
+		}
+		if empty {
+			continue // esm-spec §4.3.2: an empty region contributes nothing
 		}
 		value, err := c.nestedRegionValue(values[i], coordinates, starts, bound)
 		if err != nil {
@@ -1052,6 +1057,18 @@ func (c mountLiftCell) wholeMakearray(node, ranges map[string]any, seen map[stri
 			return nil, c.unsupported("a makearray region has rank %d for a rank-%d variable", len(dims), len(c.own))
 		}
 		newRegions[i] = append(slices.Clone(liftBounds), dims...)
+		if slices.ContainsFunc(dims, func(raw any) bool {
+			pair, _ := raw.([]any)
+			if len(pair) != 2 {
+				return false
+			}
+			lo, loOK := asInt64Strict(pair[0])
+			hi, hiOK := asInt64Strict(pair[1])
+			return loOK && hiOK && hi < lo
+		}) {
+			newValues[i] = 0
+			continue
+		}
 		var err error
 		newValues[i], err = c.wholeRegionValue(values[i], ranges, dims, regionLoops)
 		if err != nil {

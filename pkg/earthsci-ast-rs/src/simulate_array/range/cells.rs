@@ -214,6 +214,45 @@ impl CellProgram {
         self.lanes.tape_census()
     }
 
+    /// A measuring tool: [`Self::eval_cells_into`], recording what the
+    /// condition of each select held, and the census of the selects of the
+    /// last batch of cells it evaluated: per branch of each select, the
+    /// arithmetic it computed and the share of its elements whose value
+    /// reached an output (see [`crate::simulate_array::tape::SelectCensus`]).
+    /// Pass exactly one full batch ([`Self::capacity`] cells) so padding
+    /// lanes cannot contribute to the census. `du` receives the same values
+    /// as from [`Self::eval_cells_into`].
+    ///
+    /// Only select instructions the tape runs on their own, outside fused
+    /// groups, lane programs, recurrence sweeps and jump regions, are
+    /// observed: build the program with the passes `fuse`, `reroll` and
+    /// `taken_branch` off
+    /// (`ProblemOptions::passes`) to observe every select of the elementwise
+    /// code. The selects of the pre-gather program and of called functions
+    /// are not observed. Ordinary calls never probe and cost nothing more.
+    #[allow(clippy::too_many_arguments)]
+    pub fn select_census(
+        &self,
+        u: &[f64],
+        aux: &[f64],
+        p: &[f64],
+        t: f64,
+        forcing: &ForcingSet,
+        cells: &[i32],
+        du: &mut [f64],
+        ws: &mut CellWorkspace,
+    ) -> Result<crate::simulate_array::tape::SelectCensus, RhsError> {
+        let expected = self.capacity() * self.sets.len();
+        if cells.len() != expected {
+            return Err(shape("cells (one full batch)", expected, cells.len()));
+        }
+        LaneProgram::swap_probe(&mut ws.ws, Some(Box::default()));
+        let result = self.eval_cells_into(u, aux, p, t, forcing, cells, du, ws);
+        let probe = LaneProgram::swap_probe(&mut ws.ws, None).unwrap_or_default();
+        result?;
+        Ok(self.lanes.select_census(&probe))
+    }
+
     /// Buffers for [`Self::eval_cells_into`].
     pub fn new_workspace(&self) -> CellWorkspace {
         let lay = self.lanes.layout();

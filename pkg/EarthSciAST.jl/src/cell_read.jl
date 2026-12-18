@@ -365,7 +365,6 @@ function _positional_producer_at_cell(f::OpExpr, p::OpExpr, index_sets, derived_
     all(k -> k in f.output_idx, keys(f.ranges)) || return nothing
     shape = if p.op == "makearray"
         p.regions === nothing && return nothing
-        all(r -> all(b -> b[2] isa Integer, r), p.regions) || return nothing
         _makearray_extents(p)
     else
         _cell_faq_shape(p, index_sets, derived_extents)

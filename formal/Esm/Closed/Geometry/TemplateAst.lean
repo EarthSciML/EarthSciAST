@@ -380,7 +380,7 @@ theorem ev_ix3 {R C i : Ast} {M : List (List (List α))} {c j n : ℕ} (dz : ℤ
   rw [EV, ixA3, eval_index_materialized env R [C, i, .num (d : ℤ) 0]
     (literal_array_gather_barrier _ _ _ hR rfl)]
   simp only [evalList, eval, hR, hC, hi, bind, Except.bind, pure, Except.pure, hdl]
-  simp [applyWholeStrict, hasInf, applyStrict, asNum, asInt, toInt_nat, indexVal, crd, hc', hj', hd', c1, c2, hj1,
+  simp [zeroGhostRead, applyWholeStrict, hasInf, applyStrict, asNum, asInt, toInt_nat, indexVal, crd, hc', hj', hd', c1, c2, hj1,
     hd1, bind, Except.bind, pure, Except.pure,
     List.getElem?_eq_getElem (show c - 1 < M.length by omega),
     List.getElem?_eq_getElem (show j - 1 < M[c - 1].length by omega),

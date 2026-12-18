@@ -125,6 +125,20 @@ def emptyRegion (region : List (Int × Int)) : Bool :=
 def invertedRegion (region : List (Int × Int)) : Bool :=
   region.any fun (lo, hi) => hi < lo - 1
 
+/-- A non-empty region that starts below position 1 on some axis
+(`makearray_region_out_of_range`, §4.3.2): positions are 1-based. -/
+def outOfRangeRegion (region : List (Int × Int)) : Bool :=
+  !emptyRegion region && region.any fun (lo, _) => lo < 1
+
+/-- The load refusal a `makearray`'s regions carry, if any (§4.3.2): the
+first defective region in `regions` order decides, and within one region an
+inverted pair is reported before a start below 1. -/
+def regionDefect (regions : List (List (Int × Int))) : Option String :=
+  regions.findSome? fun r =>
+    if invertedRegion r then some "makearray_region_inverted"
+    else if outOfRangeRegion r then some "makearray_region_out_of_range"
+    else none
+
 def extent (bound : Int × Int) : Nat :=
   (bound.2 - bound.1 + 1).toNat
 
@@ -145,31 +159,57 @@ private def regionCoordinates : List (Int × Int) → List Nat → List Int → 
     | [] => if n = 1 then regionCoordinates rs [] is else none
   | _, _, _ => none
 
-def regionBounds (regions : List (List (Int × Int))) : Option (List (Int × Int)) := do
-  let first ← regions.head?
-  guard (regions.all fun r => r.length == first.length && !invertedRegion r)
-  return regions.foldl (List.zipWith fun (lo, hi) (a, b) => (min lo a, max hi b)) first
+/-- The regions that cover at least one cell. -/
+def nonEmptyRegions (regions : List (List (Int × Int))) : List (List (Int × Int)) :=
+  regions.filter fun r => !emptyRegion r
 
-/-- Assembly uses the region bounding box, with later entries taking
-precedence at covered cells. Empty regions contribute no cells. -/
-def makearray (regions : List (List (Int × Int))) (values : List (ArrayData β))
-    (zero : β) : Option (ArrayData β) := do
-  guard (regions.length = values.length)
-  let bounds ← regionBounds regions
-  let dims := bounds.map extent
-  let entries := (regions.zip values).filter fun (r, _) => !emptyRegion r
+/-- The extent of one axis: the largest `stop` on that axis over the
+non-empty regions, or 0 when every region is empty. -/
+def axisExtent (regions : List (List (Int × Int))) (axis : Nat) : Nat :=
+  ((nonEmptyRegions regions).map fun r => (r[axis]?.map fun b => b.2.toNat).getD 0).foldr max 0
+
+/-- The assembled extents: `1 … max stop` on each axis, over the non-empty
+regions only. The rank is the common length of the regions' bound lists. -/
+def regionDims (regions : List (List (Int × Int))) : Option (List Nat) :=
+  match regions with
+  | [] => none
+  | first :: _ =>
+    if regions.all fun r => r.length == first.length && !invertedRegion r then
+      some ((List.range first.length).map (axisExtent regions))
+    else none
+
+/-- The regions that hold cells, each with its value. -/
+def regionEntries (regions : List (List (Int × Int))) (values : List (ArrayData β)) :
+    List (List (Int × Int) × ArrayData β) :=
+  (regions.zip values).filter fun (r, _) => !emptyRegion r
+
+/-- The cells of an array of the given extents filled from region entries.
+Positions are absolute and 1-based; later entries take precedence at covered
+cells, and a cell no entry covers holds `zero`. -/
+def assembleCells (dims : List Nat) (entries : List (List (Int × Int) × ArrayData β))
+    (zero : β) : Option (List β) := do
   for (region, source) in entries do
     unless source.dims.isEmpty do
       let _ ← regionCoordinates region source.dims (region.map Prod.fst)
   let laterFirst := entries.reverse
-  let cells ← (coords dims).mapM fun (ix : List Nat) => do
-    let position := (bounds.zip ix).map fun ((lo, _), i) => lo + Int.ofNat i
+  (coords dims).mapM fun (ix : List Nat) => do
+    let position := ix.map fun i => Int.ofNat i + 1
     match laterFirst.find? (fun (r, _) => contains r position) with
     | none => return zero
     | some (region, source) =>
       if source.dims.isEmpty then source.at? []
       else source.at? (← regionCoordinates region source.dims position)
-  return ⟨dims, cells⟩
+
+def assemble (dims : List Nat) (entries : List (List (Int × Int) × ArrayData β)) (zero : β) :
+    Option (ArrayData β) := do
+  return ⟨dims, ← assembleCells dims entries zero⟩
+
+/-- Assembly over `1 … max stop` on each axis (§4.3.2). Empty regions
+contribute neither cells nor extent. -/
+def makearray (regions : List (List (Int × Int))) (values : List (ArrayData β))
+    (zero : β) : Option (ArrayData β) := do
+  guard (regions.length = values.length)
+  assemble (← regionDims regions) (regionEntries regions values) zero
 
 end ArrayData
 end Esm.Expr

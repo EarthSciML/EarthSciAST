@@ -513,6 +513,24 @@ unsafe fn fch_scan_lanes(
     }
 }
 
+/// Whether some element of a chunk's select condition `cond` takes the
+/// operand a `taken_branch` span computes: is nonzero for `when`, zero
+/// otherwise, as [`fch_sel`] reads it (a NaN is nonzero).
+#[inline(always)]
+pub(super) unsafe fn chunk_takes(cond: MSrc, c: usize, when: bool) -> bool {
+    match cond {
+        MSrc::C(v) => (v != 0.0) == when,
+        MSrc::P(p) => {
+            let cs = unsafe { std::slice::from_raw_parts(p, c) };
+            if when {
+                cs.iter().any(|&v| v != 0.0)
+            } else {
+                cs.contains(&0.0)
+            }
+        }
+    }
+}
+
 /// The `Select` pick over one chunk.
 #[inline(always)]
 pub(super) unsafe fn fch_sel(dst: *mut f64, c: usize, cond: MSrc, a: MSrc, b: MSrc) {
@@ -1873,7 +1891,32 @@ unsafe fn exec_fused_runs(
                 }
                 unsafe { rp.add(out as usize * cs) }
             };
-            for (mi, op) in fs.micro.iter().enumerate() {
+            // The `taken_branch` spans (`FusedSpec::skips`): a span no
+            // element of this chunk takes is stepped over.
+            let mut skip_k = 0usize;
+            let mut next_mi = 0usize;
+            while next_mi < fs.micro.len() {
+                let mi = next_mi;
+                next_mi += 1;
+                let op = &fs.micro[mi];
+                let mut skipped = false;
+                while let Some(k) = fs.skips.get(skip_k).filter(|k| k.at as usize == mi) {
+                    skip_k += 1;
+                    // SAFETY: the condition register or input holds the
+                    // chunk's `c` values (the select reads it there).
+                    if !unsafe { chunk_takes(msrc(&k.cond), c, k.when) } {
+                        let end = (k.at + k.len) as usize;
+                        next_mi = end;
+                        while fs.skips.get(skip_k).is_some_and(|k| (k.at as usize) < end) {
+                            skip_k += 1;
+                        }
+                        skipped = true;
+                        break;
+                    }
+                }
+                if skipped {
+                    continue;
+                }
                 if fold_op == Some(mi) {
                     continue;
                 }

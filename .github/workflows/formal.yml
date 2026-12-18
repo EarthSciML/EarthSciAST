@@ -34,6 +34,8 @@ on:
       - 'pkg/EarthSciAST.jl/**'
       - 'pkg/earthsci-ast-py/**'
       - 'pkg/earthsci-ast-rs/**'
+      - 'pkg/earthsci-ast-ts/**'
+      - 'pkg/earthsci-ast-go/**'
       - 'tests/conformance/scalar_operator_semantics/**'
       - 'tests/conformance/bool_and_or_reductions/**'
       - 'tests/conformance/faq_pointwise_filter/**'
@@ -91,6 +93,8 @@ on:
       - 'pkg/EarthSciAST.jl/**'
       - 'pkg/earthsci-ast-py/**'
       - 'pkg/earthsci-ast-rs/**'
+      - 'pkg/earthsci-ast-ts/**'
+      - 'pkg/earthsci-ast-go/**'
       - 'tests/conformance/scalar_operator_semantics/**'
       - 'tests/conformance/bool_and_or_reductions/**'
       - 'tests/conformance/faq_pointwise_filter/**'
@@ -421,9 +425,33 @@ jobs:
           --features earthsci-ast/conformance-adapters --bin earthsci-inline-tests-adapter-rust
         sccache --show-stats
 
+    # TypeScript and Go have no simulator. Their adapters answer the scalar
+    # cases with the public scalar evaluator and skip shaped documents.
+    - uses: actions/setup-node@v7
+      with:
+        node-version: 'lts/*'
+        cache: 'npm'
+        cache-dependency-path: pkg/earthsci-ast-ts/package-lock.json
+
+    - name: Build TypeScript differential adapter
+      working-directory: pkg/earthsci-ast-ts
+      run: |
+        npm ci --no-audit --no-fund
+        npm run build
+
+    - uses: actions/setup-go@v7
+      with:
+        go-version-file: pkg/earthsci-ast-go/go.mod
+        cache-dependency-path: pkg/earthsci-ast-go/go.sum
+
+    - name: Build Go differential adapter
+      working-directory: pkg/earthsci-ast-go
+      run: go build -o "$RUNNER_TEMP/esm-scalar-difftest" ./cmd/esm-scalar-difftest
+
     - name: Compare generated scalar and shaped cases with native binding compilers
       run: |
         python scripts/difftest/test_scalar.py
+        node --test scripts/difftest/scalar_typescript.test.mjs
         seed=20261026
         scalar_cases=200
         shaped_cases=140
@@ -435,6 +463,8 @@ jobs:
         adapters=(
           --adapter 'julia=julia scripts/difftest/scalar_julia.jl'
           --adapter 'rust=pkg/earthsci-ast-rs/target/debug/earthsci-inline-tests-adapter-rust --jsonl'
+          --scalar-adapter 'typescript=node scripts/difftest/scalar_typescript.mjs'
+          --scalar-adapter "go=$RUNNER_TEMP/esm-scalar-difftest"
         )
         # Every recorded disagreement replays against all participants first.
         replays=()

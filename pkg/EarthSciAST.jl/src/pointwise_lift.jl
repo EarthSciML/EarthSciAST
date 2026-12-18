@@ -293,19 +293,16 @@ function _detect_lift_loops(
     return result[]
 end
 
-# Per-dimension grid extent of a lowered spatial operator: the largest cell index
-# addressed in each `regions` dimension (the regions partition the grid).
-function _makearray_extents(ma::OpExpr)::Vector{Int}
-    regions = ma.regions
-    (regions === nothing || isempty(regions)) && return Int[]
-    rank = length(regions[1])
-    ext = zeros(Int, rank)
-    for region in regions
-        length(region) == rank || continue
-        for d in 1:rank
-            ext[d] = max(ext[d], region[d][2])
-        end
-    end
+# Per-dimension grid extent of a lowered spatial operator: its makearray's
+# extent (esm-spec §4.3.2).
+function _lift_grid_extents(ma::OpExpr, species::String)::Vector{Int}
+    ext = _makearray_extents(ma)
+    ext === nothing && throw(
+        DimensionPromotionError(
+            "pointwise lift: the spatial operator of species '$(species)' " *
+                "has a makearray region bound that is not an integer"
+        )
+    )
     return ext
 end
 
@@ -552,7 +549,7 @@ function _apply_pointwise_lift!(
             walk = walk,
             registry = index_sets
         )
-        plans[target] = _LiftPlan(gaxes, _makearray_extents(ma1), loops, ranges)
+        plans[target] = _LiftPlan(gaxes, _lift_grid_extents(ma1, target), loops, ranges)
     end
 
     function axis_size(axis::String, state::String)::Int
@@ -892,7 +889,7 @@ function _pointwise_lift_axes(
         index_sets, walk::_RefWalk,
         registry::AbstractDict{String, IndexSet}
     )
-    extents = _makearray_extents(ma)
+    extents = _lift_grid_extents(ma, species)
     named = _lift_axis_names(mas, loops, extents, var_shapes, index_sets, walk)
     gaxes = String[]
     ranges = Dict{String, Any}()

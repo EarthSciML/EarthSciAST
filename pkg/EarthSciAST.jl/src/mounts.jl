@@ -230,23 +230,18 @@ function _document_declares_an_extent(raw)::Bool
 end
 
 """
-    _extent_sized_index_sets(raw) -> Set{String}
+    _extent_axis_metaparameters(raw, mounted_sizes, existing_axes)
 
-The `interval` index sets of the authored document `raw` whose `size` — a
-metaparameter name or a metaparameter expression — mentions a metaparameter
-some `data_sources.*.extent` binds (esm-spec §8.9.4). Read before the §9.7.6
-fold turns every size into an integer, and kept on the loaded `EsmFile`
-(`extent_sized_index_sets`): such an axis has its extent only at build, which
-is what `validate()` needs to know (esm-spec §6.3 "load-time extent"). Only
-the root document's own `data_sources` and `index_sets` are read.
+The `interval` index sets of the assembled document whose size depends
+on a `data_sources.*.extent` binding (esm-spec §8.9.4). Each axis maps to its
+metaparameter name when it takes that extent directly, and to `nothing` when
+it uses a size expression. Mounted sizes were recorded before §9.7.6 folds
+them to integers, and contribute only for axes absent from the root registry.
 """
-function _extent_sized_index_sets(raw)::Set{String}
-    out = Set{String}()
-    _is_object(raw) || return out
+function _extent_axis_metaparameters(raw, mounted_sizes, existing_axes)
+    out = Dict{String, Union{String, Nothing}}()
     sources = _raw_get(raw, "data_sources")
-    isets = _raw_get(raw, "index_sets")
-    (sources !== nothing && _is_object(sources) && isets !== nothing && _is_object(isets)) ||
-        return out
+    _is_object(sources) || return out
     bound = Set{String}()
     for (_, src) in pairs(sources)
         _is_object(src) || continue
@@ -256,11 +251,27 @@ function _extent_sized_index_sets(raw)::Set{String}
         name isa AbstractString && push!(bound, String(name))
     end
     isempty(bound) && return out
+    sizes = _symbolic_axis_sizes(raw)
+    for (name, sz) in mounted_sizes
+        haskey(existing_axes, name) || (sizes[name] = sz)
+    end
+    for (name, sz) in sizes
+        any(in(bound), _collect_names!(String[], sz)) || continue
+        out[name] = sz isa AbstractString ? String(sz) : nothing
+    end
+    return out
+end
+
+# Save interval sizes before metaparameter folding erases their dependencies.
+function _symbolic_axis_sizes(raw)
+    out = Dict{String, Any}()
+    isets = _raw_get(raw, "index_sets")
+    _is_object(isets) || return out
     for (name, decl) in pairs(isets)
         _is_object(decl) && _raw_get(decl, "kind") == "interval" || continue
         sz = _raw_get(decl, "size")
         (sz === nothing || sz isa Number) && continue
-        any(in(bound), _collect_names!(String[], sz)) && push!(out, string(name))
+        out[string(name)] = sz
     end
     return out
 end
@@ -446,7 +457,7 @@ purely additive.
 """
 function apply_mount_index_set_rename(
         doc, rename_raw, where::AbstractString;
-        nested_contributed::AbstractSet{String} = Set{String}()
+        nested_contributed::AbstractSet{String} = Set{String}(), axis_sizes = Dict{String, Any}()
     )
     (rename_raw === nothing || !_is_object(doc)) && return doc
     requested = _name_map(rename_raw, "index_set_rename", where)
@@ -502,6 +513,7 @@ function apply_mount_index_set_rename(
     sets = get(root, "index_sets", nothing)
     if _is_object(sets)
         renamed = OrderedDict{String, Any}()
+        renamed_sizes = empty(axis_sizes)
         for (name, decl) in pairs(sets)
             if _is_object(decl)
                 of = get(decl, "of", nothing)
@@ -528,8 +540,15 @@ function apply_mount_index_set_rename(
                 )
             end
             renamed[final] = decl
+            if haskey(axis_sizes, name)
+                renamed_sizes[final] = axis_sizes[name]
+            else
+                delete!(renamed_sizes, final)
+            end
         end
         root["index_sets"] = renamed
+        empty!(axis_sizes)
+        merge!(axis_sizes, renamed_sizes)
     end
     return root
 end
@@ -905,13 +924,21 @@ _MountEdge(r::SubsystemRef) = _MountEdge(
 
 The `index_sets` a document's mounts contribute, held back until that document
 has closed its own metaparameters (§9.7.6 site 3, "subsystem refs resolve
-post-close"), with the ref of the mount that contributed each.
+post-close"), with the contributing ref and any pre-fold symbolic size.
 """
 struct _StagedIndexSets
     decls::OrderedDict{String, Any}
     refs::Dict{String, String}
+    axis_sizes::Dict{String, Any}
 end
-_StagedIndexSets() = _StagedIndexSets(OrderedDict{String, Any}(), Dict{String, String}())
+_StagedIndexSets() = _StagedIndexSets(OrderedDict{String, Any}(), Dict{String, String}(), Dict{String, Any}())
+
+function _stage_index_sets!(staged::_StagedIndexSets, comp, axis_sizes, ref)
+    for (name, sz) in axis_sizes
+        haskey(staged.decls, name) || (staged.axis_sizes[name] = sz)
+    end
+    return _merge_raw_index_sets!(staged.decls, get(comp, "index_sets", nothing), ref; refs = staged.refs)
+end
 
 """
     _MountContext
@@ -1023,7 +1050,7 @@ _child_context(ctx::_MountContext, close::_LeafClose, precision::String) = _Moun
 
 """
     _resolve_mount_edge(edge, target, base, ctx; mount_noun, file_noun, unreadable)
-        -> (comp, leaf_precision)
+        -> (comp, leaf_precision, axis_sizes)
 
 The esm-spec §4.7 edge pipeline, shared by both mount forms and by every leaf,
 local or fetched: the referenced document `target` resolves in its OWN scope,
@@ -1067,23 +1094,23 @@ function _resolve_mount_edge(
     leaf_precision = _declared_element_type(comp)
     # What the leaf itself declares is checked and closed in the
     # leaf's own file; a diagnostic escaping this block names it.
-    comp, nested_contributed = _in_file(target.key) do
+    comp, nested_contributed, axis_sizes = _in_file(target.key) do
         _close_mounted_leaf(comp, edge, target, base, ctx, leaf_precision, mount_noun)
     end
     if edge.index_set_rename !== nothing
         comp = apply_mount_index_set_rename(
-            comp, edge.index_set_rename, mount_noun; nested_contributed = nested_contributed
+            comp, edge.index_set_rename, mount_noun; nested_contributed, axis_sizes
         )
     end
     apply_mount_url_substitutions!(comp, edge.url_substitutions, _base_string(base), mount_noun)
     located = _in_file(() -> _resolve_data_source_urls(comp, target.base), target.key)
     located === nothing || (comp["data_sources"] = located["data_sources"])
-    return comp, leaf_precision
+    return comp, leaf_precision, axis_sizes
 end
 
 # Steps 1 to 5 of `_resolve_mount_edge`, on the leaf `comp` read from `target`.
-# Returns the closed leaf and the index-set names that reached its
-# registry only through its own mounts.
+# Returns the closed leaf, the index-set names contributed by its own
+# mounts, and the registry's symbolic sizes before folding.
 function _close_mounted_leaf(
         comp, edge::_MountEdge, target::_RefTarget, base::_RefBase,
         ctx::_MountContext, leaf_precision, mount_noun::String
@@ -1108,6 +1135,7 @@ function _close_mounted_leaf(
     end
     # `mounted_leaf`: an index-set `size` the leaf cannot close stays symbolic
     # and closes in the registry it merges into (§9.7.6 site 5).
+    axis_sizes = _symbolic_axis_sizes(comp)
     resolved = _resolve_template_machinery(
         comp, target.base, ctx.source; metaparameters = close.bindings,
         mount_declared = close.mount_declared, mounted_leaf = true
@@ -1122,7 +1150,10 @@ function _close_mounted_leaf(
     comp isa AbstractDict{String, Any} || (comp = _to_ordered(comp))
 
     nested_contributed = _land_staged_index_sets!(comp, child.staged, close.fold_env, target.ref)
-    return comp, nested_contributed
+    for (name, sz) in child.staged.axis_sizes
+        name in nested_contributed && (axis_sizes[name] = sz)
+    end
+    return comp, nested_contributed, axis_sizes
 end
 
 # The lowered leaf `comp` with each component's `expression_templates` block
@@ -1337,7 +1368,7 @@ function _mount_subsystem!(
                     code = ERROR_CODES.UNRESOLVED_SUBSYSTEM_REF
                 )
             ) do
-                comp, leaf_precision = _resolve_mount_edge(
+                comp, leaf_precision, axis_sizes = _resolve_mount_edge(
                     edge, target, base, ctx; mount_noun = "subsystem ref '$(ref)'",
                     file_noun = "model", unreadable = _subsystem_unreadable
                 )
@@ -1355,9 +1386,7 @@ function _mount_subsystem!(
                 )
                 _carry_mounted_element_type!(cmodel, leaf_precision, ctx.precision, "subsystem ref '$(ref)'")
                 _absolutize_nested_refs!(cmodel, target.base)
-                _merge_raw_index_sets!(
-                    ctx.staged.decls, get(comp, "index_sets", nothing), ref; refs = ctx.staged.refs
-                )
+                _stage_index_sets!(ctx.staged, comp, axis_sizes, ref)
                 _hoist_mounted_sources!(host, comp, "models.$(parent_name).subsystems.$(sub_name) (ref '$(ref)')")
                 cmodel
             end
@@ -1445,7 +1474,7 @@ function _inline_toplevel_form!(
                 code = ERROR_CODES.UNRESOLVED_SUBSYSTEM_REF
             )
         ) do
-            comp, leaf_precision = _resolve_mount_edge(
+            comp, leaf_precision, axis_sizes = _resolve_mount_edge(
                 edge, target, base, ctx; mount_noun = mount_noun, file_noun = form.noun,
                 unreadable = u -> _toplevel_unreadable(u, form)
             )
@@ -1493,9 +1522,7 @@ function _inline_toplevel_form!(
             _carry_mounted_element_type!(component, leaf_precision, ctx.precision, mount_noun)
             _absolutize_nested_refs!(component, target.base)
             components[name] = component
-            _merge_raw_index_sets!(
-                ctx.staged.decls, get(comp, "index_sets", nothing), ref; refs = ctx.staged.refs
-            )
+            _stage_index_sets!(ctx.staged, comp, axis_sizes, ref)
             # `enums` do not travel up: they are file-local (esm-spec §9.3).
             _hoist_mounted_sources!(doc, comp, "$(form.block).$(name) (ref '$(ref)')")
             nothing

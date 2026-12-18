@@ -68,6 +68,7 @@ from .expr_walk import any_child, iter_children, iter_free_names, map_children, 
 # this module still import ``_expand_range`` from :mod:`.flatten`.
 from .index_alignment import ELEMENTWISE_OPS
 from .index_ranges import expand_range as _expand_range
+from .index_ranges import makearray_extents
 from .reactions import derive_odes
 from .structural_checks import (
     judge_record_shapes,
@@ -4232,19 +4233,9 @@ def _detect_lift_loops(ma: ExprNode, lifted: set[str], rank: int) -> list[str] |
 
 
 def _makearray_extents(ma: ExprNode) -> list[int]:
-    """Per-dimension grid extent of a lowered operator makearray: the largest
-    cell index addressed in each ``regions`` dimension."""
-    regions = ma.regions or []
-    if not regions:
-        return []
-    rank = len(regions[0])
-    ext = [0] * rank
-    for region in regions:
-        if len(region) != rank:
-            continue
-        for d in range(rank):
-            ext[d] = max(ext[d], int(region[d][1]))
-    return ext
+    """Per-dimension grid extent of a lowered operator makearray (esm-spec
+    §4.3.2: ``1 … max stop`` over the non-empty regions)."""
+    return makearray_extents(ma.regions or [])
 
 
 def _lift_axis_names(
