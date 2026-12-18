@@ -1197,6 +1197,25 @@ impl Rewriter<'_> {
         let (Some(regions), Some(values)) = (m.regions.as_ref(), m.values.as_ref()) else {
             return self.refuse("holds a makearray with no regions");
         };
+        // Every region empty: the zero-element array (§4.3.2), whose region
+        // values are never evaluated and every read of which falls outside
+        // its extent, the zero ghost of a computed array. Only the
+        // subscripts are evaluated, so one that could latch a fault (a
+        // gather, a reference) has no lane form here.
+        if !regions.is_empty()
+            && regions
+                .iter()
+                .all(|r| crate::types::makearray_region_is_empty(r))
+        {
+            fn reads(e: &Expr) -> bool {
+                matches!(e, Expr::Operator(n)
+                    if n.op == "index" || n.op == APPLY_OP || n.any_child(&mut reads))
+            }
+            if subs.iter().any(reads) {
+                return self.refuse("subscripts an empty makearray at a computed position");
+            }
+            return Ok(Expr::Number(0.0));
+        }
         // A region that covers only part of a lane set along the axis a lane
         // subscript runs on (a coefficient that exists only at the surface,
         // region 1..1 along `lev`): which regions hold a lane's element
@@ -1416,6 +1435,27 @@ impl Rewriter<'_> {
                 .filter(|set| self.sets.iter().any(|x| x == set))
                 .map(str::to_string)
         };
+        // Every region empty: the zero-element array (§4.3.2), its region
+        // values never evaluated. Its lane form is the zero-element array
+        // over the lane axis and the other axes, which every read misses
+        // (the zero ghost), as every read of the original does.
+        if !regions.is_empty()
+            && regions
+                .iter()
+                .all(|r| crate::types::makearray_region_is_empty(r))
+        {
+            if regions.iter().any(|r| r.len() != var_axes.len()) {
+                return self.refuse("holds a makearray region at the wrong rank");
+            }
+            let rank = 1
+                + (0..var_axes.len())
+                    .filter(|&d| lane_set(d).is_none())
+                    .count();
+            let mut nm = ExpressionNode::clone(m);
+            nm.regions = Some(vec![vec![[RegionBound::Int(1), RegionBound::Int(0)]; rank]]);
+            nm.values = Some(vec![Expr::Number(0.0)]);
+            return Ok((Expr::operator(nm), vec![0; rank]));
+        }
         let mut shape = vec![self.capacity as usize];
         let mut extent = vec![0i64; var_axes.len()];
         let mut new_regions = Vec::with_capacity(regions.len());

@@ -1618,6 +1618,72 @@ fn a_makearray_region_faq_keeps_its_const_reads_inside_the_region() {
     assert_lanes_match(&prog, &lanes, &[nx], 0.0);
 }
 
+/// A makearray whose every region is empty is the zero-element array
+/// (esm-spec §4.3.2): its region values are never evaluated, a read of it
+/// at any subscript is the zero ghost, and a sum over such reads is 0. The
+/// lane programs answer as the interpreter and the whole-domain program do.
+#[test]
+fn an_all_empty_makearray_builds_lanes_equal_to_the_interpreter() {
+    let (nx, nz) = (3, 4);
+    let ma = |regions: serde_json::Value, values: serde_json::Value| json!({"op": "makearray", "args": [], "regions": regions, "values": values});
+    let at = |a: serde_json::Value, subs: &[&str]| {
+        let mut args = vec![a];
+        args.extend(subs.iter().map(|s| json!(s)));
+        json!({"op": "index", "args": args})
+    };
+    let ik = || vec![json!("i"), json!("k")];
+    // Region values that would fault or misfit if they were evaluated.
+    let per_cell = ma(
+        json!([[[2, 1]], [[4, 3]]]),
+        json!([
+            ix("c", vec![json!({"op": "+", "args": ["k", 10]})]),
+            ix("u", ik())
+        ]),
+    );
+    let rank_two = ma(json!([[[3, 2], [1, 4]]]), json!([5.0]));
+    let sum = faq_node(
+        &[],
+        json!({"m": {"from": "z"}}),
+        at(per_cell.clone(), &["m"]),
+    );
+    let body = json!({"op": "+", "args": [
+        {"op": "-", "args": [ix("u", ik())]},
+        at(per_cell, &["k"]),
+        at(rank_two, &["i", "k"]),
+        sum
+    ]});
+    let doc = model(
+        json!({"x": {"kind": "interval", "size": nx},
+               "z": {"kind": "interval", "size": nz}}),
+        json!({
+            "u": {"type": "unknown", "shape": ["x", "z"], "default": 1.0},
+            "c": {"type": "parameter", "shape": ["z"], "default": [0.5, 1.5, 2.5, 3.5]}
+        }),
+        json!([{"lhs": d_of(json!("u")),
+                "rhs": faq_node(&["i", "k"], json!({"i": {"from": "x"}, "k": {"from": "z"}}), body)}]),
+    );
+    let native = program(&doc, Compiler::Native);
+    let interpreted = program(&doc, Compiler::Interpreter);
+    let u = varied(native.layout().u_len);
+    let want = whole_du(&interpreted, &u, &[]);
+    let got = whole_du(&native, &u, &[]);
+    assert_eq!(
+        want.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+        got.iter().map(|x| x.to_bits()).collect::<Vec<_>>()
+    );
+    let neg: Vec<f64> = u.iter().map(|x| -x).collect();
+    assert_eq!(want, neg, "every read of the empty makearray is 0");
+    let cells = LaneKind::Cells {
+        sets: vec!["x".to_string(), "z".to_string()],
+    };
+    for (kind, ext) in [(columns(&["x"]), vec![nx]), (cells, vec![nx, nz])] {
+        let lanes = native
+            .lanes(kind, 2)
+            .expect("an all-empty makearray has a lane form");
+        assert_lanes_match(&native, &lanes, &ext, 0.0);
+    }
+}
+
 /// An array `faq` whose `args` name only its operand arrays (esm-spec
 /// §4.3.1) builds lanes, equal to the whole-domain program; `args` holding
 /// anything else is a structured lane refusal, not a wrong value or a panic.
@@ -2523,4 +2589,58 @@ fn a_selected_xla_programs_fragment_writes_the_programs_own_du() {
         native.xla_fragment(),
         Err(SimulateError::CompilerUnavailable { .. })
     ));
+}
+
+/// An array observed assembled by a makearray whose every region is empty
+/// is the zero-element array (esm-spec §4.3.2), its region values never
+/// evaluated: every read of it is the zero ghost. Its lane form, over
+/// column and cell lanes, answers as the interpreter does.
+#[test]
+fn an_all_empty_makearray_observed_builds_lanes_equal_to_the_interpreter() {
+    let (nx, nz) = (3, 4);
+    let ik = || vec![json!("i"), json!("k")];
+    for (shape, regions, subs) in [
+        (
+            json!(["x", "z"]),
+            json!([[[1, 3], [2, 1]], [[5, 4], [1, 4]]]),
+            ik(),
+        ),
+        (json!(["z"]), json!([[[2, 1]], [[4, 3]]]), vec![json!("k")]),
+    ] {
+        let doc = model(
+            json!({"x": {"kind": "interval", "size": nx},
+                   "z": {"kind": "interval", "size": nz}}),
+            json!({
+                "u": {"type": "unknown", "shape": ["x", "z"], "default": 1.0},
+                "w": {"type": "unknown", "shape": shape}
+            }),
+            json!([
+                {"lhs": "w", "rhs": {"op": "makearray", "args": [], "regions": regions,
+                    "values": [ix("u", vec![json!(1), json!(1)]), 7.0]}},
+                {"lhs": d_of(json!("u")),
+                 "rhs": faq_node(&["i", "k"], json!({"i": {"from": "x"}, "k": {"from": "z"}}),
+                    json!({"op": "-", "args": [ix("w", subs), ix("u", ik())]}))}
+            ]),
+        );
+        let native = program(&doc, Compiler::Native);
+        let u = varied(native.layout().u_len);
+        let want = whole_du(&program(&doc, Compiler::Interpreter), &u, &[]);
+        assert_eq!(
+            want.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+            whole_du(&native, &u, &[])
+                .iter()
+                .map(|x| x.to_bits())
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(want, u.iter().map(|x| -x).collect::<Vec<_>>());
+        let cells = LaneKind::Cells {
+            sets: vec!["x".to_string(), "z".to_string()],
+        };
+        for (kind, ext) in [(columns(&["x"]), vec![nx]), (cells, vec![nx, nz])] {
+            let lanes = native
+                .lanes(kind, 2)
+                .expect("an all-empty makearray observed has a lane form");
+            assert_lanes_match(&native, &lanes, &ext, 0.0);
+        }
+    }
 }
