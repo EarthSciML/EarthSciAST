@@ -206,8 +206,12 @@ function _load_document(
     doc = located === nothing ? doc : located
     # 4. Schema and raw checks, §9.7 machinery and the fixpoint, coercion.
     file = _load_parsed(doc, base; metaparameters, mount_declared, source)
+    extent_axes = _extent_axis_metaparameters(doc, ctx.staged.axis_sizes, file.index_sets)
     # 5. The staged contributions, folded against the root's closed environment.
     _merge_staged_index_sets!(file.index_sets, ctx.staged, ctx.env)
+    if !isempty(extent_axes)
+        file = reconstruct(file; extent_sized_index_sets = keys(extent_axes), extent_axis_metaparameters = extent_axes)
+    end
     # Relative `coupling_import` refs resolve against this document's directory
     # (§10.10), recorded only when the caller gave a base.
     record_import_base && (file = _record_coupling_import_base(file, base_path))
@@ -727,14 +731,10 @@ function _lower_and_coerce(
     file = task_local_storage(_PARSE_EXPR_MEMO_KEY, IdDict{Any, ASTExpr}()) do
         coerce_esm_file(expanded; document_base = _solver_external_base(_base_string(base)))
     end
-    file = _with_declarations(
+    return _with_declarations(
         file, raw_templates, raw_metaparams;
         component_templates = comp_tpls, esm = esm_stamp,
         coordinates = raw_coordinates
-    )
-    extent_axes = _extent_axis_metaparameters(raw_data)
-    return isempty(extent_axes) ? file : reconstruct(
-        file; extent_sized_index_sets = keys(extent_axes), extent_axis_metaparameters = extent_axes
     )
 end
 

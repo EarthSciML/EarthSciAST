@@ -2266,8 +2266,8 @@ struct EsmFile
     # some `data_sources.*.extent` binds (esm-spec §8.9.4), recorded at load
     # before the §9.7.6 fold replaces the size with an integer. Their extent is
     # known only at build, so `validate()` does not judge inline array data or
-    # `coords` against them (esm-spec §6.3 "load-time extent"). Read off the
-    # root document only. NOT a wire field; never emitted.
+    # `coords` against them (esm-spec §6.3 "load-time extent"). Includes axes
+    # contributed by mounts. NOT a wire field; never emitted.
     extent_sized_index_sets::Set{String}
     # The authored extent names for axes sized directly by a source count.
     extent_axis_metaparameters::Union{Dict{String, Union{String, Nothing}}, Nothing}
