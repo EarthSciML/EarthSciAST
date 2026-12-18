@@ -16,10 +16,11 @@ tree in the identical order:
   evaluating the same compiled closure once — and an ``index`` gather over
   folded subscripts precomputes its 0-based intp index tuple outright
   (:func:`_gather_hoisted`);
-* each remaining (state-dependent) node becomes one generated line calling the
-  very same ``_apply_*`` kernel / :func:`_gather_index` the closure tier calls
-  (plain ``+``/``-``/``*``/``**`` chains are inlined — those helpers ARE the
-  left-associated operator chains), so the numerics are bit-for-bit identical;
+* each remaining (state-dependent) node uses the same NumPy operations and
+  ``_apply_*`` kernels as the closure tier. The emitter inlines the left folds
+  for ``+``/``-``/``*`` and the ordinary ``**`` path. A power that raises
+  ``ZeroDivisionError`` uses the closure tier's ``_apply_pow`` to get the same
+  signed infinity, so the numerics are bit-for-bit identical;
 * a bare symbol resolves through :func:`_resolve_symbol` once per evaluation
   instead of once per occurrence. That is safe because ``ctx`` cannot change
   between the lines of one body evaluation — every construct that binds
@@ -43,6 +44,7 @@ diffed bitwise on any model by building the same document twice.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from textwrap import indent
 from typing import Any, Callable
 
 import numpy as np
@@ -61,6 +63,7 @@ from .numpy_interpreter import (
     _apply_ifelse,
     _apply_minmax,
     _apply_not,
+    _apply_pow,
     _compile_expr,
     _const_gather_name,
     _const_gather_subscripts,
@@ -70,7 +73,7 @@ from .numpy_interpreter import (
     eval_expr,
 )
 
-#: Safety cap on generated lines per body; over it the body declines to
+#: Safety cap on emitted statements per body; over it the body declines to
 #: the closure tier (no semantic difference — codegen is purely an optimization).
 _MAX_LINES = 20000
 
@@ -111,6 +114,7 @@ _BASE_NS: dict[str, Any] = {
     "_gather_hoisted": _gather_hoisted,
     "_const_gather_name": _const_gather_name,
     "_apply_div": _apply_div,
+    "_apply_pow": _apply_pow,
     "_apply_atan2": _apply_atan2,
     "_apply_cmp": _apply_cmp,
     "_apply_bool_reduce": _apply_bool_reduce,
@@ -200,7 +204,8 @@ class _Emitter:
         ]
         if inline:
             if names:
-                self.lines[-1] += f"; del {', '.join(names)}"
+                separator = "\n" if "\n" in self.lines[-1] else "; "
+                self.lines[-1] += f"{separator}del {', '.join(names)}"
         else:
             for name in names:
                 self.line(f"del {name}")
@@ -379,7 +384,12 @@ class _Emitter:
             a = self.emit(args[0])
             b = self.emit(args[1])
             var = self.fresh("t")
-            self.line(f"{var} = {self.ref(a)} ** {self.ref(b)}")
+            left, right = self.ref(a), self.ref(b)
+            # Count the power and its handler together toward the codegen cap.
+            self.line(
+                f"try: {var} = {left} ** {right}\n"
+                f"except ZeroDivisionError: {var} = _apply_pow({left}, {right})"
+            )
             self.release(a, b)
             return ("dyn", var)
 
@@ -457,9 +467,8 @@ def compile_box_body(
                 return lambda ctx: const_arr.copy()
             const_val = ref
             return lambda ctx: const_val
-        src = (
-            "def _boxfn(ctx):\n" + "".join(f"    {ln}\n" for ln in em.lines) + f"    return {ref}\n"
-        )
+        body_src = "\n".join(em.lines + [f"return {ref}"])
+        src = "def _boxfn(ctx):\n" + indent(body_src, "    ") + "\n"
         code = compile(src, "<ess-numpy-codegen>", "exec")
         exec(code, em.ns)
         return em.ns["_boxfn"]

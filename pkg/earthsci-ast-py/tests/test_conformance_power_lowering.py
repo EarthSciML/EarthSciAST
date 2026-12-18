@@ -268,6 +268,34 @@ def test_lowered_square_caps_negative_power_of_guarded_zero():
     np.testing.assert_array_equal(esm.observed_field(prob, "M.s"), [2, 4, 0.25])
 
 
+@pytest.mark.parametrize("setting", ["on", "off"])
+def test_native_faq_map_caps_negative_power_of_zero(setting):
+    doc = _document("x")
+    doc["index_sets"] = {"cell": {"kind": "interval", "size": 3}}
+    model = doc["models"]["M"]
+    model["variables"].update(
+        s={"type": "unknown", "shape": ["cell"]},
+        moisture={"type": "parameter", "default": 0.0},
+        p={"type": "parameter", "default": -0.5},
+    )
+    capped = {"op": "min", "args": [{"op": "^", "args": ["moisture", "p"]}, "k"]}
+    model["equations"].append(
+        {
+            "lhs": "s",
+            "rhs": {
+                "op": "faq",
+                "args": [],
+                "output_idx": ["k"],
+                "ranges": {"k": {"from": "cell"}},
+                "expr": {"op": "^", "args": [capped, 2]},
+            },
+        }
+    )
+    prob = esm.esm_problem(doc, (0.0, 1.0), compiler="native", passes=f"power_lowering={setting}")
+    assert "codegen" in prob.compiler_report.tiers()
+    np.testing.assert_array_equal(esm.observed_field(prob, "M.s"), [1, 4, 9])
+
+
 @pytest.mark.parametrize("exponent", [4, -3.5])
 @pytest.mark.parametrize("compiler", ["native", "interpreter"])
 def test_rhs_evaluates_the_reduction_base_once(monkeypatch, exponent, compiler):
