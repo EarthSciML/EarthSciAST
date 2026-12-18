@@ -1,8 +1,9 @@
 //! `index(makearray(...), s…)` read inside a box: the makearray is a per-cell
 //! array (its region values may read the box's symbols), and the oracle
-//! evaluates EVERY region's value at EVERY cell of the box, cells outermost
-//! in row-major order, then reads the subscripted element of the array it
-//! assembled, 1-based over the makearray's bounding box. Each case is
+//! evaluates EVERY non-empty region's value at EVERY cell of the box, cells
+//! outermost in row-major order, then reads the subscripted element of the
+//! array it assembled over `1 ..= extent` (esm-spec §4.3.2: positions are
+//! absolute, the extent the largest stop of a non-empty region). Each case is
 //! compared bit for bit, with the fault the evaluation latches, against the
 //! per-cell oracle ([`ab`]); a case the tape cannot match it
 //! must refuse rather than answer differently.
@@ -84,10 +85,10 @@ fn agrees(doc: Value) {
     assert!(refused.is_empty(), "refused: {refused:?}");
 }
 
-/// A region no cell reads — a constant subscript outside it, a region past
-/// the box's reach, the legal empty spelling — still has its value
-/// evaluated at every cell: an out-of-range const read there is the
-/// oracle's fault (and `NaN` nowhere it is read).
+/// A non-empty region no cell reads — a constant subscript outside it, a
+/// region past the box's reach — still has its value evaluated at every
+/// cell: an out-of-range const read there is the oracle's fault (and `NaN`
+/// nowhere it is read).
 #[test]
 fn regions_no_cell_reads_still_fault() {
     let c = lit(&[10.0, 20.0, 30.0]);
@@ -97,8 +98,6 @@ fn regions_no_cell_reads_still_fault() {
         (json!([[[1, 1]], [[3, 3]]]), json!(1)),
         // A region past every subscript the box reaches.
         (json!([[[1, 3]], [[4, 4]]]), json!("i")),
-        // The empty spelling `stop == start - 1`.
-        (json!([[[1, 3]], [[3, 2]]]), json!("i")),
     ] {
         let body = idx(
             ma(regions, vec![u(json!("k"), json!(1)), off.clone()]),
@@ -236,11 +235,25 @@ fn whole_array_region_value_is_not_one_number_per_cell() {
     assert!(!refusals(&compiled).is_empty());
 }
 
-/// A bounding box that starts past 1: the oracle's makearray is 1-based over
-/// its bounding box, so `m[i + 1]` at `i = 1` reads the region at absolute
-/// coordinate 3, and at `i = 2` is past the box (the zero ghost).
+/// An empty region (`stop == start - 1`) is never evaluated, so a value
+/// that would fault (an out-of-range const read) raises nothing; a large
+/// empty bound does not grow the array either, so a read past the
+/// non-empty regions' largest stop is the zero ghost.
 #[test]
-fn bounding_box_starting_past_one() {
+fn empty_regions_are_never_evaluated_and_do_not_grow_the_array() {
+    let c = lit(&[10.0, 20.0, 30.0]);
+    let off = idx(c, &[plus(json!("k"), json!(10))]);
+    for regions in [json!([[[1, 2]], [[3, 2]]]), json!([[[1, 2]], [[101, 100]]])] {
+        let m = ma(regions, vec![u(json!("k"), json!(1)), off.clone()]);
+        agrees(ki_doc(3, 3, idx(m, &[json!("i")]), json!({})));
+    }
+}
+
+/// A first region that starts past 1: positions are absolute, so `m[i]` at
+/// `i = 1` is the uncovered 0 and at `i = 2` the first region, and
+/// `m[i + 1]` at `i = 1` reads coordinate 2, at `i = 2` coordinate 3.
+#[test]
+fn first_region_starting_past_one() {
     let m = ma(
         json!([[[2, 2]], [[3, 3]]]),
         vec![u(json!("k"), json!(1)), u(json!("k"), json!(2))],

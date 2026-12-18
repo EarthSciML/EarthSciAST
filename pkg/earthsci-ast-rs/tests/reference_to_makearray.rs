@@ -8,7 +8,7 @@
 //! builds it, and its right-hand side equals the interpreter's bit for bit,
 //! at three sizes, with and without the build pipeline. Also: the same
 //! reference inside a recurrence, in a box of its own rank that is not its
-//! bounding box, and passed inside a tuple list.
+//! own box `1 ..= extent`, and passed inside a tuple list.
 
 #![cfg(not(target_arch = "wasm32"))]
 
@@ -302,17 +302,16 @@ fn a_reference_in_a_recurrence_is_whole_only_when_it_reads_nothing_of_the_frame(
 }
 
 /// A reference to a makearray read in a box of the makearray's own rank that
-/// is not its bounding box from 1: `index(flux_bc(…), k)` and
+/// is not its own box `1 ..= extent`: `index(flux_bc(…), k)` and
 /// `pick(tab = flux_bc(…), j = k)` over the interior `k ∈ [2, n - 1]`, and a
-/// makearray whose bounding box starts at 2 (`interior_only`) read over
-/// `[1, n]` and over `[1, n - 2]`. The reference reads nothing of the box, so
-/// it is the same array at every cell: lowered once, whole, and read at the
-/// subscripts, as the interpreter's call evaluates it. Placed at the box's
-/// coordinates instead, the interior box's array does not start at 1 (which
-/// a called function does not take), and the shifted bounding box would be
-/// read at its own coordinates rather than at its positions.
+/// makearray whose first region starts at 2 (`interior_only`, element 1 the
+/// uncovered 0) read over `[1, n]` and over `[1, n - 2]`. The reference reads
+/// nothing of the box, so it is the same array at every cell: lowered once,
+/// whole, and read at the subscripts, as the interpreter's call evaluates it.
+/// Placed at the box's coordinates instead, the interior box's array does not
+/// start at 1, which a called function does not take.
 #[test]
-fn a_reference_in_a_box_of_its_rank_that_is_not_its_bounding_box() {
+fn a_reference_in_a_box_of_its_rank_that_is_not_its_own_box() {
     let n = 5i64;
     let flux = || {
         apply(

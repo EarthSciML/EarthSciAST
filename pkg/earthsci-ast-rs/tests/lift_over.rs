@@ -229,8 +229,11 @@ fn mount_column(index_sets: Value, variables: Value, equations: Value) -> earths
     load_path(path).expect("lifted column loads")
 }
 
+/// A nested makearray is read at the cell's position, which is its
+/// coordinate (esm-spec §4.3.2): regions `[2, 4]` leave position 1 the
+/// uncovered 0, while the `faq` over `[2, 4]` is read positionally.
 #[test]
-fn preserves_nested_origins_shadowing_and_whole_array_derivatives() {
+fn reads_nested_positions_shadowing_and_whole_array_derivatives() {
     let file = mount_column(
         json!({"lev": {"kind": "interval", "size": 3}}),
         json!({
@@ -261,7 +264,7 @@ fn preserves_nested_origins_shadowing_and_whole_array_derivatives() {
     );
     for compiler in [Compiler::Interpreter, Compiler::Native] {
         let du = rhs(&file, compiler);
-        assert_eq!(du["Col.shifted"], [9.0, 9.0, 10.0, 10.0, 11.0, 11.0]);
+        assert_eq!(du["Col.shifted"], [2.0, 2.0, 10.0, 10.0, 11.0, 11.0]);
         assert_eq!(du["Col.shadowed"], [5.0, 5.0, 7.0, 7.0, 9.0, 9.0]);
         assert_eq!(du["Col.whole"], [8.0; 6]);
     }

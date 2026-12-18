@@ -6661,8 +6661,8 @@ impl AlgebraicArrayop {
                 rhs.clone()
             } else {
                 use crate::types::RegionBound::Int;
-                // An empty region anchors the zero-filled box at one.
-                let origin = vec![[Int(1), Int(0)]; self.ranges.len()];
+                // A makearray's positions are absolute (esm-spec §4.3.2): the
+                // one region sits at its coordinates over a zero fill from 1.
                 let region = self
                     .ranges
                     .iter()
@@ -6670,8 +6670,8 @@ impl AlgebraicArrayop {
                     .collect();
                 Expr::operator(ExpressionNode {
                     op: "makearray".into(),
-                    regions: Some(vec![origin, region]),
-                    values: Some(vec![Expr::Integer(0), rhs.clone()]),
+                    regions: Some(vec![region]),
+                    values: Some(vec![rhs.clone()]),
                     ..Default::default()
                 })
             };
