@@ -1514,6 +1514,9 @@ def _pd_apply(esm: dict, mname: str, plan: dict, templates: dict | None = None) 
 def _pd_scoped_read(component: Any, sites, compact: set[str]) -> bool:
     if not isinstance(component, dict):
         return False
+    # An unresolved mount can still introduce reads at full-grid positions.
+    if "ref" in component:
+        return True
     templates = _pd_templates(component)
     return any(
         isinstance(node, str) and node in compact

@@ -2194,6 +2194,7 @@ fn pd_apply(
 }
 
 fn pd_local_grid_read(
+    doc: &Value,
     model: &Value,
     plan: &Plan,
     compact: &HashSet<String>,
@@ -2213,6 +2214,40 @@ fn pd_local_grid_read(
         if let Some((s, a, e)) = reduction
             && let Some(node) = expr.node_mut()
         {
+            let position_axis = |name: &str| {
+                let variable = model["variables"].get(name).or_else(|| {
+                    let (path, tail) = name.rsplit_once('.')?;
+                    let mut parts = path.split('.');
+                    let root = doc["models"].get(parts.next()?)?;
+                    let component = parts.try_fold(root, |m, part| m["subsystems"].get(part))?;
+                    component["variables"].get(tail)
+                })?;
+                variable["shape"].get(0).and_then(Value::as_str)
+            };
+            // The retained join still resolves its keys against the declared grid.
+            if node.join.iter().flatten().any(|clause| {
+                if let Some(overlap) = &clause.overlap {
+                    return overlap
+                        .src_env
+                        .iter()
+                        .chain(&overlap.tgt_env)
+                        .any(|name| position_axis(name) == Some(plan.c_set.as_str()));
+                }
+                if let Some(syms) = &clause.syms {
+                    return syms.iter().any(|sym| sym == s);
+                }
+                clause.on.iter().flatten().any(|name| {
+                    if node.ranges.as_ref().is_some_and(|r| r.contains_key(name)) {
+                        name == s
+                    } else {
+                        name == &plan.c_set
+                            || (name != &plan.rcv_set
+                                && position_axis(name) == Some(plan.c_set.as_str()))
+                    }
+                })
+            }) {
+                return true;
+            }
             if let Some(filter) = &node.filter {
                 // The filter still interprets the contracted index as a grid position.
                 let mut reads_index = false;
@@ -2405,7 +2440,7 @@ pub(crate) fn desugar_pushdown_with_options<'a>(
         .chain(plan.e_specs.iter().map(|spec| &spec.ename))
         .cloned()
         .collect();
-    if pd_local_grid_read(model, &plan, &local_names, &registry) {
+    if pd_local_grid_read(esm, model, &plan, &local_names, &registry) {
         return Ok(Cow::Borrowed(esm));
     }
     let compact = local_names
@@ -2677,12 +2712,11 @@ pub fn pushdown_coupling_pairs(doc: &Value) -> Vec<(String, String)> {
     out
 }
 
-/// Rank of the (rewritten) gated model arrays — the fallback native rank when
-/// a loader declares no axes template (2 for the ISRM shape; read from the
-/// document rather than hard-coded).
-fn pushdown_gated_rank(doc: &Value, applies: &[String]) -> usize {
+/// Qualified names and ranks of arrays compacted onto the generated set.
+fn pushdown_gated_arrays(doc: &Value, applies: &[String], gset: &str) -> HashMap<String, usize> {
+    let mut arrays = HashMap::new();
     if let Some(models) = doc.get("models").and_then(Value::as_object) {
-        for m in models.values() {
+        for (mname, m) in models {
             let Some(mv) = m.get("variables").and_then(Value::as_object) else {
                 continue;
             };
@@ -2691,14 +2725,14 @@ fn pushdown_gated_rank(doc: &Value, applies: &[String]) -> usize {
                     .get(a)
                     .and_then(|v| v.get("shape"))
                     .and_then(Value::as_array)
-                    && !shp.is_empty()
+                    && shp.first().and_then(Value::as_str) == Some(gset)
                 {
-                    return shp.len();
+                    arrays.insert(format!("{mname}.{a}"), shp.len());
                 }
             }
         }
     }
-    2
+    arrays
 }
 
 /// Per-NATIVE-axis gate `axes` for `loader`: the loader's declared
@@ -2766,7 +2800,8 @@ fn pushdown_gate_axes(
 /// A provider is GATED when its key names a `data_sources` variable
 /// (`"<Loader>"` or `"<ModelPath>.<param>"`) that the document's `update`
 /// rules — or a coupling `variable_map` — route
-/// onto one of the record's `applies_to` model arrays. The gate's per-NATIVE-
+/// onto one of the record's `applies_to` model arrays whose rewritten shape
+/// starts with the support set. The gate's per-NATIVE-
 /// axis `axes` come from the loader's own `metadata.x_esd.gated_select.axes`
 /// template when it declares one (with the record's GENERATED set name
 /// substituted), else from the model array's rank with `gated_by` at the
@@ -2800,44 +2835,37 @@ pub fn pushdown_provider_gates(
 
     // routing: "<Loader>.<var>" => the gated model array (its `to` side is the
     // consuming parameter, which is what a provider is keyed by).
-    let mut fed: Vec<(String, String)> = Vec::new();
-    for (frm, to) in pushdown_coupling_pairs(doc) {
-        if !frm.contains('.') {
-            continue;
-        }
-        let tail = to.rsplit('.').next().unwrap_or(&to);
-        if applies.iter().any(|a| a == tail) {
-            fed.push((frm, to));
-        }
-    }
-    if fed.is_empty() {
+    let arrays = pushdown_gated_arrays(doc, &applies, &gset);
+    if arrays.is_empty() {
         return Ok(gates);
     }
-
-    let mrank = pushdown_gated_rank(doc, &applies);
+    let fed: Vec<_> = pushdown_coupling_pairs(doc)
+        .into_iter()
+        .filter(|(frm, to)| frm.contains('.') && arrays.contains_key(to))
+        .collect();
     for k in provider_keys {
-        let (loader, lvars) = if let Some((frm, to)) = fed.iter().find(|(_, to)| to == k) {
+        let (loader, lvars, mrank) = if let Some((frm, to)) = fed.iter().find(|(_, to)| to == k) {
             // A provider for ONE data-fed parameter: its key IS the consumer, so
             // the SOURCE comes from the routing rather than from the key prefix
             // (which names the consuming MODEL).
             let loader = frm.split_once('.').map(|(l, _)| l).unwrap_or(frm.as_str());
             let tail = to.rsplit('.').next().unwrap_or(to);
-            (loader.to_string(), vec![tail.to_string()])
+            (loader.to_string(), vec![tail.to_string()], arrays[to])
         } else {
             // A provider for a WHOLE source, serving several of its columns.
-            let mut lvars: Vec<String> = fed
+            let mut targets = fed
                 .iter()
-                .filter_map(|(f, to)| {
-                    let (l, _) = f.split_once('.')?;
-                    (l == k).then(|| to.rsplit('.').next().unwrap_or(to).to_string())
-                })
-                .collect();
-            if lvars.is_empty() {
+                .filter_map(|(f, to)| (f.split_once('.')?.0 == k).then_some(to))
+                .peekable();
+            let Some(&first) = targets.peek() else {
                 continue;
-            }
+            };
+            let mut lvars: Vec<_> = targets
+                .map(|to| to.rsplit('.').next().unwrap_or(to).to_string())
+                .collect();
             lvars.sort();
             lvars.dedup();
-            (k.clone(), lvars)
+            (k.clone(), lvars, arrays[first])
         };
         let axes = pushdown_gate_axes(doc, &loader, &gset, gaxis, mrank)?;
         gates.insert(

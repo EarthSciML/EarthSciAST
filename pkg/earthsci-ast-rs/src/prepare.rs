@@ -678,6 +678,7 @@ fn compile_on_tape(
         &scope,
         fill_shape,
         recurrence_only,
+        crate::passes::PassSwitches::DEFAULT,
     ) {
         None => None,
         Some(Ok(a)) => Some(Ok(Ok(a))),
@@ -789,11 +790,7 @@ fn eval_observed(
     // evaluator would walk per cell is lowered whole on the tape instead,
     // from the same inputs, and refused when the tape declines it.
     use crate::simulate_array::{BuildEval, BuildRoute, Routed};
-    let mode = if refuse_per_cell {
-        BuildEval::Fast { strict: true }
-    } else {
-        BuildEval::PerCell
-    };
+    let mode = BuildEval::of_compiler(!refuse_per_cell, crate::passes::PassSwitches::DEFAULT);
     let routed = scope
         .eval_routed(name, expr, fill_shape, mode)
         .map_err(|e| stage_err(format_args!("evaluate {name}"), e))?;

@@ -10,8 +10,8 @@
 
 use earthsci_ast::{
     AxisCut, Compiler, Decomposition, EsmProblem, LaneKind, PassLevel, PassRecord, PassSwitches,
-    ProblemOptions, Rhs, RhsSelection, SolveOptions, TileBox, esm_problem, optimization_passes,
-    rhs_program, solve,
+    ProblemOptions, Rhs, RhsSelection, SolveOptions, TileBox, esm_problem, observed_field,
+    optimization_passes, rhs_program, solve,
 };
 use serde_json::{Value, json};
 
@@ -91,6 +91,47 @@ fn the_interpreter_reports_only_the_document_passes() {
         .map(|r| r.name)
         .collect();
     assert_eq!(names, ["projection_pushdown"]);
+}
+
+#[test]
+fn a_state_free_reduction_reports_its_tape_passes() {
+    let doc = json!({
+        "esm": "2.0.0", "metadata": {"name": "StaticCount"},
+        "models": {"M": {
+            "variables": {"n": {"type": "unknown"}},
+            "equations": [{"lhs": "n", "rhs": {
+                "op": "faq", "args": [], "output_idx": [], "ranges": {"j": [1, 3]},
+                "reduce": "+", "expr": {"op": "ifelse", "args": [
+                    {"op": "<=", "args": [{"op": "index", "args": [
+                        {"op": "const", "args": [], "value": [1, 2, 3]}, "j"
+                    ]}, "t"]}, 1, 0
+                ]}
+            }}]
+        }}
+    });
+    for enabled in [true, false] {
+        let prob = esm_problem(
+            &doc,
+            (2.0, 3.0),
+            ProblemOptions {
+                compiler: Some(Compiler::Native),
+                passes: PassSwitches::new().with("count_fold", enabled).unwrap(),
+                ..Default::default()
+            },
+        )
+        .expect("builds without a right-hand side");
+        assert_eq!(
+            observed_field(&prob, "M.n").unwrap()[ndarray::IxDyn(&[])],
+            2.0
+        );
+        let report = prob.compiler_report();
+        assert_eq!(report.passes()[0].name, "projection_pushdown");
+        let count = report
+            .pass("count_fold")
+            .expect("the static tape reports its passes");
+        assert_eq!(count.ran, enabled);
+        assert_eq!(count.fired, u64::from(enabled));
+    }
 }
 
 #[test]

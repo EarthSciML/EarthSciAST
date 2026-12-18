@@ -223,6 +223,7 @@ def oracle():
         ({"passes": {"projection_pushdown": True}}, "array"),
         ({"passes": {"projection_pushdown": True}}, "imported-array"),
         ({"passes": {"projection_pushdown": True}}, "scoped-array"),
+        ({"passes": {"projection_pushdown": True}}, "mounted-array"),
         ({"passes": {"projection_pushdown": True}}, "same-model"),
         ({"passes": {"projection_pushdown": True}}, "operator-call"),
         ({"passes": {"projection_pushdown": True}}, "source-filter"),
@@ -235,6 +236,7 @@ def oracle():
         "coupled-array",
         "imported-array",
         "scoped-array",
+        "mounted-array",
         "same-model",
         "operator-call",
         "source-filter",
@@ -243,7 +245,7 @@ def oracle():
 )
 def test_prepare_pushdown_record_gate_end_to_end(oracle, switch, coupled, tmp_path):
     doc = json.loads(_FIXTURE.read_text())
-    array_export = coupled in ("array", "imported-array", "scoped-array")
+    array_export = coupled in ("array", "imported-array", "scoped-array", "mounted-array")
     model = doc["models"]["ISRM"]
     _vars = model["variables"]
     if coupled in ("same-model", "operator-call"):
@@ -292,7 +294,7 @@ def test_prepare_pushdown_record_gate_end_to_end(oracle, switch, coupled, tmp_pa
             equations.append({"lhs": "seen", "rhs": {"op": "index", "args": ["input", 4]}})
         else:
             variables["SR_PrimaryPM25"] = _vars["SR_PrimaryPM25"].copy()
-        if coupled == "scoped-array":
+        if coupled in ("scoped-array", "mounted-array"):
             del variables["input"]
             equations[0]["rhs"]["args"][0] = "ISRM.E_PM25"
         else:
@@ -347,6 +349,19 @@ def test_prepare_pushdown_record_gate_end_to_end(oracle, switch, coupled, tmp_pa
     ca = {"src_W": oracle["W"], "src_S": oracle["S"], "src_E": oracle["E"], "src_N": oracle["N"]}
 
     input_ = doc
+    if coupled == "mounted-array":
+        (tmp_path / "consumer.esm").write_text(
+            json.dumps(
+                {
+                    "esm": "2.0.0",
+                    "metadata": {"name": "Consumer"},
+                    "models": {"Consumer": doc["models"]["Consumer"]},
+                }
+            )
+        )
+        doc["models"]["Consumer"] = {"ref": "./consumer.esm"}
+        input_ = tmp_path / "run.esm"
+        input_.write_text(json.dumps(doc))
     if coupled == "imported-array":
         (tmp_path / "wiring.esm").write_text(
             json.dumps(

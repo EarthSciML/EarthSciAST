@@ -102,10 +102,8 @@ fn prepare_pushdown_l1_matches_the_step0_oracle_with_presliced_gated_fetch() {
     l1_against_the_oracle(false);
 }
 
-/// The same document beside a second model that has nothing to rewrite, with
-/// no model selected: the build is the whole document, and the rewrite still
-/// runs on the model whose pattern matches rather than being skipped. Every
-/// name is then spelled `Model.var`.
+/// With no model selected, only the matched model's provider is gated, even
+/// when another model has a data-fed parameter with the same name.
 #[test]
 fn prepare_pushdown_l1_rewrites_its_model_in_a_whole_document_build() {
     l1_against_the_oracle(true);
@@ -255,9 +253,14 @@ fn l1_against_the_oracle(with_bystander: bool) {
         serde_json::from_str(&std::fs::read_to_string(&fixture).expect("read pushdown_l1.esm"))
             .expect("parse pushdown_l1.esm");
     if with_bystander {
+        let mut other_sr = doc["models"]["ISRM"]["variables"]["SR_PrimaryPM25"].clone();
+        other_sr["update"]["source"] = json!("OtherSR");
+        doc["data_sources"]["OtherSR"] = json!({
+            "kind": "static", "source": {"url_template": "mock://other"}
+        });
         doc["models"]["Bystander"] = serde_json::json!({
-            "variables": {"two": {"type": "unknown", "units": "1"}},
-            "equations": [{"lhs": "two", "rhs": {"op": "+", "args": [1.0, 1.0]}}]
+            "variables": {"seen": {"type": "unknown", "units": "1"}, "SR_PrimaryPM25": other_sr},
+            "equations": [{"lhs": "seen", "rhs": {"op": "index", "args": ["SR_PrimaryPM25", 4, 1]}}]
         });
     }
 
@@ -290,6 +293,14 @@ fn l1_against_the_oracle(with_bystander: bool) {
         providers.push((
             format!("ISRM.SR_{v}"),
             Box::new(MockGated::new(full_sr[v].clone(), calls)),
+        ));
+    }
+    let other_calls = Rc::new(RefCell::new(Vec::new()));
+    let other = full_sr["PrimaryPM25"].index_axis(Axis(0), 0).to_owned() + 100.0;
+    if with_bystander {
+        providers.push((
+            "Bystander.SR_PrimaryPM25".into(),
+            Box::new(MockGated::new(other.clone(), other_calls.clone())),
         ));
     }
 
@@ -325,6 +336,16 @@ fn l1_against_the_oracle(with_bystander: bool) {
         },
     )
     .expect("prepare");
+    if with_bystander {
+        assert!(matches!(
+            other_calls.borrow().as_slice(),
+            [Fetch::Wholesale]
+        ));
+        assert_eq!(
+            observed_field(&prep, "Bystander.seen").unwrap()[IxDyn(&[])],
+            other[IxDyn(&[3, 0])],
+        );
+    }
 
     // ---- the rewrite fired and recorded its own gate ------------------------
     let set = prep.document()["metadata"]["x_esd"]["pushdown"]["gated_select"]["gated_by"]
@@ -860,6 +881,52 @@ fn prepare_pushdown_l1_preserves_contracted_indices_in_filters() {
             .fired,
         0
     );
+}
+
+#[test]
+fn prepare_pushdown_l1_preserves_the_grid_for_concentration_joins() {
+    let mut doc = l1_doc();
+    doc["data_sources"]["MockSR"]["metadata"]["x_esd"]["gated_select"]["axes"]
+        .as_array_mut()
+        .unwrap()
+        .remove(0);
+    let model = &mut doc["models"]["ISRM"];
+    model["variables"]["source_region"] = json!({
+        "type": "parameter", "shape": ["src_cells"], "default": [1, 1, 1, 1, 1, 1, 1, 1, 2]
+    });
+    model["variables"]["receptor_region"] = json!({
+        "type": "parameter", "shape": ["rcv_cells"], "default": [1, 2, 1, 2]
+    });
+    let eq = model["equations"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|eq| eq["lhs"] == "conc_PrimaryPM25")
+        .unwrap();
+    eq["rhs"]["join"] = json!([{"on": [["source_region", "receptor_region"]]}]);
+
+    let build = |enabled| {
+        l1_build(
+            &doc,
+            ProblemOptions {
+                pushdown_rewrite: enabled,
+                ..l1_options(earthsci_ast::Compiler::Interpreter)
+            },
+            false,
+        )
+        .0
+        .unwrap()
+    };
+    let baseline = observed_field(&build(false), "ISRM.conc_PrimaryPM25").unwrap();
+    assert_eq!(baseline[IxDyn(&[0])], 0.0);
+    assert!(baseline[IxDyn(&[1])] > 0.0);
+    let prob = build(true);
+    assert_eq!(
+        observed_field(&prob, "ISRM.conc_PrimaryPM25").unwrap(),
+        baseline
+    );
+    let pass = prob.compiler_report().pass("projection_pushdown").unwrap();
+    assert!(pass.ran && pass.fired == 0);
 }
 
 #[test]

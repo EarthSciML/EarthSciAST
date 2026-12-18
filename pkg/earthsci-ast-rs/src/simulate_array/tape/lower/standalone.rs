@@ -34,6 +34,11 @@ thread_local! {
     static SWEEP_BODY_INSTRS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
+#[cfg(all(test, feature = "solve", not(target_arch = "wasm32")))]
+thread_local! {
+    static STANDALONE_PASSES: std::cell::Cell<Option<(usize, bool)>> = const { std::cell::Cell::new(None) };
+}
+
 /// Why [`eval_standalone_rule`] produced no value.
 #[derive(Debug)]
 pub(crate) enum StandaloneError {
@@ -66,15 +71,24 @@ pub(in crate::simulate_array) fn eval_standalone_rule(
     const_arrays: &ConstArrayScope,
     pipeline: bool,
     ops: Option<&crate::operator_refs::Instances>,
+    passes: PassSwitches,
 ) -> Result<ndarray::ArrayD<f64>, StandaloneError> {
-    let prog = build_standalone_program(rule, inputs, param_names, const_arrays, pipeline, ops)
-        .map_err(|b| {
-            if b.code == Some(crate::join::JOIN_OVERLAP) {
-                StandaloneError::Fault(format!("{}: {}", crate::join::JOIN_OVERLAP, b.reason))
-            } else {
-                StandaloneError::Declined(b.reason)
-            }
-        })?;
+    let prog = build_standalone_program(
+        rule,
+        inputs,
+        param_names,
+        const_arrays,
+        pipeline,
+        ops,
+        passes,
+    )
+    .map_err(|b| {
+        if b.code == Some(crate::join::JOIN_OVERLAP) {
+            StandaloneError::Fault(format!("{}: {}", crate::join::JOIN_OVERLAP, b.reason))
+        } else {
+            StandaloneError::Declined(b.reason)
+        }
+    })?;
     #[cfg(all(test, not(target_arch = "wasm32")))]
     SWEEP_BODY_INSTRS
         .set(SWEEP_BODY_INSTRS.get() + prog.tables.sweeps.iter().map(|s| s.body_len).sum::<u32>());
@@ -88,6 +102,7 @@ fn build_standalone_program(
     const_arrays: &ConstArrayScope,
     pipeline: bool,
     ops: Option<&crate::operator_refs::Instances>,
+    passes: PassSwitches,
 ) -> LResult<TapeProgram> {
     let name = observed_rule_var(rule);
     // A rule that reads the time is homed where a time read lands; the
@@ -107,6 +122,7 @@ fn build_standalone_program(
         home,
         ops,
         |mut b| {
+            b.passes = passes;
             let _rule_precision = crate::precision::enter_variable(name);
             for (input, value) in inputs {
                 let lv = if value.ndim() == 0 {
@@ -251,7 +267,7 @@ impl TapeBuilder<'_> {
         // A standalone tape is evaluated once, at construction, by the
         // executor's plain path. It uses the XLA subset of passes plus
         // scan reads, since the plain executor reduces in scan order.
-        let mut passes = crate::passes::PassSwitches::DEFAULT;
+        let mut passes = self.passes;
         for p in Pass::ALL {
             if p.info().level == crate::passes::PassLevel::Backend
                 && !p.serves("xla")
@@ -260,13 +276,26 @@ impl TapeBuilder<'_> {
                 passes.set_pass(p, false);
             }
         }
-        self.finish(
-            exports,
-            passes,
-            super::super::fuse::SuperopCfg::from_env(),
-            false,
-        )
-        .expect("a standalone tape calls no function")
+        #[cfg(all(test, feature = "solve", not(target_arch = "wasm32")))]
+        let count_folds = self.count_folds;
+        let program = self
+            .finish(
+                exports,
+                passes,
+                super::super::fuse::SuperopCfg::from_env(),
+                false,
+            )
+            .expect("a standalone tape calls no function");
+        #[cfg(all(test, feature = "solve", not(target_arch = "wasm32")))]
+        STANDALONE_PASSES.set(Some((
+            count_folds,
+            program
+                .pass_counts
+                .backend_records("tape")
+                .iter()
+                .any(|r| r.name == "scan_reads" && r.ran),
+        )));
+        program
     }
 
     /// The build-time value of each observed of `names` as an array (a
@@ -401,6 +430,7 @@ impl TapeBuilder<'_> {
             self.const_arrays,
             false,
             self.ops,
+            self.passes,
         )
         .ok()?;
         let shape: DimU = a.shape().iter().copied().collect();
@@ -450,6 +480,74 @@ pub(in crate::simulate_array) fn collect_variable_names(expr: &Expr, out: &mut H
         }
     }
     walk(expr, out, &mut HashSet::new());
+}
+
+#[cfg(all(test, feature = "solve", not(target_arch = "wasm32")))]
+#[test]
+fn reseeding_inherits_the_problems_standalone_pass_switches() {
+    use crate::problem::{Compiler, ProblemOptions, Remake, esm_problem, remake, solve};
+    use serde_json::json;
+
+    let cells = |expr| {
+        json!({"op": "faq", "args": [], "output_idx": ["i"],
+        "ranges": {"i": {"from": "x"}}, "expr": expr})
+    };
+    let cumulative = json!({"op": "faq", "args": [], "output_idx": ["i"],
+        "ranges": {"i": {"from": "x"}, "j": {"from": "x"}},
+        "filter": {"op": "<=", "args": ["j", "i"]}, "expr": 1});
+    let count = json!({"op": "faq", "args": [], "output_idx": [], "ranges": {"k": [1, 3]},
+    "reduce": "+", "expr": {"op": "ifelse", "args": [
+        {"op": "<=", "args": [{"op": "index", "args": [
+            {"op": "const", "args": [], "value": [1, 2, 3]}, "k"
+        ]}, "t"]}, 1, 0
+    ]}});
+    let doc = json!({
+        "esm": "2.0.0", "metadata": {"name": "ReseedPasses"},
+        "index_sets": {"x": {"kind": "interval", "size": 3}},
+        "models": {"M": {
+            "variables": {"u": {"type": "unknown", "shape": ["x"]}},
+            "equations": [
+                {"lhs": {"op": "ic", "args": ["u"]}, "rhs": {"op": "+", "args": [cumulative, count]}},
+                {"lhs": cells(json!({"op": "D", "args": [{"op": "index", "args": ["u", "i"]}]})),
+                 "rhs": cells(json!(0))}
+            ]
+        }}
+    });
+    for enabled in [true, false] {
+        let passes = PassSwitches::DEFAULT
+            .with("count_fold", enabled)
+            .unwrap()
+            .with("scan_reads", enabled)
+            .unwrap();
+        let prob = esm_problem(
+            &doc,
+            (0.0, 1.0),
+            ProblemOptions {
+                compiler: Some(Compiler::Native),
+                passes,
+                ..Default::default()
+            },
+        )
+        .expect("builds");
+        let remade = remake(
+            &prob,
+            &Remake {
+                tspan: Some((2.0, 3.0)),
+                ..Default::default()
+            },
+        )
+        .expect("remakes");
+        STANDALONE_PASSES.set(None);
+        let solution = solve(&remade, &crate::SolveOptions::default()).expect("solves");
+        let (folds, scan_reads) = STANDALONE_PASSES
+            .get()
+            .expect("reseeding runs a standalone tape");
+        assert_eq!((folds > 0, scan_reads), (enabled, enabled));
+        assert_eq!(
+            solution.state.iter().map(|row| row[0]).collect::<Vec<_>>(),
+            [3.0, 4.0, 5.0]
+        );
+    }
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
