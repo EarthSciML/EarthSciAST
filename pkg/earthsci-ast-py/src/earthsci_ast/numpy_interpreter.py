@@ -378,6 +378,12 @@ def _resolve_symbol(name: str, ctx: EvalContext) -> float | np.ndarray:
         raise NumpyInterpreterError(f"Unresolved symbol: {name!r}") from exc
 
 
+def _sign(x: Any) -> Any:
+    """``sign`` with a zero returning itself (esm-spec §4.2): ``np.sign`` gives
+    ``+0.0`` for ``-0.0``. ``np.sign`` already maps NaN to NaN."""
+    return np.copysign(np.sign(x), x)
+
+
 # Unary elementary op -> numpy ufunc. VALUES local (op_registry is a numpy-free
 # leaf); the KEY SET is DERIVED from the registry's unary-elementary ops just
 # below, so it cannot drift. Building the live dict by iterating that key set
@@ -408,7 +414,7 @@ _SCALAR_FUNCS_IMPL: dict[str, Callable] = {
     "erfc": special_functions.erfc,
     "floor": np.floor,
     "ceil": np.ceil,
-    "sign": np.sign,
+    "sign": _sign,
 }
 
 _SCALAR_FUNCS: dict[str, Callable] = {

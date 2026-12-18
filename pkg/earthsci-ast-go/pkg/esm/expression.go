@@ -405,7 +405,8 @@ var arithOpTable = map[string]arithOp{
 		case a[0] < 0:
 			return -1, nil
 		}
-		return 0, nil
+		// A zero keeps its sign and NaN stays NaN (esm-spec §4.2).
+		return a[0], nil
 	}},
 	"min": {2, -1, func(a []float64) (float64, error) {
 		r := a[0]
