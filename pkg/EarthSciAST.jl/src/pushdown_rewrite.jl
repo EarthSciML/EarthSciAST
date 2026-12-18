@@ -65,14 +65,19 @@ function desugar_pushdown(esm::AbstractDict; model_name = nothing, base_path = p
         @warn _pd_diagnostic_message(d)
     end
     an.plan === nothing && return esm
+    # Scoped reads and coupling endpoints still use the original grid.
+    compact = Set("$(an.mname).$v" for v in an.plan.A_names)
+    union!(compact, ("$(an.mname).$(b.name)" for b in an.plan.forward))
+    refs = Set{String}()
+    foreach_expression(an.file) do expr, _, site
+        site === :test_reference || _referenced_var_names(expr, refs)
+    end
+    isdisjoint(compact, refs) || return esm
     if !isempty(an.file.coupling)
-        # Coupling expressions and endpoints still use the original grid.
-        compact = Set("$(an.mname).$v" for v in an.plan.A_names)
-        union!(compact, ("$(an.mname).$(b.name)" for b in an.plan.forward))
         for entry in expand_coupling_imports(an.file; base_path)
             # Compose can match variables by name without an explicit endpoint.
             entry isa CouplingOperatorCompose && an.mname in entry.systems && return esm
-            refs = Set{String}()
+            empty!(refs)
             visit(ref) = (push!(refs, ref); ref)
             _rewrite_entry!(_to_ordered(serialize_coupling_entry(entry)), visit, visit)
             isdisjoint(compact, refs) || return esm

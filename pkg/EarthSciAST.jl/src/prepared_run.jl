@@ -120,7 +120,7 @@ function _prepare_run(
         coupling_reads = Set{String}(
             c.from for c in input.coupling if c isa CouplingVariableMap
         )
-        flat = flatten(input)
+        flat = flatten(input; base_path)
         prep = PreparedRun(flat, input.coordinates, input.solver, coupling_reads, input)
     elseif input isa PreparedRun
         prep = input
