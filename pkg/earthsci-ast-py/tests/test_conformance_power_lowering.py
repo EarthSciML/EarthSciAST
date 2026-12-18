@@ -231,6 +231,43 @@ def test_lowered_power_preserves_recurrence_guard():
     np.testing.assert_array_equal(esm.observed_field(prob, "M.s"), [4, 16, 256])
 
 
+def test_lowered_square_caps_negative_power_of_guarded_zero():
+    doc = _document("x")
+    doc["index_sets"] = {"step": {"kind": "interval", "size": 3}}
+    model = doc["models"]["M"]
+    model["variables"].update(
+        s={"type": "unknown", "shape": ["step"]},
+        p={"type": "parameter", "default": -0.5},
+    )
+    base = {
+        "op": "ifelse",
+        "args": [
+            {"op": "<=", "args": ["k", 2]},
+            0,
+            {"op": "index", "args": ["s", {"op": "-", "args": ["k", 1]}]},
+        ],
+    }
+    capped = {"op": "min", "args": [{"op": "^", "args": [base, "p"]}, 2]}
+    model["equations"].append(
+        {
+            "lhs": "s",
+            "rhs": {
+                "op": "faq",
+                "args": [],
+                "output_idx": ["k"],
+                "ranges": {"k": {"from": "step"}},
+                "expr": {
+                    "op": "ifelse",
+                    "args": [{"op": "<=", "args": ["k", 1]}, 2, {"op": "^", "args": [capped, 2]}],
+                },
+            },
+        }
+    )
+    prob = esm.esm_problem(doc, (0.0, 1.0), compiler="interpreter", passes="power_lowering=on")
+    assert next(r for r in prob.compiler_report.passes if r.name == "power_lowering").fired == 1
+    np.testing.assert_array_equal(esm.observed_field(prob, "M.s"), [2, 4, 0.25])
+
+
 @pytest.mark.parametrize("exponent", [4, -3.5])
 @pytest.mark.parametrize("compiler", ["native", "interpreter"])
 def test_rhs_evaluates_the_reduction_base_once(monkeypatch, exponent, compiler):

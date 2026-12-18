@@ -732,7 +732,12 @@ def _apply_div(a: Any, b: Any) -> Any:
 
 
 def _apply_pow(a: Any, b: Any) -> Any:
-    return a**b
+    """Use NumPy's signed infinity when a scalar zero has a negative exponent."""
+    try:
+        return a**b
+    except ZeroDivisionError:
+        with np.errstate(divide="ignore"):
+            return float(np.float64(a) ** np.float64(b))
 
 
 def _require_real(value: Any, where: str) -> Any:
