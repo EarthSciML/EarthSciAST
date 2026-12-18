@@ -181,8 +181,8 @@ pub(super) fn reversible(prog: &TapeProgram) -> bool {
             None => true,
         },
         Instr::Sweep { .. } => false,
-        // The pass runs ahead of fusion, rerolling and guarding.
-        Instr::Fused { .. } | Instr::Lanes { .. } | Instr::Guard { .. } => false,
+        // The pass runs ahead of fusion and rerolling.
+        Instr::Fused { .. } | Instr::Lanes { .. } => false,
     })
 }
 
@@ -242,8 +242,6 @@ fn reverse(prog: &mut TapeProgram) {
         is_function: _,
         // Positions of instructions, which the layout does not move.
         call_batches: _,
-        // Made after the layout, by `taken_branch`.
-        guards: _,
         // A record of the build, with no axes.
         pass_counts: _,
     } = prog;
@@ -297,10 +295,7 @@ fn reverse(prog: &mut TapeProgram) {
             | Instr::Export { .. } => {}
             // Sources, operands and a slot.
             Instr::Call { .. } => {}
-            Instr::Sweep { .. }
-            | Instr::Fused { .. }
-            | Instr::Lanes { .. }
-            | Instr::Guard { .. } => {
+            Instr::Sweep { .. } | Instr::Fused { .. } | Instr::Lanes { .. } => {
                 unreachable!("`reversible` declines a program holding one")
             }
         }

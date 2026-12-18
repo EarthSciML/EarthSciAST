@@ -12,9 +12,9 @@
 //! changes no value: the loop runs the same instructions in the same order,
 //! and the condition is read before any later instruction can reuse its
 //! storage. Selects inside fused groups and lane programs are not instructions
-//! of their own, and a guarded region of the `taken_branch` pass may be
-//! skipped, so a program to probe is built with the passes `fuse`, `reroll`
-//! and `taken_branch` off.
+//! of their own, so a program to probe is built with the passes `fuse` and
+//! `reroll` off (and so without the spans of `taken_branch`, which needs
+//! `fuse`).
 
 use super::interp::run_range;
 use super::resolve::{Rv, Slab, resolve_rv, resolve_scalar};
@@ -28,8 +28,7 @@ pub(crate) struct SelectProbe {
 }
 
 /// The positions in `range` of the select instructions a call runs once at
-/// the top level: recurrence sweep bodies, jump regions and guarded regions
-/// are stepped over.
+/// the top level: recurrence sweep bodies and jump regions are stepped over.
 fn top_level_selects(prog: &TapeProgram, range: std::ops::Range<usize>) -> Vec<usize> {
     let mut out = Vec::new();
     let mut pc = range.start;
@@ -43,10 +42,6 @@ fn top_level_selects(prog: &TapeProgram, range: std::ops::Range<usize>) -> Vec<u
                 n_true, n_false, ..
             } => {
                 pc += 1 + *n_true as usize + *n_false as usize;
-                continue;
-            }
-            Instr::Guard { n, .. } => {
-                pc += 1 + *n as usize;
                 continue;
             }
             Instr::Select { .. } => out.push(pc),

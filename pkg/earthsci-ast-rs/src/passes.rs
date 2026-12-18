@@ -105,8 +105,8 @@ pub(crate) enum Pass {
     Reroll,
     Narrow,
     Prune,
-    TakenBranch,
     Fuse,
+    TakenBranch,
     CallBatching,
 }
 
@@ -122,8 +122,8 @@ impl Pass {
         Pass::Reroll,
         Pass::Narrow,
         Pass::Prune,
-        Pass::TakenBranch,
         Pass::Fuse,
+        Pass::TakenBranch,
         Pass::CallBatching,
     ];
 
@@ -231,17 +231,6 @@ pub const PASSES: [PassInfo; 12] = [
                   right-hand-side call runs alone",
     },
     PassInfo {
-        name: "taken_branch",
-        level: PassLevel::Backend,
-        // A run-time decision of a central processor's executor: an
-        // accelerator program keeps every select (EarthSciIntegrator#293).
-        backends: TAPE,
-        default_on: true,
-        may_change: PassEffect::Nothing,
-        summary: "the instructions only one operand of a select reads run in a guarded region \
-                  that a call skips when no element of the batch takes that operand",
-    },
-    PassInfo {
         name: "fuse",
         level: PassLevel::Backend,
         backends: TAPE,
@@ -249,6 +238,18 @@ pub const PASSES: [PassInfo; 12] = [
         may_change: PassEffect::Nothing,
         summary: "elementwise instructions over one box run as one fused group, with \
                   build-time broadcasts moved next to their readers",
+    },
+    PassInfo {
+        name: "taken_branch",
+        level: PassLevel::Backend,
+        // A run-time decision of a central processor's executor: an
+        // accelerator program keeps every select (EarthSciIntegrator#293).
+        backends: TAPE,
+        default_on: true,
+        may_change: PassEffect::Nothing,
+        summary: "inside a fused group, the operations only one operand of a select reads \
+                  run as one span, which a chunk of elements skips when none of its \
+                  elements takes that operand (needs `fuse`)",
     },
     PassInfo {
         name: "call_batching",

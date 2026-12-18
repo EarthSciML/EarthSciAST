@@ -594,26 +594,6 @@ pub(crate) enum Instr {
     /// function reads as its parameter of the same position. A definition
     /// instance is compiled once and every reference to it calls it.
     Call { call: u32, out: SlotId },
-    /// Run the next `n` instructions only when some element of
-    /// `guards[guard]`'s condition takes the select operand they compute
-    /// (see [`GuardSpec`]); else skip them. The `taken_branch` pass of the
-    /// tape executor emits it ([`super::taken_branch`]): the guarded
-    /// instructions define only values one select reads as that operand, so
-    /// skipping them changes no value. Defines no slot.
-    Guard { guard: u32, n: u32 },
-}
-
-/// The condition of an [`Instr::Guard`]: its region runs when some element
-/// of `cond`, broadcast over `shape` as the select reads it, is nonzero
-/// (`when` true) or zero (`when` false).
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct GuardSpec {
-    /// The select's condition.
-    pub cond: Operand,
-    /// The shape of the select's result (empty for a scalar).
-    pub shape: Vec<usize>,
-    /// Which operand the guarded instructions compute.
-    pub when: bool,
 }
 
 impl Instr {
@@ -650,8 +630,7 @@ impl Instr {
             | Instr::Export { .. }
             | Instr::DyWrite { .. }
             | Instr::Fused { .. }
-            | Instr::Lanes { .. }
-            | Instr::Guard { .. } => None,
+            | Instr::Lanes { .. } => None,
         }
     }
 
@@ -804,7 +783,6 @@ impl Instr {
                 }
             }
             Instr::JmpIfZero { cond, .. } => op(cond),
-            Instr::Guard { guard, .. } => op(&t.guards[*guard as usize].cond),
             Instr::Sweep { spec } => op(&t.sweeps[*spec as usize].result),
             Instr::Fault { .. } => {}
             Instr::FaultScan { spec } => {
@@ -950,7 +928,6 @@ impl Instr {
                 }
             }
             Instr::JmpIfZero { cond, .. } => op(cond, f),
-            Instr::Guard { guard, .. } => op(&mut t.guards[*guard as usize].cond, f),
             Instr::Sweep { spec } => op(&mut t.sweeps[*spec as usize].result, f),
             Instr::Fault { .. } => {}
             Instr::FaultScan { spec } => {
@@ -1037,7 +1014,6 @@ impl Instr {
             Instr::Fused { .. } => "Fused",
             Instr::Lanes { .. } => "Lanes",
             Instr::Call { .. } => "Call",
-            Instr::Guard { .. } => "Guard",
         }
     }
 
@@ -1071,7 +1047,7 @@ impl Instr {
             | Instr::FaultScan { .. }
             | Instr::ScalarRead { .. }
             | Instr::DataGather { faults: true, .. } => Effect::Faults,
-            Instr::JmpIfZero { .. } | Instr::Guard { .. } => Effect::Branch,
+            Instr::JmpIfZero { .. } => Effect::Branch,
             Instr::Sweep { .. } => Effect::Recurrence,
             Instr::Export { .. } => Effect::Publishes,
             Instr::DyWrite { .. } => Effect::WritesDy,
@@ -1087,7 +1063,6 @@ impl Instr {
             Instr::JmpIfZero {
                 n_true, n_false, ..
             } => (*n_true + *n_false) as usize,
-            Instr::Guard { n, .. } => *n as usize,
             Instr::Sweep { spec } => t.sweeps[*spec as usize].body_len as usize,
             Instr::Bin { .. }
             | Instr::Un { .. }
@@ -1142,7 +1117,6 @@ impl Instr {
             | Instr::Fault { .. }
             | Instr::FaultScan { .. }
             | Instr::JmpIfZero { .. }
-            | Instr::Guard { .. }
             | Instr::Export { .. }
             | Instr::DyWrite { .. } => true,
             Instr::Gather { .. }
@@ -1200,7 +1174,7 @@ impl Instr {
             | Instr::ScalarRead { .. }
             | Instr::DataGather { faults: true, .. } => false,
             // Moves control over the instructions after it.
-            Instr::JmpIfZero { .. } | Instr::Guard { .. } | Instr::Sweep { .. } => false,
+            Instr::JmpIfZero { .. } | Instr::Sweep { .. } => false,
             // Publishes into the observed map.
             Instr::Export { .. } => false,
             // Runs through the lane executor, which owns its register file.
@@ -2005,6 +1979,26 @@ pub(crate) struct FusedSpec {
     /// folded gathers).
     pub n_fused_instrs: u32,
     pub n_folded_gathers: u32,
+    /// The spans of `micro` that only one operand of one select reads, each
+    /// run only when some element of the chunk takes that operand (the
+    /// `taken_branch` pass, [`super::taken_branch`]), in ascending `at`, an
+    /// outer span before the spans it holds. An executor that ignores them
+    /// computes every span, with the same bits.
+    pub skips: Vec<MicroSkip>,
+}
+
+/// One span of a fused group's micro-ops (see [`FusedSpec::skips`]).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct MicroSkip {
+    /// The span's first micro-op.
+    pub at: u32,
+    /// How many micro-ops it holds.
+    pub len: u32,
+    /// The condition of the select whose operand the span computes.
+    pub cond: MRef,
+    /// Which operand: the span runs when some element's condition is
+    /// nonzero (`true`) or zero (`false`), as the select reads it.
+    pub when: bool,
 }
 
 /// The [`Instr::Reduce`] a [`FusedSpec`] runs ahead of its own micro-ops,
@@ -2115,6 +2109,9 @@ pub struct FuseStats {
     pub instrs_after: usize,
     /// Fused groups emitted.
     pub n_groups: usize,
+    /// Spans of micro-ops a group runs only where some element takes them
+    /// ([`FusedSpec::skips`]).
+    pub n_branch_skips: usize,
     /// Original instructions absorbed into groups (incl. folded gathers).
     pub n_member_instrs: usize,
     /// Gathers folded into consumers as shifted reads (instruction deleted).
@@ -2776,7 +2773,6 @@ pub(crate) struct SlotTables<'a> {
     pub lanes: &'a [LaneSpec],
     pub fault_scans: &'a [FaultScanSpec],
     pub calls: &'a [CallSpec],
-    pub guards: &'a [GuardSpec],
 }
 
 /// [`SlotTables`], mutably ([`Instr::for_each_read_mut`]).
@@ -2790,7 +2786,6 @@ pub(crate) struct SlotTablesMut<'a> {
     pub lanes: &'a mut [LaneSpec],
     pub fault_scans: &'a mut [FaultScanSpec],
     pub calls: &'a mut [CallSpec],
-    pub guards: &'a mut [GuardSpec],
 }
 
 /// Where every slot of a program is defined and read: the one def/use index
@@ -3692,10 +3687,6 @@ pub(crate) struct TapeProgram {
     /// execute as one batched call ([`super::batch`]). 0 elsewhere; empty
     /// when the program has no batch.
     pub call_batches: Vec<u16>,
-    /// The conditions of the [`Instr::Guard`]s (`Instr::Guard::guard`
-    /// indexes here), which the `taken_branch` pass records
-    /// ([`super::taken_branch`]). Empty without it.
-    pub guards: Vec<GuardSpec>,
     /// What each optimization pass did in this program's build, the passes
     /// inside the functions it calls included (`crate::passes`). Read by the
     /// build report, never by the executor.
@@ -3767,7 +3758,6 @@ impl TapeProgram {
             lanes: &self.lanes,
             fault_scans: &self.tables.fault_scans,
             calls: &self.tables.calls,
-            guards: &self.guards,
         }
     }
 
@@ -3786,7 +3776,6 @@ impl TapeProgram {
                 lanes: &mut self.lanes,
                 fault_scans: &mut self.tables.fault_scans,
                 calls: &mut self.tables.calls,
-                guards: &mut self.guards,
             },
         )
     }

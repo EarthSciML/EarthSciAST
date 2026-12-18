@@ -890,7 +890,6 @@ impl<'m> TapeBuilder<'m> {
             funcs: Vec::new(),
             is_function: self.is_function,
             call_batches: Vec::new(),
-            guards: Vec::new(),
             pass_counts: Default::default(),
         }
     }

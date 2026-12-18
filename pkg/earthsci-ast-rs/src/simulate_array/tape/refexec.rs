@@ -656,11 +656,6 @@ fn run_program(
                     pc += *n_true as usize; // skip straight to the false region
                 }
             }
-            // The reference computes both operands of every select, as a
-            // program without the `taken_branch` pass does: a guarded region
-            // always runs, so the fast executor's skipping is checked against
-            // it.
-            Instr::Guard { .. } => {}
             Instr::Export { slot, export } => {
                 let name = prog.exports[*export as usize].0.clone();
                 let v = slots[*slot as usize]

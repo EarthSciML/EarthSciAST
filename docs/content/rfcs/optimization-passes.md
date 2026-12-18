@@ -84,9 +84,10 @@ Document passes run in registry order, on the document. Backend passes run in
 registry order within each backend's build. In Rust, the lowering passes
 (`value_numbering`, `count_fold`) run while the tape is lowered; the others run
 in `finish_program` in this order: `const_dedup`, `scan_reads`, `state_layout`,
-`reroll`, `narrow`, `prune`, `taken_branch`, `fuse`, `call_batching`. This is
+`reroll`, `narrow`, `prune`, `fuse`, `taken_branch`, `call_batching`. This is
 the order the build already used; making them passes did not reorder anything.
-`taken_branch` (§4.2) was added later, between `prune` and `fuse`.
+`taken_branch` (§4.2) was added later; it acts on each fused group as `fuse`
+finishes it.
 
 ### 2.4 Switches
 
@@ -229,32 +230,30 @@ design covers it as follows:
    `native`), so a report from a run that used it cannot be confused with a
    report from an `xla` run.
 
-**In Rust (`tape`).** The pass runs in `finish_program` after `prune` and
-before `fuse`, on the derivative part of the CONTINUOUS section of a program
-that is not an operator definition. It finds the instructions every path of
-whose value to an output passes through one operand of one select (the
-operand's exclusive cone; cones nest as selects do) and moves them into a
-guarded region just before the select: an instruction `Guard` whose entry in
-the program's `guards` table holds the select's condition, the select's shape
-and which operand it guards. The executor runs the region only when some
-element of the condition, broadcast over the select, takes that operand, and
-otherwise steps over it. A batch in which every element takes one operand
-therefore skips the other whole; a batch with both computes both over the
-whole batch, as without the pass. Compacting the elements of a mixed batch
-was not chosen: in the column's documents most mixed selects are mixed inside
-one cell (over sections and species), and compaction would have to gather
-every input of the cone.
+**In Rust (`tape`).** The pass acts inside fused groups. As `fuse` finishes
+a group, the pass finds the micro-operations every use of which leads
+through one operand of one select of the group (the operand's exclusive
+cone; cones nest as selects do), places them in one contiguous span just
+before the select, and records the span, with the select's condition and
+operand, in the group's `skips`. The executor runs the group a chunk of
+elements at a time and steps over a span when no element of the chunk takes
+that operand. A chunk in which every element takes one operand therefore
+skips the other whole; a chunk with both computes both, as without the pass.
+A span is made only for an operand with enough work per element (a fixed
+threshold; `pow`, `exp` and `log` count for more), since the test reads the
+chunk's condition once. Groups with a scan or an absorbed reduction are left
+as they are; with `fuse` off the pass does nothing. An executor that does not
+read `skips` (the recurrence-frame and lane executors) computes every span,
+with the same bits. The XLA build neither fuses nor runs the pass.
 
-An instruction that can latch a fault, has an effect beyond its slots, or
-touches a slot defined more than once stays outside every region with what it
-reads, so a skipped region changes nothing but slots its select reads only at
-elements that take the other operand. A branch is guarded only when it holds
-enough work per element (a fixed threshold; `pow`, `exp`, `log` and operator
-calls count for more), since a guarded region fuses on its own. `fuse` fuses
-inside each region and never across its ends; `call_batching` batches no call
-inside one; slab coloring treats a region as it treats a scalar branch's. The
-pass requires nothing of `reroll`, `narrow` or `prune`. The XLA build does not
-run it, so the XLA emission is the same with the switch on or off.
+Guarding branches as instruction ranges before fusion was built and measured
+first. Every guarded range ended a fused group, and the extra groups,
+dispatches and slab round trips cost more than the skipped operands saved:
+the kernel benchmark was 5 to 50 percent slower per call with the pass on,
+and more so the lower the threshold. Compacting the elements of a mixed
+chunk was not chosen either: in the column's documents many selects are
+mixed inside one cell (over sections and species), and compaction would
+have to gather every input of the cone.
 
 ## 5. Tests
 

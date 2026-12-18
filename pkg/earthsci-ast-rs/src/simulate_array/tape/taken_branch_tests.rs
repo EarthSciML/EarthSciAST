@@ -1,10 +1,11 @@
-//! The `taken_branch` pass ([`super::taken_branch`]): a program whose
-//! selects' branches run in guarded regions writes the per-cell oracle's `dy`
-//! bit for bit through every executor and layout the A/B harness runs, with
-//! the pass on and off; a region no element takes is skipped, also where its
-//! values would be NaN or infinite; and the regions nest as the selects do.
+//! The `taken_branch` pass ([`super::taken_branch`]): a program whose fused
+//! groups skip the spans of a select's operand that no element of a chunk
+//! takes writes the per-cell oracle's `dy` bit for bit through every
+//! executor and layout the A/B harness runs, with the pass on and off, also
+//! where a skipped operand would be NaN or infinite; the spans nest as the
+//! selects do; and the build report records the pass.
 
-use super::ir::{Cadence, Instr};
+use super::ir::{FusedSpec, MicroOp};
 use super::test_support::{
     AbOptions, Scratches, ab_harness, apply, compile, d_lhs, faq, ix, no_params, op, superop_cfg,
 };
@@ -125,91 +126,82 @@ fn harness(compiled: &super::super::ArrayCompiled, lo: f64, hi: f64) {
     ab_harness(compiled, &opts);
 }
 
-/// The guards of the derivative part, as (position, region length, which
-/// operand), and every guarded region inside the part.
-fn guards(prog: &super::ir::TapeProgram) -> Vec<(usize, usize, bool)> {
-    let cont = prog.section_range(Cadence::Continuous);
-    let end = cont.start + prog.n_rhs as usize;
-    let mut out = Vec::new();
-    for pc in cont.start..end {
-        if let Instr::Guard { guard, n } = prog.instrs[pc] {
-            assert!(pc + 1 + n as usize <= end, "a region stays in the part");
-            out.push((pc, n as usize, prog.guards[guard as usize].when));
+/// Every group's spans are well formed: in ascending order, inside the
+/// group, each followed by its select, nested ones inside their outer span.
+fn check_spans(fs: &FusedSpec) {
+    let n = fs.micro.len() as u32;
+    for (i, k) in fs.skips.iter().enumerate() {
+        assert!(k.len > 0 && k.at + k.len < n, "{k:?} in {n} micro-ops");
+        let MicroOp::Select { cond, .. } = &fs.micro[(k.at + k.len) as usize..]
+            .iter()
+            .find(|m| matches!(m, MicroOp::Select { cond, .. } if *cond == k.cond))
+            .expect("a select reading the span's condition follows it")
+        else {
+            unreachable!()
+        };
+        assert_eq!(*cond, k.cond);
+        if let Some(prev) = i.checked_sub(1).map(|j| fs.skips[j]) {
+            assert!(prev.at <= k.at);
+            // Disjoint, or the later inside the earlier.
+            assert!(k.at >= prev.at + prev.len || k.at + k.len <= prev.at + prev.len);
         }
     }
-    out
 }
 
 #[test]
-fn guarded_regions_nest_and_fuse_inside() {
+fn spans_nest_and_the_report_counts_them() {
     let compiled = compile(branches_doc());
     let (prog, report) = compiled.build_tape_opts(&HashSet::new(), Some(superop_cfg()));
     let prog = prog.unwrap();
-    let g = guards(&prog);
-    let fired = report
+    let rec = report
         .passes
         .iter()
         .find(|r| r.name == "taken_branch")
         .unwrap();
-    assert!(fired.ran);
-    assert_eq!(fired.fired as usize, prog.guards.len());
-    assert!(!g.is_empty(), "the fixture's branches are guarded");
-    assert!(g.iter().all(|&(_, n, _)| n > 0));
-    // A region holds a nested one: the inner select's operands under
-    // `x > 0`.
+    assert!(rec.ran);
+    let n: usize = prog.fused.iter().map(|fs| fs.skips.len()).sum();
+    assert!(n > 0, "the fixture's branches are spans");
+    assert_eq!(rec.fired as usize, n);
+    assert_eq!(prog.fuse_stats.n_branch_skips, n);
+    for fs in &prog.fused {
+        check_spans(fs);
+    }
+    // A span holds another: the inner select's operands under `x > 0`.
     assert!(
-        g.iter()
-            .any(|&(p, n, _)| g.iter().any(|&(q, m, _)| q > p && q + m <= p + n)),
-        "{g:?}"
-    );
-    // Fusion works inside a region.
-    assert!(
-        g.iter().any(|&(p, n, _)| prog.instrs[p + 1..p + 1 + n]
+        prog.fused.iter().any(|fs| fs.skips.iter().any(|a| fs
+            .skips
             .iter()
-            .any(|i| matches!(i, Instr::Fused { .. }))),
-        "{g:?}"
-    );
-    // The operator call sits in a guarded region.
-    let calls: Vec<usize> = (0..prog.instrs.len())
-        .filter(|&p| matches!(prog.instrs[p], Instr::Call { .. }))
-        .collect();
-    assert!(
-        calls
-            .iter()
-            .all(|&c| g.iter().any(|&(p, n, _)| c > p && c <= p + n)),
-        "{calls:?} {g:?}"
+            .any(|b| b.at >= a.at && b.at + b.len <= a.at + a.len && b.len < a.len))),
+        "nested spans"
     );
 }
 
 #[test]
-fn the_pass_off_guards_nothing() {
-    let mut compiled = compile(branches_doc());
-    compiled.passes = PassSwitches::new().with("taken_branch", false).unwrap();
-    let (prog, report) = compiled.build_tape_opts(&HashSet::new(), Some(superop_cfg()));
-    let prog = prog.unwrap();
-    assert!(prog.guards.is_empty());
-    assert!(!prog.instrs.iter().any(|i| matches!(i, Instr::Guard { .. })));
-    let r = report
-        .passes
-        .iter()
-        .find(|r| r.name == "taken_branch")
-        .unwrap();
-    assert!(!r.ran);
-    assert_eq!(r.fired, 0);
+fn the_pass_off_or_fusion_off_makes_no_span() {
+    for (passes, ran) in [("taken_branch=off", false), ("fuse=off", false)] {
+        let mut compiled = compile(branches_doc());
+        compiled.passes = PassSwitches::parse(passes).unwrap();
+        let (prog, report) = compiled.build_tape_opts(&HashSet::new(), Some(superop_cfg()));
+        let prog = prog.unwrap();
+        assert!(prog.fused.iter().all(|fs| fs.skips.is_empty()), "{passes}");
+        let r = report
+            .passes
+            .iter()
+            .find(|r| r.name == "taken_branch")
+            .unwrap();
+        assert_eq!((r.ran, r.fired), (ran, 0), "{passes}");
+    }
 }
 
 #[test]
-fn the_xla_input_has_no_guard() {
+fn the_xla_input_has_no_record_of_the_pass() {
     // The build without fusion is the XLA emitter's input: it runs only the
-    // passes that exist for `xla`, so it holds no guard and no record of the
-    // pass, whatever the switch.
+    // passes that exist for `xla`, whatever the switch.
     for passes in ["", "taken_branch=on"] {
         let mut compiled = compile(branches_doc());
         compiled.passes = passes.parse().unwrap();
         let (prog, report) = compiled.build_tape_opts(&HashSet::new(), None);
-        let prog = prog.unwrap();
-        assert!(prog.guards.is_empty());
-        assert!(!prog.instrs.iter().any(|i| matches!(i, Instr::Guard { .. })));
+        assert!(prog.unwrap().fused.is_empty());
         assert!(report.passes.iter().all(|r| r.name != "taken_branch"));
     }
 }
@@ -222,10 +214,11 @@ fn mixed_levels_keep_the_oracle_bits() {
 }
 
 #[test]
-fn skipped_regions_keep_the_oracle_bits() {
+fn skipped_spans_keep_the_oracle_bits() {
     // Every level takes `x > 0` (and `y > 0`), so the outer false operand
     // and the inner false operand are skipped; then every level takes
-    // `x <= 0`, and the whole outer true operand is skipped.
+    // `x <= 0`, and the whole outer true operand (with the NaN `log(x)`) is
+    // skipped.
     harness(&compile(branches_doc()), 0.25, 2.0);
     harness(&compile(branches_doc()), -2.0, -0.25);
 }
