@@ -1573,19 +1573,11 @@ function _argarr_extents(tt::_TplTable, v::OpExpr)
     if v.op == "makearray"
         regs = v.regions
         (regs === nothing || isempty(regs)) && return nothing
-        nd = length(regs[1])
-        hi = zeros(Int, nd)
         for r in regs
-            length(r) == nd || return nothing
-            for d in 1:nd
-                b = r[d]
-                (length(b) == 2 && b[1] isa Integer && b[2] isa Integer) || return nothing
-                b[1] >= 1 || return nothing
-                b[2] >= b[1] - 1 || return nothing
-                hi[d] = max(hi[d], b[2])
-            end
+            _makearray_region_empty(r) && continue
+            all(b -> length(b) == 2 && _region_int_bound(b[1]) !== nothing && b[1] >= 1, r) || return nothing
         end
-        return hi
+        return _makearray_extents(regs)
     end
     (_is_faq_op(v.op) && v.output_idx !== nothing && v.ranges !== nothing) || return nothing
     n = Int[]

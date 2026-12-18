@@ -974,6 +974,7 @@ func (c mountLiftCell) nestedMakearray(node map[string]any, bound map[string]boo
 			return nil, c.unsupported("cannot read a nested makearray of rank %d at a result of rank %d", len(dims), len(c.own))
 		}
 		starts := make([]int64, len(dims))
+		empty := false
 		var test any
 		for d, extent := range dims {
 			pair, _ := extent.([]any)
@@ -986,12 +987,16 @@ func (c mountLiftCell) nestedMakearray(node map[string]any, bound map[string]boo
 				return nil, c.unsupported("a nested makearray region has a non-integer bound after folding")
 			}
 			starts[d] = low
+			empty = empty || high < low
 			member := liftOp("and", liftOp(">=", coordinates[d], low), liftOp("<=", coordinates[d], high))
 			if test == nil {
 				test = member
 			} else {
 				test = liftOp("and", test, member)
 			}
+		}
+		if empty {
+			continue // esm-spec §4.3.2: an empty region contributes nothing
 		}
 		value, err := c.nestedRegionValue(values[i], coordinates, starts, bound)
 		if err != nil {

@@ -315,7 +315,7 @@ _is_setup_wholearray_op(rhs) =
 # declared shape (index-set names per dim, in `shape_sets`) drives the extents —
 # resolved against the document index sets + derived extents, exactly like the
 # aggregate path. Fallbacks keep a shapeless op materializable: a makearray's
-# per-dimension region maximum (the regions partition the whole output), or a
+# own extent (`_makearray_extents`, esm-spec §4.3.2), or a
 # reshape's own integer/symbolic target `shape`.
 function _setup_wholearray_extents(
         rhs::OpExpr, shape_sets::Vector{String},
@@ -331,8 +331,14 @@ function _setup_wholearray_extents(
                 "cannot determine makearray output shape at setup (no declared shape, no regions)"
             )
         )
-        nd = length(regions[1])
-        return Int[maximum(r[d][2] for r in regions) for d in 1:nd]
+        ext = _makearray_extents(regions)
+        ext === nothing && throw(
+            TreeWalkError(
+                "E_TREEWALK_GEOMETRY_SETUP",
+                "cannot determine makearray output shape at setup (a region bound is not an integer)"
+            )
+        )
+        return ext
     end
     shp = rhs.shape
     shp === nothing && throw(

@@ -43,6 +43,7 @@ from .esm_types import ARRAY_OPS, Expr, ExprNode
 from .expr_walk import any_child, iter_children
 from .flatten import _frame_symbol_occurs_free
 from .index_ranges import expand_range as _expand_range
+from .index_ranges import is_empty_region, makearray_extents
 
 Shape = tuple[int, ...]
 
@@ -2095,6 +2096,8 @@ def _materialize_makearray_vectorized(
     for k, (region, val_expr) in enumerate(zip(regions, values)):
         if len(region) != ndim:
             raise NumpyInterpreterError("makearray region ndim mismatch")
+        if is_empty_region(region):
+            continue  # §4.3.2: an empty region's value is never consulted
         bounds = [(int(lo), int(hi)) for lo, hi in region]
         slicer = tuple(slice(lo - 1, hi) for lo, hi in bounds)
         ranges = [range(lo, hi + 1) for lo, hi in bounds]
@@ -5372,7 +5375,8 @@ def _reduce_over_gated(
 
 
 def _makearray_shape(expr: ExprNode) -> Shape:
-    """Get the dense shape from region bounds without reading their values."""
+    """The dense shape from region bounds, without reading their values:
+    ``1 … max stop`` over the non-empty regions (esm-spec §4.3.2)."""
     regions = expr.regions or []
     values = expr.values or []
     if len(regions) != len(values):
@@ -5382,16 +5386,10 @@ def _makearray_shape(expr: ExprNode) -> Shape:
     if not regions:
         raise NumpyInterpreterError("makearray requires at least one region")
 
-    # Infer output shape from the union of region bounding boxes.
     ndim = len(regions[0])
-    shape = [0] * ndim
-    for region in regions:
-        if len(region) != ndim:
-            raise NumpyInterpreterError("makearray regions have inconsistent ndim")
-        for d, (_lo, hi) in enumerate(region):
-            if hi > shape[d]:
-                shape[d] = int(hi)
-    return tuple(shape)
+    if any(len(region) != ndim for region in regions):
+        raise NumpyInterpreterError("makearray regions have inconsistent ndim")
+    return tuple(makearray_extents(regions))
 
 
 def _eval_makearray(expr: ExprNode, ctx: EvalContext) -> np.ndarray:
@@ -5418,6 +5416,8 @@ def _eval_makearray(expr: ExprNode, ctx: EvalContext) -> np.ndarray:
 
     out = np.zeros(shape, dtype=float)
     for region, value_expr in zip(regions, values):
+        if is_empty_region(region):
+            continue  # §4.3.2: an empty region's value is never consulted
         v = _require_real(eval_expr(value_expr, ctx), "makearray region value")
         slicer = tuple(slice(int(lo) - 1, int(hi)) for lo, hi in region)
         if isinstance(v, np.ndarray):

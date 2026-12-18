@@ -175,6 +175,21 @@ def test_makearray_overlapping_regions() -> None:
     assert out[2, 2] == 2.0
 
 
+def test_makearray_extent_is_one_to_max_stop_over_non_empty_regions() -> None:
+    """esm-spec §4.3.2: the extent is ``1 … max stop`` on each axis, over the
+    non-empty regions only; positions are absolute, uncovered cells are 0, and
+    an empty region's value is never read."""
+    offset = ExprNode(op="makearray", args=[], regions=[[[2, 3]]], values=[5.0])
+    np.testing.assert_array_equal(eval_expr(offset, _ctx({})), [0.0, 5.0, 5.0])
+    unread = ExprNode(op="index", args=[ExprNode(op="const", args=[], value=[0.0]), 2])
+    with_empty = ExprNode(
+        op="makearray", args=[], regions=[[[1, 3]], [[101, 100]]], values=[4.0, unread]
+    )
+    np.testing.assert_array_equal(eval_expr(with_empty, _ctx({})), [4.0, 4.0, 4.0])
+    all_empty = ExprNode(op="makearray", args=[], regions=[[[2, 1], [1, 4]]], values=[unread])
+    assert eval_expr(all_empty, _ctx({})).shape == (0, 0)
+
+
 def test_makearray_lower_rank_region_values_cover_the_free_axis() -> None:
     """esm-spec §4.3.2: an array value matches its region "excluding singleton
     dimensions". A face region holds a value over its one free axis, on either
