@@ -783,7 +783,8 @@ function _mtk_report(flat::FlattenedSystem, system, rev::Dict{Symbol, String})
     tally[:mtk_unknowns] = length(ModelingToolkit.unknowns(system))
     tally[:mtk_observed_equations] = length(ModelingToolkit.observed(system))
     tally[:mtk_equations] = length(ModelingToolkit.equations(system))
-    return EarthSciAST.CompilerReport(:mtk, rules, tally)
+    passes = EarthSciAST._document_pass_records(Dict{String, Int}())
+    return EarthSciAST.CompilerReport(:mtk, rules, tally, passes)
 end
 
 # `"M.u[3]"` → `"M.u"`; a scalar name is its own stem.

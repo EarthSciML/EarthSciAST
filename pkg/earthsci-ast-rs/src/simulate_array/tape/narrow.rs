@@ -204,10 +204,12 @@ fn gather_mask(p: &GatherPlan, srcm: u32) -> u32 {
 
 /// The narrow-copy rewrite (module docs). Runs on the unfused program,
 /// before [`super::prune::split_output_only`] and the sinking of broadcasts.
-pub(super) fn narrow_const_broadcasts(prog: &mut TapeProgram) {
+///
+/// Returns how many values it gave a narrow copy.
+pub(super) fn narrow_const_broadcasts(prog: &mut TapeProgram) -> usize {
     let cont = prog.section_range(Cadence::Continuous);
     if cont.is_empty() || cont.start == 0 {
-        return;
+        return 0;
     }
     let masks = variation_masks(prog, cont.start);
     let du = DefUse::of(prog);
@@ -372,8 +374,9 @@ pub(super) fn narrow_const_broadcasts(prog: &mut TapeProgram) {
         after.push((def, new_instrs));
     }
     if after.is_empty() {
-        return;
+        return 0;
     }
+    let narrowed = after.len();
     // Rewrite the readers first: positions are still the old ones.
     for (rd, from, to, as_sub) in rewrites {
         let replace = |o: &mut Operand| {
@@ -423,6 +426,7 @@ pub(super) fn narrow_const_broadcasts(prog: &mut TapeProgram) {
     });
     let edits: Vec<_> = edits.collect();
     prog.splice(edits);
+    narrowed
 }
 
 fn push_slot(prog: &mut TapeProgram, shape: &[usize], origin: &[i64], cadence: Cadence) -> SlotId {

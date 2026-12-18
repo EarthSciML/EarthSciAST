@@ -32,8 +32,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use earthsci_ast::simulate_array::SolveRhs;
-use earthsci_ast::simulate_array::tape::CompilerRewrites;
-use earthsci_ast::{Compiler, ProblemOptions, Rhs};
+use earthsci_ast::{Compiler, PassSwitches, ProblemOptions, Rhs};
 use serde_json::Value;
 
 const T_BASE: f64 = 1.3;
@@ -61,14 +60,15 @@ struct Model {
 impl Model {
     fn build(path: &Path, count_fold: bool, oracle: bool) -> Model {
         let t0 = Instant::now();
-        let mut rewrites = CompilerRewrites::default();
-        rewrites.count_fold = count_fold;
+        let passes = PassSwitches::new()
+            .with("count_fold", count_fold)
+            .expect("a pass of this binding");
         let prob = earthsci_ast::esm_problem(
             path,
             (0.0, 1.0),
             ProblemOptions {
                 compiler: Some(Compiler::Native),
-                rewrites,
+                passes,
                 rhs: Rhs::Always,
                 ..Default::default()
             },

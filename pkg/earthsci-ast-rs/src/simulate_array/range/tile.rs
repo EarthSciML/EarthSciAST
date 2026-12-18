@@ -54,17 +54,27 @@ struct TileInner {
     inputs: InputPrecisions,
     declared: Arc<HashSet<String>>,
     precision: crate::precision::Precision,
+    /// What each pass did for the tile's program ([`TileProgram::passes`]).
+    pass_records: Vec<crate::passes::PassRecord>,
 }
 
 impl std::fmt::Debug for TileProgram {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TileProgram")
             .field("layout", &self.inner.layout)
+            .field("passes", &self.inner.pass_records)
             .finish()
     }
 }
 
 impl TileProgram {
+    /// What each optimization pass did for this tile's program: the
+    /// Problem's document passes, then the tape's backend passes
+    /// ([`super::RhsProgram::passes`]).
+    pub fn passes(&self) -> &[crate::passes::PassRecord] {
+        &self.inner.pass_records
+    }
+
     /// The tile's input layout: every variable's storage and owned boxes.
     pub fn layout(&self) -> &TileLayout {
         &self.inner.layout
@@ -835,6 +845,7 @@ pub(super) fn build(
     };
     let slot_of = slot_map(&tape, &prog.inner.slots)?;
     let inputs = InputPrecisions::new(&layout, &compiled.param_names, &compiled.precision);
+    let pass_records = tape.pass_counts.program_records(prog.passes(), "tape");
     Ok(TileProgram {
         inner: Arc::new(TileInner {
             id: next_program_id(),
@@ -847,6 +858,7 @@ pub(super) fn build(
             inputs,
             declared: Arc::clone(&prog.inner.declared),
             precision,
+            pass_records,
         }),
     })
 }

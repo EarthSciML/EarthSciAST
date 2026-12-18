@@ -395,7 +395,7 @@ fn rewritten_forward_binning_aggregate_is_candidate_driven() {
         ArrayD::from_shape_vec(IxDyn(&[NPTS, 2]), vec![1.0; NPTS * 2]).unwrap(),
     );
 
-    let opts = ProblemOptions {
+    let opts = || ProblemOptions {
         // The pipeline's per-cell walk is refused by a strict native (#484), so
         // these semantics are checked on the reference evaluator.
         compiler: Some(earthsci_ast::Compiler::Interpreter),
@@ -411,12 +411,58 @@ fn rewritten_forward_binning_aggregate_is_candidate_driven() {
             // The pipeline's per-cell walk is refused by a strict native (#484), so
             // these semantics are checked on the reference evaluator.
             compiler: Some(earthsci_ast::Compiler::Interpreter),
-            const_arrays: arrays,
-            ..opts
+            const_arrays: arrays.clone(),
+            ..opts()
         },
     )
     .expect("prepare");
     let visits = overlap_enum_visits();
+
+    // ---- the document pass ran, and its other spelling is the same switch --
+    // (esm-libraries-spec §2.5.14: `pushdown_rewrite` and the
+    // `projection_pushdown` pass are one switch.)
+    let rec = *prep
+        .compiler_report()
+        .pass("projection_pushdown")
+        .expect("every build reports the document passes");
+    assert!(
+        rec.ran && rec.fired == 1 && rec.backend.is_none(),
+        "{rec:?}"
+    );
+    let by_pass = esm_problem(
+        &doc,
+        (0.0, 0.0),
+        ProblemOptions {
+            compiler: Some(earthsci_ast::Compiler::Interpreter),
+            const_arrays: arrays.clone(),
+            pushdown_rewrite: false,
+            passes: earthsci_ast::PassSwitches::parse("projection_pushdown=on").unwrap(),
+            ..opts()
+        },
+    )
+    .expect("prepare with the pass switched on");
+    assert_eq!(
+        by_pass.compiler_report().pass("projection_pushdown"),
+        Some(&rec)
+    );
+    assert_eq!(
+        observed_field(&by_pass, "E").expect("E materialized"),
+        observed_field(&prep, "E").expect("E materialized")
+    );
+    let contradiction = esm_problem(
+        &doc,
+        (0.0, 0.0),
+        ProblemOptions {
+            compiler: Some(earthsci_ast::Compiler::Interpreter),
+            const_arrays: arrays,
+            passes: earthsci_ast::PassSwitches::parse("projection_pushdown=off").unwrap(),
+            ..opts()
+        },
+    );
+    assert!(
+        contradiction.is_err(),
+        "pushdown_rewrite = true with the pass named off is refused"
+    );
 
     // ---- the support axis compacted to exactly the occupied cells ----------
     let members = &prep.members()["pd_faq__cells"];

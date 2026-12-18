@@ -1370,7 +1370,7 @@ fn ab_offset_prefix_scans() {
 /// top and the column total, or a zero, on the remaining one; or the reverse
 /// scan to the top). The region lowers to the O(N) running fold, never the
 /// filtered triangular box.
-fn makearray_scan_doc(n: i64, ni: i64, variant: &str) -> serde_json::Value {
+pub(super) fn makearray_scan_doc(n: i64, ni: i64, variant: &str) -> serde_json::Value {
     // `ni == 0` is the 1-D column; otherwise `ni` columns with the scan on
     // the second (non-leading) axis.
     let two_d = ni > 0;

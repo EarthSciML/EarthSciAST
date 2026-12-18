@@ -125,6 +125,8 @@ function cell_program(op::RhsProgram, sets; chunk::Int = _LANE_CHUNK)
     return CellProgram(lp, S, copy(lp.exts), u, aux, du, whole.n_u, whole.n_aux)
 end
 
+pass_records(cp::CellProgram) = pass_records(cp.lanes)
+
 rhs_workspace(cp::CellProgram) =
     CellWorkspace(rhs_workspace(cp.lanes), Float64[], Float64[], Float64[])
 

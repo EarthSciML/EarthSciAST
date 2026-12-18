@@ -224,6 +224,9 @@ class CompilerReport:
     def __init__(self) -> None:
         self._entries: list[RuleTier] = []
         self._seen: set[RuleTier] = set()
+        #: What each optimization pass did in this build
+        #: (:class:`~earthsci_ast.passes.PassRecord`, esm-libraries-spec §2.5.14).
+        self.passes: tuple = ()
 
     def add(self, entry: RuleTier) -> None:
         """Record a landing, ONCE per distinct (rule, phase, tier, chain).

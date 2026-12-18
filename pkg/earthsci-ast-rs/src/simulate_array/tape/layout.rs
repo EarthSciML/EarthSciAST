@@ -242,6 +242,8 @@ fn reverse(prog: &mut TapeProgram) {
         is_function: _,
         // Positions of instructions, which the layout does not move.
         call_batches: _,
+        // A record of the build, with no axes.
+        pass_counts: _,
     } = prog;
 
     // Instructions: the axis fields that live inline.

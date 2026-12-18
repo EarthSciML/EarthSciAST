@@ -144,10 +144,12 @@ pub(crate) enum Commands {
         /// `esm run --compiler` does.
         #[arg(long, value_name = "NAME")]
         compiler: Option<String>,
-        /// Build without the counted-bracket rewrite
-        /// (`CompilerRewrites::count_fold`): the A/B seam for timing it.
-        #[arg(long, hide = true)]
-        no_count_fold: bool,
+        /// Switch optimization passes on or off for this build
+        /// (esm-libraries-spec §2.5.14): comma-separated `name=on` /
+        /// `name=off`, e.g. `count_fold=off,fuse=off`. A pass the text does
+        /// not name runs at its default; an unknown name is refused.
+        #[arg(long, value_name = "SWITCHES")]
+        passes: Option<String>,
         /// WHICH time integrator runs a document that integrates: `diffsol`
         /// (the solver `earthsci-ast` links; cargo feature `diffsol`, on by
         /// default) or `integrator` (EarthSciIntegrator; cargo feature

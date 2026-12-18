@@ -32,13 +32,15 @@ use super::ir::*;
 use crate::simulate_array::BinCode;
 use smallvec::SmallVec;
 
-/// Rewrite every read the scan answers (module docs).
-pub(super) fn rewrite_scan_makearray_reads(prog: &mut TapeProgram) {
+/// Rewrite every read the scan answers (module docs). Returns how many reads
+/// it rewrote.
+pub(super) fn rewrite_scan_makearray_reads(prog: &mut TapeProgram) -> usize {
     // A per-variable element type rounds each kernel at its own precision;
     // keep those programs as written.
     if !prog.precision.is_empty() {
-        return;
+        return 0;
     }
+    let mut rewritten = 0;
     let defs = DefUse::of(prog);
     let guarded = prog.guarded_positions();
     // Reverse inclusive scans to split into the exclusive scan and the
@@ -54,7 +56,10 @@ pub(super) fn rewrite_scan_makearray_reads(prog: &mut TapeProgram) {
             continue;
         };
         match answer(prog, &defs, a, plan, out) {
-            Some(Answer::Read(new)) => prog.instrs[i] = new,
+            Some(Answer::Read(new)) => {
+                prog.instrs[i] = new;
+                rewritten += 1;
+            }
             Some(Answer::ReverseExclusive(pc)) if !guarded[pc] => {
                 let e = match splits.get(&pc) {
                     Some(&e) => e,
@@ -71,6 +76,7 @@ pub(super) fn rewrite_scan_makearray_reads(prog: &mut TapeProgram) {
                     a: Operand::Slot(e),
                     out,
                 };
+                rewritten += 1;
             }
             _ => {}
         }
@@ -78,6 +84,7 @@ pub(super) fn rewrite_scan_makearray_reads(prog: &mut TapeProgram) {
     if !splits.is_empty() {
         split_reverse_inclusive(prog, &splits);
     }
+    rewritten
 }
 
 /// What a read the scan answers becomes.

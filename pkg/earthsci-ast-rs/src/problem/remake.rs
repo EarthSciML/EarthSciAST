@@ -138,6 +138,7 @@ pub fn remake(prob: &EsmProblem, changes: &Remake) -> Result<EsmProblem, Simulat
         // numbers.
         compiler: prob.compiler,
         compiler_report: prob.compiler_report.clone(),
+        passes: prob.passes,
         callbacks: changes
             .callbacks
             .clone()

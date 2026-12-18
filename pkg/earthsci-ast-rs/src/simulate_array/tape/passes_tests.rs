@@ -1,0 +1,180 @@
+//! Every backend pass of the tape can be switched off ([`crate::passes`],
+//! esm-libraries-spec §2.5.14): the build with the pass off writes the
+//! per-cell oracle's `dy` bit for bit through every executor and layout the
+//! A/B harness runs, and the build report says the pass did not run. Over the
+//! fixtures together, every pass fires in the default build, so each switch is
+//! measured against a build in which its pass did something.
+
+use super::super::ArrayCompiled;
+use super::ir::Cadence;
+use super::test_support::{AbOptions, Scratches, ab_harness, compile, no_params, superop_cfg};
+use crate::passes::{PassLevel, PassRecord, PassSwitches, optimization_passes};
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
+
+/// The fixtures, each with the state range its harness seeds.
+fn fixtures() -> Vec<(&'static str, Value, f64, f64)> {
+    use super::batch_tests::many_lookups;
+    use super::lowering_limit_tests::{axis_at, count_doc, indicator, query};
+    use super::narrow_tests::column_doc;
+    use super::test_support::{ix, op, plus};
+    let wk = ix("w", vec![json!("k")]);
+    let scaled = plus(op("*", vec![json!(2.0), wk]), json!(1.0));
+    let column = op("*", vec![scaled, ix("u", vec![json!("i"), json!("k")])]);
+    vec![
+        ("calls", many_lookups(4, true, false), 0.25, 2.5),
+        ("scalar calls", many_lookups(4, false, true), 0.25, 2.5),
+        (
+            "count",
+            count_doc(9, indicator(op("<=", vec![axis_at("zc"), query()]))),
+            0.25,
+            2.5,
+        ),
+        (
+            "column",
+            column_doc("passes_column", json!({}), column),
+            -2.0,
+            2.0,
+        ),
+        (
+            "scan",
+            super::tests::makearray_scan_doc(7, 3, "from_bottom"),
+            -2.0,
+            2.0,
+        ),
+        (
+            "shifted scan",
+            super::tests::makearray_scan_doc(7, 0, "shifted"),
+            -2.0,
+            2.0,
+        ),
+    ]
+}
+
+fn harness(compiled: &ArrayCompiled, lo: f64, hi: f64) {
+    let opts = AbOptions {
+        params: &no_params(),
+        seeds: 3,
+        lo,
+        hi,
+        times: &[0.0, 0.37, 2.5],
+        scratches: Scratches::Warm,
+        row_major_and_split: true,
+    };
+    ab_harness(compiled, &opts);
+}
+
+/// The pass records of the tape build (`fused`) or the XLA emitter's input.
+fn records(compiled: &ArrayCompiled, fused: bool) -> Vec<PassRecord> {
+    let cfg = fused.then(superop_cfg);
+    compiled.build_tape_opts(&HashSet::new(), cfg).1.passes
+}
+
+fn record<'a>(recs: &'a [PassRecord], name: &str) -> Option<&'a PassRecord> {
+    recs.iter().find(|r| r.name == name)
+}
+
+fn backend_passes() -> impl Iterator<Item = &'static str> {
+    optimization_passes()
+        .iter()
+        .filter(|p| p.level == PassLevel::Backend)
+        .map(|p| p.name)
+}
+
+#[test]
+fn the_report_lists_each_backend_pass_of_its_backend_in_order() {
+    let compiled = compile(fixtures().remove(0).1);
+    for (fused, backend) in [(true, "tape"), (false, "xla")] {
+        let recs = records(&compiled, fused);
+        let want: Vec<_> = optimization_passes()
+            .iter()
+            .filter(|p| p.level == PassLevel::Backend && p.backends.contains(&backend))
+            .map(|p| p.name)
+            .collect();
+        let got: Vec<_> = recs.iter().map(|r| r.name).collect();
+        assert_eq!(got, want, "{backend}");
+        for r in &recs {
+            assert_eq!(r.level, PassLevel::Backend);
+            assert_eq!(r.backend, Some(backend), "{}", r.name);
+            assert!(r.ran, "{backend}: {} runs by default", r.name);
+        }
+    }
+}
+
+#[test]
+fn call_batching_is_only_built_for_the_tape_executor() {
+    let compiled = compile(super::batch_tests::many_lookups(4, true, false));
+    let native = records(&compiled, true);
+    assert!(record(&native, "call_batching").unwrap().fired > 0);
+    let (prog, report) = compiled.build_tape_opts(&HashSet::new(), None);
+    assert!(prog.unwrap().call_batches.is_empty());
+    assert!(record(&report.passes, "call_batching").is_none());
+}
+
+#[test]
+fn callable_operator_bodies_are_not_counted_as_pruned() {
+    let compiled = compile(super::batch_tests::many_lookups(1, true, false));
+    let (prog, report) = compiled.build_tape(&HashSet::new());
+    let prog = prog.unwrap();
+    assert!(!prog.funcs.is_empty());
+    let output_only = prog.section_range(Cadence::Continuous).len() - prog.n_rhs as usize;
+    let prune = record(&report.passes, "prune").unwrap();
+    assert!(prune.ran);
+    assert_eq!(prune.fired, output_only as u64);
+}
+
+#[test]
+fn every_backend_pass_fires_on_some_fixture() {
+    let mut fired: HashMap<&str, u64> = HashMap::new();
+    for (_, doc, _, _) in fixtures() {
+        let compiled = compile(doc);
+        for r in records(&compiled, true) {
+            *fired.entry(r.name).or_default() += r.fired;
+        }
+    }
+    for name in backend_passes() {
+        assert!(
+            fired.get(name).copied().unwrap_or(0) > 0,
+            "{name} fired on no fixture: {fired:?}"
+        );
+    }
+}
+
+#[test]
+fn each_backend_pass_off_keeps_the_oracle_bits() {
+    // Every (pass, fixture) pair is checked, and the failures are reported
+    // together.
+    let mut failed = Vec::new();
+    for name in backend_passes() {
+        for (label, doc, lo, hi) in fixtures() {
+            let run = std::panic::catch_unwind(|| {
+                let mut compiled = compile(doc);
+                compiled.passes = PassSwitches::new().with(name, false).expect("a pass");
+                harness(&compiled, lo, hi);
+                for fused in [true, false] {
+                    let recs = records(&compiled, fused);
+                    if let Some(r) = record(&recs, name) {
+                        assert!(!r.ran, "{label}: {name} is off");
+                        assert_eq!(r.fired, 0, "{label}: {name} is off");
+                    }
+                }
+            });
+            if run.is_err() {
+                failed.push(format!("{name} off on {label}"));
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+#[test]
+fn every_backend_pass_off_keeps_the_oracle_bits() {
+    for (label, doc, lo, hi) in fixtures() {
+        let mut compiled = compile(doc);
+        compiled.passes = PassSwitches::new().all_off(PassLevel::Backend);
+        harness(&compiled, lo, hi);
+        for r in records(&compiled, true) {
+            assert!(!r.ran, "{label}: {}", r.name);
+        }
+    }
+}

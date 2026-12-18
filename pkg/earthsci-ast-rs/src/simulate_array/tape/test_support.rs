@@ -240,8 +240,12 @@ pub(super) fn ab_harness(compiled: &ArrayCompiled, opts: &AbOptions) -> AbOutcom
         unfused.fused.is_empty() && unfused.fuse_stats.n_groups == 0,
         "the unfused build must not fuse"
     );
+    // With the `fuse` pass switched off the tape build keeps the passes that
+    // prepare a program for fusion (a narrowed value's own broadcast, for
+    // one), so only a build that fuses is held to this.
     assert!(
-        all_instrs(&fused).count() <= all_instrs(&unfused).count(),
+        !compiled.passes.on(crate::passes::Pass::Fuse)
+            || all_instrs(&fused).count() <= all_instrs(&unfused).count(),
         "fusion must not grow the program"
     );
     let arms: &[Arm] = if opts.row_major_and_split {

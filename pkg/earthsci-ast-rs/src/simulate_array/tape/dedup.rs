@@ -117,11 +117,12 @@ pub(super) fn key(prog: &TapeProgram, pc: usize, ins: &Instr, canon: &[SlotId]) 
 }
 
 /// Drop every repeated pure CONST instruction (module docs). Runs on the
-/// program as lowered, before any pass that reorders or fuses it.
-pub(super) fn dedup_const(prog: &mut TapeProgram) {
+/// program as lowered, before any pass that reorders or fuses it. Returns how
+/// many instructions it dropped.
+pub(super) fn dedup_const(prog: &mut TapeProgram) -> usize {
     let nc = prog.n_const as usize;
     if nc < 2 {
-        return;
+        return 0;
     }
     let n_slots = prog.tables.slots.len();
     let guarded = prog.guarded_positions();
@@ -153,8 +154,9 @@ pub(super) fn dedup_const(prog: &mut TapeProgram) {
         }
     }
     if repeats.is_empty() {
-        return;
+        return 0;
     }
+    let dropped = repeats.len();
     // Every read of a repeat reads its first instead, which holds the same
     // value; the repeat is then dropped.
     let (instrs, mut tables) = prog.instrs_and_tables_mut();
@@ -165,4 +167,5 @@ pub(super) fn dedup_const(prog: &mut TapeProgram) {
         *s = canon[*s as usize];
     }
     prog.splice(repeats);
+    dropped
 }

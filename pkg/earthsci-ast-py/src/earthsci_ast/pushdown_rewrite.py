@@ -1396,7 +1396,8 @@ def _pd_apply(esm: dict, mname: str, plan: dict, templates: dict | None = None) 
 
     # --- gate the provider-backed arrays onto the derived axis ---
     for a in plan["A_names"]:
-        mv[a]["shape"] = [setname, plan["rcv_set"]]
+        # A dictionary input may share this declaration with another model.
+        mv[a] = {**mv[a], "shape": [setname, plan["rcv_set"]]}
 
     # --- rewrite E: axis → derived set, rect factors → cell gathers, + GATE ---
     # The rewritten `E` still reduces over the FULL record axis, so without a
@@ -1546,6 +1547,23 @@ def desugar_pushdown(esm: dict, model_name: str | None = None) -> dict:
         warnings.warn(_pd_diagnostic_message(d), UserWarning, stacklevel=2)
     if plan is None:
         return esm
+    from .structural_checks import _models_and_subsystems, _walk_expression_strings
+
+    compact = {f"{mname}.{name}" for name in plan["A_names"]}
+    compact.update(f"{mname}.{spec[0]}" for spec in plan["E_specs"])
+    # A sibling equation's scoped read keeps its original grid indices.
+    siblings = {name: model for name, model in src["models"].items() if name != mname}
+    for _, component, _ in _models_and_subsystems({"models": siblings}):
+        equations = component.get("equations")
+        if not isinstance(equations, list):
+            continue
+        for eq in equations:
+            if not isinstance(eq, dict):
+                continue
+            for expr in (eq.get("lhs"), eq.get("rhs")):
+                refs = [expr] if isinstance(expr, str) else _walk_expression_strings(expr, set())
+                if not compact.isdisjoint(refs):
+                    return esm
     return _pd_apply(src, mname, plan, templates)
 
 
@@ -1655,13 +1673,12 @@ def _pushdown_coupling_pairs(doc: dict) -> list[tuple[str, str]]:
     return out
 
 
-def _pushdown_gated_rank(doc: dict, applies: list[str]) -> int:
-    """Rank of the (rewritten) gated model arrays — the fallback native rank
-    when a loader declares no axes template (2 for the ISRM shape; read from
-    the document rather than hard-coded)."""
+def _pushdown_gated_arrays(doc: dict, applies: list[str], gset: str) -> dict[str, int]:
+    """Qualified names and ranks of arrays with the rewritten support axis."""
+    arrays: dict[str, int] = {}
     models = doc.get("models")
     if isinstance(models, dict):
-        for m in models.values():
+        for mname, m in models.items():
             if not isinstance(m, dict):
                 continue
             mv = m.get("variables")
@@ -1671,9 +1688,9 @@ def _pushdown_gated_rank(doc: dict, applies: list[str]) -> int:
                 v = mv.get(a)
                 if isinstance(v, dict):
                     shp = v.get("shape")
-                    if isinstance(shp, list) and shp:
-                        return len(shp)
-    return 2
+                    if isinstance(shp, list) and shp and shp[0] == gset:
+                        arrays[f"{mname}.{a}"] = len(shp)
+    return arrays
 
 
 def _pushdown_gate_axes(doc: dict, loader: str, gset: str, gaxis: int, mrank: int) -> list[Any]:
@@ -1777,9 +1794,9 @@ def _pushdown_provider_gates(doc: dict, providers: Any) -> dict[str, dict]:
     ``metadata.x_esd.gated_select.axes`` template when it declares one (with
     the record's GENERATED set name substituted), else from the model array's
     rank with ``gated_by`` at the record's ``gated_axis``. ``applies_to``
-    carries the LOADER-variable tails. Empty when ``doc`` carries no record,
-    no coupling routes a provider onto a gated array, or ``providers`` is
-    ``None``."""
+    carries the qualified names of the compacted parameters. Empty when ``doc``
+    carries no record, no coupling routes a provider onto a gated array, or
+    ``providers`` is ``None``."""
     gates: dict[str, dict] = {}
     if providers is None:
         return gates
@@ -1795,34 +1812,18 @@ def _pushdown_provider_gates(doc: dict, providers: Any) -> dict[str, dict]:
     if not applies or not gset:
         return gates
 
-    # "<Source>.<parameter>" => the gated model array's LOCAL name. A data-fed
-    # parameter IS the loaded field from 1.0.0, so this reads the parameters'
-    # `update` blocks; the 0.x coupling `variable_map` pairs are still consulted
-    # for a document that routes an array through one.
-    # A provider key is `"<Source>.<parameter>"`, and the gate's `applies_to`
-    # names the MODEL ARRAY the fetched slab binds to -- the consuming parameter.
-    # In 0.x that array was reached through a coupling `param_to_var`, so the
-    # name was the loader variable's and the alias walk found the model array by
-    # tail; from 1.0.0 the parameter IS the loaded field, so it is named
-    # directly.
-    # provider key -> (data_sources key, the gated model array's LOCAL name).
-    # The SOURCE is carried explicitly: a provider is keyed by the consuming
-    # parameter, whose prefix names its MODEL, so it can no longer be recovered
-    # by splitting the key.
+    # Provider key -> (data source key, qualified compacted parameter).
+    arrays = _pushdown_gated_arrays(doc, applies, gset)
     fed: dict[str, tuple[str, str]] = {}
-    for source_key, key, param, _file_variable in _pushdown_data_fed_parameters(doc):
-        if param in applies:
-            fed[key] = (source_key, param)
+    for source_key, key, _param, _file_variable in _pushdown_data_fed_parameters(doc):
+        if key in arrays:
+            fed[key] = (source_key, key)
     for frm, to in _pushdown_coupling_pairs(doc):
-        if "." not in frm:
-            continue
-        tail = to.rsplit(".", 1)[-1]
-        if tail in applies:
-            fed.setdefault(frm, (frm.split(".", 1)[0], tail))
+        if "." in frm and to in arrays:
+            fed.setdefault(frm, (frm.split(".", 1)[0], to))
     if not fed:
         return gates
 
-    mrank = _pushdown_gated_rank(doc, applies)
     for k0 in providers:
         k = str(k0)
         if k in fed:  # a provider for ONE data-fed parameter
@@ -1833,8 +1834,8 @@ def _pushdown_provider_gates(doc: dict, providers: Any) -> dict[str, dict]:
             lvars = sorted({p for src, p in fed.values() if src == k})
             if not lvars:
                 continue
-        axes = _pushdown_gate_axes(doc, loader, gset, gaxis, mrank)
-        gates[k] = {"axes": axes, "applies_to": list(lvars)}
+        axes = _pushdown_gate_axes(doc, loader, gset, gaxis, arrays[lvars[0]])
+        gates[k] = {"axes": axes, "applies_to": lvars}
     return gates
 
 

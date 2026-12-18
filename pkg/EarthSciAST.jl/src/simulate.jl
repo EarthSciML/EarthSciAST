@@ -818,6 +818,11 @@ struct _ProgramSeed
     # the start-of-run evaluation reads (esm-spec §11.4.2).
     ic_t0::Float64
     ic_sample::Union{Nothing, Function}
+    # The Problem's optimization-pass switches, which its programs build under.
+    passes::Dict{String, Bool}
+    # What the document passes did for the Problem, which every program of it
+    # reports ahead of its own backend passes.
+    document_passes::Vector{PassRecord}
 end
 
 # A Problem's own build products, plus what the Problem keeps across reads of
@@ -834,11 +839,29 @@ struct _ProblemBuild
     seed::Union{Nothing, _ProgramSeed}
     program::Base.RefValue{Any}
     program_lock::ReentrantLock
+    # The optimization-pass switches the Problem was built under
+    # (`esm_problem(…; passes)`), which every later evaluation of it runs
+    # under (`_problem_plan`). Every Problem is built inside
+    # `_with_pass_switches`, so they are read from there.
+    passes::Dict{String, Bool}
 end
 _ProblemBuild(products::BuildProducts, seed = nothing, program = nothing) = _ProblemBuild(
     products, Dict{String, _ObservedMemo}(), ReentrantLock(), seed,
-    Ref{Any}(program), ReentrantLock()
+    Ref{Any}(program), ReentrantLock(), copy(_pass_switches_now())
 )
+
+"""
+    _problem_plan(x) -> CompilerPlan
+
+The plan every evaluation and every program of a Problem runs under: its
+compiler's plan with its optimization-pass switches applied. `x` is the
+Problem, or anything built from it that knows its Problem (a program, a tile).
+A program built after the Problem (a lane, cell or tile program, an operator's
+program, an observed read, an initial-state re-seed) takes its plan from here,
+never from the compiler's default plan, so it builds under the Problem's
+switches.
+"""
+_problem_plan(seed::_ProgramSeed) = _switched_plan(seed.compiler, seed.passes)
 
 """
     EsmProblem
@@ -944,6 +967,8 @@ EsmProblem(;
     save_everystep, sinks, lifecycle_sinks, symcache, merged_renames, ic_restart, stripped
 )
 
+_problem_plan(prob::EsmProblem) = _switched_plan(compiler(prob), prob.build.passes)
+
 # `prob` with the fields named in `changes` replaced.
 function _with(prob::EsmProblem; changes...)
     names = fieldnames(EsmProblem)
@@ -1048,9 +1073,32 @@ forcing_buffer_index(prob::EsmProblem)::Dict{String, Int} =
 _doc_equation_count(file::EsmFile) =
     file.models === nothing ? 0 : sum(m -> length(m.equations), values(file.models); init = 0)
 
+# A whole-document build can rewrite one matching model because the document
+# records a single pushdown gate. Keep the selection rule in sync with Rust.
+function _desugar_pushdown_for_build(raw, model_name)
+    # A document that is not an object goes on to the loader's own diagnostic.
+    models = raw isa AbstractDict ? get(raw, "models", nothing) : nothing
+    if model_name !== nothing || !(models isa AbstractDict) || length(models) <= 1
+        return desugar_pushdown(raw; model_name)
+    end
+    matches = Pair{String, AbstractDict}[]
+    for name in sort!(collect(keys(models)))
+        rewritten = desugar_pushdown(raw; model_name = name)
+        rewritten === raw || push!(matches, name => rewritten)
+    end
+    isempty(matches) && return raw
+    length(matches) == 1 && return only(matches).second
+    throw(
+        SimulateError(
+            "the projection-pushdown rewrite matches models $(join(first.(matches), ", ")); " *
+                "a document records one pushdown gate, so build each of them on its own (pass model_name)",
+            ERROR_CODES.INVALID_ARGUMENT
+        )
+    )
+end
+
 # The pushdown prepass's input (`esm_problem(...; pushdown_rewrite = true)`):
-# the rewritten document when the pattern matched, else the loaded file, and
-# whether it matched.
+# the file to prepare and the raw rewritten document when the pattern matched.
 function _pushdown_input(input, model_name, metaparams, base_path)
     pfile = input isa EsmFile ? input :
         input isa AbstractString ? _load_run_path(String(input), metaparams) :
@@ -1065,9 +1113,18 @@ function _pushdown_input(input, model_name, metaparams, base_path)
                 ERROR_CODES.INVALID_ARGUMENT
             )
         )
+    if model_name !== nothing && model_name != _RUN_MODEL
+        pfile = _select_problem_component(pfile, String(model_name))
+    end
     raw = serialize_esm_file(pfile)
-    rewritten = desugar_pushdown(raw; model_name = model_name)
-    return rewritten !== raw ? (rewritten, true) : (pfile, false)
+    rewritten = _desugar_pushdown_for_build(raw, model_name)
+    rewritten === raw && return pfile, nothing
+    coupling_base = something(pfile.coupling_import_base, base_path)
+    file = load_document(rewritten; base_path = coupling_base, metaparameters = metaparams)
+    file = reconstruct(
+        file; document_base = pfile.document_base, coupling_import_base = pfile.coupling_import_base
+    )
+    return file, rewritten
 end
 
 # --------------------------------------------------------------------------- #
@@ -1284,7 +1341,14 @@ Keywords (API_SPEC §5.8):
   buffer either way.
 * `pushdown_rewrite::Bool = false` — apply [`desugar_pushdown`](@ref) to the
   authored document before flattening; a provider routed onto a rewritten array
-  is then fetched pre-sliced to its support set.
+  is then fetched pre-sliced to its support set. The same switch as the
+  `projection_pushdown` pass of `passes`.
+* `passes = nothing` — switch optimization passes on or off for this build
+  (esm-libraries-spec §2.5.14): a dictionary or named tuple of `name => Bool`,
+  a vector of pairs, or the text `"count_fold=off,class_merge=off"`. A pass not
+  named runs at its default; an unknown name raises `invalid_argument`.
+  [`optimization_passes`](@ref) lists the passes, and
+  `compiler_report(prob).passes` says which ran and how often each fired.
 
 Julia extension-seam keywords (allowed by §2.5.2; not stable API): `const_arrays`,
 `param_arrays` (forwarded to the build), `inspect` (a fresh
@@ -1333,6 +1397,7 @@ function esm_problem(
         inspect::Union{Nothing, BuildInspection} = nothing,
         materialize_out::Union{Nothing, DiscreteMaterializer} = nothing,
         pushdown_rewrite::Bool = false,
+        passes = nothing,
         program_build::Bool = false,
         seed_ic! = nothing,
         sinks = (),
@@ -1347,6 +1412,8 @@ function esm_problem(
     # caller wait through a load and a flatten to hear one would be a worse
     # diagnostic for no gain.
     _check_compiler(compiler)
+    switches = _pass_switches(passes)
+    pushdown_rewrite = _resolve_pushdown_switch(pushdown_rewrite, switches)
     span = (Float64(tspan[1]), Float64(tspan[2]))
     req = _ProblemRequest(
         span, p, u0, providers, model_name === nothing ? nothing : String(model_name),
@@ -1354,16 +1421,35 @@ function esm_problem(
         sample_time === nothing ? span[1] : Float64(sample_time),
         runtime_array_parameters, const_arrays, param_arrays, inspect, materialize_out,
         pushdown_rewrite, program_build, seed_ic!, sinks, snapshot, pre_write,
-        checkpoint_predicates, checkpoint_sinks, terminate_on_checkpoint
+        checkpoint_predicates, checkpoint_sinks, terminate_on_checkpoint, switches
     )
-    classes = _strip_classes(strip)
-    isempty(classes) || return _stripped_problem(input, req, classes)
-    _refuse_program_build_request(req)
-    # `:mtk` builds a ModelingToolkit `System` rather than this package's own
-    # evaluator (EarthSciASTMTKExt). The plan above has already answered
-    # `compiler_unavailable` if ModelingToolkit is not loaded.
-    compiler === :mtk && return _mtk_problem(input, req)
-    return _esm_problem(input, req)
+    # Every build this call starts applies the pass switches to its plan.
+    return _with_pass_switches(switches) do
+        classes = _strip_classes(strip)
+        isempty(classes) || return _stripped_problem(input, req, classes)
+        _refuse_program_build_request(req)
+        # `:mtk` builds a ModelingToolkit `System` rather than this package's own
+        # evaluator (EarthSciASTMTKExt). The plan above has already answered
+        # `compiler_unavailable` if ModelingToolkit is not loaded.
+        compiler === :mtk && return _mtk_problem(input, req)
+        return _esm_problem(input, req)
+    end
+end
+
+# `pushdown_rewrite` and the `projection_pushdown` pass are one switch, on when
+# either turns it on; naming the pass off while `pushdown_rewrite` asks for it
+# is a contradiction, refused.
+function _resolve_pushdown_switch(pushdown_rewrite::Bool, switches::AbstractDict)
+    named = get(switches, "projection_pushdown", nothing)
+    pushdown_rewrite && named === false && throw(
+        _pass_switch_error(
+            "`pushdown_rewrite = true` turns the projection_pushdown pass on and " *
+                "`passes` turns it off; they are one switch, so say it once"
+        )
+    )
+    on = pushdown_rewrite || _pass_on(switches, "projection_pushdown")
+    switches["projection_pushdown"] = on
+    return on
 end
 
 # What an `esm_problem` call asked for: its keywords, with the span and the
@@ -1392,6 +1478,8 @@ struct _ProblemRequest
     checkpoint_predicates::Any
     checkpoint_sinks::Any
     terminate_on_checkpoint::Bool
+    # The optimization-pass switches (passes.jl), validated.
+    passes::Dict{String, Bool}
 end
 
 function _refuse_program_build_request(req::_ProblemRequest)
@@ -1572,10 +1660,13 @@ function _esm_problem(
     # here puts the provenance record in hand BEFORE the provider
     # classification below needs it.
     pd_coupling = Pair{String, String}[]
+    # What each document pass did (esm-libraries-spec §2.5.14).
+    document_passes = Dict{String, Int}()
     if req.pushdown_rewrite
-        input, matched = _pushdown_input(input, req.model_name, metaparams, req.base_path)
-        if matched
-            for (k, gate) in _pushdown_provider_gates(input, providers)
+        input, rewritten = _pushdown_input(input, req.model_name, metaparams, req.base_path)
+        document_passes["projection_pushdown"] = Int(rewritten !== nothing)
+        if rewritten !== nothing
+            for (k, gate) in _pushdown_provider_gates(rewritten, providers)
                 # A discovered extent and a record-derived gate are mutually
                 # exclusive: a gated slab's extent belongs to the gating set,
                 # which value invention has not materialized yet. (The
@@ -1591,7 +1682,7 @@ function _esm_problem(
                 )
                 traits[k] = _with_gate(traits[k], _GateSpec(gate, k))
             end
-            pd_coupling = _pushdown_coupling_pairs(input)
+            pd_coupling = _pushdown_coupling_pairs(rewritten)
         end
     end
     supplied = Set{String}(
@@ -1600,7 +1691,8 @@ function _esm_problem(
     )
     prep = _prepare_run(
         input; metaparameters = metaparams, base_path = req.base_path,
-        supplied_names = supplied, strip_taken = strip_taken, model_name = req.model_name
+        supplied_names = supplied, strip_taken = strip_taken,
+        model_name = req.pushdown_rewrite ? nothing : req.model_name
     )
     # The state spellings an `operator_compose` renaming match DELETED (issue
     # #230). A caller holding `"Sink.O3"` after the merge folded it into
@@ -1689,7 +1781,8 @@ function _esm_problem(
     # the document this build compiled, without loading it again.
     seed = compiler in (:native, :interpreter) ? _ProgramSeed(
             prep, compiler, nothing, overrides, merged_const, merged_param,
-            gated_providers, t_sample, req.runtime_array_parameters, span[1], ic_sample
+            gated_providers, t_sample, req.runtime_array_parameters, span[1], ic_sample,
+            req.passes, _document_pass_records(document_passes)
         ) : nothing
     # `:xla` is built OUT OF PLACE — the compiled tree-walk intermediate
     # representation is what the direct StableHLO emitter lowers — and the
@@ -1727,6 +1820,7 @@ function _esm_problem(
             )
         end
     finally
+        prepend!(products.compiler_report.passes, _document_pass_records(document_passes))
         req.inspect === nothing || _publish_inspection!(req.inspect, products)
     end
     # One forcing epoch per Problem: the one its right-hand side reads. A
@@ -1758,7 +1852,7 @@ function _esm_problem(
         # problem's state directly when there are no caller values to apply.
         u0_built
     else
-        _with_compiler_plan(_plan(compiler)) do
+        _with_compiler_plan(_switched_plan(compiler, req.passes)) do
             _seed_u0(u0_built, var_map, u0, req.seed_ic!)
         end
     end
@@ -1771,7 +1865,7 @@ function _esm_problem(
     # provider sampled at the new start, then the caller's `u0` and hook.
     ic_restart = _ic_restart(
         products.ic_reseed, discrete_providers, provider_shapes, var_map, u0, req.seed_ic!,
-        compiler
+        _switched_plan(compiler, req.passes)
     )
 
     cbs = _problem_callbacks(
@@ -1946,12 +2040,14 @@ end
 # (`EsmProblem.ic_restart`): `seed(t0, overrides)`, where `overrides` are the
 # `u0` overrides `remake` has applied since, each on top of the last. `nothing`
 # when the build's initial state does not depend on the start.
-function _ic_restart(reseed, discrete_providers, provider_shapes, var_map, u0, seed_ic!, compiler)
+function _ic_restart(
+        reseed, discrete_providers, provider_shapes, var_map, u0, seed_ic!, plan::CompilerPlan
+    )
     reseed === nothing && return nothing
     providers = copy(discrete_providers)
     seed = function (t0::Float64, overrides = ())
         sample = _start_sampler(providers, provider_shapes, t0)
-        return _with_compiler_plan(_plan(compiler)) do
+        return _with_compiler_plan(plan) do
             out = _seed_u0(reseed(t0, sample), var_map, u0, seed_ic!)
             for o in overrides
                 out = _seed_u0(out, var_map, o, nothing)

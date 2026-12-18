@@ -75,7 +75,7 @@ function _observed_field_read(
     # esm-libraries-spec §2.5.10 puts under the compiler's refusal rule, so it
     # runs under the plan that BUILT the problem rather than under whatever
     # plan (if any) happens to be in scope on the reader's task.
-    return _with_compiler_plan(_plan(compiler(prob))) do
+    return _with_compiler_plan(_problem_plan(prob)) do
         _with_problem_calls(prob) do
             _observed_field_memo(prob, name, u, t, p; shaped)
         end

@@ -397,6 +397,69 @@ end
     @test EA.observed_field(prep, "deathsL") ≈ oracle_deaths(RR_L)
     @test_throws EA.SimulateError EA.observed_field(prep, "no_such_observed")
 
+    @testset "sibling scoped read uses the full grid" begin
+        assembly = deepcopy(doc)
+        delete!(assembly["data_sources"]["MockSR"]["metadata"]["x_esd"], "gated_select")
+        assembly["models"]["Consumer"] = Dict(
+            "variables" => Dict("seen" => Dict("type" => "unknown")),
+            "equations" => [Dict("lhs" => "seen", "rhs" => jidx("ISRM.E_PM25", 4))]
+        )
+        full_providers = merge(providers, Dict("ISRM.SR_$v" => ConstProvider(fullSR[v][1, :, :]) for v in LVARS))
+        prob = EA.esm_problem(
+            assembly, (0.0, 1.0); providers = full_providers, const_arrays = ca,
+            passes = "projection_pushdown=on"
+        )
+        @test EA.observed_field(prob, "Consumer.seen") == 0.0
+        record = only(r for r in EA.compiler_report(prob).passes if r.name == "projection_pushdown")
+        @test record.ran && record.fired == 0
+    end
+
+    @testset "provider for a same-named sibling parameter stays full-grid" begin
+        assembly = deepcopy(doc)
+        assembly["models"]["Consumer"] = Dict(
+            "variables" => Dict("SR_PrimaryPM25" => variables["SR_PrimaryPM25"]),
+            "equations" => []
+        )
+        other_sr = fullSR["PrimaryPM25"][1, :, :] .+ 100.0
+        full_providers = merge(providers, Dict("Consumer.SR_PrimaryPM25" => ConstProvider(other_sr)))
+        sibling_insp = EA.BuildInspection()
+        prob = EA.esm_problem(
+            assembly, (0.0, 1.0); providers = full_providers, const_arrays = ca,
+            inspect = sibling_insp, passes = "projection_pushdown=on"
+        )
+        @test sibling_insp.const_arrays["Consumer.SR_PrimaryPM25"] == other_sr
+        @test EA.observed_field(prob, "ISRM.conc_PrimaryPM25") ≈ oracle_conc("PrimaryPM25")
+    end
+
+    @testset "relative coupling import ($carrier)" for carrier in (:path, :unanchored)
+        assembly = deepcopy(doc)
+        assembly["models"]["Consumer"] = Dict(
+            "variables" => Dict("input" => scal(0.0), "seen" => Dict("type" => "unknown")),
+            "equations" => [Dict("lhs" => "seen", "rhs" => "input")]
+        )
+        assembly["coupling"] = [
+            Dict("type" => "coupling_import", "ref" => "./wiring.esm", "bind" => Dict("Source" => "ISRM", "Sink" => "Consumer")),
+        ]
+        wiring = Dict(
+            "esm" => "2.0.0", "metadata" => Dict("name" => "Wiring"),
+            "coupling_roles" => Dict("Source" => Dict(), "Sink" => Dict()),
+            "coupling" => [Dict("type" => "variable_map", "from" => "Source.rr_K", "to" => "Sink.input", "transform" => "identity")]
+        )
+        mktempdir() do dir
+            path = joinpath(dir, "run.esm")
+            write(path, JSON3.write(assembly))
+            write(joinpath(dir, "wiring.esm"), JSON3.write(wiring))
+            build(input; kwargs...) = EA.esm_problem(
+                input, (0.0, 1.0); providers, const_arrays = ca,
+                passes = "projection_pushdown=on", kwargs...
+            )
+            prob = carrier === :path ? build(path) : build(EA.load_document(assembly); base_path = dir)
+            record = only(r for r in EA.compiler_report(prob).passes if r.name == "projection_pushdown")
+            @test record.ran && record.fired == 1
+            @test EA.observed_field(prob, "Consumer.seen") == RR_K
+        end
+    end
+
     # ---- the SAME run, with the binning bodies factored through a template --
     # esm-spec §9.6.4 Option B preserves `apply_expression_template` references
     # through `load`, so `esm_problem` runs the desugar on a document whose binning

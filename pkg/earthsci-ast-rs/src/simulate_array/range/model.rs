@@ -17,7 +17,7 @@ use std::sync::Arc;
 #[derive(Default)]
 pub(in crate::simulate_array) struct ProgramModel {
     pub(in crate::simulate_array) runtime_mode: RuntimeMode,
-    pub(in crate::simulate_array) rewrites: crate::problem::CompilerRewrites,
+    pub(in crate::simulate_array) passes: crate::passes::PassSwitches,
     pub(in crate::simulate_array) merged_renames: HashMap<String, String>,
     pub(in crate::simulate_array) var_shapes: IndexMap<String, VarShape>,
     pub(in crate::simulate_array) state_defaults: Vec<StateDefault>,
@@ -48,9 +48,10 @@ impl ArrayCompiled {
     pub(in crate::simulate_array) fn program_copy(&self) -> ArrayCompiled {
         ArrayCompiled {
             runtime_mode: self.runtime_mode,
-            rewrites: self.rewrites,
+            passes: self.passes,
             #[cfg(feature = "xla")]
             xla_rhs: std::cell::OnceCell::new(),
+            xla_passes: std::cell::OnceCell::new(),
             var_shapes: self.var_shapes.clone(),
             state_names: std::cell::OnceCell::new(),
             qualified_state_names: std::cell::OnceCell::new(),
@@ -100,7 +101,7 @@ impl ProgramModel {
     pub(in crate::simulate_array) fn from_compiled(c: ArrayCompiled) -> ProgramModel {
         ProgramModel {
             runtime_mode: c.runtime_mode,
-            rewrites: c.rewrites,
+            passes: c.passes,
             merged_renames: c.merged_renames,
             var_shapes: c.var_shapes,
             state_defaults: c.state_defaults,
@@ -133,7 +134,7 @@ impl ProgramModel {
     ) -> ProgramModel {
         ProgramModel {
             runtime_mode: self.runtime_mode,
-            rewrites: self.rewrites,
+            passes: self.passes,
             merged_renames: self.merged_renames.clone(),
             var_shapes: self.var_shapes.clone(),
             state_defaults: self.state_defaults.clone(),
@@ -182,9 +183,10 @@ impl ProgramModel {
         let state_defaults = vec![StateDefault::Scalar(None); var_shapes.len()];
         ArrayCompiled {
             runtime_mode: self.runtime_mode,
-            rewrites: self.rewrites,
+            passes: self.passes,
             #[cfg(feature = "xla")]
             xla_rhs: std::cell::OnceCell::new(),
+            xla_passes: std::cell::OnceCell::new(),
             merged_renames: self.merged_renames.clone(),
             var_shapes,
             state_names: std::cell::OnceCell::new(),
