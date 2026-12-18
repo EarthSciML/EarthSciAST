@@ -1,0 +1,99 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "DuplicateSubsystemNodeId",
+    "description": "Sibling subsystems A and B use the same expression-node id. Both occurrences violate document-wide uniqueness (esm-spec \u00a74.7).",
+    "authors": [
+      "EarthSciML"
+    ],
+    "created": "2026-12-16T00:00:00Z"
+  },
+  "models": {
+    "Parent": {
+      "variables": {},
+      "equations": [],
+      "subsystems": {
+        "A": {
+          "variables": {
+            "x": {
+              "type": "unknown",
+              "units": "1",
+              "default": 1.0,
+              "description": "State."
+            },
+            "k": {
+              "type": "parameter",
+              "units": "1/s",
+              "default": 1.0,
+              "description": "Rate."
+            }
+          },
+          "equations": [
+            {
+              "lhs": {
+                "op": "D",
+                "args": [
+                  "x"
+                ],
+                "wrt": "t"
+              },
+              "rhs": {
+                "op": "*",
+                "id": "decay_rate",
+                "args": [
+                  {
+                    "op": "-",
+                    "args": [
+                      "k"
+                    ]
+                  },
+                  "x"
+                ]
+              }
+            }
+          ]
+        },
+        "B": {
+          "variables": {
+            "y": {
+              "type": "unknown",
+              "units": "1",
+              "default": 1.0,
+              "description": "State."
+            },
+            "k": {
+              "type": "parameter",
+              "units": "1/s",
+              "default": 1.0,
+              "description": "Rate."
+            }
+          },
+          "equations": [
+            {
+              "lhs": {
+                "op": "D",
+                "args": [
+                  "y"
+                ],
+                "wrt": "t"
+              },
+              "rhs": {
+                "op": "*",
+                "id": "decay_rate",
+                "args": [
+                  {
+                    "op": "-",
+                    "args": [
+                      "k"
+                    ]
+                  },
+                  "y"
+                ]
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}

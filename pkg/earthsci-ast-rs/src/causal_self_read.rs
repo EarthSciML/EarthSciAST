@@ -72,67 +72,125 @@ pub(crate) type SymbolBounds = HashMap<String, (i64, i64)>;
 /// resolved against the registry), so treating an unresolvable symbol as fatal
 /// would make the validator reject documents the evaluator accepts — the one
 /// disagreement between the two that is never defensible.
+#[derive(Clone)]
 pub(crate) struct Affine {
     pub(crate) coef: i64,
     pub(crate) konst: Option<(i64, i64)>,
 }
 
+/// The coefficient walk of esm-spec §4.3.1.1, over the canonical form of `e`
+/// (`crate::canonicalize`). An index argument the canonical form refuses, or
+/// whose walk leaves the signed 64-bit range, is not affine.
 pub(crate) fn affine_in_sym(e: &Expr, sym: &str, env: &SymbolBounds) -> Option<Affine> {
-    let konst = |lo: i64, hi: i64| {
+    let canonical = crate::canonicalize::canonicalize(e).ok()?;
+    walk_affine(&canonical, sym, env)
+}
+
+/// One node of the walk, on an expression already in canonical form.
+fn walk_affine(e: &Expr, sym: &str, env: &SymbolBounds) -> Option<Affine> {
+    let pinned = |n: i64| {
         Some(Affine {
             coef: 0,
-            konst: Some((lo, hi)),
+            konst: Some((n, n)),
         })
     };
-    match e {
-        Expr::Integer(n) => konst(*n, *n),
-        Expr::Number(f) if f.fract() == 0.0 && f.is_finite() => {
-            let n = *f as i64;
-            konst(n, n)
+    let node = match e {
+        Expr::Integer(n) => return pinned(*n),
+        // `i64::MIN as f64` is exactly -2^63; `2^63` itself is out of range.
+        Expr::Number(f) if f.fract() == 0.0 && *f >= i64::MIN as f64 && *f < -(i64::MIN as f64) => {
+            return pinned(*f as i64);
         }
-        Expr::Variable(v) if v == sym => Some(Affine {
-            coef: 1,
-            konst: Some((0, 0)),
-        }),
-        Expr::Variable(v) => Some(Affine {
-            coef: 0,
-            konst: env.get(v).copied(),
-        }),
-        Expr::Operator(node) if node.args.len() == 2 => {
-            let a = affine_in_sym(&node.args[0], sym, env)?;
-            let b = affine_in_sym(&node.args[1], sym, env)?;
-            let both = a.konst.zip(b.konst);
-            match node.op.as_str() {
-                "+" => Some(Affine {
-                    coef: a.coef + b.coef,
-                    konst: both.map(|((la, ha), (lb, hb))| (la + lb, ha + hb)),
-                }),
-                "-" => Some(Affine {
-                    coef: a.coef - b.coef,
-                    konst: both.map(|((la, ha), (lb, hb))| (la - hb, ha - lb)),
-                }),
-                // Scaling only by a symbol-free integer whose value is PINNED
-                // (`lo == hi`): otherwise the product is not affine with a known
-                // coefficient, and the coefficient is the half that must be
-                // provable.
-                "*" => {
-                    let (k, other) = match (a.coef, a.konst, b.coef, b.konst) {
-                        (0, Some((lo, hi)), _, _) if lo == hi => (lo, &b),
-                        (_, _, 0, Some((lo, hi))) if lo == hi => (lo, &a),
-                        _ => return None,
-                    };
-                    Some(Affine {
-                        coef: other.coef * k,
-                        konst: other.konst.map(|(lo, hi)| {
-                            let (p, q) = (lo * k, hi * k);
-                            (p.min(q), p.max(q))
-                        }),
-                    })
+        Expr::Variable(v) if v == sym => {
+            return Some(Affine {
+                coef: 1,
+                konst: Some((0, 0)),
+            });
+        }
+        Expr::Variable(v) => {
+            return Some(Affine {
+                coef: 0,
+                konst: env.get(v).copied(),
+            });
+        }
+        Expr::Operator(node) => node,
+        _ => return None,
+    };
+    let args = node
+        .args
+        .iter()
+        .map(|a| walk_affine(a, sym, env))
+        .collect::<Option<Vec<_>>>()?;
+    match (node.op.as_str(), args.as_slice()) {
+        ("+", [_, ..]) => args[1..]
+            .iter()
+            .try_fold(args[0].clone(), |acc, a| acc.add(a)),
+        ("-", [a]) => a.neg(),
+        ("-", [first, rest @ ..]) => rest
+            .iter()
+            .try_fold(first.clone(), |acc, b| acc.add(&b.neg()?)),
+        // Every operand but at most one must be pinned; the remaining one
+        // (or `1`) is scaled by the product of the pinned values.
+        ("*", [_, ..]) => {
+            let mut scale: i64 = 1;
+            let mut free: Option<&Affine> = None;
+            for a in &args {
+                match a.pinned_value() {
+                    Some(v) => scale = scale.checked_mul(v)?,
+                    None if free.is_none() => free = Some(a),
+                    None => return None,
                 }
-                _ => None,
+            }
+            match free {
+                Some(a) => a.scale(scale),
+                None => pinned(scale),
             }
         }
         _ => None,
+    }
+}
+
+impl Affine {
+    fn pinned_value(&self) -> Option<i64> {
+        match (self.coef, self.konst) {
+            (0, Some((lo, hi))) if lo == hi => Some(lo),
+            _ => None,
+        }
+    }
+
+    fn add(self, b: &Affine) -> Option<Affine> {
+        let konst = match self.konst.zip(b.konst) {
+            Some(((la, ha), (lb, hb))) => Some((la.checked_add(lb)?, ha.checked_add(hb)?)),
+            None => None,
+        };
+        Some(Affine {
+            coef: self.coef.checked_add(b.coef)?,
+            konst,
+        })
+    }
+
+    fn neg(&self) -> Option<Affine> {
+        let konst = match self.konst {
+            Some((lo, hi)) => Some((hi.checked_neg()?, lo.checked_neg()?)),
+            None => None,
+        };
+        Some(Affine {
+            coef: self.coef.checked_neg()?,
+            konst,
+        })
+    }
+
+    fn scale(&self, k: i64) -> Option<Affine> {
+        let konst = match self.konst {
+            Some((lo, hi)) => {
+                let (p, q) = (lo.checked_mul(k)?, hi.checked_mul(k)?);
+                Some((p.min(q), p.max(q)))
+            }
+            None => None,
+        };
+        Some(Affine {
+            coef: self.coef.checked_mul(k)?,
+            konst,
+        })
     }
 }
 
@@ -472,4 +530,56 @@ pub(crate) fn data_lag_guidance(var: &str, sym: &str) -> String {
          over the lag's bounds and select the matching term with \
          `ifelse(index(lag, {sym}) == a, <term reading index({var}, {sym} - a)>, 0)`."
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn coef_of(json: serde_json::Value) -> Option<i64> {
+        let e: Expr = serde_json::from_value(json).expect("expression parses");
+        affine_in_sym(&e, "k", &SymbolBounds::new()).map(|a| a.coef)
+    }
+
+    /// The spellings esm-spec §4.3.1.1 names as carrying `k` with
+    /// coefficient 1, read after the canonical form.
+    #[test]
+    fn canonical_spellings_have_coefficient_one() {
+        for j in [
+            serde_json::json!({"op": "*", "args": [1, "k"]}),
+            serde_json::json!({"op": "-", "args": [{"op": "+", "args": ["k", "k"]}, "k"]}),
+            serde_json::json!({"op": "+", "args": ["k", -1, 0]}),
+            serde_json::json!({"op": "-", "args": [{"op": "-", "args": ["k"]}]}),
+            serde_json::json!({"op": "-", "args": ["k", 1, 0]}),
+            serde_json::json!({"op": "*", "args": [{"op": "-", "args": [1]}, {"op": "-", "args": ["k"]}]}),
+        ] {
+            assert_eq!(coef_of(j.clone()), Some(1), "{j}");
+        }
+    }
+
+    #[test]
+    fn refused_spellings() {
+        // A parameter factor has no bounds, so it is not pinned.
+        let pk = serde_json::json!({"op": "*", "args": ["p", "k"]});
+        assert_eq!(coef_of(pk), None);
+        let neg = serde_json::json!({"op": "+", "args": [{"op": "-", "args": ["k"]}, 5]});
+        assert_eq!(coef_of(neg), Some(-1));
+        let two = serde_json::json!({"op": "*", "args": ["k", 2]});
+        assert_eq!(coef_of(two), Some(2));
+        // Leaving the signed 64-bit range is not affine.
+        let big = serde_json::json!({"op": "*", "args": ["k", i64::MAX, 2]});
+        assert_eq!(coef_of(big), None);
+    }
+
+    /// The lag bounds of an n-ary `-` are the left fold's.
+    #[test]
+    fn n_ary_difference_bounds() {
+        let e: Expr = serde_json::from_value(serde_json::json!(
+            {"op": "-", "args": ["k", "a", 2]}
+        ))
+        .expect("expression parses");
+        let env: SymbolBounds = [("a".to_string(), (0, 3))].into_iter().collect();
+        let a = affine_in_sym(&e, "k", &env).expect("affine");
+        assert_eq!((a.coef, a.konst), (1, Some((-5, -2))));
+    }
 }

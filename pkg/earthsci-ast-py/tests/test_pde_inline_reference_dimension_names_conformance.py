@@ -27,9 +27,10 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import numpy as np
 import pytest
 
-from earthsci_ast.inline_tests import run_inline_tests
+from earthsci_ast.inline_tests import InlineTestOptions, run_inline_tests
 
 _ROOT = (
     Path(__file__).resolve().parents[3]
@@ -87,3 +88,30 @@ def test_reference_dimension_names_are_bound_per_cell(fixture: dict) -> None:
         assert r.variable == decl["variable"]
         assert r.reduce == decl.get("reduce")
         assert float(r.expected) == pytest.approx(float(decl["expected"]), rel=1e-12)
+
+
+@pytest.mark.parametrize("refusal", _manifest()["refusals"], ids=lambda r: r["id"])
+def test_reference_clashing_with_a_build_time_array_is_refused(refusal: dict) -> None:
+    """CONFORMANCE §5.30: the clash scope covers every build-time array kind,
+    whether or not the evaluator reads that kind by name. ``lev`` is both the
+    asserted field's dimension and a build-time array, so binding the free
+    ``lev`` of ``index(lev, lev)`` to the cell position would silently shadow
+    the array: the assertion is refused instead.
+
+    An ``inject`` entry is supplied as a data provider, the channel a caller,
+    provider or loader feeds a data-fed parameter through."""
+    providers = {
+        name: (lambda _t, arr=np.asarray(values, dtype=float): arr)
+        for name, values in (refusal.get("inject") or {}).items()
+    }
+    results = run_inline_tests(
+        str(_ROOT / refusal["path"]),
+        model_name=refusal["model"],
+        options_for=lambda _doc: InlineTestOptions(providers=providers),
+    )
+    by_key = {(r.test_id, r.assertion_idx): r for r in results}
+    r = by_key[(refusal["test_id"], int(refusal["assertion_idx"]))]
+    assert refusal["outcome"] == "refused"
+    assert not r.passed and r.actual is None, r.message
+    assert f"'{refusal['names']}'" in r.message, r.message
+    assert "build-time scope already binds" in r.message, r.message

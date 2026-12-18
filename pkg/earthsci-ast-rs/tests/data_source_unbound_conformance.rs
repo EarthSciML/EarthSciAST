@@ -24,9 +24,8 @@ use crate::common;
 
 /// The codes a case may be refused with, as its manifest `accepts` lists them.
 /// `unbound_array_forcing` is missing data (`E_TREEWALK_MISSING_DATA`);
-/// `unresolvable_source` admits `data_source_undefined`, which a front door
-/// that validates structurally reports without reaching the build (README,
-/// "`unresolvable_source` accepts two codes"), and also `data_source_unbound`.
+/// `unresolvable_source` is `data_source_undefined` (esm-spec §8.5), whether a
+/// front door reports it from structural validation or the build refuses it.
 fn accepted(case: &Value) -> Vec<String> {
     case["accepts"]
         .as_array()

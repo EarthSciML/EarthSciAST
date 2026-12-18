@@ -83,6 +83,7 @@ fn duplicate_node_id_across_two_models_errors() {
         }
     });
     let e = resolve_references(&doc).unwrap_err();
+    assert!(e.to_string().starts_with("duplicate_node_id: "), "{e}");
     match &e {
         ReferenceResolutionError::DuplicateNodeId {
             id, path, first, ..

@@ -39,7 +39,7 @@
 use super::*;
 use crate::broad_phase::OverlapIndex;
 use crate::simulate_array::eval::{
-    EqSides, data_key_values, folds_from_the_top, narrow_reach, reach_of,
+    EqSides, data_key_values, float_declared_key, folds_from_the_top, narrow_reach, reach_of,
 };
 use crate::simulate_array::gate_walk::{GatePlan, TupleSink};
 use crate::types::JoinClause;
@@ -1418,13 +1418,8 @@ impl TapeBuilder<'_> {
     /// Both keyed sides of an `on` clause, `(positions, keys)` left then
     /// right, from build-time data.
     fn on_gate_sides(&self, g: &crate::join::OnGate) -> LResult<EqSides> {
-        // `exact_ints`: each data column must hold exact integers, which is
-        // what the interpreter drives on. A clause over other values is
-        // not a gate there — the filter's `==` decides every pair of the
-        // full product — so here it drives on the values' bits instead
-        // (`float_key_column`): the same pairs the filter admits, and
-        // a NaN pair the filter then rejects, so the walk is still the
-        // filtered product's order-preserving subsequence.
+        // Try the integer fast path before comparing floating-point bits.
+        // The filter's `==` rejects any NaN pairs admitted by the bit keys.
         let side = |cols: &[crate::join::KeyColumn], exact_ints: bool| -> LResult<_> {
             let mut parts = Vec::with_capacity(cols.len());
             for c in cols {
@@ -1445,6 +1440,13 @@ impl TapeBuilder<'_> {
                         })?;
                         if shape.len() != 1 {
                             bail_tape!("aggregate: join key column `{name}` is not a 1-D column");
+                        }
+                        // A declared data column (a const-array factor) must
+                        // hold integer IDs (CONFORMANCE_SPEC §5.5.8).
+                        if self.const_arrays.is_const(name) {
+                            float_declared_key(name, values.iter().copied()).map_err(|m| {
+                                Bail::coded(crate::diagnostic::codes::FLOAT_JOIN_KEY, m)
+                            })?;
                         }
                         if exact_ints {
                             let Some(col) = data_key_values(values.len(), values.iter().copied())
@@ -1483,10 +1485,28 @@ impl TapeBuilder<'_> {
         Ok((pos_l, keys_l, pos_r, keys_r))
     }
 
+    pub(super) fn check_same_row_join_keys(&self, join: &[JoinClause]) -> LResult<()> {
+        for gate in join.iter().filter_map(|clause| clause.on_gate.as_ref()) {
+            if gate.sym_l != gate.sym_r {
+                continue;
+            }
+            for name in gate.data_column_names() {
+                if self.const_arrays.is_const(name)
+                    && let Some((_, values)) = self.known_named(name)
+                {
+                    float_declared_key(name, values.iter().copied())
+                        .map_err(|m| Bail::coded(crate::diagnostic::codes::FLOAT_JOIN_KEY, m))?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Resolve every drivable clause of `join` from build-time data, most
     /// selective first (the interpreter's §5.24 order). A drivable clause
     /// whose data the build does not know is a refusal (module docs).
     fn build_join_gates(&mut self, join: &[JoinClause]) -> LResult<Vec<BuiltGate>> {
+        self.check_same_row_join_keys(join)?;
         let mut gates = Vec::new();
         // How many distinct positions each gated symbol can still take, given
         // the gates built so far (the interpreter's `reach`).
@@ -1497,7 +1517,10 @@ impl TapeBuilder<'_> {
         // hash table when its result cannot change the plan.
         let compare_gates = join
             .iter()
-            .filter(|clause| clause.overlap.is_some() || clause.on_gate.is_some())
+            .filter(|clause| {
+                clause.overlap.is_some()
+                    || clause.on_gate.as_ref().is_some_and(|g| g.sym_l != g.sym_r)
+            })
             .take(2)
             .count()
             > 1;
@@ -1556,6 +1579,9 @@ impl TapeBuilder<'_> {
             let Some(g) = &clause.on_gate else {
                 continue;
             };
+            if g.sym_l == g.sym_r {
+                continue;
+            }
             if g.cols_l.len() != g.cols_r.len() || g.cols_l.is_empty() {
                 continue;
             }
@@ -1770,7 +1796,7 @@ impl TapeBuilder<'_> {
             } else {
                 (*parts[0]).clone()
             };
-            if n.op == "-" && parts.len() > 2 || n.op == "/" && parts.len() != 2 {
+            if n.op == "/" && parts.len() != 2 {
                 return Ok(None);
             }
             let k = binary_kernel_for(&n.op);

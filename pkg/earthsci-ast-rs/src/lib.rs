@@ -248,7 +248,7 @@ pub mod xla_runtime;
 // Re-export main types
 pub use cadence::{
     Cadence, CadenceError, ClassSummary, MaterializationPoint, Partition, classify, compute_fold,
-    partition_model,
+    fold_buffer_matches, partition_model,
 };
 pub use canonicalize::{
     CanonicalizeError, canonical_json, canonicalize, canonicalize_document, format_canonical_float,

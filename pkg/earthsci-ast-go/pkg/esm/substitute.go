@@ -27,8 +27,12 @@ func Substitute(expr Expression, bindings map[string]Expression) (Expression, er
 
 // substituteRecursiveWithContext is the internal recursive substitution entry
 // with scoped-reference support (file != nil enables dotted-name resolution).
+//
+// A name a node binds as a loop symbol is not substituted inside that node
+// (CONFORMANCE_SPEC §2.2.3 rule 8, esm-spec §4.3 "Shadowing"): substituteRec
+// tracks the binder names in scope from the root down.
 func substituteRecursiveWithContext(expr Expression, bindings map[string]Expression, file *ESMFile, currentSystem string) (Expression, error) {
-	return substituteRec(expr, bindings, file, currentSystem, nil)
+	return substituteRec(expr, bindings, file, currentSystem, map[string]bool{})
 }
 
 // substituteRec recursively substitutes bindings into expr. The recursion is
@@ -58,10 +62,8 @@ func substituteRec(expr Expression, bindings map[string]Expression, file *ESMFil
 		return substituteNode(*e, bindings, file, currentSystem, bound)
 	case map[string]any:
 		// Decoding an event can leave nested expressions as raw JSON maps.
-		if bound != nil {
-			if node, ok := asExprNode(e); ok {
-				return substituteNode(node, bindings, file, currentSystem, bound)
-			}
+		if node, ok := asExprNode(e); ok {
+			return substituteNode(node, bindings, file, currentSystem, bound)
 		}
 		return e, nil
 
@@ -112,9 +114,7 @@ func lookupBinding(name string, bindings map[string]Expression, file *ESMFile, c
 // privileged op semantics: `bc`, `integral` and any open-tier user op may
 // carry it.
 func substituteNode(node ExprNode, bindings map[string]Expression, file *ESMFile, currentSystem string, bound map[string]bool) (Expression, error) {
-	if bound != nil {
-		bound = expressionBoundNames(node, bound)
-	}
+	bound = expressionBoundNames(node, bound)
 	out, err := mapExprChildren(node, func(child Expression) (Expression, error) {
 		return substituteRec(child, bindings, file, currentSystem, bound)
 	})

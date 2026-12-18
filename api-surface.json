@@ -95,17 +95,17 @@
     }
   },
   "counts": {
-    "symbols": 1064,
+    "symbols": 1071,
     "note": "`by_binding` counts exported SPELLINGS (so alias pairs count twice); `symbols` counts canonical (name, kind) entries.",
     "by_binding": {
       "julia": 378,
       "typescript": 242,
       "python": 273,
-      "rust": 446,
-      "go": 471
+      "rust": 448,
+      "go": 476
     },
     "by_tier": {
-      "extension": 751,
+      "extension": 758,
       "stable": 313
     }
   },
@@ -1250,6 +1250,14 @@
       }
     },
     {
+      "name": "code_data_source_reader_unresolved",
+      "kind": "constant",
+      "tier": "extension",
+      "bindings": {
+        "go": "CodeDataSourceReaderUnresolved"
+      }
+    },
+    {
       "name": "code_data_source_unbound",
       "kind": "constant",
       "tier": "extension",
@@ -1418,6 +1426,14 @@
       }
     },
     {
+      "name": "code_key_precision_insufficient",
+      "kind": "constant",
+      "tier": "extension",
+      "bindings": {
+        "go": "CodeKeyPrecisionInsufficient"
+      }
+    },
+    {
       "name": "code_key_precision_unspecified",
       "kind": "constant",
       "tier": "extension",
@@ -1583,14 +1599,6 @@
       "tier": "extension",
       "bindings": {
         "go": "CodeRefCycle"
-      }
-    },
-    {
-      "name": "code_ref_duplicate_node_id",
-      "kind": "constant",
-      "tier": "extension",
-      "bindings": {
-        "go": "CodeRefDuplicateNodeID"
       }
     },
     {
@@ -2031,6 +2039,14 @@
       "tier": "extension",
       "bindings": {
         "go": "CodeVariableBoundsVersionTooOld"
+      }
+    },
+    {
+      "name": "code_variable_map_transform_missing_from",
+      "kind": "constant",
+      "tier": "extension",
+      "bindings": {
+        "go": "CodeVariableMapTransformMissingFrom"
       }
     },
     {
@@ -3191,8 +3207,7 @@
       "tier": "extension",
       "bindings": {
         "rust": "DuBlock"
-      },
-      "notes": "Rust only (feature `xla`), by ruling: an `xla` RhsProgram as a fragment of a caller's XLA computation (API_SPEC §5.8, \"XLA emission fragments\")."
+      }
     },
     {
       "name": "e_canonical_divby_zero",
@@ -4546,13 +4561,20 @@
       }
     },
     {
+      "name": "fold_buffer_matches",
+      "kind": "function",
+      "tier": "extension",
+      "bindings": {
+        "rust": "fold_buffer_matches"
+      }
+    },
+    {
       "name": "forcing_block",
       "kind": "type",
       "tier": "extension",
       "bindings": {
         "rust": "ForcingBlock"
-      },
-      "notes": "Rust only (feature `xla`), by ruling: an `xla` RhsProgram as a fragment of a caller's XLA computation (API_SPEC §5.8, \"XLA emission fragments\")."
+      }
     },
     {
       "name": "forcing_buffer_index",
@@ -4646,8 +4668,7 @@
       "tier": "extension",
       "bindings": {
         "rust": "FragmentArgs"
-      },
-      "notes": "Rust only (feature `xla`), by ruling: an `xla` RhsProgram as a fragment of a caller's XLA computation (API_SPEC §5.8, \"XLA emission fragments\")."
+      }
     },
     {
       "name": "fragment_check",
@@ -4655,8 +4676,7 @@
       "tier": "extension",
       "bindings": {
         "rust": "FragmentCheck"
-      },
-      "notes": "Rust only (feature `xla`), by ruling: an `xla` RhsProgram as a fragment of a caller's XLA computation (API_SPEC §5.8, \"XLA emission fragments\")."
+      }
     },
     {
       "name": "fragment_output",
@@ -4664,8 +4684,7 @@
       "tier": "extension",
       "bindings": {
         "rust": "FragmentOutput"
-      },
-      "notes": "Rust only (feature `xla`), by ruling: an `xla` RhsProgram as a fragment of a caller's XLA computation (API_SPEC §5.8, \"XLA emission fragments\")."
+      }
     },
     {
       "name": "free_parameters",
@@ -4973,6 +4992,14 @@
       "tier": "extension",
       "bindings": {
         "rust": "initial_state"
+      }
+    },
+    {
+      "name": "initial_state_with_snapshot",
+      "kind": "function",
+      "tier": "extension",
+      "bindings": {
+        "rust": "initial_state_with_snapshot"
       }
     },
     {
@@ -7993,8 +8020,7 @@
       "tier": "extension",
       "bindings": {
         "rust": "StateBinding"
-      },
-      "notes": "Rust only (feature `xla`), by ruling: an `xla` RhsProgram as a fragment of a caller's XLA computation (API_SPEC §5.8, \"XLA emission fragments\")."
+      }
     },
     {
       "name": "state_block",
@@ -9492,22 +9518,12 @@
       }
     },
     {
-      "name": "xla_emit_error",
-      "kind": "type",
-      "tier": "extension",
-      "bindings": {
-        "rust": "XlaEmitError"
-      },
-      "notes": "Rust only (feature `xla`), by ruling: an `xla` RhsProgram as a fragment of a caller's XLA computation (API_SPEC §5.8, \"XLA emission fragments\")."
-    },
-    {
       "name": "xla_fragment",
       "kind": "type",
       "tier": "extension",
       "bindings": {
         "rust": "XlaFragment"
-      },
-      "notes": "Rust only (feature `xla`), by ruling: an `xla` RhsProgram as a fragment of a caller's XLA computation (API_SPEC §5.8, \"XLA emission fragments\")."
+      }
     },
     {
       "name": "z_block",
@@ -9531,6 +9547,38 @@
       "tier": "extension",
       "bindings": {
         "julia": "zarr_restart_state"
+      }
+    },
+    {
+      "name": "error_assertion_coords_invalid",
+      "kind": "constant",
+      "tier": "extension",
+      "bindings": {
+        "go": "ErrorAssertionCoordsInvalid"
+      }
+    },
+    {
+      "name": "error_duplicate_node_id",
+      "kind": "constant",
+      "tier": "extension",
+      "bindings": {
+        "go": "ErrorDuplicateNodeID"
+      }
+    },
+    {
+      "name": "error_inline_array_shape_mismatch",
+      "kind": "constant",
+      "tier": "extension",
+      "bindings": {
+        "go": "ErrorInlineArrayShapeMismatch"
+      }
+    },
+    {
+      "name": "xla_emit_error",
+      "kind": "error",
+      "tier": "extension",
+      "bindings": {
+        "rust": "XlaEmitError"
       }
     }
   ]

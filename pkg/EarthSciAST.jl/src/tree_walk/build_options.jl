@@ -21,8 +21,9 @@ The caller's options:
   supplies becomes a live buffer (`esm_problem(…; runtime_array_parameters)`);
   `live_fed_parameters` — every externally fed parameter does (a program
   build, src/rhs_program.jl);
-* `ic_t0`, `ic_data` — the start of the run and the data-fed values there,
-  which the `ic` right-hand sides read (esm-spec §11.4.2);
+* `ic_t0`, `ic_sample` — the start of the run and the sampler of the
+  data-fed values there (`_start_sampler`), which the start-of-run
+  evaluation reads (esm-spec §11.4.2);
 * `caller_u0` — the caller's initial state (`esm_problem`'s `u0`), which an
   initialization equation reads and a cell it names keeps.
 
@@ -45,7 +46,7 @@ Base.@kwdef mutable struct BuildOptions
     runtime_array_parameters::Bool = false
     live_fed_parameters::Bool = false
     ic_t0::Union{Nothing, Real} = nothing
-    ic_data::Union{Nothing, AbstractDict} = nothing
+    ic_sample::Union{Nothing, Function} = nothing
     caller_u0::Any = nothing
     products::Union{Nothing, BuildProducts} = nothing
     materialize_out::Union{Nothing, DiscreteMaterializer} = nothing
@@ -68,7 +69,7 @@ const _BUILD_KEYWORDS = (
     param_arrays = :param_arrays,
     const_array_boundaries = :const_array_boundaries,
     ic_t0 = :_ic_t0,
-    ic_data = :_ic_data,
+    ic_sample = :_ic_sample,
     caller_u0 = :_caller_u0,
     products = :products,
     materialize_out = :materialize_out,

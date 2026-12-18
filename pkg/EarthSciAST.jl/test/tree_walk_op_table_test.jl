@@ -186,15 +186,9 @@ end
             v = ESM._eval_node(node, Float64[], nothing, 0.0)
             @test v isa Float64
         end
-        # `-` is unary or binary: a third operand is refused, never folded.
+        # `-` is n-ary and folds from the left (esm-spec §4.2): 9 - 3 - 2 = 4.
         e3 = OpExpr("-", ESM.ASTExpr[NumExpr(9.0), NumExpr(3.0), NumExpr(2.0)])
-        let err = try
-                ESM._geo_compile(e3, _geo_test_ctx())
-            catch e
-                e
-            end
-            @test err isa ESM.TreeWalkError && err.code == "E_TREEWALK_ARITY"
-        end
+        @test ESM._eval_node(ESM._geo_compile(e3, _geo_test_ctx()), Float64[], nothing, 0.0) == 4.0
         # A setup-time indicator count (`:geo_count`) walks too, not only when
         # `_geo_kernel` emits the body: the walker reaches it when the emitter
         # declines a body or the count sits in a walked top-level filter.

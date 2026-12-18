@@ -303,6 +303,11 @@ const (
 	// where only ONE side is a state is not ambiguous: the state owns it.
 	CodeOperatorComposeAmbiguousBareName = "operator_compose_ambiguous_bare_name"
 
+	// CodeVariableMapTransformMissingFrom: a `variable_map` expression
+	// transform does not reference the entry's `from` variable, the data-flow
+	// edge the entry declares (esm-spec §10.4). Refused at flatten.
+	CodeVariableMapTransformMissingFrom = "variable_map_transform_missing_from"
+
 	// CodeOperatorComposeRequireMatchUnmatched: an `operator_compose` entry
 	// declared `require_match: true` and one of Systems[1]'s equations found no
 	// equation of Systems[0] to land on (esm-libraries-spec §4.7.1 step 5). A
@@ -371,6 +376,10 @@ const (
 	CodePrecisionChoiceConflict = "precision_choice_conflict"
 	// CodeKeyPrecisionUnspecified: a variable with unspecified precision is used as a key (§11.3.3 P8).
 	CodeKeyPrecisionUnspecified = "key_precision_unspecified"
+	// CodeKeyPrecisionInsufficient: a binary32 key whose build-time values
+	// binary32 cannot all represent (§11.3.3 P8). Go does not evaluate, so it
+	// never raises it.
+	CodeKeyPrecisionInsufficient = "key_precision_insufficient"
 	// CodeOperatorParamUnread: a definition parameter its body never names, a
 	// validation warning (esm-spec §9.6.1, §9.6.6).
 	CodeOperatorParamUnread = "operator_param_unread"
@@ -491,6 +500,23 @@ const (
 	// SHAPED variable's value, so with no shape there is nothing for the array
 	// to fill (tests/invalid/array_default_without_shape.esm).
 	ErrorArrayDefaultWithoutShape = "array_default_without_shape"
+	// ErrorInlineArrayShapeMismatch is inline array data — a shaped variable's
+	// `default`, or a test's `parameter_overrides` / `initial_conditions` value —
+	// whose nesting disagrees with the declared shape after metaparameter
+	// folding: a wrong extent, a wrong rank, or a ragged array (esm-spec §6.3,
+	// §6.6.2; tests/invalid/inline_array_shape_mismatch_*.esm).
+	ErrorInlineArrayShapeMismatch = "inline_array_shape_mismatch"
+	// ErrorAssertionCoordsInvalid is an assertion whose `coords` name a key that
+	// is not an index set of the target's shape, pin a position whose resolved
+	// index lies outside 1..size, or leave an axis of extent > 1 unpinned
+	// (esm-spec §6.6.5 convention 1; tests/invalid/assertion_coords_invalid_*.esm).
+	ErrorAssertionCoordsInvalid = "assertion_coords_invalid"
+	// ErrorDuplicateNodeID is two or more expression nodes in one document
+	// carrying the same `id` (esm-spec §4.7: `from_faq` resolves at document
+	// scope, so an id is unique per document; tests/invalid/duplicate_node_id.esm).
+	// validate() reports it at every such node; building a reference graph
+	// (ResolveReferences) refuses the document with it.
+	ErrorDuplicateNodeID = "duplicate_node_id"
 )
 
 // --- Diagnostic codes: structural validation, peers of the Error* block
@@ -621,6 +647,13 @@ const (
 	// data for. Go does not simulate, so nothing here raises it; the constant
 	// keeps the §9.6.6 vocabulary uniform.
 	CodeDataSourceUnbound = "data_source_unbound"
+	// CodeDataSourceReaderUnresolved: `providers_from_document` was to build a
+	// data source (one the caller named, or, when it named none, one a parameter
+	// reads) that declares no `metadata.esio_format` (esm-spec §8.1.1). Refused,
+	// never skipped: a skipped source leaves its consumers on their `default`.
+	// Go builds no providers, so nothing here raises it; the constant keeps the
+	// §9.6.6 vocabulary uniform.
+	CodeDataSourceReaderUnresolved = "data_source_reader_unresolved"
 	// CodeCompilerUnknown: `esm_problem`'s `compiler` option named a value
 	// outside the closed vocabulary of API_SPEC §5.8 (`interpreter`, `native`,
 	// `xla`, `mtk`, `sympy`).
@@ -754,6 +787,7 @@ var (
 	_ DiagnosticError = (*OperatorComposeNoMergeError)(nil)
 	_ DiagnosticError = (*OperatorComposeAmbiguousBareNameError)(nil)
 	_ DiagnosticError = (*OperatorComposeRequireMatchError)(nil)
+	_ DiagnosticError = (*variableMapTransformError)(nil)
 )
 
 // errorCodeAliases maps each diagnostic code esm 2.4.0 renamed to its new

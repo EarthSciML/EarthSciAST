@@ -26,9 +26,10 @@ impl<'m> TapeBuilder<'m> {
             && bx.shape.is_empty()
             && bx.tuple == 0
         {
-            if spec.join.is_some() || node.key.is_some() || node.distinct == Some(true) {
+            if spec.has_driving_join_gate() || node.key.is_some() || node.distinct == Some(true) {
                 bail_tape!("aggregate: a gated or keyed contraction inside a recurrence body");
             }
+            self.check_same_row_join_keys(spec.join.unwrap_or_default())?;
             return self.lower_cell_contraction(&spec, bx);
         }
         // A rank-0 aggregate nested in a box: the reference is the per-cell
@@ -90,9 +91,10 @@ impl<'m> TapeBuilder<'m> {
                 self.leave_fault_level(level);
                 return v;
             }
-            if spec.has_join_gate() || node.key.is_some() || node.distinct == Some(true) {
+            if spec.has_driving_join_gate() || node.key.is_some() || node.distinct == Some(true) {
                 bail_tape!("aggregate: a gated or keyed rank-0 output that reads its tuple list");
             }
+            self.check_same_row_join_keys(spec.join.unwrap_or_default())?;
             return self.lower_nested_scalar_in_tuples(node, spec, bx);
         }
         if nested_aggregate_capture(spec, bx.syms.iter().chain(bx.cnames.iter())).is_none() {
@@ -101,7 +103,7 @@ impl<'m> TapeBuilder<'m> {
             self.leave_fault_level(level);
             return v;
         }
-        if spec.has_join_gate() || node.key.is_some() || node.distinct == Some(true) {
+        if spec.has_driving_join_gate() || node.key.is_some() || node.distinct == Some(true) {
             bail_tape!("aggregate: a gated or keyed rank-0 output that reads its enclosing box");
         }
         if !bx.cnames.is_empty() {
@@ -119,6 +121,7 @@ impl<'m> TapeBuilder<'m> {
         if read.len() < bx.syms.len() {
             return self.lower_nested_scalar_reduction_on(node, spec, bx, &read);
         }
+        self.check_same_row_join_keys(spec.join.unwrap_or_default())?;
         if let Some(v) = self.try_lower_indicator_count(spec, bx, true, None) {
             return Ok(v);
         }

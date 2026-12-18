@@ -65,6 +65,16 @@ def test_pushdown_rewrite_matches_golden(fixture):
     doc = json.loads(input_path.read_text())
     pristine = copy.deepcopy(doc)
     mn = fixture.get("model_name")
+    if "error" in fixture:
+        # A refusal fixture: the rewrite raises under the manifest's code and
+        # names the offending array (CONFORMANCE_SPEC §5.5.7).
+        with pytest.raises(Exception) as exc:
+            desugar_pushdown(doc, model_name=mn)
+        code = getattr(exc.value, "code", None)
+        assert code == fixture["error"] or fixture["error"] in str(exc.value), str(exc.value)
+        assert fixture["names"] in str(exc.value), str(exc.value)
+        assert not _deep_eq(doc, pristine)
+        return
     # A fixture either carries a rewrite `golden` (the pattern fires) or declares
     # `fires: false` and pins the residual `diagnostics` instead.
     fires = fixture.get("fires", True) is not False

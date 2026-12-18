@@ -104,6 +104,8 @@ mod tests;
 #[cfg(test)]
 mod tuple_tests;
 #[cfg(all(test, feature = "xla"))]
+mod xla_atan_tests;
+#[cfg(all(test, feature = "xla"))]
 mod xla_sweep_tests;
 #[cfg(all(test, feature = "xla"))]
 mod xla_template_tests;

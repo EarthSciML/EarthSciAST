@@ -204,15 +204,16 @@ impl Definition {
     /// where its callees resolve. Computed once.
     pub fn reads(&self, registry: &OperatorRegistry) -> &DefinitionReads {
         self.reads.get_or_init(|| {
-            let mut out = DefinitionReads {
+            let reads = DefinitionReads {
                 binders: self.body_binders().iter().cloned().collect(),
                 ..Default::default()
             };
+            let mut out = (reads, ParamBinders::new());
             if let Some(body) = &self.body {
                 let params: HashSet<&str> = self.params.iter().map(String::as_str).collect();
-                body_reads(body, &params, registry, &mut Vec::new(), &mut out);
+                body_reads(body, &params, registry, None, &mut Vec::new(), &mut out);
             }
-            out
+            out.0
         })
     }
 
@@ -428,20 +429,31 @@ fn fixed_units_json(raw: &Value) -> Option<Value> {
     Some(serde_json::json!({"op": op, "args": [first, ax]}))
 }
 
+/// The loop symbols in scope at every read of each instance parameter.
+pub(crate) type ParamBinders = HashMap<String, BTreeSet<String>>;
+
 /// Walk a body for [`DefinitionReads`]. `bound` holds the loop symbols in
 /// scope (the body's own, and those of the bodies a binding is read in).
 fn body_reads(
     e: &Expr,
     params: &HashSet<&str>,
     registry: &OperatorRegistry,
+    instances: Option<&Instances>,
     bound: &mut Vec<String>,
-    out: &mut DefinitionReads,
+    result: &mut (DefinitionReads, ParamBinders),
 ) {
+    let (out, param_binders) = result;
     let node = match e {
         Expr::Variable(n) => {
             if !bound.iter().any(|b| b == n) {
                 if params.contains(n.as_str()) {
                     out.params.insert(n.clone());
+                    if instances.is_some() {
+                        param_binders
+                            .entry(n.clone())
+                            .and_modify(|captured| captured.retain(|b| bound.contains(b)))
+                            .or_insert_with(|| bound.iter().cloned().collect());
+                    }
                 } else if !n.starts_with('\0') {
                     out.free.insert(n.clone());
                 }
@@ -472,7 +484,14 @@ fn body_reads(
     if let Some(r) = reference_node(node) {
         match registry.resolve(&r) {
             Some(callee) => {
-                let cr = callee.reads(registry);
+                let instance = instances.and_then(|ops| ops.instance_of_node(node).ok());
+                let (cr, captures) = match (instance.as_deref(), instances) {
+                    (Some(instance), Some(ops)) => {
+                        let (reads, captures) = instance.reads_with_captures(ops);
+                        (reads, Some(captures))
+                    }
+                    _ => (callee.reads(registry), None),
+                };
                 for n in &cr.free {
                     if !bound.iter().any(|b| b == n) {
                         out.free.insert(n.clone());
@@ -501,26 +520,30 @@ fn body_reads(
                     }
                 }
                 let depth = bound.len();
-                bound.extend(cr.binders.iter().cloned());
                 let mut keys: Vec<&String> = r.bindings.keys().collect();
                 keys.sort();
                 for k in keys.into_iter().filter(|k| cr.params.contains(*k)) {
-                    body_reads(&r.bindings[k], params, registry, bound, out);
+                    // A loop in a sibling expression cannot capture this binding.
+                    let captured = captures
+                        .and_then(|by_param| by_param.get(k))
+                        .unwrap_or(&cr.binders);
+                    bound.extend(captured.iter().cloned());
+                    body_reads(&r.bindings[k], params, registry, instances, bound, result);
+                    bound.truncate(depth);
                 }
-                bound.truncate(depth);
             }
             // An unresolved reference (the load's checks report it): every
             // binding counts as read.
             None => r
                 .bindings
                 .values()
-                .for_each(|b| body_reads(b, params, registry, bound, out)),
+                .for_each(|b| body_reads(b, params, registry, instances, bound, result)),
         }
         return;
     }
     let depth = bound.len();
     node.for_each_binder(Binders::SCOPE, |n| bound.push(n.to_string()));
-    node.for_each_child(&mut |c| body_reads(c, params, registry, bound, out));
+    node.for_each_child(&mut |c| body_reads(c, params, registry, instances, bound, result));
     bound.truncate(depth);
 }
 
@@ -1236,9 +1259,42 @@ pub struct CallInstance {
     /// The instance parameters, in declared order.
     pub instance_params: Vec<String>,
     binders: OnceLock<HashSet<String>>,
+    reads: OnceLock<(DefinitionReads, ParamBinders)>,
 }
 
 impl CallInstance {
+    /// Reads after specialization and build passes. Join columns appear as
+    /// indexed reads here, and a positional join that lowered away reads nothing.
+    pub(crate) fn reads(&self, ops: &Instances) -> &DefinitionReads {
+        &self.reads_with_captures(ops).0
+    }
+
+    pub(crate) fn reads_with_captures(&self, ops: &Instances) -> &(DefinitionReads, ParamBinders) {
+        self.reads.get_or_init(|| {
+            let params = self
+                .definition
+                .params
+                .iter()
+                .filter(|p| !self.instance_params.contains(p))
+                .map(String::as_str)
+                .collect();
+            let reads = DefinitionReads {
+                binders: self.binders().iter().cloned().collect(),
+                ..Default::default()
+            };
+            let mut out = (reads, ParamBinders::new());
+            body_reads(
+                &self.body,
+                &params,
+                ops.registry(),
+                Some(ops),
+                &mut Vec::new(),
+                &mut out,
+            );
+            out
+        })
+    }
+
     /// Whether `name` is a parameter of the definition this instantiates.
     pub fn is_param(&self, name: &str) -> bool {
         self.definition.params.iter().any(|p| p == name)
@@ -1438,6 +1494,7 @@ impl Instances {
                 body,
                 instance_params: Vec::new(),
                 binders: OnceLock::new(),
+                reads: OnceLock::new(),
             });
             by_key.insert((name, Vec::new()), inst);
         }
@@ -1494,6 +1551,7 @@ impl Instances {
             body,
             instance_params: ips.to_vec(),
             binders: OnceLock::new(),
+            reads: OnceLock::new(),
         });
         if let Ok(mut m) = self.by_key.lock() {
             m.insert(k, Arc::clone(&inst));

@@ -10,41 +10,8 @@ using JSON3
 using EarthSciAST
 import OrdinaryDiffEqTsit5
 
-include("testutils.jl")  # conformance_manifest
+include("testutils.jl")  # check_inline_outcomes
 
 @testset "value_invention_materialize conformance" begin
-    dir, manifest = conformance_manifest("value_invention_materialize"; bindings = ("julia",))
-    @test Set(String(c.outcome) for fx in manifest.fixtures for c in fx.cases) ==
-        Set(["value", "refused"])
-
-    for fx in manifest.fixtures
-        @testset "$(fx.id)" begin
-            results = run_inline_tests(
-                joinpath(dir, String(fx.path));
-                model_name = String(fx.model),
-                alg = OrdinaryDiffEqTsit5.Tsit5()
-            )
-            @test length(results) == length(fx.cases)
-            for case in fx.cases
-                idx = findfirst(
-                    r -> r.test_id == String(fx.test_id) &&
-                        r.assertion_idx == case.assertion_idx, results
-                )
-                @test idx !== nothing
-                idx === nothing && continue
-                r = results[idx]
-                @test r.variable == String(case.variable)
-                if case.outcome == "value"
-                    r.passed || @info "$(fx.id) did not pass" r.message
-                    @test r.passed
-                    @test r.actual !== nothing && isapprox(r.actual, case.expected; rtol = 1.0e-12)
-                else
-                    @test !r.passed
-                    @test r.actual === nothing
-                    @test occursin(String(case.code), r.message)
-                    haskey(case, :names) && @test occursin(String(case.names), r.message)
-                end
-            end
-        end
-    end
+    check_inline_outcomes("value_invention_materialize", OrdinaryDiffEqTsit5.Tsit5())
 end

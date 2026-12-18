@@ -307,8 +307,12 @@ function _vi_eval(node, ctx::_ViCtx, bindings::AbstractDict)
         elseif op == "+"
             return sum(Float64(_vi_num(a, ctx, bindings)) for a in args)
         elseif op == "-"
-            return length(args) == 1 ? -Float64(_vi_num(args[1], ctx, bindings)) :
-                Float64(_vi_num(args[1], ctx, bindings)) - Float64(_vi_num(args[2], ctx, bindings))
+            acc = Float64(_vi_num(args[1], ctx, bindings))
+            length(args) == 1 && return -acc
+            for a in @view args[2:end]
+                acc -= Float64(_vi_num(a, ctx, bindings))
+            end
+            return acc
         elseif _is_comparison_op(op)
             a = Float64(_vi_num(args[1], ctx, bindings))
             b = Float64(_vi_num(args[2], ctx, bindings))
@@ -1136,7 +1140,9 @@ function _vic_expr(n::_ViC, srcs::Vector{Any}, ix::IdDict{Any, Int})
         return e
     elseif op === :not
         return :(!_vi_truthy($(em(a[1]))))
-    elseif op === :min || op === :max || op === :* || op === :+
+    elseif op === :- && length(a) == 1
+        return :(-$(f64(a[1])))
+    elseif op === :min || op === :max || op === :* || op === :+ || op === :-
         acc = f64(a[1])
         for j in 2:length(a)
             acc = Expr(:call, op, acc, f64(a[j]))
@@ -1146,8 +1152,6 @@ function _vic_expr(n::_ViC, srcs::Vector{Any}, ix::IdDict{Any, Int})
         return :(_vi_round($op, $(f64(a[1]))))
     elseif op === :/
         return :($(f64(a[1])) / $(f64(a[2])))
-    elseif op === :-
-        return length(a) == 1 ? :(-$(f64(a[1]))) : :($(f64(a[1])) - $(f64(a[2])))
     end
     return Expr(:call, op, f64(a[1]), f64(a[2]))
 end

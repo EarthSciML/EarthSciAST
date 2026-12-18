@@ -524,6 +524,31 @@ fn ab_nary_fold_order() {
     ab_check(doc, -2.0, 2.0);
 }
 
+/// An n-ary `-` is the left fold of subtraction (esm-spec §4.2): the tape's
+/// chained `Bin` must reach the oracle's bits, with array and scalar operands
+/// mixed and a subtrahend whose order the bits depend on.
+#[test]
+fn ab_nary_minus_fold_order() {
+    let n = 6;
+    let doc = json!({
+        "esm": "2.0.0",
+        "metadata": {"name": "tape_minus_fold_order"},
+        "models": {"M": {
+            "variables": {"u": {"type": "unknown", "shape": ["i"]}},
+            "equations": [
+                d_eq("u", n, json!({"op": "-", "args": [
+                    0.1,
+                    ix("u", vec![json!("i")]),
+                    0.2,
+                    {"op": "*", "args": [0.3, ix("u", vec![json!("i")])]},
+                    0.7
+                ]}))
+            ]
+        }}
+    });
+    ab_check(doc, -2.0, 2.0);
+}
+
 /// Sub-block dy scatter: `D(u[i+1]) = u[i]` writes a shifted sub-block of the
 /// variable's flat dy block (`subblock_dest` with shift 1).
 #[test]

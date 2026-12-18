@@ -263,6 +263,10 @@ pub(crate) fn validate_scoped(esm_file: &EsmFile, scope: ValidationScope) -> Val
 
         // Check for circular dependencies between models
         if scope == ValidationScope::Full {
+            // esm-spec §4.7: an expression-node `id` is unique per document.
+            structural_errors.extend(crate::reference_resolution::duplicate_node_id_errors(
+                esm_file,
+            ));
             crate::structural::check_circular_dependencies_in_models(
                 esm_file,
                 models,

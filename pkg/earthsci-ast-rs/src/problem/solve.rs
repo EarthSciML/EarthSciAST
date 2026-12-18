@@ -279,8 +279,13 @@ pub fn initial_state_with_snapshot(
     #[cfg(not(target_arch = "wasm32"))]
     let (discrete_forcing, at_t0) = match &prob.refresh {
         Some(exec) if !prob.discrete_forcing.is_empty() => {
+            // Only the initializers the initialization plan evaluates read
+            // the providers. A plan that does not build is the initial
+            // state's own error, reported by it below.
             let read: std::collections::HashSet<String> = compiled
-                .ic_forcing_reads(snapshot)
+                .check_initialization(&prob.u0)
+                .map(|plan| compiled.ic_forcing_reads(Some(&plan), snapshot))
+                .unwrap_or_default()
                 .into_iter()
                 .filter(|n| prob.discrete_forcing.contains(n))
                 .collect();

@@ -28,6 +28,7 @@ import {
   splitScopedRef,
 } from './expr-utils.js'
 import { isExpressionLike } from '../traverse.js'
+import { unboundNames } from '../expression.js'
 import { collectRoleSegments, expandCouplingImports } from '../coupling-imports.js'
 import { derivativeTarget } from '../classification.js'
 import { observedDefinitionReads } from './observed-checks.js'
@@ -865,9 +866,11 @@ export function validateDataSourceExpressions(esmFile: EsmFile): StructuralError
  *
  * In COUPLING context every reference is FULLY QUALIFIED (spec §4.6): a coupling
  * entry sits outside any component, so there is no local scope for a bare name to
- * mean anything in. A bare name is therefore unresolvable, and a dotted name that
- * names nothing is too — both are `unresolved_scoped_ref` (the same code
- * `bare_reference_errors.esm` already pins for bare refs in coupling).
+ * mean anything in. A dotted name that names nothing is `unresolved_scoped_ref`
+ * (the same code `bare_reference_errors.esm` pins for bare refs in coupling), and
+ * so is a bare name in a connector equation. A transform follows esm-spec §10.4:
+ * the independent variable is exempt (it is never namespaced), and any other bare
+ * name is `undefined_variable` at the transform, the code flatten refuses it with.
  *
  * Neither position was reference-checked: an Expression transform and a connector
  * equation could name any variable at all, in any system, and nothing looked.
@@ -877,11 +880,28 @@ export function validateCouplingExpressions(esmFile: EsmFile): StructuralError[]
   // A standalone library's expression prefixes are checked as roles.
   if (!esmFile.coupling || esmFile.coupling_roles) return errors
 
-  const check = (expr: unknown, path: string, context: string): void => {
+  const independent = esmFile.domain?.independent_variable ?? 't'
+  const check = (expr: unknown, path: string, context: string, transform = false): void => {
     if (!isExpressionLike(expr)) return
-    const bound = collectIndexSymbols(expr as Expression)
-    for (const ref of extractVariableReferences(expr as Expression)) {
-      if (bound.has(ref)) continue
+    const bound = transform ? undefined : collectIndexSymbols(expr as Expression)
+    const refs = transform
+      ? unboundNames(expr as Expression)
+      : extractVariableReferences(expr as Expression)
+    for (const ref of refs) {
+      if (bound?.has(ref)) continue
+      if (transform && !ref.includes('.')) {
+        if (ref === independent) continue
+        errors.push({
+          path,
+          code: ERROR_CODES.UNDEFINED_VARIABLE,
+          message:
+            `Variable "${ref}" referenced in ${context} is not fully scoped (\`System.var\`), ` +
+            `not a loop symbol the transform binds, and not the independent variable ` +
+            `'${independent}' (esm-spec §10.4)`,
+          details: { variable: ref },
+        })
+        continue
+      }
       // Fully-qualified or not, it must RESOLVE. A bare name never can.
       if (!resolveScopedReference(ref, esmFile)) {
         errors.push({
@@ -901,7 +921,7 @@ export function validateCouplingExpressions(esmFile: EsmFile): StructuralError[]
     // Expression; only the Expression form carries references.
     const transform = (coupling as { transform?: unknown }).transform
     if (typeof transform !== 'string') {
-      check(transform, `${base}/transform`, 'variable_map Expression transform')
+      check(transform, `${base}/transform`, 'variable_map Expression transform', true)
     }
 
     // A `couple` connector's equations each carry an optional Expression.

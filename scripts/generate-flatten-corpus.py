@@ -130,6 +130,12 @@ CASES: list[tuple[str, str, str]] = [
     # --- multi-component coupled --------------------------------------------
     ("coupled", "full_coupled", "valid/full_coupled.esm"),
     ("coupled", "variable_map_named_targets", "valid/variable_map_named_targets.esm"),
+    # A transform reading the independent variable bare (esm-spec §10.4).
+    (
+        "coupled",
+        "coupling_transform_time_dependent",
+        "valid/coupling_transform_time_dependent.esm",
+    ),
     (
         "coupled",
         "complete_coupling_types",
@@ -508,8 +514,9 @@ CASES: list[tuple[str, str, str]] = [
 #
 # Documents deliberately NOT in the corpus, with the reason. Each is checked to
 # actually raise, so a refusal cannot quietly become stale when the behavior
-# changes. `error` is the oracle's exception CLASS NAME; the `reason` is prose
-# and is not asserted by a consuming binding.
+# changes. `error` is the oracle's exception CLASS NAME; an optional `code` is
+# the diagnostic code every binding MUST refuse with; the `reason` is prose and
+# is not asserted by a consuming binding.
 
 # --- a hazard for whoever adds the next translate fixture ----------------------
 # `metadata.coupling_rules` is compared VERBATIM across bindings, and the
@@ -633,6 +640,16 @@ REFUSALS: list[dict[str, str]] = [
             "reads NaN at run time rather than raising. Same placement rule as "
             "`couple_multiplicative_no_tendency`: schema-valid and structurally valid, refused at "
             "FLATTEN, so it lives in tests/coupling/ and not tests/invalid/."
+        ),
+    },
+    {
+        "fixture": "coupling/variable_map_transform_missing_from.esm",
+        "error": "VariableMapTransformError",
+        "code": "variable_map_transform_missing_from",
+        "reason": (
+            "the expression transform onto `Sink.F_in` is `2 * Sink.scale` and never reads the "
+            "entry's `from`, `Src.F`. esm-spec \u00a710.4: the transform MUST reference `from`, the "
+            "data-flow edge the entry declares. Refused at FLATTEN, so it lives in tests/coupling/."
         ),
     },
     {
@@ -980,6 +997,11 @@ def main() -> int:
                 raise SystemExit(
                     f"{entry['fixture']}: expected {entry['error']}, got {actual}"
                 ) from exc
+            if "code" in entry and getattr(exc, "code", None) != entry["code"]:
+                raise SystemExit(
+                    f"{entry['fixture']}: expected code {entry['code']}, got "
+                    f"{getattr(exc, 'code', None)}"
+                ) from exc
         else:
             raise SystemExit(f"{entry['fixture']}: expected the oracle to refuse it")
 
@@ -1021,7 +1043,8 @@ def main() -> int:
             "affect side, a bound or default that is an expression, a field initial "
             "condition) is as `canonicalize_document` writes it (API_SPEC §5.4) and compares as "
             "a JSON value with every number in its canonical kind (§5.5.3.1). "
-            "Entries in `refusals` must be rejected, with the named error type."
+            "Entries in `refusals` must be rejected, with the named error type and, "
+            "where an entry names a `code`, with that diagnostic code."
         ),
         "oracle": "earthsci_ast.flatten (pkg/earthsci-ast-py)",
         "spec": "esm-libraries-spec §4.7.5 step 4; esm-spec §6.3.1",

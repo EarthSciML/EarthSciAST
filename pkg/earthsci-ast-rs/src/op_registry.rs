@@ -37,9 +37,7 @@ use crate::types::{Expr, ExpressionNode};
 pub enum Arity {
     /// Exactly `n` arguments (`atan2` → 2, `ifelse` → 3, `const` → 0).
     Exact(usize),
-    /// Between `lo` and `hi` inclusive (`-` → 1 or 2: negation or subtraction).
-    Between(usize, usize),
-    /// At least `n` (`+`/`*` are n-ary; `min`/`max` are n-ary with `n >= 2`).
+    /// At least `n` (`+`/`-`/`*` are n-ary; `min`/`max` are n-ary with `n >= 2`).
     AtLeast(usize),
     /// Any arity, including zero. Used by the ops whose operands do not live in
     /// `args` at all (`faq`/`makearray` carry them in `expr`/`values`).
@@ -52,7 +50,6 @@ impl Arity {
     pub fn admits(self, n: usize) -> bool {
         match self {
             Self::Exact(k) => n == k,
-            Self::Between(lo, hi) => n >= lo && n <= hi,
             Self::AtLeast(k) => n >= k,
             Self::Any => true,
         }
@@ -63,7 +60,6 @@ impl Arity {
     pub fn describe(self) -> String {
         match self {
             Self::Exact(k) => format!("exactly {k}"),
-            Self::Between(lo, hi) => format!("{lo} or {hi}"),
             Self::AtLeast(k) => format!("at least {k}"),
             Self::Any => "any number of".to_string(),
         }
@@ -294,7 +290,8 @@ named_ops! {
     /// comparison; [`CoreOp`] adds those two families.
     pub enum OtherOp {
         Add = "+",
-        /// Unary negation or binary subtraction.
+        /// Unary negation, or the left fold of subtraction over two or more
+        /// operands.
         Sub = "-",
         Mul = "*",
         Div = "/",
@@ -439,16 +436,16 @@ impl CoreOp {
     /// `fn: "neg"` to `-`); `pow` never was a `broadcast` `fn`.
     #[must_use]
     pub const fn info(self) -> OpInfo {
-        use Arity::{Any, AtLeast, Between, Exact};
+        use Arity::{Any, AtLeast, Exact};
         use OtherOp as O;
         match self {
             Self::Unary(_) => row(Exact(1), true),
             Self::Compare(_) => row(Exact(2), true),
             Self::Other(o) => match o {
-                // `+`/`*` are n-ary; `-` is unary OR binary; `/` and `^` are
-                // strictly binary.
-                O::Add | O::Mul => row(AtLeast(1), true),
-                O::Sub => row(Between(1, 2), true),
+                // `+`, `*` and `-` are n-ary (a one-operand `-` is negation,
+                // more fold left, esm-spec §4.2); `/` and `^` are strictly
+                // binary.
+                O::Add | O::Mul | O::Sub => row(AtLeast(1), true),
                 O::Div | O::Pow => row(Exact(2), true),
                 // The deprecated spellings stay in the core so an AST built in
                 // code still evaluates, by the same kernels as their
@@ -810,7 +807,7 @@ mod tests {
         assert_eq!(arity_of("max"), Some(Arity::AtLeast(2)));
         assert_eq!(arity_of("/"), Some(Arity::Exact(2)));
         assert_eq!(arity_of("^"), Some(Arity::Exact(2)));
-        assert_eq!(arity_of("-"), Some(Arity::Between(1, 2)));
+        assert_eq!(arity_of("-"), Some(Arity::AtLeast(1)));
         assert_eq!(arity_of("+"), Some(Arity::AtLeast(1)));
         assert_eq!(arity_of("ifelse"), Some(Arity::Exact(3)));
         assert_eq!(arity_of("const"), Some(Arity::Exact(0)));
@@ -842,7 +839,6 @@ mod tests {
     #[test]
     fn the_divergent_arities_are_all_rejected() {
         for j in [
-            serde_json::json!({"op": "-", "args": [3.0, 1.0, 1.0]}),
             serde_json::json!({"op": "/", "args": [8.0, 2.0, 2.0]}),
             serde_json::json!({"op": "^", "args": [2.0, 3.0, 4.0]}),
             serde_json::json!({"op": "min", "args": [5.0]}),
@@ -863,6 +859,7 @@ mod tests {
             serde_json::json!({"op": "+", "args": ["a", "b", "c"]}),
             serde_json::json!({"op": "-", "args": ["a"]}),
             serde_json::json!({"op": "-", "args": ["a", "b"]}),
+            serde_json::json!({"op": "-", "args": [3.0, 1.0, 1.0]}),
             serde_json::json!({"op": "min", "args": ["a", "b", "c"]}),
             serde_json::json!({"op": "atan2", "args": ["a", "b"]}),
             serde_json::json!({"op": "ifelse", "args": ["c", "a", "b"]}),
@@ -1173,10 +1170,10 @@ mod tests {
         // one-operand broadcast of them stays legal.
         legal("+", 1).expect("`+` is n-ary from 1");
         legal("*", 3).expect("`*` is n-ary");
-        // `-` is unary OR binary: negation or subtraction, exactly as bare.
+        // `-` is negation on one operand and a left fold on more, as bare.
         legal("-", 1).expect("unary `-` is negation");
         legal("-", 2).expect("binary `-` is subtraction");
-        assert!(matches!(legal("-", 3), Err(OpError::Arity { got: 3, .. })));
+        legal("-", 3).expect("n-ary `-` is a left fold");
         // Strictly binary.
         assert!(matches!(legal("/", 1), Err(OpError::Arity { ref op, got: 1, .. }) if op == "/"));
         assert!(matches!(

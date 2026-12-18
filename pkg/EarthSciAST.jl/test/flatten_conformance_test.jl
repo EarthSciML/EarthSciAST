@@ -268,6 +268,8 @@ const _FC_REFUSAL_TYPES = Dict{String, Type}(
     "CoupleMultiplicativeNoTendencyError" => EarthSciAST.CoupleMultiplicativeNoTendencyError,
     # Python's flatten raises a bare ValueError for a document with no component.
     "ValueError" => EarthSciAST.FlattenRefusal,
+    # A §10.4 transform rule; the entry's `code` says which one.
+    "VariableMapTransformError" => EarthSciAST.FlattenRefusal,
 )
 
 _fc_skips(id) = get(_FC_DIVERGENCES, id, String[])
@@ -1335,5 +1337,16 @@ end
         isfile(path) || continue
         T = get(_FC_REFUSAL_TYPES, String(entry.error), Exception)
         @test_throws T flatten(load_path(path))
+        # An entry that names a `code` pins the diagnostic code as well.
+        if haskey(entry, :code)
+            err = try
+                flatten(load_path(path))
+                nothing
+            catch e
+                e
+            end
+            @test err isa EarthSciAST.FlattenError &&
+                EarthSciAST.error_code(err) == String(entry.code)
+        end
     end
 end

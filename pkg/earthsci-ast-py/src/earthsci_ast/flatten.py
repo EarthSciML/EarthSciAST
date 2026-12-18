@@ -30,7 +30,11 @@ from .classification import (
     observed_unknowns,
     ode_states,
 )
-from .error_handling import CONFLICTING_DERIVATIVE
+from .error_handling import (
+    CONFLICTING_DERIVATIVE,
+    VARIABLE_MAP_TRANSFORM_MISSING_FROM,
+    ErrorCode,
+)
 from .errors import EarthSciAstError
 from .esm_types import (
     ARRAY_OPS,
@@ -55,7 +59,7 @@ from .esm_types import (
     VariableMapCoupling,
     is_aggregate_op,
 )
-from .expr_walk import any_child, iter_children, map_children, walk
+from .expr_walk import any_child, iter_children, iter_free_names, map_children, walk
 
 # ``_expand_range`` moved to the dependency-free leaf :mod:`.index_ranges` (so
 # :mod:`.numpy_interpreter` can import it at module load instead of via three
@@ -214,6 +218,25 @@ class VariableMapShapeConflictError(FlattenError):
 
     Same export policy as :class:`VariableMapUnresolvedEndpointError`.
     """
+
+
+class VariableMapTransformError(FlattenError):
+    """A ``variable_map`` expression transform breaks an esm-spec §10.4 rule.
+
+    ``code`` is ``variable_map_transform_missing_from`` (the transform does not
+    reference the entry's ``from`` variable) or ``undefined_variable`` (it reads
+    a bare name that is neither a loop symbol it binds nor the independent
+    variable, where every other name MUST be fully scoped). ``pointer`` is the
+    transform's: ``/coupling/<i>/transform``, ``i`` the entry's position in the
+    expanded coupling sequence.
+
+    Same export policy as :class:`VariableMapUnresolvedEndpointError`.
+    """
+
+    def __init__(self, pointer: str, message: str, code: str) -> None:
+        super().__init__(f"[{code}] {pointer}: {message}")
+        self.code = code
+        self.pointer = pointer
 
 
 class RecordAxisError(FlattenError):
@@ -2579,6 +2602,7 @@ def _apply_variable_map(
     index: int,
     shapeless: frozenset[str],
     replaced: dict[str, tuple[str, Expr]],
+    independent_variable: str,
 ) -> None:
     """Substitute the target parameter with the source variable.
 
@@ -2590,7 +2614,7 @@ def _apply_variable_map(
     if not entry.from_var or not entry.to_var:
         return
     if isinstance(entry.transform, ExprNode):
-        _apply_variable_map_expression(components, entry, index)
+        _apply_variable_map_expression(components, entry, index, independent_variable)
         return
     factor = entry.factor if entry.factor is not None else 1.0
     if entry.from_var == entry.to_var and factor == 1.0:
@@ -2771,7 +2795,8 @@ def _expr_references_var(expr: Expr, name: str) -> bool:
 def _apply_variable_map_expression(
     components: OrderedDict[str, _ComponentSystem],
     entry: VariableMapCoupling,
-    index: int = 0,
+    index: int,
+    independent_variable: str,
 ) -> None:
     """Resolve a ``variable_map`` whose ``transform`` is an Expression
     (in-progress-0.8.0 widening, esm-spec §10.4/§10.5).
@@ -2791,12 +2816,25 @@ def _apply_variable_map_expression(
     ``{"coupling": index}``, ``index`` being the entry's position in the
     expanded coupling sequence.
     """
+    pointer = f"/coupling/{index}/transform"
     if not _expr_references_var(entry.transform, entry.from_var):
-        raise FlattenError(
+        raise VariableMapTransformError(
+            pointer,
             f"variable_map expression transform mapping '{entry.from_var}' -> "
             f"'{entry.to_var}' does not reference its source variable "
-            f"'{entry.from_var}'"
+            f"'{entry.from_var}' (esm-spec §10.4)",
+            VARIABLE_MAP_TRANSFORM_MISSING_FROM,
         )
+    for name in iter_free_names(entry.transform):
+        if "." not in name and name != independent_variable:
+            raise VariableMapTransformError(
+                pointer,
+                f"variable_map expression transform mapping '{entry.from_var}' -> "
+                f"'{entry.to_var}' reads '{name}', which is not fully scoped "
+                f"(`System.var`), not a loop symbol the transform binds, and not "
+                f"the independent variable '{independent_variable}' (esm-spec §10.4)",
+                ErrorCode.UNDEFINED_VARIABLE.value,
+            )
 
     # Same removal/promotion mechanics as param_to_var: pop the target
     # parameter wherever it is declared; the (first) owning component receives
@@ -2988,9 +3026,10 @@ def _apply_couplings(
 
     shapeless = _data_fed_without_shape(esm_file)
     replaced: dict[str, tuple[str, Expr]] = {}
+    independent = (esm_file.domain.independent_variable if esm_file.domain else None) or "t"
     for index, vm in var_map_entries:
         resolved = _retarget_pending_entry(vm, merged_renames)
-        _apply_variable_map(components, resolved, index, shapeless, replaced)
+        _apply_variable_map(components, resolved, index, shapeless, replaced, independent)
 
 
 def _same_expression_key(expr: Expr) -> str:
@@ -3962,10 +4001,17 @@ def _deriv(
         if len(args) == 1:
             da = d(args[0])
             return None if da is None else _negate(da)
-        if len(args) == 2:
-            da, db = d(args[0]), d(args[1])
-            return None if da is None or db is None else _difference(da, db)
-        return None
+        if not args:
+            return None
+        # Two or more operands: the derivative of the left fold is the fold of
+        # the derivatives (esm-spec §4.2).
+        acc = d(args[0])
+        for b in args[1:]:
+            db = d(b)
+            if acc is None or db is None:
+                return None
+            acc = _difference(acc, db)
+        return acc
     if op == "neg" and len(args) == 1:
         da = d(args[0])
         return None if da is None else _negate(da)

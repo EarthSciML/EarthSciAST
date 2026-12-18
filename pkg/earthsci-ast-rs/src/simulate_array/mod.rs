@@ -100,10 +100,10 @@ pub(crate) use compile::check_free_variables;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use compile::inline_parameter_arrays;
 pub(crate) use compile::model_tree_any;
-pub(crate) use compile::resolve_declared_shape;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use compile::{MemberFactorColumn, member_factor_columns, run_value_invention_in_scope};
 pub(crate) use compile::{data_feed_source, is_data_fed_unshaped};
+pub(crate) use compile::{inline_shape_mismatch_text, resolve_declared_shape};
 pub(crate) use shape_table::{BuiltVariables, ShapeTable};
 // The build pipeline normalizes what it builds through the same front half
 // as the compile path.
@@ -794,6 +794,13 @@ pub struct ArrayCompiled {
     observed_rules: Vec<AlgebraicRule>,
     /// Per-state RHS rules.
     rhs_rules: Vec<RhsRule>,
+    /// The data key columns of same-row joins on derivative FAQ nodes split
+    /// into loop rules, each named once. The loop applies the equality as a
+    /// filter; construction validates these columns' values.
+    rhs_same_row_key_columns: Vec<String>,
+    /// Unrounded scalar defaults of lowered broadcasts, for join-key validation.
+    /// Empty broadcasts have no value to check.
+    broadcast_defaults: HashMap<String, Option<f64>>,
     /// Number of flat state slots.
     n_states: usize,
     /// External refreshable forcing-array channel (PR-1, ess-14f.7): the live

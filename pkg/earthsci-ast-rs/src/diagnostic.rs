@@ -444,6 +444,16 @@ diagnostic_code_registry! {
     PRECISION_CHOICE_CONFLICT = "precision_choice_conflict";
     /// A variable without declared precision is used as a key (§11.3.3 P8).
     KEY_PRECISION_UNSPECIFIED = "key_precision_unspecified";
+    /// A binary32 key whose build-time values binary32 cannot all represent
+    /// (§11.3.3 P8): refused at build, naming the variable and the value.
+    KEY_PRECISION_INSUFFICIENT = "key_precision_insufficient";
+    /// A declared data column used as a `join.on` key holds a value that is not
+    /// a finite integer (CONFORMANCE_SPEC §5.5.8): refused at build.
+    FLOAT_JOIN_KEY = "float_join_key";
+    /// The projection-pushdown desugar met a cell-axis array read at a computed
+    /// cell position, which the compact derived axis cannot re-point
+    /// (CONFORMANCE_SPEC §5.5.7).
+    PUSHDOWN_COMPUTED_CELL_POSITION = "pushdown_computed_cell_position";
     /// A definition's parameter its body never names (esm-spec §9.6.1): a
     /// validation warning, never an error.
     OPERATOR_PARAM_UNREAD = "operator_param_unread";
@@ -508,6 +518,11 @@ diagnostic_code_registry! {
     /// resolves perfectly well and that nothing supplied data for
     /// (CONFORMANCE_SPEC §5.46).
     DATA_SOURCE_UNBOUND = "data_source_unbound";
+    /// `providers_from_document` was to build a data source (one the caller
+    /// named in `loaders` or, when it named none, one a parameter reads) that
+    /// declares no `metadata.esio_format` (esm-spec §8.1.1). Refused, never
+    /// skipped: a skipped source leaves its consumers on their `default`.
+    DATA_SOURCE_READER_UNRESOLVED = "data_source_reader_unresolved";
     /// A `data_sources[*].source.url_template` (or `mirrors` entry) that
     /// cannot be resolved to a URL at load time (esm-spec §8.2.1): an
     /// unexpanded `${VAR}` — §8.2 does not expand environment variables
@@ -656,6 +671,18 @@ diagnostic_code_registry! {
     ASSERTION_RANK_MISMATCH = "assertion_rank_mismatch" => AssertionRankMismatch;
     /// Array data on an inline-test override of a scalar variable (esm-spec §6.6.2).
     ARRAY_OVERRIDE_WITHOUT_SHAPE = "array_override_without_shape" => ArrayOverrideWithoutShape;
+    /// An assertion's `coords` names a key outside its target's `shape`, pins
+    /// a position that resolves outside `1..size`, or leaves an axis of
+    /// extent > 1 unpinned (esm-spec §6.6.5 convention 1).
+    ASSERTION_COORDS_INVALID = "assertion_coords_invalid" => AssertionCoordsInvalid;
+    /// Inline array data (a shaped variable's `default`, or an inline test's
+    /// override value) whose extents, rank or nesting disagree with the
+    /// declared `shape` after metaparameter folding (esm-spec §6.3, §6.6.2).
+    INLINE_ARRAY_SHAPE_MISMATCH = "inline_array_shape_mismatch" => InlineArrayShapeMismatch;
+    /// Two or more expression nodes of one document carry the same `id`
+    /// (esm-spec §4.7): ids are unique per document because `from_faq`
+    /// resolves at document scope.
+    DUPLICATE_NODE_ID = "duplicate_node_id" => DuplicateNodeId;
     /// An analytic reference reads the independent variable free (esm-spec §6.6.5).
     REFERENCE_MENTIONS_TIME = "reference_mentions_time" => ReferenceMentionsTime;
     /// A provable dimensional inconsistency, promoted from a unit finding.
@@ -685,6 +712,9 @@ diagnostic_code_registry! {
     UNEVALUABLE_OPERATOR = "unevaluable_operator";
     /// A scoped reference (`A.b`) that resolves to nothing.
     UNRESOLVED_SCOPED_REF = "unresolved_scoped_ref" => UnresolvedScopedRef;
+    /// A `variable_map` expression transform that does not reference the
+    /// entry's `from` variable, refused at flatten (esm-spec §10.4).
+    VARIABLE_MAP_TRANSFORM_MISSING_FROM = "variable_map_transform_missing_from";
 
     // ---- unit FINDING kinds (`units.rs`): a second, smaller vocabulary
     // carried on `UnitWarning.code` rather than on a `StructuralError`. The
@@ -892,6 +922,7 @@ mod error_code_tests {
             "array_default_without_shape",
             "array_override_without_shape",
             "array_shape_mismatch",
+            "assertion_coords_invalid",
             "assertion_rank_mismatch",
             "callback_unregistered",
             "circular_dependency",
@@ -910,6 +941,7 @@ mod error_code_tests {
             "coupling_library_nested_import",
             "coupling_role_unused",
             "data_source_merge_conflict",
+            "data_source_reader_unresolved",
             "data_source_unbound",
             "data_source_undefined",
             "data_source_url_unresolved",
@@ -920,6 +952,7 @@ mod error_code_tests {
             "derived_index_set_unmaterialized",
             "dimensional_mismatch",
             "domain_unit_mismatch",
+            "duplicate_node_id",
             "element_type_uncarried",
             "enum_duplicate_value",
             "enum_invalid_args",
@@ -931,17 +964,20 @@ mod error_code_tests {
             "factor_with_expression_transform",
             "faq_bare_array_operand",
             "faq_version_too_old",
+            "float_join_key",
             "ic_in_reaction_system",
             "ic_invalid_argument",
             "ic_system_unbalanced",
             "ic_system_unsolved",
             "indexed_definition_unsupported_form",
+            "inline_array_shape_mismatch",
             "invalid_broadcast_fn",
             "invalid_enums_block",
             "join_key_invalid_type",
             "join_side_ambiguous",
             "join_syms_unknown_symbol",
             "kernel_output_unresolved",
+            "key_precision_insufficient",
             "key_precision_unspecified",
             "lift_over_invalid",
             "lift_over_unsupported",
@@ -983,6 +1019,7 @@ mod error_code_tests {
             "operator_version_too_old",
             "parse_error",
             "precision_choice_conflict",
+            "pushdown_computed_cell_position",
             "ragged_values_not_gathered",
             "range_box_invalid",
             "range_global_locality",
@@ -1044,6 +1081,7 @@ mod error_code_tests {
             "variable_bound_shape_mismatch",
             "variable_bounds_inverted",
             "variable_bounds_version_too_old",
+            "variable_map_transform_missing_from",
         ];
         assert_eq!(error_code_names(), expected);
     }

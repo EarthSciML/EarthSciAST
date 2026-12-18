@@ -111,6 +111,8 @@ interface FlattenCase {
 interface Refusal {
   fixture: string
   error: string
+  /** The diagnostic code every binding MUST refuse with, where pinned. */
+  code?: string
   reason: string
 }
 interface Corpus {
@@ -232,7 +234,8 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     // a mean `variable_map` into a component another read lifts, and a mean
     // `operator_compose` whose operator is elementwise, plus
     // `variable_map_named_targets`, which removes targets of named maps.
-    expect(corpus.cases.length).toBe(69)
+    // plus `coupling_transform_time_dependent`, a transform reading `t` bare.
+    expect(corpus.cases.length).toBe(70)
     // 10 = template_import_lib, couple_multiplicative_no_tendency, the
     // nonterminating rewrite, `coupling_resolution_edge_cases`, whose EDGE
     // CASE 10 maps onto a target the document declares nowhere,
@@ -244,8 +247,9 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     // `shapeless_source_two_target_shapes`), and `lift_two_grids`, a component
     // whose candidates name different index sets, with `lift_two_grids_late`
     // and `lift_two_grids_late_disjoint`, the same seen only once the
-    // component is lifted.
-    expect(corpus.refusals.length).toBe(12)
+    // component is lifted, and `variable_map_transform_missing_from`, a
+    // §10.4 transform that never reads its `from`.
+    expect(corpus.refusals.length).toBe(13)
     expect(corpus.oracle).toContain('earthsci_ast.flatten')
   })
 
@@ -422,6 +426,32 @@ describe('flatten conformance corpus (esm-libraries-spec §4.7.5 step 4)', () =>
     // The oracle raises `ValueError`; TypeScript's equivalent is `FlattenError`
     // (both are "this document cannot be flattened", not a diagnostic finding).
     expect(() => flatten(load(entry!.fixture))).toThrow(/no models or reaction systems/)
+  })
+
+  it.each(corpus.refusals.filter((r) => r.code !== undefined).map((r) => [r.fixture, r] as const))(
+    'refuses %s with the pinned code',
+    (_fixture, entry) => {
+      let caught: unknown
+      try {
+        flatten(load(entry.fixture))
+      } catch (e) {
+        caught = e
+      }
+      expect(caught).toBeInstanceOf(FlattenError)
+      expect((caught as FlattenError).code).toBe(entry.code)
+    },
+  )
+
+  it('refuses a transform that reads a bare unscoped name (esm-spec §10.4)', () => {
+    let caught: unknown
+    try {
+      flatten(load('invalid/variable_map_transform_unscoped_reference.esm'))
+    } catch (e) {
+      caught = e
+    }
+    expect(caught).toBeInstanceOf(FlattenError)
+    expect((caught as FlattenError).code).toBe('undefined_variable')
+    expect((caught as FlattenError).message).toContain('/coupling/0/transform')
   })
 
   it('refuses a declared index set that clashes with a synthetic lift axis', () => {

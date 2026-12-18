@@ -1394,16 +1394,23 @@ def test_run_inline_tests_coords_sampling_nearest_ties_down():
     assert results[0].actual == results[1].actual
 
 
-def test_run_inline_tests_coords_validation_rejections():
+def test_run_inline_tests_coords_validation_rejections(monkeypatch):
+    """Coords that resolve to no cell are ``assertion_coords_invalid`` (esm-spec
+    §6.6.5 convention 1): rejected at load, and refused per assertion by the
+    runner if it gets that far."""
     doc = _decay_doc()
     doc["models"]["M"]["tests"][0]["assertions"] = [
         _coords_assert({"y": 1.0}),
         _coords_assert({"x": 0.4}),  # → index 0
         _coords_assert({"x": 8.6}),  # → index 9
     ]
-    results = _run(doc)
+    f = _load_rejected_then_unvalidated(
+        doc, monkeypatch, "assertion_coords_invalid", "/models/M/tests/0/assertions/0"
+    )
+    results = _run(f)
     assert len(results) == 3
     assert all(not r.passed and r.actual is None for r in results)
+    assert all("assertion_coords_invalid" in r.message for r in results)
     assert "names unknown dimension 'y'" in results[0].message
     assert "outside 1..8" in results[1].message
     assert "resolves to index 0" in results[1].message
@@ -1495,15 +1502,19 @@ def _doc_2d(ny):
     }
 
 
-def test_coords_strict_subset_requires_singleton_remainder():
+def test_coords_strict_subset_requires_singleton_remainder(monkeypatch):
     ok = _run(_doc_2d(1))
     assert len(ok) == 1
     assert ok[0].passed, ok[0].message
     assert ok[0].actual == pytest.approx(1.0, abs=1e-8)
 
-    bad = _run(_doc_2d(3))
+    bad_doc = _load_rejected_then_unvalidated(
+        _doc_2d(3), monkeypatch, "assertion_coords_invalid", "/models/M/tests/0/assertions/0"
+    )
+    bad = _run(bad_doc)
     assert len(bad) == 1
     assert not bad[0].passed
+    assert "assertion_coords_invalid" in bad[0].message
     assert "leaves dimension 'y' unpinned with 3 samples" in bad[0].message
 
 

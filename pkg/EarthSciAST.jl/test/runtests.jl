@@ -190,6 +190,7 @@ const GROUPS = [
         "solver_external_conformance_test.jl",
         "solver_time_span_conformance_test.jl",
         "loader_unit_conversion_conformance_test.jl",
+        "data_source_reader_unresolved_conformance_test.jl",
         "forcing_from_sample_test.jl",
         "unit_registry_conformance_test.jl",
         "zarr_sink_e2e_test.jl",
@@ -239,6 +240,7 @@ const GROUPS = [
         "cadence_test.jl",
         "value_invention_frontdoor_test.jl",
         "value_invention_materialize_conformance_test.jl",
+        "join_keys_conformance_test.jl",
     ],
     :conformance => [
         "faq_conformance_test.jl",

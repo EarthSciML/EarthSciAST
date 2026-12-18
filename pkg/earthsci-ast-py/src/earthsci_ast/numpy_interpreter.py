@@ -37,7 +37,7 @@ from . import broad_phase, op_registry, recurrence, special_functions
 from . import compiler as _compiler
 from .cadence import Partition
 from .cadence import partition as _partition_model
-from .error_handling import RECURRENCE_NOT_WELLFOUNDED, UNEVALUABLE_OPERATOR
+from .error_handling import FLOAT_JOIN_KEY, RECURRENCE_NOT_WELLFOUNDED, UNEVALUABLE_OPERATOR
 from .errors import EarthSciAstError
 from .esm_types import ARRAY_OPS, Expr, ExprNode
 from .expr_walk import any_child, iter_children
@@ -213,10 +213,22 @@ class ComplexValueError(EarthSciAstError):
     """
 
 
-class ConstArrayOutOfRangeError(NumpyInterpreterError):
+class DocumentFaultError(NumpyInterpreterError):
+    """A fault in the document itself, never an observed that is merely not
+    evaluable yet, so a tolerant build pass must not skip it."""
+
+
+class ConstArrayOutOfRangeError(DocumentFaultError):
     """``E_TREEWALK_CONSTARRAY_OOB``: a const-array gather read outside an axis
-    (CONFORMANCE_SPEC §5.5.5). A fault in the document, never an observed that is
-    merely not evaluable yet, so a tolerant build pass must not skip it."""
+    (CONFORMANCE_SPEC §5.5.5)."""
+
+
+class FloatJoinKeyError(DocumentFaultError):
+    """``float_join_key``: a declared data column used as a ``join.on`` key
+    holds a value that is not finite and exactly integral (CONFORMANCE_SPEC
+    §5.5.8)."""
+
+    code = FLOAT_JOIN_KEY
 
 
 class UnreachableSpatialOperatorError(NumpyInterpreterError):
@@ -4023,16 +4035,16 @@ def _encode_join_keys(vals_a: list[Any], vals_b: list[Any]) -> tuple[list[int], 
             "string members); both sides must be the same exact-equality type "
             "(RFC semiring-faq-unified-ir §5.3)"
         )
-    table = np.array(sorted(set(vals_a) | set(vals_b)), dtype=object)
-    if table.size == 0:
-        return [], []
+    # A computed key column (§5.5.8) may hold floats: they compare by binary64
+    # `==`, so `+0` and `-0` share a code and a NaN gets a code of its own,
+    # negative and distinct per side and position, that equals nothing.
+    distinct = sorted({v for v in (*vals_a, *vals_b) if v == v})
+    rank = {v: i for i, v in enumerate(distinct)}
 
-    def codes(vals: list[Any]) -> list[int]:
-        if not vals:
-            return []
-        return [int(c) for c in np.searchsorted(table, np.array(vals, dtype=object))]
+    def codes(vals: list[Any], side: int) -> list[int]:
+        return [rank[v] if v == v else -2 * k - side for k, v in enumerate(vals, 1)]
 
-    return codes(vals_a), codes(vals_b)
+    return codes(vals_a, 0), codes(vals_b, 1)
 
 
 @dataclass
@@ -4367,17 +4379,24 @@ def _resolve_join_key_column(
                 f"not an output or contracted range of this aggregate (§5.5.8)"
             )
         col = np.asarray(_overlap_env_array(key, ctx), dtype=float).reshape(-1)
+        # A COMPUTED column (an observed the document's own arithmetic defines,
+        # not a `const` literal) keys by exact binary64 equality whatever its
+        # values (§5.5.8). A DECLARED one -- loader, parameter or caller data, or
+        # a `const`-defined unknown -- is admissible only where every value is
+        # finite and exactly integral, and is then an integer ID column.
+        ring = _scoped_array_name(key, ctx.derived_rings)
+        computed = ring is not None and ring not in ctx.const_array_names
         vals: list[Any] = []
         for p in sym_positions[sym]:
             v = float(col[p - 1])
-            # Float keys are forbidden (§5.5.1 rule 1): their equality is not
-            # portable. A float-stored column is admissible ONLY where every
-            # value is exactly integral, and is then an integer ID column.
+            if computed:
+                vals.append(v)
+                continue
             if not np.isfinite(v) or v != round(v):
-                raise NumpyInterpreterError(
-                    f"join key column {key!r} carries the non-integral value {v} at "
-                    f"position {p}; float join keys are forbidden — equality is not "
-                    f"portable across bindings (CONFORMANCE_SPEC §5.5.8 / §5.5.1 rule 1)"
+                raise FloatJoinKeyError(
+                    f"float_join_key: join key column {key!r} holds the value {v} at "
+                    f"position {p}, which is not a finite integer; a declared key "
+                    f"column must be integer IDs (CONFORMANCE_SPEC §5.5.8 / §5.5.1 rule 1)"
                 )
             vals.append(int(round(v)))
         return sym, vals

@@ -40,20 +40,29 @@
 # ---- interval walk -----------------------------------------------------------
 
 # `(lo, hi)` with every value the node can take inside `[lo, hi]`, finite and
-# never NaN, or `nothing`. `cached(nd)` resolves an `_NK_CACHED` leaf to the
-# node it stands for (or `nothing`).
+# never NaN, or `nothing`. The frame supplies cached expressions and
+# frozen lane constants.
 const _DE_SUB_LIMIT = 2.0^52
 
-function _de_subrange(ctx::_DECtx, nd::_E._Node, cached::F)::Union{Nothing, NTuple{2, Float64}} where {F}
-    r = _de_subrange_raw(ctx, nd, cached)
+function _de_subrange(
+        ctx::_DECtx, fr, nd::_E._Node, lane::Int = 0, ::Type{T} = ctx.precision
+    )::Union{Nothing, NTuple{2, T}} where {T}
+    r = _de_subrange_raw(ctx, fr, nd, lane, T)
     r === nothing && return nothing
-    lo, hi = r
+    # Cast leaves to the emitted precision before using them in any arithmetic.
+    lo, hi = T.(r)
     (isfinite(lo) && isfinite(hi) && -_DE_SUB_LIMIT <= lo <= hi <= _DE_SUB_LIMIT) ||
         return nothing
-    return r
+    return (lo, hi)
 end
 
-function _de_subrange_raw(ctx::_DECtx, nd::_E._Node, cached::F) where {F}
+function _de_subsum(ctx::_DECtx, rs)
+    add(a, b) = (a[1] + b[1], a[2] + b[2])
+    # Match the balanced tree or source-order chain used for Float32 sums.
+    return ctx.tree_fold ? _de_host_balanced(add, rs, 1, length(rs)) : foldl(add, rs)
+end
+
+function _de_subrange_raw(ctx::_DECtx, fr, nd::_E._Node, lane::Int, ::Type{T}) where {T}
     k = nd.kind
     if k === _E._NK_LITERAL
         v = nd.literal
@@ -64,52 +73,56 @@ function _de_subrange_raw(ctx::_DECtx, nd::_E._Node, cached::F) where {F}
     elseif k === _E._NK_ARG
         return _de_arg_range(ctx, nd)
     elseif k === _E._NK_CACHED
-        c = cached(nd)
-        return c === nothing ? nothing : _de_subrange(ctx, c, cached)
+        c = _de_cached_term(fr, nd)
+        return c === nothing ? nothing : _de_subrange(ctx, fr, c, lane, T)
+    elseif k === _E._NK_ACCESS && fr isa _DEKernelFrame
+        vals = fr.plan.consts[nd.idx]
+        isempty(vals) && return nothing
+        return lane == 0 ? extrema(vals) : (vals[lane], vals[lane])
     elseif k === _E._NK_CONTRACTION
         nd.op === :+ || return nothing
-        s = (nd.literal, nd.literal)
+        rs = NTuple{2, T}[(T(nd.literal), T(nd.literal))]
         for ch in nd.children
-            r = _de_subrange(ctx, ch, cached)
+            r = _de_subrange(ctx, fr, ch, lane, T)
             r === nothing && return nothing
-            s = (s[1] + r[1], s[2] + r[2])
+            push!(rs, r)
         end
-        return s
+        return _de_subsum(ctx, rs)
     elseif k === _E._NK_CONTRACTION_LOOP
         nd.op === :+ || return nothing
         spec = nd.payload::_E._ContractLoop
-        s = (nd.literal, nd.literal)
+        rs = NTuple{2, T}[(T(nd.literal), T(nd.literal))]
         for kk in spec.lo:spec.step:spec.hi
             _de_set_counter!(ctx, spec.ref, kk)
-            r = _de_subrange(ctx, nd.children[1], cached)
+            r = _de_subrange(ctx, fr, nd.children[1], lane, T)
             r === nothing && return nothing
-            s = (s[1] + r[1], s[2] + r[2])
+            push!(rs, r)
         end
-        return s
+        return _de_subsum(ctx, rs)
     elseif k === _E._NK_OP
         op = nd.op
         c = nd.children
         if haskey(_DE_COMPARE, op) || op === :not || op === :and || op === :or
             return (0.0, 1.0)
         elseif op === :ifelse && length(c) == 3
-            a = _de_subrange(ctx, c[2], cached)
-            b = _de_subrange(ctx, c[3], cached)
+            a = _de_subrange(ctx, fr, c[2], lane, T)
+            b = _de_subrange(ctx, fr, c[3], lane, T)
             (a === nothing || b === nothing) && return nothing
             return (min(a[1], b[1]), max(a[2], b[2]))
         end
-        rs = NTuple{2, Float64}[]
+        rs = NTuple{2, T}[]
         for ch in c
-            r = _de_subrange(ctx, ch, cached)
+            r = _de_subrange(ctx, fr, ch, lane, T)
             r === nothing && return nothing
             push!(rs, r)
         end
         isempty(rs) && return nothing
         if op === :+
-            return (sum(first, rs), sum(last, rs))
+            return _de_subsum(ctx, rs)
         elseif (op === :- || op === :neg) && length(rs) == 1
             return (-rs[1][2], -rs[1][1])
-        elseif op === :- && length(rs) == 2
-            return (rs[1][1] - rs[2][2], rs[1][2] - rs[2][1])
+        elseif op === :- && length(rs) >= 2
+            return foldl((a, b) -> (a[1] - b[2], a[2] - b[1]), @view(rs[2:end]); init = rs[1])
         elseif op === :* && length(rs) == 2
             ps = (
                 rs[1][1] * rs[2][1], rs[1][1] * rs[2][2],
@@ -134,33 +147,78 @@ _de_is_cgather(nd::_E._Node) =
     nd.payload isa _E._ConstGatherArray &&
     (nd.kind === _E._NK_CONST_GATHER || (nd.kind === _E._NK_OP && nd.op === Symbol("")))
 
-# `ev(child)` emits a subscript; `cached` as for `_de_subrange`.
-# With `src` (a traced live-forcing tensor passed to a template function,
-# calls.jl) the read is a gather of `src` instead of the host table.
-function _de_cgather(
-        ctx::_DECtx, nd::_E._Node, ev::F, cached::G; src::Union{Nothing, _DEVal} = nothing
-    )::_DEVal where {F, G}
+# Integer address arithmetic can rebase a counter that Float32 cannot
+# represent. Fractional selectors still round in the fragment's precision.
+function _de_integral_subscript(nd::_E._Node)::Bool
+    nd.kind === _E._NK_LOOPVAR && return true
+    nd.kind === _E._NK_LITERAL && return isinteger(nd.literal)
+    return nd.kind === _E._NK_OP &&
+        nd.op in (:+, :-, :neg, :*, :min, :max, :floor, :ceil) &&
+        all(_de_integral_subscript, nd.children)
+end
+
+function _de_host_subscript(ctx::_DECtx, nd::_E._Node)::Int
+    # Reuse the range proof to stay within safe bounds for integer arithmetic.
+    if ctx.precision === Float32 && _de_integral_subscript(nd) &&
+            _de_subrange(ctx, nothing, nd, 0, Float64) !== nothing
+        return _de_index_int(ctx, nd)
+    end
+    return _E._runtime_sub(_de_hostval(ctx, nd, ctx.precision))
+end
+
+function _de_live_gather(ctx::_DECtx, fr, nd::_E._Node)
     cg = nd.payload::_E._ConstGatherArray
-    nm = isempty(cg.name) ? "a const array" : "the const array `$(cg.name)`"
-    subs = _DEVal[]
+    if all(ch -> _de_static(ctx, ch), nd.children)
+        off = _E._const_gather_offset(
+            cg, length(nd.children), d -> _de_host_subscript(ctx, nd.children[d])
+        )
+        return _de_buffer_read(ctx, cg.flat, off)
+    end
+    # A computed offset can reach any entry, so the tile footprint keeps the
+    # entire buffer (range/tile_forcing.jl).
+    return _de_cgather(ctx, fr, nd; src = _de_buffer_read(ctx, cg.flat, nothing))
+end
+
+# A live read supplies its traced buffer as `src`.
+function _de_cgather(
+        ctx::_DECtx, fr, nd::_E._Node; src::Union{Nothing, _DEVal} = nothing
+    )::_DEVal
+    cg = nd.payload::_E._ConstGatherArray
+    kind = src === nothing ? "const array" : "forcing array"
+    nm = isempty(cg.name) ? "a $kind" : "the $kind `$(cg.name)`"
+    subs = Union{Int, _DEVal}[]
     wraps = Symbol[]
     for d in eachindex(nd.children)
         ch = nd.children[d]
-        r = _de_subrange(ctx, ch, cached)
+        n = cg.dims[d]
+        pol = cg.boundary[d]
+        if ctx.precision === Float32 && _de_integral_subscript(ch)
+            push!(subs, _E._const_gather_sub(cg, d, _de_host_subscript(ctx, ch)))
+            push!(wraps, :none)
+            continue
+        end
+        # The extremes as the interpreter rounds them (`_runtime_sub`: halves
+        # away from zero).
+        inside_axis(r) = r !== nothing &&
+            1 <= round(r[1], RoundNearestTiesAway) && round(r[2], RoundNearestTiesAway) <= n
+        r = _de_subrange(ctx, fr, ch)
+        if pol === :live && fr isa _DEKernelFrame && !inside_axis(r)
+            # Merging can hide correlations between frozen subscripts in one
+            # lane. Check their original ranges before refusing the gather.
+            for i in eachindex(fr.plan.out_slots)
+                r = _de_subrange(ctx, fr, ch, i)
+                inside_axis(r) || break
+            end
+        end
         r === nothing && _de_refuse(
             ctx,
             "a read of $nm at a computed subscript",
             "the subscript on dimension $d is not provably a finite number, and the " *
                 "interpreter reads a NaN or an infinite subscript as an out-of-range " *
-                "one (`_runtime_sub`), which the const array's `error` policy raises " *
+                "one (`_runtime_sub`), which the array's boundary policy raises " *
                 "at run time; a compiled program has no channel to report it."
         )
-        n = cg.dims[d]
-        pol = cg.boundary[d]
-        # The extremes as the interpreter rounds them (`_runtime_sub`: halves
-        # away from zero).
-        rlo, rhi = round(r[1], RoundNearestTiesAway), round(r[2], RoundNearestTiesAway)
-        inside = 1 <= rlo && rhi <= n
+        inside = inside_axis(r)
         wrapping = n >= 1 && (pol === :periodic || pol === :clamp)
         (inside || wrapping) || _de_refuse(
             ctx,
@@ -169,21 +227,20 @@ function _de_cgather(
                 "outside 1..$n, where the `$(pol)` boundary policy raises at run time; " *
                 "a compiled program has no channel to report it."
         )
-        push!(subs, _de_un(ctx, _hlo.round_nearest_afz, _de_bcast_any(ev(ch))))
+        push!(subs, _de_un(ctx, _hlo.round_nearest_afz, _de_bcast_any(_de_walk(ctx, fr, ch))))
         push!(wraps, inside ? :none : pol)
     end
-    isempty(subs) && src === nothing && return _de_const(ctx, cg.flat[1])
+    if isempty(subs)
+        return src === nothing ? _de_const(ctx, cg.flat[1]) : _de_slice(ctx, src, 1, 1; why = :call_array)
+    end
     # The rounded subscripts are integers in the working precision. Everything
     # after the rounding is index arithmetic, done in Int64: binary32 holds
     # integers exactly only up to 2^24, so a periodic wrap, a stride multiply
     # or an offset sum done in it would address the wrong element of a larger
     # table.
-    L = maximum(s -> s.len, subs)
-    lanes = map(s -> _de_traced(_de_cast(_de_bcast(ctx, s, L), ctx.precision, Float64)), subs)
+    L = maximum(s -> s isa Int ? 1 : s.len, subs)
+    lanes = map(s -> s isa Int ? s : _de_traced(_de_cast(_de_bcast(ctx, s, L), ctx.precision, Float64)), subs)
     if src !== nothing
-        isempty(subs) && return _de_slice(ctx, src, 1, 1; why = :call_array)
-        L = maximum(x -> x.len, subs)
-        lanes = map(x -> _de_traced(_de_cast(_de_bcast(ctx, x, L), ctx.precision, Float64)), subs)
         _de_tally!(ctx, :live_gather_traced)
         return _de_untraced(
             Reactant.call_with_reactant(
@@ -209,6 +266,7 @@ function _de_cg_linear(subs, dims, strides, wraps)
     lin = 1
     for d in eachindex(subs)
         s, n = subs[d], dims[d]
+        s = s isa TracedRArray ? _rx_int(s) : s
         if wraps[d] === :periodic
             s = mod.(s .- 1, n) .+ 1
         elseif wraps[d] === :clamp
@@ -216,16 +274,16 @@ function _de_cg_linear(subs, dims, strides, wraps)
         end
         lin = lin .+ (s .- 1) .* strides[d]
     end
-    return lin
+    return lin isa Int ? Reactant.Ops.constant([lin]) : lin
 end
 
-_de_cg_take(flat::Vector{Float64}, dims, strides, wraps, subs::TracedRArray{Float64, 1}...) =
-    _rx_take(flat, _de_cg_linear(map(_rx_int, subs), dims, strides, wraps))
+_de_cg_take(flat::Vector{Float64}, dims, strides, wraps, subs::Union{Int, TracedRArray{Float64, 1}}...) =
+    _rx_take(flat, _de_cg_linear(subs, dims, strides, wraps))
 
 _de_bcast_any(v::_DEVal) = v
 
-function _de_cg_take_traced(src::TracedRArray, dims, strides, wraps, subs::TracedRArray{Float64, 1}...)
-    lin = _de_cg_linear(map(_rx_int, subs), dims, strides, wraps)
+function _de_cg_take_traced(src::TracedRArray, dims, strides, wraps, subs::Union{Int, TracedRArray{Float64, 1}}...)
+    lin = _de_cg_linear(subs, dims, strides, wraps)
     return Reactant.Ops.gather_getindex(src, Reactant.Ops.reshape(lin, length(lin), 1))
 end
 

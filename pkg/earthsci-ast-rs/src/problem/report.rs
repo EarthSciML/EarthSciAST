@@ -39,10 +39,9 @@ pub(super) fn build_compiler_report(
         Backend::Static(_) => return Ok(CompilerReport::empty(compiler)),
         Backend::Array(c) => c,
     };
-    // Before either compiler's own gate, so both refuse a live envelope
-    // factor the same way (CONFORMANCE_SPEC §5.5.6).
+    // Both compilers check the resolved join inputs before tape lowering.
     compiled
-        .refuse_live_overlap_factors()
+        .validate_join_inputs(discrete_forcing)
         .map_err(|e| compiled.show_error(e))?;
     #[cfg_attr(not(feature = "solve"), allow(unused_mut))]
     let mut report = rule_report(compiled, model_name, compiler, discrete_forcing, true)?;

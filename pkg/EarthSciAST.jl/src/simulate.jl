@@ -290,6 +290,31 @@ function _ic_cell_resolution(sp::_IcSpace, bases::NameTable, parsed)
     return KeyResolution(_cell_key(r.name, idx), r.how, String[])
 end
 
+# esm-spec §6.6.2: an inline array initial condition MUST match its state's
+# shape, here the extents of the state's cells (a cell outside `1..extent`, a
+# ghost cell, is one no array can hold); a mismatch (a wrong extent or rank, a
+# ragged array) is `inline_array_shape_mismatch`, the code `validate()` and the
+# build give it (`_inline_shape_fault`), never a truncation or a partial fill.
+function _refuse_inline_ic_mismatch(sp::_IcSpace, key, resolved, value)
+    exts = Int[]
+    inside = Ref(true)
+    _ic_foreach_cell(sp, resolved) do idxs, _
+        isempty(exts) && append!(exts, zeros(Int, length(idxs)))
+        exts .= max.(exts, idxs)
+        any(<(1), idxs) && (inside[] = false)
+    end
+    fault = _inline_shape_fault(value, string.(eachindex(exts)), exts)
+    fault === nothing && inside[] && return nothing
+    throw(
+        SimulateError(
+            "esm_problem: initial_conditions['$key'] for '$resolved': inline array data " *
+                "$(something(fault, "does not cover the cells of the state")) (esm-spec §6.6.2: " *
+                "the array MUST match the variable's declared shape after metaparameter folding)",
+            ERROR_CODES.INLINE_ARRAY_SHAPE_MISMATCH
+        )
+    )
+end
+
 function _apply_initial_conditions!(
         u0::Vector{Float64}, var_map::AbstractDict,
         ics::AbstractDict
@@ -382,16 +407,8 @@ function _apply_initial_conditions!(
             continue
         end
         if is_inline_array(value)
+            _refuse_inline_ic_mismatch(sp, key, resolved, value)
             _ic_foreach_cell(sp, resolved) do idxs, idx
-                checkbounds(Bool, value, idxs...) || throw(
-                    SimulateError(
-                        "esm_problem: initial_conditions['$key'] has shape $(size(value)), " *
-                            "which does not cover cell $(Tuple(idxs)) of '$resolved' " *
-                            "(esm-spec §6.6.2 — the array MUST match the variable's declared " *
-                            "shape after metaparameter folding)",
-                        ERROR_CODES.ARRAY_SHAPE_MISMATCH
-                    )
-                )
                 u0[idx] = Float64(value[idxs...])
             end
         else
@@ -796,10 +813,11 @@ struct _ProgramSeed
     gated_providers::Dict{String, _GatedProvider}
     sample_time::Float64
     runtime_array_parameters::Bool
-    # The start of the run and the data-fed values there, which the `ic`
-    # right-hand sides read (esm-spec §11.4.2).
+    # The start of the run, and the sampler of the data-fed values there
+    # (`_start_sampler`; `nothing` when the buffers hold the start's), which
+    # the start-of-run evaluation reads (esm-spec §11.4.2).
     ic_t0::Float64
-    ic_data::Dict{String, Any}
+    ic_sample::Union{Nothing, Function}
 end
 
 # A Problem's own build products, plus what the Problem keeps across reads of
@@ -1623,10 +1641,14 @@ function _esm_problem(
     u0 = u0 === nothing || isempty(merged_renames) ? u0 :
         (u0 isa AbstractDict ? _resolve_merged_renames(merged_renames, u0) : u0)
 
-    merged_const, merged_param, discrete_providers, ic_data, gated_providers =
-        _sample_providers(
+    merged_const, merged_param, discrete_providers, gated_providers = _sample_providers(
         req, traits, discovered, provider_targets, provider_shadowed, provider_shapes
     )
+    # The start-of-run evaluation reads each discrete provider it reads at the
+    # run's start, whatever `sample_time` the forcing holds (esm-libraries-spec
+    # §2.5.2); the build asks for the ones its plan reads.
+    ic_sample = t_sample == span[1] ? nothing :
+        _start_sampler(discrete_providers, provider_shapes, span[1])
     # Every whole-bound array is in hand: an unshaped parameter fed array data
     # takes the data's shape now, before anything reads the run document.
     prep = _with_data_shapes(prep, merged_const, merged_param)
@@ -1667,7 +1689,7 @@ function _esm_problem(
     # the document this build compiled, without loading it again.
     seed = compiler in (:native, :interpreter) ? _ProgramSeed(
             prep, compiler, nothing, overrides, merged_const, merged_param,
-            gated_providers, t_sample, req.runtime_array_parameters, span[1], ic_data
+            gated_providers, t_sample, req.runtime_array_parameters, span[1], ic_sample
         ) : nothing
     # `:xla` is built OUT OF PLACE — the compiled tree-walk intermediate
     # representation is what the direct StableHLO emitter lowers — and the
@@ -1700,7 +1722,7 @@ function _esm_problem(
                 runtime_array_parameters = req.runtime_array_parameters,
                 gated_providers = gated_providers,
                 sample_time = t_sample,
-                ic_t0 = span[1], ic_data = ic_data, caller_u0 = u0,
+                ic_t0 = span[1], ic_sample = ic_sample, caller_u0 = u0,
                 seed_ic! = req.seed_ic!
             )
         end
@@ -1781,11 +1803,10 @@ end
 # providers are deferred: fetched pre-sliced after value invention
 # (`_build_run`).
 #
-# Returns `(merged_const, merged_param, discrete_providers, ic_data,
-# gated_providers)`: the caller's `const_arrays` and `param_arrays` with the
-# providers' data added, the discrete providers by the buffer they refresh, the
-# data-fed values at the run's start where they differ from the sample time,
-# and the deferred gated providers with their gates.
+# Returns `(merged_const, merged_param, discrete_providers, gated_providers)`:
+# the caller's `const_arrays` and `param_arrays` with the providers' data
+# added, the discrete providers by the buffer they refresh, and the deferred
+# gated providers with their gates.
 function _sample_providers(
         req::_ProblemRequest, traits::AbstractDict{String, _ProviderTraits}, discovered,
         provider_targets, provider_shadowed, provider_shapes
@@ -1794,10 +1815,9 @@ function _sample_providers(
     merged_const = Dict{String, Any}(String(k) => v for (k, v) in req.const_arrays)
     merged_param = Dict{String, Any}(String(k) => v for (k, v) in req.param_arrays)
     discrete_providers = Dict{String, Any}()
-    ic_data = Dict{String, Any}()
     gated_providers = Dict{String, _GatedProvider}()
     req.providers === nothing &&
-        return merged_const, merged_param, discrete_providers, ic_data, gated_providers
+        return merged_const, merged_param, discrete_providers, gated_providers
     sample(prov, t, k, tk) = forcing_from_sample(
         provider_sample(prov, t), k; shape = get(provider_shapes, tk, nothing)
     )
@@ -1833,16 +1853,31 @@ function _sample_providers(
             # buffer in place at each cadence tick.
             merged_param[tk] = sample(prov, t_sample, k, tk)
             discrete_providers[tk] = prov
-            # An `ic` right-hand side reads the record at the run's start,
-            # whatever `sample_time` the forcing holds (esm-libraries-spec
-            # §2.5.2); sampled again only when the two differ.
-            t_sample == req.span[1] || (ic_data[tk] = sample(prov, req.span[1], k, tk))
         end
     end
     _rekey_discrete_providers!(
         discrete_providers, filter(((k, n),) -> k != n, provider_targets)
     )
-    return merged_const, merged_param, discrete_providers, ic_data, gated_providers
+    return merged_const, merged_param, discrete_providers, gated_providers
+end
+
+# The discrete providers at the start `t0`, sampled on demand: given the names
+# a start-of-run evaluation reads, each discrete provider among them sampled
+# there (once, however many evaluations ask), keyed by the buffer it
+# refreshes. A provider nothing there reads is not sampled
+# (esm-libraries-spec §2.5.2).
+function _start_sampler(discrete_providers, provider_shapes, t0::Float64)
+    providers = copy(discrete_providers)
+    taken = Dict{String, Any}()
+    guard = ReentrantLock()    # a Problem's program builds may run on two tasks
+    at_start(k) = lock(guard) do
+        get!(taken, k) do
+            forcing_from_sample(
+                provider_sample(providers[k], t0), k; shape = get(provider_shapes, k, nothing)
+            )
+        end
+    end
+    return names -> Dict{String, Any}(k => at_start(k) for k in names if haskey(providers, k))
 end
 
 # The problem's callback set (§2.5.4), composed at construction because a
@@ -1915,13 +1950,9 @@ function _ic_restart(reseed, discrete_providers, provider_shapes, var_map, u0, s
     reseed === nothing && return nothing
     providers = copy(discrete_providers)
     seed = function (t0::Float64, overrides = ())
-        data = Dict{String, Any}(
-            k => forcing_from_sample(
-                provider_sample(prov, t0), k; shape = get(provider_shapes, k, nothing)
-            ) for (k, prov) in providers
-        )
+        sample = _start_sampler(providers, provider_shapes, t0)
         return _with_compiler_plan(_plan(compiler)) do
-            out = _seed_u0(reseed(t0, data), var_map, u0, seed_ic!)
+            out = _seed_u0(reseed(t0, sample), var_map, u0, seed_ic!)
             for o in overrides
                 out = _seed_u0(out, var_map, o, nothing)
             end

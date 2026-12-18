@@ -307,3 +307,75 @@ def test_only_the_providers_an_ic_reads_are_sampled_at_the_start() -> None:
     esm_problem(doc, (5.0, 9.0), providers={"H.F": f, "H.q": q}, sample_time=0.0)
     assert 5.0 in f.times
     assert q.times == [0.0]
+
+
+def _late_q(t: float) -> np.ndarray:
+    """A provider whose only readable record is the one at ``t = 8``."""
+    if t < 8.0:
+        raise RuntimeError("unreadable record")
+    return np.asarray(4.0)
+
+
+def _late_provider_problem(equations: list[dict], strip: list[str]):
+    """``q`` with a provider that cannot read the start of the run (``t0 = 5``,
+    ``sample_time = 8``), and ``x``, ``y`` seeded by ``equations`` (with
+    ``ic(z) = 5`` alongside), under ``strip``."""
+    doc = {
+        "esm": "2.6.0",
+        "metadata": {"name": "late_provider"},
+        "data_sources": {"met": {"kind": "grid", "source": {"url_template": "file:///met.nc"}}},
+        "models": {
+            "H": {
+                "variables": {
+                    "q": {
+                        "type": "parameter",
+                        "default": 3.0,
+                        "update": {"kind": "data", "source": "met", "from": {"file_variable": "q"}},
+                    },
+                    "x": {"type": "unknown", "default": 1.0},
+                    "y": {"type": "unknown", "default": 2.0},
+                    "z": {"type": "unknown", "default": 0.0},
+                },
+                "equations": [
+                    *({"lhs": {"op": "D", "args": [v], "wrt": "t"}, "rhs": 0} for v in "xyz"),
+                    {"lhs": {"op": "ic", "args": ["z"]}, "rhs": 5},
+                    *equations,
+                ],
+            }
+        },
+    }
+    return esm_problem(doc, (5.0, 9.0), providers={"H.q": _late_q}, sample_time=8.0, strip=strip)
+
+
+def test_a_stripped_initialization_reads_no_provider_for_the_callers_equations() -> None:
+    """esm-spec §11.4.3: the implicit part of the initialization system handed
+    to the caller (``strip=["initialization"]``) is not evaluated, so the start
+    of the run needs no record of the ``q`` it reads: the unknowns start from
+    their defaults."""
+    equations = [
+        {
+            "lhs": {"op": "ic", "args": ["x"]},
+            "rhs": {"op": "+", "args": [{"op": "ic", "args": ["y"]}, "q"]},
+        },
+        {
+            "lhs": {"op": "ic", "args": ["y"]},
+            "rhs": {"op": "-", "args": [10, {"op": "ic", "args": ["x"]}]},
+        },
+    ]
+    build = _late_provider_problem(equations, ["initialization"]).build
+    start = {name: float(build.y0[k]) for k, name in enumerate(build.elem_names)}
+    assert start == {"H.x": 1.0, "H.y": 2.0, "H.z": 5.0}
+
+
+def test_an_evaluated_initialization_step_reads_its_provider_at_the_start() -> None:
+    """esm-spec §11.4.2: an initialization step the build evaluates reads
+    ``q`` at the start of the run, so the unreadable record there is
+    reported."""
+    equations = [
+        {
+            "lhs": {"op": "ic", "args": ["x"]},
+            "rhs": {"op": "+", "args": [{"op": "ic", "args": ["y"]}, "q"]},
+        }
+    ]
+    with pytest.raises(RuntimeError, match="unreadable record"):
+        _late_provider_problem(equations, [])
