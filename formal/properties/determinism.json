@@ -137,27 +137,6 @@
       "lean_statement": "∀ {α β : Type} [LinearOrder α] [AddCommMonoid β] (a b : List (α × β)), a.Perm b → Esm.Determinism.groupBySum a = Esm.Determinism.groupBySum b",
       "status": "proven",
       "theorem": "Esm.Determinism.groupBySum_perm"
-    },
-    {
-      "id": "P-bin-key-candidates-sorted",
-      "clauses": [
-        "conf.5.8.5.candidate-set-byte-identical"
-      ],
-      "statement": "The equality join of source and target cells on their bin keys emits its candidate pairs in strictly increasing (key, source position, target position) order, so the candidate set's serialization is fixed by its members.",
-      "lean_statement": "∀ {α : Type} [LinearOrder α] (left right : List (α × Int)), (Esm.Determinism.equalityMatches left right).Pairwise (· < ·)",
-      "status": "proven",
-      "theorem": "Esm.Determinism.equalityMatches_sorted"
-    },
-    {
-      "id": "P-bin-key-candidates-permutation-invariant",
-      "clauses": [
-        "conf.5.8.5.candidate-set-byte-identical",
-        "conf.5.8.6.permuted-variant-collapses"
-      ],
-      "statement": "Permuting the source or the target cells leaves the bin-key candidate pair list identical.",
-      "lean_statement": "∀ {α : Type} [LinearOrder α] (a b c d : List (α × Int)), a.Perm b → c.Perm d → Esm.Determinism.equalityMatches a c = Esm.Determinism.equalityMatches b d",
-      "status": "proven",
-      "theorem": "Esm.Determinism.equalityMatches_perm"
     }
   ]
 }

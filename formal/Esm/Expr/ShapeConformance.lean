@@ -23,10 +23,21 @@ inductive ConformError where
   /-- Nested rows of different lengths, or a value that is not a number. -/
   | notRectangular
 
+/-- An empty literal array, `[]`. It nests no arrays, so it has no extent
+beyond its first axis and no rank of its own. -/
+def Val.isEmptyLiteral : Val α → Bool
+  | .arr1 [] | .arr2 [] | .arr3 [] => true
+  | _ => false
+
 /-- Fit a value to declared extents. A rectangular array must have exactly
-those extents and is never truncated, padded or broadcast. A scalar is the
-value of every cell of the declared grid. -/
+those extents and is never truncated, padded or broadcast. An empty literal
+matches any shape whose first extent is 0: every array it contains (none)
+has the right extent (esm-spec §6.3). A scalar is the value of every cell of
+the declared grid. -/
 def conformDims (dims : List Nat) (value : Val α) : Except ConformError (Val α) :=
+  if value.isEmptyLiteral then
+    if dims.head? = some 0 then .ok (.shaped dims []) else .error (.extents [0])
+  else
   match value.arrayData with
   | some (actual, _) => if actual = dims then .ok value else .error (.extents actual)
   | none =>
@@ -43,7 +54,7 @@ theorem conformDims_scalar (dims : List Nat) (x : α) (nonempty : dims ≠ []) :
         indexCell (.shaped dims cells) (oneBased ix) = .ok (.num x) := by
   refine ⟨List.replicate dims.prod (.num x), ?_, ?_⟩
   · have notEmpty : dims.isEmpty = false := List.isEmpty_eq_false_iff.mpr nonempty
-    simp [conformDims, Val.arrayData, notEmpty]
+    simp [conformDims, Val.isEmptyLiteral, Val.arrayData, notEmpty]
   · intro ix valid
     have located := coords_at_offset dims ix valid
     have inRange : ArrayData.offset dims ix < dims.prod := by
@@ -52,14 +63,37 @@ theorem conformDims_scalar (dims : List Nat) (x : α) (nonempty : dims ≠ []) :
     rw [indexCell_at_offset dims ix _ valid]
     simp [inRange]
 
-/-- Inline array data is accepted only with exactly the declared extents,
-and then it is the value unchanged. -/
+private theorem not_isEmptyLiteral (value : Val α) (actual : List Nat) (cells : List (Val α))
+    (rectangular : value.arrayData = some (actual, cells)) (occupied : cells ≠ []) :
+    value.isEmptyLiteral = false := by
+  cases value with
+  | arr1 xs => cases xs with
+    | nil => simp_all [Val.arrayData]
+    | cons _ _ => rfl
+  | arr2 rows => cases rows with
+    | nil => simp_all [Val.arrayData]
+    | cons _ _ => rfl
+  | arr3 planes => cases planes with
+    | nil => simp_all [Val.arrayData]
+    | cons _ _ => rfl
+  | _ => rfl
+
+/-- An empty literal array is the value of any declared shape whose first
+extent is 0, whatever the trailing extents. -/
+theorem conformDims_empty_literal (dims : List Nat) (value : Val α)
+    (empty : value.isEmptyLiteral = true) (firstZero : dims.head? = some 0) :
+    conformDims dims value = .ok (.shaped dims []) := by
+  simp [conformDims, empty, firstZero]
+
+/-- Inline array data with at least one cell is accepted only with exactly
+the declared extents, and then it is the value unchanged. -/
 theorem conformDims_array (dims actual : List Nat) (cells : List (Val α)) (value result : Val α)
-    (rectangular : value.arrayData = some (actual, cells))
+    (rectangular : value.arrayData = some (actual, cells)) (occupied : cells ≠ [])
     (accepted : conformDims dims value = .ok result) :
     actual = dims ∧ result = value := by
   unfold conformDims at accepted
-  rw [rectangular] at accepted
+  rw [not_isEmptyLiteral value actual cells rectangular occupied, rectangular] at accepted
+  simp only [Bool.false_eq_true, ite_false] at accepted
   by_cases same : actual = dims
   · simp only [same, ite_true] at accepted
     exact ⟨same, (Except.ok.inj accepted).symm⟩
@@ -68,9 +102,10 @@ theorem conformDims_array (dims actual : List Nat) (cells : List (Val α)) (valu
 
 /-- Rectangular data with other extents is reported with the extents it has. -/
 theorem conformDims_extents_mismatch (dims actual : List Nat) (cells : List (Val α))
-    (value : Val α) (rectangular : value.arrayData = some (actual, cells)) (differs : actual ≠ dims) :
+    (value : Val α) (rectangular : value.arrayData = some (actual, cells)) (occupied : cells ≠ [])
+    (differs : actual ≠ dims) :
     conformDims dims value = .error (.extents actual) := by
-  simp [conformDims, rectangular, differs]
+  simp [conformDims, not_isEmptyLiteral value actual cells rectangular occupied, rectangular, differs]
 
 /-- Rows of different lengths are never a value of any declared shape. -/
 theorem conformDims_ragged (dims : List Nat) (rows : List (List α)) (first second : List α)
@@ -83,7 +118,14 @@ theorem conformDims_ragged (dims : List Nat) (rows : List (List α)) (first seco
     have a := beq_iff_eq.mp (all first hasFirst)
     have b := beq_iff_eq.mp (all second hasSecond)
     exact ragged (a.trans b.symm)
-  simp [conformDims, Val.arrayData, notAll]
+  have nonempty : rows ≠ [] := List.ne_nil_of_mem hasFirst
+  cases rows with
+  | nil => exact absurd rfl nonempty
+  | cons r rs =>
+    simp [conformDims, Val.isEmptyLiteral, Val.arrayData] at notAll ⊢
+    obtain ⟨x, member, differs⟩ := notAll
+    have uneven : ¬ ∀ y ∈ rs, y.length = r.length := fun all => differs (all x member)
+    simp [uneven]
 
 /-! ## `makearray` regions -/
 
@@ -250,10 +292,26 @@ theorem eval_broadcast_ifelse_scalar_fill (env : Env α) (condition yes : Ast) (
     ArrayData.broadcastAt_scalar, asNum, notTaken, evalCell,
     mapM_const, coords_length_eq_product, elementwiseResult, bind, Except.bind, pure, Except.pure]
 
+/-- The symmetric case: a literal scalar then-branch selected by the condition
+fills every cell of the else-branch's extents. -/
+theorem eval_broadcast_ifelse_scalar_then_fill (env : Env α) (condition no : Ast) (tested : α)
+    (m : Int) (e : Nat) (dims : List Nat)
+    (scalarCondition : eval condition env = .ok (.num tested)) (taken : truthy tested = true)
+    (noShape : expressionDims no env = .ok (some dims)) (nonempty : dims ≠ []) :
+    eval (.array (.broadcast "ifelse") [condition, .num m e, no]) env =
+      .ok (.shaped dims (List.replicate dims.prod (.num (Lits.ofDec m e)))) := by
+  have arity : broadcastArity "ifelse" 3 = true := by simp [broadcastArity, Op.ofString]
+  have scalarDims : (ArrayData.scalar (Val.num tested)).dims = [] := rfl
+  simp [eval, scalarDims, nonempty, arity, evalBroadcastIfelse, scalarCondition, noShape, shapeData,
+    expressionDims, broadcastDims, ArrayData.mergeDims, shapeResult,
+    ArrayData.broadcastAt_scalar, asNum, taken, evalCell,
+    mapM_const, coords_length_eq_product, elementwiseResult, bind, Except.bind, pure, Except.pure]
+
 -- The match on `red` needs `notBoolean`; the linter does not see that use.
 set_option linter.unusedSimpArgs false in
-/-- A contraction over an index set with no materialized size is an error,
-never an empty range that would yield the reduction's identity. -/
+/-- A contraction over an index set with no materialized size is declined
+as outside the model, never evaluated as an empty range that would yield
+the reduction's identity. -/
 theorem eval_faq_unsized_set (env : Env α) (symbol set red : String) (body : Ast) (args : List Ast)
     (notBoolean : red ≠ "bool_and_or") (unsized : env.lookup (setKey set) = none) :
     ∃ reason, eval (.faq [] red (.fromSet symbol set .nil) body args) env =

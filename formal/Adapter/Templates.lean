@@ -81,7 +81,8 @@ partial def astOf (j : Json) (resolveJoin : Option (Json → Except String (List
     let allowed : List String := ["id", "expect_cadence"] ++
       (if op == "const" then ["op", "args", "value", "units"]
       else if op == "apply_operator" || op == "apply_expression_template" then ["op", "args", "name", "bindings"]
-      else if op == "faq" then ["op", "args", "output_idx", "reduce", "semiring", "ranges", "expr", "filter", "join"]
+      else if op == "faq" then
+        ["op", "args", "output_idx", "reduce", "semiring", "ranges", "expr", "filter", "join", "distinct"]
       else if op == "reshape" then ["op", "args", "shape"]
       else if op == "transpose" then ["op", "args", "perm"]
       else if op == "concat" then ["op", "args", "axis"]
@@ -90,6 +91,11 @@ partial def astOf (j : Json) (resolveJoin : Option (Json → Except String (List
       else ["op", "args"])
     for f in fields do
       unless allowed.contains f do throw s!"{op} node field {f} is outside the modelled slice"
+    -- An absent `distinct` and `distinct: false` are the same node (CONFORMANCE
+    -- §5.36.1); a value-invention producer is read by `materialize` instead.
+    if op == "faq" && (j.getObjVal? "distinct").isOk &&
+        (j.getObjValAs? Bool "distinct").toOption != some false then
+      throw "faq node field distinct is outside the modelled slice"
     let args ← match j.getObjVal? "args" with
       | .ok (.arr a) => a.toList.mapM parse
       | _ => pure []
@@ -479,6 +485,13 @@ def main (args : List String) : IO UInt32 := do
       let vars ← liftExcept ((← liftExcept (m.getObjVal? "variables")).getObj?)
       let mut env : Env Float := []
       for (name, v) in vars.toArray.toList do
+        -- Inline array data is only a shaped variable's value (esm-spec §6.3).
+        let unshaped := match v.getObjValD "shape" with
+          | .null => true
+          | .arr dims => dims.isEmpty
+          | _ => false
+        if unshaped && (v.getObjValD "default" matches .arr _) then
+          throw s!"array_default_without_shape: {name}"
         if (v.getObjValAs? String "type").toOption == some "parameter" then
           match v.getObjVal? "default" with
           | .ok (.num n) => env := (name, .num (Lits.ofDec n.mantissa n.exponent)) :: env
