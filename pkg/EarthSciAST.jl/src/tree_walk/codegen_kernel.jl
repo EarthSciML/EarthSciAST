@@ -373,6 +373,18 @@ _cg_tab!(ctx::_CGFunction, obj) = _cg_tab!(ctx.tabs, obj)
 # even when they are 1. So are extents and cell counts, except a boundary slab's
 # (`_CellSet.slab`), which is one cell thick at every N.
 #
+# A geometry read is in bounds by construction (`k` is the geometry tab's length
+# when it is made), and the statement that makes its local can sit where no
+# `@inbounds` reaches: a scalar program's sink. Its bounds check would be one
+# branch per local, and a program that hoists tens of thousands of them ahead
+# of its loops is then a chain of as many blocks. LLVM's loop-invariant code
+# motion walks such a chain recursively (`MemorySSAUpdater`), one native frame
+# per block: reseact's `chemistry.ft_vjp_p` document (46,716 geometry locals)
+# overflowed an 8 MiB stack while compiling, and Julia's compiler then waited
+# forever for the compilation the overflow abandoned.
+_cg_inbounds(ex) = Expr(:macrocall, Symbol("@inbounds"), LineNumberNode(0, Symbol("ess-geo")), ex)
+_cg_uninbounds(ex) = ex isa Expr && ex.head === :macrocall && ex.args[1] === Symbol("@inbounds") ? ex.args[end] : ex
+
 # `key` (optional) names the geometry FIELD the value came from, by the
 # identity of the object that holds it, so two reads of one descriptor share one
 # local — keeping identical code identical for the split helpers' dedup — while
@@ -394,7 +406,7 @@ function _cg_geo!(ctx::_CGFunction, v::Int, key = nothing, unit::Bool = false)
     push!(ctx.geo, v)
     s = _cg_name(ctx, "G")
     def = :($(_cg_tab!(ctx, ctx.geo))[$(length(ctx.geo))])
-    push!(ctx.nest.sink, :(local $s = $def))
+    push!(ctx.nest.sink, :(local $s = $(_cg_inbounds(def))))
     _cg_remat!(ctx, s, def)
     key === nothing || (ctx.nest.memo[key] = s)
     if pkey !== nothing
@@ -2371,7 +2383,7 @@ function _cg_row_fission(ctx::_CGFunction, Ks::Vector{_AccKernel}, parts)
     for st in ctx.nest.sink
         (st isa Expr && st.head === :local && st.args[1] isa Expr) || continue
         a = st.args[1]
-        r = a.args[2]
+        r = _cg_uninbounds(a.args[2])
         # Geometry locals only (`_cg_geo!`'s `_cgG…`), not hoisted tables.
         startswith(String(a.args[1]), "_cgG") || continue
         (r isa Expr && r.head === :ref && r.args[2] isa Int) || continue

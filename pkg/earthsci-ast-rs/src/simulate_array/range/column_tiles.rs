@@ -348,6 +348,22 @@ mod tests {
     }
 
     #[test]
+    fn census_counts_tiled_setup_once() {
+        let mut d = doc(false);
+        d["models"]["M"]["operators"]["refp"]["body"] = json!({
+            "op": "faq", "args": [], "output_idx": ["k"], "ranges": {"k": [1, NLEV]},
+            "expr": {"op": "exp", "args": ["k"]}
+        });
+        let (_, tiled, _) = pair(&d, 1);
+        let tiles = tiled.column_tiles().expect("program is tiled");
+        let batch = tiles.cells.tape_census();
+        assert!(batch.primed_arithmetic > 0);
+        let census = tiled.tape_census().unwrap();
+        assert_eq!(census.primed_arithmetic, batch.primed_arithmetic);
+        assert_eq!(census.arithmetic, batch.arithmetic * (NX * NY) as u64);
+    }
+
+    #[test]
     fn a_tiled_evaluation_is_the_whole_domain_one_bit_for_bit() {
         let d = doc(false);
         let slab = program(&d).inner.tape.as_ref().unwrap().slab.total_elems * 8;

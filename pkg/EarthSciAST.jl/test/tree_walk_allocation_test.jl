@@ -258,24 +258,26 @@ if !_TWALLOC_CHILD
 end  # if !_TWALLOC_CHILD
 
 # The chunked cell axis on its own terms. Only reachable when the threaded tier
-# is armed (`nthreads() > 1`), so a one-thread session runs this testset in a
-# two-thread child process of this file.
+# is armed (`nthreads() > 1`). In a one-thread suite the concurrent-build
+# child runs these assertions, and a standalone invocation starts its own child.
 #
 # A threaded call allocates nothing, exactly like a serial one, at every N.
 @testset "threaded cell axis: a threaded call allocates nothing" begin
     if VERSION < v"1.12"
         @test_skip "Threaded allocation counts require Julia 1.12 or later"
     elseif !EarthSciAST._threads_available()
-        @test !_TWALLOC_CHILD   # the child was started with two threads
-        if !_TWALLOC_CHILD
-            env = copy(ENV)
-            for k in collect(keys(env))
-                startswith(k, "ESS_") && delete!(env, k)
+        if !(@isdefined _BATCH_TWO_THREAD_TESTS)
+            @test !_TWALLOC_CHILD   # the child was started with two threads
+            if !_TWALLOC_CHILD
+                env = copy(ENV)
+                for k in collect(keys(env))
+                    startswith(k, "ESS_") && delete!(env, k)
+                end
+                env["ESS_TWALLOC_CHILD"] = "1"
+                env["JULIA_PROJECT"] = Base.active_project()
+                cmd = setenv(`$(Base.julia_cmd()) --startup-file=no -t 2 $(@__FILE__)`, env)
+                @test success(run(pipeline(ignorestatus(cmd); stdout = stdout, stderr = stderr)))
             end
-            env["ESS_TWALLOC_CHILD"] = "1"
-            env["JULIA_PROJECT"] = Base.active_project()
-            cmd = setenv(`$(Base.julia_cmd()) --startup-file=no -t 2 $(@__FILE__)`, env)
-            @test success(run(pipeline(ignorestatus(cmd); stdout = stdout, stderr = stderr)))
         end
     else
         # Small min-cells so every N below genuinely chunks; read once per
