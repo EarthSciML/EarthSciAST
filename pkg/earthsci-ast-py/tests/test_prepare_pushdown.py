@@ -100,15 +100,14 @@ class MockGated:
 
     supports_selection = True
 
-    def __init__(self, full, *, layer_on_wholesale=False):
+    def __init__(self, full):
         self.full = np.asarray(full, dtype=float)  # native [layer, src, rcv]
-        self.layer_on_wholesale = layer_on_wholesale
         self.calls = []
 
     def sample(self, t, selection=None):
         if selection is None:
             self.calls.append(("wholesale",))
-            return self.full[0] if self.layer_on_wholesale else self.full
+            return self.full
         self.calls.append(("selection", [list(a) if a != "all" else "all" for a in selection]))
         out = self.full
         for axis, a in enumerate(selection):
@@ -215,102 +214,49 @@ def oracle():
 # `pushdown_rewrite=True` and the `projection_pushdown` pass switched on are one
 # switch (esm-libraries-spec §2.5.14).
 @pytest.mark.parametrize(
-    ("switch", "coupled"),
+    ("switch", "sibling"),
     [
         ({"pushdown_rewrite": True}, None),
         ({"passes": {"projection_pushdown": True}}, None),
-        ({"passes": {"projection_pushdown": True}}, "scalar"),
-        ({"passes": {"projection_pushdown": True}}, "array"),
-        ({"passes": {"projection_pushdown": True}}, "imported-array"),
-        ({"passes": {"projection_pushdown": True}}, "scoped-array"),
-        ({"passes": {"projection_pushdown": True}}, "same-model"),
-        ({"passes": {"projection_pushdown": True}}, "operator-call"),
-        ({"passes": {"projection_pushdown": True}}, "source-filter"),
-        ({"passes": {"projection_pushdown": True}}, "reaction-rate"),
+        ({"passes": {"projection_pushdown": True}}, "coupled"),
+        ({"passes": {"projection_pushdown": True}}, "scoped-read"),
+        ({"passes": {"projection_pushdown": True}}, "same-name-provider"),
     ],
-    ids=[
-        "pushdown_rewrite",
-        "passes",
-        "coupled-scalar",
-        "coupled-array",
-        "imported-array",
-        "scoped-array",
-        "same-model",
-        "operator-call",
-        "source-filter",
-        "reaction-rate",
-    ],
+    ids=["pushdown_rewrite", "passes", "coupled", "scoped-read", "same-name-provider"],
 )
-def test_prepare_pushdown_record_gate_end_to_end(oracle, switch, coupled, tmp_path):
+def test_prepare_pushdown_record_gate_end_to_end(oracle, switch, sibling):
     doc = json.loads(_FIXTURE.read_text())
-    array_export = coupled in ("array", "imported-array", "scoped-array")
-    model = doc["models"]["ISRM"]
-    _vars = model["variables"]
-    if coupled in ("same-model", "operator-call"):
-        _vars["cell4"] = {"type": "unknown"}
-        if coupled == "operator-call":
-            model.setdefault("operators", {})["emissions_at"] = {
-                "params": ["cell"],
-                "body": {"op": "index", "args": ["E_PM25", "cell"]},
-            }
-            rhs = {
-                "op": "apply_operator",
-                "args": [],
-                "name": "emissions_at",
-                "bindings": {"cell": 4},
-            }
-        else:
-            rhs = {"op": "index", "args": ["E_PM25", 4]}
-        model["equations"].append({"lhs": "cell4", "rhs": rhs})
-    elif coupled == "source-filter":
-        eq = next(e for e in model["equations"] if e["lhs"] == "conc_PrimaryPM25")
-        eq["rhs"]["filter"] = {"op": ">", "args": ["s", 4]}
-    elif coupled == "reaction-rate":
-        doc["reaction_systems"] = {
-            "Chem": {
-                "species": {
-                    "A": {"units": "mol", "default": 1.0},
-                    "B": {"units": "mol", "default": 0.0},
-                },
-                "parameters": {},
-                "reactions": [
-                    {
-                        "id": "conversion",
-                        "substrates": [{"species": "A", "stoichiometry": 1}],
-                        "products": [{"species": "B", "stoichiometry": 1}],
-                        "rate": {"op": "index", "args": ["ISRM.E_PM25", 4]},
-                    }
-                ],
-            }
+    if sibling == "coupled":
+        doc["models"]["Consumer"] = {
+            "variables": {"input": {"type": "parameter"}},
+            "equations": [],
         }
-    elif coupled:
-        variables = {"input": {"type": "parameter"}}
-        equations = []
-        if array_export:
-            variables["input"]["shape"] = ["src_cells"]
-            variables["seen"] = {"type": "unknown"}
-            equations.append({"lhs": "seen", "rhs": {"op": "index", "args": ["input", 4]}})
-        else:
-            variables["SR_PrimaryPM25"] = _vars["SR_PrimaryPM25"].copy()
-        if coupled == "scoped-array":
-            del variables["input"]
-            equations[0]["rhs"]["args"][0] = "ISRM.E_PM25"
-        else:
-            doc.setdefault("coupling", []).append(
-                {
-                    "type": "variable_map",
-                    "from": "ISRM.E_PM25" if array_export else "ISRM.lcc_n",
-                    "to": "Consumer.input",
-                    "transform": "identity",
-                }
-            )
-        doc["models"]["Consumer"] = {"variables": variables, "equations": equations}
+        doc.setdefault("coupling", []).append(
+            {
+                "type": "variable_map",
+                "from": "ISRM.lcc_n",
+                "to": "Consumer.input",
+                "transform": "identity",
+            }
+        )
+    elif sibling == "scoped-read":
+        del doc["data_sources"]["MockSR"]["metadata"]["x_esd"]["gated_select"]
+        doc["models"]["Consumer"] = {
+            "variables": {"seen": {"type": "unknown"}},
+            "equations": [{"lhs": "seen", "rhs": {"op": "index", "args": ["ISRM.E_PM25", 4]}}],
+        }
+    elif sibling == "same-name-provider":
+        doc["models"]["Consumer"] = {
+            "variables": {"SR_PrimaryPM25": doc["models"]["ISRM"]["variables"]["SR_PrimaryPM25"]},
+            "equations": [],
+        }
     # The fixture froze the SAME LCC projection parameters the oracle recomputes.
     # These cannot be compared bit-exactly: the fixture is generated by
     # scripts/generate-pushdown-goldens.jl, and Julia's and CPython's libm
     # disagree by a few ULP on this log/tan/cos chain (n by 3 ULP, rho0 by 5).
     # A tight relative tolerance still catches any real edit to LAT1/LAT2/LAT0/
     # LON0, which moves these constants by many orders of magnitude.
+    _vars = doc["models"]["ISRM"]["variables"]
     for _key, _want in zip(("lcc_n", "lcc_rf", "lcc_rho0", "lcc_lam0"), oracle["C"]):
         assert _vars[_key]["default"] == pytest.approx(_want, rel=1e-12, abs=0), _key
 
@@ -328,56 +274,21 @@ def test_prepare_pushdown_record_gate_end_to_end(oracle, switch, coupled, tmp_pa
         "ISRM.is_PM25": MockConst(oracle["masks"]["PrimaryPM25"]),
     }
     for v in LVARS:
-        providers[f"ISRM.SR_{v}"] = gmocks[v]
-    if coupled == "scalar":
-        full = oracle["full_sr"]["PrimaryPM25"] + 100.0
-        other = MockGated(full, layer_on_wholesale=True)
-        providers["Consumer.SR_PrimaryPM25"] = other
-    elif array_export or coupled in (
-        "same-model",
-        "operator-call",
-        "source-filter",
-        "reaction-rate",
-    ):
-        for v in LVARS:
-            providers[f"ISRM.SR_{v}"] = MockGated(oracle["full_sr"][v], layer_on_wholesale=True)
+        providers[f"ISRM.SR_{v}"] = (
+            MockConst(oracle["full_sr"][v][0]) if sibling == "scoped-read" else gmocks[v]
+        )
+    if sibling == "same-name-provider":
+        other_sr = oracle["full_sr"]["PrimaryPM25"][0] + 100.0
+        other_provider = MockGated(other_sr)
+        providers["Consumer.SR_PrimaryPM25"] = other_provider
 
     # src rects ride const_arrays under their BARE authored names (the alias
     # injection must surface them under the flattened spelling).
     ca = {"src_W": oracle["W"], "src_S": oracle["S"], "src_E": oracle["E"], "src_N": oracle["N"]}
 
-    input_ = doc
-    if coupled == "imported-array":
-        (tmp_path / "wiring.esm").write_text(
-            json.dumps(
-                {
-                    "esm": "2.0.0",
-                    "metadata": {"name": "Wiring"},
-                    "coupling_roles": {"Source": {}, "Sink": {}},
-                    "coupling": [
-                        {
-                            "type": "variable_map",
-                            "from": "Source.E_PM25",
-                            "to": "Sink.input",
-                            "transform": "identity",
-                        }
-                    ],
-                }
-            )
-        )
-        doc["coupling"] = [
-            {
-                "type": "coupling_import",
-                "ref": "./wiring.esm",
-                "bind": {"Source": "ISRM", "Sink": "Consumer"},
-            }
-        ]
-        input_ = tmp_path / "run.esm"
-        input_.write_text(json.dumps(doc))
-
     insp = BuildInspection()
     prep = esm_problem(
-        input_,
+        doc,
         (0.0, 1.0),
         providers=providers,
         const_arrays=ca,
@@ -392,40 +303,15 @@ def test_prepare_pushdown_record_gate_end_to_end(oracle, switch, coupled, tmp_pa
 
     # ---- the report says the document pass ran and fired -------------------
     (record,) = [r for r in prep.compiler_report.passes if r.name == "projection_pushdown"]
-    if coupled in ("same-model", "operator-call"):
-        assert observed_field(prep, "ISRM.cell4") == 0
-        assert record.ran and record.fired == 0
-        return
-    if coupled in ("source-filter", "reaction-rate"):
-        baseline = esm_problem(
-            input_,
-            (0.0, 1.0),
-            providers=providers,
-            const_arrays=ca,
-            compiler="interpreter",
-            passes={"projection_pushdown": False},
-        )
-        if coupled == "source-filter":
-            want = observed_field(baseline, "ISRM.conc_PrimaryPM25")
-            assert np.all(want > 0)
-            np.testing.assert_array_equal(observed_field(prep, "ISRM.conc_PrimaryPM25"), want)
-        else:
-            # Compact index 4 would drive conversion with cell 9's emissions.
-            for prob in (prep, baseline):
-                build = prob.build
-                assert build.state_names == ["Chem.A", "Chem.B"]
-                np.testing.assert_array_equal(build.rhs_function(0.0, build.y0), [0.0, 0.0])
-        assert record.ran and record.fired == 0
-        return
-    if array_export:
-        # Compact index 4 would refer to full-grid cell 9, where emissions are nonzero.
-        assert observed_field(prep, "Consumer.seen") == 0
+    if sibling == "scoped-read":
+        # Cell 4 is empty. The fourth support-set member is cell 9.
+        assert observed_field(prep, "Consumer.seen") == 0.0
         assert record.ran and record.fired == 0
         return
     assert (record.level, record.backend, record.ran, record.fired) == ("document", None, True, 1)
-    if coupled == "scalar":
-        assert other.calls == [("wholesale",)]
-        np.testing.assert_array_equal(insp.const_arrays["Consumer.SR_PrimaryPM25"], full[0])
+    if sibling == "same-name-provider":
+        assert other_provider.calls == [("wholesale",)]
+        np.testing.assert_array_equal(insp.const_arrays["Consumer.SR_PrimaryPM25"], other_sr)
 
     # ---- the gated mocks were fetched pre-sliced, never wholesale -----------
     members0 = oracle["members0"]
@@ -444,17 +330,24 @@ def test_prepare_pushdown_record_gate_end_to_end(oracle, switch, coupled, tmp_pa
     assert sorted(int(m) for m in np.asarray(insp.const_arrays[mf[0]])) == [m + 1 for m in members0]
 
     # ---- results through the prepared document's own graph ------------------
+    prefix = "ISRM." if sibling == "same-name-provider" else ""
     np.testing.assert_allclose(
-        observed_field(prep, "ISRM.E_VOC"), oracle["oracle_E"](oracle["masks"]["SOA"])
+        observed_field(prep, f"{prefix}E_VOC"), oracle["oracle_E"](oracle["masks"]["SOA"])
     )
     np.testing.assert_allclose(
         observed_field(prep, "ISRM.E_PM25"),
         oracle["oracle_E"](oracle["masks"]["PrimaryPM25"]),
     )
-    np.testing.assert_allclose(observed_field(prep, "ISRM.conc_SOA"), oracle["oracle_conc"]("SOA"))
-    np.testing.assert_allclose(observed_field(prep, "ISRM.TotalPM25"), oracle["total_pm25"])
-    np.testing.assert_allclose(observed_field(prep, "ISRM.deathsK"), oracle["oracle_deaths"](RR_K))
-    np.testing.assert_allclose(observed_field(prep, "ISRM.deathsL"), oracle["oracle_deaths"](RR_L))
+    np.testing.assert_allclose(
+        observed_field(prep, f"{prefix}conc_SOA"), oracle["oracle_conc"]("SOA")
+    )
+    np.testing.assert_allclose(observed_field(prep, f"{prefix}TotalPM25"), oracle["total_pm25"])
+    np.testing.assert_allclose(
+        observed_field(prep, f"{prefix}deathsK"), oracle["oracle_deaths"](RR_K)
+    )
+    np.testing.assert_allclose(
+        observed_field(prep, f"{prefix}deathsL"), oracle["oracle_deaths"](RR_L)
+    )
     with pytest.raises(SimulationError):
         observed_field(prep, "no_such_observed")
 

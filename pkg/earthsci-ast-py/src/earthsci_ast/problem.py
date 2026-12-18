@@ -252,14 +252,15 @@ def _raw_document(input_: Any) -> tuple[dict | None, str | None]:
     return None, None
 
 
-def _desugar_pushdown_for_build(raw: dict, model_name: str | None, **load_options) -> dict:
+def _desugar_pushdown_for_build(raw: dict, model_name: str | None) -> dict:
     """Apply the same single-gate model selection as the Rust build."""
-    models = raw.get("models")
+    # A document that is not an object goes on to the loader's own diagnostic.
+    models = raw.get("models") if isinstance(raw, dict) else None
     if model_name is not None or not isinstance(models, dict) or len(models) <= 1:
-        return desugar_pushdown(raw, model_name=model_name, **load_options)
+        return desugar_pushdown(raw, model_name=model_name)
     matches = {}
     for name in sorted(models):
-        rewritten = desugar_pushdown(raw, model_name=name, **load_options)
+        rewritten = desugar_pushdown(raw, model_name=name)
         if rewritten is not raw:
             matches[name] = rewritten
     if len(matches) > 1:
@@ -843,9 +844,7 @@ def _esm_problem_under(
             )
             if resolved is not None:
                 raw = resolved
-        rewritten = _desugar_pushdown_for_build(
-            raw, model_name, base_path=base_path, metaparameters=closed_metaparameters
-        )
+        rewritten = _desugar_pushdown_for_build(raw, model_name)
         policy.report.passes = document_pass_records(
             {"projection_pushdown": int(rewritten is not raw)}
         )

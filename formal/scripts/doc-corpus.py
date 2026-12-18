@@ -13,6 +13,7 @@ malformed-JSON fixtures that are not JSON at all are skipped and counted):
 * with `--katex`: every math piece of every printed `.md` must render in KaTeX
   (`katex-check.cjs`, which needs the `katex` npm package).
 
+`esm-lean doc-round-trip` runs the five Lean commands in one process per document.
 Exits non-zero on any failure, listing the first few of each kind.
 
 Usage (from the repository root, after `lake build` in formal/):
@@ -60,52 +61,38 @@ def doc_id(src):
     return src.relative_to(ROOT / "tests").as_posix().replace("/", "__")[: -len(".esm")]
 
 
-def run(binary, mode, path):
+def run(binary, mode, *paths):
     """One `esm-lean` call: (exit code, stdout bytes, stderr text). The output is kept as
     bytes: it is the reference text, compared byte for byte, so it is never decoded with
     the locale's encoding or put through newline translation."""
-    p = subprocess.run([str(binary), mode, str(path)], capture_output=True)
+    p = subprocess.run([str(binary), mode, *map(str, paths)], capture_output=True)
     return p.returncode, p.stdout, p.stderr.decode("utf-8", "replace").strip()
 
 
 def check_one(binary, src, out_dir, typst):
     """The failures of one document, as (kind, message) pairs."""
-    stem = doc_id(src)
-    rc, canon, err = run(binary, "canon", src)
-    if rc != 0:
-        return [("canon", f"{src}: {err}")]
-    canon_path = out_dir / (stem + ".canon.json")
-    canon_path.write_bytes(canon)
+    stem = out_dir / doc_id(src)
+    rc, stdout, err = run(binary, "doc-round-trip", src, stem)
     fails = []
-    for fmt, ext in (("md", ".md"), ("typ", ".typ")):
-        rc, text, err = run(binary, f"print-{fmt}", canon_path)
-        if rc != 0:
-            fails.append((f"print-{fmt}", f"{src}: {err}"))
-            continue
-        printed = out_dir / (stem + ext)
-        printed.write_bytes(text)
-        rc, back, err = run(binary, f"parse-{fmt}", printed)
-        if rc != 0:
-            fails.append((f"parse-{fmt}", f"{src}: {err}"))
-        elif back != canon:
-            fails.append((f"round trip {fmt}", f"{src}: read back a different document"))
-        elif fmt == "typ" and typst:
-            p = subprocess.run(
-                [
-                    typst,
-                    "compile",
-                    "--package-path",
-                    str(PACKAGES),
-                    "-f",
-                    "pdf",
-                    str(printed),
-                    os.devnull,
-                ],
-                capture_output=True,
-                text=True,
-            )
-            if p.returncode != 0:
-                fails.append(("typst compile", f"{src}: {p.stderr.strip()[:600]}"))
+    if rc != 0:
+        fails.append(("round trip", f"{src}: {err}"))
+    if typst and (rc == 0 or (rc == 1 and stdout == b"typst-round-trip-ok\n")):
+        p = subprocess.run(
+            [
+                typst,
+                "compile",
+                "--package-path",
+                str(PACKAGES),
+                "-f",
+                "pdf",
+                f"{stem}.typ",
+                os.devnull,
+            ],
+            capture_output=True,
+            text=True,
+        )
+        if p.returncode != 0:
+            fails.append(("typst compile", f"{src}: {p.stderr.strip()[:600]}"))
     return fails
 
 

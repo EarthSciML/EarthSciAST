@@ -47,7 +47,7 @@ from .error_handling import (
     OPERATOR_BODY_REFERENCES_PUSHDOWN_REWRITTEN_VARIABLE,
     PUSHDOWN_COMPUTED_CELL_POSITION,
 )
-from .json_walk import APPLY_OP, ExpressionTemplateError, walk_dict_exprs
+from .json_walk import APPLY_OP, ExpressionTemplateError
 
 __all__ = [
     "desugar_pushdown",
@@ -919,7 +919,7 @@ def _pd_detect(model: dict, index_sets: Any):
     diags: list[dict] = []
     if not variables:
         return None, diags
-    conc_specs: list[tuple[str, str, str, str]] = []
+    conc_specs: list[tuple[str, str]] = []
     a_names: list[str] = []
     # (E name, cell output symbol, gate src_env, gate tgt_env)
     e_specs: list[tuple[str, str, list[str], list[str]]] = []
@@ -1003,7 +1003,7 @@ def _pd_detect(model: dict, index_sets: Any):
             rep_ename, rep_csym, rep_rsym = ename, bind["c_sym"], bind["r_sym"]
         elif not (c_set == C and r_set == rcv_set):  # narrow: one cell set
             continue
-        conc_specs.append((cname, s_sym, aname, ename))
+        conc_specs.append((cname, s_sym))
         if aname not in a_names:
             a_names.append(aname)
         if not any(e[0] == ename for e in e_specs):
@@ -1396,7 +1396,8 @@ def _pd_apply(esm: dict, mname: str, plan: dict, templates: dict | None = None) 
 
     # --- gate the provider-backed arrays onto the derived axis ---
     for a in plan["A_names"]:
-        mv[a]["shape"] = [setname, plan["rcv_set"]]
+        # A dictionary input may share this declaration with another model.
+        mv[a] = {**mv[a], "shape": [setname, plan["rcv_set"]]}
 
     # --- rewrite E: axis → derived set, rect factors → cell gathers, + GATE ---
     # The rewritten `E` still reduces over the FULL record axis, so without a
@@ -1447,7 +1448,7 @@ def _pd_apply(esm: dict, mname: str, plan: dict, templates: dict | None = None) 
             pexpr["join"] = [_pd_overlap_clause(p_src, p_tgt)]
 
     # --- restrict the conc reductions to the derived axis ---
-    for cname, ssym, _, _ in plan["conc_specs"]:
+    for cname, ssym in plan["conc_specs"]:
         _pd_observed_defs(d["models"][mname])[cname]["ranges"][ssym]["from"] = setname
 
     # --- generated `distinct` producer (reuses E's containment + geometry) ---
@@ -1511,63 +1512,7 @@ def _pd_apply(esm: dict, mname: str, plan: dict, templates: dict | None = None) 
     return d
 
 
-def _pd_scoped_read(component: Any, sites, compact: set[str]) -> bool:
-    if not isinstance(component, dict):
-        return False
-    templates = _pd_templates(component)
-    return any(
-        isinstance(node, str) and node in compact
-        for path, expr, *_ in sites(component, "")
-        if "/tests[" not in path
-        for node in walk_dict_exprs(_pd_expand_for_detection(expr, templates))
-    ) or any(
-        _pd_scoped_read(sub, sites, compact) for sub in (component.get("subsystems") or {}).values()
-    )
-
-
-def _pd_local_grid_read(
-    model: dict, mname: str, plan: dict, compact: set[str], templates: dict | None
-) -> bool:
-    from .expr_walk import iter_free_names
-    from .structural_checks import _model_expression_sites
-
-    definitions = {}
-    for i, eq in enumerate(model.get("equations") or []):
-        if isinstance(eq, dict) and isinstance(eq.get("lhs"), str):
-            definitions.setdefault(eq["lhs"], f"models/{mname}/equations[{i}]")
-    writes = {f"{definitions[name]}/lhs" for name, *_ in plan["E_specs"] if name in definitions}
-    reductions = {
-        f"{definitions[name]}/rhs": (s, a, e)
-        for name, s, a, e in plan["conc_specs"]
-        if name in definitions
-    }
-    for path, expr, *_ in _model_expression_sites(model, mname):
-        if "/tests[" in path or path in writes:
-            continue
-        if (reduced := reductions.get(path)) is not None:
-            s, a, e = reduced
-            # The retained filter still interprets the contracted index as a grid position.
-            if s in iter_free_names(_pd_expand_for_detection(expr.get("filter"), templates)):
-                return True
-            # Only the product and its listed operands follow the new axis.
-            args = [
-                arg
-                for arg in expr.get("args") or []
-                if not (isinstance(arg, str) and arg in (a, e))
-            ]
-            expr = {**expr, "expr": None, "args": args}
-        if not compact.isdisjoint(iter_free_names(_pd_expand_for_detection(expr, templates))):
-            return True
-    return False
-
-
-def desugar_pushdown(
-    esm: dict,
-    model_name: str | None = None,
-    *,
-    base_path: str | os.PathLike[str] | None = None,
-    metaparameters: dict[str, int] | None = None,
-) -> dict:
+def desugar_pushdown(esm: dict, model_name: str | None = None) -> dict:
     """Recognise the projection-pushdown pattern in ``esm``'s named model and,
     when it matches, return a NEW document with the four constructs desugared
     in (a ``kind:"derived"`` index set, a ``distinct:true`` overlap-gated
@@ -1602,53 +1547,23 @@ def desugar_pushdown(
         warnings.warn(_pd_diagnostic_message(d), UserWarning, stacklevel=2)
     if plan is None:
         return esm
-    from .structural_checks import _model_expression_sites, _reaction_system_expression_sites
+    from .structural_checks import _models_and_subsystems, _walk_expression_strings
 
-    local_names = set(plan["A_names"])
-    local_names.update(spec[0] for spec in plan["E_specs"])
-    if _pd_local_grid_read(src["models"][mname], mname, plan, local_names, templates):
-        return esm
-    compact = {f"{mname}.{name}" for name in local_names}
-    # A scoped read outside the matched reduction keeps its full-grid indices.
-    if any(
-        _pd_scoped_read(component, sites, compact)
-        for section, sites in (
-            ("models", _model_expression_sites),
-            (
-                "reaction_systems",
-                lambda component, name: _reaction_system_expression_sites(
-                    component, name, include_rates=True
-                ),
-            ),
-        )
-        for component in (src.get(section) or {}).values()
-    ):
-        return esm
-    coupling = src.get("coupling")
-    if isinstance(coupling, list) and coupling:
-        from .coupling_imports import _rewrite_entry_in_place, expand_coupling_imports
-
-        if any(isinstance(e, dict) and e.get("type") == "coupling_import" for e in coupling):
-            from .parse import load_document
-            from .serialize import _serialize_coupling_entry
-
-            file = load_document(src, base_path=base_path, metaparameters=metaparameters)
-            coupling = [_serialize_coupling_entry(e) for e in expand_coupling_imports(file)]
-        refs: set[str] = set()
-
-        def visit(ref):
-            refs.add(ref)
-            return ref
-
-        for entry in coupling:
-            if not isinstance(entry, dict):
+    compact = {f"{mname}.{name}" for name in plan["A_names"]}
+    compact.update(f"{mname}.{spec[0]}" for spec in plan["E_specs"])
+    # A sibling equation's scoped read keeps its original grid indices.
+    siblings = {name: model for name, model in src["models"].items() if name != mname}
+    for _, component, _ in _models_and_subsystems({"models": siblings}):
+        equations = component.get("equations")
+        if not isinstance(equations, list):
+            continue
+        for eq in equations:
+            if not isinstance(eq, dict):
                 continue
-            # Compose can match variables by name without an explicit endpoint.
-            if entry.get("type") == "operator_compose" and mname in (entry.get("systems") or []):
-                return esm
-            _rewrite_entry_in_place(copy.deepcopy(entry), visit, visit)
-        if not compact.isdisjoint(refs):
-            return esm
+            for expr in (eq.get("lhs"), eq.get("rhs")):
+                refs = [expr] if isinstance(expr, str) else _walk_expression_strings(expr, set())
+                if not compact.isdisjoint(refs):
+                    return esm
     return _pd_apply(src, mname, plan, templates)
 
 
@@ -1759,8 +1674,8 @@ def _pushdown_coupling_pairs(doc: dict) -> list[tuple[str, str]]:
 
 
 def _pushdown_gated_arrays(doc: dict, applies: list[str], gset: str) -> dict[str, int]:
-    """Qualified names and ranks of arrays compacted onto the generated set."""
-    arrays = {}
+    """Qualified names and ranks of arrays with the rewritten support axis."""
+    arrays: dict[str, int] = {}
     models = doc.get("models")
     if isinstance(models, dict):
         for mname, m in models.items():
@@ -1827,7 +1742,7 @@ def _pushdown_gate_axes(doc: dict, loader: str, gset: str, gaxis: int, mrank: in
 
 
 def _pushdown_data_fed_parameters(doc: dict):
-    """``(data_sources key, flattened parameter name)``
+    """``(data_sources key, flattened parameter name, local name, file_variable)``
     for every parameter in the document whose ``update`` reads a source
     (esm-spec §8.5). The flattened name is the parameter's namespaced path --
     what keys its provider. Sorted, so the derived gate map is identical across
@@ -1850,7 +1765,14 @@ def _pushdown_data_fed_parameters(doc: dict):
                 if not isinstance(source, str) or not isinstance(binding, dict):
                     continue
                 key = f"{prefix}.{vname}" if prefix else str(vname)
-                out.append((source, key))
+                out.append(
+                    (
+                        source,
+                        key,
+                        str(vname),
+                        str(binding.get("file_variable", vname)),
+                    )
+                )
         for sname, sub_model in (model.get("subsystems") or {}).items():
             visit(sub_model, f"{prefix}.{sname}" if prefix else str(sname))
 
@@ -1863,17 +1785,18 @@ def _pushdown_provider_gates(doc: dict, providers: Any) -> dict[str, dict]:
     """Provider-key ⇒ engine gate, derived from ``doc``'s rewrite record
     (``metadata.x_esd.pushdown.gated_select``).
 
-    A provider is GATED when it feeds a parameter whose rewritten shape uses
-    the record's support set. From 1.0.0 the routing is the PARAMETER's own
+    A provider is GATED when its key names a data-fed parameter
+    (``"<Source>"`` or ``"<Source>.<parameter>"``) that is one of the record's
+    ``applies_to`` model arrays. From 1.0.0 the routing is the PARAMETER's own
     ``update`` -- there is no coupling edge from a source -- so the pairs come
     from the model variables rather than from ``coupling``. The gate's
     per-NATIVE-axis ``axes`` come from the source's own
     ``metadata.x_esd.gated_select.axes`` template when it declares one (with
     the record's GENERATED set name substituted), else from the model array's
     rank with ``gated_by`` at the record's ``gated_axis``. ``applies_to``
-    carries the qualified model parameter names. Empty when ``doc`` carries no record,
-    no coupling routes a provider onto a gated array, or ``providers`` is
-    ``None``."""
+    carries the qualified names of the compacted parameters. Empty when ``doc``
+    carries no record, no coupling routes a provider onto a gated array, or
+    ``providers`` is ``None``."""
     gates: dict[str, dict] = {}
     if providers is None:
         return gates
@@ -1889,16 +1812,14 @@ def _pushdown_provider_gates(doc: dict, providers: Any) -> dict[str, dict]:
     if not applies or not gset:
         return gates
 
+    # Provider key -> (data source key, qualified compacted parameter).
     arrays = _pushdown_gated_arrays(doc, applies, gset)
-    # provider key -> (data_sources key, qualified model parameter).
     fed: dict[str, tuple[str, str]] = {}
-    for source_key, key in _pushdown_data_fed_parameters(doc):
+    for source_key, key, _param, _file_variable in _pushdown_data_fed_parameters(doc):
         if key in arrays:
             fed[key] = (source_key, key)
     for frm, to in _pushdown_coupling_pairs(doc):
-        if "." not in frm:
-            continue
-        if to in arrays:
+        if "." in frm and to in arrays:
             fed.setdefault(frm, (frm.split(".", 1)[0], to))
     if not fed:
         return gates

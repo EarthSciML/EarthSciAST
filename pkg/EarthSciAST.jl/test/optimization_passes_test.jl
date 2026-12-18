@@ -396,3 +396,26 @@ end
     end
     @test isempty(offenders)
 end
+
+@testset "a non-object document keeps the loader's diagnostic" begin
+    # With the pushdown pass on, a document that is not a JSON object fails as
+    # it does with the pass off, not in the pushdown model lookup.
+    mktempdir() do dir
+        path = joinpath(dir, "array.esm")
+        write(path, "[]")
+        function failure(passes)
+            try
+                esm_problem(path, (0.0, 1.0); passes)
+                return nothing
+            catch e
+                return e
+            end
+        end
+        on = failure("projection_pushdown=on")
+        off = failure("projection_pushdown=off")
+        @test on !== nothing
+        @test typeof(on) == typeof(off)
+        # Not the failure of the pushdown model lookup.
+        @test !(on isa MethodError && on.f === get && "models" in on.args)
+    end
+end
