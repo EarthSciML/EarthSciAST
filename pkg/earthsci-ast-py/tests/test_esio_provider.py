@@ -4,6 +4,8 @@ Skipped unless ``earthsciio`` is importable (it is an optional dependency that
 ESS does not pull in on the default path).
 """
 
+from __future__ import annotations
+
 import datetime as _dt
 import pathlib
 
@@ -210,6 +212,25 @@ def test_cds_loader_builds_era5_request_url(monkeypatch):
     window = (_dt.datetime(2018, 11, 8), _dt.datetime(2018, 11, 9))
     prov = esio_provider_factory(field, window, target=target)
     assert isinstance(prov, esio.Provider)
+
+
+@pytest.mark.parametrize("use_explicit_reader", [True, False])
+def test_cds_provider_uses_the_selected_reader(use_explicit_reader):
+    fmt = "custom-era5-netcdf"
+    cds = {
+        "dataset": "reanalysis-era5-pressure-levels",
+        "format": "netcdf" if use_explicit_reader else fmt,
+    }
+    meta = {"cds": cds}
+    if use_explicit_reader:
+        meta["esio_format"] = fmt
+    field = _field("https://data.earthsci.dev/era5/x.nc", fmt_meta=meta)
+    esio.format_registry.register(fmt, esio.NetCDFReader)
+    try:
+        provider = esio_provider_factory(field, target=_Target([-122, -121], [39, 40]))
+        assert provider.loader.format == fmt
+    finally:
+        esio.format_registry.unregister(fmt)
 
 
 def test_cds_loader_window_trims_to_calendar_month_and_days():

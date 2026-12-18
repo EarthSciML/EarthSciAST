@@ -1277,7 +1277,7 @@ end
 # One `DeclaredProvider` per consuming parameter of the source, into `out`.
 function _source_providers!(
         out::Dict{String, Any}, raw, src::_SourceIngest, binds, asked_rps,
-        origin::Float64, run_window
+        origin::Float64, run_window, skip_consumer
     )
     columns = ColumnSpec[
         ColumnSpec(
@@ -1291,23 +1291,29 @@ function _source_providers!(
     # A record filter or a code map makes the source a TABLE: one decode, one
     # keep mask, columns that stay aligned.
     is_table = !isempty(src.require_finite) || any(c.codes !== nothing for c in columns)
-    rps_of = _records_per_sample_of(raw, src, binds, is_table, asked_rps)
+    active_binds = skip_consumer === nothing ? binds : filter(b -> !skip_consumer(b.key), binds)
+    rps_of = _records_per_sample_of(raw, src, active_binds, is_table, asked_rps)
 
     table = nothing
     if is_table
         # A `require_finite` column no parameter reads is still needed to
-        # compute the mask, so it is fetched alongside the bound ones.
-        file_vars = sort!(unique(vcat(String[c.file_variable for c in columns], src.require_finite)))
+        # compute the mask, as is a codes map that drops records for the source.
+        table_columns = skip_consumer === nothing ? columns : filter(
+            c -> haskey(rps_of, c.name) || (c.codes !== nothing && c.codes.unmapped === :drop),
+            columns
+        )
+        file_vars = sort!(unique(vcat(String[c.file_variable for c in table_columns], src.require_finite)))
         table = RecordTable(
-            src.name, _esio_provider(src, file_vars, run_window), columns, src.require_finite
+            src.name, _esio_provider(src, file_vars, run_window), table_columns, src.require_finite
         )
     end
 
     for (b, spec) in zip(binds, columns)
         key = b.key
+        rps = get(rps_of, key, 0)
+        rps == 0 && continue
         sel = _parse_declared_select(raw, "$(key).update.from", b.from)
         sel === nothing && (sel = src.select)
-        rps = rps_of[key]
         inner = _esio_provider(src, [spec.file_variable], run_window; records = rps)
         # A declared select names the source's native per-record axes (§8.9.2),
         # never the bracket: a two-record sample carries an extra LEADING record
@@ -1340,7 +1346,8 @@ function providers_from_document(
         url_overrides::AbstractDict = Dict{String, String}(),
         substitutions::AbstractDict = Dict{String, Any}(),
         window = nothing,
-        records_per_sample::AbstractDict = Dict{String, Int}()
+        records_per_sample::AbstractDict = Dict{String, Int}(),
+        _skip_consumer = nothing
     )
     raw = _doc_raw(doc)
     dss = get(raw, "data_sources", nothing)
@@ -1365,8 +1372,9 @@ function providers_from_document(
         want === nothing && isempty(binds) && continue
         ld = _with_reader(lname, ld)
         isempty(binds) && continue
+        _skip_consumer !== nothing && all(b -> _skip_consumer(b.key), binds) && continue
         src = _source_ingest(raw, lname, ld; cache_root, url_overrides, substitutions)
-        _source_providers!(out, raw, src, binds, records_per_sample, origin, run_window)
+        _source_providers!(out, raw, src, binds, records_per_sample, origin, run_window, _skip_consumer)
     end
     return out
 end

@@ -21,7 +21,8 @@ const _DSRU_DIR = normpath(
     @test code in EarthSciAST.error_code_names()
     for case in manifest["cases"]
         @testset "$(case["id"])" begin
-            doc = JSON.parsefile(joinpath(_DSRU_DIR, String(case["path"])))
+            path = joinpath(_DSRU_DIR, String(case["path"]))
+            doc = get(case, "load", false) ? EarthSciAST.load_path(path) : JSON.parsefile(path)
             loaders = case["loaders"] === nothing ? nothing : String.(case["loaders"])
             mktempdir() do dir
                 build() = EarthSciAST.providers_from_document(

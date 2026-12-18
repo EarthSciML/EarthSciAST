@@ -22,7 +22,7 @@
     "Wind": {
       "kind": "grid",
       "source": {
-        "url_template": "file:///data/wind_that_is_never_read.nc"
+        "url_template": "file:///data/wind_that_is_never_read"
       }
     }
   },

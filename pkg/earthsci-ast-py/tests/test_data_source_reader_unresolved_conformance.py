@@ -12,6 +12,7 @@ import pathlib
 
 import pytest
 
+from earthsci_ast import load_path, to_json
 from earthsci_ast.data_sources.esio_provider import providers_from_document, reader_format
 from earthsci_ast.error_handling import ERROR_CODES
 from earthsci_ast.errors import DataSourceReaderUnresolvedError
@@ -34,7 +35,8 @@ def test_the_code_is_registered():
 
 @pytest.mark.parametrize("case", CASES, ids=[c["id"] for c in CASES])
 def test_case(case, tmp_path):
-    doc = json.loads((CATEGORY_DIR / case["path"]).read_text())
+    path = CATEGORY_DIR / case["path"]
+    doc = json.loads(to_json(load_path(path)) if case.get("load") else path.read_text())
 
     def build():
         return providers_from_document(
@@ -48,6 +50,7 @@ def test_case(case, tmp_path):
         assert MANIFEST["code"] in str(err.value)
         assert case["source"] in str(err.value)
     elif case["expect"] == "providers":
+        pytest.importorskip("earthsciio")
         assert sorted(build()) == sorted(case["providers"])
     else:
         assert case["expect"] == "no_providers"

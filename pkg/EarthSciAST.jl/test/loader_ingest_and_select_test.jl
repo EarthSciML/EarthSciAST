@@ -164,6 +164,12 @@ end
             @test _lis_sample(providers, "Ingest.annual") == [100.0, 7.0, 3.0]
             @test _lis_sample(providers, "Ingest.lon") == [-90.0, -92.0, -93.0]
             @test _lis_sample(providers, "Ingest.lat") == [40.0, 43.0, 44.0]
+
+            pinned = EA_LIS.providers_from_document(
+                doc; cache_root = joinpath(dir, "cache"), _skip_consumer = ==("Ingest.pollutant")
+            )
+            @test !haskey(pinned, "Ingest.pollutant")
+            @test _lis_sample(pinned, "Ingest.annual") == [100.0, 7.0, 3.0]
         end
     end
 

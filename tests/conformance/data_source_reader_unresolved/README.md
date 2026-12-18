@@ -23,6 +23,8 @@ data.
 | `unread_source_no_loaders_named` | `unread_source_without_reader.esm` | none | no providers |
 | `reader_inferred_from_extension` | `reader_inferred_from_extension.esm` | none | the provider `Forcing.k` (`.nc`) |
 | `reader_not_inferred_from_extension` | `reader_not_inferred_from_extension.esm` | none | refused, naming `Wind` (`.csv.gz`) |
+| `reader_not_inferred_from_unbound_extension` | `extension_placeholder.esm` | none | refused, naming `Wind` (`{ext}`) |
+| `reader_inferred_after_mount_binding` | `mount_extension.esm` | none | the provider `Forcing.k` after the mount binds `ext` to `nc` |
 
 The `*_without_reader.esm` fixtures have locations with no extension. No case
 reads a file: each refusal comes before any read, building a provider reads

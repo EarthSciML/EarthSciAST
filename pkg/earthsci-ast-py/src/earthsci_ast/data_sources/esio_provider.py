@@ -85,7 +85,7 @@ def reader_format(metadata: Any, url_template: Any) -> str | None:
     """The EarthSciIO reader for a data source (esm-spec §8.1.1), or ``None``.
 
     A non-empty ``metadata.esio_format`` wins. Otherwise the reader is inferred
-    from the extension of ``url_template`` as written: cut at the first ``?`` or
+    from the extension of the resolved ``url_template``: cut at the first ``?`` or
     ``#``, the text after the last ``.``, compared ignoring ASCII case. An
     extension holding a ``/``, ``{`` or ``}`` is none, and only ``.nc``,
     ``.tif``, ``.tiff`` and ``.csv`` name a reader. The one resolution used by
@@ -199,16 +199,17 @@ def _window_bounds(window: Window | None) -> tuple[Any, Any]:
     return getattr(window, "start", None), getattr(window, "end", None)
 
 
-def _to_esio_cds_loader(field: FieldLike, target: Any, window: Window | None = None) -> Any:
+def _to_esio_cds_loader(
+    field: FieldLike, target: Any, window: Window | None, cds: dict, fmt: str
+) -> Any:
     """Project a ``metadata.cds`` loader onto a CDS-backed ``earthsciio.DataSource``.
 
     Builds a per-anchor ``cds://<dataset>?<request>`` URL resolver via the esio
     ``era5`` request builder: the ``area`` comes from the simulation domain
     (``target``), the variable list maps the loader's NetCDF short names to CDS
     long names, and the pressure levels come from ``metadata.cds.pressure_levels``
-    (else the full ERA5 set). The downloaded asset is NetCDF, so ``format`` is
-    ``netcdf`` and the registered ``cds`` transport performs the submit/poll/
-    download against ``~/.cdsapirc`` credentials.
+    (else the full ERA5 set). The registered ``cds`` transport performs the
+    submit/poll/download against ``~/.cdsapirc`` credentials.
     """
     import calendar
 
@@ -216,7 +217,6 @@ def _to_esio_cds_loader(field: FieldLike, target: Any, window: Window | None = N
     from earthsciio import era5 as esio_era5
 
     dl = field.data_source
-    cds = _cds_metadata(dl)
     dataset = cds["dataset"]
     if dataset != esio_era5.ERA5_DATASET:
         raise NotImplementedError(
@@ -278,7 +278,7 @@ def _to_esio_cds_loader(field: FieldLike, target: Any, window: Window | None = N
 
     return esio.DataSource(
         name=getattr(dl, "name", field.name),
-        format=str(cds.get("format", "netcdf")),
+        format=fmt,
         url=url,
         variables=file_vars,
         temporal=_to_esio_temporal(getattr(dl, "temporal", None)),
@@ -294,20 +294,27 @@ def to_esio_loader(field: FieldLike, target: Any = None, window: Window | None =
     ``area`` for a ``metadata.cds`` loader (ERA5). ``window`` is the simulation's
     absolute ``(start, end)`` time window; a CDS loader uses it to request only
     the calendar months/days actually simulated. A ``metadata.cds`` loader takes
-    the CDS branch (:func:`_to_esio_cds_loader`); everything else expands its
+    the CDS branch (:func:`_to_esio_cds_loader`), using ``metadata.esio_format``
+    before its CDS reader setting or NetCDF default. Other loaders expand
     ``source.url_template`` directly.
     """
-    if _cds_metadata(field.data_source) is not None:
-        return _to_esio_cds_loader(field, target, window)
+    dl = field.data_source
+    src = dl.source
+    template = src.url_template
+    name = getattr(dl, "name", field.name)
+    cds = _cds_metadata(dl)
+    # The CDS branch reads a generated request URL instead of the template.
+    fmt = reader_format(getattr(dl, "metadata", None), template if cds is None else None)
+    if cds is not None:
+        if fmt is None:
+            fmt = str(cds.get("format", "netcdf"))
+        return _to_esio_cds_loader(field, target, window, cds, fmt)
 
     import earthsciio as esio
 
     from .provider import _static_url_substitutions
     from .url_template import expand_with_mirrors
 
-    dl = field.data_source
-    src = dl.source
-    template = src.url_template
     mirrors = list(getattr(src, "mirrors", []) or [])
     # constant url fills (version/product) + the domain-derived WGS84 bbox/image
     # size for the server-side-subsetting GeoTIFF loaders (now readable: gap G3).
@@ -317,8 +324,6 @@ def to_esio_loader(field: FieldLike, target: Any = None, window: Window | None =
         return expand_with_mirrors(template, mirrors, date=anchor, variables=consts)[0]
 
     variables = [v for v in [getattr(field, "var", None)] if v]
-    name = getattr(dl, "name", field.name)
-    fmt = reader_format(getattr(dl, "metadata", None), template)
     if fmt is None:
         raise DataSourceReaderUnresolvedError(name)
     return esio.DataSource(

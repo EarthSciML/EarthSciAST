@@ -3176,10 +3176,10 @@ so, and narrowing destroys the binary64 operand, which is the corruption the
 field exists to prevent. There is no mixed-precision escape (esm-spec
 §11.3.1): the format has no conversion operator, and an equation storing a
 binary64 right-hand side into a binary32 left-hand side is itself
-`mixed_element_type`. Only a comparison or logical operator joins two
-precisions, by handing on an exact 0/1 flag. A model that needs a binary64
-quantity in its arithmetic is built at `"Float64"`; a key read only by
-comparisons may be declared `"Float64"` inside a binary32 model.
+`mixed_element_type`. A calculation requiring binary64 uses matching
+`"Float64"` operands and destination, including explicit declarations that
+override the document default. A comparison requires matching operand
+types and yields an exact 0/1 flag usable at either precision.
 
 **Ingress is not enough.** A binding MUST NOT implement this field by exempting
 a variable only where its data enters. The first expression over the value undoes

@@ -359,15 +359,14 @@ pub(crate) fn is_key_column(name: &str) -> bool {
 }
 
 /// The repair the `key_precision_insufficient` and `mixed_element_type`
-/// refusals suggest (esm-spec §11.3.1). There is no mixed-precision escape:
-/// the format has no conversion operator, and storing a binary64 right-hand
-/// side into a binary32 variable is itself `mixed_element_type`. Only a
-/// comparison or logical operator joins two precisions, by handing on an exact
-/// 0/1 flag, so a binary64 variable can live in a binary32 model only as a key
-/// that comparisons alone read.
-pub(crate) const PRECISION_REMEDY: &str = "build at \"Float64\" (domain.element_type), or, \
-     for a key read only by comparisons, declare that key \"Float64\"; a \"Float64\" variable \
-     that binary32 arithmetic also reads is refused as mixed_element_type";
+/// refusals suggest (esm-spec §11.3.1). Every operator's operands must
+/// agree, including comparison operands, and an arithmetic result must
+/// agree with its destination.
+pub(crate) const PRECISION_REMEDY: &str = "align the effective element types of the operands \
+     and the destination, including explicit variable declarations that override \
+     domain.element_type. For a calculation that needs \"Float64\", use it for the whole \
+     calculation. A comparison needs matching operand types and yields a flag usable at \
+     either precision";
 
 /// Refuse `values` for the binary32 key `name` when binary32 cannot hold one
 /// of them (esm-spec §11.3.3 P8, `key_precision_insufficient`).

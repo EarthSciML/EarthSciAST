@@ -4707,16 +4707,18 @@ for a source it was asked to build.
 | `.tif`, `.tiff` | `geotiff` |
 | `.csv` | `csv` |
 
-The extension is read from the `url_template` as written, before any
-substitution is expanded:
+The extension is read from the `url_template` after mount-edge
+`url_substitutions` and location resolution (§4.7), before per-read template
+expansion (§8.2).
 
 1. The template is cut at its first `?` or `#`, dropping a query string and a
    fragment.
 2. The extension is the text after the last `.` of what remains. When that
    text contains a `/`, `{` or `}`, or there is no `.`, the template has no
    extension. So a placeholder may stand anywhere before the extension
-   (`{var}.{date:%Y}.nc` is `netcdf`), but an extension that is itself a
-   placeholder (`data.{ext}`) is none.
+   (`{var}.{date:%Y}.nc` is `netcdf`). An unresolved extension placeholder
+   (`data.{ext}`) names no reader. If a mount edge binds `ext` to `nc`, the
+   resulting `data.nc` names the `netcdf` reader.
 3. The extension is compared ignoring ASCII case (`.NC` is `netcdf`). Only the
    last extension counts: `.csv.gz` and `.nc.zip` have the extensions `gz` and
    `zip`, which name no reader, since none of these readers decompresses.
@@ -7423,11 +7425,12 @@ binary64 operand — which is the corruption the field exists to prevent. Nor
 can the author route the mixed step through a variable of either precision:
 the format has no conversion operator, and an equation storing a binary64
 right-hand side into a binary32 left-hand side is itself `mixed_element_type`.
-The only place two precisions meet is a comparison or logical operator, whose
-exact 0/1 flag is the binary64 key case above. A model that needs a quantity
-binary32 cannot hold (a Unix time, a ten-digit code) in its arithmetic is built
-at `"Float64"`; a key read only by comparisons may instead be declared
-`"Float64"` inside a binary32 model.
+A calculation that needs a quantity binary32 cannot hold (a Unix time, a
+ten-digit code) uses `"Float64"` for its operands and destination, including
+any explicit variable declarations that override the document default.
+Unrelated arithmetic may still use `"Float32"`. A comparison of binary64
+quantities also requires matching operand types and yields an exact 0/1 flag
+usable at either precision.
 
 Exempting a variable only where its data ENTERS is not sufficient and MUST NOT
 be offered as an implementation of this field: the first expression over the

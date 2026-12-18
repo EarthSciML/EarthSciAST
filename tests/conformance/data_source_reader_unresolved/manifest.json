@@ -72,6 +72,23 @@
       "source": "Wind",
       "expect": "refuse",
       "note": "`.csv.gz`: only the last extension counts, and `gz` names no reader."
+    },
+    {
+      "id": "reader_not_inferred_from_unbound_extension",
+      "path": "fixtures/extension_placeholder.esm",
+      "loaders": null,
+      "source": "Wind",
+      "expect": "refuse",
+      "note": "The standalone source's extension is still a placeholder."
+    },
+    {
+      "id": "reader_inferred_after_mount_binding",
+      "path": "fixtures/mount_extension.esm",
+      "load": true,
+      "loaders": null,
+      "expect": "providers",
+      "providers": ["Forcing.k"],
+      "note": "The mount edge binds ext to nc before reader inference."
     }
   ],
   "inference": [

@@ -1263,7 +1263,7 @@ function _prepare_tests_document(file::EsmFile)
     end
 end
 
-function _test_providers(target::EsmFile, time_span, cache_root)
+function _test_providers(target::EsmFile, time_span, cache_root, scoped_p, scope)
     target.data_sources === nothing && return nothing
     cache_root === nothing && return nothing
     origin = time_origin(target)
@@ -1287,7 +1287,13 @@ function _test_providers(target::EsmFile, time_span, cache_root)
             if reader_format(ds.metadata, ds.source.url_template) !== nothing
     ]
     isempty(loaders) && return nothing
-    return providers_from_document(target; cache_root, window, loaders)
+    pins = _overrides_or_empty(scoped_p)
+    renames = scope === nothing ? nothing : last(scope)
+    # Whole-parameter overrides take the place of data, including any sample
+    # the problem builder would read to discover a provider's extent.
+    skip_consumer = isempty(pins) ? nothing :
+        key -> haskey(pins, renames === nothing ? key : get(renames, key, key))
+    return providers_from_document(target; cache_root, window, loaders, _skip_consumer = skip_consumer)
 end
 
 # A typed document has no open metaparameters. Check the discovered samples
@@ -1356,16 +1362,29 @@ function _engine_setup(
     try
         p = _seeded_overrides(e.seed_p, t.parameter_overrides)
         u0 = _seeded_overrides(e.seed_u0, t.initial_conditions)
-        providers = _test_providers(e.file, t.time_span, e.provider_cache)
-        target = e.file
+        # With a path, a provider may have to discover extents before the test's
+        # injected document can load. Use the loaded document's names in that case.
+        target = e.input isa AbstractString ? e.file :
+            _resolve_test_target(e.file, e.input, e.mname, t, e.resolved_base)
+        target isa _EngineFailure && return refuse(target)
+        needs_scope = !isempty(something(p, ())) || !isempty(something(u0, ()))
+        scope = needs_scope ? _test_name_scope(target === e.file ? e.prep : target) : nothing
+        scoped_p = _scope_to_component(p, e.mname, scope)
+        providers = _test_providers(e.file, t.time_span, e.provider_cache, scoped_p, scope)
         if providers !== nothing && !isempty(providers) && e.input isa AbstractString
             # Let the problem loader bind discovered extents on the original
             # source, including the raw document with per-test imports.
             input = isempty(t.expression_template_imports) ? e.input :
                 _ephemeral_injected_document(target, e.input, e.mname, t.expression_template_imports)
         else
-            target = _resolve_test_target(e.file, e.input, e.mname, t, e.resolved_base)
-            target isa _EngineFailure && return refuse(target)
+            if e.input isa AbstractString
+                target = _resolve_test_target(e.file, e.input, e.mname, t, e.resolved_base)
+                target isa _EngineFailure && return refuse(target)
+                if target !== e.file && needs_scope
+                    scope = _test_name_scope(target)
+                    scoped_p = _scope_to_component(p, e.mname, scope)
+                end
+            end
             if providers !== nothing && !isempty(providers)
                 providers = _prebound_test_providers(target, providers, t.time_span.start)
                 input = target
@@ -1376,10 +1395,6 @@ function _engine_setup(
                 input = target
             end
         end
-        # The target is flattened for the scope only when a key needs one.
-        scope = (isempty(something(p, ())) && isempty(something(u0, ()))) ? nothing :
-            _test_name_scope(target === e.file ? e.prep : target)
-        scoped_p = _scope_to_component(p, e.mname, scope)
         scoped_u0 = _scope_to_component(u0, e.mname, scope)
         strip = ()
         if e.alg isa EarthSciIntegratorAlg && e.compiler in (:native, :interpreter) &&

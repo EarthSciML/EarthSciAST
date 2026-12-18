@@ -1448,11 +1448,18 @@ mod tests {
     #[test]
     fn storing_across_element_types_is_refused() {
         let mut m = model(
-            &[("q", None), ("key", Some("Float64"))],
+            &[("q", Some("Float32")), ("key", Some("Float64"))],
             vec![eq("q", op("+", vec![v("key"), Expr::Integer(1)]))],
         );
-        let err = annotate_model(&mut m, Precision::Float32).unwrap_err();
-        assert!(format!("{err}").contains("equation"), "{err}");
+        let err = annotate_model(&mut m, Precision::Float64).unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("equation"), "{msg}");
+        assert!(msg.contains("operands and the destination"), "{msg}");
+        assert!(msg.contains("explicit variable declarations"), "{msg}");
+        assert!(
+            msg.contains("comparison needs matching operand types"),
+            "{msg}"
+        );
     }
 
     #[test]
