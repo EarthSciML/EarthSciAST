@@ -143,6 +143,10 @@ struct LaneProgram{F}
     # Problem's document passes, then the backend passes of the lane build
     # (the operator's own, for lanes over no index set).
     passes::Vector{PassRecord}
+    # The entries of each run-time geometry table of a workspace
+    # (`RhsWorkspace.gbufs`) that a call sets to its active lanes
+    # (`_lane_geometry!`): `(position, kind, value)`.
+    geo::Vector{Vector{NTuple{3, Int}}}
 end
 
 """
@@ -207,9 +211,21 @@ mutable struct _LaneSpec <: _RangeSpec
     frame::Union{Nothing, _LaneFrame}
     # Variables declared without a shape, before the program's shape promotion.
     unshaped::Set{String}
+    # The active lanes of a call (`_lane_geometry!`): the slot layouts of the
+    # sections being emitted that run on every call, innermost last (empty
+    # outside them, where nothing follows the active lanes); the lane of each
+    # slot of such a layout (`_lane_slot_map`); and the run-time geometry
+    # tables whose entries follow the active lanes, each with its entries.
+    percall::Vector{Union{Nothing, StateLayout}}
+    lanemaps::IdDict{StateLayout, Vector{Int32}}
+    geos::Vector{Tuple{Vector{Int}, Vector{NTuple{3, Int}}}}
 end
 _LaneSpec(args::Vararg{Any, 15}) = _LaneSpec(args..., Set{String}())
 _LaneSpec(args::Vararg{Any, 16}) = _LaneSpec(args..., nothing, Set{String}())
+_LaneSpec(args::Vararg{Any, 18}) = _LaneSpec(
+    args..., Union{Nothing, StateLayout}[], IdDict{StateLayout, Vector{Int32}}(),
+    Tuple{Vector{Int}, Vector{NTuple{3, Int}}}[]
+)
 
 # Thrown by the lane rewrite of the observed `name` of `t`, which has no lane
 # form: `names` is it and every observed of `t` it reads, which the build
@@ -245,6 +261,140 @@ end
 _range_is_lane_buffer(spec::_LaneSpec, buf) =
     buf isa Array{Float64} && !isempty(buf) &&
     _anyof(b -> pointer(b) == pointer(buf), _lane_buffers(spec))
+
+# ---- The active lanes of a call (range_hooks.jl) ----
+#
+# A call evaluates lanes `1..m` of the `C` the program holds. Each loop of an
+# emitted section that runs on every call and whose cells are lanes is cut to
+# the active lanes through its run-time geometry: a box whose one axis runs
+# over the lanes (its last index and length become `m`'s, its cell count `m`
+# times its count per lane), or a list of cells whose first `q·m` are the cells
+# of lanes `1..m` (its cell count becomes `q·m`). Each cell still computes the
+# same operations on the same operands, so a lane's value is bit for bit the
+# same at every `m`. A loop whose cells are neither stays over all `C` lanes;
+# its values on lanes past `m` are not read. The program built for the
+# accelerators (an out-of-place fragment) is not touched: its batch has a
+# fixed shape.
+
+function _range_lanes_per_call(f, spec::_LaneSpec, layout)
+    (spec.fragment || spec.C <= 1 || !(layout isa StateLayout)) && return f()
+    return _lane_scope(f, spec, layout)
+end
+_range_lanes_memoized(f, spec::_LaneSpec) = _lane_scope(f, spec, nothing)
+
+function _lane_scope(f, spec::_LaneSpec, layout)
+    push!(spec.percall, layout)
+    try
+        return f()
+    finally
+        pop!(spec.percall)
+    end
+end
+
+_range_lane_count(spec::_LaneSpec) =
+    (spec.fragment || isempty(spec.percall) || spec.percall[end] === nothing) ? 0 : spec.C
+
+function _range_lane_geometry!(spec::_LaneSpec, geo::Vector{Int}, entries)
+    isempty(entries) && return nothing
+    push!(spec.geos, (geo, collect(NTuple{3, Int}, entries)))
+    return nothing
+end
+
+# The shape of the lane array `name` (a state or an observed computed per
+# lane), or `nothing`.
+function _lane_array_shape(spec::_LaneSpec, name::String)
+    name in spec.laned || return nothing
+    sh = get(spec.obs_shapes, name, nothing)
+    sh === nothing || return sh
+    return get(spec.shapes, name, nothing)
+end
+
+# The lane of each slot of the layout the sections being emitted address: a
+# lane array's element on its first lane axis, 0 for a slot of anything else.
+function _lane_slot_map(spec::_LaneSpec)
+    L = spec.percall[end]::StateLayout
+    return get!(spec.lanemaps, L) do
+        lane = zeros(Int32, length(L))
+        for b in L.blocks
+            sh = _lane_array_shape(spec, b.name)
+            sh === nothing && continue
+            length(sh) == length(b.lo) || continue
+            fd = findfirst(s -> s in spec.sets, sh)
+            fd === nothing && continue
+            ext = b.hi[fd] - b.lo[fd] + 1
+            ext >= 1 || continue
+            for e in 0:(b.len - 1)
+                lane[b.base + e] = b.lo[fd] + div(e, b.strides[fd]) % ext
+            end
+        end
+        lane
+    end
+end
+
+# The block of layout `L` holding `slot`, or `nothing`.
+function _lane_block_at(L::StateLayout, slot::Int)
+    bs = L.blocks
+    i = searchsortedlast(bs, slot; by = b -> b isa _ArrayBlock ? b.base : b)
+    (i >= 1 && slot < bs[i].base + bs[i].len) || return nothing
+    return bs[i]
+end
+
+function _range_lane_axis(spec::_LaneSpec, cs)
+    C = _range_lane_count(spec)
+    C <= 1 && return 0
+    cs isa _CellSet || return 0
+    (isempty(cs.strides) || !isempty(cs.outs) || any(isempty, cs.ranges)) && return 0
+    L = spec.percall[end]::StateLayout
+    slot0 = cs.base
+    for d in eachindex(cs.strides)
+        slot0 += first(cs.ranges[d]) * cs.strides[d]
+    end
+    b = _lane_block_at(L, slot0)
+    b === nothing && return 0
+    sh = _lane_array_shape(spec, b.name)
+    (sh === nothing || length(sh) != length(b.lo)) && return 0
+    fd = findfirst(s -> s in spec.sets, sh)
+    fd === nothing && return 0
+    # The box's first cell in the block's coordinates, and each axis that
+    # moves as the block axis of its stride: the box is then a box of the
+    # block's own grid, and its cells' lanes are that axis's indices.
+    x = zeros(Int, length(b.lo))
+    r = slot0 - b.base
+    for k in reverse(eachindex(b.lo))
+        x[k] = b.lo[k] + div(r, b.strides[k])
+        r = rem(r, b.strides[k])
+    end
+    used = falses(length(b.lo))
+    axis = 0
+    for d in eachindex(cs.strides)
+        n = length(cs.ranges[d])
+        n == 1 && continue
+        k = findfirst(
+            kk -> b.strides[kk] == cs.strides[d] && b.hi[kk] > b.lo[kk], eachindex(b.lo)
+        )
+        (k === nothing || used[k]) && return 0
+        used[k] = true
+        x[k] + n - 1 <= b.hi[k] || return 0
+        k == fd && (axis = d)
+    end
+    axis == 0 && return 0
+    (length(cs.ranges[axis]) == C && x[fd] == 1) || return 0
+    return axis
+end
+
+function _range_lane_prefix(spec::_LaneSpec, outs::AbstractVector{Int})
+    C = _range_lane_count(spec)
+    C <= 1 && return 0
+    n = length(outs)
+    (n == 0 || n % C != 0) && return 0
+    q = div(n, C)
+    lane = _lane_slot_map(spec)
+    @inbounds for c in 1:n
+        s = outs[c]
+        (1 <= s <= length(lane) && lane[s] == div(c - 1, q) + 1) || return 0
+    end
+    return q
+end
 
 _lane_box_dim(spec::_LaneSpec, shape::Vector{String}, d::Int) =
     shape[d] in spec.sets ?
@@ -1517,8 +1667,9 @@ function _lanes(
         inst.gathers, gslots, gplans, gflat, Int[ext[s] for s in S], uplan, aplan, inst.params,
         _derived_shared(
             op.shared, inst.f!, length(internal), inst.cap,
-            inst.pa, lane_bufs
-        ), inst.tbuf, inst.tshared, false, inst.passes
+            inst.pa, lane_bufs, Vector{Int}[g for (g, _) in inst.geos]
+        ), inst.tbuf, inst.tshared, false, inst.passes,
+        Vector{NTuple{3, Int}}[e for (_, e) in inst.geos]
     )
 end
 
@@ -1548,7 +1699,8 @@ function _scalar_lanes(op::RhsProgram, chunk::Int, writes, aux_names)
     return LaneProgram(
         op, String[], chunk, op.f!, op.internal, layout, Vector{Float64}[],
         _LaneGather[], Int[], _LaneGatherPlan[], Vector{Float64}[], Int[], uplan, aplan,
-        Dict{String, Int}(), op.shared, nothing, String[], true, op.passes
+        Dict{String, Int}(), op.shared, nothing, String[], true, op.passes,
+        Vector{NTuple{3, Int}}[]
     )
 end
 
@@ -1644,6 +1796,7 @@ function _lane_instance(
         f!, internal, index_bufs = Vector{Float64}[index_bufs[s] for s in S],
         gathers = spec.gathers, params = spec.params, cap, pa, tbuf, tshared = spec.tshared,
         passes = vcat(_document_records(op.passes), passes),
+        geos = spec.geos,
     )
 end
 
@@ -1838,20 +1991,41 @@ function _lane_check(lp::LaneProgram, ws::RhsWorkspace, du, u, aux, p, cells, n)
     return L
 end
 
+# The lanes of a chunk of `m` active lanes whose inputs a call writes: the
+# active ones, or every one of the `C` (a padding lane copying an active lane's
+# inputs) until the workspace has evaluated every lane once. A loop the call
+# cannot cut to the active lanes (`_lane_geometry!`) still computes the
+# padding lanes, from the inputs an earlier chunk left there, and nothing
+# reads what it computes for them.
+@inline _lane_width(lp::LaneProgram, ws::RhsWorkspace, m::Int) = ws.glanes == 0 ? lp.C : m
+
+# Set the workspace's geometry tables to `w` active lanes (range_hooks.jl,
+# "The active lanes of a lane program's call").
+function _lane_geometry!(lp::LaneProgram, ws::RhsWorkspace, w::Int)
+    ws.glanes == w && return nothing
+    @inbounds for k in eachindex(lp.geo)
+        g = ws.gbufs[k]
+        for (pos, kind, v) in lp.geo[k]
+            g[pos] = kind == _CG_LANE_LAST ? v + w - 1 : kind == _CG_LANE_LEN ? w : v * w
+        end
+    end
+    ws.glanes = w
+    return nothing
+end
+
 # Run lanes `s0+1 … s0+m` of the batch through the program, after its lane
-# buffers hold their inputs.
+# buffers hold the inputs of its first `w` lanes (`_lane_width`).
 function _lane_chunk!(
         du, lp::LaneProgram, ws::RhsWorkspace, u, aux, p, t, L::Int,
-        s0::Int, m::Int
+        s0::Int, m::Int, w::Int
     )
     U = ws.u
-    C = lp.C
     for (plans, buf) in ((lp.ucopy, u), (lp.acopy, aux))
         for pl in plans
             @inbounds for e in eachindex(pl.slot1)
                 base = (pl.offset + e - 1) * L + s0
                 s1 = pl.slot1[e]
-                for c in 1:C
+                for c in 1:w
                     U[s1 + (c - 1) * pl.lstride] = buf[base + min(c, m)]
                 end
             end
@@ -1860,6 +2034,7 @@ function _lane_chunk!(
     # The lane buffers are per-call inputs: no memoized value reads one
     # (`_range_lane_inputs`), so a chunk leaves every cadence stamp standing.
     D = ws.du
+    _lane_geometry!(lp, ws, w)
     _ws_eval!(ws, p, t)
     @inbounds for pl in lp.ucopy
         for e in eachindex(pl.slot1)
@@ -1904,7 +2079,8 @@ function _lane_rhs!(du, lp::LaneProgram, ws::RhsWorkspace, u, aux, p, tof::F, fs
     tb = lp.tbuf === nothing ? nothing : lb[end]
     for s0 in 0:C:(n - 1)
         m = min(C, n - s0)
-        for c in 1:C
+        w = _lane_width(lp, ws, m)
+        for c in 1:w
             l = s0 + min(c, m)
             for k in 1:ni
                 lb[k][c] = Float64(cells[k, l])
@@ -1914,11 +2090,11 @@ function _lane_rhs!(du, lp::LaneProgram, ws::RhsWorkspace, u, aux, p, tof::F, fs
         # Gather by gather, each over the chunk's lanes.
         for k in eachindex(lp.gathers)
             buf = lb[ni + k]
-            for c in 1:C
+            for c in 1:w
                 _lane_gather!(buf, c, lp, k, fs, cells, s0 + min(c, m))
             end
         end
-        _lane_chunk!(du, lp, ws, u, aux, p, tof(s0 + 1), L, s0, m)
+        _lane_chunk!(du, lp, ws, u, aux, p, tof(s0 + 1), L, s0, m, w)
     end
     return du
 end
@@ -1957,7 +2133,8 @@ function _lane_gathered_rhs!(
     tb = lp.tbuf === nothing ? nothing : lb[end]
     for s0 in 0:C:(n - 1)
         m = min(C, n - s0)
-        for c in 1:C
+        w = _lane_width(lp, ws, m)
+        for c in 1:w
             l = s0 + min(c, m)
             for k in 1:ni
                 lb[k][c] = li.index[k][l]
@@ -1967,7 +2144,7 @@ function _lane_gathered_rhs!(
             end
             tb === nothing || (tb[c] = c <= m ? tof(l) : tof(1))
         end
-        _lane_chunk!(du, lp, ws, u, aux, p, tof(s0 + 1), L, s0, m)
+        _lane_chunk!(du, lp, ws, u, aux, p, tof(s0 + 1), L, s0, m, w)
     end
     return du
 end

@@ -722,10 +722,12 @@ function _build_compile_evaluator(
     # run outside the right-hand side, against the state-only scope, and the
     # initial fill makes the caches valid before anything below reads them.
     discrete_refill = materialize_out === nothing ? nothing :
-        _build_discrete_materializer!(
-            materialize_out, cls.discrete_vars, parts.discrete_defs, split.resolved,
-            state_scope, p, n_states
-        )
+        _range_lanes_memoized(_range_spec_now()) do
+            _build_discrete_materializer!(
+                materialize_out, cls.discrete_vars, parts.discrete_defs, split.resolved,
+                state_scope, p, n_states
+            )
+    end
 
     # What an output-time read (observed_program.jl) compiles against.
     if products !== nothing
@@ -957,12 +959,15 @@ function _compile_fill_levels(
         scope.array_var_info[name]
     )
     n_states = _n_states(layout)
+    compile(lvl, cadence) = _compile_fill_level(
+        lvl, cadence, fill, recurrence, split.resolved, scope, _n_total(layout);
+        rhs_list_compiled = _rhs_list_compiled(form),
+        obs_nst = _level_nst(form, n_states)
+    )
+    # A memoized level keeps every lane of a lane program (range_hooks.jl).
     levels = _LevelParts[
-        _compile_fill_level(
-            lvl, cadence, fill, recurrence, split.resolved, scope, _n_total(layout);
-            rhs_list_compiled = _rhs_list_compiled(form),
-            obs_nst = _level_nst(form, n_states)
-        )
+        cadence === :dynamic ? compile(lvl, cadence) :
+            _range_lanes_memoized(() -> compile(lvl, cadence), _range_spec_now())
             for (lvl, cadence) in plan
     ]
     const_blocks = Set{Tuple{Int, Int}}()
@@ -1052,14 +1057,17 @@ function _seal_fill_levels(
             lvl_acs = lv.cadence === :dynamic ?
                 _ac_take_consumers(lv.contractions, acc_kernels_pre, n_states, consumed) :
                 lv.contractions
+            make() = _inplace_fill_level(
+                lv.scalars, lvl_kernels, _make_scan_section(lvl_scans, lvl_fused),
+                lvl_acs, lv.recurrences; nst = n_states
+            )
+            # A memoized level keeps every lane of a lane program
+            # (range_hooks.jl).
             push!(
                 lv.cadence === :const ? out.constant :
                     lv.cadence === :forcing ? out.forcing :
                     lv.cadence === :time ? out.time : out.dynamic,
-                _inplace_fill_level(
-                    lv.scalars, lvl_kernels, _make_scan_section(lvl_scans, lvl_fused),
-                    lvl_acs, lv.recurrences; nst = n_states
-                )
+                lv.cadence === :dynamic ? make() : _range_lanes_memoized(make, _range_spec_now())
             )
         end
         isempty(consumed) ||
@@ -1624,16 +1632,20 @@ function _build_evaluator_impl_inner(
     end
 
     # ---- Phase 4: registry + forcing buffers + derivative compile + closure ----
-    return _build_compile_evaluator(
-        model, cls, parts, layout;
-        index_sets = index_sets, const_arrays = const_arrays,
-        const_array_boundaries = const_array_boundaries, param_arrays = param_arrays,
-        initial_conditions = initial_conditions, tspan = tspan, products = products,
-        materialize_out = materialize_out, form = build_form,
-        caller_u0 = _caller_u0,
-        ic_t0 = _ic_t0 === nothing ? _pick_tspan(tspan)[1] : Float64(_ic_t0),
-        ic_sample = _ic_sample
-    )
+    # The sections a call runs every time follow a lane program's active
+    # lanes (range_hooks.jl).
+    return _range_lanes_per_call(_range_spec_now(), layout.var_map_ext) do
+        _build_compile_evaluator(
+            model, cls, parts, layout;
+            index_sets = index_sets, const_arrays = const_arrays,
+            const_array_boundaries = const_array_boundaries, param_arrays = param_arrays,
+            initial_conditions = initial_conditions, tspan = tspan, products = products,
+            materialize_out = materialize_out, form = build_form,
+            caller_u0 = _caller_u0,
+            ic_t0 = _ic_t0 === nothing ? _pick_tspan(tspan)[1] : Float64(_ic_t0),
+            ic_sample = _ic_sample
+        )
+    end
 end
 
 # The build's time span: the caller's, else `(0.0, 1.0)`. An inline test's
