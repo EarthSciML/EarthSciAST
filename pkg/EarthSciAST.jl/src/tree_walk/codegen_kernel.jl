@@ -1885,6 +1885,18 @@ function _cg_lane_entry(ctx::_CGFunction, cs::_CellSet, v, f)
     return nothing
 end
 
+# In a lane build, for cells listed by out slot whose lanes run fastest
+# (`_range_lane_inner`) and whose first cells are not the first lanes', the
+# geometry entry a call sets to its active lane count; `nothing` otherwise.
+function _cg_lane_inner_cap(ctx::_CGFunction, outs::Vector{Int})
+    spec = _range_spec_now()
+    C = _range_lane_count(spec)
+    C <= 1 && return nothing
+    get!(() -> _range_lane_prefix(spec, outs), ctx.laneaxis, outs) > 0 && return nothing
+    _range_lane_inner(spec, outs) || return nothing
+    return _cg_geo!(ctx, C, (outs, :lanes); lane = (_CG_LANE_LEN, 0))
+end
+
 # Hand the section's lane-following geometry to the lane build.
 function _cg_lane_done!(ctx::_CGFunction)
     isempty(ctx.lanegeo) && return nothing
@@ -1958,6 +1970,28 @@ function _cg_emit_outs_nest!(ctx::_CGFunction, K::_AccKernel, sm::_CGStore, invs
     ctx.nest.tblread = false
     body = _cg_cell_stmts(ctx, K, sm, kc)
     tv1 = _cg_tblread!(ctx)
+    # In a lane build whose listed cells run the lanes fastest, the chunk is
+    # walked a run of `C` cells (one per lane) at a time, each run cut to the
+    # call's active lanes: the cells keep their ordinals.
+    cap = sm isa _CGStoreScan ? nothing : _cg_lane_inner_cap(ctx, K.cells.outs)
+    if cap !== nothing
+        C = _range_lane_count(_range_spec_now())
+        r0 = _cg_name(ctx, "r0")
+        re = _cg_name(ctx, "re")
+        return quote
+            $(hdr...)
+            local $r0 = $av
+            while $r0 < $bv
+                local $re = min($r0 - $r0 % $C + $C, $bv)
+                for $c in ($r0 + 1):min($r0 - $r0 % $C + $cap, $re)
+                    local $oln = $outs[$c]
+                    $(body...)
+                    $(tv1...)
+                end
+                $r0 = $re
+            end
+        end
+    end
     return quote
         $(hdr...)
         for $c in ($av + 1):$bv

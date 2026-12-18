@@ -1,5 +1,7 @@
 # A steady-state call of a cell program, a lane program and the whole-domain
-# program allocates nothing, at every width up to the chunk and past it.
+# program allocates nothing, at every width up to the chunk and past it; and a
+# cell call's values are the whole-domain program's, bit for bit, whichever
+# cells the lanes held before (a call runs only its active lanes).
 #
 # The document is a small relaxation-style operator of the kind a planner
 # derives for a section-by-section solve: cells are `[lev, bin]`; a residual
@@ -187,6 +189,25 @@ withenv("ESS_THREADS_MIN_WORK" => string(typemax(Int))) do
         fs = default_forcing_set(prog)
         @test _rpa_whole_bytes(prog, p, u, aux, fs) == 0
         all_cells = vec(collect(Iterators.product(1:_RPA_NLEV, 1:_RPA_NBIN)))
+        @testset "cell values are the whole domain's" begin
+            whole = similar(u)
+            rhs!(whole, prog, rhs_workspace(prog), u, aux, p, 0.0, fs)
+            for chunk in (2, 4)
+                cp = cell_program(prog, ["lev", "bin"]; chunk = chunk)
+                ws = rhs_workspace(cp)
+                # Widths that grow and shrink, over cells that move, so a
+                # call's inactive lanes hold an earlier call's values.
+                for (width, shift) in ((4, 0), (1, 5), (3, 2), (9, 1), (1, 0), (4, 7))
+                    sel = circshift(all_cells, shift)[1:width]
+                    cells = Int32[c[d] for d in 1:2, c in sel]
+                    du = fill(NaN, length(u))
+                    rhs!(du, cp, ws, u, aux, p, 0.0, fs, cells)
+                    written = findall(!isnan, du)
+                    @test !isempty(written)
+                    @test all(i -> reinterpret(UInt64, du[i]) == reinterpret(UInt64, whole[i]), written)
+                end
+            end
+        end
         for chunk in (2, 4), width in (1, 3, 4, 9)
             cells = Int32[c[d] for d in 1:2, c in all_cells[1:width]]
             @testset "chunk $chunk, width $width" begin
