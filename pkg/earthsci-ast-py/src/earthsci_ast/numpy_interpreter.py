@@ -1546,7 +1546,15 @@ def _build_compiled_node(expr: ExprNode) -> Callable[[EvalContext], Any]:
         cc = _compile_expr(args[0])
         ac = _compile_expr(args[1])
         bc = _compile_expr(args[2])
-        return lambda ctx: _apply_ifelse(cc(ctx), ac(ctx), bc(ctx))
+
+        def f_ifelse(ctx):
+            cond = cc(ctx)
+            # Match the tree walker's lazy scalar guards during a recurrence sweep.
+            if ctx.recur is not None and np.ndim(cond) == 0:
+                return ac(ctx) if float(cond) != 0.0 else bc(ctx)
+            return _apply_ifelse(cond, ac(ctx), bc(ctx))
+
+        return f_ifelse
 
     if op == "true":
         return lambda ctx: 1.0

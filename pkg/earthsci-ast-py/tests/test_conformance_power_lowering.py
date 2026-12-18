@@ -201,6 +201,36 @@ def test_operator_power_lifts_over_array_argument(exponent):
     np.testing.assert_array_equal(esm.observed_field(prob, "M.field"), [6**exponent, 9**exponent])
 
 
+def test_lowered_power_preserves_recurrence_guard():
+    doc = _document("x")
+    doc["index_sets"] = {"step": {"kind": "interval", "size": 3}}
+    model = doc["models"]["M"]
+    model["variables"]["s"] = {"type": "unknown", "shape": ["step"]}
+    guard = {
+        "op": "ifelse",
+        "args": [
+            {"op": "<=", "args": ["k", 1]},
+            2,
+            {"op": "index", "args": ["s", {"op": "-", "args": ["k", 1]}]},
+        ],
+    }
+    model["equations"].append(
+        {
+            "lhs": "s",
+            "rhs": {
+                "op": "faq",
+                "args": [],
+                "output_idx": ["k"],
+                "ranges": {"k": {"from": "step"}},
+                "expr": {"op": "^", "args": [guard, 2]},
+            },
+        }
+    )
+    prob = esm.esm_problem(doc, (0.0, 1.0), compiler="interpreter", passes="power_lowering=on")
+    assert next(r for r in prob.compiler_report.passes if r.name == "power_lowering").fired == 1
+    np.testing.assert_array_equal(esm.observed_field(prob, "M.s"), [4, 16, 256])
+
+
 @pytest.mark.parametrize("exponent", [4, -3.5])
 @pytest.mark.parametrize("compiler", ["native", "interpreter"])
 def test_rhs_evaluates_the_reduction_base_once(monkeypatch, exponent, compiler):
