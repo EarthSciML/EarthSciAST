@@ -39,6 +39,48 @@ function _normalize_terms(terms)
     return out
 end
 
+# The names a definition of `e` depends on: the variables it reads, the names
+# its `join` clauses hold as strings (`_join_read_names!`), and the index sets
+# its ranges draw from (`_index_set_dependencies`).
+function _selection_reads(e, acc::Set{String} = Set{String}())
+    _join_read_names!(_referenced_var_names(e, acc), e)
+    e isa ASTExpr && foreach_subexpr_once(e) do x
+        (x isa OpExpr && (x::OpExpr).ranges !== nothing) || return
+        for r in values((x::OpExpr).ranges)
+            r isa IndexSetRef && push!(acc, r.from)
+        end
+    end
+    return acc
+end
+
+# What a range over each index set of `flat` depends on, which the set names
+# rather than any expression: a ragged set's `offsets` and `values`, a derived
+# set's `member_factor` and the definition in `defs` holding its `from_faq`
+# producer node, and the parent sets a ragged set ranges `of`. A set spells a
+# name as its model wrote it, so a name matches a definition it is the dotted
+# tail of.
+function _index_set_dependencies(flat::FlattenedSystem, defs)
+    holds_id(e, id) = begin
+        found = false
+        foreach_subexpr_once(e) do x
+            x isa OpExpr && (x::OpExpr).id == id && (found = true)
+        end
+        found
+    end
+    out = Dict{String, Vector{String}}()
+    for (name, s) in flat.index_sets
+        named = String[n for n in (s.offsets, s.values, s.member_factor) if n !== nothing]
+        deps = String[
+            d for (d, rhss) in defs
+                if any(n -> d == n || endswith(d, "." * n), named) ||
+                (s.from_faq !== nothing && any(r -> holds_id(r, s.from_faq), rhss))
+        ]
+        s.of === nothing || append!(deps, s.of)
+        isempty(deps) || (out[name] = deps)
+    end
+    return out
+end
+
 # The selected flattened system (rules 1–3 of "Selection") and the state names
 # its kept rules read, directly or through observeds.
 #
@@ -112,22 +154,26 @@ function _select_flat(
     roots = Set{String}()
     for eq in xeqs
         if _d_target(eq.lhs) !== nothing
-            _referenced_var_names(eq.rhs, roots)
+            _selection_reads(eq.rhs, roots)
         elseif eq.lhs isa VarExpr
             push!(get!(() -> ASTExpr[], defs, (eq.lhs::VarExpr).name), eq.rhs)
         else
-            _referenced_var_names(eq.lhs, roots)
-            _referenced_var_names(eq.rhs, roots)
+            _selection_reads(eq.lhs, roots)
+            _selection_reads(eq.rhs, roots)
         end
     end
+    set_deps = _index_set_dependencies(flat, defs)
     reached = Set{String}()
     function reach!(todo)
         while !isempty(todo)
             n = pop!(todo)
             n in reached && continue
             push!(reached, n)
+            for r in get(set_deps, n, String[])
+                r in reached || push!(todo, r)
+            end
             for d in get(defs, n, ASTExpr[])
-                for r in _referenced_var_names(d)
+                for r in _selection_reads(d)
                     r in reached || push!(todo, r)
                 end
             end
@@ -170,8 +216,8 @@ function _select_flat(
         )
         ic_reads = Set{String}()
         for eq in ic_eqs
-            _referenced_var_names(eq.lhs, ic_reads)
-            _referenced_var_names(eq.rhs, ic_reads)
+            _selection_reads(eq.lhs, ic_reads)
+            _selection_reads(eq.rhs, ic_reads)
         end
         reach!(collect(setdiff(ic_reads, reached)))
     end

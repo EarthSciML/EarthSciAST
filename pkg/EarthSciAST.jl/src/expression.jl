@@ -288,6 +288,30 @@ function _referenced_var_names(expr, acc::Set{String} = Set{String}())
     return acc
 end
 
+# Insert into `acc` the names `expr`'s `join` clauses hold as strings rather than
+# as variables: the key columns of each `on` clause and the envelope factors of
+# each `overlap` clause (CONFORMANCE_SPEC §5.5.6, §5.5.8). The build reads them
+# as it reads a variable — a computed key column is evaluated before the gate
+# resolves — so a walk over what a definition depends on follows them with
+# `_referenced_var_names`. A clause's `syms` are range symbols the node binds,
+# not references, and are not collected.
+function _join_read_names!(acc::Set{String}, expr)
+    expr isa ASTExpr || return acc
+    foreach_subexpr_once(expr) do e
+        (e isa OpExpr && (e::OpExpr).join !== nothing) || return
+        for c in (e::OpExpr).join
+            if c isa _OverlapJoinSpec
+                union!(acc, c.src_env, c.tgt_env)
+            else
+                for (l, r) in c
+                    push!(acc, String(l), String(r))
+                end
+            end
+        end
+    end
+    return acc
+end
+
 # Run `sweep` — a `() -> Bool` "did this pass change anything" closure — until a
 # pass reports no change. The shared shape of the monotone set-propagation
 # passes in `_geometry_setup_vars` (live taint, scalar-observed block,

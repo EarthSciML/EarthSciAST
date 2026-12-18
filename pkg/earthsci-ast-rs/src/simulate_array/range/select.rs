@@ -5,7 +5,7 @@
 use super::{RhsSelection, build_error, range_error};
 use crate::flatten::{FlattenedSystem, fold_contributions, lift_wrapper, rebuild_body};
 use crate::simulate::SimulateError;
-use crate::types::Expr;
+use crate::types::{Equation, Expr, RangeSpec};
 use std::collections::{HashMap, HashSet};
 
 /// The state an equation's left-hand side differentiates in time, in any of
@@ -39,6 +39,90 @@ fn defined_name(lhs: &Expr) -> Option<&str> {
             Expr::Operator(n) if n.op == "index" => e = n.args.first()?,
             _ => return None,
         }
+    }
+}
+
+/// The names a definition of `expr` depends on: the variables it reads, the
+/// key columns and envelope factors its `join` clauses name as strings
+/// ([`crate::dependency::Reads`], the reads the build orders definitions by),
+/// and the index sets its ranges draw from (see [`IndexSetDefinitions`]).
+fn reads(expr: &Expr) -> impl Iterator<Item = String> {
+    fn range_sets(
+        e: &Expr,
+        seen: &mut HashSet<*const crate::types::ExpressionNode>,
+        out: &mut HashSet<String>,
+    ) {
+        let Expr::Operator(n) = e else { return };
+        if !seen.insert(std::sync::Arc::as_ptr(n)) {
+            return;
+        }
+        for r in n.ranges.iter().flat_map(|m| m.values()) {
+            if let RangeSpec::IndexSetRef { from, .. } = r {
+                out.insert(from.clone());
+            }
+        }
+        n.for_each_child(&mut |c| range_sets(c, seen, out));
+    }
+    let r = crate::dependency::Reads::of(expr);
+    let mut sets = HashSet::new();
+    range_sets(expr, &mut HashSet::new(), &mut sets);
+    r.names.into_iter().chain(r.join_names).chain(sets)
+}
+
+/// What a range over each index set depends on, which the set names rather
+/// than any expression: a ragged set's `offsets` and `values`, a derived set's
+/// `member_factor` and the definition holding its `from_faq` producer node,
+/// and the parent sets a ragged set ranges `of`. A set spells a name as its
+/// model wrote it, so a name matches every definition it addresses
+/// ([`crate::observed_cone::addresses`]).
+struct IndexSetDefinitions(HashMap<String, Vec<String>>);
+
+impl IndexSetDefinitions {
+    fn new(
+        flat: &FlattenedSystem,
+        definers: &HashMap<&str, Vec<usize>>,
+        equations: &[Equation],
+    ) -> Self {
+        // Shared subtrees (an expanded template's body) are walked once.
+        fn holds_id(
+            e: &Expr,
+            id: &str,
+            seen: &mut HashSet<*const crate::types::ExpressionNode>,
+        ) -> bool {
+            let Expr::Operator(n) = e else { return false };
+            seen.insert(std::sync::Arc::as_ptr(n))
+                && (n.id.as_deref() == Some(id) || n.any_child(&mut |c| holds_id(c, id, seen)))
+        }
+        let mut deps = HashMap::new();
+        for (set, is) in &flat.index_sets {
+            let named: Vec<&String> = [&is.offsets, &is.values, &is.member_factor]
+                .into_iter()
+                .flatten()
+                .collect();
+            let mut out: Vec<String> = definers
+                .iter()
+                .filter(|(d, ks)| {
+                    named
+                        .iter()
+                        .any(|n| crate::observed_cone::addresses(d, n, None))
+                        || is.from_faq.as_deref().is_some_and(|id| {
+                            let mut seen = HashSet::new();
+                            ks.iter()
+                                .any(|&k| holds_id(&equations[k].rhs, id, &mut seen))
+                        })
+                })
+                .map(|(d, _)| d.to_string())
+                .collect();
+            out.extend(is.of.iter().flatten().cloned());
+            if !out.is_empty() {
+                deps.insert(set.clone(), out);
+            }
+        }
+        IndexSetDefinitions(deps)
+    }
+
+    fn of(&self, set: &str) -> impl Iterator<Item = String> + '_ {
+        self.0.get(set).into_iter().flatten().cloned()
     }
 }
 
@@ -129,11 +213,12 @@ pub(super) fn select(
         }
     }
     let mut cone: HashSet<String> = HashSet::new();
+    let sets = IndexSetDefinitions::new(flat, &definers, &equations);
     let mut stack: Vec<String> = Vec::new();
     for eq in &equations {
         if derivative_target(&eq.lhs).is_some() {
-            stack.extend(crate::expression::free_variables(&eq.rhs));
-            stack.extend(crate::expression::free_variables(&eq.lhs));
+            stack.extend(reads(&eq.rhs));
+            stack.extend(reads(&eq.lhs));
         }
     }
     let reach = |stack: &mut Vec<String>, cone: &mut HashSet<String>| {
@@ -141,9 +226,10 @@ pub(super) fn select(
             if !cone.insert(name.clone()) {
                 continue;
             }
+            stack.extend(sets.of(&name));
             for &k in definers.get(name.as_str()).into_iter().flatten() {
-                stack.extend(crate::expression::free_variables(&equations[k].rhs));
-                stack.extend(crate::expression::free_variables(&equations[k].lhs));
+                stack.extend(reads(&equations[k].rhs));
+                stack.extend(reads(&equations[k].lhs));
             }
         }
     };
@@ -166,21 +252,17 @@ pub(super) fn select(
     let kept_init: Vec<bool> = flat
         .initialization_equations
         .iter()
-        .map(|eq| {
-            crate::expression::free_variables(&eq.lhs)
-                .iter()
-                .any(|n| kept_states.contains(n))
-        })
+        .map(|eq| reads(&eq.lhs).any(|n| kept_states.contains(&n)))
         .collect();
     for (name, rhs) in &flat.field_ics {
         if kept_states.contains(name) {
-            stack.extend(crate::expression::free_variables(rhs));
+            stack.extend(reads(rhs));
         }
     }
     for (eq, &keep) in flat.initialization_equations.iter().zip(&kept_init) {
         if keep {
-            stack.extend(crate::expression::free_variables(&eq.lhs));
-            stack.extend(crate::expression::free_variables(&eq.rhs));
+            stack.extend(reads(&eq.lhs));
+            stack.extend(reads(&eq.rhs));
         }
     }
     reach(&mut stack, &mut cone);

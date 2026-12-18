@@ -296,6 +296,139 @@ fn select_follows_every_region_of_a_split_observed() {
 }
 
 #[test]
+fn select_keeps_a_computed_join_key_column() {
+    // `capacity[c] = Σ_k cap[k]` over the classes `k` whose id equals the
+    // cell's computed `cell_class[c]`. `cell_class` is read only by the
+    // `join.on` pair, a string on the clause rather than an expression
+    // variable, yet the selection must keep its definition, or the build of
+    // the selection has no column to match the cells against.
+    let doc = model(
+        json!({
+            "cell": {"kind": "interval", "size": 4},
+            "cls": {"kind": "interval", "size": 2}
+        }),
+        json!({
+            "u": {"type": "unknown", "units": "1", "shape": ["cell"], "default": 1.0},
+            "frac": {"type": "parameter", "units": "1", "shape": ["cell"],
+                     "default": [0.2, 0.7, 0.9, 0.1]},
+            "cls_id": {"type": "parameter", "units": "1", "shape": ["cls"], "default": [1, 2]},
+            "cap": {"type": "parameter", "units": "1", "shape": ["cls"], "default": [3.0, 5.0]},
+            "cell_class": {"type": "unknown", "units": "1", "shape": ["cell"]},
+            "capacity": {"type": "unknown", "units": "1", "shape": ["cell"]}
+        }),
+        json!([
+            {"lhs": "cell_class", "rhs": {
+                "op": "faq", "args": [], "output_idx": ["c"], "ranges": {"c": {"from": "cell"}},
+                "expr": {"op": "ifelse", "args": [
+                    {"op": ">", "args": [ix("frac", vec![json!("c")]), 0.5]}, 2, 1]}}},
+            {"lhs": "capacity", "rhs": {
+                "op": "faq", "args": [], "reduce": "+", "output_idx": ["c"],
+                "ranges": {"c": {"from": "cell"}, "k": {"from": "cls"}},
+                "join": [{"on": [["cell_class", "cls_id"]]}],
+                "expr": ix("cap", vec![json!("k")])}},
+            faq_eq(
+                d_of(ix("u", vec![json!("c")])),
+                json!({"op": "*", "args": [-1.0, ix("capacity", vec![json!("c")]),
+                                            ix("u", vec![json!("c")])]}),
+                json!({"c": {"from": "cell"}}),
+                &["c"]
+            )
+        ]),
+    );
+    for compiler in [Compiler::Native, Compiler::Interpreter] {
+        let prog = program(&doc, compiler);
+        let op = prog
+            .select(&RhsSelection::default())
+            .unwrap_or_else(|e| panic!("{compiler:?}: the selection builds: {e}"));
+        assert!(
+            op.flattened()
+                .observed_variables
+                .contains_key("M.cell_class"),
+            "{compiler:?}: `cell_class` is read through the join key"
+        );
+        let u = varied(op.layout().u_len);
+        let aux = vec![0.0; op.layout().aux_len];
+        let got = whole_du(&op, &u, &aux);
+        let want = whole_du(&prog, &u, &aux);
+        assert_eq!(
+            got.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+            want.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+            "{compiler:?}"
+        );
+        let cap = [3.0, 5.0, 5.0, 3.0];
+        for c in 0..4 {
+            assert_eq!(got[c], -cap[c] * u[c], "{compiler:?}: cell {c}");
+        }
+    }
+}
+
+#[test]
+fn select_keeps_a_computed_ragged_extent() {
+    // `total[i]` sums each parent's members over the ragged set
+    // `members_of_parent`, whose `offsets` is the observed `count`. A range
+    // over the set names only the set, so no expression reads `count`; the
+    // selection must keep it, or the selected program has no extent for the
+    // set.
+    let doc = model(
+        json!({
+            "parents": {"kind": "interval", "size": 3},
+            "slots": {"kind": "interval", "size": 3},
+            "flat": {"kind": "interval", "size": 6},
+            "members_of_parent": {"kind": "ragged", "of": ["parents"],
+                                  "offsets": "count", "values": "member"}
+        }),
+        json!({
+            "u": {"type": "unknown", "units": "1", "shape": ["parents"], "default": 1.0},
+            "count": {"type": "unknown", "units": "1", "shape": ["parents"]},
+            "member": {"type": "unknown", "units": "1", "shape": ["parents", "slots"]},
+            "value": {"type": "unknown", "units": "1", "shape": ["flat"]},
+            "total": {"type": "unknown", "units": "1", "shape": ["parents"]}
+        }),
+        json!([
+            {"lhs": "count", "rhs": {"op": "const", "args": [], "value": [1, 2, 3]}},
+            {"lhs": "member", "rhs": {"op": "const", "args": [],
+                "value": [[1, 0, 0], [2, 3, 0], [4, 5, 6]]}},
+            {"lhs": "value", "rhs": {"op": "const", "args": [],
+                "value": [10, 20, 30, 40, 50, 60]}},
+            {"lhs": "total", "rhs": {
+                "op": "faq", "args": [], "semiring": "sum_product", "output_idx": ["i"],
+                "ranges": {"i": {"from": "parents"},
+                           "j": {"from": "members_of_parent", "of": ["i"]}},
+                "expr": ix("value", vec![ix("member", vec![json!("i"), json!("j")])])}},
+            faq_eq(
+                d_of(ix("u", vec![json!("i")])),
+                json!({"op": "*", "args": [-1.0, ix("total", vec![json!("i")]),
+                                            ix("u", vec![json!("i")])]}),
+                json!({"i": {"from": "parents"}}),
+                &["i"]
+            )
+        ]),
+    );
+    for compiler in [Compiler::Native, Compiler::Interpreter] {
+        let prog = program(&doc, compiler);
+        let op = prog
+            .select(&RhsSelection::default())
+            .unwrap_or_else(|e| panic!("{compiler:?}: the selection builds: {e}"));
+        assert!(
+            op.flattened().observed_variables.contains_key("M.count"),
+            "{compiler:?}: `count` sizes the ragged set"
+        );
+        let u = varied(op.layout().u_len);
+        let aux = vec![0.0; op.layout().aux_len];
+        let got = whole_du(&op, &u, &aux);
+        let want = whole_du(&prog, &u, &aux);
+        assert_eq!(
+            got.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+            want.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+            "{compiler:?}"
+        );
+        for (i, total) in [10.0, 50.0, 150.0].into_iter().enumerate() {
+            assert_eq!(got[i], -total * u[i], "{compiler:?}: parent {i}");
+        }
+    }
+}
+
+#[test]
 fn select_builds_an_unshaped_mixed_ifelse_at_its_whole_system_shape() {
     // esm-spec §4.3.4: `X = ifelse(w > 1, 0.0, F * 2)` is built at `F`'s
     // shape, which the inference decides from `w` being an unshaped ODE state.
