@@ -42,24 +42,31 @@ end
 # The names a definition of `e` depends on: the variables it reads, the names
 # its `join` clauses hold as strings (`_join_read_names!`), and the index sets
 # its ranges draw from (`_index_set_dependencies`).
-function _selection_reads!(names::Set{String}, sets::Set{String}, e)
+function _selection_reads!(names::Set{String}, sets::Set{String}, e, tt)
     _join_read_names!(_referenced_var_names(e, names), e)
-    return _selection_ranges!(sets, e)
+    return _selection_ranges!(sets, e, tt)
 end
 
-function _selection_ranges!(sets::Set{String}, e)
-    e isa ASTExpr && foreach_subexpr_once(e) do x
-        (x isa OpExpr && (x::OpExpr).ranges !== nothing) || return
-        for r in values((x::OpExpr).ranges)
+function _selection_ranges!(sets::Set{String}, e::ASTExpr, tt)
+    function visit(x, _ = nothing)
+        (x isa OpExpr && x.ranges !== nothing) || return
+        for r in values(x.ranges)
             r isa IndexSetRef && push!(sets, r.from)
         end
+        return
+    end
+    if tt === nothing
+        foreach_subexpr_once(visit, e)
+    else
+        _tpl_foreach_node(visit, tt, e)
     end
     return nothing
 end
 
 # What a range over each index set of `flat` depends on, which the set names
 # rather than any expression: a ragged set's `offsets` and `values`, and the
-# definition in `defs` holding a derived set's `from_faq` producer node.
+# definition in `defs` holding a derived set's `from_faq` producer node. Keep
+# the full scope's bare bindings where a tie would let pruning change them.
 function _index_set_dependencies(flat::FlattenedSystem, defs)
     holds_id(e, id) = begin
         found = false
@@ -69,6 +76,7 @@ function _index_set_dependencies(flat::FlattenedSystem, defs)
         found
     end
     out = Dict{String, Vector{String}}()
+    index_sets = flat.index_sets
     factor_scope = if any(s -> s.kind == "ragged", values(flat.index_sets))
         variables = merge(flat.state_variables, flat.parameters, flat.observed_variables)
         _ragged_factor_scope(flat.index_sets, variables)
@@ -78,7 +86,13 @@ function _index_set_dependencies(flat::FlattenedSystem, defs)
     for (name, s) in flat.index_sets
         deps = String[]
         if s.kind == "ragged"
-            for n in (s.offsets, s.values)
+            factors = (s.offsets, s.values)
+            bare = map(n -> n !== nothing && get(factor_scope, n, nothing) == n, factors)
+            if bare != s._bare_factors
+                index_sets === flat.index_sets && (index_sets = copy(index_sets))
+                index_sets[name] = reconstruct(s; _bare_factors = bare)
+            end
+            for n in factors
                 n === nothing || push!(deps, get(factor_scope, n, n))
             end
         elseif s.kind == "derived" && s.from_faq !== nothing
@@ -86,7 +100,7 @@ function _index_set_dependencies(flat::FlattenedSystem, defs)
         end
         isempty(deps) || (out[name] = deps)
     end
-    return out
+    return out, index_sets
 end
 
 # The selected flattened system (rules 1–3 of "Selection") and the state names
@@ -158,21 +172,26 @@ function _select_flat(
     # (esm-spec §9.6.4 rule 2): each reference carries, as implicit bindings,
     # the names its body reads from its caller (`_tpl_augment`).
     xeqs = _tpl_augmented_equations(eqs, flat.template_registry)
+    # Range parameters are structural. Only the specialized body names the
+    # index set the call will use.
+    tt = !isempty(flat.template_registry) &&
+        any(s -> s.kind in ("ragged", "derived"), values(flat.index_sets)) ?
+        _TplTable(flat.template_registry) : nothing
     defs = Dict{String, Vector{ASTExpr}}()
     roots = Set{String}()
     ranges = Set{String}()
     for eq in xeqs
         if _d_target(eq.lhs) !== nothing
-            _selection_reads!(roots, ranges, eq.rhs)
-            _selection_ranges!(ranges, eq.lhs)
+            _selection_reads!(roots, ranges, eq.rhs, tt)
+            _selection_ranges!(ranges, eq.lhs, tt)
         elseif eq.lhs isa VarExpr
             push!(get!(() -> ASTExpr[], defs, (eq.lhs::VarExpr).name), eq.rhs)
         else
-            _selection_reads!(roots, ranges, eq.lhs)
-            _selection_reads!(roots, ranges, eq.rhs)
+            _selection_reads!(roots, ranges, eq.lhs, tt)
+            _selection_reads!(roots, ranges, eq.rhs, tt)
         end
     end
-    set_deps = _index_set_dependencies(flat, defs)
+    set_deps, index_sets = _index_set_dependencies(flat, defs)
     reached = Set{String}()
     reached_sets = Set{String}()
     function reach!(todo, todo_sets)
@@ -190,7 +209,7 @@ function _select_flat(
             n in reached && continue
             push!(reached, n)
             for d in get(defs, n, ())
-                _selection_reads!(todo, todo_sets, d)
+                _selection_reads!(todo, todo_sets, d, tt)
             end
         end
         return reached
@@ -232,8 +251,8 @@ function _select_flat(
         ic_reads = Set{String}()
         ic_ranges = Set{String}()
         for eq in ic_eqs
-            _selection_reads!(ic_reads, ic_ranges, eq.lhs)
-            _selection_reads!(ic_reads, ic_ranges, eq.rhs)
+            _selection_reads!(ic_reads, ic_ranges, eq.lhs, tt)
+            _selection_reads!(ic_reads, ic_ranges, eq.rhs, tt)
         end
         reach!(ic_reads, ic_ranges)
     end
@@ -257,6 +276,7 @@ function _select_flat(
                 if k in live_states
         ),
         observed_variables = filt(flat.observed_variables),
+        index_sets = index_sets,
         algebraic_variables = OrderedDict{String, ModelVariable}(
             k => v for (k, v) in flat.algebraic_variables if k in live_states
         ),

@@ -1218,6 +1218,59 @@ end
         @test !haskey(sel.flat.observed_variables, "M.Child.count")
         @test _rrt_eval(sel, prob.p) == -[10.0, 50.0, 150.0] .* (0.5 .+ (1:3) ./ 4)
     end
+
+    @testset "keeps the bare offsets when declared factors tie" begin
+        doc = deepcopy(ragged_doc)
+        model = doc["models"]["M"]
+        model["equations"][1]["rhs"] = konst([1, 1, 1])
+        rate = only(eq["rhs"] for eq in model["equations"] if eq["lhs"] == "rate")
+        rate["expr"] = jop("*", ix("count", "i"), rate["expr"])
+        doc["models"]["Other"] = Dict{String, Any}(
+            "variables" => Dict("count" => o("parents")),
+            "equations" => [Dict("lhs" => "count", "rhs" => konst([2, 2, 2]))]
+        )
+        prob = esm_problem(doc, (0.0, 1.0); const_arrays = Dict("count" => [1, 2, 3]))
+        prog = rhs_program(prob)
+        whole = _rrt_eval(prog, prob.p)
+        @test whole == -[10.0, 50.0, 150.0] .* (0.5 .+ (1:3) ./ 4)
+        sel = select(prog)
+        @test !haskey(sel.flat.observed_variables, "Other.count")
+        @test _rrt_eval(sel, prob.p) == whole
+        @test _rrt_eval(select(sel), prob.p) == whole
+    end
+end
+
+@testset "selection follows a derived range in a specialized operator" begin
+    call(name, set) = jop("apply_operator"; name, bindings = Dict("S" => set))
+    doc = jdoc(
+        Dict(
+            "u" => Dict("type" => "unknown", "default" => 0.0),
+            "active" => Dict("type" => "unknown", "shape" => ["active_cells"])
+        ),
+        [
+            Dict(
+                "lhs" => "active",
+                "rhs" => jop(
+                    "faq"; id = "active_producer", semiring = "bool_and_or", distinct = true,
+                    output_idx = ["p"], ranges = Dict("i" => Dict("from" => "cells")),
+                    key = "i", expr = jop("true")
+                )
+            ),
+            Dict("lhs" => jD("u"), "rhs" => call("count", "active_cells")),
+        ];
+        index_sets = Dict(
+            "cells" => Dict("kind" => "interval", "size" => 3),
+            "active_cells" => Dict("kind" => "derived", "from_faq" => "active_producer")
+        ),
+        operators = Dict(
+            "count" => Dict("params" => ["S"], "body" => call("reduce", "S")),
+            "reduce" => Dict("params" => ["S"], "body" => jfaq(1, [], Dict("i" => Dict("from" => "S"))))
+        )
+    )
+    prob = esm_problem(doc, (0.0, 1.0))
+    prog = rhs_program(prob)
+    @test _rrt_eval(prog, prob.p) == [3.0]
+    @test _rrt_eval(select(prog), prob.p) == [3.0]
 end
 
 @testset "an index set does not read a same-named observed" begin

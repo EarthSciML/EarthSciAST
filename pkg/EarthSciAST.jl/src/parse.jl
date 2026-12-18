@@ -1327,7 +1327,9 @@ function _record_coerce_stmt(row)
     f = row.f
     key = w = row.wire
     mode = row.mode
-    return if mode === :req
+    return if mode === :internal
+        :($f = $(row.default))
+    elseif mode === :req
         :($f = $(_record_parse_expr(row, :(data[$w]))))
     elseif mode === :req_err
         body = haskey(row, :default) ?

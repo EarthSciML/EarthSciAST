@@ -1438,15 +1438,18 @@ struct IndexSet
     # per query time. Otherwise an ordinary interval everywhere. `nothing` when
     # not written (`false` is the same, and round-trips as written).
     records::Union{Bool, Nothing}
+    # Selection preserves bare resolution for offsets and values that tied in
+    # the full declaration scope. This is internal to a selected build.
+    _bare_factors::NTuple{2, Bool}
 
     IndexSet(
         kind::AbstractString; size = nothing, members = nothing, of = nothing,
         offsets = nothing, values = nothing, from_faq = nothing, members_raw = nothing,
-        member_factor = nothing, records = nothing
+        member_factor = nothing, records = nothing, _bare_factors = (false, false)
     ) =
         _new_typed(
         IndexSet, String(kind), size, members, of, offsets, values, from_faq,
-        members_raw, member_factor, records
+        members_raw, member_factor, records, _bare_factors
     )
 end
 _def_new_typed(IndexSet)
