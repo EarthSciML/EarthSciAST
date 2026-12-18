@@ -46,6 +46,7 @@ pub use tile::TileProgram;
 use super::tape::{CallInputs, ForcingView, TapeCtx, TapeProgram, ZeroDy, run_tape_inputs};
 use super::{ArrayCompiled, RhsCall, RhsScratch, RhsStats, evaluate_rhs_with_scratch};
 use crate::flatten::{FlattenedSystem, TermOrigin};
+use crate::passes::{PassLevel, PassRecord, PassSwitches};
 use crate::precision::{Precision, PrecisionSource, StateScalar, precision_source};
 use crate::problem::{Backend, Compiler, EsmProblem, ProblemOptions};
 use crate::simulate::SimulateError;
@@ -582,6 +583,12 @@ struct ProgramInner {
     model: Arc<ProgramModel>,
     compiler: Compiler,
     runtime_array_parameters: bool,
+    /// The optimization-pass switches the program was built under: the
+    /// Problem's, which every program cut from it ([`RhsProgram::select`],
+    /// tiles, lanes, cells, kernels) builds under too.
+    passes: PassSwitches,
+    /// What each pass did for this program ([`RhsProgram::passes`]).
+    pass_records: Vec<PassRecord>,
     /// The native tape, built at construction (`None` under `interpreter`
     /// and `xla`).
     tape: Option<Arc<TapeProgram>>,
@@ -666,6 +673,7 @@ impl std::fmt::Debug for RhsProgram {
             .field("compiler", &self.inner.compiler)
             .field("writes", &self.inner.writes)
             .field("aux", &self.inner.aux)
+            .field("passes", &self.inner.pass_records)
             .finish()
     }
 }
@@ -827,6 +835,7 @@ fn rhs_program_built(
         ForcingSource::Problem(&forcing),
         prob.runtime_array_parameters,
         document_source,
+        prob.compiler_report().passes(),
         Some(c),
     )
 }
@@ -955,8 +964,10 @@ fn slot_map(tape: &TapeProgram, slots: &[ForcingSlot]) -> Result<Vec<u32>, Simul
 }
 
 impl RhsProgram {
-    /// Compile `flat` under `compiler`. `writes` is the selection's `W_k`
-    /// (`None`: every state).
+    /// Compile `flat` under `compiler` and the pass switches `passes`.
+    /// `writes` is the selection's `W_k` (`None`: every state); `document`
+    /// is the records of the document passes the Problem ran.
+    #[allow(clippy::too_many_arguments)]
     fn compile(
         flat: Arc<FlattenedSystem>,
         compiler: Compiler,
@@ -964,18 +975,21 @@ impl RhsProgram {
         forcing: ForcingSource,
         runtime_array_parameters: bool,
         document_precision_source: PrecisionSource,
+        passes: PassSwitches,
+        document: &[PassRecord],
     ) -> Result<RhsProgram, SimulateError> {
         // A selection is built at the shapes its parent was (esm-spec §4.3.4).
         let inherited = match &forcing {
             ForcingSource::Parent(p) => Some(&*p.shapes),
             ForcingSource::Problem(_) => None,
         };
-        let compiled = ArrayCompiled::from_flattened_shaped(
+        let mut compiled = ArrayCompiled::from_flattened_shaped(
             &flat,
             runtime_array_parameters,
             inherited,
             compiler,
         )?;
+        compiled.passes = passes;
         Self::from_compiled(
             compiled,
             flat,
@@ -984,6 +998,7 @@ impl RhsProgram {
             forcing,
             runtime_array_parameters,
             document_precision_source,
+            document,
             None,
         )
     }
@@ -999,8 +1014,10 @@ impl RhsProgram {
         forcing: ForcingSource,
         runtime_array_parameters: bool,
         document_precision_source: PrecisionSource,
+        document: &[PassRecord],
         original: Option<&ArrayCompiled>,
     ) -> Result<RhsProgram, SimulateError> {
+        let passes = compiled.passes;
         let shape_table = Arc::clone(&compiled.built_variables().shapes);
         // Every forcing read compiles against the shape the data has.
         let shapes: Vec<(String, Vec<usize>)> = match &forcing {
@@ -1044,6 +1061,20 @@ impl RhsProgram {
             }
             _ => None,
         };
+        // What each pass did for the program the caller runs: the
+        // Problem's document passes, then the backend passes of the backend
+        // that built this program (the tape's, or the XLA emitter's).
+        let mut pass_records: Vec<PassRecord> = document
+            .iter()
+            .filter(|r| r.level == PassLevel::Document)
+            .copied()
+            .collect();
+        if let Some(t) = &tape {
+            pass_records.extend(t.pass_counts.backend_records("tape"));
+        }
+        if let Some(xla) = compiled.xla_passes.get() {
+            pass_records.extend(xla.iter().copied());
+        }
         let model = ProgramModel::from_compiled(compiled);
         let array_params: HashSet<String> = if runtime_array_parameters {
             model
@@ -1152,6 +1183,8 @@ impl RhsProgram {
                 model: Arc::new(model),
                 compiler,
                 runtime_array_parameters,
+                passes,
+                pass_records,
                 tape,
                 #[cfg(feature = "xla")]
                 xla,
@@ -1174,6 +1207,17 @@ impl RhsProgram {
                 shapes: shape_table,
             }),
         })
+    }
+
+    /// What each optimization pass did for this program
+    /// (esm-libraries-spec §2.5.14, API_SPEC §5.8): the Problem's document
+    /// passes, then the backend passes of the backend that built it (`tape`
+    /// under `native`, `xla` under `xla`; none under `interpreter`), each with
+    /// whether it ran and how often it fired. A program cut from this one
+    /// ([`Self::select`], a tile, a lane or cell program) is built under the
+    /// same switches and reports its own records.
+    pub fn passes(&self) -> &[PassRecord] {
+        &self.inner.pass_records
     }
 
     /// The compiler this program was built with.
@@ -1422,6 +1466,8 @@ impl RhsProgram {
             ForcingSource::Parent(&self.inner),
             self.inner.runtime_array_parameters,
             self.inner.document_precision_source,
+            self.inner.passes,
+            &self.inner.pass_records,
         )
     }
 
@@ -1631,6 +1677,8 @@ impl RhsProgram {
                 flat: None,
                 compiler: Compiler::Native,
                 runtime_array_parameters: false,
+                passes: c.passes,
+                pass_records: tape.pass_counts.backend_records("tape"),
                 tape: Some(tape),
                 #[cfg(feature = "xla")]
                 xla: None,

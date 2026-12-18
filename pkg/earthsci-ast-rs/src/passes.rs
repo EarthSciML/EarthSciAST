@@ -499,6 +499,24 @@ impl PassCounts {
         self.records(PassLevel::Backend, Some(backend))
     }
 
+    /// The records of a program built from a Problem: the Problem's document
+    /// records (`document`, its records of every level are given; only the
+    /// document ones are kept), then the backend records of these counts for
+    /// `backend`.
+    pub(crate) fn program_records(
+        &self,
+        document: &[PassRecord],
+        backend: &'static str,
+    ) -> Vec<PassRecord> {
+        let mut out: Vec<PassRecord> = document
+            .iter()
+            .filter(|r| r.level == PassLevel::Document)
+            .copied()
+            .collect();
+        out.extend(self.backend_records(backend));
+        out
+    }
+
     fn records(&self, level: PassLevel, backend: Option<&'static str>) -> Vec<PassRecord> {
         Pass::ALL
             .into_iter()

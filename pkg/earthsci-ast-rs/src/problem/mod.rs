@@ -918,6 +918,11 @@ pub struct EsmProblem {
     /// a strict `native` refuses, so the record and the refusal are read off
     /// the same tape build.
     pub(crate) compiler_report: CompilerReport,
+    /// [`ProblemOptions::passes`]: the optimization-pass switches the
+    /// Problem was built under, which every program built from it
+    /// ([`crate::range_rhs::rhs_program`] and the programs cut from that,
+    /// [`crate::compile_kernels`]) builds under too.
+    pub(crate) passes: PassSwitches,
     /// Callbacks declared on the EsmProblem (§2.5.4).
     pub(crate) callbacks: CallbackSet,
     /// The document's §2.2 `solver` block, captured at construction.
@@ -2131,6 +2136,7 @@ fn build_problem(
         inspect: opts.inspect,
         compiler,
         compiler_report,
+        passes: opts.passes,
         callbacks: std::mem::take(&mut opts.callbacks),
         #[cfg(not(target_arch = "wasm32"))]
         refresh,

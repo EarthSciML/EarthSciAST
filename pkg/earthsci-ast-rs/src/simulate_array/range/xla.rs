@@ -580,6 +580,104 @@ mod tests {
         .expect("problem")
     }
 
+    /// A program's records name the backend that built the program the
+    /// caller runs: an `xla` program cut from a `native` Problem reports the
+    /// XLA lowering's passes, not the Problem's tape's, and both honour the
+    /// Problem's switches.
+    #[test]
+    fn an_xla_program_reports_the_passes_of_the_xla_lowering() {
+        if !available() {
+            return;
+        }
+        let doc = sweep_doc();
+        // A Problem built with `xla` itself: a decay over a set, which the
+        // Problem's own XLA build takes.
+        let decay = json!({
+            "esm": "2.0.0",
+            "metadata": {"name": "decay", "authors": ["test"]},
+            "index_sets": {"rows": {"kind": "interval", "size": 3}},
+            "models": {"M": {
+                "variables": {"x": {"type": "unknown", "shape": ["rows"], "default": 1.0}},
+                "equations": [{
+                    "lhs": {"op": "faq", "args": [], "output_idx": ["i"],
+                            "ranges": {"i": {"from": "rows"}},
+                            "expr": {"op": "D", "args": [{"op": "index", "args": ["x", "i"]}], "wrt": "t"}},
+                    "rhs": {"op": "faq", "args": [], "output_idx": ["i"],
+                            "ranges": {"i": {"from": "rows"}},
+                            "expr": {"op": "*", "args": [-0.5, {"op": "index", "args": ["x", "i"]}]}}
+                }]
+            }}
+        });
+        let off = crate::PassSwitches::new()
+            .with("count_fold", false)
+            .unwrap();
+        let build = |doc: &Value, compiler, passes| {
+            crate::esm_problem(
+                crate::ProblemInput::Json(doc),
+                (0.0, 1.0),
+                ProblemOptions {
+                    compiler: Some(compiler),
+                    passes,
+                    ..Default::default()
+                },
+            )
+            .expect("problem")
+        };
+        let backend_of = |records: &[crate::PassRecord]| -> Vec<Option<&'static str>> {
+            records
+                .iter()
+                .filter(|r| r.level == crate::PassLevel::Backend)
+                .map(|r| r.backend)
+                .collect()
+        };
+        let xla_names: Vec<&str> = crate::optimization_passes()
+            .iter()
+            .filter(|i| i.level == crate::PassLevel::Document || i.backends.contains(&"xla"))
+            .map(|i| i.name)
+            .collect();
+        let ran = |p: &RhsProgram| {
+            p.passes()
+                .iter()
+                .find(|r| r.name == "count_fold")
+                .unwrap()
+                .ran
+        };
+        let u = {
+            let (native, _) = sweep_programs(&doc);
+            native.default_state().0
+        };
+        let mut bits = Vec::new();
+        for passes in [crate::PassSwitches::new(), off] {
+            let is_off = !passes.is_on("count_fold").unwrap();
+            let prob = build(&doc, Compiler::Native, passes);
+            let native = rhs_program(&prob).expect("native program");
+            let xla = rhs_program_compiled(&prob, Compiler::Xla).expect("xla program");
+            assert!(
+                backend_of(native.passes())
+                    .iter()
+                    .all(|b| *b == Some("tape"))
+            );
+            assert!(backend_of(xla.passes()).iter().all(|b| *b == Some("xla")));
+            let names: Vec<&str> = xla.passes().iter().map(|r| r.name).collect();
+            assert_eq!(names, xla_names);
+            // Off at the Problem, the pass ran for neither program.
+            assert!(!(is_off && ran(&native)));
+            assert!(!(is_off && ran(&xla)));
+            // A Problem built with `xla` reports the XLA lowering's records
+            // (its programs come from `rhs_program_compiled` of a `native`
+            // Problem, above).
+            let xprob = build(&decay, Compiler::Xla, passes);
+            let xrecords = xprob.compiler_report().passes();
+            assert!(backend_of(xrecords).iter().all(|b| *b == Some("xla")));
+            let xcount = xrecords.iter().find(|r| r.name == "count_fold").unwrap();
+            assert!(!(is_off && xcount.ran));
+            let p = xla.parameter_vector(&HashMap::new()).unwrap();
+            let du = try_eval(&xla, &u, &p).expect("xla");
+            bits.push(du.iter().map(|x| x.to_bits()).collect::<Vec<_>>());
+        }
+        assert_eq!(bits[0], bits[1], "count_fold off changes no bit");
+    }
+
     fn sweep_programs(doc: &Value) -> (RhsProgram, RhsProgram) {
         let prob = sweep_problem(doc, Compiler::Native);
         let native = rhs_program(&prob).expect("native program");

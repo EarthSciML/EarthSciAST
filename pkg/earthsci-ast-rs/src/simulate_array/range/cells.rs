@@ -191,6 +191,12 @@ impl RhsProgram {
 }
 
 impl CellProgram {
+    /// What each optimization pass did for this program: its lane program's
+    /// records ([`LaneProgram::passes`]).
+    pub fn passes(&self) -> &[crate::passes::PassRecord] {
+        self.lanes.passes()
+    }
+
     /// The cell sets, in the order a cell lists its indices.
     pub fn sets(&self) -> &[String] {
         &self.sets
