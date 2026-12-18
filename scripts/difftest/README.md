@@ -65,6 +65,11 @@ The spec lets `^` be 10 steps from the correctly rounded value, 20 between two
 bindings; 12 covers the paths measured for Q-119 (the Rust XLA lane's
 spelled-out powers at 8, glibc at 1, Julia at 2). Go's `math.Pow` is exempt
 (Q-123), so a document with `^` is not sent to a participant named `go`.
+Go's `sin`, `cos` and `tan` are not faithful either (Q-123, open): the replay
+`tan_large_argument.esm` and generated cases such as `sin(atan2(-0, -0))`
+(`sin(π)`, 7 steps off) disagree for Go. The Go binding's own `exp`, `log`,
+`log10` and `atan2` replace the standard library's, which were wrong at
+subnormal arguments, near overflow and in the sign of `atan2`.
 The Lean model's `Bin64` instance rounds the real function once, which is an
 idealisation, and the executable evaluator calls glibc. A NaN against a
 number never counts as a step, and neither does a zero of the other sign.

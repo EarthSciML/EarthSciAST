@@ -198,13 +198,13 @@ with a pending question among its own clauses.
 - Problem: §4.8.3 says `sign` is `-1`, `0` or `+1`, and §4.2 says nothing more. For `sign(-0)` Lean and Julia return `-0.0`, while Python (NumPy `sign`) and Rust return `+0.0`. For `sign(NaN)` Lean, Julia and Python return NaN and Rust returns `+0.0` (`simulate_array/scalar_ops.rs` falls through both comparisons). §4.2's "NaN propagates" sentence sits in the `min`/`max` paragraph, so whether it binds `sign` is unclear.
 - Ruling: Ruled 2026-12-17: `sign(±0)` is the same zero and `sign(NaN)` is NaN. DONE: esm-spec §4.2 "`sign`"; Python, Rust, Go and TypeScript fixed; the scalar generator draws `sign`, and `tests/differential/scalar/sign_zero_and_nan.esm` replays the three cases.
 
-## Q-123 CONFORMANCE_SPEC.md §5.5.8: Go's `math.Pow` and the `^` accuracy bound
+## Q-123 CONFORMANCE_SPEC.md §5.5.8: Go's `math.Pow`, its circular functions and the accuracy bounds
 - Clauses: `spec.4.2.pow-ten-ulps`
 - Phase: 2
 - Found by: measuring each binding's `^` against the correctly rounded value for Q-119
-- Problem: The Go binding evaluates `^` with the standard library's `math.Pow`, which is up to 128 binary64 steps from the correctly rounded value for a non-integer exponent at a very large or very small base (for example `1.0111556606704098e177 ^ 1.5`, `5.72e-244 ^ 0.25`) and 7 steps at `x^-10`, far outside the 10-ulp bound of esm-spec §4.2. The differential test does not run Go's `^` yet.
+- Problem: The Go binding evaluates `^` with the standard library's `math.Pow`, which is up to 128 binary64 steps from the correctly rounded value for a non-integer exponent at a very large or very small base (for example `1.0111556606704098e177 ^ 1.5`, `5.72e-244 ^ 0.25`) and 7 steps at `x^-10`, far outside the 10-ulp bound of esm-spec §4.2. The differential test does not run Go's `^` yet. Once the Go participant received the other elementary functions (2026-12-18), its circular functions were found to be unfaithful as well: `math.Sin`, `math.Cos` and `math.Tan` reduce the argument with too little precision, so they are 7 steps off at `sin(π)` (1.2246467991473515e-16 against the correctly rounded 1.2246467991473532e-16), 2 at `tan(1e22)` (the replay `tests/differential/scalar/tan_large_argument.esm` fails for Go), up to thousands of steps for arguments above about 1e5, and up to 25 at tiny `tan` arguments. Its `exp`, `log`, `log10` and `atan2` were unfaithful too (amd64's assembly `log` ignores a subnormal's significand, `exp(709.78)` overflowed, `log10` rounded twice, `atan2(-3e-218, -2e140)` was `+π`); those are fixed in the binding (`pkg/earthsci-ast-go/pkg/esm/libm.go`).
 - Provisional: Go is exempt from the `^` bound (CONFORMANCE §5.5.8), and the differential driver does not send documents containing `^` to a participant named `go` (`POW_EXEMPT` in `scripts/difftest/scalar.py`).
-- Options: port musl's `pow` (MIT licensed) into the Go binding, or keep the exemption. The speed cost of a port is unmeasured.
+- Options: port musl's `pow` (MIT licensed), and musl's or fdlibm's `sin`/`cos`/`tan` with their argument reduction, into the Go binding, or keep the exemption and widen it to the circular functions. The speed cost of a port is unmeasured.
 - Pending ruling.
 
 ## Q-24 esm-spec.md §4.2: structural d unary
