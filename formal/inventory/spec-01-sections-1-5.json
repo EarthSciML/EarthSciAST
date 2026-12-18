@@ -680,9 +680,9 @@
       "section": "4.7",
       "quote": "Therefore `from_faq` MUST be resolved against the expression nodes of the **whole document**, not of one model",
       "class": "semantic",
-      "phase": 3,
+      "phase": 5,
       "area": "arrays",
-      "note": "A derived index set's from_faq resolves against every expression node id in the document; naming none is unknown_faq_node.",
+      "note": "A derived index set's from_faq resolves against every expression node id in the document; naming none is unknown_faq_node. It is a document-wide name-resolution rule of §4.7, which phase 5 covers; moved from phase 3 by the phase-3 audit (2026-12-17).",
       "concern": "It justifies document scope by 'the §3 field table', but §3 is Metadata; the field table that makes index_sets document-scoped is in §2. Fixed editorially 2026-12-16 (Q-42)."
     },
     {
@@ -690,9 +690,9 @@
       "section": "4.7",
       "quote": "an expression-node `id` MUST be unique across the document rather than merely within its model",
       "class": "semantic",
-      "phase": 3,
+      "phase": 5,
       "area": "arrays",
-      "note": "A document in which two expression nodes share an id is rejected at load with duplicate_node_id, reported at every node carrying the id."
+      "note": "A document in which two expression nodes share an id is rejected at load with duplicate_node_id, reported at every node carrying the id. It is a document-wide name-resolution rule of §4.7, which phase 5 covers; moved from phase 3 by the phase-3 audit (2026-12-17)."
     },
     {
       "id": "spec.4.7.element-type-uncarried",

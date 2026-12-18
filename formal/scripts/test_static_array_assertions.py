@@ -531,6 +531,69 @@ class StaticArrayAssertions(unittest.TestCase):
                 directory / "manifest.json", {"id": "faq", "path": path.name, "model": "M"}
             )
 
+    def test_array_default_without_shape(self):
+        doc = {
+            "models": {
+                "M": {
+                    "variables": {
+                        "k": {"type": "parameter", "default": [1, 2]},
+                        "y": {"type": "unknown"},
+                    },
+                    "equations": [{"lhs": "y", "rhs": 2}],
+                    "tests": [
+                        {"id": "t", "assertions": [{"variable": "y", "time": 0, "expected": 2}]}
+                    ],
+                }
+            }
+        }
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            path = directory / "unshaped.esm"
+            path.write_text(json.dumps(doc))
+            result = ADAPTER.run_fixture(
+                directory / "manifest.json", {"id": "unshaped", "path": path.name, "model": "M"}
+            )
+        self.assertEqual(result.get("code"), "array_default_without_shape", result)
+
+    def test_distinct_false_is_absent(self):
+        def faq(**fields):
+            return {
+                "op": "faq",
+                "output_idx": ["i"],
+                "ranges": {"i": {"from": "x"}},
+                "expr": {"op": "*", "args": [2, "i"]},
+                "args": [],
+                **fields,
+            }
+
+        doc = {
+            "index_sets": {"x": {"kind": "interval", "size": 3}},
+            "models": {
+                "M": {
+                    "variables": {
+                        "absent": {"type": "unknown", "shape": ["x"]},
+                        "false": {"type": "unknown", "shape": ["x"]},
+                    },
+                    "equations": [
+                        {"lhs": "absent", "rhs": faq()},
+                        {"lhs": "false", "rhs": faq(distinct=False)},
+                    ],
+                }
+            },
+        }
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "distinct.esm"
+            path.write_text(json.dumps(doc))
+            proc = subprocess.run(
+                [ADAPTER.BINARY, "templates", path], text=True, capture_output=True, check=True
+            )
+        results = json.loads(proc.stdout)["results"]
+        values = {
+            name: [r["bits"] for r in results if r["name"] == name] for name in ("absent", "false")
+        }
+        self.assertEqual(len(values["absent"]), 3, results)
+        self.assertEqual(values["absent"], values["false"])
+
 
 if __name__ == "__main__":
     unittest.main()

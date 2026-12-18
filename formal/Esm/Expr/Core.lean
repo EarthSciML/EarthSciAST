@@ -1132,7 +1132,7 @@ private def evalFaq (output : List OutputIndex) (red : String) (ranges : List (F
           | none => e) env
       cell bindings
 
-private def shapeData (value : Val α) : Except EvalError (ArrayData (Val α)) :=
+def shapeData (value : Val α) : Except EvalError (ArrayData (Val α)) :=
   match value with
   | .num _ | .inf _ => pure (ArrayData.scalar value)
   | _ =>
@@ -1147,7 +1147,7 @@ private def fromShape (data : ArrayData (Val α)) : Except EvalError (Val α) :=
     | _ => throw (.typeError "invalid scalar extent")
   else pure (.shaped data.dims data.cells)
 
-private def shapeResult {β : Type} (result : Option β) : Except EvalError β :=
+def shapeResult {β : Type} (result : Option β) : Except EvalError β :=
   match result with
   | some result => pure result
   | none => throw .shapeMismatch
@@ -1156,11 +1156,17 @@ private def shapeResult {β : Type} (result : Option β) : Except EvalError β :
 def applyCell (op : StrictOp) (values : List (Val α)) : Except EvalError (Val α) :=
   if hasInf values then strictWithInf op values else Val.num <$> applyStrict op values
 
+/-- Whether `fn` is a §4.3.4 scalar operator at `arity` operands. The unary
+functions the evaluator does not implement (the inverse trigonometric and
+hyperbolic families, `gamma`, `loggamma`, `erf`, `erfc`) are still scalar
+operators: a broadcast of one is a valid node that evaluation refuses as
+unsupported, not an `invalid_broadcast_fn`. -/
 def broadcastArity (fn : String) (arity : Nat) : Bool :=
   match Op.ofString fn with
   | .ifelse => arity == 3
   | .other s =>
-    arity == 1 && ["asin", "acos", "atan", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh"].contains s
+    arity == 1 && ["asin", "acos", "atan", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh",
+      "gamma", "loggamma", "erf", "erfc"].contains s
   | .strict o => match o with
     | .index | .bool _ => false
     | .add | .mul | .sub => arity ≥ 1
@@ -1214,7 +1220,7 @@ private def reshapeDims (shape : List (Nat ⊕ String)) (env : Env α) :
       let n ← setSize set env
       if n < 0 then throw .shapeMismatch else return n.toNat
 
-private def broadcastDims (shapes : List (List Nat)) : Except EvalError (List Nat) :=
+def broadcastDims (shapes : List (List Nat)) : Except EvalError (List Nat) :=
   shapeResult (shapes.foldlM ArrayData.mergeDims [])
 
 private def projectCell (value : Val α) (ix : List Nat) : Except EvalError (Val α) := do

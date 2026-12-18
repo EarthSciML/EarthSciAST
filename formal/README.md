@@ -31,6 +31,7 @@ It serves two purposes:
 | `inventory/*.json` | Every normative (`MUST`) clause of the two spec files, classified |
 | `properties/*.json` | The property registry, one file per spec area: what is claimed about which clauses, and its status (`properties.json` lists verified checkers) |
 | `QUESTIONS.md` | Spec ambiguities awaiting a ruling, and the rulings once made |
+| `PHASE3_AUDIT.md` | Status of each phase-3 clause without a property: scored, unchecked, not modelled or reclassified |
 | `../scripts/formal-audit.py` | The audit gate |
 
 ## Building locally

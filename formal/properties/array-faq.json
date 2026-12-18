@@ -31,6 +31,22 @@
       "lean_statement": "∀ {α : Type} [Esm.Expr.Lits α] (step : Esm.Expr.Val α → Esm.Expr.Env α → Except Esm.Expr.EvalError (Esm.Expr.Val α)) (name : String) (bounds : Esm.Expr.Env α → Except Esm.Expr.EvalError (List Int)) (env : Esm.Expr.Env α) (identity : Esm.Expr.Val α) (values : List Int), bounds env = .ok values → Esm.Expr.faqFold true step [(name, bounds)] env identity = (values.mergeSort (fun a b => decide (b ≤ a))).foldlM (fun acc i => step acc ((name, .num (Esm.Expr.Lits.ofDec i 0)) :: env)) identity",
       "status": "proven",
       "theorem": "Esm.Expr.faqFold_reverse"
+    },
+    {
+      "id": "P-faq-unsized-set-not-empty",
+      "clauses": ["spec.9.6.6.derived-index-set-not-empty"],
+      "statement": "A reduction over a whole index set whose size has not been materialized is an explicit refusal, never an empty range that would yield the reduction's identity.",
+      "lean_statement": "∀ {α : Type} [Esm.Closed.Scalar α] [Esm.Expr.Lits α] [Esm.Expr.Elem α] (env : Esm.Expr.Env α) (symbol set red : String) (body : Esm.Expr.Ast) (args : List Esm.Expr.Ast), red ≠ \"bool_and_or\" → env.lookup (Esm.Expr.setKey set) = none → ∃ reason : String, Esm.Expr.eval (.faq [] red (.fromSet symbol set .nil) body args) env = .error (.unsupported reason)",
+      "status": "proven",
+      "theorem": "Esm.Expr.eval_faq_unsized_set"
+    },
+    {
+      "id": "P-join-on-unmatched-output-uses-fold-identity",
+      "clauses": ["conf.5.5.8.on-identity-fill"],
+      "statement": "When a bound output position of a join gate has no partners on the first contracted range, the driven fold returns the semiring identity without evaluating any tuple. The partner tables are the same structure for on and overlap gates.",
+      "lean_statement": "∀ {α : Type} [Esm.Expr.Lits α] (gate : Esm.Expr.JoinPartners) (reverse : Bool) (step : Esm.Expr.Val α → Esm.Expr.Env α → Except Esm.Expr.EvalError (Esm.Expr.Val α)) (env : Esm.Expr.Env α) (bounds : Esm.Expr.Env α → Except Esm.Expr.EvalError (List Int)) (rest : List (Esm.Expr.FaqRange α)) (identity : Esm.Expr.Val α) (entry : α) (position : Int), gate.left ≠ gate.right → env.lookup gate.left = some (.num entry) → Esm.Expr.Lits.toInt? entry = some position → (gate.rightByLeft.getD position {}).order = [] → Esm.Expr.faqFold reverse step (Esm.Expr.driveJoinRanges [gate] [gate.left] ((gate.right, bounds) :: rest)) env identity = .ok identity",
+      "status": "proven",
+      "theorem": "Esm.Expr.faqFold_unmatched_right"
     }
   ]
 }

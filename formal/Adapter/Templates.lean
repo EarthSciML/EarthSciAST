@@ -235,8 +235,10 @@ its contracted ranges, or just its body when it contracts nothing. Or why it is
 not one. -/
 def mapFaq (sets : Json) (derived : List (String × Nat)) (rhs : Json) :
     Except String (List String × List String × List Nat × Json) := do
-  for f in ["join", "filter", "distinct", "key"] do
+  for f in ["join", "filter", "key"] do
     if (rhs.getObjVal? f).toOption.isSome then throw s!"faq with {f}"
+  -- An absent `distinct` and `distinct: false` are the same node (CONFORMANCE §5.36.1).
+  if (rhs.getObjValAs? Bool "distinct").toOption == some true then throw "faq with distinct"
   if let .ok srField := rhs.getObjVal? "semiring" then
     let sr ← srField.getStr?
     unless sr == "sum_product" do throw s!"faq with semiring {sr}"
