@@ -3173,8 +3173,13 @@ identifying that side and its element type suffices. A binding
 MUST NOT resolve the mix by a usual-arithmetic-conversions rule: widening makes
 a quantity declared binary32 come out binary64 with nothing in the result to say
 so, and narrowing destroys the binary64 operand, which is the corruption the
-field exists to prevent. The author states the intent by computing the mixed
-step into a variable whose own `element_type` says which precision it lands in.
+field exists to prevent. There is no mixed-precision escape (esm-spec
+§11.3.1): the format has no conversion operator, and an equation storing a
+binary64 right-hand side into a binary32 left-hand side is itself
+`mixed_element_type`. Only a comparison or logical operator joins two
+precisions, by handing on an exact 0/1 flag. A model that needs a binary64
+quantity in its arithmetic is built at `"Float64"`; a key read only by
+comparisons may be declared `"Float64"` inside a binary32 model.
 
 **Ingress is not enough.** A binding MUST NOT implement this field by exempting
 a variable only where its data enters. The first expression over the value undoes

@@ -308,15 +308,14 @@ pub enum CompileError {
     /// nothing in the result to say so. Narrowing to the narrower destroys the
     /// binary64 operand, which is the very corruption per-variable element
     /// types exist to prevent (a ten-digit key rounded to binary32 collides
-    /// with its neighbours). So the mix is an error naming both variables, and
-    /// the author states the intent by computing the mixed step into a variable
-    /// whose own `element_type` says which precision it is in.
+    /// with its neighbours). So the mix is an error naming both variables. There
+    /// is no conversion operator to route it through, so the hint is
+    /// `precision::PRECISION_REMEDY`.
     #[error(
         "mixed_element_type: operator '{op}' mixes operands of different element types — \
          {lhs_name} is {lhs_type} and {rhs_name} is {rhs_type}. One operator cannot be both; \
-         neither widening nor narrowing is silently applied. Compute one side into a variable \
-         whose own `element_type` states which precision that step lands in, then combine the \
-         declared variables (esm-spec §11.3.1)"
+         neither widening nor narrowing is silently applied. To fix it, {} (esm-spec §11.3.1)",
+        crate::precision::PRECISION_REMEDY
     )]
     MixedElementType {
         /// The operator whose operands disagree (or `"equation"` for an

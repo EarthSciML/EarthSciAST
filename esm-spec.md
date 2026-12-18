@@ -7419,9 +7419,15 @@ the document default because no variable supplies its precision, identifying
 that side and its element type suffices. Neither resolution is
 available to a runtime: widening makes a quantity declared binary32 come out
 binary64 with nothing in the result to say so, and narrowing destroys the
-binary64 operand — which is the corruption the field exists to prevent. The
-author states the intent by computing the mixed step into a variable whose own
-`element_type` says which precision it lands in.
+binary64 operand — which is the corruption the field exists to prevent. Nor
+can the author route the mixed step through a variable of either precision:
+the format has no conversion operator, and an equation storing a binary64
+right-hand side into a binary32 left-hand side is itself `mixed_element_type`.
+The only place two precisions meet is a comparison or logical operator, whose
+exact 0/1 flag is the binary64 key case above. A model that needs a quantity
+binary32 cannot hold (a Unix time, a ten-digit code) in its arithmetic is built
+at `"Float64"`; a key read only by comparisons may instead be declared
+`"Float64"` inside a binary32 model.
 
 Exempting a variable only where its data ENTERS is not sufficient and MUST NOT
 be offered as an implementation of this field: the first expression over the

@@ -46,8 +46,10 @@
 //!   hands the arithmetic a flag, not a key.
 //! * An **equation** stores at its left-hand side's precision; a right-hand
 //!   side that disagrees is the same error. There is no implicit narrowing at
-//!   the store either — the author says which precision a mixed step lands in
-//!   by declaring the variable it lands in.
+//!   the store either, and no conversion operator: a model that needs a
+//!   binary64 quantity in its arithmetic is built at `"Float64"`, and a
+//!   binary64 variable lives in a binary32 model only as a key that
+//!   comparisons alone read.
 //!
 //! Precision is then carried in two places, at the two granularities it
 //! actually varies at:
@@ -573,7 +575,7 @@ pub(crate) fn insufficient_keys(
                 f64::from(bad as f32),
                 u.op,
                 u.path,
-                crate::precision::key_precision_remedy(&u.variable)
+                crate::precision::PRECISION_REMEDY
             ),
             path: u.path,
         });

@@ -358,18 +358,16 @@ pub(crate) fn is_key_column(name: &str) -> bool {
     KEY_COLUMNS.with(|k| k.borrow().contains(name))
 }
 
-/// The repair a `key_precision_insufficient` refusal suggests for `name`.
-///
-/// Declaring the key `"Float64"` alone is not always one: a binary64 variable
-/// that binary32 arithmetic also reads as a value is `mixed_element_type`
-/// (esm-spec §11.3.1), so the hint offers it only for a key read nowhere else.
-pub(crate) fn key_precision_remedy(name: &str) -> String {
-    format!(
-        "build at \"Float64\" (domain.element_type), or, if {name} is read only as a key, \
-         declare it \"Float64\"; a \"Float64\" variable that binary32 arithmetic also reads \
-         is refused as mixed_element_type"
-    )
-}
+/// The repair the `key_precision_insufficient` and `mixed_element_type`
+/// refusals suggest (esm-spec §11.3.1). There is no mixed-precision escape:
+/// the format has no conversion operator, and storing a binary64 right-hand
+/// side into a binary32 variable is itself `mixed_element_type`. Only a
+/// comparison or logical operator joins two precisions, by handing on an exact
+/// 0/1 flag, so a binary64 variable can live in a binary32 model only as a key
+/// that comparisons alone read.
+pub(crate) const PRECISION_REMEDY: &str = "build at \"Float64\" (domain.element_type), or, \
+     for a key read only by comparisons, declare that key \"Float64\"; a \"Float64\" variable \
+     that binary32 arithmetic also reads is refused as mixed_element_type";
 
 /// Refuse `values` for the binary32 key `name` when binary32 cannot hold one
 /// of them (esm-spec §11.3.3 P8, `key_precision_insufficient`).
@@ -385,7 +383,7 @@ pub(crate) fn check_f32_key_values(
             "key_precision_insufficient: {name} is binary32 and its supplied data holds {bad}, \
              which binary32 cannot represent (it would round to {}); {} (esm-spec §11.3.3 P8)",
             f64::from(bad as f32),
-            key_precision_remedy(name)
+            PRECISION_REMEDY
         )),
         None => Ok(()),
     }
