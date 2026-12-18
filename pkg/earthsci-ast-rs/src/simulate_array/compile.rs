@@ -133,7 +133,8 @@ pub(super) fn expr_has_array_op(expr: &Expr) -> bool {
 /// [`CompileError::UnloweredOperatorError`] for a rewrite-target op (a spatial
 /// `D`, `integral`, a user op, or a misspelling); [`CompileError::InvalidOperatorArity`]
 /// for a core op with the wrong argument count;
-/// [`CompileError::MakearrayRegionInvalid`] for a ragged or inverted `makearray`;
+/// [`CompileError::MakearrayRegionInvalid`] for a ragged, inverted or
+/// out-of-range `makearray`;
 /// [`CompileError::InvalidBroadcastFn`] for a `broadcast` whose `fn` is absent
 /// or names no scalar operator.
 pub(super) fn check_no_spatial_ops(expr: &Expr) -> Result<(), CompileError> {
@@ -145,7 +146,9 @@ pub(super) fn check_no_spatial_ops(expr: &Expr) -> Result<(), CompileError> {
         OpError::Arity { op, got, expected } => {
             CompileError::InvalidOperatorArity { op, got, expected }
         }
-        OpError::MakearrayRegion { reason } => CompileError::MakearrayRegionInvalid { reason },
+        OpError::MakearrayRegion { code, reason } => {
+            CompileError::MakearrayRegionInvalid { code, reason }
+        }
         OpError::BroadcastFn { reason, .. } => CompileError::InvalidBroadcastFn { reason },
     })
 }
@@ -6674,8 +6677,8 @@ impl AlgebraicArrayop {
                 rhs.clone()
             } else {
                 use crate::types::RegionBound::Int;
-                // An empty region anchors the zero-filled box at one.
-                let origin = vec![[Int(1), Int(0)]; self.ranges.len()];
+                // A makearray's positions are absolute (esm-spec §4.3.2): the
+                // one region sits at its coordinates over a zero fill from 1.
                 let region = self
                     .ranges
                     .iter()
@@ -6683,8 +6686,8 @@ impl AlgebraicArrayop {
                     .collect();
                 Expr::operator(ExpressionNode {
                     op: "makearray".into(),
-                    regions: Some(vec![origin, region]),
-                    values: Some(vec![Expr::Integer(0), rhs.clone()]),
+                    regions: Some(vec![region]),
+                    values: Some(vec![rhs.clone()]),
                     ..Default::default()
                 })
             };

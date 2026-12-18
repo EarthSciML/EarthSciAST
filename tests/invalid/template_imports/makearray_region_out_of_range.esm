@@ -1,0 +1,34 @@
+{
+  "esm": "1.1.0",
+  "metadata": {
+    "name": "makearray_region_out_of_range",
+    "description": "INVALID — RESOLVER-LEVEL (esm-spec §4.3.2 'Empty and inverted bounds'). A makearray region's positions are absolute and 1-based, so a NON-EMPTY region whose start is below 1 on some axis names positions the assembled array does not have. The face region [N-1, N-1] is instantiated at N = 1 (the metaparameter default), folding to [0, 0]: one cell, at position 0. Loading MUST fail with makearray_region_out_of_range on the expanded, metaparameter-folded form (§9.6.4), the same place and stage as makearray_region_inverted. An EMPTY region whose start is below 1 (for example [0, -1]) contributes nothing and is not refused."
+  },
+  "metaparameters": {
+    "N": { "type": "integer", "default": 1, "description": "cell count; the face region N-1 needs N >= 2" }
+  },
+  "index_sets": {
+    "lon": { "kind": "interval", "size": 2 }
+  },
+  "models": {
+    "Faces": {
+      "variables": {
+        "c": { "type": "unknown", "units": "1", "shape": ["lon"], "default": 0.5, "description": "tracer" }
+      },
+      "equations": [
+        {
+          "lhs": { "op": "D", "args": ["c"], "wrt": "t" },
+          "rhs": {
+            "op": "makearray",
+            "args": [],
+            "regions": [
+              [[1, 2]],
+              [[{ "op": "-", "args": ["N", 1] }, { "op": "-", "args": ["N", 1] }]]
+            ],
+            "values": [0, 1]
+          }
+        }
+      ]
+    }
+  }
+}

@@ -97,12 +97,20 @@
       "theorem": "Esm.Expr.eval_index_elementwise_cell"
     },
     {
-      "id": "P-full-elementwise-gather-checks-every-axis",
-      "clauses": ["conf.5.29.gather-distributes-to-leaves", "conf.5.5.5.gather-boundary-agree"],
-      "statement": "A complete gather of an elementwise expression detects an out-of-range subscript on any axis before evaluating the selected cell.",
-      "lean_statement": "∀ {α : Type} [Esm.Closed.Scalar α] [Esm.Expr.Lits α] [Esm.Expr.Elem α] (env : Esm.Expr.Env α) (base : Esm.Expr.Ast) (args : List Esm.Expr.Ast) (dims : List Nat) (values : List (Esm.Expr.Val α)) (indices : List Int), Esm.Expr.isElementwiseGatherBase base = true → Esm.Expr.expressionDims base env (forGather := true) = .ok (some dims) → dims ≠ [] → dims.length = args.length → Esm.Expr.evalList args env = .ok values → Esm.Expr.gatherSubscripts values = .ok indices → dims.length = indices.length → (¬ List.Forall₂ (fun (n : Nat) (i : Int) => 1 ≤ i ∧ i ≤ (n : Int)) dims indices) → Esm.Expr.eval (.node \"index\" (base :: args)) env = .error .outOfRange",
+      "id": "P-full-elementwise-gather-outside-reads-zero",
+      "clauses": ["spec.4.3.3.computed-gather-zero-ghost", "conf.5.29.gather-distributes-to-leaves"],
+      "statement": "A complete gather of an elementwise expression at a subscript outside its extent on any axis reads the zero ghost without evaluating any cell of the expression.",
+      "lean_statement": "∀ {α : Type} [Esm.Closed.Scalar α] [Esm.Expr.Lits α] [Esm.Expr.Elem α] (env : Esm.Expr.Env α) (base : Esm.Expr.Ast) (args : List Esm.Expr.Ast) (dims : List Nat) (values : List (Esm.Expr.Val α)) (indices : List Int), Esm.Expr.isElementwiseGatherBase base = true → Esm.Expr.expressionDims base env (forGather := true) = .ok (some dims) → dims ≠ [] → dims.length = args.length → Esm.Expr.evalList args env = .ok values → Esm.Expr.gatherSubscripts values = .ok indices → Esm.Expr.outsideExtent dims indices = true → Esm.Expr.eval (.node \"index\" (base :: args)) env = .ok (.num Esm.Expr.zero)",
       "status": "proven",
-      "theorem": "Esm.Expr.eval_index_elementwise_outOfRange"
+      "theorem": "Esm.Expr.eval_index_elementwise_outside"
+    },
+    {
+      "id": "P-computed-gather-outside-reads-zero",
+      "clauses": ["spec.4.3.3.computed-gather-zero-ghost"],
+      "statement": "A complete gather of any computed array expression (not an inline const literal or a variable) outside its extent reads the zero ghost once its base and subscripts have evaluated.",
+      "lean_statement": "∀ {α : Type} [Esm.Closed.Scalar α] [Esm.Expr.Lits α] [Esm.Expr.Elem α] (env : Esm.Expr.Env α) (base : Esm.Expr.Ast) (args : List Esm.Expr.Ast) (dims : List Nat) (cells : List (Esm.Expr.Val α)) (values : List (Esm.Expr.Val α)) (indices : List Int), Esm.Expr.computedGatherBase base = true → Esm.Expr.isElementwiseGatherBase base = false → Esm.Expr.eval base env = .ok (.shaped dims cells) → Esm.Expr.evalList args env = .ok values → Esm.Expr.gatherSubscripts values = .ok indices → dims.length = indices.length → Esm.Expr.outsideExtent dims indices = true → Esm.Expr.eval (.node \"index\" (base :: args)) env = .ok (.num Esm.Expr.zero)",
+      "status": "proven",
+      "theorem": "Esm.Expr.eval_index_computed_outside"
     },
     {
       "id": "P-scalar-ifelse-evaluates-selected-branch",
@@ -128,8 +136,17 @@
       "statement": "Gathering an in-range coordinate from a successfully evaluated elementwise array gives the primitive applied to that coordinate's broadcast operands.",
       "lean_statement": "∀ {α : Type} [Esm.Closed.Scalar α] [Esm.Expr.Lits α] [Esm.Expr.Elem α] (env : Esm.Expr.Env α) (base : Esm.Expr.Ast) (args : List Esm.Expr.Ast) (values : List (Esm.Expr.Val α)) (op : Esm.Expr.StrictOp) (operands : List (Esm.Expr.ArrayData (Esm.Expr.Val α))) (result : Esm.Expr.ArrayData (Esm.Expr.Val α)) (ix : List Nat), Esm.Expr.ArrayData.broadcast (Esm.Expr.applyCell op) .shapeMismatch operands = .ok result → Esm.Expr.eval base env = .ok (.shaped result.dims result.cells) → Esm.Expr.evalList args env = .ok values → values.mapM (fun v => do Esm.Expr.asInt (← Esm.Expr.asNum v)) = .ok (Esm.Expr.oneBased ix) → List.Forall₂ (fun n i : Nat => i < n) result.dims ix → Esm.Expr.eval (.node \"index\" (base :: args)) env = Esm.Expr.ArrayData.broadcastCell (Esm.Expr.applyCell op) .shapeMismatch operands ix",
       "previous_theorem": "Esm.Expr.eval_index_materialized_broadcast",
-      "superseded_by": ["P-gather-materialized-broadcast-cell", "P-full-elementwise-gather-reads-selected-cell", "P-full-elementwise-gather-checks-every-axis"],
+      "superseded_by": ["P-gather-materialized-broadcast-cell", "P-full-elementwise-gather-reads-selected-cell", "P-full-elementwise-gather-outside-reads-zero"],
       "reason": "Full elementwise gathers no longer materialize their base. The replacement laws separately cover committed array storage and selection through the elementwise AST, including when a different output cell would fault."
+    },
+    {
+      "id": "P-full-elementwise-gather-checks-every-axis",
+      "clauses": ["conf.5.29.gather-distributes-to-leaves", "conf.5.5.5.gather-boundary-agree"],
+      "statement": "A complete gather of an elementwise expression detects an out-of-range subscript on any axis before evaluating the selected cell.",
+      "lean_statement": "∀ {α : Type} [Esm.Closed.Scalar α] [Esm.Expr.Lits α] [Esm.Expr.Elem α] (env : Esm.Expr.Env α) (base : Esm.Expr.Ast) (args : List Esm.Expr.Ast) (dims : List Nat) (values : List (Esm.Expr.Val α)) (indices : List Int), Esm.Expr.isElementwiseGatherBase base = true → Esm.Expr.expressionDims base env (forGather := true) = .ok (some dims) → dims ≠ [] → dims.length = args.length → Esm.Expr.evalList args env = .ok values → Esm.Expr.gatherSubscripts values = .ok indices → dims.length = indices.length → (¬ List.Forall₂ (fun (n : Nat) (i : Int) => 1 ≤ i ∧ i ≤ (n : Int)) dims indices) → Esm.Expr.eval (.node \"index\" (base :: args)) env = .error .outOfRange",
+      "previous_theorem": "Esm.Expr.eval_index_elementwise_outOfRange",
+      "superseded_by": ["P-full-elementwise-gather-outside-reads-zero"],
+      "reason": "Q-122 ruled that a complete gather of a computed array expression outside its extent reads the zero ghost instead of failing out of range."
     }
   ]
 }

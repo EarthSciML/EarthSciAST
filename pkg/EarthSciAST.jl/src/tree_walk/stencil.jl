@@ -908,6 +908,9 @@ function _branch_key_makearray_runtime!(
     regions = producer.regions === nothing ? Vector{Vector{Vector{Any}}}() : producer.regions
     vals = producer.values === nothing ? ASTExpr[] : producer.values
     for (r, v) in enumerate(vals)
+        # An empty region is never chosen (esm-spec §4.3.2), as the run-time
+        # selection drops it (`_resolve_index_of_makearray_symbolic`).
+        r <= length(regions) && _makearray_region_empty(regions[r]) && continue
         print(io, 'r', r, ';')
         sel = _bind_makearray_loop(producer, v, kargs)
         if _is_array_producer(sel)

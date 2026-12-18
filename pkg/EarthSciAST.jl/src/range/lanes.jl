@@ -608,7 +608,9 @@ function _lane_rewrite_index(spec::_LaneSpec, ctx, o::OpExpr, sc::_LaneScope, ru
         end
     end
     if _index_target_kind(target) === _IT_MAKEARRAY
-        ma = target::OpExpr
+        # An empty region holds no lane's element and its value is never read
+        # (esm-spec §4.3.2), so the lane read leaves it out.
+        ma = _makearray_without_empty(target::OpExpr)
         # A region that covers only part of a lane set along the axis a lane
         # subscript runs on (a coefficient that exists only at the surface,
         # region 1..1 along `lev`): which regions hold a lane's element

@@ -643,6 +643,26 @@ def test_native_gathers_a_different_computed_array_for_each_enclosing_cell(
         assert evaluate_rhs(doc, state, compiler=compiler) == expected
 
 
+def test_native_reads_zero_outside_a_rectangular_faq_that_captures_the_outer_cell():
+    inner = {
+        "op": "faq",
+        "args": [],
+        "output_idx": ["j"],
+        "ranges": {"j": [1, 2]},
+        "expr": {"op": "+", "args": ["i", "j"]},
+    }
+    rhs = {
+        "op": "faq",
+        "args": [inner],
+        "output_idx": ["i"],
+        "ranges": {"i": {"from": "x"}},
+        "expr": {"op": "index", "args": [inner, {"op": "-", "args": ["i", 1]}]},
+    }
+    doc = _computed_faq_document(rhs, x=4)
+    expected = {"Col.u[1]": 0.0, "Col.u[2]": 3.0, "Col.u[3]": 5.0, "Col.u[4]": 0.0}
+    assert evaluate_rhs(doc, dict.fromkeys(expected, 0.0), compiler="native") == expected
+
+
 @pytest.mark.parametrize("singleton", [False, True])
 def test_native_refuses_to_index_the_enclosing_axis_as_part_of_an_array(singleton):
     table = {"op": "const", "args": [], "value": [10, 20]}

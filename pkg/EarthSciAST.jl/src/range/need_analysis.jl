@@ -727,6 +727,9 @@ function _need_index_g!(
             return nothing
         end
         for r in eachindex(boxes)
+            # An empty region holds no cell, so its value is never read
+            # (esm-spec §4.3.2).
+            any(isempty, boxes[r]) && continue
             effs = Vector{UnitRange{Int}}[boxes[r]]
             for s in (r + 1):length(boxes)
                 effs = _box_subtract(effs, boxes[s])

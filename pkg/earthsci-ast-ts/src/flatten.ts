@@ -3000,17 +3000,26 @@ function detectLiftLoops(
   return found
 }
 
-/** Per-dimension grid extent: the largest cell index addressed in each `regions` dimension. */
+/**
+ * Per-dimension extent of a `makearray` (esm-spec §4.3.2): `1 … max stop` on
+ * each axis, over the non-empty regions only. A region with an empty pair
+ * `[start, start - 1]` on any axis covers no cell and does not count.
+ */
 function makearrayExtents(ma: ExpressionNode): number[] {
   const regions = ((ma as { regions?: unknown }).regions ?? []) as number[][][]
   if (regions.length === 0) return []
   const rank = regions[0].length
   const ext = new Array<number>(rank).fill(0)
   for (const region of regions) {
-    if (region.length !== rank) continue
+    if (region.length !== rank || isEmptyRegion(region)) continue
     for (let d = 0; d < rank; d++) ext[d] = Math.max(ext[d], Math.trunc(region[d][1]))
   }
   return ext
+}
+
+/** True iff a `makearray` region covers no cell: some pair is `[start, start - 1]`. */
+function isEmptyRegion(region: readonly (readonly unknown[])[]): boolean {
+  return region.some(([lo, hi]) => typeof lo === 'number' && typeof hi === 'number' && hi < lo)
 }
 
 /** The declared `size` of an index-set registry entry, if it has one. */

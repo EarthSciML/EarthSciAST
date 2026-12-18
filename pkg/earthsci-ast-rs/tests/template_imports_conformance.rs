@@ -611,6 +611,34 @@ fn makearray_empty_region_min_extent_and_inverted() {
     );
 }
 
+/// §4.3.2 makearray region positions are 1-based: the face region
+/// `[N-1, N-1]` folds to `[0, 0]` at the default N = 1, a NON-EMPTY region
+/// below position 1, rejected with `makearray_region_out_of_range`; at N = 2
+/// it folds to `[1, 1]` and loads clean. An EMPTY region below 1 (`[N-1,
+/// N-2]` folding to `[0, -1]`) contributes nothing and is not refused.
+#[test]
+fn makearray_region_below_one_is_out_of_range_unless_empty() {
+    let path = common::repo_root()
+        .join("tests/invalid/template_imports/makearray_region_out_of_range.esm");
+    let e = load_path(&path).expect_err("a non-empty region at position 0 must be rejected");
+    assert!(
+        e.to_string().contains("[makearray_region_out_of_range]"),
+        "got: {e}"
+    );
+
+    let mut api = BTreeMap::new();
+    api.insert("N".to_string(), 2i64);
+    load_path_with_options(&path, &api).expect("[1, 1] at N = 2 loads clean");
+
+    let mut doc: Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).expect("read fixture"))
+            .expect("parse fixture");
+    let n_minus = |k: i64| json!({"op": "-", "args": ["N", k]});
+    doc["models"]["Faces"]["equations"][0]["rhs"]["regions"][1] = json!([[n_minus(1), n_minus(2)]]);
+    earthsci_ast::load_string(&doc.to_string())
+        .expect("an empty region [0, -1] below position 1 is not refused");
+}
+
 // ---------------------------------------------------------------------------
 // JSON float round-trip exactness (serde_json `float_roundtrip`)
 // ---------------------------------------------------------------------------
@@ -971,6 +999,7 @@ fn invalid_fixtures_fail_with_exact_codes() {
         "metaparameter_unbound",
         "metaparameter_type_error",
         "metaparameter_name_conflict",
+        "makearray_region_out_of_range",
     ] {
         assert!(seen_codes.contains(code), "code not exercised: {code}");
     }

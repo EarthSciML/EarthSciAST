@@ -9,6 +9,7 @@ import Esm.Expr.Core
 import Esm.Expr.JoinProofs
 import Esm.Expr.ArrayProofs
 import Esm.Expr.ArrayConformance
+import Esm.Expr.ShapeConformance
 import Esm.Expr.Canonical
 import Esm.Expr.Canonical.Typed
 import Esm.Expr.Template

@@ -233,7 +233,7 @@ with a pending question among its own clauses.
 
 ## Q-32 CONFORMANCE_SPEC.md §5.30: dimension name clash fault
 - Clauses: `conf.5.30.dimension-name-clash-fault`
-- Phase: 3
+- Phase: 5 (moved from 3 by the phase-3 audit, 2026-12-17)
 - Found by: inventory
 - Problem: The clash scope is defined by what each binding's build happens to carry ('Which names a build carries in each half is an implementation matter'; Rust has no const_arrays), so whether a given document is rejected can differ between bindings; the clause cannot be stated as a function of the document alone.
 - Ruling: Ruled 2026-12-16: the CONFORMANCE §5.30 list of build-time array kinds is normative: parameters with their spellings, plus all four listed kinds of build-time array. "Implementation matter" narrows to where a binding keeps them. Bindings are extended to check every kind, with a fixture per kind. DONE in the shape/coords/clash/node-id rulings change: CONFORMANCE §5.30 states the list as normative and names where each binding keeps each kind; Julia gained state-free array observeds and live forcing buffers, Rust gained inline const arrays, shaped parameters with inline data and data-fed shaped parameters, Python already covered all four; one refusal fixture per kind (`clash_*.esm`) in `tests/conformance/pde_inline_reference_dimension_names/`.
@@ -288,6 +288,21 @@ with a pending question among its own clauses.
 - With `on: [["src_cell_of_ppl", "j"]]` over the produced axis, native Python and Rust returned 16. Julia again reported `E_TREEWALK_JOIN_KEY_KIND`, and Lean refused the derived axis. All four returned 16 when the key column was a computed observed on a separate interval of length four, with each row reading `index(src_cell_of_ppl, r)`. The derived source is the [overlap distinct fixture](../tests/conformance/static_array_semantics/fixtures/overlap_distinct_point_rect.esm).
 - Pending ruling on the legality of the direct spellings and, if excluded, the diagnostic and phase of refusal.
 
+## Q-118 esm-spec.md §4.3.2: the extent of an assembled `makearray`
+- Clauses: `spec.4.3.2.makearray-region-inverted`, `spec.4.3.2.makearray-extent`, `spec.4.3.2.makearray-region-out-of-range`
+- Phase: 3
+- Found by: phase-3 audit (2026-12-17)
+- Problem: §4.3.2 says how regions fill and overwrite one another, but not how many elements the assembled array has, or where its first element sits. The model takes the bounding box of the regions, from the smallest `start` to the largest `stop` on each axis, so `regions: [[[2, 3]]]` assembles two elements and the first is position 2 (`ArrayData.makearray` in `formal/Esm/Expr/Array.lean`). Python's interpreter takes `1 … max stop` (`_makearray_shape` in `numpy_interpreter.py`), so the same node assembles three elements and the first is an uncovered 0. Both count an empty region's bound pair, so regions `[[1, 3]]` and `[[101, 100]]` assemble 100 elements in both, although the section says an empty region "contributes nothing to the assembled array". Every fixture seen starts its first region at 1, where the two readings agree.
+- Ruling: Ruled 2026-12-17: the extent of each axis is `1 … max stop`, the maximum taken over the NON-EMPTY regions only. Positions are absolute and 1-based, and a position no region covers holds 0. An empty region (a bound pair `stop = start − 1` on any axis; a further-inverted pair is already refused with `makearray_region_inverted`) contributes nothing, not even to the extent. When every region is empty the extent is 0 on every axis: an array of the regions' rank with no elements. DONE in the makearray extent change: esm-spec §4.3.2 "Extent and positions" (clause `spec.4.3.2.makearray-extent`); `ArrayData.makearray` in `formal/Esm/Expr/Array.lean` now assembles over `regionDims` (`axisExtent` per axis), with `makearray_dims`, `le_axisExtent`, `axisExtent_attained` and `makearray_empty_region_unchanged` proved in `formal/Esm/Expr/ShapeConformance.lean`; Python, Rust, Julia, Go and TypeScript skip empty regions in every extent computation; `tests/conformance/array_expression_forms/fixtures/makearray_extent.esm` pins a first region starting at 2 and an empty region with bound `[101, 100]`.
+- Follow-up ruling: Ruled 2026-12-17: a NON-EMPTY region whose `start` is below 1 on any axis is refused at load with `makearray_region_out_of_range`, in every binding and in the model, at the same place and stage as `makearray_region_inverted` (the expanded, metaparameter-folded form; a still-open bound is checked once it folds). An inverted pair keeps `makearray_region_inverted`; an empty region is not checked. DONE in the out-of-range change: esm-spec §4.3.2 and §9.6.6 row; Python, Rust, Julia, Go and TypeScript code registries and load validators; `formal/Esm/Rewrite/Metaparameters.lean` `foldRegion`, `formal/Adapter/Templates.lean` and `eval`/`evalCell` (`eval_makearray_out_of_range`); `tests/invalid/template_imports/makearray_region_out_of_range.esm`; the five property-corpus documents `expr_016`, `expr_026`, `expr_044`, `expr_045` and `expr_047` now start their regions at 1.
+
+## Q-122 esm-spec.md §4.3.3: reading past a computed array's extent
+- Clauses: `spec.4.3.3.computed-gather-zero-ghost`
+- Phase: 3
+- Found by: makearray extent work (2026-12-17)
+- Problem: §4.3.3 gives `E_TREEWALK_CONSTARRAY_OOB` only for inline `const` literals and says computed array expressions "use the ordinary gather rules", but CONFORMANCE §5.5.5 defines the zero ghost only for state and observed gathers. Reading `index(makearray([[1,2]], [5]), 3)` gave 0 in Julia and Rust (both compilers), `E_TREEWALK_CONSTARRAY_OOB` in the model, and a raw NumPy `IndexError` in Python.
+- Ruling: Ruled 2026-12-18: a complete gather of a computed array expression outside its extent reads the zero ghost, 0, as for state and observed variables; inline `const` literals keep `E_TREEWALK_CONSTARRAY_OOB`. DONE in this PR: §4.3.3 and CONFORMANCE §5.5.5 say so; the model's `evalIndex` (whole-array and per-cell) returns 0 for a computed base (`computedGatherBase`); Python's interpreter and compiled gathers return 0; `array_expression_forms/makearray_past_extent` is scored against Julia, Python, Rust and the model.
+
 ## Q-39 CONFORMANCE_SPEC.md §5.8.5: bin key integer
 - Clauses: `conf.5.8.5.bin-key-integer`
 - Phase: 3
@@ -304,14 +319,14 @@ with a pending question among its own clauses.
 
 ## Q-42 esm-spec.md §4.7: from faq document scope
 - Clauses: `spec.4.7.from-faq-document-scope`
-- Phase: 3
+- Phase: 5 (moved from 3 by the phase-3 audit, 2026-12-17)
 - Found by: inventory
 - Problem: It justifies document scope by 'the §3 field table', but §3 is Metadata; the field table that makes index_sets document-scoped is in §2.
 - Ruling: Editorial (2026-12-16): "(§3 field table)" is now "(§2 field table)"; the table that makes `index_sets` document-scoped is in §2. DONE in this PR.
 
 ## Q-43 esm-spec.md §4.7: node id unique per document
 - Clauses: `spec.4.7.node-id-unique-per-document`
-- Phase: 3
+- Phase: 5 (moved from 3 by the phase-3 audit, 2026-12-17)
 - Found by: inventory
 - Problem: A duplicate id is called 'a load-time error' but no diagnostic code is given, so the verdict cannot be pinned as a (code, pointer) pair like the others.
 - Ruling: Editorial, deferred (2026-12-16): every binding checked raises a hard error on a duplicate node `id`, but none emits a shared code (TypeScript has a private `E_REF_DUPLICATE_NODE_ID`). Naming one (for example `duplicate_node_id`, reported at the second occurrence) changes what bindings emit, so the code, its §9.6.6 row and a `tests/invalid` fixture were deferred. DONE in the shape/coords/clash/node-id rulings change: `duplicate_node_id`, reported by validate() in all five bindings at EVERY node carrying the id (so no traversal order decides which occurrence is the duplicate), replacing the private `E_REF_DUPLICATE_NODE_ID`; §4.7 sentence, §9.6.6 and §7.1 rows, `tests/invalid/duplicate_node_id.esm`.

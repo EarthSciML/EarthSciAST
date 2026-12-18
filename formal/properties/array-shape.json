@@ -39,6 +39,182 @@
       "lean_statement": "∀ {β : Type} (data : Esm.Expr.ArrayData β) (leading trailing leadingIndex trailingIndex : List Nat), data.dims = leading ++ trailing → leading.length = leadingIndex.length → trailing.length = trailingIndex.length → Esm.Expr.ArrayData.offset trailing trailingIndex < trailing.prod → (data.trailingSlice leading.length (Esm.Expr.ArrayData.offset leading leadingIndex)).cells[Esm.Expr.ArrayData.offset trailing trailingIndex]? = data.cells[Esm.Expr.ArrayData.offset data.dims (leadingIndex ++ trailingIndex)]?",
       "status": "proven",
       "theorem": "Esm.Expr.ArrayData.trailingSlice_full_read"
+    },
+    {
+      "id": "P-scalar-fills-declared-shape",
+      "clauses": ["spec.6.3.scalar-default-broadcast", "spec.6.6.2.scalar-override-broadcast", "conf.5.41.rank-does-not-replace-shape", "spec.4.3.4.scalar-rhs-keeps-declared-shape"],
+      "statement": "A scalar given to a variable with a non-empty declared shape becomes an array with exactly the declared extents, and every in-range element reads that scalar.",
+      "lean_statement": "∀ {α : Type} (dims : List Nat) (x : α), dims ≠ [] → ∃ cells : List (Esm.Expr.Val α), Esm.Expr.conformDims dims (.num x) = .ok (.shaped dims cells) ∧ ∀ ix : List Nat, List.Forall₂ (fun n i : Nat => i < n) dims ix → Esm.Expr.indexCell (.shaped dims cells) (Esm.Expr.oneBased ix) = .ok (.num x)",
+      "status": "proven",
+      "theorem": "Esm.Expr.conformDims_scalar"
+    },
+    {
+      "id": "P-inline-array-exact-extents",
+      "clauses": ["spec.6.3.inline-default-matches-shape", "spec.6.6.2.override-array-matches-shape", "conf.5.28.4.shape-mismatch-rejected", "spec.6.3.shape-equals-faq-ranges"],
+      "statement": "Rectangular array data with at least one cell is accepted for a declared shape only when its extents equal the declared extents, and the accepted value is the data unchanged: never truncated, padded or broadcast.",
+      "lean_statement": "∀ {α : Type} (dims actual : List Nat) (cells : List (Esm.Expr.Val α)) (value result : Esm.Expr.Val α), value.arrayData = some (actual, cells) → cells ≠ [] → Esm.Expr.conformDims dims value = .ok result → actual = dims ∧ result = value",
+      "status": "proven",
+      "theorem": "Esm.Expr.conformDims_array"
+    },
+    {
+      "id": "P-inline-array-mismatch-names-extents",
+      "clauses": ["spec.6.3.inline-default-matches-shape", "spec.6.6.2.override-array-matches-shape", "conf.5.28.4.shape-mismatch-rejected"],
+      "statement": "Rectangular array data with at least one cell whose extents differ from the declared ones, including data with a singleton axis that a broadcast could stretch, is refused and the refusal carries the data's own extents.",
+      "lean_statement": "∀ {α : Type} (dims actual : List Nat) (cells : List (Esm.Expr.Val α)) (value : Esm.Expr.Val α), value.arrayData = some (actual, cells) → cells ≠ [] → actual ≠ dims → Esm.Expr.conformDims dims value = .error (.extents actual)",
+      "status": "proven",
+      "theorem": "Esm.Expr.conformDims_extents_mismatch"
+    },
+    {
+      "id": "P-empty-literal-fits-zero-first-axis",
+      "clauses": ["spec.6.3.inline-default-matches-shape", "spec.6.6.2.override-array-matches-shape", "conf.5.28.4.shape-mismatch-rejected"],
+      "statement": "An empty literal array [] is the value of every declared shape whose first extent is 0, whatever the trailing extents, because it contains no arrays whose extents could disagree.",
+      "lean_statement": "∀ {α : Type} (dims : List Nat) (value : Esm.Expr.Val α), value.isEmptyLiteral = true → dims.head? = some 0 → Esm.Expr.conformDims dims value = .ok (.shaped dims [])",
+      "status": "proven",
+      "theorem": "Esm.Expr.conformDims_empty_literal"
+    },
+    {
+      "id": "P-ragged-array-fills-no-shape",
+      "clauses": ["spec.6.3.inline-default-matches-shape", "spec.6.6.2.override-array-matches-shape", "conf.5.28.4.shape-mismatch-rejected"],
+      "statement": "Nested array data with two rows of different lengths is refused for every declared shape.",
+      "lean_statement": "∀ {α : Type} (dims : List Nat) (rows : List (List α)) (first second : List α), first ∈ rows → second ∈ rows → first.length ≠ second.length → Esm.Expr.conformDims dims (.arr2 rows) = .error .notRectangular",
+      "status": "proven",
+      "theorem": "Esm.Expr.conformDims_ragged"
+    },
+    {
+      "id": "P-makearray-assembly-refuses-inverted",
+      "clauses": ["spec.4.3.2.makearray-region-inverted"],
+      "statement": "The array assembly behind makearray produces no array when any region has a bound pair with stop < start − 1, whatever the region values.",
+      "lean_statement": "∀ {β : Type} (regions : List (List (Int × Int))) (values : List (Esm.Expr.ArrayData β)) (zero : β), regions.any Esm.Expr.ArrayData.invertedRegion = true → Esm.Expr.ArrayData.makearray regions values zero = none",
+      "status": "proven",
+      "theorem": "Esm.Expr.makearray_inverted"
+    },
+    {
+      "id": "P-makearray-region-defect-faults-before-values",
+      "clauses": ["spec.4.3.2.makearray-region-inverted", "spec.4.3.2.makearray-region-out-of-range"],
+      "statement": "A makearray whose regions carry a load refusal (an inverted region, or a non-empty region starting below position 1) fails with that code in every environment, before any region value is evaluated, so a value that would itself fault cannot mask it.",
+      "lean_statement": "∀ {α : Type} [Esm.Closed.Scalar α] [Esm.Expr.Lits α] [Esm.Expr.Elem α] (env : Esm.Expr.Env α) (regions : List (List (Int × Int))) (args : List Esm.Expr.Ast) (code : String), Esm.Expr.ArrayData.regionDefect regions = some code → Esm.Expr.eval (.array (.makearray regions) args) env = .error (.typeError code)",
+      "status": "proven",
+      "theorem": "Esm.Expr.eval_makearray_region_defect"
+    },
+    {
+      "id": "P-makearray-region-defect-faults-per-cell",
+      "clauses": ["spec.4.3.2.makearray-region-inverted", "spec.4.3.2.makearray-region-out-of-range"],
+      "statement": "The per-cell evaluator rejects a makearray whose regions carry a load refusal at every coordinate, with the same code as whole-array evaluation.",
+      "lean_statement": "∀ {α : Type} [Esm.Closed.Scalar α] [Esm.Expr.Lits α] [Esm.Expr.Elem α] (env : Esm.Expr.Env α) (regions : List (List (Int × Int))) (args : List Esm.Expr.Ast) (ix : List Nat) (code : String), Esm.Expr.ArrayData.regionDefect regions = some code → Esm.Expr.evalCell (.array (.makearray regions) args) env ix = .error (.typeError code)",
+      "status": "proven",
+      "theorem": "Esm.Expr.evalCell_makearray_region_defect"
+    },
+    {
+      "id": "P-makearray-region-defect-first-region",
+      "clauses": ["spec.4.3.2.makearray-region-defect-order"],
+      "statement": "The reported refusal is the first defective region's, in regions order; within one region an inverted pair is reported before a start below 1.",
+      "lean_statement": "∀ (region : List (Int × Int)) (rest : List (List (Int × Int))), Esm.Expr.ArrayData.regionDefect (region :: rest) = if Esm.Expr.ArrayData.invertedRegion region then some \"makearray_region_inverted\" else if Esm.Expr.ArrayData.outOfRangeRegion region then some \"makearray_region_out_of_range\" else Esm.Expr.ArrayData.regionDefect rest",
+      "status": "proven",
+      "theorem": "Esm.Expr.regionDefect_cons"
+    },
+    {
+      "id": "P-makearray-empty-region-value-unread",
+      "clauses": ["spec.4.3.2.makearray-region-inverted"],
+      "statement": "The value of a region with an empty bound pair (stop = start − 1) is never consulted: replacing it by any expression, including one that faults, leaves the makearray's result or error unchanged.",
+      "lean_statement": "∀ {α : Type} [Esm.Closed.Scalar α] [Esm.Expr.Lits α] [Esm.Expr.Elem α] (env : Esm.Expr.Env α) (regions : List (List (Int × Int))) (args args' : List Esm.Expr.Ast), args.length = args'.length → List.Forall₂ (fun (region : List (Int × Int)) (pair : Esm.Expr.Ast × Esm.Expr.Ast) => Esm.Expr.ArrayData.emptyRegion region = true ∨ pair.1 = pair.2) regions (args.zip args') → Esm.Expr.eval (.array (.makearray regions) args) env = Esm.Expr.eval (.array (.makearray regions) args') env",
+      "status": "proven",
+      "theorem": "Esm.Expr.eval_makearray_ignores_empty"
+    },
+    {
+      "id": "P-makearray-extent",
+      "clauses": ["spec.4.3.2.makearray-extent"],
+      "statement": "Whenever the array assembly behind makearray succeeds, its extent on every axis is axisExtent of the regions on that axis: 1 … max stop over the non-empty regions.",
+      "lean_statement": "∀ {β : Type} (regions : List (List (Int × Int))) (values : List (Esm.Expr.ArrayData β)) (zero : β) (data : Esm.Expr.ArrayData β), Esm.Expr.ArrayData.makearray regions values zero = some data → data.dims = (List.range data.dims.length).map (Esm.Expr.ArrayData.axisExtent regions)",
+      "status": "proven",
+      "theorem": "Esm.Expr.makearray_dims"
+    },
+    {
+      "id": "P-makearray-axis-extent-covers-stops",
+      "clauses": ["spec.4.3.2.makearray-extent"],
+      "statement": "The extent of an axis is at least the stop on that axis of every non-empty region.",
+      "lean_statement": "∀ (regions : List (List (Int × Int))) (axis : Nat) (region : List (Int × Int)), region ∈ regions → Esm.Expr.ArrayData.emptyRegion region = false → ∀ (bound : Int × Int), region[axis]? = some bound → bound.2.toNat ≤ Esm.Expr.ArrayData.axisExtent regions axis",
+      "status": "proven",
+      "theorem": "Esm.Expr.le_axisExtent"
+    },
+    {
+      "id": "P-makearray-axis-extent-attained",
+      "clauses": ["spec.4.3.2.makearray-extent"],
+      "statement": "The extent of an axis is 0 or the stop on that axis of some non-empty region, so an empty region's bound can never set it.",
+      "lean_statement": "∀ (regions : List (List (Int × Int))) (axis : Nat), Esm.Expr.ArrayData.axisExtent regions axis = 0 ∨ ∃ region ∈ regions, Esm.Expr.ArrayData.emptyRegion region = false ∧ region[axis]?.map (fun b => b.2.toNat) = some (Esm.Expr.ArrayData.axisExtent regions axis)",
+      "status": "proven",
+      "theorem": "Esm.Expr.axisExtent_attained"
+    },
+    {
+      "id": "P-makearray-empty-region-unchanged",
+      "clauses": ["spec.4.3.2.makearray-extent", "spec.4.3.2.makearray-region-inverted"],
+      "statement": "Inserting an empty region (with any value) anywhere among other regions of the same rank leaves the assembled array, or its failure, exactly as it was: no cell, no extent, no value read.",
+      "lean_statement": "∀ {β : Type} (pre post : List (List (Int × Int))) (region : List (Int × Int)) (valuesPre valuesPost : List (Esm.Expr.ArrayData β)) (value : Esm.Expr.ArrayData β) (zero : β), pre.length = valuesPre.length → Esm.Expr.ArrayData.emptyRegion region = true → Esm.Expr.ArrayData.invertedRegion region = false → (∀ x ∈ pre ++ post, x.length = region.length) → pre ++ post ≠ [] → Esm.Expr.ArrayData.makearray (pre ++ region :: post) (valuesPre ++ value :: valuesPost) zero = Esm.Expr.ArrayData.makearray (pre ++ post) (valuesPre ++ valuesPost) zero",
+      "status": "proven",
+      "theorem": "Esm.Expr.makearray_empty_region_unchanged"
+    },
+    {
+      "id": "P-broadcast-invalid-fn-faults-before-operands",
+      "clauses": ["spec.4.2.broadcast-fn-scalar-op-table", "spec.4.3.4.invalid-broadcast-fn-load-fails", "spec.9.6.6.invalid-broadcast-fn"],
+      "statement": "A broadcast whose fn is not a scalar operator at its operand count fails with invalid_broadcast_fn in every environment, without evaluating any operand.",
+      "lean_statement": "∀ {α : Type} [Esm.Closed.Scalar α] [Esm.Expr.Lits α] [Esm.Expr.Elem α] (env : Esm.Expr.Env α) (fn : String) (args : List Esm.Expr.Ast), Esm.Expr.broadcastArity fn args.length = false → Esm.Expr.eval (.array (.broadcast fn) args) env = .error (.typeError \"invalid_broadcast_fn\")",
+      "status": "proven",
+      "theorem": "Esm.Expr.eval_broadcast_invalid_fn"
+    },
+    {
+      "id": "P-broadcast-invalid-fn-faults-per-cell",
+      "clauses": ["spec.4.2.broadcast-fn-scalar-op-table", "spec.4.3.4.invalid-broadcast-fn-load-fails", "spec.9.6.6.invalid-broadcast-fn"],
+      "statement": "The per-cell evaluator rejects the same broadcast with invalid_broadcast_fn at every coordinate.",
+      "lean_statement": "∀ {α : Type} [Esm.Closed.Scalar α] [Esm.Expr.Lits α] [Esm.Expr.Elem α] (env : Esm.Expr.Env α) (fn : String) (args : List Esm.Expr.Ast) (ix : List Nat), Esm.Expr.broadcastArity fn args.length = false → Esm.Expr.evalCell (.array (.broadcast fn) args) env ix = .error (.typeError \"invalid_broadcast_fn\")",
+      "status": "proven",
+      "theorem": "Esm.Expr.evalCell_broadcast_invalid_fn"
+    },
+    {
+      "id": "P-broadcast-fn-excludes-non-pointwise-ops",
+      "clauses": ["spec.4.2.broadcast-fn-scalar-op-table", "spec.4.3.4.invalid-broadcast-fn-load-fails", "spec.9.6.6.invalid-broadcast-fn"],
+      "statement": "None of the array, tensor and form ops that §4.3.4 forbids as a broadcast fn (faq, makearray, index, reshape, transpose, concat, broadcast, D, ic, Pre, const, true, false, enum, apply_operator) is accepted at any operand count.",
+      "lean_statement": "∀ (op : String) (n : Nat), op ∈ [\"faq\", \"makearray\", \"index\", \"reshape\", \"transpose\", \"concat\", \"broadcast\", \"D\", \"ic\", \"Pre\", \"const\", \"true\", \"false\", \"enum\", \"apply_operator\"] → Esm.Expr.broadcastArity op n = false",
+      "status": "proven",
+      "theorem": "Esm.Expr.broadcastArity_nonpointwise"
+    },
+    {
+      "id": "P-broadcast-fn-unary-functions",
+      "clauses": ["spec.4.2.broadcast-fn-scalar-op-table", "spec.4.3.4.invalid-broadcast-fn-load-fails", "spec.9.6.6.invalid-broadcast-fn"],
+      "statement": "Each elementary function §4.3.4 lists as a scalar operator, including the inverse trigonometric and hyperbolic families, gamma, loggamma, erf and erfc, and the connective not, is accepted as a broadcast fn exactly at one operand.",
+      "lean_statement": "∀ (fn : String) (n : Nat), fn ∈ [\"exp\", \"log\", \"log10\", \"sqrt\", \"abs\", \"sign\", \"floor\", \"ceil\", \"sin\", \"cos\", \"tan\", \"asin\", \"acos\", \"atan\", \"sinh\", \"cosh\", \"tanh\", \"asinh\", \"acosh\", \"atanh\", \"gamma\", \"loggamma\", \"erf\", \"erfc\", \"not\"] → (Esm.Expr.broadcastArity fn n = true ↔ n = 1)",
+      "status": "proven",
+      "theorem": "Esm.Expr.broadcastArity_unary"
+    },
+    {
+      "id": "P-broadcast-fn-binary-operators",
+      "clauses": ["spec.4.2.broadcast-fn-scalar-op-table", "spec.4.3.4.invalid-broadcast-fn-load-fails", "spec.9.6.6.invalid-broadcast-fn"],
+      "statement": "Division, power, the six comparisons and atan2 are accepted as a broadcast fn exactly at two operands.",
+      "lean_statement": "∀ (op : String) (n : Nat), op ∈ [\"/\", \"^\", \"==\", \"!=\", \"<\", \"<=\", \">\", \">=\", \"atan2\"] → (Esm.Expr.broadcastArity op n = true ↔ n = 2)",
+      "status": "proven",
+      "theorem": "Esm.Expr.broadcastArity_binary"
+    },
+    {
+      "id": "P-mixed-ifelse-keeps-array-extents",
+      "clauses": ["spec.4.3.4.unshaped-mixed-ifelse-takes-array-shape"],
+      "statement": "A pointwise conditional with a scalar condition whose branches broadcast to non-scalar extents has exactly those extents whichever branch the condition selects, so a scalar branch does not make the result a scalar. The theorem is about the pointwise broadcast node. The static adapter evaluates a plain three-argument ifelse through it because alignNamed (Adapter/Static.lean) rewrites one into the other; that rewrite is not proven, and templates mode does not apply it.",
+      "lean_statement": "∀ {α : Type} [Esm.Closed.Scalar α] [Esm.Expr.Lits α] [Esm.Expr.Elem α] (env : Esm.Expr.Env α) (condition yes no : Esm.Expr.Ast) (tested : α) (yesDims noDims dims : List Nat) (result : Esm.Expr.Val α), Esm.Expr.eval condition env = .ok (.num tested) → Esm.Expr.expressionDims yes env = .ok (some yesDims) → Esm.Expr.expressionDims no env = .ok (some noDims) → Esm.Expr.ArrayData.mergeDims yesDims noDims = some dims → dims ≠ [] → Esm.Expr.eval (.array (.broadcast \"ifelse\") [condition, yes, no]) env = .ok result → ∃ cells : List (Esm.Expr.Val α), result = .shaped dims cells ∧ cells.length = dims.prod",
+      "status": "proven",
+      "theorem": "Esm.Expr.eval_broadcast_ifelse_extents"
+    },
+    {
+      "id": "P-mixed-ifelse-scalar-branch-fills",
+      "clauses": ["spec.4.3.4.unshaped-mixed-ifelse-takes-array-shape"],
+      "statement": "When a scalar condition is false and selects a literal scalar else-branch against an array then-branch, the result has the array branch's extents with the scalar in every element.",
+      "lean_statement": "∀ {α : Type} [Esm.Closed.Scalar α] [Esm.Expr.Lits α] [Esm.Expr.Elem α] (env : Esm.Expr.Env α) (condition yes : Esm.Expr.Ast) (tested : α) (m : Int) (e : Nat) (dims : List Nat), Esm.Expr.eval condition env = .ok (.num tested) → Esm.Expr.truthy tested = false → Esm.Expr.expressionDims yes env = .ok (some dims) → dims ≠ [] → Esm.Expr.eval (.array (.broadcast \"ifelse\") [condition, yes, .num m e]) env = .ok (.shaped dims (List.replicate dims.prod (.num (Esm.Expr.Lits.ofDec m e))))",
+      "status": "proven",
+      "theorem": "Esm.Expr.eval_broadcast_ifelse_scalar_fill"
+    },
+    {
+      "id": "P-mixed-ifelse-scalar-then-branch-fills",
+      "clauses": ["spec.4.3.4.unshaped-mixed-ifelse-takes-array-shape"],
+      "statement": "When a scalar condition is true and selects a literal scalar then-branch against an array else-branch, the result has the array branch's extents with the scalar in every element.",
+      "lean_statement": "∀ {α : Type} [Esm.Closed.Scalar α] [Esm.Expr.Lits α] [Esm.Expr.Elem α] (env : Esm.Expr.Env α) (condition no : Esm.Expr.Ast) (tested : α) (m : Int) (e : Nat) (dims : List Nat), Esm.Expr.eval condition env = .ok (.num tested) → Esm.Expr.truthy tested = true → Esm.Expr.expressionDims no env = .ok (some dims) → dims ≠ [] → Esm.Expr.eval (.array (.broadcast \"ifelse\") [condition, .num m e, no]) env = .ok (.shaped dims (List.replicate dims.prod (.num (Esm.Expr.Lits.ofDec m e))))",
+      "status": "proven",
+      "theorem": "Esm.Expr.eval_broadcast_ifelse_scalar_then_fill"
     }
   ]
 }

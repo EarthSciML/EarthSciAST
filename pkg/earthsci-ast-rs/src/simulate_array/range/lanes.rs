@@ -1252,21 +1252,43 @@ impl Rewriter<'_> {
         let (Some(regions), Some(values)) = (m.regions.as_ref(), m.values.as_ref()) else {
             return self.refuse("holds a makearray with no regions");
         };
+        // Every region empty: the zero-element array (§4.3.2), whose region
+        // values are never evaluated and every read of which falls outside
+        // its extent, the zero ghost of a computed array. Only the
+        // subscripts are evaluated, so one that could latch a fault (a
+        // gather, a reference) has no lane form here.
+        if !regions.is_empty()
+            && regions
+                .iter()
+                .all(|r| crate::types::makearray_region_is_empty(r))
+        {
+            fn reads(e: &Expr) -> bool {
+                matches!(e, Expr::Operator(n)
+                    if n.op == "index" || n.op == APPLY_OP || n.any_child(&mut reads))
+            }
+            if subs.iter().any(reads) {
+                return self.refuse("subscripts an empty makearray at a computed position");
+            }
+            return Ok(Expr::Number(0.0));
+        }
         // A region that covers only part of a lane set along the axis a lane
         // subscript runs on (a coefficient that exists only at the surface,
         // region 1..1 along `lev`): which regions hold a lane's element
         // depends on the lane's cell, so the read is lowered to region
         // membership instead, each lane taking the value of the last region
         // that holds its cell (esm-spec §4.3.2) and 0 where none does.
-        let partial = regions.iter().any(|region| {
-            region.iter().zip(subs).any(|(b, s)| match s {
-                Expr::Variable(x) => sc.lane_set(x).is_some_and(|set| {
-                    let n = self.sizes.get(set).copied().unwrap_or(-1);
-                    crate::types::region_bounds(b).is_none_or(|[lo, hi]| lo != 1 || hi != n)
-                }),
-                _ => false,
-            })
-        });
+        let partial = regions
+            .iter()
+            .filter(|r| !crate::types::makearray_region_is_empty(r))
+            .any(|region| {
+                region.iter().zip(subs).any(|(b, s)| match s {
+                    Expr::Variable(x) => sc.lane_set(x).is_some_and(|set| {
+                        let n = self.sizes.get(set).copied().unwrap_or(-1);
+                        crate::types::region_bounds(b).is_none_or(|[lo, hi]| lo != 1 || hi != n)
+                    }),
+                    _ => false,
+                })
+            });
         if partial {
             let lane_of: Vec<Option<String>> = subs
                 .iter()
@@ -1311,21 +1333,16 @@ impl Rewriter<'_> {
                 }
             }
         }
-        // Where the assembled array starts along each axis: subscript `s`
-        // reads the element at `origin + s - 1` (§4.3.2's bounding box).
-        let mut origin = vec![i64::MAX; subs.len()];
-        for region in regions {
-            for (d, b) in region.iter().enumerate().take(subs.len()) {
-                if let Some([lo, _]) = crate::types::region_bounds(b) {
-                    origin[d] = origin[d].min(lo);
-                }
-            }
-        }
+        // Positions are absolute (§4.3.2): subscript `s` reads coordinate
+        // `s`. An empty region contributes nothing, so it is dropped.
         let mut new_regions = Vec::with_capacity(regions.len());
         let mut new_values = Vec::with_capacity(values.len());
         for (region, value) in regions.iter().zip(values) {
             if region.len() != subs.len() {
                 return self.refuse("reads a makearray at the wrong rank");
+            }
+            if crate::types::makearray_region_is_empty(region) {
+                continue;
             }
             let mut r = vec![[RegionBound::Int(1), RegionBound::Int(self.capacity)]];
             let inner_sc = sc.clone();
@@ -1350,12 +1367,15 @@ impl Rewriter<'_> {
                 Expr::Operator(v)
                     if v.op == "faq" && v.output_idx.as_ref().is_some_and(|o| !o.is_empty()) =>
                 {
-                    self.region_faq(v, region, &lane_axes, subs, &origin, &inner_sc)?
+                    self.region_faq(v, region, &lane_axes, subs, &inner_sc)?
                 }
                 _ => self.expr(value, &inner_sc)?,
             };
             new_values.push(v);
             new_regions.push(r);
+        }
+        if new_regions.is_empty() {
+            return self.refuse("reads a makearray whose every region is empty");
         }
         let mut nm = ExpressionNode::clone(m);
         nm.regions = Some(new_regions);
@@ -1373,8 +1393,8 @@ impl Rewriter<'_> {
     /// An array `faq` region value of a makearray read at `subs`, at one
     /// cell of its region. The value must fit the region exactly — each
     /// output axis over the region's own bounds, along a lane set the whole
-    /// set (`from` it or `[1, n]`) — and the assembled array must start at 1
-    /// along every other axis; then the region's element at the read is the
+    /// set (`from` it or `[1, n]`); then, positions being absolute
+    /// (§4.3.2), the region's element at the read is the
     /// value's element at the same coordinate, so an output index along a
     /// lane set is bound to the lane's cell and one along another axis to
     /// that axis's subscript. Anything else is refused (the Julia binding
@@ -1385,7 +1405,6 @@ impl Rewriter<'_> {
         region: &[[RegionBound; 2]],
         lane_axes: &[Option<String>],
         subs: &[Expr],
-        origin: &[i64],
         sc: &LScope,
     ) -> RResult<Expr> {
         let outs = f.output_idx.as_deref().unwrap_or_default();
@@ -1416,11 +1435,6 @@ impl Rewriter<'_> {
                             "holds a faq region value whose axis `{o}` does not run over its \
                              region {lo}..{hi}"
                         ));
-                    }
-                    if origin[d] != 1 {
-                        return self.refuse(
-                            "holds a faq region value in a makearray that does not start at 1",
-                        );
                     }
                     let Expr::Variable(x) = &subs[d] else {
                         return self.refuse("subscripts a makearray at a computed position");
@@ -1476,20 +1490,48 @@ impl Rewriter<'_> {
                 .filter(|set| self.sets.iter().any(|x| x == set))
                 .map(str::to_string)
         };
+        // Every region empty: the zero-element array (§4.3.2), its region
+        // values never evaluated. Its lane form is the zero-element array
+        // over the lane axis and the other axes, which every read misses
+        // (the zero ghost), as every read of the original does.
+        if !regions.is_empty()
+            && regions
+                .iter()
+                .all(|r| crate::types::makearray_region_is_empty(r))
+        {
+            if regions.iter().any(|r| r.len() != var_axes.len()) {
+                return self.refuse("holds a makearray region at the wrong rank");
+            }
+            let rank = 1
+                + (0..var_axes.len())
+                    .filter(|&d| lane_set(d).is_none())
+                    .count();
+            let mut nm = ExpressionNode::clone(m);
+            nm.regions = Some(vec![vec![[RegionBound::Int(1), RegionBound::Int(0)]; rank]]);
+            nm.values = Some(vec![Expr::Number(0.0)]);
+            return Ok((Expr::operator(nm), vec![0; rank]));
+        }
         let mut shape = vec![self.capacity as usize];
-        let mut extent = vec![(i64::MAX, i64::MIN); var_axes.len()];
+        let mut extent = vec![0i64; var_axes.len()];
         let mut new_regions = Vec::with_capacity(regions.len());
         let mut new_values = Vec::with_capacity(values.len());
         for (region, value) in regions.iter().zip(values) {
             if region.len() != var_axes.len() {
                 return self.refuse("holds a makearray region at the wrong rank");
             }
+            // An empty region contributes nothing (§4.3.2).
+            if crate::types::makearray_region_is_empty(region) {
+                continue;
+            }
             let mut r = vec![[RegionBound::Int(1), RegionBound::Int(self.capacity)]];
             for (d, b) in region.iter().enumerate() {
                 let Some([lo, hi]) = crate::types::region_bounds(b) else {
                     return self.refuse("holds a makearray with a symbolic region bound");
                 };
-                extent[d] = (extent[d].0.min(lo), extent[d].1.max(hi));
+                if lo < 1 {
+                    return self.refuse("holds a makearray region below position 1");
+                }
+                extent[d] = extent[d].max(hi);
                 match lane_set(d) {
                     Some(set) => {
                         let n = self.sizes.get(&set).copied().unwrap_or(-1);
@@ -1515,14 +1557,14 @@ impl Rewriter<'_> {
             new_regions.push(r);
             new_values.push(v);
         }
-        for (d, &(lo, hi)) in extent.iter().enumerate() {
-            if lane_set(d).is_some() {
-                continue;
+        if new_regions.is_empty() {
+            return self.refuse("holds a makearray whose every region is empty");
+        }
+        // The array runs over `1 ..= max stop` along each axis (§4.3.2).
+        for (d, &hi) in extent.iter().enumerate() {
+            if lane_set(d).is_none() {
+                shape.push(hi as usize);
             }
-            if lo != 1 {
-                return self.refuse("holds a makearray that does not start at 1");
-            }
-            shape.push(hi as usize);
         }
         let mut nm = ExpressionNode::clone(m);
         nm.regions = Some(new_regions);
@@ -3358,9 +3400,9 @@ const LANE_FAQ_FIELDS_REFUSAL: &str = "carries a `key`, a `join`, `distinct`, or
 
 /// `index(makearray(regions, values), subs…)` as region membership:
 /// `ifelse(in_k, value_k at subs, …ifelse(in_1, value_1 at subs, 0))`, the
-/// last region holding the element winning (esm-spec §4.3.2). The assembled
-/// array must start at 1 along every axis, so a subscript is the element's
-/// coordinate. A region value is a scalar expression (the same at every
+/// last region holding the element winning (esm-spec §4.3.2). Positions are
+/// absolute, so a subscript is the element's coordinate; an empty region
+/// holds no element and is dropped. A region value is a scalar expression (the same at every
 /// element) or an array `faq` whose output indices span either every
 /// dimension of its region or only its non-singleton ones, each over a unit
 /// stride range exactly as long as its region dimension; it is read at
@@ -3385,8 +3427,8 @@ fn membership_read(
     use crate::types::RangeSpec;
     let int = |k: i64| Expr::Integer(k);
     // Every region's numeric bounds, checked before any is lowered.
-    let mut all_bounds: Vec<Vec<[i64; 2]>> = Vec::with_capacity(regions.len());
-    for region in regions {
+    let mut all_bounds: Vec<(Vec<[i64; 2]>, &Expr)> = Vec::with_capacity(regions.len());
+    for (region, value) in regions.iter().zip(values) {
         if region.len() != subs.len() {
             return Err("reads a makearray at the wrong rank".into());
         }
@@ -3397,16 +3439,8 @@ fn membership_read(
             };
             bounds.push(lh);
         }
-        all_bounds.push(bounds);
-    }
-    for d in 0..subs.len() {
-        if all_bounds
-            .iter()
-            .map(|b| b[d][0])
-            .min()
-            .is_some_and(|o| o != 1)
-        {
-            return Err("holds a makearray that does not start at 1".into());
+        if !crate::types::region_is_empty(bounds.iter().copied()) {
+            all_bounds.push((bounds, value));
         }
     }
     // The names the subscripts mention: a binder of one of them in a region
@@ -3421,7 +3455,7 @@ fn membership_read(
         _ => None,
     };
     let mut out = Expr::Number(0.0);
-    for (bounds, value) in all_bounds.iter().zip(values) {
+    for &(ref bounds, value) in &all_bounds {
         let mut conds = Vec::new();
         for (s, [lo, hi]) in subs.iter().zip(bounds) {
             if lo == hi {
@@ -4370,10 +4404,25 @@ mod membership_tests {
         assert!(err.contains("operand arrays"), "{err}");
     }
 
+    /// Positions are absolute (esm-spec §4.3.2): regions starting past 1
+    /// are read at their own coordinates, element 1 the uncovered 0, and an
+    /// empty region is dropped, its value never read.
     #[test]
-    fn regions_not_starting_at_one_are_refused() {
-        let err = lower(json!([[[2, 2]], [[3, 4]]]), vec![json!(1.0), json!(2.0)]).unwrap_err();
-        assert!(err.contains("does not start at 1"), "{err}");
+    fn regions_are_read_at_their_coordinates_and_empty_ones_dropped() {
+        let in_ = |lo: i64, hi: i64| {
+            json!({"op": "and", "args": [
+                {"op": ">=", "args": ["i", lo]}, {"op": "<=", "args": ["i", hi]}]})
+        };
+        let want = e(json!({"op": "ifelse", "args": [in_(3, 4), 2.0,
+            {"op": "ifelse", "args": [{"op": "==", "args": ["i", 2]}, 1.0, 0.0]}]}));
+        let out = lower(json!([[[2, 2]], [[3, 4]]]), vec![json!(1.0), json!(2.0)]);
+        assert_eq!(out, Ok(want.clone()));
+        let misfit = faq(&["a"], json!({"a": [1, 9]}), json!("a"));
+        let out = lower(
+            json!([[[2, 2]], [[101, 100]], [[3, 4]]]),
+            vec![json!(1.0), misfit, json!(2.0)],
+        );
+        assert_eq!(out, Ok(want));
     }
 
     #[test]

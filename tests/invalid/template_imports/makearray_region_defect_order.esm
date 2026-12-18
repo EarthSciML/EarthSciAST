@@ -1,0 +1,31 @@
+{
+  "esm": "1.1.0",
+  "metadata": {
+    "name": "makearray_region_defect_order",
+    "description": "INVALID — RESOLVER-LEVEL (esm-spec §4.3.2 'Empty and inverted bounds'). Two defective regions in one makearray: the first, [0, 2], is non-empty and starts below 1 (makearray_region_out_of_range); the second, [3, 1], is inverted (makearray_region_inverted). The code reported is the first defective region's in regions order, so loading MUST fail with makearray_region_out_of_range."
+  },
+  "index_sets": {
+    "lon": { "kind": "interval", "size": 2 }
+  },
+  "models": {
+    "Faces": {
+      "variables": {
+        "c": { "type": "unknown", "units": "1", "shape": ["lon"], "default": 0.5, "description": "tracer" }
+      },
+      "equations": [
+        {
+          "lhs": { "op": "D", "args": ["c"], "wrt": "t" },
+          "rhs": {
+            "op": "makearray",
+            "args": [],
+            "regions": [
+              [[0, 2]],
+              [[3, 1]]
+            ],
+            "values": [0, 1]
+          }
+        }
+      ]
+    }
+  }
+}

@@ -89,6 +89,31 @@ mod tests {
         }
     }
 
+    /// The expanded-form validator refuses a non-empty region below
+    /// position 1 with `makearray_region_out_of_range`, accepts an empty one,
+    /// and reports an inverted pair as inverted.
+    #[test]
+    fn the_validator_refuses_a_non_empty_region_below_one() {
+        let doc = |regions: Value| {
+            json!({"esm": "2.0.0", "models": {"M": {"equations": [{"lhs": "x",
+                "rhs": {"op": "makearray", "regions": regions, "values": [0, 1]}}]}}})
+        };
+        let code = |regions: Value| {
+            validate_makearray_regions(&doc(regions), "")
+                .err()
+                .map(|e| e.code)
+        };
+        assert_eq!(
+            code(json!([[[1, 2]], [[0, 0]]])),
+            Some("makearray_region_out_of_range")
+        );
+        assert_eq!(code(json!([[[1, 2]], [[0, -1]]])), None);
+        assert_eq!(
+            code(json!([[[1, 2]], [[0, 2], [5, 2]]])),
+            Some("makearray_region_inverted")
+        );
+    }
+
     fn arrhenius_fixture() -> Value {
         json!({
           "esm": "2.0.0",

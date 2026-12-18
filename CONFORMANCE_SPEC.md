@@ -867,8 +867,9 @@ policy and takes the `error` default. Check each index `e_d` against its own
 dimension size `N_d` so an overflow on one axis cannot read another element.
 
 In-range gathers are unaffected. The zero-ghost convention (`u[OOB] → 0`) remains
-the state-**variable** gather's boundary default and is **never** applied to a
-const-array gather. All evaluating bindings (Julia, Rust, Python) MUST agree
+the state-**variable** gather's boundary default, applies equally to a complete
+gather of a computed array expression such as a `makearray` (esm-spec §4.3.3),
+and is **never** applied to a const-array gather. All evaluating bindings (Julia, Rust, Python) MUST agree
 byte-for-byte on the resolved gather; the reference numerics for `M = [10,20,30,40]`
 are `clamp(M, 5) = 40`, `periodic(M, 5) = 10`, `periodic(M, 0) = 40`. (Bead
 `ess-gj4`; enables the covariant-FV connection-term metric gathers of the
@@ -7086,7 +7087,7 @@ runs through the ordinary binding adapters with the same golden.
 | `faq_pointwise_filter` | a `faq` `filter` on a node with no contracted index: each output cell is one combination, and a false predicate makes it the semiring's 0̄ (esm-schema `filter`) |
 | `recurrence` | a causal self-reference along one index axis (esm-spec §4.3.1.1): the ordered sweep's values at zero tolerance, under every compiler each fixture's `required` map names (§5.19) |
 | `value_invention_geometry` | build-time value invention (a `distinct` producer over a ragged set, an `argmin` definition assignment, a bin-key candidate set) and polygon overlap areas (the `lib/geometry.esm` overlap-area definitions over unequal rings) feeding a right-hand side, every producer input a constant factor held in the document (esm-spec §4.2) |
-| `array_expression_forms` | esm-spec §4.3.5 `index` over a `reshape` / `transpose` / `concat` (an element of the operand at other subscripts), a positional §4.3.4 `broadcast` of anonymous operands, and a §6.3.1 arrayed definition of an observed whose shape was never declared |
+| `array_expression_forms` | esm-spec §4.3.5 `index` over a `reshape` / `transpose` / `concat` (an element of the operand at other subscripts), a positional §4.3.4 `broadcast` of anonymous operands, a §6.3.1 arrayed definition of an observed whose shape was never declared, and the §4.3.2 `makearray` extent (`1 … max stop` over the non-empty regions: a first region starting at 2 leaves an uncovered 0 at position 1, and an empty region's bound does not grow the array) |
 | `bool_and_or_reductions` | §5.6.1 scalar (rank-0) `bool_and_or` reductions: a crisp OR over the admitted terms, 0 when none is non-zero, under every compiler |
 | `runtime_gather_rounding` | a gather at a subscript known only at run time (esm-spec §4.3.3): the nearest integer with a half rounded away from zero (Rust's `f64::round`), and a non-finite subscript outside the array, where a state gather reads its zero ghost |
 | `native_model_shapes` | the shapes the downstream models need from `native`: computed and data-dependent subscripts, reversed / offset / clamped / mod-floor subscripts into const arrays, a rank-0 `faq` nested in an array `faq`, an `ifelse` with a scalar condition and branches of different shapes, an out-of-range const subscript no cell takes, an initial condition gathered from a const array, a `join` keyed on a computed observed (§5.5.8), an overlap-gated `faq`, and `polygon_intersection_area` in a `faq`; each as a state-free document and as one a right-hand side reads |

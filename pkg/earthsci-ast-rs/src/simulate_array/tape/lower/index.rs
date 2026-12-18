@@ -79,9 +79,9 @@ impl<'m> TapeBuilder<'m> {
     /// its subscripts, the array the oracle's call evaluates: its value is a
     /// `makearray` (through any chain of references) that is the same array
     /// at every cell ([`Self::same_array_at_every_cell`]), and `bx` is not
-    /// the makearray's own bounding box. Lowered over the box, the makearray
-    /// is placed at the box's coordinates, which is that array only when the
-    /// box is its bounding box, both starting at 1: a box of another rank is
+    /// the makearray's own box `1 ..= extent`. Lowered over the box, the
+    /// makearray is placed at the box's coordinates, which is that array only
+    /// when the box is its own, starting at 1: a box of another rank is
     /// refused, and one of other extents or origin is another array (or one
     /// a called function does not take). That one box keeps the positional
     /// route.
@@ -106,9 +106,7 @@ impl<'m> TapeBuilder<'m> {
         let Some(bounds) = self.reference_makearray_bounds(node) else {
             return false;
         };
-        let in_place = bx.tuple == 0
-            && bounds.lo.iter().chain(&bx.lo).all(|&l| l == 1)
-            && bx.shape == bounds.shape();
+        let in_place = bx.tuple == 0 && bx.lo.iter().all(|&l| l == 1) && bx.shape == bounds.extent;
         !in_place
     }
 
@@ -270,7 +268,7 @@ impl<'m> TapeBuilder<'m> {
             // shape op (the bare `a + reshape(b, [1, 3])` spelling).
             base @ Expr::Operator(_) if mentions_shape_op(base) => self.lower_wholesale(base)?,
             // Likewise a reference whose value is such a makearray, unless
-            // the box is the makearray's own bounding box.
+            // the box is the makearray's own box `1 ..= extent`.
             Expr::Operator(r) if self.reference_to_whole_makearray(r, bx) => {
                 self.lower_call_wholesale(r)?
             }

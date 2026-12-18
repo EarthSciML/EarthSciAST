@@ -136,6 +136,16 @@ theorem coords_at_offset (dims ix : List Nat)
 /-- Convert zero-based coordinates to the expression evaluator's subscripts. -/
 def oneBased (ix : List Nat) : List Int := ix.map (fun i : Nat => (i : Int) + 1)
 
+theorem outsideExtent_oneBased (dims ix : List Nat)
+    (valid : List.Forall₂ (fun n i : Nat => i < n) dims ix) :
+    outsideExtent dims (oneBased ix) = false := by
+  induction valid with
+  | nil => simp [outsideExtent]
+  | cons lt _ ih =>
+    simp only [oneBased, List.map_cons] at ih ⊢
+    simp only [outsideExtent, ih, Bool.or_false, Bool.or_eq_false_iff, decide_eq_false_iff_not]
+    omega
+
 private theorem indexOffset_oneBased (initial : Nat) (dims ix : List Nat)
     (valid : List.Forall₂ (fun n i : Nat => i < n) dims ix) :
     indexOffset initial dims (oneBased ix) = .ok (initial * dims.prod + ArrayData.offset dims ix) := by
@@ -374,7 +384,9 @@ theorem eval_index_materialized (env : Env α) (base : Ast) (args : List Ast)
     (barrier : isElementwiseGatherBase base = false) :
     eval (.node "index" (base :: args)) env = (do
       let value ← eval base env
-      applyWholeStrict .index (value :: (← evalList args env))) := by
+      let indices ← evalList args env
+      if zeroGhostRead base value indices then return .num zero
+      applyWholeStrict .index (value :: indices)) := by
   have indexDispatch : Op.ofString "index" = .strict .index := rfl
   simp [eval, indexDispatch, evalIndex, barrier]
 
@@ -386,20 +398,24 @@ theorem eval_index_constant_spelling (env : Env α) (name : String) (constant : 
     eval (.node "index" (.const constant :: args)) env =
       eval (.node "index" (.var name :: args)) env := by
   have indexDispatch : Op.ofString "index" = .strict .index := rfl
-  simp [eval, indexDispatch, evalIndex, isElementwiseGatherBase, constantValue, nameBound]
+  simp [eval, indexDispatch, evalIndex, isElementwiseGatherBase, zeroGhostRead,
+    computedGatherBase, constantValue, nameBound]
 
 /-- The ordinary AST evaluator reaches the same checked gather used by the
-array lemmas once a shaped base and its integral indices have evaluated. -/
+array lemmas once a shaped base and its integral indices have evaluated,
+for subscripts inside the extent (outside it a computed base reads the zero
+ghost, `eval_index_computed_outside`). -/
 theorem eval_index_shaped (env : Env α) (base : Ast) (args : List Ast) (values : List (Val α))
     (dims : List Nat) (cells : List (Val α)) (subscripts : List Int)
     (materialized : isElementwiseGatherBase base = false)
     (baseValue : eval base env = .ok (.shaped dims cells))
     (evaluated : evalList args env = .ok values)
-    (indicesValue : gatherSubscripts values = .ok subscripts) :
+    (indicesValue : gatherSubscripts values = .ok subscripts)
+    (inside : outsideExtent dims subscripts = false) :
     eval (.node "index" (base :: args)) env = indexCell (.shaped dims cells) subscripts := by
   have indexDispatch : Op.ofString "index" = .strict .index := rfl
   simp [eval, indexDispatch, evalIndex, materialized, baseValue, evaluated, applyWholeStrict,
-    indicesValue, bind, Except.bind]
+    zeroGhostRead, indicesValue, inside, bind, Except.bind]
 
 /-- On a successful elementwise materialization, the AST gather and the
 primitive evaluated on the broadcast operand cells give the same value. -/
@@ -415,7 +431,7 @@ theorem eval_index_materialized_broadcast (env : Env α) (base : Ast) (args : Li
     eval (.node "index" (base :: args)) env =
       ArrayData.broadcastCell (applyCell op) .shapeMismatch operands ix := by
   rw [eval_index_shaped env base args values result.dims result.cells (oneBased ix)
-    materialized baseValue evaluated indicesValue]
+    materialized baseValue evaluated indicesValue (outsideExtent_oneBased _ _ valid)]
   exact indexCell_broadcast _ operands result ix broadcasted valid
 
 /-- A complete gather of an elementwise expression checks the subscripts and
@@ -426,6 +442,7 @@ theorem eval_index_elementwise (env : Env α) (base : Ast) (args : List Ast) (di
     (nonempty : dims ≠ []) (fullRank : dims.length = args.length) :
     eval (.node "index" (base :: args)) env = (do
       let subscripts ← gatherSubscripts (← evalList args env)
+      if computedGatherBase base && outsideExtent dims subscripts then return .num zero
       evalCell base env (← gatherCoordinate dims subscripts)) := by
   have indexDispatch : Op.ofString "index" = .strict .index := rfl
   cases dims with
@@ -444,21 +461,65 @@ theorem eval_index_elementwise_cell (env : Env α) (base : Ast) (args : List Ast
     (valid : List.Forall₂ (fun n i : Nat => i < n) dims ix) :
     eval (.node "index" (base :: args)) env = evalCell base env ix := by
   rw [eval_index_elementwise env base args dims elementwise shape nonempty fullRank]
-  simp [evaluated, subscripts, gatherCoordinate_oneBased dims ix valid, bind, Except.bind]
+  simp [evaluated, subscripts, outsideExtent_oneBased dims ix valid,
+    gatherCoordinate_oneBased dims ix valid, bind, Except.bind]
 
-/-- Bounds errors occur before any cell of the elementwise base is read. -/
-theorem eval_index_elementwise_outOfRange (env : Env α) (base : Ast) (args : List Ast)
+/-- An elementwise base is a computed array expression (§4.3.3). -/
+theorem computedGatherBase_of_elementwise (base : Ast)
+    (elementwise : isElementwiseGatherBase base = true) : computedGatherBase base = true := by
+  cases base with
+  | node op args =>
+    by_cases isIndex : op = "index"
+    · subst isIndex
+      have indexDispatch : Op.ofString "index" = .strict .index := rfl
+      simp [isElementwiseGatherBase, broadcastArity, indexDispatch] at elementwise
+    · unfold computedGatherBase
+      split <;> simp_all
+  | var _ | const _ | num _ _ => simp [isElementwiseGatherBase] at elementwise
+  | _ => simp [computedGatherBase]
+
+/-- A complete gather of an elementwise expression outside its extent reads
+the zero ghost (§4.3.3, Q-122), without reading any cell of the base. -/
+theorem eval_index_elementwise_outside (env : Env α) (base : Ast) (args : List Ast)
     (dims : List Nat) (values : List (Val α)) (indices : List Int)
     (elementwise : isElementwiseGatherBase base = true)
     (shape : expressionDims base env (forGather := true) = .ok (some dims))
     (nonempty : dims ≠ []) (fullRank : dims.length = args.length)
     (evaluated : evalList args env = .ok values)
-    (subscripts : gatherSubscripts values = .ok indices) (indexRank : dims.length = indices.length)
-    (invalid : ¬ List.Forall₂ (fun (n : Nat) (i : Int) => 1 ≤ i ∧ i ≤ (n : Int)) dims indices) :
-    eval (.node "index" (base :: args)) env = .error .outOfRange := by
+    (subscripts : gatherSubscripts values = .ok indices)
+    (outside : outsideExtent dims indices = true) :
+    eval (.node "index" (base :: args)) env = .ok (.num zero) := by
   rw [eval_index_elementwise env base args dims elementwise shape nonempty fullRank]
-  simp [evaluated, subscripts, gatherCoordinate, indexOffset_outOfRange 0 _ _ indexRank invalid,
-    bind, Except.bind]
+  simp [evaluated, subscripts, computedGatherBase_of_elementwise base elementwise, outside,
+    bind, Except.bind, pure, Except.pure]
+
+/-- A complete gather of any computed array expression outside its extent
+reads the zero ghost once the base and subscripts have evaluated (§4.3.3,
+Q-122). An inline `const` literal is not computed and keeps
+`E_TREEWALK_CONSTARRAY_OOB`. -/
+theorem eval_index_computed_outside (env : Env α) (base : Ast) (args : List Ast)
+    (dims : List Nat) (cells : List (Val α)) (values : List (Val α)) (indices : List Int)
+    (computed : computedGatherBase base = true)
+    (notElementwise : isElementwiseGatherBase base = false)
+    (built : eval base env = .ok (.shaped dims cells))
+    (evaluated : evalList args env = .ok values)
+    (subscripts : gatherSubscripts values = .ok indices)
+    (fullRank : dims.length = indices.length)
+    (outside : outsideExtent dims indices = true) :
+    eval (.node "index" (base :: args)) env = .ok (.num zero) := by
+  have indexDispatch : Op.ofString "index" = .strict .index := rfl
+  have ghost : zeroGhostRead base (.shaped dims cells) values = true := by
+    simp [zeroGhostRead, computed, subscripts, fullRank, outside]
+  simp [eval, indexDispatch, evalIndex, notElementwise, built, evaluated, ghost,
+    bind, Except.bind, pure, Except.pure]
+
+-- An out-of-range prefix alone does not turn a rank mismatch into a ghost.
+example (base : Ast) (valuesShort valuesLong : List (Val α))
+    (short : gatherSubscripts valuesShort = .ok [0])
+    (long : gatherSubscripts valuesLong = .ok [0, 1]) :
+    zeroGhostRead base (.shaped [2, 2] []) valuesShort = false ∧
+      zeroGhostRead base (.shaped [2] []) valuesLong = false := by
+  simp [zeroGhostRead, short, long]
 
 /-- A scalar conditional evaluates only its selected branch, including when
 the other branch contains a bad gather or an unbound name. -/

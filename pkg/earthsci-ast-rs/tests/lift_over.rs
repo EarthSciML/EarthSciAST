@@ -212,12 +212,11 @@ fn a_repeated_lift_axis_is_refused() {
 
 fn mount_column(index_sets: Value, variables: Value, equations: Value) -> earthsci_ast::EsmFile {
     let dir = tempfile::tempdir().unwrap();
-    let column = json!({
-        "esm": "2.4.0", "metadata": {"name": "Column"},
-        "index_sets": index_sets,
-        "models": {"Col": {"variables": variables, "equations": equations}}
-    });
-    std::fs::write(dir.path().join("column.esm"), column.to_string()).unwrap();
+    std::fs::write(
+        dir.path().join("column.esm"),
+        column_doc(index_sets, variables, equations).to_string(),
+    )
+    .unwrap();
     let host = json!({
         "esm": "2.4.0", "metadata": {"name": "Host"},
         "metaparameters": {"N": {"type": "integer", "default": 1}},
@@ -229,38 +228,67 @@ fn mount_column(index_sets: Value, variables: Value, equations: Value) -> earths
     load_path(path).expect("lifted column loads")
 }
 
+/// The column document [`mount_column`] mounts, on its own.
+fn column_doc(index_sets: Value, variables: Value, equations: Value) -> Value {
+    json!({
+        "esm": "2.4.0", "metadata": {"name": "Column"},
+        "index_sets": index_sets,
+        "models": {"Col": {"variables": variables, "equations": equations}}
+    })
+}
+
+/// Lifting keeps each nested array's cell semantics: the `faq` over `[2, 4]`
+/// is read from its origin 2, the makearray at its absolute 1-based
+/// positions (esm-spec §4.3.2), an inner range symbol shadows an outer one,
+/// and a whole-array derivative is broadcast over the lifted axis. Each
+/// column of the lifted result is the unlifted column's.
 #[test]
 fn preserves_nested_origins_shadowing_and_whole_array_derivatives() {
-    let file = mount_column(
-        json!({"lev": {"kind": "interval", "size": 3}}),
-        json!({
-            "shifted": {"type": "unknown", "shape": ["lev"], "default": 0},
-            "shadowed": {"type": "unknown", "shape": ["lev"], "default": 0},
-            "whole": {"type": "unknown", "shape": ["lev"], "default": 0}
-        }),
-        json!([
-            {
-                "lhs": {"op": "D", "args": ["shifted"], "wrt": "t"},
-                "rhs": {"op": "+", "args": [
-                    {"op": "makearray", "args": [], "regions": [[[2, 4]]], "values": [7]},
-                    {"op": "faq", "args": [], "output_idx": ["k"], "ranges": {"k": [2, 4]}, "expr": "k"}
-                ]}
-            },
-            {
-                "lhs": {"op": "D", "args": ["shadowed"], "wrt": "t"},
-                "rhs": {"op": "faq", "args": [], "output_idx": ["j"], "ranges": {"j": {"from": "lev"}},
-                    "expr": {"op": "faq", "args": [], "output_idx": ["k"], "ranges": {"k": {"from": "lev"}},
-                        "expr": {"op": "faq", "args": [], "output_idx": [], "ranges": {"j": [1, 2]},
-                            "expr": {"op": "+", "args": ["k", "j"]}}}}
-            },
-            {
-                "lhs": {"op": "D", "args": ["whole"], "wrt": "t"},
-                "rhs": {"op": "makearray", "args": [], "regions": [[[1, 3]]], "values": [8]}
-            }
-        ]),
-    );
+    let parts = || {
+        (
+            json!({"lev": {"kind": "interval", "size": 3}}),
+            json!({
+                "shifted": {"type": "unknown", "shape": ["lev"], "default": 0},
+                "shadowed": {"type": "unknown", "shape": ["lev"], "default": 0},
+                "whole": {"type": "unknown", "shape": ["lev"], "default": 0}
+            }),
+            json!([
+                {
+                    "lhs": {"op": "D", "args": ["shifted"], "wrt": "t"},
+                    "rhs": {"op": "+", "args": [
+                        {"op": "makearray", "args": [], "regions": [[[1, 3]]], "values": [7]},
+                        {"op": "faq", "args": [], "output_idx": ["k"], "ranges": {"k": [2, 4]}, "expr": "k"}
+                    ]}
+                },
+                {
+                    "lhs": {"op": "D", "args": ["shadowed"], "wrt": "t"},
+                    "rhs": {"op": "faq", "args": [], "output_idx": ["j"], "ranges": {"j": {"from": "lev"}},
+                        "expr": {"op": "faq", "args": [], "output_idx": ["k"], "ranges": {"k": {"from": "lev"}},
+                            "expr": {"op": "faq", "args": [], "output_idx": [], "ranges": {"j": [1, 2]},
+                                "expr": {"op": "+", "args": ["k", "j"]}}}}
+                },
+                {
+                    "lhs": {"op": "D", "args": ["whole"], "wrt": "t"},
+                    "rhs": {"op": "makearray", "args": [], "regions": [[[1, 3]]], "values": [8]}
+                }
+            ]),
+        )
+    };
+    let (sets, vars, eqs) = parts();
+    let lifted = mount_column(sets, vars, eqs);
+    // Unlifted, the column's arrays combine whole: the makearray and the
+    // `faq` are both three elements long. (The shadowing equation is a
+    // nested `faq` read elementwise, which only has a meaning per cell.)
+    let (sets, mut vars, eqs) = parts();
+    vars.as_object_mut().unwrap().remove("shadowed");
+    let eqs = json!([eqs[0], eqs[2]]);
+    let column = earthsci_ast::load_string(&column_doc(sets, vars, eqs).to_string())
+        .expect("the column loads on its own");
     for compiler in [Compiler::Interpreter, Compiler::Native] {
-        let du = rhs(&file, compiler);
+        let du = rhs(&column, compiler);
+        assert_eq!(du["Col.shifted"], [9.0, 10.0, 11.0]);
+        assert_eq!(du["Col.whole"], [8.0; 3]);
+        let du = rhs(&lifted, compiler);
         assert_eq!(du["Col.shifted"], [9.0, 9.0, 10.0, 10.0, 11.0, 11.0]);
         assert_eq!(du["Col.shadowed"], [5.0, 5.0, 7.0, 7.0, 9.0, 9.0]);
         assert_eq!(du["Col.whole"], [8.0; 6]);

@@ -1,0 +1,37 @@
+{
+  "fixture": "makearray_past_extent",
+  "reference_binding": "julia",
+  "reference_compiler": "interpreter",
+  "assertions": [
+    {
+      "test_id": "past_extent",
+      "assertion_idx": 1,
+      "variable": "past_above",
+      "actual": 0.0
+    },
+    {
+      "test_id": "past_extent",
+      "assertion_idx": 2,
+      "variable": "past_below",
+      "actual": 0.0
+    },
+    {
+      "test_id": "past_extent",
+      "assertion_idx": 3,
+      "variable": "per_cell",
+      "actual": 5.0
+    },
+    {
+      "test_id": "past_extent",
+      "assertion_idx": 4,
+      "variable": "per_cell",
+      "actual": 5.0
+    },
+    {
+      "test_id": "past_extent",
+      "assertion_idx": 5,
+      "variable": "per_cell",
+      "actual": 0.0
+    }
+  ]
+}

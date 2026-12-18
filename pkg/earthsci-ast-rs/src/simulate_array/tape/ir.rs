@@ -34,7 +34,7 @@
 //! * [`Instr::Region`] is one `eval_makearray` region write (later regions
 //!   overwrite earlier ones).
 //! * [`Instr::Assemble`] is a whole `eval_makearray`: the zero-filled
-//!   bounding box with every region written in order, in one instruction.
+//!   array box with every region written in order, in one instruction.
 //! * [`Instr::ConstArray`] materializes an inline array literal: the elements
 //!   `eval_const` produces for that node, in row-major order,
 //!   already precision-rounded at ingress — the same `f64`s the interpreter
@@ -3190,7 +3190,7 @@ impl DataGatherSpec {
     }
 }
 
-/// One makearray region: placement of a region write within its bounding box.
+/// One makearray region: placement of a region write within the assembled box.
 #[derive(Clone, Debug)]
 pub(crate) struct RegionSpec {
     /// 0-based start of the region within the base slot's box.
