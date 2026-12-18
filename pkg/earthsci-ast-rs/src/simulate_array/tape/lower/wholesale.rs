@@ -1152,10 +1152,10 @@ impl<'m> TapeBuilder<'m> {
         )?))
     }
 
-    /// `eval_makearray` mirror (wholesale): the bounding-box assembly around
-    /// region writes; an empty bounding-box axis declines to the per-cell
-    /// path. A region value that is a prefix scan lowers to the running fold,
-    /// through [`Self::lower_faq`].
+    /// `eval_makearray` mirror (wholesale): the assembly over `1 ..= extent`
+    /// around region writes, the zero-element array when every region is
+    /// empty. A region value that is a prefix scan
+    /// lowers to the running fold, through [`Self::lower_faq`].
     pub(super) fn lower_wholesale_makearray(&mut self, node: &Arc<ExpressionNode>) -> LResult<LV> {
         let regions: &[Vec<[crate::types::RegionBound; 2]>] =
             node.regions.as_deref().unwrap_or(&[]);
@@ -1166,27 +1166,18 @@ impl<'m> TapeBuilder<'m> {
         if crate::op_registry::check_makearray_regions(node).is_err() {
             return Ok(LV::Lit(f64::NAN));
         }
-        let ndim = regions[0].len();
-        let mut lo = DimI::from_elem(i64::MAX, ndim);
-        let mut hi = DimI::from_elem(i64::MIN, ndim);
-        for region in regions {
-            for (d, r) in region.iter().enumerate() {
-                let Some([r_lo, r_hi]) = crate::types::region_bounds(r) else {
-                    return Ok(LV::Lit(f64::NAN));
-                };
-                lo[d] = lo[d].min(r_lo);
-                hi[d] = hi[d].max(r_hi);
-            }
-        }
-        let shape: DimU = (0..ndim)
-            .map(|d| (hi[d] - lo[d] + 1).max(0) as usize)
-            .collect();
+        let Ok(extent) = crate::types::makearray_extent(regions) else {
+            return Ok(LV::Lit(f64::NAN));
+        };
+        let shape: DimU = extent.iter().map(|&e| e as usize).collect();
+        let origin = DimI::from_elem(1, shape.len());
+        // Every region empty: the zero-element array (§4.3.2).
         if shape.contains(&0) {
-            bail_tape!("makearray: empty bounding-box axis (per-cell path)");
+            return Ok(self.emit_zero_array(&shape, &origin));
         }
         let bx = LBox {
             syms: &[],
-            lo,
+            lo: origin,
             shape,
             cnames: &[],
             cvals: SmallVec::new(),

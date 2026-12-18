@@ -65,6 +65,8 @@ include("types.jl")
 # from them at load (`reconstruct`); parse.jl and serialize.jl generate the wire
 # directions from the same tables.
 include("record_tables.jl")
+# The extent of an assembled `makearray` and its empty regions (esm-spec §4.3.2).
+include("makearray_regions.jl")
 # The record shape of a data-fed parameter (esm-spec §8.5.1).
 include("record_shapes.jl")
 # Resolving a qualified `System.sub.var` reference against a typed document.

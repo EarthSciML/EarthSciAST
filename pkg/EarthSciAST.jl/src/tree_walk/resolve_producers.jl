@@ -443,6 +443,9 @@ function _resolve_index_of_makearray_symbolic(
                 "makearray region has $(length(region)) dims but $(ndim) indices"
             )
         )
+        # An empty region holds no cell, so its value is never read (esm-spec
+        # §4.3.2); it would otherwise sit in an eagerly evaluated `ifelse`.
+        _makearray_region_empty(region) && continue
         conds = ASTExpr[]
         covers = true
         for d in 1:ndim

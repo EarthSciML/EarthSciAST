@@ -772,7 +772,9 @@ func asInt64Strict(v any) (int64, bool) {
 // the canonical EMPTY bound (the region covers no elements). stop < start - 1 is
 // INVERTED and rejected with `makearray_region_inverted`: it is almost always an
 // authoring bug (an interior stencil instantiated below its minimum extent, e.g.
-// [2, N-1] at N = 1 folding to [2, 0]). Template bodies are skipped —
+// [2, N-1] at N = 1 folding to [2, 0]). A non-empty region whose start is
+// below 1 on some axis is rejected with `makearray_region_out_of_range`, since
+// positions are 1-based. Template bodies are skipped —
 // pre-substitution bounds may legally carry metaparameter names; only concrete
 // integer pairs are checked. Mirrors the Julia reference
 // `_validate_makearray_regions`.
@@ -794,6 +796,9 @@ func validateMakearrayRegions(tree any, path string) error {
 			if !ok {
 				continue
 			}
+			// Every pair folded to integers: the region is known empty or
+			// non-empty. A still-open bound is checked once it folds.
+			folded := make([][2]int64, 0, len(region))
 			for di, boundsRaw := range region {
 				bounds, ok := boundsRaw.([]any)
 				if !ok || len(bounds) != 2 {
@@ -807,6 +812,23 @@ func validateMakearrayRegions(tree any, path string) error {
 				if hi < lo-1 {
 					return newETErr(CodeMakearrayRegionInverted,
 						fmt.Sprintf("%s: makearray regions[%d] dimension %d bound pair [%d, %d] is inverted (stop < start - 1). An empty bound is spelled [start, start-1] and contributes no elements (esm-spec §4.3.2); a further-inverted pair is an authoring error — e.g. an interior stencil region [2, N-1] instantiated at N below the scheme's minimum extent (§9.6.8).", p, ri, di, lo, hi))
+				}
+				folded = append(folded, [2]int64{lo, hi})
+			}
+			if len(folded) != len(region) {
+				continue
+			}
+			empty := false
+			for _, pair := range folded {
+				empty = empty || pair[1] < pair[0]
+			}
+			if empty {
+				continue
+			}
+			for di, pair := range folded {
+				if pair[0] < 1 {
+					return newETErr(CodeMakearrayRegionOutOfRange,
+						fmt.Sprintf("%s: makearray regions[%d] dimension %d bound pair [%d, %d] starts below 1. Region positions are absolute and 1-based, so a non-empty region must start at 1 or later (esm-spec §4.3.2).", p, ri, di, pair[0], pair[1]))
 				}
 			}
 		}

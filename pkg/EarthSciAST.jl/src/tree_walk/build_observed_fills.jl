@@ -166,8 +166,11 @@ function _makearray_region_fills(name::String, def::ASTExpr, dims::Vector{Int})
     ma = def::OpExpr
     ma.op == "makearray" || return nothing
     (ma.regions === nothing || ma.values === nothing) && return nothing
-    regions, values = ma.regions, ma.values
-    (isempty(regions) || length(regions) != length(values)) && return nothing
+    length(ma.regions) == length(ma.values) || return nothing
+    # An empty region writes no cell (esm-spec §4.3.2): it has no equation.
+    keep = findall(!_makearray_region_empty, ma.regions)
+    regions, values = ma.regions[keep], ma.values[keep]
+    isempty(regions) && return nothing
     any(_is_gated_aggregate, values) || return nothing
     nd = length(dims)
     boxes = Vector{Vector{Tuple{Int, Int}}}()

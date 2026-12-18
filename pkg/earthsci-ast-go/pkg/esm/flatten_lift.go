@@ -83,8 +83,10 @@ func detectLiftLoops(ma ExprNode, lifted map[string]bool, rank int) []string {
 	return found
 }
 
-// makearrayExtents is the per-dimension grid extent of a lowered operator
-// makearray: the largest cell index addressed in each `regions` dimension.
+// makearrayExtents is the per-dimension extent of a lowered operator
+// makearray (esm-spec §4.3.2): `1 … max stop` on each axis, over the non-empty
+// regions only. A region with an empty pair `[start, start-1]` on any axis
+// covers no cell and does not count.
 func makearrayExtents(ma ExprNode) []int {
 	if len(ma.Regions) == 0 || len(ma.Regions[0]) == 0 {
 		return nil
@@ -95,13 +97,27 @@ func makearrayExtents(ma ExprNode) []int {
 		if len(region) != rank {
 			continue
 		}
+		stops := make([]int, rank)
+		empty := false
 		for d := 0; d < rank; d++ {
 			if len(region[d]) < 2 {
 				continue
 			}
-			if hi, ok := exprNumber(region[d][1]); ok && int(hi) > ext[d] {
-				ext[d] = int(hi)
+			lo, loOK := exprNumber(region[d][0])
+			hi, hiOK := exprNumber(region[d][1])
+			if loOK && hiOK && hi < lo {
+				empty = true
+				break
 			}
+			if hiOK {
+				stops[d] = int(hi)
+			}
+		}
+		if empty {
+			continue
+		}
+		for d, hi := range stops {
+			ext[d] = max(ext[d], hi)
 		}
 	}
 	return ext

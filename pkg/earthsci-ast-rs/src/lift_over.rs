@@ -660,9 +660,8 @@ impl Cell<'_> {
             .cloned()
             .unwrap_or_default();
         let rank = self.own.len();
-        let mut origins = vec![i64::MAX; rank];
         let mut boxes = Vec::with_capacity(regions.len());
-        for region in &regions {
+        for (region, value) in regions.iter().zip(&values) {
             let dims = region.as_array().map(Vec::as_slice).unwrap_or_default();
             if dims.len() != rank {
                 return Err(self.fail(format!(
@@ -671,7 +670,7 @@ impl Cell<'_> {
                 )));
             }
             let mut bounds = Vec::with_capacity(rank);
-            for (d, b) in dims.iter().enumerate() {
+            for b in dims {
                 let (lo, hi) = match b.as_array().map(Vec::as_slice) {
                     Some([lo, hi]) if lo.is_i64() && hi.is_i64() => {
                         (lo.as_i64().unwrap(), hi.as_i64().unwrap())
@@ -685,18 +684,22 @@ impl Cell<'_> {
                     }
                 };
                 bounds.push((lo, hi));
-                origins[d] = origins[d].min(lo);
             }
-            boxes.push(bounds);
+            // An empty region holds no element and its value is never read
+            // (§4.3.2).
+            if !crate::types::region_is_empty(bounds.iter().map(|&(lo, hi)| [lo, hi])) {
+                boxes.push((bounds, value));
+            }
         }
+        // Positions are absolute (§4.3.2): the cell's position is its
+        // coordinate.
         let coordinates: Vec<Value> = self
             .own
             .iter()
-            .zip(origins)
-            .map(|(loop_name, origin)| add_offset(self.position(loop_name), origin - 1))
+            .map(|loop_name| self.position(loop_name))
             .collect();
         let mut acc = json!(0.0);
-        for (bounds, v) in boxes.iter().zip(&values) {
+        for &(ref bounds, v) in &boxes {
             let mut test: Option<Value> = None;
             for (l, (lo, hi)) in coordinates.iter().zip(bounds) {
                 let inside = json!({"op": "and", "args": [

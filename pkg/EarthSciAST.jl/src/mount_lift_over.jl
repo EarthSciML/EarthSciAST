@@ -502,6 +502,9 @@ function _lift_nested_makearray(cell, node, bound)
     for (region, filling) in zip(node["regions"], node["values"])
         length(region) == length(cell.own_loops) ||
             _mount_lift_fail(cell.where, "nested `makearray` rank differs from the result rank")
+        # An empty region holds no cell, so its value is never read (esm-spec
+        # §4.3.2); it would otherwise sit in an eagerly evaluated `ifelse`.
+        _makearray_region_empty(region) && continue
         test = nothing
         for (coordinate, bounds) in zip(coordinates, region)
             length(bounds) == 2 && all(n -> n isa Integer && !(n isa Bool), bounds) ||
@@ -551,6 +554,9 @@ function _lift_whole_makearray(cell, node, own_axes, lifted_ranges, axis_size, u
     out["regions"] = [vcat(lift_bounds, region) for region in regions]
     out["values"] = map(regions, node["values"]) do region, filling
         filling isa Number && return filling
+        # An empty region stays empty with the lift axes prepended; its value is
+        # never read (esm-spec §4.3.2), so it is not lifted.
+        _makearray_region_empty(region) && return 0
         outputs = _lift_op(filling) == "faq" ? _lift_outputs(filling) : String[]
         if !isempty(outputs)
             filling = _lift_uncaptured_faq(filling, used)

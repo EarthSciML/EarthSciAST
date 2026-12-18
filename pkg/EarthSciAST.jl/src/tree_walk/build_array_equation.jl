@@ -1498,9 +1498,13 @@ function _makearray_region_equations(
     (ma isa OpExpr && (ma::OpExpr).op == "makearray") || return nothing
     ma = ma::OpExpr
     (ma.regions === nothing || ma.values === nothing) && return nothing
-    regions = ma.regions
-    values = _bind_makearray_loops(ma, ma.values, ASTExpr[VarExpr(l) for l in idx_names])
-    (isempty(regions) || length(regions) != length(values)) && return nothing
+    length(ma.regions) == length(ma.values) || return nothing
+    # An empty region owns no piece (esm-spec §4.3.2): it is left out, so it
+    # adds no cut and its value is never bound or built.
+    keep = findall(!_makearray_region_empty, ma.regions)
+    regions = ma.regions[keep]
+    values = _bind_makearray_loops(ma, ma.values[keep], ASTExpr[VarExpr(l) for l in idx_names])
+    isempty(regions) && return nothing
     all(r -> r isa UnitRange{Int} && !isempty(r), range_iters) || return nothing
     elo = Int[first(r) for r in range_iters]
     ehi = Int[last(r) for r in range_iters]
@@ -1555,15 +1559,16 @@ function _makearray_region_equations(
         pieces = owner[w]
         prhs = w == 0 ? NumExpr(0.0) : _makearray_region_rhs(values[w], boxes[w], loops)
         prhs === nothing && return nothing
+        label = w == 0 ? 0 : keep[w]   # the region's number in the document
         # One equation when the pieces tile their bounding box.
         blo = Int[minimum(p[1][d] for p in pieces) for d in 1:nd]
         bhi = Int[maximum(p[2][d] for p in pieces) for d in 1:nd]
         ncov = sum(prod(p[2][d] - p[1][d] + 1 for d in 1:nd) for p in pieces)
         if ncov == prod(bhi[d] - blo[d] + 1 for d in 1:nd)
-            push!(out, (w, blo, bhi, piece_eq(blo, bhi, prhs)))
+            push!(out, (label, blo, bhi, piece_eq(blo, bhi, prhs)))
         else
             for (plo, phi) in pieces
-                push!(out, (w, plo, phi, piece_eq(plo, phi, prhs)))
+                push!(out, (label, plo, phi, piece_eq(plo, phi, prhs)))
             end
         end
     end

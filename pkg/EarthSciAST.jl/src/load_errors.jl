@@ -260,6 +260,7 @@ const _KNOWN_DIAGNOSTIC_CODES = (
     ERROR_CODES.DEFINITION_UNIT_MISMATCH,
     ERROR_CODES.OPERATOR_CONSTRAINT_UNKNOWN_INDEX_SET,
     ERROR_CODES.MAKEARRAY_REGION_INVERTED,
+    ERROR_CODES.MAKEARRAY_REGION_OUT_OF_RANGE,
     # Flatten-time shadow-registry guard (flatten.jl): a surviving registry
     # body references a variable a coupling `variable_map` rewrote in the
     # flattened equations (esm-spec §9.6.4 / §10.4).

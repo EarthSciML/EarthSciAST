@@ -466,22 +466,19 @@ impl<'a> Walker<'a> {
             "index" if !node.args.is_empty() => self.index(node, sc),
             APPLY_OP => self.reference(node, Ctx::Plain, sc),
             "makearray" => {
-                let regions = node
-                    .regions
-                    .as_ref()
-                    .map(|r| r.iter().map(|x| region_box(x)).collect::<Option<Vec<_>>>());
-                let Some(Some(regions)) = regions else {
-                    return self.refuse("holds a makearray with a symbolic region bound");
-                };
-                let nd = regions.first().map_or(0, Vec::len);
-                let mut bb = vec![(i64::MAX, i64::MIN); nd];
-                for r in &regions {
-                    for (d, &(lo, hi)) in r.iter().enumerate().take(nd) {
-                        bb[d] = (bb[d].0.min(lo), bb[d].1.max(hi));
+                // The whole array, `1 ..= extent` (esm-spec §4.3.2).
+                let extent = match node.regions.as_deref().map(crate::types::makearray_extent) {
+                    Some(Ok(e)) => e,
+                    Some(Err(crate::types::MakearrayExtentError::Unfolded)) | None => {
+                        return self.refuse("holds a makearray with a symbolic region bound");
                     }
-                }
-                let sets = vec![None; nd];
-                self.makearray(node, &bb, &sets, sc)
+                    Some(Err(e)) => {
+                        return self.refuse(format_args!("holds a makearray with {}", e.reason()));
+                    }
+                };
+                let whole: Vec<(i64, i64)> = extent.iter().map(|&hi| (1, hi)).collect();
+                let sets = vec![None; whole.len()];
+                self.makearray(node, &whole, &sets, sc)
             }
             "faq" => {
                 let out_idx: Vec<String> = node.output_idx.clone().unwrap_or_default();
@@ -855,10 +852,8 @@ impl<'a> Walker<'a> {
                 return self.refuse("reads a makearray at the wrong rank");
             }
             if rb.iter().any(|(lo, hi)| lo > hi) {
-                // The legal empty spelling covers no cell; the lowering still
-                // evaluates its value over the empty box, which reads nothing.
-                new_regions.push(region.clone());
-                new_values.push(value.clone());
+                // The legal empty spelling covers no cell, and its value is
+                // never evaluated (§4.3.2).
                 continue;
             }
             let rc: Vec<(i64, i64)> = rb
@@ -877,11 +872,7 @@ impl<'a> Walker<'a> {
             );
             new_values.push(v);
         }
-        if new_regions.is_empty()
-            || new_regions
-                .iter()
-                .all(|r| region_box(r).is_some_and(|b| b.iter().any(|(lo, hi)| lo > hi)))
-        {
+        if new_regions.is_empty() {
             return Ok(zero_makearray(need));
         }
         let mut n = ExpressionNode::clone(node);

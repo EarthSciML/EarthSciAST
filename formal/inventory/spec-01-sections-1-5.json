@@ -455,6 +455,42 @@
       "note": "After metaparameter folding, a makearray bound pair with stop < start − 1 is rejected with makearray_region_inverted; stop = start − 1 is an empty region."
     },
     {
+      "id": "spec.4.3.2.makearray-region-out-of-range",
+      "section": "4.3.2",
+      "quote": "a **non-empty** region whose `start` is below 1 on any axis names positions the assembled array does not have, and MUST be rejected with `makearray_region_out_of_range`",
+      "class": "semantic",
+      "phase": 3,
+      "area": "arrays",
+      "note": "After metaparameter folding, a non-empty makearray region with start < 1 on some axis is rejected with makearray_region_out_of_range, at the same place and stage as makearray_region_inverted; an inverted pair keeps its own code and an empty region is not checked."
+    },
+    {
+      "id": "spec.4.3.2.makearray-region-defect-order",
+      "section": "4.3.2",
+      "quote": "When a `makearray` has more than one such region, the code reported MUST be that of the first one in `regions` order",
+      "class": "semantic",
+      "phase": 3,
+      "area": "arrays",
+      "note": "Among several defective makearray regions the first in regions order decides the code; within one region an inverted pair is reported before a start below 1."
+    },
+    {
+      "id": "spec.4.3.3.computed-gather-zero-ghost",
+      "section": "4.3.3",
+      "quote": "a complete gather of a computed array expression (a `makearray`, a shape operator, a `broadcast` or other elementwise expression, a `faq`, or a gather from one of these) at a position outside its extent MUST read the zero ghost, `0`",
+      "class": "semantic",
+      "phase": 3,
+      "area": "arrays",
+      "note": "Out-of-extent reads of computed arrays give 0; only inline const literals (and const arrays without a policy) raise E_TREEWALK_CONSTARRAY_OOB. Ruled Q-122."
+    },
+    {
+      "id": "spec.4.3.2.makearray-extent",
+      "section": "4.3.2",
+      "quote": "on each axis it MUST run from position 1 to the largest `stop` on that axis among the **non-empty** regions",
+      "class": "semantic",
+      "phase": 3,
+      "area": "arrays",
+      "note": "The assembled makearray has extent 1 … max stop on each axis over the non-empty regions; positions are absolute and 1-based, an uncovered position holds 0, an empty region does not count toward the extent, and an all-empty makearray has extent 0 on every axis."
+    },
+    {
       "id": "spec.4.3.4.broadcast-one-operand-not-identity",
       "section": "4.3.4",
       "quote": "A one-operand `broadcast` MUST NOT be treated as the identity on its operand",

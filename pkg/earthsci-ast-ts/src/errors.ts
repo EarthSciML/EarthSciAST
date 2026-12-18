@@ -518,6 +518,7 @@ export const ERROR_CODES = {
   // ---- templates: makearray structural folds (also emitted from
   //      lower-expression-templates.ts during template lowering) ----
   MAKEARRAY_REGION_INVERTED: 'makearray_region_inverted',
+  MAKEARRAY_REGION_OUT_OF_RANGE: 'makearray_region_out_of_range',
 
   // ---- subsystem refs (ref-loading.ts; EsmMachineryError codes raised
   //      while resolving `subsystem` references / library detection) ----

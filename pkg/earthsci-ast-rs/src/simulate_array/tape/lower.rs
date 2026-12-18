@@ -3422,10 +3422,11 @@ impl<'m> TapeBuilder<'m> {
 
     /// `index(makearray(regions, values), s₁, …, sₙ)` in a box. The oracle
     /// evaluates the makearray afresh at every cell of the box, cells
-    /// outermost in its visiting order: EVERY region's value, in region
-    /// order, whether or not the subscripts reach the region, then the
-    /// subscripted element of the array that assembles — 1-based over the
-    /// bounding box (the zero ghost outside it), the value of the LAST region
+    /// outermost in its visiting order: EVERY non-empty region's value, in
+    /// region order, whether or not the subscripts reach the region, then the
+    /// subscripted element of the array that assembles — positions are
+    /// absolute (§4.3.2), so subscript `k` is coordinate `k` (the zero ghost
+    /// outside `1 ..= extent`), the value of the LAST region
     /// containing it (§4.3.2's overlap rule), else the zero fill. The
     /// makearray's own rank, not the box's, decides how it lowers:
     ///
@@ -3444,8 +3445,7 @@ impl<'m> TapeBuilder<'m> {
     /// the general route, which lowers a makearray over the box positionally:
     /// it reads the box's symbols at the makearray's coordinates, not at the
     /// cell. The one exception is where the two coincide — the same rank,
-    /// subscript `d` the box axis `d`, a bounding box starting at 1 — and a
-    /// region value is a whole array, which only the positional route
+    /// subscript `d` the box axis `d` — and a region value is a whole array, which only the positional route
     /// places.
     ///
     /// A makearray under elementwise operations goes through
@@ -3474,7 +3474,7 @@ impl<'m> TapeBuilder<'m> {
             Ok(b) => b,
             Err(why) => bail_tape!("makearray: {why}"),
         };
-        let ndim = bounds.lo.len();
+        let ndim = bounds.ndim();
         let n = node.args.len() - 1;
         if n != ndim {
             bail_tape!("index: arg count != source rank ({n} args vs rank {ndim})");
@@ -3495,7 +3495,6 @@ impl<'m> TapeBuilder<'m> {
             }
             Some(subs)
                 if ndim == bx.shape.len()
-                    && bounds.lo.iter().all(|&l| l == 1)
                     && subs
                         .iter()
                         .enumerate()
@@ -3593,8 +3592,9 @@ impl<'m> TapeBuilder<'m> {
     /// oracle evaluates it, so every fault it raises keeps its cell and its
     /// place among the other regions' at that cell; only a value that reads
     /// no const array, and notes no fault over the sub-box, is lowered over
-    /// the sub-box alone. A region no cell reads is
-    /// still lowered for its faults, and dropped when it has none. Later
+    /// the sub-box alone. A non-empty region no cell reads is still lowered
+    /// for its faults, and dropped when it has none; an empty region is
+    /// never lowered (§4.3.2: its value is never evaluated). Later
     /// regions overwrite earlier ones; cells no region covers keep the zero
     /// fill.
     fn assemble_index_of_makearray(
@@ -3607,12 +3607,14 @@ impl<'m> TapeBuilder<'m> {
         let n = bx.shape.len();
         let mut parts: Vec<(LV, u32)> = Vec::with_capacity(values.len());
         for (region, value) in bounds.regions.iter().zip(values.iter()) {
+            if region_is_empty(region) {
+                continue;
+            }
             let mut s_lo = bx.lo.clone();
             let mut s_hi: DimI = (0..n).map(|a| bx.lo[a] + bx.shape[a] as i64 - 1).collect();
             let mut empty = false;
-            for (d, &[r_lo, r_hi]) in region.iter().enumerate() {
-                // The region's 1-based positions in the bounding box.
-                let (p_lo, p_hi) = (r_lo - bounds.lo[d] + 1, r_hi - bounds.lo[d] + 1);
+            // Positions are absolute: the region's positions are its bounds.
+            for (d, &[p_lo, p_hi]) in region.iter().enumerate() {
                 match subs[d] {
                     MaSub::Const(c) => empty |= c < p_lo || c > p_hi,
                     MaSub::Axis(a, k) => {
@@ -3838,8 +3840,8 @@ impl<'m> TapeBuilder<'m> {
     /// evaluated in the same order, the scalar operands once per cell, and
     /// under a scalar condition only the arm it takes. So the read is pushed
     /// through to each makearray ([`Self::push_index`]) and the rewritten
-    /// expression lowered. The combined array is read 1-based over the
-    /// makearrays' common bounding box, and outside it is the zero ghost, not
+    /// expression lowered. The combined array is read over the makearrays'
+    /// common extent `1 ..= extent`, and outside it is the zero ghost, not
     /// the combination of the zero fills, so every subscript must stay
     /// inside it. `None` when the base is not such a combination.
     fn lower_index_through_elementwise(
@@ -3907,7 +3909,7 @@ impl<'m> TapeBuilder<'m> {
                 let Some(Ok(bounds)) = n.regions.as_ref().map(|r| MakearrayBounds::of(r)) else {
                     return Pushed::No;
                 };
-                let shape = bounds.shape();
+                let shape = bounds.extent;
                 if shape.contains(&0) || shape.len() != subs.len() {
                     return Pushed::No;
                 }
@@ -3959,7 +3961,7 @@ impl<'m> TapeBuilder<'m> {
 
     /// A makearray whose region values read none of the box's symbols, as
     /// the base of a gather in `bx`: the same array at every cell, built
-    /// once at its own rank, re-origined to 1 as the oracle reads it. Its
+    /// once at its own rank, at origin 1 as the oracle reads it. Its
     /// faults sort at the box's first cell, where the oracle meets them
     /// first, in expression order.
     fn lower_makearray_once(&mut self, node: &Arc<ExpressionNode>, bx: &LBox) -> LResult<LV> {
@@ -3970,11 +3972,10 @@ impl<'m> TapeBuilder<'m> {
             Ok(b) => b,
             Err(why) => bail_tape!("makearray: {why}"),
         };
-        let shape = bounds.shape();
         let mbx = LBox {
             syms: &[],
-            lo: bounds.lo,
-            shape,
+            lo: bounds.origin(),
+            shape: bounds.extent,
             cnames: bx.cnames,
             cvals: bx.cvals.clone(),
             tuple: 0,
@@ -4003,14 +4004,41 @@ impl<'m> TapeBuilder<'m> {
             Ok(b) => b,
             Err(why) => bail_tape!("makearray: {why}"),
         };
-        let ndim = bounds.lo.len();
+        let ndim = bounds.ndim();
         if ndim != bx.shape.len() {
             bail_tape!("makearray: region rank != output box rank");
         }
-        let (lo_bb, bb_shape) = (&bounds.lo, bounds.shape());
-        if bb_shape.contains(&0) {
-            bail_tape!("makearray: empty bounding box");
+        // Every region empty: the zero-element array of the regions' rank
+        // (§4.3.2), which every read faults on, as the oracle's does.
+        if bounds.extent.contains(&0) {
+            return Ok(self.emit_zero_array(&bounds.extent, &bounds.origin()));
         }
+        // The array runs over `1 ..= extent` (§4.3.2). A tile build's regions
+        // were clipped to what the tile reads, so its array is placed from
+        // the lowest clipped region start instead: the cells below it are
+        // the zero fill no read of the tile reaches.
+        let lo_bb: DimI = if self
+            .tile
+            .is_some_and(|tile| tile.makearray_regions_are_clipped)
+        {
+            (0..ndim)
+                .map(|d| {
+                    bounds
+                        .regions
+                        .iter()
+                        .filter(|r| !region_is_empty(r))
+                        .map(|r| r[d][0])
+                        .min()
+                        .unwrap_or(1)
+                })
+                .collect()
+        } else {
+            bounds.origin()
+        };
+        let bb_shape: DimU = (0..ndim)
+            .map(|d| (bounds.extent[d] as i64 - lo_bb[d] + 1) as usize)
+            .collect();
+        let lo_bb = &lo_bb;
 
         // Every region value first, then ONE instruction assembling them: a
         // makearray whose values are all literals is a constant array, built
@@ -4031,25 +4059,8 @@ impl<'m> TapeBuilder<'m> {
                 visit: SmallVec::new(),
             };
             // The legal EMPTY spelling (`stop == start - 1`, §4.3.2) covers no
-            // cell, but the oracle still evaluates its value, and an array
-            // value that does not fit poisons the whole makearray with `NaN`.
-            // Its instructions are dropped; a fault it raises is kept.
+            // cell, and its value is never evaluated.
             if r_shape.contains(&0) {
-                let txn = self.sub_txn();
-                self.push_scope();
-                let v = self.lower_expr(value_expr, &rbx);
-                self.pop_scope();
-                let v = v?;
-                let fits = match self.lv_box(&v) {
-                    None => true,
-                    Some((s, _)) => s.is_empty() || region_value_axes(&s, &r_shape).is_some(),
-                };
-                let fault = (self.fault.first.take(), self.fault.seq);
-                self.sub_rollback(txn);
-                (self.fault.first, self.fault.seq) = fault;
-                if !fits {
-                    bail_tape!("makearray: an empty region's array value does not fit it");
-                }
                 continue;
             }
             self.push_scope();
@@ -4705,52 +4716,48 @@ fn mentions_unshadowed(e: &Expr, name: &str) -> bool {
 }
 
 /// A `makearray`'s regions as integers: each region's `[lo, hi]` per axis
-/// (the legal empty spelling `hi == lo - 1` included) and their bounding box.
+/// (the legal empty spelling `hi == lo - 1` included) and the assembled
+/// array's extent, `1 ..= extent[d]` along axis `d`
+/// ([`crate::types::makearray_extent`]).
 struct MakearrayBounds {
-    lo: DimI,
-    hi: DimI,
+    extent: DimU,
     regions: Vec<SmallVec<[[i64; 2]; 4]>>,
 }
 
 impl MakearrayBounds {
     /// `Err` names why the regions have no lowering: none at all, a ragged
-    /// rank, or a bound not folded to an integer.
+    /// rank, a bound not folded to an integer, or a region below position 1.
     fn of(regions: &[Vec<[crate::types::RegionBound; 2]>]) -> Result<Self, &'static str> {
-        let Some(first) = regions.first() else {
-            return Err("empty or mismatched regions/values");
-        };
-        let ndim = first.len();
-        let mut lo = DimI::from_elem(i64::MAX, ndim);
-        let mut hi = DimI::from_elem(i64::MIN, ndim);
-        let mut out = Vec::with_capacity(regions.len());
-        for region in regions {
-            if region.len() != ndim {
-                return Err("ragged region rank");
-            }
-            let mut b = SmallVec::new();
-            for (d, r) in region.iter().enumerate() {
-                let Some([r_lo, r_hi]) = crate::types::region_bounds(r) else {
-                    return Err("unfolded (symbolic) region bound");
-                };
-                lo[d] = lo[d].min(r_lo);
-                hi[d] = hi[d].max(r_hi);
-                b.push([r_lo, r_hi]);
-            }
-            out.push(b);
-        }
+        let extent = crate::types::makearray_extent(regions).map_err(|e| e.reason())?;
+        let regions = regions
+            .iter()
+            .map(|region| {
+                region
+                    .iter()
+                    .map(|r| crate::types::region_bounds(r).expect("folded by makearray_extent"))
+                    .collect()
+            })
+            .collect();
         Ok(Self {
-            lo,
-            hi,
-            regions: out,
+            extent: extent.into_iter().map(|e| e as usize).collect(),
+            regions,
         })
     }
 
-    /// The bounding box's extent per axis (0 for an all-empty axis).
-    fn shape(&self) -> DimU {
-        (0..self.lo.len())
-            .map(|d| (self.hi[d] - self.lo[d] + 1).max(0) as usize)
-            .collect()
+    /// The number of axes.
+    fn ndim(&self) -> usize {
+        self.extent.len()
     }
+
+    /// The assembled array's origin: 1 on every axis.
+    fn origin(&self) -> DimI {
+        DimI::from_elem(1, self.ndim())
+    }
+}
+
+/// Whether a region of integer bounds covers no cell (§4.3.2).
+fn region_is_empty(region: &[[i64; 2]]) -> bool {
+    crate::types::region_is_empty(region.iter().copied())
 }
 
 /// True iff `e` is a `reshape` / `transpose` / `concat`, or an operator one of

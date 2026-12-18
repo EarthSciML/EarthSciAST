@@ -20,6 +20,7 @@ from earthsci_ast.numpy_interpreter import (
     EvalContext,
     NumpyInterpreterError,
     UnreachableSpatialOperatorError,
+    _compile_expr,
     eval_expr,
     expr_contains_array_op,
 )
@@ -173,6 +174,40 @@ def test_makearray_overlapping_regions() -> None:
     # Overlap region from region 2.
     assert out[1, 1] == 2.0
     assert out[2, 2] == 2.0
+
+
+def test_makearray_extent_is_one_to_max_stop_over_non_empty_regions() -> None:
+    """esm-spec §4.3.2: the extent is ``1 … max stop`` on each axis, over the
+    non-empty regions only; positions are absolute, uncovered cells are 0, and
+    an empty region's value is never read."""
+    offset = ExprNode(op="makearray", args=[], regions=[[[2, 3]]], values=[5.0])
+    np.testing.assert_array_equal(eval_expr(offset, _ctx({})), [0.0, 5.0, 5.0])
+    unread = ExprNode(op="index", args=[ExprNode(op="const", args=[], value=[0.0]), 2])
+    with_empty = ExprNode(
+        op="makearray", args=[], regions=[[[1, 3]], [[101, 100]]], values=[4.0, unread]
+    )
+    np.testing.assert_array_equal(eval_expr(with_empty, _ctx({})), [4.0, 4.0, 4.0])
+    all_empty = ExprNode(op="makearray", args=[], regions=[[[2, 1], [1, 4]]], values=[unread])
+    assert eval_expr(all_empty, _ctx({})).shape == (0, 0)
+
+
+def test_gather_past_a_computed_array_reads_the_zero_ghost() -> None:
+    """esm-spec §4.3.3 (Q-122): a complete gather of a computed array outside its
+    extent reads 0, in the tree walker and the compiled closure, singly and over
+    a vector of subscripts; an inline const literal still raises."""
+    made = ExprNode(op="makearray", args=[], regions=[[[1, 2]]], values=[5.0])
+    ctx = _ctx({})
+    for position, want in [(3, 0.0), (0, 0.0), (2, 5.0)]:
+        read = ExprNode(op="index", args=[made, position])
+        assert eval_expr(read, ctx) == want
+        assert _compile_expr(read)(ctx) == want
+    ctx = _ctx({"i": np.array([0.0, 1.0, 2.0, 3.0])})
+    per_cell = ExprNode(op="index", args=[made, "i"])
+    np.testing.assert_array_equal(eval_expr(per_cell, ctx), [0.0, 5.0, 5.0, 0.0])
+    np.testing.assert_array_equal(_compile_expr(per_cell)(ctx), [0.0, 5.0, 5.0, 0.0])
+    literal = ExprNode(op="index", args=[ExprNode(op="const", args=[], value=[5.0, 5.0]), 3])
+    with pytest.raises(Exception, match="E_TREEWALK_CONSTARRAY_OOB"):
+        eval_expr(literal, _ctx({}))
 
 
 def test_makearray_lower_rank_region_values_cover_the_free_axis() -> None:

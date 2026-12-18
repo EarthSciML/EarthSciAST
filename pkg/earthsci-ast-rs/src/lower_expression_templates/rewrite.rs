@@ -2149,7 +2149,8 @@ fn reached_definitions(out: &mut std::collections::BTreeSet<String>, node: &Sv, 
 
 /// Post-expansion validator (esm-spec §4.3.2 / §9.6.4): every `makearray`
 /// region bound pair `[start, stop]` on the expanded, metaparameter-folded
-/// tree must satisfy `stop >= start - 1`. `stop == start - 1` is the canonical
+/// tree must satisfy `stop >= start - 1`, and every non-empty region must
+/// start at position 1 or later (`makearray_region_out_of_range`). `stop == start - 1` is the canonical
 /// EMPTY bound — the region covers no elements and contributes nothing (the
 /// spelling an interior region like `[2, N-1]` folds to at the minimum
 /// admissible extent `N = 2`). `stop < start - 1` is INVERTED and rejected with
@@ -2196,45 +2197,58 @@ fn validate_makearray_regions_at(
     }
 }
 
-/// [`validate_makearray_regions`]' check on one object node at `at`.
+/// [`validate_makearray_regions`]' check on one object node at `at`: the
+/// shared region rule [`crate::types::makearray_region_defect`].
 fn check_makearray_regions(
     obj: &Map<String, Value>,
     at: &JsonPath<'_>,
 ) -> Result<(), ExpressionTemplateError> {
-    if obj.get("op").and_then(|v| v.as_str()) == Some("makearray")
-        && let Some(regions) = obj.get("regions").and_then(|v| v.as_array())
-    {
-        for (ri, region) in regions.iter().enumerate() {
-            let Some(region_arr) = region.as_array() else {
-                continue;
-            };
-            for (di, bounds) in region_arr.iter().enumerate() {
-                let Some(bounds_arr) = bounds.as_array() else {
-                    continue;
-                };
-                if bounds_arr.len() != 2 {
-                    continue;
-                }
-                // Only concrete integer pairs are checked; a fully folded
-                // document carries nothing else here. `as_i64` rejects
-                // booleans and floats, matching the Julia `Integer && !Bool`
-                // gate.
-                let (Some(lo), Some(hi)) = (bounds_arr[0].as_i64(), bounds_arr[1].as_i64()) else {
-                    continue;
-                };
-                if hi < lo - 1 {
-                    return Err(err(
-                        codes::MAKEARRAY_REGION_INVERTED,
-                        format!(
-                            "{at}: makearray regions[{ri}] dimension {di} bound pair \
-                             [{lo}, {hi}] is inverted (stop < start - 1). An empty bound \
-                             is spelled [start, start-1] and contributes no elements \
-                             (esm-spec §4.3.2); a further-inverted pair is an authoring \
-                             error — e.g. an interior stencil region [2, N-1] instantiated \
-                             at N below the scheme's minimum extent (§9.6.8)."
-                        ),
-                    ));
-                }
+    use crate::types::MakearrayRegionDefect;
+    if obj.get("op").and_then(|v| v.as_str()) != Some("makearray") {
+        return Ok(());
+    }
+    let Some(regions) = obj.get("regions").and_then(|v| v.as_array()) else {
+        return Ok(());
+    };
+    for (ri, region) in regions.iter().enumerate() {
+        let Some(region_arr) = region.as_array() else {
+            continue;
+        };
+        // Only concrete integer pairs are judged; a fully folded document
+        // carries nothing else here. `as_i64` rejects booleans and floats,
+        // matching the Julia `Integer && !Bool` gate.
+        let pairs: Vec<Option<[i64; 2]>> = region_arr
+            .iter()
+            .map(|bounds| match bounds.as_array().map(Vec::as_slice) {
+                Some([lo, hi]) => Some([lo.as_i64()?, hi.as_i64()?]),
+                _ => None,
+            })
+            .collect();
+        match crate::types::makearray_region_defect(&pairs) {
+            None => {}
+            Some(MakearrayRegionDefect::Inverted { axis, start, stop }) => {
+                return Err(err(
+                    codes::MAKEARRAY_REGION_INVERTED,
+                    format!(
+                        "{at}: makearray regions[{ri}] dimension {axis} bound pair \
+                         [{start}, {stop}] is inverted (stop < start - 1). An empty bound \
+                         is spelled [start, start-1] and contributes no elements \
+                         (esm-spec §4.3.2); a further-inverted pair is an authoring \
+                         error — e.g. an interior stencil region [2, N-1] instantiated \
+                         at N below the scheme's minimum extent (§9.6.8)."
+                    ),
+                ));
+            }
+            Some(MakearrayRegionDefect::OutOfRange { axis, start }) => {
+                return Err(err(
+                    codes::MAKEARRAY_REGION_OUT_OF_RANGE,
+                    format!(
+                        "{at}: makearray regions[{ri}] is non-empty and starts at {start} \
+                         on dimension {axis}. Positions are 1-based (esm-spec §4.3.2), so \
+                         it names cells the assembled array does not have — e.g. a face \
+                         region [N-1, N-1] instantiated at N = 1."
+                    ),
+                ));
             }
         }
     }

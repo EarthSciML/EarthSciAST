@@ -77,8 +77,7 @@ pub(super) fn eval_call(node: &std::sync::Arc<ExpressionNode>, ctx: &mut EvalCtx
 /// `makearray` whose region holding the cell has a pointwise `faq` value over
 /// exactly that region (written in place or as a reference to one): the value
 /// is that `faq`'s body evaluated with its output symbols bound to the cell's
-/// coordinate (element `raw` of an array whose regions start at `lo` sits at
-/// `lo + raw - 1`), as the build reads a stencil region it gathers per cell (the region value
+/// coordinate (element `raw` is coordinate `raw`, §4.3.2), as the build reads a stencil region it gathers per cell (the region value
 /// inlined onto the cell's loop symbols, `inline_region_aggregates`). A cell in
 /// no region is the fill, `0.0`. `None` where this does not apply; the caller
 /// then gathers from the whole value.
@@ -100,27 +99,16 @@ fn eval_reference_cell(
         return None;
     }
     let ndim = raw.len();
-    let mut lo = vec![i64::MAX; ndim];
-    let mut hi = vec![i64::MIN; ndim];
-    let mut bounds: Vec<Vec<[i64; 2]>> = Vec::with_capacity(regions.len());
-    for region in regions {
-        let mut b = Vec::with_capacity(ndim);
-        for (d, r) in region.iter().enumerate() {
-            let [r_lo, r_hi] = crate::types::region_bounds(r)?;
-            lo[d] = lo[d].min(r_lo);
-            hi[d] = hi[d].max(r_hi);
-            b.push([r_lo, r_hi]);
-        }
-        bounds.push(b);
-    }
-    // The array's element `raw - 1` sits at coordinate `lo + raw - 1`.
-    let at: Vec<i64> = (0..ndim).map(|d| lo[d] + raw[d] - 1).collect();
-    if (0..ndim).any(|d| at[d] < lo[d] || at[d] > hi[d]) {
-        return Some(Value::Scalar(0.0));
-    }
+    crate::types::makearray_extent(regions).ok()?;
+    let bounds: Vec<Vec<[i64; 2]>> = regions
+        .iter()
+        .map(|region| region.iter().map(crate::types::region_bounds).collect())
+        .collect::<Option<_>>()?;
+    // Positions are absolute (§4.3.2): element `raw` is coordinate `raw`. An
+    // empty region holds no cell, so it is never found here.
     let Some(r) = (0..regions.len())
         .rev()
-        .find(|&r| (0..ndim).all(|d| bounds[r][d][0] <= at[d] && at[d] <= bounds[r][d][1]))
+        .find(|&r| (0..ndim).all(|d| bounds[r][d][0] <= raw[d] && raw[d] <= bounds[r][d][1]))
     else {
         return Some(Value::Scalar(0.0));
     };
@@ -166,7 +154,7 @@ fn eval_reference_cell(
     // The output symbols take the cell's coordinates, as the region value
     // inlined onto the gather's loop symbols reads them.
     let saved: Vec<Option<i64>> = idx.iter().map(|n| ctx.loop_binds.get(n).copied()).collect();
-    for (n, &v) in idx.iter().zip(&at) {
+    for (n, &v) in idx.iter().zip(raw) {
         set_bind(&mut ctx.loop_binds, n, v);
     }
     let v = eval(&fbody, ctx);
@@ -5628,51 +5616,41 @@ pub(super) fn eval_makearray(node: &ExpressionNode, ctx: &mut EvalCtx) -> Value 
         return Value::Scalar(f64::NAN);
     }
     // Two region shapes would PANIC below if they reached it: a ragged
-    // `regions` list (rank taken from `regions[0]`, then `lo[d]`/`hi[d]` indexed
-    // for every `d` of every region) and an inverted pair like `[5, 2]` (extent
+    // `regions` list (rank taken from `regions[0]`, then every region sliced
+    // on that many axes) and an inverted pair like `[5, 2]` (extent
     // `-2`, cast `as usize`, capacity-overflow in `ArrayD::zeros`). The registry
     // rejects both at the compile gate; re-checking here keeps the ungated
-    // `eval_expression` entry point panic-free. Note the legal EMPTY spelling
-    // `stop == start - 1` (§4.3.2) survives this check and must still assemble.
+    // `eval_expression` entry point panic-free. The legal EMPTY spelling
+    // `stop == start - 1` (§4.3.2) survives this check; the loop skips it.
     if crate::op_registry::check_makearray_regions(node).is_err() {
         return Value::Scalar(f64::NAN);
     }
-    // Compute the bounding box.
-    let ndim = regions[0].len();
-    let mut lo = vec![i64::MAX; ndim];
-    let mut hi = vec![i64::MIN; ndim];
-    for region in regions {
-        for (d, r) in region.iter().enumerate() {
-            // Every bound is folded to an integer at load (§9.7.6); an unfolded
-            // one is refused the same way a malformed region is.
-            let Some([r_lo, r_hi]) = crate::types::region_bounds(r) else {
-                return Value::Scalar(f64::NAN);
-            };
-            lo[d] = lo[d].min(r_lo);
-            hi[d] = hi[d].max(r_hi);
-        }
-    }
-    // `max(0)` before the cast: an all-empty `regions` list legitimately yields a
-    // zero-extent axis, and a negative extent must never wrap into a colossal
-    // `usize`.
-    let shape: Vec<usize> = (0..ndim)
-        .map(|d| (hi[d] - lo[d] + 1).max(0) as usize)
-        .collect();
-    let origin = lo.clone();
+    // The extent is `1 ..= max stop` over the non-empty regions (§4.3.2);
+    // positions are absolute. An unfolded bound or a non-empty region below
+    // position 1 never survives load (§9.7.6, `makearray_region_out_of_range`);
+    // it is refused here the same way a malformed region is.
+    let Ok(extent) = crate::types::makearray_extent(regions) else {
+        return Value::Scalar(f64::NAN);
+    };
+    let shape: Vec<usize> = extent.iter().map(|&e| e as usize).collect();
 
     let mut arr = ArrayD::<f64>::zeros(IxDyn(&shape));
     for (region, value_expr) in regions.iter().zip(values.iter()) {
-        let v = eval(value_expr, ctx);
-        // Iterate the region's index tuples.
-        let mut ranges: Vec<(i64, i64)> = Vec::with_capacity(region.len());
-        for r in region {
-            // Unreachable with a folded document (the bounding-box loop above
-            // already refused a symbolic bound), but keeps this loop total.
-            let Some([r_lo, r_hi]) = crate::types::region_bounds(r) else {
-                return Value::Scalar(f64::NAN);
-            };
-            ranges.push((r_lo, r_hi));
+        // Unreachable with a folded document (`makearray_extent` above already
+        // refused a symbolic bound), but keeps this loop total.
+        let Some(ranges) = region
+            .iter()
+            .map(|r| crate::types::region_bounds(r).map(|[lo, hi]| (lo, hi)))
+            .collect::<Option<Vec<(i64, i64)>>>()
+        else {
+            return Value::Scalar(f64::NAN);
+        };
+        // An empty region contributes nothing, and its value is never
+        // evaluated (§4.3.2).
+        if crate::types::region_is_empty(ranges.iter().map(|&(lo, hi)| [lo, hi])) {
+            continue;
         }
+        let v = eval(value_expr, ctx);
         // A region-aligned ARRAY value (e.g. a lowered stencil's interior
         // aggregate) must span the region box exactly; each region cell then
         // reads its aligned element (the tape's `Instr::Region` and the
@@ -5690,7 +5668,7 @@ pub(super) fn eval_makearray(node: &ExpressionNode, ctx: &mut EvalCtx) -> Value 
         {
             let region_shape: Vec<usize> = ranges
                 .iter()
-                .map(|(lo, hi)| (hi - lo + 1).max(0) as usize)
+                .map(|(lo, hi)| (hi - lo + 1) as usize)
                 .collect();
             // The value must fit the region, excluding its singleton axes
             // (esm-spec §4.3.2): the face region `[[1,1],[1,n]]` takes an
@@ -5698,20 +5676,13 @@ pub(super) fn eval_makearray(node: &ExpressionNode, ctx: &mut EvalCtx) -> Value 
             let Some(covered) = region_value_axes(a.shape(), &region_shape) else {
                 return Value::Scalar(f64::NAN);
             };
-            // The legal EMPTY region spelling (`stop == start - 1`, §4.3.2)
-            // writes nothing — and its `start` may sit one past the bounding
-            // box, which is not a slicable offset. The per-cell walk produced no
-            // tuples here; skip explicitly.
-            if region_shape.contains(&0) {
-                continue;
-            }
             // Whole-region slice assign: a straight sub-block copy, with no
             // per-cell index tuples. Both arrays are in the evaluator's
             // row-major layout and the shapes were just checked equal, so
             // every value lands at its region cell.
             arr.slice_each_axis_mut(|ax| {
                 let d = ax.axis.index();
-                let s0 = (ranges[d].0 - origin[d]) as usize;
+                let s0 = (ranges[d].0 - 1) as usize;
                 ndarray::Slice::from(s0..s0 + region_shape[d])
             })
             .assign(&region_value_view(a.view(), &covered));
@@ -5723,17 +5694,14 @@ pub(super) fn eval_makearray(node: &ExpressionNode, ctx: &mut EvalCtx) -> Value 
             // Unreachable: the `ndim() > 0` array case returned/continued above.
             _ => continue,
         };
-        // Whole-region fill (was the same per-cell `Vec`-building walk).
+        // Whole-region fill.
         let region_shape: Vec<usize> = ranges
             .iter()
-            .map(|(lo, hi)| (hi - lo + 1).max(0) as usize)
+            .map(|(lo, hi)| (hi - lo + 1) as usize)
             .collect();
-        if region_shape.contains(&0) {
-            continue;
-        }
         arr.slice_each_axis_mut(|ax| {
             let d = ax.axis.index();
-            let s0 = (ranges[d].0 - origin[d]) as usize;
+            let s0 = (ranges[d].0 - 1) as usize;
             ndarray::Slice::from(s0..s0 + region_shape[d])
         })
         .fill(scalar);
@@ -7052,9 +7020,10 @@ mod reference_cell_tests {
     use serde_json::json;
 
     /// A gather of the array a reference denotes, read cell by cell through
-    /// its body: element 1 of a `makearray` whose only region starts at 2 is
-    /// the region value at coordinate 2, so the `faq`'s output symbol is 2
-    /// there, as in the assembled array.
+    /// its body: positions are absolute (esm-spec §4.3.2), so element 1 of a
+    /// `makearray` whose only region starts at 2 is the uncovered 0, and
+    /// element `k` in the region is the `faq`'s value with its output symbol
+    /// at `k`, as in the assembled array.
     #[test]
     fn a_reference_cell_binds_the_output_symbol_to_the_coordinate() {
         let reg = crate::operator_refs::OperatorRegistry::from_json(
@@ -7077,11 +7046,84 @@ mod reference_cell_tests {
             ops: &ops,
         };
         let r = json!({"op": "apply_operator", "args": [], "name": "mk"});
-        for (k, want) in [(1, 2.0), (3, 4.0), (8, 9.0)] {
+        for (k, want) in [(1, 0.0), (2, 2.0), (3, 3.0), (9, 9.0)] {
             let e: Expr =
                 serde_json::from_value(json!({"op": "index", "args": [r.clone(), k]})).unwrap();
             let got = scope.eval_fast(&e).expect("evaluates").as_scalar();
             assert_eq!(got, Some(want), "element {k}");
         }
+    }
+}
+
+#[cfg(test)]
+mod makearray_extent_tests {
+    use super::*;
+    use serde_json::json;
+
+    /// Assemble `makearray(regions, values)` with the interpreter.
+    fn assemble(regions: serde_json::Value, values: serde_json::Value) -> Value {
+        let ops = Instances::default();
+        let inputs = ArrMap::default();
+        let scope = StandaloneScope {
+            inputs: &inputs,
+            params: &[],
+            param_names: &[],
+            t: 0.0,
+            derived_extents: crate::faq::empty_derived_extents(),
+            const_arrays: ConstArrayScope::empty(),
+            ops: &ops,
+        };
+        let e: Expr = serde_json::from_value(
+            json!({"op": "makearray", "args": [], "regions": regions, "values": values}),
+        )
+        .unwrap();
+        scope.eval_fast(&e).expect("evaluates")
+    }
+
+    fn array(v: Value) -> ArrayD<f64> {
+        match v {
+            Value::Array(a) => *a,
+            Value::Scalar(s) => panic!("array expected, got scalar {s}"),
+        }
+    }
+
+    /// The array runs over `1 ..= max stop`: a first region at 2 leaves
+    /// element 1 an uncovered 0.
+    #[test]
+    fn a_region_starting_at_two_leaves_element_one_zero() {
+        let a = array(assemble(json!([[[2, 3]]]), json!([5])));
+        assert_eq!(a.shape(), &[3]);
+        assert_eq!(a.iter().copied().collect::<Vec<_>>(), vec![0.0, 5.0, 5.0]);
+    }
+
+    /// An empty region's bounds do not count toward the extent.
+    #[test]
+    fn an_empty_region_does_not_grow_the_array() {
+        let a = array(assemble(json!([[[1, 3]], [[101, 100]]]), json!([4, 9])));
+        assert_eq!(a.shape(), &[3]);
+        assert_eq!(a.iter().copied().collect::<Vec<_>>(), vec![4.0, 4.0, 4.0]);
+        // Empty on one axis is empty: its other axis does not count either.
+        let a = array(assemble(
+            json!([[[1, 2], [1, 2]], [[1, 50], [7, 6]]]),
+            json!([1, 2]),
+        ));
+        assert_eq!(a.shape(), &[2, 2]);
+        assert!(a.iter().all(|&x| x == 1.0));
+    }
+
+    /// An empty region's value is never evaluated: an array value that does
+    /// not fit it would poison the result with NaN if it were.
+    #[test]
+    fn an_empty_regions_value_is_not_evaluated() {
+        let misfit = json!({"op": "const", "args": [], "value": [1.0, 2.0, 3.0]});
+        let a = array(assemble(json!([[[1, 2]], [[5, 4]]]), json!([7, misfit])));
+        assert_eq!(a.iter().copied().collect::<Vec<_>>(), vec![7.0, 7.0]);
+    }
+
+    /// Every region empty: a zero-element array of the regions' rank.
+    #[test]
+    fn an_all_empty_makearray_has_zero_extent() {
+        let a = array(assemble(json!([[[3, 2], [1, 4]]]), json!([1])));
+        assert_eq!(a.shape(), &[0, 0]);
     }
 }

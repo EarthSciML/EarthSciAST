@@ -225,6 +225,8 @@ diagnostic_code_registry! {
 
     /// A `makearray` region whose `hi` bound precedes its `lo` bound.
     MAKEARRAY_REGION_INVERTED = "makearray_region_inverted";
+    /// A non-empty `makearray` region that starts below position 1.
+    MAKEARRAY_REGION_OUT_OF_RANGE = "makearray_region_out_of_range";
 
     // ---- template-library imports: §9.7 (`template_imports.rs`) ----
 
@@ -982,6 +984,7 @@ mod error_code_tests {
             "lift_over_invalid",
             "lift_over_unsupported",
             "makearray_region_inverted",
+            "makearray_region_out_of_range",
             "metaparameter_name_conflict",
             "metaparameter_type_error",
             "metaparameter_unbound",

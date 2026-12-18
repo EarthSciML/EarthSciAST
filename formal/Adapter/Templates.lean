@@ -128,7 +128,7 @@ partial def astOf (j : Json) (resolveJoin : Option (Json → Except String (List
         (← r.getArr?).toList.mapM fun b => do
           let #[lo, hi] ← b.getArr? | throw "makearray bound is not a pair"
           return (← lo.getInt?, ← hi.getInt?)
-      if regions.any ArrayData.invertedRegion then throw "makearray_region_inverted"
+      if let some code := ArrayData.regionDefect regions then throw code
       let values ← (← (← j.getObjVal? "values").getArr?).toList.mapM parse
       return .array (.makearray regions) values
     else if op == "faq" then
