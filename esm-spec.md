@@ -1239,7 +1239,18 @@ allowed difference is the sum of their own bounds, measured in binary64 steps.
 A cross-binding comparison of these results allows exactly these differences
 (CONFORMANCE_SPEC.md §5.5.8, §5.7.7). Under `"Float32"` the same rules hold in
 binary32 (CONFORMANCE_SPEC.md §5.18.1). Poles, overflow and out-of-domain
-operands are outside this rule.
+operands are outside this rule; their values are fixed by the next paragraph.
+
+**Poles, overflow and the domain (normative).** At a pole, on overflow and
+outside its real domain, `/`, `exp`, `log`, `log10`, `sqrt`, `sin`, `cos`,
+`tan` and `^` MUST return the IEEE 754 value, as C99 Annex F gives it, and MUST
+NOT raise an error: `1/0` is `+∞` and `0/0` NaN, `log(0)` is `−∞` and `log(−1)`
+NaN, `sqrt(−1)` is NaN and `sqrt(−0)` is `−0`, `sin(∞)` is NaN, `exp(1000)` is
+`+∞`. For `^` that includes `0^−1 = +∞`, `(−0)^−1 = −∞`, `(−0)^3 = −0`,
+`(−1)^0.5 = NaN`, `(−∞)^0.5 = +∞`, `(−1)^±∞ = 1`, `1^y = 1` and `x^±0 = 1` for
+every `y` and `x`, NaN included. A binding MAY offer a non-default switch that
+trades these values for speed (the Julia binding's `ieee_math = false`); a
+build with it is not conformant where the values differ.
 
 **`sign` (normative).** `sign(x)` is `-1` for `x < 0` and `+1` for `x > 0`.
 `sign` MUST return a zero or NaN argument unchanged, so `sign(-0.0)` is `-0.0`,

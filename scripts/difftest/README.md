@@ -65,20 +65,14 @@ spelled-out powers at 8, glibc at 1, Julia at 2). Go's `math.Pow` is exempt
 (Q-123), so a document with `^` is not sent to a participant named `go`.
 The Lean model's `Bin64` instance rounds the real function once, which is an
 idealisation, and the executable evaluator calls glibc. A NaN against a
-number never counts as a step. Zeros of different sign match for the
-functions other than `sqrt`, provisionally under Q-120, because Julia's
-`(-0)^2147483647` is `+0` where C's `pow` gives `-0`.
+number never counts as a step, and neither does a zero of the other sign.
 
-The spec also does not say what these functions return at a pole, on
-overflow or outside their real domain (Q-120). Lean and Rust return the
-IEEE 754 values. Python and Julia raise for some of them, and the TypeScript
-and Go evaluators raise outside the domain of `log` and `sqrt`. Keeping every
-generated operand in its domain would remove most of the trees that exercise
-infinities and NaNs, so no such restriction is applied at generation time.
-Instead, a participant's error is accepted when Lean's value of some
-function variable is NaN or infinite. A returned value is still compared.
-The sweep reports these as `declined`, and reports `re-evaluated` for each
-document Lean evaluated again with a participant's function results.
+At a pole, on overflow and outside their real domain these functions return
+the IEEE 754 / C99 Annex F values (esm-spec §4.2, ruled under Q-120), so the
+generator draws operands anywhere and every participant's values are
+compared; an error from a participant is a disagreement. The sweep reports
+`re-evaluated` for each document Lean evaluated again with a participant's
+function results.
 
 `sign` is drawn with the exact operations: a zero returns itself and NaN
 stays NaN (esm-spec §4.2, Q-121).
@@ -162,8 +156,9 @@ returned either zero for a `-0`/`+0` tie: element-wise in `broadcast`, and as a
 `tests/differential/scalar/tan_large_argument.esm` subtracts glibc's value
 of `tan(1e22)` from `tan(1e22)`. Julia's value is one step away, so its replay
 takes the re-evaluation path. `pow_zero_negative_exponent.esm` computes
-`0^-1`, which Python declines (Q-120). `pow_negative_two_julia.esm` is
-`c^-2`, where Julia's integer power is two steps from glibc's value. `sign_zero_and_nan.esm` checks
+`0^-1`, which Python once refused (Q-120). `pow_negative_two_julia.esm` is
+`c^-2`, where Julia's integer power is two steps from glibc's value.
+`sign_zero_and_nan.esm` checks
 `sign(-0)`, `sign(+0)` and `sign(NaN)`, where Python and Rust returned `+0`
 for `-0` and Rust returned `+0` for NaN.
 

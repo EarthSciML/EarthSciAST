@@ -133,7 +133,7 @@ class ElementaryFunctions(unittest.TestCase):
         self.assertFalse(within_steps(ONE, ONE + 2, 1))
         self.assertTrue(within_steps(1, 2**63 | 1, 2))
         self.assertTrue(within_steps(largest, 0x7FF0000000000000, 1))
-        self.assertTrue(within_steps(0, 2**63, 1))
+        self.assertFalse(within_steps(0, 2**63, 1))
         self.assertFalse(within_steps(0, 2**63, 0))
         self.assertFalse(within_steps(0x7FF8000000000000, ONE, 1))
 
@@ -156,14 +156,10 @@ class ElementaryFunctions(unittest.TestCase):
             with self.assertRaisesRegex(Mismatch, "assertion=probe/1"):
                 compare(self.fixture, self.participants, 1)
 
-    def test_errors_are_declined_only_beside_a_nonfinite_function_result(self):
+    def test_errors_are_disagreements_even_beside_a_nonfinite_result(self):
         infinity = 0x7FF0000000000000
         refusal = AdapterRejection("0.0 cannot be raised to a negative power")
-        stats = Counter()
         with patch("scalar.ask", side_effect=[(infinity, infinity), refusal]):
-            compare(self.fixture, self.participants, 1, stats)
-        self.assertEqual(stats, {"python declined": 1})
-        with patch("scalar.ask", side_effect=[(ONE, 7), refusal]):
             with self.assertRaisesRegex(Mismatch, "python=error"):
                 compare(self.fixture, self.participants, 1)
 

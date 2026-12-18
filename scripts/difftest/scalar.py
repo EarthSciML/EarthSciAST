@@ -257,11 +257,8 @@ def within_steps(reference: int, result: int, steps: int) -> bool:
     if math.isnan(x) or math.isnan(y):
         return False
     if x == 0.0 and y == 0.0:
-        # PROVISIONAL, formal/QUESTIONS.md Q-120: Julia's `(-0)^2147483647`
-        # is +0 where C's `pow` gives -0. The spec does not say which signed
-        # zero these functions return, so only a correctly rounded one must
-        # match.
-        return steps > 0
+        # The sign of a zero result is fixed (esm-spec §4.2, C99 Annex F).
+        return False
     return abs(ordinal(reference) - ordinal(result)) <= steps
 
 
@@ -365,7 +362,8 @@ def compare(
     with that participant's function results as inputs. Each function result
     must then lie within its `FUNCTIONS` steps of Lean's value of the function
     at the participant's operands, and every other value must agree bit for
-    bit. `stats` counts those re-evaluations and the declined documents.
+    bit. `stats` counts those re-evaluations and the documents an exempt
+    participant was not sent.
     """
     stats = Counter() if stats is None else stats
     functions = function_variables(fixture)
@@ -394,13 +392,6 @@ def compare(
             errors[name] = f"error: {exc}"
     lean = () if "lean" in errors else responses["lean"]
     steps = [functions.get(variable) for _, _, variable in assertions]
-    if any(n is not None and not math.isfinite(bits_to_float(b)) for n, b in zip(steps, lean)):
-        # PROVISIONAL, formal/QUESTIONS.md Q-120: a pole, an overflow or an
-        # argument outside the real domain. Python and Julia raise for some of
-        # these, and the spec does not say whether they may.
-        for name in errors.keys() - {"lean"}:
-            stats[f"{name} declined"] += 1
-            del errors[name]
 
     def matches(name: str, index: int) -> bool:
         reference, value = references.get(name, lean)[index], responses[name][index]

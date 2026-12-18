@@ -2,7 +2,7 @@
   "esm": "2.4.0",
   "metadata": {
     "name": "ScalarProbe",
-    "description": "0^-1 is +infinity in Lean and Rust; Python raises. Not compared until formal/QUESTIONS.md Q-120 is ruled."
+    "description": "0^-1 is +infinity (esm-spec §4.2, C99 Annex F; formal/QUESTIONS.md Q-120). Python raised."
   },
   "models": {
     "Probe": {
