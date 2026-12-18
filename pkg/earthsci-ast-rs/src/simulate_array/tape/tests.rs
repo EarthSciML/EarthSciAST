@@ -2845,6 +2845,9 @@ fn ab_shifted_read_folding_wrap_ghost_linear() {
     assert!(any_multi_run, "wrap fold must produce a multi-run schedule");
     assert!(any_ghost, "ghost-edge fold must produce a ghost run");
     assert!(any_strided, "level-slice fold must produce a strided input");
+    let census = super::tape_census(&prog);
+    assert_eq!(census.operations["Add"], 9 * (ni * nj) as u64);
+    assert_eq!(census.operations["Mul"], (5 * ni * nj + ni + nj) as u64);
 }
 
 /// Step 4 export demotion: with no explicit request, the

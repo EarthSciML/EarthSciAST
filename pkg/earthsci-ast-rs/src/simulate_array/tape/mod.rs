@@ -61,6 +61,7 @@ mod array_tests;
 mod batch;
 #[cfg(test)]
 mod batch_tests;
+mod census;
 #[cfg(test)]
 mod closed_template_tests;
 #[cfg(test)]
@@ -118,6 +119,8 @@ mod xla_pow;
 /// The A/B seam of the compiler rewrites ([`crate::ProblemOptions::rewrites`]).
 #[doc(hidden)]
 pub use crate::problem::CompilerRewrites;
+pub use census::TapeCensus;
+pub(crate) use census::census as tape_census;
 #[cfg(test)]
 pub(crate) use exec::section_primes;
 pub(in crate::simulate_array) use exec::{
