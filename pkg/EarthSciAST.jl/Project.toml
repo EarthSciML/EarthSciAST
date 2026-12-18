@@ -115,6 +115,7 @@ EarthSciIO = "180e2c70-dda6-501b-9997-3c819c50e0c3"
 JSON = "682c06a0-de6a-54ab-a142-c8b1cf79cde6"
 Parquet2 = "98572fba-bba0-415d-956f-fa77e587d26d"
 Logging = "56ddb016-857b-54e1-b83d-db4d58db5568"
+InteractiveUtils = "b77e0a4c-d291-57a0-90e8-8db25a27a240"
 SnoopCompileCore = "e2b509da-e806-4183-be48-004708413034"
 ZipFile = "a5390f91-8eb1-5f08-bee0-b1d1ffed6cea"
 ForwardDiff = "f6369f11-7733-5829-9624-2563aa707210"
@@ -135,4 +136,4 @@ Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 # runs. Adding one of them back here would make every `Pkg.test()` resolve and
 # precompile the SciML symbolic stack again. Reactant likewise: its tests are in
 # test/reactant/, with its own environment, run by .github/workflows/xla-backends.yml.
-test = ["Test", "Logging", "Pkg", "ComponentArrays", "ForwardDiff", "DiffEqCallbacks", "OrdinaryDiffEqRosenbrock", "OrdinaryDiffEqTsit5", "Random", "SciMLBase", "EarthSciIO", "Blosc", "JSON", "Parquet2", "SnoopCompileCore", "ZipFile"]
+test = ["Test", "Logging", "InteractiveUtils", "Pkg", "ComponentArrays", "ForwardDiff", "DiffEqCallbacks", "OrdinaryDiffEqRosenbrock", "OrdinaryDiffEqTsit5", "Random", "SciMLBase", "EarthSciIO", "Blosc", "JSON", "Parquet2", "SnoopCompileCore", "ZipFile"]
